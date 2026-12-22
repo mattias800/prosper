@@ -31,9 +31,10 @@ This closes #723's progression bug; synchronous renderer throughput remains perf
 signature; its earlier first-dispatch process exit is not reproducible on current `master`.
 
 On native Windows with an NVIDIA RTX 4090 (`prosper-app`, `reach-first-gameplay-full-render.pad`, 2026-12-22) the title
-screen is up at 20 s and the Prisoners' Quarters at about 90 s. Before #5596 the same route was still on the first
-"Loading..." screen at 180 s: every flexible-memory allocation walked the title's 3 GiB direct-memory view. The hero's
-body is missing there ([#5600](https://github.com/mattias800/prosper/issues/5600)).
+screen is up at 20 s and the Prisoners' Quarters after 90 to 130 s. Before #5596 the same route was still on the first
+"Loading..." screen at 180 s: every flexible-memory allocation walked the title's 3 GiB direct-memory view. Since
+#5600 no draw is dropped on that route (0 of 324,926); before it, four fragment programs that a 32-lane host refused
+left out the hero's body and the stone edge of the floor.
 
 The scene renders in full color, including geometry, lighting, smoke, silhouettes, the player, terrain, effects,
 the tutorial prompt, and the HUD. The final grayscale-world root cause was the fragment recompiler selecting the
