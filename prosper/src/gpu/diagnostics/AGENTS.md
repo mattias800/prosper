@@ -168,6 +168,14 @@ A balanced snapshot does not prove completeness; `snapshot-delta` is an observed
 may include an in-flight pass or interleaved loads. Completed-pass `UNACCOUNTED` reports and the
 `unaccounted-draws` performance alarm keep their existing accounting contract and are unchanged.
 
+`lost_draw_programs` answers "which refused shader cost the draws?" at the end of every run, with no
+switch: the `[lost-draws]` list, worst program first. `PROSPER_DROPPED_DRAW_CENSUS=1` prints the
+same list during the run too, plus the per-target view. No list means that no draw was lost to a
+refused shader. It does not cover draws lost over their resources or in the backend, and a crashed
+run may end without it. The `dropped-draws` alarm counts every recorded reason, so ask that one whether a run
+lost draws. `[draw-disposition] ... dropped=` starts at the renderer's pass loop; its
+`lost-before-renderer=` is the count of frontend drops before that point.
+
 `vk_object_names.hpp` is the odd one out here and worth a line: it is not a census or a trace but a
 naming shim, giving guest shader modules a `vkSetDebugUtilsObjectNameEXT` name so an external tool —
 RenderDoc, RGP, the validation layer — identifies them by something a reader recognises instead of a

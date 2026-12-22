@@ -2,6 +2,7 @@
 // and address stay unchanged on rewrites; deleting/moving the live producer call must lose evidence.
 // Project-owned ISA only, no device/guest boot. Byte oracles read actual dump files, not cache hashes.
 #include "fixtures/test_scratch.h"
+#include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "gpu/execute/compute_program_facts.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -40,6 +41,12 @@ protected:
         reset_compute_program_facts_for_test();
     }
 };
+
+uint64_t lost_draws(const std::string& stage, uint64_t program, const std::string& reason) {
+    for (const LostDrawProgram& row : lost_draw_programs().ranked())
+        if (row.stage == stage && row.program == program && row.reason == reason) return row.draws;
+    return 0;
+}
 
 std::vector<std::vector<uint32_t>> recorded_words() {
     std::vector<std::vector<uint32_t>> result;
@@ -409,6 +416,8 @@ TEST_F(RefusedShaderProducer, OwnedWaveGateRefusalKeepsTheProgramAndItsReason) {
         EXPECT_EQ(failure.reason, RealizationFailureReason::ShaderRecompile);
     }
     const std::string log = testing::internal::GetCapturedStderr();
+    // The end-of-run list names this program with the gate's own reason (#5562).
+    EXPECT_EQ(lost_draws("ps", address, "draw-wave-known-fragment64-launch-unavailable"), 3u);
     const std::vector<uint32_t> expected(std::begin(fragment), std::end(fragment));
     ASSERT_EQ(recorded_words(), (std::vector<std::vector<uint32_t>>{expected}))
         << "one copy of the refused fragment program, however many draws it lost";

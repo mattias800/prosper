@@ -11,6 +11,7 @@
 #include "gpu/diagnostics/compute_binding_watch.hpp"   // IWYU pragma: export
 #include "gpu/execute/draw_index_width.hpp"   // IWYU pragma: export
 #include "gpu/execute/draw_index_source.hpp"   // IWYU pragma: export
+#include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "gpu/diagnostics/refused_graphics_inputs.hpp"
 #include "gpu/execute/refused_shader_source.hpp"   // default original refused-shader evidence
 #include "gpu/execute/shader_source_window.hpp"
@@ -963,36 +964,6 @@ inline void report_dropped_draw_target(uint64_t color0_base, const char* reason,
                          (unsigned long long)retained_draw_attempts().load());
         }
     }
-}
-
-// PROSPER_DROPPED_DRAW_CENSUS=1, second view: shader-recompile drops by the PROGRAM that refused.
-// The target view above says where draws were lost; this one says whose refusal lost them, so a
-// census ranks refusals by dropped draws rather than by refused programs (one refused vertex
-// program can own most of a level's draws). The refusal reason itself is in the run's
-// refused-shader index and on the program's terminal reject line; join on the address, which is
-// run-local. Bounded like the target view: 256 keys, reported at powers of two.
-inline void report_dropped_draw_program(const char* stage, uint64_t program, const char* reason) {
-    if (!dropped_draw_census_enabled()) return;
-    static std::mutex mutex;
-    static std::map<std::tuple<std::string, uint64_t, std::string>, uint64_t> dropped;
-    static uint64_t total = 0;
-    std::lock_guard lock(mutex);
-    const auto key = std::make_tuple(std::string(stage), program, std::string(reason));
-    if (dropped.size() < 256 || dropped.count(key)) ++dropped[key];
-    const uint64_t n = ++total;
-    if ((n & (n - 1)) != 0 || n < 256) return;
-    std::vector<std::pair<uint64_t, const decltype(key)*>> ranked;
-    ranked.reserve(dropped.size());
-    for (const auto& e : dropped) ranked.push_back({e.second, &e.first});
-    std::sort(ranked.begin(), ranked.end(),
-              [](const auto& a, const auto& b) { return a.first > b.first; });
-    std::fprintf(stderr, "[dropped-draw-program] %llu shader-recompile draws dropped\n",
-                 (unsigned long long)n);
-    for (size_t i = 0; i < ranked.size() && i < 16; ++i)
-        std::fprintf(stderr, "[dropped-draw-program]   %s=0x%llx reason=%s x%llu\n",
-                     std::get<0>(*ranked[i].second).c_str(),
-                     (unsigned long long)std::get<1>(*ranked[i].second),
-                     std::get<2>(*ranked[i].second).c_str(), (unsigned long long)ranked[i].first);
 }
 
 enum class RealizationFailureReason : uint8_t {
@@ -2261,6 +2232,11 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         }
         report_dropped_draw_target(rs.color0_base, "shader-source-window-unavailable",
                                    rs.cb_target_mask, rs.cb_shader_mask);
+        note_lost_draw_program(vs_program_dwords ? "ps" : "es",
+                               vs_program_dwords ? rs.ps_addr : vs_program_addr,
+                               "shader-source-window-unavailable", dropped_draw_census_enabled());
+        prosper::diagnostics::perf::drop_draw_at_realization(
+            prosper::diagnostics::perf::DropReason::ShaderSourceWindow);
         return false;
     }
     const bool owned_vertex =
@@ -2320,6 +2296,9 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                  refused_ngg_class,
                  refused_link,
                  vertex_chain ? chain_addr : 0});
+            note_lost_draw_program(owned_vertex ? "es" : "ps",
+                                   owned_vertex ? vs_program_addr : rs.ps_addr, reason,
+                                   dropped_draw_census_enabled());
             prosper::diagnostics::perf::drop_draw_at_realization(
                 owned_vertex ? prosper::diagnostics::perf::DropReason::ShaderRecompileVertex
                              : prosper::diagnostics::perf::DropReason::ShaderRecompileFragment);
@@ -2896,9 +2875,11 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             }
         }
     }
+    // An owned stage leaves its words empty on purpose: it did not fail.
+    const bool vertex_failed = vs_words.empty() && !owned_vertex;
+    const bool fragment_failed = fs_words.empty() && !owned_fragment && !scalar_bank;
     if (!ngg_subgroup &&
-        ((vs_words.empty() && !owned_vertex) ||
-         (fs_words.empty() && !owned_fragment && !scalar_bank) ||
+        (vertex_failed || fragment_failed ||
          ((interpolation.requires_geometry || rect_list_synthesis) && gs.empty()))) {
         if (PROSPER_ENV_ON("PROSPER_PROLOGLOG")) {
             // #3126: name the FAILING program by the same content hash the prolog recogniser uses,
@@ -2919,19 +2900,21 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             ngg_refusal ? (std::string("shader-recompile/ngg:") + ngg_refusal).c_str()
                         : "shader-recompile",
             rs.cb_target_mask, rs.cb_shader_mask);
-        if (vs_words.empty())
-            report_dropped_draw_program("es", rs.es_addr, ngg_refusal ? ngg_refusal : "recompile");
-        else if (fs_words.empty())
-            report_dropped_draw_program("ps", rs.ps_addr, "recompile");
+        if (vertex_failed)
+            note_lost_draw_program("es", vs_program_addr, ngg_refusal ? ngg_refusal : "recompile",
+                                   dropped_draw_census_enabled());
+        else if (fragment_failed)
+            note_lost_draw_program("ps", rs.ps_addr, "recompile", dropped_draw_census_enabled());
         else
-            report_dropped_draw_program("gs", rs.es_addr, "geometry");
+            note_lost_draw_program("gs", vs_program_addr, "geometry",
+                                   dropped_draw_census_enabled());
         // #3951: a draw lost here never reaches the renderer's pass loop, so neither the frontend
         // drop sites nor [draw-disposition] could see it and `dropped-draws` stayed at 0 while a
         // recompiler refusal removed ~99.7% of GTA V's gameplay draws. Name the failing stage.
         prosper::diagnostics::perf::drop_draw_at_realization(
-            vs_words.empty()   ? prosper::diagnostics::perf::DropReason::ShaderRecompileVertex
-            : fs_words.empty() ? prosper::diagnostics::perf::DropReason::ShaderRecompileFragment
-                               : prosper::diagnostics::perf::DropReason::ShaderRecompileGeometry);
+            vertex_failed     ? prosper::diagnostics::perf::DropReason::ShaderRecompileVertex
+            : fragment_failed ? prosper::diagnostics::perf::DropReason::ShaderRecompileFragment
+                              : prosper::diagnostics::perf::DropReason::ShaderRecompileGeometry);
         // The guest PS launch carries its width. Vertex launch width is not independently
         // plumbed yet: do not infer Wave64 from the vertex translator's default Builder width.
         if (fs_words.empty() && rs.ps_addr)
@@ -2998,9 +2981,8 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         note_refused_draw_shaders({vs_original, fs_original, fragment_analysis, vs_program_addr,
                                    rs.ps_addr, rs.es_addr, draw ? draw->command_order : 0,
                                    max_shader_dwords, vs_words.size(), gs.size(), fs_words.size(),
-                                   vs_words.empty() && !owned_vertex,
-                                   fs_words.empty() && !owned_fragment, ngg_refusal,
-                                   refused_ngg_class, refused_link, vertex_chain ? chain_addr : 0});
+                                   vertex_failed, fragment_failed, ngg_refusal, refused_ngg_class,
+                                   refused_link, vertex_chain ? chain_addr : 0});
         if (log) {
             fprintf(stderr, "[exec] skip draw: recompile failed (vs=%zu gs=%zu fs=%zu; order=%llu "
                             "es=0x%llx ps=0x%llx color0=0x%llx/%ux%u "

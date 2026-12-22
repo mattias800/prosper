@@ -3,6 +3,7 @@
 // a caller-supplied Vulkan render -> present_write_frame -> present_readback. Proves the executor entry
 // point that agc_driver_submit_dcb will call, and the scanout round-trip, end to end on llvmpipe.
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/present/videoout_present.hpp"
@@ -1096,6 +1097,16 @@ int main() {
             const bool bad_made = realize_draw_item(bad_vs, nullptr, 3u, 0x10000u, false, bad_item);
             CHECK(!bad_made && vertex_drops() - v0 == 1 && frontend_drops() - f0 == 1,
                   "#3951: a vertex recompile failure counts one shader-recompile/vertex dropped draw");
+            {
+                const auto lost = lost_draw_programs().ranked();
+                const auto address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(kVsNoPos0));
+                CHECK(std::ranges::any_of(lost,
+                                          [&](const LostDrawProgram& r) {
+                                              return r.stage == "es" && r.program == address &&
+                                                     r.reason == "recompile" && r.draws == 1;
+                                          }),
+                      "#5562: the end-of-run list names the vertex program that lost the draw");
+            }
             // An F9/menu capture re-realizes the same draws for its bundle; that is not a live drop.
             {
                 const perf::SuppressDrawDropCounting not_live;
