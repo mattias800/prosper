@@ -34,7 +34,8 @@ struct FragmentVoteLowering {
 // varying; an output-dead branch/loop alone is NOT that certificate. A selection whose live merge
 // values are the same on every path for a lane with P false may instead follow the lane's own P
 // (`prove_fragment_lane_selections`), which runs no region for a lane the guest had masked off on
-// its TRUE side. For an s_cbranch_execz skip
+// its TRUE side. Only that certificate admits buffer and image reads in a region, and only where no
+// lane runs a read the guest would have skipped (ADR 0039). For an s_cbranch_execz skip
 // (ADR 0028) the recompiler's `Prosper.FragmentExecSkipVote=<vote id>` metadata states that the
 // GUEST region has no scalar/memory/wave-level/exit effect; with it, an export is also certified
 // when its executed value is the same value as its skipped one under P=false. The metadata never

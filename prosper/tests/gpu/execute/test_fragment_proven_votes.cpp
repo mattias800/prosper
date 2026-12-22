@@ -167,8 +167,10 @@ void verify_lane_votes(bool deterministic) {
     };
     b.export_position(at(1), at(2), b.uconst(0), b.uconst(fbits(1.0f)));
     const auto fullscreen = b.finish();
-    for (const auto shape : {lanes::Shape::TwoArms, lanes::Shape::SelectPredicate})
-        for (const uint32_t setting : {0u, 1u}) {
+    for (const auto shape : {lanes::Shape::TwoArms, lanes::Shape::SelectPredicate,
+                             lanes::Shape::SkipLoad, lanes::Shape::NestedLoads})
+        for (const uint32_t setting : {0u, 200u}) {
+            const int setting_off = shape == lanes::Shape::SkipLoad ? 64 : 100;
             prosper::test::BackendDraw d;
             d.vs = fullscreen;
             d.vcount = 3;
@@ -181,7 +183,7 @@ void verify_lane_votes(bool deterministic) {
             const auto pixels = prosper::test::render_draws_rgba({d}, f::width, f::height);
             bool exact = pixels.size() == size_t{f::width} * f::height * 4;
             for (size_t i = 0; exact && i < size_t{f::width} * f::height; ++i) {
-                const int state = i % f::width < 3 ? (setting ? 200 : 100) : 64;
+                const int state = i % f::width < 3 ? (setting ? 200 : setting_off) : 64;
                 exact = deterministic ? pixels[i * 4] == state && pixels[i * 4 + 2] == 0
                                       : blue(&pixels[i * 4]);
             }

@@ -28,9 +28,10 @@ struct FragmentLaneBlock {
     std::vector<uint32_t> successors;   // a conditional branch lists its TRUE target first
     uint32_t condition = 0;   // the conditional branch's condition, or 0
     uint32_t merge = 0;   // the selection merge, or 0
-    // Every instruction may become per-lane control flow: no memory access, exit, loop, derivative,
+    // Every instruction may become per-lane control flow: no write, exit, loop, derivative,
     // implicit-LOD sample or quad operation, and nothing with undefined BEHAVIOUR for some operand.
     bool per_lane = false;
+    bool reads = false;   // it reads a buffer or an image; see the rule for reads below
 };
 
 struct FragmentLaneVote {
@@ -58,6 +59,10 @@ struct FragmentLaneGraph {
 // When P is `mask AND u` with `u` uniform, mask true implies P == Any(P), so only mask false has to be
 // compared. A vote inside the TRUE side of another certified vote is reached only by lanes whose
 // outer predicate is true; if that contradicts "mask false" there is nothing to compare.
+//
+// Reads (ADR 0039): no lane may run a read that the guest would have skipped. A one-arm skip on the
+// TRUE side only loses lanes, so it may hold them. The FALSE side gains the lanes compared above, so a
+// two-sided selection may hold them only when there are no such lanes.
 //
 // Returns the certified vote ids. Each certificate holds whatever the other votes evaluate to,
 // except the nesting argument, which uses only votes certified before it.

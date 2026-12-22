@@ -298,8 +298,9 @@ std::unordered_set<uint32_t> neutral_selection_votes(
 }
 
 // Instructions a lane selection may turn into per-lane control flow. Everything else refuses the
-// region: memory and Input reads (ADR 0037 decision 4), writes, exits, derivatives, implicit-LOD
-// samples, quad operations, and integer division, whose BEHAVIOUR is undefined for a zero divisor.
+// region: Input reads, writes, exits, derivatives, implicit-LOD samples, quad operations, and integer
+// division, whose BEHAVIOUR is undefined for a zero divisor. Buffer and image reads are classified by
+// `per_lane_read`.
 bool per_lane_instruction(const std::vector<uint32_t>& words, const Instruction& in) {
     switch (in.op) {
         case 1:
@@ -335,6 +336,23 @@ bool per_lane_instruction(const std::vector<uint32_t>& words, const Instruction&
     }
 }
 
+// Reads of buffers and images that need no neighbouring pixel (ADR 0039). A module that writes memory
+// was refused before this runs. A volatile access must happen exactly as often as the guest's, and an
+// unlisted image operand is unknown, so neither qualifies.
+bool per_lane_read(const std::vector<uint32_t>& words, const Instruction& in,
+                   const std::unordered_map<uint32_t, uint32_t>& pointer_classes) {
+    const auto from_resource = [&] {
+        const auto found = pointer_classes.find(words[in.at + 3]);
+        // UniformConstant, Uniform, PushConstant, StorageBuffer.
+        return found != pointer_classes.end() && (found->second == 0 || found->second == 2 ||
+                                                  found->second == 9 || found->second == 12);
+    };
+    if (in.op == 65) return in.count >= 4 && from_resource();
+    if (in.op == 61) return in.count == 4 && from_resource();
+    // ImageSampleExplicitLod with Lod, Grad, ConstOffset or Offset.
+    return in.op == 88 && in.count >= 7 && !(words[in.at + 5] & ~0x1eu);
+}
+
 struct LaneSelectionInput {
     const std::vector<uint32_t>& words;
     const std::vector<Instruction>& instructions;
@@ -346,6 +364,7 @@ struct LaneSelectionInput {
     const std::unordered_set<uint32_t>& explicit_transport;
     const std::unordered_set<uint32_t>& uniform;
     const std::unordered_map<uint32_t, std::vector<size_t>>& users;
+    const std::unordered_map<uint32_t, uint32_t>& pointer_classes;
 };
 
 // `open` holds the votes that no other certificate covers.
@@ -373,7 +392,9 @@ std::unordered_set<uint32_t> lane_selection_votes(const LaneSelectionInput& inpu
         graph.has_loop |= in.op == 246;
         if (block) {
             auto& current = graph.blocks[block];
-            current.per_lane &= per_lane_instruction(words, in);
+            const bool read = per_lane_read(words, in, input.pointer_classes);
+            current.reads |= read;
+            current.per_lane &= read || per_lane_instruction(words, in);
             if (in.op == 245) current.phis.push_back(words[at + 2]);
             if (in.op == 247) current.merge = words[at + 1];
             if (in.op == 249) current.successors = {words[at + 1]};
@@ -839,10 +860,10 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
             open_votes.insert(source[vote.at + 2]);
     std::unordered_set<uint32_t> lane_vote_ids;
     if (!open_votes.empty())
-        lane_vote_ids =
-            lane_selection_votes({source, instructions, entry_id, bool_types, int32_types,
-                                  float32_types, preserve_f32, explicit_transport, uniform, users},
-                                 open_votes);
+        lane_vote_ids = lane_selection_votes({source, instructions, entry_id, bool_types,
+                                              int32_types, float32_types, preserve_f32,
+                                              explicit_transport, uniform, users, pointer_classes},
+                                             open_votes);
     // These are facts about the transaction's EFFECTIVE controller, never about source P. The
     // frozen source leaves above still own all load/address authority.
     auto effective_leaves = uniform;
