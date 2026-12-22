@@ -32,7 +32,7 @@ TEST(IrVop3FloatModifiers, SourceReadsTheSelectedSlotOnceBeforeItsNumericModifie
             std::vector<int> reads;
             auto read = [&](const Operand& operand) {
                 EXPECT_EQ(count(t.b, Op_BitwiseXor), 0u);
-                EXPECT_EQ(count(t.b, Op_ExtInst, Glsl_FAbs), 0u);
+                EXPECT_EQ(count(t.b, Op_BitwiseAnd), 0u);
                 reads.push_back(operand.value);
                 return t.b.uconst(0xbfa00000);
             };
@@ -40,13 +40,12 @@ TEST(IrVop3FloatModifiers, SourceReadsTheSelectedSlotOnceBeforeItsNumericModifie
             ir::Vop3FloatModifiers stage{t.b, in, read, routed, t.ok};
             EXPECT_NE(stage.fv(slot), 0u);
             EXPECT_EQ(reads, (std::vector<int>{7 + slot}));
-            EXPECT_EQ(count(t.b, Op_ExtInst, Glsl_FAbs), uint32_t(bool(flags & 1)));
+            EXPECT_EQ(count(t.b, Op_BitwiseAnd), uint32_t(bool(flags & 1)));
             EXPECT_EQ(count(t.b, Op_BitwiseXor), uint32_t(bool(flags & 2)));
             if ((flags & 3) == 3) {
                 size_t abs_at = 0, neg_at = 0;
                 for (size_t at = 0; at < t.b.code.size(); at += t.b.code[at] >> 16) {
-                    if ((t.b.code[at] & 0xffffu) == Op_ExtInst && t.b.code[at + 4] == Glsl_FAbs)
-                        abs_at = at;
+                    if ((t.b.code[at] & 0xffffu) == Op_BitwiseAnd) abs_at = at;
                     if ((t.b.code[at] & 0xffffu) == Op_BitwiseXor) neg_at = at;
                 }
                 EXPECT_LT(abs_at, neg_at);

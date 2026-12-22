@@ -4,6 +4,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/ir/builder.hpp"
 #include "gpu/recompiler/ir/eval_lanes.hpp"
+#include "gpu/recompiler/ir/lower/vector_dpp_source_lowering.hpp"
 #include "gpu/recompiler/ir/ir.hpp"
 #include "gpu/recompiler/ir/ops/vector_dpp_source.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -89,6 +90,37 @@ TEST(IrDppSourceExecution, EveryQuadCombinerMatchesEvalAndIsa) {
         SCOPED_TRACE(::testing::Message()
                      << c.wave << ':' << c.control << ':' << int(c.op) << ':' << c.bound);
         check(c);
+    }
+}
+// The pixel-shader form has no compute program to run it, so the definition is emitted into a compute
+// module of one wave. A lane with no source keeps its own word and reports that it has none.
+TEST(IrDppSourceExecution, FragmentRowShiftReportsLanesWithoutASource) {
+    constexpr uint32_t kLanes = 64;
+    const auto word = [](uint32_t lane) { return 0x40000000u + lane * 0x10001u; };
+    const auto active = [](uint32_t lane) { return lane % 5 != 2; };
+    for (uint32_t shift : {1u, 2u, 4u, 8u, 15u}) {
+        SpirvCompute b;
+        b.begin(4, nullptr, kLanes, 1, 1, kLanes, 0, true, true);
+        const uint32_t lane_id = b.linear_localid;
+        const uint32_t source =
+            b.ibin(Op_IAdd, b.uconst(0x40000000u), b.ibin(Op_IMul, lane_id, b.uconst(0x10001u)));
+        const uint32_t exec =
+            b.ucmp(Op_INotEqual, b.ibin(Op_UMod, lane_id, b.uconst(5)), b.uconst(2));
+        const auto got = ir::emit_dpp_fragment_row_shr_source(b, source, exec, shift);
+        b.store_output_word(got.word, 2, 0, b.btrue());
+        b.store_output_word(b.sel(got.in_bounds, b.uconst(1), b.uconst(0)), 2, 1, b.btrue());
+        bpermute_oracle::Interpreter vm(b.finish());
+        vm.native_subgroup_width = kLanes;
+        const auto out =
+            vm.run_buffers(kLanes, {{1, std::vector<uint32_t>(std::size_t(2) * kLanes)}}, 1);
+        ASSERT_TRUE(vm.error.empty()) << vm.error;
+        for (uint32_t lane = 0; lane < kLanes; ++lane) {
+            const bool sourced = lane % 16 >= shift && active(lane - shift);
+            EXPECT_EQ(out[std::size_t(2) * lane], word(sourced ? lane - shift : lane))
+                << "shift " << shift << " lane " << lane;
+            EXPECT_EQ(out[std::size_t(2) * lane + 1], uint32_t(sourced))
+                << "shift " << shift << " lane " << lane;
+        }
     }
 }
 TEST(IrDppSourceExecution, FetchInactiveOneAndRowConversionRemainRefused) {

@@ -159,6 +159,13 @@ TEST(IrScalarInteger64ValuesExecution, HandWorkedIsaCasesAreIndependentOfEval) {
           Row{F::SOP2, 0x29, {0xffffffff, 0xffffffff, 0x7f0000, 0, false}, ~uint64_t(0)},
           Row{F::SOP1, 0x10, {0xffffffff, 0xffffffff, 0, 0, false}, 64},
           Row{F::SOP1, 0x10, {0x80000000, 1, 0, 0, false}, 2},
+          Row{F::SOP1,
+              0x15,
+              {0, 0xffffffff, 0, 0, false},
+              0xffffffff},   // the high word is not read
+          Row{F::SOP1, 0x15, {1, 0, 0, 0, false}, 31},
+          Row{F::SOP1, 0x15, {0x0000cccc, 0, 0, 0, false}, 16},
+          Row{F::SOP1, 0x15, {0xffff3333, 0, 0, 0, false}, 0},
           Row{F::SOP1, 0x16, {0, 0, 0, 0, false}, 0xffffffff},
           Row{F::SOP1, 0x16, {1, 0, 0, 0, false}, 63},
           Row{F::SOP1, 0x16, {0x80000000, 0, 0, 0, false}, 32},
@@ -183,7 +190,7 @@ TEST(IrScalarInteger64ValuesExecution, HandWorkedIsaCasesAreIndependentOfEval) {
     }
 }
 TEST(IrScalarInteger64ValuesExecution, EffectsDomainDoesNotInventScalarOrMaskOperations) {
-    ASSERT_EQ(scalar_integer64_value_defs().size(), 7u);
+    ASSERT_EQ(scalar_integer64_value_defs().size(), 8u);
     std::set<std::pair<Rdna2Format, uint32_t>> seen;
     for (const auto& def : scalar_integer64_value_defs()) {
         const auto& e = rdna2_instruction_effects(def.fmt, def.opcode);
@@ -195,7 +202,6 @@ TEST(IrScalarInteger64ValuesExecution, EffectsDomainDoesNotInventScalarOrMaskOpe
         EXPECT_LE(e.sdst_dwords, 2);
         EXPECT_EQ(find_scalar_integer64_value_op(def.fmt, def.opcode), &def);
     }
-    EXPECT_EQ(find_scalar_integer64_value_op(Rdna2Format::SOP1, 0x15), nullptr);
     EXPECT_EQ(find_scalar_integer64_value_op(Rdna2Format::SOP1, 0x17), nullptr);
     EXPECT_EQ(find_scalar_integer64_value_op(Rdna2Format::SOP2, 0x24), nullptr);
 }
@@ -358,7 +364,7 @@ TEST(IrScalarInteger64ValuesExecution, ExportsAllNumericReadbackAndAliasForms) {
                     }
                     ++count;
                 }
-    EXPECT_EQ(count, 228u);
-    EXPECT_EQ(executed, 222u);
+    EXPECT_EQ(count, 252u);
+    EXPECT_EQ(executed, 246u);
     EXPECT_EQ(strict_zero_boundary, 6u);
 }

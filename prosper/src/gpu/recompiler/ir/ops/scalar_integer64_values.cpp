@@ -24,15 +24,23 @@ Scalar64Values bfe(Builder& ir, const In& x) {
 Scalar64Values popcount(Builder& ir, const In& x) {
     return {ir.iadd(ir.bit_count(x.s0lo()), ir.bit_count(x.s0hi())), {}};
 }
+// Bit 0 may be set because it cannot change where a nonzero word's highest bit is.
+Value leading_zeros(Builder& ir, Value word) {
+    return ir.isub(ir.c32(31), ir.find_umsb_u32(ir.or_(word, ir.c32(1))));
+}
+// S_FLBIT_I32_B32: one word, kept beside the pair that shares its arithmetic.
+Scalar64Values flbit_word(Builder& ir, const In& x) {
+    const Value word = x.s0lo(), none = ir.c32(0xffffffffu);
+    const Value count = leading_zeros(ir, word);
+    return {ir.select(ir.ine(word, ir.c32(0)), count, none), {}};
+}
 Scalar64Values flbit(Builder& ir, const In& x) {
-    auto leading_zeros = [&](Value word) {
-        return ir.isub(ir.c32(31), ir.find_umsb_u32(ir.or_(word, ir.c32(1))));
-    };
     // The caller retains the old prelude's zero and none constants at their original positions.
-    return {ir.select(ir.ine(x.s0hi(), ir.c32(0)), leading_zeros(x.s0hi()),
-                      ir.select(ir.ine(x.s0lo(), ir.c32(0)),
-                                ir.iadd(ir.c32(32), leading_zeros(x.s0lo())), ir.c32(0xffffffffu))),
-            {}};
+    return {
+        ir.select(ir.ine(x.s0hi(), ir.c32(0)), leading_zeros(ir, x.s0hi()),
+                  ir.select(ir.ine(x.s0lo(), ir.c32(0)),
+                            ir.iadd(ir.c32(32), leading_zeros(ir, x.s0lo())), ir.c32(0xffffffffu))),
+        {}};
 }
 Scalar64Values equal(Builder& ir, const In& x) {
     return {ir.booland_(ir.ieq(x.s0lo(), x.s1lo()), ir.ieq(x.s0hi(), x.s1hi())), {}};
@@ -63,6 +71,7 @@ Scalar64Values bitreplicate(Builder& ir, const In& x) {
 constexpr ScalarInteger64Def kDefs[] = {
     {F::SOP2, kSop2OpcodeBfeU64, bfe},
     {F::SOP1, kSop1OpcodeBcnt1I32B64, popcount},
+    {F::SOP1, 0x15, flbit_word},
     {F::SOP1, 0x16, flbit},
     {F::SOPC, 0x12, equal},
     {F::SOPC, 0x13, different},

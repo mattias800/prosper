@@ -36,7 +36,6 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <functional>
 
@@ -72,42 +71,7 @@ void Vop3CaseRoutes::lower() {
 }
 
 void Vop3CaseRoutes::cube_and_integer() {
-    if (in.opcode == 0x145 || in.opcode == 0x146) {
-        // Cubemap coordinate ops (#273 — DOLL's title post PSes' reflection-probe math):
-        // v_cubeid_f32 (0x144) face id, v_cubesc_f32 (0x145) S numerator, v_cubetc_f32
-        // (0x146) T numerator, v_cubema_f32 (0x147) 2*major-axis. Src order (x, y, z);
-        // face-major selection per the AMD ISA / GL cubemap convention:
-        //   |z|>=|x| && |z|>=|y| : id = z<0?5:4  sc = z<0?-x:x  tc = -y      ma = 2z
-        //   else |y|>=|x|        : id = y<0?3:2  sc = x         tc = z<0.. = y<0?-z...
-        //   (see per-op emission below)
-        // VERIFIED(round-trip llvm-mc gfx1030: 0xd544-0xd547). Execution-tested (kernel in
-        // test_rdna2_to_spirv) against the GL major-axis table. CONFIDENCE: MED.
-        uint32_t x = fv(0), y = fv(1), z = fv(2);
-        uint32_t ax = b.fext1(Glsl_FAbs, x), ay = b.fext1(Glsl_FAbs, y), az = b.fext1(Glsl_FAbs, z);
-        uint32_t zmaj = b.land(b.fcmp(Op_FOrdGreaterThanEqual, az, ax),
-                               b.fcmp(Op_FOrdGreaterThanEqual, az, ay));
-        uint32_t ymaj = b.fcmp(Op_FOrdGreaterThanEqual, ay, ax);      // (only used when !zmaj)
-        uint32_t zneg = b.fcmp(Op_FOrdLessThan, z, b.uconst(0));
-        uint32_t yneg = b.fcmp(Op_FOrdLessThan, y, b.uconst(0));
-        uint32_t xneg = b.fcmp(Op_FOrdLessThan, x, b.uconst(0));
-        auto fneg = [&](uint32_t v) { return b.fbin(Op_FSub, b.uconst(0), v); };
-        uint32_t r2;
-        switch (in.opcode) {
-            case 0x145: {   // sc: z-major: z<0 ? -x : x; y-major: x; x-major: x<0 ? z : -z
-                uint32_t scz = b.sel(zneg, fneg(x), x);
-                uint32_t scx = b.sel(xneg, z, fneg(z));
-                r2 = b.sel(zmaj, scz, b.sel(ymaj, x, scx));
-                break;
-            }
-            case 0x146: {   // tc: z-major: -y; y-major: y<0 ? -z : z; x-major: -y
-                uint32_t tcy = b.sel(yneg, fneg(z), z);
-                r2 = b.sel(zmaj, fneg(y), b.sel(ymaj, tcy, fneg(y)));
-                break;
-            }
-            default: std::abort();   // Guard above owns only SC and TC.
-        }
-        vreg[in.dst.value] = fresult(r2);
-    } else if (ir::lower_vop3_mad24(b, rs, in, ok, allow_wave)) {
+    if (ir::lower_vop3_mad24(b, rs, in, ok, allow_wave)) {
     } else if (ir::lower_vop3_sad(b, rs, in, ok, allow_wave)) {
     } else if (ir::lower_vop3_div_fixup(b, rs, in, ok, allow_wave, fv, fresult)) {
     } else if (ir::lower_vop3_bitfield(b, rs, in, ok, allow_wave)) {

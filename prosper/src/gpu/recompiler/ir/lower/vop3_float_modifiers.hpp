@@ -3,6 +3,7 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/ir/lower/float_output_modifiers.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 #include <cstdint>
 namespace prosper::gpu::ir {
 template <class Read>
@@ -18,8 +19,7 @@ struct Vop3FloatModifiers {
     // float-domain; assemblers don't set them on int ops).
     uint32_t fv(int k) const {
         uint32_t bits = val(in.src[k]);
-        if (in.src_abs[k]) bits = b.fext1(Glsl_FAbs, bits);
-        if (in.src_neg[k]) bits = b.fneg(bits);
+        bits = emit_f32_source(b, bits, in.src_abs[k], in.src_neg[k]);
         return bits;
     }
     // Output modifiers on a FLOAT result: OMOD scale (×2/×4/×0.5) then CLAMP saturate to [0,1]

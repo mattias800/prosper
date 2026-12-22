@@ -5,6 +5,7 @@
 #include "gpu/recompiler/ir/lower/vop3_binary_float_lowering.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 
 #include <array>
 #include <cstdint>
@@ -39,7 +40,7 @@ std::optional<bool> Vop3pPackedValuesLowering::lower() {
             }
             const bool negate =
                 high_result ? ((in.vop3p_neg_hi >> source) & 1u) != 0 : in.src_neg[source];
-            return negate ? b.fneg(v) : v;
+            return emit_f32_source(b, v, false, negate);
         };
         auto operation = [&](bool high) {
             uint32_t r;

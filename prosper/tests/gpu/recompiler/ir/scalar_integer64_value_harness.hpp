@@ -33,6 +33,10 @@ inline uint64_t scalar64_reference(const gpu::ir::ScalarInteger64Def& def, const
             if ((a >> (bit + offset)) & 1) out |= uint64_t(1) << bit;
     } else if (def.opcode == gpu::kSop1OpcodeBcnt1I32B64) {
         for (uint32_t bit = 0; bit < 64; ++bit) out += (a >> bit) & 1;
+    } else if (def.opcode == 0x15) {
+        out = 0xffffffffu;
+        for (uint32_t bit = 0; bit < 32; ++bit)
+            if ((x.lo >> bit) & 1) out = 31 - bit;
     } else if (def.opcode == 0x16) {
         out = 0xffffffffu;
         for (uint32_t bit = 0; bit < 64; ++bit)

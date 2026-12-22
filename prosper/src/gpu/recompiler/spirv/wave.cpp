@@ -2,7 +2,6 @@
 // gpu/recompiler/rdna2_to_spirv_internal.hpp. outline_methods.py checked each body byte for byte.
 
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
-#include <array>
 #include <cstdint>
 
 namespace prosper::gpu {
@@ -208,25 +207,6 @@ uint32_t SpirvCompute::subgroup_id() {
         uint32_t subgroup = id();
         put(code, Op_Load, {t_u32, subgroup, v_subgroupid});
         return subgroup;
-    }
-
-uint32_t SpirvCompute::numeric_mbcnt(uint32_t source_bits, uint32_t acc_bits, bool lo) {
-        // AMD RDNA2 ISA 70648, 12.12, ops 869/870: ThreadMask is a physical bit-position
-        // prefix. Explicit source bits remain set even if their lanes are inactive or helpers.
-        const uint32_t lane = ibin(Op_BitwiseAnd, guest_lane_id(), uconst(wave_size - 1));
-        const uint32_t high = ucmp(Op_UGreaterThanEqual, lane, uconst(32));
-        const uint32_t width = lo
-            ? sel(high, uconst(32), lane)
-            : sel(high, ibin(Op_ISub, lane, uconst(32)), uconst(0));
-        // Both OpSelect operands are evaluated. Mask the shift itself, not just its result, so
-        // LO at lanes 32..63 never emits an undefined shift by 32.
-        const uint32_t partial = ibin(Op_ISub,
-            ibin(Op_ShiftLeftLogical, uconst(1),
-                 ibin(Op_BitwiseAnd, width, uconst(31))), uconst(1));
-        const uint32_t prefix = sel(ucmp(Op_IEqual, width, uconst(32)),
-                                    uconst(UINT32_MAX), partial);
-        const uint32_t count = iun(Op_BitCount, ibin(Op_BitwiseAnd, source_bits, prefix));
-        return ibin(Op_IAdd, acc_bits, count);
     }
 
 uint32_t SpirvCompute::fragment_mbcnt(uint32_t mask_bit, uint32_t acc_bits, bool lo) {
@@ -664,33 +644,6 @@ uint32_t SpirvCompute::guest_lane_id() {
         const uint32_t result = id();
         put(code, kOpGroupNonUniformQuadBroadcast,
             {type, result, uconst(Scope_Subgroup), value, uconst(lane)});
-        return result;
-    }
-
-    uint32_t SpirvCompute::dpp_quad(uint32_t x_bits, uint32_t ctrl, uint32_t active) {
-        // One broadcast per distinct selector; most guest tables name a single lane.
-        std::array<uint32_t, 4> selected{};
-        const auto read = [&](uint32_t lane) {
-            uint32_t& word = selected[lane];
-            if (!word) {
-                word = fragment_quad_broadcast(t_u32, x_bits, lane);
-                if (active)
-                    word = sel(fragment_quad_broadcast(t_bool, active, lane), word, uconst(0));
-            }
-            return word;
-        };
-        uint32_t result = read(ctrl & 3u);
-        if (ctrl == (ctrl & 3u) * 0x55u) return result;
-        // Vulkan's quad order is this invocation's own (x & 1) + 2 * (y & 1), as the guest's is.
-        const auto parity = [&](uint32_t component) {
-            const uint32_t pixel = id();
-            put(code, Op_ConvertFToU, {t_u32, pixel, bcf(fragcoord_component(component))});
-            return ibin(Op_BitwiseAnd, pixel, uconst(1));
-        };
-        const uint32_t x = parity(0), y = parity(1);
-        const uint32_t lane = ibin(Op_BitwiseOr, x, ibin(Op_ShiftLeftLogical, y, uconst(1)));
-        for (uint32_t k = 1; k < 4; ++k)
-            result = sel(ucmp(Op_IEqual, lane, uconst(k)), read((ctrl >> (2u * k)) & 3u), result);
         return result;
     }
 

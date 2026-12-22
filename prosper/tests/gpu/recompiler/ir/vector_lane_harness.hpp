@@ -140,6 +140,17 @@ inline LaneProgram lane_program(const std::vector<uint32_t>& op_words, uint32_t 
     return {std::move(code), std::move(table), std::move(config)};
 }
 
+// The arrays lane_program loads, in its order.
+inline std::vector<uint32_t> lane_buffer(const LaneInputs& in) {
+    std::vector<uint32_t> buffer;
+    for (const auto* array : {&in.s0, &in.s1, &in.old_d})
+        buffer.insert(buffer.end(), array->begin(), array->end());
+    for (bool active : in.active) buffer.push_back(active ? 1u : 0u);
+    buffer.insert(buffer.end(), in.s2.begin(), in.s2.end());
+    buffer.insert(buffer.end(), in.s3.begin(), in.s3.end());
+    return buffer;
+}
+
 inline LaneRun
 run_vector_op_per_lane(const std::vector<uint32_t>& op_words, const LaneInputs& in,
                        uint32_t wave = 64, bool half_rte_preserve_denorm = false,
@@ -156,11 +167,7 @@ run_vector_op_per_lane(const std::vector<uint32_t>& op_words, const LaneInputs& 
     const auto module = recompile_compute(code.data(), code.size(), &program.table, program.config,
                                           {RecompileDiagnosticStage::Compute, address});
     if (module.empty()) return {{}, "refused: " + last_terminal_reject_reason(address)};
-    std::vector<uint32_t> buffer;
-    for (const auto* array : {&in.s0, &in.s1, &in.old_d}) buffer.insert(buffer.end(), array->begin(), array->end());
-    for (bool active : in.active) buffer.push_back(active ? 1u : 0u);
-    buffer.insert(buffer.end(), in.s2.begin(), in.s2.end());
-    buffer.insert(buffer.end(), in.s3.begin(), in.s3.end());
+    const auto buffer = lane_buffer(in);
     bpermute_oracle::Interpreter vm(module);
     vm.half_rte_preserve_denorm = half_rte_preserve_denorm;
     auto out = vm.run_buffers(lanes, {{3, buffer}}, 3);

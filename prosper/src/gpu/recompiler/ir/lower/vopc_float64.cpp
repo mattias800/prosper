@@ -7,6 +7,7 @@
 #include "gpu/recompiler/ir/lower/launch_float_mode.hpp"
 #include "gpu/recompiler/ir/lower/vopc_lowering_internal.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 
 #include <bit>
 #include <cstdint>
@@ -80,8 +81,7 @@ VopcLowering::Integer64Halves VopcLowering::float64_source(int k, uint32_t raw) 
         return h;
     }
     // ABS then NEG, on the sign bit of the high word (hardware order, as for F32).
-    if (in.src_abs[k]) h.hi = b.ibin(Op_BitwiseAnd, h.hi, b.uconst(0x7fffffffu));
-    if (in.src_neg[k]) h.hi = b.ibin(Op_BitwiseXor, h.hi, b.uconst(0x80000000u));
+    h.hi = emit_f32_source(b, h.hi, in.src_abs[k], in.src_neg[k]);
     if (float64_flush_inputs) {
         // A zero exponent field is a zero or a subnormal; both become the signed zero.
         const uint32_t exponent = b.ibin(Op_BitwiseAnd, h.hi, b.uconst(0x7ff00000u));

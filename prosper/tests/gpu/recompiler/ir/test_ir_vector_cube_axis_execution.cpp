@@ -99,7 +99,7 @@ TEST(IrVectorCubeAxisExecution, EveryDefinitionMatchesDistinctLanesInBothWaves) 
     }
 }
 TEST(IrVectorCubeAxisExecution, HarnessSeesOperandSensitivityAndInactiveDestinations) {
-    for (auto op : {0x144u, 0x147u}) {
+    for (auto op : {0x144u, 0x145u, 0x146u, 0x147u}) {
         auto in = inputs(131);
         const auto first = run_vector_op_per_lane(words(op), in);
         ASSERT_TRUE(first.error.empty()) << first.error;
@@ -117,7 +117,8 @@ TEST(IrVectorCubeAxisExecution, HarnessSeesOperandSensitivityAndInactiveDestinat
         if (op == 0x144)
             std::swap(in.s0, in.s2);
         else
-            for (auto& value : in.s0) value ^= 0x80000000u;
+            for (auto* words : {&in.s0, &in.s1, &in.s2})
+                for (auto& value : *words) value ^= 0x80000000u;
         const auto swapped = run_vector_op_per_lane(words(op), in);
         ASSERT_TRUE(swapped.error.empty()) << swapped.error;
         EXPECT_NE(first.d, swapped.d);
@@ -150,6 +151,7 @@ TEST(IrVectorCubeAxisExecution, HandWorkedFacesTiesAndSignedMajorAxes) {
                        {0x7f800000, 0x7f800000, 0xff800000, 0x40a00000, 0xff800000}};
     for (const auto& def : vector_cube_axis_defs())
         for (const auto& x : cases) {
+            if (def.opcode != 0x144 && def.opcode != 0x147) continue;   // see the next test
             const uint32_t want = def.opcode == 0x144 ? x.id : x.ma;
             EXPECT_EQ(eval_ternary_integer_op(def, {x.x, x.y, x.z}), Known(want));
             auto in = inputs(19);
@@ -163,6 +165,47 @@ TEST(IrVectorCubeAxisExecution, HandWorkedFacesTiesAndSignedMajorAxes) {
                     ASSERT_EQ(run.d[lane], in.active[lane] ? want : in.old_d[lane]);
             }
         }
+}
+TEST(IrVectorCubeAxisExecution, HandWorkedCoordinatesNegateBySignBit) {
+    // AMD 70648, V_CUBESC_F32 and V_CUBETC_F32: "D.f = -S0.f" and so on, a floating-point negation,
+    // so -(+0) is -0 (#5281). Two rows per negated coordinate: a zero and a one.
+    struct X {
+        uint32_t op, x, y, z, want;
+    };
+    const X cases[] = {
+        {0x145, 0, 0x3f800000, 0xc0000000, 0x80000000},   // Z major, z < 0: -x
+        {0x145, 0x3f800000, 0x3f800000, 0xc0000000, 0xbf800000},   //
+        {0x145, 0x40000000, 0x3f800000, 0, 0x80000000},   // X major, x >= 0: -z
+        {0x145, 0x40000000, 0x3f800000, 0x3f800000, 0xbf800000},   //
+        {0x146, 0x3f800000, 0, 0x40000000, 0x80000000},   // Z major: -y
+        {0x146, 0x3f800000, 0x3f800000, 0x40000000, 0xbf800000},   //
+        {0x146, 0x3f800000, 0xc0000000, 0, 0x80000000},   // Y major, y < 0: -z
+        {0x146, 0x3f800000, 0xc0000000, 0x3f800000, 0xbf800000},   //
+        {0x146, 0x40000000, 0, 0x3f800000, 0x80000000},   // X major: -y
+        {0x146, 0x40000000, 0x3f800000, 0x3f800000, 0xbf800000},   //
+        {0x145, 0x80000000, 0x3f800000, 0xc0000000, 0},   // -(-0) is +0
+        {0x145, 0, 0x40000000, 0x3f800000, 0},   // Y major: x, not negated
+        // The faces that keep the coordinate's sign.
+        {0x145, 0x3f800000, 0x40000000, 0x40400000, 0x3f800000},   // Z major, z >= 0: x
+        {0x145, 0xc0400000, 0x3f800000, 0x40000000, 0x40000000},   // X major, x < 0: z
+        {0x146, 0x3f800000, 0x40400000, 0x40000000, 0x40000000},   // Y major, y >= 0: z
+    };
+    for (const auto& x : cases) {
+        const auto* def = find_vector_cube_axis_op(Rdna2Format::VOP3, x.op);
+        ASSERT_NE(def, nullptr);
+        EXPECT_EQ(eval_ternary_integer_op(*def, {x.x, x.y, x.z}), Known(x.want));
+        auto in = inputs(19);
+        std::fill(in.s0.begin(), in.s0.end(), x.x);
+        std::fill(in.s1.begin(), in.s1.end(), x.y);
+        std::fill(in.s2.begin(), in.s2.end(), x.z);
+        for (uint32_t wave : {64u, 32u}) {
+            const auto run = run_vector_op_per_lane(words(x.op), in, wave);
+            ASSERT_TRUE(run.error.empty()) << run.error;
+            for (size_t lane = 0; lane < in.lanes(); ++lane)
+                ASSERT_EQ(run.d[lane], in.active[lane] ? x.want : in.old_d[lane])
+                    << std::hex << x.op << " " << x.x << " " << x.y << " " << x.z;
+        }
+    }
 }
 TEST(IrVectorCubeAxisExecution, InlineAndLiteralFormsKeepAllThreeSources) {
     for (const auto& def : vector_cube_axis_defs())
@@ -276,8 +319,8 @@ TEST(IrVectorCubeAxisExecution, EffectsAndUnknownsKeepTheExistingDomain) {
     EXPECT_TRUE(used.contains(Opcode::F32Abs));
     EXPECT_TRUE(used.contains(Opcode::F32Lt));
     EXPECT_TRUE(used.contains(Opcode::F32Ge));
-    EXPECT_EQ(find_vector_cube_axis_op(Rdna2Format::VOP3, 0x145), nullptr);
-    EXPECT_EQ(find_vector_cube_axis_op(Rdna2Format::VOP3, 0x146), nullptr);
+    EXPECT_EQ(find_vector_cube_axis_op(Rdna2Format::VOP3, 0x143), nullptr);
+    EXPECT_EQ(find_vector_cube_axis_op(Rdna2Format::VOP3, 0x148), nullptr);
     EXPECT_EQ(find_vector_cube_axis_op(Rdna2Format::VOP2, 0x144), nullptr);
 }
 TEST(IrVectorCubeAxisExecution, ExportsEveryEncodingInBothWavesForCorpusComparison) {
@@ -322,5 +365,5 @@ TEST(IrVectorCubeAxisExecution, ExportsEveryEncodingInBothWavesForCorpusComparis
                 EXPECT_TRUE(replay.incomplete.empty()) << replay.incomplete;
                 ++count;
             }
-    EXPECT_EQ(count, 40u);
+    EXPECT_EQ(count, 80u);
 }

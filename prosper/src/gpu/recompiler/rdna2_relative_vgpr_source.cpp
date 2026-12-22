@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_relative_index_values.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
+#include "gpu/recompiler/ir/ops/vector_relative.hpp"
 #include <cstdint>
 #include <optional>
 #include <set>
@@ -132,13 +133,13 @@ bool lower_allocated_movrels(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
     }
     const auto zero = rs.vreg.find(0);
     const uint32_t fallback = zero != rs.vreg.end() && zero->second ? zero->second : b.uconst(0);
-    uint32_t selected = b.uconst(0);
+    std::vector<ir::RelativeWord> words;
     const uint32_t base = static_cast<uint32_t>(in.src[0].value);
     for (const auto& [reg, value] : rs.vreg) {
         if (!value || reg < static_cast<int>(base) || reg >= static_cast<int>(limit)) continue;
-        selected =
-            b.sel(b.ucmp(Op_IEqual, m0->second, b.uconst(uint32_t(reg) - base)), value, selected);
+        words.push_back({uint32_t(reg) - base, value});
     }
+    const uint32_t selected = ir::emit_movrels_b32(b, m0->second, words);
     result = base >= limit ? fallback
                            : b.sel(b.ucmp(Op_ULessThan, m0->second, b.uconst(limit - base)),
                                    selected, fallback);

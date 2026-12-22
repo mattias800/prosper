@@ -451,9 +451,9 @@ ratchet (`CLAUDE.md` § *Architecture and performance ratchets*) counts `PPSA###
 and caps `gta5/`'s size, so a lowering one title needs either generalises into the translator or
 lands in `gta5/` with its measurement — and shrinking `gta5/` by generalising is the direction.
 Compile cost is a frame-time cost: the recompiler's output must be cacheable by program bytes so
-that, after warm-up, nothing here runs on the submit thread (P3). `rdna2_emit_alu.cpp` is past the
-5,000-line cap; grow a new file, not it. The CFG dispatcher (`emit_cfg_state_machine`) is
-`dispatcher/`, with its own map.
+that, after warm-up, nothing here runs on the submit thread (P3). `rdna2_emit_alu.cpp` only
+dispatches to the lowerings in `ir/lower/`; keep it that way. The CFG dispatcher
+(`emit_cfg_state_machine`) is `dispatcher/`, with its own map.
 
 ## `SignedZeroInfNanPreserve`: a correctness contract, and a device gate
 
