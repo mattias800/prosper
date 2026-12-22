@@ -242,22 +242,8 @@ bool emit_cfg_state_machine(
     const uint32_t vote_to_vcc_var = b.function_var(b.t_bool, e.ptr_bool);
     const uint32_t vote_taken_var = b.function_var(b.t_u32, e.ptr_u32);
     const uint32_t vote_next_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t mbcnt_pending_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t mbcnt_mask_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t mbcnt_low_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t mbcnt_write_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t mbcnt_event_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t mbcnt_acc_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t mbcnt_dst_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t mbcnt_sum_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t append_pending_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t append_active_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t append_event_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t append_consume_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t append_gds_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t append_idx_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t append_dst_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t append_count_var = b.function_var(b.t_u32, e.ptr_u32);
+    phases.mbcnt.declare(e);
+    phases.append.declare(e);
     phases.lds_store.declare(e);
     phases.lds_fminmax.declare(e);
     phases.swizzle.declare(e);
@@ -272,57 +258,11 @@ bool emit_cfg_state_machine(
     phases.dpp_row_ror8.declare(e);
     quad_or.begin(b, e.ptr_bool, e.ptr_u32);
     packet_raw_masks.begin(b, scratch.raw_mask_result_base);
-    const bool has_portable_mask_ffbh = !services.portable_mask_ffbh_event_for_pc.empty();
-    const uint32_t mask_ffbh_pending_var =
-        has_portable_mask_ffbh ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t mask_ffbh_mask_var =
-        has_portable_mask_ffbh ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t mask_ffbh_write_var =
-        has_portable_mask_ffbh ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t mask_ffbh_event_var =
-        has_portable_mask_ffbh ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t mask_ffbh_half_var =
-        has_portable_mask_ffbh ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t mask_ffbh_dst_var =
-        has_portable_mask_ffbh ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const bool has_portable_mask_reduction = !services.portable_mask_reduction_event_for_pc.empty();
-    const uint32_t mask_reduction_pending_var =
-        has_portable_mask_reduction ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t mask_reduction_mask_var =
-        has_portable_mask_reduction ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t mask_reduction_event_var =
-        has_portable_mask_reduction ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t mask_reduction_count_var =
-        has_portable_mask_reduction ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t mask_reduction_dst_var =
-        has_portable_mask_reduction ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const bool has_packet_wqm = !services.packet_wqm_event_for_pc.empty();
-    const uint32_t packet_wqm_pending_var =
-        has_packet_wqm ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t packet_wqm_source_var =
-        has_packet_wqm ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t packet_wqm_event_var = has_packet_wqm ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t packet_wqm_dst_var = has_packet_wqm ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const bool has_portable_readlane = !services.portable_readlane_event_for_pc.empty();
-    const uint32_t readlane_pending_var =
-        has_portable_readlane ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t readlane_source_var =
-        has_portable_readlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t readlane_selector_var =
-        has_portable_readlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t readlane_dst_var =
-        has_portable_readlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const bool has_portable_readfirstlane = !services.portable_readfirstlane_event_for_pc.empty();
-    const uint32_t first_pending_var =
-        has_portable_readfirstlane ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t first_exec_var =
-        has_portable_readfirstlane ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t first_source_var =
-        has_portable_readfirstlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t first_event_var =
-        has_portable_readfirstlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t first_dst_var =
-        has_portable_readfirstlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    phases.mask_ffbh.declare(e);
+    phases.mask_reduction.declare(e);
+    phases.packet_wqm.declare(e);
+    phases.readlane.declare(e);
+    phases.readfirstlane.declare(e);
 
     const uint32_t zero = e.zero = b.uconst(0);
     const uint32_t no = e.no = b.bfalse();
@@ -338,26 +278,11 @@ bool emit_cfg_state_machine(
     phases.dpp_row_shr.initialize(e);
     quad_or.reset(b);
     phases.dpp_row_ror8.initialize(e);
-    if (has_portable_mask_ffbh) {
-        b.store_function(mask_ffbh_event_var, zero);
-        b.store_function(mask_ffbh_half_var, zero);
-        b.store_function(mask_ffbh_dst_var, zero);
-    }
-    if (has_portable_mask_reduction) {
-        b.store_function(mask_reduction_count_var, no);
-        b.store_function(mask_reduction_dst_var, zero);
-    }
-    if (has_packet_wqm)
-        b.store_function(packet_wqm_dst_var, zero);
-    if (has_portable_readlane) {
-        b.store_function(readlane_source_var, zero);
-        b.store_function(readlane_selector_var, zero);
-        b.store_function(readlane_dst_var, zero);
-    }
-    if (has_portable_readfirstlane) {
-        b.store_function(first_source_var, zero);
-        b.store_function(first_dst_var, zero);
-    }
+    phases.mask_ffbh.initialize(e);
+    phases.mask_reduction.initialize(e);
+    phases.packet_wqm.initialize(e);
+    phases.readlane.initialize(e);
+    phases.readfirstlane.initialize(e);
 
     const uint32_t loop_header = b.id(), switch_header = b.id(), switch_merge = b.id();
     const uint32_t loop_continue = b.id(), loop_merge = b.id(), fallback = b.id();
@@ -384,20 +309,8 @@ bool emit_cfg_state_machine(
         b.store_function(vote_to_vcc_var, no);
         b.store_function(vote_taken_var, zero);
         b.store_function(vote_next_var, zero);
-        b.store_function(mbcnt_pending_var, no);
-        b.store_function(mbcnt_mask_var, no);
-        b.store_function(mbcnt_low_var, no);
-        b.store_function(mbcnt_write_var, no);
-        b.store_function(mbcnt_event_var, zero);
-        b.store_function(mbcnt_acc_var, zero);
-        b.store_function(mbcnt_dst_var, zero);
-        b.store_function(append_pending_var, no);
-        b.store_function(append_active_var, no);
-        b.store_function(append_event_var, zero);
-        b.store_function(append_consume_var, no);
-        b.store_function(append_gds_var, no);
-        b.store_function(append_idx_var, zero);
-        b.store_function(append_dst_var, zero);
+        phases.mbcnt.reset(e);
+        phases.append.reset(e);
     }
     phases.lds_fminmax.reset(e);
     phases.lds_store.reset(e);
@@ -412,29 +325,11 @@ bool emit_cfg_state_machine(
     quad_or.reset(b);
     phases.dpp_row_ror8.reset(e);
     packet_raw_masks.reset(b);
-    if (has_portable_mask_ffbh) {
-        b.store_function(mask_ffbh_pending_var, no);
-        b.store_function(mask_ffbh_mask_var, no);
-        b.store_function(mask_ffbh_write_var, no);
-        b.store_function(mask_ffbh_event_var, zero);
-    }
-    if (has_portable_mask_reduction) {
-        b.store_function(mask_reduction_pending_var, no);
-        b.store_function(mask_reduction_mask_var, no);
-        b.store_function(mask_reduction_event_var, zero);
-    }
-    if (has_packet_wqm) {
-        b.store_function(packet_wqm_pending_var, no);
-        b.store_function(packet_wqm_source_var, no);
-        b.store_function(packet_wqm_event_var, zero);
-    }
-    if (has_portable_readlane)
-        b.store_function(readlane_pending_var, no);
-    if (has_portable_readfirstlane) {
-        b.store_function(first_pending_var, no);
-        b.store_function(first_exec_var, no);
-        b.store_function(first_event_var, zero);
-    }
+    phases.mask_ffbh.reset(e);
+    phases.mask_reduction.reset(e);
+    phases.packet_wqm.reset(e);
+    phases.readlane.reset(e);
+    phases.readfirstlane.reset(e);
     b.emit_loopmerge(loop_merge, loop_continue);
     b.emit_branch(switch_header);
     b.emit_label(switch_header);
@@ -881,253 +776,15 @@ bool emit_cfg_state_machine(
                           mask_ffbh, mask_reduction, packet_wqm, readlane, readfirstlane,
                           mask_compare, exec_saved_mask_compare, saved_mask_pair_compare,
                           vopc_mask_compare, b64_mask_scc_vote));
-        if (packet_wqm) {
-            // Snapshot before any destination invalidation, including EXEC/VCC and SGPR aliases.
-            const auto& source = packet_wqm->src[0];
-            uint32_t bit = 0;
-            if (source.kind == OperandKind::Special && source.value == 126)
-                bit = state.exec;
-            else if (source.kind == OperandKind::Special && source.value == 106)
-                bit = state.vcc;
-            else if (source.kind == OperandKind::InlineInt &&
-                     (source.value == 0 || source.value == -1))
-                bit = source.value ? yes : no;
-            else if (source.kind == OperandKind::SGPR) {
-                const auto mask = state.sreg_bool.find(source.value);
-                if (mask != state.sreg_bool.end() &&
-                    !state.sreg_bool_b32.contains(source.value)) {
-                    bit = mask->second;
-                } else {
-                    const auto low = state.sreg.find(source.value);
-                    const auto high = state.sreg.find(source.value + 1);
-                    if (low != state.sreg.end() && high != state.sreg.end()) {
-                        const uint32_t word = b.sel(
-                            b.ucmp(Op_ULessThan, b.linear_localid, b.uconst(32)),
-                            low->second, high->second);
-                        bit = b.ucmp(Op_INotEqual,
-                            b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, word,
-                                b.ibin(Op_BitwiseAnd, b.linear_localid, b.uconst(31))), b.uconst(1)),
-                            zero);
-                    }
-                }
-            }
-            if (!bit)
-                return dispatcher::reject_cfg(b, packet_wqm->pc,
-                                              "packet-wqm-source-state-unavailable");
-            b.store_function(packet_wqm_pending_var, yes);
-            b.store_function(packet_wqm_source_var, bit);
-            b.store_function(packet_wqm_event_var,
-                             b.uconst(services.packet_wqm_event_for_pc.at(packet_wqm->pc)));
-            const int dst = packet_wqm->dst.value;
-            b.store_function(packet_wqm_dst_var, b.uconst(static_cast<uint32_t>(dst)));
-            packet_raw_masks.stage(b, state, *packet_wqm, true);
-            for (int word : {dst, dst + 1}) {
-                state.sreg.erase(word);
-                state.sreg_input.erase(word);
-                state.sreg_srt.erase(word);
-            }
-            for (int base : {dst - 1, dst, dst + 1}) {
-                state.sreg_bool.erase(base);
-                state.sreg_bool_narrowed.erase(base);
-                state.sreg_bool_b32.erase(base);
-                state.sreg_wave64_mask_half.erase(base);
-                state.sreg_wave64_mask_half_index.erase(base);
-            }
-            // The common phase publishes the result after save_state, before successor dispatch.
-        }
-        if (mask_reduction) {
-            const int source = recognize.wave64_mask_reduction_source(*mask_reduction);
-            const auto saved = state.sreg_bool.find(source);
-            const uint32_t mask = source == 126 ? state.exec :
-                source == 106 ? state.vcc :
-                saved != state.sreg_bool.end() ? saved->second : 0;
-            if (!mask)
-                return dispatcher::reject_cfg(b, mask_reduction->pc, "mask-reduction-source");
-            b.store_function(mask_reduction_pending_var, yes);
-            b.store_function(mask_reduction_mask_var, mask);
-            b.store_function(
-                mask_reduction_event_var,
-                b.uconst(services.portable_mask_reduction_event_for_pc.at(mask_reduction->pc)));
-            b.store_function(mask_reduction_count_var,
-                mask_reduction->opcode == kSop1OpcodeBcnt1I32B64 ? yes : no);
-            b.store_function(mask_reduction_dst_var,
-                b.uconst(static_cast<uint32_t>(mask_reduction->dst.value)));
-            // The common phase supplies scalar DATA after save_state. End every overlapping
-            // mask lifetime now, just as the ordinary scalar lowering does.
-            const int dst = mask_reduction->dst.value;
-            state.sreg.erase(dst);
-            state.sreg_input.erase(dst);
-            state.sreg_srt.erase(dst);
-            for (int base : {dst, dst - 1}) {
-                state.sreg_bool.erase(base);
-                state.sreg_bool_narrowed.erase(base);
-                state.sreg_bool_b32.erase(base);
-                state.sreg_wave64_mask_half.erase(base);
-            }
-            if (dst == 106 || dst == 107) state.vcc = 0;
-        }
-        if (mask_ffbh) {
-            const auto [mask, half] = portable_mask_common_ffbh_source(b, state, *mask_ffbh);
-            const auto event = services.portable_mask_ffbh_event_for_pc.find(mask_ffbh->pc);
-            if (!mask || event == services.portable_mask_ffbh_event_for_pc.end())
-                return dispatcher::reject_cfg(b, mask_ffbh->pc, "mask-ffbh-source");
-            b.store_function(mask_ffbh_pending_var, yes);
-            b.store_function(mask_ffbh_mask_var, mask);
-            b.store_function(mask_ffbh_write_var, state.exec);
-            b.store_function(mask_ffbh_event_var, b.uconst(event->second));
-            b.store_function(mask_ffbh_half_var, b.uconst(half));
-            b.store_function(mask_ffbh_dst_var,
-                b.uconst(static_cast<uint32_t>(mask_ffbh->dst.value)));
-        }
-        if (readfirstlane) {
-            bool source_ok = true;
-            if (refuse_arbitrary_placeholder_operand(b, state, *readfirstlane,
-                                                     readfirstlane->src[0], &source_ok))
-                return false;
-            const auto source = state.vreg.find(readfirstlane->src[0].value);
-            if (source == state.vreg.end() ||
-                state.vgpr_lane_slots.contains(readfirstlane->src[0].value) ||
-                state.vgpr_lane_mask_slots.contains(readfirstlane->src[0].value))
-                return dispatcher::reject_cfg(b, readfirstlane->pc,
-                                              "portable-readfirstlane-source");
-            b.store_function(first_pending_var, yes);
-            b.store_function(first_exec_var, state.exec);
-            b.store_function(first_source_var, source->second);
-            b.store_function(
-                first_event_var,
-                b.uconst(services.portable_readfirstlane_event_for_pc.at(readfirstlane->pc)));
-            b.store_function(first_dst_var,
-                b.uconst(static_cast<uint32_t>(readfirstlane->dst.value)));
-            state.sreg.erase(readfirstlane->dst.value);
-            state.sreg_input.erase(readfirstlane->dst.value);
-            state.sreg_srt.erase(readfirstlane->dst.value);
-            for (int base : {readfirstlane->dst.value, readfirstlane->dst.value - 1}) {
-                if (base != readfirstlane->dst.value && state.sreg_bool_b32.contains(base))
-                    continue;
-                state.sreg_bool.erase(base);
-                state.sreg_bool_narrowed.erase(base);
-                state.sreg_bool_b32.erase(base);
-                state.sreg_wave64_mask_half.erase(base);
-            }
-            if (readfirstlane->dst.value == 106 ||
-                (readfirstlane->dst.value == 107 && b.wave_size == 64))
-                state.vcc = 0;
-        }
-        if (readlane) {
-            if (!services.portable_readlane_event_for_pc.contains(readlane->pc))
-                return dispatcher::reject_cfg(b, readlane->pc, "portable-readlane-event");
-            const auto source = state.vreg.find(readlane->src[0].value);
-            if (source == state.vreg.end())
-                return dispatcher::reject_cfg(b, readlane->pc, "portable-readlane-source");
-            bool selector_ok = true;
-            const uint32_t readlane_selector = operand_bits(
-                b, state, *readlane, readlane->src[1], &selector_ok);
-            if (!selector_ok || !readlane_selector)
-                return dispatcher::reject_cfg(b, readlane->pc, "portable-readlane-selector");
-            b.store_function(readlane_pending_var, yes);
-            b.store_function(readlane_source_var, source->second);
-            b.store_function(readlane_selector_var, readlane_selector);
-            b.store_function(readlane_dst_var,
-                b.uconst(static_cast<uint32_t>(readlane->dst.value)));
-            state.sreg.erase(readlane->dst.value);
-            state.sreg_input.erase(readlane->dst.value);
-            state.sreg_srt.erase(readlane->dst.value);
-        }
-        if (mbcnt) {
-            if (shape.graphics) {
-                log_recompile_diagnostic(b.diagnostic, "graphics-cfg-reject", "terminal",
-                                         "pc=%u reason=mbcnt-cross-lane", mbcnt->pc);
-                return false;
-            }
-            bool operand_ok = true;
-            uint32_t mask = 0;
-            if (b.wave_size == 64 && mbcnt->src[0].kind == OperandKind::SGPR) {
-                // Dispatcher Bool variables preserve values after a scalar overwrite by storing
-                // false, so map membership is not a lifetime proof. Admit a saved SGPR mask only
-                // at the exact consumer where the Wave64 MUST analysis proves its pair root live.
-                const auto proof = facts.wave64.mbcnt_mask_root_for_pc.find(mbcnt->pc);
-                mask = portable_mask_common_mbcnt_source(
-                    b, state, *mbcnt,
-                    proof == facts.wave64.mbcnt_mask_root_for_pc.end() ? -1 : proof->second);
-                if (!mask) return dispatcher::reject_cfg(b, mbcnt->pc, "mbcnt-unproven-saved-mask");
-            } else {
-                mask = mbcnt_source_bit(
-                    b, state, mbcnt->src[0], mbcnt->opcode == 0x366);
-            }
-            const uint32_t acc = operand_bits(b, state, *mbcnt, mbcnt->src[1], &operand_ok);
-            const auto event = services.mbcnt_event_for_pc.find(mbcnt->pc);
-            if (!mask || !operand_ok || event == services.mbcnt_event_for_pc.end()) {
-                if (b.is_fragment_packet())
-                    return dispatcher::reject_cfg(b, mbcnt->pc,
-                                                  !mask ? "packet-mbcnt-mask-state-unavailable"
-                                                  : !operand_ok
-                                                      ? "packet-mbcnt-accumulator-state-unavailable"
-                                                      : "packet-mbcnt-event-unavailable");
-                return false;
-            }
-            if (b.native_subgroup_size) {
-                // The switch selector is scalar within this exact-size subgroup, so every guest
-                // lane reaches the same case.  Execute the wave prefix count here and retain masked-
-                // off lanes exactly as an RDNA VGPR write does, instead of dynamically selecting a
-                // destination across the entire persistent register file in the common phase.
-                const uint32_t result = b.native_compute_mbcnt(
-                    mask, acc, mbcnt->opcode == 0x365 ? yes : no);
-                const int dst = mbcnt->dst.value;
-                const auto old = state.vreg.find(dst);
-                state.vreg[dst] = b.sel(
-                    state.exec, result, old == state.vreg.end() ? zero : old->second);
-                for (auto& vg : state.vgpr_lane_slots)
-                    if (vg.first == dst) for (auto& slot : vg.second) slot.second = zero;
-                for (auto& vg : state.vgpr_lane_mask_slots)
-                    if (vg.first == dst) for (auto& slot : vg.second) slot.second = no;
-            } else {
-                b.store_function(mbcnt_pending_var, yes);
-                b.store_function(mbcnt_mask_var, mask);
-                b.store_function(mbcnt_low_var, mbcnt->opcode == 0x365 ? yes : no);
-                // load_state conservatively marks EXEC narrowed. Writing under the current per-lane EXEC
-                // is equivalent for a known-full mask and preserves inactive VGPR lanes for divergent code.
-                b.store_function(mbcnt_write_var, state.exec);
-                b.store_function(mbcnt_event_var, b.uconst(event->second));
-                b.store_function(mbcnt_acc_var, acc);
-                b.store_function(mbcnt_dst_var, b.uconst(static_cast<uint32_t>(mbcnt->dst.value)));
-            }
-        }
-        if (append) {
-            if (shape.graphics) {
-                log_recompile_diagnostic(b.diagnostic, "graphics-cfg-reject", "terminal",
-                                         "pc=%u reason=gds-cross-lane", append->pc);
-                return false;
-            }
-            const auto m0 = state.sreg.find(124);
-            const auto event = services.append_event_for_pc.find(append->pc);
-            if (m0 == state.sreg.end() || event == services.append_event_for_pc.end()) return false;
-            if (!append->ds_gds) b.declare_lds();
-            const uint32_t idx = ds_append_consume_index(
-                b, m0->second, append->literal, append->ds_gds);
-            if (b.native_subgroup_size) {
-                const uint32_t result = append->ds_gds
-                    ? b.native_gds_append(idx, state.exec, append->opcode == 0x3d)
-                    : b.native_wave_append(
-                          idx, state.exec, append->opcode == 0x3d ? yes : no);
-                const int dst = append->dst.value;
-                const auto old = state.vreg.find(dst);
-                state.vreg[dst] = b.sel(
-                    state.exec, result, old == state.vreg.end() ? zero : old->second);
-                for (auto& vg : state.vgpr_lane_slots)
-                    if (vg.first == dst) for (auto& slot : vg.second) slot.second = zero;
-                for (auto& vg : state.vgpr_lane_mask_slots)
-                    if (vg.first == dst) for (auto& slot : vg.second) slot.second = no;
-            } else {
-                b.store_function(append_pending_var, yes);
-                b.store_function(append_active_var, state.exec);
-                b.store_function(append_event_var, b.uconst(event->second));
-                b.store_function(append_consume_var, append->opcode == 0x3d ? yes : no);
-                b.store_function(append_gds_var, append->ds_gds ? yes : no);
-                b.store_function(append_idx_var, idx);
-                b.store_function(append_dst_var,
-                    b.uconst(static_cast<uint32_t>(append->dst.value)));
-            }
-        }
+        if (packet_wqm && !phases.packet_wqm.publish(e, state, *packet_wqm, packet_raw_masks))
+            return false;
+        if (mask_reduction && !phases.mask_reduction.publish(e, state, *mask_reduction))
+            return false;
+        if (mask_ffbh && !phases.mask_ffbh.publish(e, state, *mask_ffbh)) return false;
+        if (readfirstlane && !phases.readfirstlane.publish(e, state, *readfirstlane)) return false;
+        if (readlane && !phases.readlane.publish(e, state, *readlane)) return false;
+        if (mbcnt && !phases.mbcnt.publish(e, state, *mbcnt)) return false;
+        if (append && !phases.append.publish(e, state, *append)) return false;
         if (synchronized_lds_store && !phases.lds_store.publish(e, state, *synchronized_lds_store))
             return false;
         if (lds_fminmax && !phases.lds_fminmax.publish(e, state, *lds_fminmax)) return false;
@@ -1611,336 +1268,22 @@ bool emit_cfg_state_machine(
 
         if (!phases.dpp_row_ror8.emit_phase(e)) return false;
 
-        // MBCNT common phase. Cases publish an event-tagged mask bit and accumulator, but never emit a
-        // barrier themselves. Every invocation—including ended waves and lanes currently at a different
-        // guest block—therefore executes these two barriers in identical structured control flow. Event
-        // tags keep contributions from different static MBCNT sites isolated if malformed/nonuniform
-        // scalar state ever lets waves reach different sites during the same dispatcher iteration.
-        const uint32_t mbcnt_wave_index =
-            b.ibin(Op_ShiftRightLogical, b.linear_localid, b.uconst(b.wave_size == 32 ? 5u : 6u));
-        const uint32_t mbcnt_lane =
-            b.ibin(Op_BitwiseAnd, b.linear_localid, b.uconst(b.wave_size - 1));
+        const dispatcher::WavePosition at = dispatcher::wave_position(b);
 
-        // Scalar wave services write every replica, independent of EXEC, and invalidate both
-        // physical halves of overlapping saved B64 masks. Keep the shared destination contract here.
-        const auto store_scalar_wave_result = [&](uint32_t pending, uint32_t dst, uint32_t result,
-                                                  const std::set<int>& destinations,
-                                                  const char* missing_destination) {
-            for (int reg : destinations) {
-                const auto destination = e.vars.sgprs.find(reg);
-                if (destination == e.vars.sgprs.end())
-                    return dispatcher::reject_cfg(b, 0, missing_destination);
-                const uint32_t selected =
-                    b.land(pending, b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))));
-                b.store_function(
-                    destination->second,
-                    b.sel(selected, result, b.load_function(b.t_u32, destination->second)));
-            }
-            const auto clear_overlapping_masks = [&](const auto& vars) {
-                for (const auto& [reg, var] : vars) {
-                    // Wave32 MUST domains already expire overlapping B64 lifetimes. The adjacent
-                    // B32 lifetime may remain live and must retain its independently stored bit.
-                    const uint32_t overlaps =
-                        b.wave_size == 32
-                            ? b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg)))
-                            : b.lor(
-                                  b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))),
-                                  b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg + 1))));
-                    b.store_function(
-                        var, b.bsel(b.land(pending, overlaps), no, b.load_function(b.t_bool, var)));
-                }
-            };
-            clear_overlapping_masks(e.vars.masks);
-            clear_overlapping_masks(e.vars.mask_halves);
-            return true;
-        };
-
-        if (has_packet_wqm) {
-            // Only common-phase code may call this Workgroup service: every physical participant,
-            // including EXEC-off/ended workers, reaches its publish/consume barriers.
-            const uint32_t pending = b.load_function(b.t_bool, packet_wqm_pending_var);
-            const uint32_t source = b.load_function(b.t_bool, packet_wqm_source_var);
-            const uint32_t tag = b.load_function(b.t_u32, packet_wqm_event_var);
-            const auto [widened, any_result] =
-                b.packet_wqm_b64(source, pending, tag, scratch.wave_result_base);
-            if (!widened || !any_result)
-                return dispatcher::reject_cfg(b, 0, "packet-wqm-ownership-contract");
-            b.store_function(e.vars.scc,
-                             b.bsel(pending, any_result, b.load_function(b.t_bool, e.vars.scc)));
-            const uint32_t dst = b.load_function(b.t_u32, packet_wqm_dst_var);
-            for (int reg : services.packet_wqm_dsts) {
-                const uint32_t selected =
-                    b.land(pending, b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))));
-                const uint32_t destination = reg == 126                   ? e.vars.exec
-                                             : reg == 106                 ? e.vars.vcc
-                                             : e.vars.masks.contains(reg) ? e.vars.masks.at(reg)
-                                                                          : 0;
-                if (!destination)
-                    return dispatcher::reject_cfg(b, 0, "packet-wqm-destination-state-unavailable");
-                b.store_function(destination,
-                                 b.bsel(selected, widened, b.load_function(b.t_bool, destination)));
-            }
-        }
+        if (!phases.packet_wqm.emit_phase(e)) return false;
 
         packet_raw_masks.phase(b, e.vars.sgprs, e.vars.masks);
-        if (has_portable_mask_reduction) {
-            // Scalar mask operations ignore EXEC for their destination write. All launched guest
-            // lanes publish the physical source bit, including EXEC-off lanes. The static event tag
-            // and the guest-wave slice prevent unrelated sites/waves from supplying mask bits.
-            // A padded ACTIVE prefix was excluded at admission: it cannot supply absent mask bits.
-            const uint32_t pending = b.load_function(b.t_bool, mask_reduction_pending_var);
-            const uint32_t mask = b.load_function(b.t_bool, mask_reduction_mask_var);
-            const uint32_t tag = b.load_function(b.t_u32, mask_reduction_event_var);
-            const uint32_t encoded =
-                b.sel(pending,
-                      b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftLeftLogical, tag, b.uconst(1)),
-                             b.sel(mask, b.uconst(1), zero)),
-                      zero);
-            b.cfg_scratch_store(b.linear_localid, encoded);
-            b.barrier();
-            const uint32_t leader = b.id(), assembled = b.id();
-            const uint32_t is_leader = b.land(pending, b.ucmp(Op_IEqual, mbcnt_lane, zero));
-            b.emit_selmerge(assembled);
-            b.emit_condbranch(is_leader, leader, assembled);
-            b.emit_label(leader);
-            const uint32_t base = b.ibin(Op_ShiftLeftLogical, mbcnt_wave_index, b.uconst(6));
-            uint32_t count = zero, first = b.uconst(UINT32_MAX);
-            for (uint32_t lane = 0; lane < 64; ++lane) {
-                const uint32_t index = b.ibin(Op_IAdd, base, b.uconst(lane));
-                const uint32_t valid = b.ucmp(Op_ULessThan, index, b.uconst(b.local_count));
-                const uint32_t value = b.cfg_scratch_load(b.sel(valid, index, zero));
-                const uint32_t include = b.land(
-                    valid,
-                    b.land(b.ucmp(Op_IEqual, b.ibin(Op_ShiftRightLogical, value, b.uconst(1)), tag),
-                           b.ucmp(Op_INotEqual, b.ibin(Op_BitwiseAnd, value, b.uconst(1)), zero)));
-                count = b.ibin(Op_IAdd, count, b.sel(include, b.uconst(1), zero));
-                first = b.sel(b.land(include, b.ucmp(Op_IEqual, first, b.uconst(UINT32_MAX))),
-                              b.uconst(lane), first);
-            }
-            const uint32_t is_count = b.load_function(b.t_bool, mask_reduction_count_var);
-            b.cfg_scratch_store(
-                b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), mbcnt_wave_index),
-                b.sel(is_count, count, first));
-            b.emit_branch(assembled);
-            b.emit_label(assembled);
-            b.barrier();
-            const uint32_t result = b.cfg_scratch_load(
-                b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), mbcnt_wave_index));
-            const uint32_t dst = b.load_function(b.t_u32, mask_reduction_dst_var);
-            if (!store_scalar_wave_result(pending, dst, result,
-                                          services.portable_mask_reduction_dsts,
-                                          "missing-mask-reduction-dst"))
-                return false;
-            // RDNA2 ISA 70648 section 12.3: BCNT sets SCC=(count != 0); FF1 preserves SCC.
-            const uint32_t writes_scc =
-                b.land(pending, b.load_function(b.t_bool, mask_reduction_count_var));
-            b.store_function(e.vars.scc, b.bsel(writes_scc, b.ucmp(Op_INotEqual, result, zero),
-                                                b.load_function(b.t_bool, e.vars.scc)));
-            b.barrier();
-        }
+        if (!phases.mask_reduction.emit_phase(e, at)) return false;
 
-        if (has_portable_mask_ffbh &&
-            !emit_cfg_mask_ffbh_phase(b, mask_ffbh_pending_var, mask_ffbh_mask_var,
-                                      mask_ffbh_write_var, mask_ffbh_event_var, mask_ffbh_half_var,
-                                      mask_ffbh_dst_var, mbcnt_lane, mbcnt_wave_index,
-                                      scratch.wave_result_base, services.portable_mask_ffbh_dsts,
-                                      e.vars.vgprs, e.vars.lane_words, e.vars.lane_masks))
-            return dispatcher::reject_cfg(b, 0, "missing-mask-ffbh-dst");
+        if (!phases.mask_ffbh.emit_phase(e, at)) return false;
 
-        if (has_portable_readfirstlane) {
-            const auto [pending, dst, result] = emit_cfg_readfirstlane_gather(
-                b, {initial_active, shape.padded_lanes, mbcnt_lane, mbcnt_wave_index,
-                    scratch.wave_result_base, zero, first_pending_var, first_event_var,
-                    first_exec_var, first_source_var, first_dst_var});
-            if (!store_scalar_wave_result(pending, dst, result,
-                                          services.portable_readfirstlane_dsts,
-                                          "missing-readfirstlane-dst"))
-                return false;
-            // SCC is unchanged. The new scalar is wave-uniform, not workgroup-uniform.
-            b.barrier();
-        }
+        if (!phases.readfirstlane.emit_phase(e, at)) return false;
 
-        if (has_portable_readlane) {
-            if (!emit_cfg_readlane_phase(
-                    b, packet_definedness, readlane_pending_var, readlane_source_var,
-                    readlane_selector_var, readlane_dst_var, services.portable_readlane_dsts,
-                    e.vars.sgprs, e.vars.masks, e.vars.mask_halves, e.vars.vcc))
-                return dispatcher::reject_cfg(b, 0, "missing-portable-readlane-dst");
-        }
+        if (!phases.readlane.emit_phase(e)) return false;
 
-        if (!services.mbcnt_event_for_pc.empty()) {
-            const uint32_t mbcnt_pending = b.load_function(b.t_bool, mbcnt_pending_var);
-            const uint32_t mbcnt_mask = b.load_function(b.t_bool, mbcnt_mask_var);
-            const uint32_t mbcnt_tag =
-                b.ibin(Op_IAdd, b.load_function(b.t_u32, mbcnt_event_var), b.uconst(1));
-            const uint32_t mbcnt_encoded =
-                b.sel(mbcnt_pending,
-                      b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftLeftLogical, mbcnt_tag, b.uconst(1)),
-                             b.sel(mbcnt_mask, b.uconst(1), zero)),
-                      zero);
-            b.cfg_scratch_store(b.linear_localid, mbcnt_encoded);
-            b.barrier();
+        phases.mbcnt.emit_phase(e, at);
 
-            const uint32_t mbcnt_low = b.load_function(b.t_bool, mbcnt_low_var);
-            b.store_function(mbcnt_sum_var, zero);
-            const uint32_t mbcnt_scan = b.id(), mbcnt_scanned = b.id();
-            b.emit_selmerge(mbcnt_scanned);
-            b.emit_condbranch(mbcnt_pending, mbcnt_scan, mbcnt_scanned);
-            b.emit_label(mbcnt_scan);
-            uint32_t mbcnt_sum = zero;
-            const uint32_t mbcnt_wave_base = b.ibin(Op_ShiftLeftLogical, mbcnt_wave_index,
-                                                    b.uconst(b.wave_size == 32 ? 5u : 6u));
-            const uint32_t half_size = std::min(32u, b.wave_size);
-            for (uint32_t i = 0; i < half_size; ++i) {
-                const uint32_t candidate_lane =
-                    b.sel(mbcnt_low, b.uconst(i), b.uconst(i + (b.wave_size == 64 ? 32u : 0u)));
-                const uint32_t candidate =
-                    b.cfg_scratch_load(b.ibin(Op_IAdd, mbcnt_wave_base, candidate_lane));
-                const uint32_t candidate_tag = b.ibin(Op_ShiftRightLogical, candidate, b.uconst(1));
-                const uint32_t candidate_bit = b.ibin(Op_BitwiseAnd, candidate, b.uconst(1));
-                const uint32_t below = b.ucmp(Op_ULessThan, candidate_lane, mbcnt_lane);
-                uint32_t include = below;
-                if (b.wave_size == 32) include = b.land(include, mbcnt_low);
-                include = b.land(include, b.ucmp(Op_IEqual, candidate_tag, mbcnt_tag));
-                mbcnt_sum = b.b_iadd(mbcnt_sum, b.sel(include, candidate_bit, zero));
-            }
-            b.store_function(mbcnt_sum_var, mbcnt_sum);
-            b.emit_branch(mbcnt_scanned);
-            b.emit_label(mbcnt_scanned);
-            const uint32_t mbcnt_result = b.b_iadd(b.load_function(b.t_u32, mbcnt_acc_var),
-                                                   b.load_function(b.t_u32, mbcnt_sum_var));
-            const uint32_t mbcnt_dst = b.load_function(b.t_u32, mbcnt_dst_var);
-            const uint32_t mbcnt_write =
-                b.land(mbcnt_pending, b.load_function(b.t_bool, mbcnt_write_var));
-            for (const auto& kv : e.vars.vgprs) {
-                const uint32_t selected =
-                    b.land(mbcnt_write,
-                           b.ucmp(Op_IEqual, mbcnt_dst, b.uconst(static_cast<uint32_t>(kv.first))));
-                const uint32_t old = b.load_function(b.t_u32, kv.second);
-                b.store_function(kv.second, b.sel(selected, mbcnt_result, old));
-            }
-            // An ordinary VGPR write ends any scalar-spill lifetime even for lanes masked off by EXEC.
-            for (const auto& kv : e.vars.lane_words) {
-                const uint32_t selected =
-                    b.land(mbcnt_pending, b.ucmp(Op_IEqual, mbcnt_dst,
-                                                 b.uconst(static_cast<uint32_t>(kv.first.first))));
-                const uint32_t old = b.load_function(b.t_u32, kv.second);
-                b.store_function(kv.second, b.sel(selected, zero, old));
-            }
-            for (const auto& kv : e.vars.lane_masks) {
-                const uint32_t selected =
-                    b.land(mbcnt_pending, b.ucmp(Op_IEqual, mbcnt_dst,
-                                                 b.uconst(static_cast<uint32_t>(kv.first.first))));
-                const uint32_t old = b.load_function(b.t_bool, kv.second);
-                b.store_function(kv.second, b.bsel(selected, no, old));
-            }
-            b.barrier();
-        }
-
-        if (!services.append_event_for_pc.empty()) {
-            // DS_APPEND/DS_CONSUME common phase. Each wave reduces popcount(EXEC), its lane zero performs
-            // exactly one LDS atomic add/subtract, and the pre-op value is broadcast through the result slot.
-            // The event tag prevents a wave at one static append from counting another event's lanes.
-            const uint32_t append_pending = b.load_function(b.t_bool, append_pending_var);
-            const uint32_t append_active = b.load_function(b.t_bool, append_active_var);
-            const uint32_t append_tag =
-                b.ibin(Op_IAdd, b.load_function(b.t_u32, append_event_var), b.uconst(1));
-            const uint32_t append_encoded =
-                b.sel(append_pending,
-                      b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftLeftLogical, append_tag, b.uconst(1)),
-                             b.sel(append_active, b.uconst(1), zero)),
-                      zero);
-            b.cfg_scratch_store(b.linear_localid, append_encoded);
-            b.barrier();
-
-            b.store_function(append_count_var, zero);
-            const uint32_t append_scan = b.id(), append_scanned = b.id();
-            b.emit_selmerge(append_scanned);
-            b.emit_condbranch(append_pending, append_scan, append_scanned);
-            b.emit_label(append_scan);
-            uint32_t append_count = zero;
-            const uint32_t append_wave_base = b.ibin(Op_ShiftLeftLogical, mbcnt_wave_index,
-                                                     b.uconst(b.wave_size == 32 ? 5u : 6u));
-            for (uint32_t i = 0; i < b.wave_size; ++i) {
-                const uint32_t candidate_index = b.ibin(Op_IAdd, append_wave_base, b.uconst(i));
-                const uint32_t candidate = b.cfg_scratch_load(candidate_index);
-                const uint32_t candidate_tag = b.ibin(Op_ShiftRightLogical, candidate, b.uconst(1));
-                uint32_t include = b.ucmp(Op_ULessThan, candidate_index, b.uconst(b.local_count));
-                include = b.land(include, b.ucmp(Op_IEqual, candidate_tag, append_tag));
-                append_count =
-                    b.b_iadd(append_count,
-                             b.sel(include, b.ibin(Op_BitwiseAnd, candidate, b.uconst(1)), zero));
-            }
-            b.store_function(append_count_var, append_count);
-            b.emit_branch(append_scanned);
-            b.emit_label(append_scanned);
-            const uint32_t append_is_leader =
-                b.land(append_pending, b.ucmp(Op_IEqual, mbcnt_lane, zero));
-            const uint32_t append_leader = b.id(), append_reduced = b.id();
-            b.emit_selmerge(append_reduced);
-            b.emit_condbranch(append_is_leader, append_leader, append_reduced);
-            b.emit_label(append_leader);
-            const uint32_t append_count_value = b.load_function(b.t_u32, append_count_var);
-            const uint32_t append_delta =
-                b.sel(b.load_function(b.t_bool, append_consume_var),
-                      b.ibin(Op_ISub, zero, append_count_value), append_count_value);
-            const uint32_t append_index = b.load_function(b.t_u32, append_idx_var);
-            uint32_t append_old = 0;
-            if (services.has_gds_append && services.has_lds_append) {
-                const uint32_t gds_block = b.id(), lds_block = b.id(), memory_merge = b.id();
-                b.emit_selmerge(memory_merge);
-                b.emit_condbranch(b.load_function(b.t_bool, append_gds_var), gds_block, lds_block);
-                b.emit_label(gds_block);
-                const uint32_t gds_old =
-                    b.compute_gds_atomic_rtn(Op_AtomicIAdd, append_index, append_delta);
-                const uint32_t gds_end = b.cur_block;
-                b.emit_branch(memory_merge);
-                b.emit_label(lds_block);
-                const uint32_t lds_old =
-                    b.lds_atomic_rtn(Op_AtomicIAdd, append_index, append_delta, false, yes, zero);
-                const uint32_t lds_end = b.cur_block;
-                b.emit_branch(memory_merge);
-                b.emit_label(memory_merge);
-                append_old = b.emit_phi_2way(b.t_u32, gds_old, gds_end, lds_old, lds_end);
-            } else if (services.has_gds_append) {
-                append_old = b.compute_gds_atomic_rtn(Op_AtomicIAdd, append_index, append_delta);
-            } else {
-                append_old =
-                    b.lds_atomic_rtn(Op_AtomicIAdd, append_index, append_delta, false, yes, zero);
-            }
-            b.cfg_scratch_store(
-                b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), mbcnt_wave_index), append_old);
-            b.emit_branch(append_reduced);
-            b.emit_label(append_reduced);
-            b.barrier();
-
-            const uint32_t append_result = b.cfg_scratch_load(
-                b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), mbcnt_wave_index));
-            const uint32_t append_dst = b.load_function(b.t_u32, append_dst_var);
-            const uint32_t append_write = b.land(append_pending, append_active);
-            for (const auto& kv : e.vars.vgprs) {
-                const uint32_t selected =
-                    b.land(append_write, b.ucmp(Op_IEqual, append_dst,
-                                                b.uconst(static_cast<uint32_t>(kv.first))));
-                const uint32_t old = b.load_function(b.t_u32, kv.second);
-                b.store_function(kv.second, b.sel(selected, append_result, old));
-            }
-            for (const auto& kv : e.vars.lane_words) {
-                const uint32_t selected =
-                    b.land(append_pending, b.ucmp(Op_IEqual, append_dst,
-                                                  b.uconst(static_cast<uint32_t>(kv.first.first))));
-                const uint32_t old = b.load_function(b.t_u32, kv.second);
-                b.store_function(kv.second, b.sel(selected, zero, old));
-            }
-            for (const auto& kv : e.vars.lane_masks) {
-                const uint32_t selected =
-                    b.land(append_pending, b.ucmp(Op_IEqual, append_dst,
-                                                  b.uconst(static_cast<uint32_t>(kv.first.first))));
-                const uint32_t old = b.load_function(b.t_bool, kv.second);
-                b.store_function(kv.second, b.bsel(selected, no, old));
-            }
-            b.barrier();
-        }
+        phases.append.emit_phase(e, at);
 
         // Publish this lane's pending vote bit and liveness. The switch merge is reached by every
         // invocation on every iteration, including lanes whose emulated wave has already ended.

@@ -17,14 +17,29 @@
 
 #include <array>
 #include <cstdint>
+#include <set>
+
+namespace prosper::gpu {
+struct PacketRawMasks;
+}
 
 namespace prosper::gpu::dispatcher {
+
+// Where an invocation sits in the workgroup, in guest terms (SPIR-V ids).
+struct WavePosition {
+    uint32_t wave = 0, lane = 0;
+};
+WavePosition wave_position(SpirvCompute& b);
 
 // Writes `result` to VGPR `dst` where `write` holds. A VGPR definition ends the scalar lane-spill
 // lifetimes at that register even where EXEC suppresses the data write, so those follow `pending`.
 void store_vector_result(DispatchEmission& e, uint32_t pending, uint32_t write, uint32_t dst,
                          uint32_t result);
-// The same end of lifetime inside a case, when the case itself writes VGPR `dst`.
+// Writes a wave-uniform scalar to SGPR `dst`, one of `destinations`, in every lane of the wave, and
+// ends the saved-mask lifetimes that overlap it.
+bool store_scalar_wave_result(DispatchEmission& e, uint32_t pending, uint32_t dst, uint32_t result,
+                              const std::set<int>& destinations, const char* missing_destination);
+// Ends the lane-spill lifetimes of VGPR `dst` inside a case that writes it directly.
 void end_lane_slots(const DispatchEmission& e, RegState& state, int dst);
 
 // DS_SWIZZLE_B32: a case publishes its data and a lane selector.
@@ -149,7 +164,124 @@ struct LdsFMinMaxService {
     void emit_phase(DispatchEmission& e) const;
 };
 
+// V_MBCNT_LO/HI_U32: counts the mask bits of lower lanes. Native subgroups resolve it in the case.
+struct MbcntService {
+    uint32_t pending_var = 0;
+    uint32_t mask_var = 0;
+    uint32_t low_var = 0;
+    uint32_t write_var = 0;
+    uint32_t event_var = 0;
+    uint32_t acc_var = 0;
+    uint32_t dst_var = 0;
+    uint32_t sum_var = 0;
+
+    void declare(DispatchEmission& e);
+    void reset(const DispatchEmission& e) const;
+    bool publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in) const;
+    void emit_phase(DispatchEmission& e, const WavePosition& at) const;
+};
+
+// DS_APPEND / DS_CONSUME on LDS or GDS: one atomic per wave, by popcount(EXEC). Native subgroups
+// resolve it in the case.
+struct AppendService {
+    uint32_t pending_var = 0;
+    uint32_t active_var = 0;
+    uint32_t event_var = 0;
+    uint32_t consume_var = 0;
+    uint32_t gds_var = 0;
+    uint32_t idx_var = 0;
+    uint32_t dst_var = 0;
+    uint32_t count_var = 0;
+
+    void declare(DispatchEmission& e);
+    void reset(const DispatchEmission& e) const;
+    bool publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in) const;
+    void emit_phase(DispatchEmission& e, const WavePosition& at) const;
+};
+
+// S_WQM_B64 in a fragment packet, where a quad's lanes are separate workers.
+struct PacketWqmService {
+    bool present = false;
+    uint32_t pending_var = 0;
+    uint32_t source_var = 0;
+    uint32_t event_var = 0;
+    uint32_t dst_var = 0;
+
+    void declare(DispatchEmission& e);
+    void initialize(const DispatchEmission& e) const;
+    void reset(const DispatchEmission& e) const;
+    bool publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in,
+                 PacketRawMasks& raw_masks) const;
+    bool emit_phase(DispatchEmission& e) const;
+};
+
+// S_BCNT1_I32_B64 / S_FF1_I32_B64 of a saved wave mask.
+struct MaskReductionService {
+    bool present = false;
+    uint32_t pending_var = 0;
+    uint32_t mask_var = 0;
+    uint32_t event_var = 0;
+    uint32_t count_var = 0;
+    uint32_t dst_var = 0;
+
+    void declare(DispatchEmission& e);
+    void initialize(const DispatchEmission& e) const;
+    void reset(const DispatchEmission& e) const;
+    bool publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in) const;
+    bool emit_phase(DispatchEmission& e, const WavePosition& at) const;
+};
+
+// V_FFBH_U32 of one 32-bit half of a saved wave mask.
+struct MaskFfbhService {
+    bool present = false;
+    uint32_t pending_var = 0;
+    uint32_t mask_var = 0;
+    uint32_t write_var = 0;
+    uint32_t event_var = 0;
+    uint32_t half_var = 0;
+    uint32_t dst_var = 0;
+
+    void declare(DispatchEmission& e);
+    void initialize(const DispatchEmission& e) const;
+    void reset(const DispatchEmission& e) const;
+    bool publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in) const;
+    bool emit_phase(DispatchEmission& e, const WavePosition& at) const;
+};
+
+// V_READFIRSTLANE_B32.
+struct ReadfirstlaneService {
+    bool present = false;
+    uint32_t pending_var = 0;
+    uint32_t exec_var = 0;
+    uint32_t source_var = 0;
+    uint32_t event_var = 0;
+    uint32_t dst_var = 0;
+
+    void declare(DispatchEmission& e);
+    void initialize(const DispatchEmission& e) const;
+    void reset(const DispatchEmission& e) const;
+    bool publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in) const;
+    bool emit_phase(DispatchEmission& e, const WavePosition& at) const;
+};
+
+// V_READLANE_B32 with a scalar selector.
+struct ReadlaneService {
+    bool present = false;
+    uint32_t pending_var = 0;
+    uint32_t source_var = 0;
+    uint32_t selector_var = 0;
+    uint32_t dst_var = 0;
+
+    void declare(DispatchEmission& e);
+    void initialize(const DispatchEmission& e) const;
+    void reset(const DispatchEmission& e) const;
+    bool publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in) const;
+    bool emit_phase(DispatchEmission& e) const;
+};
+
 struct CrossLaneServices {
+    MbcntService mbcnt;
+    AppendService append;
     SwizzleService swizzle;
     BpermuteService bpermute;
     FragmentDppMinRowShrService dpp_min_row_shr;
@@ -157,6 +289,11 @@ struct CrossLaneServices {
     DppRowRor8Service dpp_row_ror8;
     LdsStoreService lds_store;
     LdsFMinMaxService lds_fminmax;
+    PacketWqmService packet_wqm;
+    MaskReductionService mask_reduction;
+    MaskFfbhService mask_ffbh;
+    ReadlaneService readlane;
+    ReadfirstlaneService readfirstlane;
 };
 
 }   // namespace prosper::gpu::dispatcher
