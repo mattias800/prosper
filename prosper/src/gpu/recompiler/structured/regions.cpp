@@ -1,0 +1,327 @@
+// regions.cpp -- the region walk, and the if and if/else joins.
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_cfg_registers.hpp"
+#include "gpu/recompiler/rdna2_cfg_support.hpp"
+#include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
+#include "gpu/recompiler/rdna2_exec_skip_region.hpp"
+#include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
+#include "gpu/recompiler/rdna2_structured_saved_masks.hpp"
+#include "gpu/recompiler/diagnostics_enabled.hpp"
+#include "gpu/recompiler/structured/regions.hpp"
+
+#include <algorithm>
+#include <set>
+#include <unordered_map>
+
+namespace prosper::gpu::structured {
+
+RegionEmitter::RegionEmitter(RangeEmitter& walk, const ir::cfg::StatePlacement& placement,
+                             const std::vector<ForwardIf>& branches,
+                             const std::vector<DivLoop>& loops,
+                             const ir::cfg::RegionPolicy& loop_policy, bool detector_refused,
+                             bool compute_wave_votes)
+    : walk(walk), placement(placement),
+      if_cursor(walk.q.ins, branches,
+                ir::cfg::structured_if_policy(walk.b.is_compute, &walk.q.safe, walk.q.code,
+                                              walk.q.dwords),
+                detector_refused),
+      loop_cursor(walk.q.ins, loops, loop_policy, detector_refused),
+      compute_wave_votes(compute_wave_votes) {}
+
+bool RegionEmitter::take_branch(const ForwardIf& F) {
+    const auto& ins = walk.q.ins;
+    auto& b = walk.b;
+    auto& rs = walk.rs;
+    if (walk.idx < ins.size() && ins[walk.idx].pc == F.branch_pc)
+        ++walk.idx;   // skip the branch itself
+    // Arm merges synthesize zero for a scalar absent on either predecessor. Keep the
+    // branch-free prefix eligible for exact path-local proofs, then turn them off for
+    // both arms and every successor of this construct.
+    rs.scalar_presence_has_no_placeholders = false;
+    // scc0/vccz/execz: branch (skip block) taken when the flag==0 → the block runs when
+    // flag!=0; scc1/vccnz are the inverse. Compute and fragment reduce per-invocation
+    // mask bits to the architecture's wave-wide "any lane active" predicate.
+    // A poisoned SCC (0: last written by a 64-bit mask op) cannot condition a real
+    // structured if — reject (the ISA-audit #879 stale-SCC consumer).
+    if (!F.on_exec && !F.on_vcc && !scalar_condition_defined(b, rs, F.branch_pc)) {
+        log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                 b.wave_size == 32 ? "pc=%u reason=poisoned-scc"
+                                                   : "poisoned SCC at branch pc=%u",
+                                 F.branch_pc);
+        return false;
+    }
+    if (F.on_vcc && !rs.vcc) {
+        log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                 "missing VCC at branch pc=%u", F.branch_pc);
+        return false;
+    }
+    // Compute VCC/EXEC branches normally return through the exact guest-wave dispatcher.
+    // The structured wave route accepts only top-level vote sites, where all
+    // workgroup invocations may participate in the scratch barriers uniformly.
+    if (b.is_compute && (F.on_exec || F.on_vcc) && !compute_wave_votes) {
+        log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                 "unavailable wave vote at branch pc=%u", F.branch_pc);
+        return false;
+    }
+    return true;
+}
+
+uint32_t RegionEmitter::branch_condition(const ForwardIf& F) {
+    const auto& ins = walk.q.ins;
+    auto& b = walk.b;
+    auto& rs = walk.rs;
+    uint32_t cond_reg = F.on_exec ? rs.exec : (F.on_vcc ? rs.vcc : rs.scc);
+    if (b.is_compute && (F.on_exec || F.on_vcc))
+        cond_reg =
+            b.native_subgroup_size ? b.native_wave_any(cond_reg) : b.guest_wave_any(cond_reg);
+    else if (b.is_fragment && (F.on_exec || F.on_vcc) &&
+             !(F.on_vcc && rs.vcc == rs.vcc_wave_uniform &&
+               vcc_exit_is_wave_uniform(ins, F.branch_pc)))
+        cond_reg = b.fragment_wave_any(cond_reg);
+    // ADR 0028 route 2: tell lower_fragment_votes that the GUEST region this execz skips
+    // holds no scalar, memory, wave-level or exit effect -- facts the SPIR-V cannot
+    // carry. Only the forward execz one-arm form; the vote just taken is its sole user.
+    if (b.is_fragment && F.on_exec && F.on_scc0 && !F.has_else && cond_reg != rs.exec &&
+        classify_exec_skip_region(ins, F.branch_pc, F.target_pc).clean())
+        b.fragment_exec_skip_votes.push_back(cond_reg);
+    const uint32_t exec_cond = F.on_scc0 ? cond_reg : b.bsel(cond_reg, b.bfalse(), b.btrue());
+    if (active_direct_wave_loop_ && active_direct_wave_continue_ &&
+        active_direct_wave_loop_->direct_wave_breaks && F.on_vcc &&
+        std::find(active_direct_wave_loop_->break_pcs.begin(),
+                  active_direct_wave_loop_->break_pcs.end(),
+                  F.branch_pc) != active_direct_wave_loop_->break_pcs.end())
+        *active_direct_wave_continue_ = b.land(*active_direct_wave_continue_, exec_cond);
+    return exec_cond;
+}
+
+bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
+    const auto& ins = walk.q.ins;
+    auto& b = walk.b;
+    auto& rs = walk.rs;
+    const uint32_t preblock = b.cur_block;   // block holding the OpBranchConditional
+    const LaneSlotEdge pre_slots = LaneSlotEdge::of(rs, preblock);   // skipped edge
+    const auto pre_masks = structured_saved_mask_edge(b, rs);
+    std::set<int> ifv, ifs;
+    if_join_regs(ins, F, F.target_pc, placement, ifv, ifs);
+    walk.omit_promoted_scalar_phis(ifs);
+    std::unordered_map<int, uint32_t> pre_v, pre_s;
+    for (int r : ifv) pre_v[r] = walk.vget(r);
+    for (int r : ifs) pre_s[r] = walk.sget(r);
+    // #3133: the SKIPPED edge's entry-M0 tokens. `sget` rendered each as uconst(0)
+    // just now, which is exactly the fabrication the meet below refuses to phi.
+    std::set<int> pre_entry_m0;
+    for (int r : ifs)
+        if (entry_m0_live(rs, r)) pre_entry_m0.insert(r);
+    const auto pre_marks = merge_edge_marks(rs, ifs, F.on_exec && F.on_scc0);
+    uint32_t pre_scc = rs.scc, pre_vcc = rs.vcc, pre_exec = rs.exec;
+    const bool pre_narrowed = rs.exec_narrowed;
+    // The SKIPPED edge keeps the pre-branch bits, so it keeps the pre-branch copy
+    // aliases. Anything the arm establishes is true on one edge only (#1773).
+    const auto pre_ud_alias = rs.sreg_ud_alias;
+    uint32_t thenL = b.id(), mergeL = b.id();
+    b.emit_selmerge(mergeL);
+    b.emit_condbranch(exec_cond, thenL, mergeL);
+    b.emit_label(thenL);
+    if (!emit(F.branch_pc + 1, F.target_pc, F.target_pc)) return false;
+    const uint32_t thenEnd = b.cur_block;   // last block of the then-body (nested ifs move it)
+    const auto then_masks = structured_saved_mask_edge(b, rs);
+    std::unordered_map<int, uint32_t> then_v, then_s;
+    for (int r : ifv) then_v[r] = walk.vget(r);
+    for (int r : ifs) then_s[r] = walk.sget(r);
+    uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
+    const bool then_narrowed = rs.exec_narrowed;
+    // The skipped edge retains the entry-time physical-word lifetime. A B32 mask
+    // created or invalidated only in the taken arm therefore needs a validity phi,
+    // which this narrow merge does not represent. Reject rather than attach the
+    // taken arm's marker to the synthesized bool value on both paths.
+    std::set<int> dead_b32_at_merge;
+    for (int reg : rs.sreg_bool_b32)
+        if (!pre_masks.b32.contains(reg)) dead_b32_at_merge.insert(reg);
+    for (int reg : pre_masks.b32)
+        if (!rs.sreg_bool_b32.contains(reg)) dead_b32_at_merge.insert(reg);
+    const bool dead_domain_difference =
+        std::all_of(dead_b32_at_merge.begin(), dead_b32_at_merge.end(),
+                    [&](int reg) { return sgpr_dead_at_merge(ins, F.target_pc, reg); });
+    if (!dead_domain_difference) {
+        log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                 "live b32 mask domain differs across branch pc=%u merge=%u",
+                                 F.branch_pc, F.target_pc);
+        return false;
+    }
+    b.emit_branch(mergeL);
+    b.emit_label(mergeL);
+    for (int r : ifv) rs.vreg[r] = b.emit_phi_2way(b.t_u32, pre_v[r], preblock, then_v[r], thenEnd);
+    for (int r : ifs) {   // `rs` is the taken arm; the skipped edge is `pre_*`
+        join_merge_edge(rs, r, pre_marks);
+        if (!join_entry_m0(rs, r, pre_entry_m0.count(r) != 0)) continue;   // #3133
+        rs.sreg[r] = b.emit_phi_2way(b.t_u32, pre_s[r], preblock, then_s[r], thenEnd);
+    }
+    join_merge_scc_and_slots(rs, pre_marks);   // #4706
+    if (then_scc != pre_scc)   // poisoned (0) inputs degrade to bfalse across the merge
+        rs.scc = b.emit_phi_2way(b.t_bool, pre_scc ? pre_scc : b.bfalse(), preblock,
+                                 then_scc ? then_scc : b.bfalse(), thenEnd);
+    if (then_vcc != pre_vcc)
+        rs.vcc = !pre_vcc || !then_vcc
+                     ? 0u
+                     : b.emit_phi_2way(b.t_bool, pre_vcc, preblock, then_vcc, thenEnd);
+    // Merge EXEC; narrowing on either edge keeps post-merge writes predicated.
+    if (then_exec != pre_exec)
+        rs.exec = merge_exec_arm(b, rs, pre_exec, preblock, then_exec, thenEnd);
+    rs.exec_narrowed = pre_narrowed || then_narrowed;
+    if (!join_structured_saved_masks(b, rs, pre_masks, then_masks, preblock, thenEnd, ins,
+                                     F.branch_pc, F.target_pc))
+        return false;
+    join_lane_slots(b, rs, pre_slots, LaneSlotEdge::of(rs, thenEnd), F.branch_pc);
+    // A differing physical-word domain needs no validity phi when that word is
+    // provably overwritten before every post-merge read. Drop its stale typed view
+    // on both synthesized paths; the later defining instruction recreates the
+    // appropriate scalar or mask lifetime.
+    for (int reg : dead_b32_at_merge) {
+        rs.sreg_bool_b32.erase(reg);
+        rs.sreg_bool.erase(reg);
+        rs.sreg_bool_narrowed.erase(reg);
+        if (reg == 106) rs.vcc = 0;
+    }
+    merge_ud_alias(rs, pre_ud_alias);   // meet against the skipped edge (#1773)
+    return true;
+}
+
+// then = [branch_pc+1, sb_pc), whose s_branch is consumed; else = [target_pc, merge).
+bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32_t hi,
+                                  uint32_t cont, uint32_t& resume) {
+    const auto& ins = walk.q.ins;
+    auto& b = walk.b;
+    auto& rs = walk.rs;
+    // IF/ELSE: then = [branch_pc+1, sb_pc) (its s_branch terminator is consumed);
+    // else = [target_pc, merge). A merge escaping this region must be exactly the
+    // enclosing continuation `cont` (the cascade shape) — the else-arm then runs to
+    // `hi` and the merge coincides with the region end.
+    uint32_t else_hi = F.merge_pc;
+    if (F.merge_pc >= hi) {
+        if (F.merge_pc != cont && F.merge_pc != hi) {
+            log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                     "escaping merge pc=%u merge=%u region=%u continuation=%u",
+                                     F.branch_pc, F.merge_pc, hi, cont);
+            return false;
+        }
+        else_hi = hi;
+    }
+    const RegState pre = rs;   // FULL snapshot: the else-arm re-runs from it
+    std::set<int> wv, ws;   // regs written in EITHER arm
+    if_join_regs(ins, F, else_hi, placement, wv, ws);
+    walk.omit_promoted_scalar_phis(ws);
+    uint32_t thenL = b.id(), elseL = b.id(), mergeL = b.id();
+    b.emit_selmerge(mergeL);
+    b.emit_condbranch(exec_cond, thenL, elseL);
+    b.emit_label(thenL);
+    if (!emit(F.branch_pc + 1, F.sb_pc, F.merge_pc)) return false;
+    if (walk.idx < ins.size() && ins[walk.idx].pc == F.sb_pc)
+        ++walk.idx;   // consume the arm's s_branch
+    const uint32_t thenEnd = b.cur_block;
+    const auto then_masks = structured_saved_mask_edge(b, rs);
+    std::unordered_map<int, uint32_t> then_v, then_s;
+    for (int r : wv) then_v[r] = walk.vget(r);
+    for (int r : ws) then_s[r] = walk.sget(r);
+    std::set<int> then_entry_m0;   // #3133, the then edge's tokens
+    for (int r : ws)
+        if (entry_m0_live(rs, r)) then_entry_m0.insert(r);
+    const MergeEdgeMarks then_marks = merge_edge_marks(rs, ws);   // #4706
+    uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
+    const bool then_narrowed = rs.exec_narrowed;
+    const auto then_written = rs.sreg_written;
+    const auto then_ud_alias = rs.sreg_ud_alias;   // the then edge's alias claims
+    const LaneSlotEdge then_slots = LaneSlotEdge::of(rs, thenEnd);
+    b.emit_branch(mergeL);
+    rs = pre;   // else-arm starts from the pre-branch state
+    b.emit_label(elseL);
+    if (!emit(F.target_pc, else_hi, F.merge_pc)) return false;
+    const uint32_t elseEnd = b.cur_block;
+    const auto else_masks = structured_saved_mask_edge(b, rs);
+    b.emit_branch(mergeL);
+    b.emit_label(mergeL);
+    for (int r : wv) {
+        uint32_t ev = walk.vget(r);
+        if (then_v[r] != ev) rs.vreg[r] = b.emit_phi_2way(b.t_u32, then_v[r], thenEnd, ev, elseEnd);
+    }
+    for (int r : ws) {
+        uint32_t es = walk.sget(r);
+        join_merge_edge(rs, r, then_marks);
+        // `rs` is the else edge here (the then arm's state was rolled back).
+        if (!join_entry_m0(rs, r, then_entry_m0.count(r) != 0)) continue;   // #3133
+        if (then_s[r] != es) rs.sreg[r] = b.emit_phi_2way(b.t_u32, then_s[r], thenEnd, es, elseEnd);
+    }
+    join_merge_scc_and_slots(rs, then_marks);   // #4706
+    if (then_scc != rs.scc)   // poisoned (0) inputs degrade to bfalse across the merge
+        rs.scc = b.emit_phi_2way(b.t_bool, then_scc ? then_scc : b.bfalse(), thenEnd,
+                                 rs.scc ? rs.scc : b.bfalse(), elseEnd);
+    if (then_vcc != rs.vcc)
+        rs.vcc = !then_vcc || !rs.vcc
+                     ? 0u
+                     : b.emit_phi_2way(b.t_bool, then_vcc, thenEnd, rs.vcc, elseEnd);
+    if (then_exec != rs.exec)
+        rs.exec = b.emit_phi_2way(b.t_bool, then_exec, thenEnd, rs.exec, elseEnd);
+    rs.exec_narrowed = then_narrowed || rs.exec_narrowed;
+    rs.sreg_written.insert(then_written.begin(), then_written.end());
+    for (int reg : then_written) rs.sreg_input.erase(reg);
+    merge_ud_alias(rs, then_ud_alias);   // `rs` holds the else edge here (#1773)
+    if (then_masks.b32 != rs.sreg_bool_b32) {
+        log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                 "b32 mask domain differs across if/else pc=%u merge=%u",
+                                 F.branch_pc, F.merge_pc);
+        return false;
+    }
+    if (!join_structured_saved_masks(b, rs, then_masks, else_masks, thenEnd, elseEnd, ins,
+                                     F.branch_pc, F.merge_pc))
+        return false;
+    join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, elseEnd), F.branch_pc);
+    resume = else_hi;   // continue after the merge (== hi for the escaping-cascade shape)
+    return true;
+}
+
+bool RegionEmitter::emit(uint32_t lo, uint32_t hi, uint32_t cont) {
+    for (;;) {
+        const uint32_t next_br = if_cursor.next_before(hi);
+        const uint32_t next_lp = loop_cursor.next_before(hi);
+        if (next_lp < next_br) {   // a loop begins before the next if
+            if (!walk.emit(lo, next_lp)) return false;
+            const DivLoop& L = loop_cursor.take();
+            if (!emit_loop(L)) return false;
+            lo = L.exit_pc;
+            continue;
+        }
+        if (!walk.emit(lo, next_br)) return false;
+        if (next_br == hi) return true;
+        const ForwardIf F = if_cursor.take();
+        if (!take_branch(F)) return false;
+        const uint32_t exec_cond = branch_condition(F);
+        if (F.has_else) {
+            if (!emit_two_arms(F, exec_cond, hi, cont, lo)) return false;
+        } else {
+            if (!emit_one_arm(F, exec_cond)) return false;
+            lo = F.target_pc;
+        }
+    }
+}
+
+bool RegionEmitter::emit_program() {
+    const auto& ins = walk.q.ins;
+    auto& b = walk.b;
+    // This enables existing wave operations; saved-mask DATA has a separate participation proof.
+    // A structured loop/arm does not establish that save-time participants still execute.
+    walk.wave_ok = b.is_fragment;
+    if (!emit(0, UINT32_MAX, UINT32_MAX)) {
+        if (diagnostics_enabled()) {
+            const uint32_t next_pc = walk.idx < ins.size() ? ins[walk.idx].pc : UINT32_MAX;
+            const uint32_t next_if = if_cursor.next_pc();
+            const uint32_t next_loop = loop_cursor.next_pc();
+            log_recompile_diagnostic(
+                b.diagnostic, "compute-struct-reject", "consequent",
+                "structured emission stopped next-pc=%u next-if=%u next-loop=%u", next_pc, next_if,
+                next_loop);
+        }
+        return false;
+    }
+    return true;
+}
+
+}   // namespace prosper::gpu::structured

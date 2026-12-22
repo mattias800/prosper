@@ -1,0 +1,62 @@
+// dispatch_emission.hpp -- what every part of the dispatcher's emission shares.
+//
+// SPIR-V ids are allocated in call order, so the order of SpirvCompute calls, including calls inside
+// one argument list, is part of the emitted module.
+#pragma once
+
+#include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
+#include "gpu/recompiler/dispatcher/service_recognizers.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+
+#include <cstdint>
+#include <map>
+#include <utility>
+
+namespace prosper::gpu::dispatcher {
+
+struct DispatchEmission;
+
+// The guest register file between two cases, one Function variable per persisted word or mask.
+struct RegisterVariables {
+    std::map<int, uint32_t> vgprs, sgprs;
+    std::map<int, uint32_t> masks;   // saved wave masks, by low SGPR
+    std::map<int, uint32_t> mask_halves;   // reloaded Wave64 mask halves
+    std::map<std::pair<int, int>, uint32_t> lane_words, lane_masks;   // (VGPR, lane) spill slots
+    uint32_t scc = 0, vcc = 0, exec = 0;
+    uint32_t pc = 0;   // the next switch case, NOT a guest pc
+    uint32_t active = 0;   // false once this invocation's wave has ended
+
+    void declare(DispatchEmission& e);
+    // Refuses when the caller has no entry VCC and a read could observe that.
+    bool initialize(DispatchEmission& e);
+};
+
+struct DispatchEmission {
+    DispatchEmission(SpirvCompute& builder, RegState& entry, const DispatchRequest& r,
+                     const DispatchPlan& p, const ServiceRecognizers& rec)
+        : b(builder), initial(entry), request(r), plan(p), recognize(rec) {}
+
+    SpirvCompute& b;
+    RegState& initial;   // the caller's state; replaced by the terminal state at the end
+    const DispatchRequest& request;
+    const DispatchPlan& plan;
+    const ServiceRecognizers& recognize;
+
+    RegisterVariables vars;
+    uint32_t zero = 0, no = 0, yes = 0;   // constants shared by all cases
+    uint32_t ptr_u32 = 0, ptr_bool = 0;   // cached Function pointer types
+
+    uint32_t word_var() { return b.function_var(b.t_u32, ptr_u32); }
+    uint32_t bool_var() { return b.function_var(b.t_bool, ptr_bool); }
+};
+
+constexpr uint32_t kTerminalState = UINT32_MAX;
+
+// Rebuilds the RegState a case starts from. A Function variable holds a value and no validity, so
+// the plan's facts decide which reloaded words and masks the case may use. kTerminalState reads the
+// state after the loop.
+RegState load_state(DispatchEmission& e, uint32_t dispatch = kTerminalState);
+// Stores what the case wrote.
+void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch);
+
+}   // namespace prosper::gpu::dispatcher

@@ -451,8 +451,9 @@ ratchet (`CLAUDE.md` § *Architecture and performance ratchets*) counts `PPSA###
 and caps `gta5/`'s size, so a lowering one title needs either generalises into the translator or
 lands in `gta5/` with its measurement — and shrinking `gta5/` by generalising is the direction.
 Compile cost is a frame-time cost: the recompiler's output must be cacheable by program bytes so
-that, after warm-up, nothing here runs on the submit thread (P3). `rdna2_emit_alu.cpp` and
-`rdna2_emit_cfg.cpp` are past the 5,000-line cap; grow a new file, not them.
+that, after warm-up, nothing here runs on the submit thread (P3). `rdna2_emit_alu.cpp` is past the
+5,000-line cap; grow a new file, not it. The CFG dispatcher (`emit_cfg_state_machine`) is
+`dispatcher/`, with its own map.
 
 ## `SignedZeroInfNanPreserve`: a correctness contract, and a device gate
 
@@ -525,7 +526,7 @@ Three things about it are load-bearing and each has cost someone a run:
   and an unbounded non-target with identical bodies would collide on one entry. That only works if
   the key and the module agree about which settings were in force, and before #3714 the key sampled
   them in `gpu_executor.cpp` while the emitter re-read the environment from **three** further sites
-  (`rdna2_emit_cfg.cpp:1211/3582/5483`). A change in between keys an entry under settings A while
+  (all in `rdna2_emit_cfg.cpp` then). A change in between keys an entry under settings A while
   the module in it was built under B, for good, with nothing to report it. `TripBoundOperation` pins
   one owned value across both halves. Inside a submit the pinned value is sampled once per submit,
   and outside every submit each operation parses afresh — which is what keeps

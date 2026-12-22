@@ -1,0 +1,335 @@
+// service_plan.cpp -- finds every cross-lane operation of a region, gives each one an event, and
+// splits the blocks around it.
+#include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
+#include "gpu/recompiler/dispatcher/service_recognizers.hpp"
+#include "gpu/recompiler/rdna2_alu_support.hpp"
+#include "gpu/recompiler/rdna2_cfg_support.hpp"
+#include "gpu/recompiler/rdna2_cfg_readfirstlane.hpp"
+#include "gpu/recompiler/rdna2_dpp_quad_or.hpp"
+#include "gpu/recompiler/rdna2_dpp_row_ror8.hpp"
+#include "gpu/recompiler/rdna2_dpp_row_shr.hpp"
+#include "gpu/recompiler/rdna2_packet_raw_masks.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+
+#include <utility>
+
+namespace prosper::gpu::dispatcher {
+namespace {
+
+// A Wave32 B32 logical writes SCC=any(result mask). The ordinary lane-local emitter poisons
+// that SCC because it cannot reduce a guest wave by itself. Inside an exact native dispatcher,
+// however, every lane reaches the same switch case and an immediately consuming SCC branch can
+// use one exact subgroup vote. Restrict the vote to the last architectural SCC writer before
+// the branch; generated traversal kernels often chain several mask intersections and only the
+// final result is live, so voting after every intermediate AND would add needless hot-loop work.
+void find_native_b32_scc_votes(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
+                               const DispatchShape& shape, ServicePlan& services) {
+    if (b.native_subgroup_size && shape.proven_wave32_masks) {
+        for (size_t i = 0; i + 1 < ins.size(); ++i) {
+            const Rdna2Inst& producer = ins[i];
+            const Rdna2Inst& consumer = ins[i + 1];
+            if (producer.fmt == Rdna2Format::SOP2 && sop2_is_b32_logical(producer.opcode) &&
+                consumer.fmt == Rdna2Format::SOPP &&
+                (consumer.opcode == 0x04 || consumer.opcode == 0x05) &&
+                producer.pc + producer.len_dwords == consumer.pc)
+                services.native_b32_mask_scc_vote_pcs.insert(producer.pc);
+        }
+    }
+}
+
+bool preserves_scc(const Rdna2Inst& candidate) {
+    return candidate.fmt == Rdna2Format::VOP1 || candidate.fmt == Rdna2Format::VOP2 ||
+           candidate.fmt == Rdna2Format::VOP3 || candidate.fmt == Rdna2Format::VOP3P ||
+           candidate.fmt == Rdna2Format::VOPC || candidate.fmt == Rdna2Format::SMEM ||
+           candidate.fmt == Rdna2Format::MUBUF || candidate.fmt == Rdna2Format::MTBUF ||
+           candidate.fmt == Rdna2Format::MIMG || candidate.fmt == Rdna2Format::DS ||
+           candidate.fmt == Rdna2Format::FLAT || candidate.fmt == Rdna2Format::EXP ||
+           candidate.fmt == Rdna2Format::VINTRP ||
+           (candidate.fmt == Rdna2Format::SOP1 && candidate.opcode == kSop1OpcodeMovB64) ||
+           sopp_is_noop(candidate);
+}
+
+// A B64 mask logical writes SCC=(result mask != 0). Find the producer only when that SCC is
+// actually consumed by a later scalar branch, walking backwards across instructions that are
+// architecturally SCC-preserving. This avoids a synchronized vote after every intermediate
+// mask operation in branch-heavy kernels while retaining fail-closed behavior across another
+// scalar ALU/control-flow instruction whose SCC effect is not proven here.
+void find_b64_scc_votes(const std::vector<Rdna2Inst>& ins, const DispatchShape& shape,
+                        const ServiceRecognizers& recognize, const PacketRawMasks& packet_raw_masks,
+                        ServicePlan& services) {
+    std::unordered_set<uint32_t> scalar_block_starts{ins.front().pc};
+    for (size_t i = 0; i < ins.size(); ++i) {
+        const Rdna2Inst& terminator = ins[i];
+        if (!recognize.cfg_terminator(terminator)) continue;
+        if (terminator.fmt == Rdna2Format::SOPP && terminator.opcode >= 0x02 &&
+            terminator.opcode <= 0x09 && terminator.opcode != 0x03) {
+            const uint32_t target = scalar_branch_target(terminator);
+            if (target <= shape.end_pc) scalar_block_starts.insert(target);
+        }
+        if (i + 1 < ins.size() && ins[i + 1].pc <= shape.end_pc)
+            scalar_block_starts.insert(ins[i + 1].pc);
+    }
+    // Newly admitted packet SOP1 masks need real SCC even across a preserving MOV/dispatcher.
+    services.b64_mask_scc_vote_pcs.insert(packet_raw_masks.scc_sites.begin(),
+                                          packet_raw_masks.scc_sites.end());
+    for (size_t i = 0; i < ins.size(); ++i) {
+        const Rdna2Inst& consumer = ins[i];
+        if (consumer.is_end) break;
+        if (consumer.fmt != Rdna2Format::SOPP ||
+            (consumer.opcode != 0x04 && consumer.opcode != 0x05))
+            continue;
+        // SCC at a block entry may come from more than one predecessor. Do not associate a linear
+        // producer across that join: this narrow proof owns only the branch's current basic block.
+        size_t block_begin = i;
+        while (block_begin > 0 && !scalar_block_starts.contains(ins[block_begin].pc)) --block_begin;
+        for (size_t j = i; j-- > block_begin;) {
+            const Rdna2Inst& candidate = ins[j];
+            if (recognize.b64_mask_logical_opcode(candidate)) {
+                services.b64_mask_scc_vote_pcs.insert(candidate.pc);
+                break;
+            }
+            if (!preserves_scc(candidate)) break;
+        }
+    }
+}
+
+// Assigns events while the walk visits instructions in program order: event ids are 1-based and
+// dense per service, and the two row-DPP services share one numbering.
+class ServiceDiscovery {
+public:
+    ServiceDiscovery(const SpirvCompute& builder, const DispatchRequest& r, const DispatchShape& s,
+                     const ServiceRecognizers& rec, const PacketRawMasks& raw, ServicePlan& out)
+        : b(builder), request(r), shape(s), recognize(rec), packet_raw_masks(raw), services(out),
+          ins(r.ins) {}
+    bool run();
+
+private:
+    void split_around(size_t i);
+    void split_service(size_t i);
+    bool lane_shuffles(size_t i);
+    void dpp_rows(size_t i);
+    void portable_masks(size_t i);
+    bool readlanes(size_t i);
+    bool synchronized_lds(size_t i);
+    void compares_and_branches(size_t i);
+
+    const SpirvCompute& b;
+    const DispatchRequest& request;
+    const DispatchShape& shape;
+    const ServiceRecognizers& recognize;
+    const PacketRawMasks& packet_raw_masks;
+    ServicePlan& services;
+    const std::vector<Rdna2Inst>& ins;
+    uint32_t next_compute_dpp_event = 1;
+    // A VGPR written by V_WRITELANE is a scalar spill array. Its lane slots must remain in one
+    // dispatcher case so the exact slot lowering can resolve them; only ordinary VGPR lifetimes
+    // use the synchronized generic readlane phase.
+    std::set<int> writelane_spill_arrays;
+};
+
+// Ends the block before ins[i] and after it (unless the next instruction lies past s_endpgm).
+void ServiceDiscovery::split_around(size_t i) {
+    services.start_set.insert(ins[i].pc);
+    if (i + 1 < ins.size() && ins[i + 1].pc <= shape.end_pc)
+        services.start_set.insert(ins[i + 1].pc);
+}
+
+void ServiceDiscovery::split_service(size_t i) {
+    services.service_pcs.insert(ins[i].pc);
+    split_around(i);
+}
+
+bool ServiceDiscovery::lane_shuffles(size_t i) {
+    const auto& in = ins[i];
+    if (in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x365 || in.opcode == 0x366) &&
+        !mbcnt_has_intrinsic_numeric_source(in)) {
+        services.mbcnt_event_for_pc.emplace(
+            in.pc, static_cast<uint32_t>(services.mbcnt_event_for_pc.size()));
+        split_service(i);
+    }
+    if (in.fmt == Rdna2Format::DS && (in.opcode == 0x3d || in.opcode == 0x3e)) {
+        services.append_event_for_pc.emplace(
+            in.pc, static_cast<uint32_t>(services.append_event_for_pc.size()));
+        if (in.ds_gds)
+            services.has_gds_append = true;
+        else
+            services.has_lds_append = true;
+        split_service(i);
+    }
+    if (in.fmt == Rdna2Format::DS && in.opcode == 0x35) {
+        services.swizzle_pcs.insert(in.pc);
+        split_service(i);
+    }
+    if (in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeBpermuteB32) {
+        if (!b.is_compute || in.ds_gds ||
+            (b.native_subgroup_size && b.native_subgroup_size != b.wave_size))
+            return reject_cfg(b, in.pc, "ds-bpermute-native-wave-contract");
+        services.bpermute_event_for_pc.emplace(
+            in.pc, static_cast<uint32_t>(services.bpermute_event_for_pc.size() + 1));
+        split_service(i);
+    }
+    return true;
+}
+
+void ServiceDiscovery::dpp_rows(size_t i) {
+    const auto& in = ins[i];
+    if (recognize.fragment_dpp_min_row_shr(in)) {
+        services.fragment_dpp_min_row_shr_pcs.insert(in.pc);
+        services.fragment_dpp_min_event_for_pc.emplace(
+            in.pc, static_cast<uint32_t>(services.fragment_dpp_min_event_for_pc.size() + 1));
+        services.fragment_dpp_min_row_shr_dsts.insert(in.dst.value);
+        split_service(i);
+    }
+    if (recognize.compute_dpp_row_shr(in)) {
+        services.has_compute_dpp_row_maximum |= is_inplace_vmax_u32_dpp_row_shr(in);
+        services.has_compute_dpp_row_or |=
+            is_inplace_vor_b32_dpp_row_shr(in) || is_vor_b32_dpp_row_shr_bounded(in);
+        services.compute_dpp_row_shr_pcs.insert(in.pc);
+        services.compute_dpp_row_shr_event_for_pc.emplace(in.pc, next_compute_dpp_event++);
+        services.compute_dpp_row_shr_dsts.insert(in.dst.value);
+        split_service(i);
+    }
+    if (recognize.compute_dpp_row_ror8(in)) {
+        services.has_compute_dpp_row_fadd |= dpp_row_ror8_op(in) == DppRowRor8Op::AddF32;
+        services.compute_dpp_row_ror8_pcs.insert(in.pc);
+        services.compute_dpp_ror8_event_for_pc.emplace(in.pc, next_compute_dpp_event++);
+        services.compute_dpp_row_ror8_dsts.insert(in.dst.value);
+        split_service(i);
+    }
+    if (recognize.compute_dpp_add_row_mask(in)) {
+        services.compute_dpp_add_row_mask_pcs.insert(in.pc);
+        split_service(i);
+    }
+}
+
+void ServiceDiscovery::portable_masks(size_t i) {
+    const auto& in = ins[i];
+    if (packet_raw_masks.contains(in.pc)) split_service(i);
+    if (recognize.portable_mask_ffbh_candidate(in)) {
+        services.portable_mask_ffbh_event_for_pc.emplace(
+            in.pc, static_cast<uint32_t>(services.portable_mask_ffbh_event_for_pc.size() + 1));
+        services.portable_mask_ffbh_dsts.insert(in.dst.value);
+        split_service(i);
+    }
+    if (recognize.portable_mask_reduction_candidate(in)) {
+        services.portable_mask_reduction_event_for_pc.emplace(
+            in.pc, static_cast<uint32_t>(services.portable_mask_reduction_event_for_pc.size() + 1));
+        services.portable_mask_reduction_dsts.insert(in.dst.value);
+        split_service(i);
+    }
+    if (recognize.packet_wqm_candidate(in)) {
+        services.packet_wqm_event_for_pc.emplace(
+            in.pc, static_cast<uint32_t>(services.packet_wqm_event_for_pc.size() + 1));
+        services.packet_wqm_dsts.insert(in.dst.value);
+        split_service(i);
+    }
+}
+
+bool ServiceDiscovery::readlanes(size_t i) {
+    const auto& in = ins[i];
+    if (owned_or_portable_readfirstlane_enabled(b) && in.fmt == Rdna2Format::VOP1 &&
+        in.opcode == 0x02) {
+        if (!owned_or_portable_readfirstlane_candidate(b, in))
+            return reject_cfg(b, in.pc, "portable-readfirstlane-form");
+        services.portable_readfirstlane_event_for_pc.emplace(
+            in.pc, static_cast<uint32_t>(services.portable_readfirstlane_event_for_pc.size() + 1));
+        services.portable_readfirstlane_dsts.insert(in.dst.value);
+        split_service(i);
+    }
+    if (b.has_workgroup_execution() && !b.native_subgroup_size && in.fmt == Rdna2Format::VOP3 &&
+        in.opcode == 0x360 && !writelane_spill_arrays.contains(in.src[0].value)) {
+        services.portable_readlane_event_for_pc.emplace(
+            in.pc, static_cast<uint32_t>(services.portable_readlane_event_for_pc.size() + 1));
+        services.portable_readlane_dsts.insert(in.dst.value);
+        split_service(i);
+    }
+    return true;
+}
+
+bool ServiceDiscovery::synchronized_lds(size_t i) {
+    const auto& in = ins[i];
+    if (request.synchronize_lds_fminmax && b.atomicized_lds_store_pcs.contains(in.pc)) {
+        if (!b.is_compute || in.fmt != Rdna2Format::DS || in.ds_gds || b.local_count > b.wave_size)
+            return reject_cfg(b, in.pc, "lds-store-common-phase-contract");
+        services.synchronized_lds_store_pcs.insert(in.pc);
+        split_service(i);
+    }
+    if (request.synchronize_lds_fminmax && in.fmt == Rdna2Format::DS &&
+        (in.opcode == kDsOpcodeMinF32 || in.opcode == kDsOpcodeMaxF32)) {
+        if (!b.is_compute || in.ds_gds || b.local_count > b.wave_size ||
+            (in.words[1] & 0xffff0000u) != 0u || b.compute_pgm_rsrc1 == UINT32_MAX)
+            return reject_cfg(b, in.pc, "lds-fminmax-common-phase-contract");
+        services.lds_fminmax_pcs.insert(in.pc);
+        split_service(i);
+    }
+    return true;
+}
+
+void ServiceDiscovery::compares_and_branches(size_t i) {
+    const auto& in = ins[i];
+    if (recognize.mask_zero_compare_candidate_source(in) >= 0) split_service(i);
+    if (recognize.exec_saved_mask_compare_source(in) >= 0) split_service(i);
+    if (recognize.saved_mask_pair_compare_sources(in)[0] >= 0) split_service(i);
+    if (recognize.vopc_mask_zero_compare_source(in) >= 0) split_service(i);
+    if (services.b64_mask_scc_vote_pcs.contains(in.pc)) split_service(i);
+    if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x12) {
+        split_around(i);
+        return;
+    }
+    if (recognize.linearized_branch(in) || in.fmt != Rdna2Format::SOPP || in.opcode < 0x02 ||
+        in.opcode > 0x09 || in.opcode == 0x03)
+        return;
+    const uint32_t target = branch_target(in);
+    if (target <= shape.end_pc) services.start_set.insert(target);
+    if (i + 1 < ins.size() && ins[i + 1].pc <= shape.end_pc)
+        services.start_set.insert(ins[i + 1].pc);
+}
+
+bool ServiceDiscovery::run() {
+    for (const auto& in : ins) {
+        if (in.is_end) break;
+        if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361)
+            writelane_spill_arrays.insert(in.dst.value);
+    }
+    for (size_t i = 0; i < ins.size(); ++i) {
+        if (ins[i].is_end) break;
+        if (!lane_shuffles(i)) return false;
+        dpp_rows(i);
+        portable_masks(i);
+        if (!readlanes(i) || !synchronized_lds(i)) return false;
+        compares_and_branches(i);
+    }
+    return true;
+}
+
+}   // namespace
+
+bool plan_services(const SpirvCompute& b, const DispatchRequest& request,
+                   const DispatchShape& shape, const ServiceRecognizers& recognize,
+                   const ComputeDppQuadOrService& quad_or, const PacketRawMasks& packet_raw_masks,
+                   ServicePlan& services) {
+    const auto& ins = request.ins;
+    find_native_b32_scc_votes(b, ins, shape, services);
+    find_b64_scc_votes(ins, shape, recognize, packet_raw_masks, services);
+    // Split at every branch target/fallthrough and around every cross-lane operation. Case values are
+    // dense block indices, not guest PCs. A cross-lane op must end its block so the common synchronized
+    // phase can publish its result before any invocation advances to the following guest instruction.
+    services.start_set.insert(ins.front().pc);
+    quad_or.split(services.start_set, ins);
+    for (const auto& in : ins)
+        if (quad_or.contains(in.pc)) services.service_pcs.insert(in.pc);
+    if (!ServiceDiscovery(b, request, shape, recognize, packet_raw_masks, services).run())
+        return false;
+    services.has_portable_compute_dpp_row_shr =
+        !b.native_subgroup_size && !services.compute_dpp_row_shr_pcs.empty();
+    services.has_portable_compute_dpp_ror8 =
+        !b.native_subgroup_size && !services.compute_dpp_row_ror8_pcs.empty();
+    services.has_portable_compute_dpp = services.has_portable_compute_dpp_row_shr ||
+                                        services.has_portable_compute_dpp_ror8 || quad_or.present();
+    services.has_portable_compute_bpermute =
+        !b.native_subgroup_size && !services.bpermute_event_for_pc.empty();
+    services.start_set.insert(shape.end_pc);
+    return true;
+}
+
+}   // namespace prosper::gpu::dispatcher
