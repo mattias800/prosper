@@ -84,6 +84,9 @@ std::optional<bool> CfgScalarMergeRoutes::alu() {
                 // must observe the old pair before replacing it. EXEC/M0 (124/126/127) still cannot
                 // be proven dead (implicit reads everywhere), and cmpx writes EXEC rather than its
                 // decoded SGPR destination.
+                // V_READLANE_B32 and V_READFIRSTLANE_B32 write their whole SGPR whatever EXEC is; the
+                // decoder files that destination under a VGPR kind.
+                if (rdna2_lane_read_writes_sgpr(in) && R == in.dst.value && R <= 107) continue;
                 const uint32_t dst_width = scalar_write_width(in);
                 if (dst_width && in.dst.kind == OperandKind::SGPR && R <= 107 &&
                     R >= in.dst.value && R < in.dst.value + static_cast<int>(dst_width) &&

@@ -85,6 +85,11 @@ TEST(Rdna2MemoryEffects, NamedRowsMatchTheIndependentLlvmSweep) {
         if (row.effects.status != Rdna2EffectsStatus::Memory &&
             row.effects.status != Rdna2EffectsStatus::Unmodeled)
             continue;
+        // LLVM has no name for IMAGE_SAMPLE with the G16 opcode bit; GTA V executes it (#5518).
+        if (row.fmt == Rdna2Format::MIMG && row.opcode == 0xa0u) {
+            EXPECT_STREQ(row.effects.name, "image_sample_a0");
+            continue;
+        }
         ++found;
         EXPECT_EQ(expected.count({row.fmt, row.opcode}), 1u) << row.effects.name;
     }

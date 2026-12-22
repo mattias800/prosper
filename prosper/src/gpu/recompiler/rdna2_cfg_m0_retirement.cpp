@@ -26,6 +26,9 @@ bool prefix_has_no_m0_use(const Rdna2Inst& in) {
                       in.fmt == Rdna2Format::VOP3 || in.fmt == Rdna2Format::VOP3P ||
                       in.fmt == Rdna2Format::VOPC;
     const auto& effects = rdna2_instruction_effects(in);
+    // ISA 70648 8.2: an image instruction takes VGPRs, a T# and an S#, and neither can be M0.
+    if (in.fmt == Rdna2Format::MIMG)
+        return effects.memory.status && !(effects.implicit_reads & kRdna2ImplicitM0);
     // Store/atomic SDATA is an implicit input outside this legacy source inventory.
     if (in.fmt == Rdna2Format::SMEM && !rdna2_smem_load_dwords(in.opcode)) return false;
     if ((!scalar && !valu) || (scalar && !effects.known()) ||

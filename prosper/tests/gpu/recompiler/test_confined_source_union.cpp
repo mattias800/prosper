@@ -546,13 +546,42 @@ TEST(ConditionalWordPublication, MacStillReadsItsConditionalOldWordRoot) {
     EXPECT_FALSE(check.holds(e.b, e.rs, exits));
 }
 
-TEST(ConditionalWordPublication, MacCannotBorrowAnOwnerForAnUnconfinedSoftOldWord) {
+// A word written in every lane before the loop is missing nowhere while the loop's own proof holds.
+// Accumulating defined sources onto it keeps that, so the reader owes the loop's root -- and a back
+// edge that loses the word is still refused.
+void owes_the_loop(Emitter& e, LoopBlanketCheck& check) {
+    const auto root = blanket_root(0, kVectorBlanketBase + 6);
+    EXPECT_FALSE(e.b.loop_blanket_roots_read.contains(root));
+    EXPECT_TRUE(e.defined(compare6));
+    EXPECT_TRUE(e.b.loop_blanket_roots_read.contains(root));
+    ASSERT_TRUE(e.emit({full_exec, 0x7e0c0314u}));   // v6 = v20, never written
+    auto exits = loop_check_marks(e.rs);
+    EXPECT_FALSE(check.holds(e.b, e.rs, exits));
+}
+
+TEST(ConditionalWordPublication, MacOverASoftOldWordOwesTheLoop) {
     Emitter e;
     ASSERT_TRUE(e.emit({mov6}));
     LoopBlanketCheck check(e.rs, std::set<int>{}, 0);
     conditional_words(e, check, {mov6});
     ASSERT_TRUE(e.emit({cmpx_a, mov8, fmac6_from8}));
+    owes_the_loop(e, check);
+}
+
+TEST(ConditionalWordPublication, MacOverASoftOldWordStillNeedsItsSources) {
+    Emitter e;
+    ASSERT_TRUE(e.emit({mov6}));
+    LoopBlanketCheck check(e.rs, std::set<int>{}, 0);
+    conditional_words(e, check, {mov6});
+    ASSERT_TRUE(e.emit({cmpx_a, 0x7e100314u, fmac6_from8}));   // v8 = v20, never written
     EXPECT_FALSE(e.defined(compare6));
+}
+
+TEST(ConditionalWordPublication, MacOverADefinedWordOwesNothing) {
+    Emitter e;
+    ASSERT_TRUE(e.emit({mov6, cmpx_a, mov8, fmac6_from8, full_exec}));
+    EXPECT_TRUE(e.defined(compare6));
+    EXPECT_TRUE(e.b.loop_blanket_roots_read.empty());
 }
 
 TEST(ConditionalWordPublication, AnAbsentAccumulatorCannotBorrowTheNewSourcesOwner) {
@@ -583,11 +612,19 @@ TEST(ConditionalWordPublication, RestoredExecKeepsTheOriginalGlobalBackedgeOblig
     EXPECT_FALSE(check.holds(e.b, e.rs, exits));
 }
 
-TEST(ConditionalWordPublication, RestoredExecCannotReadAHardAccumulatorOutsideItsOwner) {
+TEST(ConditionalWordPublication, RestoredExecReadsAnAccumulatorThroughTheLoopsRoot) {
     Emitter e;
     ASSERT_TRUE(e.emit({mov6}));
     LoopBlanketCheck check(e.rs, std::set<int>{}, 0);
     conditional_words(e, check, {mov6});
+    ASSERT_TRUE(e.emit({cmpx_a, mov6, mov8, fmac6_from8}));
+    ASSERT_TRUE(e.defined(compare6));
+    ASSERT_TRUE(e.emit({full_exec}));
+    owes_the_loop(e, check);
+}
+
+TEST(ConditionalWordPublication, RestoredExecCannotReadAHardAccumulatorOutsideItsOwner) {
+    Emitter e;   // v6 was never written before the narrowed writes
     ASSERT_TRUE(e.emit({cmpx_a, mov6, mov8, fmac6_from8}));
     ASSERT_TRUE(e.defined(compare6));
     ASSERT_TRUE(e.emit({full_exec}));
@@ -596,11 +633,17 @@ TEST(ConditionalWordPublication, RestoredExecCannotReadAHardAccumulatorOutsideIt
 
 TEST(ConditionalWordPublication, ADisjointOwnerCannotReuseThePublishedGeneration) {
     Emitter e;
+    ASSERT_TRUE(e.emit({0x7da40080u, mov6, full_exec, 0x7daa0080u, mov8, fmac6_from8}));
+    EXPECT_FALSE(e.defined(compare6));
+}
+
+TEST(ConditionalWordPublication, ADisjointOwnerOverASoftOldWordOwesTheLoop) {
+    Emitter e;
     ASSERT_TRUE(e.emit({mov6}));
     LoopBlanketCheck check(e.rs, std::set<int>{}, 0);
     conditional_words(e, check, {mov6});
     ASSERT_TRUE(e.emit({0x7da40080u, mov6, full_exec, 0x7daa0080u, mov8, fmac6_from8}));
-    EXPECT_FALSE(e.defined(compare6));
+    owes_the_loop(e, check);
 }
 
 TEST(ConditionalWordPublication, APartialWriterKeepsItsConsumedOldGeneration) {
@@ -693,7 +736,10 @@ TEST(ConditionalWordPublication, ANewSoftHeaderCannotReuseThePriorWritersScopedG
     mark_vector_loop_carried(e.rs, instructions, 10, 11, next.carried, next.confined);
     EXPECT_EQ(e.rs.vreg_source_marks.at(6).outside_exec, 0u);
     ASSERT_TRUE(e.emit({mov8, fmac6_from8}));
-    EXPECT_FALSE(e.defined(compare6));
+    // Defined only through the new header's root, never the prior writer's domain.
+    EXPECT_FALSE(e.rs.vreg_source_marks.at(6).scoped_complete_word);
+    EXPECT_TRUE(e.defined(compare6));
+    EXPECT_TRUE(e.b.loop_blanket_roots_read.contains(blanket_root(10, kVectorBlanketBase + 6)));
 }
 
 TEST(ConditionalWordPublication, AnUnreadFailedGlobalRootKeepsAnIndependentScopedRelay) {
@@ -727,6 +773,40 @@ TEST(ConditionalWordPublication, AMemoryResultDoesNotPublishAnArithmeticScopedPr
     EXPECT_TRUE(source.memory);
     record_vector_word_marks(e.rs, instructions[0], source);
     EXPECT_FALSE(e.rs.vreg_source_marks.at(6).hard);
+    EXPECT_FALSE(e.rs.vreg_source_marks.at(6).scoped_complete_word);
     ASSERT_TRUE(e.emit({mov8, fmac6_from8}));
-    EXPECT_FALSE(e.defined(compare6));
+    owes_the_loop(e, check);
+}
+
+// #5518: DPP QUAD_PERM with BOUND_CTRL writes every active lane, from a lane of the same quad that
+// EXEC may have switched off -- so its source must be defined there too.
+namespace {
+constexpr uint32_t mov8_dpp_v6 = 0x7e1002fau;
+constexpr uint32_t quad_swap = 0xff08b106u;   // v6 quad_perm:[1,0,3,2] row/bank 0xf bound_ctrl
+bool quad_result_defined(const Words& before, uint32_t control, bool restore = false) {
+    Emitter e;
+    EXPECT_TRUE(e.emit(before));
+    EXPECT_TRUE(e.emit({mov8_dpp_v6, control}));
+    if (restore) EXPECT_TRUE(e.emit({full_exec}));
+    return e.defined(compare8);
+}
+}   // namespace
+
+TEST(QuadPermWord, ACompleteQuadReadDefinesTheActiveLanes) {
+    EXPECT_TRUE(quad_result_defined({mov6, cmpx_a}, quad_swap));
+    EXPECT_FALSE(quad_result_defined({mov6, cmpx_a}, quad_swap, /*restore=*/true))
+        << "the lanes outside EXEC keep a word nothing wrote";
+}
+
+TEST(QuadPermWord, ASourceDefinedOnlyInsideExecIsNotEnough) {
+    EXPECT_FALSE(quad_result_defined({cmpx_a, mov6}, quad_swap));
+}
+
+TEST(QuadPermWord, WithoutBoundControlOrAFullMaskSomeLanesKeepTheOldWord) {
+    EXPECT_FALSE(quad_result_defined({mov6, cmpx_a}, quad_swap & ~(1u << 19)));
+    for (const uint32_t masked : {0x7f08b106u /* row_mask 7 */, 0xf708b106u /* bank_mask 7 */}) {
+        Emitter e;
+        ASSERT_TRUE(e.emit({mov6, cmpx_a}));
+        EXPECT_FALSE(e.emit({mov8_dpp_v6, masked})) << "no lowering exists to lose the old word";
+    }
 }

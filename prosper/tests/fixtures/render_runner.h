@@ -10362,15 +10362,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         if (timing_enabled)
             res_prologue_subgroup_scan_ms +=
                 setup_elapsed_ms(subgroup_scan_begin, TimingClock::now());
-        uint32_t available_fragment_subgroup_features = 0;
-        if (ctx.subgroup_operations & VK_SUBGROUP_FEATURE_VOTE_BIT)
-            available_fragment_subgroup_features |= prosper::gpu::kFragmentSubgroupVote;
-        if (ctx.subgroup_operations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)
-            available_fragment_subgroup_features |= prosper::gpu::kFragmentSubgroupArithmetic;
-        if (ctx.subgroup_operations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT)
-            available_fragment_subgroup_features |= prosper::gpu::kFragmentSubgroupShuffle;
-        if (ctx.subgroup_operations & VK_SUBGROUP_FEATURE_BALLOT_BIT)
-            available_fragment_subgroup_features |= prosper::gpu::kFragmentSubgroupBallot;
+        const uint32_t available_fragment_subgroup_features =
+            fragment_subgroup_features_of(ctx.subgroup_stages, ctx.subgroup_operations);
         const bool uses_internal_gds = (!fragment_draw_batch || !fragment_draw_batch->replay(di)) &&
                                        fragment_uses_internal_gds_memoized(bd.fs_identity, bd_fs);
         bool fragment_subgroup_skip = required_fragment_subgroup_size &&
@@ -10383,6 +10376,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                  required_fragment_subgroup_features,
                  available_fragment_subgroup_features) ||
              (uses_internal_gds && !ctx.fragment_stores_atomics));
+        // Quad reads need no width, so they are refused on their own (DPP quad_perm, #5570).
+        fragment_subgroup_skip |=
+            (required_fragment_subgroup_features & ~available_fragment_subgroup_features &
+             prosper::gpu::kFragmentSubgroupQuad) != 0;
         uint32_t subgroup_reasons = UINT32_MAX;
         std::vector<uint32_t> effective_uncached_fs;
         const std::vector<uint32_t>* effective_fs = &bd_fs;
@@ -10616,7 +10613,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             if (wave64_census) {
                 uint32_t reason_mask = 0;
                 if (!ctx.subgroup_size_control)                                          reason_mask |= 0x01;
-                if (required_fragment_subgroup_size < ctx.min_subgroup_size)             reason_mask |= 0x02;
+                if (required_fragment_subgroup_size &&
+                    required_fragment_subgroup_size < ctx.min_subgroup_size)
+                    reason_mask |= 0x02;
                 if (required_fragment_subgroup_size > ctx.max_subgroup_size)             reason_mask |= 0x04;
                 if (!(ctx.required_subgroup_size_stages & VK_SHADER_STAGE_FRAGMENT_BIT)) reason_mask |= 0x08;
                 if (!(ctx.subgroup_stages & VK_SHADER_STAGE_FRAGMENT_BIT))               reason_mask |= 0x10;

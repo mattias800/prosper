@@ -354,6 +354,7 @@ enum : uint32_t {
     BI_VertexIndex=42, BI_InstanceIndex=43,
     GroupOp_Reduce=0, GroupOp_ExclusiveScan=2,
 };
+inline constexpr uint16_t kOpGroupNonUniformQuadBroadcast = 365;
 
 // Arithmetic contraction constraint (SPIR-V decoration).
 enum : uint32_t { Dec_NoContraction = 42 };

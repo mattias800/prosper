@@ -373,6 +373,10 @@
     // Bool and reload it as a proven half, so a producer without physical words need not have them.
     bool spilled_mask_bool_halves = false;
     bool     declared_subgroup=0, declared_subgroup_vote=0, declared_subgroup_arithmetic=0;
+    bool declared_subgroup_quad = false;
+    // An s_wqm left a narrowed mask as it was (fragment_collective_wqm is off), so EXEC may be
+    // narrower than hardware's. Set when that s_wqm is emitted, or up front when it is in a loop.
+    bool inexact_wqm = false;
     // When non-zero, the backend promises to create this compute pipeline with an exact required
     // subgroup size equal to the PS5 wave. Native votes/scans are then architecture-exact.
     uint32_t native_subgroup_size=0;

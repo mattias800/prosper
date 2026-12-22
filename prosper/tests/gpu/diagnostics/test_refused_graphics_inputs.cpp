@@ -356,6 +356,45 @@ TEST(RefusedGraphicsInputs, AnOldPixelRecordSaysItsFrontFaceEncodingWasLost) {
               FragmentFrontFaceEncoding::Unavailable);
 }
 
+// #5518: a record can predate the sample count, or belong to a draw that did not prove it.
+TEST(RefusedGraphicsInputs, ASampleCountIsAssumedOnlyForAProgramThatLoadsAncillary) {
+    fresh("refused_graphics_samples");
+    auto inputs = produce(ShaderProgramStage::Fragment, pixel());
+    ASSERT_TRUE(inputs.graphics);
+    EXPECT_FALSE(assume_single_sample(inputs));
+    auto loads = std::make_shared<RefusedGraphicsInputs>(*inputs.graphics);
+    loads->invocation.system_inputs = {0x2001u, 0x2001u};
+    inputs.graphics = loads;
+    EXPECT_TRUE(assume_single_sample(inputs));
+    EXPECT_TRUE(inputs.graphics->invocation.system_inputs.single_sample);
+    EXPECT_FALSE(loads->invocation.system_inputs.single_sample) << "the record is left alone";
+    EXPECT_FALSE(assume_single_sample(inputs)) << "nothing is left to assume";
+}
+
+TEST(RefusedGraphicsInputs, APixelRefusalNamesTheRasterStateOfItsDraw) {
+    fresh("refused_graphics_raster_state");
+    GpuState draw;
+    namespace P = prosper::agc::Pm4;
+    draw.cx[P::PA_SC_AA_CONFIG] = 0;
+    draw.cx[P::DB_EQAA] = 0x110000;
+    {
+        const RefusedGraphicsLaunchScope scope(draw);
+        ASSERT_TRUE(produce(ShaderProgramStage::Fragment, pixel()).graphics);
+    }
+    const auto index = [&] {
+        std::ifstream file(std::filesystem::path(refused_shader_dump_directory()) / "index.txt");
+        return std::string{std::istreambuf_iterator<char>(file), {}};
+    };
+    const std::string text = index();
+    EXPECT_NE(text.find("PA_SC_AA_CONFIG=0x0 "), std::string::npos) << text;
+    EXPECT_NE(text.find("DB_EQAA=0x110000 "), std::string::npos);
+    EXPECT_NE(text.find("PA_SC_MODE_CNTL_0=unwritten "), std::string::npos);
+    fresh("refused_graphics_raster_state_vertex");
+    const RefusedGraphicsLaunchScope scope(draw);
+    ASSERT_TRUE(produce(ShaderProgramStage::Vertex, vertex()).graphics);
+    EXPECT_EQ(index().find("raster-state="), std::string::npos);
+}
+
 TEST(RefusedGraphicsInputs, ShippingChainCompilerRetainsBothSpansAndSelector) {
     fresh("refused_graphics_chain");
     const auto main = vertex();
@@ -668,15 +707,35 @@ TEST(RefusedGraphicsInputs, NestedProducingChoicesAreRecordedButReplayChecksAreE
     ASSERT_EQ(outer.reads.size(), 1u);
     EXPECT_EQ(outer.reads, inner.reads);
 }
-TEST(RefusedGraphicsInputs, MissingSemanticChoiceTraceFailsClosed) {
+TEST(RefusedGraphicsInputs, ADivergedChoiceTraceReplaysByNameAndSaysSo) {
     fresh("refused_graphics_choices");
     auto inputs = produce(ShaderProgramStage::Vertex, vertex());
     ASSERT_TRUE(inputs.graphics);
     auto g = std::make_shared<RefusedGraphicsInputs>(*inputs.graphics);
-    // An extra unconsumed semantic choice is just as invalid as a missing one.
+    const auto words = dumped_words(sidecar());
+    EXPECT_FALSE(replay_refused_shader_inputs(words, inputs).choices_diverged);
+    // A trace this build does not read in the recorded order: each setting still has one value.
     g->invocation.choices.reads.push_back({CompilerChoice::ForcedArrayLayer, 0});
     inputs.graphics = g;
-    EXPECT_FALSE(replay_refused_shader_inputs(dumped_words(sidecar()), inputs).incomplete.empty());
+    const auto named = replay_refused_shader_inputs(words, inputs);
+    EXPECT_TRUE(named.incomplete.empty()) << named.incomplete;
+    EXPECT_TRUE(named.choices_diverged);
+}
+TEST(RefusedGraphicsInputs, ADivergedTraceWithoutOneValuePerSettingFailsClosed) {
+    fresh("refused_graphics_choices_conflict");
+    auto inputs = produce(ShaderProgramStage::Vertex, vertex());
+    ASSERT_TRUE(inputs.graphics);
+    const auto words = dumped_words(sidecar());
+    const auto original = inputs.graphics;
+    auto conflicting = std::make_shared<RefusedGraphicsInputs>(*original);
+    conflicting->invocation.choices.reads.push_back({CompilerChoice::ForcedArrayLayer, 0});
+    conflicting->invocation.choices.reads.push_back({CompilerChoice::ForcedArrayLayer, 1});
+    inputs.graphics = conflicting;
+    EXPECT_FALSE(replay_refused_shader_inputs(words, inputs).incomplete.empty());
+    auto truncated = std::make_shared<RefusedGraphicsInputs>(*original);
+    truncated->invocation.choices.error = "compiler-choice-budget";
+    inputs.graphics = truncated;
+    EXPECT_FALSE(replay_refused_shader_inputs(words, inputs).incomplete.empty());
 }
 TEST(RefusedGraphicsInputs, WarmCacheDoesNotReadOrCopyDiagnosticInputs) {
     fresh("refused_graphics_warm");

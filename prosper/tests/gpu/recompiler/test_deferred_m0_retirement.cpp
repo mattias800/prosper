@@ -83,3 +83,11 @@ TEST(DeferredM0Prefix, DiscontinuousOrSyntheticInstructionsCannotRetireM0) {
         EXPECT_FALSE(deferred_waterfall_m0_retirement(ins, 0, 3)) << mutation;
     }
 }
+
+TEST(DeferredM0Prefix, AnImageReadHasNoOperandThatCouldBeM0) {
+    // image_sample v[0:3], v[4:5], s[8:15], s[16:19], then M0 = 0.
+    const auto ins = instructions({0xf0800f08u, 0x00820004u, 0xbefc0380u});
+    ASSERT_EQ(ins.size(), 2u);
+    ASSERT_EQ(ins.front().fmt, Rdna2Format::MIMG);
+    EXPECT_TRUE(deferred_waterfall_m0_retirement(ins, 0, 3));
+}

@@ -221,7 +221,11 @@ std::optional<bool> Sop1Lowering::route_wqm_b32() {
         }
 
         const auto widened = fragment_collective_wqm(b, mask);
-        if (widened) { mask = widened; }
+        if (widened) {
+            mask = widened;
+        } else if (wqm_leaves_quads_partial(rs, in.src[0])) {
+            b.inexact_wqm = true;
+        }
         // The separate SCC publication retains its existing refusal.
         rs.scc = 0;
         if (in.dst.value == 126) {

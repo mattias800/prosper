@@ -72,6 +72,7 @@ void write_vop3b_carry_mask(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, 
         rs.vcc = carry_mask;
     } else if (in.sdst.kind == OperandKind::SGPR) {
         rs.sreg_bool[in.sdst.value] = carry_mask;
+        rs.sreg_bool_narrowed[in.sdst.value] = true;
     } else {
         ok = false;
     }
@@ -87,9 +88,10 @@ void write_mad64_carry_mask(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, 
         write_b32_carry_word(rs, 106, carry_masked);
     else if (in.sdst.value == 106 || in.sdst.value == 107)
         rs.vcc = carry_masked;
-    else if (in.sdst.kind == OperandKind::SGPR)
+    else if (in.sdst.kind == OperandKind::SGPR) {
         rs.sreg_bool[in.sdst.value] = carry_masked;
-    else
+        rs.sreg_bool_narrowed[in.sdst.value] = true;
+    } else
         ok = false;
 }
 
