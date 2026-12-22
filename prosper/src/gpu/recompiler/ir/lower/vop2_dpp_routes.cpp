@@ -92,8 +92,10 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
                 if (writes_carry_out || !wave_visible || in.dpp_bound_ctrl) {
                     ok = false; return true;
                 }
-                a = b.subgroup_row_shr(
-                    a, rs.exec, in.dpp_ctrl - 0x110u, &dpp_active);
+                const auto source =
+                    emit_dpp_fragment_row_shr_source(b, a, rs.exec, in.dpp_ctrl - 0x110u);
+                dpp_active = source.in_bounds;
+                a = source.word;
             } else {
                 if (!b.is_compute || !fop) { ok = false; return true; }
                 // ROW_SHR:N reads SRC0 from lane-N inside each architectural 16-lane row.

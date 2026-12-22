@@ -18,6 +18,16 @@ DppRowSourceIds emit_dpp_row_shr_source(SpirvCompute& b, uint32_t source, uint32
     const auto ids = emit_spirv(b, block, inputs);
     return {ids[result.word.index], ids[result.in_bounds.index]};
 }
+DppRowSourceIds emit_dpp_fragment_row_shr_source(SpirvCompute& b, uint32_t source, uint32_t active,
+                                                 uint32_t shift) {
+    b.mark_subgroup_min16();
+    Block block;
+    Builder ir(block);
+    const Value word = ir.input(Type::U32), exec = ir.input(Type::Bool);
+    const auto result = dpp_fragment_row_shr_source(ir, word, exec, shift);
+    const auto ids = emit_spirv(b, block, std::array{source, active});
+    return {ids[result.word.index], ids[result.in_bounds.index]};
+}
 uint32_t dpp_quad_source_mask(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
     // CONFIDENCE: HIGH -- ISA 70648 DPP16, FI=0: BOUND_CTRL=1 replaces a source lane that EXEC has
     // switched off with zero. After an inexact WQM this EXEC may call a lane off that hardware has

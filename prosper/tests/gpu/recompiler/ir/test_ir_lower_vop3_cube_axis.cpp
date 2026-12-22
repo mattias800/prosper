@@ -1,4 +1,4 @@
-// Cube ID/MA must preserve caller modifiers, reads and publication without owning wave masks.
+// The four cube operations must preserve caller modifiers, reads and publication without owning wave masks.
 #include "gpu/recompiler/ir/lower/vop3_cube_axis_lowering.hpp"
 #include "gpu/recompiler/ir/lowering_fixture.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -40,7 +40,7 @@ struct Cube : LoweringFixture {
 };
 }   // namespace
 TEST(IrLowerVop3CubeAxis, ReadsEverySourceOnceBeforePublishing) {
-    for (auto op : {0x144u, 0x147u}) {
+    for (auto op : {0x144u, 0x145u, 0x146u, 0x147u}) {
         Cube t;
         const auto& e = rdna2_instruction_effects(Rdna2Format::VOP3, op);
         EXPECT_EQ(e.lane_flow, Rdna2LaneFlow::LaneWise);
@@ -55,7 +55,7 @@ TEST(IrLowerVop3CubeAxis, ReadsEverySourceOnceBeforePublishing) {
     }
 }
 TEST(IrLowerVop3CubeAxis, CallerResultAndWaveStateArePreserved) {
-    for (auto op : {0x144u, 0x147u}) {
+    for (auto op : {0x144u, 0x145u, 0x146u, 0x147u}) {
         Cube t;
         auto in = instruction(op);
         in.src_abs[0] = true;
@@ -85,7 +85,7 @@ TEST(IrLowerVop3CubeAxis, CallerResultAndWaveStateArePreserved) {
     }
 }
 TEST(IrLowerVop3CubeAxis, SourceFailureRetainsOriginalResultStage) {
-    for (auto op : {0x144u, 0x147u}) {
+    for (auto op : {0x144u, 0x145u, 0x146u, 0x147u}) {
         Cube t;
         t.bad = true;
         ASSERT_TRUE(t.lower(instruction(op)));
@@ -95,8 +95,8 @@ TEST(IrLowerVop3CubeAxis, SourceFailureRetainsOriginalResultStage) {
         EXPECT_TRUE(t.rs.vreg.contains(1));
     }
 }
-TEST(IrLowerVop3CubeAxis, CoordinateAndForeignOperationsRemainUnclaimed) {
-    for (auto op : {0x143u, 0x145u, 0x146u, 0x148u, kVop3OpcodeAddCoU32}) {
+TEST(IrLowerVop3CubeAxis, ForeignOperationsRemainUnclaimed) {
+    for (auto op : {0x143u, 0x148u, kVop3OpcodeAddCoU32}) {
         Cube t;
         const auto before = t.code_words();
         EXPECT_FALSE(t.lower(instruction(op)));

@@ -1,5 +1,7 @@
-// AMD70648 op324 and327: Z wins ties, then Y, then X; MA retains the axis sign.
+// AMD 70648 V_CUBEID_F32, V_CUBESC_F32, V_CUBETC_F32 and V_CUBEMA_F32 (ops 324-327): Z wins ties,
+// then Y, then X; MA retains the axis sign, and "-S0.f" is a sign flip, so -(+0) is -0.
 #include "gpu/recompiler/ir/ops/vector_cube_axis.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 #include "gpu/recompiler/ir/ops/vector_ternary_integer.hpp"
 #include "gpu/recompiler/ir/builder.hpp"
 #include "gpu/recompiler/ir/ir.hpp"
@@ -29,6 +31,22 @@ Value cube_id(Builder& ir, const TernaryInputs& in) {
     const Value idx = ir.select(p.xneg, ir.c32(0x3f800000), ir.c32(0));
     return ir.select(p.zmaj, idz, ir.select(p.ymaj, idy, idx));
 }
+Value negate(Builder& ir, Value bits) {
+    return build_f32_source(ir, bits, false, true);
+}
+// The S numerator: Z major is z < 0 ? -x : x; Y major is x; X major is x < 0 ? z : -z.
+Value cube_sc(Builder& ir, const TernaryInputs& in) {
+    const auto p = prepare(ir, in);
+    const Value z_face = ir.select(p.zneg, negate(ir, p.x), p.x);
+    const Value x_face = ir.select(p.xneg, p.z, negate(ir, p.z));
+    return ir.select(p.zmaj, z_face, ir.select(p.ymaj, p.x, x_face));
+}
+// The T numerator: Y major is y < 0 ? -z : z; the other two are -y.
+Value cube_tc(Builder& ir, const TernaryInputs& in) {
+    const auto p = prepare(ir, in);
+    const Value y_face = ir.select(p.yneg, negate(ir, p.z), p.z);
+    return ir.select(p.zmaj, negate(ir, p.y), ir.select(p.ymaj, y_face, negate(ir, p.y)));
+}
 Value cube_ma(Builder& ir, const TernaryInputs& in) {
     const auto p = prepare(ir, in);
     const Value maj = ir.select(p.zmaj, p.z, ir.select(p.ymaj, p.y, p.x));
@@ -36,6 +54,8 @@ Value cube_ma(Builder& ir, const TernaryInputs& in) {
 }
 constexpr TernaryIntegerDef kDefs[] = {
     {Rdna2Format::VOP3, 0x144, cube_id},
+    {Rdna2Format::VOP3, 0x145, cube_sc},
+    {Rdna2Format::VOP3, 0x146, cube_tc},
     {Rdna2Format::VOP3, 0x147, cube_ma},
 };
 }   // namespace

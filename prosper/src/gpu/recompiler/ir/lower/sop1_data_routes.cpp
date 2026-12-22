@@ -132,27 +132,16 @@ std::optional<bool> Sop1Lowering::route_flbit() {
         } else {
             ok = false; return true;
         }
-        // Preserve the original OR1 graph: setting bit 0 cannot change a nonzero MSB.
-        // The outer select supplies the zero sentinel after evaluating both branches.
-        auto leading_zeros = [&](uint32_t word) {
-            return b.ibin(Op_ISub, b.uconst(31),
-                          b.find_umsb(b.ibin(Op_BitwiseOr, word, b.uconst(1))));
-        };
-        const uint32_t none = b.uconst(0xffffffffu);
-        uint32_t result;
-        if (!wide) {
-            result = b.sel(b.ucmp(Op_INotEqual, low, b.uconst(0)),
-                           leading_zeros(low), none);
-        } else {
-            const auto* value_def = find_scalar_integer64_value_op(in.fmt, in.opcode);
-            if (!value_def) {
-                ok = false;
-                return true;
-            }
-            result = emit_scalar_integer64_value(b, *value_def, [&](Scalar64Source source) {
-                         return source == Scalar64Source::S0Lo ? low : high;
-                     }).first;
+        const auto* value_def = find_scalar_integer64_value_op(in.fmt, in.opcode);
+        if (!value_def) {
+            ok = false;
+            return true;
         }
+        b.uconst(0xffffffffu);   // the "no bit set" answer keeps its place in the constant order
+        const uint32_t result =
+            emit_scalar_integer64_value(b, *value_def, [&](Scalar64Source word) {
+                return word == Scalar64Source::S0Lo ? low : high;
+            }).first;
         rs.sreg[in.dst.value] = result;
         rs.sreg_srt.erase(in.dst.value);
         rs.sreg_bool.erase(in.dst.value);

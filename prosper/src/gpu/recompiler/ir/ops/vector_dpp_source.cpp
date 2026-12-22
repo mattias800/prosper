@@ -17,6 +17,17 @@ DppRowSource dpp_row_shr_source(Builder& ir, Value source, Value active, uint32_
     return {bound_control ? ir.select(in_bounds, word, ir.c32(0)) : word, in_bounds};
 }
 
+DppRowSource dpp_fragment_row_shr_source(Builder& ir, Value source, Value active, uint32_t shift) {
+    const Value amount = ir.c32(shift), lane = ir.lane_id();
+    const Value in_bounds = ir.uge(ir.and_(lane, ir.c32(15)), amount);
+    // The index stays valid in the first lanes of a row, whose answer is not used.
+    const Value peer = ir.select(in_bounds, ir.isub(lane, amount), lane);
+    const Value shuffled = ir.shuffle(source, peer);
+    const Value source_active = ir.shuffle(ir.select(active, ir.c32(1), ir.c32(0)), peer);
+    const Value valid = ir.booland_(in_bounds, ir.ine(source_active, ir.c32(0)));
+    return {ir.select(valid, shuffled, source), valid};
+}
+
 Value dpp_quad_source(Builder& ir, Value source, Value active, uint32_t control) {
     const Value lane = ir.lane_id();
     const Value quad_lane = ir.and_(lane, ir.c32(3));
