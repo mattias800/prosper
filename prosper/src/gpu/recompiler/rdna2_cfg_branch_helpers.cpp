@@ -68,6 +68,23 @@ uint32_t branch_target(const Rdna2Inst& in) {
     return in.pc + in.len_dwords + (uint32_t)(int32_t)in.simm16;
 }
 
+bool loop_contains_quad_widening(const std::vector<Rdna2Inst>& ins) {
+    const auto widens = [](const Rdna2Inst& in) {
+        if (in.fmt != Rdna2Format::SOP1 || (in.opcode != 0x09 && in.opcode != 0x0a)) return false;
+        const Operand& source = in.src[0];
+        return source.kind != OperandKind::InlineInt || (source.value != 0 && source.value != -1);
+    };
+    for (const auto& branch : ins) {
+        if (branch.fmt != Rdna2Format::SOPP || branch.simm16 >= 0 || sopp_is_noop(branch) ||
+            (branch.opcode != 0x02 && (branch.opcode < 0x04 || branch.opcode > 0x09)))
+            continue;
+        const uint32_t target = branch_target(branch);
+        for (const auto& in : ins)
+            if (in.pc >= target && in.pc < branch.pc && widens(in)) return true;
+    }
+    return false;
+}
+
 // The compare that decides a bottom-tested SCC loop (`do { ... s_cmp ... } while (SCC)`), or
 // UINT32_MAX when it cannot be named. The back-edge reads SCC, so the loop's continue predicate is
 // whatever SCC holds when control reaches it. That is exactly one compare only when the walk back

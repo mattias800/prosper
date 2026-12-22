@@ -2,6 +2,8 @@
 // gpu/recompiler/rdna2_to_spirv_internal.hpp. outline_methods.py checked each body byte for byte.
 
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include <array>
+#include <cstdint>
 
 namespace prosper::gpu {
 
@@ -652,29 +654,44 @@ uint32_t SpirvCompute::guest_lane_id() {
         return ibin(Op_BitwiseAnd, vertex_invocation_id(), uconst(wave_size - 1));
     }
 
-uint32_t SpirvCompute::dpp_quad(uint32_t x_bits, uint32_t ctrl) {
-        uint32_t fc = id(); put(code, Op_Load, {t_v4f, fc, fragcoord_var()});
-        uint32_t fx = id(); put(code, Op_CompositeExtract, {t_f32, fx, fc, 0});
-        uint32_t fy = id(); put(code, Op_CompositeExtract, {t_f32, fy, fc, 1});
-        uint32_t pxu = id(); put(code, Op_ConvertFToU, {t_u32, pxu, fx});
-        uint32_t pyu = id(); put(code, Op_ConvertFToU, {t_u32, pyu, fy});
-        uint32_t px = ibin(Op_BitwiseAnd, pxu, uconst(1)), py = ibin(Op_BitwiseAnd, pyu, uconst(1));
-        uint32_t lane = ibin(Op_IAdd, px, ibin(Op_ShiftLeftLogical, py, uconst(1)));
-        uint32_t tsel = uconst((uint32_t)(ctrl & 3u));                 // QP[0] default; select QP[lane]
-        for (uint32_t k = 1; k < 4; k++)
-            tsel = sel(ucmp(Op_IEqual, lane, uconst(k)), uconst((ctrl >> (2 * k)) & 3u), tsel);
-        uint32_t tx = ibin(Op_BitwiseAnd, tsel, uconst(1)), ty = ibin(Op_ShiftRightLogical, tsel, uconst(1));
-        uint32_t xf = bcf(x_bits);
-        uint32_t dx = id(); put(code, Op_DPdx, {t_f32, dx, xf});
-        uint32_t dy = id(); put(code, Op_DPdy, {t_f32, dy, xf});
-        // (tx-px) and (ty-py) as floats (each in {-1,0,1}).
-        uint32_t dtx = id(); put(code, Op_ConvertSToF, {t_f32, dtx, bcs(ibin(Op_ISub, tx, px))});
-        uint32_t dty = id(); put(code, Op_ConvertSToF, {t_f32, dty, bcs(ibin(Op_ISub, ty, py))});
-        uint32_t r0 = id(); put(code, Op_FMul, {t_f32, r0, dtx, dx});
-        uint32_t r1 = id(); put(code, Op_FMul, {t_f32, r1, dty, dy});
-        uint32_t s0 = id(); put(code, Op_FAdd, {t_f32, s0, xf, r0});
-        uint32_t s1 = id(); put(code, Op_FAdd, {t_f32, s1, s0, r1});
-        return bcu(s1);
+    uint32_t SpirvCompute::fragment_quad_broadcast(uint32_t type, uint32_t value, uint32_t lane) {
+        // The capability implies GroupNonUniform. A quad never spans two subgroups, so this asks the
+        // backend for quad operations only and for no subgroup width.
+        if (!declared_subgroup_quad) {
+            put(caps, Op_Capability, {Cap_GroupNonUniformQuad});
+            declared_subgroup_quad = true;
+        }
+        const uint32_t result = id();
+        put(code, kOpGroupNonUniformQuadBroadcast,
+            {type, result, uconst(Scope_Subgroup), value, uconst(lane)});
+        return result;
+    }
+
+    uint32_t SpirvCompute::dpp_quad(uint32_t x_bits, uint32_t ctrl, uint32_t active) {
+        // One broadcast per distinct selector; most guest tables name a single lane.
+        std::array<uint32_t, 4> selected{};
+        const auto read = [&](uint32_t lane) {
+            uint32_t& word = selected[lane];
+            if (!word) {
+                word = fragment_quad_broadcast(t_u32, x_bits, lane);
+                if (active)
+                    word = sel(fragment_quad_broadcast(t_bool, active, lane), word, uconst(0));
+            }
+            return word;
+        };
+        uint32_t result = read(ctrl & 3u);
+        if (ctrl == (ctrl & 3u) * 0x55u) return result;
+        // Vulkan's quad order is this invocation's own (x & 1) + 2 * (y & 1), as the guest's is.
+        const auto parity = [&](uint32_t component) {
+            const uint32_t pixel = id();
+            put(code, Op_ConvertFToU, {t_u32, pixel, bcf(fragcoord_component(component))});
+            return ibin(Op_BitwiseAnd, pixel, uconst(1));
+        };
+        const uint32_t x = parity(0), y = parity(1);
+        const uint32_t lane = ibin(Op_BitwiseOr, x, ibin(Op_ShiftLeftLogical, y, uconst(1)));
+        for (uint32_t k = 1; k < 4; ++k)
+            result = sel(ucmp(Op_IEqual, lane, uconst(k)), read((ctrl >> (2u * k)) & 3u), result);
+        return result;
     }
 
 }  // namespace prosper::gpu

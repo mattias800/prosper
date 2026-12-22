@@ -64,7 +64,7 @@ std::optional<bool> Vop1DppSourceLowering::stage_dpp_source() {
                     ok = false;
                     return true;
                 }
-                a = b.dpp_quad(a, in.dpp_ctrl);
+                a = b.dpp_quad(a, in.dpp_ctrl, dpp_quad_source_mask(b, rs, in));
             } else if (b.is_compute) {
                 // DPP transforms SRC0 before the VOP1 operation. v_mov and the numeric
                 // v_cvt_u32_f32 used by UE light-grid kernels are lane-pure afterward.

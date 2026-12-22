@@ -101,10 +101,9 @@ bool memory_read_completes_active_word(const Rdna2Inst& in) {
 // True for a QUAD_PERM form that writes every active lane's whole word from defined values. SRC0
 // comes from a lane of the same quad, and BOUND_CTRL supplies zero when that lane is switched off,
 // so SRC0 must be defined in every lane. The other sources are the lane's own words.
-// CONFIDENCE: HIGH that the result is made of defined values -- ISA 70648 DPP16 (DPP_CTRL 0..0xff,
-// BC=1). This says nothing about its number: the fragment lowering (dpp_quad) estimates the other
-// lane from derivatives and gives a switched-off lane's value where hardware gives zero. GTA V takes
-// its texture gradients this way under a narrowed EXEC.
+// CONFIDENCE: HIGH -- ISA 70648 DPP16 (DPP_CTRL 0..0xff, BC=1). GTA V takes its texture gradients
+// this way under a narrowed EXEC. It needs all four invocations of the quad to run the read: one
+// that was discarded or left the loop supplies an undefined word (#5573).
 bool quad_perm_completes_active_word(const RegState& rs, const Rdna2Inst& in) {
     if (!in.has_dpp || in.has_sdwa || in.dpp_ctrl > 0xffu || !in.dpp_bound_ctrl ||
         (in.fmt != Rdna2Format::VOP1 && in.fmt != Rdna2Format::VOP2) ||

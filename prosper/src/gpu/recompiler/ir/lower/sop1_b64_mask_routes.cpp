@@ -177,7 +177,11 @@ std::optional<bool> Sop1Lowering::route_b64_mask_ops() {
             uint32_t m = src_mask(in.src[0]);
             if (!m) { ok = false; return true; }
             const auto widened = fragment_collective_wqm(b, m);
-            if (widened) { m = widened; }
+            if (widened) {
+                m = widened;
+            } else if (wqm_leaves_quads_partial(rs, in.src[0])) {
+                b.inexact_wqm = true;
+            }
             if (is_exec(in.dst)) {
                 if (is_exec(in.src[0])) {
                     if (widened) rs.exec = m;

@@ -18,6 +18,13 @@ DppRowSourceIds emit_dpp_row_shr_source(SpirvCompute& b, uint32_t source, uint32
     const auto ids = emit_spirv(b, block, inputs);
     return {ids[result.word.index], ids[result.in_bounds.index]};
 }
+uint32_t dpp_quad_source_mask(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+    // CONFIDENCE: HIGH -- ISA 70648 DPP16, FI=0: BOUND_CTRL=1 replaces a source lane that EXEC has
+    // switched off with zero. After an inexact WQM this EXEC may call a lane off that hardware has
+    // on, so the lane is then read as it is. No recorded fragment program uses BOUND_CTRL=0, which
+    // would keep the old destination instead; it also reads the lane as it is.
+    return in.dpp_bound_ctrl && rs.exec_narrowed && !b.inexact_wqm ? rs.exec : 0u;
+}
 uint32_t emit_dpp_quad_source(SpirvCompute& b, uint32_t source, uint32_t active, uint32_t control) {
     Block block;
     Builder ir(block);

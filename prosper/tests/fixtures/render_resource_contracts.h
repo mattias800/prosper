@@ -315,6 +315,10 @@ inline constexpr uint32_t kBackendMaxArrayLayers = 2048u;
 
 bool backend_volume_view_valid(uint32_t depth, uint32_t first, uint32_t count);
 bool backend_color_volume_view_valid(const BackendColorTarget& target);
+// The kFragmentSubgroup* bits a device can run. Quad counts only with fragment-stage support, since
+// a module may need it without needing a subgroup width.
+uint32_t fragment_subgroup_features_of(VkShaderStageFlags stages,
+                                       VkSubgroupFeatureFlags operations);
 std::array<uint32_t, 4> backend_sampled_component_swizzle(const FrameResource& resource);
 bool backend_storage_image_numeric_contract_valid(const FrameResource& resource);
 bool backend_texture_array_span_valid(const FrameResource& resource);
