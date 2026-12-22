@@ -5,6 +5,7 @@
 #include "gpu/recompiler/dispatcher/dispatch_emission.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
+#include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
 #include "gpu/recompiler/dispatcher/trip_bound.hpp"
 // rdna2_emit_cfg.cpp — the divergent-control-flow state machine and emit_body, split out of
 // rdna2_to_spirv.cpp. Shared state lives in gpu/recompiler/rdna2_to_spirv_internal.hpp.
@@ -229,11 +230,11 @@ bool emit_cfg_state_machine(
         dispatcher::plan_groups(b, ins, initial, recognize, quad_or, packet_raw_masks, plan);
     if (!dispatcher::plan_mask_storage(b, ins, initial, plan)) return false;
 
-    const auto& ngg_ordinary_row_sources = b.ngg_ordinary_row_sources;
     dispatcher::DispatchEmission e(b, initial, request, plan, recognize);
     e.vars.declare(e);
     dispatcher::TripBound trip_bound;
     trip_bound.declare(e);
+    dispatcher::CrossLaneServices phases;
     const uint32_t vote_pending_var = b.function_var(b.t_bool, e.ptr_bool);
     const uint32_t vote_value_var = b.function_var(b.t_bool, e.ptr_bool);
     const uint32_t vote_invert_var = b.function_var(b.t_bool, e.ptr_bool);
@@ -257,95 +258,18 @@ bool emit_cfg_state_machine(
     const uint32_t append_idx_var = b.function_var(b.t_u32, e.ptr_u32);
     const uint32_t append_dst_var = b.function_var(b.t_u32, e.ptr_u32);
     const uint32_t append_count_var = b.function_var(b.t_u32, e.ptr_u32);
-    const bool has_synchronized_lds_store_event = !services.synchronized_lds_store_pcs.empty();
-    const uint32_t synchronized_lds_store_pending_var =
-        has_synchronized_lds_store_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t synchronized_lds_store_active_var =
-        has_synchronized_lds_store_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t synchronized_lds_store_count_var =
-        has_synchronized_lds_store_event ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    std::array<uint32_t, 4> synchronized_lds_store_idx_vars{};
-    std::array<uint32_t, 4> synchronized_lds_store_value_vars{};
-    if (has_synchronized_lds_store_event) {
-        for (uint32_t& var : synchronized_lds_store_idx_vars)
-            var = b.function_var(b.t_u32, e.ptr_u32);
-        for (uint32_t& var : synchronized_lds_store_value_vars)
-            var = b.function_var(b.t_u32, e.ptr_u32);
-    }
-    const bool has_lds_fminmax_event = !services.lds_fminmax_pcs.empty();
-    const uint32_t lds_fminmax_pending_var =
-        has_lds_fminmax_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t lds_fminmax_active_var =
-        has_lds_fminmax_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t lds_fminmax_min_var =
-        has_lds_fminmax_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t lds_fminmax_idx_var =
-        has_lds_fminmax_event ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t lds_fminmax_value_var =
-        has_lds_fminmax_event ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t swizzle_pending_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t swizzle_active_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t swizzle_source_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t swizzle_source_lane_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t swizzle_dst_var = b.function_var(b.t_u32, e.ptr_u32);
-    const bool has_bpermute = !services.bpermute_event_for_pc.empty();
-    const uint32_t bpermute_pending_var = has_bpermute ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t bpermute_active_var = has_bpermute ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t bpermute_address_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t bpermute_source_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t bpermute_offset_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t bpermute_event_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t bpermute_dst_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    phases.lds_store.declare(e);
+    phases.lds_fminmax.declare(e);
+    phases.swizzle.declare(e);
+    phases.bpermute.declare(e);
     const bool has_saved_mask_pair_events = !plan.saved_mask_pairs.events.empty();
     const uint32_t saved_mask_pair_pending_var =
         has_saved_mask_pair_events ? b.function_var(b.t_bool, e.ptr_bool) : 0;
     const uint32_t saved_mask_pair_event_var =
         has_saved_mask_pair_events ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const bool has_dpp_min_row_shr = !services.fragment_dpp_min_row_shr_pcs.empty();
-    const uint32_t dpp_min_pending_var =
-        has_dpp_min_row_shr ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t dpp_min_active_var =
-        has_dpp_min_row_shr ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t dpp_min_source_var =
-        has_dpp_min_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_min_amount_var =
-        has_dpp_min_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_min_dst_var = has_dpp_min_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_min_event_var = has_dpp_min_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_shr_pending_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t dpp_shr_active_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t dpp_shr_source_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_shr_amount_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_shr_dst_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_shr_event_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_shr_maximum_var =
-        services.has_portable_compute_dpp_row_shr && services.has_compute_dpp_row_maximum
-            ? b.function_var(b.t_bool, e.ptr_bool)
-            : 0;
-    const uint32_t dpp_shr_or_var =
-        services.has_portable_compute_dpp_row_shr && services.has_compute_dpp_row_or
-            ? b.function_var(b.t_bool, e.ptr_bool)
-            : 0;
-    const uint32_t dpp_ror8_pending_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t dpp_ror8_active_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t dpp_ror8_src0_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_ror8_src1_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_ror8_op_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_ror8_dst_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
-    const uint32_t dpp_ror8_event_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    phases.dpp_min_row_shr.declare(e);
+    phases.dpp_row_shr.declare(e);
+    phases.dpp_row_ror8.declare(e);
     quad_or.begin(b, e.ptr_bool, e.ptr_u32);
     packet_raw_masks.begin(b, scratch.raw_mask_result_base);
     const bool has_portable_mask_ffbh = !services.portable_mask_ffbh_event_for_pc.empty();
@@ -404,52 +328,16 @@ bool emit_cfg_state_machine(
     const uint32_t no = e.no = b.bfalse();
     const uint32_t yes = e.yes = b.btrue();
     if (!e.vars.initialize(e)) return false;
-    if (has_synchronized_lds_store_event) {
-        b.store_function(synchronized_lds_store_count_var, zero);
-        for (uint32_t var : synchronized_lds_store_idx_vars)
-            b.store_function(var, zero);
-        for (uint32_t var : synchronized_lds_store_value_vars)
-            b.store_function(var, zero);
-    }
-    if (has_lds_fminmax_event) {
-        b.store_function(lds_fminmax_min_var, no);
-        b.store_function(lds_fminmax_idx_var, zero);
-        b.store_function(lds_fminmax_value_var, zero);
-    }
-    b.store_function(swizzle_source_var, zero);
-    b.store_function(swizzle_source_lane_var, zero);
-    b.store_function(swizzle_dst_var, zero);
-    if (has_bpermute) {
-        b.store_function(bpermute_address_var, zero);
-        b.store_function(bpermute_source_var, zero);
-        b.store_function(bpermute_offset_var, zero);
-        b.store_function(bpermute_event_var, zero);
-        b.store_function(bpermute_dst_var, zero);
-    }
+    phases.lds_store.initialize(e);
+    phases.lds_fminmax.initialize(e);
+    phases.swizzle.initialize(e);
+    phases.bpermute.initialize(e);
     if (has_saved_mask_pair_events)
         b.store_function(saved_mask_pair_event_var, zero);
-    if (has_dpp_min_row_shr) {
-        b.store_function(dpp_min_source_var, zero);
-        b.store_function(dpp_min_amount_var, zero);
-        b.store_function(dpp_min_dst_var, zero);
-        b.store_function(dpp_min_event_var, zero);
-    }
-    if (services.has_portable_compute_dpp_row_shr) {
-        b.store_function(dpp_shr_source_var, zero);
-        b.store_function(dpp_shr_amount_var, zero);
-        b.store_function(dpp_shr_dst_var, zero);
-        b.store_function(dpp_shr_event_var, zero);
-        if (dpp_shr_maximum_var) b.store_function(dpp_shr_maximum_var, no);
-        if (dpp_shr_or_var) b.store_function(dpp_shr_or_var, no);
-    }
+    phases.dpp_min_row_shr.initialize(e);
+    phases.dpp_row_shr.initialize(e);
     quad_or.reset(b);
-    if (services.has_portable_compute_dpp_ror8) {
-        b.store_function(dpp_ror8_src0_var, zero);
-        b.store_function(dpp_ror8_src1_var, zero);
-        b.store_function(dpp_ror8_op_var, zero);
-        b.store_function(dpp_ror8_dst_var, zero);
-        b.store_function(dpp_ror8_event_var, zero);
-    }
+    phases.dpp_row_ror8.initialize(e);
     if (has_portable_mask_ffbh) {
         b.store_function(mask_ffbh_event_var, zero);
         b.store_function(mask_ffbh_half_var, zero);
@@ -511,44 +399,18 @@ bool emit_cfg_state_machine(
         b.store_function(append_idx_var, zero);
         b.store_function(append_dst_var, zero);
     }
-    if (has_lds_fminmax_event) {
-        b.store_function(lds_fminmax_pending_var, no);
-        b.store_function(lds_fminmax_active_var, no);
-    }
-    if (has_synchronized_lds_store_event) {
-        b.store_function(synchronized_lds_store_pending_var, no);
-        b.store_function(synchronized_lds_store_active_var, no);
-        b.store_function(synchronized_lds_store_count_var, zero);
-    }
-    b.store_function(swizzle_pending_var, no);
-    b.store_function(swizzle_active_var, no);
-    if (has_bpermute) {
-        b.store_function(bpermute_pending_var, no);
-        b.store_function(bpermute_active_var, no);
-        b.store_function(bpermute_event_var, zero);
-    }
+    phases.lds_fminmax.reset(e);
+    phases.lds_store.reset(e);
+    phases.swizzle.reset(e);
+    phases.bpermute.reset(e);
     if (has_saved_mask_pair_events) {
         b.store_function(saved_mask_pair_pending_var, no);
         b.store_function(saved_mask_pair_event_var, zero);
     }
-    if (has_dpp_min_row_shr) {
-        b.store_function(dpp_min_pending_var, no);
-        b.store_function(dpp_min_active_var, no);
-        b.store_function(dpp_min_event_var, zero);
-    }
-    if (services.has_portable_compute_dpp_row_shr) {
-        b.store_function(dpp_shr_pending_var, no);
-        b.store_function(dpp_shr_active_var, no);
-        b.store_function(dpp_shr_event_var, zero);
-        if (dpp_shr_maximum_var) b.store_function(dpp_shr_maximum_var, no);
-        if (dpp_shr_or_var) b.store_function(dpp_shr_or_var, no);
-    }
+    phases.dpp_min_row_shr.reset(e);
+    phases.dpp_row_shr.reset(e);
     quad_or.reset(b);
-    if (services.has_portable_compute_dpp_ror8) {
-        b.store_function(dpp_ror8_pending_var, no);
-        b.store_function(dpp_ror8_active_var, no);
-        b.store_function(dpp_ror8_event_var, zero);
-    }
+    phases.dpp_row_ror8.reset(e);
     packet_raw_masks.reset(b);
     if (has_portable_mask_ffbh) {
         b.store_function(mask_ffbh_pending_var, no);
@@ -1266,304 +1128,19 @@ bool emit_cfg_state_machine(
                     b.uconst(static_cast<uint32_t>(append->dst.value)));
             }
         }
-        if (synchronized_lds_store) {
-            if (!services.synchronized_lds_store_pcs.contains(synchronized_lds_store->pc) ||
-                synchronized_lds_store->fmt != Rdna2Format::DS || synchronized_lds_store->ds_gds)
-                return dispatcher::reject_cfg(b, synchronized_lds_store->pc,
-                                              "lds-store-common-phase-contract");
-            b.declare_lds();
-            if (!b.lds_var)
-                return dispatcher::reject_cfg(b, synchronized_lds_store->pc,
-                                              "lds-store-common-phase-lds");
-            auto vread = [&](int reg) {
-                const auto value = state.vreg.find(reg);
-                return value == state.vreg.end() ? zero : value->second;
-            };
-            std::vector<std::pair<uint32_t, uint32_t>> writes;
-            auto append_write = [&](uint32_t idx, int value_reg) {
-                writes.emplace_back(idx, vread(value_reg));
-            };
-            const Rdna2Inst& store = *synchronized_lds_store;
-            if (store.opcode == 0xb0) {
-                const auto m0 = state.sreg.find(124);
-                if (m0 == state.sreg.end())
-                    return dispatcher::reject_cfg(b, store.pc, "lds-store-common-phase-m0");
-                const uint32_t base = b.ibin(
-                    Op_BitwiseAnd, m0->second, b.uconst(0xffffu));
-                const uint32_t tid = b.ibin(
-                    Op_BitwiseAnd, b.linear_localid, b.uconst(b.wave_size - 1u));
-                const uint32_t byte_address = b.ibin(
-                    Op_IAdd, b.ibin(Op_IAdd, base, b.uconst(store.literal)),
-                    b.ibin(Op_ShiftLeftLogical, tid, b.uconst(2)));
-                append_write(
-                    b.ibin(Op_ShiftRightLogical, byte_address, b.uconst(2)),
-                    store.src[1].value);
-            } else if (store.opcode == 0x0e || store.opcode == 0x4e) {
-                const uint32_t base = b.ibin(
-                    Op_ShiftRightLogical, vread(store.src[0].value), b.uconst(2));
-                const uint32_t width = store.opcode == 0x4e ? 2u : 1u;
-                const uint32_t offset0 = (store.literal & 0xffu) * width;
-                const uint32_t offset1 = ((store.literal >> 8u) & 0xffu) * width;
-                const uint32_t idx0 = offset0
-                    ? b.ibin(Op_IAdd, base, b.uconst(offset0)) : base;
-                const uint32_t idx1 = offset1
-                    ? b.ibin(Op_IAdd, base, b.uconst(offset1)) : base;
-                for (uint32_t word = 0; word < width; ++word)
-                    append_write(word ? b.ibin(Op_IAdd, idx0, b.uconst(word)) : idx0,
-                                 store.src[1].value + static_cast<int>(word));
-                if ((store.literal & 0xffu) != ((store.literal >> 8u) & 0xffu))
-                    for (uint32_t word = 0; word < width; ++word)
-                        append_write(word ? b.ibin(Op_IAdd, idx1, b.uconst(word)) : idx1,
-                                     store.src[2].value + static_cast<int>(word));
-            } else if (store.opcode == 0x0d || store.opcode == 0x4d ||
-                       store.opcode == 0xde || store.opcode == 0xdf) {
-                const uint32_t byte_address = b.ibin(
-                    Op_IAdd, vread(store.src[0].value), b.uconst(store.literal));
-                const uint32_t base = b.ibin(
-                    Op_ShiftRightLogical, byte_address, b.uconst(2));
-                const uint32_t width = store.opcode == 0x0d ? 1u :
-                    store.opcode == 0x4d ? 2u : store.opcode == 0xde ? 3u : 4u;
-                for (uint32_t word = 0; word < width; ++word)
-                    append_write(word ? b.ibin(Op_IAdd, base, b.uconst(word)) : base,
-                                 store.src[1].value + static_cast<int>(word));
-            }
-            if (writes.empty() || writes.size() > synchronized_lds_store_idx_vars.size())
-                return dispatcher::reject_cfg(b, store.pc, "lds-store-common-phase-shape");
-            b.store_function(synchronized_lds_store_pending_var, yes);
-            b.store_function(synchronized_lds_store_active_var, state.exec);
-            b.store_function(synchronized_lds_store_count_var,
-                             b.uconst(static_cast<uint32_t>(writes.size())));
-            for (size_t word = 0; word < writes.size(); ++word) {
-                b.store_function(synchronized_lds_store_idx_vars[word], writes[word].first);
-                b.store_function(synchronized_lds_store_value_vars[word], writes[word].second);
-            }
-        }
-        if (lds_fminmax) {
-            if (!services.lds_fminmax_pcs.contains(lds_fminmax->pc) || lds_fminmax->ds_gds ||
-                (lds_fminmax->words[1] & 0xffff0000u) != 0u ||
-                (lds_fminmax->opcode != kDsOpcodeMinF32 && lds_fminmax->opcode != kDsOpcodeMaxF32))
-                return dispatcher::reject_cfg(b, lds_fminmax->pc,
-                                              "lds-fminmax-common-phase-contract");
-            b.declare_lds();
-            if (!b.lds_var) return dispatcher::reject_cfg(b, lds_fminmax->pc, "lds-fminmax-lds");
-            const auto address = state.vreg.find(lds_fminmax->src[0].value);
-            const auto value = state.vreg.find(lds_fminmax->src[1].value);
-            const uint32_t byte_address = b.ibin(
-                Op_IAdd, address == state.vreg.end() ? zero : address->second,
-                b.uconst(lds_fminmax->literal));
-            b.store_function(lds_fminmax_pending_var, yes);
-            b.store_function(lds_fminmax_active_var, state.exec);
-            b.store_function(lds_fminmax_min_var,
-                lds_fminmax->opcode == kDsOpcodeMinF32 ? yes : no);
-            b.store_function(lds_fminmax_idx_var,
-                b.ibin(Op_ShiftRightLogical, byte_address, b.uconst(2)));
-            b.store_function(lds_fminmax_value_var,
-                value == state.vreg.end() ? zero : value->second);
-        }
-        if (swizzle) {
-            if (!services.swizzle_pcs.contains(swizzle->pc)) return false;
-            uint32_t source_lane = 0;
-            if (!b.ds_swizzle_source_lane(swizzle->literal, &source_lane)) return false;
-            const auto source = state.vreg.find(swizzle->src[0].value);
-            b.store_function(swizzle_pending_var, yes);
-            b.store_function(swizzle_active_var, state.exec);
-            b.store_function(swizzle_source_var,
-                source == state.vreg.end() ? zero : source->second);
-            b.store_function(swizzle_source_lane_var, source_lane);
-            b.store_function(swizzle_dst_var,
-                b.uconst(static_cast<uint32_t>(swizzle->dst.value)));
-        }
-        if (bpermute) {
-            const auto event = services.bpermute_event_for_pc.find(bpermute->pc);
-            if (event == services.bpermute_event_for_pc.end() || !b.is_compute ||
-                bpermute->ds_gds ||
-                (b.native_subgroup_size && b.native_subgroup_size != b.wave_size))
-                return dispatcher::reject_cfg(b, bpermute->pc, "ds-bpermute-native-wave-contract");
-            // Publish lane-local operands in the selected case. The actual gathers run after the
-            // switch merge, where every physical invocation participates in uniform control flow.
-            const auto address = state.vreg.find(bpermute->src[0].value);
-            const auto source = state.vreg.find(bpermute->src[1].value);
-            b.store_function(bpermute_pending_var, yes);
-            b.store_function(bpermute_active_var, state.exec);
-            b.store_function(bpermute_address_var,
-                address == state.vreg.end() ? zero : address->second);
-            b.store_function(bpermute_source_var,
-                source == state.vreg.end() ? zero : source->second);
-            b.store_function(bpermute_offset_var, b.uconst(bpermute->literal));
-            b.store_function(bpermute_event_var, b.uconst(event->second));
-            b.store_function(bpermute_dst_var,
-                b.uconst(static_cast<uint32_t>(bpermute->dst.value)));
-        }
-        if (dpp_min_row_shr) {
-            if (!recognize.fragment_dpp_min_row_shr(*dpp_min_row_shr))
-                return dispatcher::reject_cfg(b, dpp_min_row_shr->pc, "dpp-min-row-shr-contract");
-            const auto event = services.fragment_dpp_min_event_for_pc.find(dpp_min_row_shr->pc);
-            if (event == services.fragment_dpp_min_event_for_pc.end())
-                return dispatcher::reject_cfg(b, dpp_min_row_shr->pc, "dpp-min-row-shr-event");
-            const auto source = state.vreg.find(dpp_min_row_shr->src[0].value);
-            b.store_function(dpp_min_pending_var, yes);
-            b.store_function(dpp_min_active_var, state.exec);
-            b.store_function(dpp_min_source_var,
-                source == state.vreg.end() ? zero : source->second);
-            b.store_function(dpp_min_amount_var,
-                b.uconst(static_cast<uint32_t>(dpp_min_row_shr->dpp_ctrl - 0x110u)));
-            b.store_function(dpp_min_dst_var,
-                b.uconst(static_cast<uint32_t>(dpp_min_row_shr->dst.value)));
-            b.store_function(dpp_min_event_var, b.uconst(event->second));
-        }
-        if (dpp_row_shr) {
-            if (!recognize.compute_dpp_row_shr(*dpp_row_shr))
-                return dispatcher::reject_cfg(b, dpp_row_shr->pc, "dpp-add-row-shr-contract");
-            const auto event = services.compute_dpp_row_shr_event_for_pc.find(dpp_row_shr->pc);
-            if (event == services.compute_dpp_row_shr_event_for_pc.end())
-                return dispatcher::reject_cfg(b, dpp_row_shr->pc, "dpp-add-row-shr-event");
-            const int dst = dpp_row_shr->dst.value;
-            const bool maximum = is_inplace_vmax_u32_dpp_row_shr(*dpp_row_shr);
-            const bool unbounded_or = is_inplace_vor_b32_dpp_row_shr(*dpp_row_shr);
-            const bool bounded_or = is_vor_b32_dpp_row_shr_bounded(*dpp_row_shr);
-            const bool bitwise_or = unbounded_or || bounded_or;
-            const bool bounded = is_vadd_nc_u32_dpp_row_shr_bounded(*dpp_row_shr) || bounded_or;
-            const auto source = state.vreg.find(bounded ? dpp_row_shr->src[0].value : dst);
-            uint32_t source_value = source == state.vreg.end() ? zero : source->second;
-            if ((maximum || unbounded_or || b.ngg_workgroup_shell) &&
-                !resolve_compute_dpp_row_source(b, state, *dpp_row_shr, ngg_ordinary_row_sources,
-                                                source_value))
-                return dispatcher::reject_cfg(b, dpp_row_shr->pc,
-                                              maximum      ? "dpp-row-max-source-unresolved"
-                                              : bitwise_or ? "dpp-row-or-source-unresolved"
-                                                           : "dpp-row-add-source-unresolved");
-            const auto previous_destination = state.vreg.find(dst);
-            const uint32_t old_destination = previous_destination == state.vreg.end()
-                ? zero : previous_destination->second;
-            const uint32_t amount =
-                b.uconst(bounded ? 0x100u | static_cast<uint32_t>(dpp_row_shr->dpp_ctrl - 0x110u)
-                                 : static_cast<uint32_t>(dpp_row_shr->dpp_ctrl - 0x110u));
-            if (b.native_subgroup_size) {
-                // One exact native subgroup is one guest wave, and the scalar dispatcher selector
-                // is subgroup-uniform. The source EXEC bit still matters: FI=0/BOUND_CTRL=0
-                // disables a destination whose shifted source lane is inactive.
-                uint32_t valid_source = 0;
-                const uint32_t shifted = b.subgroup_row_shr_dynamic(
-                    source_value, state.exec,
-                    bounded ? b.uconst(static_cast<uint32_t>(dpp_row_shr->dpp_ctrl - 0x110u))
-                            : amount,
-                    0, &valid_source);
-                // The 0x100 bit is this emitter's BOUND_CTRL marker, not a shift amount.
-                // Bounded DPP adds zero for an unavailable source but still writes VDST;
-                // the ordinary unbounded path retains its existing validity rule.
-                const uint32_t result =
-                    maximum ? b.uext2(Glsl_UMax, source_value, shifted)
-                            : b.ibin(bitwise_or ? Op_BitwiseOr : Op_IAdd, source_value,
-                                     bounded ? b.sel(valid_source, shifted, zero) : shifted);
-                state.vreg[dst] = b.sel(
-                    bounded ? state.exec : b.land(state.exec, valid_source),
-                    result, old_destination);
-                for (auto& vg : state.vgpr_lane_slots)
-                    if (vg.first == dst) for (auto& slot : vg.second) slot.second = zero;
-                for (auto& vg : state.vgpr_lane_mask_slots)
-                    if (vg.first == dst) for (auto& slot : vg.second) slot.second = no;
-            } else {
-                b.store_function(dpp_shr_pending_var, yes);
-                b.store_function(dpp_shr_active_var, state.exec);
-                b.store_function(dpp_shr_source_var, source_value);
-                b.store_function(dpp_shr_amount_var, amount);
-                b.store_function(dpp_shr_dst_var, b.uconst(static_cast<uint32_t>(dst)));
-                b.store_function(dpp_shr_event_var, b.uconst(event->second));
-                if (dpp_shr_maximum_var) b.store_function(dpp_shr_maximum_var, maximum ? yes : no);
-                if (dpp_shr_or_var) b.store_function(dpp_shr_or_var, bitwise_or ? yes : no);
-            }
-        }
+        if (synchronized_lds_store && !phases.lds_store.publish(e, state, *synchronized_lds_store))
+            return false;
+        if (lds_fminmax && !phases.lds_fminmax.publish(e, state, *lds_fminmax)) return false;
+        if (swizzle && !phases.swizzle.publish(e, state, *swizzle)) return false;
+        if (bpermute && !phases.bpermute.publish(e, state, *bpermute)) return false;
+        if (dpp_min_row_shr && !phases.dpp_min_row_shr.publish(e, state, *dpp_min_row_shr))
+            return false;
+        if (dpp_row_shr && !phases.dpp_row_shr.publish(e, state, *dpp_row_shr)) return false;
         if (dpp_quad_or && !quad_or.publish(b, state, *dpp_quad_or))
             return dispatcher::reject_cfg(b, dpp_quad_or->pc, "dpp-quad-or-source-provenance");
-        if (dpp_row_ror8) {
-            const DppRowRor8Op operation = dpp_row_ror8_op(*dpp_row_ror8);
-            if (!recognize.compute_dpp_row_ror8(*dpp_row_ror8))
-                return dispatcher::reject_cfg(b, dpp_row_ror8->pc, "dpp-row-ror8-contract");
-            const auto event = services.compute_dpp_ror8_event_for_pc.find(dpp_row_ror8->pc);
-            if (event == services.compute_dpp_ror8_event_for_pc.end())
-                return dispatcher::reject_cfg(b, dpp_row_ror8->pc, "dpp-row-ror8-event");
-            const int dst = dpp_row_ror8->dst.value;
-            const auto old = state.vreg.find(dst);
-            const auto src0 = state.vreg.find(dpp_row_ror8->src[0].value);
-            const uint32_t old_value = old == state.vreg.end() ? zero : old->second;
-            uint32_t src0_value = src0 == state.vreg.end() ? zero : src0->second;
-            uint32_t src1_value = zero;
-            if (dpp_row_ror8->n_src > 1) {
-                const auto src1 = state.vreg.find(dpp_row_ror8->src[1].value);
-                src1_value = src1 == state.vreg.end() ? zero : src1->second;
-            }
-            if (operation == DppRowRor8Op::AddF32) {
-                bool source_ok = true;
-                src0_value =
-                    operand_bits(b, state, *dpp_row_ror8, dpp_row_ror8->src[0], &source_ok);
-                src1_value =
-                    operand_bits(b, state, *dpp_row_ror8, dpp_row_ror8->src[1], &source_ok);
-                if (!source_ok)
-                    return dispatcher::reject_cfg(b, dpp_row_ror8->pc,
-                                                  "dpp-row-fadd-source-unresolved");
-            }
-            if (b.native_subgroup_size) {
-                // One exact native subgroup is one guest wave and this case is subgroup-uniform.
-                // Every stride stays inside its 16-lane row. Encoded BC1/FI0 supplies zero when
-                // the permuted source's EXEC bit is inactive; destination EXEC is independent.
-                uint32_t valid_source = 0;
-                const uint32_t rotated = b.subgroup_row_xor(
-                    src0_value, state.exec,
-                    [&]{ uint32_t st = 0; dpp_row_xor_ctrl(dpp_row_ror8->dpp_ctrl, &st); return st; }(),
-                    &valid_source);
-                const uint32_t bounded = b.sel(valid_source, rotated, zero);
-                uint32_t result = bounded;
-                if (operation == DppRowRor8Op::MinF32)
-                    result = b.fext2(Glsl_NMin, bounded, src1_value);
-                else if (operation == DppRowRor8Op::MaxF32)
-                    result = b.fext2(Glsl_NMax, bounded, src1_value);
-                else if (operation == DppRowRor8Op::AddF32)
-                    result = b.fbin(Op_FAdd, bounded, src1_value);
-                state.vreg[dst] = b.sel(state.exec, result, old_value);
-                for (auto& vg : state.vgpr_lane_slots)
-                    if (vg.first == dst) for (auto& slot : vg.second) slot.second = zero;
-                for (auto& vg : state.vgpr_lane_mask_slots)
-                    if (vg.first == dst) for (auto& slot : vg.second) slot.second = no;
-            } else {
-                b.store_function(dpp_ror8_pending_var, yes);
-                b.store_function(dpp_ror8_active_var, state.exec);
-                b.store_function(dpp_ror8_src0_var, src0_value);
-                b.store_function(dpp_ror8_src1_var, src1_value);
-                b.store_function(dpp_ror8_op_var,
-                    b.uconst(static_cast<uint32_t>(operation)));
-                b.store_function(dpp_ror8_dst_var,
-                    b.uconst(static_cast<uint32_t>(dst)));
-                b.store_function(dpp_ror8_event_var, b.uconst(event->second));
-            }
-        }
-        if (dpp_add_row_mask) {
-            if (!recognize.compute_dpp_add_row_mask(*dpp_add_row_mask))
-                return dispatcher::reject_cfg(b, dpp_add_row_mask->pc, "dpp-add-row-mask-contract");
-            const int dst = dpp_add_row_mask->dst.value;
-            const auto old = state.vreg.find(dst);
-            const auto addend = state.vreg.find(dpp_add_row_mask->src[1].value);
-            const uint32_t old_value = old == state.vreg.end() ? zero : old->second;
-            const uint32_t addend_value =
-                addend == state.vreg.end() ? zero : addend->second;
-            const uint32_t lane = b.ibin(
-                Op_BitwiseAnd, b.guest_lane_id(), b.uconst(b.wave_size - 1u));
-            const uint32_t row = b.ibin(
-                Op_ShiftRightLogical, lane, b.uconst(4));
-            const uint32_t row_bit = b.ibin(
-                Op_ShiftLeftLogical, b.uconst(1), row);
-            const uint32_t row_selected = b.ucmp(
-                Op_INotEqual,
-                b.ibin(Op_BitwiseAnd, row_bit,
-                       b.uconst(dpp_add_row_mask->dpp_row_mask)),
-                zero);
-            const uint32_t result = b.ibin(Op_IAdd, old_value, addend_value);
-            state.vreg[dst] = b.sel(
-                b.land(state.exec, row_selected), result, old_value);
-            for (auto& vg : state.vgpr_lane_slots)
-                if (vg.first == dst) for (auto& slot : vg.second) slot.second = zero;
-            for (auto& vg : state.vgpr_lane_mask_slots)
-                if (vg.first == dst) for (auto& slot : vg.second) slot.second = no;
-        }
+        if (dpp_row_ror8 && !phases.dpp_row_ror8.publish(e, state, *dpp_row_ror8)) return false;
+        if (dpp_add_row_mask && !dispatcher::emit_dpp_add_row_mask(e, state, *dpp_add_row_mask))
+            return false;
         if (mask_compare) {
             if (b.is_vertex) {
                 log_recompile_diagnostic(b.diagnostic, "graphics-cfg-reject", "terminal",
@@ -1975,95 +1552,9 @@ bool emit_cfg_state_machine(
     b.emit_branch(loop_continue);
     b.emit_label(loop_continue);
 
-    // DS_SWIZZLE common phase. The dispatcher cases only publish source data and a lane selector;
-    // every invocation executes the actual subgroup gathers here in uniform control flow. This is
-    // required even though the instruction does not touch LDS: subgroup operations in a divergent
-    // switch arm would have undefined participation on Vulkan.
-    if (!services.swizzle_pcs.empty()) {
-        const uint32_t swizzle_pending = b.load_function(b.t_bool, swizzle_pending_var);
-        const uint32_t swizzle_active = b.load_function(b.t_bool, swizzle_active_var);
-        const uint32_t swizzle_lane = b.load_function(b.t_u32, swizzle_source_lane_var);
-        const uint32_t swizzle_value = b.subgroup_shuffle(
-            b.load_function(b.t_u32, swizzle_source_var), swizzle_lane);
-        const uint32_t source_active_word = b.sel(
-            b.land(swizzle_pending, swizzle_active), b.uconst(1), zero);
-        const uint32_t source_active = b.ucmp(
-            Op_INotEqual, b.subgroup_shuffle(source_active_word, swizzle_lane), zero);
-        const uint32_t swizzle_result = b.sel(source_active, swizzle_value, zero);
-        const uint32_t swizzle_dst = b.load_function(b.t_u32, swizzle_dst_var);
-        const uint32_t swizzle_write = b.land(swizzle_pending, swizzle_active);
-        for (const auto& kv : e.vars.vgprs) {
-            const uint32_t selected = b.land(
-                swizzle_write,
-                b.ucmp(Op_IEqual, swizzle_dst,
-                       b.uconst(static_cast<uint32_t>(kv.first))));
-            const uint32_t old = b.load_function(b.t_u32, kv.second);
-            b.store_function(kv.second, b.sel(selected, swizzle_result, old));
-        }
-        // An ordinary VGPR definition ends a scalar lane-spill lifetime at that physical register.
-        for (const auto& kv : e.vars.lane_words) {
-            const uint32_t selected = b.land(
-                swizzle_pending,
-                b.ucmp(Op_IEqual, swizzle_dst,
-                       b.uconst(static_cast<uint32_t>(kv.first.first))));
-            const uint32_t old = b.load_function(b.t_u32, kv.second);
-            b.store_function(kv.second, b.sel(selected, zero, old));
-        }
-        for (const auto& kv : e.vars.lane_masks) {
-            const uint32_t selected = b.land(
-                swizzle_pending,
-                b.ucmp(Op_IEqual, swizzle_dst,
-                       b.uconst(static_cast<uint32_t>(kv.first.first))));
-            const uint32_t old = b.load_function(b.t_bool, kv.second);
-            b.store_function(kv.second, b.bsel(selected, no, old));
-        }
-    }
+    phases.swizzle.emit_phase(e);
 
-    // DS_BPERMUTE common phase. Even the exact native dispatcher publishes operands in its switch
-    // case and performs subgroup gathers here: keeping all lanes at one structurally uniform merge
-    // avoids implementation-dependent participation in a case arm. Static event tags accompany
-    // DATA0 and EXEC so adjacent BPERMUTE sites cannot consume one another's mailbox values.
-    if (has_bpermute) {
-        const uint32_t pending = b.load_function(b.t_bool, bpermute_pending_var);
-        const uint32_t active = b.load_function(b.t_bool, bpermute_active_var);
-        const uint32_t event = b.load_function(b.t_u32, bpermute_event_var);
-        const uint32_t result =
-            services.has_portable_compute_bpermute
-                ? b.portable_ds_bpermute_b32(b.load_function(b.t_u32, bpermute_address_var),
-                                             b.load_function(b.t_u32, bpermute_source_var),
-                                             b.land(pending, active),
-                                             b.load_function(b.t_u32, bpermute_offset_var), event,
-                                             scratch.dpp_metadata_base)
-                : b.ds_bpermute_b32(b.load_function(b.t_u32, bpermute_address_var),
-                                    b.load_function(b.t_u32, bpermute_source_var),
-                                    b.land(pending, active),
-                                    b.load_function(b.t_u32, bpermute_offset_var), event);
-        const uint32_t dst = b.load_function(b.t_u32, bpermute_dst_var);
-        const uint32_t write = b.land(pending, active);
-        for (const auto& kv : e.vars.vgprs) {
-            const uint32_t selected = b.land(
-                write, b.ucmp(Op_IEqual, dst,
-                              b.uconst(static_cast<uint32_t>(kv.first))));
-            const uint32_t old = b.load_function(b.t_u32, kv.second);
-            b.store_function(kv.second, b.sel(selected, result, old));
-        }
-        // A physical VGPR definition ends any scalar lane-spill lifetime even when EXEC suppresses
-        // this lane's data write, matching predicate_write and the DS_SWIZZLE phase above.
-        for (const auto& kv : e.vars.lane_words) {
-            const uint32_t selected = b.land(
-                pending, b.ucmp(Op_IEqual, dst,
-                                b.uconst(static_cast<uint32_t>(kv.first.first))));
-            const uint32_t old = b.load_function(b.t_u32, kv.second);
-            b.store_function(kv.second, b.sel(selected, zero, old));
-        }
-        for (const auto& kv : e.vars.lane_masks) {
-            const uint32_t selected = b.land(
-                pending, b.ucmp(Op_IEqual, dst,
-                                b.uconst(static_cast<uint32_t>(kv.first.first))));
-            const uint32_t old = b.load_function(b.t_bool, kv.second);
-            b.store_function(kv.second, b.bsel(selected, no, old));
-        }
-    }
+    phases.bpermute.emit_phase(e);
 
     // Fragment saved-mask pair comparisons execute their subgroup votes here, outside the
     // lane-divergent dispatcher switch.  Every invocation evaluates every static event from the
@@ -2098,52 +1589,7 @@ bool emit_cfg_state_machine(
         }
     }
 
-    // Fragment DPP V_MIN_U32 common phase. A graphics dispatcher's PC is lane-local, so a source
-    // lane is eligible only when it published this same static DPP event and its EXEC bit is active.
-    // The source's event tag is shuffled beside its value and compared with the destination tag. The
-    // unbounded ROW_SHR contract disables out-of-row/inactive-source lanes and preserves VDST;
-    // active destination lanes reduce the shifted neighbor with their unchanged local value.
-    if (!services.fragment_dpp_min_row_shr_pcs.empty()) {
-        const uint32_t pending = b.load_function(b.t_bool, dpp_min_pending_var);
-        const uint32_t active = b.load_function(b.t_bool, dpp_min_active_var);
-        const uint32_t source = b.load_function(b.t_u32, dpp_min_source_var);
-        uint32_t valid_source = 0;
-        const uint32_t shifted = b.subgroup_row_shr_dynamic(
-            source, b.land(pending, active),
-            b.load_function(b.t_u32, dpp_min_amount_var),
-            b.load_function(b.t_u32, dpp_min_event_var), &valid_source);
-        const uint32_t result = b.uext2(Glsl_UMin, shifted, source);
-        const uint32_t write = b.land(b.land(pending, active), valid_source);
-        const uint32_t dst = b.load_function(b.t_u32, dpp_min_dst_var);
-        for (int reg : services.fragment_dpp_min_row_shr_dsts) {
-            const auto kv = e.vars.vgprs.find(reg);
-            if (kv == e.vars.vgprs.end())
-                return dispatcher::reject_cfg(b, 0, "missing-dpp-min-row-shr-dst");
-            const uint32_t selected = b.land(
-                write, b.ucmp(Op_IEqual, dst,
-                              b.uconst(static_cast<uint32_t>(reg))));
-            const uint32_t old = b.load_function(b.t_u32, kv->second);
-            b.store_function(kv->second, b.sel(selected, result, old));
-        }
-        // A physical VGPR definition ends scalar lane-spill lifetimes even when EXEC suppresses
-        // this lane's data write, matching predicate_write and the DS_SWIZZLE common phase above.
-        for (const auto& kv : e.vars.lane_words) {
-            if (!services.fragment_dpp_min_row_shr_dsts.contains(kv.first.first)) continue;
-            const uint32_t selected = b.land(
-                pending, b.ucmp(Op_IEqual, dst,
-                                b.uconst(static_cast<uint32_t>(kv.first.first))));
-            const uint32_t old = b.load_function(b.t_u32, kv.second);
-            b.store_function(kv.second, b.sel(selected, zero, old));
-        }
-        for (const auto& kv : e.vars.lane_masks) {
-            if (!services.fragment_dpp_min_row_shr_dsts.contains(kv.first.first)) continue;
-            const uint32_t selected = b.land(
-                pending, b.ucmp(Op_IEqual, dst,
-                                b.uconst(static_cast<uint32_t>(kv.first.first))));
-            const uint32_t old = b.load_function(b.t_bool, kv.second);
-            b.store_function(kv.second, b.bsel(selected, no, old));
-        }
-    }
+    if (!phases.dpp_min_row_shr.emit_phase(e)) return false;
 
     if (shape.direct_dispatch) {
         // Native wave operations and votes were already resolved in the selected case.  PC and
@@ -2153,93 +1599,17 @@ bool emit_cfg_state_machine(
         b.emit_condbranch(trip_bound.apply(e, b.load_function(b.t_bool, e.vars.active)),
                           loop_header, loop_merge);
     } else {
-        // Atomicized LDS-store common phase. Each guest DS_WRITE packet is one dispatcher event. The
-        // trailing barrier completes every lane's complete packet before another guest store packet can
-        // begin, preserving RDNA wave instruction order even when two packets' address footprints alias.
-        if (has_synchronized_lds_store_event) {
-            b.barrier();
-            const uint32_t pending_and_active =
-                b.land(b.load_function(b.t_bool, synchronized_lds_store_pending_var),
-                       b.load_function(b.t_bool, synchronized_lds_store_active_var));
-            const uint32_t count = b.load_function(b.t_u32, synchronized_lds_store_count_var);
-            for (uint32_t word = 0; word < synchronized_lds_store_idx_vars.size(); ++word) {
-                const uint32_t word_block = b.id(), word_merge = b.id();
-                const uint32_t perform_word =
-                    b.land(pending_and_active, b.ucmp(Op_UGreaterThan, count, b.uconst(word)));
-                b.emit_selmerge(word_merge);
-                b.emit_condbranch(perform_word, word_block, word_merge);
-                b.emit_label(word_block);
-                b.lds_atomic(Op_AtomicExchange,
-                             b.load_function(b.t_u32, synchronized_lds_store_idx_vars[word]),
-                             b.load_function(b.t_u32, synchronized_lds_store_value_vars[word]),
-                             false, yes);
-                b.emit_branch(word_merge);
-                b.emit_label(word_merge);
-                // Wide/write2 DS instructions have ordered component effects. Keep each component's
-                // exchange globally complete before the following one can begin; the barrier remains
-                // outside the conditional so every workgroup invocation participates.
-                b.barrier();
-            }
-        }
+        phases.lds_store.emit_phase(e);
 
-        // DS_MIN/MAX_F32 common phase. Dispatcher cases publish one lane-local atomic request without
-        // touching LDS. Every invocation, including lanes whose guest wave trapped or ended, reaches the
-        // publication barrier here. The trailing barrier completes this event before the next dispatcher
-        // iteration can execute another atomic or the lane-zero gather. Admission requires a single guest
-        // wave whenever ordinary initializer stores precede the atomics, so this does not invent ownership
-        // between independently executing guest waves.
-        if (has_lds_fminmax_event) {
-            b.barrier();
-            const uint32_t perform = b.land(b.load_function(b.t_bool, lds_fminmax_pending_var),
-                                            b.load_function(b.t_bool, lds_fminmax_active_var));
-            const uint32_t atomic_block = b.id(), atomic_merge = b.id();
-            b.emit_selmerge(atomic_merge);
-            b.emit_condbranch(perform, atomic_block, atomic_merge);
-            b.emit_label(atomic_block);
-            const uint32_t min_block = b.id(), max_block = b.id(), operation_merge = b.id();
-            const uint32_t is_min = b.load_function(b.t_bool, lds_fminmax_min_var);
-            b.emit_selmerge(operation_merge);
-            b.emit_condbranch(is_min, min_block, max_block);
-            b.emit_label(min_block);
-            b.lds_atomic_fminmax(b.load_function(b.t_u32, lds_fminmax_idx_var),
-                                 b.load_function(b.t_u32, lds_fminmax_value_var), true, false, yes);
-            b.emit_branch(operation_merge);
-            b.emit_label(max_block);
-            b.lds_atomic_fminmax(b.load_function(b.t_u32, lds_fminmax_idx_var),
-                                 b.load_function(b.t_u32, lds_fminmax_value_var), false, false,
-                                 yes);
-            b.emit_branch(operation_merge);
-            b.emit_label(operation_merge);
-            b.emit_branch(atomic_merge);
-            b.emit_label(atomic_merge);
-            b.barrier();
-        }
+        phases.lds_fminmax.emit_phase(e);
 
-        // Every invocation, including completed waves, reaches this event-isolated ROW_SHR phase.
-        if (services.has_portable_compute_dpp_row_shr &&
-            !emit_portable_compute_dpp_row_shr_phase(
-                b,
-                {dpp_shr_pending_var, dpp_shr_active_var, dpp_shr_source_var, dpp_shr_amount_var,
-                 dpp_shr_dst_var, dpp_shr_event_var, dpp_shr_maximum_var, dpp_shr_or_var},
-                scratch.dpp_value_base, scratch.dpp_metadata_base,
-                services.compute_dpp_row_shr_dsts, e.vars.vgprs, e.vars.lane_words,
-                e.vars.lane_masks))
-            return dispatcher::reject_cfg(b, 0, "missing-dpp-row-shr-dst");
+        if (!phases.dpp_row_shr.emit_phase(e)) return false;
 
         if (!quad_or.emit_phase(b, scratch.dpp_value_base, scratch.dpp_metadata_base, e.vars.vgprs,
                                 e.vars.lane_words, e.vars.lane_masks))
             return dispatcher::reject_cfg(b, 0, "missing-dpp-quad-or-dst");
 
-        // ROW_ROR has its own event-isolated phase before another service reuses these planes.
-        if (services.has_portable_compute_dpp_ror8 &&
-            !emit_portable_compute_dpp_row_ror8_phase(
-                b,
-                {dpp_ror8_pending_var, dpp_ror8_active_var, dpp_ror8_src0_var, dpp_ror8_src1_var,
-                 dpp_ror8_op_var, dpp_ror8_dst_var, dpp_ror8_event_var},
-                scratch.dpp_value_base, scratch.dpp_metadata_base,
-                services.compute_dpp_row_ror8_dsts, e.vars.vgprs, e.vars.lane_words,
-                e.vars.lane_masks, services.has_compute_dpp_row_fadd))
-            return dispatcher::reject_cfg(b, 0, "missing-dpp-row-ror8-dst");
+        if (!phases.dpp_row_ror8.emit_phase(e)) return false;
 
         // MBCNT common phase. Cases publish an event-tagged mask bit and accumulator, but never emit a
         // barrier themselves. Every invocation—including ended waves and lanes currently at a different
