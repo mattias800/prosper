@@ -31,7 +31,7 @@ On NVIDIA cards, the sky, clouds and ruins behind Evergate's save slots were a f
 
 ### GTA V's bank comes into focus
 
-The second robber, the signs and everything else at that distance were smeared; now they are sharp ([#5577](https://github.com/mattias800/prosper/pull/5577)).
+The second robber, the signs and everything else at that distance were smeared; now they are sharp ([#5584](https://github.com/mattias800/prosper/pull/5584)).
 
 <p align="center"><img src="assets/screenshots/gta5-bank-focus-after.webp" alt="After: the GTA V bank lobby with readable small print on the signs and a sharp second robber in the doorway; Linux prosper-app, route reach-performance-story.pad, 330 s"></p>
 

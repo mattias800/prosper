@@ -82,7 +82,7 @@ project owner on a routed `reach-performance-story.pad` run with the bank interi
 Historical design note for the descriptor work: `docs/gpu/FLAT_LOAD_DESIGN.md`. Do not start from it; the
 descriptor-array lift it describes is complete.
 
-## Most of the bank was blurred: the depth and stencil copy never ran (2026-12-22, #5577)
+## Most of the bank was blurred: the depth and stencil copy never ran (2026-12-22, #5584)
 
 `cs_4042f49a00` (`0x2042f49a00` in older entries) copies the 2560x1440 depth and stencil buffers to plain
 images that later passes sample. It was the last refused program on this route. The recompiler refused its
