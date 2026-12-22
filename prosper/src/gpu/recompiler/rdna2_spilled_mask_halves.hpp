@@ -60,6 +60,9 @@ struct SpilledMaskHalves {
     ActiveVectorWords active_vectors;
     bool exec_known_full = false;
     bool native_interpolation = false;
+    // ds_read_addtid_b32 reloads a graphics spill slot, not LDS (!SpirvCompute::is_compute). Set at
+    // the dispatcher's entry; the active words carry the proof that a slot is genuine.
+    bool addtid_is_spill_slot = false;
     bool operator==(const SpilledMaskHalves&) const = default;
 };
 inline constexpr int kRelayedScc = 253;

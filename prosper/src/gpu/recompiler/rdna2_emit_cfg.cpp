@@ -1139,6 +1139,7 @@ bool emit_cfg_state_machine(
         seed_native_logical_entry_domains(wave64_spilled_halves_in.front(), initial,
                                           direct_descriptor_sregs, wave64_b64_mask_in.front(),
                                           wave64_scalar_word_in.front());
+        wave64_spilled_halves_in.front().addtid_is_spill_slot = !b.is_compute;
         if (track_active_vectors)
             seed_active_vector_words(b, wave64_spilled_halves_in.front().active_vectors, initial,
                                      wave64_spilled_halves_in.front().relayed_vectors);

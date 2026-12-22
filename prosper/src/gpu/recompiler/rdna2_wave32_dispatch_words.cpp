@@ -73,6 +73,7 @@ bool analyze_wave32_dispatch_words(
         if (initial.vcc) b32_mask_in.front().insert(106);
         if (track_words) {
             seed_native_logical_entry_marks(words.marks.front(), initial);
+            words.marks.front().addtid_is_spill_slot = !b.is_compute;
             if (words.tracks_active_data)
                 for (int reg = 0; reg < 3; ++reg) {
                     const auto input = initial.vreg.find(reg);

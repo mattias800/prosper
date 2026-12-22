@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 #include <utility>
 
 namespace prosper::gpu {
@@ -74,7 +75,63 @@ bool mask_operand(const Operand& operand) {
     return (operand.kind == OperandKind::SGPR || operand.kind == OperandKind::Special) &&
            operand.value >= 0 && operand.value <= 126;
 }
-} // namespace
+constexpr int kAddtidSpillWordBase = 0x10000;   // DS offsets are 16 bits, VGPR numbers are 8
+constexpr int kM0 = 124;
+
+// No saved-mask value can revive DATA destroyed after it was saved.
+template <typename Destroyed>
+void retire_words(ActiveVectorWords& state, const Destroyed& destroyed) {
+    std::erase_if(state.current, destroyed);
+    std::erase_if(state.entry_words, destroyed);
+    for (auto& [mask, words] : state.masks) std::erase_if(words, destroyed);
+    for (auto& [instance, words] : state.instances) std::erase_if(words, destroyed);
+    std::erase_if(state.complement.first_words, destroyed);
+    for (auto& [mask, saved] : state.complement.saved) std::erase_if(saved.first_words, destroyed);
+    std::erase_if(state.full_slots, destroyed);
+}
+
+// The constant `in` moves into M0, when it is a plain move of one.
+std::optional<uint32_t> constant_m0_write(const Rdna2Inst& in) {
+    if (in.fmt == Rdna2Format::SOPK && in.opcode == kSopkOpcodeMovkI32 && in.dst.value == kM0)
+        return static_cast<uint32_t>(in.simm16);   // decoded sign-extended
+    if (in.fmt != Rdna2Format::SOP1 || in.opcode != 0x03 || in.dst.value != kM0)   // S_MOV_B32
+        return std::nullopt;
+    if (in.src[0].kind == OperandKind::InlineInt) return static_cast<uint32_t>(in.src[0].value);
+    if (in.src[0].kind == OperandKind::Literal) return in.literal;
+    return std::nullopt;
+}
+
+}   // namespace
+
+void advance_addtid_spill_words(ActiveVectorWords& state, const Rdna2Inst& in,
+                                const std::vector<std::pair<int, uint32_t>>& scalar_writes,
+                                bool genuine_active_sources) {
+    if (!state.addtid_is_spill_slot) return;
+    for (const auto& [base, width] : scalar_writes)
+        if (base <= kM0 && base + static_cast<int>(width) > kM0) {
+            const auto constant = constant_m0_write(in);
+            if (!constant || constant != state.spill_m0)
+                retire_words(state, [](int word) { return word >= kAddtidSpillWordBase; });
+            state.spill_m0 = constant;
+            break;
+        }
+    const int slot = addtid_spill_word(in);
+    if (slot < 0 || in.opcode != 0xb0) return;
+    retire_words(state, [&](int word) { return word == slot; });
+    if (!genuine_active_sources) return;
+    // Only the lanes of the current EXEC were written, exactly as for a completed VGPR write.
+    state.current.insert(slot);
+    if (state.current_is_entry) {
+        state.entry_words.insert(slot);
+        for (int mask : state.within_entry_masks) state.masks[mask].insert(slot);
+    }
+}
+
+int addtid_spill_word(const Rdna2Inst& in) {
+    if (in.fmt != Rdna2Format::DS || in.ds_gds || (in.opcode != 0xb0 && in.opcode != 0xb1))
+        return -1;
+    return kAddtidSpillWordBase + static_cast<int>(in.literal & 0xffffu);
+}
 
 bool tracks_active_vector_words(const SpirvCompute& b, bool barrier_half_phase) {
     // Every transfer below is lane-wise EXEC set logic, which holds for a native fragment wave as it
@@ -116,6 +173,8 @@ void meet_active_vector_words(ActiveVectorWords& into, const ActiveVectorWords& 
     into.current_within_entry = into.current_within_entry && incoming.current_within_entry;
     into.entry_words = intersect(std::move(into.entry_words), incoming.entry_words);
     into.launch_scalars = intersect(std::move(into.launch_scalars), incoming.launch_scalars);
+    into.full_slots = intersect(std::move(into.full_slots), incoming.full_slots);
+    if (into.spill_m0 != incoming.spill_m0) into.spill_m0.reset();
     into.entry_masks = intersect(std::move(into.entry_masks), incoming.entry_masks);
     into.within_entry_masks =
         intersect(std::move(into.within_entry_masks), incoming.within_entry_masks);
@@ -177,9 +236,18 @@ bool active_vector_sources_defined(const ActiveVectorWords& state, const Rdna2In
     // CONFIDENCE: HIGH -- ds_read_addtid_b32 has no VGPR address: each EXEC lane reads at
     // M0 + offset + its own lane id. M0 must be a MUST scalar word that no relay fabricated
     // (#5183); a missing or relayed M0 addresses nothing genuine.
-    if (in.fmt == Rdna2Format::DS && in.opcode == 0xb1)
-        return !state.addtid_is_spill_slot && vector_read_completes_active_word(in) &&
-               scalar_words.contains(124) && !relayed_words.contains(124);
+    // In the graphics spill model the slot must also hold a genuine word in each of those lanes, and
+    // a spill is genuine when its stored word is (#5560).
+    if (in.fmt == Rdna2Format::DS && (in.opcode == 0xb1 || in.opcode == 0xb0)) {
+        if (!scalar_words.contains(kM0) || relayed_words.contains(kM0)) return false;
+        const int slot = addtid_spill_word(in);
+        if (in.opcode == 0xb0)
+            return state.addtid_is_spill_slot && slot >= 0 && in.n_src > 1 &&
+                   in.src[1].kind == OperandKind::VGPR && vector(in.src[1].value);
+        return vector_read_completes_active_word(in) &&
+               (!state.addtid_is_spill_slot || state.current.contains(slot) ||
+                state.full_slots.contains(slot));
+    }
     if (in.fmt == Rdna2Format::DS)
         return vector_read_completes_active_word(in) && in.src[0].kind == OperandKind::VGPR &&
                in.src[0].value >= 0 && in.src[0].value < 256 && vector(in.src[0].value);
@@ -425,6 +493,7 @@ void advance_active_vector_words(ActiveVectorWords& state, const Rdna2Inst& in,
         publish_entry_domain(state, in.dst.value, left_domain);
     }
 
+    advance_addtid_spill_words(state, in, scalar_writes, genuine_active_sources);
     if (vector_write_leaves_old_word(in, false)) return;
     for (int word : vector_writes) {
         // No saved-mask value can revive DATA destroyed after it was saved, including a

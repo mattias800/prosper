@@ -73,6 +73,7 @@ void meet_spilled_mask_halves(SpilledMaskHalves& into, const SpilledMaskHalves& 
     meet_active_vector_words(into.active_vectors, incoming.active_vectors);
     into.exec_known_full = into.exec_known_full && incoming.exec_known_full;
     into.native_interpolation = into.native_interpolation && incoming.native_interpolation;
+    into.addtid_is_spill_slot = into.addtid_is_spill_slot || incoming.addtid_is_spill_slot;
 }
 
 namespace {
@@ -167,6 +168,11 @@ SpilledVectorSourceMarks spilled_vector_source_marks(const SpilledMaskHalves& st
         }
     }
     if (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x43) vector_relay = true;
+    // A lane that never wrote its spill slot reloads whatever the slot held. The reload is relayed
+    // unless active_complete proves the slot in every lane that reads it (#5560).
+    if (state.addtid_is_spill_slot && in.opcode == 0xb1 && addtid_spill_word(in) >= 0 &&
+        !state.active_vectors.full_slots.contains(addtid_spill_word(in)))
+        vector_relay = true;
     bool memory = load || vector_any(state.memory_vectors) ||
                   reads_relayed_word(state.memory_words, in, wave_size);
     // An ordinary absent SGPR is fabricated before any instruction has relayed it. Retain
@@ -234,12 +240,33 @@ SpilledVectorSourceMarks spilled_vector_source_marks(const SpilledMaskHalves& st
     return {vector_relay, relays, memory, nonarbitrary, active_defined, active_complete};
 }
 
+// A graphics spill of a genuine word while EXEC enables every lane fills the whole slot (#5560).
+static void advance_full_spill_slots(SpilledMaskHalves& state, const Rdna2Inst& in,
+                                     const std::set<int>& scalar_words,
+                                     const std::vector<std::pair<int, uint32_t>>& scalar_writes,
+                                     const SpilledVectorSourceMarks& source) {
+    auto& active = state.active_vectors;
+    if (!state.addtid_is_spill_slot) return;
+    bool genuine = source.active_defined;
+    if (!active.enabled) {
+        // A Wave32 fragment dispatcher follows no active words, so nothing retired the slot yet.
+        // Its spilled word is genuine when no relay reached it and M0 is a proven word.
+        active.addtid_is_spill_slot = true;
+        advance_addtid_spill_words(active, in, scalar_writes, false);
+        genuine = !source.vector_relay && scalar_words.contains(124) &&
+                  !state.relayed_words.contains(124);
+    }
+    if (genuine && state.exec_known_full && in.opcode == 0xb0 && addtid_spill_word(in) >= 0)
+        active.full_slots.insert(addtid_spill_word(in));
+}
+
 void advance_defined_slots(SpilledMaskHalves& state, const Rdna2Inst& in,
                            const std::set<int>& masks, const std::set<int>& scalar_words,
                            const std::vector<std::pair<int, uint32_t>>& scalar_writes,
                            const std::vector<int>& vector_writes,
                            const SpilledVectorSourceMarks& source, bool definite_scc,
                            uint32_t wave_size) {
+    advance_full_spill_slots(state, in, scalar_words, scalar_writes, source);
     if (vector_write_leaves_old_word(in, state.native_interpolation)) return;
     auto& defined = state.defined_slots;
     auto& relayed = state.relayed_words;
