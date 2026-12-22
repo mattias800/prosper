@@ -85,8 +85,12 @@ const char* replay_binary() {
 int run_replay(const std::string& arguments, const std::filesystem::path& log) {
     const char* replay = replay_binary();
     if (!replay) return -1;
-    const std::string command =
+    std::string command =
         std::string("\"") + replay + "\" " + arguments + " > \"" + log.string() + "\" 2>&1";
+#ifdef _WIN32
+    // cmd.exe /c strips the first and last quote of a line that starts with one.
+    command = "\"" + command + "\"";
+#endif
     // NOLINTNEXTLINE(bugprone-command-processor,concurrency-mt-unsafe)
     return std::system(command.c_str());
 }
