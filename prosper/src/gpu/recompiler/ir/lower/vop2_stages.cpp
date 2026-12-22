@@ -7,7 +7,23 @@
 
 namespace prosper::gpu::ir {
 
+// The VOP2 opcodes whose sources are integers: the 24-bit multiplies, the integer minima and maxima,
+// the shifts, the logic operations and the carry and no-carry adds.
+static bool reads_integers(uint32_t opcode) {
+    return (opcode >= 0x09 && opcode <= 0x0C) || (opcode >= 0x11 && opcode <= 0x1E) ||
+           (opcode >= 0x25 && opcode <= 0x2A);
+}
+
 std::optional<bool> Vop2Lowering::stage_source_modifiers() {
+    if (reads_integers(in.opcode) &&
+        (in.src_abs[0] || in.src_neg[0] || in.src_abs[1] || in.src_neg[1])) {
+        // As for VOP1: an integer has no sign bit for ABS or NEG to change. The select below would
+        // drop the modifier without a word.
+        b.stage_reject_pc = in.pc;
+        b.stage_reject_reason = "vop2-source-modifier-without-float-source";
+        ok = false;
+        return true;
+    }
     if (integer_sdwa) {
         // SEXT sign-extends the selected field instead of zero-extending it (#2013's
         // `v_add_nc_u32_sdwa v4, 8, sext(v5) src1_sel:WORD_0`). The decoder only sets the

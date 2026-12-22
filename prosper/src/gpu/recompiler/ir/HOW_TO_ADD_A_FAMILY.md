@@ -1281,7 +1281,7 @@ operations (`ops/vector_cube_axis`).
 **ABS and NEG of a float source** are `ops/float_source_modifier`, and nothing else: clear the sign
 bit, then flip it. Do not write `0 - x` (it loses the sign of zero) or `FAbs` (it promises nothing
 about a NaN or a subnormal). RADV turns the bit operations into the same free source modifiers. An
-integer or untyped VOP1 source refuses both.
+integer or untyped VOP1 or VOP2 source refuses both.
 
 **Open, most used first:**
 

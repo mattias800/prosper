@@ -65,6 +65,23 @@ TEST(IrFloatSourceModifier, MoveKeepsEveryOtherBitPerLane) {
                         << "abs=" << absolute << " neg=" << negate << " lane=" << lane;
             }
 }
+TEST(IrFloatSourceModifier, AnIntegerVop2RefusesTheModifier) {
+    // mul_u32_u24, min_i32, lshlrev_b32, and_b32, add_nc_u32. Bits 20, 21, 28 and 29 of the SDWA word
+    // are SRC0_NEG, SRC0_ABS, SRC1_NEG and SRC1_ABS.
+    for (uint32_t opcode : {0x0bu, 0x11u, 0x1au, 0x1bu, 0x25u})
+        for (uint32_t bit : {0u, 20u, 21u, 28u, 29u}) {
+            const uint32_t sdwa =
+                kVsrc0 | (6u << 8) | (6u << 16) | (6u << 24) | (bit ? 1u << bit : 0u);
+            const auto run =
+                run_vector_op_per_lane({vop2(opcode, kVdst, 249, kVsrc1), sdwa}, inputs());
+            if (!bit)
+                EXPECT_TRUE(run.error.empty()) << "opcode " << opcode << ": " << run.error;
+            else
+                EXPECT_NE(run.error.find("vop2-source-modifier-without-float-source"),
+                          std::string::npos)
+                    << "opcode " << opcode << " bit " << bit << ": " << run.error;
+        }
+}
 TEST(IrFloatSourceModifier, ASourceThatIsNotBinary32RefusesTheModifier) {
     // cvt_f32_i32, cvt_f32_u32, cvt_f32_ubyte0, not, movreld; none is a floating-point source.
     for (uint32_t opcode : {0x05u, 0x06u, 0x11u, 0x37u, 0x42u})
