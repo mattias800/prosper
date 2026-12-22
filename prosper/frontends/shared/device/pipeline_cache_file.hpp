@@ -48,6 +48,24 @@ struct PipelineCacheFile {
             read_le(blob.data() + 12, 4) == device.deviceID &&
             std::memcmp(blob.data() + 16, device.pipelineCacheUUID, VK_UUID_SIZE) == 0;
     }
+    // Reads a driver's cache data through `get_data(size_t*, void*)`, the two-call form of
+    // vkGetPipelineCacheData. Empty means there is nothing that may be saved.
+    //
+    // Mesa 26.2.4's lavapipe writes the whole 32-byte header of an empty cache but reports 20 bytes
+    // written. The header states its own length, so when it is complete and names this device, that
+    // length is the size. The buffer starts zeroed, so a matching header proves the driver wrote it.
+    // A short count over a cache with a body stays refused: how much of the body is real is unknown.
+    template <typename GetData>
+    std::vector<uint8_t> read_driver_data(GetData&& get_data) const {
+        size_t queried = 0;
+        if (get_data(&queried, nullptr) != VK_SUCCESS || !queried || queried > max_bytes) return {};
+        std::vector<uint8_t> blob(queried);
+        size_t written = queried;
+        if (get_data(&written, blob.data()) != VK_SUCCESS || written > queried) return {};
+        const bool header_only = compatible(blob) && read_le(blob.data(), 4) == queried;
+        if (!header_only) blob.resize(written);
+        return blob;
+    }
     // `stage_prefix` separates the graphics and compute blobs: a VkPipelineCache is per-device, not
     // per-stage, but the two live on different VkDevices whenever compute runs on its own device,
     // and mixing them would make one context's save clobber the other's.

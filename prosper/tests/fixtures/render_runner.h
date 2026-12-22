@@ -1756,14 +1756,11 @@ inline bool flush_graphics_pipeline_cache(
                 fprintf(stderr, "[render] disk pipeline cache save skipped: compilation busy\n");
                 return false;
             }
-            size_t bytes = 0;
-            if (vkGetPipelineCacheData(context->dev, context->driver_pipeline_cache,
-                    &bytes, nullptr) != VK_SUCCESS || !bytes ||
-                bytes > prosper::frontend::PipelineCacheFile::max_bytes) return false;
-            blob.resize(bytes);
-            if (vkGetPipelineCacheData(context->dev, context->driver_pipeline_cache,
-                    &bytes, blob.data()) != VK_SUCCESS) return false;
-            blob.resize(bytes);
+            blob = context->driver_cache_file.read_driver_data([&](size_t* bytes, void* data) {
+                return vkGetPipelineCacheData(context->dev, context->driver_pipeline_cache, bytes,
+                                              data);
+            });
+            if (blob.empty()) return false;
         }
         const bool saved = context->driver_cache_file.save(blob);
         fprintf(stderr, "[render] disk pipeline cache %s (%zu bytes)\n",

@@ -1472,14 +1472,10 @@ struct VulkanComputeContext {
                                  "[compute] disk pipeline cache save skipped: compilation busy\n");
                     return false;
                 }
-                size_t bytes = 0;
-                if (vkGetPipelineCacheData(device, pipeline_cache, &bytes, nullptr) != VK_SUCCESS ||
-                    !bytes || bytes > PipelineCacheFile::max_bytes)
-                    return false;
-                blob.resize(bytes);
-                if (vkGetPipelineCacheData(device, pipeline_cache, &bytes, blob.data()) != VK_SUCCESS)
-                    return false;
-                blob.resize(bytes);
+                blob = pipeline_cache_file.read_driver_data([&](size_t* bytes, void* data) {
+                    return vkGetPipelineCacheData(device, pipeline_cache, bytes, data);
+                });
+                if (blob.empty()) return false;
             }
             const bool saved = pipeline_cache_file.save(blob);
             std::fprintf(stderr, "[compute] disk pipeline cache %s: %s (%zu bytes)\n",
