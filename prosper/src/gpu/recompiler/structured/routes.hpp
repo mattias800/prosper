@@ -22,5 +22,8 @@ using EmitPostlude =
 RouteResult emit_counted_loop_route(RangeEmitter& walk, const CountedLoop& L,
                                     const ir::cfg::StatePlacement& placement,
                                     const EmitPostlude& emit_postlude);
+// Every other program: the dispatcher, straight-line code, or nested structured regions.
+bool emit_general_body(RangeEmitter& walk, const ir::cfg::StatePlacement& placement,
+                       const ir::cfg::RegionPolicy& loop_policy);
 
 }   // namespace prosper::gpu::structured
