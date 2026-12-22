@@ -4071,6 +4071,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/dispatcher/test_dispatcher_module_digests.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_dispatch_fact_census
+    SOURCES tests/gpu/recompiler/dispatcher/test_dispatch_fact_census.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_compute_request_choices
     SOURCES tests/gpu/recompiler/test_compute_request_choices.cpp
     INCLUDES tests

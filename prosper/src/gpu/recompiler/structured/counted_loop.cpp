@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_counted_loop_guard.hpp"
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
+#include "gpu/recompiler/structured/loop_phis.hpp"
 #include "gpu/recompiler/structured/routes.hpp"
 
 #include <algorithm>
@@ -271,66 +272,19 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     rs.scalar_presence_has_no_placeholders = false;
     b.emit_branch(hdr);
     b.emit_label(hdr);
-    struct PhiRec {
-        int reg;
-        int dom;
-        uint32_t phi;
-        size_t patch;
-    };   // dom: 0=vreg,1=sreg,2=scc,3=vcc,4=exec
-    std::vector<PhiRec> phis;
-    // #3133: a loop-carried entry-M0 token has no value to seed a header phi with, and `sget`
-    // would supply the `uconst(0)` the token exists to withhold. Unlike an if merge, "untracked
-    // after the join" is not expressible here -- the phi is built before the body is emitted,
-    // and its back-edge operand is patched from whatever the body left, so both operands would
-    // have to be fabricated. Reject the region instead, which is exactly what happened to every
-    // shader containing this instruction before #3133.
-    if (const int m0_dst = entry_m0_save_in_range(ins, L.header_pc, L.backedge_pc); m0_dst >= 0) {
-        log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                 "entry-M0 save inside a loop body (s%d)", m0_dst);
-        return false;
-    }
-    for (int r : cs)
-        if (entry_m0_live(rs, r)) {
-            log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                     "entry-M0 token is loop-carried (s%d)", r);
-            return false;
-        }
-    for (int r : cv) {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_u32, walk.vget(r), preheader, p);
-        rs.vreg[r] = ph;
-        phis.push_back({r, 0, ph, p});
-    }
+    if (refuse_loop_entry_m0(walk, L.header_pc, L.backedge_pc, cs)) return false;
+    LoopPhis phis(walk, preheader);
+    phis.open_vgprs(cv);
     LoopBlanketCheck blanket_check(rs, cs, L.header_pc);
-    for (int r : cs) {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_u32, walk.sget(r), preheader, p);
-        rs.sreg[r] = ph;
-        phis.push_back({r, 1, ph, p});
-    }
+    phis.open_sgprs(cs);
     LaneSlotLoopCarry lane_slots(rs,
                                  placement);   // notes the preheader marks, before the header's
     mark_loop_carried(rs, cs, ins, L.header_pc, L.backedge_pc, blanket_check);
-    // A poisoned (0) SCC live-in degrades to bfalse — the loop shapes re-produce SCC via their
-    // in-loop s_cmp before any read, so the phi seed is dead in practice; 0 would be invalid SSA.
-    {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_bool, rs.scc ? rs.scc : b.bfalse(), preheader, p);
-        rs.scc = ph;
-        phis.push_back({0, 2, ph, p});
-    }
-    if (rs.vcc) {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_bool, rs.vcc, preheader, p);
-        rs.vcc = ph;
-        phis.push_back({0, 3, ph, p});
-    }
-    if (carry_vertex_exec) {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_bool, rs.exec, preheader, p);
-        rs.exec = ph;
-        phis.push_back({0, 4, ph, p});
-    }
+    // The loop shapes re-produce SCC via their in-loop s_cmp before any read, so its phi's seed is
+    // dead in practice.
+    phis.open_scc();
+    phis.open_vcc();
+    if (carry_vertex_exec) phis.open_exec();
     // V_WRITELANE spill slots are loop-carried state too (Kena 0x5007ad0000 keeps its loop
     // counter in v20 lane 40; without these phis the exit test read the preheader value).
     lane_slots.open(b, rs, ins, L.header_pc, L.backedge_pc, preheader);
@@ -386,21 +340,11 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     // 5. Continue block branches back to the header; patch each phi's back-edge (value = current, cont).
     b.emit_branch(cont);
     b.emit_label(cont);
-    for (auto& pr : phis) {
-        uint32_t nv = pr.dom == 0   ? walk.vget(pr.reg)
-                      : pr.dom == 1 ? walk.sget(pr.reg)
-                      : pr.dom == 2 ? rs.scc
-                      : pr.dom == 3 ? rs.vcc
-                                    : rs.exec;
-        if (!nv && pr.dom == 3) {
-            nv = LoopVccCarry::counted_backedge_value(b, ins, L.header_pc,
-                                                      vcc_half_tracked_at_entry);
-            if (!nv) return false;
-        }
-        if (!nv && pr.dom == 2)
-            nv = b.bfalse();   // poisoned SCC back-edge value: false when dead in practice
-        b.patch_phi(pr.patch, nv, cont);
-    }
+    if (!phis.patch_backedge(cont, [&] {
+            return LoopVccCarry::counted_backedge_value(b, ins, L.header_pc,
+                                                        vcc_half_tracked_at_entry);
+        }))
+        return false;
     if (!lane_slots.patch_backedge(b, rs, cont)) return false;
     b.emit_branch(hdr);
     // 6. Merge (loop exit): a condition-region reg keeps its exit-iteration (%check) value; a body-only
@@ -408,30 +352,30 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     //    block's value, which is the header phi unless the condition region redefined it (#4680).
     b.emit_label(merge);
     merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
-    for (auto& pr : phis) {
-        if (pr.dom == 0)
+    for (const LoopPhi& pr : phis.records()) {
+        if (pr.dom == kPhiVgpr)
             rs.vreg[pr.reg] = condv.count(pr.reg) ? condv_val[pr.reg] : pr.phi;
-        else if (pr.dom == 1) {
+        else if (pr.dom == kPhiSgpr) {
             mark_loop_exit(rs, pr.reg, conds.count(pr.reg) != 0, check_marks);
             rs.sreg[pr.reg] = conds.count(pr.reg) ? conds_val[pr.reg] : pr.phi;
         }
         // SCC takes the phi (not a condition-region snapshot): reading a wave flag AFTER a loop is
         // not a real codegen pattern (flags are transient, consumed by their branch), so the A-class
         // exit-iteration refinement is intentionally omitted for it.
-        else if (pr.dom == 2) {
+        else if (pr.dom == kPhiScc) {
             rs.scc = pr.phi;
             if (b.wave_size == 32 || rs.track_scc_definition) {
                 // This path publishes the header phi, not the fresh check predicate.
                 rs.scc_merge_placeholder = true;
                 rs.scc_loop_blanket.clear();
             }
-        } else if (pr.dom == 3)
+        } else if (pr.dom == kPhiVcc)
             rs.vcc = cond_vcc;
         else
             rs.exec = cond_exec;
     }
     // The merge's only predecessor is the check block: each slot keeps the value it had there.
-    LoopVccCarry::exit_without_phi(rs, phis, cond_vcc, false);   // #4848
+    LoopVccCarry::exit_without_phi(rs, phis.records(), cond_vcc, false);   // #4848
     if (!lane_slots.finish_exit(b, rs, /*body_edge*/ false, 0, 0)) return false;
     // A VCC half the check block overwrote with a mask holds that mask's dword on exit, not the
     // body scratch its header phi carries; leave it untracked so a data read takes the exact

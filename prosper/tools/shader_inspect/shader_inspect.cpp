@@ -18,6 +18,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "cfg_services_report.hpp"
+#include "dispatch_facts_report.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -348,6 +349,7 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
     // The word-fact census is about the replay: without the table a program has no launch state.
     std::optional<prosper::gpu::ir::cfg::ExecCensusSuspend> census_pause;
     if (prosper::gpu::ir::analysis::WordFactCensus::active()) census_pause.emplace();
+    const prosper::gpu::dispatcher::shadow::DispatchFactCensus::Suspend dispatch_facts_pause;
     const RefusedShaderReplay fallback = replay_refused_shader_inputs(words, inputs, false);
     census_pause.reset();
     if (replay.choices_diverged && replay.incomplete.empty())
@@ -540,6 +542,7 @@ int main(int argc, char** argv) {
     bool cfg_dispatch_blocks = false;
     bool cfg_exec_values = false;
     bool cfg_word_facts = false;
+    bool cfg_dispatch_facts = false;
     bool trace_words = false;
     bool cfg_services = false;
     std::string inputs_path;
@@ -573,6 +576,8 @@ int main(int argc, char** argv) {
             cfg_exec_values = true;
         } else if (arg == "--cfg-word-facts") {
             cfg_word_facts = true;
+        } else if (arg == "--cfg-dispatch-facts") {
+            cfg_dispatch_facts = true;
         } else if (arg == "--trace-words") {
             trace_words = true;
         } else if (arg == "--cfg-services") {
@@ -617,6 +622,7 @@ int main(int argc, char** argv) {
         (cfg_dispatch_blocks && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_exec_values && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_word_facts && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
+        (cfg_dispatch_facts && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (trace_words && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_services && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (!stage.empty() && stage != "vertex" && stage != "fragment" && stage != "compute")) {
@@ -645,6 +651,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-exec-values to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-word-facts to a --stage or --inputs recompile\n");
+        std::fprintf(stderr,
+                     "       add --cfg-dispatch-facts to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-services to a --stage or --inputs recompile\n");
         std::fprintf(
             stderr,
@@ -725,6 +733,10 @@ int main(int argc, char** argv) {
             "register word's validity, answered again by the analysis in ir/analysis. One\n"
             "`case=` line per difference with its reason or origin, the analysis' cost per\n"
             "program, and a `cfg-word-facts-end` summary.\n"
+            "--cfg-dispatch-facts compares the facts the CFG dispatcher plans with (per block\n"
+            "entry and per pc) with the same analysis, solved over the dispatcher's own blocks:\n"
+            "one `case=` line per reader that would get a different answer, one line per region,\n"
+            "and a `cfg-dispatch-facts-end` summary (IR_CONTROL_FLOW_PLAN step 9).\n"
             "\n"
             "--synthetic-table (vertex/fragment only) fabricates one descriptor per use so the\n"
             "recompile runs past descriptor resolution. It is a COMPILE PROBE: a pass shows only\n"
@@ -783,6 +795,8 @@ int main(int argc, char** argv) {
     if (cfg_exec_values) exec_values_report.emplace();
     std::optional<WordFactsReport> word_facts_report;
     if (cfg_word_facts) word_facts_report.emplace();
+    std::optional<prosper::tools::DispatchFactsReport> dispatch_facts_report;
+    if (cfg_dispatch_facts) dispatch_facts_report.emplace();
     if (trace_words) prosper::gpu::set_vector_word_trace(stderr);
     std::optional<prosper::tools::CfgServicesReport> services_report;
     if (cfg_services) services_report.emplace();

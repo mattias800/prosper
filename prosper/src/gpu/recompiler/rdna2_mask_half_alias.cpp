@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_mask_half_alias.hpp"
 
 #include "gpu/recompiler/rdna2_barrier_mask_halves.hpp"
+#include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <cstdint>
@@ -12,11 +13,12 @@
 namespace prosper::gpu {
 
 void analyze_wave64_mask_half_aliases(
-    SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const std::vector<uint32_t>& starts,
+    const SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const std::vector<uint32_t>& starts,
     const std::vector<std::vector<uint32_t>>& successors,
     const VectorWriteVisitor& for_each_possible_vector_write,
     std::vector<std::map<int, uint32_t>>& wave64_mask_half_sreg_in,
-    std::vector<bool>& wave64_mask_half_reachable, const NativeBarrierHalfProof* barrier_halves,
+    std::vector<bool>& wave64_mask_half_reachable, MaskHalfAliasProofs proofs,
+    const NativeBarrierHalfProof* barrier_halves,
     std::map<std::pair<int, int>, uint32_t>* terminal_slots, uint32_t terminal_pc) {
     if (terminal_slots) terminal_slots->clear();
     if (b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64 && !starts.empty()) {
@@ -82,7 +84,7 @@ void analyze_wave64_mask_half_aliases(
                     const auto half = state.slot.find(key);
                     if (half != state.slot.end()) {
                         state.sreg[in.dst.value] = half->second;
-                        if (record) b.wave64_mask_readlane_half_for_pc[in.pc] = half->second.word;
+                        if (record) proofs.readlane_half_for_pc[in.pc] = half->second.word;
                     }
                 }
                 return;
@@ -117,7 +119,7 @@ void analyze_wave64_mask_half_aliases(
                     if (source != state.sreg.end()) {
                         half = static_cast<int>(source->second.word);
                         imported = source->second.imported;
-                        if (record) b.wave64_mask_writelane_alias_pcs.insert(in.pc);
+                        if (record) proofs.writelane_pcs.insert(in.pc);
                     }
                 }
                 if (half < 0)

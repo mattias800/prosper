@@ -20,3 +20,8 @@ SPIR-V ids are allocated in call order, so swapping two `SpirvCompute` calls cha
 reaches them. The matrix says nothing about guest results; value oracles are the sibling
 `test_compute_dpp_*`, `*_execution` and packet tests. The recorded shader corpus reaches 10 of the
 21 kinds, so a clean corpus comparison alone does not cover the dispatcher.
+
+`test_dispatch_fact_census` runs the same matrix under the step 9 shadow check
+(`dispatcher/shadow/`): outside the listed gaps no reader's verdict may differ between the plan and
+the validity analysis, and the modules may not change. It also pins the entry state a region hands
+to the analysis.

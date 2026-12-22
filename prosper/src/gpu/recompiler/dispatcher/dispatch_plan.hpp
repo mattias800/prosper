@@ -194,6 +194,19 @@ struct Wave64MaskFacts {
     std::map<uint32_t, std::set<int>> active_vectors_after;
 };
 
+// Per-pc proofs that emit_alu reads off the builder. plan_facts collects them here and hands them
+// over once (publish_emitter_proofs), so nothing else in the dispatcher writes them.
+struct EmitterPcProofs {
+    // B32 writes of one VCC word: both sources are scalar data; and the other VCC word is too.
+    std::unordered_set<uint32_t> vcc_b32_scalar_result_pcs, vcc_b32_scalar_pair_pcs;
+    std::unordered_set<uint32_t> vcc_pack_scalar_pair_pcs, vcc_bfe_u64_scalar_result_pcs;
+    // V_READLANE sites that reload one known half of a saved mask, and the V_WRITELANE sites that
+    // store one: from an SGPR that was itself reloaded, or as the high dword of a live pair.
+    std::unordered_map<uint32_t, uint32_t> wave64_mask_readlane_half_for_pc;
+    std::unordered_set<uint32_t> wave64_mask_writelane_alias_pcs;
+    std::unordered_set<uint32_t> wave64_mask_high_half_writelane_pcs;
+};
+
 // Every value-domain fact emission relies on. This is the part of the plan that a validity analysis
 // over the IR replaces: nothing else in the plan depends on it except the mask and lane storage.
 struct DispatchFacts {
@@ -204,6 +217,7 @@ struct DispatchFacts {
     std::vector<bool> wave64_mask_half_reachable;
     PhysicalMaskHalfSlots terminal_mask_half_slots;
     Wave64MaskFacts wave64;
+    EmitterPcProofs emitter_proofs;
 };
 
 // Fragment scalar PCs are lane-local in the dispatcher.  A saved-mask pair comparison must
@@ -279,12 +293,14 @@ void plan_registers(const SpirvCompute& b, const DispatchRequest& request, const
                     const DispatchShape& shape, DispatchRegisters& registers);
 EntryM0Tokens plan_entry_m0_tokens(const std::vector<Rdna2Inst>& ins, const RegState& initial,
                                    const DispatchBlocks& blocks);
-// Runs the mask-domain analyses. Besides `facts` they publish per-pc proofs on the builder
-// (b.vcc_b32_scalar_result_pcs and its neighbours), which emit_alu reads.
+// Runs the mask-domain analyses, then puts `facts.emitter_proofs` on the builder. That is the
+// builder's only change here.
 bool plan_facts(SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
                 const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
                 const PacketRawMasks& packet_raw_masks, DispatchPlan& plan);
-bool solve_wave64_mask_facts(SpirvCompute& b, const DispatchRequest& request,
+// The Wave64 B32 writes of one VCC word whose sources EmitterPcProofs answers for.
+bool writes_vcc_word_as_scalar(const Rdna2Inst& in);
+bool solve_wave64_mask_facts(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const ServiceRecognizers& recognize,
                              const ComputeDppQuadOrService& quad_or,
                              const PacketRawMasks& packet_raw_masks, DispatchPlan& plan);

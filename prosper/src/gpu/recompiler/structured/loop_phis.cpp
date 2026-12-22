@@ -1,0 +1,100 @@
+// loop_phis.cpp -- see loop_phis.hpp.
+#include "gpu/recompiler/structured/loop_phis.hpp"
+
+#include "gpu/recompiler/rdna2_cfg_registers.hpp"
+#include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+
+#include <algorithm>
+
+namespace prosper::gpu::structured {
+
+uint32_t LoopPhis::open(int dom, int reg, uint32_t type, uint32_t seed) {
+    size_t patch = 0;
+    const uint32_t phi = walk_.b.emit_phi2(type, seed, preheader_, patch);
+    phis_.push_back({reg, dom, phi, patch});
+    return phi;
+}
+
+void LoopPhis::open_vgprs(const std::set<int>& regs) {
+    for (int reg : regs) walk_.rs.vreg[reg] = open(kPhiVgpr, reg, walk_.b.t_u32, walk_.vget(reg));
+}
+
+void LoopPhis::open_sgprs(const std::set<int>& regs) {
+    for (int reg : regs) walk_.rs.sreg[reg] = open(kPhiSgpr, reg, walk_.b.t_u32, walk_.sget(reg));
+}
+
+void LoopPhis::open_scc() {
+    auto& b = walk_.b;
+    auto& scc = walk_.rs.scc;
+    scc = open(kPhiScc, 0, b.t_bool, scc ? scc : b.bfalse());
+}
+
+void LoopPhis::open_vcc() {
+    auto& vcc = walk_.rs.vcc;
+    if (vcc) vcc = open(kPhiVcc, 0, walk_.b.t_bool, vcc);
+}
+
+void LoopPhis::open_exec() {
+    auto& exec = walk_.rs.exec;
+    exec = open(kPhiExec, 0, walk_.b.t_bool, exec);
+}
+
+std::vector<int> LoopPhis::open_masks() {
+    auto& masks = walk_.rs.sreg_bool;
+    std::vector<int> keys;
+    keys.reserve(masks.size());
+    for (const auto& mask : masks) keys.push_back(mask.first);
+    std::ranges::sort(keys);   // deterministic emission order
+    for (int key : keys) masks[key] = open(kPhiMask, key, walk_.b.t_bool, masks[key]);
+    return keys;
+}
+
+uint32_t LoopPhis::backedge_value(const LoopPhi& phi) const {
+    const auto& rs = walk_.rs;
+    switch (phi.dom) {
+        case kPhiVgpr: return walk_.vget(phi.reg);
+        case kPhiSgpr: return walk_.sget(phi.reg);
+        case kPhiScc: return rs.scc;
+        case kPhiVcc: return rs.vcc;
+        case kPhiExec: return rs.exec;
+        default: break;
+    }
+    const auto mask = rs.sreg_bool.find(phi.reg);
+    return mask == rs.sreg_bool.end() ? phi.phi : mask->second;
+}
+
+bool LoopPhis::patch_backedge(uint32_t cont, const std::function<uint32_t()>& vcc_backedge) const {
+    auto& b = walk_.b;
+    for (const LoopPhi& phi : phis_) {
+        uint32_t value = backedge_value(phi);
+        if (!value && phi.dom == kPhiVcc) {
+            value = vcc_backedge();
+            if (!value) return false;
+        }
+        // A poisoned SCC: false, which is dead in practice.
+        if (!value && phi.dom == kPhiScc) value = b.bfalse();
+        b.patch_phi(phi.patch, value, cont);
+    }
+    return true;
+}
+
+bool refuse_loop_entry_m0(RangeEmitter& walk, uint32_t header_pc, uint32_t backedge_pc,
+                          const std::set<int>& carried) {
+    const auto& diagnostic = walk.b.diagnostic;
+    if (const int m0_dst = entry_m0_save_in_range(walk.q.ins, header_pc, backedge_pc);
+        m0_dst >= 0) {
+        log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                                 "entry-M0 save inside a loop body (s%d)", m0_dst);
+        return true;
+    }
+    for (int reg : carried)
+        if (entry_m0_live(walk.rs, reg)) {
+            log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                                     "entry-M0 token is loop-carried (s%d)", reg);
+            return true;
+        }
+    return false;
+}
+
+}   // namespace prosper::gpu::structured
