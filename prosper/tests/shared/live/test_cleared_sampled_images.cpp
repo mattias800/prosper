@@ -221,6 +221,10 @@ TEST_F(ClearedSampledImages, APlaneThatIsNotOneClearIsNotDecodedAsOne) {
     plane().back() = 0xff;
     EXPECT_NE(compute_reads(r), (Floats{65504.0f, 0, 0, 1}));
     EXPECT_TRUE(dispatched_);
+    clear_with_code(0x00);
+    plane().back() = 0xff;
+    EXPECT_NE(compute_reads(r), (Floats{0, 0, 0, 1}));
+    EXPECT_TRUE(dispatched_);
     // Two blocks cleared to different values.
     clear_from_base(std::array{kHalfMax});
     std::memcpy(&surface()[kSurfaceBytes - kBlockBytes], &kHalfOne, sizeof(kHalfOne));
