@@ -15,6 +15,7 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu {
@@ -204,6 +205,44 @@ struct DispatchFacts {
     Wave64MaskFacts wave64;
 };
 
+// Fragment scalar PCs are lane-local in the dispatcher.  A saved-mask pair comparison must
+// nevertheless vote over every lane in the guest wave, including lanes currently executing a
+// different switch case.  Give every proven static comparison an identity and retain its exact
+// operands/polarity for the uniform common-phase votes emitted after the switch.
+struct SavedMaskPairCompareEvent {
+    int first = -1;
+    int second = -1;
+    uint32_t opcode = 0;
+};
+
+struct SavedMaskPairEvents {
+    EventForPc event_for_pc;
+    std::vector<SavedMaskPairCompareEvent> events;
+};
+
+// Switch cases: chains of blocks that one case emits in sequence.
+struct DispatchGroups {
+    std::vector<std::vector<uint32_t>> blocks;
+    std::vector<uint32_t> dispatch_for_block;   // UINT32_MAX: unreachable, no case
+    std::vector<std::set<int>> vector_reads, vector_writes;
+    std::vector<std::unordered_set<int>> scalar_writes;
+    // Forward MAY-write set at each block entry; decides whether an entry-time descriptor is stale.
+    std::vector<std::unordered_set<int>> scalar_may_write_in;
+    std::vector<bool> scalar_reachable;
+};
+
+// Saved mask pairs and scalar-spill lane slots, which have their own value domains.
+struct MaskStorage {
+    std::set<int> mask_keys;   // SGPRs with a Bool variable
+    std::set<int> mask_half_alias_keys;   // SGPRs with a reloaded mask-half Bool variable
+    // A physical spill lane may be recycled between scalar-data and wave-mask lifetimes. Persist
+    // both domains across dispatcher blocks; v_readlane retains both destination views when both
+    // are present, and the statically typed consumer selects the representation it needs.
+    std::set<std::pair<int, int>> lane_slots, mask_lane_slots;   // (VGPR, lane)
+    std::set<int> spill_vgprs;
+    std::unordered_set<int> terminal_invalidated_vgpr_lane_slots;
+};
+
 struct DispatchPlan {
     DispatchShape shape;
     ServicePlan services;
@@ -212,6 +251,9 @@ struct DispatchPlan {
     DispatchRegisters registers;
     EntryM0Tokens entry_m0;
     DispatchFacts facts;
+    SavedMaskPairEvents saved_mask_pairs;
+    DispatchGroups groups;
+    MaskStorage storage;
 };
 
 // Logs the terminal diagnostic of a refused region. Always returns false.
@@ -245,5 +287,15 @@ bool solve_wave64_mask_facts(SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const ServiceRecognizers& recognize,
                              const ComputeDppQuadOrService& quad_or,
                              const PacketRawMasks& packet_raw_masks, DispatchPlan& plan);
+SavedMaskPairEvents plan_saved_mask_pair_events(const SpirvCompute& b,
+                                                const std::vector<Rdna2Inst>& ins,
+                                                const ServiceRecognizers& recognize,
+                                                const DispatchFacts& facts);
+DispatchGroups plan_groups(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
+                           const RegState& initial, const ServiceRecognizers& recognize,
+                           const ComputeDppQuadOrService& quad_or,
+                           const PacketRawMasks& packet_raw_masks, const DispatchPlan& plan);
+bool plan_mask_storage(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
+                       const RegState& initial, DispatchPlan& plan);
 
 }   // namespace prosper::gpu::dispatcher
