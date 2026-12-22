@@ -25,6 +25,7 @@ name you can guess.
 | `control_flow` | phi placement and patching, switches, barriers, `discard`, invocation guards |
 | `numeric` | packing, unpacking, conversion, 64-bit arithmetic and the integer helpers the ALU emitters call |
 | `guest_memory` | guest scratch, pointer relocation and descriptor capture — the parts that reach into guest address space |
+| `module_ids` | the check in `finish()` that no instruction names id 0; a module that does is refused by name |
 | `declarations` | the SPIR-V declaration pool: types, constants, variables, capabilities |
 
 ## What is NOT here

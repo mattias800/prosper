@@ -40,16 +40,10 @@ TEST(IrVop3FloatModifiers, SourceReadsTheSelectedSlotOnceBeforeItsNumericModifie
             ir::Vop3FloatModifiers stage{t.b, in, read, routed, t.ok};
             EXPECT_NE(stage.fv(slot), 0u);
             EXPECT_EQ(reads, (std::vector<int>{7 + slot}));
-            EXPECT_EQ(count(t.b, Op_BitwiseAnd), uint32_t(bool(flags & 1)));
-            EXPECT_EQ(count(t.b, Op_BitwiseXor), uint32_t(bool(flags & 2)));
-            if ((flags & 3) == 3) {
-                size_t abs_at = 0, neg_at = 0;
-                for (size_t at = 0; at < t.b.code.size(); at += t.b.code[at] >> 16) {
-                    if ((t.b.code[at] & 0xffffu) == Op_BitwiseAnd) abs_at = at;
-                    if ((t.b.code[at] & 0xffffu) == Op_BitwiseXor) neg_at = at;
-                }
-                EXPECT_LT(abs_at, neg_at);
-            }
+            // One operation each; both together set the sign bit, also in one.
+            EXPECT_EQ(count(t.b, Op_BitwiseAnd), uint32_t(flags == 1));
+            EXPECT_EQ(count(t.b, Op_BitwiseXor), uint32_t(flags == 2));
+            EXPECT_EQ(count(t.b, Op_BitwiseOr), uint32_t(flags == 3));
             EXPECT_FALSE(routed);
             EXPECT_TRUE(t.rs.vreg.empty());
         }

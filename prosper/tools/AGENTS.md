@@ -447,6 +447,8 @@ capture/replay without requiring an importable system Python module.
   extracted ELFs, text sections, or the manifest. Read-only on the dumps. The optional `llvm-mc`
   decode uses `llvm-mc` from PATH, else WSL Ubuntu; with neither, records are `unvalidated`.
 - **`shader_histo/`** — histogram RDNA2 opcodes across a title's shaders.
+- **`shader_cost/`** — what the local driver compiles a module to (instructions, code size, registers,
+  spills), and the difference between two builds over the recorded corpus. See its `README.md`.
 - **`shader_inspect/`** — decode one raw `PROSPER_SHADER_DUMP` binary offline. It prints bounded
   instruction PCs, operands, raw words, signed branch immediates, and resolved branch targets so a
   failed shader's CFG can be mapped without hand-counting variable-length instructions.

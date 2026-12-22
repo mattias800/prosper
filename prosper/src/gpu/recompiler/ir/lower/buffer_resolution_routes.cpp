@@ -46,9 +46,10 @@ const ShaderResource* BufferCaseRoutes::find_format_resource(bool srsrc_rewritte
                 case VertexFetchIndexMode::Shader: break;
                 case VertexFetchIndexMode::Automatic:
                     // Backward-compatible fallback for metadata resources, hand-built
-                    // tests, and captures predating explicit dynamic-fold provenance.
-                    dyn_vfetch =
-                        res->cls == ResourceClass::VertexBuffer && (vaddr == 0 || srsrc_rewritten);
+                    // tests, and captures predating explicit dynamic-fold provenance. A pixel or
+                    // compute shader has no draw index, so its VADDR is the element.
+                    dyn_vfetch = b.has_draw_indices() && res->cls == ResourceClass::VertexBuffer &&
+                                 (vaddr == 0 || srsrc_rewritten);
                     break;
             }
         }

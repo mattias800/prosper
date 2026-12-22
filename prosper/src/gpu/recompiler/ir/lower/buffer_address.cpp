@@ -51,6 +51,12 @@ BufferAddressIds lower_buffer_address(SpirvCompute& b, RegState& rs, const Rdna2
             }
             case BufferAddressInput::Soffset: return val(in.src[2]);
             case BufferAddressInput::Element:
+                if ((facts.dyn_vfetch || facts.instance_vfetch) && !b.has_draw_indices()) {
+                    ok = false;
+                    b.stage_reject_reason = "draw-index-fetch-outside-vertex-stage";
+                    b.stage_reject_pc = in.pc;
+                    return b.uconst(0);
+                }
                 return facts.dyn_vfetch        ? b.load_vertex_index()
                        : facts.instance_vfetch ? b.load_instance_index()
                                                : val(in.src[0]);
