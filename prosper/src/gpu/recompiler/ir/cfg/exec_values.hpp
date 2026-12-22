@@ -74,6 +74,11 @@ struct ExecValueOptions {
     // Every block entry is a dispatcher case that reloads EXEC: the graph was built with
     // SplitPolicy::split_at_services, and each block's entry value is a DispatchReload.
     bool dispatch_reloads = false;
+    // Relations the emitter's step-7 consumer does not get, because they would change what it
+    // admits: a phi for a saved mask that differs between predecessors, a merge whose incoming
+    // values share only an ancestor, a union of two masks that do, a logical result kept outside
+    // EXEC, and s_cselect_b64 between masks. ir/analysis asks for them.
+    bool ancestor_relations = false;
 };
 
 // `ins` is the instruction vector `cfg` was built from.

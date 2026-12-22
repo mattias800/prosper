@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/ir/ops/ds_address.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -52,11 +53,11 @@ bool lower_ds_case(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
             ok = false;
             return true;
         }
-        const uint32_t base = b.ibin(Op_BitwiseAnd, m0->second, b.uconst(0xffffu));
-        const uint32_t tid = b.ibin(Op_BitwiseAnd, b.linear_localid, b.uconst(b.wave_size - 1u));
-        const uint32_t byte_addr = b.ibin(Op_IAdd, b.ibin(Op_IAdd, base, b.uconst(in.literal)),
-                                          b.ibin(Op_ShiftLeftLogical, tid, b.uconst(2)));
-        const uint32_t idx = b.ibin(Op_ShiftRightLogical, byte_addr, b.uconst(2));
+        const uint32_t idx =
+            emit_ds_address_values(
+                b, build_ds_addtid_index(in.literal, b.wave_size),
+                [&](uint32_t slot) { return slot == 0 ? m0->second : b.linear_localid; })
+                .front();
         if (in.opcode == 0xb0) {
             const auto value = read_vector_for_arbitrary_retry(b, rs, in, in.src[1].value, ok);
             b.lds_store(idx, value, rs.exec_narrowed, rs.exec,

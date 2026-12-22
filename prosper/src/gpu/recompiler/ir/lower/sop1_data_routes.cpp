@@ -3,6 +3,7 @@
 // These routes still emit SPIR-V directly; they are the mask-domain and proof-carrying shapes the
 // IR does not model yet. Each returns nullopt when the instruction is not its shape.
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
+#include "gpu/recompiler/ir/ops/scalar_bit_write.hpp"
 #include "gpu/recompiler/ir/ops/scalar_integer64_values.hpp"
 
 namespace prosper::gpu::ir {
@@ -186,14 +187,10 @@ std::optional<bool> Sop1Lowering::route_bitset() {
             if (input == rs.sreg_input.end()) { ok = false; return true; }
             old_value = input->second;
         }
-        const uint32_t bit = b.ibin(
-            Op_BitwiseAnd, val(in.src[0]), b.uconst(31));
+        const uint32_t result =
+            emit_bitset_b32(b, old_value, [&] { return val(in.src[0]); }, in.opcode == 0x1d);
         if (!ok) return true;
-        const uint32_t mask = b.ibin(
-            Op_ShiftLeftLogical, b.uconst(1), bit);
-        rs.sreg[in.dst.value] = in.opcode == 0x1b
-            ? b.ibin(Op_BitwiseAnd, old_value, b.iun(Op_Not, mask))
-            : b.ibin(Op_BitwiseOr, old_value, mask);
+        rs.sreg[in.dst.value] = result;
         rs.sreg_srt.erase(in.dst.value);
         rs.sreg_bool.erase(in.dst.value);
         rs.sreg_bool_narrowed.erase(in.dst.value);

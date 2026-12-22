@@ -160,6 +160,21 @@ bool gfx10_dcc_fast_clear_rgba8(uint8_t* dst, size_t texel_count,
     return true;
 }
 
+bool gfx10_dcc_clear_from_base(uint8_t* texel, uint32_t texel_bytes, const uint8_t* metadata,
+                               size_t metadata_bytes, const uint8_t* base, size_t base_bytes) {
+    constexpr size_t block_bytes = 256;
+    if (!texel || !texel_bytes || texel_bytes > 16 || !metadata || !metadata_bytes || !base ||
+        base_bytes < block_bytes || base_bytes % block_bytes)
+        return false;
+    if (!std::all_of(metadata, metadata + metadata_bytes,
+                     [](uint8_t code) { return code == kGfx10DccClearFromBase; }))
+        return false;
+    for (size_t block = block_bytes; block < base_bytes; block += block_bytes)
+        if (std::memcmp(base, base + block, texel_bytes) != 0) return false;
+    std::memcpy(texel, base, texel_bytes);
+    return true;
+}
+
 // One-time diagnostic when a NON-ZERO (tiled) tile_mode is not one of the swizzles we de-swizzle
 // (Sw256BS=1 / Sw4KbS=5 / Sw64KbS=9 / Sw64KbZX=24 / Sw64KbRX=27): the caller then
 // copies the surface VERBATIM as if linear, so it samples as a scrambled swizzle-weave. Other GFX10

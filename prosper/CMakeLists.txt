@@ -3885,6 +3885,11 @@ if(TARGET prosper_core)
           ir_core_legacy_float
           ir_lower_vop3_cube_axis
           ir_vector_cube_axis_execution
+          ir_vector_subword
+          ir_vector_mask_count
+          ir_vector_relative
+          ir_scalar_bit_write
+          ir_image_linear_index
           ir_core_cube_axis
           ir_lower_vop3_mac_float
           ir_vector_mac_float_execution
@@ -3980,6 +3985,10 @@ if(TARGET prosper_core)
           ir_cfg_service_witnesses
           ir_cfg_exec_values
           ir_cfg_exec_relation_consumer
+          ir_word_facts
+          ir_word_facts_soundness
+          ir_word_facts_transfer
+          ir_word_fact_census
           )
     prosper_add_gtest(test_${ir_test}
       SOURCES tests/gpu/recompiler/ir/test_${ir_test}.cpp
@@ -6938,6 +6947,12 @@ endif()
 
       prosper_add_gtest(test_live_compute_volume_chain
         SOURCES tests/shared/live/test_live_compute_volume_chain.cpp
+        INCLUDES tests frontends src
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
+      # A sampled image whose DCC plane says "cleared" reads as its clear value, not its base bytes.
+      prosper_add_gtest(test_cleared_sampled_images
+        SOURCES tests/shared/live/test_cleared_sampled_images.cpp
         INCLUDES tests frontends src
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 

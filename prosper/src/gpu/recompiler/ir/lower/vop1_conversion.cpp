@@ -6,15 +6,12 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/ir/ops/vector_conversion.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 namespace prosper::gpu::ir {
 void select_vop1_conversion_source(SpirvCompute& b, const Rdna2Inst& in, uint32_t& a) {
     if ((in.opcode == 0x05 || in.opcode == 0x06) && in.sdwa_src0_sel <= 5) {
-        const uint32_t bits = in.sdwa_src0_sel <= 3 ? 8u : 16u;
-        const uint32_t offset =
-            in.sdwa_src0_sel <= 3 ? 8u * in.sdwa_src0_sel : 16u * (in.sdwa_src0_sel - 4u);
-        a = ((in.words[1] >> 19) & 1u) ? b.bfe_s(a, b.uconst(offset), b.uconst(bits))
-                                       : b.bfe_u(a, b.uconst(offset), b.uconst(bits));
+        a = emit_extract_field(b, a, sdwa_field(in.sdwa_src0_sel), ((in.words[1] >> 19) & 1u) != 0);
     }
 }
 std::optional<bool> Vop1ConversionLowering::route_half_integer() {
@@ -54,10 +51,7 @@ std::optional<bool> Vop1ConversionLowering::route_half_integer() {
         const uint32_t r16 = emit_conversion_op(b, *def, raw);
         // dst_sel 6 (plain e32) and 4 (WORD_0) both write bits [15:0]; 5 writes [31:16].
         // Either way the opposite half is preserved.
-        d = in.sdwa_dst_sel == 5
-                ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                         b.ibin(Op_ShiftLeftLogical, r16, b.uconst(16)))
-                : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), r16);
+        d = emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }
@@ -71,10 +65,7 @@ std::optional<bool> Vop1ConversionLowering::route_pack_word() {
         const auto* def = find_vector_conversion_op(in.fmt, in.opcode);
         if (!def) return std::nullopt;
         const uint32_t r16 = emit_conversion_op(b, *def, a);
-        d = in.sdwa_dst_sel == 5
-                ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                         b.ibin(Op_ShiftLeftLogical, r16, b.uconst(16)))
-                : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), r16);
+        d = emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }
@@ -91,20 +82,10 @@ std::optional<bool> Vop1ConversionLowering::route_integer_subword() {
         const auto* def = find_vector_conversion_op(in.fmt, in.opcode);
         if (!def) return std::nullopt;
         const uint32_t result = emit_conversion_op(b, *def, a);
-        if (in.sdwa_dst_sel <= 3u) {
-            const uint32_t shift = in.sdwa_dst_sel * 8u;
-            const uint32_t byte_val = b.ibin(Op_BitwiseAnd, result, b.uconst(0xFFu));
-            const uint32_t clear_mask = ~(0xFFu << shift);
-            d = b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(clear_mask)),
-                       b.ibin(Op_ShiftLeftLogical, byte_val, b.uconst(shift)));
-        } else if (in.sdwa_dst_sel == 5u) {
-            const uint32_t word = b.ibin(Op_BitwiseAnd, result, b.uconst(0xFFFFu));
-            d = b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                       b.ibin(Op_ShiftLeftLogical, word, b.uconst(16)));
-        } else {
-            const uint32_t word = b.ibin(Op_BitwiseAnd, result, b.uconst(0xFFFFu));
-            d = b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), word);
-        }
+        d = in.sdwa_dst_sel <= 3u
+                ? emit_place_field(b, old_d, result, sdwa_field(in.sdwa_dst_sel), true)
+                : emit_place_half(b, old_d, emit_select_half(b, result, false),
+                                  in.sdwa_dst_sel == 5u);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }
@@ -120,10 +101,9 @@ bool Vop1ConversionLowering::values() {
             // 16-bit-VALU contract; zero-fill is only the SDWA DWORD+UNUSED_PAD behavior,
             // which the decoder marks with has_sdwa — the accepted cvt SDWA subsets all use
             // WORD dsts and take the preserve branch above, so has_sdwa here means PAD).
-            d = in.has_sdwa
-                    ? emit_conversion_op(b, *def, a)
-                    : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)),
-                             emit_conversion_op(b, *def, a));
+            d = in.has_sdwa ? emit_conversion_op(b, *def, a)
+                            : emit_place_half(
+                                  b, old_d, [&] { return emit_conversion_op(b, *def, a); }, false);
             break;   // v_cvt_f16_f32
         case 0x0B: {   // v_cvt_f32_f16 (SDWA may select high half)
             // An inline constant in a 16-bit operand position supplies its f16-width

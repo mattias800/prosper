@@ -101,16 +101,17 @@ images that later passes sample. It was the last refused program on this route. 
 | Guest flips per second, whole run | 13.7 | 13.3, 13.3 |
 
 Two runs after the change, on a different build from the runs before it. Which later pass caused the blur was not traced.
-**Still open:** `0x405b557e00` reads two cleared 2560x1440 images as plain texels, which is wrong for both.
-The log now names such reads (`unproven compressed source`). Guest memory, read twice in one run:
+`0x405b557e00` reads two cleared 2560x1440 images. Compute read their base bytes as plain texels, which was
+wrong for both; it now reads the clear value. Guest memory, read twice in one run:
 
 - `0x40df360000` (`Float16`x1): every metadata byte is `0x10`, and every 256-byte block is zero except its
-  first dword, `0x7bff7bff` (65504 twice). So `0x10` reads as "the block's clear value is its first texel".
+  first dword, `0x7bff7bff` (65504 twice). So `0x10` means "the block's clear value is its first texel".
   CONFIDENCE: MED-HIGH, one surface.
 - `0x40dfb00000` (`Unorm8`x1): every metadata byte is `0x00` (clear to zero), but the bytes under it hold
   the same `0x7bff7bff` dwords, left over from another use of the memory.
 
-Sharp edges look stair-stepped; whether these two images cause that is not known.
+Same binary, one 420 s run each, with and without `PROSPER_NO_COMPUTE_DCC_FAST_CLEAR=1`: 13.3 flips/s in
+both, and no visible difference at 330 s. **Still open:** sharp edges look stair-stepped.
 
 ## The ceiling and back room were black: compute could not read one render target (2026-12-22, #4713)
 
@@ -5407,6 +5408,10 @@ cannot see their bindings however correct it is. The positive control that "vali
 not the domain. Do not cite that zero as evidence about the nine.
 
 ## Ruled out
+
+- **"The stair-stepped edges come from the two cleared images the upscaling pass misread"**: falsified
+  2026-12-22. With both read as their clear values the edges look the same as with the compute decode switched off
+  (same binary, one run each, 330 s; the graphics half of the decode was on in both).
 
 One line per falsified hypothesis, the evidence that killed it, and where. **Read this before forming
 a new one** — and note which entries are *solid* versus *void*, because a void result is not a

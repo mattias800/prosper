@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include <cstdint>
 #include "gpu/recompiler/rdna2_alu_support.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 namespace prosper::gpu::ir {
 bool lower_vop3_half_integer(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
@@ -27,8 +28,7 @@ bool lower_vop3_half_integer(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
         raw = b.uconst(static_cast<uint32_t>(in.src[0].value));
     if (ok) {
         const uint32_t r16 = emit_conversion_op(b, *def, raw);
-        rs.vreg[in.dst.value] =
-            b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xffff0000u)), r16);
+        rs.vreg[in.dst.value] = emit_place_half(b, old_d, r16, false);
     }
     return true;
 }

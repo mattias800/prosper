@@ -176,6 +176,24 @@ is a defect of the static pass. `stronger` and `unmapped` lines give one example
 unmapped side. The `cfg-exec-values-end` sentinel separates "nothing compared" from a run that
 died before printing.
 
+## `--cfg-word-facts`: the emitter's register marks against the one analysis
+
+```bash
+./build-linux/shader_inspect cs_<key>.bin --inputs cs_<key>.inputs --cfg-word-facts
+cfg-word-facts case=contradicts site=fresh-mask pc=516 word=sources old=defined new=hard provisional=0 reason="write 104 v_cmp_gt_f32 s58 ... [514 513 ...]"
+cfg-word-facts program route=dispatcher instructions=5012 blocks=241 facts-us=2310.4
+cfg-word-facts-end programs=1 consulted=1 resumed=0 misses=0 recompile-us=310022.1 fresh-mask-equal=61 ...
+```
+
+The step 8b census (`src/gpu/recompiler/ir/analysis/word_fact_census.hpp`). Each time the emitter
+asks whether a VGPR word holds what hardware holds, `ir/analysis` answers too. `refines`: the new
+answer is better, for a reason on ADR 0038's list. `unexplained`: better without one. `downgrade`:
+Arbitrary where the old model says Defined. `contradicts`: Hard where it does not. `reason` then
+names where the fact went bad, with the pcs passed on the way back to it. `after=1` marks a question
+asked once the instruction's own result was recorded; `provisional=1` an old answer that still
+rests on a loop assumption. `resumed` counts questions in a phase after a barrier, which are not
+compared. `--trace-words` shows the old model's side of the same program.
+
 ## `--skippable-mimg`: which image instructions scalar branches can skip
 
 ```bash

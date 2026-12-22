@@ -2,6 +2,7 @@
 #pragma once
 #include "gpu/recompiler/ir/ir.hpp"
 #include <cstdint>
+#include <functional>
 
 namespace prosper::gpu::ir {
 class Builder;
@@ -13,4 +14,9 @@ struct DppRowSource {
 DppRowSource dpp_row_shr_source(Builder& ir, Value source, Value active, uint32_t shift,
                                 bool bound_control);
 Value dpp_quad_source(Builder& ir, Value source, Value active, uint32_t control);
+// The same table in a pixel shader, whose quad is not a slice of the lane number. `quad_lane` is
+// this invocation's place in it, asked for only when the table names more than one lane. An
+// invalid `active` reads every lane as it is.
+Value dpp_fragment_quad_source(Builder& ir, Value source, Value active, uint32_t control,
+                               const std::function<Value()>& quad_lane);
 } // namespace prosper::gpu::ir

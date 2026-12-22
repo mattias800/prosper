@@ -43,6 +43,20 @@ std::vector<uint32_t> execute_fixture(uint32_t lanes, const std::vector<uint32_t
     return out;
 }
 
+TEST(IrDsAddressValues, AddtidGivesEachLaneItsOwnWordAfterM0) {
+    // M0 = 0xabcd0010 supplies 0x10; offset 8; lane 5 of a Wave64: (0x10 + 8 + 20) / 4 = 11.
+    const auto built = build_ds_addtid_index(8, 64);
+    EXPECT_EQ(only(built, std::array<Known, 2>{0xabcd0010u, 5u}), 11u);
+    for (const uint32_t wave : {32u, 64u}) {
+        const auto index = build_ds_addtid_index(0xfffcu, wave);
+        for (uint32_t lane = 0; lane < 128; ++lane)
+            for (const uint32_t m0 : {0u, 0x100u, 0xffffu, 0x10000u})
+                EXPECT_EQ(only(index, std::array<Known, 2>{m0, lane}),
+                          (m0 % 65536u + 0xfffcu + lane % wave * 4u) / 4u)
+                    << "wave " << wave << " lane " << lane << " m0 " << m0;
+    }
+}
+
 TEST(IrDsAddressValues, DefinitionsMatchHandWorkedUint32Boundaries) {
     constexpr std::array<uint32_t, 8> addresses{0u,          1u,          3u,          4u,
                                                 0xfffffffcu, 0xfffffffdu, 0xfffffffeu, 0xffffffffu};

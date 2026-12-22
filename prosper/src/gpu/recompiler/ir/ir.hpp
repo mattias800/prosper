@@ -174,6 +174,10 @@ enum class Opcode : uint8_t {
     LaneId,   // () -> u32: this invocation's index in the host subgroup
     Shuffle,   // (u32 value, u32 lane) -> u32: `value` of invocation `lane`; undefined (unknown)
     // when `lane` is not an invocation of the subgroup
+    // The value of the invocation at index imm (0-3) of this invocation's quad. A quad never spans
+    // two subgroups, so these ask the backend for quad operations and for no subgroup width.
+    QuadBroadcast,   // u32 -> u32
+    QuadBroadcastBool,   // bool -> bool
 };
 
 struct OpcodeInfo {

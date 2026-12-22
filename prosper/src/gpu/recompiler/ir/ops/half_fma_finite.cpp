@@ -150,6 +150,13 @@ HalfFmaFiniteResult build_half_fma_finite(Builder& ir, Value raw_a, Value raw_b,
         ir.select(same_sign, product_sign, ir.select(product_less, c.sign, product_sign));
     return k.finish(magnitude, sign, ir.booland_(a.finite, ir.booland_(b.finite, c.finite)));
 }
+Value clamp_finite_half(Builder& ir, Value bits) {
+    // AMD 70648, CLAMP: "clamp output to [0.0, 1.0]". It applies to the rounded result. Both bounds
+    // are halves and rounding is monotonic, so no second rounding is involved. Positive finite
+    // halves order as their bits do.
+    const auto upper = ir.select(ir.ugt(bits, ir.c32(0x3c00)), ir.c32(0x3c00), bits);
+    return ir.select(ir.uge(bits, ir.c32(0x8000)), ir.c32(0), upper);
+}
 std::array<Known, 2> eval_half_fma_finite(Known a, Known b, Known c) {
     Block block;
     Builder ir(block);
@@ -158,12 +165,14 @@ std::array<Known, 2> eval_half_fma_finite(Known a, Known b, Known c) {
     const auto values = evaluate(block, std::array<Known, 3>{a, b, c});
     return {values[out.bits.index], values[out.eligible.index]};
 }
-std::array<uint32_t, 2> emit_half_fma_finite(SpirvCompute& b, uint32_t a, uint32_t c, uint32_t d) {
+std::array<uint32_t, 2> emit_half_fma_finite(SpirvCompute& b, uint32_t a, uint32_t c, uint32_t d,
+                                             bool clamp) {
     Block block;
     Builder ir(block);
     const auto x = ir.input(Type::U32), y = ir.input(Type::U32), z = ir.input(Type::U32);
     const auto out = build_half_fma_finite(ir, x, y, z);
+    const auto bits = clamp ? clamp_finite_half(ir, out.bits) : out.bits;
     const auto values = emit_spirv(b, block, std::array<uint32_t, 3>{a, c, d});
-    return {values[out.bits.index], values[out.eligible.index]};
+    return {values[bits.index], values[out.eligible.index]};
 }
 }   // namespace prosper::gpu::ir

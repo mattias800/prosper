@@ -33,6 +33,7 @@ constexpr uint32_t kAndSaveexec = 0xBE80246Au;   // s_and_saveexec_b64 s[0:1], v
 constexpr uint32_t kAndn2Exec = 0x8AFE7E00u;   // s_andn2_b64 exec, s[0:1], exec
 constexpr uint32_t kOrExec = 0x88FE007Eu;   // s_or_b64 exec, exec, s[0:1]
 constexpr uint32_t kMovExecS0 = 0xBEFE0400u;   // s_mov_b64 exec, s[0:1]
+constexpr uint32_t kSaveS0 = 0xBE80047Eu;   // s_mov_b64 s[0:1], exec
 constexpr uint32_t kMovExecAllOnes = 0xBEFE04C1u;   // s_mov_b64 exec, -1
 
 struct Built {
@@ -160,6 +161,46 @@ TEST(IrExecValues, ALoopThatSetsExecRefusesTheHeaderInduction) {
     EXPECT_FALSE(b.values.within(header, b.values.exec_before[0]));
 }
 
+// ancestor_relations: relations only ir/analysis asks for. s[2:3] holds the V_CMPX mask when the
+// loop is entered, and `body` writes it before the back edge.
+Built saved_mask_loop(uint32_t body) {
+    return build({kSaveS0, kCmpxExec, 0xBE82047Eu /* s_mov_b64 s[2:3], exec */, kNop, body, kCmpVcc,
+                  sopp(kExecnz, -4), kEndpgm},
+                 {.ancestor_relations = true});
+}
+
+uint32_t saved_mask_phi(const Built& b) {
+    for (uint32_t id = 0; id < b.values.values.size(); ++id)
+        if (b.values.values[id].kind == ExecValue::Kind::Phi && b.values.values[id].location == 2)
+            return id;
+    return kNone;
+}
+
+TEST(IrExecValues, ASavedMaskALoopNarrowsStaysWithinItsEntryValue) {
+    const Built b = saved_mask_loop(0x87826A02u);   // s_and_b64 s[2:3], s[2:3], vcc
+    const uint32_t phi = saved_mask_phi(b);
+    ASSERT_NE(phi, kNone);
+    EXPECT_TRUE(b.values.within(phi, b.values.exec_after[1]));
+}
+
+TEST(IrExecValues, ASavedMaskALoopWidensRefusesTheInduction) {
+    const Built b = saved_mask_loop(0xBE820400u);   // s_mov_b64 s[2:3], s[0:1]
+    const uint32_t phi = saved_mask_phi(b);
+    ASSERT_NE(phi, kNone);
+    EXPECT_FALSE(b.values.within(phi, b.values.exec_after[1]));
+}
+
+TEST(IrExecValues, AUnionLiesWithinWhatBothOperandsLieWithin) {
+    // s[2:3] = compare; vcc = compare; s_or_b64 s[2:3], s[2:3], vcc -- only when asked for.
+    const std::vector<uint32_t> words = {0xD4040002u, 0x00010080u, kCmpVcc, 0x88826A02u, kEndpgm};
+    for (const bool asked : {false, true}) {
+        const Built b = build(words, {.ancestor_relations = asked});
+        const auto& defined = b.values.defined[2];
+        ASSERT_FALSE(defined.empty());
+        EXPECT_EQ(b.values.within(defined.front().second, b.values.exec_before[0]), asked);
+    }
+}
+
 struct CensusTotal {
     size_t within = 0, equal = 0, stronger = 0, complement = 0, complement_equal = 0;
     std::vector<std::string> weaker;
@@ -208,7 +249,6 @@ TEST(IrExecValuesCensus, NoFixtureComparisonIsStaticWeaker) {
 // compare rule or the complement rule from exec_values makes this test report static-weaker.
 constexpr uint32_t kCmpGtU32 = 0x7D880702u;   // v_cmp_gt_u32 vcc, v2, v3
 constexpr uint32_t kCmpxGtU32 = 0x7DA80702u;   // v_cmpx_gt_u32 exec, v2, v3
-constexpr uint32_t kSaveS0 = 0xBE80047Eu;   // s_mov_b64 s[0:1], exec
 constexpr uint32_t kMovV20V2 = 0x7E280302u, kMovV20V3 = 0x7E280303u;   // v_mov_b32 v20, v2/v3
 constexpr uint32_t kMovV1V20 = 0x7E020314u;   // v_mov_b32 v1, v20
 

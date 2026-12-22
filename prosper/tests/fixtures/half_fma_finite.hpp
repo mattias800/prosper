@@ -70,23 +70,11 @@ inline LaneInputs inputs(Kind kind, uint32_t offset = 0) {
     in.active[4] = true;
     return in;
 }
-// Fresh clamp controls use strictly positive inputs; the legacy oracle's signed-zero
-// NMin/NMax tie domain is independent of this static policy/byte-identity control.
-inline LaneInputs inputs(Kind kind, Shape shape, uint32_t offset = 0) {
-    auto in = inputs(kind, offset);
-    if (shape.clamp)
-        for (size_t lane = 0; lane < in.lanes(); ++lane) {
-            in.s0[lane] = in.s1[lane] = 0x3c003c00;
-            in.s2[lane] = 0x38003800;
-            if (kind == Kind::PackedMac) in.old_d[lane] = 0x38003800;
-        }
-    return in;
-}
 inline uint32_t legacy_mode(uint32_t rsrc1) {
     return rsrc1 != UINT32_MAX && ((rsrc1 >> 12) & 0xcc) == 0xc0 ? rsrc1 | 0x4000 : rsrc1;
 }
 inline bool profile(uint32_t rsrc1, Shape shape) {
-    return rsrc1 != UINT32_MAX && ((rsrc1 >> 12) & 0xcc) == 0xc0 && !shape.omod && !shape.clamp;
+    return rsrc1 != UINT32_MAX && ((rsrc1 >> 12) & 0xcc) == 0xc0 && !shape.omod;
 }
 inline std::vector<uint32_t> buffer(const LaneInputs& in) {
     std::vector<uint32_t> out;
@@ -139,7 +127,9 @@ inline uint32_t expected(Kind kind, Shape s, const LaneInputs& in, size_t lane, 
         const auto want = reference(raw[0], raw[1], raw[2]);
         const uint32_t destination = kind == Kind::Native ? ((s.low >> 3) & 1) : high;
         const auto shift = destination * 16;
-        const auto bits = want.eligible ? want.bits : uint16_t(fallback >> shift);
+        auto bits = want.eligible ? want.bits : uint16_t(fallback >> shift);
+        // CLAMP of the exactly rounded value, by its numeric range.
+        if (want.eligible && s.clamp) bits = bits >> 15 ? 0 : bits > 0x3c00 ? 0x3c00 : bits;
         out = (out & ~(0xffffu << shift)) | (uint32_t(bits) << shift);
     }
     return out;

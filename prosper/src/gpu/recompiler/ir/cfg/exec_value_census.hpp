@@ -117,7 +117,20 @@ void exec_census_program(const GuestCfg& cfg, std::span<const Rdna2Inst> ins, bo
 void exec_census_within(const RegState& rs, uint32_t reader, uint32_t owner, bool spirv);
 void exec_census_complement(const RegState& rs, uint32_t value);
 
-// Hides the census from a walk that is not an emission route (recompile_coverage's linear pass,
+// Told of the same two events, for a shadow check of a later layer (ir/analysis' word-fact census):
+// the program each route is about to emit, and the instruction emission has reached. One observer
+// per thread; null, the default, costs a comparison.
+class EmissionObserver {
+public:
+    virtual ~EmissionObserver() = default;
+    virtual void program(const GuestCfg& cfg, std::span<const Rdna2Inst> ins, bool dispatcher) = 0;
+    virtual void instruction(const Rdna2Inst& in) = 0;
+};
+// Returns the observer it replaces.
+EmissionObserver* set_emission_observer(EmissionObserver* observer);
+EmissionObserver* emission_observer();
+
+// Hides the census and the observer from a walk that is not an emission route (recompile_coverage's linear pass,
 // which ignores control flow, so its EXEC ids follow no program point).
 class ExecCensusSuspend {
 public:
@@ -128,6 +141,7 @@ public:
 
 private:
     ExecValueCensus* suspended_;
+    EmissionObserver* suspended_observer_;
 };
 
 // Reports the masks before an emit_alu call and, when it is destroyed, after it.

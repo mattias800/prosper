@@ -4,6 +4,7 @@
 // write is the shared carry mask write (carry_mask_write.cpp). Both used to be cases of
 // Vop2Lowering::compute's switch.
 #include "gpu/recompiler/ir/lower/carry_mask_write.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/ir/lower/vector_lowering_internal.hpp"
 
 namespace prosper::gpu::ir {
@@ -19,16 +20,10 @@ std::optional<bool> Vop2Lowering::compute_cndmask(const VectorCndmaskDef& def, u
         d = emit_vector_cndmask(b, def, vcc, c, a);
         return std::nullopt;
     }
-    auto word = [&](uint32_t raw, uint8_t sel) {
-        if (sel == 5) raw = b.ibin(Op_ShiftRightLogical, raw, b.uconst(16));
-        return b.ibin(Op_BitwiseAnd, raw, b.uconst(0xFFFFu));
-    };
-    uint32_t selected =
+    auto word = [&](uint32_t raw, uint8_t sel) { return emit_select_half(b, raw, sel == 5); };
+    const uint32_t selected =
         emit_vector_cndmask(b, def, vcc, word(c, in.sdwa_src1_sel), word(a, in.sdwa_src0_sel));
-    d = in.sdwa_dst_sel == 5
-            ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                     b.ibin(Op_ShiftLeftLogical, selected, b.uconst(16)))
-            : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), selected);
+    d = emit_place_half(b, old_d, selected, in.sdwa_dst_sel == 5);
     return std::nullopt;
 }
 
