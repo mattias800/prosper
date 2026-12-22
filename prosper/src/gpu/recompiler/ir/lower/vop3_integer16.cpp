@@ -6,6 +6,7 @@
 #include "gpu/recompiler/ir/ops/vector_ternary_integer.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <cstdint>
 namespace prosper::gpu::ir {
@@ -23,8 +24,7 @@ uint32_t Vop3Integer16Lowering::u16src(int k) {
     if (inline_16bit_operand_dword(operand, inline_dword))
         return b.uconst((inline_dword >> (16u * sel)) & 0xFFFFu);
     const uint32_t raw = val(operand);
-    return b.ibin(Op_BitwiseAnd, sel ? b.ibin(Op_ShiftRightLogical, raw, b.uconst(16)) : raw,
-                  b.uconst(0xFFFFu));
+    return emit_select_half(b, raw, sel != 0);
 }
 bool Vop3Integer16Lowering::lower() {
     const auto* def = find_vector_integer16_op(in.fmt, in.opcode);
@@ -38,11 +38,7 @@ bool Vop3Integer16Lowering::lower() {
     const uint32_t r16 = emit_ternary_integer_op(b, *def, [&](uint32_t slot) {
         return slot == 0 ? s0 : slot == 1 ? s1 : u16src(2);
     });
-    vreg[in.dst.value] =
-        (in.vop3p_opsel & 8u)
-            ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                     b.ibin(Op_ShiftLeftLogical, r16, b.uconst(16)))
-            : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), r16);
+    vreg[in.dst.value] = emit_place_half(b, old_d, r16, (in.vop3p_opsel & 8u) != 0);
     return true;
 }
 bool lower_vop3_integer16(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,

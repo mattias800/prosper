@@ -1,6 +1,7 @@
 // vop2_stages.cpp — VOP2 source and destination modifier stages: SDWA source selects / float abs-neg, SDWA destination, OMOD/CLAMP.
 // Relocated verbatim from emit_alu's VOP2 case by tools/refactor/extract_case_routes.py (ADR 0012).
 #include "gpu/recompiler/ir/lower/vector_lowering_internal.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/ir/lower/float_output_modifiers.hpp"
 
 namespace prosper::gpu::ir {
@@ -11,11 +12,7 @@ std::optional<bool> Vop2Lowering::stage_source_modifiers() {
         // `v_add_nc_u32_sdwa v4, 8, sext(v5) src1_sel:WORD_0`). The decoder only sets the
         // flag alongside a real sub-dword select, so a DWORD source never reaches bfe_s.
         auto select = [&](uint32_t raw, uint8_t sel, bool sext) {
-            if (sel > 5u) return raw;
-            const uint32_t offset = sel <= 3u ? 8u * sel : 16u * (sel - 4u);
-            const uint32_t width = sel <= 3u ? 8u : 16u;
-            return sext ? b.bfe_s(raw, b.uconst(offset), b.uconst(width))
-                        : b.bfe_u(raw, b.uconst(offset), b.uconst(width));
+            return sel > 5u ? raw : emit_extract_field(b, raw, sdwa_field(sel), sext);
         };
         a = select(a, in.sdwa_src0_sel, in.sdwa_src0_sext);
         c = select(c, in.sdwa_src1_sel, in.sdwa_src1_sext);
@@ -37,19 +34,8 @@ std::optional<bool> Vop2Lowering::stage_sdwa_destination(uint32_t& d) {
     // dst_unused:UNUSED_PRESERVE`; the decoder admits only PAD/PRESERVE, so UNUSED_SEXT
     // still rejects.) Without this the whole result landed in bits [31:0], silently
     // clobbering the half the guest asked to preserve.
-    if (ok && integer_sdwa && in.sdwa_dst_sel != 6) {
-        const uint32_t width  = in.sdwa_dst_sel <= 3 ? 8u : 16u;
-        const uint32_t offset = in.sdwa_dst_sel <= 3 ? 8u * in.sdwa_dst_sel
-                                                     : 16u * (in.sdwa_dst_sel - 4u);
-        const uint32_t field_mask = ((1u << width) - 1u) << offset;
-        const uint32_t placed = b.ibin(
-            Op_ShiftLeftLogical,
-            b.ibin(Op_BitwiseAnd, d, b.uconst((1u << width) - 1u)), b.uconst(offset));
-        d = in.sdwa_dst_unused == 2u
-            ? b.ibin(Op_BitwiseOr,
-                     b.ibin(Op_BitwiseAnd, old_d, b.uconst(~field_mask)), placed)
-            : placed;
-    }
+    if (ok && integer_sdwa && in.sdwa_dst_sel != 6)
+        d = emit_place_field(b, old_d, d, sdwa_field(in.sdwa_dst_sel), in.sdwa_dst_unused == 2u);
     return std::nullopt;
 }
 

@@ -3885,6 +3885,7 @@ if(TARGET prosper_core)
           ir_core_legacy_float
           ir_lower_vop3_cube_axis
           ir_vector_cube_axis_execution
+          ir_vector_subword
           ir_core_cube_axis
           ir_lower_vop3_mac_float
           ir_vector_mac_float_execution

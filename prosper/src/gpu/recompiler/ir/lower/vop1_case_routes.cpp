@@ -12,6 +12,7 @@
 #include "gpu/recompiler/ir/lower/vop1_float_source.hpp"
 #include "gpu/recompiler/ir/lower/vop1_dpp_source_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop1_unary_float_lowering.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/ir/lower/vop1_unary_f16_lowering.hpp"
 #include <cstdint>
 #include <optional>
@@ -93,13 +94,8 @@ std::optional<bool> Vop1CaseRoutes::sdwa_routes(uint32_t& a, uint32_t& d, uint32
     // into the selected dest half, preserving the other (the f16 half-move; decode accepted
     // only dst WORD_0/1 + PRESERVE with src DWORD/WORD_0/WORD_1).
     if (in.opcode == 0x01 && in.sdwa_dst_sel != 6) {
-        uint32_t v = a;
-        if (in.sdwa_src0_sel == 5) v = b.ibin(Op_ShiftRightLogical, a, b.uconst(16));
-        uint32_t v16 = b.ibin(Op_BitwiseAnd, v, b.uconst(0xFFFFu));
-        d = (in.sdwa_dst_sel == 4)
-                ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), v16)
-                : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                         b.ibin(Op_ShiftLeftLogical, v16, b.uconst(16)));
+        const uint32_t v16 = emit_select_half(b, a, in.sdwa_src0_sel == 5);
+        d = emit_place_half(b, old_d, v16, in.sdwa_dst_sel != 4);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }
@@ -112,11 +108,7 @@ std::optional<bool> Vop1CaseRoutes::sdwa_routes(uint32_t& a, uint32_t& d, uint32
     // zero-extending lowering of the sext form silently produces a large positive value
     // where the guest computed a negative one.
     if (in.opcode == 0x01 && in.sdwa_dst_sel == 6 && in.sdwa_src0_sel <= 5) {
-        const uint32_t offset =
-            in.sdwa_src0_sel <= 3 ? 8u * in.sdwa_src0_sel : 16u * (in.sdwa_src0_sel - 4u);
-        const uint32_t width = in.sdwa_src0_sel <= 3 ? 8u : 16u;
-        d = in.sdwa_src0_sext ? b.bfe_s(a, b.uconst(offset), b.uconst(width))
-                              : b.bfe_u(a, b.uconst(offset), b.uconst(width));
+        d = emit_extract_field(b, a, sdwa_field(in.sdwa_src0_sel), in.sdwa_src0_sext);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }

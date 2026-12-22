@@ -4,6 +4,7 @@
 #include "gpu/recompiler/ir/lower/lowering_context.hpp"
 #include "gpu/recompiler/ir/ops/vector_fma_float.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <cstdint>
@@ -53,12 +54,8 @@ bool Vop3pMixedFloatLowering::lower() {
     uint32_t& d = rs.vreg[in.dst.value];
     if (in.opcode == 0x20)
         d = r;
-    else if (in.opcode == 0x21)
-        d = b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)),
-                   b.pack_half_lo(r));
     else
-        d = b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                   b.ibin(Op_ShiftLeftLogical, b.pack_half_lo(r), b.uconst(16)));
+        d = emit_place_half(b, old_d, [&] { return b.pack_half_lo(r); }, in.opcode == 0x22);
     if (ok) predicate_write(b, rs, in.dst.value, old_d);
     return true;
 }
