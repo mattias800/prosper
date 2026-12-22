@@ -2,8 +2,8 @@
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/ir/cfg/exec_relation_consumer.hpp"
 #include "gpu/recompiler/ir/cfg/structured_if_cursor.hpp"
-// rdna2_emit_cfg.cpp — the divergent-control-flow state machine and emit_body, split out of
-// rdna2_to_spirv.cpp. Shared state lives in gpu/recompiler/rdna2_to_spirv_internal.hpp.
+// rdna2_emit_cfg.cpp — emit_body: chooses how a program's control flow is emitted, and holds the
+// structured emitters. The CFG dispatcher lives in dispatcher/.
 #include <atomic>
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
