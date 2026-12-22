@@ -409,6 +409,14 @@ void expect_lower(const std::vector<uint32_t>& source,bool admitted,const std::s
           (r.refusal==FragmentVoteRefusal::UnprovedVote && r.words.empty()),name+" exact neutral proof result");
     if(admitted) {dump(dir,name+"_source",source);dump(dir,name+"_effective",r.words);}
 }
+// The neutral certificate (Any -> TRUE) must still refuse these: an extra lane would run a body
+// whose result can be undefined. The lane certificate (#5580, Any -> P) adds no lane to the body.
+void expect_lane_only(const std::vector<uint32_t>& source,const std::string& name,const char* dir) {
+    const auto r=lower_fragment_votes(source);
+    check(r.refusal==FragmentVoteRefusal::None && r.neutral_votes==0 && r.lane_votes==1,
+          name+" refused by the neutral proof, admitted by the lane proof");
+    dump(dir,name+"_source",source);dump(dir,name+"_effective",r.words);
+}
 void parser_refusal(const std::vector<uint32_t>& words,const std::string& name) {
     const auto r=lower_fragment_votes(words);
     check(r.words.empty() && r.refusal==FragmentVoteRefusal::UnsupportedWaveOperation,name+" exact inventory refusal");
@@ -420,13 +428,13 @@ void proof_tests(const char* dir) {
     // Same stable scalar, SAME SSA, SAME live strict conjunction; only consuming environment
     // differs. Implicit cross-cast of the raw carrier in the newly executed body needs finite bits.
     const auto mixed=explicit_module(baseline,{117,118});
-    expect_lower(mixed,false,"explicit_predicate_does_not_certify_finite_body");
+    expect_lane_only(mixed,"explicit_predicate_does_not_certify_finite_body",dir);
     const auto explicit_all=explicit_module(baseline,{50,117,118,120});
     expect_lower(explicit_all,true,"explicit_defined_transport_reconsume",dir);
     auto location=explicit_module(fixture::make_module(fixture::Shape::LocationReconsume),{124,117,118});
-    expect_lower(location,false,"explicit_location_not_stable");
+    expect_lane_only(location,"explicit_location_not_stable",dir);
     auto undef=explicit_module(fixture::make_module(fixture::Shape::UndefinedReconsume),{118});
-    expect_lower(undef,false,"explicit_undef_not_finite_authority");
+    expect_lane_only(undef,"explicit_undef_not_finite_authority",dir);
     // None supplies NP for transport but no equality of float payloads or unselected atoms.
     auto identity=explicit_all;
     const auto phi=fv::find(identity,245); identity[phi+1]=4; identity[phi+3]=51; identity[phi+5]=120;
@@ -436,16 +444,16 @@ void proof_tests(const char* dir) {
     expect_lower(identity,false,"explicit_float_phi_not_bit_identity");
     for(auto shape:{fixture::Shape::BitcastPoisonConjunction,fixture::Shape::BitcastPoisonSelection}) {
         auto words=fixture::make_module(shape);
-        expect_lower(words,shape==fixture::Shape::BitcastPoisonSelection,
-            shape==fixture::Shape::BitcastPoisonSelection?"implicit_inactive_poison":"implicit_active_poison",dir);
+        if(shape==fixture::Shape::BitcastPoisonSelection) expect_lower(words,true,"implicit_inactive_poison",dir);
+        else expect_lane_only(words,"implicit_active_poison",dir);
         words=explicit_module(std::move(words),{85});
         expect_lower(words,true,shape==fixture::Shape::BitcastPoisonSelection?"explicit_inactive_nonfinite":"explicit_active_nonfinite",dir);
     }
     // Arithmetic and GLSL are deliberately still implicit/possibly-poisoned.
-    expect_lower(explicit_module(fixture::make_module(fixture::Shape::FloatPoisonConjunction),{50}),false,"input_none_does_not_define_glsl");
+    expect_lane_only(explicit_module(fixture::make_module(fixture::Shape::FloatPoisonConjunction),{50}),"input_none_does_not_define_glsl",dir);
     expect_lower(explicit_module(fixture::make_module(fixture::Shape::FloatPoisonSelection),{50}),true,"input_none_inactive_glsl_mask",dir);
-    expect_lower(explicit_module(fixture::make_module(fixture::Shape::UnmaskedFloat),{50,85}),false,
-        "transport_none_does_not_define_arithmetic");
+    expect_lane_only(explicit_module(fixture::make_module(fixture::Shape::UnmaskedFloat),{50,85}),
+        "transport_none_does_not_define_arithmetic",dir);
     expect_lower(explicit_module(fixture::make_module(fixture::Shape::MaskedFloat),{50,85}),true,
         "transport_none_inactive_arithmetic_mask",dir);
     // Each invalid inventory changes one field of the known positive explicit module.
