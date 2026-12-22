@@ -19,6 +19,7 @@ struct MemoryRegion {
 constexpr ULONG kRegionPrivate = 1U << 0;
 constexpr ULONG kRegionMappedDataFile = 1U << 1;
 constexpr ULONG kRegionMappedPageFile = 1U << 3;
+constexpr ULONG kRegionMappedPhysical = 1U << 4;
 constexpr int kMemoryRegionInfo = 0;
 
 using QueryRegionFn = BOOL(WINAPI*)(HANDLE, const void*, int, void*, SIZE_T, SIZE_T*);
@@ -65,7 +66,7 @@ MappingClass classify_host_mapping(uint64_t address) {
     MemoryRegion region{};
     if (!region_containing(pointer, region)) return MappingClass::Untracked;
     if (region.flags & kRegionPrivate) return MappingClass::Private;
-    if (region.flags & (kRegionMappedDataFile | kRegionMappedPageFile))
+    if (region.flags & (kRegionMappedDataFile | kRegionMappedPageFile | kRegionMappedPhysical))
         return MappingClass::MappedView;
     return MappingClass::Other;
 }
@@ -82,6 +83,11 @@ bool address_span_at(uint64_t address, AddressSpan& span) {
         }
     }
     // Free space, or no region query: a free run holds no pages to walk, so this is cheap for it.
+    return address_span_by_pages(address, span);
+}
+
+bool address_span_by_pages(uint64_t address, AddressSpan& span) {
+    const void* const pointer = reinterpret_cast<const void*>(static_cast<uintptr_t>(address));
     MEMORY_BASIC_INFORMATION mbi{};
     if (!VirtualQuery(pointer, &mbi, sizeof(mbi))) return false;
     const uint64_t begin = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(mbi.BaseAddress));

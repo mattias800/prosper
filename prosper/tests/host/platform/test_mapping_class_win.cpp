@@ -12,6 +12,7 @@
 #include <ios>
 
 using prosper::host::address_span_at;
+using prosper::host::address_span_by_pages;
 using prosper::host::AddressSpan;
 using prosper::host::classify_host_mapping;
 using prosper::host::MappingClass;
@@ -99,6 +100,25 @@ TEST(MappingClassWin, AnOccupiedSpanCoversMixedPagesAndFreeSpaceIsReportedFree) 
     ASSERT_TRUE(address_span_at(begin, span));
     EXPECT_TRUE(span.free);
     EXPECT_GT(span.end, begin);
+}
+
+TEST(MappingClassWin, TheFallbackReportsAReservationAsOccupied) {
+    // The path for a system without the region query. A reservation holds no committed page, but it is not free.
+    auto* base = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x20000, MEM_RESERVE, PAGE_NOACCESS));
+    ASSERT_NE(base, nullptr);
+    ASSERT_NE(VirtualAlloc(base + 0x10000, 0x10000, MEM_COMMIT, PAGE_READWRITE), nullptr);
+    const uint64_t begin = reinterpret_cast<uintptr_t>(base);
+    AddressSpan span;
+    ASSERT_TRUE(address_span_by_pages(begin, span));
+    EXPECT_FALSE(span.free);
+    EXPECT_EQ(span.begin, begin);
+    EXPECT_EQ(span.end, begin + 0x10000);
+    ASSERT_TRUE(address_span_by_pages(begin + 0x10000, span));
+    EXPECT_FALSE(span.free);
+    EXPECT_EQ(span.end, begin + 0x20000);
+    ASSERT_TRUE(VirtualFree(base, 0, MEM_RELEASE));
+    ASSERT_TRUE(address_span_by_pages(begin, span));
+    EXPECT_TRUE(span.free);
 }
 
 TEST(MappingClassWin, SteppingBySpanFindsTheSameFreeSpaceAsWalkingPages) {

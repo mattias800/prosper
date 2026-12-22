@@ -1301,8 +1301,9 @@ measured 0.002 ms with nothing resident, 0.65 ms with 256 MiB and 3.57 ms with 7
 three cases. It does not report page protection or commitment, so it cannot replace a readability check.
 
 Dead Cells maps one 3 GiB view, and two callers met it: the always-on `[validation-census]`, once per texture
-compare, and the flexible-memory search for free address space, which starts at the bottom of the window and steps
-over that view on every allocation. Both now use `src/host/platform/mapping_class.hpp`. Before putting
+compare, and the flexible-memory search for free address space, which starts at the guest's hint or at 256 GiB and
+steps over that view whenever no earlier gap fits (seven of seven stack samples of the loading screen were in that
+search). Both now use `src/host/platform/mapping_class.hpp`. Before putting
 `VirtualQuery` on a per-frame or per-allocation path, check whether the address can lie in a direct-memory view.
 
 ## Separate unresolved risk

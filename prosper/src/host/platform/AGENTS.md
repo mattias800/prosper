@@ -32,9 +32,11 @@ on a POSIX host at all, let alone driven through its saturating and out-of-range
 `constexpr`, platform-neutral, and exercised by `tests/host/platform/test_precise_sleep.cpp` with a
 fake clock on every platform. Put the next one here too rather than inline at a call site.
 
-**`mapping_class.hpp`** answers one diagnostic question straight from the OS: is an address `MEM_PRIVATE` or a
+**`mapping_class.hpp`** answers two questions straight from the OS. Is an address `MEM_PRIVATE` or a
 `MEM_MAPPED` section view? Windows `GetWriteWatch` covers only the former, so the answer bounds what a
-fault-free write watch could ever track (the `[validation-census]` exit summary).
+fault-free write watch could ever track (the `[validation-census]` exit summary; diagnostic only). And how far
+does the allocation, or the free run, around an address reach? The Windows flexible-memory search places guest
+memory with that answer, so a change there can move guest mappings. Neither may walk a view's pages (#5596).
 
 **`host_entropy.hpp`** is the host CSPRNG (getentropy / BCryptGenRandom) behind every HLE that
 hands the guest random bytes. Use it rather than another per-file BCryptGenRandom copy.

@@ -21,6 +21,14 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-22
 
+### Dead Cells gets past its loading screen on Windows
+
+*Dead Cells* now finishes loading and reaches the Prisoners' Quarters on a Windows PC with an RTX 4090. The hero's
+body is still missing here; only the flame head and the scarf are drawn
+([#5600](https://github.com/mattias800/prosper/issues/5600)).
+
+![Dead Cells: the Prisoners' Quarters](assets/screenshots/PPSA15552-dead-cells/2026-12-22-prisoners-quarters-nvidia-i5596.webp)
+
 ### Evergate's hero gets their hair back on NVIDIA
 
 The hero's flame hair is drawn again in the first level; before, they were a bald white ball ([#5580](https://github.com/mattias800/prosper/issues/5580)).
