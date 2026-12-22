@@ -21,6 +21,13 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-22
 
+### GTA V's people are back
+
+Everyone in GTA V's bank heist had gone invisible, leaving their guns floating in the air; now they are drawn again ([#5561](https://github.com/mattias800/prosper/issues/5561)).
+
+<p align="center"><img src="assets/screenshots/gta5-characters-missing-before.webp" alt="Before, main b19523357: the GTA V bank lobby with two rifles floating where the player and the second robber stand; Linux prosper-app, route reach-performance-story.pad, pad flip 4500"></p>
+<p align="center"><img src="assets/screenshots/gta5-characters-after.webp" alt="After: the same lobby with the masked player in a red plaid shirt and backpack, the second robber in the doorway, and the prompt Go to the guard; Linux prosper-app, route reach-performance-story.pad, pad flip 4325"></p>
+
 ### Evergate's lightning strikes
 
 The thunderstorm behind Evergate's intro and tutorial room now has its lightning; the shader that draws it was refused until now ([#5558](https://github.com/mattias800/prosper/issues/5558)).

@@ -13,6 +13,7 @@
 // and the historical single-level behaviour, never a guessed offset.
 #pragma once
 #include "gpu/resources/shader_resources.hpp"
+#include "gpu/texture/tile.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -36,6 +37,9 @@ struct MipChainLevel {
     uint32_t tail_y = 0;
     uint32_t tail_block_bytes = 0;
     bool in_tail = false;
+    // Set for a 3D chain whose level zero is not itself in the tail. Its levels are interleaved per
+    // slab, so byte_offset is 0, byte_size is the whole allocation and this places the texels.
+    TiledVolumeMipLayout volume;
 };
 
 struct MipChainPlan {
@@ -61,9 +65,9 @@ MipChainPlan shader_resource_block_mip_chain_plan(const ShaderResource& resource
 
 // Format eligibility shared by 3D chain view admission and compute materialization. Native
 // sampled texels are copied at every level; Unorm8 x1 additionally broadcasts for a proven
-// volume tail. Callers must still establish geometry, provenance and binding shape. Zero
+// volume chain. Callers must still establish geometry, provenance and binding shape. Zero
 // components uses the resource's single-component default.
-bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, bool volume_tail);
+bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, bool volume_chain);
 
 // The number of mip levels the COMPUTE backend materializes for this resource. 1 means the
 // historical single-level image. Called by `live_compute`'s image creation and by the recompiler's

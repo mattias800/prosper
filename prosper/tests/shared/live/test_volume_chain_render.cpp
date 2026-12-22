@@ -1,0 +1,203 @@
+// A sampled 3D texture with a mip chain (#5561): the live renderer must upload the guest's own
+// levels, and each LOD must sample its own level at the right slice.
+//
+// Every texel of the chain holds a different colour. The sampler's LOD clamp pins one level per draw
+// and an 8x8 target point-samples one slice of it, so a wrong level, slice or slab shows as a wrong
+// colour. Placement itself is checked against fixed addresses in test_volume_chain_upload; here the
+// chain is written through that layout.
+#include "fixtures/render_runner.h"
+#include "gpu/execute/gpu_execute.hpp"
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/resources/mip_chain_plan.hpp"
+#include "gpu/texture/tile.hpp"
+#include "hle/dispatch/dispatch.hpp"
+#include "host/image/exec_image.hpp"
+#include "shared/live/live_renderer.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <bit>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+using namespace prosper::gpu;
+
+namespace {
+
+constexpr uint32_t kWidth = 64, kHeight = 64, kDepth = 32, kMaxMip = 2, kTile = 5, kTarget = 8;
+constexpr uint64_t kGuestBytes = 0x200000;
+constexpr float kSliceCoordinate = 0.3f;
+
+uint32_t texel_colour(uint32_t level, uint32_t x, uint32_t y, uint32_t z) {
+    return (level * 80u + 20u) | (x * 4u) << 8u | (y * 4u) << 16u | (z * 8u) << 24u;
+}
+
+class VolumeChainRender : public ::testing::Test {
+protected:
+    static void SetUpTestSuite() {
+        prosper::register_builtin_hle();
+        prosper::frontend::register_live_renderer(".", false);
+    }
+
+    void SetUp() override {
+        const auto alloc = prosper::Hle::lookup(prosper::nid_hash("sceKernelAllocateDirectMemory"));
+        const auto map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapDirectMemory"));
+        ASSERT_TRUE(alloc && map);
+        ASSERT_EQ(alloc(0, 0x200000000ull, kGuestBytes, 0x10000, 0,
+                        reinterpret_cast<uint64_t>(&physical_)),
+                  0u);
+        ASSERT_EQ(map(reinterpret_cast<uint64_t>(&guest_), kGuestBytes, 2, 0, physical_, 0x10000),
+                  0u);
+        ASSERT_NE(guest_, 0u);
+        for (uint32_t level = 0; level <= kMaxMip; ++level) write_level(level);
+        notify_guest_gpu_write(guest_, kGuestBytes);
+    }
+
+    void TearDown() override {
+        if (!guest_) return;
+        prosper::Hle::lookup(prosper::nid_hash("sceKernelMunmap"))(guest_, kGuestBytes, 0, 0, 0, 0);
+        prosper::Hle::lookup(prosper::nid_hash("sceKernelReleaseDirectMemory"))(
+            physical_, kGuestBytes, 0, 0, 0, 0);
+    }
+
+    void write_level(uint32_t level) const {
+        const TiledVolumeMipLayout layout =
+            tiled_volume_mip_layout(kWidth, kHeight, kDepth, 4, kTile, kMaxMip, level);
+        ASSERT_TRUE(layout.supported);
+        std::vector<uint32_t> ids(static_cast<size_t>(layout.allocation_bytes / 4u));
+        for (uint32_t i = 0; i < ids.size(); ++i) ids[i] = i;
+        const uint32_t w = kWidth >> level, h = kHeight >> level, d = kDepth >> level;
+        std::vector<uint32_t> where(static_cast<size_t>(w) * h * d);
+        ASSERT_TRUE(detile_volume_mip_level(reinterpret_cast<uint8_t*>(where.data()),
+                                            reinterpret_cast<const uint8_t*>(ids.data()),
+                                            ids.size() * 4u, w, h, d, kTile, 4, layout));
+        for (uint32_t z = 0; z < d; ++z)
+            for (uint32_t y = 0; y < h; ++y)
+                for (uint32_t x = 0; x < w; ++x) {
+                    const uint32_t colour = texel_colour(level, x, y, z);
+                    std::memcpy(reinterpret_cast<uint8_t*>(guest_) +
+                                    static_cast<size_t>(where[(z * h + y) * w + x]) * 4u,
+                                &colour, 4u);
+                }
+    }
+
+    ShaderResource texture(uint32_t levels, uint32_t lod) const {
+        ShaderResource r{};
+        r.cls = ResourceClass::Texture;
+        r.format = DataFormat::Unorm8;
+        r.num_components = 4;
+        r.binding = 4;
+        r.sgpr_base = 8;
+        r.img_dim = 2;
+        r.width = kWidth;
+        r.height = kHeight;
+        r.depth = kDepth;
+        r.tile_mode = kTile;
+        r.declared_mip_levels = levels;
+        r.mip_chain_element_width = kWidth;
+        r.mip_chain_element_height = kHeight;
+        r.mip_chain_bytes_per_block = 4;
+        r.mip_chain_max_level = kMaxMip;
+        r.mag_filter = r.min_filter = r.mip_filter = 0;   // point sampling
+        r.min_lod = r.max_lod = static_cast<float>(lod);
+        r.gpu_addr = guest_;
+        return r;
+    }
+
+    static DrawItem draw(const ShaderResource& resource, uint64_t target) {
+        static const uint32_t vs[] = {
+            0x36020081u, 0x2C040081u, 0x7E020D01u, 0x7E040D02u, 0x7E0A02F6u,
+            0x7E0C02F2u, 0x10020B01u, 0x08020D01u, 0x10040B02u, 0x08040D02u,
+            0x7E060280u, 0x7E0802F2u, 0xF80008CFu, 0x04030201u, 0xBF810000u,
+        };
+        static const uint32_t ps[] = {
+            0x100000ffu, std::bit_cast<uint32_t>(1.0f / kTarget),   // v0 = x / 8
+            0x100202ffu, std::bit_cast<uint32_t>(1.0f / kTarget),   // v1 = y / 8
+            0x7e0402ffu, std::bit_cast<uint32_t>(kSliceCoordinate),   // v2 = slice
+            0xf0800f10u, 0x00820000u,   // image_sample, dim 3D
+            0xf800000fu, 0x03020100u,
+            0xbf810000u,
+        };
+        auto table = std::make_shared<ShaderResourceTable>();
+        table->resources.push_back(resource);
+        DrawItem item;
+        item.vs = recompile_vertex(vs, std::size(vs));
+        const PixelSystemInputMapping positions{0x300u, 0x300u};
+        item.fs = recompile_fragment(ps, std::size(ps), table.get(), &positions);
+        item.prt = table;
+        item.vertex_count = 3;
+        item.ps.topology = 3;
+        item.ps.color_write_mask = 15;
+        item.color0_base = target;
+        item.color0_width = item.color0_height = kTarget;
+        return item;
+    }
+
+    // Largest channel error of the target against the chain's own `level`.
+    static int worst_error(const std::vector<uint8_t>& actual, uint32_t level) {
+        if (actual.size() != static_cast<size_t>(kTarget) * kTarget * 4u) return 999;
+        const uint32_t w = kWidth >> level, h = kHeight >> level, d = kDepth >> level;
+        const auto z = static_cast<uint32_t>(kSliceCoordinate * static_cast<float>(d));
+        int worst = 0;
+        for (uint32_t y = 0; y < kTarget; ++y)
+            for (uint32_t x = 0; x < kTarget; ++x) {
+                const uint32_t colour = texel_colour(level, (2 * x + 1) * w / (2 * kTarget),
+                                                     (2 * y + 1) * h / (2 * kTarget), z);
+                for (uint32_t c = 0; c < 4; ++c)
+                    worst = std::max(worst, std::abs(int(actual[(y * kTarget + x) * 4 + c]) -
+                                                     int((colour >> (8 * c)) & 0xffu)));
+            }
+        return worst;
+    }
+
+    uint64_t guest_ = 0, physical_ = 0;
+};
+
+}   // namespace
+
+TEST_F(VolumeChainRender, EachLodSamplesTheGuestsOwnLevel) {
+    for (uint32_t level = 0; level <= kMaxMip; ++level) {
+        SCOPED_TRACE(level);
+        const auto actual = render_submit_items(
+            {draw(texture(kMaxMip + 1, level), 0x74000000 + level * 0x10000)}, kTarget, kTarget);
+        const auto stats = prosper::test::backend_texture_upload_stats();
+        EXPECT_LE(worst_error(actual, level), 1);
+        if (level == 0)
+            EXPECT_EQ(stats.upload_bytes, (64u * 64u * 32u + 32u * 32u * 16u + 16u * 16u * 8u) * 4u)
+                << "all three levels are staged";
+        else
+            EXPECT_EQ(stats.unique_uploads, 0u) << "an unchanged chain is not uploaded again";
+    }
+}
+
+// Two views of one address can differ only in their level count, which the decode key does not hold.
+TEST_F(VolumeChainRender, AShorterChainIsNotReusedForALongerOne) {
+    const auto same_pass = render_submit_items(
+        {draw(texture(2, 0), 0x75000000), draw(texture(3, 2), 0x75000000)}, kTarget, kTarget);
+    EXPECT_LE(worst_error(same_pass, 2), 1) << "same pass";
+    (void)render_submit_items({draw(texture(2, 1), 0x75100000)}, kTarget, kTarget);
+    const auto across = render_submit_items({draw(texture(3, 2), 0x75200000)}, kTarget, kTarget);
+    EXPECT_LE(worst_error(across, 2), 1) << "across submits";
+}
+
+// The cached texture is checked against the whole allocation: a change in its first block, which only
+// level 2 uses, and one in its last block, past the end of a volume without mips.
+TEST_F(VolumeChainRender, AChangeAnywhereInTheAllocationIsNoticed) {
+    (void)render_submit_items({draw(texture(3, 2), 0x76000000)}, kTarget, kTarget);
+    std::memset(reinterpret_cast<void*>(guest_), 0x40, 2ull * 4096u);
+    notify_guest_gpu_write(guest_, 2ull * 4096u);
+    const auto smallest = render_submit_items({draw(texture(3, 2), 0x76000000)}, kTarget, kTarget);
+    ASSERT_EQ(smallest.size(), static_cast<size_t>(kTarget) * kTarget * 4u);
+    EXPECT_EQ(smallest[0], 0x40);
+
+    constexpr uint64_t kLastBlock = 167ull * 4096u;   // slices 24-31 of level 0
+    std::memset(reinterpret_cast<uint8_t*>(guest_) + kLastBlock, 0x50, 4096u);
+    notify_guest_gpu_write(guest_ + kLastBlock, 4096u);
+    (void)render_submit_items({draw(texture(3, 0), 0x76000000)}, kTarget, kTarget);
+    EXPECT_EQ(prosper::test::backend_texture_upload_stats().unique_uploads, 1u)
+        << "level zero's last slab belongs to the validated range";
+}

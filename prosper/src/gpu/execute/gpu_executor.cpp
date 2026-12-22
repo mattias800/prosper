@@ -7943,9 +7943,12 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     // Same storage hazard as the header builder's equivalent arm: a 3D tail
                     // view shares its block, and neither the storage seed nor the writeback
                     // addresses it through the tail origin.
-                    if (wanted == ResourceClass::StorageImage && d.type == 10 && view.in_mip_tail) {
+                    if (wanted == ResourceClass::StorageImage && d.type == 10 &&
+                        (view.in_mip_tail || view.volume_chain)) {
                         note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8,
-                                                      "3d-tail-storage-unproven");
+                                                      view.volume_chain
+                                                          ? "3d-mip-chain-storage-unproven"
+                                                          : "3d-tail-storage-unproven");
                         continue;
                     }
                     const uint32_t img_dim = image_type_to_dim(d.type);
@@ -7999,7 +8002,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     r.layer_mip_offset_bytes = static_cast<uint32_t>(view.layer_mip_offset);
                     r.max_uncompressed_block_size = d.max_uncompressed_block_size;
                     r.max_compressed_block_size = d.max_compressed_block_size;
-                    const bool shifted_view = view.mip_offset != 0 || view.in_mip_tail;
+                    const bool shifted_view =
+                        view.mip_offset != 0 || view.in_mip_tail || view.volume_chain;
                     r.meta_pipe_aligned = shifted_view ? false : d.meta_pipe_aligned;
                     r.write_compress_enabled = shifted_view ? false : d.write_compress_enabled;
                     r.compression_enabled = shifted_view ? false : d.compression_enabled;
@@ -8616,9 +8620,12 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     // Same storage hazard as the header builder's equivalent arm (a 3D tail
                     // view shares its block; seed and writeback do not use the tail origin).
                     // Placed after `wanted`: the sampled use of the same view stays admitted.
-                    if (wanted == ResourceClass::StorageImage && d.type == 10 && view.in_mip_tail) {
+                    if (wanted == ResourceClass::StorageImage && d.type == 10 &&
+                        (view.in_mip_tail || view.volume_chain)) {
                         note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8,
-                                                      "3d-tail-storage-unproven");
+                                                      view.volume_chain
+                                                          ? "3d-mip-chain-storage-unproven"
+                                                          : "3d-tail-storage-unproven");
                         continue;
                     }
                     const DataFormat view_format = mapped_fmt ? fi.format : DataFormat::Unknown;
@@ -8702,7 +8709,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     r.layer_mip_offset_bytes = static_cast<uint32_t>(view.layer_mip_offset);
                     r.max_uncompressed_block_size = d.max_uncompressed_block_size;
                     r.max_compressed_block_size = d.max_compressed_block_size;
-                    const bool shifted_view = view.mip_offset != 0 || view.in_mip_tail;
+                    const bool shifted_view =
+                        view.mip_offset != 0 || view.in_mip_tail || view.volume_chain;
                     r.meta_pipe_aligned = shifted_view ? false : d.meta_pipe_aligned;
                     r.write_compress_enabled = shifted_view ? false : d.write_compress_enabled;
                     r.compression_enabled = shifted_view ? false : d.compression_enabled;

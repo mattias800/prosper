@@ -2231,6 +2231,118 @@ TiledVolumeTailLayout tiled_volume_tail_layout(uint32_t width, uint32_t height, 
     return result;
 }
 
+TiledVolumeMipLayout tiled_volume_mip_layout(uint32_t width, uint32_t height, uint32_t depth,
+                                             uint32_t bytes_per_texel, uint32_t tile_mode,
+                                             uint32_t max_mip, uint32_t mip_level) {
+    const bool small = tile_mode == static_cast<uint32_t>(TileMode::Sw4KbS);
+    if (!small && tile_mode != static_cast<uint32_t>(TileMode::Sw64KbS)) return {};
+    if (!width || !height || !depth || !bytes_per_texel) return {};
+    if (width > 16384u || height > 16384u || depth > 8192u) return {};
+    if (mip_level > max_mip || max_mip >= 16u) return {};
+    const uint32_t el = sw64kb_elem_log2(bytes_per_texel);
+    if (el == UINT32_MAX) return {};
+    const uint32_t* const block = small ? kSw4kbS3Dims[el] : kSw64kbS3Dims[el];
+    const uint32_t block_bytes = small ? 1u << kSw4kbS3Bits : 1u << 16;
+    // The tail holds levels up to half a block: 4 KiB halves the height, 64 KiB the width.
+    const uint32_t tail_width = small ? block[0] : block[0] >> 1;
+    const uint32_t tail_height = small ? block[1] >> 1 : block[1];
+    const uint32_t max_tail_levels = small ? 5u : 10u;
+
+    const auto blocks_of = [](uint32_t extent, uint32_t unit) {
+        return (extent + unit - 1) / unit;
+    };
+    TiledVolumeMipLayout result;
+    uint32_t first_tail = max_mip + 1u;
+    uint64_t larger_levels = 0;   // blocks in one slab of the non-tail levels before mip_level
+    uint64_t slab_blocks = 0;
+    for (uint32_t level = 0; level <= max_mip; ++level) {
+        // Storage rounds a level's extent up, while the level itself has it rounded down.
+        const uint32_t w = blocks_of(width, 1u << level);
+        const uint32_t h = blocks_of(height, 1u << level);
+        // A single-level volume has no tail, however small it is.
+        if (max_mip && w <= tail_width && h <= tail_height &&
+            max_mip + 1u - level <= max_tail_levels) {
+            first_tail = level;
+            ++slab_blocks;
+            break;
+        }
+        const uint64_t blocks =
+            static_cast<uint64_t>(blocks_of(w, block[0])) * blocks_of(h, block[1]);
+        slab_blocks += blocks;
+        if (level <= mip_level) larger_levels += blocks;
+        if (level == mip_level) result.pitch_blocks = blocks_of(w, block[0]);
+    }
+    result.slab_bytes = slab_blocks * block_bytes;
+    result.allocation_bytes = result.slab_bytes * blocks_of(depth, block[2]);
+    if (mip_level >= first_tail) {
+        const uint32_t m = max_tail_levels - 1u - (mip_level - first_tail);
+        const uint32_t origin = m > 6u ? (16u << m) : (m << 8u);
+        // The origin's address bits alternate y, x from bit 8 up, in units of a 256-byte block.
+        for (uint32_t bit = 0; bit < 6u; ++bit) {
+            result.tail_y |= ((origin >> (8u + 2u * bit)) & 1u) << bit;
+            result.tail_x |= ((origin >> (9u + 2u * bit)) & 1u) << bit;
+        }
+        result.tail_x *= kBlock256S3[el][0];
+        result.tail_y *= kBlock256S3[el][1];
+        result.in_tail = true;
+        result.pitch_blocks = 1u;
+    } else {
+        result.level_offset = (slab_blocks - larger_levels) * block_bytes;
+    }
+    result.supported = true;
+    return result;
+}
+
+bool detile_volume_mip_level(uint8_t* dst, const uint8_t* src, size_t src_bytes, uint32_t width,
+                             uint32_t height, uint32_t depth, uint32_t tile_mode,
+                             uint32_t bytes_per_texel, const TiledVolumeMipLayout& layout) {
+    tile_census_note("detile_volume_mip_level", width, census_rows(height, depth), bytes_per_texel,
+                     tile_mode);
+    const bool small = tile_mode == static_cast<uint32_t>(TileMode::Sw4KbS);
+    if (!small && tile_mode != static_cast<uint32_t>(TileMode::Sw64KbS)) return false;
+    if (!layout.supported || !dst || !src || src_bytes < layout.allocation_bytes) return false;
+    if (!width || !height || !depth) return false;
+    const uint32_t el = sw64kb_elem_log2(bytes_per_texel);
+    if (el == UINT32_MAX) return false;
+    const uint32_t* const block = small ? kSw4kbS3Dims[el] : kSw64kbS3Dims[el];
+    const uint32_t bits = small ? kSw4kbS3Bits : 16u;
+    const uint64_t blocks_x = layout.pitch_blocks;
+    const uint64_t blocks_y = (height + block[1] - 1u) / block[1];
+    const uint64_t slabs = (depth + block[2] - 1u) / block[2];
+    if (blocks_x * block[0] < width) return false;
+    if (layout.in_tail && (layout.tail_x + width > block[0] || layout.tail_y + height > block[1]))
+        return false;
+    // Every address below stays inside the allocation.
+    if (layout.level_offset + ((blocks_x * blocks_y) << bits) > layout.slab_bytes ||
+        slabs * layout.slab_bytes > layout.allocation_bytes)
+        return false;
+    const PatBit3* const pattern = kSw64kbS3[el];
+    const auto spread = [&](uint32_t extent, uint32_t origin, auto mask) {
+        std::vector<uint16_t> out(extent);
+        for (uint32_t i = 0; i < extent; ++i)
+            for (uint32_t bit = el; bit < bits; ++bit)
+                out[i] = static_cast<uint16_t>(
+                    out[i] | (std::popcount((i + origin) & mask(pattern[bit])) & 1) << bit);
+        return out;
+    };
+    const auto fx = spread(width, layout.tail_x, [](const PatBit3& p) { return uint32_t{p.x}; });
+    const auto fy = spread(height, layout.tail_y, [](const PatBit3& p) { return uint32_t{p.y}; });
+    const auto fz = spread(depth, 0u, [](const PatBit3& p) { return uint32_t{p.z}; });
+    for (uint32_t z = 0; z < depth; ++z) {
+        const uint8_t* const slab = src + (z / block[2]) * layout.slab_bytes + layout.level_offset;
+        for (uint32_t y = 0; y < height; ++y) {
+            const uint64_t row = (y / block[1]) * blocks_x;
+            const uint32_t yz = static_cast<uint32_t>(fy[y] ^ fz[z]);
+            for (uint32_t x = 0; x < width; ++x) {
+                std::memcpy(dst, slab + (((row + x / block[0]) << bits) | (fx[x] ^ yz)),
+                            bytes_per_texel);
+                dst += bytes_per_texel;
+            }
+        }
+    }
+    return true;
+}
+
 bool detile_volume_tail_level(uint8_t* dst, const uint8_t* src, size_t src_bytes, uint32_t width,
                               uint32_t height, uint32_t depth, uint32_t tile_mode,
                               uint32_t bytes_per_texel, uint32_t tail_x, uint32_t tail_y) {

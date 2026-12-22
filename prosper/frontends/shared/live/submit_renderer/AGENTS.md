@@ -24,6 +24,9 @@ reference binding sites.
   reach; F8 only changes active/data. Keep the original member sequence and separately audit
   external destructor dependencies. GPU upload owners remain retained through completion;
   storage-image writebacks run inline after the wait on the binding thread.
+- `synthetic_texture.{hpp,cpp}` — the `PROSPER_TESTTEX` pattern written over decoded texels.
+- `volume_chain_levels.{hpp,cpp}` — packs a sampled 3D texture's smaller mip levels behind its
+  decoded level zero, and says so in the log when a chain is sampled at level zero only.
 - `guest_reads.hpp` — `safe_span` / `safe_copy` / `safe_equal`, the bounds-checked guest reads.
   `safe_equal` optionally returns observations of its existing comparison calls. Its legacy matched
   prefix and equality result remain the cache authority; comparison argument extents include a

@@ -1509,16 +1509,23 @@ TEST(BuildShaderResources, VolumeTailView) {
         EXPECT_TRUE(image_base_level_view(partial, fi).supported)
             << "BASE_LEVEL=0 LAST_LEVEL=2 window admits (planned)";
     }
-    // A base-zero chain the tail derivation cannot place stays refused: level zero of a
-    // 512^3 pyramid owns disjoint blocks no in-block coordinate can name.
+    // A chain too large for one tail block is interleaved per slab instead (#5561): the view keeps
+    // the allocation base and level-zero extent, and is not a tail view.
     {
         uint32_t t[8];
         make_tsharp(t, 0x4066a90000ull, 512, 512, /*fmt*/ 1, /*tile*/ 9, /*type 3D*/ 10,
                     /*depth*/ 512);
         t[3] |= (2u << 16);
         t[5] |= 9u << 4;
-        EXPECT_FALSE(image_base_level_view(decode_image_descriptor(t), fi).supported)
-            << "non-tail BASE_LEVEL=0 chain stays refused";
+        const DecodedImageView v = image_base_level_view(decode_image_descriptor(t), fi);
+        EXPECT_TRUE(v.supported);
+        EXPECT_TRUE(v.volume_chain);
+        EXPECT_FALSE(v.in_mip_tail);
+        EXPECT_EQ(v.base, 0x4066a90000ull);
+        EXPECT_EQ(v.width, 512u);
+        // The same allocation in a render swizzle has no modelled chain.
+        t[3] = (t[3] & ~(0x1fu << 20)) | (27u << 20);
+        EXPECT_FALSE(image_base_level_view(decode_image_descriptor(t), fi).supported);
     }
     // A chain running past MAX_MIP is a contradictory range, not a window: refuse.
     {
@@ -1631,6 +1638,38 @@ TEST(BuildShaderResources, VolumeTailStorageRefused) {
                     r->mip_tail_y == 16)
             << "control binds the level-1 tail view with proven coordinates";
     }
+}
+
+// GTA V's fog/noise volume, the descriptor behind 93% of its lost draws (#5561), with the address
+// replaced. 64x64x32 RGBA8, SW_4KB_S, levels 0-2.
+TEST(BuildShaderResources, InterleavedVolumeChain) {
+    const uint32_t words[8] = {0x12000000u >> 8, 0xc3800000u, 0x000fc00fu, 0xa0520f2eu,
+                               0x0000001fu,      0x00700020u, 0u,          0u};
+    const ShaderResourceTable resources = build_volume_test_resources(words);
+    const ShaderResource* r = resources.by_sgpr_base(0);
+    ASSERT_NE(r, nullptr);
+    EXPECT_EQ(r->gpu_addr, 0x12000000ull);
+    EXPECT_EQ(r->width, 64u);
+    EXPECT_EQ(r->height, 64u);
+    EXPECT_EQ(r->depth, 32u);
+    EXPECT_FALSE(r->in_mip_tail);
+    EXPECT_EQ(r->declared_mip_levels, 3u);
+    const MipChainPlan plan = shader_resource_mip_chain_plan(*r);
+    ASSERT_TRUE(plan.valid);
+    EXPECT_EQ(plan.level_count, 3u);
+    EXPECT_EQ(plan.allocation_bytes, 688128u);
+
+    // No writer knows the layout yet, so the writable category stays unbound.
+    AgcShaderSharp sharp{};
+    AgcShaderUserData user_data{};
+    user_data.sharp_resource_offset[1] = &sharp;
+    user_data.sharp_resource_count[1] = 1;
+    AgcShaderHeader shader{};
+    shader.file_header = 0x34333231u;
+    shader.version = 0x18;
+    shader.type = 1;
+    shader.user_data = &user_data;
+    EXPECT_EQ(build_shader_resources(shader, words, 8).by_sgpr_base(0), nullptr);
 }
 
 // The thick-3D tail rule across element sizes (#4842 R5: AddrLib reference placements).
