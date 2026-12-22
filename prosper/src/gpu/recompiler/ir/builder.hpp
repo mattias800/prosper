@@ -193,6 +193,12 @@ public:
     // Cross-lane (eval_lanes.hpp).
     Value lane_id() { return block_.append({Opcode::LaneId, Type::U32, 0, {}}); }
     Value shuffle(Value value, Value lane) { return u32(Opcode::Shuffle, value, lane); }
+    Value quad_broadcast(Value a, uint32_t lane) {
+        return block_.append({Opcode::QuadBroadcast, Type::U32, lane, {a}});
+    }
+    Value quad_broadcast_bool(Value a, uint32_t lane) {
+        return block_.append({Opcode::QuadBroadcastBool, Type::Bool, lane, {a}});
+    }
 
 private:
     Value u32(Opcode op, Value a, Value b) { return block_.append({op, Type::U32, 0, {a, b}}); }

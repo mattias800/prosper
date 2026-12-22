@@ -2,6 +2,8 @@
 #include "gpu/recompiler/ir/ops/vector_dpp_source.hpp"
 #include "gpu/recompiler/ir/builder.hpp"
 
+#include <array>
+
 namespace prosper::gpu::ir {
 DppRowSource dpp_row_shr_source(Builder& ir, Value source, Value active, uint32_t shift,
                                 bool bound_control) {
@@ -26,5 +28,26 @@ Value dpp_quad_source(Builder& ir, Value source, Value active, uint32_t control)
     const Value shuffled = ir.shuffle(source, peer);
     const Value source_active = ir.shuffle(ir.select(active, ir.c32(1), ir.c32(0)), peer);
     return ir.select(ir.ine(source_active, ir.c32(0)), shuffled, ir.c32(0));
+}
+
+Value dpp_fragment_quad_source(Builder& ir, Value source, Value active, uint32_t control,
+                               const std::function<Value()>& quad_lane) {
+    // One broadcast per distinct selector; most guest tables name a single lane.
+    std::array<Value, 4> selected{};
+    const auto read = [&](uint32_t lane) {
+        Value& word = selected[lane];
+        if (!word.valid()) {
+            word = ir.quad_broadcast(source, lane);
+            if (active.valid())
+                word = ir.select(ir.quad_broadcast_bool(active, lane), word, ir.c32(0));
+        }
+        return word;
+    };
+    Value result = read(control & 3u);
+    if (control == (control & 3u) * 0x55u) return result;
+    const Value lane = quad_lane();
+    for (uint32_t k = 1; k < 4; ++k)
+        result = ir.select(ir.ieq(lane, ir.c32(k)), read((control >> (2u * k)) & 3u), result);
+    return result;
 }
 } // namespace prosper::gpu::ir

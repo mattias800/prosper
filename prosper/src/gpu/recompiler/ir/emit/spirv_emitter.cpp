@@ -151,6 +151,8 @@ uint32_t emit_one(SpirvCompute& b, const Inst& inst, const uint32_t* x) {
         // raises the module's subgroup contract (at least a quad), as the pre-IR calls did.
         case Opcode::LaneId: return b.subgroup_local_id();
         case Opcode::Shuffle: return b.subgroup_shuffle(x[0], x[1]);
+        case Opcode::QuadBroadcast: return b.fragment_quad_broadcast(b.t_u32, x[0], inst.imm);
+        case Opcode::QuadBroadcastBool: return b.fragment_quad_broadcast(b.t_bool, x[0], inst.imm);
     }
     std::fprintf(stderr, "[ir] emit_one reached an input\n");   // emit_spirv binds inputs itself
     std::abort();
