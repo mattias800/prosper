@@ -82,6 +82,21 @@ project owner on a routed `reach-performance-story.pad` run with the bank interi
 Historical design note for the descriptor work: `docs/gpu/FLAT_LOAD_DESIGN.md`. Do not start from it; the
 descriptor-array lift it describes is complete.
 
+## The ceiling and back room were black: compute could not read one render target (2026-12-22, #4713)
+
+Three compute programs (`cs_405b56dc00`, `cs_405b573a00`, `cs_405b574e00`) were skipped on every frame
+that ran them. Each takes a 640x360 two-channel 32-bit integer image the game has also rendered to, and the
+renderer could hand compute only one integer format, `R32_UINT`. All integer formats are handed over now.
+
+| 420 s on `reach-performance-story.pad`, Linux/RADV, `prosper-app` | main `d3b249eb8` | after |
+| --- | --- | --- |
+| Dispatches skipped: no readable render target | 3,402 | 0 |
+| Dispatches skipped: refused shader (`cs_4042f49a00`) | 1,701 | 1,677 |
+| Guest flips per second, whole run | 13.8 | 13.7 |
+
+One run each. `cs_4042f49a00` remains: its `image_load_mip` reads level zero of an image whose descriptor
+declares compression, which the recompiler refuses.
+
 ## Signs, counters and floors were black: five lighting shaders (2026-12-22, #5518)
 
 With the characters back, five fragment programs were still refused, and everything they draw was
@@ -98,9 +113,8 @@ a loop carries.
 | Skipped compute dispatches | 5,283 | 4,686 |
 | Presented fps in the bank scene | ~5.6-5.8 | ~5.6-5.8 |
 
-One run each. The skipped dispatches are the next step: three programs read a renderer-owned target
-that has no readable snapshot, and `cs_4042f49a00` uses `image_load_mip`. The top left of the lobby is
-still very dark, which they may explain; that is not established.
+One run each. The skipped dispatches were the next step. Three of the programs explained the dark top
+left of the lobby (section above).
 
 ## Characters were invisible: one 3D texture with mip levels (2026-12-22, #5561)
 

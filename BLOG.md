@@ -21,6 +21,16 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-22
 
+### GTA V's bank gets its light back
+
+The ceiling, the left wall and the room behind the door were black; now light reaches them ([#4713](https://github.com/mattias800/prosper/issues/4713)).
+
+<p align="center"><img src="assets/screenshots/gta5-bank-light-after.webp" alt="After: the GTA V bank lobby with a visible panelled ceiling, a grey left wall and a lit back room behind the second robber; Linux prosper-app, route reach-performance-story.pad, 330 s"></p>
+
+The same spot before:
+
+<p align="center"><img src="assets/screenshots/gta5-bank-light-before.webp" alt="Before, main d3b249eb8: the same lobby with a black ceiling, a mostly black left wall and a black floor in the back room; Linux prosper-app, route reach-performance-story.pad, 330 s"></p>
+
 ### GTA V's bank gets its surfaces back
 
 The signs, the counter, the wood panels and the floor of GTA V's bank were solid black; now they are drawn ([#5518](https://github.com/mattias800/prosper/issues/5518)).
