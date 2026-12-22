@@ -196,30 +196,47 @@ inline std::vector<uint32_t> make_module(Shape shape = Shape::Masked,
     return w;
 }
 
-struct Fixture { const char* name; Shape shape; bool admitted; bool strict = true; };
+// `lane`: refused by the neutral certificate (Any -> TRUE), admitted by the lane certificate
+// (Any -> the lane's own P). Each is refused there because an extra lane would run the region; here
+// no lane does, and a lane with P false publishes the same state on both paths.
+struct Fixture {
+    const char* name;
+    Shape shape;
+    bool admitted;
+    bool strict = true;
+    bool lane = false;
+};
 inline std::vector<Fixture> fixtures() {
-    return {{"masked_state", Shape::Masked, true}, {"live_termination", Shape::Termination, true},
-        {"unmasked_scalar", Shape::ScalarExport, false}, {"unmasked_termination", Shape::TerminationExport, false},
-        {"dead_unequal_phi", Shape::DeadUnequalPhi, true}, {"live_unequal_phi", Shape::LiveUnequalPhi, false},
-        {"second_consumer", Shape::SecondConsumer, false}, {"poison_conjunction", Shape::PoisonConjunction, false},
-        {"undefined_conjunction", Shape::UndefinedConjunction, true}, {"masked_float", Shape::MaskedFloat, true},
-        {"unmasked_float", Shape::UnmaskedFloat, false}, {"dead_load", Shape::DeadLoad, false},
-        {"dead_divide", Shape::DeadDivide, false}, {"dead_derivative", Shape::DeadDerivative, false},
-        {"body_store", Shape::BodyStore, false},
-        // This graph deliberately violates SSA dominance; it tests the caller's escape guard,
-        // not a strict source/effective SPIR-V path or an executable shader.
-        {"body_escape_parser_only", Shape::BodyEscape, false, false},
-        {"second_unsafe_vote", Shape::SecondUnsafeVote, false},
-        {"bitcast_poison_conjunction", Shape::BitcastPoisonConjunction, false},
-        {"bitcast_poison_selection", Shape::BitcastPoisonSelection, true},
-        {"float_poison_conjunction", Shape::FloatPoisonConjunction, false},
-        {"float_poison_selection", Shape::FloatPoisonSelection, true},
-        {"masked_bitcast_poison", Shape::MaskedBitcastPoison, true},
-        {"undefined_reconsume", Shape::UndefinedReconsume, false},
-        {"non_entry_selection", Shape::NonEntry, false}, {"nested_selection", Shape::Nested, false},
-        {"reentered_selection", Shape::Reentered, false},
-        {"builtin_reconsume", Shape::BuiltinReconsume, true},
-        {"location_reconsume", Shape::LocationReconsume, false},
-        {"buffer_predicate_uncertified", Shape::BufferPredicate, true}};
+    return {{"masked_state", Shape::Masked, true},
+            {"live_termination", Shape::Termination, true},
+            {"unmasked_scalar", Shape::ScalarExport, false},
+            {"unmasked_termination", Shape::TerminationExport, false},
+            {"dead_unequal_phi", Shape::DeadUnequalPhi, true},
+            {"live_unequal_phi", Shape::LiveUnequalPhi, false},
+            {"second_consumer", Shape::SecondConsumer, false},
+            {"poison_conjunction", Shape::PoisonConjunction, true, true, true},
+            {"undefined_conjunction", Shape::UndefinedConjunction, true},
+            {"masked_float", Shape::MaskedFloat, true},
+            {"unmasked_float", Shape::UnmaskedFloat, true, true, true},
+            {"dead_load", Shape::DeadLoad, false},
+            {"dead_divide", Shape::DeadDivide, false},
+            {"dead_derivative", Shape::DeadDerivative, false},
+            {"body_store", Shape::BodyStore, false},
+            // This graph deliberately violates SSA dominance; it tests the caller's escape guard,
+            // not a strict source/effective SPIR-V path or an executable shader.
+            {"body_escape_parser_only", Shape::BodyEscape, false, false},
+            {"second_unsafe_vote", Shape::SecondUnsafeVote, false},
+            {"bitcast_poison_conjunction", Shape::BitcastPoisonConjunction, true, true, true},
+            {"bitcast_poison_selection", Shape::BitcastPoisonSelection, true},
+            {"float_poison_conjunction", Shape::FloatPoisonConjunction, true, true, true},
+            {"float_poison_selection", Shape::FloatPoisonSelection, true},
+            {"masked_bitcast_poison", Shape::MaskedBitcastPoison, true},
+            {"undefined_reconsume", Shape::UndefinedReconsume, true, true, true},
+            {"non_entry_selection", Shape::NonEntry, true, true, true},
+            {"nested_selection", Shape::Nested, true, true, true},
+            {"reentered_selection", Shape::Reentered, false},
+            {"builtin_reconsume", Shape::BuiltinReconsume, true},
+            {"location_reconsume", Shape::LocationReconsume, true, true, true},
+            {"buffer_predicate_uncertified", Shape::BufferPredicate, true}};
 }
 } // namespace prosper::test::fragment_neutral

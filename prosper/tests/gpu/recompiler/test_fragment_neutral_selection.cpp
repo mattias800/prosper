@@ -188,11 +188,21 @@ void module_controls(const char* directory) {
         const auto lowered = lower_fragment_votes(words);
         const bool admitted = lowered.refusal == FragmentVoteRefusal::None;
         check(admitted == fixture.admitted && words == unchanged &&
-              lowered.words.empty() == !admitted && lowered.uniform_votes == 0 &&
-              lowered.dead_votes == 0 && lowered.neutral_votes == (admitted ? 1u : 0u), fixture.name);
+                  lowered.words.empty() == !admitted && lowered.uniform_votes == 0 &&
+                  lowered.dead_votes == 0 &&
+                  lowered.neutral_votes == (admitted && !fixture.lane ? 1u : 0u) &&
+                  lowered.lane_votes == (fixture.lane ? 1u : 0u),
+              fixture.name);
         if (!admitted) check(lowered.refusal == FragmentVoteRefusal::UnprovedVote,
                              "counterexample hits selection/definedness proof, not malformed inventory");
-        else {
+        else if (fixture.lane) {
+            const auto vote = prosper::test::fragment_votes::find(words, 335);
+            const std::vector<uint32_t> copy{(4u << 16) | 83u, words[vote + 1], words[vote + 2],
+                                             words[vote + 4]};
+            check(std::search(lowered.words.begin(), lowered.words.end(), copy.begin(),
+                              copy.end()) != lowered.words.end(),
+                  "lane certificate copies the lane's own P");
+        } else {
             namespace base = prosper::test::fragment_votes;
             const auto original_vote = base::find(words, 335);
             bool typed_true = false;

@@ -1,6 +1,7 @@
 #include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
 #include "gpu/recompiler/spirv_fragment_uniform_trace.hpp"
 #include "gpu/recompiler/spirv_fragment_neutral_selection.hpp"
+#include "gpu/recompiler/spirv_fragment_lane_selection.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -294,6 +295,152 @@ std::unordered_set<uint32_t> neutral_selection_votes(
     }
     if (prove_fragment_neutral_selection(graph, frozen_leaves)) proved.insert(controller);
     return proved;
+}
+
+// Instructions a lane selection may turn into per-lane control flow. Everything else refuses the
+// region: memory and Input reads (ADR 0037 decision 4), writes, exits, derivatives, implicit-LOD
+// samples, quad operations, and integer division, whose BEHAVIOUR is undefined for a zero divisor.
+bool per_lane_instruction(const std::vector<uint32_t>& words, const Instruction& in) {
+    switch (in.op) {
+        case 1:
+        case 8:
+        case 12:
+        case 79:
+        case 80:
+        case 81:
+        case 83:
+        case 124:
+        case 126:
+        case 127:
+        case 128:
+        case 129:
+        case 130:
+        case 131:
+        case 132:
+        case 133:
+        case 245:
+        case 247:
+        case 248:
+        case 249:
+        case 250:
+        case 317:
+        case 335:
+            // GLSL Modf/Frexp write through a pointer; InterpolateAt* reads an Input.
+            return in.op != 12 ||
+                   (in.count >= 5 && words[in.at + 4] != 35 && words[in.at + 4] != 51 &&
+                    (words[in.at + 4] < 76 || words[in.at + 4] > 78));
+        default:
+            return (in.op >= 109 && in.op <= 115) || (in.op >= 164 && in.op <= 191) ||
+                   (in.op >= 194 && in.op <= 205);
+    }
+}
+
+struct LaneSelectionInput {
+    const std::vector<uint32_t>& words;
+    const std::vector<Instruction>& instructions;
+    uint32_t entry_id;
+    const std::unordered_set<uint32_t>& bool_types;
+    const std::unordered_set<uint32_t>& int_types;
+    const std::unordered_set<uint32_t>& float_types;
+    bool preserve_f32;
+    const std::unordered_set<uint32_t>& explicit_transport;
+    const std::unordered_set<uint32_t>& uniform;
+    const std::unordered_map<uint32_t, std::vector<size_t>>& users;
+};
+
+// `open` holds the votes that no other certificate covers.
+std::unordered_set<uint32_t> lane_selection_votes(const LaneSelectionInput& input,
+                                                  const std::unordered_set<uint32_t>& open) {
+    const auto& words = input.words;
+    FragmentLaneGraph graph;
+    graph.uniform = input.uniform;
+    std::unordered_map<uint32_t, const Instruction*> definitions;
+    std::vector<uint32_t> pending;
+    uint32_t function = 0, block = 0;
+    std::unordered_map<uint32_t, size_t> branches;
+    for (size_t i = 0; i < input.instructions.size(); ++i) {
+        const auto& in = input.instructions[i];
+        const auto at = in.at;
+        if (in.op == 54) {
+            function = words[at + 2];
+            block = 0;
+        }
+        if (function == input.entry_id && in.op == 248) {
+            block = words[at + 1];
+            graph.blocks[block].per_lane = true;
+        }
+        if (in.op == 56) function = block = 0;
+        graph.has_loop |= in.op == 246;
+        if (block) {
+            auto& current = graph.blocks[block];
+            current.per_lane &= per_lane_instruction(words, in);
+            if (in.op == 245) current.phis.push_back(words[at + 2]);
+            if (in.op == 247) current.merge = words[at + 1];
+            if (in.op == 249) current.successors = {words[at + 1]};
+            if (in.op == 250) {
+                current.condition = words[at + 1];
+                current.successors = {words[at + 2], words[at + 3]};
+                branches[block] = i;
+            }
+            if (in.op == 251) {
+                current.successors = {words[at + 2]};
+                for (uint32_t n = 4; n < in.count; n += 2)
+                    current.successors.push_back(words[at + n]);
+            }
+        }
+        const bool value = in.count >= 3 && !no_result(in.op) && in.op != 248 &&
+                           (in.in_function || in.op == 1 || (in.op >= 41 && in.op <= 52));
+        const auto uses = value_uses(words, in, true);
+        const bool pure = value && (in.op == 245 || !pure_operands(words, in, true).empty());
+        if (!pure) pending.insert(pending.end(), uses.begin(), uses.end());
+        if (block && in.op != 245) {
+            auto& read = graph.blocks[block].uses;
+            read.insert(read.end(), uses.begin(), uses.end());
+        }
+        if (!value) continue;
+        const uint32_t id = words[at + 2], type = words[at + 1];
+        if (pure) definitions.emplace(id, &in);
+        FragmentLaneValue result;
+        result.block = block;
+        result.opcode = in.op;
+        result.operands = uses;
+        result.boolean = input.bool_types.contains(type);
+        result.word = result.boolean || input.int_types.contains(type);
+        result.constant = (in.op == 41 || in.op == 42 || (in.op == 43 && in.count == 4)) &&
+                          (result.word || input.float_types.contains(type));
+        result.literal = in.op == 41 ? 1 : in.op == 43 && in.count == 4 ? words[at + 3] : 0;
+        const auto is_float = [&](uint32_t operand) {
+            const auto found = graph.values.find(operand);
+            return found == graph.values.end() || !found->second.word;
+        };
+        const bool float_math = in.op == 127 || in.op == 129 || in.op == 131 || in.op == 133 ||
+                                (in.op >= 180 && in.op <= 191);
+        result.total = in.op == 245 || in.op == 335 || (float_math && input.preserve_f32) ||
+                       (in.op == 124 ? input.explicit_transport.contains(id) ||
+                                           (result.word && !uses.empty() && !is_float(uses.front()))
+                                     : !float_math && !pure_operands(words, in, false).empty());
+        graph.values.emplace(id, std::move(result));
+    }
+    // Live: what a branch, store, address or any operation outside the pure set reads.
+    while (!pending.empty()) {
+        const uint32_t id = pending.back();
+        pending.pop_back();
+        if (!graph.live.insert(id).second) continue;
+        if (const auto found = definitions.find(id); found != definitions.end())
+            for (uint32_t use : value_uses(words, *found->second, true)) pending.push_back(use);
+    }
+    block = 0;
+    for (const auto& in : input.instructions) {
+        if (in.op == 248) block = words[in.at + 1];
+        if (in.op != 335 || !open.contains(words[in.at + 2])) continue;
+        const uint32_t id = words[in.at + 2];
+        const auto users = input.users.find(id);
+        const auto branch = branches.find(block);
+        graph.votes.push_back({id, words[in.at + 4], block,
+                               users != input.users.end() && branch != branches.end() &&
+                                   users->second == std::vector<size_t>{branch->second}});
+    }
+    return prove_fragment_lane_selections(graph);
 }
 
 } // namespace
@@ -681,6 +828,18 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
     const auto neutral_vote_ids = neutral_selection_votes(
         source, instructions, entry_id, bool_types, int32_types, float32_types, glsl_sets,
         preserve_f32, explicit_transport, uniform, users, exec_skip_votes);
+    std::unordered_set<uint32_t> open_votes;
+    for (const auto& vote : votes)
+        if (!uniform.contains(source[vote.at + 4]) &&
+            !dead_vote_ids.contains(source[vote.at + 2]) &&
+            !neutral_vote_ids.contains(source[vote.at + 2]))
+            open_votes.insert(source[vote.at + 2]);
+    std::unordered_set<uint32_t> lane_vote_ids;
+    if (!open_votes.empty())
+        lane_vote_ids =
+            lane_selection_votes({source, instructions, entry_id, bool_types, int32_types,
+                                  float32_types, preserve_f32, explicit_transport, uniform, users},
+                                 open_votes);
     // These are facts about the transaction's EFFECTIVE controller, never about source P. The
     // frozen source leaves above still own all load/address authority.
     auto effective_leaves = uniform;
@@ -736,8 +895,10 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
         // unrelated control flow is varying. Only predicates missing those facts need this proof.
         std::vector<uint32_t> predicates;
         for (const auto& vote : votes)
-            if (!uniform.contains(source[vote.at + 4]) && !dead_vote_ids.contains(source[vote.at + 2]) &&
-                !neutral_vote_ids.contains(source[vote.at + 2]))
+            if (!uniform.contains(source[vote.at + 4]) &&
+                !dead_vote_ids.contains(source[vote.at + 2]) &&
+                !neutral_vote_ids.contains(source[vote.at + 2]) &&
+                !lane_vote_ids.contains(source[vote.at + 2]))
                 predicates.push_back(source[vote.at + 4]);
         if (!predicates.empty()) {
             const auto proved = prove_fragment_uniform_trace(trace, effective_leaves, predicates);
@@ -754,9 +915,13 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
             ++result.uniform_votes;
             continue;
         }
+        if (lane_vote_ids.contains(source[vote.at + 2])) {
+            ++result.lane_votes;
+            continue;
+        }
         if (!dead_vote_ids.contains(source[vote.at + 2])) {
             result.refusal = FragmentVoteRefusal::UnprovedVote;
-            result.uniform_votes = result.dead_votes = result.neutral_votes = 0;
+            result.uniform_votes = result.dead_votes = result.neutral_votes = result.lane_votes = 0;
             result.failed_vote = {true, vote.at, source[vote.at + 2], source[vote.at + 4]};
             // Failure-only lookup: retain the actual typed definition, never a literal/label ID
             // collision. This adds no facts to the proof and never rewrites SOURCE or EFFECTIVE.

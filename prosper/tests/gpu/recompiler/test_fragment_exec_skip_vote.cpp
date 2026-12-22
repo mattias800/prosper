@@ -45,11 +45,12 @@ TEST(FragmentExecSkipVote, MaskedVaryingStateIsAdmittedOnlyWithGuestEvidence) {
     EXPECT_TRUE(!with.words.empty());
     EXPECT_EQ(base::find(with.words, 335), with.words.size()) << "the Any is rewritten away";
 
-    // Red-without-the-guest-evidence: the identical module with no marker is today's refusal. The
-    // old proof needs a constant or frozen-leaf skipped value, and a varying one is neither.
+    // Without the evidence the vote is never forced TRUE: the old proof needs a constant or
+    // frozen-leaf skipped value, and a varying one is neither. The lane certificate (#5580) needs no
+    // evidence, because it makes no wave run a region the guest skipped.
     const auto without = lower_fragment_votes(f::make_module(f::Shape::VaryingMasked));
-    EXPECT_EQ(without.refusal, FragmentVoteRefusal::UnprovedVote);
-    EXPECT_TRUE(without.words.empty());
+    EXPECT_EQ(without.neutral_votes, 0u);
+    EXPECT_EQ(without.lane_votes, 1u);
 }
 
 TEST(FragmentExecSkipVote, SgprLiveOutReadAfterMergeIsRefused) {
@@ -83,11 +84,12 @@ TEST(FragmentExecSkipVote, EvidenceMustNameThisVoteAndBeWellFormed) {
     };
     for (const char* text : refused) {
         const auto lowered = lower_fragment_votes(with_marker(module, text));
-        EXPECT_EQ(lowered.refusal, FragmentVoteRefusal::UnprovedVote) << text;
+        EXPECT_EQ(lowered.neutral_votes, 0u) << text;
     }
-    // Malformed evidence is ignored, not a contract error: it can only cost an admission.
-    EXPECT_EQ(lower_fragment_votes(with_marker(module, "Prosper.FragmentExecSkipVote=60")).refusal,
-              FragmentVoteRefusal::None);
+    // Malformed evidence is ignored, not a contract error: it can only cost a neutral certificate.
+    EXPECT_EQ(
+        lower_fragment_votes(with_marker(module, "Prosper.FragmentExecSkipVote=60")).neutral_votes,
+        1u);
 }
 
 TEST(FragmentExecSkipVote, EvidenceDoesNotWidenTheOlderCertificate) {
