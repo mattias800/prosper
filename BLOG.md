@@ -25,9 +25,9 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 On NVIDIA cards, the sky, clouds and ruins behind Evergate's save slots were a flat dark blue; now they are drawn, and the game plays on Windows from the menu into the first tutorial. The gates themselves are still empty: the portal inside each one uses a shader prosper still refuses ([#5577](https://github.com/mattias800/prosper/issues/5577)).
 
-<p align="center"><img src="assets/screenshots/evergate-save-slots-nvidia-before-5577.webp" alt="Before, main 1b62ee099: the Evergate save-slot screen with two gates on a flat dark blue background; Windows prosper-app, RTX 4090, route reach-first-gameplay-realtime.pad, 90 s"></p>
-<p align="center"><img src="assets/screenshots/evergate-save-slots-nvidia-after-5577.webp" alt="After: the same screen with a starry sky, clouds and dark ruins behind the two gates; Windows prosper-app, RTX 4090, same route, 90 s"></p>
-<p align="center"><img src="assets/screenshots/evergate-tutorial-windows-nvidia.webp" alt="Evergate's tutorial room with the player in the air and the Hold to jump higher prompt; Windows prosper-app, RTX 4090, the same route with later Cross presses added, 140 s"></p>
+<p align="center"><img src="assets/screenshots/PPSA01885-save-slots-nvidia-before-i5577.webp" alt="Before, main 1b62ee099: the Evergate save-slot screen with two gates on a flat dark blue background; Windows prosper-app, RTX 4090, route reach-first-gameplay-realtime.pad, 90 s"></p>
+<p align="center"><img src="assets/screenshots/PPSA01885-save-slots-nvidia-after-i5577.webp" alt="After: the same screen with a starry sky, clouds and dark ruins behind the two gates; Windows prosper-app, RTX 4090, same route, 90 s"></p>
+<p align="center"><img src="assets/screenshots/PPSA01885-tutorial-windows-nvidia.webp" alt="Evergate's tutorial room with the player in the air and the Hold to jump higher prompt; Windows prosper-app, RTX 4090, the same route with later Cross presses added, 140 s"></p>
 
 ### GTA V's bank gets its surfaces back
 
