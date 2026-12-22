@@ -15,7 +15,7 @@ struct Case {
     uint32_t old, selector, cleared, set;
 };
 // Worked by hand; a selector of 32 or more uses its low five bits.
-const std::vector<Case> kCases = {
+constexpr Case kCases[] = {
     {0x00000000u, 0, 0x00000000u, 0x00000001u},  {0xffffffffu, 0, 0xfffffffeu, 0xffffffffu},
     {0x80000001u, 31, 0x00000001u, 0x80000001u}, {0x12345678u, 5, 0x12345658u, 0x12345678u},
     {0x12345678u, 32, 0x12345678u, 0x12345679u}, {0x0000ffffu, 0xffffffe8u, 0x0000feffu, 0xffffu},

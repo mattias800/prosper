@@ -108,6 +108,7 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     dim3d = (in.mimg_dim == 2u);
     dim_msaa = in.mimg_dim == 6u;
     dimcube = (in.mimg_dim == 3u);   // CUBE: stacked-face 2D lowering (#273, below)
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): existing diagnostic read, moved with its case.
     if (in.mimg_dim == 5u && getenv("PROSPER_GFXLOG"))
         fprintf(stderr, "[recompile] 2D_ARRAY image op: resource %s an uploaded array (#325)\n",
                 array_contract.resource_arrayed ? "IS" : "is NOT");

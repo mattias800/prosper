@@ -22,8 +22,10 @@ LinearTexelIds emit_linear_texel(SpirvCompute& b, std::span<const uint32_t> coor
                                  const LinearImage& image) {
     Block block;
     Builder ir(block);
+    const size_t count = image.layers ? 3u : 2u;
     std::vector<Value> values;
-    for (size_t k = 0; k < (image.layers ? 3u : 2u); ++k) values.push_back(ir.input(Type::U32));
+    values.reserve(count);
+    for (size_t k = 0; k < count; ++k) values.push_back(ir.input(Type::U32));
     const LinearTexel texel = linear_texel(ir, values, image);
     const auto ids = emit_spirv(b, block, coordinates);
     return {ids[texel.index.index], ids[texel.in_bounds.index]};

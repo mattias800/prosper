@@ -45,6 +45,7 @@ bool BufferCaseRoutes::lower() {
                                                  is_atomic_fminmax, atomic_fmin, is_atomic_x2, ok}
                           .classify())
         return *routed;
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): existing diagnostic read, moved with its case.
     buf_op.on = std::getenv("PROSPER_DBG") != nullptr;
     offset = in.literal & 0xFFFu;
     offen = (in.literal >> 12) & 1u;

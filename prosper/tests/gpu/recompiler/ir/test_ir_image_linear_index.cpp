@@ -77,13 +77,13 @@ TEST(IrImageLinearIndex, SpirvRunsLikeTheEvaluation) {
         for (const Texel& t : texels) buffer.insert(buffer.end(), {t.x, t.y, t.z});
         bpermute_oracle::Interpreter vm(b.finish());
         const auto out =
-            vm.run_buffers(lanes, {{0, buffer}, {1, std::vector<uint32_t>(lanes * 2)}}, 1);
+            vm.run_buffers(lanes, {{0, buffer}, {1, std::vector<uint32_t>(size_t{lanes} * 2)}}, 1);
         ASSERT_TRUE(vm.error.empty()) << vm.error;
         for (uint32_t lane = 0; lane < lanes; ++lane) {
             Known index, in_bounds;
             evaluate_one(image, texels[lane], index, in_bounds);
-            EXPECT_EQ(out.at(lane * 2), index) << lane;
-            EXPECT_EQ(out.at(lane * 2 + 1), in_bounds) << lane;
+            EXPECT_EQ(out.at(size_t{lane} * 2), index) << lane;
+            EXPECT_EQ(out.at(size_t{lane} * 2 + 1), in_bounds) << lane;
         }
     }
 }

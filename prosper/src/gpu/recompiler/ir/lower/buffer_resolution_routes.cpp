@@ -93,6 +93,7 @@ std::optional<bool> BufferCaseRoutes::resolve_format() {
     const bool srsrc_rewritten = sreg_range_written(rs, in.src[1].value, 4);
     const ShaderResource* res = find_format_resource(srsrc_rewritten);
     if (!res) {
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): existing diagnostic read, moved with its case.
         if (getenv("PROSPER_DBG")) {   // which provenance step failed for this format load
             uint32_t srt_tag = 0;
             const bool has_srt_tag = sreg_srt_range_tag(rs, in.src[1].value, 4, srt_tag);
@@ -186,6 +187,7 @@ std::optional<bool> BufferCaseRoutes::resolve_raw() {
     if (!res && !sreg_range_written(rs, in.src[1].value, 4))
         res = rt->by_sgpr_base(in.src[1].value);
     if (!res) {
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): existing diagnostic read, moved with its case.
         if (getenv("PROSPER_DBG")) {
             const ShaderResource* pp = rt->by_fetch_pc(in.pc);
             fprintf(stderr,
@@ -200,11 +202,11 @@ std::optional<bool> BufferCaseRoutes::resolve_raw() {
         return true;   // unresolvable V# -> reject; NEVER default to binding 2
     }
     if (b.indirect_pointer_proof && rdna2_indirect_pointer_source(*b.indirect_pointer_proof, in)) {
-        if (auto routed = indirect_pointer_source(res)) return *routed;
+        if (auto routed = indirect_pointer_source(res)) return routed;
     }
-    if (auto routed = title_null_buffer(res)) return *routed;
-    if (auto routed = null_buffer(res)) return *routed;
-    if (auto routed = selected_buffer_operands()) return *routed;
+    if (auto routed = title_null_buffer(res)) return routed;
+    if (auto routed = null_buffer(res)) return routed;
+    if (auto routed = selected_buffer_operands()) return routed;
     buf_op.how = "descriptor-resolved";
     resolved_buffer = res;
     binding = res->binding;

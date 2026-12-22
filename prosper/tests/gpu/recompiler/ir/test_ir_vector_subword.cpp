@@ -22,6 +22,7 @@ Known value(const Build& build, std::vector<Known> inputs) {
     Block block;
     Builder ir(block);
     std::vector<Value> x;
+    x.reserve(inputs.size());
     for (size_t k = 0; k < inputs.size(); ++k) x.push_back(ir.input(Type::U32));
     const Value d = build(ir, x);
     return evaluate(block, inputs)[d.index];
