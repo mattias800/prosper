@@ -18,11 +18,24 @@ enum class Shape {
     ElseSelectShift,   // the same with the shift masked by a Select
     SkipHeldAnd,   // one arm; the header's edge publishes `mask && (1 << word) == 0`
     SkipHeldSelect,   // the same with the shift masked by a Select
+    // Reads (ADR 0039). One arm unless stated; `word` is the buffer's word 0, so the setting itself.
+    ThenLoad,   // two arms; the first is `state = mask ? word : 64`
+    SkipLoad,   // state = mask ? word : 64, else 64; the address is formed inside the skip
+    SkipLoadUnmasked,   // state = word
+    SkipVolatileLoad,
+    SkipVolatileBuffer,   // the buffer is decorated Volatile, the load is not marked
+    SkipInputLoad,   // reads FragCoord again
+    SkipSampleLod,   // state = mask ? texel : 64, with an explicit LOD
+    SkipSampleImplicit,   // the same with an implicit LOD
+    SkipQuadBroadcast,   // state = mask ? word of the quad's first pixel : 64
+    SkipDemote,   // the skipped side also demotes the pixel
+    NestedLoads,   // if (any(mask)) { word in one arm, word + 100 in the other; no masks inside }
 };
 struct Fixture {
     const char* name;
     Shape shape;
     bool admitted;
+    uint32_t votes = 1;
 };
 inline std::vector<Fixture> fixtures() {
     return {{"two_arms", Shape::TwoArms, true},
@@ -36,7 +49,18 @@ inline std::vector<Fixture> fixtures() {
             {"else_and_shift", Shape::ElseAndShift, false},
             {"else_select_shift", Shape::ElseSelectShift, true},
             {"skip_held_and", Shape::SkipHeldAnd, false},
-            {"skip_held_select", Shape::SkipHeldSelect, true}};
+            {"skip_held_select", Shape::SkipHeldSelect, true},
+            {"then_load", Shape::ThenLoad, false},
+            {"skip_load", Shape::SkipLoad, true},
+            {"skip_load_unmasked", Shape::SkipLoadUnmasked, false},
+            {"skip_volatile_load", Shape::SkipVolatileLoad, false},
+            {"skip_volatile_buffer", Shape::SkipVolatileBuffer, false},
+            {"skip_input_load", Shape::SkipInputLoad, false},
+            {"skip_sample_lod", Shape::SkipSampleLod, true},
+            {"skip_sample_implicit", Shape::SkipSampleImplicit, false},
+            {"skip_quad_broadcast", Shape::SkipQuadBroadcast, false},
+            {"skip_demote", Shape::SkipDemote, false},
+            {"nested_loads", Shape::NestedLoads, true, 2}};
 }
 
 inline std::vector<uint32_t> make_module(Shape shape) {
@@ -44,10 +68,22 @@ inline std::vector<uint32_t> make_module(Shape shape) {
     const auto op = [&](uint32_t code, std::initializer_list<uint32_t> args) {
         wave_width::instruction(w, code, args);
     };
-    const bool skip = shape == Shape::SkipHeldAnd || shape == Shape::SkipHeldSelect;
+    const bool held = shape == Shape::SkipHeldAnd || shape == Shape::SkipHeldSelect;
+    const bool sample = shape == Shape::SkipSampleLod || shape == Shape::SkipSampleImplicit;
+    const bool quad = shape == Shape::SkipQuadBroadcast, demote = shape == Shape::SkipDemote;
+    const bool local_chain =
+        quad || demote || shape == Shape::SkipLoad || shape == Shape::SkipVolatileBuffer;
+    const bool skip = held || sample || local_chain || shape == Shape::SkipLoadUnmasked ||
+                      shape == Shape::SkipVolatileLoad || shape == Shape::SkipInputLoad;
+    const bool nested = shape == Shape::NestedLoads;
     op(17, {1});
     op(17, {61});
     op(17, {62});
+    if (quad) op(17, {68});
+    if (demote) {
+        op(17, {5379});
+        wave_width::extension(w, "SPV_EXT_demote_to_helper_invocation");
+    }
     op(11, {90, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0});
     op(14, {0, 1});
     op(15, {4, 40, 0x6e69616du, 0, 22, 23});
@@ -59,6 +95,11 @@ inline std::vector<uint32_t> make_module(Shape shape) {
     op(72, {31, 0, 35, 0});
     op(71, {35, 34, 0});
     op(71, {35, 33, 5});
+    if (shape == Shape::SkipVolatileBuffer) op(71, {35, 21});
+    if (sample) {
+        op(71, {94, 34, 0});
+        op(71, {94, 33, 6});
+    }
     op(19, {1});
     op(20, {2});
     op(21, {3, 32, 0});
@@ -86,6 +127,13 @@ inline std::vector<uint32_t> make_module(Shape shape) {
     op(59, {7, 22, 1});
     op(59, {18, 23, 3});
     op(59, {32, 35, 12});
+    if (sample) {
+        op(25, {91, 4, 1, 0, 0, 0, 1, 0});
+        op(27, {92, 91});
+        op(32, {93, 0, 92});
+        op(59, {93, 94, 0});
+        op(23, {95, 4, 2});
+    }
     op(54, {1, 40, 0, 5});
     op(248, {41});
     if (shape == Shape::ElseModf) op(59, {19, 25, 7});
@@ -106,11 +154,56 @@ inline std::vector<uint32_t> make_module(Shape shape) {
         op(169, {2, 61, 53, setting, 20});
     else
         op(167, {2, 61, 53, setting});
+    if (nested) {
+        op(335, {2, 75, 11, 53});
+        op(247, {48, 0});
+        op(250, {75, 49, 48});
+        op(248, {49});
+    }
     op(335, {2, 62, 11, 61});
     op(247, {44, 0});
     op(250, {62, 42, skip ? 44u : 43u});
     op(248, {42});
-    op(169, {3, 63, 53, 13, 10});
+    uint32_t then_value = 13;
+    if (nested || shape == Shape::ThenLoad || shape == Shape::SkipLoadUnmasked) {
+        op(61, {3, 77, 54});
+        then_value = 77;
+    }
+    if (local_chain) {
+        op(65, {33, 98, 35, 8, 8});
+        op(61, {3, 77, 98});
+        then_value = 77;
+    }
+    if (quad) {
+        op(365, {3, 99, 11, 77, 8});
+        then_value = 99;
+    }
+    if (demote) op(5380, {});
+    if (shape == Shape::SkipVolatileLoad) {
+        op(61, {3, 77, 54, 1});
+        then_value = 77;
+    }
+    if (shape == Shape::SkipInputLoad) {
+        op(61, {6, 78, 22});
+        op(81, {4, 79, 78, 1});
+        op(109, {3, 77, 79});
+        then_value = 77;
+    }
+    if (sample) {
+        op(80, {95, 96, 51, 52});
+        op(61, {92, 78, 94});
+        if (shape == Shape::SkipSampleLod)
+            op(88, {6, 97, 78, 96, 2, 14});
+        else
+            op(87, {6, 97, 78, 96});
+        op(81, {4, 79, 97, 0});
+        op(109, {3, 77, 79});
+        then_value = 77;
+    }
+    if (nested || shape == Shape::SkipLoadUnmasked)
+        op(83, {3, 63, then_value});
+    else
+        op(169, {3, 63, 53, then_value, 10});
     op(249, {44});
     if (!skip) {
         op(248, {43});
@@ -141,16 +234,29 @@ inline std::vector<uint32_t> make_module(Shape shape) {
             op(169, {2, 72, 53, 59, 20});
             condition = 72;
         }
-        if (shape == Shape::UnmaskedElse)
+        if (nested) {
+            op(61, {3, 70, 54});
+            op(128, {3, 71, 70, 12});
+            value = 71;
+        }
+        if (nested || shape == Shape::UnmaskedElse)
             op(83, {3, 64, value});
         else
             op(169, {3, 64, condition, value, 10});
         op(249, {44});
     }
     op(248, {44});
-    if (skip) {
+    if (held) {
         op(245, {2, 73, 20, 42, 60, 41});
         op(169, {3, 65, 73, 12, 10});
+    } else if (skip) {
+        op(245, {3, 65, 63, 42, 10, 41});
+    } else if (nested) {
+        op(245, {3, 76, 63, 42, 64, 43});
+        op(169, {3, 74, 53, 76, 10});
+        op(249, {48});
+        op(248, {48});
+        op(245, {3, 65, 74, 44, 10, 41});
     } else {
         op(245, {3, 65, 63, 42, 64, 43});
     }

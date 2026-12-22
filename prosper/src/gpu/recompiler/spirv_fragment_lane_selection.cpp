@@ -167,6 +167,7 @@ private:
 
 struct Region {
     std::unordered_set<uint32_t> when_true, when_false;
+    bool reads = false;
 };
 
 // Blocks reachable from `start` before `merge`; empty optional when one may not become per-lane.
@@ -214,7 +215,10 @@ std::optional<Region> selection_region(const FragmentLaneGraph& graph,
     }
     for (uint32_t id : *when_true)
         if (when_false->contains(id)) return std::nullopt;
-    return Region{std::move(*when_true), std::move(*when_false)};
+    const auto reads = [&](uint32_t id) { return graph.blocks.at(id).reads; };
+    const bool any_reads = std::any_of(when_true->begin(), when_true->end(), reads) ||
+                           std::any_of(when_false->begin(), when_false->end(), reads);
+    return Region{std::move(*when_true), std::move(*when_false), any_reads};
 }
 
 // Every lane that reaches a vote evaluated its predicate, so what the predicate strictly depends on
@@ -277,6 +281,8 @@ std::unordered_set<uint32_t> prove_fragment_lane_selections(const FragmentLaneGr
                 !view.assume(outer.predicate, true))
                 return true;   // no lane reaches this block
         if (!view.assume(varying_part(graph, view, vote.predicate), false)) return true;
+        // From here some lane may move to the FALSE side, where it would run a new read.
+        if (region.reads && !region.when_false.empty()) return false;
         // The FALSE side gains lanes, so each branch in it needs a defined condition there, and what
         // it publishes must not depend on an undefined value. For a one-arm skip that side is the
         // header's own edge. The TRUE side only loses lanes.

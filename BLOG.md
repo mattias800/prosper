@@ -21,6 +21,17 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-22
 
+### Evergate's hero gets their hair back on NVIDIA
+
+The hero's flame hair is drawn again in the first level; before, they were a bald white ball ([#5580](https://github.com/mattias800/prosper/issues/5580)).
+
+<p align="center"><img src="assets/screenshots/PPSA01885-evergate/2026-12-22-hero-hair-nvidia-after-i5580.webp" alt="After: Evergate's hero with white flame hair on a snowy ledge between glowing plants; Windows prosper-app, RTX 4090, scripted route, 120 s"></p>
+<p align="center"><img src="assets/screenshots/PPSA01885-evergate/2026-12-22-tutorial-jump-nvidia-i5580.webp" alt="After: the hero in mid-jump above the first ledge, with a pink glow on the ground below; Windows prosper-app, RTX 4090, same route, 136 s"></p>
+
+The first scene before the fix:
+
+<p align="center"><img src="assets/screenshots/PPSA01885-evergate/2026-12-22-hero-hair-nvidia-before-i5580.webp" alt="Before: the same ledge, the hero has a smooth round head without hair; Windows prosper-app, RTX 4090, same route, 120 s"></p>
+
 ### Evergate's portals light up on NVIDIA
 
 Each gate on the save-slot screen now shows the glowing portal inside it; before, the gates were empty ([#5580](https://github.com/mattias800/prosper/issues/5580)).

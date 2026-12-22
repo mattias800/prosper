@@ -126,6 +126,31 @@ TEST(FragmentLaneSelection, AnInstructionThatMayNotBecomePerLaneIsRefused) {
     }
 }
 
+TEST(FragmentLaneSelection, ReadsNeedAOneArmSkip) {
+    // ADR 0039: a lane that moves to the FALSE side may not run a read there, and a two-sided
+    // selection is refused whichever arm holds it.
+    for (uint32_t block : {kTrue, kFalse}) {
+        auto graph = two_arms();
+        graph.blocks[block].reads = true;
+        EXPECT_FALSE(admitted(graph)) << block;
+    }
+    auto graph = two_arms();
+    graph.blocks[kHeader].reads = graph.blocks[kMerge].reads = true;   // outside the region
+    EXPECT_TRUE(admitted(graph));
+    make_one_arm(graph, kState);
+    graph.blocks[kTrue].reads = true;
+    EXPECT_TRUE(admitted(graph));
+    // The proof of the merged value does not change.
+    graph.values[kResult].operands[1] = kOther;
+    EXPECT_FALSE(admitted(graph));
+    // Skipping on TRUE puts the read on the side that gains lanes.
+    graph.values[kResult].operands[1] = kState;
+    graph.blocks[kHeader].successors = {kMerge, kTrue};
+    EXPECT_FALSE(admitted(graph));
+    graph.blocks[kTrue].reads = false;
+    EXPECT_TRUE(admitted(graph));
+}
+
 TEST(FragmentLaneSelection, LoopsOtherReadersAndSideEntriesAreRefused) {
     auto graph = two_arms();
     graph.has_loop = true;
@@ -252,6 +277,10 @@ TEST(FragmentLaneSelection, ANestedVoteMayRelyOnItsCertifiedOuterVote) {
     graph.blocks[kEnd] = {{kFinal}, {kFinal}, {}, 0, 0, false};
     graph.votes = {{kVote, kPredicate, kHeader, true}, {kOuterVote, kMask, kOuter, true}};
     EXPECT_EQ(prove_fragment_lane_selections(graph).size(), 2u);
+    // No lane changes sides in the inner selection, so both of its arms may read.
+    auto reading = graph;
+    reading.blocks[kTrue].reads = reading.blocks[kFalse].reads = true;
+    EXPECT_EQ(prove_fragment_lane_selections(reading).size(), 2u);
     // On the outer FALSE side the mask is off, so nothing vouches for the inner selection.
     auto inverted = graph;
     inverted.blocks[kOuter].successors = {kEnd, kHeader};
@@ -269,6 +298,14 @@ TEST(FragmentLaneSelection, ANestedVoteMayRelyOnItsCertifiedOuterVote) {
     const auto proved = prove_fragment_lane_selections(unrelated);
     EXPECT_TRUE(proved.contains(kOuterVote));
     EXPECT_FALSE(proved.contains(kVote));
+    // The unrelated outer skip may still read, but not the inner selection that lanes can move in.
+    unrelated.values[kKeptTrue] = word(kSelect, {kMask, kNewTrue, kState}, kTrue);
+    unrelated.values[kKeptFalse] = word(kSelect, {kMask, kNewFalse, kState}, kFalse);
+    EXPECT_EQ(prove_fragment_lane_selections(unrelated).size(), 2u);
+    unrelated.blocks[kFalse].reads = true;
+    const auto with_read = prove_fragment_lane_selections(unrelated);
+    EXPECT_TRUE(with_read.contains(kOuterVote));
+    EXPECT_FALSE(with_read.contains(kVote));
 }
 
 TEST(FragmentLaneSelection, ModulesReachTheProofWithTheRightFacts) {
@@ -278,7 +315,7 @@ TEST(FragmentLaneSelection, ModulesReachTheProofWithTheRightFacts) {
         EXPECT_EQ(lowered.refusal,
                   fixture.admitted ? FragmentVoteRefusal::None : FragmentVoteRefusal::UnprovedVote)
             << fixture.name;
-        EXPECT_EQ(lowered.lane_votes, fixture.admitted ? 1u : 0u) << fixture.name;
+        EXPECT_EQ(lowered.lane_votes, fixture.admitted ? fixture.votes : 0u) << fixture.name;
     }
     // Without buffer-read authority the setting is not uniform.
     EXPECT_EQ(lower_fragment_votes(lanes::make_module(lanes::Shape::TwoArms)).refusal,
