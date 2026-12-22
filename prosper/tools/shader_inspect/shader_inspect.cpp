@@ -1,6 +1,7 @@
 // shader_inspect - print the decoded RDNA2 stream and resolved control-flow targets from a raw dump.
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
 #include "gpu/diagnostics/refused_graphics_inputs.hpp"
+#include "gpu/recompiler/rdna2_vector_word_trace.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_identity.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 #include "gpu/execute/skippable_instruction.hpp"
@@ -247,7 +248,7 @@ std::string printable(std::string text) {
 // thing the sidecar fixed, and one between the first two as a replay gap to investigate.
 int replay_recorded_inputs(const std::string& code_path, const std::string& inputs_path,
                            const std::vector<uint32_t>& words, const std::string& spirv_out,
-                           bool assume_front_face) {
+                           bool assume_front_face, bool assume_one_sample) {
     RefusedShaderInputs inputs;
     try {
         inputs = read_refused_shader_inputs(inputs_path);
@@ -258,6 +259,8 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
     if (assume_front_face &&
         assume_front_face_encoding(inputs, FragmentFrontFaceEncoding::SignedFloat))
         std::printf("inputs-assumed front_face=signed-float\n");
+    if (assume_one_sample && assume_single_sample(inputs))
+        std::printf("inputs-assumed samples=1\n");
     std::string sets = "unrecorded";
     {
         std::filesystem::path counter = inputs_path;
@@ -313,14 +316,17 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
         const auto& invocation = inputs.graphics->invocation;
         const auto& system = invocation.system_inputs;
         const bool geometry = invocation.interpolation.requires_geometry;
+        std::vector<Rdna2Inst> program;
+        rdna2_walk(invocation.code.data(), invocation.code.size(), program);
         std::printf(
             "inputs-launch stage=%s ps_input_ena=0x%x ps_input_addr=0x%x "
-            "interpolation_geometry=%d front_face=%s vgprs=%s\n",
+            "interpolation_geometry=%d front_face=%s samples=%s vgprs=%s\n",
             inputs.stage.c_str(), system.ena, system.addr, geometry ? 1 : 0,
             system.front_face_encoding == FragmentFrontFaceEncoding::SignedFloat ? "signed-float"
             : system.front_face_encoding == FragmentFrontFaceEncoding::AllBits   ? "all-bits"
                                                                                  : "unavailable",
-            launch_vgprs(pixel_launch_vgprs(system, geometry), true).c_str());
+            system.single_sample ? "1" : "unproved",
+            launch_vgprs(pixel_launch_vgprs(system, geometry, &program), true).c_str());
     } else if (!inputs.graphics && inputs.stage == "cs") {
         std::printf(
             "inputs-launch stage=cs tidig_comp_cnt=%u vgprs=%s\n", inputs.compute.tidig_comp_cnt,
@@ -337,6 +343,8 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
                 printable(inputs.live_reject).c_str());
     const RefusedShaderReplay replay = replay_refused_shader_inputs(words, inputs, true);
     const RefusedShaderReplay fallback = replay_refused_shader_inputs(words, inputs, false);
+    if (replay.choices_diverged && replay.incomplete.empty())
+        std::printf("inputs-assumed settings=recorded-by-name\n");
     line("inputs-replay", replay);
     // Recordings made before #5077/#5090 stop at the first s_endpgm. A discard that branches past
     // it then reaches words nobody kept, and such a refusal says nothing about the live program.
@@ -486,9 +494,10 @@ int main(int argc, char** argv) {
     bool cfg_placement = false;
     bool cfg_dispatch_blocks = false;
     bool cfg_exec_values = false;
+    bool trace_words = false;
     bool cfg_services = false;
     std::string inputs_path;
-    bool assume_front_face = false;
+    bool assume_front_face = false, assume_one_sample = false;
     std::string spirv_out;
     bool bad_usage = false;
     for (int i = 1; i < argc && !bad_usage; ++i) {
@@ -516,6 +525,8 @@ int main(int argc, char** argv) {
             cfg_dispatch_blocks = true;
         } else if (arg == "--cfg-exec-values") {
             cfg_exec_values = true;
+        } else if (arg == "--trace-words") {
+            trace_words = true;
         } else if (arg == "--cfg-services") {
             cfg_services = true;
         } else if (arg == "--inputs") {
@@ -525,6 +536,8 @@ int main(int argc, char** argv) {
                 inputs_path = argv[++i];
         } else if (arg == "--assume-front-face") {
             assume_front_face = true;
+        } else if (arg == "--assume-single-sample") {
+            assume_one_sample = true;
         } else if (arg == "--spirv-out") {
             if (i + 1 >= argc)
                 bad_usage = true;
@@ -548,13 +561,14 @@ int main(int argc, char** argv) {
         (!inputs_path.empty() &&
          ((!stage.empty() && stage != "compute") || mimg_sites || skippable_mimg || wave_reasons ||
           raw_wide_proof || synthetic_table)) ||
-        (assume_front_face && inputs_path.empty()) ||
+        ((assume_front_face || assume_one_sample) && inputs_path.empty()) ||
         (cfg_regions && (stage.empty() || mimg_sites || skippable_mimg || wave_reasons ||
                          raw_wide_proof || synthetic_table || !inputs_path.empty())) ||
         (cfg_placement && ((stage.empty() && inputs_path.empty()) || mimg_sites || skippable_mimg ||
                            wave_reasons || raw_wide_proof || cfg_regions)) ||
         (cfg_dispatch_blocks && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_exec_values && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
+        (trace_words && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_services && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (!stage.empty() && stage != "vertex" && stage != "fragment" && stage != "compute")) {
         std::fprintf(stderr, "usage: %s <raw-rdna2.bin> [--stage vertex|fragment|compute]\n", argv[0]);
@@ -564,7 +578,7 @@ int main(int argc, char** argv) {
                      argv[0]);
         std::fprintf(stderr,
                      "       %s <stage_*.bin> --inputs <stage_*.inputs> [--spirv-out FILE] "
-                     "[--assume-front-face]\n",
+                     "[--assume-front-face] [--assume-single-sample]\n",
                      argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --mimg-sites\n", argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --skippable-mimg\n", argv[0]);
@@ -579,6 +593,7 @@ int main(int argc, char** argv) {
                      argv[0]);
         std::fprintf(stderr,
                      "       add --cfg-dispatch-blocks to a --stage or --inputs recompile\n");
+        std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-exec-values to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-services to a --stage or --inputs recompile\n");
         std::fprintf(
@@ -644,6 +659,13 @@ int main(int argc, char** argv) {
             "--cfg-services adds an observation-only step-11 census of typed service nodes\n"
             "at CFG block ends against the dispatcher's separate service-tail selections.\n"
             "It reports pc/kind/group/order differences, partial regions and per-kind counts.\n"
+            "--trace-words prints a `word pc=` line on stderr for each VGPR an instruction "
+            "writes:\n"
+            "the state of its sources, of the word it replaced and of the result. A state is\n"
+            "defined, loop (a loop proof must hold), or missing/arbitrary with the EXEC value\n"
+            "outside which it is so. Read it backwards from a hard-placeholder-read refusal to\n"
+            "the write that first lost the value. Each recompile attempt prints its own lines.\n"
+            "\n"
             "--cfg-exec-values adds, after a --stage or --inputs recompile, the step-7a census:\n"
             "each exec_within answer and complement read compared with the static EXEC\n"
             "relations (equal, static-stronger, static-weaker, unmapped, cross-context), one\n"
@@ -664,6 +686,9 @@ int main(int argc, char** argv) {
             "A pixel record from before #5072 that enables FRONT_FACE lost its encoding and "
             "replays\n"
             "as incomplete. --assume-front-face replays it as signed-float and says so.\n"
+            "--assume-single-sample likewise replays a record that loads ANCILLARY but does not "
+            "say\n"
+            "how many samples the draw had (#5518) as having one.\n"
             "\n"
             "Exit: 0 ok, 1 genuine defect, 2 usage/IO error, 3 undetermined (no resource "
             "table), 4 synthetic-table compile passed, 5 synthetic-table compile refused,\n"
@@ -702,10 +727,12 @@ int main(int argc, char** argv) {
     if (cfg_dispatch_blocks) dispatch_blocks_report.emplace();
     std::optional<ExecValuesReport> exec_values_report;
     if (cfg_exec_values) exec_values_report.emplace();
+    if (trace_words) prosper::gpu::set_vector_word_trace(stderr);
     std::optional<prosper::tools::CfgServicesReport> services_report;
     if (cfg_services) services_report.emplace();
     if (!inputs_path.empty())
-        return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face);
+        return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
+                                      assume_one_sample);
     std::vector<Rdna2Inst> instructions;
     const size_t consumed = rdna2_walk(words.data(), words.size(), instructions);
     if (cfg_regions) return print_cfg_regions(instructions, stage, words);

@@ -18,6 +18,7 @@
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 #include "gpu/recompiler/rdna2_relative_bank_source.hpp"
 
+#include "gpu/recompiler/rdna2_vector_word_trace.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -97,6 +98,32 @@ bool memory_read_completes_active_word(const Rdna2Inst& in) {
     }
 }
 
+// True for a QUAD_PERM form that writes every active lane's whole word from defined values. SRC0
+// comes from a lane of the same quad, and BOUND_CTRL supplies zero when that lane is switched off,
+// so SRC0 must be defined in every lane. The other sources are the lane's own words.
+// CONFIDENCE: HIGH that the result is made of defined values -- ISA 70648 DPP16 (DPP_CTRL 0..0xff,
+// BC=1). This says nothing about its number: the fragment lowering (dpp_quad) estimates the other
+// lane from derivatives and gives a switched-off lane's value where hardware gives zero. GTA V takes
+// its texture gradients this way under a narrowed EXEC.
+bool quad_perm_completes_active_word(const RegState& rs, const Rdna2Inst& in) {
+    if (!in.has_dpp || in.has_sdwa || in.dpp_ctrl > 0xffu || !in.dpp_bound_ctrl ||
+        (in.fmt != Rdna2Format::VOP1 && in.fmt != Rdna2Format::VOP2) ||
+        in.src[0].kind != OperandKind::VGPR ||
+        rdna2_valu_lane_mapped(in.fmt, in.opcode) != Rdna2Answer::Yes ||
+        vector_write_depends_on_old_word(in, /*full_exec=*/true))
+        return false;
+    for (uint32_t word = 0; word < vector_provenance_source_span(in, 0); ++word) {
+        const int reg = in.src[0].value + static_cast<int>(word);
+        const auto value = rs.vreg.find(reg);
+        const auto mark = rs.vreg_source_marks.find(reg);
+        if (value == rs.vreg.end() || !value->second || rs.vgpr_lane_slots.contains(reg) ||
+            rs.vgpr_lane_mask_slots.contains(reg) ||
+            (mark != rs.vreg_source_marks.end() && mark->second.placeholder))
+            return false;
+    }
+    return true;
+}
+
 }   // namespace
 
 namespace {
@@ -164,8 +191,10 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
     const uint32_t common_owner = into.outside_exec;
     into.current_roots.reset();
     const bool arbitrary = meet_arbitrary(into, other);
-    const bool hard_scoped =
-        (into.hard && into.scoped_complete_word) || (other.hard && other.scoped_complete_word);
+    // One side with its own proof inside the owner is enough to keep the two obligations apart. A
+    // soft side counts too: its global roots are owed by the lanes outside, which a read under a
+    // wider EXEC still reaches while the meet is arbitrary.
+    const bool either_scoped = into.scoped_complete_word || other.scoped_complete_word;
     const uint32_t into_side = into.hard || into.scoped_complete_word ? into.outside_exec : 0u;
     const uint32_t other_side = other.hard || other.scoped_complete_word ? other.outside_exec : 0u;
     auto scoped = into.scoped_complete_word ? into.scoped_blanket_roots : into.blanket_roots;
@@ -225,9 +254,9 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
     // A complete writer can owe different roots inside and outside its owner. Retain both:
     // a later active read needs only the former, while an outside arbitrary read still owes
     // the old generation's global roots. Ordinary hard marks retain their existing domain.
-    into.scoped_complete_word = into.outside_exec != 0 && (!into.hard || hard_scoped);
+    into.scoped_complete_word = into.outside_exec != 0 && (!into.hard || either_scoped);
     if (into.outside_exec) {
-        if (into.hard && !hard_scoped)
+        if (into.hard && !either_scoped)
             into.blanket_roots = std::move(scoped);
         else if (into.scoped_complete_word)
             into.scoped_blanket_roots = std::move(scoped);
@@ -687,6 +716,9 @@ void record_native_interpolation_publication(const SpirvCompute& b, RegState& rs
 }
 
 void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSourceMarks& source) {
+    const VectorWordTrace trace(rs, in);
+    // Asked first: the destination may be SRC0 itself.
+    const bool quad_perm = quad_perm_completes_active_word(rs, in);
     const auto current_roots = snapshot_current_word_roots(rs, in, source, source_roots_in_exec);
     note_placeholder_image_addresses(rs, in);
     const auto interpolation = std::exchange(rs.native_interpolation_publication, {});
@@ -707,8 +739,8 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSou
     const bool preserve = vector_write_depends_on_old_word(in, full_exec);
     // CONFIDENCE: HIGH -- these reads are complete in their active lanes exactly as a buffer
     // load is; only this transfer function uses that fact (CFG DATA facts keep their own).
-    const bool complete = published_interpolation || native_image || complete_full_word_write(in) ||
-                          memory_read_completes_active_word(in);
+    const bool complete = published_interpolation || native_image || quad_perm ||
+                          complete_full_word_write(in) || memory_read_completes_active_word(in);
     const int end = relative ? rs.max_vgpr + 1 : in.dst.value + static_cast<int>(width);
     for (int reg = in.dst.value; reg < end; ++reg) {
         const auto old = vector_word(rs, reg);
@@ -717,6 +749,19 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSou
         // CONFIDENCE: HIGH -- RDNA2 70648's ordinary VALU writes retain inactive lanes; WRITELANE
         // replaces one selected lane regardless of EXEC. Partial/relative writes retain old bits.
         if (preserve) union_marks(result, old, &rs);
+        // A full-EXEC image read keeps no old lane, so its address words are the whole question; the
+        // source marks above do not see them.
+        if (!preserve && in.fmt == Rdna2Format::MIMG && rs.mimg_sources.pc == in.pc &&
+            rs.mimg_sources.enabled) {
+            if (!rs.mimg_sources.defined) {
+                result.placeholder = result.hard = result.arbitrary = true;
+                result.outside_exec = 0;
+            } else if (!rs.mimg_sources.roots.empty()) {
+                result.placeholder = true;
+                result.blanket_roots.insert(rs.mimg_sources.roots.begin(),
+                                            rs.mimg_sources.roots.end());
+            }
+        }
         // CONFIDENCE: MED -- #5185: each written lane is a deterministic function of the lanes the
         // instruction reads -- its own lane for a lane-wise form, others for DPP, permlane or
         // WRITELANE -- and a kept lane is the old word's. The source meet and the old-word meet
@@ -755,9 +800,10 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSou
                                   rs.mimg_sources.defined));
             result.outside_exec = defined_inside ? rs.exec : 0u;
             result.scoped_complete_word =
-                defined_inside && ((lane_mapped_vector_write(in) && !memory_result(in)) ||
-                                   (in.fmt == Rdna2Format::MUBUF &&
-                                    (arbitrary_read_form(in) || current_roots.atomic_result)));
+                defined_inside &&
+                ((lane_mapped_vector_write(in) && !memory_result(in)) || quad_perm ||
+                 (in.fmt == Rdna2Format::MUBUF &&
+                  (arbitrary_read_form(in) || current_roots.atomic_result)));
             if (result.scoped_complete_word) {
                 result.scoped_blanket_roots = source_roots_in_exec(rs, source, rs.exec);
                 // A GLC return's predicated fallback still reads its old VDATA.
@@ -769,7 +815,8 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSou
                 // A narrower write leaves genuine old lanes in the rest of the prior owner. Keep
                 // that wider domain and its carried obligation; an equal-owner complete write
                 // replaces the whole required domain and depends only on its current sources.
-                const bool keep_wider = old.hard && old.outside_exec != 0 &&
+                const bool old_owner = old.hard || old.scoped_complete_word;
+                const bool keep_wider = old_owner && old.outside_exec != 0 &&
                                         old.outside_exec != rs.exec &&
                                         exec_within(rs, rs.exec, old.outside_exec);
                 result.blanket_roots = source_roots_in_exec(rs, source, rs.exec);
@@ -785,7 +832,7 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSou
                 // completes the rest of whole, so the result misses lanes only outside whole.
                 const auto partition = exec_partition(rs, rs.exec);
                 const bool completes_partition =
-                    !keep_wider && old.hard && old.outside_exec != 0 && partition.has_value() &&
+                    !keep_wider && old_owner && old.outside_exec != 0 && partition.has_value() &&
                     exec_within(rs, partition->second, old.outside_exec);
                 if (keep_wider || completes_partition) {
                     result.outside_exec = keep_wider ? old.outside_exec : partition->first;
@@ -807,30 +854,49 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSou
                 arbitrary = old.placeholder && old.hard && old.arbitrary;
                 // CONFIDENCE: MED -- a soft old word adds no hard lane either: outside EXEC its
                 // lanes are defined once its roots hold, which the result now owes (#5193).
-                if (old.placeholder && !old.hard && !old.blanket_roots.empty()) {
+                const bool old_soft = old.placeholder && !old.hard && !old.blanket_roots.empty();
+                if (old_soft) {
                     arbitrary = true;
                     result.blanket_roots.insert(old.blanket_roots.begin(), old.blanket_roots.end());
                 }
-                // CONFIDENCE: HIGH -- a defined old word leaves no missing lane outside EXEC,
-                // and inside it the sources are defined with no loop obligation: the result
-                // misses no lane at all. Narrowing the owner to EXEC here lost exactly that
-                // (#5174: Kena ps 0x5009050000 pc58, a hard source confined to the saved mask
-                // written under its second arm over a complete image result).
-                if (!old.placeholder && result.blanket_roots.empty()) {
-                    result.placeholder = result.hard = false;
-                    result.outside_exec = 0;
+                // CONFIDENCE: HIGH -- a defined or soft old word leaves no missing lane outside
+                // EXEC, and inside it the sources are defined: the result misses no lane at all.
+                // It owes the loop obligations of both, and is defined outright when there are
+                // none. Narrowing the owner to EXEC here lost exactly that at the join that ends
+                // this EXEC (#5174: Kena ps 0x5009050000 pc58, a hard source confined to the saved
+                // mask written under its second arm over a complete image result; GTA V's parallax
+                // loop). A source's "arbitrary outside its owner" root is about lanes this write does
+                // not read, as in fresh_mask_sources_defined; one the old word owes is not, and
+                // keeps the weaker form.
+                if ((old_soft || !old.placeholder) &&
+                    std::none_of(old.blanket_roots.begin(), old.blanket_roots.end(),
+                                 arbitrary_outside_root)) {
+                    std::erase_if(result.blanket_roots, arbitrary_outside_root);
+                    arbitrary = result.hard = false;
+                    result.placeholder = !result.blanket_roots.empty();
+                    // A soft result keeps this EXEC's own proof beside the loop's: a reader inside
+                    // it owes only the sources, and it still stands if the loop's proof fails.
+                    if (!result.placeholder || !result.scoped_complete_word)
+                        result.outside_exec = 0;
                 }
             }
-        } else if (narrowed_write && !relative && lane_wise_vector_op(in) && !old.placeholder &&
-                   vector_word_defined_in_exec(rs, source, rs.exec) &&
-                   source_roots_in_exec(rs, source, rs.exec).empty()) {
+        } else if (narrowed_write && !relative && lane_wise_vector_op(in) &&
+                   (!old.placeholder || (!old.hard && !old.blanket_roots.empty())) &&
+                   std::none_of(old.blanket_roots.begin(), old.blanket_roots.end(),
+                                arbitrary_outside_root) &&
+                   vector_word_defined_in_exec(rs, source, rs.exec)) {
             // CONFIDENCE: HIGH -- the same proof for an accumulating or partial lane-wise write:
-            // inside EXEC each lane combines its defined sources with its own defined old word,
-            // outside EXEC the defined old word survives. Kena ps 0x5006bd0000 pc365 (a v_mac
-            // under the cmpx owner over a word written clean before it) lost this.
-            result.placeholder = result.hard = false;
-            result.outside_exec = 0;
-            result.blanket_roots.clear();
+            // inside EXEC each lane combines its defined sources with its own old word, outside
+            // EXEC the old word survives, and the old word is defined or soft in every lane. Kena
+            // ps 0x5006bd0000 pc365 (a v_mac under the cmpx owner over a word written clean before
+            // it) lost this, and GTA V's v_fmac over a word its parallax loop leaves soft.
+            result.blanket_roots = source_roots_in_exec(rs, source, rs.exec);
+            std::erase_if(result.blanket_roots, arbitrary_outside_root);
+            result.blanket_roots.insert(old.blanket_roots.begin(), old.blanket_roots.end());
+            arbitrary = result.hard = false;
+            result.placeholder = !result.blanket_roots.empty();
+            // As above: the meet's own proof inside a shared EXEC stands beside the loop's.
+            if (!result.placeholder || !result.scoped_complete_word) result.outside_exec = 0;
         }
         // An unconfined hard result keeps the obligations its defined lanes owe a loop proof only
         // while it is arbitrary (as in union_marks); otherwise it is hard with nothing to owe.

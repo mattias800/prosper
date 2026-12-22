@@ -213,6 +213,10 @@ constexpr Row kMimg[] = {
     {F::MIMG, 0x60, image("image_get_lod", MA::Load, AD::Image, MD::ImageDmask, kImageSampler)},
     {F::MIMG, 0x61, image("image_gather4h", MA::Load, AD::Image, MD::ImageGather, kImageSampler)},
     {F::MIMG, 0x80, image("image_msaa_load", MA::Load, AD::ImageMsaa, MD::ImageDmask, 0)},
+    // CONFIDENCE: MED -- unassigned in 70648 and llvm-mc. Opcode bit 7 turns each derivative sample
+    // into its _G16 form (0x22 -> 0xa2), so on a sample without derivatives it changes nothing.
+    // GTA V samples ordinary textures with it, and lowering it as 0x20 renders them (#1140).
+    {F::MIMG, 0xa0, image("image_sample_a0", MA::Load, AD::Image, MD::ImageDmask, kImageSampler)},
     {F::MIMG, 0xa2,
      image("image_sample_d_g16", MA::Load, AD::Image, MD::ImageDmask,
            kImageSampler | kImageDerivatives | kImageG16)},

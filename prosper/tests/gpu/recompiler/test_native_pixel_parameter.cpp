@@ -137,11 +137,20 @@ TEST(NativePixelParameter, EntryLifetimeRequiresAnUnconditionalCompleteOverwrite
 }
 
 TEST(NativePixelParameter, M0WritesLdsAndRelativeUsesAreOutsideTheClosedService) {
-    for (const uint32_t instruction : {0xbefc0380u, 0x7e12027cu, 0x7e1202feu}) {
+    for (const uint32_t instruction : {0x7e12027cu, 0x7e1202feu}) {
         auto code = fixture::program();
         code.insert(code.begin() + 3, instruction);
         EXPECT_FALSE(plan(code)) << std::hex << instruction;
     }
+    // M0 = 0 leaves the interpolation without the parameter word; after it, M0 is free to reuse.
+    auto code = fixture::program();
+    code.insert(code.begin() + 2, 0xbefc0380u);
+    EXPECT_FALSE(plan(code));
+    code = fixture::program();
+    code.insert(code.begin() + 3, 0xbefc0380u);
+    EXPECT_TRUE(plan(code));
+    code.insert(code.begin() + 4, 0x7e12027cu);   // v9 = M0, now that number
+    EXPECT_TRUE(plan(code));
     auto original = decode(fixture::program());
     ASSERT_TRUE(native_parameter_base_plan(fixture::mapping().parameter_launch, original));
     auto ds = original;
@@ -239,7 +248,38 @@ TEST(NativePixelParameter, EntryReentryAndUninventoriedControlNeverAcquireAuthor
     code.insert(code.end() - 1, 0xbf820010u);   // branch outside the original decoded prefix
     EXPECT_FALSE(plan(code));
     code = fixture::program();
-    code.insert(code.begin(), 0xbf820000u);   // even a fallthrough branch ends entry dominance
+    code.insert(code.begin(), 0xbf820000u);   // a branch to the next instruction adds no path
+    EXPECT_TRUE(plan(code));
+}
+
+TEST(NativePixelParameter, EveryPathMustAgreeOnWhatM0AndTheEntryWordHold) {
+    constexpr uint32_t kSkipOne = 0xbf840001u;   // s_cbranch_scc0 +1
+    // One path interpolates with M0 = 0.
+    auto code = fixture::program();
+    code.insert(code.begin() + 2, {kSkipOne, 0xbefc0380u});
+    EXPECT_FALSE(plan(code));
+    // One path never loads M0.
+    code = fixture::program();
+    code.insert(code.begin(), kSkipOne);
+    EXPECT_FALSE(plan(code));
+    // One path has already replaced the entry word that M0 is then loaded from.
+    code = fixture::program();
+    code.insert(code.begin(), {kSkipOne, 0xbe9e0380u});
+    EXPECT_FALSE(plan(code));
+    // One path overwrites the entry word before the later numerical read, the other does not.
+    code = fixture::program();
+    code.insert(code.begin() + 1, kSkipOne);
+    EXPECT_FALSE(plan(code));
+}
+
+TEST(NativePixelParameter, M0MayBeReloadedWhileTheEntryWordSurvives) {
+    // Load, interpolate, M0 = 0, reload, interpolate again; only then is the entry word replaced.
+    const auto base = fixture::program();
+    std::vector<uint32_t> code{base[0], base[2], 0xbefc0380u, base[0], base[2], base[1]};
+    code.insert(code.end(), base.begin() + 3, base.end());
+    EXPECT_TRUE(plan(code));
+    EXPECT_FALSE(fixture::compile(code, fixture::mapping()).module.empty());
+    std::swap(code[3], code[5]);   // replaced first: the reload is an ordinary number
     EXPECT_FALSE(plan(code));
 }
 

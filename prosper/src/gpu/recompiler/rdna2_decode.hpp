@@ -27,6 +27,11 @@ enum class Rdna2Format : uint8_t {
     Unknown,
 };
 
+// CONFIDENCE: MED -- IMAGE_SAMPLE (0x20) with the opcode bit that selects 16-bit derivatives, which
+// it does not have. llvm-mc gfx1030 does not name it; GTA V samples its scene textures with it
+// (#1140). It reads memory and never writes it; emit_alu lowers it as 0x20.
+inline constexpr uint32_t kMimgOpcodeSampleA0 = 0xa0;
+
 // GFX10.3 scalar ALU opcodes shared by emission and source-lifetime analysis.
 inline constexpr uint32_t kSop1OpcodeMovB32 = 0x03;
 inline constexpr uint32_t kSop1OpcodeMovB64 = 0x04;
@@ -192,6 +197,8 @@ inline constexpr bool sop2_is_b32_logical(uint32_t opcode) {
 inline constexpr uint32_t kVop1OpcodeFfbhU32 = 0x39;
 inline constexpr uint32_t kVop1OpcodeFfblB32 = 0x3a;
 inline constexpr uint32_t kVop1OpcodeMovreldB32 = 0x42;
+inline constexpr uint32_t kVop1OpcodeMovrelsB32 = 0x43;
+inline constexpr uint32_t kVop3OpcodeReadlaneB32 = 0x360;
 inline constexpr uint32_t kVop2OpcodeAndB32 = 0x1b;
 inline constexpr uint32_t kVopcOpcodeCmpxEqU32 = 0xd2;
 

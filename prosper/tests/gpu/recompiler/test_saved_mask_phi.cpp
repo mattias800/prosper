@@ -242,3 +242,20 @@ TEST(SavedMaskPhi, ExistingAncestryIsRetained) {
     record_saved_mask_phi_subset(f.b, rs, in);
     EXPECT_EQ(rs.exec_subset_of.at(f.phi), prior);
 }
+TEST(SavedMaskPhi, ANativeFragmentMaskPhiKeepsItsCohortWithoutASubgroupContract) {
+    PhiFixture f;
+    f.b.is_compute = false;
+    f.b.is_fragment = true;
+    f.b.native_subgroup_size = 0;
+    const auto in = f.move();
+    auto rs = f.state();
+    record_saved_mask_phi_subset(f.b, rs, in);
+    ASSERT_TRUE(rs.exec_subset_of.contains(f.phi));
+    EXPECT_EQ(rs.exec_subset_of.at(f.phi), f.cohort);
+    // A vertex stage has neither contract.
+    f.b.is_fragment = false;
+    f.b.is_vertex = true;
+    auto vertex = f.state();
+    record_saved_mask_phi_subset(f.b, vertex, in);
+    EXPECT_TRUE(vertex.exec_subset_of.empty());
+}

@@ -82,6 +82,26 @@ project owner on a routed `reach-performance-story.pad` run with the bank interi
 Historical design note for the descriptor work: `docs/gpu/FLAT_LOAD_DESIGN.md`. Do not start from it; the
 descriptor-array lift it describes is complete.
 
+## Signs, counters and floors were black: five lighting shaders (2026-12-22, #5518)
+
+With the characters back, five fragment programs were still refused, and everything they draw was
+missing its surface: the bank lobby's signs, counter, wood panels, radiator and most of its floor were
+solid black. All five were real shaders prosper could not prove safe. The causes were: the sample
+number in the ANCILLARY launch word, M0 reloaded from the parameter word after a register-index loop,
+image opcode `0xa0`, texture gradients taken with DPP `quad_perm`, and values accumulated over a word
+a loop carries.
+
+| 420 s on `reach-performance-story.pad`, Linux/RADV, `prosper-app` | main `1b62ee099` | after |
+| --- | --- | --- |
+| Draws lost to refused shaders | 5,336 | 39 (one vertex program, #4580) |
+| Refused fragment programs | 5 | 0 |
+| Skipped compute dispatches | 5,283 | 4,686 |
+| Presented fps in the bank scene | ~5.6-5.8 | ~5.6-5.8 |
+
+One run each. The skipped dispatches are the next step: three programs read a renderer-owned target
+that has no readable snapshot, and `cs_4042f49a00` uses `image_load_mip`. The top left of the lobby is
+still very dark, which they may explain; that is not established.
+
 ## Characters were invisible: one 3D texture with mip levels (2026-12-22, #5561)
 
 Every person in the bank scene was missing, and their weapons floated. Six fragment programs, the
@@ -100,8 +120,7 @@ large changed.
 Screenshots from September show the characters. #5011 (2026-10-12) started refusing this kind of
 view; until then it was drawn with the wrong texels. That fits, but no build from between was run.
 
-The five programs that remain are refused over uninitialised lane masks (ADR 0038), which is a
-different cause.
+The five programs that remained were a different cause; see the section above.
 
 ## Compute-publication regression restored (2026-09-19, #3731)
 

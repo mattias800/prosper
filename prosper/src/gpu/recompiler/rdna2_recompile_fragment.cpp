@@ -10,6 +10,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
+#include "gpu/recompiler/rdna2_launch_word_use.hpp"
 #include "gpu/recompiler/rdna2_native_parameter_base.hpp"
 #include "gpu/recompiler/rdna2_fragment_terminal_tail.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
@@ -579,7 +580,7 @@ std::vector<uint32_t> recompile_fragment_impl(
     std::vector<LaunchVgpr> launch_inventory;
     if (system_inputs)
         launch_inventory =
-            pixel_launch_vgprs(*system_inputs, derived_interpolation.requires_geometry);
+            pixel_launch_vgprs(*system_inputs, derived_interpolation.requires_geometry, &ins);
     if (system_inputs) {
         // Retain supplied and partial launch bindings (rdna2_launch_vgprs). Reserved,
         // and loaded-but-unsupplied, words stay absent so seeding marks them placeholders. Vulkan
@@ -605,6 +606,9 @@ std::vector<uint32_t> recompile_fragment_impl(
                 value = b.fragment_front_face_word(system_inputs->front_face_encoding);
             } else if (launch.field == 13) {
                 value = b.fragment_ancillary_layer_bits();
+                announce_unbound_ancillary_bits(diagnostic.program_address,
+                                                launch_word_bits_read(ins, launch.vgpr, 64) &
+                                                    ~ancillary_bound_bits(*system_inputs));
             }
             if (value) rs.vreg[static_cast<int>(launch.vgpr)] = value;
         }

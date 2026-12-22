@@ -52,6 +52,7 @@ struct FragmentCompileCase {
     bool front_face_unrecorded = false;
     // Schema 9 appends system_inputs.parameter_launch. Older records keep it unavailable;
     // diagnostic physical-register observations never become a past compiler argument.
+    // Schema 10 appends system_inputs.single_sample; an older record leaves it unproved.
     FragmentInterpolationLayout interpolation{};
     bool wave32 = false;
     FragmentFloatMode float_mode{}; // actual producing key authority; unavailable is never inferred

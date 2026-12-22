@@ -221,8 +221,9 @@ void validate_fragment_compile_case(const FragmentCompileCase& c) {
             "compile-case invalid parameter-launch input");
     require(c.system_inputs.canonical() &&
                 (c.has_system_inputs ||
-                 c.system_inputs.front_face_encoding == FragmentFrontFaceEncoding::Unavailable),
-            "compile-case invalid front-face encoding");
+                 (c.system_inputs.front_face_encoding == FragmentFrontFaceEncoding::Unavailable &&
+                  !c.system_inputs.single_sample)),
+            "compile-case invalid front-face encoding or sample count");
     require(c.float_mode.canonical(), "compile-case noncanonical float mode");
     require(c.float_transport.canonical(), "compile-case noncanonical float transport");
     require(c.float_flags.canonical(), "compile-case noncanonical float flags");

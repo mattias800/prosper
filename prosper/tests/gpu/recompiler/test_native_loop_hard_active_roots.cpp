@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -126,7 +127,8 @@ struct HardActiveWord {
     RegState rs;
     const uint64_t old_root = blanket_root(5, kVectorBlanketBase);
     const uint64_t source_root = blanket_root(5, kVectorBlanketBase + 7);
-    explicit HardActiveWord(bool nested = false) {
+    explicit HardActiveWord(bool nested = false, std::set<uint64_t> old_scoped_roots = {},
+                            bool old_owned = true) {
         b.is_compute = true;
         b.wave_size = b.native_subgroup_size = 64;
         rs.exec = nested ? 8 : 7;
@@ -137,8 +139,10 @@ struct HardActiveWord {
         rs.vreg[0] = 201;
         rs.vreg[8] = 202;
         auto& old = rs.vreg_source_marks[0];
-        old.placeholder = old.scoped_complete_word = true;
-        old.outside_exec = 7;
+        old.placeholder = true;
+        old.scoped_complete_word = old_owned;
+        old.outside_exec = old_owned ? 7 : 0;
+        old.scoped_blanket_roots = std::move(old_scoped_roots);
         old.blanket_roots = {old_root};
         ScalarSourceMarks source;
         source.placeholder = source.hard = true;
@@ -158,7 +162,8 @@ struct HardActiveWord {
 
 TEST(NativeLoopHardActiveRoots, ActiveReadChargesOnlyTheNewSources) {
     HardActiveWord f;
-    EXPECT_TRUE(f.marks().hard);
+    // Outside the owner the old word is defined once its root holds, so no lane is missing.
+    EXPECT_FALSE(f.marks().hard);
     EXPECT_EQ(f.marks().blanket_roots, (std::set<uint64_t>{f.old_root, f.source_root}));
     EXPECT_TRUE(f.marks().scoped_complete_word);
     EXPECT_EQ(f.marks().scoped_blanket_roots, (std::set<uint64_t>{f.source_root}));
@@ -187,14 +192,70 @@ TEST(NativeLoopHardActiveRoots, ARepeatedHardWriteKeepsTheInactiveObligation) {
     EXPECT_TRUE(f.b.loop_blanket_roots_read.contains(f.old_root));
 }
 
-TEST(NativeLoopHardActiveRoots, ANestedWriterCannotAuthenticateTheWiderOwner) {
-    HardActiveWord f(true);
+TEST(NativeLoopHardActiveRoots, ANestedWriterKeepsTheWiderOwnersOwnProof) {
+    // The old word is complete inside 7 on its own (that proof owes `owed`); only lanes outside 7
+    // need the loop's root. A write under 8, inside 7, changes neither fact.
+    const uint64_t owed = blanket_root(5, kVectorBlanketBase + 11);
+    HardActiveWord f(true, {owed});
     EXPECT_TRUE(f.compare());
     EXPECT_FALSE(f.b.loop_blanket_roots_read.contains(f.old_root));
     f.b.loop_blanket_roots_read.clear();
     f.rs.exec = 7;
     EXPECT_TRUE(f.compare());
+    EXPECT_EQ(f.b.loop_blanket_roots_read, (std::set<uint64_t>{f.source_root, owed}));
+    f.b.loop_blanket_roots_read.clear();
+    f.rs.exec = 9;   // no subset proof to 7
+    EXPECT_TRUE(f.compare());
     EXPECT_TRUE(f.b.loop_blanket_roots_read.contains(f.old_root));
+}
+
+TEST(NativeLoopHardActiveRoots, ANestedWriterCannotAuthenticateAnOwnerTheOldWordNeverHad) {
+    HardActiveWord f(true, {}, /*old_owned=*/false);
+    f.rs.exec = 7;
+    EXPECT_TRUE(f.compare());
+    EXPECT_TRUE(f.b.loop_blanket_roots_read.contains(f.old_root));
+}
+
+// A soft word with its own proof inside 7 meets one missing (arbitrarily) outside 7 that has no
+// such proof. The lanes outside 7 still owe the soft word's loop root.
+namespace {
+ScalarSourceMarks arbitrary_outside_seven() {
+    ScalarSourceMarks marks;
+    marks.placeholder = marks.hard = marks.arbitrary = true;
+    marks.outside_exec = 7;
+    return marks;
+}
+}   // namespace
+
+TEST(NativeLoopHardActiveRoots, AWiderReadOfTwoOperandsKeepsTheSoftWordsLoopRoot) {
+    HardActiveWord f;
+    f.rs.vreg[9] = 203;
+    f.rs.vreg_source_marks[9] = arbitrary_outside_seven();
+    for (const uint32_t compare : {0x7d841300u, 0x7d840109u}) {   // v0 == v9, v9 == v0
+        const auto in = rdna2_decode_one(&compare, 1);
+        f.b.loop_blanket_roots_read.clear();
+        f.rs.exec = 9;   // no subset proof to 7
+        EXPECT_TRUE(fresh_mask_sources_defined(f.b, f.rs, in));
+        EXPECT_TRUE(f.b.loop_blanket_roots_read.contains(f.old_root));
+        EXPECT_TRUE(f.b.loop_blanket_roots_read.contains(f.source_root));
+        f.b.loop_blanket_roots_read.clear();
+        f.rs.exec = 7;   // inside it, only the soft word's own sources are read
+        EXPECT_TRUE(fresh_mask_sources_defined(f.b, f.rs, in));
+        EXPECT_EQ(f.b.loop_blanket_roots_read, (std::set<uint64_t>{f.source_root}));
+    }
+}
+
+TEST(NativeLoopHardActiveRoots, AJoinWithAnArbitraryEdgeKeepsTheSoftWordsLoopRoot) {
+    for (const bool soft_first : {true, false}) {
+        HardActiveWord f;
+        VectorWordMarks other;
+        other[0] = arbitrary_outside_seven();
+        if (!soft_first) std::swap(f.marks(), other[0]);
+        join_vector_word_marks(f.rs.vreg_source_marks, other, &f.rs);
+        f.rs.exec = 9;
+        EXPECT_TRUE(f.compare());
+        EXPECT_TRUE(f.b.loop_blanket_roots_read.contains(f.old_root)) << soft_first;
+    }
 }
 
 TEST(NativeLoopHardActiveRoots, AnInvalidInactiveRootRetiresOnlyTheGlobalView) {

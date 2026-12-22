@@ -2438,6 +2438,8 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         system_inputs.parameter_launch = {true, parameter_launch->second};
     system_inputs.retain_front_face_encoding(rs.ps_raster_launch.baryc_cntl_available,
                                              rs.ps_raster_launch.baryc_cntl);
+    system_inputs.retain_sample_count(rs.ps_raster_launch.sc_aa_config_available,
+                                      rs.ps_raster_launch.sc_aa_config);
     const PixelSystemInputMapping* system_input_ptr =
         (system_inputs.ena || system_inputs.addr || system_inputs.parameter_launch.available)
             ? &system_inputs

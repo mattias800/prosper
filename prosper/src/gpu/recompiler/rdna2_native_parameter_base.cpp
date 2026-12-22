@@ -5,12 +5,15 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <set>
+#include <utility>
+#include <vector>
 
 namespace prosper::gpu {
 struct NativeParameterBasePlan {
-    Rdna2Inst load;
+    std::vector<Rdna2Inst> loads;   // the moves of the parameter word into M0, in pc order
     std::vector<Rdna2Inst> original;
 };
 
@@ -120,18 +123,21 @@ bool closed_control(const std::vector<Rdna2Inst>& instructions) {
     return true;
 }
 
+// Store/atomic SDATA is also a source encoded in dst, outside the explicit source array.
+bool stores_scalar_data(const Rdna2Inst& in) {
+    const auto smem = rdna2_instruction_effects(in).smem;
+    return in.fmt == Rdna2Format::SMEM &&
+           (smem == Rdna2ScalarMemory::Store || smem == Rdna2ScalarMemory::Atomic);
+}
+
 bool unsupported_m0_use(const Rdna2Inst& in) {
     if (reads_word(in, 124)) return true;
-    if (in.fmt == Rdna2Format::VINTRP) return in.opcode > 2;
+    if (in.fmt == Rdna2Format::VINTRP) return false;   // its caller asks for the parameter word
     // Keep numerical LDS/GDS and relative addressing outside this service. In particular,
     // untracking M0 must not turn its unknown numerical base into a default ADDTID base.
     if (in.fmt == Rdna2Format::DS || in.mubuf_lds || in.flat_lds) return true;
+    if (stores_scalar_data(in)) return true;
     const auto& effects = rdna2_instruction_effects(in);
-    // Store/atomic SDATA is also a source encoded in dst, outside the explicit source array.
-    // Keep these payloads outside this closed service; consume only legacy effects here.
-    if (in.fmt == Rdna2Format::SMEM &&
-        (effects.smem == Rdna2ScalarMemory::Store || effects.smem == Rdna2ScalarMemory::Atomic))
-        return true;
     if (effects.implicit_reads & kRdna2ImplicitM0) return true;
     // LDS_DIRECT is a dynamic operand spelling, rather than an unconditional VALU effect.
     // Unmodeled Special selectors cannot inherit interpolation-only M0 authority either.
@@ -143,44 +149,115 @@ bool unsupported_m0_use(const Rdna2Inst& in) {
 }
 }   // namespace
 
+namespace {
+// What a register can hold at one point: the launch's parameter word, whose bits nobody here has,
+// an ordinary number, or either, depending on the path.
+enum Holds : uint8_t { kNothing = 0, kParameter = 1, kNumber = 2 };
+struct Lifetimes {
+    uint8_t m0 = kNothing, source = kNothing;   // unions of Holds
+};
+
+// A complete write on every execution. CMOV keeps the old word when SCC is clear, and an encoding
+// not listed here is treated as if it might.
+bool always_writes(const Rdna2Inst& in, int word) {
+    if (!writes_word(in, word)) return false;
+    if (replaces_entry_word(in, word)) return true;
+    switch (in.fmt) {
+        case Rdna2Format::SOP2: return true;
+        case Rdna2Format::SOP1:
+            return in.opcode != kSop1OpcodeCmovB32 && in.opcode != kSop1OpcodeCmovB64;
+        case Rdna2Format::SOPK:
+            return in.opcode == 0;   // s_movk_i32
+        // v_readfirstlane_b32 and v_readlane_b32 ignore EXEC for their scalar result.
+        case Rdna2Format::VOP1: return in.opcode == 0x02;
+        case Rdna2Format::VOP3: return in.opcode == 0x360u || in.opcode == 0x182u;
+        default: return false;
+    }
+}
+
+// The state after `in`, or nothing when it observes the parameter word as a number or
+// interpolates without it.
+std::optional<Lifetimes> after(const Rdna2Inst& in, Lifetimes state, int word) {
+    if (parameter_load(in, word)) {
+        // One path with the parameter word and one with a number would need both lowerings.
+        if (state.source != kParameter && state.source != kNumber) return {};
+        state.m0 = state.source;
+        return state;
+    }
+    if ((state.source & kParameter) && (reads_word(in, word) || stores_scalar_data(in))) return {};
+    if ((state.m0 & kParameter) && unsupported_m0_use(in)) return {};
+    if (in.fmt == Rdna2Format::VINTRP && (in.opcode > 2 || state.m0 != kParameter)) return {};
+    const auto write = [&](uint8_t& holds, int reg) {
+        if (always_writes(in, reg))
+            holds = kNumber;
+        else if (writes_word(in, reg))
+            holds |= kNumber;
+    };
+    write(state.m0, 124);
+    write(state.source, word);
+    return state;
+}
+}   // namespace
+
 std::shared_ptr<const NativeParameterBasePlan>
 native_parameter_base_plan(const PixelParameterLaunch& launch,
                            const std::vector<Rdna2Inst>& instructions) {
     const auto word = pixel_parameter_sgpr(launch);
     if (!word || !closed_control(instructions)) return {};
-    std::optional<Rdna2Inst> load;
-    bool prefix = true, replaced = false, entry_untouched = true, interpolation = false;
-    for (const auto& in : instructions) {
+    for (const auto& in : instructions)
         if (in.fmt == Rdna2Format::Unknown || rdna2_escapes_decoded_effects(in)) return {};
-        const bool supplies_m0 = parameter_load(in, *word);
-        if (supplies_m0) {
-            if (load || !prefix || !entry_untouched) return {};
-            load = in;
-        } else if (writes_word(in, 124) || (!replaced && reads_word(in, static_cast<int>(*word)))) {
-            return {};
-        }
-        if (unsupported_m0_use(in)) return {};
-        if (in.fmt == Rdna2Format::VINTRP) {
-            if (!load) return {};
-            interpolation = true;
-        }
-        if (in.fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(in.opcode)) {
-            const int64_t target = int64_t(in.pc) + in.len_dwords + in.simm16;
-            // A later visit to the entry load could read a reused SGPR lifetime.
-            if (load && target <= load->pc) return {};
-            prefix = false;
-        }
-        if (prefix && replaces_entry_word(in, static_cast<int>(*word))) replaced = true;
-        if (writes_word(in, static_cast<int>(*word))) entry_untouched = false;
-        if (in.is_end) prefix = false;
+    const auto index_of = [&](int64_t pc) {
+        return static_cast<size_t>(
+            std::lower_bound(instructions.begin(), instructions.end(), pc,
+                             [](const auto& in, int64_t at) { return int64_t(in.pc) < at; }) -
+            instructions.begin());
+    };
+    std::vector<Lifetimes> before(instructions.size());
+    // Hardware leaves M0 undefined at entry, so it is not the parameter word until it is loaded.
+    before.front() = {kNumber, kParameter};
+    std::vector<size_t> work{0};
+    while (!work.empty()) {
+        const size_t i = work.back();
+        work.pop_back();
+        const auto& in = instructions[i];
+        const auto out = after(in, before[i], static_cast<int>(*word));
+        if (!out) return {};
+        const auto flow = [&](size_t next) {
+            if (next >= instructions.size()) return;
+            Lifetimes merged = before[next];
+            merged.m0 |= out->m0;
+            merged.source |= out->source;
+            if (merged.m0 == before[next].m0 && merged.source == before[next].source) return;
+            before[next] = merged;
+            work.push_back(next);
+        };
+        if (in.is_end) continue;
+        const bool branch = in.fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(in.opcode);
+        if (branch) flow(index_of(int64_t(in.pc) + in.len_dwords + in.simm16));
+        if (!branch || in.opcode != kSoppOpcodeBranch) flow(i + 1);
     }
-    if (!load || !interpolation) return {};
-    return std::make_shared<const NativeParameterBasePlan>(
-        NativeParameterBasePlan{*load, instructions});
+    // Every state only grew, so the last visit of each instruction judged its final state.
+    NativeParameterBasePlan plan{{}, instructions};
+    bool interpolation = false;
+    for (size_t i = 0; i < instructions.size(); ++i) {
+        const auto& in = instructions[i];
+        if (before[i].m0 == kNothing) {
+            // Unreachable here, yet a region may still emit it.
+            if (parameter_load(in, static_cast<int>(*word)) || in.fmt == Rdna2Format::VINTRP)
+                return {};
+            continue;
+        }
+        if (parameter_load(in, static_cast<int>(*word)) && before[i].source == kParameter)
+            plan.loads.push_back(in);
+        interpolation = interpolation || in.fmt == Rdna2Format::VINTRP;
+    }
+    if (plan.loads.empty() || !interpolation) return {};
+    return std::make_shared<const NativeParameterBasePlan>(std::move(plan));
 }
 
 bool native_parameter_base_load(const NativeParameterBasePlan& plan, const Rdna2Inst& in) {
-    return !in.synthetic_terminator && in == plan.load;
+    return !in.synthetic_terminator &&
+           std::find(plan.loads.begin(), plan.loads.end(), in) != plan.loads.end();
 }
 
 bool native_parameter_base_region(const NativeParameterBasePlan& plan,
@@ -214,7 +291,8 @@ bool emit_native_parameter_base_load(SpirvCompute& b, RegState& rs, const Rdna2I
         return false;
     // AMD 70648 sections 3.12.2 and 10.4.2: the automatic word selects the wave's parameter
     // block and primitive. The existing native VINTRP Input is that per-primitive service.
-    // No numerical observer exists in this admitted program; never publish SGPR/M0 bits.
+    // No numerical observer reaches this load's value in the admitted program (the plan's flow
+    // analysis); never publish SGPR/M0 bits.
     rs.sreg.erase(124);
     rs.sreg_srt.erase(124);
     rs.sreg_entry_m0.erase(124);

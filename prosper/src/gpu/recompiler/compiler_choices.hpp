@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,10 @@ struct CompilerChoiceRead {
 struct CompilerChoiceTrace {
     std::vector<CompilerChoiceRead> reads;
     std::string error;
+};
+// A replay asked for a setting its recording does not hold at that position.
+struct CompilerChoiceDivergence : std::runtime_error {
+    using std::runtime_error::runtime_error;
 };
 class CompilerChoiceScope {
 public:

@@ -263,6 +263,7 @@ def capabilities(inspect: str) -> dict:
     return {
         "inputs": "--inputs" in usage,
         "assume_front_face": "[--assume-front-face]" in usage,
+        "assume_single_sample": "[--assume-single-sample]" in usage,
         "inputs_spirv": bool(re.search(r"--inputs <[^>]*>\s*\[--spirv-out", usage)),
     }
 
@@ -366,6 +367,9 @@ def replay_answer(inspect, caps, blob: Path, sidecar: Path, env, timeout, code) 
             # Old pixel records lost FRONT_FACE's encoding (#5159). Both builds replay the same
             # assumed value, so the comparison stays valid; the answer says it was assumed.
             cmd += ["--assume-front-face"]
+        if caps.get("assume_single_sample"):
+            # The same for a record that does not carry the draw's sample count (#5518).
+            cmd += ["--assume-single-sample"]
         done = _run(cmd, env, timeout)
         if done is None:
             return {"verdict": "error", "detail": "timeout"}
@@ -386,9 +390,9 @@ def replay_answer(inspect, caps, blob: Path, sidecar: Path, env, timeout, code) 
         out = {"verdict": verdict, "reject": reject.strip(), "detail": (why or "").strip()}
         out.update(classify(out["reject"], code) if verdict == REFUSED else {})
         out["spirv_sha256"] = _sha(spv) if verdict == ACCEPTED else None
-        assumed = re.search(r"^inputs-assumed (.+)$", text, re.M)
+        assumed = re.findall(r"^inputs-assumed (.+)$", text, re.M)
         if assumed:
-            out["assumed"] = assumed.group(1)
+            out["assumed"] = " ".join(assumed)
         if verdict == REFUSED and re.search(r"^inputs-source tail=unrecorded$", text, re.M):
             out["source_tail"] = "unrecorded"
         return out

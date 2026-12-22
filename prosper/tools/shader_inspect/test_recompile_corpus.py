@@ -495,6 +495,32 @@ def test_replay_marks_a_refusal_whose_recording_lost_its_last_code(tmp_path, mon
     assert "unresolved" not in whole["reason"]
 
 
+@pytest.mark.parametrize("supported", [False, True])
+def test_replay_passes_assumptions_the_build_offers_and_keeps_what_it_assumed(
+    tmp_path, monkeypatch, supported
+):
+    blob = tmp_path / "ps_a.bin"
+    blob.write_bytes(b"\1\0\0\0")
+    flags = "[--assume-front-face] [--assume-single-sample]" if supported else ""
+    calls = []
+
+    def run(cmd, **_kw):
+        calls.append(cmd)
+        if len(cmd) == 1:
+            return _Done(f"usage: x --inputs <stage_*.inputs> {flags}\n", 2)
+        return _Done(
+            "inputs-assumed samples=1\ninputs-assumed settings=recorded-by-name\n"
+            f'inputs-replay status=rejected reject="{GUARD}" spirv_dwords=0\n',
+            6,
+        )
+
+    monkeypatch.setattr(sc.subprocess, "run", run)
+    answer = sc.replay_answer("i", sc.capabilities("i"), blob, blob, {}, 9, b"\1\0\0\0")
+    assert ("--assume-single-sample" in calls[-1]) is supported
+    assert ("--assume-front-face" in calls[-1]) is supported
+    assert answer["assumed"] == "samples=1 settings=recorded-by-name"
+
+
 def test_refusals_rank_by_distinct_programs_and_set_lost_recordings_apart():
     def entry(code, title):
         return {"stage": "fragment", "code_sha256": code, "titles": [title]}

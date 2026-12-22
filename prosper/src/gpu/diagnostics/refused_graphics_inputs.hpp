@@ -67,10 +67,14 @@ public:
 
 private:
     friend RefusedGraphicsLaunch refused_graphics_launch();
+    friend std::string refused_pixel_raster_state();
     const GpuState* state_;
     RefusedGraphicsLaunchScope* previous_;
 };
 RefusedGraphicsLaunch refused_graphics_launch();
+// The producing draw's multisample registers as " raster-state=[NAME=0x.. ...]" for the index line,
+// each word raw and an unwritten register named as such; empty outside a launch scope.
+std::string refused_pixel_raster_state();
 
 void own_refused_graphics_resources(RefusedGraphicsInputs&, const ShaderResourceTable*);
 bool write_refused_graphics_inputs(const std::filesystem::path&, const std::string& stage,
@@ -79,6 +83,8 @@ RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>&);
 // For a record whose only gap is the lost FRONT_FACE encoding, replay with `encoding` instead. An
 // offline compiler comparison may use it; it says nothing about what the live draw compiled.
 bool assume_front_face_encoding(RefusedShaderInputs&, FragmentFrontFaceEncoding encoding);
+// The same for a record that loads ANCILLARY and does not say the raster state is single-sample.
+bool assume_single_sample(RefusedShaderInputs&);
 RefusedShaderReplay replay_refused_graphics_inputs(const std::vector<uint32_t>&,
                                                    const RefusedShaderInputs&, bool use_inputs);
 uint64_t refused_graphics_inputs_identity(const RefusedGraphicsInputs&);

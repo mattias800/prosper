@@ -2,7 +2,9 @@
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
+#include "gpu/recompiler/rdna2_cfg_local_index_waterfall.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_scalar_exec_scopes.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
@@ -18,13 +20,20 @@
 
 namespace prosper::gpu {
 namespace {
-bool reject_input(SpirvCompute& b, const Rdna2Inst& in, const PlaceholderRoots& roots, bool* ok) {
+bool reject_input(SpirvCompute& b, const Rdna2Inst& in, const PlaceholderWord& read,
+                  const PlaceholderRoots& roots, bool* ok) {
     b.diagnostic.placeholder_origins =
         std::make_shared<const std::string>(format_placeholder_origins(roots));
     b.stage_reject_pc = in.pc;
     b.stage_reject_reason = "hard-placeholder-read";
-    log_recompile_diagnostic(b.diagnostic, "hard-placeholder-read", "alu",
-                             "pc=%u an arbitrary retry still requires every real input", in.pc);
+    const char* file = read.file == PlaceholderFile::Scalar   ? "s"
+                       : read.file == PlaceholderFile::Vector ? "v"
+                       : read.file == PlaceholderFile::Spill  ? "spill-v"
+                                                              : "scc";
+    log_recompile_diagnostic(
+        b.diagnostic, "hard-placeholder-read", "alu",
+        "pc=%u read=%s%s an arbitrary retry still requires every real input", in.pc, file,
+        read.file == PlaceholderFile::Scc ? "" : std::to_string(read.reg).c_str());
     if (ok) *ok = false;
     return true;
 }
@@ -60,8 +69,24 @@ bool hard_operand(const RegState& rs, const Operand& operand, PlaceholderWord& w
     return false;
 }
 
+// The back edge of the register-index waterfall that holds the reader, when prosper runs that loop
+// once for each invocation. A lane leaves the hardware loop in the iteration that serves it, so
+// nothing it wrote there can reach the same lane's body again.
+struct ClosedLoop {
+    uint32_t read_pc = UINT32_MAX, latch_pc = UINT32_MAX;
+};
+ClosedLoop closed_index_waterfall(const SpirvCompute& b, const Rdna2Inst& in,
+                                  const std::vector<Rdna2Inst>& program) {
+    if (in.fmt != Rdna2Format::VOP1 || in.opcode != kVop1OpcodeMovrelsB32 ||
+        !scalar_scope_local_index_waterfall(b, in))
+        return {};
+    const uint32_t read = local_index_waterfall_read_pc(program, in);
+    if (read == UINT32_MAX) return {};
+    return {read, local_index_waterfall_latch(program, read)};
+}
+
 void retain_dropped_definition(PlaceholderRoots& roots, const detail::PlaceholderOriginTrace& trace,
-                               uint32_t pc, PlaceholderWord word) {
+                               uint32_t pc, PlaceholderWord word, const ClosedLoop& loop = {}) {
     const auto& ins = trace.program.instructions;
     const auto at =
         std::find_if(ins.begin(), ins.end(), [&](const auto& in) { return in.pc == pc; });
@@ -82,8 +107,9 @@ void retain_dropped_definition(PlaceholderRoots& roots, const detail::Placeholde
             roots.insert({PlaceholderOrigin::LostDefinition, word, ins[index].pc});
             return;
         }
-        const auto& predecessors = trace.predecessors[index];
-        work.insert(work.end(), predecessors.begin(), predecessors.end());
+        for (const auto predecessor : trace.predecessors[index])
+            if (ins[index].pc != loop.read_pc || ins[predecessor].pc != loop.latch_pc)
+                work.push_back(predecessor);
     }
 }
 
@@ -100,7 +126,8 @@ bool inactive_destination_is_retained(const SpirvCompute& b, const RegState& rs,
     if (!program) return false;
     PlaceholderRoots dropped;
     retain_dropped_definition(dropped, detail::PlaceholderOriginTrace(*program), in.pc,
-                              {PlaceholderFile::Vector, reg});
+                              {PlaceholderFile::Vector, reg},
+                              closed_index_waterfall(b, in, program->instructions));
     // A never-written word can keep its existing placeholder outside EXEC. A reaching computed
     // value whose SSA was discarded cannot: replacing that value with zero loses real state.
     return dropped.empty();
@@ -125,7 +152,7 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
         roots.insert({PlaceholderOrigin::UnknownLaunch, word});
     }
     if (placeholder_roots_are_unloaded(roots)) return false;
-    return reject_input(b, in, roots, ok);
+    return reject_input(b, in, word, roots, ok);
 }
 
 bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
@@ -137,19 +164,20 @@ bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
                                                         : b.placeholder_origin_program.get();
     const int reg = in.src[0].value;
     PlaceholderRoots roots;
+    PlaceholderWord word{PlaceholderFile::Vector, reg};
     if (program) {
         const detail::PlaceholderOriginTrace trace(*program);
         const bool spill = rs.vgpr_lane_slots.contains(reg) ||
                            rs.vgpr_lane_mask_slots.contains(reg) ||
                            (!rs.vreg.contains(reg) && trace.writelane_destinations.contains(reg));
         const int lane = in.src[1].kind == OperandKind::InlineInt ? in.src[1].value : -1;
-        roots = trace.before(in.pc, {{spill ? PlaceholderFile::Spill : PlaceholderFile::Vector, reg,
-                                      spill ? lane : -1}});
+        if (spill) word = {PlaceholderFile::Spill, reg, lane};
+        roots = trace.before(in.pc, {word});
     } else {
-        roots.insert({PlaceholderOrigin::UnknownLaunch, {PlaceholderFile::Vector, reg}});
+        roots.insert({PlaceholderOrigin::UnknownLaunch, word});
     }
     if (placeholder_roots_are_unloaded(roots)) return false;
-    return reject_input(b, in, roots, &ok);
+    return reject_input(b, in, word, roots, &ok);
 }
 
 bool refuse_arbitrary_placeholder_export(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
@@ -175,7 +203,9 @@ bool refuse_arbitrary_placeholder_old_destination(SpirvCompute& b, const RegStat
                                       in.fmt == Rdna2Format::VINTRP &&
                                       (in.opcode == 1 || in.opcode == 2);
     const bool lane_wise = !in.has_modifier && !in.has_dpp &&
-                           rdna2_valu_lane_mapped(in.fmt, in.opcode) == Rdna2Answer::Yes;
+                           (rdna2_valu_lane_mapped(in.fmt, in.opcode) == Rdna2Answer::Yes ||
+                            // V_MOVRELS chooses its source with M0; its VDST is an ordinary one.
+                            rdna2_instruction_effects(in).m0_relative == Rdna2M0Relative::Source);
     const bool inactive_only = (native_interpolation || lane_wise) &&
                                !vector_write_depends_on_old_word(in, /*full_exec=*/true);
     // Partial words and accumulators consume the old word in active lanes. Pure inactive-lane

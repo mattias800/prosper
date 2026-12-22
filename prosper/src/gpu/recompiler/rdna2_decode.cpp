@@ -100,7 +100,7 @@ bool rdna2_instruction_may_change_exec(const Rdna2Inst& in) {
 
 static bool mimg_opcode_only_reads(uint32_t opcode) {
     if (opcode <= 0x05u || opcode == 0x0eu || opcode == 0x80u || opcode == 0xe6u ||
-        opcode == 0xe7u)
+        opcode == 0xe7u || opcode == kMimgOpcodeSampleA0)
         return true;
     if (opcode < 0x20u || opcode > 0x6fu) return false;
     // Unassigned slots inside the sample/gather range.
@@ -128,7 +128,7 @@ bool rdna2_instruction_may_write_memory(const Rdna2Inst& in) {
             // A READER list, so an unlisted opcode stays a writer. Every entry was disassembled
             // with llvm-mc -mcpu=gfx1030: image_load* 0x00-0x05, image_get_resinfo 0x0e, the
             // sample/gather/get_lod family in 0x20-0x6f (its invalid holes stay writers),
-            // image_msaa_load 0x80 and image_bvh[64]_intersect_ray 0xe6/0xe7. The stores
+            // the 0xa0 sample, image_msaa_load 0x80 and image_bvh[64]_intersect_ray 0xe6/0xe7. The stores
             // 0x08-0x0b and every atomic 0x0f-0x1f, including cmpswap, inc/dec and the float
             // atomics, are writers.
             return !mimg_opcode_only_reads(in.opcode);
@@ -1458,6 +1458,8 @@ uint32_t rdna2_mimg_read_address_count(const Rdna2Inst& in) {
         count = body;   // IMAGE_LOAD
     } else if (in.opcode == 0x01u) {
         count = body + 1u;   // IMAGE_LOAD_MIP: the mip level follows the body
+    } else if (in.opcode == kMimgOpcodeSampleA0 && in.mimg_dim < 6u) {
+        count = body;   // operands of IMAGE_SAMPLE
     } else if (in.opcode >= 0x20u && in.opcode <= 0x5fu && in.mimg_dim < 6u) {
         // Sample (0x20-0x3F) and gather4 (0x40-0x5F): bit 4 = _O, bit 3 = _C, and the low three
         // bits select none, _CL, _D, _D_CL, _L, _B, _B_CL, _LZ. Derivative forms are not modelled

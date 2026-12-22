@@ -5,6 +5,7 @@
 #include "gpu/recompiler/spirv/fragment_reconvergence.hpp"
 #include "gpu/recompiler/rdna2_cfg_local_index_waterfall.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "gpu/recompiler/rdna2_cfg_scalar_sources.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -346,4 +347,70 @@ TEST(LocalIndexWaterfall, AnAlreadyAdmittedRetryRetainsItsExistingModuleContract
     ASSERT_FALSE(module.empty());
     EXPECT_GT(arbitrary_placeholder_reads(module).total(), 0u);
     EXPECT_EQ(fragment_spirv_reconvergence(module), FragmentReconvergence::None);
+}
+
+// #5518: GTA V reloads spilled scalars between the latch and the EXEC restore. V_READLANE_B32
+// ignores EXEC, so it means the same on either side of the restore.
+namespace {
+constexpr size_t kRestore = 19;   // the program's s_mov_b64 exec, s[32:33]
+constexpr uint32_t kReadlane = 0xd7600000u;   // v_readlane_b32 s<low byte>, v20, 3
+constexpr uint32_t kV20Lane3 = 0x00010714u;
+std::vector<uint32_t> reloading(uint32_t sgpr, uint32_t source = kV20Lane3, int count = 1) {
+    auto code = program();
+    for (int n = 0; n < count; ++n)
+        code.insert(code.begin() + kRestore, {kReadlane | sgpr, source});
+    return code;
+}
+}   // namespace
+
+TEST(LocalIndexWaterfall, ScalarReloadsMayPrecedeTheExecRestore) {
+    const uint32_t expected = latch(program());
+    ASSERT_NE(expected, UINT32_MAX);
+    EXPECT_EQ(latch(reloading(40)), expected);
+    EXPECT_EQ(latch(reloading(3)), expected) << "the index register may take its next value";
+    EXPECT_EQ(latch(reloading(40, kV20Lane3, 8)), expected);
+}
+
+TEST(LocalIndexWaterfall, AReloadThatTouchesTheWaterfallsOwnWordsInvalidatesIt) {
+    EXPECT_EQ(latch(reloading(32)), UINT32_MAX) << "the saved EXEC";
+    EXPECT_EQ(latch(reloading(33)), UINT32_MAX);
+    EXPECT_EQ(latch(reloading(36)), UINT32_MAX) << "the remaining lanes";
+    EXPECT_EQ(latch(reloading(37)), UINT32_MAX);
+    EXPECT_EQ(latch(reloading(40, 0x00010725u)), UINT32_MAX) << "v37, which the body writes";
+    EXPECT_EQ(latch(reloading(40, 0x00000d14u)), UINT32_MAX) << "a lane chosen by s6";
+    EXPECT_EQ(latch(reloading(40, kV20Lane3, 9)), UINT32_MAX) << "past the bound";
+}
+
+TEST(LocalIndexWaterfall, AnImageReadBeforeM0IsReplacedMustNotUseTheIndex) {
+    const auto sampling = [](uint32_t registers) {   // image_sample v[0:3], v[4:5], T#, S#
+        auto code = program();
+        code.insert(code.begin() + kRestore + 1, {0xf0800f08u, registers});
+        return latch(code);
+    };
+    EXPECT_NE(sampling(0x00820004u), UINT32_MAX);   // s[8:15], s[16:19]
+    EXPECT_EQ(sampling(0x00800004u), UINT32_MAX);   // s[0:7] holds the index s3
+    EXPECT_EQ(sampling(0x00020004u), UINT32_MAX);   // the sampler s[0:3] does
+}
+
+TEST(LocalIndexWaterfall, ALaneReadEndsTheOldScalarsLifetime) {
+    const auto dead = [](const std::vector<uint32_t>& code) {
+        std::vector<Rdna2Inst> ins;
+        EXPECT_EQ(rdna2_walk(code.data(), code.size(), ins), code.size());
+        return sgpr_dead_at_merge(ins, 0, 5);
+    };
+    constexpr uint32_t use = 0xbe860305u;   // s_mov_b32 s6, s5
+    EXPECT_FALSE(dead({use, 0xbf810000u}));
+    EXPECT_TRUE(dead({kReadlane | 5u, kV20Lane3, use, 0xbf810000u}));
+    EXPECT_TRUE(dead({0x7e0a0514u /* v_readfirstlane_b32 s5, v20 */, use, 0xbf810000u}));
+    EXPECT_FALSE(dead({kReadlane | 4u, kV20Lane3, use, 0xbf810000u}));
+}
+
+TEST(LocalIndexWaterfall, AMissingOldDestinationSurvivesAnArbitraryRetry) {
+    // v37 is never written before the waterfall, and a compare of the never-loaded v36 makes the
+    // compiler retry with arbitrary values. Every lane that reads v37 was written by the body.
+    auto code = program();
+    code[1] = code[2] = 0xbf800000u;
+    code.insert(code.begin() + 1, 0x7d844924u);   // v_cmp_eq_u32 vcc, v36, v36
+    EXPECT_FALSE(compile(code, 0x5518020100ull).empty())
+        << last_terminal_reject_reason(0x5518020100ull);
 }

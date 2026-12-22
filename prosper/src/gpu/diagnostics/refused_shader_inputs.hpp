@@ -89,6 +89,11 @@ struct RefusedShaderReplay {
     std::string reject;                // the terminal reject this replay recorded
     std::string incomplete;            // set when the replay could not run on recorded inputs
     std::vector<uint32_t> spirv;       // the module when produced, so two builds compare bytes
+    // This build read compiler settings in another order than the recording, or read past its end.
+    // When the replay is not also `incomplete`, it used the recorded value of every setting the
+    // recording names and this process's own for the rest: the answer of this build, not proof of
+    // what the live build did.
+    bool choices_diverged = false;
 };
 
 // Recompiles the recompile span of `code` (rdna2_recompile_code_span, as the live compile key

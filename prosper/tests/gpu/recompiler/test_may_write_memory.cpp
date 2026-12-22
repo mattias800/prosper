@@ -52,7 +52,8 @@ bool isMimgHole(uint32_t op) {
 
 // [ISA Table 100] Opcodes architecturally guaranteed to never write guest memory.
 bool isMimgRead(uint32_t op) {
-    if (op <= 0x05u || op == 0x0Eu || op == 0x80u || op == 0xE6u || op == 0xE7u) return true;
+    if (op <= 0x05u || op == 0x0Eu || op == 0x80u || op == 0xA0u || op == 0xE6u || op == 0xE7u)
+        return true;
     return op >= 0x20u && op <= 0x6Fu && !isMimgHole(op);
 }
 
