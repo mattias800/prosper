@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_diagnostic_identity.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"
+#include "gpu/diagnostics/compile_recording.hpp"
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
 #include "build_revision.hpp"
 
@@ -85,7 +86,9 @@ std::vector<uint32_t> observe_refused_graphics_compile(const char* stage,
                                                        const ShaderResourceTable* table,
                                                        const RefusedGraphicsCompile& compile,
                                                        const std::string* direct_refusal) {
-    if (refused_shader_dump_full() || !source.words || source.words->empty()) return compile();
+    const bool recording = compile_recording_on();
+    if ((refused_shader_dump_full() && !recording) || !source.words || source.words->empty())
+        return compile();
     auto& c = inputs.invocation;
     try {
         inputs.launch = refused_graphics_launch();
@@ -124,8 +127,10 @@ std::vector<uint32_t> observe_refused_graphics_compile(const char* stage,
     try {
         // The observational nested scope forwards the actual attempt's diagnostics to its caller.
         replay_terminal_reject_reasons(c.program_address, rejects);
-        if (!result.empty()) return result;
-        if (direct_refusal)
+        if (!result.empty() && !recording) return result;
+        if (!result.empty())
+            inputs.live_reject = kLiveCompiled;
+        else if (direct_refusal)
             inputs.live_reject = *direct_refusal;
         else if (!rejects.empty())
             inputs.live_reject = rejects.back().first + " " + rejects.back().second;
@@ -144,12 +149,16 @@ std::vector<uint32_t> observe_refused_graphics_compile(const char* stage,
             const char* stage;
             const RefusedGraphicsInputs* inputs;
         } context{stage, &inputs};
-        const RefusedShaderInputSet callbacks{
-            0,
+        const std::function<bool(const std::string&)> write =
             [p = &context](const std::string& stem) {
                 return write_refused_graphics_inputs(stem + ".inputs", p->stage, *p->inputs);
-            },
-            [p = &context] { return refused_graphics_inputs_identity(*p->inputs); }};
+            };
+        if (recording)
+            record_compile(stage, static_cast<uint32_t>(inputs.selector), c.program_address,
+                           *source.words, write);
+        if (!result.empty()) return result;
+        const RefusedShaderInputSet callbacks{
+            0, write, [p = &context] { return refused_graphics_inputs_identity(*p->inputs); }};
         // The state that decides sample iteration, for a program that reads the sample number.
         note_refused_shader_inputs(stage, c.program_address, source,
                                    "actual-compiler-inputs" +
@@ -168,7 +177,9 @@ std::vector<uint32_t> observe_graphics_shader_attempt(const ShaderCompileKey& ke
                                                       uint64_t address,
                                                       const RefusedGraphicsCompile& compile) {
     const char* stage = key.stage == ShaderProgramStage::Fragment ? "ps" : "vs";
-    if (!refused_shader_inputs_needed(stage, {key.code, key.refused_memo})) return compile();
+    if (!compile_recording_on() &&
+        !refused_shader_inputs_needed(stage, {key.code, key.refused_memo}))
+        return compile();
     RefusedGraphicsInputs g;
     try {
         g.selector = key.stage == ShaderProgramStage::Fragment ? RefusedGraphicsCompiler::Fragment
@@ -214,14 +225,14 @@ std::vector<uint32_t> observe_ngg_shader_attempt(const NggSubgroupDrawRequest& r
                                                  const NggSubgroupShellConfig& shell,
                                                  const RefusedGraphicsCompile& compile,
                                                  const std::string* refusal) {
-    if (refused_shader_dump_full()) return compile();
+    if (refused_shader_dump_full() && !compile_recording_on()) return compile();
     std::shared_ptr<const ShaderCodeAnalysis> analysis;
     try {
         analysis = acquire_shader_analysis(request.linked_code, request.dwords);
     } catch (const std::exception&) { return compile(); }
     if (!analysis) return compile();
     const RefusedShaderSource source{{analysis, &analysis->code}, &analysis->refused_shader_memo};
-    if (!refused_shader_inputs_needed("vs", source)) return compile();
+    if (!compile_recording_on() && !refused_shader_inputs_needed("vs", source)) return compile();
     RefusedGraphicsInputs g;
     // Pin the actual compiler's trip settings while copying its diagnostic inputs.
     const TripBoundOperation trip;

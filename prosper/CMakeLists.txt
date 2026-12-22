@@ -3726,6 +3726,13 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core
     ENVIRONMENT PROSPER_NO_REFUSED_SHADER_DUMP=1)
 
+  # PROSPER_RECORD_COMPILES: accepted programs with their inputs, for the offline corpus.
+  prosper_add_gtest(test_compile_recording
+    SOURCES tests/gpu/diagnostics/test_compile_recording.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core
+    ENVIRONMENT PROSPER_RECORD_COMPILES=1)
+
   prosper_add_gtest(test_shader_dump_filter
     SOURCES tests/gpu/diagnostics/test_shader_dump_filter.cpp
     LIBRARIES prosper_core)
