@@ -9,15 +9,19 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/texture/tile.hpp"
 #include "hle/dispatch/dispatch.hpp"
+#include "shared/live/compressed_base_proof.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -94,12 +98,32 @@ protected:
         return r;
     }
 
+    // Stores `first(x, 0) + second(x, 0)` as a Uint32 row, both read in one dispatch. A source
+    // without the level-zero proof is read with a plain image_load. False = refused.
+    [[nodiscard]] bool add(ShaderResource first, ShaderResource second) const {
+        const auto load = [](const ShaderResource& r) {
+            return r.proven_zero_mip ? 0xf0043108u : 0xf0000108u;
+        };
+        const std::array<uint32_t, 15> code{0x7e080300u,  0x7e0a0280u, 0x7e0c0280u, 0x7e020280u,
+                                            0x7e040280u,  0x7e060280u, load(first), 0x00000004u,
+                                            load(second), 0x00000804u, 0xbf8c3f70u, 0x4a001100u,
+                                            0xf0200f08u,  0x00020004u, 0xbf810000u};
+        first.fetch_pc = 6;
+        second.fetch_pc = 8;
+        second.binding = 6;
+        return run(code, {first, image(5, DataFormat::Uint32, output()), second},
+                   DataFormat::Uint32);
+    }
     // Copies row 0 with `v0 = image_load_mip(x, 0, mip 0); image_store(v0)`. False = refused.
     [[nodiscard]] bool copy(const ShaderResource& from) const {
         // v4 = x, v5 = v6 = 0, v1..v3 = 0
         static constexpr uint32_t kCode[] = {0x7e080300u, 0x7e0a0280u, 0x7e0c0280u, 0x7e020280u,
                                              0x7e040280u, 0x7e060280u, 0xf0043108u, 0x00000004u,
                                              0xbf8c3f70u, 0xf0200f08u, 0x00020004u, 0xbf810000u};
+        return run(kCode, {from, image(5, from.format, output())}, from.format);
+    }
+    [[nodiscard]] bool run(std::span<const uint32_t> code, std::vector<ShaderResource> images,
+                           DataFormat stored) const {
         std::memset(reinterpret_cast<void*>(output()), 0x11, size_t{kWidth} * kHeight * 4);
         ShaderResource buffer{};
         buffer.cls = ResourceClass::ConstantBuffer;
@@ -110,14 +134,15 @@ protected:
         buffer.size = 16;
         buffer.gpu_addr = guest_.base + 5 * kPlaneStride;
         ShaderResourceTable table;
-        table.resources = {buffer, from, image(5, from.format, output())};
+        table.resources = std::move(images);
+        table.resources.push_back(buffer);
         ComputeShaderConfig config;
         config.user_sgprs.resize(24);
         config.local_x = kWidth;
         config.local_y = config.local_z = 1;
-        config.native_storage_format_support = native_storage_format_support_bit(from.format, 1);
+        config.native_storage_format_support = native_storage_format_support_bit(stored, 1);
         ComputeItem item;
-        item.spirv = recompile_compute(kCode, std::size(kCode), &table, config);
+        item.spirv = recompile_compute(code.data(), code.size(), &table, config);
         EXPECT_FALSE(item.spirv.empty())
             << "the refusal belongs to the backend, not the recompiler";
         if (item.spirv.empty()) return false;
@@ -183,6 +208,46 @@ TEST_F(DepthStencilCopy, ReadsTheRenderersPlanesThroughCompressedDescriptors) {
     EXPECT_TRUE(row_is<uint32_t>(kDepthBits));
     EXPECT_TRUE(copy(compressed(DataFormat::Uint8, stencil())));
     EXPECT_TRUE(row_is<uint8_t>(kStencil));
+}
+
+TEST_F(DepthStencilCopy, OneDispatchReadsBothPlanes) {
+    const ShaderResource s = compressed(DataFormat::Uint8, stencil());
+    // Float32 is how GTA V declares some depth reads: the image is bound in place, not copied.
+    for (const DataFormat format : {DataFormat::Uint32, DataFormat::Float32}) {
+        const ShaderResource d = compressed(format, depth());
+        EXPECT_TRUE(add(d, s));
+        EXPECT_TRUE(row_is<uint32_t>(kDepthBits + kStencil));
+        EXPECT_TRUE(add(s, d));
+        EXPECT_TRUE(row_is<uint32_t>(kDepthBits + kStencil));
+    }
+}
+
+TEST_F(DepthStencilCopy, AnUnprovenReadOfTheSameImageDoesNotAdmitTheProvenOne) {
+    const ShaderResource proven = compressed(DataFormat::Uint32, undrawn());
+    ShaderResource unproven = proven;
+    unproven.proven_zero_mip = false;
+    EXPECT_TRUE(add(unproven, unproven)) << "a plain image_load is only announced";
+    EXPECT_FALSE(add(unproven, proven));
+    EXPECT_FALSE(add(proven, unproven));
+}
+
+TEST_F(DepthStencilCopy, AnImageCompressedAfterItsFirstReadIsStillAnnounced) {
+    set_metadata_kind_query(
+        [](const MetadataKindRequest&) { return CompressionMetadataKind::Dcc; });
+    ShaderResource source = compressed(DataFormat::Uint32, undrawn());
+    source.tile_mode = static_cast<uint32_t>(TileMode::Sw64KbRX);
+    const auto announced = [&] {
+        ::testing::internal::CaptureStderr();
+        prosper::frontend::announce_unproven_compressed_source(source, 1);
+        return ::testing::internal::GetCapturedStderr().find("unproven compressed source") !=
+               std::string::npos;
+    };
+    std::memset(reinterpret_cast<void*>(metadata()), 0xff, kPlaneStride);
+    EXPECT_FALSE(announced());
+    std::memset(reinterpret_cast<void*>(metadata()), 0x33, kPlaneStride);
+    EXPECT_TRUE(announced());
+    EXPECT_FALSE(announced()) << "once per image";
+    set_metadata_kind_query({});
 }
 
 TEST_F(DepthStencilCopy, AViewIsServedOnlyThePlaneItsAddressNames) {

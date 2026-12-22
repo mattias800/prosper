@@ -5,11 +5,12 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/resources/compressed_source_authority.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
-#include <set>
+#include <unordered_map>
 
 namespace prosper::frontend {
 
@@ -24,12 +25,12 @@ inline bool compressed_base_proves_plain(const prosper::gpu::ShaderResource& res
     if (!resource.metadata_addr || resource.sample_count != 1u ||
         (resource.img_dim != 1u && resource.img_dim != 5u) || resource.depth != 1u ||
         resource.declared_mip_levels != 1u || resource.mip_chain_base_level ||
-        resource.mip_chain_max_level || resource.in_mip_tail ||
-        resource.layer_stride_bytes || resource.layer_mip_offset_bytes)
+        resource.mip_chain_max_level || resource.in_mip_tail || resource.layer_stride_bytes ||
+        resource.layer_mip_offset_bytes)
         return false;
     const uint32_t components = resource.num_components ? resource.num_components : 1u;
-    const auto kind = classify_compression_metadata_kind({
-        resource.metadata_addr, resource.gpu_addr, resource.format, components, resource.img_dim});
+    const auto kind = classify_compression_metadata_kind(
+        {resource.metadata_addr, resource.gpu_addr, resource.format, components, resource.img_dim});
     if (kind != CompressionMetadataKind::Dcc) return false;
     const uint64_t bytes = gpu_capture_dcc_metadata_footprint(resource);
     if (!bytes || bytes > SIZE_MAX || bytes > UINT32_MAX) return false;
@@ -43,28 +44,37 @@ inline bool compressed_base_proves_plain(const prosper::gpu::ShaderResource& res
         metadata = reinterpret_cast<const uint8_t*>(uintptr_t(resource.metadata_addr));
     }
     const MetadataPlaneShape shape{
-        .kind = kind, .width = resource.width, .height = resource.height,
-        .depth = resource.depth, .img_dim = resource.img_dim,
-        .sample_count = resource.sample_count, .tile_mode = resource.tile_mode,
-        .format = resource.format, .num_components = components,
+        .kind = kind,
+        .width = resource.width,
+        .height = resource.height,
+        .depth = resource.depth,
+        .img_dim = resource.img_dim,
+        .sample_count = resource.sample_count,
+        .tile_mode = resource.tile_mode,
+        .format = resource.format,
+        .num_components = components,
         .meta_pipe_aligned = resource.meta_pipe_aligned,
     };
     return resolve_metadata_proof(shape, metadata, static_cast<size_t>(bytes)) ==
-        MetadataProof::ProvesPlain;
+           MetadataProof::ProvesPlain;
 }
 
-// Once per image: compute is about to read a compressed image's base bytes as plain texels with no
-// proof that they are. If they are still encoded, the dispatch computes from garbage.
+// Announces, once per image, that compute is about to read a compressed image's base bytes as plain
+// texels with no proof that they are. If they are still encoded, the dispatch computes from garbage.
+// The proof scans the metadata plane, so it is repeated only at power-of-two reads of an image: one
+// that starts plain and is compressed later is still reported.
 inline void announce_unproven_compressed_source(const prosper::gpu::ShaderResource& resource,
-                                         uint64_t program) {
+                                                uint64_t program) {
     if (!resource.compression_enabled) return;
     static std::mutex mutex;
-    static std::set<uint64_t> seen;
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        if (seen.size() >= 256 || !seen.insert(resource.gpu_addr).second) return;
-    }
-    if (compressed_base_proves_plain(resource)) return;
+    static std::unordered_map<uint64_t, uint64_t> reads;   // UINT64_MAX once announced
+    static uint32_t announced = 0;
+    const std::lock_guard<std::mutex> lock(mutex);
+    uint64_t& count = reads[resource.gpu_addr];
+    if (count == UINT64_MAX || announced >= 256) return;
+    if (!std::has_single_bit(++count) || compressed_base_proves_plain(resource)) return;
+    count = UINT64_MAX;
+    ++announced;
     std::fprintf(
         stderr,
         "[compute] unproven compressed source 0x%llx %ux%ux%u format=%u/%u tile=%u "

@@ -8891,6 +8891,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // RGBA8 representation (or vice versa), and only share borrowed renderer images
                 // when both bindings acquired the same concrete image/view format.
                 const bool same_backing_representation =
+                    // An unproven binding may read encoded bytes; a level-zero load may not.
+                    (!r->compression_enabled || !p || p->proven_zero_mip == r->proven_zero_mip) &&
                     prior.imported == bi.imported &&
                     prior.depth_bits_source == bi.depth_bits_source &&
                     prior.color_bits_source == bi.color_bits_source &&
@@ -8899,13 +8901,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                      prior.color_bits_image == bi.color_bits_image) &&
                     prior.unorm_rtt_value_reuse == bi.unorm_rtt_value_reuse &&
                     (!bi.imported ||
-                     (prior.image == bi.image &&
-                      prior.imported_depth == bi.imported_depth &&
+                     (prior.image == bi.image && prior.imported_depth == bi.imported_depth &&
                       prior.imported_format == bi.imported_format &&
                       prior.imported_pixel_format == bi.imported_pixel_format)) &&
-                    (!bi.depth_bits_source ||
-                     (prior.depth_bits_image == bi.depth_bits_image &&
-                      prior.depth_bits_format == bi.depth_bits_format));
+                    (!bi.depth_bits_source || (prior.depth_bits_image == bi.depth_bits_image &&
+                                               prior.depth_bits_format == bi.depth_bits_format));
                 // #3204: image identity now lives in gpu/resources/image_identity.hpp, where each
                 // predicate is named and unit-tested. These were unnamed local expressions, which is
                 // why #3205 could add a field that describes nothing for a single-level image and
@@ -9351,7 +9351,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // The bytes below are read as plain texels. A level-zero IMAGE_LOAD_MIP is
                     // compiled for a compressed resource only because this refuses it here, where
                     // it is known that neither the renderer nor a fast clear supplied the pixels.
-                    if (r->proven_zero_mip && !prosper::frontend::compressed_base_proves_plain(*r)) {
+                    if (r->proven_zero_mip &&
+                        !prosper::frontend::compressed_base_proves_plain(*r)) {
                         skip_image(r,
                                    "compressed image_load_mip source has no authoritative pixels");
                         break;

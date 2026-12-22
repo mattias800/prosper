@@ -82,7 +82,7 @@ project owner on a routed `reach-performance-story.pad` run with the bank interi
 Historical design note for the descriptor work: `docs/gpu/FLAT_LOAD_DESIGN.md`. Do not start from it; the
 descriptor-array lift it describes is complete.
 
-## Most of the bank was blurred: the depth and stencil copy never ran (2026-12-22, #5584)
+## The bank is sharp again: the depth and stencil copy runs (2026-12-22, #5584)
 
 `cs_4042f49a00` (`0x2042f49a00` in older entries) copies the 2560x1440 depth and stencil buffers to plain
 images that later passes sample. It was the last refused program on this route. The recompiler refused its
@@ -100,7 +100,8 @@ images that later passes sample. It was the last refused program on this route. 
 | Detail in the sign area at 330 s (mean absolute Laplacian) | 8.3-8.6 (5 runs) | 12.2 (1 run) |
 | Guest flips per second, whole run | 13.7 | 13.3 |
 
-One run after the change. **Still open:** `0x405b557e00` reads two compressed 2560x1440 images as plain
+One run after the change, on a different build. Which later pass caused the blur was not traced.
+**Still open:** `0x405b557e00` reads two compressed 2560x1440 images as plain
 texels: `0x40df360000` (`Float16`x1, first metadata byte `0x10`) and `0x40dfb00000` (`Unorm8`x1, uniform
 fast-clear code `0x00`). The log now names such reads (`unproven compressed source`). Sharp edges look
 stair-stepped; whether these two images cause that is not known.
