@@ -212,19 +212,6 @@ bool emit_cfg_state_machine(
     if (!dispatcher::plan_facts(b, request, initial, recognize, quad_or, packet_raw_masks, plan))
         return false;
 
-    auto mask_zero_compare_is_proven = [&](const Rdna2Inst& in) {
-        // Wave32 has its own one-word MUST-domain filtering in load_state. Wave64 needs the
-        // pair-width analysis above because a persisted Bool value is not itself a lifetime tag.
-        return b.wave_size != 64 || facts.wave64.mask_zero_compare_pcs.contains(in.pc);
-    };
-    auto mask_zero_compare_value = [&](const RegState& state, int source) -> uint32_t {
-        // The current GTA V sites name canonical VCC_LO as the low word of a B64 source. Its exact
-        // per-lane value is stored separately from ordinary saved SGPR masks.
-        if (b.wave_size == 64 && source == 106) return state.vcc;
-        const auto found = state.sreg_bool.find(source);
-        return found == state.sreg_bool.end() ? 0 : found->second;
-    };
-
     plan.saved_mask_pairs = dispatcher::plan_saved_mask_pair_events(b, ins, recognize, facts);
     plan.groups =
         dispatcher::plan_groups(b, ins, initial, recognize, quad_or, packet_raw_masks, plan);
@@ -235,24 +222,14 @@ bool emit_cfg_state_machine(
     dispatcher::TripBound trip_bound;
     trip_bound.declare(e);
     dispatcher::CrossLaneServices phases;
-    const uint32_t vote_pending_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t vote_value_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t vote_invert_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t vote_to_scc_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t vote_to_vcc_var = b.function_var(b.t_bool, e.ptr_bool);
-    const uint32_t vote_taken_var = b.function_var(b.t_u32, e.ptr_u32);
-    const uint32_t vote_next_var = b.function_var(b.t_u32, e.ptr_u32);
+    phases.votes.declare(e);
     phases.mbcnt.declare(e);
     phases.append.declare(e);
     phases.lds_store.declare(e);
     phases.lds_fminmax.declare(e);
     phases.swizzle.declare(e);
     phases.bpermute.declare(e);
-    const bool has_saved_mask_pair_events = !plan.saved_mask_pairs.events.empty();
-    const uint32_t saved_mask_pair_pending_var =
-        has_saved_mask_pair_events ? b.function_var(b.t_bool, e.ptr_bool) : 0;
-    const uint32_t saved_mask_pair_event_var =
-        has_saved_mask_pair_events ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    phases.saved_mask_pairs.declare(e);
     phases.dpp_min_row_shr.declare(e);
     phases.dpp_row_shr.declare(e);
     phases.dpp_row_ror8.declare(e);
@@ -272,8 +249,7 @@ bool emit_cfg_state_machine(
     phases.lds_fminmax.initialize(e);
     phases.swizzle.initialize(e);
     phases.bpermute.initialize(e);
-    if (has_saved_mask_pair_events)
-        b.store_function(saved_mask_pair_event_var, zero);
+    phases.saved_mask_pairs.initialize(e);
     phases.dpp_min_row_shr.initialize(e);
     phases.dpp_row_shr.initialize(e);
     quad_or.reset(b);
@@ -302,13 +278,7 @@ bool emit_cfg_state_machine(
     // resetting all of its mailboxes on every native dispatcher iteration was a surprisingly large
     // SALU/function-memory tax for branch-heavy kernels.
     if (!shape.direct_dispatch) {
-        b.store_function(vote_pending_var, no);
-        b.store_function(vote_value_var, no);
-        b.store_function(vote_invert_var, no);
-        b.store_function(vote_to_scc_var, no);
-        b.store_function(vote_to_vcc_var, no);
-        b.store_function(vote_taken_var, zero);
-        b.store_function(vote_next_var, zero);
+        phases.votes.reset(e);
         phases.mbcnt.reset(e);
         phases.append.reset(e);
     }
@@ -316,10 +286,7 @@ bool emit_cfg_state_machine(
     phases.lds_store.reset(e);
     phases.swizzle.reset(e);
     phases.bpermute.reset(e);
-    if (has_saved_mask_pair_events) {
-        b.store_function(saved_mask_pair_pending_var, no);
-        b.store_function(saved_mask_pair_event_var, zero);
-    }
+    phases.saved_mask_pairs.reset(e);
     phases.dpp_min_row_shr.reset(e);
     phases.dpp_row_shr.reset(e);
     quad_or.reset(b);
@@ -561,9 +528,8 @@ bool emit_cfg_state_machine(
                     break;
                 }
                 const int mask_compare_source = recognize.mask_zero_compare_candidate_source(in);
-                if (mask_compare_source >= 0 &&
-                    mask_zero_compare_is_proven(in) &&
-                    mask_zero_compare_value(state, mask_compare_source)) {
+                if (mask_compare_source >= 0 && dispatcher::mask_zero_compare_is_proven(e, in) &&
+                    dispatcher::mask_zero_compare_value(b, state, mask_compare_source)) {
                     if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[compute-mask-compare] pc=%u source=s%d op=0x%x\n",
@@ -798,149 +764,21 @@ bool emit_cfg_state_machine(
         if (dpp_row_ror8 && !phases.dpp_row_ror8.publish(e, state, *dpp_row_ror8)) return false;
         if (dpp_add_row_mask && !dispatcher::emit_dpp_add_row_mask(e, state, *dpp_add_row_mask))
             return false;
-        if (mask_compare) {
-            if (b.is_vertex) {
-                log_recompile_diagnostic(b.diagnostic, "graphics-cfg-reject", "terminal",
-                                         "pc=%u reason=wave-mask-compare", mask_compare->pc);
-                return false;
-            }
-            const int source = recognize.mask_zero_compare_candidate_source(*mask_compare);
-            const uint32_t value = mask_zero_compare_value(state, source);
-            if (!mask_zero_compare_is_proven(*mask_compare) || !value)
-                return dispatcher::reject_cfg(b, mask_compare->pc, "missing-mask-compare-source");
-            if (b.native_subgroup_size || b.is_fragment) {
-                const uint32_t wave_any = b.is_fragment
-                    ? b.fragment_wave_any(value)
-                    : b.native_wave_any(value);
-                if (!wave_any) return dispatcher::reject_cfg(b, mask_compare->pc, "mask-vote");
-                state.scc = recognize.mask_zero_compare_inverts(*mask_compare)
-                                ? b.logical_not(wave_any)
-                                : wave_any;
-            } else {
-                b.store_function(vote_pending_var, yes);
-                b.store_function(vote_value_var, value);
-                b.store_function(vote_invert_var,
-                                 recognize.mask_zero_compare_inverts(*mask_compare) ? yes : no);
-                b.store_function(vote_to_scc_var, yes);
-            }
-        }
-        if (exec_saved_mask_compare) {
-            const int source = recognize.exec_saved_mask_compare_source(*exec_saved_mask_compare);
-            const auto saved_mask = state.sreg_bool.find(source);
-            if (saved_mask == state.sreg_bool.end())
-                return dispatcher::reject_cfg(b, exec_saved_mask_compare->pc,
-                                              "missing-exec-saved-mask-compare-source");
-            const uint32_t mismatch = b.bsel(
-                state.exec, b.logical_not(saved_mask->second), saved_mask->second);
-            if (b.native_subgroup_size) {
-                const uint32_t different = b.native_wave_any(mismatch);
-                if (!different)
-                    return dispatcher::reject_cfg(b, exec_saved_mask_compare->pc,
-                                                  "exec-saved-mask-vote");
-                state.scc = exec_saved_mask_compare->opcode == 0x12
-                    ? b.logical_not(different) : different;
-            } else {
-                b.store_function(vote_pending_var, yes);
-                b.store_function(vote_value_var, mismatch);
-                b.store_function(vote_invert_var,
-                    exec_saved_mask_compare->opcode == 0x12 ? yes : no);
-                b.store_function(vote_to_scc_var, yes);
-            }
-        }
-        if (saved_mask_pair_compare) {
-            if (b.is_fragment) {
-                const auto event =
-                    plan.saved_mask_pairs.event_for_pc.find(saved_mask_pair_compare->pc);
-                if (event == plan.saved_mask_pairs.event_for_pc.end())
-                    return dispatcher::reject_cfg(b, saved_mask_pair_compare->pc,
-                                                  "saved-mask-pair-event");
-                b.store_function(saved_mask_pair_pending_var, yes);
-                b.store_function(saved_mask_pair_event_var, b.uconst(event->second));
-            } else {
-                const auto sources =
-                    recognize.saved_mask_pair_compare_sources(*saved_mask_pair_compare);
-                const auto first = state.sreg_bool.find(sources[0]);
-                const auto second = state.sreg_bool.find(sources[1]);
-                if (first == state.sreg_bool.end() || second == state.sreg_bool.end())
-                    return dispatcher::reject_cfg(b, saved_mask_pair_compare->pc,
-                                                  "missing-saved-mask-pair-compare-source");
-                const uint32_t mismatch = b.bsel(
-                    first->second, b.logical_not(second->second), second->second);
-                if (b.native_subgroup_size) {
-                    const uint32_t different = b.native_wave_any(mismatch);
-                    if (!different)
-                        return dispatcher::reject_cfg(b, saved_mask_pair_compare->pc,
-                                                      "saved-mask-pair-vote");
-                    state.scc = saved_mask_pair_compare->opcode == 0x12
-                        ? b.logical_not(different) : different;
-                } else {
-                    b.store_function(vote_pending_var, yes);
-                    b.store_function(vote_value_var, mismatch);
-                    b.store_function(vote_invert_var,
-                        saved_mask_pair_compare->opcode == 0x12 ? yes : no);
-                    b.store_function(vote_to_scc_var, yes);
-                }
-            }
-        }
-        if (vopc_mask_compare) {
-            if (b.is_vertex) {
-                log_recompile_diagnostic(b.diagnostic, "graphics-cfg-reject", "terminal",
-                                         "pc=%u reason=vopc-wave-mask-compare",
-                                         vopc_mask_compare->pc);
-                return false;
-            }
-            const int source = recognize.vopc_mask_zero_compare_source(*vopc_mask_compare);
-            const auto saved_value = state.sreg_bool.find(source);
-            const uint32_t value = source == 106 && state.vcc
-                ? state.vcc
-                : saved_value != state.sreg_bool.end() ? saved_value->second : 0;
-            if (!value)
-                return dispatcher::reject_cfg(b, vopc_mask_compare->pc,
-                                              "missing-vopc-mask-compare-source");
-            if (b.native_subgroup_size || b.is_fragment) {
-                const uint32_t wave_any = b.is_fragment
-                    ? b.fragment_wave_any(value)
-                    : b.native_wave_any(value);
-                if (!wave_any)
-                    return dispatcher::reject_cfg(b, vopc_mask_compare->pc, "vopc-mask-vote");
-                const uint32_t condition =
-                    recognize.vopc_mask_zero_compare_inverts(*vopc_mask_compare)
-                        ? b.logical_not(wave_any)
-                        : wave_any;
-                state.vcc = b.land(state.exec, condition);
-                state.sreg_bool[106] = state.vcc;
-                state.sreg_bool_narrowed[106] = true;
-                if (const auto saved_vcc = e.vars.masks.find(106); saved_vcc != e.vars.masks.end())
-                    b.store_function(saved_vcc->second, state.vcc);
-            } else {
-                b.store_function(vote_pending_var, yes);
-                b.store_function(vote_value_var, value);
-                b.store_function(vote_invert_var,
-                                 recognize.vopc_mask_zero_compare_inverts(*vopc_mask_compare) ? yes
-                                                                                              : no);
-                b.store_function(vote_to_vcc_var, yes);
-            }
-        }
-        if (b64_mask_scc_vote) {
-            const uint32_t value =
-                cfg_b64_mask_scc_value(*b64_mask_scc_vote, state, b.is_fragment_packet());
-            if (!value)
-                return dispatcher::reject_cfg(b, b64_mask_scc_vote->pc,
-                                              "missing-b64-mask-scc-source");
-            if (b.native_subgroup_size || b.is_fragment) {
-                const uint32_t wave_any = b.is_fragment
-                    ? b.fragment_wave_any(value)
-                    : b.native_wave_any(value);
-                if (!wave_any)
-                    return dispatcher::reject_cfg(b, b64_mask_scc_vote->pc, "b64-mask-scc-vote");
-                state.scc = wave_any;
-            } else {
-                b.store_function(vote_pending_var, yes);
-                b.store_function(vote_value_var, value);
-                b.store_function(vote_invert_var, no);
-                b.store_function(vote_to_scc_var, yes);
-            }
-        }
+        if (mask_compare &&
+            !dispatcher::emit_mask_zero_compare(e, phases.votes, state, *mask_compare))
+            return false;
+        if (exec_saved_mask_compare && !dispatcher::emit_exec_saved_mask_compare(
+                                           e, phases.votes, state, *exec_saved_mask_compare))
+            return false;
+        if (saved_mask_pair_compare &&
+            !phases.saved_mask_pairs.publish(e, state, *saved_mask_pair_compare, phases.votes))
+            return false;
+        if (vopc_mask_compare &&
+            !dispatcher::emit_vopc_mask_zero_compare(e, phases.votes, state, *vopc_mask_compare))
+            return false;
+        if (b64_mask_scc_vote &&
+            !dispatcher::emit_b64_mask_scc_vote(e, phases.votes, state, *b64_mask_scc_vote))
+            return false;
         dispatcher::save_state(e, state, dispatch);
         if (packet_wqm) {
             if (!set_next(packet_wqm->pc + packet_wqm->len_dwords))
@@ -1190,13 +1028,10 @@ bool emit_cfg_state_machine(
                         ? b.logical_not(wave_any) : wave_any;
                 route(wave_condition);
             } else {
-                b.store_function(vote_pending_var, yes);
-                b.store_function(vote_value_var,
-                    terminator->opcode <= 0x07 ? state.vcc : state.exec);
-                b.store_function(vote_invert_var,
-                    terminator->opcode == 0x06 || terminator->opcode == 0x08 ? yes : no);
-                b.store_function(vote_taken_var, b.uconst(taken_dispatch));
-                b.store_function(vote_next_var, b.uconst(next_dispatch));
+                phases.votes.publish_branch(e, terminator->opcode <= 0x07 ? state.vcc : state.exec,
+                                            terminator->opcode == 0x06 ||
+                                                terminator->opcode == 0x08,
+                                            taken_dispatch, next_dispatch);
             }
         }
         b.emit_branch(switch_merge);
@@ -1213,38 +1048,7 @@ bool emit_cfg_state_machine(
 
     phases.bpermute.emit_phase(e);
 
-    // Fragment saved-mask pair comparisons execute their subgroup votes here, outside the
-    // lane-divergent dispatcher switch.  Every invocation evaluates every static event from the
-    // persistent mask register file, so a mismatch bit remains visible even when that lane is
-    // currently parked at another guest PC.  The publishing lane's event tag selects the exact
-    // operand pair and EQ/LG polarity whose result updates its SCC.
-    if (has_saved_mask_pair_events) {
-        const uint32_t pending =
-            b.load_function(b.t_bool, saved_mask_pair_pending_var);
-        const uint32_t event =
-            b.load_function(b.t_u32, saved_mask_pair_event_var);
-        for (size_t index = 0; index < plan.saved_mask_pairs.events.size(); ++index) {
-            const auto& compare = plan.saved_mask_pairs.events[index];
-            const auto first_var = e.vars.masks.find(compare.first);
-            const auto second_var = e.vars.masks.find(compare.second);
-            if (first_var == e.vars.masks.end() || second_var == e.vars.masks.end())
-                return dispatcher::reject_cfg(b, 0, "missing-saved-mask-pair-common-source");
-            const uint32_t first = b.load_function(b.t_bool, first_var->second);
-            const uint32_t second = b.load_function(b.t_bool, second_var->second);
-            const uint32_t mismatch = b.bsel(
-                first, b.logical_not(second), second);
-            const uint32_t different = b.fragment_wave_any(mismatch);
-            if (!different) return dispatcher::reject_cfg(b, 0, "saved-mask-pair-common-vote");
-            const uint32_t result = compare.opcode == 0x12
-                ? b.logical_not(different) : different;
-            const uint32_t selected = b.land(
-                pending,
-                b.ucmp(Op_IEqual, event,
-                       b.uconst(static_cast<uint32_t>(index + 1))));
-            const uint32_t old = b.load_function(b.t_bool, e.vars.scc);
-            b.store_function(e.vars.scc, b.bsel(selected, result, old));
-        }
-    }
+    if (!phases.saved_mask_pairs.emit_phase(e)) return false;
 
     if (!phases.dpp_min_row_shr.emit_phase(e)) return false;
 
@@ -1285,91 +1089,7 @@ bool emit_cfg_state_machine(
 
         phases.append.emit_phase(e, at);
 
-        // Publish this lane's pending vote bit and liveness. The switch merge is reached by every
-        // invocation on every iteration, including lanes whose emulated wave has already ended.
-        const uint32_t pending = b.load_function(b.t_bool, vote_pending_var);
-        const uint32_t vote_value = b.load_function(b.t_bool, vote_value_var);
-        const uint32_t vote_bit = b.sel(b.land(pending, vote_value), b.uconst(1), zero);
-        const uint32_t active_bit =
-            b.sel(b.load_function(b.t_bool, e.vars.active), b.uconst(2), zero);
-        b.cfg_scratch_store(b.linear_localid, b.ibin(Op_BitwiseOr, vote_bit, active_bit));
-        b.barrier();
-
-        const uint32_t wave_shift = b.wave_size == 32 ? 5u : 6u;
-        const uint32_t wave_index =
-            b.ibin(Op_ShiftRightLogical, b.linear_localid, b.uconst(wave_shift));
-        const uint32_t wave_base = b.ibin(Op_ShiftLeftLogical, wave_index, b.uconst(wave_shift));
-        const uint32_t lane_in_wave =
-            b.ibin(Op_BitwiseAnd, b.linear_localid, b.uconst(b.wave_size - 1));
-
-        // One lane per hardware wave reduces that wave's vote. Padding keeps every dynamic access in
-        // bounds for a partial final wave; padded values are explicitly masked out.
-        uint32_t wave_leader = b.id(), wave_reduced = b.id();
-        const uint32_t is_wave_leader = b.ucmp(Op_IEqual, lane_in_wave, zero);
-        b.emit_selmerge(wave_reduced);
-        b.emit_condbranch(is_wave_leader, wave_leader, wave_reduced);
-        b.emit_label(wave_leader);
-        uint32_t wave_flags = zero;
-        for (uint32_t lane = 0; lane < b.wave_size; ++lane) {
-            const uint32_t idx = b.ibin(Op_IAdd, wave_base, b.uconst(lane));
-            uint32_t flags = b.cfg_scratch_load(idx);
-            if (shape.padded_lanes != b.local_count)
-                flags = b.sel(b.ucmp(Op_ULessThan, idx, b.uconst(b.local_count)), flags, zero);
-            wave_flags =
-                b.ibin(Op_BitwiseOr, wave_flags, b.ibin(Op_BitwiseAnd, flags, b.uconst(1)));
-        }
-        b.cfg_scratch_store(b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), wave_index),
-                            wave_flags);
-        b.emit_branch(wave_reduced);
-        b.emit_label(wave_reduced);
-
-        // Lane zero also reduces workgroup liveness. This uniform dispatcher loop is what makes the
-        // internal barriers legal even after one hardware wave reaches S_ENDPGM before another.
-        uint32_t group_leader = b.id(), group_reduced = b.id();
-        const uint32_t is_group_leader = b.ucmp(Op_IEqual, b.linear_localid, zero);
-        b.emit_selmerge(group_reduced);
-        b.emit_condbranch(is_group_leader, group_leader, group_reduced);
-        b.emit_label(group_leader);
-        uint32_t group_flags = zero;
-        for (uint32_t lane = 0; lane < b.local_count; ++lane) {
-            const uint32_t flags = b.cfg_scratch_load(b.uconst(lane));
-            group_flags =
-                b.ibin(Op_BitwiseOr, group_flags, b.ibin(Op_BitwiseAnd, flags, b.uconst(2)));
-        }
-        b.cfg_scratch_store(b.uconst(scratch.group_active_slot), group_flags);
-        b.emit_branch(group_reduced);
-        b.emit_label(group_reduced);
-        b.barrier();
-
-        const uint32_t wave_flags_result =
-            b.cfg_scratch_load(b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), wave_index));
-        const uint32_t wave_any =
-            b.ucmp(Op_INotEqual, b.ibin(Op_BitwiseAnd, wave_flags_result, b.uconst(1)), zero);
-        const uint32_t vote_condition =
-            b.bsel(b.load_function(b.t_bool, vote_invert_var), b.logical_not(wave_any), wave_any);
-        const uint32_t selected_pc = b.sel(vote_condition, b.load_function(b.t_u32, vote_taken_var),
-                                           b.load_function(b.t_u32, vote_next_var));
-        const uint32_t vote_to_scc = b.load_function(b.t_bool, vote_to_scc_var);
-        const uint32_t write_scc = b.land(pending, vote_to_scc);
-        b.store_function(e.vars.scc,
-                         b.bsel(write_scc, vote_condition, b.load_function(b.t_bool, e.vars.scc)));
-        const uint32_t vote_to_vcc = b.load_function(b.t_bool, vote_to_vcc_var);
-        const uint32_t write_vcc = b.land(pending, vote_to_vcc);
-        const uint32_t compared_vcc =
-            b.land(b.load_function(b.t_bool, e.vars.exec), vote_condition);
-        b.store_function(e.vars.vcc,
-                         b.bsel(write_vcc, compared_vcc, b.load_function(b.t_bool, e.vars.vcc)));
-        if (const auto saved_vcc = e.vars.masks.find(106); saved_vcc != e.vars.masks.end())
-            b.store_function(
-                saved_vcc->second,
-                b.bsel(write_vcc, compared_vcc, b.load_function(b.t_bool, saved_vcc->second)));
-        const uint32_t write_pc =
-            b.land(pending, b.land(b.logical_not(vote_to_scc), b.logical_not(vote_to_vcc)));
-        b.store_function(e.vars.pc,
-                         b.sel(write_pc, selected_pc, b.load_function(b.t_u32, e.vars.pc)));
-        uint32_t group_active =
-            b.ucmp(Op_INotEqual, b.cfg_scratch_load(b.uconst(scratch.group_active_slot)), zero);
-        group_active = trip_bound.apply(e, group_active);
+        const uint32_t group_active = trip_bound.apply(e, phases.votes.emit_phase(e));
         b.emit_condbranch(group_active, loop_header, loop_merge);
     }
     b.emit_label(loop_merge);

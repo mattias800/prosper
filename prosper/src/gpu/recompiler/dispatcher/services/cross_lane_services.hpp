@@ -279,11 +279,68 @@ struct ReadlaneService {
     bool emit_phase(DispatchEmission& e) const;
 };
 
+// The wave-wide any() of one bit: a scalar branch on VCC or EXEC, or a whole-mask compare. Its phase
+// also reduces workgroup liveness, which decides whether the dispatcher loop goes on.
+struct WaveVoteService {
+    uint32_t pending_var = 0;
+    uint32_t value_var = 0;
+    uint32_t invert_var = 0;
+    uint32_t to_scc_var = 0;
+    uint32_t to_vcc_var = 0;
+    uint32_t taken_var = 0;
+    uint32_t next_var = 0;
+
+    void declare(DispatchEmission& e);
+    void reset(const DispatchEmission& e) const;
+    // `invert` selects !any().
+    void publish_scc(DispatchEmission& e, uint32_t value, bool invert) const;
+    void publish_vcc(DispatchEmission& e, uint32_t value, bool invert) const;
+    // `taken` and `next` are switch cases.
+    void publish_branch(DispatchEmission& e, uint32_t value, bool invert, uint32_t taken,
+                        uint32_t next) const;
+    // Returns the Bool "some wave of this workgroup is still running".
+    uint32_t emit_phase(DispatchEmission& e) const;
+
+private:
+    void publish(DispatchEmission& e, uint32_t value, bool invert) const;
+    void store_outcome(DispatchEmission& e, uint32_t pending, uint32_t wave_index) const;
+};
+
+// S_CMP_EQ/LG_U64 of two saved masks. Only fragments need the mailbox; compute votes instead.
+struct SavedMaskPairService {
+    bool present = false;
+    uint32_t pending_var = 0;
+    uint32_t event_var = 0;
+
+    void declare(DispatchEmission& e);
+    void initialize(const DispatchEmission& e) const;
+    void reset(const DispatchEmission& e) const;
+    bool publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in,
+                 const WaveVoteService& votes) const;
+    bool emit_phase(DispatchEmission& e) const;
+};
+
+// Whole-mask compares: SCC or VCC becomes any(mask), or its inverse. Exact subgroups and fragments
+// vote inside the case; the portable form publishes to `votes`.
+bool mask_zero_compare_is_proven(const DispatchEmission& e, const Rdna2Inst& in);
+// The mask's Bool for this lane, or 0 when the case holds none.
+uint32_t mask_zero_compare_value(const SpirvCompute& b, const RegState& state, int source);
+bool emit_mask_zero_compare(DispatchEmission& e, const WaveVoteService& votes, RegState& state,
+                            const Rdna2Inst& in);
+bool emit_exec_saved_mask_compare(DispatchEmission& e, const WaveVoteService& votes,
+                                  RegState& state, const Rdna2Inst& in);
+bool emit_vopc_mask_zero_compare(DispatchEmission& e, const WaveVoteService& votes, RegState& state,
+                                 const Rdna2Inst& in);
+bool emit_b64_mask_scc_vote(DispatchEmission& e, const WaveVoteService& votes, RegState& state,
+                            const Rdna2Inst& in);
+
 struct CrossLaneServices {
+    WaveVoteService votes;
     MbcntService mbcnt;
     AppendService append;
     SwizzleService swizzle;
     BpermuteService bpermute;
+    SavedMaskPairService saved_mask_pairs;
     FragmentDppMinRowShrService dpp_min_row_shr;
     DppRowShrService dpp_row_shr;
     DppRowRor8Service dpp_row_ror8;
