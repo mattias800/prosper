@@ -72,6 +72,28 @@ uint32_t truth(const std::vector<InvocationInputs>& in, uint32_t lane, bool row,
     const uint32_t peer = row ? lane - control : lane / 4u * 4u + selectors[lane % 4u];
     return in[peer][1].value_or(0) ? in[peer][0].value_or(0) : 0u;
 }
+// A pixel shader's QUAD_PERM names the quad by position, not by a slice of the lane number.
+void check_fragment(uint32_t control, uint32_t mask, bool tests_mask) {
+    Block block;
+    Builder ir(block);
+    const Value source = ir.input(Type::U32), active = ir.input(Type::Bool);
+    ir.input(Type::U32);   // the old destination of inputs(); unused here
+    bool asked = false;
+    const Value result =
+        dpp_fragment_quad_source(ir, source, tests_mask ? active : Value{}, control, [&] {
+            asked = true;
+            return ir.and_(ir.lane_id(), ir.c32(3));
+        });
+    const auto in = inputs(16, mask);
+    const auto values = evaluate_lanes(block, in);
+    for (uint32_t lane = 0; lane < 16; ++lane) {
+        const uint32_t peer = lane / 4u * 4u + ((control >> (2u * (lane % 4u))) & 3u);
+        const bool reads = !tests_mask || in[peer][1].value_or(0) != 0;
+        EXPECT_EQ(values[lane][result.index], Known(reads ? in[peer][0].value_or(0) : 0u))
+            << "control=" << control << " mask=" << mask << " lane=" << lane;
+    }
+    EXPECT_EQ(asked, control % 0x55u != 0) << control;
+}
 void check(bool row, uint32_t control, bool bound, uint32_t lanes, uint32_t mask, bool run) {
     const Built built = build(row, control, bound);
     const auto in = inputs(lanes, mask);
@@ -84,6 +106,12 @@ void check(bool row, uint32_t control, bool bound, uint32_t lanes, uint32_t mask
         if (run) EXPECT_EQ(got[lane], expected);
     }
 }
+TEST(IrDppSourceValues, EveryFragmentQuadTableReadsTheSelectedPixel) {
+    for (uint32_t control = 0; control < 256; ++control)
+        for (const uint32_t mask : {0u, 1u, 2u})
+            for (const bool tests_mask : {false, true}) check_fragment(control, mask, tests_mask);
+}
+
 TEST(IrDppSourceValues, HandWorkedRowBoundaryAndInactiveSourceAreIndependent) {
     auto in = inputs(16, 0);
     for (uint32_t lane = 0; lane < 16; ++lane) in[lane] = {10u + lane, 1u, 100u + lane};

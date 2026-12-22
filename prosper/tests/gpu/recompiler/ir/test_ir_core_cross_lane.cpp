@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -108,6 +109,32 @@ TEST(IrCoreCrossLane, SubgroupEvaluationReadsTheNamedInvocation) {
     const auto partial = evaluate_lanes(block, unknown);
     EXPECT_FALSE(partial[1][shuffled.index].has_value());
     EXPECT_EQ(partial[0][shuffled.index], 11u);
+}
+
+TEST(IrCoreCrossLane, AQuadBroadcastReadsItsOwnQuadOnly) {
+    Block block;
+    Builder ir(block);
+    const Value value = ir.input(Type::U32), odd = ir.ieq(ir.and_(value, ir.c32(1)), ir.c32(1));
+    std::array<Value, 4> word, flag;
+    for (uint32_t k = 0; k < 4; ++k) {
+        word[k] = ir.quad_broadcast(value, k);
+        flag[k] = ir.quad_broadcast_bool(odd, k);
+    }
+    EXPECT_FALSE(evaluate(block, std::vector<Known>{7u})[word[0].index].has_value());
+    EXPECT_FALSE(evaluate(block, std::vector<Known>{7u})[flag[0].index].has_value());
+    // Two quads; the second has only three invocations and one unknown word.
+    const auto values = evaluate_lanes(
+        block,
+        std::vector<InvocationInputs>{{10u}, {21u}, {32u}, {43u}, {54u}, {std::nullopt}, {76u}});
+    const std::array<Known, 4> first{10u, 21u, 32u, 43u}, first_odd{0u, 1u, 0u, 1u};
+    const std::array<Known, 4> second{54u, std::nullopt, 76u, std::nullopt},
+        second_odd{0u, std::nullopt, 0u, std::nullopt};
+    for (uint32_t lane = 0; lane < 7; ++lane)
+        for (uint32_t k = 0; k < 4; ++k) {
+            EXPECT_EQ(values[lane][word[k].index], (lane < 4 ? first : second)[k]) << lane << k;
+            EXPECT_EQ(values[lane][flag[k].index], (lane < 4 ? first_odd : second_odd)[k])
+                << lane << k;
+        }
 }
 
 // Hand-worked from AMD 70648 V_READLANE_B32: lane = S1 % W, EXEC ignored, and a guest wave is the

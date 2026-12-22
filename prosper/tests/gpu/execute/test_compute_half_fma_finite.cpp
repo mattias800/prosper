@@ -144,6 +144,21 @@ TEST(ComputeHalfFmaFinite, ThreeExistingEncodingsPreserveTheExactResidueOnTheExe
     RecordProperty("old_graph_wrong_lanes", old_wrong);
     RecordProperty("corrected_wrong_lanes", new_wrong);
 }
+TEST(ComputeHalfFmaFinite, ClampOfTheOnceRoundedHalfOnTheExecutingDevice) {
+    Shape shape;
+    shape.clamp = true;
+    for (Kind kind : {Kind::Native, Kind::Packed})
+        for (uint32_t offset : {0u, 64u}) {
+            const auto in = inputs(kind, offset);
+            const auto old = dispatch(compile(kind, shape, 64, 0), in);
+            const auto out = dispatch(compile(kind, shape, 64), in);
+            ASSERT_EQ(old.size(), 64u);
+            ASSERT_EQ(out.size(), 64u);
+            for (size_t lane = 0; lane < in.lanes(); ++lane)
+                EXPECT_EQ(out[lane], expected(kind, shape, in, lane, old[lane])) << "lane=" << lane;
+            if (kind == Kind::Packed) EXPECT_EQ(out[4], 0x3c0036dbu);
+        }
+}
 TEST(ComputeHalfFmaFinite, DynamicZeroUnderflowOverflowAndNonfiniteUseTheOldGraphPerHalf) {
     const uint16_t boundary[][3] = {{0, 0x3c00, 0},
                                     {0x8000, 0x3c00, 0},

@@ -33,6 +33,15 @@ DsAddressBlock build_ds_pair_words() {
     out.outputs = {idx0, hi0, idx1, hi1};
     return out;
 }
+DsAddressBlock build_ds_addtid_index(uint32_t offset, uint32_t wave_size) {
+    DsAddressBlock out;
+    Builder ir(out.block);
+    const Value base = ir.and_(ir.input(Type::U32), ir.c32(0xffffu));
+    const Value lane = ir.and_(ir.input(Type::U32), ir.c32(wave_size - 1u));
+    const Value addr = ir.iadd(ir.iadd(base, ir.c32(offset)), ir.shl(lane, ir.c32(2)));
+    out.outputs = {ir.lshr(addr, ir.c32(2))};
+    return out;
+}
 DsAddressBlock build_ds_word_index(uint32_t component) {
     DsAddressBlock out;
     Builder ir(out.block);

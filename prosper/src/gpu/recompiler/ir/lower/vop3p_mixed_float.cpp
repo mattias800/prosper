@@ -1,9 +1,10 @@
 // Mixed VOP3P source preparation and result publication, moved by extract_case_routes.py.
-// Full-width sources delegate to shared F32 Fma; direct half rounding remains a #5225 gap.
+// Full-width sources delegate to shared F32 Fma; a half result is that F32 value converted.
 #include "gpu/recompiler/ir/lower/vop3p_mixed_float.hpp"
 #include "gpu/recompiler/ir/lower/lowering_context.hpp"
 #include "gpu/recompiler/ir/ops/vector_fma_float.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <cstdint>
@@ -16,10 +17,12 @@ struct Vop3pMixedFloatLowering : LoweringContext {
 bool Vop3pMixedFloatLowering::lower() {
     // ISA 70648 12.10: F32 FMA after independent full/half source expansion. GLSL Fma has
     // MED hosted precision (#5225), as for the standard F32 forms; it is not a strict FMA
-    // feature or a correction of other guest MODE/nonfinite contracts. Mixed-half results
-    // use it when a source is full F32, removing the intermediate product rounding.
-    // CONFIDENCE: MED: F32 Fma followed by a half pack still has known double rounding;
-    // it does not establish direct single rounding to F16. All-half arithmetic stays as before.
+    // feature or a correction of other guest MODE/nonfinite contracts. MIXLO/MIXHI round twice
+    // in hardware too: AMD's machine-readable RDNA2 ISA describes a fused F32 multiply-add whose
+    // result is then converted to half precision, and LLVM folds fpround(fma) into them for that
+    // reason. Do not replace the pack with a single F16 rounding (V_FMA_F16 and V_PK_FMA_F16 are
+    // the single-rounding instructions). With three half sources the F32 product is exact, so a
+    // separate multiply and add gives the fused value. CONFIDENCE: MED, no console measurement.
     if (in.opcode != 0x20 && in.opcode != 0x21 && in.opcode != 0x22) {
         ok = false;
         return true;
@@ -53,12 +56,8 @@ bool Vop3pMixedFloatLowering::lower() {
     uint32_t& d = rs.vreg[in.dst.value];
     if (in.opcode == 0x20)
         d = r;
-    else if (in.opcode == 0x21)
-        d = b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)),
-                   b.pack_half_lo(r));
     else
-        d = b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                   b.ibin(Op_ShiftLeftLogical, b.pack_half_lo(r), b.uconst(16)));
+        d = emit_place_half(b, old_d, [&] { return b.pack_half_lo(r); }, in.opcode == 0x22);
     if (ok) predicate_write(b, rs, in.dst.value, old_d);
     return true;
 }

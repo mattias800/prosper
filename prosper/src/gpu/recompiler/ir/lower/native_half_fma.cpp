@@ -5,6 +5,7 @@
 #include "gpu/recompiler/ir/lower/native_half_fma_lowering_internal.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <cstdint>
 namespace prosper::gpu::ir {
@@ -42,11 +43,7 @@ void NativeHalfFmaLowering::lower() {
     uint32_t r16 = b.pack_half_lo(result);
     if (ok && use_half_fma_finite(b, in))
         r16 = emit_native_half_fma_finite(b, in, raw_sources, r16);
-    vreg[in.dst.value] =
-        (in.vop3p_opsel & 8u)
-            ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                     b.ibin(Op_ShiftLeftLogical, r16, b.uconst(16)))
-            : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), r16);
+    vreg[in.dst.value] = emit_place_half(b, old_d, r16, (in.vop3p_opsel & 8u) != 0);
 }
 void lower_native_half_fma(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
                            bool allow_wave, uint32_t old_d, const NativeHalfFmaSource& val,

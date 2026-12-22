@@ -2,6 +2,7 @@
 // modifiers, the comparison value, then the shared lane-mask write.
 #include "gpu/recompiler/ir/lower/vopc_lowering_internal.hpp"
 #include "gpu/recompiler/ir/lower/vopc_mask_write.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 
 namespace prosper::gpu::ir {
@@ -161,9 +162,7 @@ void VopcLowering::integer_sdwa_sources() {
         (eff >= 0xC1u && eff <= 0xC6u);
     if (integer_compare) {
         auto sdwa_integer = [&](uint32_t raw, uint8_t sel) {
-            if (sel <= 3u) return b.bfe_u(raw, b.uconst(8u * sel), b.uconst(8));
-            if (sel <= 5u) return b.bfe_u(raw, b.uconst(16u * (sel - 4u)), b.uconst(16));
-            return raw;
+            return sel > 5u ? raw : emit_extract_field(b, raw, sdwa_field(sel), false);
         };
         a = sdwa_integer(ra, in.sdwa_src0_sel);
         c = sdwa_integer(rc, in.sdwa_src1_sel);

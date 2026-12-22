@@ -12,9 +12,12 @@
 #include "gpu/recompiler/ir/lower/vop1_float_source.hpp"
 #include "gpu/recompiler/ir/lower/vop1_dpp_source_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop1_unary_float_lowering.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
+#include "gpu/recompiler/ir/ops/vector_relative.hpp"
 #include "gpu/recompiler/ir/lower/vop1_unary_f16_lowering.hpp"
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace prosper::gpu::ir {
 bool Vop1CaseRoutes::lower() {
@@ -78,9 +81,8 @@ std::optional<bool> Vop1CaseRoutes::early_routes(uint32_t& a) {
         }
         for (int reg = in.dst.value; reg <= rs.max_vgpr; ++reg) {
             const uint32_t old = vreg_old(b, rs, reg);
-            rs.vreg[reg] = b.sel(
-                b.ucmp(Op_IEqual, m0->second, b.uconst(static_cast<uint32_t>(reg - in.dst.value))),
-                a, old);
+            rs.vreg[reg] =
+                emit_movreld_b32(b, m0->second, static_cast<uint32_t>(reg - in.dst.value), a, old);
             predicate_write(b, rs, reg, old);
         }
         return true;
@@ -93,13 +95,8 @@ std::optional<bool> Vop1CaseRoutes::sdwa_routes(uint32_t& a, uint32_t& d, uint32
     // into the selected dest half, preserving the other (the f16 half-move; decode accepted
     // only dst WORD_0/1 + PRESERVE with src DWORD/WORD_0/WORD_1).
     if (in.opcode == 0x01 && in.sdwa_dst_sel != 6) {
-        uint32_t v = a;
-        if (in.sdwa_src0_sel == 5) v = b.ibin(Op_ShiftRightLogical, a, b.uconst(16));
-        uint32_t v16 = b.ibin(Op_BitwiseAnd, v, b.uconst(0xFFFFu));
-        d = (in.sdwa_dst_sel == 4)
-                ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), v16)
-                : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                         b.ibin(Op_ShiftLeftLogical, v16, b.uconst(16)));
+        const uint32_t v16 = emit_select_half(b, a, in.sdwa_src0_sel == 5);
+        d = emit_place_half(b, old_d, v16, in.sdwa_dst_sel != 4);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }
@@ -112,11 +109,7 @@ std::optional<bool> Vop1CaseRoutes::sdwa_routes(uint32_t& a, uint32_t& d, uint32
     // zero-extending lowering of the sext form silently produces a large positive value
     // where the guest computed a negative one.
     if (in.opcode == 0x01 && in.sdwa_dst_sel == 6 && in.sdwa_src0_sel <= 5) {
-        const uint32_t offset =
-            in.sdwa_src0_sel <= 3 ? 8u * in.sdwa_src0_sel : 16u * (in.sdwa_src0_sel - 4u);
-        const uint32_t width = in.sdwa_src0_sel <= 3 ? 8u : 16u;
-        d = in.sdwa_src0_sext ? b.bfe_s(a, b.uconst(offset), b.uconst(width))
-                              : b.bfe_u(a, b.uconst(offset), b.uconst(width));
+        d = emit_extract_field(b, a, sdwa_field(in.sdwa_src0_sel), in.sdwa_src0_sext);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }
@@ -147,16 +140,15 @@ std::optional<bool> Vop1CaseRoutes::residual_routes(uint32_t& d, const bool& int
                 ok = false;
                 break;
             }
-            uint32_t acc = b.uconst(0);
+            std::vector<RelativeWord> words;
             const int base = in.src[0].value;
             for (const auto& kv : vreg) {
                 if (kv.first < base || !kv.second) continue;   // (!kv.second: the dst slot the
                 // enclosing `vreg[dst]` may have
                 // default-inserted — no value yet)
-                acc = b.sel(b.ucmp(Op_IEqual, m0it->second, b.uconst((uint32_t)(kv.first - base))),
-                            kv.second, acc);
+                words.push_back({static_cast<uint32_t>(kv.first - base), kv.second});
             }
-            d = acc;
+            d = emit_movrels_b32(b, m0it->second, words);
             break;
         }
         default:

@@ -6,6 +6,7 @@
 #include "gpu/recompiler/ir/lower/float_output_modifiers.hpp"
 #include "gpu/recompiler/ir/lower/half_fma_finite.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <cstdint>
 namespace prosper::gpu::ir {
@@ -38,14 +39,9 @@ bool Vop2Lowering::compute_f16(uint32_t& d) {
             // DWORD+UNUSED_PAD form (zero-fill, has_sdwa) and the plain e32 form, whose
             // gfx10 contract writes [15:0] and PRESERVES [31:16] (the comment above always
             // said so; the code zero-filled both, corrupting live packed high halves).
-        d = in.sdwa_dst_sel == 6
-                ? (in.has_sdwa ? r16
-                               : b.ibin(Op_BitwiseOr,
-                                        b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), r16))
-            : (in.sdwa_dst_sel == 5)
-                ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                         b.ibin(Op_ShiftLeftLogical, r16, b.uconst(16)))
-                : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), r16);
+        d = in.sdwa_dst_sel == 6 && in.has_sdwa
+                ? r16
+                : emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
 
         return true;
     }

@@ -363,7 +363,7 @@ because f16 embeds exactly in f32. The integer groups use `IEq/INe/ULt.../SGe`.
 ### What you must never touch
 
 Each of these is either mask or proof state, or an override of the value that a proof pass reads.
-Changing any of them is a lead change, even when it looks mechanical:
+Changing any of them is a mask or proof change, not family work, even when it looks mechanical:
 
 - `lower/vopc_mask_write.cpp`, and with it `exec_masked_predicate`, `exec_subset_of`, `sreg_bool*`
   and `vcc_wave_uniform`;
@@ -578,11 +578,11 @@ The recorded corpus never reaches four of the seven definitions, so the witness 
 
 | instruction | status | why |
 | --- | --- | --- |
-| `v_div_scale_f32` (VOP3B 0x16D) | Codex with this recipe, as an **admission** in its own explained PR | emit_alu has no case for it today. The value is an F32 definition, and the flag goes through `write_vop3b_carry_mask`. |
-| `v_div_scale_f64` (0x16E) | Codex, after `v_div_scale_f32`, using the F64 recipe | an F64 result with a flag; it needs F64 arithmetic first (family 14) and the result-mode rules in "F64 values" |
-| `v_mad_u64_u32` / `v_mad_i64_i32` (0x176 / 0x177) | values in `ops/vector_mad64.cpp`; carry write remains **lead** | The existing 32-bit graph computes U32 low, U32 high and Bool carry in one Block, all before the old-high lookup. Keep that order. `write_mad64_carry_mask` remains protected: Wave32 `sdst = vcc_lo` writes VCC_LO, while an SGPR SDST still writes a pair, with no B32 branch or erase of the old SGPR word. Do not share or change that write. |
-| `v_mbcnt_lo/hi` | lead | cross-lane, and it reads EXEC as a mask |
-| the VOPC mask write | lead | unchanged |
+| `v_div_scale_f32` (VOP3B 0x16D) | not admitted, and unused by the corpus; when needed, an **admission** in its own explained PR | there is no case for it today. The value is an F32 definition, and the flag goes through `write_vop3b_carry_mask`. |
+| `v_div_scale_f64` (0x16E) | after `v_div_scale_f32`, using the F64 recipe | an F64 result with a flag; it needs F64 arithmetic first (family 14) and the result-mode rules in "F64 values" |
+| `v_mad_u64_u32` / `v_mad_i64_i32` (0x176 / 0x177) | values in `ops/vector_mad64.cpp`; the carry write is mask state | The existing 32-bit graph computes U32 low, U32 high and Bool carry in one Block, all before the old-high lookup. Keep that order. `write_mad64_carry_mask` remains protected: Wave32 `sdst = vcc_lo` writes VCC_LO, while an SGPR SDST still writes a pair, with no B32 branch or erase of the old SGPR word. Do not share or change that write. |
+| `v_mbcnt_lo/hi` | the word form is **done** (`ops/vector_mask_count`) | the per-lane form reads EXEC as a mask |
+| the VOPC mask write | stays in the lowering | mask state |
 
 ## 64-bit values
 
@@ -865,20 +865,21 @@ distinct programs; 553 of them decode only partly, so these counts are lower bou
 
 The 5,771 distinct programs of 443 `refused_shaders_*` dumps give the same ranking.
 
-### The two IR opcodes
+### The IR opcodes
 
 | opcode | builder | SPIR-V | meaning |
 | --- | --- | --- | --- |
 | `LaneId` | `lane_id()` | `subgroup_local_id` | this invocation's index in the **host** subgroup |
 | `Shuffle` | `shuffle(value, lane)` | `subgroup_shuffle` (`OpGroupNonUniformShuffle`) | `value` of invocation `lane` |
+| `QuadBroadcast`, `QuadBroadcastBool` | `quad_broadcast(value, n)`, `quad_broadcast_bool` | `OpGroupNonUniformQuadBroadcast` | `value` of position `n` (0 to 3) in this invocation's quad; fragment shaders only |
 
-These are the only cross-lane opcodes. Write every cross-lane value from them and the ordinary
-integer opcodes: quad, row and wave lane arithmetic is plain U32 arithmetic on `LaneId`. Both
-emitter helpers also raise the module's subgroup contract (`compute_min_subgroup_size` at least 4,
+Write every other cross-lane value from `LaneId`, `Shuffle` and the ordinary integer opcodes: quad,
+row and wave lane arithmetic is plain U32 arithmetic on `LaneId`. The `LaneId` and `Shuffle` emitter
+helpers also raise the module's subgroup contract (`compute_min_subgroup_size` at least 4,
 or the fragment shuffle reason), as the pre-IR calls did, so the bytes and the contract both stay.
 
 **Evaluation is over a lane vector.** `evaluate` sees one invocation, so it returns unknown for
-both opcodes. The constant folder can therefore never fold a cross-lane value. `evaluate_lanes`
+all of them. The constant folder can therefore never fold a cross-lane value. `evaluate_lanes`
 (`eval_lanes.hpp`) evaluates a Block for every invocation of a subgroup at once, instruction by
 instruction, so a `Shuffle` reads its source invocation's value. The vector's size is the host
 subgroup size. Every invocation executes: guest EXEC is a Bool value, not host control flow. A
@@ -967,19 +968,15 @@ The recorded corpus reaches this route in 5 modules, so the witness is required.
 
 ### The remaining cross-lane members
 
-| member | status | why |
-| --- | --- | --- |
-| `v_readlane_b32`, fragment static lane with mask slots (`subgroup_shuffle(val(src0), uconst(lane))`) | Codex, with this recipe | `Shuffle(s0, Const(lane))`; check `val`'s order against the constant with the gate |
-| `v_writelane_b32`, native dynamic selector | Codex, with this recipe | `Select(IEq(LaneId, S1 & (W-1)), S0, old)`; `vreg_old` sits inside the old `sel`, so it is an Input resolved at its position. The lane-slot forms are lead. |
-| `v_permlane16_b32` / `v_permlanex16_b32` | Codex, with this recipe | the value is `subgroup_permlane16`'s lane arithmetic plus a `Shuffle`. With FI=0 it is a second `Shuffle` of `Select(exec, 1, 0)` and a `Select` against `0` or `vreg_old`. `vreg_old` is called twice, once inside the `sel`; keep both calls. |
-| DPP16 `row_shr`, `quad_perm`, `row_ror`/`row_xmask` (compute) | Codex, with this recipe, after relocating VOP1's DPP stage (VOP2's is `lower/vop2_dpp_routes.cpp`) | SRC0 transforms built from `LaneId` and `Shuffle` (`subgroup_quad_permute`, `subgroup_row_xor`) |
-| DPP16 `quad_perm` (fragment) | lead | `dpp_quad` uses `OpGroupNonUniformQuadBroadcast` (#5570), so it needs a quad-broadcast opcode; a shuffle would add a subgroup-width requirement |
-| `ds_swizzle_b32`, `ds_bpermute_b32` (native arm in emit_alu's DS case) | Codex, with this recipe, after relocating the two arms out of the DS case | shuffle-only: no LDS. EXEC is a Bool input; `ds_bpermute_b32` reads `((ADDR + OFFSET) >> 2) & 31` within each 32-lane half |
-| `ds_bpermute_b32` (portable), `ds_permute_b32` | stop and report | the portable form is a workgroup rendezvous in `rdna2_emit_cfg.cpp`, and `ds_permute` (forward) is not admitted |
-| `v_readfirstlane_b32` | lead | emit_alu emits no cross-lane SPIR-V for it: it stores this lane's own value and taints it in `lane_local_scalars` (#3596). The real broadcast is the portable dispatcher in `rdna2_emit_cfg.cpp` |
-| `v_readlane_b32` other paths: `guest_wave_readlane`, NGG one-lane projection, lane slots, mask halves | lead | scratch, collapsed-wave and proof state |
-| `v_mbcnt_lo/hi` | lead | reads EXEC as a mask |
-| DPP8 | lead | not admitted; no decoded use |
+| member | status |
+| --- | --- |
+| `v_readlane_b32`, `v_writelane_b32`, `v_permlane16/x16_b32`, compute DPP16 `row_shr` / `quad_perm` / `row_ror` / `row_xmask`, `ds_swizzle_b32`, native `ds_bpermute_b32` | **done** (`ops/vector_cross_lane`, `ops/vector_permlane`, `ops/vector_dpp_source`, `ops/vector_dpp_row_xor`, `ops/ds_shuffle`) |
+| DPP16 `quad_perm` (fragment) | **done**: `dpp_fragment_quad_source`, on the opcodes `QuadBroadcast` and `QuadBroadcastBool`. A `Shuffle` would add a subgroup-width requirement (#5570) |
+| `v_mbcnt_lo/hi_b32` over whole EXEC or SGPR mask words | **done** (`ops/vector_mask_count`). The count over per-lane mask bits is a wave service in the lowering |
+| DPP16 `row_shr` on VOP2 in a fragment shader (`b.subgroup_row_shr`) | open; 10 programs, 80 instructions |
+| `v_readfirstlane_b32` | nothing to define. The direct route stores this lane's own value and taints it in `lane_local_scalars` (#3596); the broadcast is the portable dispatcher's service |
+| `guest_wave_readlane`, NGG one-lane projection, lane slots, mask halves, portable `ds_bpermute_b32`, `ds_permute_b32` | not value semantics: scratch, collapsed-wave, proof and workgroup state |
+| DPP8 | skip: not admitted, and no program in the corpus uses it |
 
 ## Memory instructions
 
@@ -1108,27 +1105,22 @@ instead: returning 4 from it turns that test red, and restoring it turns it gree
 
 ### The remaining memory groups
 
-| group | who | why |
-| --- | --- | --- |
-| MUBUF/MTBUF PC-relative table route (`addr`, `idx`, and the constant select chain per dword) | Codex, value-only | pure arithmetic on OFFSET and VADDR plus a select chain over constants; `vreg_old` / `predicate_write` stay |
-| MUBUF/MTBUF format decode of a loaded word (UNORM/SNORM/FLOAT16/sub-dword integer, 10_11_11, 2_10_10_10, the runtime byte-address join and `bfe`) | Codex, value-only | pure functions of loaded dwords and the byte address; `load_dword`, the `dyn_*` admission and `dst_sel` routing stay |
-| MUBUF/MTBUF store data packing (format encode, the sub-dword atomic clear/set masks) | Codex, value-only | the masks and packed words are pure; the stores, atomics and coherence stay |
-| DS address (`base + OFFSET`, `read2/write2` OFFSET0/OFFSET1 and `st64` scaling, the B64 pair indices) | Codex, value-only | pure index arithmetic; `lds_load` / `lds_store`, the LDS bounds (#5193) and the cross-lane arms stay |
-| SMEM dynamic dword index (`(SOFFSET + imm) >> 2` plus k, the PC-relative select chain, the table selector `SOFFSET / stride`) | Codex, value-only, after relocating those statements out of the SMEM case | pure; but every SMEM route around them is proof state, so move only these expressions |
-| SMEM bounded scalar-buffer load (`in_bounds`, safe index, zero select around `cbuf_load`) | lead | the value straddles the access: the clamp must stay before the load and the select after it |
-| SMEM descriptor and raw-window routes (owned raw windows, owned/nested wide chains, pointer and x2/x16 descriptor loads, SRT tags, GTA V selected sbuffer) | lead | provenance and proof state |
-| MUBUF/MTBUF descriptor resolution, folded vertex fetch decision, indirect-pointer source and per-title exact sites | lead | provenance |
-| FLAT/GLOBAL window path (`addr_lo - base_lo`, plus 4 per component, `>> 2`) | Codex, value-only | pure; the window resolution (`by_fetch_pc`, `flat_base_sgpr`, the push-constant base load) stays |
-| FLAT/GLOBAL relocated indirect carriers and the packed-pointer shadow | lead | the address is checked against the indirect-pointer proof's records |
-| MIMG spatial coordinates of the plain-2D and 3D paths | **done** (`ops/image_coordinates.cpp`) | the worked example of "Image instructions (MIMG)" |
-| MIMG remaining coordinate, packing and store-data values | Codex, using the MIMG recipe | see "The remaining MIMG value groups" |
-| MIMG T#/S# resolution, sampled arrays, admission, LOD/derivatives, atomics, BVH | lead | descriptor provenance, proof state and fragment derivatives |
-| DS atomics, `ds_append/consume`, GWS | lead | memory side effects with ordering |
+Done as value definitions: the MUBUF/MTBUF address, format decode and store packing
+(`ops/buffer_address`, `ops/buffer_format`, `ops/buffer_store`), the PC-relative table lookup shared by
+SMEM and MUBUF/MTBUF and the other SMEM indices (`ops/smem_index`), the DS address with its ADDTID
+form (`ops/ds_address`), and the FLAT/GLOBAL window address (`ops/flat_window`).
+
+| what is left | why it is where it is |
+| --- | --- |
+| Bounds selects around an access (`in_bounds`, safe index, zero select) in `smem_memory_route.cpp` and `buffer_access_routes.cpp` | the value straddles the access: the clamp stays before the load and the select after it |
+| FLAT/GLOBAL sub-dword join and the relocated indirect carriers in `flat_case_routes.cpp` | the join is pure, but no program in the corpus loads a sub-dword through FLAT; the carriers are checked against the indirect-pointer proof |
+| Descriptor resolution (`buffer_resolution_routes.cpp`, `smem_resolved_routes.cpp`), SRT tags, owned raw windows, per-title exact sites | provenance and proof state |
+| DS atomics, `ds_append/consume`, GWS | side effects with ordering |
 
 ## Image instructions (MIMG)
 
 A MIMG instruction splits the same three ways as any memory instruction ("Memory instructions"),
-and the access and proof halves are larger than anywhere else. In emit_alu's MIMG case they are:
+and the access and proof halves are larger than anywhere else. In `lower/image_*_routes.cpp` they are:
 
 - **The MIMG source proof.** `begin_mimg_source_proof(rs, in.pc)` opens it;
   `mimg_address_vgpr(rs, in, k)` (the `cvg` lambda) maps address slot `k` to its VGPR, through the
@@ -1253,64 +1245,64 @@ the reversed-read mutation above, which every `Separate` execution arm catches.
 
 ### The remaining MIMG value groups
 
-**A hazard every remaining coordinate group shares:** the old code computes those coordinates as
-nested arguments of one access call, for example
-`b.image_sample_bias_2d(binding, normalized_spatial(vread(cvg(1)), w), normalized_spatial(vread(cvg(2)), h), vread(cvg(0)), out)`.
-C++ leaves the order of those arguments unspecified, so the order of the reads and of the
-reciprocal constants is whatever the compiler chose. The definition must reproduce that order:
-write it, run the gate, and let the byte comparison decide; build a witness first, because the
-recorded corpus does not reach FORCE_UNNORMALIZED. Never hoist the arguments into statements in the
-relocation commit; that is a behaviour change the gate will report.
+Done as value definitions: every coordinate form (`ops/image_coordinates`,
+`ops/image_operand_coordinates`, `ops/image_cube_coordinates`), D16 result packing (`ops/image_d16`),
+storage store data (`ops/image_store_values`), the dynamic mip clamp (`ops/image_mip_clamp`), and the
+texel index and bound of an image atomic on a buffer (`ops/image_linear_index`).
 
-| group | who | why |
-| --- | --- | --- |
-| Operand-first 2D coordinates: `_b` (bias first), `_o` / `_lz_o` (offset first), `_d` (four gradients scaled per axis), the 2D-array sample's `au`/`av` | Codex, using this recipe | pure; the bias, offset and layer stay operands of the access, and the argument-order hazard above applies |
-| Gather coordinates (`gather4_lz`, `gather4_lz_o`, the float-array layer) | Codex, using this recipe | pure; the channel select from DMASK and the gather itself stay |
-| CUBE stacked-face transform (`uf`, `vf`, `layer`, `v6`) | Codex, using this recipe | pure float math on three reads; the face layout is a renderer contract (CONFIDENCE: MED in the code), so keep the expressions exactly |
-| D16 result packing (`write_mimg_results`' packed halves, the gather's `pack_half2x16`) | Codex, value-only | the packed word is pure; `vreg_old` / `predicate_write` stay per word and interleave with it, so the definition is per output word |
-| Storage store data (`mimg_store_components`) and the DST_SEL routing selects | Codex, value-only | pure selection and conversion; the store and the refusals stay |
-| Dynamic `image_load_mip` clamp (`UMin(mip, levels - 1)`) | Codex, value-only | pure; `materialized_mip_levels` and the shape admission are facts passed in |
-| Compute atomic-buffer flat index and bound (`row`, `index`, `active`) | lead | the bound is the safety contract for an image atomic, which Vulkan leaves undefined out of range |
-| `image_bvh_intersect_ray` | lead | one exact contract behind a descriptor gate and a null-BVH proof, with clamped node loads inside the value |
-| Implicit-LOD and derivative forms (`image_sample` in fragment, `image_get_lod`, `_d` gradients' LOD use) | lead | quad derivatives; only their coordinates are value |
-| T#/S# resolution, admission, `mimg_sources`, the access and the result write | lead | provenance and proof state (the list at the top of this section) |
+| what is left | why it is where it is |
+| --- | --- |
+| `image_bvh_intersect_ray` (`bvh_case_routes.cpp`) | one program in the corpus. One exact contract behind a descriptor gate and a null-BVH proof, with clamped node loads inside the value; not worth moving now |
+| Implicit LOD, `image_get_lod`, the `_d` gradients' use | quad derivatives, computed by the access |
+| T#/S# resolution, admission, `mimg_sources`, the access and the result write (`image_case_routes.*`, `image_sampled_routes.cpp`, `image_sampled_accesses.cpp`) | provenance and proof state (the list at the top of this section) |
+
+**When you change a coordinate definition:** the original code computed coordinates as nested
+arguments of one access call, and C++ leaves their order unspecified. The definitions reproduce the
+order the compiler chose. The recorded corpus does not reach FORCE_UNNORMALIZED, so build a witness
+before relying on the gate.
 
 ## Family list and order
 
-Remaining in `rdna2_emit_alu.cpp`, in the order to migrate them. Codex takes the open groups; the
-reserved ones stay with the lead. **The reservation rule:** anything that reads or writes a wave mask
-(EXEC, VCC, SGPR masks), anything that moves data between lanes, anything that touches definedness
-marks or proof routes, and control flow. When a group mixes the two, migrate only its open opcodes
-and leave the reserved ones in the `switch`.
+Measured on 2026-12-22 over `~/shader-corpus` (4,000 entries, 1,003 distinct programs, 11 of them
+only partly decoded). Counts are distinct programs / instructions. `rdna2_emit_alu.cpp` now only
+chooses a lowering; every family's case is in `lower/`.
 
-| order | group | who |
+**Whoever moves a family owns it.** Four things are not family work and need their own decision:
+control flow and SOPP, the wave-mask `*_routes.cpp`, anything that changes definedness marks or
+proofs, and admitting an instruction the recompiler refuses today.
+
+**Done:** SOP1/SOP2/SOPC/SOPK values, VOP1, VOP2, VOPC and VOP3 integer, F32 and F16 values, VOP3P,
+VOPC F64 relations, 64-bit shifts, `v_mad_u64_u32`, and the cross-lane, memory and MIMG values listed
+in their sections. Also the sub-dword selects and merges (`ops/vector_subword`), relative VGPR moves
+(`v_movrels` 16/61, `v_movreld` 4/7; `ops/vector_relative`), and `s_bitset0/1_b32`
+(`ops/scalar_bit_write`).
+
+**Open, most used first:**
+
+| what | use | what stands in the way |
 | --- | --- | --- |
-| 1 | VOP2 float: `v_add/sub/subrev/mul_f32`, `v_min/max_f32` (NMin/NMax), `v_mac/fmac_f32`, `v_madmk/madak/fmamk/fmaak` | Codex |
-| 2 | VOP2 f16: `v_add/sub/mul/max/min_f16`, `v_pk_fmac_f16`, `v_cvt_pkrtz_f16_f32` | Codex |
-| 3 | VOP1 integer and bit ops (`v_not`, `v_bfrev`, `v_ffbh/ffbl`, ...), then float unary (`rcp/sqrt/exp/log/sin/cos/fract/trunc/...`), then conversions | Codex |
-| 4 | VOP3-only integer ops (`v_bfe`, `v_bfi`, `v_lshl_add`, `v_add3`, `v_mad_u32_u24`, `v_alignbit`, `v_perm`, `v_sad*`, `v_min3/max3/med3`), then VOP3 float (`v_fma`, `v_mad`, `v_ldexp`, `v_div_fixup`, ...) | Codex |
-| 5 | VOP3 (e64) encodings of VOP2/VOP1 ops that emit_alu does not admit today | Codex, but ADMITTING them is a behaviour change: corpus-explained, separate PR |
-| 6 | VOP3P packed 16-bit ops | Codex |
-| 7 | VINTRP | Codex, with the lead reviewing: it reads M0 |
-| 8 | VOPC I32 and U32 (`v_cmp/cmpx_{lt,eq,le,gt,ne,ge}_{i32,u32}`, both encodings) | Codex, using the compare recipe |
-| 9 | VOPC I16 and U16 (the same six relations; the [15:0] extension goes in the definition) | Codex, using the compare recipe |
-| 10 | VOPC F16 (`v_cmp/cmpx_{lt,eq,le,gt,lg,ge}_f16`: only the six the switch admits) | Codex, using the compare recipe |
-| 11 | VOPC `v_cmp/cmpx_class_f32` | Codex, using the compare recipe |
-| 12 | VOP3 64-bit shifts: `v_lshlrev_b64`, `v_lshrrev_b64` (the two the old code admits, with their exact SRC admission), using a new `(U64, U32)` shift opcode on `u64_shift`; `v_ashrrev_i64` is an admission | Codex, using the 64-bit recipe |
-| 13 | VOPC F64 compares (`v_cmp/cmpx_*_f64`) | **done** (admission, `ops/vector_compare_f64.cpp`); the worked example of "F64 values" |
-| 13a | VOPC `v_cmp/cmpx_class_f64` (0xA8) | Codex, using the F64 recipe and the `class_f32` model: an admission PR (integer-domain classification of the two halves) |
-| 14 | VOP3 F64 arithmetic (`v_add/mul/fma_f64`, `v_min/max_f64`, `v_ldexp_f64`, `v_div_*_f64`, ...) | Codex, using the F64 recipe: one admission PR per coherent group (add/mul/fma first). Stop points: non-RTE FP_ROUND[3:2], the output-denormal flush, NaN payloads |
-| 15 | 64-bit conversions (`v_cvt_f64_*`, `v_cvt_*_f64`, `v_frexp_*_f64`, `v_trunc/ceil/rndne/floor/fract_f64`) | Codex, using the F64 recipe: admission PRs. A 64-bit result is written as two VGPRs ("Writing a 64-bit result"); `v_cvt_f32_f64` rounds by FP_ROUND[1:0], the F32 field |
-| 16 | VOP3B `v_div_scale_f32`: an admission (emit_alu has no case for it) | Codex, using the mask recipe ("Mask-reading and mask-writing VALU"), in its own explained PR; `v_div_scale_f64` follows family 14 with the F64 recipe |
-| 17 | VOP3B `v_mad_u64_u32` / `v_mad_i64_i32`: values in `ops/vector_mad64.cpp` | Codex, value-only; preserve all three outputs before the old-high lookup and the existing `write_mad64_carry_mask` call |
-| - | Admitting any compare the switch refuses today | lead, then Codex |
-| - | `write_mad64_carry_mask` (its SGPR write differs from the shared one in Wave32), the VOPC mask write (`lower/vopc_mask_write.cpp`), the carry mask write (`lower/carry_mask_write.cpp`), `v_mbcnt` | lead (wave masks) |
-| 18 | Cross-lane values: `v_writelane_b32` (native dynamic selector), `v_permlane16/x16_b32`, the compute DPP16 SRC0 transforms, `ds_swizzle_b32` and the native `ds_bpermute_b32`, and the fragment static-lane readlane | Codex, using the cross-lane recipe ("Cross-lane operations"); `v_readlane_b32`'s native value is done |
-| - | `v_readfirstlane_b32`, fragment DPP `quad_perm` (`dpp_quad`), DPP8, the portable `ds_bpermute`, `ds_permute`, and the readlane/writelane scratch, lane-slot, mask-half and NGG paths | lead (cross-lane), see "The remaining cross-lane members" |
-| 19 | Memory values: the MUBUF/MTBUF PC-relative table, format decode and store packing; the DS address; the SMEM dynamic index; the FLAT window address | Codex, value-only, using the memory recipe ("Memory instructions"); the MUBUF/MTBUF address is **done** (`ops/buffer_address.cpp`) |
-| 19a | MIMG values: the operand-first, gather and CUBE coordinates, D16 result packing, storage store data and DST_SEL selects, the dynamic mip clamp | Codex, using the MIMG recipe ("Image instructions (MIMG)"); the plain-2D and 3D spatial coordinates are **done** (`ops/image_coordinates.cpp`) |
-| - | `v_movrel*`, `s_movrel*`, and the memory families' access and proof state: SMEM routes, descriptor resolution, FLAT/GLOBAL, MIMG resolution/admission/LOD/atomics/BVH, DS atomics (see "The remaining memory groups" and "The remaining MIMG value groups") | lead (proof and definedness) |
-| - | SOPP, `rdna2_emit_cfg.cpp`, the SOP `*_routes.cpp` | lead (control flow, mask routes) |
+| SDWA NEG on VOP1 float sources, `lower/vop1_float_source.cpp` | `v_rcp_f32` 89/150 and others | it emits `0 - x`, so `-(+0)` is `+0` and `v_rcp_f32` of it is `+inf`, not `-inf`. VOP1 `v_mov_b32` with the bit set (132/898) takes the same stage. A definition must flip the sign bit, which is an explained change to many modules |
+| `v_cubesc_f32`, `v_cubetc_f32` | 77/274 | the same `0 - x` against the ISA's `-S0.f` (#5281). Do not write a definition that keeps the bytes |
+| float ABS and NEG on VOP2, VOP3 and VOPC sources | many | `FAbs` and `fneg` are repeated in five lowerings. Settle the two rows above first, so there is one definition and not two |
+| DPP16 `row_shr` in a fragment shader, VOP2 | 10/80 | an ordinary cross-lane value |
+| half FMA (`v_pk_fma_f16`, `v_fma_f16`, `v_pk_fmac_f16`) outside the exact kernel's domain | not counted | another FP16 MODE, OMOD, or a zero, overflowing or non-finite case still takes multiply, add and pack, which rounds twice (`ops/half_fma_finite`) |
+| `s_flbit_i32_b32` | 3/3 | small and pure |
+
+**Closed, nothing to move:**
+
+- **VINTRP** (p1 261/1,580, p2 250/973, mov 67/80). On the native route Vulkan has already
+  interpolated the varying: P1 is a no-op and P2 and MOV import the finished value (#5301,
+  `lower/interpolation_case.cpp`). The ISA's `P0 + P10 * I + P20 * J` is never computed here, so a
+  definition of it would describe something the module does not do. If prosper ever interpolates in the
+  shader, that arithmetic belongs in `ops/`.
+- **`v_readfirstlane_b32`** (163/935): see "The remaining cross-lane members".
+- **`v_fma_mixlo/mixhi_f16`** (20/198, 19/156) round to F32 and then to F16. That is what the hardware
+  does (AMD's RDNA2 machine-readable ISA: a fused F32, then "Convert the result to a half-precision
+  float"), not a defect. CONFIDENCE: MED, no console measurement.
+
+**Skip, no program in the corpus uses it:** `s_movrel*`, DPP8, FLAT sub-dword loads,
+VOP3-encoded interpolation, F64 arithmetic, conversions and compares, `v_div_scale_*`, `v_div_fmas_*`.
+Admit a refused one when a title needs it, as its own explained change, with the recipe of its section.
 
 ## Byte-identical, or explained
 

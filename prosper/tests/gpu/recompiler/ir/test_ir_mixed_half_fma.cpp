@@ -132,8 +132,9 @@ TEST(IrMixedHalfFma, FullWidthSourcesSelectOneFmaAndAllHalfKeepsItsGraph) {
         }
 }
 
-TEST(IrMixedHalfFma, KnownDoubleRoundingMixedResultLimitation) {
-    // CONFIDENCE: MED. Known double-rounding limitation, not strict direct-F16 rounding.
+TEST(IrMixedHalfFma, MixedHalfResultRoundsToF32AndThenToF16) {
+    // CONFIDENCE: MED. The ISA's own order: a fused F32 result, then a conversion to half.
+    // This input separates it from one direct F16 rounding, which V_FMA_F16 does instead.
     // Exact (0x3f803000 * 1) - 2^-25 = 1 + 3*2^-11 - 2^-25, just below the
     // half midpoint. Direct F16 RTE is 0x3c01; F32 Fma reaches the midpoint and packs 0x3c02.
     auto in = inputs();

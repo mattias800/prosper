@@ -1,0 +1,59 @@
+// image_case_routes.hpp — MIMG: descriptor resolution, admission and the sampled-image accesses.
+//
+// Moved out of emit_alu. Coordinate values are ir/ops definitions reached through the
+// image_*_lowering.hpp adapters; what is here decides which resource and which access an instruction
+// gets, and refuses the shapes nothing models. The storage-image, BVH and unresolved-descriptor
+// routes keep their own files.
+#pragma once
+
+#include "gpu/recompiler/ir/lower/lowering_context.hpp"
+#include "gpu/recompiler/rdna2_sampled_array.hpp"
+#include "gpu/recompiler/rdna2_vector_word_marks.hpp"
+#include "gpu/resources/shader_resources.hpp"
+
+#include <cstdint>
+#include <optional>
+
+namespace prosper::gpu::ir {
+
+struct ImageCaseRoutes : LoweringContext {
+    bool allow_smem;
+    const ShaderResourceTable* rt;
+
+    // Filled by lower(): the resource and what its format allows.
+    const ShaderResource* res = nullptr;
+    bool uint_texture = false, d16_float_resource = false;
+    SampledArrayContract array_contract{};
+    // Filled by the three sampled-image admission routes, read by the accesses.
+    bool is_sample = false, is_zero_mip_load = false, is_load = false, is_sample_l = false;
+    bool is_sample_lz = false, is_sample_b = false, is_gather_lz = false, is_gather = false;
+    bool is_sample_c_lz = false, is_gather_lz_o = false, is_sample_lz_o = false;
+    bool is_sample_d = false, is_sample_c = false, is_sample_o = false;
+    bool dim3d = false, dim_msaa = false, dimcube = false;
+    uint32_t dynamic_mip_vgpr = 0, materialized_mip_levels = 0;
+    bool dynamic_mip_load = false, msaa_array_fetch = false, normalize_sampler_coordinates = false;
+
+    static constexpr uint32_t SQ_DIM_2D = 1u;
+    static constexpr uint32_t SQ_DIM_3D = 2u;
+    static constexpr uint32_t SQ_DIM_2D_ARRAY = 5u;   // (x, y, layer) -- #2265
+
+    bool lower();
+
+    uint32_t vread(int r);
+    int cvg(uint32_t k) { return mimg_address_vgpr(rs, in, k); }
+    bool write_mimg_results(const uint32_t out[4]);
+    std::optional<bool> resinfo();
+    // Sampled images: three admissions in order, then one access. A value is the instruction's
+    // final answer; nullopt goes on.
+    bool sampled();
+    std::optional<bool> classify_sampled_operation();
+    std::optional<bool> resolve_mip_operand();
+    std::optional<bool> admit_address_form();
+    std::optional<bool> sample_cube(uint32_t (&out)[4]);
+    std::optional<bool> sample_volume(uint32_t (&out)[4]);
+    std::optional<bool> sample_compare(uint32_t (&out)[4]);
+    std::optional<bool> gather(uint32_t (&out)[4]);
+    std::optional<bool> sample_planar(uint32_t (&out)[4]);
+};
+
+}   // namespace prosper::gpu::ir

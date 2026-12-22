@@ -19,6 +19,12 @@ Known evaluate_lane(const Inst& inst, const std::vector<std::vector<Known>>& val
             if (!source || *source >= values.size()) return std::nullopt;
             return values[*source][inst.args[0].index];
         }
+        case Opcode::QuadBroadcast:
+        case Opcode::QuadBroadcastBool: {
+            const size_t source = lane / 4 * 4 + inst.imm;
+            if (inst.imm >= 4 || source >= values.size()) return std::nullopt;
+            return values[source][inst.args[0].index];
+        }
         default: break;
     }
     if (inst.type == Type::U64) return std::nullopt;

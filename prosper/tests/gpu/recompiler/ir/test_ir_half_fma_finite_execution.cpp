@@ -22,7 +22,7 @@ void check(Kind kind, Shape shape, uint32_t wave, uint32_t offset = 0, uint32_t 
     SCOPED_TRACE(std::string(name(kind)) + " wave=" + std::to_string(wave) +
                  " selectors=" + std::to_string(shape.low) + "/" + std::to_string(shape.high) +
                  " form=" + std::to_string(shape.form));
-    const auto in = inputs(kind, shape, offset);
+    const auto in = inputs(kind, offset);
     const auto old = compile(kind, shape, wave, legacy_mode(rsrc1));
     const auto module = compile(kind, shape, wave, rsrc1);
     ASSERT_FALSE(old.empty());
@@ -94,6 +94,25 @@ TEST(IrHalfFmaFiniteExecution, BothKnownWitnessesChangeTheActualGuestResult) {
         ASSERT_EQ(out.size(), 64u);
         EXPECT_EQ(out[4] & 0xffffu, 0x3e01u);
         EXPECT_EQ(out[4] & 0xffff0000u, inputs(Kind::Native).old_d[4] & 0xffff0000u);
+    }
+}
+TEST(IrHalfFmaFiniteExecution, ClampAppliesToTheOnceRoundedHalf) {
+    // Lane 4, low half: the exact sum is just below the 36db/36dc midpoint, inside [0, 1]. The
+    // high half's 3e01 (1.5009765625) clamps to 1.0. The old graph rounds the low half twice.
+    Shape s;
+    s.clamp = true;
+    for (uint32_t wave : {32u, 64u}) {
+        std::string error;
+        const auto old = execute(compile(Kind::Packed, s, wave, 0), inputs(Kind::Packed), error);
+        ASSERT_TRUE(error.empty()) << error;
+        const auto out = execute(compile(Kind::Packed, s, wave), inputs(Kind::Packed), error);
+        ASSERT_TRUE(error.empty()) << error;
+        ASSERT_EQ(old.size(), 64u);
+        ASSERT_EQ(out.size(), 64u);
+        EXPECT_EQ(old[4], 0x3c0036dcu);
+        EXPECT_EQ(out[4], 0x3c0036dbu);
+        for (Kind kind : {Kind::Native, Kind::Packed})
+            for (uint32_t offset : {0u, 64u}) check(kind, s, wave, offset);
     }
 }
 TEST(IrHalfFmaFiniteExecution, VaryingLanesBothWavesAndInactiveDestinationsUseIndependentAnswers) {
@@ -188,7 +207,7 @@ TEST(IrHalfFmaFiniteExecution, ExportsReplayedWitnessesAndExecutesThoseExactModu
                     spv.close();
                     ASSERT_TRUE(spv.good());
                     std::string error;
-                    const auto in = inputs(kind, shape);
+                    const auto in = inputs(kind);
                     const auto out = execute(replay.spirv, in, error);
                     ASSERT_TRUE(error.empty()) << error;
                     const auto old =

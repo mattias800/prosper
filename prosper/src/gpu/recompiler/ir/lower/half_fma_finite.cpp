@@ -7,7 +7,7 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 namespace prosper::gpu::ir {
 bool use_half_fma_finite(const SpirvCompute& b, const Rdna2Inst& in) {
-    if (in.omod || in.clamp) return false;
+    if (in.omod) return false;
     bool available = false;
     uint8_t mode = 0;
     if (b.is_fragment || b.is_fragment_packet()) {
@@ -38,8 +38,10 @@ uint32_t source_bits(SpirvCompute& b, const Operand& operand, uint32_t raw, uint
     if (negate) bits = b.ibin(Op_BitwiseXor, bits, b.uconst(0x8000));
     return bits;
 }
-uint32_t select_exact(SpirvCompute& b, const std::array<uint32_t, 3>& raw, uint32_t fallback) {
-    const auto out = emit_half_fma_finite(b, raw[0], raw[1], raw[2]);
+// `fallback` already has CLAMP applied by its own route.
+uint32_t select_exact(SpirvCompute& b, const std::array<uint32_t, 3>& raw, bool clamp,
+                      uint32_t fallback) {
+    const auto out = emit_half_fma_finite(b, raw[0], raw[1], raw[2], clamp);
     return b.sel(out[1], out[0], fallback);
 }
 uint32_t join(SpirvCompute& b, uint32_t low, uint32_t high) {
@@ -52,7 +54,7 @@ uint32_t emit_native_half_fma_finite(SpirvCompute& b, const Rdna2Inst& in,
     for (uint32_t k = 0; k < 3; ++k)
         halves[k] = source_bits(b, in.src[k], raw[k], (in.vop3p_opsel >> k) & 1, in.src_abs[k],
                                 in.src_neg[k]);
-    return select_exact(b, halves, fallback);
+    return select_exact(b, halves, in.clamp, fallback);
 }
 uint32_t emit_packed_half_fma_finite(SpirvCompute& b, const Rdna2Inst& in,
                                      const std::array<std::array<uint32_t, 3>, 2>& raw,
@@ -64,7 +66,7 @@ uint32_t emit_packed_half_fma_finite(SpirvCompute& b, const Rdna2Inst& in,
         for (uint32_t k = 0; k < 3; ++k)
             sources[k] = source_bits(b, in.src[k], raw[high][k], (selectors >> k) & 1, false,
                                      high ? ((in.vop3p_neg_hi >> k) & 1) != 0 : in.src_neg[k]);
-        halves[high] = select_exact(b, sources, half_bits(b, fallback, high));
+        halves[high] = select_exact(b, sources, in.clamp, half_bits(b, fallback, high));
     }
     return join(b, halves[0], halves[1]);
 }
@@ -73,7 +75,7 @@ uint32_t emit_packed_fmac_half_finite(SpirvCompute& b, uint32_t a, uint32_t c, u
     std::array<uint32_t, 2> halves;
     for (uint32_t high = 0; high < 2; ++high)
         halves[high] = select_exact(
-            b, {half_bits(b, a, high), half_bits(b, c, high), half_bits(b, old_d, high)},
+            b, {half_bits(b, a, high), half_bits(b, c, high), half_bits(b, old_d, high)}, false,
             half_bits(b, fallback, high));
     return join(b, halves[0], halves[1]);
 }

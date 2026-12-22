@@ -4,6 +4,7 @@
 #include "gpu/recompiler/ir/ops/vector_half_unary.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <cstdint>
 #include <optional>
@@ -31,10 +32,7 @@ std::optional<bool> lower_vop1_unary_f16(SpirvCompute& b, RegState& rs, const Rd
             ok = false;
             return true;
         }
-        d = in.sdwa_dst_sel == 5
-                ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                         b.ibin(Op_ShiftLeftLogical, r16, b.uconst(16)))
-                : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), r16);
+        d = emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }
@@ -74,7 +72,7 @@ std::optional<bool> lower_vop1_unary_f16(SpirvCompute& b, RegState& rs, const Rd
             ok = false;
             return true;
         }
-        d = b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), r16);
+        d = emit_place_half(b, old_d, r16, false);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }

@@ -128,12 +128,16 @@ constexpr OpcodeInfo kInfo[] = {
     {"image.pack.half2", 2, Type::U32},
     {"lane.id", 0, Type::U32},
     {"shuffle", 2, Type::U32},
+    {"quad.broadcast", 1, Type::U32},
+    {"quad.broadcast.bool", 1, Type::Bool},
 };
-static_assert(std::size(kInfo) == static_cast<size_t>(Opcode::Shuffle) + 1);
+static_assert(std::size(kInfo) == static_cast<size_t>(Opcode::QuadBroadcastBool) + 1);
 
 // The type argument `slot` of `op` must have.
 Type argument_type(Opcode op, size_t slot) {
-    if (op == Opcode::BoolAnd || op == Opcode::BoolOr || op == Opcode::BoolNot) return Type::Bool;
+    if (op == Opcode::BoolAnd || op == Opcode::BoolOr || op == Opcode::BoolNot ||
+        op == Opcode::QuadBroadcastBool)
+        return Type::Bool;
     if ((op == Opcode::Select || op == Opcode::BoolSelect) && slot == 0) return Type::Bool;
     if (op == Opcode::BoolSelect) return Type::Bool;
     if (op >= Opcode::U64Shl && op <= Opcode::U64AShr) return slot == 0 ? Type::U64 : Type::U32;

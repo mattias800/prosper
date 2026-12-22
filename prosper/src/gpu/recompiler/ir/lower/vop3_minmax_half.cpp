@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/ir/ops/vector_minmax_half.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -44,11 +45,7 @@ bool Vop3MinmaxHalfLowering::lower() {
         emit_ternary_integer_op(b, *def, [&](uint32_t k) { return f16src(static_cast<int>(k)); });
     result = fresult(result);
     uint32_t r16 = b.pack_half_lo(result);
-    vreg[in.dst.value] =
-        (in.vop3p_opsel & 8u)
-            ? b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0x0000FFFFu)),
-                     b.ibin(Op_ShiftLeftLogical, r16, b.uconst(16)))
-            : b.ibin(Op_BitwiseOr, b.ibin(Op_BitwiseAnd, old_d, b.uconst(0xFFFF0000u)), r16);
+    vreg[in.dst.value] = emit_place_half(b, old_d, r16, (in.vop3p_opsel & 8u) != 0);
     return true;
 }
 bool lower_vop3_minmax_half_erased(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,

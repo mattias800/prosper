@@ -5,6 +5,7 @@
 #include "gpu/recompiler/ir/ops/vector_ternary_integer.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <cstdint>
 namespace prosper::gpu::ir {
@@ -18,7 +19,7 @@ uint32_t Vop3Pack16Lowering::packed_half(int k) {
     uint32_t inline_dword;
     if (inline_16bit_operand_dword(operand, inline_dword))
         return b.uconst((inline_dword >> (16u * sel)) & 0xFFFFu);
-    return b.bfe_u(val(operand), b.uconst(16u * sel), b.uconst(16));
+    return emit_extract_field(b, [&] { return val(operand); }, half_field(sel != 0), false);
 }
 bool Vop3Pack16Lowering::lower() {
     const auto* def = find_vector_pack16_op(in.fmt, in.opcode);

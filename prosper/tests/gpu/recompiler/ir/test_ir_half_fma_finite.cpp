@@ -83,6 +83,25 @@ TEST(IrHalfFmaFinite, EveryIntermediateIsDefinedEvenForRejectedRawInputs) {
     }
     RecordProperty("kernel_ir_instructions", block.size());
 }
+TEST(IrHalfFmaFinite, ClampOrdersEveryFiniteNonzeroHalfByItsNumericValue) {
+    Block block;
+    Builder ir(block);
+    const auto bits = ir.input(Type::U32);
+    const auto out = clamp_finite_half(ir, bits);
+    const auto clamp = [&](uint32_t v) {
+        return evaluate(block, std::array<Known, 1>{v})[out.index];
+    };
+    EXPECT_EQ(clamp(0x36db), Known(0x36db));   // 0.42840576171875 stays
+    EXPECT_EQ(clamp(0x0001), Known(0x0001));   // the least subnormal stays
+    EXPECT_EQ(clamp(0x3bff), Known(0x3bff));   // just below 1.0 stays
+    EXPECT_EQ(clamp(0x3c00), Known(0x3c00));   // 1.0
+    EXPECT_EQ(clamp(0x3c01), Known(0x3c00));   // just above 1.0
+    EXPECT_EQ(clamp(0x7bff), Known(0x3c00));   // 65504
+    EXPECT_EQ(clamp(0x8001), Known(0));        // the least negative subnormal gives +0
+    EXPECT_EQ(clamp(0xbc00), Known(0));        // -1.0
+    EXPECT_EQ(clamp(0xfbff), Known(0));        // -65504
+    EXPECT_FALSE(evaluate(block, std::array<Known, 1>{std::nullopt})[out.index]);
+}
 TEST(IrHalfFmaFinite, MissingInputsDoNotInventKnownCorrectedResults) {
     for (size_t missing = 0; missing < 3; ++missing) {
         std::array<Known, 3> in = {0x3c01, 0x3e00, 0x8001};
@@ -130,7 +149,7 @@ TEST(IrHalfFmaFinite, OnlyTheActualProducingStageCanSupplyTheBoundedHalfMode) {
     b.fragment_float_mode.value = 0xc0;
     EXPECT_TRUE(use_half_fma_finite(b, in));
     in.clamp = true;
-    EXPECT_FALSE(use_half_fma_finite(b, in));
+    EXPECT_TRUE(use_half_fma_finite(b, in)) << "CLAMP is defined on the rounded half";
     in.clamp = false;
     for (uint8_t omod : {1, 2, 3}) {
         in.omod = omod;
