@@ -249,10 +249,6 @@
     uint32_t v_front_facing = 0;
     uint32_t fragment_front_face_word(FragmentFrontFaceEncoding encoding);
     uint32_t fragment_ancillary_layer_bits();
-    // DPP16 quad_perm in a fragment (#273, #5570): the word lane QP[my lane] of this quad holds, read
-    // from that lane, so an integer or a value that is not linear across the quad arrives exact.
-    // With `active`, a lane it calls off supplies zero.
-    uint32_t dpp_quad(uint32_t x_bits, uint32_t ctrl, uint32_t active = 0);
     // `value` (a word or a Bool of SPIR-V type `type`) as quad lane `lane` holds it, helpers included.
     uint32_t fragment_quad_broadcast(uint32_t type, uint32_t value, uint32_t lane);
     // VS: an Output vec4 at Location=loc (EXP PARAM_loc); uses t_ptr_out_v4f from begin_vertex.

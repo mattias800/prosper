@@ -973,7 +973,7 @@ The recorded corpus reaches this route in 5 modules, so the witness is required.
 | `v_readlane_b32`, `v_writelane_b32`, `v_permlane16/x16_b32`, compute DPP16 `row_shr` / `quad_perm` / `row_ror` / `row_xmask`, `ds_swizzle_b32`, native `ds_bpermute_b32` | **done** (`ops/vector_cross_lane`, `ops/vector_permlane`, `ops/vector_dpp_source`, `ops/vector_dpp_row_xor`, `ops/ds_shuffle`) |
 | DPP16 `quad_perm` (fragment) | **done**: `dpp_fragment_quad_source`, on the opcodes `QuadBroadcast` and `QuadBroadcastBool`. A `Shuffle` would add a subgroup-width requirement (#5570) |
 | `v_mbcnt_lo/hi_b32` over whole EXEC or SGPR mask words | **done** (`ops/vector_mask_count`). The count over per-lane mask bits is a wave service in the lowering |
-| DPP16 `row_shr` on VOP2 in a fragment shader (`b.subgroup_row_shr`) | open; 10 programs, 80 instructions |
+| DPP16 `row_shr` on VOP2 in a fragment shader | **done**: `dpp_fragment_row_shr_source` |
 | `v_readfirstlane_b32` | nothing to define. The direct route stores this lane's own value and taints it in `lane_local_scalars` (#3596); the broadcast is the portable dispatcher's service |
 | `guest_wave_readlane`, NGG one-lane projection, lane slots, mask halves, portable `ds_bpermute_b32`, `ds_permute_b32` | not value semantics: scratch, collapsed-wave, proof and workgroup state |
 | DPP8 | skip: not admitted, and no program in the corpus uses it |
@@ -1274,19 +1274,21 @@ proofs, and admitting an instruction the recompiler refuses today.
 **Done:** SOP1/SOP2/SOPC/SOPK values, VOP1, VOP2, VOPC and VOP3 integer, F32 and F16 values, VOP3P,
 VOPC F64 relations, 64-bit shifts, `v_mad_u64_u32`, and the cross-lane, memory and MIMG values listed
 in their sections. Also the sub-dword selects and merges (`ops/vector_subword`), relative VGPR moves
-(`v_movrels` 16/61, `v_movreld` 4/7; `ops/vector_relative`), and `s_bitset0/1_b32`
-(`ops/scalar_bit_write`).
+(`v_movrels` 16/61, `v_movreld` 4/7; `ops/vector_relative`), `s_bitset0/1_b32`
+(`ops/scalar_bit_write`), `s_flbit_i32_b32` (`ops/scalar_integer64_values`) and all four cube
+operations (`ops/vector_cube_axis`).
+
+**ABS and NEG of a float source** are `ops/float_source_modifier`, and nothing else: clear the sign
+bit, then flip it. Do not write `0 - x` (it loses the sign of zero) or `FAbs` (it promises nothing
+about a NaN or a subnormal). RADV turns the bit operations into the same free source modifiers. An
+integer or untyped VOP1 source refuses both.
 
 **Open, most used first:**
 
 | what | use | what stands in the way |
 | --- | --- | --- |
-| SDWA NEG on VOP1 float sources, `lower/vop1_float_source.cpp` | `v_rcp_f32` 89/150 and others | it emits `0 - x`, so `-(+0)` is `+0` and `v_rcp_f32` of it is `+inf`, not `-inf`. VOP1 `v_mov_b32` with the bit set (132/898) takes the same stage. A definition must flip the sign bit, which is an explained change to many modules |
-| `v_cubesc_f32`, `v_cubetc_f32` | 77/274 | the same `0 - x` against the ISA's `-S0.f` (#5281). Do not write a definition that keeps the bytes |
-| float ABS and NEG on VOP2, VOP3 and VOPC sources | many | `FAbs` and `fneg` are repeated in five lowerings. Settle the two rows above first, so there is one definition and not two |
-| DPP16 `row_shr` in a fragment shader, VOP2 | 10/80 | an ordinary cross-lane value |
-| half FMA (`v_pk_fma_f16`, `v_fma_f16`, `v_pk_fmac_f16`) outside the exact kernel's domain | not counted | another FP16 MODE, OMOD, or a zero, overflowing or non-finite case still takes multiply, add and pack, which rounds twice (`ops/half_fma_finite`) |
-| `s_flbit_i32_b32` | 3/3 | small and pure |
+| half FMA (`v_pk_fma_f16`, `v_fma_f16`, `v_pk_fmac_f16`) outside the exact kernel's domain | none seen | another FP16 MODE, OMOD, or a zero, overflowing or non-finite case still takes multiply, add and pack, which rounds twice (`ops/half_fma_finite`). Every half FMA the recorded programs reach (103 instructions, with their launch state) has FP16 MODE round-to-even with subnormals kept and no OMOD, so only the zero, overflow and non-finite cases can matter there |
+| DPP16 `row_shr` with BOUND_CTRL 0 and FI 0, source lane in the row but off | not counted | the compute route reads zero and writes (`dpp_row_shr_source`); the fragment route keeps the old destination (`dpp_fragment_row_shr_source`). AMD 70648 Table 90 has FI 0 "read zero for any inactive lanes" and BC 0 "do not write when source is out of range", which reads as the compute answer. One of the two is wrong; settle it with a hardware measurement before changing either |
 
 **Closed, nothing to move:**
 
