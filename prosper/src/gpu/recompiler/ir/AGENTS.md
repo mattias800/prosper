@@ -1,24 +1,23 @@
 # `gpu/recompiler/ir` — the recompiler's SSA IR (ADR 0012)
 
-RDNA2 instructions are moving, one instruction family at a time, from direct SPIR-V emission in
-`emit_alu` (`../rdna2_emit_alu.cpp`) to a lowering through this IR. Done so far: the scalar ALU
-(SOP1, SOP2, SOPC, SOPK), VOP2's integer and bitwise group, and the later VALU groups the
-family table in `HOW_TO_ADD_A_FAMILY.md` lists. VOPC compares are two halves: the per-lane value
+RDNA2 instructions moved here one family at a time from direct SPIR-V emission. `emit_alu`
+(`../rdna2_emit_alu.cpp`) only chooses a lowering now. "Family list and order" in
+`HOW_TO_ADD_A_FAMILY.md` says which values still lack a definition, with their measured use. VOPC compares are two halves: the per-lane value
 (`ops/vector_compare*.cpp`) and the shared lane-mask write (`lower/vopc_mask_write.cpp`).
 The F64 compares are the first binary64 family (`HOW_TO_ADD_A_FAMILY.md`, "F64 values"): every
 F64 instruction is gated on the device verdict in `../float64_support.hpp`.
 `v_cndmask_b32` and the carry ops split the same way: `ops/vector_cndmask.cpp` and
 `ops/vector_carry.cpp` hold the values, `lower/carry_mask_write.cpp` the shared carry-mask write.
-Cross-lane values (`ops/vector_cross_lane.cpp`) are built from two opcodes, `LaneId` and `Shuffle`,
-whose evaluation needs every invocation of a subgroup (`eval_lanes.hpp`); `evaluate` never knows
+Cross-lane values (`ops/vector_cross_lane.cpp`) are built from `LaneId` and `Shuffle`
+(and `QuadBroadcast` for a fragment quad), whose evaluation needs every invocation of a subgroup (`eval_lanes.hpp`); `evaluate` never knows
 them, so the folder cannot fold one. Their lowerings are `lower/vop3_cross_lane.cpp`.
 The first memory definition is the MUBUF/MTBUF address (`ops/buffer_address.cpp`, lowered by
 `lower/buffer_address.cpp`): the address arithmetic only. The access and every descriptor, provenance
-and proof step stay in emit_alu's MUBUF/MTBUF case (`HOW_TO_ADD_A_FAMILY.md`, "Memory instructions").
+and proof step stay in `lower/buffer_case_routes.*` and its siblings (`HOW_TO_ADD_A_FAMILY.md`, "Memory instructions").
 The first image definition is the MIMG spatial coordinates of the plain-2D and 3D paths
 (`ops/image_coordinates.cpp`, lowered by `lower/image_coordinates.cpp`): the A16 unpack and the
-FORCE_UNNORMALIZED scale. The T#/S# resolution, the MIMG source proof (emit_alu passes
-`vread(cvg(k))` as the reader), the access and the result write stay in emit_alu's MIMG case
+FORCE_UNNORMALIZED scale. The T#/S# resolution, the MIMG source proof (the lowering passes
+`vread(cvg(k))` as the reader), the access and the result write stay in `lower/image_case_routes.*`
 (`HOW_TO_ADD_A_FAMILY.md`, "Image instructions (MIMG)").
 Everything here is private to `gpu/recompiler`.
 
