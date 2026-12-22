@@ -232,8 +232,12 @@ inline std::vector<Fixture> fixtures() {
         out.push_back({"finite_normal_constant_" + std::to_string(constant),
                        transported_compare(184, constant, TransportedCompare::Exact, true), true,
                        true, 1, 0});
-    // Zero, subnormal: a flushed subnormal word can compare differently. Inf/NaN: not claimed.
-    for (const uint32_t constant : {0u, 0x80000000u, 1u, 0x007fffffu, 0x7f800000u, 0x7fc00000u})
+    // Subnormal: a flushed subnormal word can compare differently. Inf/NaN: not claimed. An order
+    // relation against zero is restated instead (AZeroRelationIsRestated); equality cannot be.
+    for (const uint32_t relation : {180u, 181u, 182u, 183u})
+        out.push_back({"equality_with_zero_" + std::to_string(relation),
+                       transported_compare(relation, 0), true, false, 0, 0});
+    for (const uint32_t constant : {1u, 0x007fffffu, 0x7f800000u, 0x7fc00000u})
         out.push_back({"not_a_finite_normal_constant_" + std::to_string(constant),
                        transported_compare(184, constant), true, false, 0, 0});
     out.push_back({"normal_constant_needs_immutable_words", transported_compare(183, 0x3f800000u),
