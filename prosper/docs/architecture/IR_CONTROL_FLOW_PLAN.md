@@ -41,6 +41,11 @@ Layer: `gpu/recompiler`, which is a pure function of its request (spec GPU-1, AD
 
 ### `rdna2_emit_cfg.cpp` by responsibility
 
+**Historical since the split.** The line numbers below describe the file before it was taken apart.
+The dispatcher is now `src/gpu/recompiler/dispatcher/` and the structured emitters are
+`src/gpu/recompiler/structured/`; each has an `AGENTS.md` that maps the parts. Step 9's input is
+`DispatchPlan` (`dispatcher/dispatch_plan.hpp`), filled by `plan_facts` and `plan_entry_m0_tokens`.
+
 7,362 lines in total, 6,825 of them in two functions. `emit_cfg_state_machine` is one function of
 5,079 lines. Its helpers are lambdas that capture about a hundred locals, so `tools/refactor/` cannot
 move them mechanically.
