@@ -14,16 +14,18 @@ byte-identical or explain every change.
 Steps 1-7 fit inside ADR 0012 decision 1, which already names "structurisation" as an IR pass.
 Step 8 changes who owns validity facts; ADR 0038 (accepted 2026-12-22) covers it.
 
-**Where it stands (2026-12-22).** Steps 1-7 and 8a are merged. Three areas run in parallel because
-they touch different files:
+**Where it stands (2026-12-22).** Steps 1-7 and 8a are merged. Step 8b, the validity analysis, is
+merged in shadow (#5591), and `emit_cfg_state_machine` is split into `dispatcher/` with its byte
+matrix (#5592). In progress:
 
 | Area | Files | Leads to |
 | --- | --- | --- |
-| Step 8b, the validity analysis in shadow | `ir/analysis/`, its census | step 9 |
-| Splitting `emit_cfg_state_machine` by responsibility, byte-identical | `rdna2_emit_cfg.cpp` | steps 9 and 11 |
-| The instruction families still emitted directly | `ir/ops/`, `ir/lower/`, `rdna2_emit_alu.cpp` | step 12 |
+| The analysis: spill slots, loop exits, the remaining contradictions | `ir/analysis/`, its census | step 9 |
+| The dispatcher's facts against the analysis, in shadow | `dispatcher/` | step 9 |
+| The instruction families, and what the driver makes of the output | `ir/ops/`, `ir/lower/` | step 12 |
 
-Step 9 needs the first two; steps 9, 10, 11 and 12 are sequential.
+Step 9 switches over when no accepted program is contradicted without an explanation; steps 9, 10,
+11 and 12 are sequential.
 
 Measured on `origin/main` at `6cb4a9774` (2026-10-18). Line numbers refer to that commit.
 
@@ -566,6 +568,17 @@ otherwise. A second part would have used the static answer where it is *stronger
 dropped on 2026-12-22: `changes: none` over the 4,000 corpus entries and over 117 recent dumps from
 GTA V, Kena and other titles, so it changes no known shader. Step 8b's owners are `ExecValue`s
 directly, which is where the stronger relations are used.
+
+**Step 8b result, first part** (`ir/analysis`, #5591; contract in its `AGENTS.md`). One solver over
+`GuestCfg` answers validity for every register word. Over 3,567 recorded programs with live inputs
+it agrees with the emitter's marks at more than 90% of the consults and is stricter at most of the
+rest. In 88 accepted programs it contradicts them, always in the refusing direction and always
+because of a missing rule: 54 through `v_writelane` spill slots and mask halves, 17 through
+`ds_read_addtid`, the others a few each. It also found that the emitter checks image addresses only
+under a narrowed EXEC. In production it would cost a median of 159 us per shader (p95 3.3 ms, worst
+19.5 ms), 0.94% of recompile time. Two departures from ADR 0038's sketch: a fact is two lane sets,
+since `{inside, outside, owner}` has no unique join, and there is no `assumptions` field, since the
+solver iterates.
 
 **When the parked red tests become fixable:**
 
