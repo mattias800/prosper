@@ -3316,6 +3316,13 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/diagnostics/test_draw_disposition.cpp src/gpu/diagnostics/draw_disposition.cpp src/diagnostics/exit_census.cpp src/diagnostics/exit_reports.cpp
     INCLUDES src)
 
+  # Which refused programs cost how many draws: on by default, printed once at the end of a run.
+  prosper_add_gtest(test_lost_draw_programs
+    SOURCES tests/gpu/diagnostics/test_lost_draw_programs.cpp
+    src/gpu/diagnostics/lost_draw_programs.cpp src/gpu/diagnostics/draw_disposition.cpp
+    src/diagnostics/exit_census.cpp src/diagnostics/exit_reports.cpp
+    INCLUDES src)
+
   # Pass-break classification: keeps the per-reason distribution separable, because the reason
   # that ends the most passes is not the reason holding the mean down.
   prosper_add_gtest(test_pass_break_census

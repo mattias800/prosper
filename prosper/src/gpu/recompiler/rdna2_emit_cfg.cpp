@@ -5468,7 +5468,7 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                     // emitter that already exists, and `unresolved-operand` sends them to the
                     // resource table, which is not involved. The reason itself is appended so the
                     // ONE terminal line records the cause; a second line would be recorded after
-                    // this one and overwrite it (#3135).
+                    // this one and overwrite it (#3135). `words` has every dword, NSA addresses too.
                     const bool stage_unsupported =
                         b.stage_reject_pc == in.pc && !b.stage_reject_reason.empty();
                     log_recompile_diagnostic(
@@ -5494,16 +5494,6 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                         // The four selects alone cannot distinguish the zero- from the sign-extending
                         // form of one encoding, and they are different operations (#2013).
                         (int)in.sdwa_src0_sext, (int)in.sdwa_src1_sext);
-                    // The primary line historically printed only the fixed MIMG pair. That hid the
-                    // address VGPRs which distinguished Asterix's rejected NSA form from the accepted
-                    // consecutive-vaddr form. Keep a separate MIMG-only line so an address-shape
-                    // diagnosis sees every decoded extra dword without adding zeros to unrelated ops.
-                    if (in.fmt == Rdna2Format::MIMG && in.len_dwords > 2u)
-                        log_recompile_diagnostic(
-                            b.diagnostic, "recompile-reject-mimg-address", "terminal",
-                            "pc=%u extra=%u words=%08x,%08x,%08x",
-                            in.pc, in.len_dwords - 2u,
-                            in.words[2], in.words[3], in.words[4]);
                 }
                 return false;
             }

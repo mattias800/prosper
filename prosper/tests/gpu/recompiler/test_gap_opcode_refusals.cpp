@@ -27,6 +27,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -1163,10 +1164,9 @@ TEST(GapOpcodeRefusals, ImageLoadMipMultiLevelRefusesFragment) {
 // executes in test_game_compute.cpp), so this arm holds proven_zero_mip fixed
 // and its primary control is the identical STORE_MIP against the same entry at
 // one level: the refusal is the `declared_mip_levels != 1u` term of the
-// storage-image STORE_MIP gate in rdna2_emit_alu.cpp, nothing else. NSA packets
-// (len > 2) record their terminal reason on the MIMG-address line rather than
-// the straight-line one (rdna2_emit_cfg.cpp), so the pin asserts that record
-// shape. A second control, the consecutive plain IMAGE_STORE (GTA V chain
+// storage-image STORE_MIP gate in rdna2_emit_alu.cpp, nothing else. The
+// record of an NSA packet (len > 2) must keep the line with the cause and every
+// dword, so the pin asserts that record shape. A second control, the consecutive plain IMAGE_STORE (GTA V chain
 // `0xf0200108, 0x00020004`, coords [v4,v5], T# s[8:15]), shows the storage path
 // itself works. WHEN a multi-level storage-image binding lets the guest mip
 // reach the image write, THIS ARM GOES RED; replace it with an execution test.
@@ -1236,9 +1236,13 @@ TEST(GapOpcodeRefusals, ImageStoreMipMultiLevelRefuses) {
     EXPECT_TRUE(refused.empty()) << "NSA IMAGE_STORE_MIP on multi-level must refuse";
     {
         RejectRecord r = parse_reject(last_terminal_reject_reason(0xA070ull));
-        EXPECT_EQ(r.tag, "recompile-reject-mimg-address") << "NSA terminal record shape";
+        // A later address-only line used to replace the cause in this record.
+        EXPECT_EQ(r.tag, "recompile-reject") << "the record must keep the line with the cause";
+        EXPECT_EQ(r.fields["mode"], "unresolved-operand");
         EXPECT_EQ(r.fields["pc"], "6") << "the reject must name the gap pc";
-        EXPECT_EQ(r.fields["extra"], "1") << "one extra address dword";
+        const auto& words = r.fields["words"];
+        EXPECT_EQ(std::count(words.begin(), words.end(), ','), 2)
+            << "the NSA dword is in " << words;
     }
     ShaderResourceTable single_rt = rt;
     single_rt.resources[0].declared_mip_levels = 1u;

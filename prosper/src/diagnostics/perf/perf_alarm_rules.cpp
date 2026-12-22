@@ -421,17 +421,19 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
                               (unsigned long long)frontend, (unsigned long long)contract,
                               (unsigned long long)backend, (unsigned long long)w.flips,
                               top_entries(a.breakdown).c_str());
-            a.hint = "draws prosper wanted to issue were dropped: a run can look faster AND render "
-                     "wrong; `reasons` names the drop site (frontends/shared/live/live_renderer.cpp "
-                     "for volume-*/render-array-reject/*, perf::DropReason); next: for backend/*, "
-                     "[draw-disposition] lines (PROSPER_DRAW_DISPOSITION_VERBOSE=1); for "
-                     "render-array-reject/*, [render-array-reject] lines "
-                     "(PROSPER_ARRAY_REJECT_LOG_ALL=1); for volume-*, [volume-sample-drop] lines; "
-                     "for contract-mismatch, PROSPER_DESCRIPTOR_VALIDATE; for shader-recompile/*, the "
-                     "refused program's code is already kept in refused_shaders_*/ under "
-                     "PROSPER_CAPTURE_DIR ([refused-shader] lines, #4273), and PROSPER_DBG=1 "
-                     "[recompile-reject]/[vertex-recompile-reject] lines name the pc; "
-                     "cf. #3889, #3951";
+            a.hint =
+                "draws prosper wanted to issue were dropped: a run can look faster AND render "
+                "wrong; `reasons` names the drop site (frontends/shared/live/live_renderer.cpp "
+                "for volume-*/render-array-reject/*, perf::DropReason); next: for backend/*, "
+                "[draw-disposition] lines (PROSPER_DRAW_DISPOSITION_VERBOSE=1); for "
+                "render-array-reject/*, [render-array-reject] lines "
+                "(PROSPER_ARRAY_REJECT_LOG_ALL=1); for volume-*, [volume-sample-drop] lines; "
+                "for contract-mismatch, PROSPER_DESCRIPTOR_VALIDATE; for shader-recompile/*, the "
+                "refused program's code is already kept in refused_shaders_*/ under "
+                "PROSPER_CAPTURE_DIR ([refused-shader] lines, #4273), the [lost-draws] list at "
+                "the end of the run ranks the programs by draws lost, and PROSPER_DBG=1 "
+                "[recompile-reject]/[vertex-recompile-reject] lines name the pc; "
+                "cf. #3889, #3951";
             out.push_back(std::move(a));
         }
     }

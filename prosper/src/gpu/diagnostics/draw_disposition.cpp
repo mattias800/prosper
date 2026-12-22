@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cinttypes>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -351,6 +352,14 @@ bool DrawDispositionCensus::report_totals() {
         const uint64_t n = s.dropped[i].load(std::memory_order_relaxed);
         if (n) std::fprintf(stderr, " %s=%llu", kNames[i], static_cast<unsigned long long>(n));
     }
+    // `seen` starts at the renderer's pass loop. A draw whose shader was refused never gets there,
+    // so dropped=0 alone reads as "nothing was lost" on a run that lost thousands (#5558).
+    const auto& lost = prosper::diagnostics::perf::ledger().counters;
+    using prosper::diagnostics::perf::Counter;
+    const uint64_t before_renderer =
+        lost[static_cast<size_t>(Counter::DroppedDrawsFrontend)].load() +
+        lost[static_cast<size_t>(Counter::DroppedDrawsContract)].load();
+    std::fprintf(stderr, " scope=renderer-passes lost-before-renderer=%" PRIu64, before_renderer);
     if (total_recorded + total_dropped != total_seen)
         std::fprintf(stderr, "  snapshot-delta=%lld",
                      static_cast<long long>(static_cast<int64_t>(total_seen) -

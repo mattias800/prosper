@@ -269,6 +269,7 @@ enum class DropReason : uint8_t {
     ShaderRecompileVertex,     // the vertex (or linked ES+VS chain) stage failed to recompile
     ShaderRecompileFragment,   // the pixel stage failed to recompile
     ShaderRecompileGeometry,   // the synthesized interpolation/rect-list geometry stage failed
+    ShaderSourceWindow,        // a stage's program bytes could not be read
     BackendGeometryCapability,
     BackendMeshShape,
     BackendSubgroupFeatures,
@@ -327,6 +328,7 @@ constexpr const char* kDropReasonNames[kDropReasonCount] = {
     "shader-recompile/vertex",
     "shader-recompile/fragment",
     "shader-recompile/geometry",
+    "shader-source-window",
     "backend/geometry-capability",
     "backend/mesh-shape",
     "backend/subgroup-features",
