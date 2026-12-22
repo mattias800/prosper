@@ -298,6 +298,8 @@ EntryM0Tokens plan_entry_m0_tokens(const std::vector<Rdna2Inst>& ins, const RegS
 bool plan_facts(SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
                 const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
                 const PacketRawMasks& packet_raw_masks, DispatchPlan& plan);
+// The Wave64 B32 writes of one VCC word whose sources EmitterPcProofs answers for.
+bool writes_vcc_word_as_scalar(const Rdna2Inst& in);
 bool solve_wave64_mask_facts(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const ServiceRecognizers& recognize,
                              const ComputeDppQuadOrService& quad_or,

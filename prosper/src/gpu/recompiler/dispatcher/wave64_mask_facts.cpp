@@ -169,10 +169,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         return rdna2_reads_scc_as_data(candidate.fmt, candidate.opcode) != Rdna2Answer::No;
     };
     const bool valid_scc_read = !reads_scc(in) || definite_scc;
-    const bool b32_vcc_scalar_write =
-        is_wave64_vcc_lo_scalar_cselect(in) || is_wave64_vcc_lo_cselect_reading_vcc_hi(in) ||
-        (in.fmt == Rdna2Format::SOP2 && (in.dst.value == 106 || in.dst.value == 107) &&
-         in.opcode >= 0x0e && in.opcode <= 0x1c && (in.opcode & 1u) == 0);
+    const bool b32_vcc_scalar_write = writes_vcc_word_as_scalar(in);
     const bool b32_vcc_scalar_result = b32_vcc_scalar_write && source_is_scalar_word(in.src[0]) &&
                                        source_is_scalar_word(in.src[1]);
     const int b32_vcc_sibling = in.dst.value == 106 ? 107 : 106;
@@ -691,6 +688,12 @@ bool Wave64MaskFlow::run() {
 }
 
 }   // namespace
+
+bool writes_vcc_word_as_scalar(const Rdna2Inst& in) {
+    return is_wave64_vcc_lo_scalar_cselect(in) || is_wave64_vcc_lo_cselect_reading_vcc_hi(in) ||
+           (in.fmt == Rdna2Format::SOP2 && (in.dst.value == 106 || in.dst.value == 107) &&
+            in.opcode >= 0x0e && in.opcode <= 0x1c && (in.opcode & 1u) == 0);
+}
 
 bool solve_wave64_mask_facts(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const ServiceRecognizers& recognize,

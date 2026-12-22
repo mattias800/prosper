@@ -191,8 +191,25 @@ answer is better, for a reason on ADR 0038's list. `unexplained`: better without
 Arbitrary where the old model says Defined. `contradicts`: Hard where it does not. `reason` then
 names where the fact went bad, with the pcs passed on the way back to it. `after=1` marks a question
 asked once the instruction's own result was recorded; `provisional=1` an old answer that still
-rests on a loop assumption. `resumed` counts questions in a phase after a barrier, which are not
-compared. `--trace-words` shows the old model's side of the same program.
+rests on a loop assumption. `resumed` counts questions in a program whose
+launch state the census was not given: a phase after a barrier, or a merged vertex program that
+never seeds its marks. They are not compared. `--trace-words` shows the old model's side of the same program.
+
+## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
+
+```bash
+./build-linux/shader_inspect cs_<key>.bin --inputs cs_<key>.inputs --cfg-dispatch-facts
+cfg-dispatch-facts case=contradicts field=vector-word gap=mask-half pc=1872 entry=1828 word=v5 plan=defined analysis=hard effect=none resource=0 reason="write 301 s_and_b64 s20 ..."
+cfg-dispatch-facts region pc=0 resumed=0 wave=64 blocks=76 status=compared equal=1203 facts-us=5310.0
+cfg-dispatch-facts-end regions=1 compared=1 refused=0 equal=1203 cases=812
+```
+
+The step 9 shadow check (`src/gpu/recompiler/dispatcher/shadow/`). Each read of a value a dispatcher
+block was entered with, and each per-pc proof of the plan, is answered by the plan and by
+`ir/analysis`. `case` and `reason` read as for `--cfg-word-facts`; `field` is the part of the plan
+(`dispatcher/AGENTS.md`); `gap` names a known hole of the analysis. `effect` says whether the reader
+itself would be admitted or refused differently. `resumed=1` is a region that starts after a barrier
+or a prefix. `untracked` regions are those the plan computes no word facts for.
 
 ## `--skippable-mimg`: which image instructions scalar branches can skip
 
