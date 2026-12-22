@@ -108,10 +108,38 @@ struct ScratchLayout {
     uint32_t raw_mask_result_base = 0;
 };
 
+// The dispatcher's basic blocks, one switch case candidate each, in program order.
+struct DispatchBlocks {
+    std::vector<uint32_t> starts;
+    std::unordered_map<uint32_t, uint32_t> block_for_pc;
+    std::vector<std::vector<uint32_t>> successors;
+    std::vector<std::unordered_set<int>> scalar_writes;
+    std::vector<std::set<int>> vector_writes, vector_reads;
+};
+
+// The registers that live in Function variables between cases.
+struct DispatchRegisters {
+    std::set<int> vregs, sregs;
+    std::set<int> static_mask_keys;   // SGPRs some instruction writes as a mask
+    int max_observable_vgpr = 0;
+    std::set<int> direct_descriptor_sregs;
+};
+
+// Which SGPRs may hold an entry-M0 token (#3133, #3308): over the whole stream, and per block.
+struct EntryM0Tokens {
+    std::set<int> may_hold;
+    std::set<int> inherited;
+    std::vector<std::set<int>> in;
+    std::vector<bool> reachable;
+};
+
 struct DispatchPlan {
     DispatchShape shape;
     ServicePlan services;
     ScratchLayout scratch;
+    DispatchBlocks blocks;
+    DispatchRegisters registers;
+    EntryM0Tokens entry_m0;
 };
 
 // Logs the terminal diagnostic of a refused region. Always returns false.
@@ -126,5 +154,15 @@ bool plan_services(const SpirvCompute& b, const DispatchRequest& request,
                    ServicePlan& services);
 ScratchLayout plan_scratch(const SpirvCompute& b, const DispatchShape& shape,
                            const ServicePlan& services, bool packet_definedness);
+std::set<int> find_static_mask_keys(const std::vector<Rdna2Inst>& ins, const RegState& initial,
+                                    const DispatchShape& shape);
+// Leaves blocks.starts empty when the region has no usable first block.
+DispatchBlocks plan_blocks(const SpirvCompute& b, const DispatchRequest& request,
+                           const DispatchShape& shape, const ServicePlan& services,
+                           const ServiceRecognizers& recognize, const DispatchRegisters& registers);
+void plan_registers(const SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
+                    const DispatchShape& shape, DispatchRegisters& registers);
+EntryM0Tokens plan_entry_m0_tokens(const std::vector<Rdna2Inst>& ins, const RegState& initial,
+                                   const DispatchBlocks& blocks);
 
 }   // namespace prosper::gpu::dispatcher

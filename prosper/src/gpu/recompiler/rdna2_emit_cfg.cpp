@@ -99,6 +99,8 @@ bool emit_cfg_state_machine(
     auto& shape = plan.shape;
     auto& services = plan.services;
     auto& scratch = plan.scratch;
+    const auto& blocks = plan.blocks;
+    auto& registers = plan.registers;
     const dispatcher::DispatchRequest request{ins,
                                               safe,
                                               rt,
@@ -182,32 +184,7 @@ bool emit_cfg_state_machine(
         }
         return false;
     };
-    // Discover every scalar pair that lives in the per-lane mask domain.  Besides defining the
-    // dispatcher variables below, this identifies s_cmp_{eq,lg}_u64 mask,0: its SCC result is a
-    // whole-wave reduction and therefore must be lowered in the common synchronized phase.
-    std::set<int> static_mask_keys;
-    for (const auto& kv : initial.sreg_bool) static_mask_keys.insert(kv.first);
-    for (const auto& in : ins) {
-        if (in.is_end) break;
-        for_each_scalar_write(
-            in,
-            [&](int base, uint32_t) {
-                const bool wave32_one_word_mask =
-                    shape.proven_wave32_masks &&
-                    ((in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode)) ||
-                     (in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x128 && in.opcode <= 0x12a &&
-                      base == in.sdst.value) ||
-                     (vop3b_fresh_carry_output(in) && base == in.sdst.value) ||
-                     (shape.compute_scalar_vcc_bridge && is_scalar_cselect_b32_to_vcc_lo(in) &&
-                      base == 106));
-                if (wave32_one_word_mask)
-                    static_mask_keys.insert(base);
-                else if (base <= 105 && scalar_write_is_b64_mask(in, base))
-                    static_mask_keys.insert(base);
-            },
-            shape.proven_wave32_masks);
-    }
-
+    registers.static_mask_keys = dispatcher::find_static_mask_keys(ins, initial, shape);
     PacketRawMasks packet_raw_masks(b, ins);
     if (!dispatcher::plan_services(b, request, shape, recognize, quad_or, packet_raw_masks,
                                    services))
@@ -218,323 +195,36 @@ bool emit_cfg_state_machine(
         !b.declare_cfg_scratch(scratch.raw_mask_result_base +
                                (packet_raw_masks.sites.empty() ? 0u : 2u)))
         return dispatcher::reject_cfg(b, ins.front().pc, "cfg-scratch-too-small");
-    std::vector<uint32_t> starts(services.start_set.begin(), services.start_set.end());
-    if (starts.empty() || starts.front() != ins.front().pc) return false;
-    std::unordered_map<uint32_t, uint32_t> block_for_pc;
-    for (uint32_t i = 0; i < starts.size(); ++i) block_for_pc[starts[i]] = i;
-
-    // Persist only registers that the stream reads or writes, plus the caller's initialized inputs.
-    std::set<int> vregs, sregs;
-    loop_written_regs(ins, 0, shape.end_pc, vregs, sregs, b.is_fragment_packet());
-    for (const auto& in : ins) {
-        if (in.is_end) break;
-        for (uint32_t k = 0; k < in.n_src; ++k) {
-            const Operand& src = in.src[k];
-            if (src.kind == OperandKind::VGPR) vregs.insert(src.value);
-            else if (src.kind == OperandKind::SGPR ||
-                     (src.kind == OperandKind::Special && src.value >= 106 && src.value <= 124))
-                sregs.insert(src.value);
-        }
-        // 64-bit scalar compares encode only the low SGPR of each pair in their two source fields.
-        if (in.fmt == Rdna2Format::SOPC && (in.opcode == 0x12 || in.opcode == 0x13))
-            for (uint32_t k = 0; k < 2; ++k)
-                if (in.src[k].kind == OperandKind::SGPR) sregs.insert(in.src[k].value + 1);
-        if (in.fmt == Rdna2Format::SOP2 &&
-            (in.opcode == 0x1f || in.opcode == 0x21) &&
-            (in.src[0].kind == OperandKind::SGPR ||
-             (in.src[0].kind == OperandKind::Special &&
-              in.src[0].value >= 106 && in.src[0].value < 124)))
-            sregs.insert(in.src[0].value + 1);
-    }
-    add_allocated_vgprs(vregs, b.compute_allocated_vgprs);
-    for (const auto& kv : initial.vreg) vregs.insert(kv.first);
-    for (const auto& kv : initial.sreg) sregs.insert(kv.first);
-
-    // #3133: every scalar the stream touches gets a Function variable that is STORED AS ZERO when
-    // the architectural word has no value on this path, and reloaded as ordinary tracked data at
-    // each block entry -- the same fabricated zero a CFG phi would invent, one indirection further
-    // away. An entry-M0 token is precisely a word with no value, so it cannot survive a dispatcher
-    // edge. There is no MUST analysis for it here (the sibling one, `entry_wave64_scalar_words`,
-    // exists only on the Wave64 mask path), so take the MAY set -- every register any save in this
-    // stream can leave holding the token -- and re-establish the TOKEN on those words at every
-    // block entry, dropping the reloaded placeholder. Erasing alone would not do: an untracked
-    // ordinary SGPR reads as `uconst(0)` with `ok` left true, so it would fabricate the same word
-    // silently. With the token, a save and its restore inside one block still work, and anything
-    // that crosses a dispatcher edge rejects loudly at its read.
-    //
-    // This over-rejects a register that the shader reuses for real data in a LATER block, which is
-    // the price of having no MUST analysis here; it is the safe direction, and it can only cost a
-    // shader that contains `s_mov_b32 sX, m0`, every one of which rejected outright before #3133.
-    // The set is empty for every other shader, so nothing that compiles today can change.
-    std::set<int> entry_m0_may_hold;
-    for (const auto& in : ins) {
-        if (in.is_end) break;
-        if (in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 &&
-            in.src[0].kind == OperandKind::Special && in.src[0].value == 124 &&
-            in.dst.value <= 105)
-            entry_m0_may_hold.insert(in.dst.value);
-    }
-
-    // Most vector destinations are one static consecutive range. V_MOVRELD is different: M0 can
-    // select any observable VGPR at or above VDST, exactly the range emit_alu updates. Analyses that
-    // protect v_writelane spill lifetimes must invalidate that full range as well, or a dynamic
-    // ordinary write can leave a stale mask-half proof attached to an erased slot.
-    const int max_observable_vgpr = allocated_vgpr_max(ins, b.compute_allocated_vgprs);
+    dispatcher::plan_registers(b, request, initial, shape, registers);
+    plan.blocks = dispatcher::plan_blocks(b, request, shape, services, recognize, registers);
+    if (blocks.starts.empty()) return false;
+    // V_MOVRELD writes any VGPR at or above VDST that this program can observe.
     auto for_each_possible_vector_write = [&](const Rdna2Inst& in, const auto& callback) {
-        prosper::gpu::for_each_possible_vector_write(in, max_observable_vgpr, callback);
+        prosper::gpu::for_each_possible_vector_write(in, registers.max_observable_vgpr, callback);
     };
-
-    const auto direct_descriptor_sregs = cfg_direct_descriptor_sregs(rt);
-
-    // The dispatcher reloads scalar values from Function variables, so map membership cannot say
-    // whether shader code has overwritten an entry-time descriptor. Compute a forward MAY-write set
-    // for every reachable basic-block entry instead. MAY is intentional: if one reachable predecessor
-    // overwrote the descriptor, falling back to entry metadata after the join would be wrong on that
-    // path. Entry-rooted reachability excludes writes in dead blocks, while backedges participate in
-    // the fixed point and prevent stale fallback on later loop iterations.
-    std::vector<std::unordered_set<int>> scalar_writes(starts.size());
-    std::vector<std::set<int>> vector_writes(starts.size());
-    std::vector<std::set<int>> vector_reads(starts.size());
-    std::vector<std::vector<uint32_t>> successors(starts.size());
-    for (uint32_t block = 0; block < starts.size(); ++block) {
-        const uint32_t lo = starts[block];
-        const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
-        std::set<int> ignored_scalar_writes;
-        loop_written_regs(ins, lo, hi, vector_writes[block], ignored_scalar_writes,
-                          b.is_fragment_packet());
-        vector_reads[block] = vector_writes[block];
-        bool reads_dynamic_vector_range = false;
-        for (const auto& in : ins) {
-            if (in.pc < lo || in.pc >= hi) continue;
-            add_allocated_relative_write(in, b.compute_allocated_vgprs, vector_writes[block],
-                                         vector_reads[block]);
-            for (uint32_t source = 0; source < in.n_src; ++source) {
-                const uint32_t words = rdna2_vgpr_source_span(in, source);
-                if (words) {
-                    for (uint32_t word = 0; word < words; ++word)
-                        vector_reads[block].insert(
-                            in.src[source].value + static_cast<int>(word));
-                }
-            }
-            // Buffer/image packets have format- and dmask-dependent implicit register ranges (and
-            // stores encode VDATA in the decoded destination field). Relative VGPR reads similarly
-            // select from a runtime range. Keep those uncommon blocks fully conservative; ordinary
-            // ALU/branch blocks can still avoid loading the rest of the vector register file.
-            reads_dynamic_vector_range |=
-                in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF ||
-                in.fmt == Rdna2Format::MIMG || in.fmt == Rdna2Format::FLAT ||
-                (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x43);
-            for_each_scalar_write(
-                in,
-                [&](int base, uint32_t width) {
-                    const bool wave32_vop3b = shape.proven_wave32_masks &&
-                                              ((in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x128 &&
-                                                in.opcode <= 0x12a) ||
-                                               vop3b_fresh_carry_output(in)) &&
-                                              base == in.sdst.value;
-                    const uint32_t effective_width = wave32_vop3b ? 1u : width;
-                    for (uint32_t word = 0; word < effective_width; ++word)
-                        scalar_writes[block].insert(base + static_cast<int>(word));
-                },
-                shape.proven_wave32_masks);
-            if (b.allow_b32_masks && in.fmt == Rdna2Format::VOPC &&
-                !vopc_is_cmpx(in.opcode) && in.dst.kind == OperandKind::SGPR &&
-                (in.dst.value == 106 || in.dst.value == 107))
-                scalar_writes[block].insert(in.dst.value);
-        }
-
-        const Rdna2Inst* terminator = nullptr;
-        for (const auto& in : ins) {
-            if (in.pc < lo || in.pc >= hi) continue;
-            if (recognize.cfg_terminator(in)) {
-                terminator = &in;
-                break;
-            }
-        }
-        auto add_successor = [&](uint32_t pc) {
-            auto next = block_for_pc.find(pc);
-            if (pc <= shape.end_pc && next != block_for_pc.end() &&
-                std::find(successors[block].begin(), successors[block].end(), next->second) ==
-                    successors[block].end())
-                successors[block].push_back(next->second);
-        };
-        if (!terminator) {
-            add_successor(hi);
-        } else if (!terminator->is_end && terminator->opcode != 0x12) {
-            add_successor(branch_target(*terminator));
-            if (terminator->opcode != 0x02)
-                add_successor(terminator->pc + terminator->len_dwords);
-        }
-        if (reads_dynamic_vector_range) vector_reads[block] = vregs;
-    }
-    {
-        ir::cfg::SplitPolicy split_policy;
-        split_policy.split_at_services = true;
-        split_policy.services = &services.service_pcs;
-        split_policy.linearized = shape.graphics ? &safe : nullptr;
-        // Identical by the guard, so block_for_pc and the vectors above stay valid.
-        ir::cfg::adopt_guest_cfg_blocks(ins, split_policy, starts, successors);
-    }
     ir::cfg::ServiceObservation service_observation(
         ins, {true, &services.service_pcs, shape.graphics ? &safe : nullptr},
         packet_raw_masks.sites.size());
+    plan.entry_m0 = dispatcher::plan_entry_m0_tokens(ins, initial, blocks);
 
-    // #3133's `entry_m0_may_hold` is a WHOLE-STREAM MAY set, and `load_state` stamps it at EVERY
-    // dispatcher block entry -- the program's own ENTRY block included. Its comment predicted the
-    // cost as "over-rejects a register that the shader reuses for real data in a LATER block"; the
-    // entry block is the case where that is not a judgement call but provably wrong. No instruction
-    // has run there, so no save can have executed, and every scalar still holds the inbound word the
-    // hardware placed in it.
-    //
-    // Stray's compute program `0x300e390000` is the worked example (#3308; the title-screen
-    // background it belongs to is #3126). It saves M0 into s14 at pc157 and pc274 -- and s14 is ALSO
-    // the compute stage's workgroup-id X, so `v_lshl_add_u32 v11, s14, 3, v0` at pc4, the shader's
-    // own global-thread-index computation four dwords into the program, read a token for a save 153
-    // dwords AHEAD of it and the whole dispatch was skipped. The Plucky Squire's `0x3015ab0000`
-    // carries the byte-identical defect. Grand Theft Auto V's `lighting.bin` carries the byte-
-    // identical PATTERN -- it saves into s6/s7 and its pc1 is `v_lshl_add_u32 v5, s6, 6, v0` -- but
-    // is NOT a demonstrated carrier: it lowers through the straight-line emitter and rejects on an
-    // earlier MUBUF, so it never reaches `load_state` at all.
-    //
-    // Narrow it to an entry-rooted forward MAY dataflow over the same CFG the mask analyses below
-    // walk: GEN on #3133's own save shape, a UNION join, and DELIBERATELY NO KILL. The two bounds
-    // that makes true are what the transform rests on, and both are unconditional:
-    //
-    //   UPPER  entry_m0_in[B] is a subset of `entry_m0_may_hold`, because the only insertion below
-    //          is GEN and GEN's predicate is the one that builds that set. So this can only REMOVE
-    //          tokens relative to #3133, and a removed token can never turn an accepted program into
-    //          a rejected one.
-    //   LOWER  entry_m0_in[B] contains every register whose token the EMITTER could hold live on
-    //          entry to B, for saves inside this region. The only site that ORIGINATES a token is a
-    //          save (`rdna2_emit_alu.cpp:1337`); `emit_alu:1354` erases one, and
-    //          `join_entry_m0` (`rdna2_to_spirv_internal.hpp:4957-4964`) both inserts and erases but
-    //          only PROPAGATES an existing one across a structured join -- it cannot invent a token
-    //          for a register no save ever wrote. A union over every path from every save is
-    //          therefore a superset of whatever the emitter can be carrying, whichever path it
-    //          arrived by.
-    //
-    // The LOWER bound is why there is no KILL, and it is not an oversight. Dropping a token that the
-    // emitter would keep is NOT the safe direction: `load_state` gives every referenced scalar a
-    // Function-variable value below, `save_state` stores ZERO for a written register with no
-    // `state.sreg` entry, and `operand_bits` consults `rs.sreg` first -- so a dropped token reads
-    // back as 0 with `ok` still true. That converts a loud reject into a silent fabricated word,
-    // which is the exact outcome `join_entry_m0` exists to prevent. A KILL would have to fire only
-    // on writes that provably PUBLISH a scalar value, and the emitter has no such predicate: its
-    // token survives every value-less write (a VOPC SGPR destination, the B32 mask logical family at
-    // `rdna2_emit_alu.cpp:1703-1707`, `s_getpc_b64`), staying live and rejecting. Killing on
-    // `for_each_scalar_write` would fire on all of those. #3133 chose that over-rejection knowingly
-    // -- "over-rejects rather than fabricates ... left as the safe direction" -- and without a KILL
-    // this dispatcher path now agrees with the emitter instead of being more permissive than it.
-    // A precise KILL wants a value-publishing predicate shared with `emit_alu`, so that the two
-    // cannot drift. For Wave64 that predicate is the MUST set `wave64_scalar_word_in`, applied in
-    // `load_state` (#4706); Wave32 and the terminal call keep this MAY set unchanged. Where a token
-    // STARTS agrees too: the analysis's `m0_token_save` needs `!scalar_words.contains(124)`,
-    // emit_alu's needs `!rs.sreg.contains(124)`, and at each block entry `load_state` makes
-    // `state.sreg` (words <= 124) equal to the MUST set. Counting a word as data where the emitter
-    // has none would reload a fabricated zero for ANY register, an invariant the dispatcher already
-    // rests on; the converse starts a token only in the analysis, so the KILL does not fire and the
-    // read rejects (the safe side).
-    //
-    // BOTH BOUNDS ARE SCOPED TO ONE DISPATCHER REGION, and `emit_body` runs several: a
-    // barrier-phased compute kernel calls this function once per phase with the SAME `RegState&`
-    // (`emit_phase` below). A token can therefore be live on ENTRY to this region, created by a save
-    // in an earlier phase -- which is why the LOWER bound is not "no save has executed", and why
-    // block 0 is seeded rather than left empty.
-    //
-    // It has to be seeded explicitly because the token does not survive the boundary on its own:
-    // the previous region ends with `initial = load_state()`, whose `RegState` is
-    // default-constructed and copies seven named fields from `initial`, `sreg_entry_m0` NOT among
-    // them -- while the stamp it does apply erases those registers from `initial.sreg`. The next
-    // region's prologue then stores ZERO into their Function variables (the `sv` loop below), so an
-    // unseeded block 0 reads the token-bearing register back as 0 with `ok` true. Before this
-    // narrowing that was covered by accident, because the old whole-stream stamp re-armed the set at
-    // every block entry of every phase.
-    //
-    // The INTERSECTION with `entry_m0_may_hold` is load-bearing, not tidiness: it is what keeps the
-    // UPPER bound true across the seed, so this can still only remove tokens relative to #3133 and
-    // can never newly reject a program that compiled before. Its cost is that a register saved in an
-    // earlier phase and NOT saved again in this one is not re-armed here -- a hole that predates this
-    // change and that the old code did not cover either, since its own set was per-region too. It is
-    // #3314. The seed below is UNCOVERED BY TESTS, and `test_entry_m0_dispatcher` records the two
-    // fixtures that were tried and the named mechanism that blocked each. It also records the shape
-    // that should work and was not tried: the multi-region path does NOT need a dispatcher nested
-    // inside a dispatcher. `emit_body` gates it on
-    // `phased.guarded || initial_dispatch_active || force_barrier_phases`, and the THIRD disjunct is
-    // set automatically -- an unguarded barrier-phased kernel whose `cfg_dispatch_safe` is false (a
-    // NESTED WAVE BRANCH) re-enters `emit_body` with `force_barrier_phases=true` and
-    // `initial_dispatch_active=0`, after which every phase goes to `emit_cfg_state_machine`. That is
-    // the ordinary route for such a kernel, not an exotic one.
-    std::set<int> inherited_entry_m0;
-    for (const int reg : entry_m0_may_hold)
-        if (entry_m0_live(initial, reg)) inherited_entry_m0.insert(reg);
-
-    std::vector<std::set<int>> entry_m0_in(starts.size());
-    std::vector<bool> entry_m0_reachable(starts.size(), false);
-    if (!entry_m0_may_hold.empty() && !starts.empty()) {
-        // Block 0 is this REGION's entry, as it is for the mask analyses below. Its in-set is the
-        // inherited set above -- empty for a single-region shader, and for the first phase of a
-        // phased one -- and it grows only if a back edge reaches block 0, which is legal and which
-        // the union below handles. The guarantee is "no save in THIS region has executed on entry",
-        // not "this set is empty"; only the first is true by construction.
-        entry_m0_in.front() = inherited_entry_m0;
-        entry_m0_reachable.front() = true;
-        std::vector<uint32_t> pending{0};
-        while (!pending.empty()) {
-            const uint32_t block = pending.back();
-            pending.pop_back();
-            std::set<int> tokens = entry_m0_in[block];
-            const uint32_t lo = starts[block];
-            const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
-            for (const auto& in : ins) {
-                if (in.pc < lo || in.pc >= hi) continue;
-                // `is_end` is skipped rather than treated as a terminator, where the whole-stream
-                // scan that builds the MAY set stops at the first one. So this walk can GEN from a
-                // save past an early `s_endpgm` that the MAY set never saw, which makes the set
-                // potentially LARGER, not smaller -- the direction the LOWER bound wants and the one
-                // that would break UPPER if the two disagreed. They cannot: a save past an early
-                // `s_endpgm` is unreachable, so no `successors` edge leads to its block and the walk
-                // never visits it. UPPER therefore holds for the sets that are actually consulted.
-                if (in.is_end) continue;
-                if (in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 &&
-                    in.src[0].kind == OperandKind::Special && in.src[0].value == 124 &&
-                    in.dst.value <= 105)
-                    tokens.insert(in.dst.value);
-            }
-            for (const uint32_t successor : successors[block]) {
-                if (!entry_m0_reachable[successor]) {
-                    entry_m0_reachable[successor] = true;
-                    entry_m0_in[successor] = tokens;
-                    pending.push_back(successor);
-                    continue;
-                }
-                std::set<int> joined = entry_m0_in[successor];
-                joined.insert(tokens.begin(), tokens.end());
-                if (joined != entry_m0_in[successor]) {
-                    entry_m0_in[successor] = std::move(joined);
-                    pending.push_back(successor);
-                }
-            }
-        }
-    }
-
-    Wave32DispatchWords wave32_words(starts.size());
+    Wave32DispatchWords wave32_words(blocks.starts.size());
     auto& b32_mask_in = wave32_words.masks;
     auto& b64_mask_in = wave32_words.pairs;
     auto& b32_mask_reachable = wave32_words.reachable;
     std::unordered_set<uint32_t> proven_saved_mask_pair_compare_pcs;
     if (!analyze_wave32_dispatch_words(
-            b, ins, initial, starts, successors, direct_descriptor_sregs, wave32_words,
-            static_mask_keys, proven_saved_mask_pair_compare_pcs,
+            b, ins, initial, blocks.starts, blocks.successors, registers.direct_descriptor_sregs,
+            wave32_words, registers.static_mask_keys, proven_saved_mask_pair_compare_pcs,
             [&](const Rdna2Inst& in) { return recognize.saved_mask_pair_compare_sources(in); },
             services.native_b32_mask_scc_vote_pcs, shape.barrier_half_phase))
         return false;
 
     // Which Wave64 mask half each spill slot and reloaded SGPR holds (rdna2_mask_half_alias.hpp).
-    std::vector<std::map<int, uint32_t>> wave64_mask_half_sreg_in(starts.size());
-    std::vector<bool> wave64_mask_half_reachable(starts.size(), false);
+    std::vector<std::map<int, uint32_t>> wave64_mask_half_sreg_in(blocks.starts.size());
+    std::vector<bool> wave64_mask_half_reachable(blocks.starts.size(), false);
     PhysicalMaskHalfSlots terminal_mask_half_slots;
     analyze_wave64_mask_half_aliases(
-        b, ins, starts, successors,
+        b, ins, blocks.starts, blocks.successors,
         [&](const Rdna2Inst& in, const std::function<void(int)>& visit) {
             for_each_possible_vector_write(in, visit);
         },
@@ -543,7 +233,7 @@ bool emit_cfg_state_machine(
         shape.end_pc);
     // Type spill reloads as emit_alu did. Wave64 reload destinations also have Bool variables,
     // whose presence alone cannot prove a slot's domain (rdna2_spill_slot_domain.hpp).
-    std::set<int> spill_mask_keys = static_mask_keys;
+    std::set<int> spill_mask_keys = registers.static_mask_keys;
     for (const auto& in : ins) {
         if (in.is_end) break;
         if (b.is_compute && b.wave_size == 64 && in.fmt == Rdna2Format::VOP3 &&
@@ -554,7 +244,7 @@ bool emit_cfg_state_machine(
         spill_mask_keys, b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64,
         b.wave64_mask_readlane_half_for_pc, b.wave64_mask_writelane_alias_pcs,
         b.is_compute && uses_native_saved_mask_words(b)};
-    std::vector<SpillSlotDomains> wave64_slot_domain_in(starts.size());
+    std::vector<SpillSlotDomains> wave64_slot_domain_in(blocks.starts.size());
     std::unordered_set<uint32_t> proven_mask_writelane_pcs;
     std::unordered_map<uint32_t, uint32_t> proven_instance_half_readlane_pcs;
 
@@ -577,28 +267,28 @@ bool emit_cfg_state_machine(
     // variables persist values only; this MUST set is the separate lifetime tag load_state needs
     // before reconstructing a saved-mask RegState entry in each dispatcher case. Domain conflicts
     // at joins remain ambiguous until a definite overwrite and reject on their first read.
-    std::vector<std::set<int>> wave64_b64_mask_in(starts.size());
-    std::vector<std::set<int>> wave64_b64_ambiguous_in(starts.size());
+    std::vector<std::set<int>> wave64_b64_mask_in(blocks.starts.size());
+    std::vector<std::set<int>> wave64_b64_ambiguous_in(blocks.starts.size());
     // A mask/scalar join poisons the physical pair, but a later definite B32 write still makes the
     // addressed scalar word safe to consume. Track those post-conflict scalar definitions with a
     // separate MUST fact: the other half remains ambiguous until it too is definitely replaced.
     // This matters for GTA V's scalar scratch in VCC/ordinary mask pairs, where readfirstlane,
     // SMEM, or a B32 scalar ALU defines one half before a one-dword VALU/SALU consumer.
-    std::vector<std::set<int>> wave64_scalar_word_in(starts.size());
+    std::vector<std::set<int>> wave64_scalar_word_in(blocks.starts.size());
     // Words that hold an entry-M0 token (`s_mov_b32 sN, m0`, #3133) on every path, i.e. a definite
     // NON-mask definition that carries no value. It is deliberately NOT a scalar word: `load_state`
     // would then reload the Function variable's zero placeholder as data (the silent fabrication
     // #3308/#3312 record). Its one consumer is the restore `s_mov_b32 m0, sN`, which the emitter
     // lowers by consuming the token without reading a value, so that read cannot pick up the wrong
     // domain of an ambiguous pair. Any other write of the word ends the fact.
-    std::vector<std::set<int>> wave64_m0_token_word_in(starts.size());
+    std::vector<std::set<int>> wave64_m0_token_word_in(blocks.starts.size());
     // Words a V_READLANE may have written last (a MAY fact, joined by union). See
     // proven_scalar_data_writelane_pcs.
-    std::vector<std::set<int>> wave64_readlane_word_in(starts.size());
+    std::vector<std::set<int>> wave64_readlane_word_in(blocks.starts.size());
     // Which saved-mask half each spill slot and reloaded SGPR holds (rdna2_spilled_mask_halves),
     // so `s_mov_b64 dst, s[N:N+1]` over both reloaded halves of one mask stays a mask. Tracked only
     // with an exact native Wave64 subgroup, where that move also materializes the ballot words.
-    std::vector<SpilledMaskHalves> wave64_spilled_halves_in(starts.size());
+    std::vector<SpilledMaskHalves> wave64_spilled_halves_in(blocks.starts.size());
     const bool track_active_vectors = tracks_active_vector_words(b, shape.barrier_half_phase);
     std::map<uint32_t, std::set<int>> active_vectors_after;
     const bool track_spilled_halves =
@@ -607,19 +297,19 @@ bool emit_cfg_state_machine(
     // architectural SCC or the false placeholder stored for an unrepresentable wave-mask result.
     // Carry a separate CFG MUST-validity bit and use it both for scalar-word provenance and when
     // reconstructing RegState at each dispatcher case.
-    std::vector<bool> wave64_scalar_scc_valid_in(starts.size(), false);
+    std::vector<bool> wave64_scalar_scc_valid_in(blocks.starts.size(), false);
     std::unordered_set<uint32_t> proven_wave64_scalar_scc_branch_pcs;
-    std::vector<bool> wave64_b64_reachable(starts.size(), false);
-    if ((b.is_compute || b.is_fragment) && b.wave_size == 64 && !starts.empty()) {
-        seed_native_logical_entry_domains(wave64_spilled_halves_in.front(), initial,
-                                          direct_descriptor_sregs, wave64_b64_mask_in.front(),
-                                          wave64_scalar_word_in.front());
+    std::vector<bool> wave64_b64_reachable(blocks.starts.size(), false);
+    if ((b.is_compute || b.is_fragment) && b.wave_size == 64 && !blocks.starts.empty()) {
+        seed_native_logical_entry_domains(
+            wave64_spilled_halves_in.front(), initial, registers.direct_descriptor_sregs,
+            wave64_b64_mask_in.front(), wave64_scalar_word_in.front());
         wave64_spilled_halves_in.front().addtid_is_spill_slot = !b.is_compute;
         if (track_active_vectors)
             seed_active_vector_words(b, wave64_spilled_halves_in.front().active_vectors, initial,
                                      wave64_spilled_halves_in.front().relayed_vectors);
         wave64_scalar_scc_valid_in.front() = initial.scc != 0;
-        for (int reg : inherited_entry_m0)
+        for (int reg : plan.entry_m0.inherited)
             if (reg <= 105) wave64_m0_token_word_in.front().insert(reg);
         wave64_b64_reachable.front() = true;
         // Initial slots are untyped, which keeps main's behaviour for them. The terminal
@@ -1159,8 +849,8 @@ bool emit_cfg_state_machine(
                 if (record_compare) active_vectors_after[in.pc] = halves.active_vectors.current;
             }
             if (track_spilled_halves)
-                advance_spilled_mask_halves(halves, in, masks, static_mask_keys, scalar_writes,
-                                            vector_writes, mask_write);
+                advance_spilled_mask_halves(halves, in, masks, registers.static_mask_keys,
+                                            scalar_writes, vector_writes, mask_write);
             advance_defined_slots(halves, in, masks, scalar_words, scalar_writes, vector_writes,
                                   relay_sources, definite_scc);
             if (quad_or.contains(in.pc) && compute_dpp_quad_or(in)) {
@@ -1211,8 +901,9 @@ bool emit_cfg_state_machine(
             SpilledMaskHalves halves = wave64_spilled_halves_in[block];
             SpillSlotDomains slot_domains = wave64_slot_domain_in[block];
             bool scalar_scc = wave64_scalar_scc_valid_in[block];
-            const uint32_t lo = starts[block];
-            const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
+            const uint32_t lo = blocks.starts[block];
+            const uint32_t hi =
+                block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
             for (const auto& in : ins) {
                 if (in.pc < lo || in.pc >= hi || in.is_end) continue;
                 if (!advance_wave64_b64_masks(masks, ambiguous, scalar_words, m0_tokens,
@@ -1220,9 +911,9 @@ bool emit_cfg_state_machine(
                                               /*record_compare*/ false))
                     return false;
             }
-            for (uint32_t successor : successors[block]) {
-                const auto edge_halves =
-                    active_vector_edge_state(halves, ins, lo, hi, starts[successor], vregs);
+            for (uint32_t successor : blocks.successors[block]) {
+                const auto edge_halves = active_vector_edge_state(
+                    halves, ins, lo, hi, blocks.starts[successor], registers.vregs);
                 if (!wave64_b64_reachable[successor]) {
                     wave64_b64_reachable[successor] = true;
                     wave64_b64_mask_in[successor] = masks;
@@ -1288,7 +979,7 @@ bool emit_cfg_state_machine(
                 }
             }
         }
-        for (uint32_t block = 0; block < starts.size(); ++block) {
+        for (uint32_t block = 0; block < blocks.starts.size(); ++block) {
             if (!wave64_b64_reachable[block]) continue;
             std::set<int> masks = wave64_b64_mask_in[block];
             std::set<int> ambiguous = wave64_b64_ambiguous_in[block];
@@ -1298,8 +989,9 @@ bool emit_cfg_state_machine(
             SpilledMaskHalves halves = wave64_spilled_halves_in[block];
             SpillSlotDomains slot_domains = wave64_slot_domain_in[block];
             bool scalar_scc = wave64_scalar_scc_valid_in[block];
-            const uint32_t lo = starts[block];
-            const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
+            const uint32_t lo = blocks.starts[block];
+            const uint32_t hi =
+                block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
             for (const auto& in : ins) {
                 if (in.pc < lo || in.pc >= hi || in.is_end) continue;
                 if (!advance_wave64_b64_masks(masks, ambiguous, scalar_words, m0_tokens,
@@ -1348,8 +1040,8 @@ bool emit_cfg_state_machine(
         }
     }
 
-    std::vector<std::unordered_set<int>> scalar_may_write_in(starts.size());
-    std::vector<bool> scalar_reachable(starts.size(), false);
+    std::vector<std::unordered_set<int>> scalar_may_write_in(blocks.starts.size());
+    std::vector<bool> scalar_reachable(blocks.starts.size(), false);
     if (!scalar_may_write_in.empty()) {
         scalar_may_write_in.front() = initial.sreg_written;
         scalar_reachable.front() = true;
@@ -1357,11 +1049,11 @@ bool emit_cfg_state_machine(
     bool provenance_changed = true;
     while (provenance_changed) {
         provenance_changed = false;
-        for (uint32_t block = 0; block < starts.size(); ++block) {
+        for (uint32_t block = 0; block < blocks.starts.size(); ++block) {
             if (!scalar_reachable[block]) continue;
             std::unordered_set<int> out = scalar_may_write_in[block];
-            out.insert(scalar_writes[block].begin(), scalar_writes[block].end());
-            for (uint32_t successor : successors[block]) {
+            out.insert(blocks.scalar_writes[block].begin(), blocks.scalar_writes[block].end());
+            for (uint32_t successor : blocks.successors[block]) {
                 if (!scalar_reachable[successor]) {
                     scalar_reachable[successor] = true;
                     provenance_changed = true;
@@ -1380,16 +1072,17 @@ bool emit_cfg_state_machine(
     // backward edges as dispatcher iterations (they form loops), and end a chain at every wave op
     // that must execute as one uniform switch case.
     std::vector<std::vector<uint32_t>> dispatch_blocks;
-    std::vector<uint32_t> dispatch_for_block(starts.size(), UINT32_MAX);
-    std::vector<uint32_t> predecessor_count(starts.size(), 0);
-    for (const auto& edges : successors)
+    std::vector<uint32_t> dispatch_for_block(blocks.starts.size(), UINT32_MAX);
+    std::vector<uint32_t> predecessor_count(blocks.starts.size(), 0);
+    for (const auto& edges : blocks.successors)
         for (uint32_t successor : edges)
             if (successor < predecessor_count.size()) ++predecessor_count[successor];
-    std::vector<bool> synchronized_block(starts.size(), false);
-    std::vector<bool> conditional_block(starts.size(), false);
-    for (uint32_t block = 0; block < starts.size(); ++block) {
-        const uint32_t lo = starts[block];
-        const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
+    std::vector<bool> synchronized_block(blocks.starts.size(), false);
+    std::vector<bool> conditional_block(blocks.starts.size(), false);
+    for (uint32_t block = 0; block < blocks.starts.size(); ++block) {
+        const uint32_t lo = blocks.starts[block];
+        const uint32_t hi =
+            block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
         for (const auto& in : ins) {
             if (in.pc < lo || in.pc >= hi) continue;
             synchronized_block[block] =
@@ -1414,7 +1107,7 @@ bool emit_cfg_state_machine(
                  in.opcode >= 0x04 && in.opcode <= 0x09 && in.opcode != 0x03);
         }
     }
-    for (uint32_t first = 0; first < starts.size(); ++first) {
+    for (uint32_t first = 0; first < blocks.starts.size(); ++first) {
         // MUST facts exist only for entry-reachable blocks (both arms of every conditional). A
         // fragment block behind an S_BRANCH, or in an unselected jump-table target's routine
         // (#5558), has no live operand to judge: it is left out, and an edge into it refuses.
@@ -1427,9 +1120,9 @@ bool emit_cfg_state_machine(
             dispatch_for_block[block] = dispatch;
             dispatch_blocks.back().push_back(block);
             if (!shape.direct_dispatch || synchronized_block[block] || conditional_block[block] ||
-                successors[block].size() != 1)
+                blocks.successors[block].size() != 1)
                 break;
-            const uint32_t successor = successors[block].front();
+            const uint32_t successor = blocks.successors[block].front();
             if (successor <= block || predecessor_count[successor] != 1 ||
                 dispatch_for_block[successor] != UINT32_MAX) break;
             block = successor;
@@ -1441,12 +1134,12 @@ bool emit_cfg_state_machine(
     std::vector<std::unordered_set<int>> dispatch_scalar_writes(dispatch_blocks.size());
     for (uint32_t dispatch = 0; dispatch < dispatch_blocks.size(); ++dispatch) {
         for (uint32_t block : dispatch_blocks[dispatch]) {
-            dispatch_vector_reads[dispatch].insert(
-                vector_reads[block].begin(), vector_reads[block].end());
-            dispatch_vector_writes[dispatch].insert(
-                vector_writes[block].begin(), vector_writes[block].end());
-            dispatch_scalar_writes[dispatch].insert(
-                scalar_writes[block].begin(), scalar_writes[block].end());
+            dispatch_vector_reads[dispatch].insert(blocks.vector_reads[block].begin(),
+                                                   blocks.vector_reads[block].end());
+            dispatch_vector_writes[dispatch].insert(blocks.vector_writes[block].begin(),
+                                                    blocks.vector_writes[block].end());
+            dispatch_scalar_writes[dispatch].insert(blocks.scalar_writes[block].begin(),
+                                                    blocks.scalar_writes[block].end());
         }
     }
 
@@ -1454,7 +1147,7 @@ bool emit_cfg_state_machine(
     std::set<int> mask_keys = spill_mask_keys;
     add_portable_mask_half_keys(b, mask_keys);
     std::set<int> mask_half_alias_keys;
-    for (uint32_t block = 0; block < starts.size(); ++block)
+    for (uint32_t block = 0; block < blocks.starts.size(); ++block)
         if (wave64_mask_half_reachable[block])
             for (const auto& alias : wave64_mask_half_sreg_in[block])
                 mask_half_alias_keys.insert(alias.first);
@@ -1471,11 +1164,9 @@ bool emit_cfg_state_machine(
             // distinguish LO from HI and would reload false at a later dispatcher case. Direct
             // architectural EXEC/VCC sources and other stages retain their mask-slot treatment.
             const bool fragment_physical_mask_word =
-                b.is_fragment && b.wave_size == 64 &&
-                in.src[0].kind == OperandKind::SGPR &&
-                (static_mask_keys.count(in.src[0].value) ||
-                 (in.src[0].value > 0 &&
-                  static_mask_keys.count(in.src[0].value - 1)));
+                b.is_fragment && b.wave_size == 64 && in.src[0].kind == OperandKind::SGPR &&
+                (registers.static_mask_keys.count(in.src[0].value) ||
+                 (in.src[0].value > 0 && registers.static_mask_keys.count(in.src[0].value - 1)));
             // A compute spill whose source the Wave64 analysis proves is scalar data AT THIS WRITE is
             // a data slot, even when the same physical SGPR holds a mask elsewhere in the program
             // (Kena 0x5008ec0000 spills s30 at pc451 and saves EXEC into s[30:31] at pc1246). The
@@ -1491,7 +1182,7 @@ bool emit_cfg_state_machine(
                 (proven_mask_writelane_pcs.contains(in.pc) || in.src[0].value == 106 ||
                  in.src[0].value == 107 || in.src[0].value == 126 || in.src[0].value == 127 ||
                  (in.src[0].kind == OperandKind::SGPR &&
-                  (static_mask_keys.count(in.src[0].value) ||
+                  (registers.static_mask_keys.count(in.src[0].value) ||
                    b.wave64_mask_writelane_alias_pcs.contains(in.pc))));
             (is_mask ? mask_lane_slots : lane_slots).insert(slot);
         }
@@ -1515,8 +1206,8 @@ bool emit_cfg_state_machine(
     std::unordered_set<int> terminal_invalidated_vgpr_lane_slots =
         initial.invalidated_vgpr_lane_slots;
     if (!spill_vgprs.empty()) {
-        std::vector<std::set<int>> invalidated_in(starts.size());
-        std::vector<bool> invalidated_reachable(starts.size(), false);
+        std::vector<std::set<int>> invalidated_in(blocks.starts.size());
+        std::vector<bool> invalidated_reachable(blocks.starts.size(), false);
         invalidated_in.front().insert(initial.invalidated_vgpr_lane_slots.begin(),
                                       initial.invalidated_vgpr_lane_slots.end());
         invalidated_reachable.front() = true;
@@ -1525,8 +1216,9 @@ bool emit_cfg_state_machine(
             const uint32_t block = pending.back();
             pending.pop_back();
             std::set<int> invalidated = invalidated_in[block];
-            const uint32_t lo = starts[block];
-            const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
+            const uint32_t lo = blocks.starts[block];
+            const uint32_t hi =
+                block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
             for (const auto& in : ins) {
                 if (in.pc < lo || in.pc >= hi || in.is_end) continue;
                 if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361) {
@@ -1542,7 +1234,7 @@ bool emit_cfg_state_machine(
                 const int tfe_status = rdna2_tfe_status_vgpr(in);
                 if (spill_vgprs.contains(tfe_status)) invalidated.insert(tfe_status);
             }
-            for (uint32_t successor : successors[block]) {
+            for (uint32_t successor : blocks.successors[block]) {
                 if (!invalidated_reachable[successor]) {
                     invalidated_reachable[successor] = true;
                     invalidated_in[successor] = invalidated;
@@ -1554,8 +1246,8 @@ bool emit_cfg_state_machine(
                 if (invalidated_in[successor].size() != before) pending.push_back(successor);
             }
         }
-        if (const auto terminal = block_for_pc.find(shape.end_pc);
-            terminal != block_for_pc.end() && invalidated_reachable[terminal->second])
+        if (const auto terminal = blocks.block_for_pc.find(shape.end_pc);
+            terminal != blocks.block_for_pc.end() && invalidated_reachable[terminal->second])
             terminal_invalidated_vgpr_lane_slots = {
                 invalidated_in[terminal->second].begin(),
                 invalidated_in[terminal->second].end()};
@@ -1567,8 +1259,8 @@ bool emit_cfg_state_machine(
     uint32_t ptr_u32 = 0, ptr_bool = 0;
     std::map<int, uint32_t> vv, sv, mv, mhv;
     std::map<std::pair<int, int>, uint32_t> lv, lmv;
-    for (int r : vregs) vv[r] = b.function_var(b.t_u32, ptr_u32);
-    for (int r : sregs) sv[r] = b.function_var(b.t_u32, ptr_u32);
+    for (int r : registers.vregs) vv[r] = b.function_var(b.t_u32, ptr_u32);
+    for (int r : registers.sregs) sv[r] = b.function_var(b.t_u32, ptr_u32);
     for (int r : mask_keys) mv[r] = b.function_var(b.t_bool, ptr_bool);
     for (int r : mask_half_alias_keys) mhv[r] = b.function_var(b.t_bool, ptr_bool);
     for (const auto& slot : lane_slots) lv[slot] = b.function_var(b.t_u32, ptr_u32);
@@ -1621,13 +1313,14 @@ bool emit_cfg_state_machine(
             if (dispatch_blocks[dispatch].empty()) continue;
             const uint32_t entry_block = dispatch_blocks[dispatch].front();
             const uint32_t last_block = dispatch_blocks[dispatch].back();
-            const uint32_t lo = starts[entry_block];
+            const uint32_t lo = blocks.starts[entry_block];
             // The final ordinal has no following block start to bound it. Use the phase's own end
             // -- one dword past its last decoded instruction -- rather than UINT32_MAX, which is not
             // a pc and made the last map entry unreadable. `len_dwords` is the decoded length, so
             // this is exact for a variable-length ISA rather than assuming one dword.
-            const uint32_t hi = last_block + 1 < starts.size() ? starts[last_block + 1]
-                                                              : cfg_phase_end;
+            const uint32_t hi = last_block + 1 < blocks.starts.size()
+                                    ? blocks.starts[last_block + 1]
+                                    : cfg_phase_end;
             const int written = snprintf(entry, sizeof(entry), "%s%u:pc%u..<%u", dispatch ? " " : "",
                                          dispatch, lo, hi);
             if (written > 0) map.append(entry, static_cast<size_t>(
@@ -1879,13 +1572,13 @@ bool emit_cfg_state_machine(
     // backstop but no live case, and every other stage has neither, so all of them keep the old
     // contract. A partial-workgroup extent is excluded as well: its padded invocations never
     // dispatch block 0, so they would keep the placeholder instead of the caller's value.
-    const bool entry_vcc_dead =
-        !initial.vcc && !shape.proven_wave32_masks && b.is_compute && b.wave_size == 64 &&
-        !initial_active &&
-        (entry_block_defines_vcc_before_any_read(ins, starts.front(),
-                                                 starts.size() > 1 ? starts[1] : UINT32_MAX) ||
-         region_defines_vcc_before_any_read(ins) ||
-         (packet_masks && !(packet_masks->demanded & kPacketInitialVcc)));
+    const bool entry_vcc_dead = !initial.vcc && !shape.proven_wave32_masks && b.is_compute &&
+                                b.wave_size == 64 && !initial_active &&
+                                (entry_block_defines_vcc_before_any_read(
+                                     ins, blocks.starts.front(),
+                                     blocks.starts.size() > 1 ? blocks.starts[1] : UINT32_MAX) ||
+                                 region_defines_vcc_before_any_read(ins) ||
+                                 (packet_masks && !(packet_masks->demanded & kPacketInitialVcc)));
     if (!initial.vcc && !shape.proven_wave32_masks && !entry_vcc_dead) {
         if (getenv("PROSPER_DBG"))
             std::fprintf(stderr,
@@ -2014,8 +1707,8 @@ bool emit_cfg_state_machine(
         uint32_t entry_block = UINT32_MAX;
         if (dispatch != UINT32_MAX)
             entry_block = dispatch_blocks[dispatch].front();
-        else if (const auto terminal = block_for_pc.find(shape.end_pc);
-                 terminal != block_for_pc.end())
+        else if (const auto terminal = blocks.block_for_pc.find(shape.end_pc);
+                 terminal != blocks.block_for_pc.end())
             entry_block = terminal->second;
         // #3133's token, narrowed to the saves that can actually REACH this block entry.
         //
@@ -2025,10 +1718,10 @@ bool emit_cfg_state_machine(
         // block's CFG predecessors: waves reach it through `s_trap` and `proven_exit_target` edges
         // this walk does not model. Use the whole-stream set there, which is #3133's behaviour and
         // covers every one of them.
-        const bool narrow = dispatch != UINT32_MAX &&
-            entry_block != UINT32_MAX && entry_m0_reachable[entry_block];
+        const bool narrow = dispatch != UINT32_MAX && entry_block != UINT32_MAX &&
+                            plan.entry_m0.reachable[entry_block];
         const std::set<int>& entry_m0_here =
-            narrow ? entry_m0_in[entry_block] : entry_m0_may_hold;
+            narrow ? plan.entry_m0.in[entry_block] : plan.entry_m0.may_hold;
         // The Wave64 MUST scalar-word set is this MAY set's KILL (#4706): a word in it had a value-
         // publishing write after the last save on every path here (a save of a value-less M0 drops
         // the word from it), the same tag the filter below trusts for every reloaded scalar. Kena's
@@ -2067,12 +1760,13 @@ bool emit_cfg_state_machine(
             if (filters_wave64_b64 &&
                 (!entry_wave64_b64 || !entry_wave64_b64->contains(kv.first)) &&
                 !(entry_block != UINT32_MAX &&
-                  portable_mask_half_at_entry(b, starts[entry_block], kv.first)))
+                  portable_mask_half_at_entry(b, blocks.starts[entry_block], kv.first)))
                 continue;
             state.sreg_bool[kv.first] = b.load_function(b.t_bool, kv.second);
             state.sreg_bool_narrowed[kv.first] = true;
         }
-        if (entry_block != UINT32_MAX) load_portable_mask_half_types(b, state, starts[entry_block]);
+        if (entry_block != UINT32_MAX)
+            load_portable_mask_half_types(b, state, blocks.starts[entry_block]);
         if (entry_wave64_mask_halves)
             for (const auto& kv : mhv)
                 if (const auto half = entry_wave64_mask_halves->find(kv.first);
@@ -2114,7 +1808,8 @@ bool emit_cfg_state_machine(
         };
         // A slot never written on some path reloads the prologue's zero: mark every reloaded slot
         // (#4706) except one written on EVERY path from a defined word (defined_slots, #4714).
-        const SpilledMaskHalves& halves_in = wave64_spilled_halves_in[entry_block % starts.size()];
+        const SpilledMaskHalves& halves_in =
+            wave64_spilled_halves_in[entry_block % blocks.starts.size()];
         if (b.wave_size == 32 && (b.is_compute || b.is_fragment))
             restore_wave32_dispatch_words(wave32_words, entry_block, state);
         if (entry_wave64_b64) mark_relayed_words(halves_in, state);   // and relayed SGPRs, #4749
@@ -2149,7 +1844,7 @@ bool emit_cfg_state_machine(
         const bool live_exec =
             !packet_masks || initial.exec ||
             (entry_block != UINT32_MAX &&
-             packet_masks->defined_before(starts[entry_block], kPacketInitialExec));
+             packet_masks->defined_before(blocks.starts[entry_block], kPacketInitialExec));
         state.exec = live_exec ? b.load_function(b.t_bool, exec_var) : 0;
         // `sv` has a Function variable for every statically observed scalar lifetime, including
         // zero placeholders stored while the same physical pair carries only a Bool-domain mask.
@@ -2225,7 +1920,7 @@ bool emit_cfg_state_machine(
         state.smem_pcrel_tables = initial.smem_pcrel_tables;
         state.mtbuf_pcrel_tables = initial.mtbuf_pcrel_tables;
         if (b.ngg_workgroup_shell)
-            restore_ngg_row_source_state(b, state, ngg_ordinary_row_sources, starts,
+            restore_ngg_row_source_state(b, state, ngg_ordinary_row_sources, blocks.starts,
                                          dispatch_blocks, dispatch, shape.end_pc,
                                          ngg_terminal_full_exec);
         return state;
@@ -2396,31 +2091,32 @@ bool emit_cfg_state_machine(
     b.emit_switch(selector, fallback, switch_cases);
 
     auto set_next = [&](uint32_t pc) {
-        auto found = block_for_pc.find(pc);
+        auto found = blocks.block_for_pc.find(pc);
         if (pc > shape.end_pc) {
             if (!proven_exit_target(pc)) return false;
             b.store_function(active_var, no);
-        } else if (found == block_for_pc.end()) {
+        } else if (found == blocks.block_for_pc.end()) {
             if (getenv("PROSPER_DBG")) {
                 log_recompile_diagnostic(b.diagnostic, "compute-cfg-successor-reject", "terminal",
                                          "pc=%u end=%u blocks=%zu", pc, shape.end_pc,
-                                         block_for_pc.size());
-                std::string successors;
+                                         blocks.block_for_pc.size());
+                std::string edges;
                 char successor[32];
-                for (const auto& entry : block_for_pc) {
+                for (const auto& entry : blocks.block_for_pc) {
                     const int written = std::snprintf(successor, sizeof successor, " %u",
                                                       entry.first);
                     if (written > 0)
-                        successors.append(successor, std::min<size_t>(
-                            static_cast<size_t>(written), sizeof(successor) - 1));
+                        edges.append(successor, std::min<size_t>(static_cast<size_t>(written),
+                                                                 sizeof(successor) - 1));
                 }
-                log_recompile_diagnostic(b.diagnostic, "compute-cfg-successors", "terminal",
-                                         "%s", successors.c_str());
+                log_recompile_diagnostic(b.diagnostic, "compute-cfg-successors", "terminal", "%s",
+                                         edges.c_str());
             }
             return false;
         } else if (dispatch_for_block[found->second] == UINT32_MAX)
             return false;
-        else b.store_function(pc_var, b.uconst(dispatch_for_block[found->second]));
+        else
+            b.store_function(pc_var, b.uconst(dispatch_for_block[found->second]));
         return true;
     };
     for (uint32_t dispatch = 0; dispatch < dispatch_blocks.size(); ++dispatch) {
@@ -2429,8 +2125,8 @@ bool emit_cfg_state_machine(
         RegState state = load_state(dispatch);
         state.sreg_written = scalar_may_write_in[entry_block];
         for (int reg : state.sreg_written) state.sreg_input.erase(reg);
-        if (!direct_descriptor_sregs.empty()) {
-            for (int reg : direct_descriptor_sregs)
+        if (!registers.direct_descriptor_sregs.empty()) {
+            for (int reg : registers.direct_descriptor_sregs)
                 if (!state.sreg_written.count(reg)) state.sreg.erase(reg);
         }
         const Rdna2Inst* terminator = nullptr;
@@ -2456,12 +2152,13 @@ bool emit_cfg_state_machine(
         const Rdna2Inst* vopc_mask_compare = nullptr;
         const Rdna2Inst* b64_mask_scc_vote = nullptr;
         const uint32_t final_block = dispatch_blocks[dispatch].back();
-        const uint32_t final_hi = final_block + 1 < starts.size()
-            ? starts[final_block + 1] : UINT32_MAX;
+        const uint32_t final_hi =
+            final_block + 1 < blocks.starts.size() ? blocks.starts[final_block + 1] : UINT32_MAX;
         for (size_t member = 0; member < dispatch_blocks[dispatch].size(); ++member) {
             const uint32_t block = dispatch_blocks[dispatch][member];
-            const uint32_t lo = starts[block];
-            const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
+            const uint32_t lo = blocks.starts[block];
+            const uint32_t hi =
+                block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
             const Rdna2Inst* block_terminator = nullptr;
             const Rdna2Inst* block_mbcnt = nullptr;
             const Rdna2Inst* block_append = nullptr;
@@ -2776,7 +2473,7 @@ bool emit_cfg_state_machine(
                 }
             }
             service_observation.block(
-                dispatch, starts[block],
+                dispatch, blocks.starts[block],
                 ir::cfg::selected_service_pointers(
                     block_mbcnt, block_append, block_synchronized_lds_store, block_lds_fminmax,
                     block_swizzle, block_bpermute, block_dpp_min_row_shr, block_dpp_row_shr,
@@ -2798,7 +2495,7 @@ bool emit_cfg_state_machine(
                     block_b64_mask_scc_vote ||
                     (block_terminator &&
                      (block_terminator->is_end || block_terminator->opcode != 0x02)))
-                    return dispatcher::reject_cfg(b, starts[block], "invalid-fused-block");
+                    return dispatcher::reject_cfg(b, blocks.starts[block], "invalid-fused-block");
                 continue; // consume an unconditional guest branch without a dispatcher round-trip
             }
             terminator = block_terminator;
@@ -3589,7 +3286,8 @@ bool emit_cfg_state_machine(
                 return dispatcher::reject_cfg(b, b64_mask_scc_vote->pc, "b64-mask-scc-successor");
         } else if (!terminator) {
             if (!set_next(final_hi))
-                return dispatcher::reject_cfg(b, starts[final_block], "fallthrough-successor");
+                return dispatcher::reject_cfg(b, blocks.starts[final_block],
+                                              "fallthrough-successor");
         } else if (terminator->is_end || terminator->opcode == 0x12) {
             // Vulkan has no compute-stage trap instruction. Ending this dispatcher invocation is
             // the closest fail-closed model of s_trap when no guest trap handler is emulated; the
@@ -3636,11 +3334,12 @@ bool emit_cfg_state_machine(
             }
             const uint32_t target = branch_target(*terminator);
             const uint32_t fallthrough = terminator->pc + terminator->len_dwords;
-            auto taken = block_for_pc.find(target), next = block_for_pc.find(fallthrough);
+            auto taken = blocks.block_for_pc.find(target),
+                 next = blocks.block_for_pc.find(fallthrough);
             const bool taken_exit = target > shape.end_pc && proven_exit_target(target);
             const bool next_exit = fallthrough > shape.end_pc && proven_exit_target(fallthrough);
-            if ((!taken_exit && taken == block_for_pc.end()) ||
-                (!next_exit && next == block_for_pc.end()))
+            if ((!taken_exit && taken == blocks.block_for_pc.end()) ||
+                (!next_exit && next == blocks.block_for_pc.end()))
                 return dispatcher::reject_cfg(b, terminator->pc, "branch-target");
             if ((taken_exit || next_exit) && b.is_compute && !b.native_subgroup_size)
                 return dispatcher::reject_cfg(b, terminator->pc, "portable-compute-exit");
@@ -4559,16 +4258,16 @@ bool emit_cfg_state_machine(
     // Expose the final emulated state to the caller. Graphics exports are emitted in their exact
     // cases, while any post-body bookkeeping still sees this invocation's final register values.
     initial = load_state();
-    if (const auto terminal = block_for_pc.find(shape.end_pc);
-        terminal != block_for_pc.end() && scalar_reachable[terminal->second]) {
+    if (const auto terminal = blocks.block_for_pc.find(shape.end_pc);
+        terminal != blocks.block_for_pc.end() && scalar_reachable[terminal->second]) {
         initial.sreg_written = scalar_may_write_in[terminal->second];
         for (int reg : initial.sreg_written) initial.sreg_input.erase(reg);
     }
     initial.invalidated_vgpr_lane_slots =
         std::move(terminal_invalidated_vgpr_lane_slots);
     if (shape.barrier_half_phase) {
-        const auto terminal = block_for_pc.find(shape.end_pc);
-        if (terminal != block_for_pc.end() && wave64_b64_reachable[terminal->second])
+        const auto terminal = blocks.block_for_pc.find(shape.end_pc);
+        if (terminal != blocks.block_for_pc.end() && wave64_b64_reachable[terminal->second])
             barrier_halves->finish_phase(ins, terminal_mask_half_slots,
                                          wave64_spilled_halves_in[terminal->second],
                                          wave64_slot_domain_in[terminal->second]);
@@ -4577,8 +4276,8 @@ bool emit_cfg_state_machine(
     // variables. Not reconstructing them across a phase is intentional and fail-closed: a later
     // descriptor/LDS consumer rejects instead of reviving provenance from an arbitrary path.
     if (shape.proven_wave32_masks) {
-        const auto end_block = block_for_pc.find(shape.end_pc);
-        if (end_block != block_for_pc.end() &&
+        const auto end_block = blocks.block_for_pc.find(shape.end_pc);
+        if (end_block != blocks.block_for_pc.end() &&
             (!b32_mask_reachable[end_block->second] ||
              !b32_mask_in[end_block->second].contains(106))) {
             initial.vcc = 0;
