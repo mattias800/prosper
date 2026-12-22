@@ -30,6 +30,11 @@ This closes #723's progression bug; synchronous renderer throughput remains perf
 #767 and #769, the native-Windows compute-enabled, render-disabled control also reaches the sustained gameplay
 signature; its earlier first-dispatch process exit is not reproducible on current `master`.
 
+On native Windows with an NVIDIA RTX 4090 (`prosper-app`, `reach-first-gameplay-full-render.pad`, 2026-12-22) the title
+screen is up at 20 s and the Prisoners' Quarters at about 90 s. Before #5596 the same route was still on the first
+"Loading..." screen at 180 s: every flexible-memory allocation walked the title's 3 GiB direct-memory view. The hero's
+body is missing there ([#5600](https://github.com/mattias800/prosper/issues/5600)).
+
 The scene renders in full color, including geometry, lighting, smoke, silhouettes, the player, terrain, effects,
 the tutorial prompt, and the HUD. The final grayscale-world root cause was the fragment recompiler selecting the
 first color export from shaders that emit MRT3..MRT0; MRT0 now feeds the backend's single color attachment (#626).

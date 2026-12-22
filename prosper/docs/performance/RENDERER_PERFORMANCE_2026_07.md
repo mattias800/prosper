@@ -1292,6 +1292,20 @@ so the kernel demand-pages mapped file data without the unsafe user-mode `SEC_RE
   about 8.8 MB make 4.75 GB. **Bound:** the same capture's sampled profile puts `memcmp` at 6.2% of Black
   Flag's submit thread, so eliminating every compare would recover about that much, not the dominant cost.
 
+## `VirtualQuery` on a direct-memory view costs what the view holds, not what you ask (2026-12-22, #5596)
+
+`VirtualQuery` reports how far the page state at an address extends, and on a section view it finds that out by
+walking the view's resident pages. A standalone probe on a 3 GiB sparse file-backed view (Windows 11, best of 9)
+measured 0.002 ms with nothing resident, 0.65 ms with 256 MiB and 3.57 ms with 768 MiB.
+`QueryVirtualMemoryInformation(MemoryRegionInfo)` names the allocation, its type and its end in 0.0001 ms in all
+three cases. It does not report page protection or commitment, so it cannot replace a readability check.
+
+Dead Cells maps one 3 GiB view, and two callers met it: the always-on `[validation-census]`, once per texture
+compare, and the flexible-memory search for free address space, which starts at the guest's hint or at 256 GiB and
+steps over that view whenever no earlier gap fits (seven of seven stack samples of the loading screen were in that
+search). Both now use `src/host/platform/mapping_class.hpp`. Before putting
+`VirtualQuery` on a per-frame or per-allocation path, check whether the address can lie in a direct-memory view.
+
 ## Separate unresolved risk
 
 Native Windows boot can still intermittently stop after exactly 75 submits while asset loading and
