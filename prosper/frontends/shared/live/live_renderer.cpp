@@ -188,53 +188,32 @@ void register_cpu_rtt_dcc_metadata(
     }
 }
 
-bool capture_color_format(VkFormat format, prosper::gpu::GpuCaptureColorFormat& captured) {
-    format = prosper::test::backend_color_format(format);
-    if (format == VK_FORMAT_R8G8B8A8_UNORM)
-        captured = prosper::gpu::GpuCaptureColorFormat::Rgba8Unorm;
-    else if (format == VK_FORMAT_R16G16B16A16_SFLOAT)
-        captured = prosper::gpu::GpuCaptureColorFormat::Rgba16Float;
-    else if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32)
-        captured = prosper::gpu::GpuCaptureColorFormat::R11G11B10Float;
-    else if (format == VK_FORMAT_R8_UNORM)
-        captured = prosper::gpu::GpuCaptureColorFormat::R8Unorm;
-    else if (format == VK_FORMAT_R32_UINT)
-        captured = prosper::gpu::GpuCaptureColorFormat::R32Uint;
-    else if (format == VK_FORMAT_R32_SFLOAT)
-        captured = prosper::gpu::GpuCaptureColorFormat::R32Float;
-    else if (format == VK_FORMAT_R8G8_UNORM)
-        captured = prosper::gpu::GpuCaptureColorFormat::Rg8Unorm;
-    else if (format == VK_FORMAT_R32G32B32A32_SFLOAT)
-        captured = prosper::gpu::GpuCaptureColorFormat::Rgba32Float;
-    else if (format == VK_FORMAT_R16G16_SFLOAT)
-        captured = prosper::gpu::GpuCaptureColorFormat::Rg16Float;
-    else if (format == VK_FORMAT_R16_SFLOAT)
-        captured = prosper::gpu::GpuCaptureColorFormat::R16Float;
-    else
+// Once per target: compute asked for a render target whose format it has no reading for, so the
+// dispatch that asked is skipped.
+void announce_unreadable_target_format(uint64_t addr, const RttSurf& surface, VkFormat host) {
+    static std::unordered_set<uint64_t> announced;
+    if (announced.size() >= 64 || !announced.insert(addr).second) return;
+    std::fprintf(stderr,
+                 "[rtt] compute cannot read render target 0x%llx %ux%u: no mapping for VkFormat %d "
+                 "(guest %d) in live_target_format.hpp; the dispatch is skipped\n",
+                 static_cast<unsigned long long>(addr), surface.w, surface.h,
+                 static_cast<int>(host), static_cast<int>(surface.guest_format));
+}
+
+// The same rule as the live reader, so a replay never runs a dispatch the live run skipped.
+bool capture_color_format(const RttSurf& surface, prosper::gpu::GpuCaptureColorFormat& captured) {
+    prosper::gpu::LiveTargetPixelFormat live{};
+    if (!prosper::frontend::live_target_readable_format(
+            surface.guest_format, prosper::test::backend_color_format(surface.format), live))
         return false;
+    captured = prosper::gpu::color_target_format(live)->captured;
     return true;
 }
 
 VkFormat replay_color_format(prosper::gpu::GpuCaptureColorFormat format) {
-    if (format == prosper::gpu::GpuCaptureColorFormat::Rgba16Float)
-        return VK_FORMAT_R16G16B16A16_SFLOAT;
-    if (format == prosper::gpu::GpuCaptureColorFormat::R11G11B10Float)
-        return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-    if (format == prosper::gpu::GpuCaptureColorFormat::R8Unorm)
-        return VK_FORMAT_R8_UNORM;
-    if (format == prosper::gpu::GpuCaptureColorFormat::R32Uint)
-        return VK_FORMAT_R32_UINT;
-    if (format == prosper::gpu::GpuCaptureColorFormat::R32Float)
-        return VK_FORMAT_R32_SFLOAT;
-    if (format == prosper::gpu::GpuCaptureColorFormat::Rg8Unorm)
-        return VK_FORMAT_R8G8_UNORM;
-    if (format == prosper::gpu::GpuCaptureColorFormat::Rgba32Float)
-        return VK_FORMAT_R32G32B32A32_SFLOAT;
-    if (format == prosper::gpu::GpuCaptureColorFormat::Rg16Float)
-        return VK_FORMAT_R16G16_SFLOAT;
-    if (format == prosper::gpu::GpuCaptureColorFormat::R16Float)
-        return VK_FORMAT_R16_SFLOAT;
-    return VK_FORMAT_R8G8B8A8_UNORM;
+    const auto* row = prosper::gpu::color_target_format(format);
+    return row ? prosper::frontend::live_target_pixel_format_vk(row->live)
+               : VK_FORMAT_R8G8B8A8_UNORM;
 }
 
 // ---- AvPlayer NV12 chroma-plane recognition diagnostic (#2005) --------------------------------
@@ -881,7 +860,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 auto it = g_rtt.find(addr); if (it == g_rtt.end()) return false;
                 if (it->second.volume_depth) return false;
                 prosper::gpu::GpuCaptureColorFormat captured_format;
-                if (!capture_color_format(it->second.format, captured_format)) return false;
+                if (!capture_color_format(it->second, captured_format)) return false;
                 std::string error;
                 if (!materialize_current_rtt(addr, it->second, error)) return false;
                 seed.guest_addr = addr; seed.width = it->second.w; seed.height = it->second.h;
@@ -898,7 +877,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 for (auto& [addr, surface] : g_rtt) {
                     if (surface.volume_depth) continue;
                     prosper::gpu::GpuCaptureColorFormat captured_format;
-                    if (!capture_color_format(surface.format, captured_format)) continue;
+                    if (!capture_color_format(surface, captured_format)) continue;
                     std::string readback_error;
                     if (!materialize_current_rtt(addr, surface, readback_error)) {
                         if (!readback_error.empty()) {
@@ -1060,6 +1039,11 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             RttSurf& surface = it->second;
             if (surface.volume_depth) return false; // LiveTargetSnapshot is 2D-only.
             const VkFormat format = prosper::test::backend_color_format(surface.format);
+            if (!prosper::frontend::live_target_readable_format(surface.guest_format, format,
+                                                                snapshot.format)) {
+                announce_unreadable_target_format(addr, surface, format);
+                return false;
+            }
             const uint32_t bytes_per_pixel = prosper::test::backend_color_bytes_per_pixel(format);
             const uint64_t texels = static_cast<uint64_t>(surface.w) * surface.h;
             if (!bytes_per_pixel || texels > UINT64_MAX / bytes_per_pixel) return false;
@@ -1107,8 +1091,6 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             if (!surface.rgba || expected != surface.rgba->size()) return false;
             snapshot.width = surface.w;
             snapshot.height = surface.h;
-            if (!prosper::frontend::live_target_pixel_format_from_vk(format, snapshot.format))
-                return false;
             snapshot.pixels = surface.rgba;
             snapshot.component_order_bgra =
                 prosper::frontend::live_target_component_order_bgra(surface.guest_format, format);
@@ -1174,7 +1156,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // real VkImage, so an unrecognized format must decline rather than be reported as rgba8:
             // the consumer would then build a mismatched view over the renderer's image.
             prosper::gpu::LiveTargetPixelFormat pixel_format;
-            if (!prosper::frontend::live_target_pixel_format_from_vk(format, pixel_format)) {
+            if (!prosper::frontend::live_target_readable_format(surface.guest_format, format,
+                                                                pixel_format)) {
                 import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::UnmappedFormat;
                 return false;
             }
@@ -1496,8 +1479,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                     return prosper::gpu::LiveTargetByteReadResult::InvalidRange;
                 // A DMA copy reads GUEST memory: a CB_COLOR ALT target holds BGRA there, while the
                 // renderer keeps it as canonical RGBA8 (#4291). Hand over the guest's order (#4686 N1).
-                if (bpp == 4u && prosper::frontend::live_target_component_order_bgra(
-                                     surface.guest_format, format))
+                if (bpp == 4u &&
+                    (prosper::frontend::live_target_component_order_bgra(surface.guest_format,
+                                                                         format) ||
+                     prosper::frontend::guest_format_is_bgra_integer(surface.guest_format)))
                     prosper::frontend::copy_canonical_rgba8_range_as_bgra(surface.rgba->data(),
                                                                           offset, bytes, output);
                 else

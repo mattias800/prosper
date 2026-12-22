@@ -1301,7 +1301,27 @@ enum class LiveTargetPixelFormat : uint8_t {
     Rgba32Float,
     Rg16Float,
     R16Float,
+    // Integer targets (#4703, #4713). R32Uint is above; the texels are the guest's own bytes.
+    R8Uint,
+    Rg8Uint,
+    Rgba8Uint,
+    R16Uint,
+    Rg16Uint,
+    Rgba16Uint,
+    Rg32Uint,
+    Rgba32Uint,
+    R8Sint,
+    Rg8Sint,
+    Rgba8Sint,
+    R16Sint,
+    Rg16Sint,
+    Rgba16Sint,
+    R32Sint,
+    Rg32Sint,
+    Rgba32Sint,
 };
+inline constexpr size_t kLiveTargetPixelFormatCount =
+    static_cast<size_t>(LiveTargetPixelFormat::Rgba32Sint) + 1;
 struct LiveTargetSnapshot {
     uint32_t width = 0, height = 0;
     LiveTargetPixelFormat format = LiveTargetPixelFormat::Rgba8Unorm;

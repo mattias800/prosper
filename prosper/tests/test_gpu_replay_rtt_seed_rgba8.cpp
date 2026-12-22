@@ -52,8 +52,12 @@ static bool pixel_is(const std::vector<uint8_t>& rgba, size_t texel,
 int main() {
     std::printf("gpu_replay RTT seed -> RGBA8\n");
 
-    const F all[] = {F::Rgba8Unorm, F::Rgba16Float, F::R11G11B10Float, F::R8Unorm, F::R32Uint,
-                     F::R32Float, F::Rg8Unorm, F::Rgba32Float, F::Rg16Float, F::R16Float};
+    const F all[] = {F::Rgba8Unorm, F::Rgba16Float, F::R11G11B10Float, F::R8Unorm,    F::R32Uint,
+                     F::R32Float,   F::Rg8Unorm,    F::Rgba32Float,    F::Rg16Float,  F::R16Float,
+                     F::R8Uint,     F::Rg8Uint,     F::Rgba8Uint,      F::R16Uint,    F::Rg16Uint,
+                     F::Rgba16Uint, F::Rg32Uint,    F::Rgba32Uint,     F::R8Sint,     F::Rg8Sint,
+                     F::Rgba8Sint,  F::R16Sint,     F::Rg16Sint,       F::Rgba16Sint, F::R32Sint,
+                     F::Rg32Sint,   F::Rgba32Sint};
 
     // 1. THE REGRESSION: every member converts. A 3x2 extent so a stride bug cannot hide.
     {
@@ -94,6 +98,21 @@ int main() {
         const auto rg8 = rtt_seed_to_rgba8(seed_of(F::Rg8Unorm, 2, 1, {10, 200, 255, 0}));
         check("Rg8Unorm passes R and G through, B = 0, A = 255",
               pixel_is(rg8, 0, 10, 200, 0, 255) && pixel_is(rg8, 1, 255, 0, 0, 255));
+    }
+
+    // 2b. Integer targets (#4713): each channel clamped to 0..255, negatives black.
+    {
+        const auto rg32 = rtt_seed_to_rgba8(
+            seed_of(F::Rg32Uint, 2, 1, bytes_of<uint32_t>({7u, 300u, 0x80000001u, 0u})));
+        check("Rg32Uint writes R and G clamped, B = 0, A = 255",
+              pixel_is(rg32, 0, 7, 255, 0, 255) && pixel_is(rg32, 1, 255, 0, 0, 255));
+        const auto r16i =
+            rtt_seed_to_rgba8(seed_of(F::R16Sint, 3, 1, bytes_of<int16_t>({-5, 9, 1000})));
+        check("R16Sint is grey, negative values black", pixel_is(r16i, 0, 0, 0, 0, 255) &&
+                                                            pixel_is(r16i, 1, 9, 9, 9, 255) &&
+                                                            pixel_is(r16i, 2, 255, 255, 255, 255));
+        const auto rgba8 = rtt_seed_to_rgba8(seed_of(F::Rgba8Uint, 1, 1, {1, 2, 3, 4}));
+        check("Rgba8Uint keeps its own alpha", pixel_is(rgba8, 0, 1, 2, 3, 4));
     }
 
     // 3. The five that already worked keep their exact bytes (the conversion moved to a header).
