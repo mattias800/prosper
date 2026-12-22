@@ -34,9 +34,9 @@ void classify_lane_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& in
             // (Kena 0x5008ec0000 spills s30 at pc451 and saves EXEC into s[30:31] at pc1246). The
             // static rule below would give it only a Bool variable and lose the value at the next
             // dispatcher block. Undecided sources keep the static rule.
-            const bool proven_data_spill = b.is_compute &&
-                                           facts.wave64.scalar_data_writelane_pcs.contains(in.pc) &&
-                                           !b.wave64_mask_writelane_alias_pcs.contains(in.pc);
+            const bool proven_data_spill =
+                b.is_compute && facts.wave64.scalar_data_writelane_pcs.contains(in.pc) &&
+                !facts.emitter_proofs.wave64_mask_writelane_alias_pcs.contains(in.pc);
             // A write the slot-domain analysis proves stores a Bool is a mask slot, including a
             // re-spill of a reloaded mask whose SGPR is not otherwise a mask key (#4600).
             const bool is_mask =
@@ -45,7 +45,7 @@ void classify_lane_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& in
                  in.src[0].value == 107 || in.src[0].value == 126 || in.src[0].value == 127 ||
                  (in.src[0].kind == OperandKind::SGPR &&
                   (registers.static_mask_keys.count(in.src[0].value) ||
-                   b.wave64_mask_writelane_alias_pcs.contains(in.pc))));
+                   facts.emitter_proofs.wave64_mask_writelane_alias_pcs.contains(in.pc))));
             (is_mask ? storage.mask_lane_slots : storage.lane_slots).insert(slot);
         }
     }

@@ -8,10 +8,11 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 namespace prosper::gpu::dispatcher {
+namespace {
 
-bool plan_facts(SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
-                const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
-                const PacketRawMasks& packet_raw_masks, DispatchPlan& plan) {
+bool solve_facts(const SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
+                 const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
+                 const PacketRawMasks& packet_raw_masks, DispatchPlan& plan) {
     const auto& ins = request.ins;
     const auto& shape = plan.shape;
     const auto& services = plan.services;
@@ -35,9 +36,44 @@ bool plan_facts(SpirvCompute& b, const DispatchRequest& request, const RegState&
             for_each_possible_vector_write(in, registers.max_observable_vgpr, visit);
         },
         facts.wave64_mask_half_sreg_in, facts.wave64_mask_half_reachable,
+        {facts.emitter_proofs.wave64_mask_readlane_half_for_pc,
+         facts.emitter_proofs.wave64_mask_writelane_alias_pcs},
         shape.barrier_half_phase ? request.barrier_halves : nullptr,
         &facts.terminal_mask_half_slots, shape.end_pc);
     return solve_wave64_mask_facts(b, request, initial, recognize, quad_or, packet_raw_masks, plan);
+}
+
+void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const EmitterPcProofs& proofs,
+                            SpirvCompute& b) {
+    // A pc that an earlier attempt on this builder proved loses the proof if this one does not
+    // repeat it.
+    for (const auto& in : ins) {
+        b.vcc_b32_scalar_result_pcs.erase(in.pc);
+        b.vcc_b32_scalar_pair_pcs.erase(in.pc);
+        b.vcc_bfe_u64_scalar_result_pcs.erase(in.pc);
+    }
+    const auto add = [](auto& to, const auto& from) { to.insert(from.begin(), from.end()); };
+    add(b.vcc_b32_scalar_result_pcs, proofs.vcc_b32_scalar_result_pcs);
+    add(b.vcc_b32_scalar_pair_pcs, proofs.vcc_b32_scalar_pair_pcs);
+    add(b.vcc_pack_scalar_pair_pcs, proofs.vcc_pack_scalar_pair_pcs);
+    add(b.vcc_bfe_u64_scalar_result_pcs, proofs.vcc_bfe_u64_scalar_result_pcs);
+    add(b.wave64_mask_writelane_alias_pcs, proofs.wave64_mask_writelane_alias_pcs);
+    add(b.wave64_mask_high_half_writelane_pcs, proofs.wave64_mask_high_half_writelane_pcs);
+    for (const auto& [pc, half] : proofs.wave64_mask_readlane_half_for_pc)
+        b.wave64_mask_readlane_half_for_pc[pc] = half;
+}
+
+}   // namespace
+
+bool plan_facts(SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
+                const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
+                const PacketRawMasks& packet_raw_masks, DispatchPlan& plan) {
+    const bool solved =
+        solve_facts(b, request, initial, recognize, quad_or, packet_raw_masks, plan);
+    // Also after a refusal: the structured emitter may still take the region on this builder, and it
+    // reads the mask-half entries.
+    publish_emitter_proofs(request.ins, plan.facts.emitter_proofs, b);
+    return solved;
 }
 
 }   // namespace prosper::gpu::dispatcher

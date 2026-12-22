@@ -35,7 +35,7 @@ Wave32DispatchWords::Wave32DispatchWords(std::size_t count)
     : masks(count), ambiguous(count), pairs(count), ambiguous_pairs(count), scalar_words(count),
       marks(count), active_data(count), reachable(count, false), scalar_scc(count, false) {}
 bool analyze_wave32_dispatch_words(
-    SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const RegState& initial,
+    const SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const RegState& initial,
     const std::vector<uint32_t>& starts, const std::vector<std::vector<uint32_t>>& successors,
     const std::set<int>& direct_descriptor_sregs, Wave32DispatchWords& words,
     std::set<int>& static_mask_keys, std::unordered_set<uint32_t>& proven_pair_compares,

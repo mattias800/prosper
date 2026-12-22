@@ -73,7 +73,7 @@ ScalarSourceRead scalar_source_read(const Rdna2Inst& in, uint32_t source) {
 
 class Wave64MaskFlow {
 public:
-    Wave64MaskFlow(SpirvCompute& builder, const DispatchRequest& r, const RegState& entry,
+    Wave64MaskFlow(const SpirvCompute& builder, const DispatchRequest& r, const RegState& entry,
                    const ServiceRecognizers& rec, const ComputeDppQuadOrService& quad,
                    const PacketRawMasks& raw, DispatchPlan& p)
         : b(builder), request(r), ins(r.ins), initial(entry), recognize(rec), quad_or(quad),
@@ -88,7 +88,7 @@ private:
     bool join(Wave64BlockFacts& into, const Wave64BlockFacts& state,
               const SpilledMaskHalves& edge_halves) const;
 
-    SpirvCompute& b;
+    const SpirvCompute& b;
     const DispatchRequest& request;
     const std::vector<Rdna2Inst>& ins;
     const RegState& initial;
@@ -97,13 +97,14 @@ private:
     const PacketRawMasks& packet_raw_masks;
     DispatchPlan& plan;
     Wave64MaskFacts& facts;
+    EmitterPcProofs& proofs = plan.facts.emitter_proofs;
     const DispatchShape& shape = plan.shape;
     const ServicePlan& services = plan.services;
     const DispatchBlocks& blocks = plan.blocks;
     const DispatchRegisters& registers = plan.registers;
     const SpillSlotContext slot_context{
         facts.spill_mask_keys, b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64,
-        b.wave64_mask_readlane_half_for_pc, b.wave64_mask_writelane_alias_pcs,
+        proofs.wave64_mask_readlane_half_for_pc, proofs.wave64_mask_writelane_alias_pcs,
         b.is_compute && uses_native_saved_mask_words(b)};
     const bool track_spilled_halves =
         b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64;
@@ -179,13 +180,13 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         b32_vcc_scalar_result && definite_word(b32_vcc_sibling);
     if (record_compare && b32_vcc_scalar_write) {
         if (b32_vcc_scalar_result)
-            b.vcc_b32_scalar_result_pcs.insert(in.pc);
+            proofs.vcc_b32_scalar_result_pcs.insert(in.pc);
         else
-            b.vcc_b32_scalar_result_pcs.erase(in.pc);
+            proofs.vcc_b32_scalar_result_pcs.erase(in.pc);
         if (b32_vcc_complete_scalar_pair)
-            b.vcc_b32_scalar_pair_pcs.insert(in.pc);
+            proofs.vcc_b32_scalar_pair_pcs.insert(in.pc);
         else
-            b.vcc_b32_scalar_pair_pcs.erase(in.pc);
+            proofs.vcc_b32_scalar_pair_pcs.erase(in.pc);
     }
     // A block-entry join where the same physical pair is a mask on one predecessor and
     // scalar data on another has no runtime type tag. Reject the first observable read;
@@ -357,13 +358,13 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     const bool vcc_pack_scalar_pair =
         b.is_compute && b.wave_size == 64 && in.fmt == Rdna2Format::SOP2 && in.opcode >= 0x32 &&
         in.opcode <= 0x34 && in.dst.value == 106 && scalar_alu_result && definite_word(107);
-    if (record_compare && vcc_pack_scalar_pair) b.vcc_pack_scalar_pair_pcs.insert(in.pc);
+    if (record_compare && vcc_pack_scalar_pair) proofs.vcc_pack_scalar_pair_pcs.insert(in.pc);
     if (record_compare && in.fmt == Rdna2Format::SOP2 && in.opcode == kSop2OpcodeBfeU64 &&
         (in.dst.value == 106 || in.dst.value == 107)) {
         if (scalar_alu_result)
-            b.vcc_bfe_u64_scalar_result_pcs.insert(in.pc);
+            proofs.vcc_bfe_u64_scalar_result_pcs.insert(in.pc);
         else
-            b.vcc_bfe_u64_scalar_result_pcs.erase(in.pc);
+            proofs.vcc_bfe_u64_scalar_result_pcs.erase(in.pc);
     }
 
     const bool wave64_vcc_b32_mask_not =
@@ -603,7 +604,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         slot_domains[{in.dst.value, in.src[1].value}] == SpillSlotDomain::Other) {
         slot_domains[{in.dst.value, in.src[1].value}] = SpillSlotDomain::MaskHi;
         if (record_compare) facts.mask_writelane_pcs.insert(in.pc);
-        if (record_compare) b.wave64_mask_high_half_writelane_pcs.insert(in.pc);
+        if (record_compare) proofs.wave64_mask_high_half_writelane_pcs.insert(in.pc);
     }
     refine_portable_mask_dispatch(b, in, writes_exact_wave_scc, relay_sources, halves,
                                   slot_domains);
@@ -685,13 +686,13 @@ bool Wave64MaskFlow::run() {
         if (!advance_block(state, block, /*record_compare*/ true)) return false;
     }
     for (const auto& [pc, half] : instance_half_readlane_pcs)
-        b.wave64_mask_readlane_half_for_pc.emplace(pc, half);
+        proofs.wave64_mask_readlane_half_for_pc.emplace(pc, half);
     return true;
 }
 
 }   // namespace
 
-bool solve_wave64_mask_facts(SpirvCompute& b, const DispatchRequest& request,
+bool solve_wave64_mask_facts(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const ServiceRecognizers& recognize,
                              const ComputeDppQuadOrService& quad_or,
                              const PacketRawMasks& packet_raw_masks, DispatchPlan& plan) {

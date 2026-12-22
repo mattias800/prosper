@@ -16,9 +16,9 @@ selected case does nothing. The code is ordered plan → emission context → ca
 | the trip-bound diagnostic | `trip_bound` |
 
 **The plan is the only input to emission.** `plan_facts` is the part step 9 of
-`docs/architecture/IR_CONTROL_FLOW_PLAN.md` replaces. It has one second output to keep in mind: it
-also publishes per-pc proofs on the builder (`b.vcc_b32_scalar_result_pcs` and its neighbours), and
-`emit_alu` reads those directly. A few emissions still happen between plan steps, because their order
+`docs/architecture/IR_CONTROL_FLOW_PLAN.md` replaces. `emit_alu` reads some of its per-pc proofs off
+the builder, so `plan_facts` copies `DispatchFacts::emitter_proofs` there, in one place and also
+after a refusal: the structured emitter may still take the region and reads the mask-half entries. A few emissions still happen between plan steps, because their order
 is part of the module: the merged-NGG entry VCC, and the declaration of the Workgroup scratch array.
 
 **A service has a fixed shape**: `declare` (Function variables), `initialize`, `reset` at the top of
