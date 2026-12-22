@@ -23,7 +23,8 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                      const cfg::ExecValues& values, const EntryFact& entry,
                      const WordFactOptions& options)
     : cfg_(cfg), values_(values), options_(options),
-      lanes_(cfg, ins, values, options.wave_size, options.entry_exec_full),
+      lanes_(cfg, ins, values, options.wave_size, options.entry_exec_full,
+             !options.ablations.full_exec_has_owner),
       program_(build_steps(ins, {options.wave_size, options.native_interpolation})),
       entry_fact_([entry, options](WordId word) {
           // CONFIDENCE: HIGH -- a region is entered with an EXEC, and the lane sets are stated
@@ -163,6 +164,21 @@ WordFact WordFacts::fact(const FactState& state, WordId word) const {
 
 Validity WordFacts::validity(uint32_t block, uint32_t inst, WordId word) const {
     return lanes_.validity(fact(facts_at(block, inst), word), exec_before(inst));
+}
+
+Validity WordFacts::validity_after(uint32_t block, uint32_t inst, WordId word) const {
+    return lanes_.validity(fact(facts_at(block, inst + 1), word), exec_after(inst));
+}
+
+Validity WordFacts::source_validity(uint32_t block, uint32_t inst) const {
+    const FactState state = facts_at(block, inst);
+    if (state.empty()) return Validity::Hard;
+    SourceFacts sources;
+    const auto reads = program_.reads_of(program_.steps[inst]);
+    for (size_t i = 1; i < reads.size(); ++i)
+        add_source(sources, program_, lanes_, state, reads[i]);
+    const WordFact fact{sources.defined_in, sources.no_hard_in, Domain::Data, false};
+    return lanes_.validity(fact, exec_before(inst));
 }
 
 }   // namespace prosper::gpu::ir::analysis

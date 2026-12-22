@@ -65,6 +65,12 @@ constexpr uint32_t s_andn2_64(uint32_t d, uint32_t a, uint32_t b) {
 constexpr uint32_t s_or_64(uint32_t d, uint32_t a, uint32_t b) {
     return sop2(0x11, d, a, b);
 }
+constexpr uint32_t s_and_64(uint32_t d, uint32_t a, uint32_t b) {
+    return sop2(0x0f, d, a, b);
+}
+constexpr uint32_t s_cselect_64(uint32_t d, uint32_t a, uint32_t b) {
+    return sop2(0x0b, d, a, b);
+}
 constexpr uint32_t s_add32(uint32_t d, uint32_t a, uint32_t b) {
     return sop2(0x00, d, a, b);
 }
@@ -100,7 +106,7 @@ inline std::unique_ptr<Program> analyze(const std::vector<uint32_t>& words, cons
     auto out = std::make_unique<Program>();
     out->ins = cfg_streams::walk(words);
     out->cfg = cfg::build_guest_cfg(out->ins, cfg::SplitPolicy{});
-    out->values = cfg::build_exec_values(out->cfg, out->ins, {});
+    out->values = cfg::build_exec_values(out->cfg, out->ins, {.ancestor_relations = true});
     out->facts = std::make_unique<WordFacts>(
         out->cfg, out->ins, out->values,
         [entry](WordId word) {

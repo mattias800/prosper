@@ -80,6 +80,11 @@ void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& l
         return;
     }
     WordFact fact = state[program.words.index(read.word)];
+    if (read.resource) {
+        into.unproven_resource |= fact.defined_in != kAllLanes || fact.domain != Domain::Data;
+        if (into.unproven_resource) into.no_hard_in = into.defined_in;
+        return;
+    }
     const Domain low = fact.domain;
     Domain high = Domain::Data;
     if (read.pair_hi != kNoWord) {
@@ -97,6 +102,7 @@ void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& l
     if (read.must_be_defined) fact.no_hard_in = fact.defined_in;
     into.defined_in = lanes.meet(into.defined_in, fact.defined_in);
     into.no_hard_in = lanes.meet(into.no_hard_in, fact.no_hard_in);
+    if (into.unproven_resource) into.no_hard_in = into.defined_in;
     into.mask |= low != Domain::Data || high != Domain::Data;
     into.loaded |= fact.loaded;
 }

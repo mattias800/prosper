@@ -23,6 +23,7 @@ namespace prosper::gpu::ir::analysis {
 // one of them is due to it. All off in the analysis itself.
 struct WordFactAblations {
     bool drop_owners_at_entries = false;   // keep only facts about every lane at a block entry
+    bool full_exec_has_owner = false;   // an EXEC that enables every lane is a set of its own
     bool loop_written_hard = false;   // a word a loop writes is Hard at the loop's header
     bool no_exec_empty_edges = false;   // treat an EXEC-empty edge like any other
     bool one_sided = false;   // a fact cannot say "arbitrary outside the lanes it is defined in"
@@ -54,10 +55,17 @@ public:
     FactState facts_at(uint32_t block, uint32_t inst) const;
     // The set EXEC enables immediately before an instruction.
     LaneSet exec_before(uint32_t inst) const;
+    LaneSet exec_after(uint32_t inst) const { return lanes_.of(values_.exec_after[inst]); }
     // A word the program never names keeps its entry fact.
     WordFact fact(const FactState& state, WordId word) const;
     // What the active lanes of `inst` read in `word`. The convenience form of the calls above.
     Validity validity(uint32_t block, uint32_t inst, WordId word) const;
+    // The same immediately after it, for the lanes active then.
+    Validity validity_after(uint32_t block, uint32_t inst, WordId word) const;
+
+    // The same for every source of an instruction that writes a lane mask (its first read is EXEC,
+    // which says which lanes read and is not a source).
+    Validity source_validity(uint32_t block, uint32_t inst) const;
 
     size_t transfers() const { return transfers_; }   // block transfers until the fixpoint
 

@@ -209,14 +209,27 @@ TEST(IrWordFactsTransfer, ALoadFromAnArbitraryAddressIsArbitrary) {
     }
 }
 
-TEST(IrWordFactsTransfer, ADescriptorOrScalarAddressMustBeDefined) {
+TEST(IrWordFactsTransfer, AScalarAddressMustBeDefined) {
     for (Validity bad : {A, H}) {
-        EXPECT_EQ(run(kBufferLoad, inputs({{11, bad}}))[v3], H);
-        EXPECT_EQ(run(kBufferLoad, inputs({{12, bad}}))[v3], H);
-        EXPECT_EQ(run({0xF0000108u, 0x00020301u}, inputs({{15, bad}}))[v3], H);
-        EXPECT_EQ(run({0xF0800108u, 0x00820301u}, inputs({{19, bad}}))[v3], H);
-        EXPECT_EQ(run({0xF4000504u, 0xFA000000u}, inputs({{9, bad}}))[s20], H);   // s_load_dword
+        EXPECT_EQ(run(kBufferLoad, inputs({{12, bad}}))[v3], H);   // SOFFSET
         EXPECT_EQ(run({0xF4240504u, 0x18000000u}, inputs({{12, bad}}))[21], H);
+    }
+}
+
+// The emitter binds what the resource table resolved and never reads the descriptor's words. Only
+// an arbitrary address needs them proven, because #5193 rests on the resource's own bounds.
+TEST(IrWordFactsTransfer, ADescriptorOnlyMattersAtAnArbitraryAddress) {
+    const WordId address = vgpr_word(1);
+    const Words image = {0xF0000108u, 0x00020301u}, sample = {0xF0800108u, 0x00820301u};
+    for (Validity bad : {A, H}) {
+        EXPECT_EQ(run(kBufferLoad, inputs({{11, bad}}))[v3], D);
+        EXPECT_EQ(run(image, inputs({{15, bad}}))[v3], D);
+        EXPECT_EQ(run(sample, inputs({{19, bad}}))[v3], D);
+        EXPECT_EQ(run({0xF4000504u, 0xFA000000u}, inputs({{9, bad}}))[s20], D);   // s_load_dword
+        EXPECT_EQ(run(kBufferLoad, inputs({{11, bad}, {address, A}}))[v3], H);
+        EXPECT_EQ(run(image, inputs({{15, bad}, {address, A}}))[v3], H);
+        EXPECT_EQ(run(sample, inputs({{19, bad}, {address, A}}))[v3], H);
+        EXPECT_EQ(run(kBufferLoad, inputs({{11, bad}, {address, H}}))[v3], H);
     }
     EXPECT_EQ(run({0xF4000504u, 0xFA000000u})[s20], D);
     EXPECT_EQ(run({0xF4240504u, 0x18000000u})[21], D);
@@ -250,6 +263,28 @@ TEST(IrWordFactsTransfer, NsaAddressesNameTheirOwnRegisters) {
     EXPECT_EQ(run(load, inputs({{vgpr_word(6), D}, {vgpr_word(2), H}}))[v3], D);
 }
 
+TEST(IrWordFactsTransfer, PackedAndDerivativeAddressesAreCounted) {
+    // image_load v3, v1 a16: x and y share one dword.
+    const Words packed = {0xF0000108u, 0x40020301u};
+    EXPECT_EQ(run(packed, inputs({{vgpr_word(2), H}}))[v3], D);
+    EXPECT_EQ(run(packed, inputs({{vgpr_word(1), H}}))[v3], H);
+    const Words lod = {0xF1800108u, 0x00820301u};   // image_get_lod v3, v[1:2]
+    EXPECT_EQ(run(lod)[v3], D);
+    EXPECT_EQ(run(lod, inputs({{vgpr_word(2), H}}))[v3], H);
+    // image_sample_d v7, v[1:6]: four gradients and the coordinates.
+    const Words sample = {0xF0880108u, 0x00820701u};
+    Entry all = inputs();
+    for (int reg = 1; reg <= 6; ++reg) all[vgpr_word(reg)] = D;
+    EXPECT_EQ(run(sample, all)[vgpr_word(7)], D);
+    for (int reg = 1; reg <= 6; ++reg) {
+        Entry one_bad = all;
+        one_bad[vgpr_word(reg)] = H;
+        EXPECT_EQ(run(sample, one_bad)[vgpr_word(7)], H) << reg;
+    }
+    // The table does not describe the _cd forms.
+    EXPECT_EQ(run({0xF1A00108u, 0x00820701u}, all)[vgpr_word(7)], H);
+}
+
 TEST(IrWordFactsTransfer, AHalfLoadKeepsTheOtherHalfAndTfeWritesAStatusWord) {
     const Words half = {0xE0901000u, 0x80020301u};   // buffer_load_short_d16
     EXPECT_EQ(run(half)[v3], H);
@@ -264,6 +299,17 @@ TEST(IrWordFactsTransfer, NativeInterpolationSuppliesP2AndMovButNotP1) {
     EXPECT_EQ(run({0xC80D0002u}, inputs(), native)[v3], D);
     EXPECT_EQ(run({0xC80E0002u}, inputs(), native)[v3], D);
     EXPECT_EQ(run({0xC80C0001u}, inputs({{v3, D}}), native)[v3], H);
+    // Every P1 and then every P2, as compilers emit them: no instruction can see the P1 results.
+    const Words both = {0xC80C0001u, 0xC8100001u, 0xC80D0002u, 0xC8110002u};
+    EXPECT_EQ(run(both, inputs({{v3, D}}), native)[v3], D);
+    const Words seen = {0xC80C0001u, v_mov(4, v(3)), 0xC80D0002u};
+    EXPECT_EQ(run(seen, inputs({{v3, D}}), native)[v4], H);
+    const Words unseen = {0xC80C0001u, v_mov(4, 128), 0xC80D0002u};
+    EXPECT_EQ(run(unseen, inputs({{v3, D}}), native)[v3], D);
+    // V_CMPX leaves lanes P2 does not reach, and they keep what P1 wrote.
+    const Words narrowed = {s_mov64(0, kExec), 0xC80C0001u, v_cmpx(128, 5), 0xC80D0002u,
+                            s_mov64(kExec, 0)};
+    EXPECT_EQ(run(narrowed, inputs({{v3, D}, {vgpr_word(5), D}}), native)[v3], H);
     EXPECT_EQ(run({0xC80D0002u})[v3], H) << "P2 accumulates onto P1's result";
     EXPECT_EQ(run({0xC80C0001u, 0xC80D0002u})[v3], D);
 }

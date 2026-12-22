@@ -20,9 +20,13 @@ struct WordRead {
     WordId word = kNoWord;
     WordId pair_hi = kNoWord;   // the high word of a 64-bit read, which alone may be a lane mask
     bool every_lane = false;   // the instruction can read any lane's value, not only its own
-    // Only a Defined value is acceptable: a descriptor, a scalar address input, or any input of
-    // an access that has a side effect. Arbitrary counts as Hard (ADR 0038 Decision 5, #5193).
+    // Only a Defined value is acceptable: a scalar address input, or any input of an access that
+    // has a side effect. Arbitrary counts as Hard (ADR 0038 Decision 5, #5193).
     bool must_be_defined = false;
+    // A descriptor or base pointer word. The emitter binds what the resource table resolved, or
+    // refuses, and never reads the word, so it cannot spoil a load at a Defined address (its
+    // provenance is ADR 0027's analysis). An arbitrary address does need it Defined (#5193).
+    bool resource = false;
     bool any_domain = false;   // the bits of half a lane mask are what the instruction wants
 };
 

@@ -12,7 +12,7 @@ class StepBuilder {
 public:
     explicit StepBuilder(const StepOptions& options) : options_(options) {}
 
-    void add(const Rdna2Inst& in);
+    void add(std::span<const Rdna2Inst> rest);   // rest.front(), with what follows it
     StepProgram finish();
 
 private:
@@ -28,11 +28,13 @@ private:
     void memory_data(const Rdna2Inst& in, const Rdna2MemoryEffects& row);
     void interpolate(const Rdna2Inst& in, const Rdna2MemoryEffects& row);
 
+    std::span<const Rdna2Inst> rest_;   // the instruction being added and the ones after it
     void unknown() { program_.steps.back().unknown = true; }
     WordRead& read(WordRead read);
     void read_word(WordId word) { read({.word = word}); }
     // `count` consecutive dwords, each required to be Defined.
     void read_defined(WordId first, uint32_t count);
+    void read_resource(WordId first, uint32_t count);
     // A 64-bit value or lane mask at `low`; one dword for a lane mask in Wave32.
     void read_mask(WordId low);
     void read_exec();

@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cstddef>
 #include <iterator>
 #include <map>
@@ -129,11 +130,14 @@ private:
     void set_same_as(uint32_t value, uint32_t source);
     uint32_t rep(uint32_t value) const { return out_.representative(value); }
     uint32_t pred_exec(uint32_t pred) const { return lookup(block_out_[pred], kExecLocation); }
+    uint32_t common_ancestor(const std::vector<uint32_t>& values, uint32_t result) const;
+    void relate_select(uint32_t inst, uint32_t result);
     bool forward_edge(uint32_t pred, uint32_t block) const {
         return rpo_index_[pred] < rpo_index_[block];
     }
     std::vector<uint32_t> exec_incoming(uint32_t block, bool forward_only) const;
     MaskState join(uint32_t block);
+    void join_masks(uint32_t block, MaskState& state);
     void transfer(uint32_t block, uint32_t inst, MaskState& state);
     bool solve_pass();
     void subset(uint32_t value, uint32_t parent);
@@ -141,6 +145,8 @@ private:
                             uint32_t previous);
     uint32_t defined_at(uint32_t inst, int location) const;
     void relate_phi(uint32_t block);
+    void relate_mask_phi(uint32_t block, int location, uint32_t phi);
+    std::vector<uint32_t> mask_incoming(uint32_t block, int location, bool forward) const;
     void relate_inst(uint32_t inst);
     bool relate_pass();
 
@@ -157,6 +163,14 @@ private:
     std::vector<Operands> operands_;
     std::set<uint32_t> refused_;   // loop headers whose induction failed
     std::vector<std::pair<uint32_t, uint32_t>> assumed_;   // (header block, parent)
+    struct AssumedMask {
+        uint32_t phi, block;
+        int location;
+        uint32_t parent;
+    };
+    std::map<std::pair<uint32_t, int>, uint32_t> mask_phi_;   // ancestor_relations only
+    std::vector<AssumedMask> assumed_masks_;
+    std::set<uint32_t> refused_masks_;
 };
 
 uint32_t Builder::add(ExecValue value) {
@@ -217,6 +231,7 @@ MaskState Builder::join(uint32_t block) {
                 first = false;
                 continue;
             }
+            if (options_.ancestor_relations) break;   // join_masks
             for (auto it = state.begin(); it != state.end();) {
                 const uint32_t other = lookup(out, it->first);
                 it = other != kNone && rep(other) == rep(it->second) ? std::next(it)
@@ -224,6 +239,7 @@ MaskState Builder::join(uint32_t block) {
             }
         }
     }
+    if (options_.ancestor_relations && block != 0) join_masks(block, state);
     if (options_.dispatch_reloads) {
         if (reload_[block] == kNone)
             reload_[block] = add({Kind::DispatchReload, block, kNone, kExecLocation, kNone});
@@ -232,6 +248,32 @@ MaskState Builder::join(uint32_t block) {
     }
     state[kExecLocation] = exec;
     return state;
+}
+
+// Every location known on all predecessors keeps its value, or a phi of the different ones.
+// `state` holds one predecessor's.
+void Builder::join_masks(uint32_t block, MaskState& state) {
+    for (auto it = state.begin(); it != state.end();) {
+        const int location = it->first;
+        bool known = true, same = true;
+        for (uint32_t pred : cfg_.preds[block]) {
+            if (!cfg_.reachable[pred] || !has_out_[pred]) continue;
+            const uint32_t other = lookup(block_out_[pred], location);
+            known = known && other != kNone;
+            same = same && other != kNone && rep(other) == rep(it->second);
+        }
+        if (!known) {
+            it = state.erase(it);
+            continue;
+        }
+        const auto phi = mask_phi_.find({block, location});
+        if (phi != mask_phi_.end())
+            it->second = phi->second;
+        else if (!same && location != kExecLocation)
+            it->second = mask_phi_[{block, location}] =
+                add({Kind::Phi, block, kNone, location, kNone});
+        ++it;
+    }
 }
 
 void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
@@ -254,6 +296,10 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
         const bool sgpr = in.dst.kind == OperandKind::SGPR && in.dst.value <= 105;
         define(vopc_is_cmpx(in.opcode) ? kExecLocation : sgpr ? in.dst.value : kVccLocation);
     } else if (sop2_mask_logical(in) && dst >= 0) {
+        operands = {value_of(in.src[0]), value_of(in.src[1])};
+        define(dst);
+    } else if (options_.ancestor_relations && in.fmt == Rdna2Format::SOP2 &&
+               in.opcode == kSop2OpcodeCselectB64 && dst >= 0) {
         operands = {value_of(in.src[0]), value_of(in.src[1])};
         define(dst);
     } else if (sop1_saveexec(in)) {
@@ -323,6 +369,15 @@ void Builder::record_mask_subset(uint32_t result, uint32_t left, uint32_t right,
         parent = left;
     else if (opcode == 0x11)
         parent = out_.within(left, right) ? right : out_.within(right, left) ? left : kNone;
+    // A & B is within the narrower of two nested operands, and within either when one is unknown.
+    if (options_.ancestor_relations && opcode == 0x0f) {
+        if (parent == kNone) parent = right;
+        if (out_.within(right, parent)) parent = right;
+        if (out_.within(left, parent)) parent = left;
+    }
+    // CONFIDENCE: HIGH -- the union of two sets lies within whatever both lie within.
+    if (options_.ancestor_relations && opcode == 0x11 && parent == kNone)
+        parent = common_ancestor({left, right}, result);
     subset(result, parent);
     if (opcode != 0x15 || left == kNone || right == kNone) return;
     const uint32_t r = rep(result), a = rep(left), b = rep(right);
@@ -358,6 +413,7 @@ void Builder::relate_phi(uint32_t block) {
             break;
         }
     }
+    if (parent == kNone && options_.ancestor_relations) parent = common_ancestor(forward, phi);
     if (parent == kNone) return;
     const bool loop_header = forward.size() != exec_incoming(block, false).size();
     if (loop_header) {
@@ -365,6 +421,55 @@ void Builder::relate_phi(uint32_t block) {
         assumed_.emplace_back(block, parent);
     }
     subset(phi, parent);
+}
+
+std::vector<uint32_t> Builder::mask_incoming(uint32_t block, int location, bool forward) const {
+    std::vector<uint32_t> incoming;
+    for (uint32_t pred : cfg_.preds[block])
+        if (cfg_.reachable[pred] && has_out_[pred] && forward_edge(pred, block) == forward)
+            incoming.push_back(lookup(block_out_[pred], location));
+    return incoming;
+}
+
+// relate_phi for a saved mask, with the same induction at a loop header.
+void Builder::relate_mask_phi(uint32_t block, int location, uint32_t phi) {
+    if (refused_masks_.contains(phi)) return;
+    const uint32_t parent = common_ancestor(mask_incoming(block, location, true), phi);
+    if (parent == kNone) return;
+    if (!mask_incoming(block, location, false).empty())
+        assumed_masks_.push_back({phi, block, location, parent});
+    subset(phi, parent);
+}
+
+// The narrowest value every one of `values` is within, found without passing through `result`,
+// whose own relation is being made: a value that reaches it only through an earlier instance of
+// itself proves nothing.
+uint32_t Builder::common_ancestor(const std::vector<uint32_t>& values, uint32_t result) const {
+    if (values.empty()) return kNone;
+    uint32_t candidate = values.front();
+    for (int hop = 0; hop < 256 && candidate != kNone && rep(candidate) != rep(result); ++hop) {
+        const bool all = std::all_of(values.begin(), values.end(),
+                                     [&](uint32_t value) { return out_.within(value, candidate); });
+        if (all) return candidate;
+        candidate = out_.subset_of[rep(candidate)];
+    }
+    return kNone;
+}
+
+// CONFIDENCE: HIGH -- S_CSELECT_B64 (ISA 70648 12.1) copies one of its two operands whole, and an
+// inline zero is the empty mask, which is within every other.
+void Builder::relate_select(uint32_t inst, uint32_t result) {
+    const auto empty = [](const Operand& o) {
+        return o.kind == OperandKind::InlineInt && o.value == 0;
+    };
+    std::vector<uint32_t> values;
+    for (const auto& [source, value] : {std::pair{&ins_[inst].src[0], operands_[inst].left},
+                                        std::pair{&ins_[inst].src[1], operands_[inst].right}}) {
+        if (empty(*source)) continue;
+        if (value == kNone) return;
+        values.push_back(value);
+    }
+    subset(result, common_ancestor(values, result));
 }
 
 void Builder::relate_inst(uint32_t inst) {
@@ -375,6 +480,18 @@ void Builder::relate_inst(uint32_t inst) {
         // CONFIDENCE: HIGH -- V_CMPX: EXEC' = EXEC & cmp. Any other compare writes EXEC & cmp
         // (ISA 70648 3.9), whether or not EXEC is narrowed; the emitter records it only when it is.
         if (!out_.defined[inst].empty()) subset(out_.defined[inst].front().second, before);
+        return;
+    }
+    if (options_.ancestor_relations && in.fmt == Rdna2Format::SOP2 &&
+        in.opcode == kSop2OpcodeCselectB64) {
+        if (!out_.defined[inst].empty()) relate_select(inst, out_.defined[inst].front().second);
+        return;
+    }
+    if (options_.ancestor_relations && sop2_mask_logical(in) &&
+        exec_mask_location(in.dst) != kExecLocation) {
+        if (!out_.defined[inst].empty())
+            record_mask_subset(out_.defined[inst].front().second, ops.left, ops.right, in.opcode,
+                               before);
         return;
     }
     const uint32_t exec = defined_at(inst, kExecLocation);
@@ -398,8 +515,12 @@ bool Builder::relate_pass() {
     std::fill(out_.subset_of.begin(), out_.subset_of.end(), kNone);
     std::fill(out_.complement_in.begin(), out_.complement_in.end(), ExecComplement{});
     assumed_.clear();
+    assumed_masks_.clear();
     for (uint32_t block : cfg_.rpo) {
         if (phi_[block] != kNone) relate_phi(block);
+        for (auto it = mask_phi_.lower_bound({block, INT_MIN});
+             it != mask_phi_.end() && it->first.first == block; ++it)
+            relate_mask_phi(block, it->first.second, it->second);
         const GuestBlock& b = cfg_.blocks[block];
         for (uint32_t inst = b.first; inst <= b.last && inst < ins_.size(); ++inst)
             relate_inst(inst);
@@ -414,6 +535,10 @@ bool Builder::relate_pass() {
             break;
         }
     }
+    for (const AssumedMask& assumed : assumed_masks_)
+        for (uint32_t value : mask_incoming(assumed.block, assumed.location, false))
+            if (!out_.within(value, assumed.parent) && refused_masks_.insert(assumed.phi).second)
+                held = false;
     return held;
 }
 
@@ -433,11 +558,12 @@ ExecValues Builder::run() {
     entry_ = add({Kind::Entry, 0, kNone, kExecLocation, kNone});
     // Each pass can only add a phi or a reload link, or drop a mask location, so this converges;
     // the bound is a backstop.
-    for (size_t pass = 0; pass < 4 * blocks + 8 && solve_pass(); ++pass) {}
+    const size_t passes = (options_.ancestor_relations ? 64 : 4) * blocks + 8;
+    for (size_t pass = 0; pass < passes && solve_pass(); ++pass) {}
     out_.subset_of.assign(out_.values.size(), kNone);
     out_.complement_in.assign(out_.values.size(), {});
     // Each failed round refuses one more loop header.
-    for (size_t round = 0; round <= blocks && !relate_pass(); ++round) {}
+    for (size_t round = 0; round <= blocks + mask_phi_.size() && !relate_pass(); ++round) {}
     return std::move(out_);
 }
 

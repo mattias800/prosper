@@ -10,11 +10,13 @@ namespace prosper::gpu::ir::analysis {
 
 StepProgram build_steps(std::span<const Rdna2Inst> ins, const StepOptions& options) {
     StepBuilder builder(options);
-    for (const Rdna2Inst& in : ins) builder.add(in);
+    for (; !ins.empty(); ins = ins.subspan(1)) builder.add(ins);
     return builder.finish();
 }
 
-void StepBuilder::add(const Rdna2Inst& in) {
+void StepBuilder::add(std::span<const Rdna2Inst> rest) {
+    rest_ = rest;
+    const Rdna2Inst& in = rest.front();
     program_.steps.push_back({static_cast<uint32_t>(program_.reads.size()), 0,
                               static_cast<uint32_t>(program_.writes.size()), 0, false});
     const Rdna2InstructionEffects& row = rdna2_instruction_effects(in);
@@ -51,6 +53,12 @@ void StepBuilder::read_defined(WordId first, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i)
         read({.word = first == kUnknownWord ? kUnknownWord : static_cast<WordId>(first + i),
               .must_be_defined = true});
+}
+
+void StepBuilder::read_resource(WordId first, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i)
+        read({.word = first == kUnknownWord ? kUnknownWord : static_cast<WordId>(first + i),
+              .resource = true});
 }
 
 void StepBuilder::read_mask(WordId low) {
@@ -172,8 +180,8 @@ void StepBuilder::scalar_memory(const Rdna2Inst& in, const Rdna2InstructionEffec
     if (row.smem != Rdna2ScalarMemory::Load && row.smem != Rdna2ScalarMemory::Atomic) {
         read_word(kUnknownWord);   // scratch, a timer, a wave id: nothing prosper holds
     } else {
-        read_defined(in.n_src ? scalar_word(in.src[0].value) : kUnknownWord,
-                     rdna2_smem_address_dwords(in.opcode));
+        read_resource(in.n_src ? scalar_word(in.src[0].value) : kUnknownWord,
+                      rdna2_smem_address_dwords(in.opcode));
         const Operand& offset = in.src[1];
         const bool register_offset =
             in.n_src > 1 && (offset.kind == OperandKind::SGPR ||

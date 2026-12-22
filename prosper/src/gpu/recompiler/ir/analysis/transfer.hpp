@@ -17,6 +17,7 @@ using FactState = std::vector<WordFact>;   // by StateWords index
 struct SourceFacts {
     LaneSet defined_in = kAllLanes;
     LaneSet no_hard_in = kAllLanes;
+    bool unproven_resource = false;   // no Arbitrary lane is acceptable
     bool mask = false;   // a source was a 64-bit lane mask
     bool loaded = false;
 };

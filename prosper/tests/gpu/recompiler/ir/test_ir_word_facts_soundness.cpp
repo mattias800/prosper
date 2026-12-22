@@ -40,7 +40,7 @@ struct Wave {
     std::array<std::array<Validity, kLanes>, kVgprs> vgpr{};
     Mask exec{kFull, D}, vcc;
     std::array<Mask, kSaved> saved;
-    Validity scratch = H;
+    Validity scratch = H, scc = D;
     std::map<LaneSet, uint32_t> named;   // the lanes of the latest instance of each EXEC value
 };
 
@@ -132,7 +132,7 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
     const int s = static_cast<int>(rng() % kSaved);
     const uint32_t reg = static_cast<uint32_t>(2 * s);
     const auto combine = [](Validity x, Validity y) { return join(x, y); };
-    switch (rng() % 10) {
+    switch (rng() % 15) {
         case 0:
             op.word = v_cmp(v(a), b);
             op.run = [=](Wave& w, Rng& r) { w.vcc = compare(w, a, b, r); };
@@ -147,6 +147,7 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
             op.run = [=](Wave& w, Rng&) {
                 w.saved[s] = w.exec;
                 w.exec = {w.exec.lanes & w.vcc.lanes, combine(w.exec.validity, w.vcc.validity)};
+                w.scc = w.exec.validity;
             };
             break;
         case 4:
@@ -155,6 +156,7 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
             op.run = [=](Wave& w, Rng&) {
                 w.exec = {w.saved[s].lanes & ~w.exec.lanes,
                           combine(w.exec.validity, w.saved[s].validity)};
+                w.scc = w.exec.validity;
             };
             break;
         case 6:
@@ -162,6 +164,7 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
             op.run = [=](Wave& w, Rng&) {
                 w.exec = {w.saved[s].lanes | w.exec.lanes,
                           combine(w.exec.validity, w.saved[s].validity)};
+                w.scc = w.exec.validity;
             };
             break;
         case 7:
@@ -172,6 +175,37 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
             op.word = s_mov64(reg, kExec);
             op.run = [=](Wave& w, Rng&) { w.saved[s] = w.exec; };
             break;
+        case 11:
+        case 12: {   // a mask narrowed or split while it is saved
+            const bool keep = rng() % 2 == 0;
+            op.word = keep ? s_and_64(reg, reg, kVcc) : s_andn2_64(reg, reg, kVcc);
+            op.run = [=](Wave& w, Rng&) {
+                Mask& saved = w.saved[s];
+                saved.lanes &= keep ? w.vcc.lanes : ~w.vcc.lanes;
+                w.scc = saved.validity = combine(saved.validity, w.vcc.validity);
+            };
+            break;
+        }
+        case 13:
+            op.word = s_or_64(reg, reg, kVcc);
+            op.run = [=](Wave& w, Rng&) {
+                Mask& saved = w.saved[s];
+                saved.lanes |= w.vcc.lanes;
+                w.scc = saved.validity = combine(saved.validity, w.vcc.validity);
+            };
+            break;
+        case 9:
+        case 10: {
+            const bool exec_first = rng() % 2 == 0;
+            const uint32_t zero = 128, x = exec_first ? kExec : zero, y = exec_first ? zero : kExec;
+            op.word = s_cselect_64(reg, x, y);
+            op.run = [=](Wave& w, Rng& r) {
+                const bool scc = r() % 2 == 0;
+                w.saved[s] = {scc == exec_first ? w.exec.lanes : 0u,
+                              combine(w.scc, w.exec.validity)};
+            };
+            break;
+        }
         default:
             op.word = v_readfirstlane(kScratchSgpr, static_cast<uint32_t>(a));
             op.run = [=](Wave& w, Rng&) {
@@ -234,7 +268,8 @@ Case random_case(Rng& rng, size_t length) {
         out.seeds.push_back(seed);
         entry[vgpr_word(reg)] = seed;
     }
-    entry[kVcc] = entry[kVcc + 1] = D;   // usable masks from the first instruction on
+    entry[kVcc] = entry[kVcc + 1] = entry[kSccWord] =
+        D;   // usable masks from the first instruction on
     out.program = analyze(out.words, entry);
     return out;
 }
@@ -291,6 +326,21 @@ void check(const Case& c, const Wave& w, uint32_t block, uint32_t inst, Tally& t
     scalar(kScratchSgpr, w.scratch);
 }
 
+uint32_t lanes_at(const Wave& w, int location) {
+    return location == cfg::kExecLocation  ? w.exec.lanes
+           : location == cfg::kVccLocation ? w.vcc.lanes
+                                           : w.saved[static_cast<size_t>(location) / 2].lanes;
+}
+
+// Entering a block makes a new instance of each of its phis.
+void enter_block(const Program& p, Wave& w, uint32_t block) {
+    for (uint32_t id = 0; id < p.values.values.size(); ++id) {
+        const cfg::ExecValue& value = p.values.values[id];
+        if (value.kind == cfg::ExecValue::Kind::Phi && value.block == block)
+            w.named[p.lanes().of(id)] = lanes_at(w, value.location);
+    }
+}
+
 void execute(const Case& c, Rng& rng, Tally& tally) {
     const Program& p = *c.program;
     Wave w;
@@ -301,11 +351,7 @@ void execute(const Case& c, Rng& rng, Tally& tally) {
     for (int steps = 0; steps < 60 && inst < static_cast<int>(c.ops.size()); ++steps) {
         const uint32_t at = static_cast<uint32_t>(inst);
         const uint32_t block = p.block_of(at);
-        const uint32_t before = p.values.representative(p.values.exec_before[at]);
-        if (p.cfg.blocks[block].first == at &&
-            p.values.values[before].kind == cfg::ExecValue::Kind::Phi &&
-            p.values.values[before].block == block)
-            w.named[p.lanes().of(before)] = w.exec.lanes;
+        if (p.cfg.blocks[block].first == at) enter_block(p, w, block);
         check(c, w, block, at, tally);
         if (testing::Test::HasFatalFailure()) return;
         const Op& op = c.ops[at];
@@ -316,8 +362,7 @@ void execute(const Case& c, Rng& rng, Tally& tally) {
         op.run(w, rng);
         for (const auto& [location, value] : p.values.defined[at])
             if (p.values.values[value].same_as == cfg::kNone)
-                w.named[p.lanes().of(value)] =
-                    location == cfg::kExecLocation ? w.exec.lanes : w.vcc.lanes;
+                w.named[p.lanes().of(value)] = lanes_at(w, location);
         ++inst;
     }
 }

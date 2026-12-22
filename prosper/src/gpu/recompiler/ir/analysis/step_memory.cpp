@@ -6,6 +6,7 @@
 // Defined address.
 #include "gpu/recompiler/ir/analysis/step_builder.hpp"
 
+#include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_loaded_arbitrary.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 
@@ -42,20 +43,43 @@ bool image_address_layout(Rdna2MemoryAddress layout) {
     }
 }
 
+// The address dwords of an image access, 0 when nothing describes them. The decoder covers the
+// 32-bit loads, samples and gathers; the rest is here.
+uint32_t image_address_count(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
+    if (const uint32_t count = rdna2_mimg_read_address_count(in)) return count;
+    if (in.mimg_reserved || in.src[0].kind != OperandKind::VGPR) return 0;
+    if (in.mimg_a16) {
+        // CONFIDENCE: HIGH -- an A16 load packs its coordinates two to a dword (ISA 70648 8.2.4).
+        if (in.opcode > 0x01u || in.mimg_nsa) return 0;
+        Rdna2Inst full = in;
+        full.mimg_a16 = false;
+        return (rdna2_mimg_read_address_count(full) + 1u) / 2u;
+    }
+    if (in.opcode == 0x60u)   // IMAGE_GET_LOD: the coordinates of a 2D sample
+        return in.mimg_dim == 1u && !mimg_get_lod_has_address_controls(in) ? 2u : 0u;
+    if (!row.image_derivatives || row.image_g16 || in.mimg_nsa || in.len_dwords != 2u) return 0;
+    // CONFIDENCE: HIGH -- a derivative sample's operands (ISA 70648 Table 43) are offset, bias,
+    // compare, two gradients per spatial dimension, the coordinates and the LOD clamp.
+    static constexpr uint32_t kSpatial[3] = {1u, 2u, 3u};   // 1D, 2D, 3D
+    if (in.mimg_dim > 2u) return 0;
+    return row.image_offset + row.image_bias + row.image_compare + 3u * kSpatial[in.mimg_dim] +
+           row.image_tail;
+}
+
 }   // namespace
 
 void StepBuilder::image_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects& row,
                                   bool bounded) {
     const uint32_t count =
-        row.address == Rdna2MemoryAddress::ImageResinfo ? 1u : rdna2_mimg_read_address_count(in);
-    // Zero: an address shape the decoder does not describe (derivatives, A16, BVH, atomics).
+        row.address == Rdna2MemoryAddress::ImageResinfo ? 1u : image_address_count(in, row);
+    // Zero: an address shape the decoder does not describe (A16 samples, BVH, atomics).
     if (!count) read_word(kUnknownWord);
     for (uint32_t i = 0; i < count; ++i)
         read({.word = vgpr_word(rdna2_mimg_address_vgpr(in, i)), .must_be_defined = !bounded});
     const bool bvh = row.address == Rdna2MemoryAddress::ImageBvh32 ||
                      row.address == Rdna2MemoryAddress::ImageBvh64;
-    read_defined(scalar_word(in.src[1].value), bvh || in.mimg_r128 ? 4 : 8);
-    if (row.image_sampler) read_defined(scalar_word(in.src[2].value), 4);
+    read_resource(scalar_word(in.src[1].value), bvh || in.mimg_r128 ? 4 : 8);
+    if (row.image_sampler) read_resource(scalar_word(in.src[2].value), 4);
 }
 
 void StepBuilder::memory_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects& row,
@@ -80,7 +104,7 @@ void StepBuilder::memory_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects
         }
         case Rdna2MemoryAddress::Buffer: {
             lane_words(in.src[0].value, rdna2_vgpr_source_span(in, 0), false);
-            read_defined(scalar_word(in.src[1].value), 4);
+            read_resource(scalar_word(in.src[1].value), 4);
             const size_t before = program_.reads.size();
             read_scalar_operand(in.src[2], 1);
             for (size_t i = before; i < program_.reads.size(); ++i)
@@ -91,7 +115,7 @@ void StepBuilder::memory_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects
             const bool saddr = in.n_src > 1 && in.src[1].kind == OperandKind::SGPR;
             if (in.flat_segment == 3) read_word(kUnknownWord);
             lane_words(in.src[0].value, in.flat_segment == 0 || !saddr ? 2u : 1u, false);
-            if (saddr && in.flat_segment) read_defined(scalar_word(in.src[1].value), 2);
+            if (saddr && in.flat_segment) read_resource(scalar_word(in.src[1].value), 2);
             break;
         }
         default: read_word(kUnknownWord); break;
@@ -109,11 +133,54 @@ void StepBuilder::memory_data(const Rdna2Inst& in, const Rdna2MemoryEffects& row
         read({.word = vgpr_word(in.dst.value + static_cast<int>(i)), .must_be_defined = true});
 }
 
+namespace {
+
+// A lane-wise VOP1 or VOP2 without DPP or M0-relative operands that neither reads nor writes
+// `word`, or a wait.
+bool leaves_alone(const Rdna2Inst& in, int word) {
+    if (in.fmt == Rdna2Format::SOPP) return in.opcode == 0x0c;   // s_waitcnt
+    if (in.fmt != Rdna2Format::VOP1 && in.fmt != Rdna2Format::VOP2) return false;
+    if (in.has_dpp || in.dst.kind != OperandKind::VGPR ||
+        rdna2_valu_lane_mapped(in.fmt, in.opcode) != Rdna2Answer::Yes ||
+        rdna2_instruction_effects(in).m0_relative != Rdna2M0Relative::None)
+        return false;
+    const auto covers = [word](int first, uint32_t count) {
+        return word >= first && word < first + static_cast<int>(count);
+    };
+    if (covers(in.dst.value, rdna2_vgpr_write_count(in))) return false;
+    for (uint32_t k = 0; k < in.n_src; ++k)
+        if (in.src[k].kind == OperandKind::VGPR &&
+            covers(in.src[k].value, std::max(1u, rdna2_vgpr_source_span(in, k))))
+            return false;
+    return true;
+}
+
+// Whether nothing can see what a V_INTERP_P1 leaves in VDST: a P2 into the same word follows after
+// instructions that leave it alone and cannot branch or change EXEC. A branch to one of them
+// skips the P1 too.
+bool p1_is_overwritten(std::span<const Rdna2Inst> rest) {
+    const int word = rest.front().dst.value;
+    for (const Rdna2Inst& in : rest.subspan(1)) {
+        if (in.fmt != Rdna2Format::VINTRP) {
+            if (!leaves_alone(in, word)) return false;
+            continue;
+        }
+        if (in.dst.value == word) return !rdna2_vintrp_is_p1(in);
+        if (in.src[0].kind == OperandKind::VGPR && in.src[0].value == word) return false;
+    }
+    return false;
+}
+
+}   // namespace
+
 void StepBuilder::interpolate(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
     if (options_.native_interpolation) {
         // CONFIDENCE: HIGH -- the native lowering takes P2 and MOV from a fragment input and folds
         // P1 into P2, so nothing holds the intermediate P1 leaves in hardware.
-        if (rdna2_vintrp_is_p1(in)) read_word(kUnknownWord);
+        if (rdna2_vintrp_is_p1(in)) {
+            if (p1_is_overwritten(rest_)) return;
+            read_word(kUnknownWord);
+        }
         return write_vgprs(in.dst.value, 1, WriteRule::LaneComplete);
     }
     for (uint32_t i = 0; i < row.vsrc_dwords[0]; ++i)

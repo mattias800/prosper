@@ -21,13 +21,17 @@ const char* validity_name(Validity validity) {
 }
 
 LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
-                   const cfg::ExecValues& values, uint32_t wave_size, bool entry_full) {
+                   const cfg::ExecValues& values, uint32_t wave_size, bool entry_full,
+                   bool recognize_full) {
     const size_t count = values.values.size();
     set_of_.resize(count);
     parent_.assign(count, kNoLanes);
     partition_.resize(count);
     block_.resize(count);
-    mark_full(cfg, ins, values, wave_size, entry_full);
+    if (recognize_full)
+        mark_full(cfg, ins, values, wave_size, entry_full);
+    else
+        for (uint32_t id = 0; id < count; ++id) set_of_[id] = values.representative(id);
     for (uint32_t id = 0; id < count; ++id) {
         // The region's entry value has one instance: it is valid everywhere.
         const ExecValue& value = values.values[id];
