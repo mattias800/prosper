@@ -573,6 +573,10 @@ How each program is answered:
 - **With its live inputs** (`--inputs`), when both builds can read the sidecar. This is the
   answer that counts. A build only reads the sidecar schemas it knows: graphics schema 3 dates from
   #4917, compute schema 4 from #4936, and builds older than those report `unreadable`.
+  A pixel record made before #5072 that enables FRONT_FACE lost its encoding and is `incomplete` on
+  its own. The runner passes `--assume-front-face` when the build has it: both builds then replay
+  the record as signed-float, and the answer carries `assumed` (#5159). That is a valid comparison
+  of two compilers, not evidence of what the live draw compiled.
 - **Otherwise without inputs**: `--stage compute`, or the `--synthetic-table` probe for vertex and
   fragment. Every build can do this, but with no descriptor table both builds usually stop at the
   first image, buffer or scalar load. A later guard is then visible only as `refused-earlier`.

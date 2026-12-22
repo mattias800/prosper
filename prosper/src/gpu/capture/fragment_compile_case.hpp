@@ -37,6 +37,7 @@ struct CompileCaseResourceBacking {
 // A compiler invocation, not a draw capture. Logical guest addresses are never replay pointers.
 // Backing references preserve allocation offsets and ownership membership without serializing
 // host addresses. INCOMPLETE cases are inspectable but cannot enter the compiler.
+inline constexpr const char* kFrontFaceUnrecorded = "fragment-front-face-encoding-unrecorded";
 struct FragmentCompileCase {
     bool complete = true;
     std::string reason, compiler, expected_reject;
@@ -46,6 +47,9 @@ struct FragmentCompileCase {
     bool has_resources = false, has_pixel_inputs = false, has_system_inputs = false;
     PixelInputMapping pixel_inputs{};
     PixelSystemInputMapping system_inputs{};
+    // Set only by the decoder: the record predates schema 7 and enables FRONT_FACE, so the encoding
+    // the producing draw compiled with is lost. Such a case is INCOMPLETE (#5159).
+    bool front_face_unrecorded = false;
     // Schema 9 appends system_inputs.parameter_launch. Older records keep it unavailable;
     // diagnostic physical-register observations never become a past compiler argument.
     FragmentInterpolationLayout interpolation{};

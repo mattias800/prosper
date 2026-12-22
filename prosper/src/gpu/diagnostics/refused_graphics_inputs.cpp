@@ -272,10 +272,25 @@ RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>& b
                              : g->invocation.expected_reject.empty()),
             "graphics-input carrier association");
     g->live_reject = result.live_reject;
+    if (g->invocation.front_face_unrecorded && result.incomplete.empty())
+        result.incomplete = kFrontFaceUnrecorded;
     g->incomplete = result.incomplete;
     g->payload_omitted = result.payload_omitted;
     result.graphics = std::move(g);
     return result;
+}
+
+bool assume_front_face_encoding(RefusedShaderInputs& inputs, FragmentFrontFaceEncoding encoding) {
+    if (!inputs.graphics || !inputs.graphics->invocation.front_face_unrecorded ||
+        inputs.incomplete != kFrontFaceUnrecorded)
+        return false;
+    auto assumed = std::make_shared<RefusedGraphicsInputs>(*inputs.graphics);
+    assumed->invocation.system_inputs.front_face_encoding = encoding;
+    assumed->invocation.front_face_unrecorded = false;
+    assumed->incomplete.clear();
+    inputs.incomplete.clear();
+    inputs.graphics = std::move(assumed);
+    return true;
 }
 
 uint64_t refused_graphics_inputs_identity(const RefusedGraphicsInputs& g) {

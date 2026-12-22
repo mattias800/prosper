@@ -113,18 +113,41 @@ TEST(FrontFaceCompileInputs, CompleteCompilerCasesRoundTripAndReplayBothModes) {
     }
 }
 
+// A schema-6 record: the same case without the field schema 7 appended.
+std::vector<uint8_t> as_schema_six(std::vector<uint8_t> bytes) {
+    bytes.erase(bytes.end() - 9);   // remove the new field, preserving the complete official prefix
+    bytes[8] = 6;
+    rehash(bytes);
+    return bytes;
+}
+
 TEST(FrontFaceCompileInputs, LegacySchemaSixKeepsTheMissingInputMissing) {
     const auto c = compile_case(FragmentFrontFaceEncoding::Unavailable);
     ASSERT_TRUE(c.complete) << c.reason;
     ASSERT_FALSE(c.expected_produced);
-    auto bytes = encode_fragment_compile_case(c);
+    const auto bytes = encode_fragment_compile_case(c);
     ASSERT_GT(bytes.size(), 9u);
-    bytes.erase(bytes.end() - 9);   // remove the new field, preserving the complete official prefix
-    bytes[8] = 6;
-    rehash(bytes);
-    const auto loaded = decode_fragment_compile_case(bytes);
+    const auto loaded = decode_fragment_compile_case(as_schema_six(bytes));
     EXPECT_EQ(loaded.system_inputs.front_face_encoding, FragmentFrontFaceEncoding::Unavailable);
-    EXPECT_TRUE(replay_fragment_compile_case(loaded, true).empty());
+    // The producing draw's encoding is lost, so the replay declines instead of refusing (#5159).
+    EXPECT_TRUE(loaded.front_face_unrecorded);
+    EXPECT_FALSE(loaded.complete);
+    EXPECT_EQ(loaded.reason, kFrontFaceUnrecorded);
+    EXPECT_THROW(replay_fragment_compile_case(loaded, true), std::runtime_error);
+    // A current record that observed no register is a real absence and still replays its refusal.
+    const auto observed = decode_fragment_compile_case(bytes);
+    EXPECT_FALSE(observed.front_face_unrecorded);
+    EXPECT_TRUE(observed.complete);
+    EXPECT_TRUE(replay_fragment_compile_case(observed, true).empty());
+}
+
+TEST(FrontFaceCompileInputs, LegacyCaseWithoutFrontFaceStaysComplete) {
+    auto c = compile_case(FragmentFrontFaceEncoding::Unavailable);
+    c.system_inputs = {0x100u, 0x100u};   // POS_X only
+    const auto loaded =
+        decode_fragment_compile_case(as_schema_six(encode_fragment_compile_case(c)));
+    EXPECT_TRUE(loaded.complete) << loaded.reason;
+    EXPECT_FALSE(loaded.front_face_unrecorded);
 }
 
 TEST(FrontFaceCompileInputs, InvalidCaseEncodingAndAbsentMappingAreRejected) {

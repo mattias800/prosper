@@ -262,6 +262,7 @@ def capabilities(inspect: str) -> dict:
         raise InspectorError(f"{inspect} printed no usage text")
     return {
         "inputs": "--inputs" in usage,
+        "assume_front_face": "[--assume-front-face]" in usage,
         "inputs_spirv": bool(re.search(r"--inputs <[^>]*>\s*\[--spirv-out", usage)),
     }
 
@@ -357,6 +358,10 @@ def replay_answer(inspect, caps, blob: Path, sidecar: Path, env, timeout, code) 
         cmd = [inspect, str(blob), "--inputs", str(sidecar)]
         if caps["inputs_spirv"]:
             cmd += ["--spirv-out", str(spv)]
+        if caps.get("assume_front_face"):
+            # Old pixel records lost FRONT_FACE's encoding (#5159). Both builds replay the same
+            # assumed value, so the comparison stays valid; the answer says it was assumed.
+            cmd += ["--assume-front-face"]
         done = _run(cmd, env, timeout)
         if done is None:
             return {"verdict": "error", "detail": "timeout"}
@@ -377,6 +382,9 @@ def replay_answer(inspect, caps, blob: Path, sidecar: Path, env, timeout, code) 
         out = {"verdict": verdict, "reject": reject.strip(), "detail": (why or "").strip()}
         out.update(classify(out["reject"], code) if verdict == REFUSED else {})
         out["spirv_sha256"] = _sha(spv) if verdict == ACCEPTED else None
+        assumed = re.search(r"^inputs-assumed (.+)$", text, re.M)
+        if assumed:
+            out["assumed"] = assumed.group(1)
         return out
 
 
