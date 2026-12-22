@@ -59,6 +59,7 @@ if(TARGET Vulkan::Vulkan)
     test_integer_color_export
     test_interp_render
     test_live_compute_bgra_target
+    test_live_compute_depth_stencil_copy
     test_live_compute_depth_unorm16
     test_live_compute_narrow_float16
     test_live_renderer_registration_statics

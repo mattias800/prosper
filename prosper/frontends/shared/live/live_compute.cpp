@@ -1,3 +1,4 @@
+#include "shared/live/compressed_base_proof.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/output_write_notify.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"   // #3891: shader-compile alarm
@@ -210,46 +211,6 @@ uint32_t storage_unpack_float16_bits(uint16_t half_bits) {
 }
 
 namespace {
-
-// A retained storage image represents the producer's plain pixels. Its base-allocation journal
-// and write watch say nothing about a separate metadata allocation. Recheck the consumer's complete
-// plane at each borrow; address identity or an earlier all-0xff scan cannot prove current contents.
-bool storage_borrow_metadata_proves_plain(const prosper::gpu::ShaderResource& resource) {
-    using namespace prosper::gpu;
-    if (!resource.compression_enabled) return true;
-    // The published DCC footprint describes a single base-level thin 2D plane. Do not use its
-    // all-0xff prefix to certify a selected mip, volume, multisample or layered allocation.
-    if (!resource.metadata_addr || resource.sample_count != 1u ||
-        (resource.img_dim != 1u && resource.img_dim != 5u) || resource.depth != 1u ||
-        resource.declared_mip_levels != 1u || resource.mip_chain_base_level ||
-        resource.mip_chain_max_level || resource.in_mip_tail ||
-        resource.layer_stride_bytes || resource.layer_mip_offset_bytes)
-        return false;
-    const uint32_t components = resource.num_components ? resource.num_components : 1u;
-    const auto kind = classify_compression_metadata_kind({
-        resource.metadata_addr, resource.gpu_addr, resource.format, components, resource.img_dim});
-    if (kind != CompressionMetadataKind::Dcc) return false;
-    const uint64_t bytes = gpu_capture_dcc_metadata_footprint(resource);
-    if (!bytes || bytes > SIZE_MAX || bytes > UINT32_MAX) return false;
-    const uint8_t* metadata = resource.dcc_metadata_host_data;
-    if (metadata) {
-        // A replay-owned plane is the selected source even when truncated. Guest memory at the
-        // same virtual address belongs to a different source and cannot repair this proof.
-        if (resource.dcc_metadata_host_data_size < bytes) return false;
-    } else {
-        if (!guest_readable(resource.metadata_addr, static_cast<uint32_t>(bytes))) return false;
-        metadata = reinterpret_cast<const uint8_t*>(uintptr_t(resource.metadata_addr));
-    }
-    const MetadataPlaneShape shape{
-        .kind = kind, .width = resource.width, .height = resource.height,
-        .depth = resource.depth, .img_dim = resource.img_dim,
-        .sample_count = resource.sample_count, .tile_mode = resource.tile_mode,
-        .format = resource.format, .num_components = components,
-        .meta_pipe_aligned = resource.meta_pipe_aligned,
-    };
-    return resolve_metadata_proof(shape, metadata, static_cast<size_t>(bytes)) ==
-        MetadataProof::ProvesPlain;
-}
 
 const std::array<uint8_t, 65536>& sampled_float16_unorm8_table() {
     static const std::array<uint8_t, 65536> table = [] {
@@ -2703,7 +2664,7 @@ struct VulkanComputeContext {
             }
             return false;
         }
-        if (!storage_borrow_metadata_proves_plain(consumer)) {
+        if (!prosper::frontend::compressed_base_proves_plain(consumer)) {
             set_outcome(Outcome::MetadataUnproven);
             return false;
         }
@@ -2793,7 +2754,7 @@ struct VulkanComputeContext {
                              cached.write_watch ? 1u : 0u);
             return false;
         }
-        if (!storage_borrow_metadata_proves_plain(consumer)) {
+        if (!prosper::frontend::compressed_base_proves_plain(consumer)) {
             if (result) *result = ComputeTransferBorrowResult::MetadataUnproven;
             if (trace)
                 std::fprintf(stderr,
@@ -8457,7 +8418,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 plain_2d_sample ? prosper::frontend::depth_plane_view(r->format, r->num_components)
                                 : prosper::frontend::DepthPlaneView{};
             const bool depth_float_import_eligible = depth_view.read == DepthPlaneRead::Float;
-            const bool depth_bits_import_eligible = depth_view.read == DepthPlaneRead::Bits;
+            const bool stencil_import_eligible = depth_view.read == DepthPlaneRead::Stencil;
+            const bool depth_bits_import_eligible =
+                depth_view.read == DepthPlaneRead::Bits || stencil_import_eligible;
             const bool depth_import_eligible = depth_view.read != DepthPlaneRead::None;
             // Persistent renderer images do not carry VK_IMAGE_USAGE_STORAGE_BIT, and a writable
             // storage import would also leave overlapping guest buffer aliases stale. Storage
@@ -8473,9 +8436,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     image_descriptors[i].normalized_sampling &&
                     !image_descriptors[i].texel_access;
                 const bool format_float_sampling = image_descriptors[i].sampled_float;
-                const LiveTargetImageRequest import_request{r->width, r->height, render_scale,
-                                                            depth_view.texel_bytes,
-                                                            scalable_normalized_sampling};
+                const LiveTargetImageRequest import_request{
+                    .width = r->width,
+                    .height = r->height,
+                    .render_scale = render_scale,
+                    .depth_texel_bytes = depth_view.texel_bytes,
+                    .stencil_plane = stencil_import_eligible,
+                    .normalized_sampling = scalable_normalized_sampling};
                 const auto import_start = ComputeClock::now();
                 const bool import_available = import_live_render_target_image(
                     r->gpu_addr, import_request, import);
@@ -8505,14 +8472,15 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool depth_import =
                         import.kind == LiveTargetImageImport::Kind::Depth;
                     const VkFormat depth_format = static_cast<VkFormat>(import.native_format);
-                    const bool compatible_format = depth_import
-                        ? depth_import_eligible &&
-                              (depth_format == VK_FORMAT_D32_SFLOAT ||
-                               depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT)
-                        : direct_sampled_rtt_compatible(
-                              r->format, r->num_components ? r->num_components : 1,
-                              import.format,
-                              format_float_sampling && unorm_rtt_value_reuse_enabled);
+                    const bool compatible_format =
+                        depth_import ? depth_import_eligible &&
+                                           ((depth_format == VK_FORMAT_D32_SFLOAT &&
+                                             !stencil_import_eligible) ||
+                                            depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT)
+                                     : direct_sampled_rtt_compatible(
+                                           r->format, r->num_components ? r->num_components : 1,
+                                           import.format,
+                                           format_float_sampling && unorm_rtt_value_reuse_enabled);
                     const bool compatible_device =
                         import.device == static_cast<void*>(ctx.device);
                     // #4291: a raw copy keeps the renderer's canonical RGBA order, so a BGRA
@@ -8571,6 +8539,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         (!depth_bits_import_eligible || !depth_import || depth_bits_extent)) {
                         if (depth_import && depth_bits_import_eligible) {
                             bi.depth_bits_source = true;
+                            bi.depth_bits_aspect = stencil_import_eligible
+                                                       ? VK_IMAGE_ASPECT_STENCIL_BIT
+                                                       : VK_IMAGE_ASPECT_DEPTH_BIT;
                             bi.depth_bits_image = static_cast<VkImage>(import.image);
                             bi.depth_bits_format = depth_format;
                             bi.depth_bits_saved_layout = import.layout;
@@ -8579,13 +8550,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             bi.imported_height = import.height;
                             if (trace)
                                 std::fprintf(stderr,
-                                             "[compute]   bridged renderer depth bits binding=%u "
+                                             "[compute]   bridged renderer %s bits binding=%u "
                                              "addr=0x%llx extent=%ux%u depth-format=%u "
-                                             "sampled-format=R32_UINT\n",
-                                             bi.binding,
-                                             (unsigned long long)r->gpu_addr,
+                                             "sampled-format=%s\n",
+                                             stencil_import_eligible ? "stencil" : "depth",
+                                             bi.binding, (unsigned long long)r->gpu_addr,
                                              import.width, import.height,
-                                             static_cast<unsigned>(depth_format));
+                                             static_cast<unsigned>(depth_format),
+                                             stencil_import_eligible ? "R8_UINT" : "R32_UINT");
                         } else {
                             bi.imported = true;
                             bi.imported_component_order_bgra = import.component_order_bgra;
@@ -8693,8 +8665,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         LiveTargetImageImport source;
                         // Integer texel coordinates require exact actual extents. A configured render
                         // scale does not matter when the imported Vulkan image itself matches.
-                        const LiveTargetImageRequest request{r->width, r->height, render_scale, 0u,
-                                                             false};
+                        const LiveTargetImageRequest request{
+                            .width = r->width, .height = r->height, .render_scale = render_scale};
                         const bool time_seed = image_timing && perf_capture_timing;
                         const auto seed_start = time_seed
                             ? ComputeClock::now() : ComputeClock::time_point{};
@@ -9376,6 +9348,15 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                  sampled_dcc_clear_code);
 
                 if (!sampled_dcc_fast_clear) {
+                    // The bytes below are read as plain texels. A level-zero IMAGE_LOAD_MIP is
+                    // compiled for a compressed resource only because this refuses it here, where
+                    // it is known that neither the renderer nor a fast clear supplied the pixels.
+                    if (r->proven_zero_mip && !prosper::frontend::compressed_base_proves_plain(*r)) {
+                        skip_image(r,
+                                   "compressed image_load_mip source has no authoritative pixels");
+                        break;
+                    }
+                    prosper::frontend::announce_unproven_compressed_source(*r, item.code_addr);
                     sampled_guest_source = resource_bytes_for(r, sampled_guest_need);
                     const bool readable =
                         (r->host_data && r->host_data_size >= sampled_guest_need) ||
@@ -12261,8 +12242,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             }
             if (bi.depth_bits_source) {
                 // D32 and R32_UINT have the same four-byte texel payload but are not Vulkan
-                // view-compatible. Preserve the guest's raw-bit alias with two transfer copies:
-                // depth image -> device buffer -> integer image. This binding never host-maps the
+                // view-compatible (nor are S8 and R8_UINT, for a stencil read). Preserve the guest's
+                // raw-bit alias with two transfer copies: plane -> device buffer -> integer image. This binding never host-maps the
                 // buffer -- but its ALLOCATION returns to the shared host-visible pool, where a
                 // later binding maps it and reads the retained contents to decide whether an upload
                 // is needed (`compute_buffers_equal(mapped, source, ...)`). So the transfer write
@@ -12316,7 +12297,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
 
                 VkBufferImageCopy source_copy{};
                 source_copy.imageSubresource = {
-                    VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+                    static_cast<VkImageAspectFlags>(bi.depth_bits_aspect), 0, 0, 1};
                 source_copy.imageExtent = {r->width, r->height, 1};
                 vkCmdCopyImageToBuffer(command, bi.depth_bits_image,
                                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,

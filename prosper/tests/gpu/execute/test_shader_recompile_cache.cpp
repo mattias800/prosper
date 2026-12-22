@@ -1430,9 +1430,9 @@ int main(int argc, char** argv) {
     stats = shader_recompile_cache_stats();
     CHECK(!cached_proven_zero_mip.empty() && cached_unproven_zero_mip.empty() &&
               repeated_proven_zero_mip == cached_proven_zero_mip &&
-              cached_multilevel_zero_mip.empty() && cached_dcc_zero_mip.empty() &&
-              cached_tail_zero_mip.empty() &&
-              stats.misses == 5 && stats.hits == 1 && stats.entries == 5,
+              cached_multilevel_zero_mip.empty() && cached_dcc_zero_mip == cached_proven_zero_mip &&
+              cached_tail_zero_mip.empty() && stats.misses == 5 && stats.hits == 1 &&
+              stats.entries == 5,
           "compute cache partitions zero-mip proof, levels, DCC, and texture-tail safety");
 
     clear_shader_recompile_cache();

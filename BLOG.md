@@ -29,6 +29,16 @@ On NVIDIA cards, the sky, clouds and ruins behind Evergate's save slots were a f
 <p align="center"><img src="assets/screenshots/PPSA01885-evergate/2026-12-22-save-slots-nvidia-after-i5577.webp" alt="After: the same screen with a starry sky, clouds and dark ruins behind the two gates; Windows prosper-app, RTX 4090, same route, 90 s"></p>
 <p align="center"><img src="assets/screenshots/PPSA01885-evergate/2026-12-22-tutorial-windows-nvidia-i5577.webp" alt="Evergate's tutorial room with the player in the air and the Hold to jump higher prompt; Windows prosper-app, RTX 4090, the same route with later Cross presses added, 140 s"></p>
 
+### GTA V's bank comes into focus
+
+The second robber, the signs and everything else at that distance were smeared; now they are sharp ([#5577](https://github.com/mattias800/prosper/pull/5577)).
+
+<p align="center"><img src="assets/screenshots/gta5-bank-focus-after.webp" alt="After: the GTA V bank lobby with readable small print on the signs and a sharp second robber in the doorway; Linux prosper-app, route reach-performance-story.pad, 330 s"></p>
+
+The same spot before:
+
+<p align="center"><img src="assets/screenshots/gta5-bank-focus-before.webp" alt="Before: the same lobby with blurred signs, counter and second robber; Linux prosper-app, route reach-performance-story.pad, 330 s"></p>
+
 ### GTA V's bank gets its light back
 
 The ceiling, the left wall and the room behind the door were black; now light reaches them ([#4713](https://github.com/mattias800/prosper/issues/4713)).

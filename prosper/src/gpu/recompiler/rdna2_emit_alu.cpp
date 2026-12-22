@@ -1438,24 +1438,20 @@ bool emit_alu(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok, bool
             // IMAGE_LOAD_MIP's final address is a real guest mip selector. Specialize it away only
             // after the per-use fold and the materialized-resource checks agree. The 2D_ARRAY form
             // retains its slice coordinate; only the separately proven mip operand is discarded.
+            // Compression is not a question about the mip: the compute backend refuses a compressed
+            // source it has no pixels for (GTA V reads its own depth buffer this way). The graphics
+            // backend has no such refusal, so a compressed image stays refused there.
             if (is_zero_mip_load && !dynamic_mip_load &&
                 (!rdna2_mimg_zero_mip_shape(in) || !res->proven_zero_mip ||
                  res->img_dim != in.mimg_dim || res->sample_count != 1u ||
                  res->declared_mip_levels != 1u || res->in_mip_tail ||
-                 res->compression_enabled || (in.mimg_dim == 5u && !b.is_compute))) {
+                 (!b.is_compute && (res->compression_enabled || in.mimg_dim == 5u)))) {
                 // Name the sub-condition. Seven terms collapse into one
                 // `mode=unresolved-operand`, and an investigation cannot act on that: "the mip is
                 // not proven zero" and "the resource declares compression" are different pieces of
                 // work. Ungated and deduped per pc, so it costs one line per declining site --
                 // PROSPER_DBG, the usual home for this, produces a ~1.5 GB log and desyncs the pad
                 // script badly enough that the route never reaches the phase being diagnosed.
-                //
-                // Measured on GTA V's 0x2042f49a00, a compute pass that reads the main depth and
-                // stencil and writes two 4K storage images the frame goes on to sample:
-                //   pc=16 shape=1 proven_zero_mip=0 ... compressed=1
-                // so exactly two terms hold it, and one of them describes guest bytes that this
-                // resource does not read -- 0x2052ac0000 resolves through the sampled-depth bridge,
-                // whose pixels come from a retained Vulkan image rather than from compressed memory.
                 static std::mutex mip_mutex;
                 // Same program-scoped key as [mimg-mip-why]; see the note there.
                 static std::set<std::pair<uint64_t, uint32_t>> mip_reported;

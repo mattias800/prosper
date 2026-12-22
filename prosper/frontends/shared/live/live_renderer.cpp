@@ -1117,7 +1117,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             if (!direct_bind) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::DirectBindDisabled; return false; }
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
             // `depth_texel_bytes` is set only for a one-component view of an ordinary 2D descriptor
-            // that reads a depth plane -- FLOAT32 or UINT32 over Z32, UNORM16 over Z16 -- and a
+            // that reads a depth plane -- FLOAT32 or UINT32 over Z32, UNORM16 over Z16, UINT8 over
+            // stencil -- and a
             // plane is served only when its guest width matches (depth_plane_admits_view); a
             // mismatch falls through to the colour registry. Prefer the matching DS plane before
             // consulting the address-only color registry: guest allocations are reused, and a stale
@@ -1131,9 +1132,14 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                         request.render_scale ? request.render_scale : 1u,
                         request.normalized_sampling);
                 const prosper::test::RenderVkCtx& ctx = prosper::test::render_vk_ctx();
-                if (sampled.image && ctx.ok &&
-                    prosper::frontend::depth_plane_admits_view(
-                        sampled.image->guest_depth_texel_bytes, request.depth_texel_bytes)) {
+                const bool plane_admits = request.stencil_plane
+                                              ? sampled.aspect == VK_IMAGE_ASPECT_STENCIL_BIT
+                                              : sampled.image &&
+                                                    sampled.aspect == VK_IMAGE_ASPECT_DEPTH_BIT &&
+                                                    prosper::frontend::depth_plane_admits_view(
+                                                        sampled.image->guest_depth_texel_bytes,
+                                                        request.depth_texel_bytes);
+                if (sampled.image && ctx.ok && plane_admits) {
                     import.width = sampled.width;
                     import.height = sampled.height;
                     import.kind = prosper::gpu::LiveTargetImageImport::Kind::Depth;

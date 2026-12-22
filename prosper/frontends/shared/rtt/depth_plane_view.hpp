@@ -17,12 +17,14 @@ namespace prosper::frontend {
 //            16-bit shadow atlas this way; served the guest clear, it found no occluder anywhere
 //            and lit every froxel (Kena, KENA_STATUS.md).
 //   Bits  -- UINT32: the raw bits of a Z32 plane, copied rather than sampled.
+//   Stencil -- UINT8: the stencil plane of the same image, copied like Bits. A guest stencil plane
+//            has its own base address, so the importer checks which plane the address names.
 // Anything else is not a depth reading and keeps the consumer's ordinary path.
-enum class DepthPlaneRead : uint8_t { None, Float, Bits };
+enum class DepthPlaneRead : uint8_t { None, Float, Bits, Stencil };
 
 struct DepthPlaneView {
     DepthPlaneRead read = DepthPlaneRead::None;
-    // Bytes per texel of the guest plane this view reads: 2 for a Z16 plane, 4 for Z32. 0 = none.
+    // Bytes per texel of the guest plane this view reads: 1 for stencil, 2 for Z16, 4 for Z32. 0 = none.
     uint32_t texel_bytes = 0;
 };
 
@@ -32,6 +34,7 @@ constexpr DepthPlaneView depth_plane_view(prosper::gpu::DataFormat format, uint3
         case prosper::gpu::DataFormat::Float32: return {DepthPlaneRead::Float, 4u};
         case prosper::gpu::DataFormat::Unorm16: return {DepthPlaneRead::Float, 2u};
         case prosper::gpu::DataFormat::Uint32: return {DepthPlaneRead::Bits, 4u};
+        case prosper::gpu::DataFormat::Uint8: return {DepthPlaneRead::Stencil, 1u};
         default: return {};
     }
 }

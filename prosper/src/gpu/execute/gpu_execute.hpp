@@ -1446,6 +1446,9 @@ struct LiveTargetImageRequest {
     // of the plane it reads (2 = Z16, 4 = Z32; frontends/shared/rtt/depth_plane_view.hpp). The
     // importer serves a retained depth plane only when the plane's own width matches.
     uint32_t depth_texel_bytes = 0;
+    // The view reads a STENCIL plane (`depth_texel_bytes` is then 1). Served only when the address
+    // names a retained image's stencil plane; a depth request is served only by a depth plane.
+    bool stencil_plane = false;
     // True only when reflection proves this descriptor is read exclusively through normalized
     // sample/gather operations. Integer image fetch/read must retain the exact declared extent.
     bool normalized_sampling = false;

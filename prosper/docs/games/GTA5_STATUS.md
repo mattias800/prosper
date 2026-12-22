@@ -82,6 +82,29 @@ project owner on a routed `reach-performance-story.pad` run with the bank interi
 Historical design note for the descriptor work: `docs/gpu/FLAT_LOAD_DESIGN.md`. Do not start from it; the
 descriptor-array lift it describes is complete.
 
+## Most of the bank was blurred: the depth and stencil copy never ran (2026-12-22, #5577)
+
+`cs_4042f49a00` (`0x2042f49a00` in older entries) copies the 2560x1440 depth and stencil buffers to plain
+images that later passes sample. It was the last refused program on this route. The recompiler refused its
+`image_load_mip` because both descriptors declare compression, although the renderer holds the pixels.
+
+- The level-zero proof no longer depends on compression in compute. The compute backend refuses the
+  dispatch instead when neither the renderer, a fast clear nor plain metadata supplies the pixels.
+- A `Uint8` view of a retained stencil plane now reads the renderer's stencil. Before, compute would have
+  read guest memory that prosper never writes.
+
+| `reach-performance-story.pad`, 420 s, Linux/RADV, `prosper-app` | before (#5575's code) | after |
+| --- | --- | --- |
+| Skipped dispatches | 1,675 | 0 |
+| Refused shaders | 1 | 0 |
+| Detail in the sign area at 330 s (mean absolute Laplacian) | 8.3-8.6 (5 runs) | 12.2 (1 run) |
+| Guest flips per second, whole run | 13.7 | 13.3 |
+
+One run after the change. **Still open:** `0x405b557e00` reads two compressed 2560x1440 images as plain
+texels: `0x40df360000` (`Float16`x1, first metadata byte `0x10`) and `0x40dfb00000` (`Unorm8`x1, uniform
+fast-clear code `0x00`). The log now names such reads (`unproven compressed source`). Sharp edges look
+stair-stepped; whether these two images cause that is not known.
+
 ## The ceiling and back room were black: compute could not read one render target (2026-12-22, #4713)
 
 Three compute programs (`cs_405b56dc00`, `cs_405b573a00`, `cs_405b574e00`) were skipped on every frame
@@ -94,8 +117,7 @@ renderer could hand compute only one integer format, `R32_UINT`. All integer for
 | Dispatches skipped: refused shader (`cs_4042f49a00`) | 1,701 | 1,675 |
 | Guest flips per second, whole run | 13.8 | 13.7 |
 
-One run each. `cs_4042f49a00` remains: its `image_load_mip` reads level zero of an image whose descriptor
-declares compression, which the recompiler refuses.
+One run each. `cs_4042f49a00` is fixed in the entry above.
 
 ## Signs, counters and floors were black: five lighting shaders (2026-12-22, #5518)
 

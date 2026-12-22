@@ -5576,16 +5576,17 @@ int main() {
     compressed_load_mip.resources[0].compression_enabled = true;
     ShaderResourceTable multilevel_load_mip = rt_zero_mip_2d;
     multilevel_load_mip.resources[0].declared_mip_levels = 2;
-    if (!recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0,
-                        &unproven_load_mip).empty() ||
-        !recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0,
-                        &compressed_load_mip).empty() ||
-        !recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0,
-                        &multilevel_load_mip).empty()) {
-        printf("  [FAIL] IMAGE_LOAD_MIP accepted an unproven, DCC, or multilevel resource\n");
+    if (!recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0, &unproven_load_mip)
+             .empty() ||
+        recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0, &compressed_load_mip) !=
+            gta_load_mip_spv ||
+        !recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0, &multilevel_load_mip)
+             .empty()) {
+        printf("  [FAIL] IMAGE_LOAD_MIP accepted an unproven or multilevel resource, or let "
+               "compression change the program\n");
         return 1;
     }
-    printf("  [ok]   IMAGE_LOAD_MIP 2D requires the exact one-level uncompressed proof\n");
+    printf("  [ok]   IMAGE_LOAD_MIP 2D requires the exact one-level proof, compressed or not\n");
 
     const uint32_t gta_load_mip_2da[] = {
         0x7e060206u,                         // v_mov_b32 v3, s6; v2 remains the slice
