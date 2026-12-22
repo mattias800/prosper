@@ -180,13 +180,13 @@ void verify_lane_votes(bool deterministic) {
             d.R.push_back(word);
             const auto pixels = prosper::test::render_draws_rgba({d}, f::width, f::height);
             bool exact = pixels.size() == size_t{f::width} * f::height * 4;
-            for (uint32_t i = 0; exact && i < f::width * f::height; ++i) {
+            for (size_t i = 0; exact && i < size_t{f::width} * f::height; ++i) {
                 const int state = i % f::width < 3 ? (setting ? 200 : 100) : 64;
                 exact = deterministic ? pixels[i * 4] == state && pixels[i * 4 + 2] == 0
                                       : blue(&pixels[i * 4]);
             }
             std::printf("lane shape=%d setting=%u red=%d,%d\n", static_cast<int>(shape), setting,
-                        pixels.empty() ? -1 : pixels[0], pixels.empty() ? -1 : pixels[7 * 4]);
+                        pixels.empty() ? -1 : pixels[0], pixels.empty() ? -1 : pixels[28]);
             check(exact, "each pixel follows its own mask, and only with buffer-read authority");
         }
 }
