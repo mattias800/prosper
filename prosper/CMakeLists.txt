@@ -809,6 +809,12 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME fragment_corpus_logic
            COMMAND "${Python3_EXECUTABLE}" -m pytest -q
                    "${CMAKE_SOURCE_DIR}/tools/fragment_compile_replay/test_corpus.py")
+  # shader_cost: what the driver makes of a module. Reads modules glslangValidator builds here, so a
+  # machine without it skips visibly; needs no device.
+  add_test(NAME shader_cost_logic
+           COMMAND "${Python3_EXECUTABLE}" -m pytest -q -rs -k "not on_the_driver"
+                   "${CMAKE_SOURCE_DIR}/tools/shader_cost/test_shader_cost.py")
+  set_tests_properties(shader_cost_logic PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED \\[")
   add_test(NAME recompile_corpus_logic
            COMMAND "${Python3_EXECUTABLE}" -m pytest -q
                    "${CMAKE_SOURCE_DIR}/tools/shader_inspect/test_recompile_corpus.py")
@@ -6029,6 +6035,21 @@ endif()
       # prosper.
       add_executable(vkprobe tools/vkprobe/vkprobe.cpp)
       target_link_libraries(vkprobe PRIVATE Vulkan::Vulkan)
+
+      # driver_compile: the half of tools/shader_cost that talks to the driver. Linux only, because
+      # the driver-cache switches its caller sets are Mesa's.
+      if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(driver_compile tools/shader_cost/driver_compile.cpp)
+        target_link_libraries(driver_compile PRIVATE Vulkan::Vulkan)
+        if(Python3_Interpreter_FOUND)
+          add_test(NAME shader_cost_driver
+                   COMMAND "${Python3_EXECUTABLE}" -m pytest -q -rs -k "on_the_driver"
+                           "${CMAKE_SOURCE_DIR}/tools/shader_cost/test_shader_cost.py")
+          set_tests_properties(shader_cost_driver PROPERTIES
+            ENVIRONMENT "PROSPER_DRIVER_COMPILE=$<TARGET_FILE:driver_compile>"
+            SKIP_REGULAR_EXPRESSION "SKIPPED \\[")
+        endif()
+      endif()
 
       # Local-only realized-submit replayer (#514): no guest boot, reads a versioned capture whose game
       # data remains gitignored, renders it through the same live backend, and checks the captured hash.
