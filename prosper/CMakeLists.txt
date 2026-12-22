@@ -6911,6 +6911,12 @@ endif()
         INCLUDES tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
+      # #4713: integer render targets reach compute as the renderer holds them.
+      prosper_add_gtest(test_integer_live_targets
+        SOURCES tests/shared/live/test_integer_live_targets.cpp
+        INCLUDES tests frontends src
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
       # #4291: BGRA render targets reach compute in guest component order on every path.
       prosper_add_gtest(test_live_compute_bgra_target
         SOURCES tests/shared/live/test_live_compute_bgra_target.cpp

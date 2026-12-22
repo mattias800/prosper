@@ -279,28 +279,10 @@ bool direct_sampled_rtt_compatible(prosper::gpu::DataFormat format, uint32_t com
                                    bool float_sampled_values) {
     using prosper::gpu::DataFormat;
     using prosper::gpu::LiveTargetPixelFormat;
-    const bool exact =
-        (components == 4 &&
-         ((format == DataFormat::Unorm8 &&
-           target_format == LiveTargetPixelFormat::Rgba8Unorm) ||
-          (format == DataFormat::Float16 &&
-           target_format == LiveTargetPixelFormat::Rgba16Float))) ||
-        (components == 2 && format == DataFormat::Float16 &&
-         target_format == LiveTargetPixelFormat::Rg16Float) ||
-        (components == 1 && format == DataFormat::Float16 &&
-         target_format == LiveTargetPixelFormat::R16Float) ||
-        (components == 3 && format == DataFormat::Float10_11_11 &&
-         target_format == LiveTargetPixelFormat::R11G11B10Float) ||
-        (components == 1 && format == DataFormat::Unorm8 &&
-         target_format == LiveTargetPixelFormat::R8Unorm) ||
-        (components == 2 && format == DataFormat::Unorm8 &&
-         target_format == LiveTargetPixelFormat::Rg8Unorm) ||
-        (components == 1 && format == DataFormat::Uint32 &&
-         target_format == LiveTargetPixelFormat::R32Uint) ||
-        (components == 1 && format == DataFormat::Float32 &&
-         target_format == LiveTargetPixelFormat::R32Float) ||
-        (components == 4 && format == DataFormat::Float32 &&
-         target_format == LiveTargetPixelFormat::Rgba32Float);
+    const auto* row = prosper::gpu::color_target_format(target_format);
+    // A signed view would need a signed sampled image, which compute modules do not declare.
+    const bool exact = row && row->view == format && row->components == components &&
+                       !prosper::gpu::color_target_is_sint(*row);
     // The renderer's RGBA8 fallback already stores the numeric UNORM value. Expanding each byte to
     // uint16 as byte*257 and reading R16_UNORM produces exactly byte/255 again. Vulkan performs
     // that UNORM-to-float conversion for normalized sampling and integer-coordinate OpImageFetch,
@@ -317,17 +299,19 @@ bool sampled_rtt_snapshot_byte_compatible(
     prosper::gpu::LiveTargetPixelFormat target_format) {
     using prosper::gpu::DataFormat;
     using prosper::gpu::LiveTargetPixelFormat;
-    return (components == 1 &&
-            (format == DataFormat::Float32 || format == DataFormat::Uint32) &&
-            (target_format == LiveTargetPixelFormat::R32Float ||
-             target_format == LiveTargetPixelFormat::R32Uint)) ||
-        (components == 4 &&
-         (format == DataFormat::Float32 || format == DataFormat::Uint32) &&
-         target_format == LiveTargetPixelFormat::Rgba32Float) ||
-        (components == 2 && format == DataFormat::Float16 &&
-         target_format == LiveTargetPixelFormat::Rg16Float) ||
-        (components == 1 && format == DataFormat::Float16 &&
-         target_format == LiveTargetPixelFormat::R16Float);
+    if ((format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
+         format == DataFormat::Uint32 || format == DataFormat::Float32) &&
+        components != 3 &&
+        prosper::frontend::integer_target_bytes_match(target_format, format, components))
+        return true;
+    return (components == 1 && (format == DataFormat::Float32 || format == DataFormat::Uint32) &&
+            target_format == LiveTargetPixelFormat::R32Float) ||
+           (components == 4 && (format == DataFormat::Float32 || format == DataFormat::Uint32) &&
+            target_format == LiveTargetPixelFormat::Rgba32Float) ||
+           (components == 2 && format == DataFormat::Float16 &&
+            target_format == LiveTargetPixelFormat::Rg16Float) ||
+           (components == 1 && format == DataFormat::Float16 &&
+            target_format == LiveTargetPixelFormat::R16Float);
 }
 
 namespace {
@@ -10254,20 +10238,19 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool source_float16 = source_layout == LiveTargetSourceLayout::Float16x4;
                     const bool source_r8 = source_layout == LiveTargetSourceLayout::Unorm8x1;
                     const bool source_rg8 = source_layout == LiveTargetSourceLayout::Unorm8x2;
-                    const bool source_r32 = source_layout == LiveTargetSourceLayout::Uint32x1;
+                    const bool source_integer = source_layout == LiveTargetSourceLayout::Integer;
                     const bool source_f32 = source_layout == LiveTargetSourceLayout::Float32x1;
                     const bool source_f32x4 = source_layout == LiveTargetSourceLayout::Float32x4;
                     const bool source_f16x2 = source_layout == LiveTargetSourceLayout::Float16x2;
                     const bool source_f16x1 = source_layout == LiveTargetSourceLayout::Float16x1;
                     const bool exact_narrow_layout =
-                        (source_r8 &&
-                         (r8 || (sampled_uint8_native && sampled_components == 1))) ||
+                        (source_r8 && (r8 || (sampled_uint8_native && sampled_components == 1))) ||
                         (source_rg8 &&
-                         (sampled_unorm8x2 ||
-                          (sampled_uint8_native && sampled_components == 2))) ||
-                        ((source_r32 || source_f32 || source_f32x4 || source_f16x2 || source_f16x1) &&
-                         sampled_rtt_snapshot_byte_compatible(
-                             r->format, sampled_components, live_target.format));
+                         (sampled_unorm8x2 || (sampled_uint8_native && sampled_components == 2))) ||
+                        ((source_integer || source_f32 || source_f32x4 || source_f16x2 ||
+                          source_f16x1) &&
+                         sampled_rtt_snapshot_byte_compatible(r->format, sampled_components,
+                                                              live_target.format));
                     // This is not redundant: the packed-view check above is written as
                     // `format == R11G11B10Float && <incompatible view>`, which for any NEW format
                     // is false and therefore RETAINS ownership. That predicate fails OPEN, so this
@@ -10338,7 +10321,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             break;
                         }
                     } else if (sampled_float32_native || sampled_uint16_native ||
-                               sampled_uint32_native) {
+                               sampled_uint32_native || source_integer) {
                         // A renderer-owned target is authoritative only when its cached texel is
                         // byte-identical to the UINT view.  Sonic aliases an RGBA16F render target
                         // as RGBA16_UINT for a compute resolve: those eight bytes must be

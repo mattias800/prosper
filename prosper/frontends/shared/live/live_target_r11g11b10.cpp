@@ -28,7 +28,7 @@ bool pack_live_target_r11g11b10(const prosper::gpu::LiveTargetSnapshot& snapshot
     }
     if (layout == prosper::frontend::LiveTargetSourceLayout::Unorm8x1 ||
         layout == prosper::frontend::LiveTargetSourceLayout::Unorm8x2 ||
-        layout == prosper::frontend::LiveTargetSourceLayout::Uint32x1 ||
+        layout == prosper::frontend::LiveTargetSourceLayout::Integer ||
         layout == prosper::frontend::LiveTargetSourceLayout::Float32x1)
         return false;
     for (size_t t = 0; t < static_cast<size_t>(texels); ++t) {

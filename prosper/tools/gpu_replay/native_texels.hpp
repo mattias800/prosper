@@ -14,6 +14,7 @@
 // a readback in the target's own type and says so when it cannot, which is the whole contract.
 #pragma once
 
+#include "../../src/gpu/capture/color_target_formats.hpp"
 #include "../../src/gpu/execute/gpu_execute.hpp"
 #include "../../src/gpu/resources/shader_resources.hpp"
 
@@ -35,20 +36,8 @@ struct NativeTexelLayout {
 };
 
 inline NativeTexelLayout native_texel_layout(prosper::gpu::LiveTargetPixelFormat format) {
-    using F = prosper::gpu::LiveTargetPixelFormat;
-    switch (format) {
-        case F::Rgba8Unorm:     return {"Rgba8Unorm", 4, 4};
-        case F::Rgba16Float:    return {"Rgba16Float", 8, 4};
-        case F::R11G11B10Float: return {"R11G11B10Float", 4, 3};
-        case F::R8Unorm:        return {"R8Unorm", 1, 1};
-        case F::R32Uint:        return {"R32Uint", 4, 1};
-        case F::R32Float:       return {"R32Float", 4, 1};
-        case F::Rg8Unorm:       return {"Rg8Unorm", 2, 2};
-        case F::Rgba32Float:    return {"Rgba32Float", 16, 4};
-        case F::Rg16Float:      return {"Rg16Float", 4, 2};
-        case F::R16Float:       return {"R16Float", 2, 1};
-    }
-    return {};
+    const auto* row = prosper::gpu::color_target_format(format);
+    return row ? NativeTexelLayout{row->name, row->bytes, row->components} : NativeTexelLayout{};
 }
 
 // Render one float the way an investigator needs to read it: full precision, and the three
@@ -94,11 +83,36 @@ inline std::string native_texel_line(prosper::gpu::LiveTargetPixelFormat format,
                 decoded += (c ? "," : ""); decoded += native_float_text(f);
                 break;
             }
-            case F::R32Uint: {
-                uint32_t u = 0; std::memcpy(&u, p, sizeof u);
-                std::snprintf(piece, sizeof piece, "%08x", u);
+            case F::R32Uint:
+            case F::R8Uint:
+            case F::Rg8Uint:
+            case F::Rgba8Uint:
+            case F::R16Uint:
+            case F::Rg16Uint:
+            case F::Rgba16Uint:
+            case F::Rg32Uint:
+            case F::Rgba32Uint:
+            case F::R8Sint:
+            case F::Rg8Sint:
+            case F::Rgba8Sint:
+            case F::R16Sint:
+            case F::Rg16Sint:
+            case F::Rgba16Sint:
+            case F::R32Sint:
+            case F::Rg32Sint:
+            case F::Rgba32Sint: {
+                const uint32_t width = layout.bytes / layout.components;
+                uint32_t u = 0;
+                std::memcpy(&u, p + c * width, width);
+                std::snprintf(piece, sizeof piece, "%0*x", static_cast<int>(width * 2), u);
+                raw += (c ? "," : "");
                 raw += piece;
-                decoded += std::to_string(u);
+                const bool is_signed =
+                    prosper::gpu::color_target_is_sint(*prosper::gpu::color_target_format(format));
+                const uint32_t shift = 32 - width * 8;
+                decoded += (c ? "," : "");
+                decoded += is_signed ? std::to_string(static_cast<int32_t>(u << shift) >> shift)
+                                     : std::to_string(u);
                 break;
             }
             case F::R11G11B10Float: {
