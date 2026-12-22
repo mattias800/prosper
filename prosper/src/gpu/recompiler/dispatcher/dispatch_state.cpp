@@ -9,75 +9,135 @@
 #include "gpu/recompiler/rdna2_portable_mask_slots.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 
-namespace prosper::gpu::dispatcher {
+#include <map>
+#include <set>
+#include <utility>
 
-RegState load_state(DispatchEmission& e, uint32_t dispatch) {
-    auto& b = e.b;
-    const auto& vars = e.vars;
-    const auto& request = e.request;
-    const auto& groups = e.plan.groups;
-    const auto& plan = e.plan;
-    const auto& initial = e.initial;
-    const auto& shape = e.plan.shape;
-    const auto& blocks = e.plan.blocks;
-    const auto& facts = e.plan.facts;
-    const auto& ngg_ordinary_row_sources = b.ngg_ordinary_row_sources;
-    const bool ngg_terminal_full_exec = b.ngg_full_exec_pcs.contains(shape.end_pc);
+namespace prosper::gpu::dispatcher {
+namespace {
+
+// Builds the register file one case starts from. The steps run in one fixed order: the loads are the
+// byte contract, and later steps withdraw what earlier ones loaded.
+class CaseReload {
+public:
+    CaseReload(DispatchEmission& emission, uint32_t dispatch);
+    RegState run();
+
+private:
+    void copy_region_analyses();
+    void load_registers();
+    void withdraw_entry_m0();
+    void load_masks();
+    void join_mask_halves();
+    void load_lane_slots();
+    void load_flags();
+    void withdraw_mask_placeholders();
+    void withdraw_absent_scalars();
+    void mark_all_scalars_unproven();
+    void enter_wave32_masks();
+    void restore_active_vectors();
+
+    bool slot_holds(const std::pair<int, int>& slot, bool mask) const;
+    bool in_wave32_words() const;
+    const SpilledMaskHalves& halves_in() const {
+        return facts.wave64.in[block_ % facts.wave64.in.size()].halves;
+    }
+
+    DispatchEmission& e;
+    SpirvCompute& b;
+    const DispatchFacts& facts;
+    const uint32_t dispatch_;
+    const bool filters_wave64_;
+    uint32_t block_ = UINT32_MAX;   // where the case starts; UINT32_MAX when no block does
+    // What the facts of `block_` allow; null where they do not apply or never reached it.
+    const std::set<int>* b32_masks_ = nullptr;
+    const std::set<int>* b32_pairs_ = nullptr;
+    const std::set<int>* wave64_masks_ = nullptr;
+    const std::set<int>* scalar_words_ = nullptr;
+    const std::map<int, uint32_t>* mask_halves_ = nullptr;
     RegState state;
-    state.vector_native_interpolation = initial.vector_native_interpolation;
-    state.vector_wave_size = initial.vector_wave_size;
-    state.track_scc_definition = initial.track_scc_definition;
+};
+
+CaseReload::CaseReload(DispatchEmission& emission, uint32_t dispatch)
+    : e(emission), b(emission.b), facts(emission.plan.facts), dispatch_(dispatch),
+      filters_wave64_((b.is_compute || b.is_fragment) && b.wave_size == 64) {
+    const auto& block_for_pc = e.plan.blocks.block_for_pc;
+    if (dispatch_ != kTerminalState)
+        block_ = e.plan.groups.blocks[dispatch_].front();
+    else if (const auto terminal = block_for_pc.find(e.plan.shape.end_pc);
+             terminal != block_for_pc.end())
+        block_ = terminal->second;
+    if (block_ == UINT32_MAX) return;
+    if (b.allow_b32_masks && facts.wave32_words.reachable[block_]) {
+        b32_masks_ = &facts.wave32_words.masks[block_];
+        b32_pairs_ = &facts.wave32_words.pairs[block_];
+    }
+    if (filters_wave64_ && facts.wave64.reachable[block_]) {
+        wave64_masks_ = &facts.wave64.in[block_].masks;
+        scalar_words_ = &facts.wave64.in[block_].scalar_words;
+    }
+    if (facts.wave64_mask_half_reachable[block_])
+        mask_halves_ = &facts.wave64_mask_half_sreg_in[block_];
+}
+
+bool CaseReload::in_wave32_words() const {
+    return block_ < facts.wave32_words.reachable.size() && facts.wave32_words.reachable[block_];
+}
+
+void CaseReload::copy_region_analyses() {
+    state.vector_native_interpolation = e.initial.vector_native_interpolation;
+    state.vector_wave_size = e.initial.vector_wave_size;
+    state.track_scc_definition = e.initial.track_scc_definition;
     state.scalar_presence_has_no_placeholders = false;
-    state.max_vgpr = initial.max_vgpr;
-    state.sreg_input = initial.sreg_input;
-    state.smem_x16_descriptor_loads = initial.smem_x16_descriptor_loads;
-    state.smem_x16_descriptor_analysis_done = initial.smem_x16_descriptor_analysis_done;
-    state.smem_pointer_loads = initial.smem_pointer_loads;
-    state.smem_raw_x2_data_loads = initial.smem_raw_x2_data_loads;
-    state.smem_raw_immediate_wide_data_loads = initial.smem_raw_immediate_wide_data_loads;
-    state.smem_raw_register_wide_data_loads = initial.smem_raw_register_wide_data_loads;
-    state.smem_raw_offset_scalar_source_pcs = initial.smem_raw_offset_scalar_source_pcs;
-    state.smem_raw_owned_wide_data_loads = initial.smem_raw_owned_wide_data_loads;
-    state.smem_raw_nested_wide_data_loads = initial.smem_raw_nested_wide_data_loads;
-    state.smem_owned_nested_wide_chains = initial.smem_owned_nested_wide_chains;
-    state.smem_owned_raw_x2_chains = initial.smem_owned_raw_x2_chains;
-    state.smem_raw_wide_data_loads = initial.smem_raw_wide_data_loads;
-    state.smem_pointer_analysis_done = initial.smem_pointer_analysis_done;
-    state.smem_x2_descriptor_fragment_loads = initial.smem_x2_descriptor_fragment_loads;
+    state.max_vgpr = e.initial.max_vgpr;
+    state.sreg_input = e.initial.sreg_input;
+    state.smem_x16_descriptor_loads = e.initial.smem_x16_descriptor_loads;
+    state.smem_x16_descriptor_analysis_done = e.initial.smem_x16_descriptor_analysis_done;
+    state.smem_pointer_loads = e.initial.smem_pointer_loads;
+    state.smem_raw_x2_data_loads = e.initial.smem_raw_x2_data_loads;
+    state.smem_raw_immediate_wide_data_loads = e.initial.smem_raw_immediate_wide_data_loads;
+    state.smem_raw_register_wide_data_loads = e.initial.smem_raw_register_wide_data_loads;
+    state.smem_raw_offset_scalar_source_pcs = e.initial.smem_raw_offset_scalar_source_pcs;
+    state.smem_raw_owned_wide_data_loads = e.initial.smem_raw_owned_wide_data_loads;
+    state.smem_raw_nested_wide_data_loads = e.initial.smem_raw_nested_wide_data_loads;
+    state.smem_owned_nested_wide_chains = e.initial.smem_owned_nested_wide_chains;
+    state.smem_owned_raw_x2_chains = e.initial.smem_owned_raw_x2_chains;
+    state.smem_raw_wide_data_loads = e.initial.smem_raw_wide_data_loads;
+    state.smem_pointer_analysis_done = e.initial.smem_pointer_analysis_done;
+    state.smem_x2_descriptor_fragment_loads = e.initial.smem_x2_descriptor_fragment_loads;
     state.smem_x2_descriptor_fragment_analysis_done =
-        initial.smem_x2_descriptor_fragment_analysis_done;
-    state.reads_scc = initial.reads_scc;
+        e.initial.smem_x2_descriptor_fragment_analysis_done;
+    state.reads_scc = e.initial.reads_scc;
     state.native_saved_mask_words = uses_native_saved_mask_words(b);
-    state.invalidated_vgpr_lane_slots = initial.invalidated_vgpr_lane_slots;
-    for (const auto& kv : vars.vgprs) {
-        if (dispatch != kTerminalState && !groups.vector_reads[dispatch].contains(kv.first))
+    state.invalidated_vgpr_lane_slots = e.initial.invalidated_vgpr_lane_slots;
+    state.mubuf_pcrel_tables = e.initial.mubuf_pcrel_tables;
+    state.smem_pcrel_tables = e.initial.smem_pcrel_tables;
+    state.mtbuf_pcrel_tables = e.initial.mtbuf_pcrel_tables;
+}
+
+void CaseReload::load_registers() {
+    for (const auto& kv : e.vars.vgprs) {
+        if (dispatch_ != kTerminalState &&
+            !e.plan.groups.vector_reads[dispatch_].contains(kv.first))
             continue;
         state.vreg[kv.first] = b.load_function(b.t_u32, kv.second);
     }
-    for (const auto& kv : vars.sgprs) state.sreg[kv.first] = b.load_function(b.t_u32, kv.second);
-    const std::set<int>* entry_b32 = nullptr;
-    const std::set<int>* entry_b64 = nullptr;
-    const std::set<int>* entry_wave64_b64 = nullptr;
-    const std::set<int>* entry_wave64_scalar_words = nullptr;
-    const std::map<int, uint32_t>* entry_wave64_mask_halves = nullptr;
-    uint32_t entry_block = UINT32_MAX;
-    if (dispatch != kTerminalState)
-        entry_block = groups.blocks[dispatch].front();
-    else if (const auto terminal = blocks.block_for_pc.find(shape.end_pc);
-             terminal != blocks.block_for_pc.end())
-        entry_block = terminal->second;
+    for (const auto& kv : e.vars.sgprs) state.sreg[kv.first] = b.load_function(b.t_u32, kv.second);
+}
+
+void CaseReload::withdraw_entry_m0() {
     // #3133's token, narrowed to the saves that can actually REACH this block entry.
     //
-    // The TERMINAL call (`dispatch == kTerminalState`) deliberately does not narrow. `end_pc` is
+    // The TERMINAL call (`dispatch_ == kTerminalState`) deliberately does not narrow. `end_pc` is
     // inserted into `start_set` by the service plan, so its block lookup always succeeds and a `block_for_pc`
     // fallback here would be dead code -- but the terminal case is not entered only from that
     // block's CFG predecessors: waves reach it through `s_trap` and `proven_exit_target` edges
     // this walk does not model. Use the whole-stream set there, which is #3133's behaviour and
     // covers every one of them.
-    const bool narrow = dispatch != kTerminalState && entry_block != UINT32_MAX &&
-                        plan.entry_m0.reachable[entry_block];
+    const bool narrow =
+        dispatch_ != kTerminalState && block_ != UINT32_MAX && e.plan.entry_m0.reachable[block_];
     const std::set<int>& entry_m0_here =
-        narrow ? plan.entry_m0.in[entry_block] : plan.entry_m0.may_hold;
+        narrow ? e.plan.entry_m0.in[block_] : e.plan.entry_m0.may_hold;
     // The Wave64 MUST scalar-word set is this MAY set's KILL (#4706): a word in it had a value-
     // publishing write after the last save on every path here (a save of a value-less M0 drops
     // the word from it), the same tag the filter below trusts for every reloaded scalar. Kena's
@@ -85,46 +145,38 @@ RegState load_state(DispatchEmission& e, uint32_t dispatch) {
     // refused at pc491 without it.
     const std::set<int>* m0_kill_words = nullptr;
     if (narrow && (b.is_compute || b.is_fragment) && b.wave_size == 64 &&
-        facts.wave64.reachable[entry_block])
-        m0_kill_words = &facts.wave64.in[entry_block].scalar_words;
+        facts.wave64.reachable[block_])
+        m0_kill_words = &facts.wave64.in[block_].scalar_words;
     for (int reg : entry_m0_here) {
         if (m0_kill_words && m0_kill_words->contains(reg)) continue;
         state.sreg.erase(reg);
         state.sreg_entry_m0.insert(reg);
     }
-    if (b.allow_b32_masks) {
-        if (entry_block != UINT32_MAX && facts.wave32_words.reachable[entry_block]) {
-            entry_b32 = &facts.wave32_words.masks[entry_block];
-            entry_b64 = &facts.wave32_words.pairs[entry_block];
-        }
-    }
-    const bool filters_wave64_b64 = (b.is_compute || b.is_fragment) && b.wave_size == 64;
-    if (filters_wave64_b64 && entry_block != UINT32_MAX && facts.wave64.reachable[entry_block]) {
-        entry_wave64_b64 = &facts.wave64.in[entry_block].masks;
-        entry_wave64_scalar_words = &facts.wave64.in[entry_block].scalar_words;
-    }
-    if (entry_block != UINT32_MAX && facts.wave64_mask_half_reachable[entry_block])
-        entry_wave64_mask_halves = &facts.wave64_mask_half_sreg_in[entry_block];
-    for (const auto& kv : vars.masks) {
-        if (b.allow_b32_masks && (!entry_b64 || !entry_b64->contains(kv.first)) &&
-            (!entry_b32 || !entry_b32->contains(kv.first)))
+}
+
+void CaseReload::load_masks() {
+    for (const auto& kv : e.vars.masks) {
+        if (b.allow_b32_masks && (!b32_pairs_ || !b32_pairs_->contains(kv.first)) &&
+            (!b32_masks_ || !b32_masks_->contains(kv.first)))
             continue;
-        if (filters_wave64_b64 && (!entry_wave64_b64 || !entry_wave64_b64->contains(kv.first)) &&
-            !(entry_block != UINT32_MAX &&
-              portable_mask_half_at_entry(b, blocks.starts[entry_block], kv.first)))
+        if (filters_wave64_ && (!wave64_masks_ || !wave64_masks_->contains(kv.first)) &&
+            !(block_ != UINT32_MAX &&
+              portable_mask_half_at_entry(b, e.plan.blocks.starts[block_], kv.first)))
             continue;
         state.sreg_bool[kv.first] = b.load_function(b.t_bool, kv.second);
         state.sreg_bool_narrowed[kv.first] = true;
     }
-    if (entry_block != UINT32_MAX)
-        load_portable_mask_half_types(b, state, blocks.starts[entry_block]);
-    if (entry_wave64_mask_halves)
-        for (const auto& kv : vars.mask_halves)
-            if (const auto half = entry_wave64_mask_halves->find(kv.first);
-                half != entry_wave64_mask_halves->end()) {
+    if (block_ != UINT32_MAX) load_portable_mask_half_types(b, state, e.plan.blocks.starts[block_]);
+    if (mask_halves_)
+        for (const auto& kv : e.vars.mask_halves)
+            if (const auto half = mask_halves_->find(kv.first); half != mask_halves_->end()) {
                 state.sreg_wave64_mask_half[kv.first] = b.load_function(b.t_bool, kv.second);
                 state.sreg_wave64_mask_half_index[kv.first] = half->second;
             }
+}
+
+// A pair whose two halves both arrived is the 64-bit mask again.
+void CaseReload::join_mask_halves() {
     for (const auto& low : state.sreg_wave64_mask_half) {
         const int base = low.first;
         if (base & 1) continue;
@@ -141,131 +193,150 @@ RegState load_state(DispatchEmission& e, uint32_t dispatch) {
             b.bsel(b.ucmp(Op_UGreaterThanEqual, lane, b.uconst(32)), high->second, low.second);
         state.sreg_bool_narrowed[base] = true;
     }
-    // A slot persisted in both domains holds only a placeholder in the one it did not last
-    // receive on every path here. Load just the live one, so emit_alu reloads the domain the
-    // CFG analysis typed (#4600); an untyped slot keeps both views.
-    const SpillSlotDomains* entry_slots =
-        dispatch != kTerminalState && b.is_compute && entry_wave64_b64
-            ? &facts.wave64.in[entry_block].slot_domains
-            : nullptr;
-    auto slot_holds = [&](const std::pair<int, int>& slot, bool mask) {
-        if (!entry_slots) return false;
-        const auto found = entry_slots->find(slot);
-        return found != entry_slots->end() &&
-               (mask ? is_mask_domain(found->second) : found->second == SpillSlotDomain::Data);
-    };
-    // A slot never written on some path reloads the prologue's zero: mark every reloaded slot
-    // (#4706) except one written on EVERY path from a defined word (defined_slots, #4714).
-    const SpilledMaskHalves& halves_in = facts.wave64.in[entry_block % blocks.starts.size()].halves;
-    if (b.wave_size == 32 && (b.is_compute || b.is_fragment))
-        restore_wave32_dispatch_words(facts.wave32_words, entry_block, state);
-    if (entry_wave64_b64) mark_relayed_words(halves_in, state);   // and relayed SGPRs, #4749
-    for (const auto& kv : vars.lane_words)
-        if (!(vars.lane_masks.contains(kv.first) && slot_holds(kv.first, /*mask*/ true))) {
+}
+
+// A slot persisted in both domains holds only a placeholder in the one it did not last
+// receive on every path here. Load just the live one, so emit_alu reloads the domain the
+// CFG analysis typed (#4600); an untyped slot keeps both views.
+bool CaseReload::slot_holds(const std::pair<int, int>& slot, bool mask) const {
+    if (dispatch_ == kTerminalState || !b.is_compute || !wave64_masks_) return false;
+    const SpillSlotDomains& domains = facts.wave64.in[block_].slot_domains;
+    const auto found = domains.find(slot);
+    return found != domains.end() &&
+           (mask ? is_mask_domain(found->second) : found->second == SpillSlotDomain::Data);
+}
+
+// A slot never written on some path reloads the prologue's zero: mark every reloaded slot
+// (#4706) except one written on EVERY path from a defined word (defined_slots, #4714).
+void CaseReload::load_lane_slots() {
+    for (const auto& kv : e.vars.lane_words)
+        if (!(e.vars.lane_masks.contains(kv.first) && slot_holds(kv.first, /*mask*/ true))) {
             state.vgpr_lane_slots[kv.first.first][kv.first.second] =
                 b.load_function(b.t_u32, kv.second);
             const bool wave32_slot =
-                b.wave_size == 32 && entry_block < facts.wave32_words.marks.size() &&
-                facts.wave32_words.reachable[entry_block] &&
-                facts.wave32_words.marks[entry_block].defined_slots.contains(kv.first);
-            if (!(wave32_slot || (entry_wave64_b64 && halves_in.defined_slots.contains(kv.first))))
+                b.wave_size == 32 && block_ < facts.wave32_words.marks.size() &&
+                facts.wave32_words.reachable[block_] &&
+                facts.wave32_words.marks[block_].defined_slots.contains(kv.first);
+            if (!(wave32_slot || (wave64_masks_ && halves_in().defined_slots.contains(kv.first))))
                 state.lane_slot_merge_placeholder.insert(kv.first);
         }
-    for (const auto& kv : vars.lane_masks)
-        if (!(vars.lane_words.contains(kv.first) && slot_holds(kv.first, /*mask*/ false)))
+    for (const auto& kv : e.vars.lane_masks)
+        if (!(e.vars.lane_words.contains(kv.first) && slot_holds(kv.first, /*mask*/ false)))
             state.vgpr_lane_mask_slots[kv.first.first][kv.first.second] =
                 b.load_function(b.t_bool, kv.second);
-    const bool filters_wave64_scalar_scc = (b.is_compute || b.is_fragment) && b.wave_size == 64;
+}
+
+void CaseReload::load_flags() {
     const bool live_scalar_scc =
-        !filters_wave64_scalar_scc ||
-        (entry_block != UINT32_MAX && entry_block < facts.wave64.in.size() &&
-         facts.wave64.in[entry_block].scalar_scc);
-    state.scc = live_scalar_scc ? b.load_function(b.t_bool, vars.scc) : 0;
-    const bool live_vcc = filters_wave64_b64 ? entry_wave64_b64 && entry_wave64_b64->contains(106)
-                                             : (!entry_b32 || entry_b32->contains(106));
-    state.vcc = live_vcc ? b.load_function(b.t_bool, vars.vcc) : 0;
+        !filters_wave64_ || (block_ != UINT32_MAX && block_ < facts.wave64.in.size() &&
+                             facts.wave64.in[block_].scalar_scc);
+    state.scc = live_scalar_scc ? b.load_function(b.t_bool, e.vars.scc) : 0;
+    const bool live_vcc = filters_wave64_ ? wave64_masks_ && wave64_masks_->contains(106)
+                                          : (!b32_masks_ || b32_masks_->contains(106));
+    state.vcc = live_vcc ? b.load_function(b.t_bool, e.vars.vcc) : 0;
     const bool live_exec =
-        !request.packet_masks || initial.exec ||
-        (entry_block != UINT32_MAX &&
-         request.packet_masks->defined_before(blocks.starts[entry_block], kPacketInitialExec));
-    state.exec = live_exec ? b.load_function(b.t_bool, vars.exec) : 0;
-    // `sv` has a Function variable for every statically observed scalar lifetime, including
-    // zero placeholders stored while the same physical pair carries only a Bool-domain mask.
-    // Do not let those placeholders shadow the live mask after a dispatcher reload. A genuinely
-    // dual-domain value (an inline/native-ballot S_MOV or scalar CSELECT-to-VCC) retains exact
-    // scalar-word MUST facts and therefore keeps its scalar loads.
-    if (entry_wave64_b64) {
-        for (int base : *entry_wave64_b64) {
-            for (int word = base; word < base + 2; ++word) {
-                if (entry_wave64_scalar_words && entry_wave64_scalar_words->contains(word))
-                    continue;
-                state.sreg.erase(word);
-                state.sreg_input.erase(word);
-            }
+        !e.request.packet_masks || e.initial.exec ||
+        (block_ != UINT32_MAX &&
+         e.request.packet_masks->defined_before(e.plan.blocks.starts[block_], kPacketInitialExec));
+    state.exec = live_exec ? b.load_function(b.t_bool, e.vars.exec) : 0;
+}
+
+// `sv` has a Function variable for every statically observed scalar lifetime, including
+// zero placeholders stored while the same physical pair carries only a Bool-domain mask.
+// Do not let those placeholders shadow the live mask after a dispatcher reload. A genuinely
+// dual-domain value (an inline/native-ballot S_MOV or scalar CSELECT-to-VCC) retains exact
+// scalar-word MUST facts and therefore keeps its scalar loads.
+void CaseReload::withdraw_mask_placeholders() {
+    for (int base : *wave64_masks_) {
+        for (int word = base; word < base + 2; ++word) {
+            if (scalar_words_->contains(word)) continue;
+            state.sreg.erase(word);
+            state.sreg_input.erase(word);
         }
     }
-    // Every referenced scalar has a Function variable, initialized to zero even when the
-    // architectural word has no value on this path. The Wave64 MUST analysis is its separate
-    // validity tag: remove all absent ordinary/special scalar words before emitting a case so
-    // an uninitialized M0/SGPR cannot become a valid zero merely by crossing the dispatcher.
-    if (entry_wave64_scalar_words) {
-        for (int root : b.native_logical_word_roots)
-            for (int word : {root, root + 1})
-                if (!entry_wave64_scalar_words->contains(word))
-                    state.unavailable_saved_mask_words.insert(word);
-        if (entry_block != UINT32_MAX)
-            load_missing_saved_mask_words(state, facts.wave64.in[entry_block].ambiguous,
-                                          *entry_wave64_scalar_words);
-        for (auto it = state.sreg.begin(); it != state.sreg.end();) {
-            if (it->first <= 124 && !entry_wave64_scalar_words->contains(it->first))
-                it = state.sreg.erase(it);
-            else
-                ++it;
-        }
-        for (auto it = state.sreg_input.begin(); it != state.sreg_input.end();) {
-            if (it->first <= 124 && !entry_wave64_scalar_words->contains(it->first))
-                it = state.sreg_input.erase(it);
-            else
-                ++it;
-        }
-        if (dispatch == kTerminalState)
-            for (int word : *entry_wave64_scalar_words)
-                if (state.sreg.contains(word) && !sreg_word_may_be_fabricated(state, word))
-                    state.terminal_wave64_scalar_words.insert(word);
-    } else if (filters_wave64_b64) {
-        // An entry block the MUST walk never reached (only edges it does not model lead there:
-        // s_trap, proven_exit_target) gets no filtering above, so no reloaded word is proven.
-        // Mark them all, and SCC, so the fragment projection refuses in such a case (#4725).
-        for (const auto* words : {&state.sreg, &state.sreg_input})
-            for (const auto& kv : *words)
-                if (kv.first <= 124) state.sreg_merge_placeholder.insert(kv.first);
-        state.scc_merge_placeholder = true;
-    }
-    if (entry_b32) {
-        for (int reg : *entry_b32) {
-            state.sreg.erase(reg);
-            state.sreg_input.erase(reg);
-            state.sreg_bool_b32.insert(reg);
-            if (reg == 106) {
-                state.sreg_bool[106] = state.vcc;
-                state.sreg_bool_narrowed[106] = true;
-            }
+}
+
+// Every referenced scalar has a Function variable, initialized to zero even when the
+// architectural word has no value on this path. The Wave64 MUST analysis is its separate
+// validity tag: remove all absent ordinary/special scalar words before emitting a case so
+// an uninitialized M0/SGPR cannot become a valid zero merely by crossing the dispatcher.
+void CaseReload::withdraw_absent_scalars() {
+    for (int root : b.native_logical_word_roots)
+        for (int word : {root, root + 1})
+            if (!scalar_words_->contains(word)) state.unavailable_saved_mask_words.insert(word);
+    if (block_ != UINT32_MAX)
+        load_missing_saved_mask_words(state, facts.wave64.in[block_].ambiguous, *scalar_words_);
+    const auto absent = [&](const auto& word) {
+        return word.first <= 124 && !scalar_words_->contains(word.first);
+    };
+    std::erase_if(state.sreg, absent);
+    std::erase_if(state.sreg_input, absent);
+    if (dispatch_ == kTerminalState)
+        for (int word : *scalar_words_)
+            if (state.sreg.contains(word) && !sreg_word_may_be_fabricated(state, word))
+                state.terminal_wave64_scalar_words.insert(word);
+}
+
+// An entry block the MUST walk never reached (only edges it does not model lead there:
+// s_trap, proven_exit_target) gets no filtering above, so no reloaded word is proven.
+// Mark them all, and SCC, so the fragment projection refuses in such a case (#4725).
+void CaseReload::mark_all_scalars_unproven() {
+    for (const auto* words : {&state.sreg, &state.sreg_input})
+        for (const auto& kv : *words)
+            if (kv.first <= 124) state.sreg_merge_placeholder.insert(kv.first);
+    state.scc_merge_placeholder = true;
+}
+
+void CaseReload::enter_wave32_masks() {
+    for (int reg : *b32_masks_) {
+        state.sreg.erase(reg);
+        state.sreg_input.erase(reg);
+        state.sreg_bool_b32.insert(reg);
+        if (reg == 106) {
+            state.sreg_bool[106] = state.vcc;
+            state.sreg_bool_narrowed[106] = true;
         }
     }
+}
+
+void CaseReload::restore_active_vectors() {
+    if (facts.wave64.track_active_vectors && dispatch_ != kTerminalState && wave64_masks_)
+        restore_active_vector_words(halves_in().active_vectors.current, state);
+    if (facts.wave32_words.tracks_active_data && dispatch_ != kTerminalState && in_wave32_words())
+        restore_active_vector_words(facts.wave32_words.active_data[block_].current, state);
+}
+
+RegState CaseReload::run() {
+    copy_region_analyses();
+    load_registers();
+    withdraw_entry_m0();
+    load_masks();
+    join_mask_halves();
+    if (b.wave_size == 32 && (b.is_compute || b.is_fragment))
+        restore_wave32_dispatch_words(facts.wave32_words, block_, state);
+    if (wave64_masks_) mark_relayed_words(halves_in(), state);   // and relayed SGPRs, #4749
+    load_lane_slots();
+    load_flags();
+    if (scalar_words_) {
+        withdraw_mask_placeholders();
+        withdraw_absent_scalars();
+    } else if (filters_wave64_) {
+        mark_all_scalars_unproven();
+    }
+    if (b32_masks_) enter_wave32_masks();
     state.exec_narrowed = true;   // state-machine joins may carry a narrowed EXEC edge
-    if (facts.wave64.track_active_vectors && dispatch != kTerminalState && entry_wave64_b64)
-        restore_active_vector_words(halves_in.active_vectors.current, state);
-    if (facts.wave32_words.tracks_active_data && dispatch != kTerminalState &&
-        entry_block < facts.wave32_words.reachable.size() &&
-        facts.wave32_words.reachable[entry_block])
-        restore_active_vector_words(facts.wave32_words.active_data[entry_block].current, state);
-    state.mubuf_pcrel_tables = initial.mubuf_pcrel_tables;
-    state.smem_pcrel_tables = initial.smem_pcrel_tables;
-    state.mtbuf_pcrel_tables = initial.mtbuf_pcrel_tables;
+    restore_active_vectors();
     if (b.ngg_workgroup_shell)
-        restore_ngg_row_source_state(b, state, ngg_ordinary_row_sources, blocks.starts,
-                                     groups.blocks, dispatch, shape.end_pc, ngg_terminal_full_exec);
-    return state;
+        restore_ngg_row_source_state(b, state, b.ngg_ordinary_row_sources, e.plan.blocks.starts,
+                                     e.plan.groups.blocks, dispatch_, e.plan.shape.end_pc,
+                                     b.ngg_full_exec_pcs.contains(e.plan.shape.end_pc));
+    return std::move(state);
+}
+
+}   // namespace
+
+RegState load_state(DispatchEmission& e, uint32_t dispatch) {
+    return CaseReload(e, dispatch).run();
 }
 
 void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch) {

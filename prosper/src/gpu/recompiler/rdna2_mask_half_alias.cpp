@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_mask_half_alias.hpp"
 
 #include "gpu/recompiler/rdna2_barrier_mask_halves.hpp"
+#include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <cstdint>

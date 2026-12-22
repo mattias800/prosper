@@ -8,7 +8,6 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <optional>
 
 namespace prosper::gpu::dispatcher::shadow {
 

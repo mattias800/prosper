@@ -3,6 +3,7 @@
 
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
 

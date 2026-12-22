@@ -7,6 +7,8 @@
 #include "gpu/recompiler/rdna2_mask_half_alias.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <vector>
+
 namespace prosper::gpu::dispatcher {
 namespace {
 
