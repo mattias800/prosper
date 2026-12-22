@@ -91,7 +91,7 @@ renderer could hand compute only one integer format, `R32_UINT`. All integer for
 | 420 s on `reach-performance-story.pad`, Linux/RADV, `prosper-app` | main `d3b249eb8` | after |
 | --- | --- | --- |
 | Dispatches skipped: no readable render target | 3,402 | 0 |
-| Dispatches skipped: refused shader (`cs_4042f49a00`) | 1,701 | 1,677 |
+| Dispatches skipped: refused shader (`cs_4042f49a00`) | 1,701 | 1,675 |
 | Guest flips per second, whole run | 13.8 | 13.7 |
 
 One run each. `cs_4042f49a00` remains: its `image_load_mip` reads level zero of an image whose descriptor

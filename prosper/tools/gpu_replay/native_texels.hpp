@@ -103,7 +103,7 @@ inline std::string native_texel_line(prosper::gpu::LiveTargetPixelFormat format,
             case F::Rgba32Sint: {
                 const uint32_t width = layout.bytes / layout.components;
                 uint32_t u = 0;
-                std::memcpy(&u, p + c * width, width);
+                std::memcpy(&u, p + size_t{c} * width, width);
                 std::snprintf(piece, sizeof piece, "%0*x", static_cast<int>(width * 2), u);
                 raw += (c ? "," : "");
                 raw += piece;

@@ -64,7 +64,8 @@ inline void write_integer_rgba8(const prosper::gpu::GpuCaptureRttSeed& seed,
         out[3] = 255;
         for (uint32_t channel = 0; channel < format.components; ++channel) {
             uint32_t value = 0;
-            std::memcpy(&value, seed.rgba.data() + texel * format.bytes + channel * width, width);
+            std::memcpy(&value, seed.rgba.data() + texel * format.bytes + size_t{channel} * width,
+                        width);
             const bool negative =
                 prosper::gpu::color_target_is_sint(format) && (value >> (width * 8 - 1)) != 0;
             out[channel] = negative ? 0 : static_cast<uint8_t>(std::min(value, 255u));

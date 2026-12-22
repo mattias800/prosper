@@ -184,9 +184,10 @@ TEST(IntegerLiveTargets, APackedTenBitViewReadsAWordAndNothingElse) {
                                                           LiveTargetPixelFormat::Rgba16Uint));
     std::vector<float> output;
     ASSERT_TRUE(sampled(LiveTargetPixelFormat::Rg16Uint, words, output));
-    EXPECT_NEAR(output[200 * 4], 800.0f / 1023.0f, 1e-5f);
-    EXPECT_NEAR(output[200 * 4 + 1], 823.0f / 1023.0f, 1e-5f);
-    EXPECT_EQ(output[200 * 4 + 3], 1.0f);
+    // Texel 200, four channels each.
+    EXPECT_NEAR(output[800], 800.0f / 1023.0f, 1e-5f);
+    EXPECT_NEAR(output[801], 823.0f / 1023.0f, 1e-5f);
+    EXPECT_EQ(output[803], 1.0f);
     // Fewer or more bytes per texel hold no such word. The narrow one used to be read past its end.
     EXPECT_FALSE(sampled(LiveTargetPixelFormat::R8Uint, pattern(texels, 1), output));
     EXPECT_FALSE(sampled(LiveTargetPixelFormat::Rg32Uint, pattern(texels * 8, 1), output));
