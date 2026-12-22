@@ -20,7 +20,7 @@ struct Instruction {
 
 // Explicit, total core operations only. In particular, integer divide/variable shifts,
 // float-to-integer conversion, arbitrary GLSL operations, derivatives and collectives do not
-// inherit a proof from uniform inputs. The same domain bounds the dead-SSA graph.
+// inherit a proof from uniform inputs. The dead-SSA graph has the same domain plus OpPhi.
 std::vector<uint32_t> pure_operands(const std::vector<uint32_t>& words,
                                   const Instruction& in, bool preserve_f32) {
     const auto at = in.at;

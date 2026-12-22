@@ -119,7 +119,7 @@ enum class TransportedCompare { Exact, UndecoratedWord, BothDynamic, RawBits };
 
 // Any(relation(float(word), float(constant))) over the same immutable word buffer. The module has
 // SignedZeroInfNanPreserve and exact (FPFastMathMode None) Int32->Float32 transports, but no
-// DenormPreserve: the device may flush a subnormal word. Buffer words 0 and 1 select value 0 or 1.
+// DenormPreserve: the device may flush a subnormal word. The vote selects value 0 or 1.
 inline std::vector<uint32_t> transported_compare(uint32_t relation, uint32_t constant,
         TransportedCompare shape = TransportedCompare::Exact, bool constant_first = false) {
     auto words = storage_predicate();
