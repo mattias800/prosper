@@ -24,6 +24,31 @@ int main(int argc, char** argv) {
     blob[16] = 42;
     assert(file.save(blob));
     assert(file.load() == blob);
+    // Reading the driver's data. `source` is what the driver holds, `reported` the count it returns.
+    {
+        const auto read = [&](const std::vector<uint8_t>& source, size_t reported) {
+            return file.read_driver_data([&](size_t* bytes, void* data) {
+                *bytes = data ? reported : source.size();
+                if (data) std::memcpy(data, source.data(), source.size());
+                return VK_SUCCESS;
+            });
+        };
+        const std::vector<uint8_t> header(blob.begin(), blob.begin() + 32);
+        assert(read(blob, 64) == blob);
+        assert(read(header, 32) == header);
+        // Mesa 26.2.4 lavapipe: a complete header, reported as 20 bytes.
+        assert(read(header, 20) == header);
+        assert(file.save(read(header, 20)));
+        assert(file.save(blob));
+        // A short count over a body, and a header for another device, are not repaired.
+        assert(!file.save(read(blob, 20)));
+        auto foreign = header;
+        foreign[31] ^= 1;
+        assert(!file.save(read(foreign, 20)));
+        assert(read(header, 33).empty());
+        assert(read({}, 0).empty());
+        assert(file.load() == blob);
+    }
     auto other = file;
     other.device.driverVersion++;
     assert(other.load().empty());
