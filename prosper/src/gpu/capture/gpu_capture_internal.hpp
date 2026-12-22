@@ -13,6 +13,7 @@
 #include "host/memory/guest_memory_copy.hpp"   // read_capture_guest_memory (#3734)
 #include "gpu/capture/rtt_dcc_metadata.hpp"
 #include "gpu/capture/gpu_capture.hpp"
+#include "gpu/capture/color_target_formats.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 
 #include <cstdint>
@@ -603,22 +604,13 @@ inline bool validate_rtt_seed(const GpuCaptureRttSeed& seed, std::string& error)
     if (!seed.guest_addr || !seed.width || !seed.height) {
         error = "RTT seed has an invalid address or extent"; return false;
     }
-    uint32_t bytes_per_pixel = 0;
-    switch (seed.format) {
-        case GpuCaptureColorFormat::Rgba8Unorm: bytes_per_pixel = 4; break;
-        case GpuCaptureColorFormat::Rgba16Float: bytes_per_pixel = 8; break;
-        case GpuCaptureColorFormat::R11G11B10Float: bytes_per_pixel = 4; break;
-        case GpuCaptureColorFormat::R8Unorm: bytes_per_pixel = 1; break;
-        case GpuCaptureColorFormat::R32Uint: bytes_per_pixel = 4; break;
-        case GpuCaptureColorFormat::R32Float: bytes_per_pixel = 4; break;
-        case GpuCaptureColorFormat::Rg8Unorm: bytes_per_pixel = 2; break;
-        case GpuCaptureColorFormat::Rgba32Float: bytes_per_pixel = 16; break;
-        case GpuCaptureColorFormat::Rg16Float: bytes_per_pixel = 4; break;
-        case GpuCaptureColorFormat::R16Float: bytes_per_pixel = 2; break;
-        default: error = "RTT seed has an unsupported color format"; return false;
+    const ColorTargetFormat* format = color_target_format(seed.format);
+    if (!format) {
+        error = "RTT seed has an unsupported color format";
+        return false;
     }
     const uint64_t pixels = checked_mul(seed.width, seed.height);
-    const uint64_t bytes = checked_mul(pixels, bytes_per_pixel);
+    const uint64_t bytes = checked_mul(pixels, format->bytes);
     if (bytes > max_blob_bytes() || bytes != seed.rgba.size()) {
         error = "RTT seed byte count does not match its color format and extent"; return false;
     }

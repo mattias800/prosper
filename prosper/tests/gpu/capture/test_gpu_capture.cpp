@@ -1,3 +1,4 @@
+#include "gpu/capture/color_target_formats.hpp"
 #include "gpu/capture/gpu_capture.hpp"
 #include "hle/fs/save_paths.hpp"
 #include "gpu/capture/gpu_capture_bundle.hpp"
@@ -2435,6 +2436,20 @@ int main(int argc, char** argv) {
           fp32_loaded.rtt_seeds[0].format == GpuCaptureColorFormat::Rgba32Float &&
           fp32_loaded.rtt_seeds[0].rgba == fp32_capture.rtt_seeds[0].rgba,
           "native RGBA32F RTT seed format and bytes round-trip");
+    // Every handed-over format, the integer ones of #4713 included.
+    for (const ColorTargetFormat& row : kColorTargetFormats) {
+        GpuCaptureFile capture = captured, loaded;
+        capture.rtt_seeds[0].format = row.captured;
+        capture.rtt_seeds[0].rgba.assign(size_t{2} * 2 * row.bytes, 0x5b);
+        std::vector<uint8_t> bytes;
+        CHECK(serialize_gpu_capture(capture, bytes, error) &&
+                  deserialize_gpu_capture(bytes, loaded, error) && loaded.rtt_seeds.size() == 1 &&
+                  loaded.rtt_seeds[0].format == row.captured &&
+                  loaded.rtt_seeds[0].rgba == capture.rtt_seeds[0].rgba,
+              row.name);
+        capture.rtt_seeds[0].rgba.pop_back();
+        CHECK(!serialize_gpu_capture(capture, bytes, error), row.name);
+    }
     GpuCaptureFile scalar_seed_capture = captured;
     scalar_seed_capture.rtt_seeds[0].format = GpuCaptureColorFormat::R8Unorm;
     scalar_seed_capture.rtt_seeds[0].rgba.assign(2 * 2, 0x7f);

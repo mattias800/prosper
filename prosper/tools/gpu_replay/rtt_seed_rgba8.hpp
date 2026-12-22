@@ -19,6 +19,7 @@
 //     as Rgba16Float always did.
 #pragma once
 
+#include "../../src/gpu/capture/color_target_formats.hpp"
 #include "../../src/gpu/capture/gpu_capture.hpp"
 #include "../../src/gpu/resources/shader_resources.hpp"
 
@@ -32,39 +33,14 @@ namespace prosper::gpu::replay_tool {
 
 // Bytes per texel in a seed's `rgba` payload for each capture format. 0 = not a known member.
 inline uint32_t rtt_seed_texel_bytes(prosper::gpu::GpuCaptureColorFormat format) {
-    using F = prosper::gpu::GpuCaptureColorFormat;
-    switch (format) {
-        case F::Rgba8Unorm:     return 4;
-        case F::Rgba16Float:    return 8;
-        case F::R11G11B10Float: return 4;
-        case F::R8Unorm:        return 1;
-        case F::R32Uint:        return 4;
-        case F::R32Float:       return 4;
-        case F::Rg8Unorm:       return 2;
-        case F::Rgba32Float:    return 16;
-        case F::Rg16Float:      return 4;
-        case F::R16Float:       return 2;
-    }
-    return 0;
+    const auto* row = prosper::gpu::color_target_format(format);
+    return row ? row->bytes : 0;
 }
 
-// A short name for log lines. Also exhaustive: the old inline ternary chain named five formats
-// and printed "rgba8" for every other one, which mislabels the target being dumped.
+// A short name for log lines.
 inline const char* rtt_seed_format_name(prosper::gpu::GpuCaptureColorFormat format) {
-    using F = prosper::gpu::GpuCaptureColorFormat;
-    switch (format) {
-        case F::Rgba8Unorm:     return "rgba8";
-        case F::Rgba16Float:    return "rgba16f";
-        case F::R11G11B10Float: return "r11g11b10f";
-        case F::R8Unorm:        return "r8";
-        case F::R32Uint:        return "r32ui";
-        case F::R32Float:       return "r32f";
-        case F::Rg8Unorm:       return "rg8";
-        case F::Rgba32Float:    return "rgba32f";
-        case F::Rg16Float:      return "rg16f";
-        case F::R16Float:       return "r16f";
-    }
-    return "unknown";
+    const auto* row = prosper::gpu::color_target_format(format);
+    return row ? row->name : "unknown";
 }
 
 // 0..1 float -> 0..255. EVERY non-finite value (NaN and both infinities) maps to 0, as do values
@@ -75,6 +51,27 @@ inline uint8_t rtt_unit_to_byte(float value) {
     return !std::isfinite(value) || value <= 0.0f ? 0
          : value >= 1.0f ? 255
          : static_cast<uint8_t>(value * 255.0f + 0.5f);
+}
+
+// Integer texels as clamped channel values: one channel is grey, a missing blue is 0, a missing
+// alpha is 255.
+inline void write_integer_rgba8(const prosper::gpu::GpuCaptureRttSeed& seed,
+                                const prosper::gpu::ColorTargetFormat& format,
+                                std::vector<uint8_t>& rgba) {
+    const uint32_t width = format.bytes / format.components;
+    for (size_t texel = 0; texel * 4 < rgba.size(); ++texel) {
+        uint8_t* out = &rgba[texel * 4];
+        out[3] = 255;
+        for (uint32_t channel = 0; channel < format.components; ++channel) {
+            uint32_t value = 0;
+            std::memcpy(&value, seed.rgba.data() + texel * format.bytes + size_t{channel} * width,
+                        width);
+            const bool negative =
+                prosper::gpu::color_target_is_sint(format) && (value >> (width * 8 - 1)) != 0;
+            out[channel] = negative ? 0 : static_cast<uint8_t>(std::min(value, 255u));
+        }
+        if (format.components == 1) out[1] = out[2] = out[0];
+    }
 }
 
 // The seed's texels as tightly packed RGBA8, or an empty vector when the payload size does not
@@ -121,12 +118,27 @@ inline std::vector<uint8_t> rtt_seed_to_rgba8(const prosper::gpu::GpuCaptureRttS
         case F::R8Unorm:
             for (size_t texel = 0; texel < texels; ++texel) gray(texel, src[texel]);
             return rgba;
+        // Integers have no 0..1 range. Each channel is clamped to 0..255, so a small id or a mask
+        // stays readable and a negative value is black.
         case F::R32Uint:
-            for (size_t texel = 0; texel < texels; ++texel) {
-                uint32_t value = 0;
-                std::memcpy(&value, src + texel * 4, sizeof(value));
-                gray(texel, static_cast<uint8_t>(std::min(value, 255u)));
-            }
+        case F::R8Uint:
+        case F::Rg8Uint:
+        case F::Rgba8Uint:
+        case F::R16Uint:
+        case F::Rg16Uint:
+        case F::Rgba16Uint:
+        case F::Rg32Uint:
+        case F::Rgba32Uint:
+        case F::R8Sint:
+        case F::Rg8Sint:
+        case F::Rgba8Sint:
+        case F::R16Sint:
+        case F::Rg16Sint:
+        case F::Rgba16Sint:
+        case F::R32Sint:
+        case F::Rg32Sint:
+        case F::Rgba32Sint:
+            write_integer_rgba8(seed, *prosper::gpu::color_target_format(seed.format), rgba);
             return rgba;
         case F::Rgba16Float:
             for (size_t texel = 0; texel < texels; ++texel)

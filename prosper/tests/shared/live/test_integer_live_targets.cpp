@@ -1,0 +1,211 @@
+// #4713: compute reads an integer render target as the renderer holds it. Before, every integer
+// format but R32_UINT had no snapshot, and the dispatch was skipped.
+#include "fixtures/backend_color_formats.h"
+#include "fixtures/compute_row_copy.hpp"
+#include "gpu/capture/color_target_formats.hpp"
+#include "shared/live/live_target_format.hpp"
+#include <gtest/gtest.h>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace {
+using namespace prosper::gpu;
+namespace fe = prosper::frontend;
+using namespace prosper::test::row_copy;
+
+struct Hooks {
+    Hooks() = default;
+    Hooks(const Hooks&) = delete;
+    Hooks& operator=(const Hooks&) = delete;
+    ~Hooks() {
+        set_live_target_image_destination_borrower({}, {});
+        set_live_target_reader({});
+        set_live_target_query({});
+    }
+};
+
+// The renderer owns `guest` and holds `pixels` there in `format`.
+void own(const std::vector<uint8_t>& guest, LiveTargetPixelFormat format,
+         const std::vector<uint8_t>& pixels) {
+    const uint64_t address = reinterpret_cast<uint64_t>(guest.data());
+    set_live_target_query([address](uint64_t addr) { return addr == address; });
+    set_live_target_reader(
+        [address, format, held = std::make_shared<const std::vector<uint8_t>>(pixels)](
+            uint64_t addr, LiveTargetSnapshot& snapshot) {
+            if (addr != address) return false;
+            snapshot.width = kWidth;
+            snapshot.height = kHeight;
+            snapshot.format = format;
+            snapshot.pixels = held;
+            return true;
+        });
+}
+}   // namespace
+
+TEST(IntegerLiveTargets, EveryIntegerAttachmentTheRendererKeepsHasAMapping) {
+    uint32_t integers = 0;
+    for (int raw = VK_FORMAT_R4G4_UNORM_PACK8; raw <= VK_FORMAT_R32G32B32A32_SFLOAT; ++raw) {
+        const auto format = static_cast<VkFormat>(raw);
+        if (prosper::test::backend_integer_color_format(format) != format) continue;
+        if (format == VK_FORMAT_A2B10G10R10_UINT_PACK32) continue;   // no guest view reads it
+        ++integers;
+        LiveTargetPixelFormat live{};
+        ASSERT_TRUE(fe::live_target_pixel_format_from_vk(format, live)) << "VkFormat " << raw;
+        const ColorTargetFormat* row = color_target_format(live);
+        ASSERT_NE(row, nullptr);
+        EXPECT_TRUE(color_target_is_integer(*row)) << row->name;
+        EXPECT_EQ(row->bytes, prosper::test::backend_color_bytes_per_pixel(format)) << row->name;
+        EXPECT_EQ(row->bytes, data_format_bytes(row->view) * row->components) << row->name;
+        EXPECT_EQ(fe::live_target_source_layout(live), fe::LiveTargetSourceLayout::Integer);
+    }
+    EXPECT_EQ(integers, 18u);
+}
+
+TEST(IntegerLiveTargets, ABgraIntegerTargetIsRefused) {
+    LiveTargetPixelFormat format{};
+    EXPECT_FALSE(
+        fe::live_target_readable_format(VK_FORMAT_B8G8R8A8_UINT, VK_FORMAT_R8G8B8A8_UINT, format));
+    EXPECT_FALSE(
+        fe::live_target_readable_format(VK_FORMAT_B8G8R8A8_SINT, VK_FORMAT_R8G8B8A8_SINT, format));
+    EXPECT_TRUE(
+        fe::live_target_readable_format(VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_UINT, format));
+    EXPECT_EQ(format, LiveTargetPixelFormat::Rgba8Uint);
+    // The UNORM form is swapped for compute instead (#4291).
+    EXPECT_TRUE(fe::live_target_readable_format(VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
+                                                format));
+}
+
+TEST(IntegerLiveTargets, AViewOfTheSameSizeReadsTheTexelsAndOthersDoNot) {
+    const auto matches = [](LiveTargetPixelFormat f, DataFormat view, uint32_t components) {
+        return fe::live_target_format_matches_declaration(f, view, components);
+    };
+    EXPECT_TRUE(matches(LiveTargetPixelFormat::Rg32Uint, DataFormat::Uint32, 2));
+    EXPECT_TRUE(matches(LiveTargetPixelFormat::Rgba16Uint, DataFormat::Uint32, 2));
+    EXPECT_TRUE(matches(LiveTargetPixelFormat::R16Sint, DataFormat::Uint16, 1));
+    EXPECT_FALSE(matches(LiveTargetPixelFormat::Rg32Uint, DataFormat::Uint32, 1));
+    EXPECT_FALSE(matches(LiveTargetPixelFormat::R32Uint, DataFormat::Float10_11_11, 3));
+    EXPECT_FALSE(matches(LiveTargetPixelFormat::Rgba16Float, DataFormat::Uint32, 2));
+
+    EXPECT_TRUE(fe::direct_sampled_rtt_compatible(DataFormat::Uint32, 2,
+                                                  LiveTargetPixelFormat::Rg32Uint, false));
+    // Bound in place the image has its own type, so another view of the same bytes is no match.
+    EXPECT_FALSE(fe::direct_sampled_rtt_compatible(DataFormat::Uint32, 2,
+                                                   LiveTargetPixelFormat::Rgba16Uint, false));
+    EXPECT_FALSE(fe::direct_sampled_rtt_compatible(DataFormat::Sint32, 2,
+                                                   LiveTargetPixelFormat::Rg32Sint, false));
+}
+
+TEST(IntegerLiveTargets, ComputeSamplesTheRenderersTexels) {
+    const Hooks hooks;
+    for (const ColorTargetFormat& row : kColorTargetFormats) {
+        if (!color_target_is_integer(row)) continue;
+        // A signed target is read through the unsigned view of the same size.
+        const DataFormat view = row.view == DataFormat::Sint8    ? DataFormat::Uint8
+                                : row.view == DataFormat::Sint16 ? DataFormat::Uint16
+                                : row.view == DataFormat::Sint32 ? DataFormat::Uint32
+                                                                 : row.view;
+        const size_t bytes = size_t{kWidth} * kHeight * row.bytes;
+        std::vector<uint8_t> stale(bytes, 0), output(bytes, 0xee);
+        const auto held = pattern(bytes, row.bytes);
+        own(stale, row.live, held);
+        ASSERT_TRUE(copy_row_zero(image(4, view, row.components, stale),
+                                  image(5, view, row.components, output)))
+            << row.name;
+        const size_t line = bytes / kHeight;
+        EXPECT_TRUE(std::equal(held.begin(), held.begin() + line, output.begin())) << row.name;
+        EXPECT_EQ(std::vector<uint8_t>(output.begin() + line, output.end()),
+                  std::vector<uint8_t>(line, 0xee))
+            << row.name;
+    }
+}
+
+TEST(IntegerLiveTargets, APartialWriteKeepsTheRenderersOtherTexels) {
+    const Hooks hooks;
+    // GTA V: a 640x360 two-channel 32-bit storage image over an integer render target.
+    for (const LiveTargetPixelFormat format :
+         {LiveTargetPixelFormat::Rg32Uint, LiveTargetPixelFormat::Rgba16Uint}) {
+        const size_t bytes = size_t{kWidth} * kHeight * 8, line = bytes / kHeight;
+        std::vector<uint8_t> source = pattern(bytes, 5), target(bytes, 0);
+        const auto held = pattern(bytes, 91);
+        own(target, format, held);
+        ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Uint32, 2, source),
+                                  image(5, DataFormat::Uint32, 2, target)));
+        EXPECT_TRUE(std::equal(source.begin(), source.begin() + line, target.begin()));
+        EXPECT_TRUE(std::equal(held.begin() + line, held.end(), target.begin() + line))
+            << "the row the shader did not write comes from the renderer, not from guest memory";
+    }
+}
+
+TEST(IntegerLiveTargets, AnIntegerTargetIsNeverMirroredIntoAnImageOfTheViewsFormat) {
+    const Hooks hooks;
+    // The same RGBA8 UNORM storage view over a UNORM target and over an integer one.
+    for (const LiveTargetPixelFormat format :
+         {LiveTargetPixelFormat::Rgba8Unorm, LiveTargetPixelFormat::Rgba8Uint}) {
+        const size_t bytes = size_t{kWidth} * kHeight * 4;
+        std::vector<uint8_t> source = pattern(bytes, 5), target(bytes, 0);
+        own(target, format, pattern(bytes, 91));
+        uint32_t asked = 0;
+        set_live_target_image_destination_borrower(
+            [&asked](uint64_t, const LiveTargetImageDestinationRequest&, LiveTargetImageImport&) {
+                ++asked;
+                return false;
+            },
+            {});
+        ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Unorm8, 4, source),
+                                  image(5, DataFormat::Unorm8, 4, target)));
+        EXPECT_EQ(asked, format == LiveTargetPixelFormat::Rgba8Unorm ? 1u : 0u);
+    }
+}
+
+TEST(IntegerLiveTargets, APackedTenBitViewReadsAWordAndNothingElse) {
+    const Hooks hooks;
+    const size_t texels = size_t{kWidth} * kHeight;
+    const auto sampled = [&](LiveTargetPixelFormat format, const std::vector<uint8_t>& held,
+                             std::vector<float>& output) {
+        std::vector<uint8_t> stale(texels * 4, 0), bytes(texels * 16, 0);
+        own(stale, format, held);
+        const bool ran = copy_row_zero(image(4, DataFormat::Unorm2_10_10_10, 4, stale),
+                                       image(5, DataFormat::Float32, 4, bytes));
+        output.resize(texels * 4);
+        std::memcpy(output.data(), bytes.data(), bytes.size());
+        return ran;
+    };
+    std::vector<uint8_t> words(texels * 4);
+    for (uint32_t i = 0; i < texels; ++i) {
+        const uint32_t word = (i * 4) | ((1023 - i) << 10) | (512u << 20) | (3u << 30);
+        std::memcpy(words.data() + i * size_t{4}, &word, 4);
+    }
+    EXPECT_TRUE(fe::sampled_rtt_snapshot_byte_compatible(DataFormat::Unorm2_10_10_10, 4,
+                                                         LiveTargetPixelFormat::Rgba8Sint));
+    EXPECT_FALSE(fe::sampled_rtt_snapshot_byte_compatible(DataFormat::Unorm2_10_10_10, 4,
+                                                          LiveTargetPixelFormat::Rgba16Uint));
+    std::vector<float> output;
+    ASSERT_TRUE(sampled(LiveTargetPixelFormat::Rg16Uint, words, output));
+    // Texel 200, four channels each.
+    EXPECT_NEAR(output[800], 800.0f / 1023.0f, 1e-5f);
+    EXPECT_NEAR(output[801], 823.0f / 1023.0f, 1e-5f);
+    EXPECT_EQ(output[803], 1.0f);
+    // Fewer or more bytes per texel hold no such word. The narrow one used to be read past its end.
+    EXPECT_FALSE(sampled(LiveTargetPixelFormat::R8Uint, pattern(texels, 1), output));
+    EXPECT_FALSE(sampled(LiveTargetPixelFormat::Rg32Uint, pattern(texels * 8, 1), output));
+    EXPECT_FALSE(sampled(LiveTargetPixelFormat::R16Float, pattern(texels * 2, 1), output));
+}
+
+TEST(IntegerLiveTargets, OnlyFourChannelTexelsArePackedAsR11G11B10) {
+    for (const ColorTargetFormat& row : kColorTargetFormats) {
+        LiveTargetSnapshot snapshot;
+        snapshot.width = 4;
+        snapshot.height = 1;
+        snapshot.format = row.live;
+        snapshot.pixels = std::make_shared<const std::vector<uint8_t>>(size_t{4} * row.bytes);
+        std::vector<uint8_t> packed(16);
+        const bool converts = row.live == LiveTargetPixelFormat::Rgba8Unorm ||
+                              row.live == LiveTargetPixelFormat::Rgba16Float ||
+                              row.live == LiveTargetPixelFormat::R11G11B10Float;
+        EXPECT_EQ(fe::pack_live_target_r11g11b10(snapshot, packed.data(), packed.size()), converts)
+            << row.name;
+    }
+}

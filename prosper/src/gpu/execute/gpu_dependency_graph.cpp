@@ -1,4 +1,5 @@
 #include "gpu/execute/gpu_dependency_graph.hpp"
+#include "gpu/capture/color_target_formats.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
 #include "gpu/state/vk_translate.hpp"
@@ -208,29 +209,8 @@ bool gpu_dependency_rtt_seed_matches(const GpuDependencyAccess& access,
         seed.guest_addr != access.addr || seed.width != access.width ||
         seed.height != access.height)
         return false;
-    switch (seed.format) {
-        case GpuCaptureColorFormat::Rgba8Unorm:
-            return access.format == DataFormat::Unorm8 && access.num_components == 4;
-        case GpuCaptureColorFormat::Rgba16Float:
-            return access.format == DataFormat::Float16 && access.num_components == 4;
-        case GpuCaptureColorFormat::R11G11B10Float:
-            return access.format == DataFormat::Float10_11_11 && access.num_components == 3;
-        case GpuCaptureColorFormat::R8Unorm:
-            return access.format == DataFormat::Unorm8 && access.num_components == 1;
-        case GpuCaptureColorFormat::R32Uint:
-            return access.format == DataFormat::Uint32 && access.num_components == 1;
-        case GpuCaptureColorFormat::R32Float:
-            return access.format == DataFormat::Float32 && access.num_components == 1;
-        case GpuCaptureColorFormat::Rg8Unorm:
-            return access.format == DataFormat::Unorm8 && access.num_components == 2;
-        case GpuCaptureColorFormat::Rgba32Float:
-            return access.format == DataFormat::Float32 && access.num_components == 4;
-        case GpuCaptureColorFormat::Rg16Float:
-            return access.format == DataFormat::Float16 && access.num_components == 2;
-        case GpuCaptureColorFormat::R16Float:
-            return access.format == DataFormat::Float16 && access.num_components == 1;
-    }
-    return false;
+    const ColorTargetFormat* format = color_target_format(seed.format);
+    return format && access.format == format->view && access.num_components == format->components;
 }
 
 bool build_gpu_dependency_graph(const GpuReplayFrame& replay,

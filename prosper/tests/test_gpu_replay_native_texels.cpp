@@ -182,12 +182,28 @@ TEST(GpuReplayNativeTexels, Contract) {
         check("...and prints the packed word once", has(s, "raw=702003c0"));
     }
 
+    // Integer channels print their value, signed ones with their sign (#4713).
+    {
+        const uint32_t words[] = {5u, 0xffffffffu};
+        const auto* raw = reinterpret_cast<const uint8_t*>(words);
+        const std::string u = format_native_texels(F::Rg32Uint, raw, sizeof words, 1, 1, 8);
+        check("Rg32Uint prints both channels",
+              has(u, "raw=00000005,ffffffff") && has(u, "value=5,4294967295"));
+        const uint8_t bytes[] = {0xfe, 0xff, 0x03, 0x00};
+        const std::string i = format_native_texels(F::Rg16Sint, bytes, sizeof bytes, 1, 1, 8);
+        check("Rg16Sint prints the sign", has(i, "raw=fffe,0003") && has(i, "value=-2,3"));
+    }
+
     // Layout coverage: every enumerator the executor can hand back must be handled, or the
     // formatter silently degrades to "not handled here" on a real target.
     {
         const F all[] = {F::Rgba8Unorm, F::Rgba16Float, F::R11G11B10Float, F::R8Unorm,
-                         F::R32Uint, F::R32Float, F::Rg8Unorm, F::Rgba32Float,
-                         F::Rg16Float, F::R16Float};
+                         F::R32Uint,    F::R32Float,    F::Rg8Unorm,       F::Rgba32Float,
+                         F::Rg16Float,  F::R16Float,    F::R8Uint,         F::Rg8Uint,
+                         F::Rgba8Uint,  F::R16Uint,     F::Rg16Uint,       F::Rgba16Uint,
+                         F::Rg32Uint,   F::Rgba32Uint,  F::R8Sint,         F::Rg8Sint,
+                         F::Rgba8Sint,  F::R16Sint,     F::Rg16Sint,       F::Rgba16Sint,
+                         F::R32Sint,    F::Rg32Sint,    F::Rgba32Sint};
         // Calling the formatter, not just reading the layout table: a loop that only checks
         // `layout.bytes != 0` reads like format coverage and exercises none of the decode --
         // the same "looks like coverage" shape already caught one level up in this file.

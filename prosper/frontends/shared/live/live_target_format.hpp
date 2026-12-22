@@ -22,6 +22,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include "gpu/capture/color_target_formats.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "shared/rtt/rtt_scale.hpp"
 
@@ -32,6 +33,11 @@ namespace prosper::frontend {
 constexpr bool live_target_component_order_bgra(VkFormat guest_format, VkFormat host_format) {
     return (guest_format == VK_FORMAT_B8G8R8A8_UNORM || guest_format == VK_FORMAT_B8G8R8A8_SRGB) &&
            host_format == VK_FORMAT_R8G8B8A8_UNORM;
+}
+
+// The integer form of the same swap. Compute and captures refuse such a target; a DMA copy undoes it.
+constexpr bool guest_format_is_bgra_integer(VkFormat guest_format) {
+    return guest_format == VK_FORMAT_B8G8R8A8_UINT || guest_format == VK_FORMAT_B8G8R8A8_SINT;
 }
 
 // A T# DST_SEL is expressed in the guest's component order; translate it into the canonical host
@@ -75,7 +81,7 @@ enum class LiveTargetSourceLayout : uint8_t {
     Float16x4,
     PackedR11G11B10,
     Unorm8x1,
-    Uint32x1,
+    Integer,   // the guest's own integer texels, usable only byte for byte
     Float32x1,
     Unorm8x2,
     Float32x4,
@@ -95,7 +101,24 @@ constexpr LiveTargetSourceLayout live_target_source_layout(
         case prosper::gpu::LiveTargetPixelFormat::R8Unorm:
             return LiveTargetSourceLayout::Unorm8x1;
         case prosper::gpu::LiveTargetPixelFormat::R32Uint:
-            return LiveTargetSourceLayout::Uint32x1;
+        case prosper::gpu::LiveTargetPixelFormat::R8Uint:
+        case prosper::gpu::LiveTargetPixelFormat::Rg8Uint:
+        case prosper::gpu::LiveTargetPixelFormat::Rgba8Uint:
+        case prosper::gpu::LiveTargetPixelFormat::R16Uint:
+        case prosper::gpu::LiveTargetPixelFormat::Rg16Uint:
+        case prosper::gpu::LiveTargetPixelFormat::Rgba16Uint:
+        case prosper::gpu::LiveTargetPixelFormat::Rg32Uint:
+        case prosper::gpu::LiveTargetPixelFormat::Rgba32Uint:
+        case prosper::gpu::LiveTargetPixelFormat::R8Sint:
+        case prosper::gpu::LiveTargetPixelFormat::Rg8Sint:
+        case prosper::gpu::LiveTargetPixelFormat::Rgba8Sint:
+        case prosper::gpu::LiveTargetPixelFormat::R16Sint:
+        case prosper::gpu::LiveTargetPixelFormat::Rg16Sint:
+        case prosper::gpu::LiveTargetPixelFormat::Rgba16Sint:
+        case prosper::gpu::LiveTargetPixelFormat::R32Sint:
+        case prosper::gpu::LiveTargetPixelFormat::Rg32Sint:
+        case prosper::gpu::LiveTargetPixelFormat::Rgba32Sint:
+            return LiveTargetSourceLayout::Integer;
         case prosper::gpu::LiveTargetPixelFormat::R32Float:
             return LiveTargetSourceLayout::Float32x1;
         case prosper::gpu::LiveTargetPixelFormat::Rg8Unorm:
@@ -135,6 +158,23 @@ constexpr VkFormat live_target_pixel_format_vk(prosper::gpu::LiveTargetPixelForm
             return VK_FORMAT_R16G16_SFLOAT;
         case prosper::gpu::LiveTargetPixelFormat::R16Float:
             return VK_FORMAT_R16_SFLOAT;
+        case prosper::gpu::LiveTargetPixelFormat::R8Uint: return VK_FORMAT_R8_UINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rg8Uint: return VK_FORMAT_R8G8_UINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rgba8Uint: return VK_FORMAT_R8G8B8A8_UINT;
+        case prosper::gpu::LiveTargetPixelFormat::R16Uint: return VK_FORMAT_R16_UINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rg16Uint: return VK_FORMAT_R16G16_UINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rgba16Uint: return VK_FORMAT_R16G16B16A16_UINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rg32Uint: return VK_FORMAT_R32G32_UINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rgba32Uint: return VK_FORMAT_R32G32B32A32_UINT;
+        case prosper::gpu::LiveTargetPixelFormat::R8Sint: return VK_FORMAT_R8_SINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rg8Sint: return VK_FORMAT_R8G8_SINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rgba8Sint: return VK_FORMAT_R8G8B8A8_SINT;
+        case prosper::gpu::LiveTargetPixelFormat::R16Sint: return VK_FORMAT_R16_SINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rg16Sint: return VK_FORMAT_R16G16_SINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rgba16Sint: return VK_FORMAT_R16G16B16A16_SINT;
+        case prosper::gpu::LiveTargetPixelFormat::R32Sint: return VK_FORMAT_R32_SINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rg32Sint: return VK_FORMAT_R32G32_SINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rgba32Sint: return VK_FORMAT_R32G32B32A32_SINT;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -142,37 +182,13 @@ constexpr VkFormat live_target_pixel_format_vk(prosper::gpu::LiveTargetPixelForm
 // Bytes per texel in the renderer's snapshot/backing for this format. Zero means "unknown", which
 // every caller must treat as a decline rather than as a size.
 constexpr uint32_t live_target_pixel_format_bytes(prosper::gpu::LiveTargetPixelFormat format) {
-    switch (format) {
-        case prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm:      return 4u;
-        case prosper::gpu::LiveTargetPixelFormat::Rgba16Float:     return 8u;
-        case prosper::gpu::LiveTargetPixelFormat::R11G11B10Float:  return 4u;
-        case prosper::gpu::LiveTargetPixelFormat::R8Unorm:         return 1u;
-        case prosper::gpu::LiveTargetPixelFormat::R32Uint:         return 4u;
-        case prosper::gpu::LiveTargetPixelFormat::R32Float:        return 4u;
-        case prosper::gpu::LiveTargetPixelFormat::Rg8Unorm:        return 2u;
-        case prosper::gpu::LiveTargetPixelFormat::Rgba32Float:     return 16u;
-        case prosper::gpu::LiveTargetPixelFormat::Rg16Float:       return 4u;
-        case prosper::gpu::LiveTargetPixelFormat::R16Float:        return 2u;
-    }
-    return 0u;
+    const auto* row = prosper::gpu::color_target_format(format);
+    return row ? row->bytes : 0u;
 }
 
-// Diagnostic label. Trace output that mislabels a format sends the next investigation down the
-// wrong path, so this is exhaustive for the same reason the numeric mappings are.
 constexpr const char* live_target_pixel_format_name(prosper::gpu::LiveTargetPixelFormat format) {
-    switch (format) {
-        case prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm:      return "rgba8";
-        case prosper::gpu::LiveTargetPixelFormat::Rgba16Float:     return "rgba16f";
-        case prosper::gpu::LiveTargetPixelFormat::R11G11B10Float:  return "r11g11b10";
-        case prosper::gpu::LiveTargetPixelFormat::R8Unorm:         return "r8";
-        case prosper::gpu::LiveTargetPixelFormat::R32Uint:         return "r32ui";
-        case prosper::gpu::LiveTargetPixelFormat::R32Float:        return "r32f";
-        case prosper::gpu::LiveTargetPixelFormat::Rg8Unorm:        return "rg8";
-        case prosper::gpu::LiveTargetPixelFormat::Rgba32Float:     return "rgba32f";
-        case prosper::gpu::LiveTargetPixelFormat::Rg16Float:       return "rg16f";
-        case prosper::gpu::LiveTargetPixelFormat::R16Float:        return "r16f";
-    }
-    return "unknown";
+    const auto* row = prosper::gpu::color_target_format(format);
+    return row ? row->name : "unknown";
 }
 
 // Reverse direction. VkFormat is an open enumeration with hundreds of members, so this cannot be a
@@ -181,47 +197,32 @@ constexpr const char* live_target_pixel_format_name(prosper::gpu::LiveTargetPixe
 // exactly the RGBA8-fallback bug, so the value is left untouched on failure.
 constexpr bool live_target_pixel_format_from_vk(VkFormat vk_format,
                                                 prosper::gpu::LiveTargetPixelFormat& format) {
-    if (vk_format == VK_FORMAT_R8G8B8A8_UNORM) {
-        format = prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm;
-        return true;
-    }
-    if (vk_format == VK_FORMAT_R16G16B16A16_SFLOAT) {
-        format = prosper::gpu::LiveTargetPixelFormat::Rgba16Float;
-        return true;
-    }
-    if (vk_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
-        format = prosper::gpu::LiveTargetPixelFormat::R11G11B10Float;
-        return true;
-    }
-    if (vk_format == VK_FORMAT_R8_UNORM) {
-        format = prosper::gpu::LiveTargetPixelFormat::R8Unorm;
-        return true;
-    }
-    if (vk_format == VK_FORMAT_R32_UINT) {
-        format = prosper::gpu::LiveTargetPixelFormat::R32Uint;
-        return true;
-    }
-    if (vk_format == VK_FORMAT_R32_SFLOAT) {
-        format = prosper::gpu::LiveTargetPixelFormat::R32Float;
-        return true;
-    }
-    if (vk_format == VK_FORMAT_R8G8_UNORM) {
-        format = prosper::gpu::LiveTargetPixelFormat::Rg8Unorm;
-        return true;
-    }
-    if (vk_format == VK_FORMAT_R32G32B32A32_SFLOAT) {
-        format = prosper::gpu::LiveTargetPixelFormat::Rgba32Float;
-        return true;
-    }
-    if (vk_format == VK_FORMAT_R16G16_SFLOAT) {
-        format = prosper::gpu::LiveTargetPixelFormat::Rg16Float;
-        return true;
-    }
-    if (vk_format == VK_FORMAT_R16_SFLOAT) {
-        format = prosper::gpu::LiveTargetPixelFormat::R16Float;
-        return true;
-    }
+    if (vk_format == VK_FORMAT_UNDEFINED) return false;
+    for (const auto& row : prosper::gpu::kColorTargetFormats)
+        if (live_target_pixel_format_vk(row.live) == vk_format) {
+            format = row.live;
+            return true;
+        }
     return false;
+}
+
+// The format compute may read a renderer target as, given the guest's format and the host image's.
+// An integer target the guest keeps in BGRA order is refused: the host holds it as RGBA, so its
+// bytes are not the guest's, and only the UNORM form of that swap is undone for compute (#4291).
+constexpr bool live_target_readable_format(VkFormat guest_format, VkFormat host_format,
+                                           prosper::gpu::LiveTargetPixelFormat& format) {
+    if (guest_format_is_bgra_integer(guest_format)) return false;
+    return live_target_pixel_format_from_vk(host_format, format);
+}
+
+// The guest view covers exactly the bytes of one texel of an integer target. The renderer keeps
+// such a target as the guest's own texel bytes, so any view of the same size reads them as they
+// are. Packed views report no component size and never match.
+inline bool integer_target_bytes_match(prosper::gpu::LiveTargetPixelFormat target,
+                                       prosper::gpu::DataFormat view, uint32_t components) {
+    const auto* row = prosper::gpu::color_target_format(target);
+    return row && prosper::gpu::color_target_is_integer(*row) &&
+           prosper::gpu::data_format_bytes(view) * components == row->bytes;
 }
 
 // Bytes per texel of a renderer-owned target's Vulkan format, or zero when the format is not one the
@@ -305,35 +306,14 @@ constexpr bool renderer_mip_target_requires_submit_retention(VkFormat format) {
     return format == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
 }
 
-
-// #3204: does a renderer-owned target's storage format match what this compute binding declares?
-//
-// Extracted from `execute_item`, where it was a 22-line `||` chain -- the exact shape this file
-// exists to eliminate. An `||` chain over an enum answers "no" for a member nobody taught it about,
-// so adding a LiveTargetPixelFormat would silently make every binding of that format incompatible
-// and fall back to a snapshot path, with no build error and no test failure. As a `switch` with no
-// `default:`, adding a member is a compile error here, which is this header's whole contract.
-//
-// Behaviour is otherwise identical to the chain it replaces, including R32Uint accepting a Float32
-// declaration (a guest that stores float bits through a uint view).
+// #3204: may a storage view with this declaration take the renderer-owned target's texels? The view
+// is the target's own, or the target is an integer one and the view covers the same bytes.
 inline bool live_target_format_matches_declaration(prosper::gpu::LiveTargetPixelFormat target,
                                                    prosper::gpu::DataFormat declared,
                                                    uint32_t num_components) {
-    using LTF = prosper::gpu::LiveTargetPixelFormat;
-    using DF = prosper::gpu::DataFormat;
-    const uint32_t nc = num_components ? num_components : 1u;
-    switch (target) {
-        case LTF::Rgba8Unorm:     return declared == DF::Unorm8 && nc == 4;
-        case LTF::Rgba16Float:    return declared == DF::Float16 && nc == 4;
-        case LTF::Rg16Float:      return declared == DF::Float16 && nc == 2;
-        case LTF::R16Float:       return declared == DF::Float16 && nc == 1;
-        case LTF::R11G11B10Float: return declared == DF::Float10_11_11 && nc == 3;
-        case LTF::R8Unorm:        return declared == DF::Unorm8 && nc == 1;
-        case LTF::Rg8Unorm:       return declared == DF::Unorm8 && nc == 2;
-        case LTF::R32Uint:        return (declared == DF::Uint32 || declared == DF::Float32) && nc == 1;
-        case LTF::R32Float:       return declared == DF::Float32 && nc == 1;
-        case LTF::Rgba32Float:    return declared == DF::Float32 && nc == 4;
-    }
-    return false;  // fail closed; unreachable while the switch stays exhaustive
+    const uint32_t components = num_components ? num_components : 1u;
+    const auto* row = prosper::gpu::color_target_format(target);
+    return row && ((row->view == declared && row->components == components) ||
+                   integer_target_bytes_match(target, declared, components));
 }
 } // namespace prosper::frontend
