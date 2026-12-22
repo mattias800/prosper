@@ -187,10 +187,24 @@ TEST_F(ClearedSampledImages, ComputeReadsTheValueStoredInTheBase) {
     EXPECT_EQ(compute_reads(cleared(DataFormat::Float16, 1)), (Floats{65504.0f, 0, 0, 1}));
     clear_from_base(std::array{kHalfHalf, kHalfMax});
     EXPECT_EQ(compute_reads(cleared(DataFormat::Float16, 2)), (Floats{0.5f, 65504.0f, 0, 1}));
+    clear_from_base(std::array<uint8_t, 2>{51, 102});
+    EXPECT_EQ(compute_reads(cleared(DataFormat::Unorm8, 2)), (Floats{0.2f, 0.4f, 0, 1}));
     clear_from_base(std::array{kHalfOne, uint16_t{0}, kHalfOne, uint16_t{0}});
     EXPECT_EQ(compute_reads(cleared(DataFormat::Float16, 4)), (Floats{1, 0, 1, 0}));
     clear_from_base(std::array<uint8_t, 4>{255, 0, 255, 0});
     EXPECT_EQ(compute_reads(cleared(DataFormat::Unorm8, 4)), (Floats{1, 0, 1, 0}));
+}
+
+TEST_F(ClearedSampledImages, ComputeReadsAClearOwnedByACapture) {
+    clear_from_base(std::array{kHalfHalf});
+    ShaderResource r = cleared(DataFormat::Float16, 1);
+    std::vector<uint8_t> base(surface().begin(), surface().end());
+    r.host_data = base.data();
+    r.host_data_size = base.size();
+    std::ranges::fill(surface(), kStale);   // only the owned bytes hold the value
+    EXPECT_EQ(compute_reads(r), (Floats{0.5f, 0, 0, 1}));
+    r.host_data_size = base.size() - 1;
+    EXPECT_NE(compute_reads(r), (Floats{0.5f, 0, 0, 1})) << "short owned bytes are not read";
 }
 
 TEST_F(ClearedSampledImages, ComputeReadsNarrowClearCodes) {
@@ -246,6 +260,12 @@ TEST_F(ClearedSampledImages, GraphicsReadsTheValueStoredInTheBase) {
     EXPECT_EQ(graphics_reads(r), (Bytes{255, 0, 0, 255})) << "a second clear";
     clear_from_base(std::array<uint8_t, 4>{10, 20, 30, 40});
     EXPECT_EQ(graphics_reads(cleared(DataFormat::Unorm8, 4)), (Bytes{10, 20, 30, 40}));
+}
+
+TEST_F(ClearedSampledImages, GraphicsRefusesAPlaneThatIsNotOneClear) {
+    clear_from_base(std::array{kHalfOne});
+    plane().back() = 0xff;
+    EXPECT_NE(graphics_reads(cleared(DataFormat::Float16, 1)), (Bytes{255, 0, 0, 255}));
 }
 
 TEST(ClearFromBase, RequiresTheCodeEverywhereAndOneValue) {

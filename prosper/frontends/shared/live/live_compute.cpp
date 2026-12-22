@@ -17,7 +17,7 @@
 #include "shared/compute/compute_phase_attribution.hpp"
 #include "shared/compute/linear_image_pitch.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
-#include "shared/live/sampled_clear_texel.hpp"
+#include "shared/live/sampled_clear_color.hpp"
 #include "shared/live/pipeline_observe_hook.hpp"
 #include "shared/compute/compute_buffer_timing.hpp"
 #include "shared/compute/compute_transfer_gate_census.hpp"
@@ -8331,6 +8331,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // snapshot path below so their guest writeback keeps overlapping aliases coherent.
             LiveTargetSnapshot live_target;
             const auto query_start = ComputeClock::now();
+            bool live_target_other_extent = false;
             bool renderer_owned = !r->in_mip_tail && is_live_render_target(r->gpu_addr);
             query_ms = std::chrono::duration<double, std::milli>(
                 ComputeClock::now() - query_start).count();
@@ -8787,6 +8788,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          r->width, r->height, render_scale);
                     } else {
                         renderer_owned = false;
+                        live_target_other_extent = true;
                         if (trace)
                             std::fprintf(stderr,
                                          "[compute]   renderer RTT view miss binding=%u addr=0x%llx "
@@ -9194,7 +9196,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const uint8_t* sampled_dcc_metadata = nullptr;
             size_t sampled_dcc_metadata_bytes = 0;
             bool sampled_dcc_fast_clear = false;
-            prosper::frontend::SampledClearTexel sampled_clear;
             static const bool imported_guest_bypass_disabled =
                 std::getenv("PROSPER_NO_IMPORTED_IMAGE_GUEST_BYPASS") != nullptr;
             static const bool sampled_dcc_fast_clear_disabled =
@@ -9311,7 +9312,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // compressed base bytes are intentionally meaningless in that state. This probe
                 // happens before resolving the base pointer so a valid fast clear never reads or
                 // validates tens of MiB of irrelevant compressed allocation bytes (only code 0x10
-                // keeps its value there; see sampled_clear_texel.hpp).
+                // keeps its value there; see sampled_clear_color.hpp).
                 if (r->compression_enabled) {
                     const uint64_t metadata_bytes = gpu_capture_dcc_metadata_footprint(*r);
                     if (metadata_bytes && metadata_bytes <= SIZE_MAX &&
@@ -9330,7 +9331,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 bi.sampled_metadata = sampled_dcc_metadata;
                 bi.sampled_metadata_bytes = sampled_dcc_metadata_bytes;
-                sampled_clear = prosper::frontend::sampled_clear_texel(
+                const auto clear = prosper::frontend::sampled_clear_color(
                     *r, !bi.storage && !renderer_owned && !bi.imported,
                     image_descriptors[i].image_arrayed, sampled_dcc_fast_clear_disabled,
                     sampled_dcc_metadata, sampled_dcc_metadata_bytes, sampled_guest_need, [&] {
@@ -9341,13 +9342,19 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                  static_cast<uint32_t>(sampled_guest_need));
                         return readable ? resource_bytes_for(r, sampled_guest_need) : nullptr;
                     });
-                sampled_dcc_fast_clear = sampled_clear.size == texel_bytes;
+                sampled_dcc_fast_clear = clear.has_value();
+                if (clear) {
+                    bi.uniform_clear.emplace();
+                    std::ranges::copy(*clear, bi.uniform_clear->float32);
+                    if (live_target_other_extent)
+                        prosper::frontend::announce_clear_over_live_target(*r, item.code_addr);
+                }
                 if (sampled_dcc_fast_clear && trace)
                     std::fprintf(stderr,
                                  "[compute]   sampled DCC fast-clear binding=%u addr=0x%llx "
-                                 "meta=0x%llx code=0x%02x -> uniform staging\n",
+                                 "meta=0x%llx code=0x%02x -> GPU clear\n",
                                  bi.binding, (unsigned long long)r->gpu_addr,
-                                 (unsigned long long)r->metadata_addr, sampled_clear.code);
+                                 (unsigned long long)r->metadata_addr, sampled_dcc_metadata[0]);
 
                 if (!sampled_dcc_fast_clear) {
                     // The bytes below are read as plain texels. A level-zero IMAGE_LOAD_MIP is
@@ -9413,7 +9420,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // reads as all-0xff, i.e. "nothing is actually compressed"; what decides whether an
                 // entry may be reused is whether the metadata can change the bytes this cache
                 // serves. On the sampled path it cannot. The plane's only consumer here is
-                // `sampled_clear_texel`; the PROBE above runs it for every
+                // `sampled_clear_color`; the PROBE above runs it for every
                 // compressed sampled surface, and what `!sampled_dcc_fast_clear` excludes is the
                 // MATERIALIZATION that would act on its answer. The operative consequence is the
                 // same and is the sentence to quote: what a cacheable entry replays is detile +
@@ -10518,8 +10525,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool needs_sampled_upload = !bi.upload_skipped &&
                         !bi.compute_transfer_seed_borrowed;
                     if (needs_sampled_upload && sampled_dcc_fast_clear) {
-                        prosper::frontend::fill_with_clear_texel(
-                            sampled_clear, upload, static_cast<size_t>(volume_texels));
+                        // Nothing to upload: `uniform_clear` is recorded as a GPU clear.
                     } else if (needs_sampled_upload && bpb) {        // BCn: (block-detile ->) decode
                         const uint32_t bw = (r->width + 3) / 4, bh = (r->height + 3) / 4;
                         const size_t linear_slice = static_cast<size_t>(bw) * bh * bpb;
@@ -12564,7 +12570,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                        bi.array_layers > 1 ? 1u : bi.texel_depth};
             }
             // No texels for a query-only binding -- see BoundImage::query_only_shape.
-            if (!bi.query_only_shape) {
+            if (bi.uniform_clear) {
+                vkCmdClearColorImage(command, bi.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                     &*bi.uniform_clear, 1, &to_dst.subresourceRange);
+            } else if (!bi.query_only_shape) {
                 vkCmdCopyBufferToImage(command, staging[i], bi.image,
                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                        static_cast<uint32_t>(mip_regions.size()),

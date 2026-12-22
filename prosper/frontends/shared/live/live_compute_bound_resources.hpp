@@ -91,6 +91,8 @@ struct BoundImage {
     // staging is sized for the guest surface while the image is the declared query shape, which
     // is VUID-vkCmdCopyBufferToImage-imageSubresource-07972, measured (#657).
     bool query_only_shape = false;
+    // The guest image is one cleared value: recorded as a GPU clear, with no texel upload.
+    std::optional<VkClearColorValue> uniform_clear;
     bool stacked_cube = false;          // cube lowering addresses six faces as one w x 6h 2D image
     bool depth_view = false;             // reflected SPIR-V uses a true depth image/sampler contract
     VkImage image = VK_NULL_HANDLE;

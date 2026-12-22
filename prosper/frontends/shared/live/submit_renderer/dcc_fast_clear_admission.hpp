@@ -38,7 +38,7 @@ inline bool dcc_fast_clear_admitted(const prosper::gpu::ShaderResource& r,
 }
 
 // Materializes a surface whose clear value lives in its base (code 0x10) as RGBA8, converting the one
-// texel as the ordinary decode of these formats does.
+// texel like the metadata-only clear codes: absent colour channels read 0 and absent alpha 1.
 inline bool dcc_clear_from_base_rgba8(const prosper::gpu::ShaderResource& r,
                                       const std::vector<uint8_t>& metadata, const uint8_t* base,
                                       size_t base_bytes, std::vector<uint8_t>& rgba) {

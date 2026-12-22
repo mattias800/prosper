@@ -106,6 +106,7 @@ wrong for both; it now reads the clear value. Guest memory, read twice in one ru
 
 - `0x40df360000` (`Float16`x1): every metadata byte is `0x10`, and every 256-byte block is zero except its
   first dword, `0x7bff7bff` (65504 twice). So `0x10` means "the block's clear value is its first texel".
+  CONFIDENCE: MED-HIGH, one surface.
 - `0x40dfb00000` (`Unorm8`x1): every metadata byte is `0x00` (clear to zero), but the bytes under it hold
   the same `0x7bff7bff` dwords, left over from another use of the memory.
 
@@ -5410,7 +5411,7 @@ not the domain. Do not cite that zero as evidence about the nine.
 
 - **"The stair-stepped edges come from the two cleared images the upscaling pass misread"**: falsified
   2026-12-22. With both read as their clear values the edges look the same as with the compute decode switched off
-  (same binary, one run each, 330 s).
+  (same binary, one run each, 330 s; the graphics half of the decode was on in both).
 
 One line per falsified hypothesis, the evidence that killed it, and where. **Read this before forming
 a new one** — and note which entries are *solid* versus *void*, because a void result is not a
