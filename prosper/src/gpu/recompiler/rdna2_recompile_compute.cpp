@@ -1195,7 +1195,9 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
             local_x, local_y, local_z);
         return {};
     }
-    return b.finish();
+    auto module = b.finish();
+    retain_missing_register_reads(b, ins, module);
+    return module;
 }
 }   // namespace
 

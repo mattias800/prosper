@@ -1,4 +1,5 @@
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
+#include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #pragma once
 #include "gpu/recompiler/rdna2_reg_state.hpp" // IWYU pragma: export

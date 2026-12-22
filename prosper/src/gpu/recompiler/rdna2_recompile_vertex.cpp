@@ -983,7 +983,9 @@ static std::vector<uint32_t> recompile_vertex_impl(
                 if (pixel_inputs->consumes(ps_input)) b.vtx_output(ps_input);
         }
     }
-    return b.finish();
+    auto module = b.finish();
+    retain_missing_register_reads(b, ins, module);
+    return module;
 }
 
 std::vector<uint32_t>

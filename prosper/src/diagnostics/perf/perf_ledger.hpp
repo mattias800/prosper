@@ -130,6 +130,11 @@ enum class Counter : uint8_t {
     ArbitraryPlaceholderChecks,   // outer compiler requests, including strict successes/refusals
     ArbitraryPlaceholderPrograms,   // successful unloaded-only retry compilations
     ArbitraryPlaceholderReads,   // static read sites in those selected modules, not lane executions
+    MissingReadPrograms,   // selected modules that read a register without a value as zero
+    MissingReadsNeverLoaded,   // their static read sites by cause, in kMissingReadCauseNames order
+    MissingReadsLaunchUnsupplied,
+    MissingReadsLaunchUnknown,
+    MissingReadsLostWrite,
     // Proven guest Wave64 refusals, counted per shader USE, not per distinct shader (#3992).
     Wave64FragmentRecompile,
     Wave64ComputeRecompile,

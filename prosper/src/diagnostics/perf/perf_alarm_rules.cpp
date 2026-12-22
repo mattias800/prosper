@@ -1,6 +1,7 @@
 #include "diagnostics/perf/perf_alarm_rules.hpp"
 #include "diagnostics/perf/arbitrary_placeholder.hpp"
 #include "diagnostics/perf/frame_flicker.hpp"
+#include "diagnostics/perf/missing_register_read.hpp"
 #include "diagnostics/perf/wave64_refusal.hpp"
 
 #include <algorithm>
@@ -126,6 +127,7 @@ const std::vector<const char*>& rule_names() {
         "gpu-device-time-coverage",
         "rtt-colorless-publication",
         "arbitrary-placeholder-admitted",
+        "missing-register-read",
         "unsupported-wave64-shaders",
         "unverified-fragment-f32-arithmetic",
         "frame-flicker",
@@ -139,6 +141,9 @@ bool rule_has_data(const char* rule, const WindowSample& w) {
         return w.count(Counter::ArbitraryPlaceholderChecks) != 0 ||
                w.count(Counter::ArbitraryPlaceholderPrograms) != 0 ||
                w.count(Counter::ArbitraryPlaceholderReads) != 0;
+    if (r == "missing-register-read")   // counted beside the compiler's outer requests
+        return w.count(Counter::ArbitraryPlaceholderChecks) != 0 ||
+               w.count(Counter::MissingReadPrograms) != 0;
     if (r == "unverified-fragment-f32-arithmetic")
         return w.count(Counter::FragmentArithmeticRequests) != 0 ||
                w.count(Counter::FragmentArithmeticKnownMode) != 0 ||
@@ -188,7 +193,8 @@ bool rule_has_data(const char* rule, const WindowSample& w) {
 
 uint32_t sustain_windows(const char* rule) {
     const std::string r = rule ? rule : "";
-    if (r == "arbitrary-placeholder-admitted") return kCorrectnessSustainWindows;
+    if (r == "arbitrary-placeholder-admitted" || r == "missing-register-read")
+        return kCorrectnessSustainWindows;
     if (r == "rtt-colorless-publication") return kRttColorlessPublicationSustainWindows;
     if (r == "dropped-draws" || r == "skipped-dispatches" || r == "gpu-memory-off-device" ||
         r == "unaccounted-draws" || r == "unimplemented-hle-calls" ||
@@ -270,6 +276,7 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
     std::vector<AlarmFiring> out;
     if (w.seconds <= 0) return out;
     append_arbitrary_placeholder_alarm(out, w);
+    append_missing_read_alarm(out, w);
     const double budget = w.budget_ms();
 
     // texture-cache-thrash (RATE + STATE). The refusal count is the signal; evictions and fill are

@@ -11,6 +11,7 @@ selected case does nothing. The code is ordered plan → emission context → ca
 | validity facts inside the plan (`DispatchFacts`, `EntryM0Tokens`) | `dispatch_facts`, `wave64_mask_facts`, `entry_m0_tokens` |
 | which instruction is a service | `service_recognizers` |
 | emission context: Function variables, constants, `load_state` / `save_state` | `dispatch_emission.hpp`, `register_variables`, `dispatch_state` |
+| which registers may have been written before a block (a read of the others is reported) | `written_words` |
 | one switch case: body, service hand-off, exit | `dispatch_case.hpp`, `case_body`, `dispatch_cases`, `case_exit` |
 | one unit per cross-lane service | `services/` |
 | the trip-bound diagnostic | `trip_bound` |

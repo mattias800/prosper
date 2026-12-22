@@ -195,6 +195,18 @@ rests on a loop assumption. `resumed` counts questions in a program whose
 launch state the census was not given: a phase after a barrier, or a merged vertex program that
 never seeds its marks. They are not compared. `--trace-words` shows the old model's side of the same program.
 
+## `--missing-reads`: registers read as zero for want of a value
+
+```
+./build-linux/shader_inspect ps_<key>.bin --inputs ps_<key>.inputs --missing-reads
+missing-reads reg=s30 pc=56 cause=launch-unknown launch=past-user-data
+missing-reads-end stage=ps reads=1
+```
+
+One line for each register the replayed module reads as 0 because prosper holds no value for it, as
+the `missing-register-read` alarm counts them. `launch=` is what the recorded launch registers put
+in that SGPR. A refused program has no module, so it reports `reads=0`.
+
 ## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
 
 ```bash

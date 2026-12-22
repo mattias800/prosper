@@ -1,0 +1,159 @@
+// The compiler names every register it reads as zero for want of a value, and only in the module
+// it returns.
+#include "diagnostics/perf/perf_ledger.hpp"
+#include "fixtures/arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_missing_register_reads.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace prosper::gpu;
+namespace fixture = prosper::test::arbitrary_placeholder;
+using Words = std::vector<uint32_t>;
+
+std::string text(const std::vector<MissingRegisterRead>& reads) {
+    std::string out;
+    for (const auto& read : reads)
+        out += (out.empty() ? "" : " ") +
+               std::string(read.file == PlaceholderFile::Scalar ? "s" : "v") +
+               std::to_string(read.reg) + "@" + std::to_string(read.pc) + ":" +
+               missing_read_cause_name(read.cause);
+    return out;
+}
+
+// v_mov_b32 v1, `source`; store v1.
+Words stores(uint32_t source) {
+    return {0x7e020200u | source, 0xe0702000u, 0x80020100u, 0xbf810000u};
+}
+
+std::string compute_reads(const Words& code, const ComputeShaderConfig& config) {
+    const auto table = fixture::table();
+    const MissingRegisterReadCapture capture;
+    EXPECT_FALSE(recompile_compute(code.data(), code.size(), &table, config).empty());
+    return text(capture.reads());
+}
+
+// Wave64, one thread row: a region the CFG dispatcher owns. `arm` runs on one side of the first
+// branch only, and `join` is where the two sides meet.
+std::string dispatched_reads(uint32_t arm, uint32_t join) {
+    const Words code{
+        0x7d8400f9u, 0x06069400u,   // v_cmp_eq_u32 s[20:21], v0, v0
+        0xbf880002u,   // s_cbranch_execz +2
+        0xbe940380u,   // s_mov_b32 s20, 0
+        arm,
+        join,   // pc 5
+        0xbe940480u,   // s_mov_b64 s[20:21], 0
+        0x7e040280u, 0x7c020100u, 0xbf860001u, 0x7e040281u, 0x7d840100u,
+        0xbf870001u, 0xbf82fffdu, 0x7e040d02u, 0xbf810000u,
+    };
+    ComputeShaderConfig config;
+    config.local_x = config.wave_size = config.native_subgroup_size = 64;
+    config.local_y = 1;
+    const MissingRegisterReadCapture capture;
+    EXPECT_FALSE(recompile_compute(code.data(), code.size(), nullptr, config).empty());
+    return text(capture.reads());
+}
+constexpr uint32_t kSetS30 = 0xbe9e03c1u;   // s_mov_b32 s30, -1
+constexpr uint32_t kSetS31 = 0xbe9f03c1u;
+constexpr uint32_t kSetV40 = 0x7e500281u;   // v_mov_b32 v40, 1
+constexpr uint32_t kSetV41 = 0x7e520281u;
+constexpr uint32_t kReadS30 = 0x7e0a021eu;   // v_mov_b32 v5, s30
+constexpr uint32_t kReadV40 = 0x7e0a0328u;   // v_mov_b32 v5, v40
+
+std::string explained(const Words& code, std::vector<MissingRegisterRead> reads) {
+    std::vector<Rdna2Inst> ins;
+    EXPECT_EQ(rdna2_walk(code.data(), code.size(), ins), code.size());
+    return text(explain_missing_register_reads(std::move(reads), ins, nullptr));
+}
+constexpr PlaceholderFile kScalar = PlaceholderFile::Scalar;
+}   // namespace
+
+TEST(MissingRegisterReads, NamesARegisterTheLaunchNeverLoads) {
+    EXPECT_EQ(compute_reads(stores(60), fixture::config()), "s60@0:never-loaded");
+    EXPECT_EQ(compute_reads(stores(0x100 + 40), fixture::config()), "v40@0:never-loaded");
+}
+
+TEST(MissingRegisterReads, StaysQuietForASuppliedRegister) {
+    EXPECT_EQ(compute_reads(stores(4), fixture::config()), "");
+    EXPECT_EQ(compute_reads(stores(0x100), fixture::config()), "");
+}
+
+TEST(MissingRegisterReads, ReachTheAlwaysOnAlarmCounters) {
+    using namespace prosper::diagnostics::perf;
+    const auto programs = [] {
+        return ledger().counters[static_cast<size_t>(Counter::MissingReadPrograms)].load();
+    };
+    const auto before = programs();
+    compute_reads(stores(4), fixture::config());
+    EXPECT_EQ(programs(), before);
+    compute_reads(stores(60), fixture::config());
+    EXPECT_EQ(programs(), before + 1);
+}
+
+TEST(MissingRegisterReads, DoesNotCallAnUnprovedLaunchUnloaded) {
+    ComputeShaderConfig config;
+    config.local_x = config.wave_size = config.native_subgroup_size = 64;
+    config.user_sgprs.resize(12);
+    EXPECT_EQ(compute_reads(stores(60), config), "s60@0:launch-unknown");
+}
+
+// #3867: the join reads 0 on the path that did write s30 as well.
+TEST(MissingRegisterReads, NamesAScalarTheDispatcherLosesAtAJoin) {
+    EXPECT_EQ(dispatched_reads(kSetS30, kReadS30), "s30@5:lost-write");
+    EXPECT_EQ(dispatched_reads(kSetS31, kReadS30), "s30@5:launch-unknown");
+}
+
+// The dispatcher's variable for v40 starts as zero, so the zero arrives there as a loaded value.
+TEST(MissingRegisterReads, NamesAVectorVariableNothingHasWritten) {
+    EXPECT_EQ(dispatched_reads(kSetV41, kReadV40), "v40@5:never-loaded");
+    EXPECT_EQ(dispatched_reads(kSetV40, kReadV40), "");
+}
+
+TEST(MissingRegisterReads, ReportsOnlyTheModuleTheCompilerReturns) {
+    unsigned attempts = 0;
+    const MissingRegisterReadCapture capture;
+    const auto result = recompile_with_arbitrary_placeholders({}, [&] {
+        for (int reg : {7, 9}) {
+            ++attempts;
+            SpirvCompute b;
+            Rdna2Inst in;
+            in.pc = static_cast<uint32_t>(reg);
+            note_missing_register_read(b, in, kScalar, reg);
+            retain_missing_register_reads(b, {},
+                                          std::vector<uint32_t>{0x07230203u, 0u, uint32_t(reg)});
+        }
+        return std::vector<uint32_t>{0x07230203u, 0u, 9u};
+    });
+    EXPECT_FALSE(result.empty());
+    EXPECT_EQ(attempts, 2u);
+    EXPECT_EQ(text(capture.reads()), "s9@9:launch-unknown");
+}
+
+TEST(MissingRegisterReads, LeavesOutPrimMaskOnlyWhileInterpolationAloneReadsIt) {
+    const uint32_t move = 0xbefc0305u, interpolate = 0xc8080000u;   // m0 = s5; v_interp_p1 v2
+    const uint32_t relative = 0x7e028703u;   // v_movrels_b32 v1, v3
+    EXPECT_EQ(explained({move, interpolate, 0xbf810000u}, {{0, kScalar, 5}}), "");
+    EXPECT_EQ(explained({move, interpolate, relative, 0xbf810000u}, {{0, kScalar, 5}}),
+              "s5@0:launch-unknown");
+    // A later M0 is another value.
+    EXPECT_EQ(explained({move, interpolate, 0xbefc0380u, relative, 0xbf810000u}, {{0, kScalar, 5}}),
+              "");
+}
+
+TEST(MissingRegisterReads, LeavesOutTheProgramCounterOnlyWhileLoadsAloneReadIt) {
+    // s_getpc_b64 s[8:9]; s_add_u32 s8, 0x744, s8; s_addc_u32 s9, 0, s9; s_load_dword vcc, s[8:9]
+    const Words code{0xbe881f00u, 0x800808ffu, 0x744u,     0x82090980u,
+                     0xf4001a84u, 0xfa000000u, 0xbf810000u};
+    const std::vector<MissingRegisterRead> reads{{1, kScalar, 8}, {3, kScalar, 9}};
+    EXPECT_EQ(explained(code, reads), "");
+    Words leaks = code;
+    leaks.insert(leaks.end() - 1, 0x7e020208u);   // v_mov_b32 v1, s8
+    EXPECT_EQ(explained(leaks, reads), "s8@1:lost-write");
+}

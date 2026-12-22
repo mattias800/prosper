@@ -43,10 +43,9 @@ bool FragmentDppMinRowShrService::publish(DispatchEmission& e, RegState& state,
     const auto event = services.fragment_dpp_min_event_for_pc.find(in.pc);
     if (event == services.fragment_dpp_min_event_for_pc.end())
         return reject_cfg(b, in.pc, "dpp-min-row-shr-event");
-    const auto source = state.vreg.find(in.src[0].value);
     b.store_function(pending_var, e.yes);
     b.store_function(active_var, state.exec);
-    b.store_function(source_var, source == state.vreg.end() ? e.zero : source->second);
+    b.store_function(source_var, vgpr_or_zero(e, state, in, in.src[0].value));
     b.store_function(amount_var, b.uconst(static_cast<uint32_t>(in.dpp_ctrl - 0x110u)));
     b.store_function(dst_var, b.uconst(static_cast<uint32_t>(in.dst.value)));
     b.store_function(event_var, b.uconst(event->second));
@@ -145,8 +144,7 @@ bool DppRowShrService::publish(DispatchEmission& e, RegState& state, const Rdna2
     const bool bounded_or = is_vor_b32_dpp_row_shr_bounded(in);
     const bool bitwise_or = unbounded_or || bounded_or;
     const bool bounded = is_vadd_nc_u32_dpp_row_shr_bounded(in) || bounded_or;
-    const auto source = state.vreg.find(bounded ? in.src[0].value : dst);
-    uint32_t source_value = source == state.vreg.end() ? e.zero : source->second;
+    uint32_t source_value = vgpr_or_zero(e, state, in, bounded ? in.src[0].value : dst);
     if ((maximum || unbounded_or || b.ngg_workgroup_shell) &&
         !resolve_compute_dpp_row_source(b, state, in, b.ngg_ordinary_row_sources, source_value))
         return reject_cfg(b, in.pc,
@@ -245,14 +243,10 @@ bool DppRowRor8Service::publish(DispatchEmission& e, RegState& state, const Rdna
         return reject_cfg(b, in.pc, "dpp-row-ror8-event");
     const int dst = in.dst.value;
     const auto old = state.vreg.find(dst);
-    const auto src0 = state.vreg.find(in.src[0].value);
     const uint32_t old_value = old == state.vreg.end() ? e.zero : old->second;
-    uint32_t src0_value = src0 == state.vreg.end() ? e.zero : src0->second;
+    uint32_t src0_value = vgpr_or_zero(e, state, in, in.src[0].value);
     uint32_t src1_value = e.zero;
-    if (in.n_src > 1) {
-        const auto src1 = state.vreg.find(in.src[1].value);
-        src1_value = src1 == state.vreg.end() ? e.zero : src1->second;
-    }
+    if (in.n_src > 1) src1_value = vgpr_or_zero(e, state, in, in.src[1].value);
     if (operation == DppRowRor8Op::AddF32) {
         bool source_ok = true;
         src0_value = operand_bits(b, state, in, in.src[0], &source_ok);
@@ -315,9 +309,8 @@ bool emit_dpp_add_row_mask(DispatchEmission& e, RegState& state, const Rdna2Inst
         return reject_cfg(b, in.pc, "dpp-add-row-mask-contract");
     const int dst = in.dst.value;
     const auto old = state.vreg.find(dst);
-    const auto addend = state.vreg.find(in.src[1].value);
     const uint32_t old_value = old == state.vreg.end() ? e.zero : old->second;
-    const uint32_t addend_value = addend == state.vreg.end() ? e.zero : addend->second;
+    const uint32_t addend_value = vgpr_or_zero(e, state, in, in.src[1].value);
     const uint32_t lane = b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(b.wave_size - 1u));
     const uint32_t row = b.ibin(Op_ShiftRightLogical, lane, b.uconst(4));
     const uint32_t row_bit = b.ibin(Op_ShiftLeftLogical, b.uconst(1), row);

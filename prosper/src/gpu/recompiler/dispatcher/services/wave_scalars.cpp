@@ -319,7 +319,7 @@ bool ReadfirstlaneService::publish(DispatchEmission& e, RegState& state,
         return reject_cfg(b, in.pc, "portable-readfirstlane-source");
     b.store_function(pending_var, e.yes);
     b.store_function(exec_var, state.exec);
-    b.store_function(source_var, source->second);
+    b.store_function(source_var, vgpr_or_zero(e, state, in, in.src[0].value));
     b.store_function(event_var, b.uconst(services.portable_readfirstlane_event_for_pc.at(in.pc)));
     b.store_function(dst_var, b.uconst(static_cast<uint32_t>(in.dst.value)));
     state.sreg.erase(in.dst.value);
@@ -386,7 +386,7 @@ bool ReadlaneService::publish(DispatchEmission& e, RegState& state, const Rdna2I
     const uint32_t selector = operand_bits(b, state, in, in.src[1], &selector_ok);
     if (!selector_ok || !selector) return reject_cfg(b, in.pc, "portable-readlane-selector");
     b.store_function(pending_var, e.yes);
-    b.store_function(source_var, source->second);
+    b.store_function(source_var, vgpr_or_zero(e, state, in, in.src[0].value));
     b.store_function(selector_var, selector);
     b.store_function(dst_var, b.uconst(static_cast<uint32_t>(in.dst.value)));
     state.sreg.erase(in.dst.value);
