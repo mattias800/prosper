@@ -147,6 +147,7 @@ std::vector<uint32_t> SpirvCompute::finish() {
             pstr(words, marker);
             putv(debug, Op_ModuleProcessed, words);
         }
+        if (refuse_zero_id_operand()) return {};
         std::vector<uint32_t> m{0x07230203u, 0x00010300u, 0u, next_id, 0u};
         for (auto* s : {&caps, &exts, &extimp, &mem, &entry, &exec, &debug, &deco, &types, &code})
             m.insert(m.end(), s->begin(), s->end());

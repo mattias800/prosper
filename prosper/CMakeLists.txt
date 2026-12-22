@@ -4554,6 +4554,10 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_memory_fed_raw_wide
     SOURCES tests/gpu/recompiler/test_memory_fed_raw_wide.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_module_ids
+    SOURCES tests/gpu/recompiler/test_module_ids.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   add_executable(test_folded_stride_zero tests/gpu/recompiler/test_folded_stride_zero.cpp)
   target_link_libraries(test_folded_stride_zero PRIVATE prosper_core)
   add_test(NAME folded_stride_zero COMMAND test_folded_stride_zero)

@@ -48,6 +48,7 @@ bool emit_alu(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok, bool
               const std::unordered_set<uint32_t>* safe_execz, bool allow_smem,
               const ShaderResourceTable* rt, bool allow_wave) {
     const ir::cfg::ExecCensusObservation exec_census(b, rs, in);   // step 7a shadow; observes only
+    b.mark_guest_pc(in.pc);
     rs.native_interpolation_publication = {};
     if (b.is_fragment && instruction_reads_scc_as_scalar_data(in))
         b.mark_fragment_wave_scalar_use(rs.scc);
