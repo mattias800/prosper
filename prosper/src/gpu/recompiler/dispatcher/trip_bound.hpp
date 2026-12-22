@@ -24,7 +24,7 @@ public:
     void declare(DispatchEmission& e);
     // Apply the diagnostic trip bound to whichever back-edge this dispatcher actually emits.
     //
-    // This used to live only in the portable branch below, while the arm was announced before the
+    // This used to live only in the portable back edge, while the arm was announced before the
     // split — so a DIRECT dispatcher printed "bounded" and then emitted an unbounded loop. An
     // announced-but-inert lever is worse than no lever: it invites exactly the reading that the
     // instrument was applied, which is how a null result gets published as evidence.
@@ -36,12 +36,12 @@ private:
     // The span of DISPATCH ORDINALS the state machine actually visited, tracked only while a bound
     // is armed.
     //
-    // `pc_var` holds a dispatcher switch-case ordinal (`dispatch_for_block`), NOT a guest pc — read
+    // `RegisterVariables::pc` holds a dispatcher switch-case ordinal (`dispatch_for_block`), NOT a guest pc — read
     // the store sites, not the variable's name. One ordinal at the instant the cap ran out is a
     // single sample and cannot separate "spinning here" from "passing through here"; the extremes
     // can, because a state machine confined to a few ordinals is cycling among them.
     //
-    // Ordinals are only meaningful against the map this phase announces below, which is why that map
+    // Ordinals are only meaningful against the map this phase announces, which is why that map
     // is printed rather than left to be reconstructed by hand. Hand-mapping one of these numbers onto
     // a guest pc range is precisely what produced a wrong published conclusion — instrument trap 172.
     uint32_t min_var = 0, max_var = 0;

@@ -43,7 +43,7 @@ bool plan_shape(const SpirvCompute& b, const DispatchRequest& request, bool quad
         });
     // The float-atomic event is bracketed by Workgroup barriers. Keep even an exact native subgroup
     // on the common dispatcher path so lane zero's ordinary initializer stores are published before
-    // the first CAS and the final CAS completes before the later gather. Admission below limits this
+    // the first CAS and the final CAS completes before the later gather. Admission limits this
     // synthesized ordering to one guest wave, so ended/trapped lanes can safely remain participants.
     shape.direct_dispatch = (shape.graphics || b.native_subgroup_size) &&
                             !shape.has_synchronized_lds_store &&

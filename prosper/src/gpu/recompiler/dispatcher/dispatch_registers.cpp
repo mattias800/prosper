@@ -10,7 +10,7 @@
 namespace prosper::gpu::dispatcher {
 
 // Discover every scalar pair that lives in the per-lane mask domain.  Besides defining the
-// dispatcher variables below, this identifies s_cmp_{eq,lg}_u64 mask,0: its SCC result is a
+// dispatcher variables, this identifies s_cmp_{eq,lg}_u64 mask,0: its SCC result is a
 // whole-wave reduction and therefore must be lowered in the common synchronized phase.
 std::set<int> find_static_mask_keys(const std::vector<Rdna2Inst>& ins, const RegState& initial,
                                     const DispatchShape& shape) {

@@ -63,7 +63,7 @@ bool RegisterVariables::initialize(DispatchEmission& e) {
     }
     b.store_function(scc, initial.scc ? initial.scc : e.no);
     // The dispatcher has no runtime type tag for a physical VCC word recycled as scalar data.
-    // Wave32's compile-time mask-domain analysis above proves whether each implicit VCC consumer
+    // Wave32's compile-time mask-domain analysis proves whether each implicit VCC consumer
     // sees a real mask. It is therefore safe to persist false while that lifetime is absent/dead;
     // load_state keeps the placeholder out of RegState on those entries. Other modes retain the
     // old fail-visible contract because they have no equivalent proof.
@@ -75,8 +75,8 @@ bool RegisterVariables::initialize(DispatchEmission& e) {
     // full-screen lighting pass for no correctness gain.
     //
     // Restricted to Wave64 COMPUTE, which is where the evidence is and where a second, independent
-    // mechanism already stands behind this one: `load_state` only loads `vcc_var` into `state.vcc`
-    // for a block whose `wave64_b64_mask_in` MUST set contains 106, and that set seeds 106 only
+    // mechanism already stands behind this one: `load_state` only loads `vars.vcc` into `state.vcc`
+    // for a block whose `Wave64BlockFacts::masks` contains 106, and that set seeds 106 only
     // `if (initial.vcc)`. An absent entry VCC therefore reaches a consumer as *no value* (a
     // fail-visible reject) rather than as a fabricated `false`. Fragment Wave64 has the same
     // backstop but no live case, and every other stage has neither, so all of them keep the old

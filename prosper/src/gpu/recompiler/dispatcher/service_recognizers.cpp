@@ -27,7 +27,7 @@ bool ServiceRecognizers::cfg_terminator(const Rdna2Inst& in) const {
     return branch || in.opcode == 0x12; // s_trap terminates the guest wave
 }
 
-// Keep block discovery independent of the mask-domain dataflow below.  In particular, a
+// Keep block discovery independent of the mask-domain dataflow.  In particular, a
 // physical Wave32 SGPR can hold a mask in one lifetime and ordinary scalar data in another.
 // Conservatively split every syntactically eligible zero comparison here, then consult the
 // block-entry RegState while emitting it to decide which lifetime is actually live.
@@ -84,7 +84,7 @@ int ServiceRecognizers::exec_saved_mask_compare_source(const Rdna2Inst& in) cons
 
 // Unity fragment programs also compare two ordinary saved B64 mask pairs.  Keep candidate
 // discovery syntactic so block splitting does not depend on a path-local register lifetime;
-// the MUST dataflow below separately proves that BOTH pairs are masks at the exact compare.
+// the MUST dataflow (DispatchFacts) separately proves that BOTH pairs are masks at the exact compare.
 // A numeric pair, an EXEC/VCC special pair, or a path-dependent mask/data join therefore does
 // not enter this lowering and falls back to the ordinary scalar emitter (or rejects visibly).
 std::array<int, 2> ServiceRecognizers::saved_mask_pair_compare_sources(const Rdna2Inst& in) const {
@@ -97,10 +97,10 @@ std::array<int, 2> ServiceRecognizers::saved_mask_pair_compare_sources(const Rdn
 }
 
 // House of the Dead 2 reduces an unsigned value in place across one architectural DPP row
-// immediately after the two saved-mask comparisons above. Keep this dispatcher escape hatch
+// immediately after the two saved-mask comparisons. Keep this dispatcher escape hatch
 // exact: fragment V_MIN_U32, unbounded ROW_SHR, full-mask/no-modifier DPP16 (proved by the
 // decoder's has_dpp contract), and one physical VGPR used as VDST/SRC0/SRC1. The subgroup
-// operation itself is emitted in the common phase below so lanes taking other CFG cases still
+// operation itself is emitted in the common phase so lanes taking other CFG cases still
 // participate without supplying a false neighbor.
 bool ServiceRecognizers::fragment_dpp_min_row_shr(const Rdna2Inst& in) const {
     return b.is_fragment && in.fmt == Rdna2Format::VOP2 && in.opcode == 0x13 && in.has_dpp &&
@@ -158,8 +158,8 @@ int ServiceRecognizers::vopc_mask_zero_compare_source(const Rdna2Inst& in) const
 
 bool ServiceRecognizers::vopc_mask_zero_compare_inverts(const Rdna2Inst& in) const {
     const bool mask_first = in.src[0].kind != OperandKind::InlineInt;
-    return mask_first ? in.opcode == 0xe2 || in.opcode == 0xe3 // mask ==/<= 0
-                      : in.opcode == 0xe2 || in.opcode == 0xe6; // 0 ==/>= mask
+    return mask_first ? in.opcode == 0xe2 || in.opcode == 0xe3   // mask ==/<= 0
+                      : in.opcode == 0xe2 || in.opcode == 0xe6;   // 0 ==/>= mask
 }
 
 bool ServiceRecognizers::b64_mask_logical_opcode(const Rdna2Inst& in) const {
@@ -172,7 +172,7 @@ bool ServiceRecognizers::b64_mask_logical_opcode(const Rdna2Inst& in) const {
 // dispatcher the predicate exists only as one Bool per guest lane; no host subgroup-width
 // contract exists from which operand_bits could form the complete SGPR word. Split every plain
 // SGPR-fed candidate syntactically, then use the path-filtered B64 mask state at emission time to
-// select the synchronized scratch phase below. Ordinary scalar-data inputs still use emit_alu.
+// select the synchronized scratch phase. Ordinary scalar-data inputs still use emit_alu.
 bool ServiceRecognizers::portable_mask_ffbh_candidate(const Rdna2Inst& in) const {
     return b.is_compute && b.wave_size == 64 && !b.native_subgroup_size &&
            in.fmt == Rdna2Format::VOP1 && in.opcode == kVop1OpcodeFfbhU32 &&
@@ -207,7 +207,7 @@ int ServiceRecognizers::wave64_mask_reduction_source(const Rdna2Inst& in) const 
         return in.src[0].value;
     if (in.src[0].kind == OperandKind::Special && in.src[0].value == 106) return 106;
     // Architectural EXEC is a complete B64 mask source. emit_alu already materializes this
-    // reduction from EXEC directly, but the MUST dataflow below has to agree, or the result is
+    // reduction from EXEC directly, but the MUST dataflow has to agree, or the result is
     // a scalar the dispatcher erases at the next block entry -- see the note at the
     // exact_mask_reduction use. A native ballot or the common portable event reconstructs
     // every bit of the complete guest wave; a partial launched wave is not admitted here.
@@ -221,7 +221,7 @@ int ServiceRecognizers::wave64_mask_reduction_source(const Rdna2Inst& in) const 
     // (RDNA2 ISA 70648 §5.3/§12.2: both take a 64-bit scalar source, and EXEC is a legal SSRC),
     // and the wave-size guard is the same precondition emit_alu already relies on rather than a
     // new assumption. A narrower native subgroup does not cover the guest wave: only the
-    // portable common-phase service below may use LDS to cross that host subgroup boundary.
+    // portable common-phase service may use LDS to cross that host subgroup boundary.
     if (in.src[0].kind == OperandKind::Special && in.src[0].value == 126 &&
         (b.native_subgroup_size == b.wave_size || portable_mask_reduction_candidate(in)))
         return 126;

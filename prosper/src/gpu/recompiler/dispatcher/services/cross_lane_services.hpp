@@ -335,6 +335,10 @@ bool emit_b64_mask_scc_vote(DispatchEmission& e, const WaveVoteService& votes, R
                             const Rdna2Inst& in);
 
 struct CrossLaneServices {
+    // These two own their variables and predate this folder.
+    ComputeDppQuadOrService& quad_or;
+    PacketRawMasks& raw_masks;
+
     WaveVoteService votes;
     MbcntService mbcnt;
     AppendService append;

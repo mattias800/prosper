@@ -51,7 +51,7 @@ std::set<int> may_hold_tokens(const std::vector<Rdna2Inst>& ins) {
 // is NOT a demonstrated carrier: it lowers through the straight-line emitter and rejects on an
 // earlier MUBUF, so it never reaches `load_state` at all.
 //
-// Narrow it to an entry-rooted forward MAY dataflow over the same CFG the mask analyses below
+// Narrow it to an entry-rooted forward MAY dataflow over the same CFG the mask analyses
 // walk: GEN on #3133's own save shape, a UNION join, and DELIBERATELY NO KILL. The two bounds
 // that makes true are what the transform rests on, and both are unconditional:
 //
@@ -92,7 +92,7 @@ std::set<int> may_hold_tokens(const std::vector<Rdna2Inst>& ins) {
 //
 // BOTH BOUNDS ARE SCOPED TO ONE DISPATCHER REGION, and `emit_body` runs several: a
 // barrier-phased compute kernel calls this function once per phase with the SAME `RegState&`
-// (`emit_phase` below). A token can therefore be live on ENTRY to this region, created by a save
+// (`emit_phase` in emit_body). A token can therefore be live on ENTRY to this region, created by a save
 // in an earlier phase -- which is why the LOWER bound is not "no save has executed", and why
 // block 0 is seeded rather than left empty.
 //
@@ -100,7 +100,7 @@ std::set<int> may_hold_tokens(const std::vector<Rdna2Inst>& ins) {
 // the previous region ends with `initial = load_state()`, whose `RegState` is
 // default-constructed and copies seven named fields from `initial`, `sreg_entry_m0` NOT among
 // them -- while the stamp it does apply erases those registers from `initial.sreg`. The next
-// region's prologue then stores ZERO into their Function variables (the `sv` loop below), so an
+// region's prologue then stores ZERO into their Function variables (RegisterVariables::initialize), so an
 // unseeded block 0 reads the token-bearing register back as 0 with `ok` true. Before this
 // narrowing that was covered by accident, because the old whole-stream stamp re-armed the set at
 // every block entry of every phase.
@@ -129,7 +129,7 @@ EntryM0Tokens plan_entry_m0_tokens(const std::vector<Rdna2Inst>& ins, const RegS
     result.in.resize(blocks.starts.size());
     result.reachable.resize(blocks.starts.size(), false);
     if (!result.may_hold.empty() && !blocks.starts.empty()) {
-        // Block 0 is this REGION's entry, as it is for the mask analyses below. Its in-set is the
+        // Block 0 is this REGION's entry, as it is for the mask analyses. Its in-set is the
         // inherited set above -- empty for a single-region shader, and for the first phase of a
         // phased one -- and it grows only if a back edge reaches block 0, which is legal and which
         // the union below handles. The guarantee is "no save in THIS region has executed on entry",

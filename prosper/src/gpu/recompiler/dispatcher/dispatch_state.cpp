@@ -69,7 +69,7 @@ RegState load_state(DispatchEmission& e, uint32_t dispatch) {
     // #3133's token, narrowed to the saves that can actually REACH this block entry.
     //
     // The TERMINAL call (`dispatch == kTerminalState`) deliberately does not narrow. `end_pc` is
-    // inserted into `start_set` above, so its block lookup always succeeds and a `block_for_pc`
+    // inserted into `start_set` by the service plan, so its block lookup always succeeds and a `block_for_pc`
     // fallback here would be dead code -- but the terminal case is not entered only from that
     // block's CFG predecessors: waves reach it through `s_trap` and `proven_exit_target` edges
     // this walk does not model. Use the whole-stream set there, which is #3133's behaviour and

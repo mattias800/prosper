@@ -14,7 +14,7 @@ void classify_lane_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& in
                          const RegState& initial, const DispatchRegisters& registers,
                          const DispatchFacts& facts, MaskStorage& storage) {
     // A lane spill can precede another static definition of its mask in a back-edge block, hence the
-    // complete discovery pass above occurs before classifying any spill slots here.
+    // complete discovery pass occurs before classifying any spill slots here.
     for (const auto& in : ins) {
         if (in.is_end) break;
         if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361 &&
