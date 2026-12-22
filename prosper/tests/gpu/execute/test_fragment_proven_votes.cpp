@@ -4,6 +4,7 @@
 #include "fixtures/spirv_fragment_vote_execution.hpp"
 #include "fixtures/spirv_fragment_vote_fixtures.hpp"
 #include "fixtures/spirv_fragment_neutral_fixtures.hpp"
+#include "fixtures/spirv_fragment_lane_fixtures.hpp"
 #include <cstdio>
 #include <string_view>
 
@@ -153,6 +154,42 @@ void verify_normal_constant_compare(bool deterministic, bool explicit_transport)
               "relation against 1.0 gives the guest's answer, and only with buffer-read authority");
     }
 }
+// Each pixel of a full-target draw must get the state its own mask and the shared setting give it.
+void verify_lane_votes(bool deterministic) {
+    namespace lanes = prosper::test::fragment_lanes;
+    using namespace prosper::gpu;
+    SpirvCompute b;
+    b.begin_vertex();
+    const uint32_t vertex = b.vertex_invocation_id();
+    const auto at = [&](uint32_t corner) {
+        return b.sel(b.ucmp(Op_IEqual, vertex, b.uconst(corner)), b.uconst(fbits(3.0f)),
+                     b.uconst(fbits(-1.0f)));
+    };
+    b.export_position(at(1), at(2), b.uconst(0), b.uconst(fbits(1.0f)));
+    const auto fullscreen = b.finish();
+    for (const auto shape : {lanes::Shape::TwoArms, lanes::Shape::SelectPredicate})
+        for (const uint32_t setting : {0u, 1u}) {
+            prosper::test::BackendDraw d;
+            d.vs = fullscreen;
+            d.vcount = 3;
+            d.fs_shared = std::make_shared<const std::vector<uint32_t>>(lanes::make_module(shape));
+            d.fragment_wave_policy = FragmentWavePolicy::ProvenVotes;
+            prosper::test::FrameResource word;
+            word.binding = 5;
+            word.dwords = {setting};
+            d.R.push_back(word);
+            const auto pixels = prosper::test::render_draws_rgba({d}, f::width, f::height);
+            bool exact = pixels.size() == size_t{f::width} * f::height * 4;
+            for (size_t i = 0; exact && i < size_t{f::width} * f::height; ++i) {
+                const int state = i % f::width < 3 ? (setting ? 200 : 100) : 64;
+                exact = deterministic ? pixels[i * 4] == state && pixels[i * 4 + 2] == 0
+                                      : blue(&pixels[i * 4]);
+            }
+            std::printf("lane shape=%d setting=%u red=%d,%d\n", static_cast<int>(shape), setting,
+                        pixels.empty() ? -1 : pixels[0], pixels.empty() ? -1 : pixels[28]);
+            check(exact, "each pixel follows its own mask, and only with buffer-read authority");
+        }
+}
 void verify_loop_votes(uint32_t x, uint32_t y, bool poison) {
     namespace loops = prosper::test::fragment_loop_votes;
     const auto vertex = f::edge_vertex(x, y);
@@ -299,14 +336,25 @@ void verify_neutral_votes(uint32_t x, uint32_t y, bool poison) {
             neutral::make_module(shape, neutral::Predicate::AllFalse, poison));
         verify_derivatives(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes), x, y);
     }
+    for (const auto shape :
+         {neutral::Shape::PoisonConjunction, neutral::Shape::BitcastPoisonConjunction,
+          neutral::Shape::FloatPoisonConjunction}) {
+        // The region's live mask can be undefined, so an extra lane may not run it (Any -> TRUE is
+        // refused). Under Any -> P (#5580) a lane whose P is false skips it and keeps the header state.
+        const auto source = std::make_shared<const std::vector<uint32_t>>(
+            neutral::make_module(shape, neutral::Predicate::AllFalse, poison));
+        const auto lowered = prosper::gpu::lower_fragment_votes(*source);
+        check(lowered.lane_votes == 1 && lowered.neutral_votes == 0,
+              "a possibly undefined mask is admitted by the lane certificate only");
+        verify_derivatives(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes), x, y);
+    }
     const auto terminated = std::make_shared<const std::vector<uint32_t>>(
         neutral::make_module(neutral::Shape::Termination, neutral::Predicate::AllTrue));
     verify_clear(render(vertex, terminated, 0, FragmentWavePolicy::ProvenVotes),
                  "neutral control preserves actual live Kill decisions for true predicates");
     for (const auto shape : {neutral::Shape::ScalarExport, neutral::Shape::TerminationExport,
                              neutral::Shape::LiveUnequalPhi, neutral::Shape::SecondConsumer,
-                             neutral::Shape::PoisonConjunction, neutral::Shape::BitcastPoisonConjunction,
-                             neutral::Shape::FloatPoisonConjunction, neutral::Shape::SecondUnsafeVote}) {
+                             neutral::Shape::SecondUnsafeVote}) {
         const auto source = std::make_shared<const std::vector<uint32_t>>(neutral::make_module(shape));
         verify_clear(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes),
                      "unsafe neutral export/controller refuses rather than executing a host-width approximation");
@@ -389,6 +437,7 @@ int main(int argc, char** argv) {
     verify_normal_constant_compare(context.deterministic_storage_reads,
                                    context.float_transport.explicit_nonfinite32());
     verify_neutral_buffer_variants(context.deterministic_storage_reads);
+    verify_lane_votes(context.deterministic_storage_reads);
     verify_per_draw_loop_bounds(context.deterministic_storage_reads);
     std::printf("== %s: %d failures ==\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

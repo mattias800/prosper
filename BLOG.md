@@ -21,6 +21,16 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-22
 
+### Evergate's portals light up on NVIDIA
+
+Each gate on the save-slot screen now shows the glowing portal inside it; before, the gates were empty ([#5580](https://github.com/mattias800/prosper/issues/5580)).
+
+<p align="center"><img src="assets/screenshots/PPSA01885-evergate/2026-12-22-save-slots-portals-nvidia-after-i5580.webp" alt="After: the Evergate save-slot screen with a glowing red portal inside each of the two gates; Windows prosper-app, RTX 4090, scripted route, 24 s"></p>
+
+The same screen before:
+
+<p align="center"><img src="assets/screenshots/PPSA01885-evergate/2026-12-22-save-slots-portals-nvidia-before-i5580.webp" alt="Before: the same screen with two empty gates; Windows prosper-app, RTX 4090, scripted route"></p>
+
 ### Evergate gets its sky back on NVIDIA
 
 On NVIDIA cards, the sky, clouds and ruins behind Evergate's save slots were a flat dark blue; now they are drawn, and the game plays on Windows from the menu into the first tutorial. The gates themselves are still empty: the portal inside each one uses a shader prosper still refuses ([#5577](https://github.com/mattias800/prosper/issues/5577)).

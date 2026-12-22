@@ -136,19 +136,26 @@ def main() -> int:
           "prosper::gpu::FragmentWavePolicy::ProvenVotes" in app)
     check("proven emitter carries every parsed field",
           '"[render] proven fragment votes: subgroup 64 -> independent "' in rr and
-          '"(uniform=%u dead=%u neutral=%u fs=%016llx)' in rr)
+          '"(uniform=%u dead=%u neutral=%u lane=%u fs=%016llx)' in rr)
     proven_line = ("[render] proven fragment votes: subgroup 64 -> independent "
-                   "(uniform=2 dead=3 neutral=4 fs=00000000000000ab)")
+                   "(uniform=2 dead=3 neutral=4 lane=5 fs=00000000000000ab)")
     check("ADMIT_PROVEN extracts proof counts and shader identity",
-          skip_survey.ADMIT_PROVEN.findall(proven_line) == [("2", "3", "4", "00000000000000ab")])
-    check("ADMIT_PROVEN still reads historical logs without a neutral count",
-          skip_survey.ADMIT_PROVEN.findall(proven_line.replace(" neutral=4", "")) ==
-          [("2", "3", "", "00000000000000ab")])
+          skip_survey.ADMIT_PROVEN.findall(proven_line) == [("2", "3", "4", "5", "00000000000000ab")])
+    check("ADMIT_PROVEN still reads historical logs without a lane or neutral count",
+          skip_survey.ADMIT_PROVEN.findall(proven_line.replace(" lane=5", "")) ==
+          [("2", "3", "4", "", "00000000000000ab")] and
+          skip_survey.ADMIT_PROVEN.findall(proven_line.replace(" neutral=4 lane=5", "")) ==
+          [("2", "3", "", "", "00000000000000ab")])
+    check("ADMIT_PROVEN counts lane-only admissions",
+          skip_survey.ADMIT_PROVEN.findall(
+              "[render] proven fragment votes: subgroup 64 -> independent "
+              "(uniform=0 dead=0 neutral=0 lane=5 fs=00000000000000ab)") ==
+          [("0", "0", "0", "5", "00000000000000ab")])
     check("ADMIT_PROVEN refuses malformed neutral counts rather than guessing",
           not skip_survey.ADMIT_PROVEN.findall(proven_line.replace("neutral=4", "neutral=unknown")))
     check("ADMIT_PROVEN counts neutral-only admissions with zero legacy proof counts",
           skip_survey.ADMIT_PROVEN.findall(proven_line.replace("uniform=2 dead=3", "uniform=0 dead=0")) ==
-          [("0", "0", "4", "00000000000000ab")])
+          [("0", "0", "4", "5", "00000000000000ab")])
     check("proven admission does not match refusal or legacy patterns",
           not skip_survey.SKIP.findall(proven_line) and not skip_survey.ADMIT.findall(proven_line) and
           not skip_survey.ADMIT_PARTIAL.findall(proven_line) and not skip_survey.ADMIT_PROVEN.findall(skip_line))
