@@ -3,12 +3,35 @@
 
 namespace prosper::test::fragment_loop_votes {
 enum class Shape {
-    Counter, Nested, CrossCarried, CrossUndefined, BoolToggle, VaryingBoolUpdate,
-    BufferBound, VaryingTrip, UndefinedInit, VaryingInit, VoteInit,
-    UnsupportedUpdate, UniformDiamond, VaryingDiamond, UniformSwitch, VaryingSwitch,
-    InductionAddress, MaskedInductionAddress, SecondUnsafeVote, SecondUnsafeLoop, CounterWithDeadVote,
+    Counter,
+    Nested,
+    CrossCarried,
+    CrossUndefined,
+    BoolToggle,
+    VaryingBoolUpdate,
+    BufferBound,
+    VaryingTrip,
+    UndefinedInit,
+    VaryingInit,
+    VoteInit,
+    UnsupportedUpdate,
+    UniformDiamond,
+    VaryingDiamond,
+    UniformSwitch,
+    VaryingSwitch,
+    InductionAddress,
+    MaskedInductionAddress,
+    SecondUnsafeVote,
+    SecondUnsafeLoop,
+    CounterWithDeadVote,
     CounterWithDeadMaskedLoad,
-    ConstantWithVaryingControl, DeadWithVaryingControl,
+    ConstantWithVaryingControl,
+    DeadWithVaryingControl,
+    // A varying vote carried only by two loop-header Phis that read each other. Nothing else reads
+    // them in the first arm; a branch or an output reads one of them in the others.
+    DeadVotePhiCycle,
+    VotePhiBranch,
+    VotePhiOutput,
 };
 
 // Independent synthetic SSA. The same loop carries an initialized integer counter and a
@@ -88,8 +111,15 @@ inline std::vector<uint32_t> make_module(Shape shape, uint32_t bound = 2, bool p
         op(176, {2, 93, 91, 10}); op(246, {96, 95, 0}); op(250, {93, 94, 96});
         op(248, {94}); preheader = 94;
     }
+    const bool vote_phi = shape == Shape::DeadVotePhiCycle || shape == Shape::VotePhiBranch ||
+                          shape == Shape::VotePhiOutput;
+    if (vote_phi) op(335, {2, 130, 11, 53});
     op(249, {60}); op(248, {60});
     op(245, {3, 61, initial, preheader, 71, 70});
+    if (vote_phi) {
+        op(245, {2, 131, 130, preheader, 132, 70});
+        op(245, {2, 132, 14, preheader, 131, 70});
+    }
     const bool changing_bool = shape == Shape::BoolToggle || shape == Shape::VaryingBoolUpdate;
     op(245, {2, 62, nested ? 92u : 14u, preheader, changing_bool ? 125u : 62u, 70});
     const bool cross = shape == Shape::CrossCarried || shape == Shape::CrossUndefined;
@@ -104,7 +134,10 @@ inline std::vector<uint32_t> make_module(Shape shape, uint32_t bound = 2, bool p
         op(65, {33, 36, 35, 8, shape == Shape::MaskedInductionAddress ? 37u : 61u});
         op(61, {3, 54, 36}); op(171, {2, 86, 54, 8});
     } else op(171, {2, 86, cross ? 98u : 61u, cross ? 99u : 9u});
-    op(167, {2, 66, 62, 86}); op(335, {2, 67, 11, 66});
+    op(167, {2, 66, 62, 86});
+    // A constant predicate certifies this vote without the whole-CFG trace, so in the branch arm the
+    // branch on the vote Phi is the only possible reason to refuse.
+    op(335, {2, 67, 11, shape == Shape::VotePhiBranch ? 14u : 66u});
     if (shape == Shape::CounterWithDeadMaskedLoad) {
         op(199, {3, 37, 61, 9}); op(65, {33, 36, 35, 8, 37}); op(61, {3, 54, 36});
         op(171, {2, 122, 54, 8}); op(335, {2, 123, 11, 122}); op(169, {3, 124, 123, 9, 8});
@@ -153,6 +186,19 @@ inline std::vector<uint32_t> make_module(Shape shape, uint32_t bound = 2, bool p
         op(335, {2, 81, 11, shape == Shape::SecondUnsafeVote ? 53u : 80u});
         op(169, {4, 82, 81, 13, 12});
         op(80, {6, 83, 82, 12, 12, 13}); op(62, {23, 83});
+    }
+    if (shape == Shape::VotePhiBranch) {
+        op(247, {134, 0});
+        op(250, {131, 133, 134});
+        op(248, {133});
+        op(62, {23, 17});
+        op(249, {134});
+        op(248, {134});
+    }
+    if (shape == Shape::VotePhiOutput) {
+        op(169, {4, 82, 131, 13, 12});
+        op(80, {6, 83, 82, 12, 12, 13});
+        op(62, {23, 83});
     }
     if (shape == Shape::CounterWithDeadVote) {
         op(335, {2, 81, 11, 53}); op(169, {3, 82, 81, 9, 8});
