@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/storage_dst_sel.hpp"
+#include "gpu/recompiler/ir/ops/image_linear_index.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <cstdint>
 #include <cstdlib>
@@ -240,19 +241,12 @@ bool ImageStorageRoutes::lower() {
             // this case) and `compiled.depth`/`img_dim` under `storage_image`, and
             // `ShaderResourceCompileKey` has a defaulted member-wise `operator==`. Check
             // that still holds before baking a fourth quantity in here.
-            const uint32_t row = arrayed ? b.ibin(Op_IAdd, coords[1],
-                                                  b.ibin(Op_IMul, coords[2], b.uconst(res->height)))
-                                         : coords[1];
-            const uint32_t index =
-                b.ibin(Op_IAdd, coords[0], b.ibin(Op_IMul, row, b.uconst(res->width)));
-            uint32_t active = b.land(b.ucmp(Op_ULessThan, coords[0], b.uconst(res->width)),
-                                     b.ucmp(Op_ULessThan, coords[1], b.uconst(res->height)));
-            if (arrayed)
-                active = b.land(active, b.ucmp(Op_ULessThan, coords[2],
-                                               b.uconst(res->depth ? res->depth : 1u)));
-            if (rs.exec_narrowed) active = b.land(rs.exec, active);
-            result =
-                b.cbuf_atomic_rtn(atomic_op, index, vread(vd), res->binding, true, active, old);
+            const uint32_t layers = !arrayed ? 0u : res->depth ? res->depth : 1u;
+            const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers});
+            const uint32_t active =
+                rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds;
+            result = b.cbuf_atomic_rtn(atomic_op, texel.index, vread(vd), res->binding, true,
+                                       active, old);
         } else {
             result = b.image_atomic_u32(atomic_op, res->binding, ncoord, coords, vread(vd),
                                         rs.exec_narrowed, rs.exec, old);

@@ -13,9 +13,11 @@
 #include "gpu/recompiler/ir/lower/vop1_dpp_source_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop1_unary_float_lowering.hpp"
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
+#include "gpu/recompiler/ir/ops/vector_relative.hpp"
 #include "gpu/recompiler/ir/lower/vop1_unary_f16_lowering.hpp"
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace prosper::gpu::ir {
 bool Vop1CaseRoutes::lower() {
@@ -79,9 +81,8 @@ std::optional<bool> Vop1CaseRoutes::early_routes(uint32_t& a) {
         }
         for (int reg = in.dst.value; reg <= rs.max_vgpr; ++reg) {
             const uint32_t old = vreg_old(b, rs, reg);
-            rs.vreg[reg] = b.sel(
-                b.ucmp(Op_IEqual, m0->second, b.uconst(static_cast<uint32_t>(reg - in.dst.value))),
-                a, old);
+            rs.vreg[reg] =
+                emit_movreld_b32(b, m0->second, static_cast<uint32_t>(reg - in.dst.value), a, old);
             predicate_write(b, rs, reg, old);
         }
         return true;
@@ -139,16 +140,15 @@ std::optional<bool> Vop1CaseRoutes::residual_routes(uint32_t& d, const bool& int
                 ok = false;
                 break;
             }
-            uint32_t acc = b.uconst(0);
+            std::vector<RelativeWord> words;
             const int base = in.src[0].value;
             for (const auto& kv : vreg) {
                 if (kv.first < base || !kv.second) continue;   // (!kv.second: the dst slot the
                 // enclosing `vreg[dst]` may have
                 // default-inserted — no value yet)
-                acc = b.sel(b.ucmp(Op_IEqual, m0it->second, b.uconst((uint32_t)(kv.first - base))),
-                            kv.second, acc);
+                words.push_back({static_cast<uint32_t>(kv.first - base), kv.second});
             }
-            d = acc;
+            d = emit_movrels_b32(b, m0it->second, words);
             break;
         }
         default:

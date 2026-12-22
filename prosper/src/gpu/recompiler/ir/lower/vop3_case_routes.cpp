@@ -32,6 +32,7 @@
 #include "gpu/recompiler/ir/lower/vop3_mask_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop3_pack_norm_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop3_half_integer_lowering.hpp"
+#include "gpu/recompiler/ir/ops/vector_mask_count.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -133,12 +134,8 @@ void Vop3CaseRoutes::mbcnt_values() {
         // the canonical all-ones MBCNT pair, LOW contributes min(lane, 32) and HIGH
         // contributes max(lane - 32, 0). General masks remain fail-closed because a vertex
         // invocation has no peer-lane mask state from which to reconstruct them.
-        const uint32_t lane = b.guest_lane_id();
-        const uint32_t high = b.ucmp(Op_UGreaterThanEqual, lane, b.uconst(32));
-        const uint32_t count = in.opcode == 0x365
-                                   ? b.sel(high, b.uconst(32), lane)
-                                   : b.sel(high, b.ibin(Op_ISub, lane, b.uconst(32)), b.uconst(0));
-        vreg[in.dst.value] = b.ibin(Op_IAdd, val(in.src[1]), count);
+        vreg[in.dst.value] = emit_mbcnt_all_ones(
+            b, b.guest_lane_id(), [&] { return val(in.src[1]); }, in.opcode == 0x365);
     } else if ((in.opcode == 0x365 || in.opcode == 0x366) && b.ngg_one_lane) {
         // NGG is deliberately lowered as one guest lane per Vulkan vertex invocation. No
         // lane precedes that invocation, so either half of MBCNT contributes zero and leaves
@@ -160,8 +157,10 @@ void Vop3CaseRoutes::mbcnt_values() {
             b.stage_reject_reason = "mbcnt-numeric-modifiers";
             ok = false;
         } else {
-            vreg[in.dst.value] =
-                b.numeric_mbcnt(val(in.src[0]), val(in.src[1]), in.opcode == 0x365);
+            const uint32_t accumulator = val(in.src[1]), mask = val(in.src[0]);
+            const uint32_t lane =
+                b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(b.wave_size - 1));
+            vreg[in.dst.value] = emit_mbcnt_word(b, mask, accumulator, lane, in.opcode == 0x365);
         }
     } else if ((in.opcode == 0x365 || in.opcode == 0x366) && allow_wave &&
                !(in.src[0].kind == OperandKind::InlineInt && in.src[0].value == -1) &&
@@ -202,11 +201,8 @@ void Vop3CaseRoutes::mbcnt_lane_id() {
         // `v_mbcnt_lo_u32_b32 v1, -1, 0` inside a structured region, where the compute
         // structurizer sets wave_ok=false and the branch above therefore never runs; #2013.)
         const uint32_t lane = b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(b.wave_size - 1));
-        const uint32_t high = b.ucmp(Op_UGreaterThanEqual, lane, b.uconst(32));
-        const uint32_t count = in.opcode == 0x365
-                                   ? b.sel(high, b.uconst(32), lane)
-                                   : b.sel(high, b.ibin(Op_ISub, lane, b.uconst(32)), b.uconst(0));
-        vreg[in.dst.value] = b.ibin(Op_IAdd, val(in.src[1]), count);
+        vreg[in.dst.value] =
+            emit_mbcnt_all_ones(b, lane, [&] { return val(in.src[1]); }, in.opcode == 0x365);
     } else
         mbcnt_rejection();
 }

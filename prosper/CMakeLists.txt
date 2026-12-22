@@ -3886,6 +3886,10 @@ if(TARGET prosper_core)
           ir_lower_vop3_cube_axis
           ir_vector_cube_axis_execution
           ir_vector_subword
+          ir_vector_mask_count
+          ir_vector_relative
+          ir_scalar_bit_write
+          ir_image_linear_index
           ir_core_cube_axis
           ir_lower_vop3_mac_float
           ir_vector_mac_float_execution
