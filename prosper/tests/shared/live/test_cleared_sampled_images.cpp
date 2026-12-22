@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -169,7 +170,7 @@ protected:
         prosper::frontend::register_live_renderer(".", false);
         const std::vector<uint8_t> image = render_submit_items({draw}, kTarget, kTarget);
         if (image.size() != size_t{kTarget} * kTarget * 4) return {};
-        const auto centre = image.begin() + (kTarget / 2 * kTarget + kTarget / 2) * 4;
+        const auto centre = image.begin() + std::ptrdiff_t{kTarget / 2 * kTarget + kTarget / 2} * 4;
         return {centre, centre + 4};
     }
 

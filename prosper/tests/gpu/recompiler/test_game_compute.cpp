@@ -10,6 +10,7 @@
 #include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/texture/tile.hpp"
 #include "host/memory/guest_write_watch.hpp"
+#include "shared/compute/sampled_dcc_fast_clear.hpp"
 #include "shared/live/live_compute.hpp"
 #include "fixtures/gta5_cf9200_fixture.hpp"
 #include "fixtures/test_scratch.h"
