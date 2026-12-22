@@ -377,6 +377,12 @@ std::unordered_set<uint32_t> lane_selection_votes(const LaneSelectionInput& inpu
     std::vector<uint32_t> pending;
     uint32_t function = 0, block = 0;
     std::unordered_map<uint32_t, size_t> branches;
+    // Volatile as a decoration makes loads volatile without a memory operand on them.
+    const bool volatile_memory = std::any_of(
+        input.instructions.begin(), input.instructions.end(), [&](const Instruction& in) {
+            return (in.op == 71 && in.count >= 3 && words[in.at + 2] == 21) ||
+                   (in.op == 72 && in.count >= 4 && words[in.at + 3] == 21);
+        });
     for (size_t i = 0; i < input.instructions.size(); ++i) {
         const auto& in = input.instructions[i];
         const auto at = in.at;
@@ -392,7 +398,7 @@ std::unordered_set<uint32_t> lane_selection_votes(const LaneSelectionInput& inpu
         graph.has_loop |= in.op == 246;
         if (block) {
             auto& current = graph.blocks[block];
-            const bool read = per_lane_read(words, in, input.pointer_classes);
+            const bool read = !volatile_memory && per_lane_read(words, in, input.pointer_classes);
             current.reads |= read;
             current.per_lane &= read || per_lane_instruction(words, in);
             if (in.op == 245) current.phis.push_back(words[at + 2]);
