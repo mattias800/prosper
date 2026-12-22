@@ -24,6 +24,7 @@
 #include "host/memory/guest_write_watch.hpp"
 #include "gpu/texture/guest_texture_layout.hpp"   // retire a stated linear pitch on unmap
 #include "host/memory/host_address_layout.hpp"
+#include "host/platform/mapping_class.hpp"   // address_span_at
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -5598,21 +5599,13 @@ namespace {
         const uint64_t last = kGuestAutoVaMax - len + 1;
         const DWORD pp = win_page_prot(hp);
         while (cursor <= last) {
-            MEMORY_BASIC_INFORMATION mbi{};
-            if (!VirtualQuery(reinterpret_cast<void*>(static_cast<uintptr_t>(cursor)),
-                              &mbi, sizeof(mbi)))
-                return nullptr;
-            const uint64_t region_base =
-                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(mbi.BaseAddress));
-            const uint64_t region_end =
-                region_base > UINT64_MAX - mbi.RegionSize
-                    ? UINT64_MAX
-                    : region_base + static_cast<uint64_t>(mbi.RegionSize);
-            if (mbi.State == MEM_FREE) {
-                const uint64_t candidate = align_up(std::max(cursor, region_base),
-                                                    kWinAllocationGranularity);
-                if (candidate <= last && candidate <= region_end &&
-                    len <= region_end - candidate) {
+            // An occupied allocation is one span: walking its pages costs milliseconds (#5596).
+            host::AddressSpan span;
+            if (!host::address_span_at(cursor, span)) return nullptr;
+            if (span.free) {
+                const uint64_t candidate =
+                    align_up(std::max(cursor, span.begin), kWinAllocationGranularity);
+                if (candidate <= last && candidate <= span.end && len <= span.end - candidate) {
                     if (void* result = VirtualAlloc(
                             reinterpret_cast<void*>(static_cast<uintptr_t>(candidate)),
                             static_cast<SIZE_T>(len), MEM_RESERVE | MEM_COMMIT, pp)) {
@@ -5623,9 +5616,7 @@ namespace {
                     }
                 }
             }
-            uint64_t next = region_end > cursor
-                ? region_end
-                : cursor + kWinAllocationGranularity;
+            uint64_t next = span.end > cursor ? span.end : cursor + kWinAllocationGranularity;
             if (next <= cursor || next > UINT64_MAX - (kWinAllocationGranularity - 1))
                 return nullptr;
             cursor = align_up(next, kWinAllocationGranularity);

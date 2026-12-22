@@ -135,7 +135,7 @@ struct Snapshot {
 }  // namespace
 
 TEST(ValidationMappingCensus, SmallThresholdIsExactlySixtyFourKiB) {
-    // The threshold is the only thing that bounds the always-on cost (one VirtualQuery per classified
+    // The threshold is the only thing that bounds the always-on cost (one host query per classified
     // compare), so pin its value, not just a lower bound: a larger value silently hides ranges from the
     // classification, a smaller one pays a syscall beside a compare it costs as much as.
     EXPECT_EQ(kMinClassifiedBytes, 64ULL << 10);

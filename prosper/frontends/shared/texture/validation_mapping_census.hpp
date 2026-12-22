@@ -189,7 +189,7 @@ inline bool report_validation_mapping_census() {
 }
 
 // Always on, like the perf observers whose summary lines it joins: four atomic counters and, for ranges of
-// at least kMinClassifiedBytes, one VirtualQuery. A syscall (about a microsecond) is small against a memcmp of
+// at least kMinClassifiedBytes, one region query (not VirtualQuery, #5596). It is small against a memcmp of
 // 64 KiB or more, which takes tens of microseconds; below that it would cost as much as the compare it
 // observes, so smaller ranges are only counted. No switch, so nothing to register or retire.
 inline void ensure_validation_mapping_census_registered() {

@@ -19,6 +19,18 @@ enum class MappingClass : int {
 
 MappingClass classify_host_mapping(uint64_t address);
 
+// A run of address space around an address: either free, or unavailable to a new allocation.
+struct AddressSpan {
+    uint64_t begin = 0;
+    uint64_t end = 0;   // one past the last byte
+    bool free = false;
+};
+
+// The span holding `address`, for a search that steps through address space. An occupied span is the whole
+// allocation or view where the OS can name it, whatever mix of reserved, committed and protected pages it
+// holds. False when the address cannot be queried, and on platforms whose search does not need this.
+bool address_span_at(uint64_t address, AddressSpan& span);
+
 // Whether the classes distinguish anything on this platform. False where every address is `Other`, so a
 // report need not print rows that read like a measurement but are a constant.
 bool host_mapping_classification_informative();
