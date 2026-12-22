@@ -2843,6 +2843,10 @@ if(TARGET prosper_core)
             tests/gpu/recompiler/test_placeholder_origin_diagnostics.cpp
     INCLUDES tests tests/gpu/recompiler src
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_unresolved_operand
+    SOURCES tests/gpu/recompiler/test_unresolved_operand.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_unloaded_launch_vgpr
     SOURCES tests/gpu/recompiler/test_unloaded_launch_vgpr.cpp
     INCLUDES tests

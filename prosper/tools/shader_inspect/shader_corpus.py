@@ -304,7 +304,8 @@ def opcode_name(words_text: str | None, fmt: str | None, op: str | None, code: b
 
 def classify(reject: str, code: bytes | None = None) -> dict:
     """{reason, pc, opcode} for one reject text. The reason is the reject kind plus its `mode=` and
-    `reason=` fields; a wrapper's `inner=` reject supplies the PC and opcode it names."""
+    `reason=` fields; a wrapper's `inner=` reject supplies the PC and opcode it names. A build that
+    names the input it could not resolve adds `unresolved`."""
     text = strip_reject(reject) if reject else ""
     if not text:
         return {"reason": None, "pc": None, "opcode": None}
@@ -322,6 +323,7 @@ def classify(reject: str, code: bytes | None = None) -> dict:
         m = re.search(r"\bmode=(\S+)", detail)
         if m:
             parts.append(f"inner-mode={m.group(1)}")
+    unresolved = re.search(r" unresolved=\[([^\]]*)\]", detail)
     pc = re.search(r"\bpc=(\d+)", detail)
     pc = int(pc.group(1)) if pc else None
     words = re.search(r"\bwords=([0-9a-f,]+)", detail)
@@ -337,6 +339,8 @@ def classify(reject: str, code: bytes | None = None) -> dict:
             code,
             pc,
         ),
+        # Which input was missing. Not part of `reason`: older builds do not print it.
+        **({"unresolved": unresolved.group(1)} if unresolved else {}),
     }
 
 
@@ -385,6 +389,8 @@ def replay_answer(inspect, caps, blob: Path, sidecar: Path, env, timeout, code) 
         assumed = re.search(r"^inputs-assumed (.+)$", text, re.M)
         if assumed:
             out["assumed"] = assumed.group(1)
+        if verdict == REFUSED and re.search(r"^inputs-source tail=unrecorded$", text, re.M):
+            out["source_tail"] = "unrecorded"
         return out
 
 
@@ -620,6 +626,44 @@ def format_flips(report: dict, base_name: str, cand_name: str, top: int = 25) ->
             )
         if len(groups) > top:
             out.append(f"  ... {len(groups) - top} more groups in the JSON report")
+    return out
+
+
+def summarize_refusals(manifest: dict, results: dict, top: int = 30) -> list[str]:
+    """What the build still refuses on recorded live inputs, most distinct programs first. A program
+    whose recording lost the code after its first s_endpgm (#5171) is counted apart: its refusal is
+    not evidence about the live program."""
+    causes: dict = {}
+    truncated: set = set()
+    refused: set = set()
+    for name, answers in results["programs"].items():
+        replay = answers.get("replay") or {}
+        entry = manifest["programs"].get(name)
+        if not entry or replay.get("verdict") != REFUSED:
+            continue
+        code = (entry["stage"], entry["code_sha256"])
+        if replay.get("source_tail") == "unrecorded":
+            truncated.add(code)
+            continue
+        refused.add(code)
+        unresolved = re.sub(r"\d+", "N", replay.get("unresolved") or "")
+        what = f"{replay['reason']} [{unresolved}]" if unresolved else replay["reason"]
+        new = {"codes": set(), "titles": set(), "names": []}
+        group = causes.setdefault((entry["stage"], what), new)
+        group["codes"].add(code)
+        group["titles"].update(entry.get("titles") or ["unknown"])
+        group["names"].append(name)
+    ranked = sorted(causes.items(), key=lambda kv: (-len(kv[1]["codes"]), kv[0]))
+    out = [f"{len(refused)} distinct programs refused on recorded inputs, by cause:"]
+    for (stage, what), group in ranked[:top]:
+        out.append(
+            f"  {len(group['codes']):4} {stage}: {what} titles={','.join(sorted(group['titles']))}"
+            f" e.g. {min(group['names'])}"
+        )
+    if len(ranked) > top:
+        out.append(f"  ... {len(ranked) - top} more causes")
+    if truncated:
+        out.append(f"not counted: {len(truncated)} programs whose recording lost its last code")
     return out
 
 

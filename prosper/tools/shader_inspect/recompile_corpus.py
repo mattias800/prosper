@@ -266,7 +266,11 @@ def run_corpus(args) -> int:
             if not args.inspect or not args.out:
                 print("survey needs --inspect and --out", file=sys.stderr)
                 return 2
-            write_json(args.out, shader_corpus.survey(corpus, args.inspect, args.jobs))
+            results = shader_corpus.survey(corpus, args.inspect, args.jobs)
+            write_json(args.out, results)
+            manifest = shader_corpus.load_manifest(corpus)
+            for line in shader_corpus.summarize_refusals(manifest, results):
+                print(line)
             print(f"surveyed -> {args.out}")
             return 0
         if args.mode == "flips":

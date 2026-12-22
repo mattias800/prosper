@@ -1,6 +1,7 @@
 // shader_inspect - print the decoded RDNA2 stream and resolved control-flow targets from a raw dump.
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
 #include "gpu/diagnostics/refused_graphics_inputs.hpp"
+#include "gpu/recompiler/rdna2_diagnostic_identity.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 #include "gpu/execute/skippable_instruction.hpp"
 #include "gpu/recompiler/float64_support.hpp"
@@ -10,6 +11,7 @@
 #include "gpu/recompiler/ir/cfg/region_shadow.hpp"
 #include "gpu/recompiler/ir/cfg/state_placement.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_terminal_tail_span.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "cfg_services_report.hpp"
@@ -336,13 +338,21 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
     const RefusedShaderReplay replay = replay_refused_shader_inputs(words, inputs, true);
     const RefusedShaderReplay fallback = replay_refused_shader_inputs(words, inputs, false);
     line("inputs-replay", replay);
+    // Recordings made before #5077/#5090 stop at the first s_endpgm. A discard that branches past
+    // it then reaches words nobody kept, and such a refusal says nothing about the live program.
+    std::vector<Rdna2Inst> body;
+    rdna2_walk(words.data(), words.size(), body);
+    if (rdna2_terminal_tail_span(words.data(), words.size(), body).source_limit_required)
+        std::printf("inputs-source tail=unrecorded\n");
     line("inputs-tableless", fallback);
     // The replayed module, so a corpus run compares two builds byte for byte (ADR 0006). Like the
     // synthetic probe, a refusal leaves the output file untouched.
     if (!spirv_out.empty() && !replay.spirv.empty() && !write_spirv(spirv_out, replay.spirv))
         return 2;
     const bool incomplete = !replay.incomplete.empty();
-    const bool match = !incomplete && !replay.produced && replay.reject == inputs.live_reject;
+    const bool match =
+        !incomplete && !replay.produced &&
+        recompile_refusal_identity(replay.reject) == recompile_refusal_identity(inputs.live_reject);
     std::printf("inputs-verdict %s tableless=%s\n",
                 incomplete ? "incomplete"
                 : match    ? "match"

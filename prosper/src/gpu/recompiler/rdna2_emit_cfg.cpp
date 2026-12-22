@@ -31,6 +31,7 @@
 #include "gpu/recompiler/rdna2_mask_half_alias.hpp"
 #include "gpu/recompiler/rdna2_barrier_mask_halves.hpp"
 #include "gpu/recompiler/rdna2_spill_slot_domain.hpp"
+#include "gpu/recompiler/rdna2_unresolved_operand.hpp"
 #include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_native_parameter_base.hpp"
@@ -3272,13 +3273,15 @@ bool emit_cfg_state_machine(
                         // "this instruction is fine, its descriptor is not".
                     const bool named_refusal =
                         b.stage_reject_pc == in.pc && !b.stage_reject_reason.empty();
-                    log_recompile_diagnostic(b.diagnostic, "cfg-recompile-reject", "terminal",
-                                             "mode=%s pc=%u words=%s len=%u fmt=%d op=0x%x%s%s",
-                                             handled ? "unresolved-operand" : "unknown-encoding",
-                                             in.pc, reject_words_text(in).c_str(), in.len_dwords,
-                                             static_cast<int>(in.fmt), in.opcode,
-                                             named_refusal ? " reason=" : "",
-                                             named_refusal ? b.stage_reject_reason.c_str() : "");
+                    log_recompile_diagnostic(
+                        b.diagnostic, "cfg-recompile-reject", "terminal",
+                        "mode=%s pc=%u words=%s len=%u fmt=%d op=0x%x%s%s%s",
+                        handled ? "unresolved-operand" : "unknown-encoding", in.pc,
+                        reject_words_text(in).c_str(), in.len_dwords, static_cast<int>(in.fmt),
+                        in.opcode, named_refusal ? " reason=" : "",
+                        named_refusal ? b.stage_reject_reason.c_str() : "",
+                        named_refusal || !handled ? ""
+                                                  : unresolved_operand_text(b, state, in).c_str());
                     return false;
                 }
                 // Ordinary scalar B64 logicals already produced an exact nonzero SCC id above.
@@ -5477,24 +5480,23 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                         "sh=%08x/%zu mode=%s%s%s pc=%u words=%s fmt=%d op=0x%x "
                         "dst=%d(kind%d) src=%d(k%d),%d(k%d),%d(k%d) dmask=0x%x "
                         "dim=%u glc=%d len=%u modifier=%d dpp=%d sdwa=%u/%u/%u/%u "
-                        "sext=%d/%d",
+                        "sext=%d/%d%s",
                         dwords ? code[0] : 0u, dwords,
-                        stage_unsupported
-                            ? "unsupported-in-stage"
-                            : (handled ? "unresolved-operand" : "unknown-encoding"),
+                        stage_unsupported ? "unsupported-in-stage"
+                                          : (handled ? "unresolved-operand" : "unknown-encoding"),
                         stage_unsupported ? " reason=" : "",
-                        stage_unsupported ? b.stage_reject_reason.c_str() : "",
-                        in.pc, reject_words_text(in).c_str(), (int)in.fmt, in.opcode,
-                        in.dst.value, (int)in.dst.kind,
-                        in.src[0].value, (int)in.src[0].kind,
-                        in.src[1].value, (int)in.src[1].kind,
-                        in.src[2].value, (int)in.src[2].kind,
-                        in.mimg_dmask, in.mimg_dim, (int)in.mimg_glc, in.len_dwords, (int)in.has_modifier,
-                        (int)in.has_dpp, in.sdwa_dst_sel, in.sdwa_dst_unused,
-                        in.sdwa_src0_sel, in.sdwa_src1_sel,
+                        stage_unsupported ? b.stage_reject_reason.c_str() : "", in.pc,
+                        reject_words_text(in).c_str(), (int)in.fmt, in.opcode, in.dst.value,
+                        (int)in.dst.kind, in.src[0].value, (int)in.src[0].kind, in.src[1].value,
+                        (int)in.src[1].kind, in.src[2].value, (int)in.src[2].kind, in.mimg_dmask,
+                        in.mimg_dim, (int)in.mimg_glc, in.len_dwords, (int)in.has_modifier,
+                        (int)in.has_dpp, in.sdwa_dst_sel, in.sdwa_dst_unused, in.sdwa_src0_sel,
+                        in.sdwa_src1_sel,
                         // The four selects alone cannot distinguish the zero- from the sign-extending
                         // form of one encoding, and they are different operations (#2013).
-                        (int)in.sdwa_src0_sext, (int)in.sdwa_src1_sext);
+                        (int)in.sdwa_src0_sext, (int)in.sdwa_src1_sext,
+                        stage_unsupported || !handled ? ""
+                                                      : unresolved_operand_text(b, rs, in).c_str());
                 }
                 return false;
             }

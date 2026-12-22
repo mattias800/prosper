@@ -479,6 +479,56 @@ def test_survey_answers_each_distinct_code_once_and_replays_every_sidecar(tmp_pa
     assert p["fragment/ps_c.bin"]["stage"]["opcode"] == "V_CMP_LT_F32"
 
 
+def test_replay_marks_a_refusal_whose_recording_lost_its_last_code(tmp_path, monkeypatch):
+    blob = tmp_path / "ps_a.bin"
+    blob.write_bytes(b"\1\0\0\0")
+    text = f'inputs-replay status=rejected reject="{GUARD} unresolved=[no-value s8]" spirv_dwords=0\n'
+
+    def answer(extra):
+        monkeypatch.setattr(sc.subprocess, "run", lambda *_a, **_k: _Done(text + extra, 6))
+        return sc.replay_answer("i", {"inputs_spirv": False}, blob, blob, {}, 9, b"\1\0\0\0")
+
+    assert answer("inputs-source tail=unrecorded\n")["source_tail"] == "unrecorded"
+    whole = answer("")
+    assert "source_tail" not in whole
+    assert whole["unresolved"] == "no-value s8"
+    assert "unresolved" not in whole["reason"]
+
+
+def test_refusals_rank_by_distinct_programs_and_set_lost_recordings_apart():
+    def entry(code, title):
+        return {"stage": "fragment", "code_sha256": code, "titles": [title]}
+
+    def refused(unresolved=None, **more):
+        extra = {"unresolved": unresolved} if unresolved else {}
+        return {"replay": {"verdict": "refused", "reason": "R", **extra, **more}}
+
+    manifest = {
+        "programs": {
+            "a1": entry("a", "T1"),
+            "a2": entry("a", "T1"),  # the same program, another run
+            "b": entry("b", "T2"),
+            "c": entry("c", "T1"),
+            "d": entry("d", "T1"),
+            "e": entry("e", "T1"),
+        }
+    }
+    programs = {
+        "a1": refused("no image for launch descriptor s8"),
+        "a2": refused("no image for launch descriptor s8"),
+        "b": refused("no image for launch descriptor s16"),
+        "c": refused(),
+        "d": refused(source_tail="unrecorded"),
+        "e": {"replay": {"verdict": "accepted"}},
+    }
+    assert sc.summarize_refusals(manifest, {"programs": programs}) == [
+        "3 distinct programs refused on recorded inputs, by cause:",
+        "     2 fragment: R [no image for launch descriptor sN] titles=T1,T2 e.g. a1",
+        "     1 fragment: R titles=T1 e.g. c",
+        "not counted: 1 programs whose recording lost its last code",
+    ]
+
+
 def test_flips_group_by_refusal_and_rank_by_titles(tmp_path):
     def row(stage, replay=None):
         return {"stage": stage, **({"replay": replay} if replay else {})}

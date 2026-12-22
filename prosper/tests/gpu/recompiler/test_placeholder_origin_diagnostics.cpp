@@ -90,6 +90,15 @@ TEST(PlaceholderOriginDiagnostics, ReplayIdentityExcludesOnlyTheDiagnosticEnvelo
               "unmodelled-scalar-publication pc=3");
 }
 
+TEST(PlaceholderOriginDiagnostics, ReplayIdentityExcludesTheUnresolvedOperand) {
+    // A record made before the operand was named must still match a replay that names it.
+    EXPECT_EQ(recompile_refusal_identity("recompile-reject mode=unresolved-operand pc=3 "
+                                         "unresolved=[no buffer for launch base s8]"),
+              "recompile-reject mode=unresolved-operand pc=3");
+    EXPECT_NE(recompile_refusal_identity("mode=unresolved-operand pc=3 unresolved=[x]"),
+              recompile_refusal_identity("mode=unresolved-operand pc=4 unresolved=[x]"));
+}
+
 TEST(PlaceholderOriginDiagnostics, ReplayIdentityPreservesTheReasonSiteAndMalformedSuffix) {
     EXPECT_EQ(
         recompile_refusal_identity("hard-placeholder-read pc=3 "

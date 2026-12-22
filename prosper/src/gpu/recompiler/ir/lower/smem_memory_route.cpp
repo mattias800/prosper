@@ -2,6 +2,7 @@
 #include "gpu/recompiler/ir/lower/smem_case_routes.hpp"
 #include "gpu/recompiler/ir/lower/smem_index_lowering.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include "gpu/recompiler/rdna2_unresolved_operand.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
@@ -49,6 +50,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                 if (getenv("PROSPER_DBG"))
                     fprintf(stderr, "[smem-reject] pc=%u reason=nested-wide-requires-owned-chain\n",
                             in.pc);
+                name_unresolved_operand(b, in.pc, "nested-wide-load needs its captured chain");
                 ok = false;
                 return true;
             }
@@ -66,6 +68,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
         if (getenv("PROSPER_DBG"))
             fprintf(stderr, "[smem-reject] pc=%u reason=raw-wide-read-requires-owned-backing\n",
                     in.pc);
+        name_unresolved_operand(b, in.pc, "wide-load needs captured bytes");
         ok = false;
         return true;
     }
@@ -78,6 +81,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
         if (getenv("PROSPER_DBG"))
             fprintf(stderr, "[smem-reject] pc=%u reason=raw-offset-scalar-requires-owned-backing\n",
                     in.pc);
+        name_unresolved_operand(b, in.pc, "offset-load needs captured bytes");
         ok = false;
         return true;
     }
@@ -135,6 +139,7 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                         "[smem-reject] pc=%u reason=raw-wide-data-requires-backing "
                         "op=0x%x\n",
                         in.pc, in.opcode);
+            name_unresolved_operand(b, in.pc, "wide-load data needs captured bytes");
             ok = false;
             return true;
         }
@@ -220,6 +225,8 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                         "[smem-reject] pc=%u reason=untracked-soffset op=0x%x "
                         "src1-kind=%d src1=%d\n",
                         in.pc, in.opcode, static_cast<int>(in.src[1].kind), in.src[1].value);
+            name_unresolved_operand(b, in.pc,
+                                    "load offset not tracked: s" + std::to_string(in.src[1].value));
             ok = false;
             return true;
         }
@@ -328,6 +335,11 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                         "[smem-reject] pc=%u reason=unresolved-cbuf op=0x%x "
                         "src0=s%d dyn=%d\n",
                         in.pc, in.opcode, in.src[0].value, (int)soff_dyn);
+            const bool loaded = sreg_range_written(rs, in.src[0].value, 4);
+            name_unresolved_operand(b, in.pc,
+                                    std::string("no buffer for ") +
+                                        (loaded ? "computed" : "launch") + " base s" +
+                                        std::to_string(in.src[0].value));
             ok = false;
             return true;
         }
