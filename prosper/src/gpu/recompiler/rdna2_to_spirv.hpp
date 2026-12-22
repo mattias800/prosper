@@ -1101,6 +1101,7 @@ inline constexpr uint32_t kFragmentSubgroupVote = 1u << 0;
 inline constexpr uint32_t kFragmentSubgroupArithmetic = 1u << 1;
 inline constexpr uint32_t kFragmentSubgroupShuffle = 1u << 2;
 inline constexpr uint32_t kFragmentSubgroupBallot = 1u << 3;
+inline constexpr uint32_t kFragmentSubgroupQuad = 1u << 4;
 inline constexpr bool fragment_subgroup_features_supported(uint32_t required,
                                                            uint32_t supported) {
     return (required & ~supported) == 0;

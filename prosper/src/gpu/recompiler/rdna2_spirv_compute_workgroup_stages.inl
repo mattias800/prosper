@@ -249,14 +249,12 @@
     uint32_t v_front_facing = 0;
     uint32_t fragment_front_face_word(FragmentFrontFaceEncoding encoding);
     uint32_t fragment_ancillary_layer_bits();
-    // DPP16 quad_perm (#273 — DOLL's manual ddx/ddy in its sharpen/AA PSs): the value of `x` at quad
-    // lane t = QP[my_lane] is reconstructed as x + (tx-px)·dPdx(x) + (ty-py)·dPdy(x), where (px,py) =
-    // (int(gl_FragCoord.xy) & 1) is this invocation's quad position and (tx,ty) = (t&1, t>>1). Exact
-    // for values linear within the 2x2 quad — the same assumption hardware derivatives make (the
-    // idiom's whole purpose IS ddx/ddy: e.g. `v_sub_f32_dpp v4, v2, v2@[0,0,2,2] qp[1,1,3,3]` =
-    // v2@(1,py) - v2@(0,py) = dPdxFine). Fragment-only. CONFIDENCE: MED (render-tested vs a known
-    // varying gradient).
-    uint32_t dpp_quad(uint32_t x_bits, uint32_t ctrl);
+    // DPP16 quad_perm in a fragment (#273, #5570): the word lane QP[my lane] of this quad holds, read
+    // from that lane, so an integer or a value that is not linear across the quad arrives exact.
+    // With `active`, a lane it calls off supplies zero.
+    uint32_t dpp_quad(uint32_t x_bits, uint32_t ctrl, uint32_t active = 0);
+    // `value` (a word or a Bool of SPIR-V type `type`) as quad lane `lane` holds it, helpers included.
+    uint32_t fragment_quad_broadcast(uint32_t type, uint32_t value, uint32_t lane);
     // VS: an Output vec4 at Location=loc (EXP PARAM_loc); uses t_ptr_out_v4f from begin_vertex.
     uint32_t vtx_output(uint32_t loc);
     void export_param(uint32_t loc, uint32_t x, uint32_t y, uint32_t z, uint32_t w);

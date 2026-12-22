@@ -34,6 +34,7 @@ if(TARGET Vulkan::Vulkan)
     test_fragment_loop_vcc_scratch
     test_fragment_numeric_mbcnt
     test_native_pixel_parameter_gpu
+    test_fragment_quad_perm
     test_native_fragment_readfirst_gpu
     test_inactive_old_word_gpu
     test_render_reconvergence

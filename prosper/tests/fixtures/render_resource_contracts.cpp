@@ -1,5 +1,6 @@
 #include "fixtures/render_resource_contracts.h"
 #include "gpu/resources/shader_resources.hpp"
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/spirv_builder.hpp"
 #include "fixtures/gpu_detile_upload.h"
 #include "fixtures/backend_color_formats.h"
@@ -16,6 +17,18 @@ namespace prosper::test {
 bool backend_volume_view_valid(uint32_t depth, uint32_t first, uint32_t count) {
     if (!depth) return !first && !count;
     return count && first < depth && count <= depth - first;
+}
+uint32_t fragment_subgroup_features_of(VkShaderStageFlags stages,
+                                       VkSubgroupFeatureFlags operations) {
+    uint32_t features = 0;
+    if (operations & VK_SUBGROUP_FEATURE_VOTE_BIT) features |= gpu::kFragmentSubgroupVote;
+    if (operations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)
+        features |= gpu::kFragmentSubgroupArithmetic;
+    if (operations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) features |= gpu::kFragmentSubgroupShuffle;
+    if (operations & VK_SUBGROUP_FEATURE_BALLOT_BIT) features |= gpu::kFragmentSubgroupBallot;
+    if ((operations & VK_SUBGROUP_FEATURE_QUAD_BIT) && (stages & VK_SHADER_STAGE_FRAGMENT_BIT))
+        features |= gpu::kFragmentSubgroupQuad;
+    return features;
 }
 bool backend_color_volume_view_valid(const BackendColorTarget& target) {
     return backend_volume_view_valid(target.volume_depth, target.volume_first_slice,

@@ -726,6 +726,8 @@ uint32_t fragment_spirv_required_subgroup_features(const std::vector<uint32_t>& 
                 features |= kFragmentSubgroupShuffle;
             else if (spirv[offset + 1] == Cap_GroupNonUniformBallot)
                 features |= kFragmentSubgroupBallot;
+            else if (spirv[offset + 1] == Cap_GroupNonUniformQuad)
+                features |= kFragmentSubgroupQuad;
         }
         offset += words;
     }

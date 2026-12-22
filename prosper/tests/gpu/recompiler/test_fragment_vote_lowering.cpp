@@ -77,3 +77,37 @@ TEST(FragmentVoteLowering, Contract) {
     refusal(words, FragmentVoteRefusal::MalformedModule, "unclosed function refused");
     EXPECT_EQ(failures, 0);
 }
+
+// #5570: a DPP quad_perm is a quad broadcast, whose lane is the same at every subgroup width.
+TEST(FragmentVoteLowering, AQuadReadSurvivesAndProvesNothing) {
+    using namespace prosper::gpu;
+    namespace f = prosper::test::fragment_votes;
+    const auto baseline = f::fixtures().front().words;
+    ASSERT_TRUE(f::fixtures().front().admitted);
+    const auto build = [&](bool vote_reads_it) {
+        auto words = baseline;
+        const size_t vote = f::find(words, 335);
+        const uint32_t type = words[vote + 1], scope = words[vote + 3], operand = words[vote + 4];
+        const uint32_t broadcast = words[3]++;
+        if (vote_reads_it) words[vote + 4] = broadcast;
+        f::insert(words, vote, {(6u << 16) | 365u, type, broadcast, scope, operand, scope});
+        f::insert(words, 5, {(2u << 16) | 17u, 68u});
+        return words;
+    };
+    const auto capability = [](const std::vector<uint32_t>& words, uint32_t wanted) {
+        for (size_t at = 5; at < words.size(); at += words[at] >> 16)
+            if (words[at] == ((2u << 16) | 17u) && words[at + 1] == wanted) return true;
+        return false;
+    };
+    const auto lowered = lower_fragment_votes(build(false), true, true);
+    ASSERT_EQ(lowered.refusal, FragmentVoteRefusal::None);
+    EXPECT_NE(f::find(lowered.words, 365), lowered.words.size());
+    EXPECT_EQ(f::find(lowered.words, 335), lowered.words.size());
+    EXPECT_TRUE(capability(lowered.words, 68));
+    EXPECT_FALSE(capability(lowered.words, 62));
+    EXPECT_EQ(fragment_spirv_required_subgroup_size(lowered.words), 0u);
+    EXPECT_EQ(fragment_spirv_required_subgroup_features(lowered.words), kFragmentSubgroupQuad);
+
+    EXPECT_EQ(lower_fragment_votes(build(true), true, true).refusal,
+              FragmentVoteRefusal::UnprovedVote);
+}

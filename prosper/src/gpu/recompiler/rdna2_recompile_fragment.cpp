@@ -11,6 +11,7 @@
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 #include "gpu/recompiler/rdna2_launch_word_use.hpp"
+#include "gpu/recompiler/rdna2_native_fragment_collectives.hpp"
 #include "gpu/recompiler/rdna2_native_parameter_base.hpp"
 #include "gpu/recompiler/rdna2_fragment_terminal_tail.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
@@ -613,6 +614,7 @@ std::vector<uint32_t> recompile_fragment_impl(
             if (value) rs.vreg[static_cast<int>(launch.vgpr)] = value;
         }
     }
+    b.inexact_wqm = !native_fragment_collective_retry_active() && loop_contains_quad_widening(ins);
     auto safe_branches = safe_execz_branches(ins);
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);   // readfirstlane waterfalls (#273)
     // FRAGMENT-only: also linearize alpha-test / clip() kill-mask s_cbranch_scc0/scc1 early-outs (Unity

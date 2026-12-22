@@ -108,7 +108,7 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
         } else {
             if (!fop) { ok = false; return true; }
             if (b.is_fragment) {
-                a = b.dpp_quad(a, in.dpp_ctrl);
+                a = b.dpp_quad(a, in.dpp_ctrl, dpp_quad_source_mask(b, rs, in));
             } else if (b.is_compute) {
                 // DPP transforms src0 only; src1 remains in this lane. A general shuffle covers
                 // all 256 architectural quad_perm tables, including broadcasts and duplicates.

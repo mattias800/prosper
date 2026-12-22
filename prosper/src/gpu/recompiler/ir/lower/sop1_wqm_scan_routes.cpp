@@ -63,6 +63,13 @@ std::optional<bool> Sop1Lowering::route_wqm_numeric() {
     return std::nullopt;
 }
 
+bool wqm_leaves_quads_partial(const RegState& rs, const Operand& source) {
+    if (source.kind == OperandKind::InlineInt) return source.value != 0 && source.value != -1;
+    if (source.value == 126) return rs.exec_narrowed;
+    const auto saved = rs.sreg_bool_narrowed.find(source.value);
+    return saved == rs.sreg_bool_narrowed.end() || saved->second;
+}
+
 std::optional<bool> Sop1Lowering::route_quadmask_b64() {
     // s_quadmask_b64 D, S (#2412): D[i] = S[4i]|S[4i+1]|S[4i+2]|S[4i+3] for i in 0..15, upper
     // bits zero. Each output bit ORs a QUAD of lanes, so a per-invocation bool cannot form it.
@@ -119,7 +126,10 @@ std::optional<bool> Sop1Lowering::route_quadmask_b64() {
                 b.ucmp(Op_INotEqual, my_bit, b.uconst(0)));
             if (dst == 126 || dst == 127) { rs.exec = as_bool; rs.exec_narrowed = true; }
             else if (dst == 106 || dst == 107) rs.vcc = as_bool;
-            else rs.sreg_bool[dst] = as_bool;
+            else {
+                rs.sreg_bool[dst] = as_bool;
+                rs.sreg_bool_narrowed[dst] = true;
+            }
             rs.scc = b.ucmp(Op_INotEqual, value, b.uconst(0));
             return true;
         }

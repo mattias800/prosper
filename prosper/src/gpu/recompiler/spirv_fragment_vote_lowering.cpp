@@ -324,6 +324,7 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
     bool writes_memory = false;
     std::unordered_set<uint32_t> bool_types, int32_types, float32_types, glsl_sets;
     std::unordered_set<uint32_t> float32_vectors, explicit_transport, no_contraction;
+    bool quad_operations = false;
     bool transport_capability = false, transport_extension = false;
     std::unordered_map<uint32_t, uint32_t> value_types, pointer_classes;
     std::unordered_map<uint32_t, uint32_t> pointer_elements, runtime_elements, struct_members, strides, constants;
@@ -403,7 +404,11 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
             return result;
         }
         if (in.op == 11 && in.count >= 3) glsl_sets.insert(source[at + 1]);
-        if ((in.op >= 333 && in.op <= 366 && in.op != 335) ||
+        // A quad lies inside one subgroup at every width, so a quad broadcast reads the same lane
+        // after the width contract is erased. Its result still proves no vote uniform.
+        const bool quad_broadcast = in.op == 365 && in.count == 6;
+        quad_operations |= quad_broadcast;
+        if ((in.op >= 333 && in.op <= 366 && in.op != 335 && !quad_broadcast) ||
             (in.op >= 259 && in.op <= 271) || in.op == 73 || in.op == 74 || in.op == 75 ||
             (in.op > 400 && in.op != 4416 && in.op != 5380)) {
             result.refusal = FragmentVoteRefusal::UnsupportedWaveOperation;
@@ -752,12 +757,16 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
             result.words.insert(result.words.end(), {(4u << 16) | 83u, source[in.at + 1],
                 source[in.at + 2], neutral_vote_ids.contains(source[in.at + 2]) ?
                     true_ids.at(source[in.at + 1]) : source[in.at + 4]});
-        } else if (in.op == 17 && in.count == 2 && source[in.at + 1] >= 61 && source[in.at + 1] <= 68) {
-            // Inventory above excludes all other subgroup instructions/builtins/imports.
+        } else if (in.op == 17 && in.count == 2 && source[in.at + 1] >= 61 &&
+                   source[in.at + 1] <= 68 && !(quad_operations && source[in.at + 1] == 68)) {
+            // Inventory above excludes all other subgroup instructions/builtins/imports. The quad
+            // capability implies the base one.
             continue;
-        } else if (in.op == 330 && instruction_string(source, in, 1).starts_with("Prosper.FragmentSubgroupSize=")) {
+        } else if (in.op == 330 &&
+                   instruction_string(source, in, 1).starts_with("Prosper.FragmentSubgroupSize=")) {
             append_marker(result.words, "Prosper.FragmentSubgroupSize=0");
-        } else if (in.op == 330 && instruction_string(source, in, 1).starts_with("Prosper.FragmentSubgroupWhy=")) {
+        } else if (in.op == 330 &&
+                   instruction_string(source, in, 1).starts_with("Prosper.FragmentSubgroupWhy=")) {
             append_marker(result.words, "Prosper.FragmentSubgroupWhy=0");
         } else {
             result.words.insert(result.words.end(), source.begin() + in.at,

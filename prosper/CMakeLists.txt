@@ -4087,6 +4087,11 @@ if(TARGET prosper_core)
       INCLUDES tests frontends
       LIBRARIES prosper_core Vulkan::Vulkan
       LABELS gpu PROPERTIES TIMEOUT 60)
+    prosper_add_gtest(test_fragment_quad_perm
+      SOURCES tests/gpu/execute/test_fragment_quad_perm.cpp
+      INCLUDES tests frontends
+      LIBRARIES prosper_core Vulkan::Vulkan
+      LABELS gpu PROPERTIES TIMEOUT 60)
     prosper_add_gtest(test_native_entry_exec_words_gpu
       SOURCES tests/gpu/execute/test_native_entry_exec_words_gpu.cpp
       INCLUDES tests
