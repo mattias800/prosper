@@ -40,10 +40,7 @@ bool LdsStoreService::publish(DispatchEmission& e, RegState& state, const Rdna2I
         return reject_cfg(b, in.pc, "lds-store-common-phase-contract");
     b.declare_lds();
     if (!b.lds_var) return reject_cfg(b, in.pc, "lds-store-common-phase-lds");
-    auto vread = [&](int reg) {
-        const auto value = state.vreg.find(reg);
-        return value == state.vreg.end() ? e.zero : value->second;
-    };
+    auto vread = [&](int reg) { return vgpr_or_zero(e, state, in, reg); };
     std::vector<std::pair<uint32_t, uint32_t>> writes;
     auto append_write = [&](uint32_t idx, int value_reg) {
         writes.emplace_back(idx, vread(value_reg));
@@ -153,15 +150,13 @@ bool LdsFMinMaxService::publish(DispatchEmission& e, RegState& state, const Rdna
         return reject_cfg(b, in.pc, "lds-fminmax-common-phase-contract");
     b.declare_lds();
     if (!b.lds_var) return reject_cfg(b, in.pc, "lds-fminmax-lds");
-    const auto address = state.vreg.find(in.src[0].value);
-    const auto value = state.vreg.find(in.src[1].value);
-    const uint32_t byte_address = b.ibin(
-        Op_IAdd, address == state.vreg.end() ? e.zero : address->second, b.uconst(in.literal));
+    const uint32_t byte_address =
+        b.ibin(Op_IAdd, vgpr_or_zero(e, state, in, in.src[0].value), b.uconst(in.literal));
     b.store_function(pending_var, e.yes);
     b.store_function(active_var, state.exec);
     b.store_function(min_var, in.opcode == kDsOpcodeMinF32 ? e.yes : e.no);
     b.store_function(idx_var, b.ibin(Op_ShiftRightLogical, byte_address, b.uconst(2)));
-    b.store_function(value_var, value == state.vreg.end() ? e.zero : value->second);
+    b.store_function(value_var, vgpr_or_zero(e, state, in, in.src[1].value));
     return true;
 }
 

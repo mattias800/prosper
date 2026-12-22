@@ -530,6 +530,13 @@ std::vector<AlarmFiring> AlarmEngine::close_window(const WindowSample& w, double
                      n(Counter::ArbitraryPlaceholderChecks),
                      n(Counter::ArbitraryPlaceholderPrograms),
                      n(Counter::ArbitraryPlaceholderReads));
+        std::fprintf(jsonl_,
+                     ",\"missing_read_programs\":%llu,\"missing_reads_never_loaded\":%llu,"
+                     "\"missing_reads_launch_unsupplied\":%llu,"
+                     "\"missing_reads_launch_unknown\":%llu,\"missing_reads_lost_write\":%llu",
+                     n(Counter::MissingReadPrograms), n(Counter::MissingReadsNeverLoaded),
+                     n(Counter::MissingReadsLaunchUnsupplied),
+                     n(Counter::MissingReadsLaunchUnknown), n(Counter::MissingReadsLostWrite));
         // frame-flicker (#5152): presented frames signed, compared, voting flicker, sustained.
         std::fprintf(jsonl_,
                      ",\"flicker_presented\":%llu,\"flicker_compared\":%llu,"

@@ -92,6 +92,12 @@ limit relative banks; without a bound it visits the complete bank rather than on
 `rdna2_legacy_vcc_writes` shares the existing implicit VALU VCC-writer condition between the
 legacy loop liveness scan and diagnostic roots; it consumes no new effects-table fields.
 
+`rdna2_missing_register_reads` records each read of a register the emitter holds no value for,
+which emits 0, and reports those of the module the compiler returns. It observes only. An emitter
+that falls back to 0 for a missing SOURCE calls `note_missing_register_read` (a missing old
+destination is not a read). Two values that something else replaces are left out: PRIM_MASK in M0
+while only V_INTERP reads it, and the s_getpc_b64 base while only resolved loads read it.
+
 `rdna2_arbitrary_placeholder` implements the owner-approved ADR 0038 admission boundary.
 The original compiler routes run first; only a refused program with an unloaded-only read retries.
 Every admitted read must still have a nonempty, entirely unloaded typed root set. No value,

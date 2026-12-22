@@ -1,12 +1,14 @@
 #pragma once
 // loop_phis.hpp -- the header phis of a structured loop: opened in the header, patched in the
 // continue block. Both loop emitters (exec_loop, counted_loop) carry their registers this way.
+#include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/structured/range_emitter.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 namespace prosper::gpu::structured {
@@ -54,6 +56,43 @@ private:
     RangeEmitter& walk_;
     uint32_t preheader_;
     std::vector<LoopPhi> phis_;
+};
+
+// What the check block leaves behind. A canonical exit flows through that block, so these values
+// dominate the merge; a register the condition region does not write leaves as its header phi.
+struct LoopCheckValues {
+    // `condv` and `conds`: the VGPRs and SGPRs the condition region writes.
+    LoopCheckValues(const RangeEmitter& walk, const std::set<int>& condv,
+                    const std::set<int>& conds);
+
+    uint32_t vgpr(const LoopPhi& phi) const { return value_or_phi(vgprs, phi); }
+    uint32_t sgpr(const LoopPhi& phi) const { return value_or_phi(sgprs, phi); }
+    uint32_t mask(const LoopPhi& phi) const { return value_or_phi(masks, phi); }
+    bool writes_sgpr(int reg) const { return sgprs.contains(reg); }
+
+    std::unordered_map<int, uint32_t> vgprs, sgprs;
+    LoopCheckMarks marks;   // #4706; LoopBlanketCheck::holds settles the blanket ones
+    uint32_t exec, vcc, scc;
+    std::unordered_map<int, uint32_t> masks;
+
+private:
+    static uint32_t value_or_phi(const std::unordered_map<int, uint32_t>& values,
+                                 const LoopPhi& phi);
+};
+
+// The registers a loop writes, by where their value goes.
+struct LoopWrites {
+    template <typename Loop>   // DivLoop or CountedLoop
+    LoopWrites(const std::vector<Rdna2Inst>& ins, const Loop& L,
+               const ir::cfg::StatePlacement& placement) {
+        loop_join_regs(ins, L, placement, vgprs, sgprs, condition_vgprs, condition_sgprs);
+        loop_scalar_may_writes(ins, L.header_pc, L.backedge_pc, scalar_may);
+    }
+    std::set<int> vgprs, sgprs;   // a header phi carries each
+    // Those written before the exit test. They run on the exiting iteration too, so their value
+    // after the loop is the check block's, not the phi's.
+    std::set<int> condition_vgprs, condition_sgprs;
+    std::set<int> scalar_may;   // mask-pair destinations included
 };
 
 // #3133: a loop-carried entry-M0 token has no value to seed a header phi with, and `sget` would

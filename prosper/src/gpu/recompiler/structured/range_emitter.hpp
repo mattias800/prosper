@@ -26,6 +26,10 @@ struct RangeEmitter {
 
     // Emits the instructions whose pc is in [pc_lo, pc_hi).
     bool emit(uint32_t pc_lo, uint32_t pc_hi);
+    // Steps over the branch at `pc`, if the walk stands on it.
+    void skip_branch(uint32_t pc);
+    // The same, after stepping over whatever is still ahead of it.
+    void skip_through_branch(uint32_t pc);
     void omit_promoted_scalar_phis(std::set<int>& writes) const;
     // The value a register contributes to a join.
     uint32_t vget(int reg) const;

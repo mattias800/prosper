@@ -38,96 +38,107 @@ RouteResult try_dispatcher(SpirvCompute& b, RegState& rs, const BodyRequest& q) 
     return RouteResult::Refused;
 }
 
+// A compute branch that needs the verdict of the complete guest wave.
+//
+// Native Vulkan subgroup widths may be 8/16/32 while the guest wave is 32/64. A native
+// subgroupAny would let different pieces of one guest wave take different scalar edges.
+// The dispatcher performs the reduction through Workgroup scratch and synchronized common
+// phases. Top-level wave branches use the compact structured reduction (structured_compute_wave)
+// even without a guest barrier; nested wave branches still need this dispatcher. If a guest barrier
+// makes that transformation unsafe, reject rather than silently changing the branch domain.
+RouteResult dispatch_exact_wave(SpirvCompute& b, RegState& rs, const BodyRequest& q,
+                                const BodyShape& shape) {
+    if (shape.dispatch_safe) return emitted_or_refused(dispatch_body(b, rs, q));
+    const BarrierPhasedCompute phased = analyze_barrier_phased_compute(q.ins);
+    if (phased.found && !phased.guarded)
+        return emitted_or_refused(retry_in_barrier_phases(b, rs, q));
+    log_recompile_diagnostic(b.diagnostic, "compute-cfg-reject", "terminal",
+                             "reason=exact-wave-dispatcher-unsafe guest-barrier=1");
+    return RouteResult::Refused;
+}
+
+// The generic straight-line/structured emitter can use ROW_ROR only when the backend
+// guarantees one exact native guest wave. Otherwise the complete program must enter the
+// synchronized dispatcher so every invocation reaches both scratch barriers uniformly.
+RouteResult dispatch_portable_row_ror8(SpirvCompute& b, RegState& rs, const BodyRequest& q,
+                                       const BodyShape& shape) {
+    if (shape.dispatch_safe)
+        return emitted_or_refused(try_dispatcher(b, rs, q) == RouteResult::Emitted);
+    log_recompile_diagnostic(b.diagnostic, "compute-cfg-reject", "terminal",
+                             "reason=portable-dpp-row-ror8-dispatcher-unsafe guest-barrier=1");
+    return RouteResult::Refused;
+}
+
+RouteResult dispatch_portable_readlane(SpirvCompute& b, RegState& rs, const BodyRequest& q,
+                                       const BodyShape& shape) {
+    if (shape.dispatch_safe)
+        return emitted_or_refused(try_dispatcher(b, rs, q) == RouteResult::Emitted);
+    if (!q.initial_dispatch_active && !q.force_barrier_phases &&
+        can_retry_readlane_barrier_phases(q.ins, rs))
+        return emitted_or_refused(retry_in_barrier_phases(b, rs, q));
+    log_recompile_diagnostic(b.diagnostic, "compute-cfg-reject", "terminal",
+                             "reason=portable-readlane-dispatcher-unsafe guest-barrier=1");
+    return RouteResult::Refused;
+}
+
+// The same complex compute CFG, blocked from the dispatcher ONLY by guest barriers (#2952).
+// `complex_compute` requires `dispatch_safe`, and any S_BARRIER clears that, because
+// the whole-stream dispatcher cannot place an OpControlBarrier inside one switch case. The
+// exact-wave arm above already answers that case with barrier phases: when no guest branch
+// crosses a barrier, each barrier-free phase is its own complete region, compiled by the
+// dispatcher, with the barrier emitted once between phases by the outer shell. That arm is
+// entered only through a recognised ForwardIf, though, and a kernel whose FIRST branch is an
+// EXEC-narrowing loop (`v_cmpx; s_cbranch_execz exit; ...; s_branch head`) makes
+// detect_forward_ifs decline on `backward else` before any ForwardIf exists -- and when that
+// loop's body writes LDS, detect_divergent_loops' per-invocation model refuses it too. So the
+// program had no route at all and reached the straight-line emitter, which rejected the first
+// branch (`mode=unresolved-operand` at the s_cbranch_execz).
+//
+// Observed: Metaphor: ReFantazio's program 0x2281c74100, which composites the 2844x1600 world
+// image into the 4K UI target; three phases around two barriers, LDS-filling EXEC loops in
+// the first two. The phased path is the existing, reviewed one (analyze_barrier_phased_compute
+// proves the split; emit_body's phase shell emits the barriers). This only widens which shapes
+// may enter it: complex (more than two branches), barrier-blocked, unguarded, and only once
+// the structurizer has DECLINED the stream (cf_rejected). `Ls.empty()` alone was tried and is
+// too wide: it also diverts barrier kernels the straight-line path already compiles, which
+// changed the multi-wave barrier policy measured by test_rdna2_to_spirv. A guarded phase set
+// is already taken at emit_body's entry. Transactional like try_dispatcher: a clean
+// decline leaves the stream to the paths below.
+// CONFIDENCE: HIGH that the phase split is sound (it is the proof the exact-wave arm relies
+// on); MED on scope -- every shape this admits was previously rejected outright, so the
+// change can only add compiled programs, never re-route one that already compiled.
+RouteResult try_unstructured_barrier_phases(SpirvCompute& b, RegState& rs, const BodyRequest& q,
+                                            const BodyShape& shape) {
+    if (!b.is_compute || shape.dispatch_safe || shape.branch_count <= 2 ||
+        !shape.detector_refused || q.force_barrier_phases || q.initial_dispatch_active != 0)
+        return RouteResult::NotTaken;
+    const BarrierPhasedCompute phased = analyze_barrier_phased_compute(q.ins);
+    if (!phased.found || phased.guarded) return RouteResult::NotTaken;
+    const size_t checkpoint = b.code.size();
+    if (retry_in_barrier_phases(b, rs, q)) return RouteResult::Emitted;
+    return b.code.size() == checkpoint ? RouteResult::NotTaken : RouteResult::Refused;
+}
+
 RouteResult emit_through_dispatcher(SpirvCompute& b, RegState& rs, const BodyRequest& q,
                                     const BodyShape& shape) {
-    const auto& ins = q.ins;
-    if (q.allow_cfg_dispatcher && shape.exact_compute_wave && !shape.structured_compute_wave) {
-        // Native Vulkan subgroup widths may be 8/16/32 while the guest wave is 32/64. A native
-        // subgroupAny would let different pieces of one guest wave take different scalar edges.
-        // The dispatcher performs the reduction through Workgroup scratch and synchronized common
-        // phases. Top-level wave branches use the compact structured reduction above even without
-        // a guest barrier; nested wave branches still need this dispatcher. If a guest barrier
-        // makes that transformation unsafe, reject rather than silently changing the branch domain.
-        if (!shape.dispatch_safe) {
-            const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
-            if (phased.found && !phased.guarded)
-                return emitted_or_refused(retry_in_barrier_phases(b, rs, q));
-            log_recompile_diagnostic(b.diagnostic, "compute-cfg-reject", "terminal",
-                                     "reason=exact-wave-dispatcher-unsafe guest-barrier=1");
-            return RouteResult::Refused;
-        }
-        return emitted_or_refused(dispatch_body(b, rs, q));
-    }
-    const bool portable_compute_dpp_ror8 =
-        b.is_compute && !b.native_subgroup_size &&
-        std::any_of(ins.begin(), ins.end(),
-                    [](const Rdna2Inst& in) { return dpp_row_ror8_op(in) != DppRowRor8Op::None; });
-    if (q.allow_cfg_dispatcher && portable_compute_dpp_ror8) {
-        // The generic straight-line/structured emitter can use ROW_ROR only when the backend
-        // guarantees one exact native guest wave. Otherwise the complete program must enter the
-        // synchronized dispatcher so every invocation reaches both scratch barriers uniformly.
-        if (!shape.dispatch_safe) {
-            log_recompile_diagnostic(
-                b.diagnostic, "compute-cfg-reject", "terminal",
-                "reason=portable-dpp-row-ror8-dispatcher-unsafe guest-barrier=1");
-            return RouteResult::Refused;
-        }
-        return emitted_or_refused(try_dispatcher(b, rs, q) == RouteResult::Emitted);
-    }
-    const bool portable_compute_cfg_readlane = b.is_compute && !b.native_subgroup_size &&
-                                               (!shape.branches.empty() || !shape.loops.empty()) &&
-                                               has_ordinary_cfg_readlane(ins);
-    if (q.allow_cfg_dispatcher && portable_compute_cfg_readlane) {
-        if (!shape.dispatch_safe) {
-            if (!q.initial_dispatch_active && !q.force_barrier_phases &&
-                can_retry_readlane_barrier_phases(ins, rs))
-                return emitted_or_refused(retry_in_barrier_phases(b, rs, q));
-            log_recompile_diagnostic(b.diagnostic, "compute-cfg-reject", "terminal",
-                                     "reason=portable-readlane-dispatcher-unsafe guest-barrier=1");
-            return RouteResult::Refused;
-        }
-        return emitted_or_refused(try_dispatcher(b, rs, q) == RouteResult::Emitted);
-    }
-    if (q.allow_cfg_dispatcher && shape.complex_compute &&
-        (shape.detector_refused || shape.loops.empty())) {
+    if (!q.allow_cfg_dispatcher) return RouteResult::NotTaken;
+    if (shape.exact_compute_wave && !shape.structured_compute_wave)
+        return dispatch_exact_wave(b, rs, q, shape);
+    const bool portable = b.is_compute && !b.native_subgroup_size;
+    if (portable && std::ranges::any_of(q.ins, [](const Rdna2Inst& in) {
+            return dpp_row_ror8_op(in) != DppRowRor8Op::None;
+        }))
+        return dispatch_portable_row_ror8(b, rs, q, shape);
+    if (portable && (!shape.branches.empty() || !shape.loops.empty()) &&
+        has_ordinary_cfg_readlane(q.ins))
+        return dispatch_portable_readlane(b, rs, q, shape);
+    if (shape.complex_compute && (shape.detector_refused || shape.loops.empty())) {
         if (const auto tried = try_dispatcher(b, rs, q); tried != RouteResult::NotTaken)
             return tried;
     }
-    // The same complex compute CFG, blocked from the dispatcher ONLY by guest barriers (#2952).
-    // `complex_compute` requires `dispatch_safe`, and any S_BARRIER clears that, because
-    // the whole-stream dispatcher cannot place an OpControlBarrier inside one switch case. The
-    // exact-wave arm above already answers that case with barrier phases: when no guest branch
-    // crosses a barrier, each barrier-free phase is its own complete region, compiled by the
-    // dispatcher, with the barrier emitted once between phases by the outer shell. That arm is
-    // entered only through a recognised ForwardIf, though, and a kernel whose FIRST branch is an
-    // EXEC-narrowing loop (`v_cmpx; s_cbranch_execz exit; ...; s_branch head`) makes
-    // detect_forward_ifs decline on `backward else` before any ForwardIf exists -- and when that
-    // loop's body writes LDS, detect_divergent_loops' per-invocation model refuses it too. So the
-    // program had no route at all and reached the straight-line emitter, which rejected the first
-    // branch (`mode=unresolved-operand` at the s_cbranch_execz).
-    //
-    // Observed: Metaphor: ReFantazio's program 0x2281c74100, which composites the 2844x1600 world
-    // image into the 4K UI target; three phases around two barriers, LDS-filling EXEC loops in
-    // the first two. The phased path is the existing, reviewed one (analyze_barrier_phased_compute
-    // proves the split; emit_body's phase shell emits the barriers). This only widens which shapes
-    // may enter it: complex (more than two branches), barrier-blocked, unguarded, and only once
-    // the structurizer has DECLINED the stream (cf_rejected). `Ls.empty()` alone was tried and is
-    // too wide: it also diverts barrier kernels the straight-line path already compiles, which
-    // changed the multi-wave barrier policy measured by test_rdna2_to_spirv. A guarded phase set
-    // is already taken at emit_body's entry. Transactional like try_cfg_dispatcher: a clean
-    // decline leaves the stream to the paths below.
-    // CONFIDENCE: HIGH that the phase split is sound (it is the proof the exact-wave arm relies
-    // on); MED on scope -- every shape this admits was previously rejected outright, so the
-    // change can only add compiled programs, never re-route one that already compiled.
-    if (q.allow_cfg_dispatcher && b.is_compute && !shape.dispatch_safe && shape.branch_count > 2 &&
-        shape.detector_refused && !q.force_barrier_phases && q.initial_dispatch_active == 0) {
-        const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
-        if (phased.found && !phased.guarded) {
-            const size_t checkpoint = b.code.size();
-            if (retry_in_barrier_phases(b, rs, q)) return RouteResult::Emitted;
-            if (b.code.size() != checkpoint) return RouteResult::Refused;
-        }
-    }
+    if (const auto phased = try_unstructured_barrier_phases(b, rs, q, shape);
+        phased != RouteResult::NotTaken)
+        return phased;
     // In graphics, the SPIR-V invocation already represents one guest lane. Complex reducible
     // control flow therefore needs no workgroup vote: the dispatcher selects the next block from
     // this pixel/vertex's SCC, VCC, or EXEC bit. Keep ordinary structured shaders on their compact
@@ -139,10 +150,7 @@ RouteResult emit_through_dispatcher(SpirvCompute& b, RegState& rs, const BodyReq
     // stage predicates above ever stop being disjoint, this second attempt would run against
     // builder state the first had already touched, and the checkpoint would no longer describe an
     // untouched buffer.
-    if (q.allow_cfg_dispatcher && shape.complex_graphics && shape.detector_refused) {
-        if (const auto tried = try_dispatcher(b, rs, q); tried != RouteResult::NotTaken)
-            return tried;
-    }
+    if (shape.complex_graphics && shape.detector_refused) return try_dispatcher(b, rs, q);
     return RouteResult::NotTaken;
 }
 

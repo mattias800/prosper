@@ -337,8 +337,16 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 if (ok) *ok = false; return b.uconst(0);
             }
             auto it = rs.vreg.find(o.value);
-            if (it == rs.vreg.end() && b.is_fragment_packet() && ok) *ok = false;
-            return it == rs.vreg.end() ? b.uconst(0) : it->second; }
+            if (it != rs.vreg.end()) {
+                note_zero_seeded_read(b, in, PlaceholderFile::Vector, o.value, it->second);
+                return it->second;
+            }
+            if (!b.is_fragment_packet())
+                note_missing_register_read(b, in, PlaceholderFile::Vector, o.value);
+            else if (ok)
+                *ok = false;
+            return b.uconst(0);
+        }
         case OperandKind::SGPR: {
             if (rs.unavailable_saved_mask_words.contains(o.value))
                 return refuse_unavailable_saved_mask_word(b, in, ok);
@@ -364,7 +372,10 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 if (ok) *ok = false; return b.uconst(0);
             }
             auto it = rs.sreg.find(o.value);
-            if (it != rs.sreg.end()) return it->second;
+            if (it != rs.sreg.end()) {
+                note_zero_seeded_read(b, in, PlaceholderFile::Scalar, o.value, it->second);
+                return it->second;
+            }
             auto input = rs.sreg_input.find(o.value);
             if (input != rs.sreg_input.end()) return input->second;
             // A proven Wave32 B32 mask occupies one complete physical SGPR. When Vulkan supplies
@@ -416,6 +427,8 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                     if (half) return half;
                 }
                 if (ok) *ok = false;
+            } else if (!b.is_fragment_packet()) {
+                note_missing_register_read(b, in, PlaceholderFile::Scalar, o.value);
             }
             if (b.is_fragment_packet() && ok) *ok = false;
             return b.uconst(0);
@@ -441,7 +454,10 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
             // never-written scratch) has no representable per-invocation data value.
             if (o.value >= 106 && o.value <= 124) {
                 auto it = rs.sreg.find(o.value);
-                if (it != rs.sreg.end()) return it->second;
+                if (it != rs.sreg.end()) {
+                    note_zero_seeded_read(b, in, PlaceholderFile::Scalar, o.value, it->second);
+                    return it->second;
+                }
             }
             // One Vulkan vertex invocation models one live lane of a virtual guest wave (lane 0),
             // which is also the contract used by vertex MBCNT and BFE-to-mask lowering. A compiler

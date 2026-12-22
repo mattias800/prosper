@@ -2762,6 +2762,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_frame_breakdown
     SOURCES tests/diagnostics/test_frame_breakdown.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_missing_register_read_alarm
+    SOURCES tests/diagnostics/test_missing_register_read_alarm.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_arbitrary_placeholder_alarm
     SOURCES tests/diagnostics/test_arbitrary_placeholder_alarm.cpp
     LIBRARIES prosper_core)
@@ -2838,6 +2841,10 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
   prosper_add_gtest(test_fresh_mask_lane_wise_relay
     SOURCES tests/gpu/recompiler/test_fresh_mask_lane_wise_relay.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_missing_register_reads
+    SOURCES tests/gpu/recompiler/test_missing_register_reads.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_arbitrary_placeholder

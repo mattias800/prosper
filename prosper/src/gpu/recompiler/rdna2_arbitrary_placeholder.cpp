@@ -44,10 +44,12 @@ recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnost
     if (current) return compile();
     observe_arbitrary_placeholder_check();
     Scope scope;
+    const MissingRegisterReadSelection missing_reads;
     RecompileDiagnosticAttempt original;
     auto module = compile();
     if (!module.empty() || !scope.state.eligible) {
         original.commit();
+        missing_reads.selected(diagnostic, module);
         return module;
     }
     scope.state.allow = true;
@@ -61,6 +63,7 @@ recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnost
     const auto reads = arbitrary_placeholder_reads(module);
     observe_arbitrary_placeholder_admission(diagnostic.program_address, reads.fresh_mask,
                                             reads.loop_carry);
+    missing_reads.selected(diagnostic, module);
     return module;
 }
 

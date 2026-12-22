@@ -17,6 +17,13 @@ Unknown addresses remain unidentified. Window counters are independent relaxed o
 the mutex-protected inventory is a run snapshot, not guest-worker quiescence. Global alarm
 disable suppresses observation only and cannot change the compiler's admission policy.
 
+`missing_register_read` observes compiled programs that read a guest register prosper holds no
+value for, which emits 0 (#3867, #5598). `missing-register-read` fires in the first window with one and
+counts read sites by cause: `never-loaded` (hardware does not load it either),
+`launch-unsupplied` and `launch-unknown` (compare the launch registers with the stage shell) and
+`lost-write` (the program wrote it and a join dropped the value). The first line for a program
+names registers and pcs; after 64 programs only the exit summary and the counters go on.
+
 `rtt-colorless-publication` observes only slot-0 CPU pass-readback publications in the per-target
 loop. It counts an actual publication without a colour writer; legitimate extent aliases and
 prevented depth-only candidates are quiet. No evaluated candidates or violations means NO DATA.

@@ -1,7 +1,6 @@
 // loop_phis.cpp -- see loop_phis.hpp.
 #include "gpu/recompiler/structured/loop_phis.hpp"
 
-#include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
@@ -77,6 +76,20 @@ bool LoopPhis::patch_backedge(uint32_t cont, const std::function<uint32_t()>& vc
         b.patch_phi(phi.patch, value, cont);
     }
     return true;
+}
+
+LoopCheckValues::LoopCheckValues(const RangeEmitter& walk, const std::set<int>& condv,
+                                 const std::set<int>& conds)
+    : marks(loop_check_marks(walk.rs)), exec(walk.rs.exec), vcc(walk.rs.vcc), scc(walk.rs.scc),
+      masks(walk.rs.sreg_bool) {
+    for (int reg : condv) vgprs[reg] = walk.vget(reg);
+    for (int reg : conds) sgprs[reg] = walk.sget(reg);
+}
+
+uint32_t LoopCheckValues::value_or_phi(const std::unordered_map<int, uint32_t>& values,
+                                       const LoopPhi& phi) {
+    const auto value = values.find(phi.reg);
+    return value == values.end() ? phi.phi : value->second;
 }
 
 bool refuse_loop_entry_m0(RangeEmitter& walk, uint32_t header_pc, uint32_t backedge_pc,

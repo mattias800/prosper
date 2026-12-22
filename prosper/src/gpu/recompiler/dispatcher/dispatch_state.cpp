@@ -26,6 +26,7 @@ public:
 private:
     void copy_region_analyses();
     void load_registers();
+    void note_zero_seeds();
     void withdraw_entry_m0();
     void load_masks();
     void join_mask_halves();
@@ -123,6 +124,23 @@ void CaseReload::load_registers() {
         state.vreg[kv.first] = b.load_function(b.t_u32, kv.second);
     }
     for (const auto& kv : e.vars.sgprs) state.sreg[kv.first] = b.load_function(b.t_u32, kv.second);
+}
+
+// A word the region was entered without and nothing has written yet is still the zero its variable
+// was initialized with. The emitter reports the reads of these loads; it emits them all the same.
+void CaseReload::note_zero_seeds() {
+    if (block_ == UINT32_MAX) return;
+    const auto supplied = [&](const auto& words, int reg) {
+        const auto value = words.find(reg);
+        return value != words.end() && !b.zero_seeded_values.contains(value->second);
+    };
+    for (const auto& [reg, value] : state.vreg)
+        if (!e.written.vgpr(block_, reg) && !supplied(e.initial.vreg, reg))
+            b.zero_seeded_values.insert(value);
+    for (const auto& [reg, value] : state.sreg)
+        if (!e.written.sgpr(block_, reg) && !supplied(e.initial.sreg, reg) &&
+            !e.initial.sreg_input.contains(reg))
+            b.zero_seeded_values.insert(value);
 }
 
 void CaseReload::withdraw_entry_m0() {
@@ -309,6 +327,7 @@ void CaseReload::restore_active_vectors() {
 RegState CaseReload::run() {
     copy_region_analyses();
     load_registers();
+    note_zero_seeds();
     withdraw_entry_m0();
     load_masks();
     join_mask_halves();
@@ -334,6 +353,16 @@ RegState CaseReload::run() {
 }
 
 }   // namespace
+
+uint32_t vgpr_or_zero(DispatchEmission& e, const RegState& state, const Rdna2Inst& in, int reg) {
+    const auto value = state.vreg.find(reg);
+    if (value == state.vreg.end()) {
+        note_missing_register_read(e.b, in, PlaceholderFile::Vector, reg);
+        return e.zero;
+    }
+    note_zero_seeded_read(e.b, in, PlaceholderFile::Vector, reg, value->second);
+    return value->second;
+}
 
 RegState load_state(DispatchEmission& e, uint32_t dispatch) {
     return CaseReload(e, dispatch).run();

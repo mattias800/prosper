@@ -6,6 +6,7 @@
 
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
+#include "gpu/recompiler/dispatcher/written_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <cstdint>
@@ -34,13 +35,14 @@ struct RegisterVariables {
 struct DispatchEmission {
     DispatchEmission(SpirvCompute& builder, RegState& entry, const DispatchRequest& r,
                      const DispatchPlan& p, const ServiceRecognizers& rec)
-        : b(builder), initial(entry), request(r), plan(p), recognize(rec) {}
+        : b(builder), initial(entry), request(r), plan(p), recognize(rec), written(p.blocks) {}
 
     SpirvCompute& b;
     RegState& initial;   // the caller's state; replaced by the terminal state at the end
     const DispatchRequest& request;
     const DispatchPlan& plan;
     const ServiceRecognizers& recognize;
+    const WrittenWords written;
 
     RegisterVariables vars;
     uint32_t zero = 0, no = 0, yes = 0;   // constants shared by all cases
@@ -49,6 +51,9 @@ struct DispatchEmission {
     uint32_t word_var() { return b.function_var(b.t_u32, ptr_u32); }
     uint32_t bool_var() { return b.function_var(b.t_bool, ptr_bool); }
 };
+
+// The VGPR a service of `in` reads: zero, and noted, when the state holds no value for it.
+uint32_t vgpr_or_zero(DispatchEmission& e, const RegState& state, const Rdna2Inst& in, int reg);
 
 constexpr uint32_t kTerminalState = UINT32_MAX;
 

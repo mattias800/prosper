@@ -38,6 +38,9 @@ std::optional<bool> DsCrossLaneLowering::route_bpermute() {
             return true;
         const auto address = rs.vreg.find(in.src[0].value);
         const auto source = rs.vreg.find(in.src[1].value);
+        for (const auto& operand : {in.src[0], in.src[1]})
+            if (!rs.vreg.contains(operand.value))
+                note_missing_register_read(b, in, PlaceholderFile::Vector, operand.value);
         const uint32_t old = vreg_old(b, rs, in.dst.value);
         rs.vreg[in.dst.value] = emit_ds_bpermute_b32(
             b, address == rs.vreg.end() ? b.uconst(0) : address->second,
@@ -63,7 +66,9 @@ std::optional<bool> DsCrossLaneLowering::route_swizzle() {
             b, in.literal,
             [&] {
                 auto source = rs.vreg.find(in.src[0].value);
-                return source == rs.vreg.end() ? b.uconst(0) : source->second;
+                if (source != rs.vreg.end()) return source->second;
+                note_missing_register_read(b, in, PlaceholderFile::Vector, in.src[0].value);
+                return b.uconst(0);
             },
             rs.exec);
         const uint32_t old = vreg_old(b, rs, in.dst.value);

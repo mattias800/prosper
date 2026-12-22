@@ -30,10 +30,9 @@ bool SwizzleService::publish(DispatchEmission& e, RegState& state, const Rdna2In
     if (!services.swizzle_pcs.contains(in.pc)) return false;
     uint32_t source_lane = 0;
     if (!b.ds_swizzle_source_lane(in.literal, &source_lane)) return false;
-    const auto source = state.vreg.find(in.src[0].value);
     b.store_function(pending_var, e.yes);
     b.store_function(active_var, state.exec);
-    b.store_function(source_var, source == state.vreg.end() ? e.zero : source->second);
+    b.store_function(source_var, vgpr_or_zero(e, state, in, in.src[0].value));
     b.store_function(source_lane_var, source_lane);
     b.store_function(dst_var, b.uconst(static_cast<uint32_t>(in.dst.value)));
     return true;
@@ -97,12 +96,10 @@ bool BpermuteService::publish(DispatchEmission& e, RegState& state, const Rdna2I
         return reject_cfg(b, in.pc, "ds-bpermute-native-wave-contract");
     // Publish lane-local operands in the selected case. The actual gathers run after the
     // switch merge, where every physical invocation participates in uniform control flow.
-    const auto address = state.vreg.find(in.src[0].value);
-    const auto source = state.vreg.find(in.src[1].value);
     b.store_function(pending_var, e.yes);
     b.store_function(active_var, state.exec);
-    b.store_function(address_var, address == state.vreg.end() ? e.zero : address->second);
-    b.store_function(source_var, source == state.vreg.end() ? e.zero : source->second);
+    b.store_function(address_var, vgpr_or_zero(e, state, in, in.src[0].value));
+    b.store_function(source_var, vgpr_or_zero(e, state, in, in.src[1].value));
     b.store_function(offset_var, b.uconst(in.literal));
     b.store_function(event_var, b.uconst(event->second));
     b.store_function(dst_var, b.uconst(static_cast<uint32_t>(in.dst.value)));

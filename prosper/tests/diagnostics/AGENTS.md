@@ -8,6 +8,8 @@ actual report path in controls, with discriminating mutations for missing or sub
 `test_arbitrary_placeholder_alarm` checks immediate window reporting, quiet/no-data populations
 and address-naming summaries. The actual public-compiler-to-observer route is exercised by
 `ArbitraryPlaceholderPolicy.ActualCompilerAdmissionReachesTheWindowAndExitReport`.
+`test_missing_register_read_alarm` checks the same for `missing-register-read`; the compiler's
+side is `tests/gpu/recompiler/test_missing_register_reads.cpp`.
 
 ## Ruled out
 

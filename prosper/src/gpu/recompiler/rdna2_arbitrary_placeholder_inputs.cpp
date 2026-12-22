@@ -221,10 +221,21 @@ bool refuse_arbitrary_placeholder_old_destination(SpirvCompute& b, const RegStat
     });
     return refused;
 }
+namespace {
+void note_vector_source(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in, int reg) {
+    const auto value = rs.vreg.find(reg);
+    if (value != rs.vreg.end())
+        note_zero_seeded_read(b, in, PlaceholderFile::Vector, reg, value->second);
+    else if (!b.is_fragment_packet())
+        note_missing_register_read(b, in, PlaceholderFile::Vector, reg);
+}
+}   // namespace
+
 uint32_t read_vector_for_arbitrary_retry(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                                          int reg, bool& ok) {
     if (refuse_arbitrary_placeholder_operand(b, rs, in, {OperandKind::VGPR, reg}, &ok))
         return b.uconst(0);
+    note_vector_source(b, rs, in, reg);
     return vreg_old(b, rs, reg);
 }
 
@@ -232,6 +243,7 @@ uint32_t read_mimg_source_for_arbitrary_retry(SpirvCompute& b, RegState& rs, con
                                               int reg, bool& ok) {
     if (refuse_arbitrary_placeholder_operand(b, rs, in, {OperandKind::VGPR, reg}, &ok))
         return b.uconst(0);
+    note_vector_source(b, rs, in, reg);
     return read_mimg_source_word(b, rs, reg);
 }
 }   // namespace prosper::gpu

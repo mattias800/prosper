@@ -319,7 +319,9 @@ std::optional<bool> Sop2Lowering::route_bfe_u64() {
                 auto value = rs.sreg.find(source.value + 1);
                 if (value != rs.sreg.end()) return value->second;
                 auto input = rs.sreg_input.find(source.value + 1);
-                return input == rs.sreg_input.end() ? b.uconst(0) : input->second;
+                if (input != rs.sreg_input.end()) return input->second;
+                note_missing_register_read(b, in, PlaceholderFile::Scalar, source.value + 1);
+                return b.uconst(0);
             }
             if (source.kind == OperandKind::Special &&
                 source.value >= 106 && source.value < 124) {

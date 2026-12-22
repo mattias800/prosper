@@ -728,7 +728,9 @@ std::vector<uint32_t> recompile_fragment_impl(
                                      "emitted no fragment color");
         return {};
     }
-    return b.finish();
+    auto module = b.finish();
+    retain_missing_register_reads(b, ins, module);
+    return module;
 }
 
 std::vector<uint32_t>

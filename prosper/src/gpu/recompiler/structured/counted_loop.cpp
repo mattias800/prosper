@@ -84,6 +84,23 @@ RouteResult admit_prelude(RangeEmitter& walk, const CountedLoop& L, Prelude& pre
     return RouteResult::Emitted;
 }
 
+// The predicate that enters the then arm; 0 when the prelude left none.
+uint32_t choice_condition(RangeEmitter& walk, const ForwardIf& F) {
+    auto& b = walk.b;
+    const auto& rs = walk.rs;
+    // An scc-conditioned forward-if with a POISONED SCC (rs.scc == 0: a 64-bit mask op was
+    // the last architectural SCC writer, unrepresentable per-lane) must reject — this is
+    // exactly the non-adjacent stale-SCC consumer from the ISA audit (#879).
+    if (!F.on_exec && !F.on_vcc && !scalar_condition_defined(b, rs, F.branch_pc)) return 0;
+    if (F.on_vcc && !rs.vcc) return 0;
+    uint32_t condition = F.on_exec ? rs.exec : (F.on_vcc ? rs.vcc : rs.scc);
+    if (b.is_fragment && (F.on_exec || F.on_vcc) &&
+        !(F.on_vcc && rs.vcc == rs.vcc_wave_uniform &&
+          vcc_exit_is_wave_uniform(walk.q.ins, F.branch_pc)))
+        condition = b.fragment_wave_any(condition);
+    return F.on_scc0 ? condition : b.logical_not(condition);
+}
+
 // The prelude's single uniform if/else, joined with two-way phis.
 bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
                          const ir::cfg::StatePlacement& placement, const ForwardIf& F) {
@@ -96,16 +113,8 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
     // The structured PHIs below use zero for an SGPR absent on one predecessor. From this
     // point onward map presence alone is no longer a scalar-lifetime MUST fact.
     rs.scalar_presence_has_no_placeholders = false;
-    // An scc-conditioned forward-if with a POISONED SCC (rs.scc == 0: a 64-bit mask op was
-    // the last architectural SCC writer, unrepresentable per-lane) must reject — this is
-    // exactly the non-adjacent stale-SCC consumer from the ISA audit (#879).
-    if (!F.on_exec && !F.on_vcc && !scalar_condition_defined(b, rs, F.branch_pc)) return false;
-    if (F.on_vcc && !rs.vcc) return false;
-    uint32_t condition = F.on_exec ? rs.exec : (F.on_vcc ? rs.vcc : rs.scc);
-    if (b.is_fragment && (F.on_exec || F.on_vcc) &&
-        !(F.on_vcc && rs.vcc == rs.vcc_wave_uniform && vcc_exit_is_wave_uniform(ins, F.branch_pc)))
-        condition = b.fragment_wave_any(condition);
-    condition = F.on_scc0 ? condition : b.logical_not(condition);
+    const uint32_t condition = choice_condition(walk, F);
+    if (!condition) return false;
     const RegState before = rs;
     std::set<int> written_v, written_s;
     const uint32_t then_end = F.has_else ? F.sb_pc : F.target_pc;
@@ -222,6 +231,86 @@ bool emit_prelude(RangeEmitter& walk, const CountedLoop& L,
     return true;
 }
 
+// Both refusals used to return in silence, so a Wave32 counted loop that recycles a live B32 mask
+// register (VCC_LO after a compare) was refused with no reason at all.
+bool refuse_b32_masks(const RangeEmitter& walk, const CountedLoop& L,
+                      const std::set<int>& scalar_may_writes) {
+    const auto& rs = walk.rs;
+    const auto& diagnostic = walk.b.diagnostic;
+    for (int reg : rs.sreg_bool_b32)
+        if (scalar_may_writes.contains(reg)) {
+            log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                                     "counted-loop body scalar-writes s%d while it holds a live "
+                                     "B32 lane mask (header pc=%u)",
+                                     reg, L.header_pc);
+            return true;
+        }
+    if (!walk.b.allow_b32_masks ||
+        !has_unpersisted_b32_mask_lifetime(walk.q.ins, L.header_pc, L.backedge_pc, rs))
+        return false;
+    log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                             "counted-loop B32 mask lifetime is not persisted across the "
+                             "loop (header pc=%u)",
+                             L.header_pc);
+    return true;
+}
+
+// Hands one phi's register to the code after the loop. The merge's only predecessor is the check
+// block: a register the condition region writes keeps its value there, every other takes the phi,
+// its value when the loop exited.
+void publish_exit(const RangeEmitter& walk, const LoopPhi& phi, const LoopCheckValues& check) {
+    auto& rs = walk.rs;
+    switch (phi.dom) {
+        case kPhiVgpr: rs.vreg[phi.reg] = check.vgpr(phi); break;
+        case kPhiSgpr:
+            mark_loop_exit(rs, phi.reg, check.writes_sgpr(phi.reg), check.marks);
+            rs.sreg[phi.reg] = check.sgpr(phi);
+            break;
+        // SCC takes the phi (not a condition-region snapshot): reading a wave flag AFTER a loop is
+        // not a real codegen pattern (flags are transient, consumed by their branch), so the
+        // A-class exit-iteration refinement is intentionally omitted for it.
+        case kPhiScc:
+            rs.scc = phi.phi;
+            if (walk.b.wave_size == 32 || rs.track_scc_definition) {
+                // This path publishes the header phi, not the fresh check predicate.
+                rs.scc_merge_placeholder = true;
+                rs.scc_loop_blanket.clear();
+            }
+            break;
+        // VCC as the exit sees it (#4680): the header phi if the region leaves VCC alone, a
+        // compare's mask if it redefines the pair, 0 if it wrote a half as scalar data. The header
+        // phi itself is not what a post-loop reader must observe: after one trip its back-edge
+        // input may be the placeholder.
+        case kPhiVcc: rs.vcc = check.vcc; break;
+        default: rs.exec = check.exec; break;
+    }
+}
+
+bool refuse_narrowed_exec(const RangeEmitter& walk, const char* where) {
+    if (!walk.rs.exec_narrowed) return false;
+    log_recompile_diagnostic(walk.b.diagnostic, "recompile-reject", "terminal", "counted-loop %s",
+                             where);
+    return true;
+}
+
+// Publishes everything the loop carried, in the merge block. `vcc_halves` was taken in the check
+// block.
+bool leave_loop(RangeEmitter& walk, LoopPhis& phis, const LoopCheckValues& check,
+                LaneSlotLoopCarry& lane_slots, const LoopVccCarry& vcc_halves) {
+    auto& rs = walk.rs;
+    for (const LoopPhi& phi : phis.records()) publish_exit(walk, phi, check);
+    // The merge's only predecessor is the check block: each slot keeps the value it had there.
+    LoopVccCarry::exit_without_phi(rs, phis.records(), check.vcc, false);   // #4848
+    if (!lane_slots.finish_exit(walk.b, rs, /*body_edge*/ false, 0, 0)) return false;
+    // A VCC half the check block overwrote with a mask holds that mask's dword on exit, not the
+    // body scratch its header phi carries; leave it untracked so a data read takes the exact
+    // ballot or refuses loudly (#4680, the counted-loop form of #4526).
+    vcc_halves.finish_exit(rs);
+    mark_loop_exit_slots(rs, check.marks);   // #4706
+    lane_slots.refine_exit_marks(rs);   // #4749
+    return true;
+}
+
 bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePlacement& placement,
                bool guarded_narrow_entry) {
     const auto& ins = walk.q.ins;
@@ -232,54 +321,32 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     // Boolean. Carry that bit through the loop just like SCC/VCC instead of rejecting Astro Bot's
     // fixed-trip culling loop merely because some guest lanes were masked before its header.
     const bool carry_vertex_exec = b.ngg_one_lane && rs.exec_narrowed;
-    if (rs.exec_narrowed && !guarded_narrow_entry && !carry_vertex_exec) {
-        log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                 "counted-loop enters with narrowed EXEC");
-        return false;
-    }
+    const bool may_be_narrow = guarded_narrow_entry || carry_vertex_exec;
+    if (!may_be_narrow && refuse_narrowed_exec(walk, "enters with narrowed EXEC")) return false;
     // 2. Loop-carried registers -> a header OpPhi each. `cond_written` = regs written in the CONDITION
     // region [header, exit_branch): those execute on the exiting iteration too, so their post-loop
     // value is the condition-block value (which dominates the merge), NOT the phi (defect A). SCC/VCC
     // always get a phi so any cross-iteration carry is valid SSA (defect C); they're recomputed each
     // iteration in practice, so the phi is usually dead — harmless.
-    std::set<int> cv, cs, condv, conds, scalar_may_writes;
-    loop_join_regs(ins, L, placement, cv, cs, condv, conds);
-    loop_scalar_may_writes(ins, L.header_pc, L.backedge_pc, scalar_may_writes);
-    // Both refusals below used to return in silence, so a Wave32 counted loop that recycles a
-    // live B32 mask register (VCC_LO after a compare) was refused with no reason at all.
-    for (int reg : rs.sreg_bool_b32)
-        if (scalar_may_writes.contains(reg)) {
-            log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                     "counted-loop body scalar-writes s%d while it holds a live "
-                                     "B32 lane mask (header pc=%u)",
-                                     reg, L.header_pc);
-            return false;
-        }
-    if (b.allow_b32_masks &&
-        has_unpersisted_b32_mask_lifetime(ins, L.header_pc, L.backedge_pc, rs)) {
-        log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                 "counted-loop B32 mask lifetime is not persisted across the "
-                                 "loop (header pc=%u)",
-                                 L.header_pc);
-        return false;
-    }
+    const LoopWrites writes(ins, L, placement);
+    if (refuse_b32_masks(walk, L, writes.scalar_may)) return false;
     const uint32_t preheader = b.cur_block;
     // Whether each VCC half holds tracked scalar data before the loop; the header phis below
     // replace the entries, so this is the last point the entry state is visible (#4680).
     const bool vcc_half_tracked_at_entry[2] = {rs.sreg.contains(106), rs.sreg.contains(107)};
-    const uint32_t hdr = b.id(), check = b.id(), body = b.id(), cont = b.id(), merge = b.id();
+    const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
     // Loop-carried PHIs likewise seed a missing preheader SGPR with zero.
     rs.scalar_presence_has_no_placeholders = false;
     b.emit_branch(hdr);
     b.emit_label(hdr);
-    if (refuse_loop_entry_m0(walk, L.header_pc, L.backedge_pc, cs)) return false;
+    if (refuse_loop_entry_m0(walk, L.header_pc, L.backedge_pc, writes.sgprs)) return false;
     LoopPhis phis(walk, preheader);
-    phis.open_vgprs(cv);
-    LoopBlanketCheck blanket_check(rs, cs, L.header_pc);
-    phis.open_sgprs(cs);
+    phis.open_vgprs(writes.vgprs);
+    LoopBlanketCheck blanket_check(rs, writes.sgprs, L.header_pc);
+    phis.open_sgprs(writes.sgprs);
     LaneSlotLoopCarry lane_slots(rs,
                                  placement);   // notes the preheader marks, before the header's
-    mark_loop_carried(rs, cs, ins, L.header_pc, L.backedge_pc, blanket_check);
+    mark_loop_carried(rs, writes.sgprs, ins, L.header_pc, L.backedge_pc, blanket_check);
     // The loop shapes re-produce SCC via their in-loop s_cmp before any read, so its phi's seed is
     // dead in practice.
     phis.open_scc();
@@ -291,52 +358,35 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     // The header executes again after the back-edge. A direct/SRT descriptor overwritten
     // anywhere in the loop is therefore not an invariant entry descriptor at header compile
     // time. An exact descriptor load in the header may establish fresh provenance afterward.
-    invalidate_loop_descriptor_provenance(rs, scalar_may_writes);
+    invalidate_loop_descriptor_provenance(rs, writes.scalar_may);
     // Snapshot AFTER that invalidation: this is the alias state on the path that skips the body
     // entirely (a top-tested loop may run zero times). Met against at the loop merge so an alias
     // the BODY establishes cannot outlive it (#1773).
     const auto loop_entry_ud_alias = rs.sreg_ud_alias;
     b.emit_loopmerge(merge, cont);
-    b.emit_branch(check);
-    b.emit_label(check);
+    b.emit_branch(chk);
+    b.emit_label(chk);
     // 3. Condition block: emit [header, exit_branch); the SCC exit becomes OpBranchConditional.
     if (!walk.emit(L.header_pc, L.exit_branch_pc)) return false;
     if (!scalar_condition_defined(b, rs, L.exit_branch_pc))
         return false;   // condition region left SCC poisoned: the exit test is unknowable
-    // Snapshot condition-region register values (these dominate the merge — see defect A above).
-    std::unordered_map<int, uint32_t> condv_val, conds_val;
-    for (int r : condv) condv_val[r] = walk.vget(r);
-    for (int r : conds) conds_val[r] = walk.sget(r);
-    LoopCheckMarks check_marks = loop_check_marks(rs);   // #4706
+    // What the merge takes from this block, its only predecessor (defect A above).
+    LoopCheckValues check(walk, writes.condition_vgprs, writes.condition_sgprs);
     lane_slots.record_check(rs);
-    const uint32_t cond_exec = rs.exec;
-    const bool cond_exec_narrowed = rs.exec_narrowed;
-    // VCC as the exit sees it (#4680). The merge's ONLY predecessor is this check block, so its
-    // VCC -- the header phi if the region leaves VCC alone, a compare's mask if it redefines the
-    // pair, 0 if it wrote a half as scalar data -- is what a post-loop reader must observe. The
-    // header phi is not: after one trip its back-edge input may be the placeholder.
-    const uint32_t cond_vcc = rs.vcc;
+    const bool check_exec_narrowed = rs.exec_narrowed;
     // Which VCC halves the check block still tracks as scalar data. A mask write there erases
     // them, and the merge must then not hand on the body's scratch (#4526's finish_exit rule).
-    const LoopVccCarry cond_vcc_halves(rs);
+    const LoopVccCarry check_vcc_halves(rs);
     // s_cbranch_scc0 exits when SCC==0 (so the loop CONTINUES when SCC!=0); scc1 is the inverse.
     uint32_t loop_cond = L.exit_on_scc0 ? rs.scc : b.bsel(rs.scc, b.bfalse(), b.btrue());
     b.emit_condbranch(loop_cond, body, merge);
-    while (walk.idx < ins.size() && ins[walk.idx].pc < L.exit_branch_pc)
-        ++walk.idx;   // (already past it)
-    if (walk.idx < ins.size() && ins[walk.idx].pc == L.exit_branch_pc)
-        ++walk.idx;   // skip the exit branch itself
+    walk.skip_through_branch(L.exit_branch_pc);
     b.emit_label(body);
     // 4. Body [after exit_branch, back-edge). Must restore EXEC before looping (bail if left narrowed).
     if (!walk.emit(L.exit_branch_pc + 1, L.backedge_pc)) return false;
-    if (rs.exec_narrowed && !guarded_narrow_entry && !carry_vertex_exec) {
-        log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                 "counted-loop body leaves EXEC narrowed");
-        return false;
-    }
-    if (walk.idx < ins.size() && ins[walk.idx].pc == L.backedge_pc)
-        ++walk.idx;   // skip the back-edge branch
-    if (!blanket_check.holds(b, rs, check_marks)) return false;   // #4749 review
+    if (!may_be_narrow && refuse_narrowed_exec(walk, "body leaves EXEC narrowed")) return false;
+    walk.skip_branch(L.backedge_pc);
+    if (!blanket_check.holds(b, rs, check.marks)) return false;   // #4749 review
     // 5. Continue block branches back to the header; patch each phi's back-edge (value = current, cont).
     b.emit_branch(cont);
     b.emit_label(cont);
@@ -347,43 +397,11 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
         return false;
     if (!lane_slots.patch_backedge(b, rs, cont)) return false;
     b.emit_branch(hdr);
-    // 6. Merge (loop exit): a condition-region reg keeps its exit-iteration (%check) value; a body-only
-    //    reg (and scc) takes the header phi (its value when the loop exited). VCC takes the check
-    //    block's value, which is the header phi unless the condition region redefined it (#4680).
+    // 6. Merge (loop exit).
     b.emit_label(merge);
     merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
-    for (const LoopPhi& pr : phis.records()) {
-        if (pr.dom == kPhiVgpr)
-            rs.vreg[pr.reg] = condv.count(pr.reg) ? condv_val[pr.reg] : pr.phi;
-        else if (pr.dom == kPhiSgpr) {
-            mark_loop_exit(rs, pr.reg, conds.count(pr.reg) != 0, check_marks);
-            rs.sreg[pr.reg] = conds.count(pr.reg) ? conds_val[pr.reg] : pr.phi;
-        }
-        // SCC takes the phi (not a condition-region snapshot): reading a wave flag AFTER a loop is
-        // not a real codegen pattern (flags are transient, consumed by their branch), so the A-class
-        // exit-iteration refinement is intentionally omitted for it.
-        else if (pr.dom == kPhiScc) {
-            rs.scc = pr.phi;
-            if (b.wave_size == 32 || rs.track_scc_definition) {
-                // This path publishes the header phi, not the fresh check predicate.
-                rs.scc_merge_placeholder = true;
-                rs.scc_loop_blanket.clear();
-            }
-        } else if (pr.dom == kPhiVcc)
-            rs.vcc = cond_vcc;
-        else
-            rs.exec = cond_exec;
-    }
-    // The merge's only predecessor is the check block: each slot keeps the value it had there.
-    LoopVccCarry::exit_without_phi(rs, phis.records(), cond_vcc, false);   // #4848
-    if (!lane_slots.finish_exit(b, rs, /*body_edge*/ false, 0, 0)) return false;
-    // A VCC half the check block overwrote with a mask holds that mask's dword on exit, not the
-    // body scratch its header phi carries; leave it untracked so a data read takes the exact
-    // ballot or refuses loudly (#4680, the counted-loop form of #4526).
-    cond_vcc_halves.finish_exit(rs);
-    mark_loop_exit_slots(rs, check_marks);   // #4706
-    lane_slots.refine_exit_marks(rs);   // #4749
-    if (carry_vertex_exec) rs.exec_narrowed = cond_exec_narrowed;
+    if (!leave_loop(walk, phis, check, lane_slots, check_vcc_halves)) return false;
+    if (carry_vertex_exec) rs.exec_narrowed = check_exec_narrowed;
     return true;
 }
 
