@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/ir/cfg/exec_relation_consumer.hpp"
 #include "gpu/recompiler/ir/cfg/structured_if_cursor.hpp"
+#include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 // rdna2_emit_cfg.cpp — the divergent-control-flow state machine and emit_body, split out of
 // rdna2_to_spirv.cpp. Shared state lives in gpu/recompiler/rdna2_to_spirv_internal.hpp.
 #include <atomic>
@@ -151,23 +152,10 @@ bool emit_cfg_state_machine(
                    b.ibin(Op_BitwiseAnd, lane, b.uconst(31))), b.uconst(1));
         initial.vcc = b.ucmp(Op_INotEqual, bit, b.uconst(0));
     }
-    // `safe` branches have already been proven equivalent to straight-line predication by the
-    // stage-specific analysis (fragment alpha-test wave early-outs, safe EXECZ regions, and the
-    // bounded NGG terminal export gate).  The compact SSA emitter feeds them to emit_alu, which
-    // deliberately no-ops the scalar branch while retaining the per-invocation EXEC effect.  Do the
-    // same in the CFG fallback: treating one as a basic-block terminator makes a kill-mask SCC look
-    // like an ordinary scalar boolean, even though the mask lowering intentionally poisons that
-    // cross-lane SCC.  Astro Bot's complex material PS combines both shapes and was rejected there.
-    auto linearized_branch = [&](const Rdna2Inst& in) {
-        return graphics && in.fmt == Rdna2Format::SOPP && safe.contains(in.pc);
-    };
-    auto cfg_terminator = [&](const Rdna2Inst& in) {
-        if (in.is_end) return true;
-        if (linearized_branch(in) || in.fmt != Rdna2Format::SOPP) return false;
-        const bool branch = in.opcode >= 0x02 && in.opcode <= 0x09 &&
-            in.opcode != 0x03;
-        return branch || in.opcode == 0x12; // s_trap terminates the guest wave
-    };
+    const bool proven_wave32_masks =
+        b.allow_b32_masks && (b.is_fragment || (b.is_compute && b.wave_size == 32));
+    const dispatcher::ServiceRecognizers recognize{b, graphics ? &safe : nullptr,
+                                                   proven_wave32_masks, initial_active};
 
     uint32_t end_pc = UINT32_MAX;
     for (const auto& in : ins) if (in.is_end) { end_pc = in.pc; break; }
@@ -200,8 +188,6 @@ bool emit_cfg_state_machine(
     const bool direct_dispatch = (graphics || b.native_subgroup_size) &&
                                  !has_synchronized_lds_store && !has_synchronized_lds_fminmax &&
                                  !quad_or.present();
-    const bool proven_wave32_masks = b.allow_b32_masks &&
-        (b.is_fragment || (b.is_compute && b.wave_size == 32));
     const bool compute_scalar_vcc_bridge = allows_compute_scalar_vcc_bridge(b);
     const uint32_t wave_count = b.has_workgroup_execution()
         ? (b.local_count + b.wave_size - 1) / b.wave_size : 0;
@@ -228,155 +214,6 @@ bool emit_cfg_state_machine(
                 static_mask_keys.insert(base);
         }, proven_wave32_masks);
     }
-    // Keep block discovery independent of the mask-domain dataflow below.  In particular, a
-    // physical Wave32 SGPR can hold a mask in one lifetime and ordinary scalar data in another.
-    // Conservatively split every syntactically eligible zero comparison here, then consult the
-    // block-entry RegState while emitting it to decide which lifetime is actually live.
-    auto mask_zero_compare_candidate_source = [&](const Rdna2Inst& in) -> int {
-        if (in.fmt != Rdna2Format::SOPC) return -1;
-        auto zero = [](const Operand& o) {
-            return o.kind == OperandKind::InlineInt && o.value == 0;
-        };
-        auto possible_mask = [](const Operand& o) {
-            return o.kind == OperandKind::SGPR || o.kind == OperandKind::Special;
-        };
-        // B64 EQ/LG and these B32 unsigned zero comparisons depend only on whether any mask bit is
-        // set. In particular, Wave32 code commonly uses `s_cmp_gt_u32 vcc_lo, 0` after VOPC.
-        const bool b64_compare = in.opcode == 0x12 || in.opcode == 0x13;
-        const bool b32_mask_first = proven_wave32_masks &&
-            (in.opcode == 0x06 || in.opcode == 0x07 ||
-             in.opcode == 0x08 || in.opcode == 0x0b);
-        const bool b32_mask_second = proven_wave32_masks &&
-            (in.opcode == 0x06 || in.opcode == 0x07 ||
-             in.opcode == 0x09 || in.opcode == 0x0a);
-        if (possible_mask(in.src[0]) && zero(in.src[1]) &&
-            (b64_compare || b32_mask_first))
-            return in.src[0].value;
-        if (possible_mask(in.src[1]) && zero(in.src[0]) &&
-            (b64_compare || b32_mask_second))
-            return in.src[1].value;
-        return -1;
-    };
-    auto mask_zero_compare_inverts = [&](const Rdna2Inst& in) {
-        if (in.opcode == 0x12 || in.opcode == 0x06) return true; // EQ mask,0 / 0,mask
-        const bool mask_first =
-            (in.src[0].kind == OperandKind::SGPR ||
-             in.src[0].kind == OperandKind::Special) &&
-            mask_zero_compare_candidate_source(in) == in.src[0].value;
-        return mask_first ? in.opcode == 0x0b                 // mask <= 0
-                          : in.opcode == 0x09;                // 0 >= mask
-    };
-
-    // Syberia's fullscreen compute pass compares EXEC with a mask written by an explicit Wave64
-    // VOPC destination (`s_cmp_lg_u64 exec,s[16:17]`).  Both values live only in the per-lane Bool
-    // domain, so their scalar inequality is exactly ANY(EXEC xor saved_mask) over the guest wave.
-    // Keep this deliberately narrower than a general B64 comparison: one operand must be the
-    // architectural EXEC pair and the other an ordinary saved-mask SGPR pair whose live RegState
-    // value is checked while emitting the dispatcher case.
-    auto exec_saved_mask_compare_source = [&](const Rdna2Inst& in) -> int {
-        if (!b.is_compute || b.wave_size != 64 || in.fmt != Rdna2Format::SOPC ||
-            (in.opcode != 0x12 && in.opcode != 0x13))
-            return -1;
-        auto is_exec = [](const Operand& operand) {
-            return (operand.kind == OperandKind::SGPR ||
-                    operand.kind == OperandKind::Special) &&
-                   operand.value == 126;
-        };
-        auto saved_mask = [](const Operand& operand) {
-            return operand.kind == OperandKind::SGPR &&
-                   operand.value >= 0 && operand.value <= 105;
-        };
-        if (is_exec(in.src[0]) && saved_mask(in.src[1])) return in.src[1].value;
-        if (saved_mask(in.src[0]) && is_exec(in.src[1])) return in.src[0].value;
-        return -1;
-    };
-
-    // Unity fragment programs also compare two ordinary saved B64 mask pairs.  Keep candidate
-    // discovery syntactic so block splitting does not depend on a path-local register lifetime;
-    // the MUST dataflow below separately proves that BOTH pairs are masks at the exact compare.
-    // A numeric pair, an EXEC/VCC special pair, or a path-dependent mask/data join therefore does
-    // not enter this lowering and falls back to the ordinary scalar emitter (or rejects visibly).
-    auto saved_mask_pair_compare_sources = [&](const Rdna2Inst& in)
-            -> std::array<int, 2> {
-        if (in.fmt != Rdna2Format::SOPC ||
-            (in.opcode != 0x12 && in.opcode != 0x13) ||
-            in.src[0].kind != OperandKind::SGPR ||
-            in.src[1].kind != OperandKind::SGPR ||
-            in.src[0].value < 0 || in.src[0].value > 105 ||
-            in.src[1].value < 0 || in.src[1].value > 105)
-            return {-1, -1};
-        return {in.src[0].value, in.src[1].value};
-    };
-
-    // House of the Dead 2 reduces an unsigned value in place across one architectural DPP row
-    // immediately after the two saved-mask comparisons above. Keep this dispatcher escape hatch
-    // exact: fragment V_MIN_U32, unbounded ROW_SHR, full-mask/no-modifier DPP16 (proved by the
-    // decoder's has_dpp contract), and one physical VGPR used as VDST/SRC0/SRC1. The subgroup
-    // operation itself is emitted in the common phase below so lanes taking other CFG cases still
-    // participate without supplying a false neighbor.
-    auto fragment_dpp_min_row_shr = [&](const Rdna2Inst& in) {
-        return b.is_fragment && in.fmt == Rdna2Format::VOP2 &&
-            in.opcode == 0x13 && in.has_dpp && !in.dpp_bound_ctrl &&
-            in.dpp_ctrl >= 0x111u && in.dpp_ctrl <= 0x11fu &&
-            in.dst.kind == OperandKind::VGPR &&
-            in.src[0].kind == OperandKind::VGPR &&
-            in.src[1].kind == OperandKind::VGPR &&
-            in.dst.value == in.src[0].value &&
-            in.dst.value == in.src[1].value;
-    };
-
-    // Exact native waves use uniform cases; portable row reductions use tagged common phases.
-    auto compute_dpp_row_shr = [&](const Rdna2Inst& in) {
-        return b.is_compute && is_compute_dpp_row_shr(in, b.ngg_workgroup_shell);
-    };
-
-    // GTA V's MOV/MIN/MAX ROW_ROR:8 family has the same synchronization requirement as the add
-    // ladder: exact native waves can shuffle in the uniform dispatcher case, while portable waves
-    // publish an event-tagged source through workgroup scratch in the common phase.
-    auto compute_dpp_row_ror8 = [&](const Rdna2Inst& in) {
-        return b.is_compute && dpp_row_ror8_op(in) != DppRowRor8Op::None;
-    };
-
-    // The row reduction is followed by an identity QUAD_PERM whose partial ROW_MASK selects rows
-    // 1 and 3. No value crosses lanes: selected EXEC-active lanes add their current VDST/SRC0 to a
-    // distinct SRC1, while masked rows preserve VDST. Keeping this a dedicated dispatcher case
-    // avoids granting arbitrary partial DPP masks to the generic ALU emitter.
-    auto compute_dpp_add_row_mask = [&](const Rdna2Inst& in) {
-        return b.is_compute && is_vadd_nc_u32_dpp_partial_row(in);
-    };
-
-    // VOPC e64 can compare a complete 64-bit scalar mask as integer data. Generated Wave64 code
-    // uses `v_cmp_gt_u64 vcc,vcc,0` to broadcast (old VCC != 0) back into every active VCC lane.
-    // The per-invocation mask representation has no 64-bit scalar payload, but the comparison is
-    // exactly one guest-wave ANY vote. Keep the admission deliberately narrow: unsigned B64,
-    // architectural VCC destination, one proven mask source, literal zero, and predicates whose
-    // result is either ANY or !ANY. Other B64 arithmetic comparisons remain fail-visible.
-    auto vopc_mask_zero_compare_source = [&](const Rdna2Inst& in) -> int {
-        if (in.fmt != Rdna2Format::VOPC || vopc_is_cmpx(in.opcode) ||
-            in.dst.kind != OperandKind::SGPR || in.dst.value != 106 ||
-            in.src_abs[0] || in.src_abs[1] || in.src_neg[0] || in.src_neg[1])
-            return -1;
-        auto zero = [](const Operand& operand) {
-            return operand.kind == OperandKind::InlineInt && operand.value == 0;
-        };
-        auto possible_mask = [](const Operand& operand) {
-            return operand.kind == OperandKind::SGPR || operand.kind == OperandKind::Special;
-        };
-        const bool mask_first = in.opcode == 0xe2 || in.opcode == 0xe3 ||
-                                in.opcode == 0xe4 || in.opcode == 0xe5;
-        const bool mask_second = in.opcode == 0xe1 || in.opcode == 0xe2 ||
-                                 in.opcode == 0xe5 || in.opcode == 0xe6;
-        if (mask_first && possible_mask(in.src[0]) && zero(in.src[1]))
-            return in.src[0].value;
-        if (mask_second && zero(in.src[0]) && possible_mask(in.src[1]))
-            return in.src[1].value;
-        return -1;
-    };
-    auto vopc_mask_zero_compare_inverts = [&](const Rdna2Inst& in) {
-        const bool mask_first = in.src[0].kind != OperandKind::InlineInt;
-        return mask_first ? in.opcode == 0xe2 || in.opcode == 0xe3 // mask ==/<= 0
-                          : in.opcode == 0xe2 || in.opcode == 0xe6; // 0 ==/>= mask
-    };
 
     // A Wave32 B32 logical writes SCC=any(result mask). The ordinary lane-local emitter poisons
     // that SCC because it cannot reduce a guest wave by itself. Inside an exact native dispatcher,
@@ -403,16 +240,10 @@ bool emit_cfg_state_machine(
     // architecturally SCC-preserving. This avoids a synchronized vote after every intermediate
     // mask operation in branch-heavy kernels while retaining fail-closed behavior across another
     // scalar ALU/control-flow instruction whose SCC effect is not proven here.
-    auto b64_mask_logical_opcode = [](const Rdna2Inst& in) {
-        return in.fmt == Rdna2Format::SOP2 &&
-               (in.opcode == 0x0f || in.opcode == 0x11 || in.opcode == 0x13 ||
-                in.opcode == 0x15 || in.opcode == 0x17 || in.opcode == 0x19 ||
-                in.opcode == 0x1b || in.opcode == 0x1d);
-    };
     std::unordered_set<uint32_t> scalar_block_starts{ins.front().pc};
     for (size_t i = 0; i < ins.size(); ++i) {
         const Rdna2Inst& terminator = ins[i];
-        if (!cfg_terminator(terminator)) continue;
+        if (!recognize.cfg_terminator(terminator)) continue;
         if (terminator.fmt == Rdna2Format::SOPP && terminator.opcode >= 0x02 &&
             terminator.opcode <= 0x09 && terminator.opcode != 0x03) {
             const uint32_t target = scalar_branch_target(terminator);
@@ -439,7 +270,7 @@ bool emit_cfg_state_machine(
             --block_begin;
         for (size_t j = i; j-- > block_begin;) {
             const Rdna2Inst& candidate = ins[j];
-            if (b64_mask_logical_opcode(candidate)) {
+            if (recognize.b64_mask_logical_opcode(candidate)) {
                 b64_mask_scc_vote_pcs.insert(candidate.pc);
                 break;
             }
@@ -463,36 +294,6 @@ bool emit_cfg_state_machine(
             if (!preserves_scc) break;
         }
     }
-
-    // GTA V scans one physical dword of a saved Wave64 predicate with V_FFBH_U32. In the portable
-    // dispatcher the predicate exists only as one Bool per guest lane; no host subgroup-width
-    // contract exists from which operand_bits could form the complete SGPR word. Split every plain
-    // SGPR-fed candidate syntactically, then use the path-filtered B64 mask state at emission time to
-    // select the synchronized scratch phase below. Ordinary scalar-data inputs still use emit_alu.
-    auto portable_mask_ffbh_candidate = [&](const Rdna2Inst& in) {
-        return b.is_compute && b.wave_size == 64 && !b.native_subgroup_size &&
-            in.fmt == Rdna2Format::VOP1 && in.opcode == kVop1OpcodeFfbhU32 &&
-            in.src[0].kind == OperandKind::SGPR && !in.has_sdwa && !in.has_dpp;
-    };
-    auto portable_mask_reduction_candidate = [&](const Rdna2Inst& in) {
-        return b.has_workgroup_execution() && b.wave_size == 64 && !b.native_subgroup_size &&
-            !initial_active && b.local_count >= 64 && b.local_count % 64 == 0 &&
-            (in.src[0].kind == OperandKind::SGPR ||
-             (in.src[0].kind == OperandKind::Special &&
-              (in.src[0].value == 106 || in.src[0].value == 126))) &&
-            in.fmt == Rdna2Format::SOP1 &&
-            (in.opcode == kSop1OpcodeBcnt1I32B64 ||
-             in.opcode == kSop1OpcodeFf1I32B64) &&
-            in.dst.value != 126 && in.dst.value != 127;
-    };
-    // Guest quad semantics need explicit logical ownership, not the physical GLCompute flag or
-    // an assumed relation between host subgroups. Packet preflight owns every one of these slots.
-    auto packet_wqm_candidate = [&](const Rdna2Inst& in) {
-        return b.is_fragment_packet() &&
-            b.packet_quad_topology == FragmentPacketQuadTopology::ConsecutiveLogicalQuads &&
-            b.wave_size == 64 && b.local_count == 64 && !b.native_subgroup_size &&
-            !initial_active && in.fmt == Rdna2Format::SOP1 && in.opcode == 0x0a;
-    };
 
     // Split at every branch target/fallthrough and around every cross-lane operation. Case values are
     // dense block indices, not guest PCs. A cross-lane op must end its block so the common synchronized
@@ -583,14 +384,14 @@ bool emit_cfg_state_machine(
                 in.pc, static_cast<uint32_t>(bpermute_event_for_pc.size() + 1));
             split_service(i);
         }
-        if (fragment_dpp_min_row_shr(in)) {
+        if (recognize.fragment_dpp_min_row_shr(in)) {
             fragment_dpp_min_row_shr_pcs.insert(in.pc);
             fragment_dpp_min_event_for_pc.emplace(
                 in.pc, static_cast<uint32_t>(fragment_dpp_min_event_for_pc.size() + 1));
             fragment_dpp_min_row_shr_dsts.insert(in.dst.value);
             split_service(i);
         }
-        if (compute_dpp_row_shr(in)) {
+        if (recognize.compute_dpp_row_shr(in)) {
             has_compute_dpp_row_maximum |= is_inplace_vmax_u32_dpp_row_shr(in);
             has_compute_dpp_row_or |=
                 is_inplace_vor_b32_dpp_row_shr(in) || is_vor_b32_dpp_row_shr_bounded(in);
@@ -599,7 +400,7 @@ bool emit_cfg_state_machine(
             compute_dpp_row_shr_dsts.insert(in.dst.value);
             split_service(i);
         }
-        if (compute_dpp_row_ror8(in)) {
+        if (recognize.compute_dpp_row_ror8(in)) {
             has_compute_dpp_row_fadd |= dpp_row_ror8_op(in) == DppRowRor8Op::AddF32;
             compute_dpp_row_ror8_pcs.insert(in.pc);
             compute_dpp_ror8_event_for_pc.emplace(
@@ -607,25 +408,25 @@ bool emit_cfg_state_machine(
             compute_dpp_row_ror8_dsts.insert(in.dst.value);
             split_service(i);
         }
-        if (compute_dpp_add_row_mask(in)) {
+        if (recognize.compute_dpp_add_row_mask(in)) {
             compute_dpp_add_row_mask_pcs.insert(in.pc);
             split_service(i);
         }
         if (packet_raw_masks.contains(in.pc))
             split_service(i);
-        if (portable_mask_ffbh_candidate(in)) {
+        if (recognize.portable_mask_ffbh_candidate(in)) {
             portable_mask_ffbh_event_for_pc.emplace(
                 in.pc, static_cast<uint32_t>(portable_mask_ffbh_event_for_pc.size() + 1));
             portable_mask_ffbh_dsts.insert(in.dst.value);
             split_service(i);
         }
-        if (portable_mask_reduction_candidate(in)) {
+        if (recognize.portable_mask_reduction_candidate(in)) {
             portable_mask_reduction_event_for_pc.emplace(
                 in.pc, static_cast<uint32_t>(portable_mask_reduction_event_for_pc.size() + 1));
             portable_mask_reduction_dsts.insert(in.dst.value);
             split_service(i);
         }
-        if (packet_wqm_candidate(in)) {
+        if (recognize.packet_wqm_candidate(in)) {
             packet_wqm_event_for_pc.emplace(
                 in.pc, static_cast<uint32_t>(packet_wqm_event_for_pc.size() + 1));
             packet_wqm_dsts.insert(in.dst.value);
@@ -664,23 +465,19 @@ bool emit_cfg_state_machine(
             lds_fminmax_pcs.insert(in.pc);
             split_service(i);
         }
-        if (mask_zero_compare_candidate_source(in) >= 0)
-            split_service(i);
-        if (exec_saved_mask_compare_source(in) >= 0)
-            split_service(i);
-        if (saved_mask_pair_compare_sources(in)[0] >= 0)
-            split_service(i);
-        if (vopc_mask_zero_compare_source(in) >= 0)
-            split_service(i);
+        if (recognize.mask_zero_compare_candidate_source(in) >= 0) split_service(i);
+        if (recognize.exec_saved_mask_compare_source(in) >= 0) split_service(i);
+        if (recognize.saved_mask_pair_compare_sources(in)[0] >= 0) split_service(i);
+        if (recognize.vopc_mask_zero_compare_source(in) >= 0) split_service(i);
         if (b64_mask_scc_vote_pcs.contains(in.pc))
             split_service(i);
         if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x12) {
             split_around(i);
             continue;
         }
-        if (linearized_branch(in) || in.fmt != Rdna2Format::SOPP ||
-            in.opcode < 0x02 || in.opcode > 0x09 ||
-            in.opcode == 0x03) continue;
+        if (recognize.linearized_branch(in) || in.fmt != Rdna2Format::SOPP || in.opcode < 0x02 ||
+            in.opcode > 0x09 || in.opcode == 0x03)
+            continue;
         const uint32_t target = branch_target(in);
         if (target <= end_pc) start_set.insert(target);
         if (i + 1 < ins.size() && ins[i + 1].pc <= end_pc) start_set.insert(ins[i + 1].pc);
@@ -833,7 +630,7 @@ bool emit_cfg_state_machine(
         const Rdna2Inst* terminator = nullptr;
         for (const auto& in : ins) {
             if (in.pc < lo || in.pc >= hi) continue;
-            if (cfg_terminator(in)) {
+            if (recognize.cfg_terminator(in)) {
                 terminator = &in;
                 break;
             }
@@ -1010,7 +807,8 @@ bool emit_cfg_state_machine(
     std::unordered_set<uint32_t> proven_saved_mask_pair_compare_pcs;
     if (!analyze_wave32_dispatch_words(
             b, ins, initial, starts, successors, direct_descriptor_sregs, wave32_words,
-            static_mask_keys, proven_saved_mask_pair_compare_pcs, saved_mask_pair_compare_sources,
+            static_mask_keys, proven_saved_mask_pair_compare_pcs,
+            [&](const Rdna2Inst& in) { return recognize.saved_mask_pair_compare_sources(in); },
             native_b32_mask_scc_vote_pcs, barrier_half_phase))
         return false;
 
@@ -1094,48 +892,6 @@ bool emit_cfg_state_machine(
     std::vector<bool> wave64_scalar_scc_valid_in(starts.size(), false);
     std::unordered_set<uint32_t> proven_wave64_scalar_scc_branch_pcs;
     std::vector<bool> wave64_b64_reachable(starts.size(), false);
-    auto wave64_mask_reduction_source = [&](const Rdna2Inst& in) -> int {
-        if (!b.is_compute || b.wave_size != 64 || in.fmt != Rdna2Format::SOP1 ||
-            (in.opcode != 0x10 && in.opcode != 0x14))
-            return -1;
-        if (in.src[0].kind == OperandKind::SGPR &&
-            in.src[0].value >= 0 && in.src[0].value <= 105)
-            return in.src[0].value;
-        if (in.src[0].kind == OperandKind::Special && in.src[0].value == 106)
-            return 106;
-        // Architectural EXEC is a complete B64 mask source. emit_alu already materializes this
-        // reduction from EXEC directly, but the MUST dataflow below has to agree, or the result is
-        // a scalar the dispatcher erases at the next block entry -- see the note at the
-        // exact_mask_reduction use. A native ballot or the common portable event reconstructs
-        // every bit of the complete guest wave; a partial launched wave is not admitted here.
-        //
-        // This covers BOTH opcodes admitted above, not only the population count: 0x10 is
-        // s_bcnt1_i32_b64 and 0x14 is s_ff1_i32_b64, and `s_ff1_i32_b64 <- exec` (find-first-set over
-        // the active mask) reaches this same return. The committed fixture exercises it at dword 336,
-        // immediately before the bcnt at 337, so the wider coverage is tested rather than incidental.
-        //
-        // CONFIDENCE: HIGH — EXEC as a B64 mask source for these two reductions is architectural
-        // (RDNA2 ISA 70648 §5.3/§12.2: both take a 64-bit scalar source, and EXEC is a legal SSRC),
-        // and the wave-size guard is the same precondition emit_alu already relies on rather than a
-        // new assumption. A narrower native subgroup does not cover the guest wave: only the
-        // portable common-phase service below may use LDS to cross that host subgroup boundary.
-        if (in.src[0].kind == OperandKind::Special && in.src[0].value == 126 &&
-            (b.native_subgroup_size == b.wave_size ||
-             portable_mask_reduction_candidate(in)))
-            return 126;
-        return -1;
-    };
-    auto wave64_mbcnt_mask_root = [&](const Rdna2Inst& in) -> int {
-        if (!b.is_compute || b.wave_size != 64 || in.fmt != Rdna2Format::VOP3 ||
-            (in.opcode != 0x365 && in.opcode != 0x366) ||
-            in.src[0].kind != OperandKind::SGPR)
-            return -1;
-        // LOW names the mask pair's low word. HIGH names its high word, while the Bool-domain
-        // value remains keyed by the low word. Architectural EXEC/VCC use Special operands and
-        // continue through mbcnt_source_bit without this saved-SGPR lifetime proof.
-        const int root = in.opcode == 0x366 ? in.src[0].value - 1 : in.src[0].value;
-        return root >= 0 && root <= 105 ? root : -1;
-    };
     if ((b.is_compute || b.is_fragment) && b.wave_size == 64 && !starts.empty()) {
         seed_native_logical_entry_domains(wave64_spilled_halves_in.front(), initial,
                                           direct_descriptor_sregs, wave64_b64_mask_in.front(),
@@ -1280,7 +1036,7 @@ bool emit_cfg_state_machine(
             // Packet WQM consumes an architectural full mask OR two MUST-defined scalar words.
             // Check the live domain before generic physical-word ambiguity handling. A destroyed
             // saved-mask pair is neither its old mask nor the caller's initial scalar words.
-            const bool packet_wqm = packet_wqm_candidate(in);
+            const bool packet_wqm = recognize.packet_wqm_candidate(in);
             const auto& wqm_source = in.src[0];
             const bool packet_wqm_mask_source = packet_wqm &&
                 (wqm_source.kind == OperandKind::SGPR ||
@@ -1360,7 +1116,7 @@ bool emit_cfg_state_machine(
                                             slot_context.physical_saved_words))
                 proven_scalar_data_writelane_pcs.insert(in.pc);
 
-            const int reduction_source = wave64_mask_reduction_source(in);
+            const int reduction_source = recognize.wave64_mask_reduction_source(in);
             // EXEC needs no saved-mask lifetime: it is architectural state that always holds a
             // live mask, so it is exact wherever the source helper admits it.
             const bool exact_mask_reduction =
@@ -1370,20 +1126,20 @@ bool emit_cfg_state_machine(
                                                      masks.contains(reduction_source)));
             if (record_compare && exact_mask_reduction)
                 proven_wave64_mask_reduction_pcs.insert(in.pc);
-            const int mbcnt_root = wave64_mbcnt_mask_root(in);
+            const int mbcnt_root = recognize.wave64_mbcnt_mask_root(in);
             if (record_compare && mbcnt_root >= 0 && masks.contains(mbcnt_root))
                 proven_wave64_mbcnt_mask_root_for_pc.emplace(in.pc, mbcnt_root);
-            const int zero_compare_source = mask_zero_compare_candidate_source(in);
+            const int zero_compare_source = recognize.mask_zero_compare_candidate_source(in);
             if (record_compare && zero_compare_source >= 0 &&
                 portable_mask_common_pair_is_proven(b, in, zero_compare_source,
                                                     masks.contains(zero_compare_source)))
                 proven_wave64_mask_zero_compare_pcs.insert(in.pc);
-            const int compare_source = exec_saved_mask_compare_source(in);
+            const int compare_source = recognize.exec_saved_mask_compare_source(in);
             if (record_compare && compare_source >= 0 &&
                 portable_mask_common_pair_is_proven(b, in, compare_source,
                                                     masks.contains(compare_source)))
                 proven_exec_saved_mask_compare_pcs.insert(in.pc);
-            const auto pair_compare = saved_mask_pair_compare_sources(in);
+            const auto pair_compare = recognize.saved_mask_pair_compare_sources(in);
             if (record_compare && pair_compare[0] >= 0 &&
                 portable_mask_common_pair_is_proven(b, in, pair_compare[0],
                                                     masks.contains(pair_compare[0])) &&
@@ -1867,7 +1623,7 @@ bool emit_cfg_state_machine(
         for (const auto& in : ins) {
             if (in.is_end) break;
             if (!proven_saved_mask_pair_compare_pcs.contains(in.pc)) continue;
-            const auto sources = saved_mask_pair_compare_sources(in);
+            const auto sources = recognize.saved_mask_pair_compare_sources(in);
             if (sources[0] < 0) continue;
             saved_mask_pair_events.push_back({sources[0], sources[1], in.opcode});
             saved_mask_pair_event_for_pc.emplace(
@@ -1928,12 +1684,15 @@ bool emit_cfg_state_machine(
                 compute_dpp_row_ror8_pcs.contains(in.pc) || quad_or.contains(in.pc) ||
                 compute_dpp_add_row_mask_pcs.contains(in.pc) ||
                 packet_wqm_event_for_pc.contains(in.pc) || packet_raw_masks.contains(in.pc) ||
-                lds_fminmax_pcs.contains(in.pc) || mask_zero_compare_candidate_source(in) >= 0 ||
-                exec_saved_mask_compare_source(in) >= 0 ||
-                saved_mask_pair_compare_sources(in)[0] >= 0 ||
-                vopc_mask_zero_compare_source(in) >= 0 || b64_mask_scc_vote_pcs.contains(in.pc);
-            conditional_block[block] = conditional_block[block] ||
-                (!linearized_branch(in) && in.fmt == Rdna2Format::SOPP &&
+                lds_fminmax_pcs.contains(in.pc) ||
+                recognize.mask_zero_compare_candidate_source(in) >= 0 ||
+                recognize.exec_saved_mask_compare_source(in) >= 0 ||
+                recognize.saved_mask_pair_compare_sources(in)[0] >= 0 ||
+                recognize.vopc_mask_zero_compare_source(in) >= 0 ||
+                b64_mask_scc_vote_pcs.contains(in.pc);
+            conditional_block[block] =
+                conditional_block[block] ||
+                (!recognize.linearized_branch(in) && in.fmt == Rdna2Format::SOPP &&
                  in.opcode >= 0x04 && in.opcode <= 0x09 && in.opcode != 0x03);
         }
     }
@@ -3011,7 +2770,7 @@ bool emit_cfg_state_machine(
                         b, state, in, b.portable_mask_common_partial_entry))
                     return reject_cfg(in.pc, gap);
                 if (packet_definedness) packet_definedness->instruction(b, state, in);
-                if (cfg_terminator(in)) {
+                if (recognize.cfg_terminator(in)) {
                     block_terminator = &in;
                     break;
                 }
@@ -3095,12 +2854,12 @@ bool emit_cfg_state_machine(
                     block_packet_wqm = &in;
                     break;
                 }
-                if (portable_mask_reduction_candidate(in) &&
+                if (recognize.portable_mask_reduction_candidate(in) &&
                     proven_wave64_mask_reduction_pcs.contains(in.pc)) {
                     block_mask_reduction = &in;
                     break;
                 }
-                if (portable_mask_ffbh_candidate(in) &&
+                if (recognize.portable_mask_ffbh_candidate(in) &&
                     !state.sreg.contains(in.src[0].value) &&
                     !state.sreg_input.contains(in.src[0].value)) {
                     const int source = in.src[0].value;
@@ -3136,8 +2895,7 @@ bool emit_cfg_state_machine(
                     block_readlane = &in;
                     break;
                 }
-                const int mask_compare_source =
-                    mask_zero_compare_candidate_source(in);
+                const int mask_compare_source = recognize.mask_zero_compare_candidate_source(in);
                 if (mask_compare_source >= 0 &&
                     mask_zero_compare_is_proven(in) &&
                     mask_zero_compare_value(state, mask_compare_source)) {
@@ -3148,8 +2906,7 @@ bool emit_cfg_state_machine(
                     block_mask_compare = &in;
                     break;
                 }
-                const int exec_saved_mask_source =
-                    exec_saved_mask_compare_source(in);
+                const int exec_saved_mask_source = recognize.exec_saved_mask_compare_source(in);
                 if (exec_saved_mask_source >= 0 &&
                     proven_exec_saved_mask_compare_pcs.contains(in.pc) &&
                     state.sreg_bool.contains(exec_saved_mask_source)) {
@@ -3161,8 +2918,7 @@ bool emit_cfg_state_machine(
                     block_exec_saved_mask_compare = &in;
                     break;
                 }
-                const auto saved_pair_sources =
-                    saved_mask_pair_compare_sources(in);
+                const auto saved_pair_sources = recognize.saved_mask_pair_compare_sources(in);
                 if (saved_pair_sources[0] >= 0 &&
                     proven_saved_mask_pair_compare_pcs.contains(in.pc) &&
                     state.sreg_bool.contains(saved_pair_sources[0]) &&
@@ -3178,8 +2934,7 @@ bool emit_cfg_state_machine(
                     block_saved_mask_pair_compare = &in;
                     break;
                 }
-                const int vopc_mask_compare_source =
-                    vopc_mask_zero_compare_source(in);
+                const int vopc_mask_compare_source = recognize.vopc_mask_zero_compare_source(in);
                 if (vopc_mask_compare_source >= 0 &&
                     (state.sreg_bool.contains(vopc_mask_compare_source) ||
                      (vopc_mask_compare_source == 106 && state.vcc))) {
@@ -3195,7 +2950,7 @@ bool emit_cfg_state_machine(
                     continue;
                 }
                 if (proven_wave64_mask_reduction_pcs.contains(in.pc)) {
-                    const int source = wave64_mask_reduction_source(in);
+                    const int source = recognize.wave64_mask_reduction_source(in);
                     const bool mask_available = source == 126
                         ? state.exec != 0
                         : source == 106
@@ -3407,7 +3162,7 @@ bool emit_cfg_state_machine(
             // The common phase publishes the result after save_state, before successor dispatch.
         }
         if (mask_reduction) {
-            const int source = wave64_mask_reduction_source(*mask_reduction);
+            const int source = recognize.wave64_mask_reduction_source(*mask_reduction);
             const auto saved = state.sreg_bool.find(source);
             const uint32_t mask = source == 126 ? state.exec :
                 source == 106 ? state.vcc :
@@ -3722,7 +3477,7 @@ bool emit_cfg_state_machine(
                 b.uconst(static_cast<uint32_t>(bpermute->dst.value)));
         }
         if (dpp_min_row_shr) {
-            if (!fragment_dpp_min_row_shr(*dpp_min_row_shr))
+            if (!recognize.fragment_dpp_min_row_shr(*dpp_min_row_shr))
                 return reject_cfg(dpp_min_row_shr->pc, "dpp-min-row-shr-contract");
             const auto event = fragment_dpp_min_event_for_pc.find(dpp_min_row_shr->pc);
             if (event == fragment_dpp_min_event_for_pc.end())
@@ -3739,7 +3494,7 @@ bool emit_cfg_state_machine(
             b.store_function(dpp_min_event_var, b.uconst(event->second));
         }
         if (dpp_row_shr) {
-            if (!compute_dpp_row_shr(*dpp_row_shr))
+            if (!recognize.compute_dpp_row_shr(*dpp_row_shr))
                 return reject_cfg(dpp_row_shr->pc, "dpp-add-row-shr-contract");
             const auto event = compute_dpp_row_shr_event_for_pc.find(dpp_row_shr->pc);
             if (event == compute_dpp_row_shr_event_for_pc.end())
@@ -3803,7 +3558,7 @@ bool emit_cfg_state_machine(
             return reject_cfg(dpp_quad_or->pc, "dpp-quad-or-source-provenance");
         if (dpp_row_ror8) {
             const DppRowRor8Op operation = dpp_row_ror8_op(*dpp_row_ror8);
-            if (!compute_dpp_row_ror8(*dpp_row_ror8))
+            if (!recognize.compute_dpp_row_ror8(*dpp_row_ror8))
                 return reject_cfg(dpp_row_ror8->pc, "dpp-row-ror8-contract");
             const auto event = compute_dpp_ror8_event_for_pc.find(dpp_row_ror8->pc);
             if (event == compute_dpp_ror8_event_for_pc.end())
@@ -3862,7 +3617,7 @@ bool emit_cfg_state_machine(
             }
         }
         if (dpp_add_row_mask) {
-            if (!compute_dpp_add_row_mask(*dpp_add_row_mask))
+            if (!recognize.compute_dpp_add_row_mask(*dpp_add_row_mask))
                 return reject_cfg(dpp_add_row_mask->pc, "dpp-add-row-mask-contract");
             const int dst = dpp_add_row_mask->dst.value;
             const auto old = state.vreg.find(dst);
@@ -3895,7 +3650,7 @@ bool emit_cfg_state_machine(
                                          "pc=%u reason=wave-mask-compare", mask_compare->pc);
                 return false;
             }
-            const int source = mask_zero_compare_candidate_source(*mask_compare);
+            const int source = recognize.mask_zero_compare_candidate_source(*mask_compare);
             const uint32_t value = mask_zero_compare_value(state, source);
             if (!mask_zero_compare_is_proven(*mask_compare) || !value)
                 return reject_cfg(mask_compare->pc, "missing-mask-compare-source");
@@ -3904,19 +3659,19 @@ bool emit_cfg_state_machine(
                     ? b.fragment_wave_any(value)
                     : b.native_wave_any(value);
                 if (!wave_any) return reject_cfg(mask_compare->pc, "mask-vote");
-                state.scc = mask_zero_compare_inverts(*mask_compare)
-                    ? b.logical_not(wave_any) : wave_any;
+                state.scc = recognize.mask_zero_compare_inverts(*mask_compare)
+                                ? b.logical_not(wave_any)
+                                : wave_any;
             } else {
                 b.store_function(vote_pending_var, yes);
                 b.store_function(vote_value_var, value);
                 b.store_function(vote_invert_var,
-                    mask_zero_compare_inverts(*mask_compare) ? yes : no);
+                                 recognize.mask_zero_compare_inverts(*mask_compare) ? yes : no);
                 b.store_function(vote_to_scc_var, yes);
             }
         }
         if (exec_saved_mask_compare) {
-            const int source =
-                exec_saved_mask_compare_source(*exec_saved_mask_compare);
+            const int source = recognize.exec_saved_mask_compare_source(*exec_saved_mask_compare);
             const auto saved_mask = state.sreg_bool.find(source);
             if (saved_mask == state.sreg_bool.end())
                 return reject_cfg(exec_saved_mask_compare->pc,
@@ -3949,7 +3704,7 @@ bool emit_cfg_state_machine(
                 b.store_function(saved_mask_pair_event_var, b.uconst(event->second));
             } else {
                 const auto sources =
-                    saved_mask_pair_compare_sources(*saved_mask_pair_compare);
+                    recognize.saved_mask_pair_compare_sources(*saved_mask_pair_compare);
                 const auto first = state.sreg_bool.find(sources[0]);
                 const auto second = state.sreg_bool.find(sources[1]);
                 if (first == state.sreg_bool.end() || second == state.sreg_bool.end())
@@ -3980,7 +3735,7 @@ bool emit_cfg_state_machine(
                                          vopc_mask_compare->pc);
                 return false;
             }
-            const int source = vopc_mask_zero_compare_source(*vopc_mask_compare);
+            const int source = recognize.vopc_mask_zero_compare_source(*vopc_mask_compare);
             const auto saved_value = state.sreg_bool.find(source);
             const uint32_t value = source == 106 && state.vcc
                 ? state.vcc
@@ -3994,8 +3749,9 @@ bool emit_cfg_state_machine(
                     : b.native_wave_any(value);
                 if (!wave_any) return reject_cfg(vopc_mask_compare->pc, "vopc-mask-vote");
                 const uint32_t condition =
-                    vopc_mask_zero_compare_inverts(*vopc_mask_compare)
-                        ? b.logical_not(wave_any) : wave_any;
+                    recognize.vopc_mask_zero_compare_inverts(*vopc_mask_compare)
+                        ? b.logical_not(wave_any)
+                        : wave_any;
                 state.vcc = b.land(state.exec, condition);
                 state.sreg_bool[106] = state.vcc;
                 state.sreg_bool_narrowed[106] = true;
@@ -4005,7 +3761,8 @@ bool emit_cfg_state_machine(
                 b.store_function(vote_pending_var, yes);
                 b.store_function(vote_value_var, value);
                 b.store_function(vote_invert_var,
-                    vopc_mask_zero_compare_inverts(*vopc_mask_compare) ? yes : no);
+                                 recognize.vopc_mask_zero_compare_inverts(*vopc_mask_compare) ? yes
+                                                                                              : no);
                 b.store_function(vote_to_vcc_var, yes);
             }
         }
