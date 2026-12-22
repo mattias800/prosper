@@ -375,5 +375,14 @@ bool gfx10_dcc_fast_clear_rgba8(uint8_t* dst, size_t texel_count,
                                 const uint8_t* metadata, size_t metadata_bytes,
                                 uint32_t num_components, bool alpha_is_on_msb,
                                 uint8_t* clear_code = nullptr);
+// The clear code whose value is not in the metadata: each 256-byte block of the base holds its clear
+// value in its first texel. GTA V clears an R16F image to 65504 this way; both the uniform 0x10 plane
+// and a base that is zero outside those texels were read from guest memory (GTA5_STATUS.md). Public
+// AMD drivers describe 0x10 as "the value is read from the image". CONFIDENCE: HIGH.
+inline constexpr uint8_t kGfx10DccClearFromBase = 0x10;
+// Reads that value when the whole plane holds the code and every block agrees on it. A plane with
+// blocks cleared to different values is refused, not approximated.
+bool gfx10_dcc_clear_from_base(uint8_t* texel, uint32_t texel_bytes, const uint8_t* metadata,
+                               size_t metadata_bytes, const uint8_t* base, size_t base_bytes);
 
 } // namespace prosper::gpu

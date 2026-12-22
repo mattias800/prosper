@@ -15,6 +15,17 @@
 
 namespace prosper::frontend {
 
+// The single-level, single-layer 2D colour view every sampled clear decode covers.
+inline bool compute_sampled_dcc_clear_shape(const prosper::gpu::ShaderResource& resource) {
+    return resource.cls == prosper::gpu::ResourceClass::Texture &&
+           (resource.format == prosper::gpu::DataFormat::Float16 ||
+            resource.format == prosper::gpu::DataFormat::Unorm8) &&
+           resource.img_dim == 1u && resource.depth == 1u && resource.declared_mip_levels == 1u &&
+           !resource.in_mip_tail && !resource.layer_stride_bytes &&
+           !resource.layer_mip_offset_bytes && !resource.srgb && !resource.depth_compare &&
+           resource.compression_enabled && resource.metadata_addr;
+}
+
 inline bool compute_sampled_dcc_fast_clear_rgba8(const prosper::gpu::ShaderResource& resource,
                                                  bool ordinary_guest_backed_sampled_view,
                                                  bool arrayed_sampled_view, bool disabled,
@@ -23,13 +34,7 @@ inline bool compute_sampled_dcc_fast_clear_rgba8(const prosper::gpu::ShaderResou
                                                  uint8_t* clear_code) {
     const uint32_t components = resource.num_components ? resource.num_components : 1u;
     if (disabled || !ordinary_guest_backed_sampled_view || arrayed_sampled_view ||
-        resource.cls != prosper::gpu::ResourceClass::Texture ||
-        (resource.format != prosper::gpu::DataFormat::Float16 &&
-         resource.format != prosper::gpu::DataFormat::Unorm8) ||
-        components != 4u || resource.img_dim != 1u || resource.depth != 1u ||
-        resource.declared_mip_levels != 1u || resource.in_mip_tail || resource.layer_stride_bytes ||
-        resource.layer_mip_offset_bytes || resource.srgb || resource.depth_compare ||
-        !resource.compression_enabled || !resource.metadata_addr || !rgba || !texel_count)
+        components != 4u || !compute_sampled_dcc_clear_shape(resource) || !rgba || !texel_count)
         return false;
     const uint64_t expected_metadata = prosper::gpu::gpu_capture_dcc_metadata_footprint(resource);
     if (!expected_metadata || expected_metadata > SIZE_MAX ||

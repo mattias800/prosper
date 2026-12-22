@@ -3382,10 +3382,26 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   const size_t metadata_got = sampled_dcc_metadata_got;
                   uint8_t clear_code = 0;
                   dcc_uncompressed = persistent_dcc_uncompressed;
+                  // Not in the persistent cache: its value depends on the plane AND the base.
+                  const auto cleared_from_base = [&] {
+                      if (!dcc_clear_from_base_shape(r, decoded_texture_format, metadata))
+                          return false;
+                      const size_t bytes = prosper::gpu::tiled_surface_bytes(
+                          tw, th, r.tile_mode, 0,
+                          prosper::gpu::data_format_bytes(r.format) * r.num_components);
+                      prosper::frontend::DecodeScratchPool::Lease lease;
+                      size_t got = 0;
+                      const uint8_t* base =
+                          stage_tiled_source(lease, sampled_source_addr, bytes, got);
+                      clear_code = metadata[0];
+                      return got == bytes &&
+                             dcc_clear_from_base_rgba8(r, metadata, base, bytes, texture_pixels);
+                  };
                   if (!dcc_uncompressed && dcc_admitted && metadata_got == metadata.size() &&
-                      prosper::gpu::gfx10_dcc_fast_clear_rgba8(
-                          texture_pixels.data(), texture_pixels.size() / 4, metadata.data(),
-                          metadata.size(), r.num_components, r.alpha_is_on_msb, &clear_code)) {
+                      (prosper::gpu::gfx10_dcc_fast_clear_rgba8(
+                           texture_pixels.data(), texture_pixels.size() / 4, metadata.data(),
+                           metadata.size(), r.num_components, r.alpha_is_on_msb, &clear_code) ||
+                       cleared_from_base())) {
                       dcc_fast_clear_done = true;
                       static std::set<std::pair<uint64_t, uint64_t>> decoded_dcc_images;
                       if (decoded_dcc_images.emplace(r.gpu_addr, r.metadata_addr).second)
