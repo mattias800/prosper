@@ -467,21 +467,25 @@ numbers count distinct roots in that program; a dash is not an unloaded classifi
 | GTA `ps_405a9fc400` | Accepted | — |
 | GTA `ps_405ac25e00` | Fresh-mask, PC 324 | `unloaded` 36 |
 | GTA `ps_405ac2ba00` | Fresh-mask, PC 324 | `unloaded` 36 |
-| GTA `ps_405b1b1600` | MIMG address, PC 350 | — |
-| GTA `ps_405b1da200` | MIMG address, PC 403 | — |
-| GTA `ps_405b1f5a00` | MIMG address, PC 427 | — |
-| GTA `ps_405b1f7600` | MIMG address, PC 426 | — |
+| GTA `ps_405b1b1600` | MIMG address, PC 350 [^mimg] | — |
+| GTA `ps_405b1da200` | MIMG address, PC 403 [^mimg] | — |
+| GTA `ps_405b1f5a00` | MIMG address, PC 427 [^mimg] | — |
+| GTA `ps_405b1f7600` | MIMG address, PC 426 [^mimg] | — |
 | GTA `ps_405b20f400` | Unresolved operand, PC 146 | — |
 | GTA `ps_405b23ea00` | Accepted | — |
 | GTA `ps_405b243a00` | Accepted | — |
 | GTA `ps_405b253400` | Fresh-mask, PC 154 | `launch-input` 1, `unknown-launch` 17, `unmodelled-transfer` 1 |
 | GTA `ps_405b257e00` | Fresh-mask, PC 154 | `launch-input` 1, `unknown-launch` 17, `unmodelled-transfer` 1 |
-| GTA `ps_405b26ca00` | MIMG address, PC 372 | — |
+| GTA `ps_405b26ca00` | MIMG address, PC 372 [^mimg] | — |
 | GTA `ps_405b3ddc00` | Fresh-mask, PC 1184 | `launch-input` 3, `unknown-launch` 53 |
 | Kena `cs_50071e0000` | VCC exit, header 166 | — |
 | Kena `cs_500a540000` | Accepted | — |
 | Kena `ps_500aed0000` | Accepted | — |
 | Kena `vs_5009400000` | Vertex MBCNT, PC 378 | — |
+
+[^mimg]: Correction, 2026-12-22: these five were not address problems. The log line that named the
+    cause was overwritten by a supplementary one (#5562). All five sample one 3D texture whose
+    mip-chain layout prosper did not model, and so did `ps_405b20f400`. They translate since #5561.
 
 For GTA, two policy-1 programs have only unloaded roots; three have mixed roots. Kena has no
 policy-1 refusal on this base: two programs accept and one compute program reaches the separate

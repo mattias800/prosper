@@ -1,7 +1,7 @@
 // test_volume_chain_upload -- the all-in-tail volume chain uploader's contract.
 //
 // Levels 1..N-1 of a thick-3D tail chain upload through their own in-block origins
-// (upload_volume_tail_chain_levels); level zero travels the single-level path. These arms
+// (upload_volume_chain_levels); level zero travels the single-level path. These arms
 // pin, against hand-built allocations rather than any live title: the staging math (exact
 // offsets, alignment, totals), native byte-identity per level, the R8 1-to-4 broadcast per
 // level, and every fail-visible refusal (unmodelled conversion, overrun, non-volume plan).
@@ -53,7 +53,7 @@ MipChainPlan make_chain() {
 
 TEST(VolumeChainUpload, StagingLayoutIsExact) {
     const MipChainPlan plan = make_chain();
-    ASSERT_TRUE(mip_chain_plan_is_volume_tail(plan)) << "fixture really is a volume chain";
+    ASSERT_TRUE(mip_chain_plan_is_volume(plan)) << "fixture really is a volume chain";
     // Backend width 1, alignment 4: L0 4096, L1 512 @4096, L2 64 @4608, L3 8 @4672.
     const VolumeChainStaging staging = volume_chain_staging_layout(plan, 1, 4);
     ASSERT_EQ(staging.offsets.size(), 4u) << "one offset per level";
@@ -77,10 +77,10 @@ TEST(VolumeChainUpload, StagingLayoutIsExact) {
     MipChainPlan invalid;
     EXPECT_TRUE(volume_chain_staging_layout(invalid, 1, 4).offsets.empty())
         << "invalid plan refuses";
-    EXPECT_FALSE(mip_chain_plan_is_volume_tail(invalid)) << "invalid plan is not volume";
+    EXPECT_FALSE(mip_chain_plan_is_volume(invalid)) << "invalid plan is not volume";
     MipChainPlan flat = plan;
     flat.levels[2].depth = 0;
-    EXPECT_FALSE(mip_chain_plan_is_volume_tail(flat)) << "a depthless level is not a volume chain";
+    EXPECT_FALSE(mip_chain_plan_is_volume(flat)) << "a depthless level is not a volume chain";
 }
 
 TEST(VolumeChainUpload, NativeLevelsAreByteIdentical) {
@@ -95,9 +95,9 @@ TEST(VolumeChainUpload, NativeLevelsAreByteIdentical) {
     const VolumeChainStaging staging = volume_chain_staging_layout(plan, 1, 4);
     ASSERT_EQ(staging.total_bytes, 4680u) << "staging math agreed above";
     std::vector<uint8_t> upload(staging.total_bytes, 0xA5);
-    ASSERT_TRUE(upload_volume_tail_chain_levels(plan, block.data(), block.size(), kTile, kBpe, 1,
-                                                false, upload.data(), upload.size(),
-                                                staging.offsets.data(), staging.offsets.size()))
+    ASSERT_TRUE(upload_volume_chain_levels(plan, block.data(), block.size(), kTile, kBpe, 1, false,
+                                           upload.data(), upload.size(), staging.offsets.data(),
+                                           staging.offsets.size()))
         << "native upload of levels 1..3 succeeds";
     for (uint32_t level = 1; level < plan.level_count; ++level) {
         const MipChainLevel& source = plan.levels[level];
@@ -119,9 +119,9 @@ TEST(VolumeChainUpload, R8BroadcastRepeatsPerLevel) {
     const VolumeChainStaging staging = volume_chain_staging_layout(plan, 4, 4);
     ASSERT_EQ(staging.total_bytes, 18720u) << "wide staging math agreed above";
     std::vector<uint8_t> upload(staging.total_bytes, 0xA5);
-    ASSERT_TRUE(upload_volume_tail_chain_levels(plan, block.data(), block.size(), kTile, 1, 4, true,
-                                                upload.data(), upload.size(),
-                                                staging.offsets.data(), staging.offsets.size()))
+    ASSERT_TRUE(upload_volume_chain_levels(plan, block.data(), block.size(), kTile, 1, 4, true,
+                                           upload.data(), upload.size(), staging.offsets.data(),
+                                           staging.offsets.size()))
         << "R8 broadcast upload succeeds";
     for (uint32_t level = 1; level < plan.level_count; ++level) {
         const MipChainLevel& source = plan.levels[level];
@@ -149,27 +149,27 @@ TEST(VolumeChainUpload, RefusalsAreFailVisible) {
     std::vector<uint8_t> block(65536, 0x11);
     std::vector<uint8_t> upload(staging.total_bytes, 0xA5);
     // An unmodelled conversion (2-byte guest to 4-byte backend without broadcast proof).
-    EXPECT_FALSE(upload_volume_tail_chain_levels(plan, block.data(), block.size(), kTile, 2, 4,
-                                                 false, upload.data(), upload.size(),
-                                                 staging.offsets.data(), staging.offsets.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(plan, block.data(), block.size(), kTile, 2, 4, false,
+                                            upload.data(), upload.size(), staging.offsets.data(),
+                                            staging.offsets.size()))
         << "unmodelled width conversion refuses";
     // A short offset vector cannot name every level.
     const std::vector<uint64_t> short_offsets{0, 4096};
-    EXPECT_FALSE(upload_volume_tail_chain_levels(plan, block.data(), block.size(), kTile, 1, 1,
-                                                 false, upload.data(), upload.size(),
-                                                 short_offsets.data(), short_offsets.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(plan, block.data(), block.size(), kTile, 1, 1, false,
+                                            upload.data(), upload.size(), short_offsets.data(),
+                                            short_offsets.size()))
         << "truncated offsets refuse";
     // A non-volume plan takes the 2D uploader, never this one.
     MipChainPlan flat = plan;
     for (auto& level : flat.levels) level.depth = 0;
-    EXPECT_FALSE(upload_volume_tail_chain_levels(flat, block.data(), block.size(), kTile, 1, 1,
-                                                 false, upload.data(), upload.size(),
-                                                 staging.offsets.data(), staging.offsets.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(flat, block.data(), block.size(), kTile, 1, 1, false,
+                                            upload.data(), upload.size(), staging.offsets.data(),
+                                            staging.offsets.size()))
         << "depthless plan refuses";
     // The wrong tile mode detiles nothing.
-    EXPECT_FALSE(upload_volume_tail_chain_levels(plan, block.data(), block.size(), 5, 1, 1, false,
-                                                 upload.data(), upload.size(),
-                                                 staging.offsets.data(), staging.offsets.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(plan, block.data(), block.size(), 5, 1, 1, false,
+                                            upload.data(), upload.size(), staging.offsets.data(),
+                                            staging.offsets.size()))
         << "non-S3 tile mode refuses";
     EXPECT_EQ(upload[staging.offsets[1]], 0xA5)
         << "no refusal arm leaves partial level bytes behind";
@@ -181,7 +181,7 @@ TEST(VolumeChainUpload, RefusalsAreFailVisible) {
 // what stranded every R8 chain before staging.
 TEST(VolumeChainBackendAdmission, WidthAgrees) {
     const MipChainPlan plan = make_chain();
-    ASSERT_TRUE(mip_chain_plan_is_volume_tail(plan)) << "fixture is a volume chain";
+    ASSERT_TRUE(mip_chain_plan_is_volume(plan)) << "fixture is a volume chain";
     // The real R8 shape: 1 guest byte, 4 backend bytes, broadcast proven.
     EXPECT_TRUE(volume_chain_backend_width_agrees(plan, 1, 4, true))
         << "R8 volume chain backend width admits";
@@ -227,46 +227,239 @@ TEST(VolumeChainUpload, BoundsContract) {
     std::vector<uint8_t> block(65536, 0x11);
     std::vector<uint8_t> upload(staging.total_bytes, 0xA5);
     // One byte short of destination capacity refuses, writing nothing.
-    EXPECT_FALSE(upload_volume_tail_chain_levels(plan, block.data(), block.size(), kTile, 1, 1,
-                                                 false, upload.data(), staging.total_bytes - 1,
-                                                 staging.offsets.data(), staging.offsets.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(plan, block.data(), block.size(), kTile, 1, 1, false,
+                                            upload.data(), staging.total_bytes - 1,
+                                            staging.offsets.data(), staging.offsets.size()))
         << "short destination capacity refuses";
     // A source one byte short of the span refuses BEFORE any detile: the detiler
     // zero-fills short reads and reports success, which would bake zeros in as texels.
-    EXPECT_FALSE(upload_volume_tail_chain_levels(plan, block.data(), plan.allocation_bytes - 1,
-                                                 kTile, 1, 1, false, upload.data(), upload.size(),
-                                                 staging.offsets.data(), staging.offsets.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(plan, block.data(), plan.allocation_bytes - 1, kTile, 1,
+                                            1, false, upload.data(), upload.size(),
+                                            staging.offsets.data(), staging.offsets.size()))
         << "truncated source refuses before detile";
     // A level vector longer than the count refuses (stray entries name no level).
     MipChainPlan miscount = plan;
     miscount.level_count = 3;
-    EXPECT_FALSE(upload_volume_tail_chain_levels(miscount, block.data(), block.size(), kTile, 1, 1,
-                                                 false, upload.data(), upload.size(),
-                                                 staging.offsets.data(), staging.offsets.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(miscount, block.data(), block.size(), kTile, 1, 1,
+                                            false, upload.data(), upload.size(),
+                                            staging.offsets.data(), staging.offsets.size()))
         << "level count disagreeing with the vector refuses";
     // Overlapping offsets refuse: L2 aimed inside L1's bytes.
     std::vector<uint64_t> overlap = staging.offsets;
     overlap[2] = overlap[1] + 1;
-    EXPECT_FALSE(upload_volume_tail_chain_levels(plan, block.data(), block.size(), kTile, 1, 1,
-                                                 false, upload.data(), upload.size(),
-                                                 overlap.data(), overlap.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(plan, block.data(), block.size(), kTile, 1, 1, false,
+                                            upload.data(), upload.size(), overlap.data(),
+                                            overlap.size()))
         << "overlapping level offsets refuse";
     // An offset inside level zero's own bytes refuses: L1 aimed at byte 8 of 4096.
     std::vector<uint64_t> into_zero = staging.offsets;
     into_zero[1] = 8;
-    EXPECT_FALSE(upload_volume_tail_chain_levels(plan, block.data(), block.size(), kTile, 1, 1,
-                                                 false, upload.data(), upload.size(),
-                                                 into_zero.data(), into_zero.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(plan, block.data(), block.size(), kTile, 1, 1, false,
+                                            upload.data(), upload.size(), into_zero.data(),
+                                            into_zero.size()))
         << "offsets overlapping level zero refuse";
     // Arithmetic overflow refuses: a level no allocation can hold.
     MipChainPlan huge = plan;
     huge.levels[1].width = UINT32_MAX;
     huge.levels[1].height = UINT32_MAX;
     huge.levels[1].depth = UINT32_MAX;
-    EXPECT_FALSE(upload_volume_tail_chain_levels(huge, block.data(), block.size(), kTile, 1, 1,
-                                                 false, upload.data(), upload.size(),
-                                                 staging.offsets.data(), staging.offsets.size()))
+    EXPECT_FALSE(upload_volume_chain_levels(huge, block.data(), block.size(), kTile, 1, 1, false,
+                                            upload.data(), upload.size(), staging.offsets.data(),
+                                            staging.offsets.size()))
         << "overflowing level extents refuse";
     EXPECT_EQ(upload[staging.offsets[1]], 0xA5)
         << "no bounds arm leaves partial level bytes behind";
+}
+
+// --- Chains interleaved per slab (#5561) ---------------------------------------------------------
+//
+// GTA V's 64x64x32 RGBA8 volume, SW_4KB_S, three levels. A block is 8x16x8 texels and 4096 bytes, so
+// one eight-slice slab holds level 2 (2 blocks), level 1 (8) and level 0 (32), in that order. The
+// numbers below come from that count and from the guest's own bytes, which repeat every 42 blocks.
+namespace {
+constexpr uint32_t kGtaTile = 5, kGtaBpe = 4, kGtaMaxMip = 2;
+constexpr uint64_t kGtaSlab = 42ull * 4096u;
+
+TiledVolumeMipLayout gta_level(uint32_t level) {
+    return tiled_volume_mip_layout(64, 64, 32, kGtaBpe, kGtaTile, kGtaMaxMip, level);
+}
+
+// Every texel word holds its own index, so a detiled texel says where it was read from.
+std::vector<uint8_t> self_addressed(uint64_t bytes) {
+    std::vector<uint8_t> out(static_cast<size_t>(bytes));
+    for (uint32_t i = 0; i < bytes / 4u; ++i) std::memcpy(out.data() + size_t{i} * 4u, &i, 4u);
+    return out;
+}
+
+uint64_t address_of(const std::vector<uint8_t>& linear, uint32_t w, uint32_t h, uint32_t x,
+                    uint32_t y, uint32_t z) {
+    uint32_t word = 0;
+    std::memcpy(&word, linear.data() + ((static_cast<size_t>(z) * h + y) * w + x) * 4u, 4u);
+    return static_cast<uint64_t>(word) * 4u;
+}
+}   // namespace
+
+TEST(VolumeMipLayout, GtaChainIsInterleavedPerSlab) {
+    const uint64_t offsets[] = {10ull * 4096u, 2ull * 4096u, 0u};
+    for (uint32_t level = 0; level <= kGtaMaxMip; ++level) {
+        SCOPED_TRACE(level);
+        const TiledVolumeMipLayout layout = gta_level(level);
+        ASSERT_TRUE(layout.supported);
+        EXPECT_FALSE(layout.in_tail) << "16x16 is larger than the 8x8 tail";
+        EXPECT_EQ(layout.slab_bytes, kGtaSlab);
+        EXPECT_EQ(layout.allocation_bytes, 4u * kGtaSlab);
+        EXPECT_EQ(layout.level_offset, offsets[level]);
+        EXPECT_EQ(layout.pitch_blocks, 8u >> level);
+    }
+}
+
+TEST(VolumeMipLayout, TexelsComeFromTheirOwnSlab) {
+    const std::vector<uint8_t> source = self_addressed(4u * kGtaSlab);
+    std::vector<uint8_t> level0(size_t{64} * 64u * 32u * 4u);
+    ASSERT_TRUE(detile_volume_mip_level(level0.data(), source.data(), source.size(), 64, 64, 32,
+                                        kGtaTile, kGtaBpe, gta_level(0)));
+    const uint64_t base = 10ull * 4096u;
+    EXPECT_EQ(address_of(level0, 64, 64, 0, 0, 0), base);
+    EXPECT_EQ(address_of(level0, 64, 64, 1, 0, 0), base + 4u) << "x bit 0 is address bit 2";
+    EXPECT_EQ(address_of(level0, 64, 64, 0, 1, 0), base + 8u) << "y bit 0 is address bit 3";
+    EXPECT_EQ(address_of(level0, 64, 64, 0, 0, 1), base + 16u) << "z bit 0 is address bit 4";
+    EXPECT_EQ(address_of(level0, 64, 64, 8, 0, 0), base + 4096u) << "next block across";
+    EXPECT_EQ(address_of(level0, 64, 64, 0, 16, 0), base + 8ull * 4096u) << "next block row";
+    EXPECT_EQ(address_of(level0, 64, 64, 0, 0, 8), base + kGtaSlab) << "slice 8 is one slab on";
+    EXPECT_EQ(address_of(level0, 64, 64, 63, 63, 31), 4u * kGtaSlab - 4u) << "last texel";
+
+    std::vector<uint8_t> level1(size_t{32} * 32u * 16u * 4u);
+    ASSERT_TRUE(detile_volume_mip_level(level1.data(), source.data(), source.size(), 32, 32, 16,
+                                        kGtaTile, kGtaBpe, gta_level(1)));
+    EXPECT_EQ(address_of(level1, 32, 32, 0, 0, 0), 2ull * 4096u);
+    EXPECT_EQ(address_of(level1, 32, 32, 0, 0, 8), 2ull * 4096u + kGtaSlab);
+}
+
+// 20x20x20 R8, 4 KiB blocks of 16x16x16. The levels' padded extents round up: 20, 10, 5, 3, 2.
+// Level 1 is 10 texels high, over the tail's 8, so the tail starts at level 2 (5x5).
+TEST(VolumeMipLayout, TailIsSharedByEverySlab) {
+    const TiledVolumeMipLayout level0 = tiled_volume_mip_layout(20, 20, 20, 1, 5, 4, 0);
+    ASSERT_TRUE(level0.supported);
+    EXPECT_EQ(level0.slab_bytes, 6ull * 4096u)
+        << "one tail block, one for level 1, four for level 0";
+    EXPECT_EQ(level0.allocation_bytes, 12ull * 4096u) << "20 slices need two slabs";
+    EXPECT_EQ(level0.level_offset, 2ull * 4096u);
+    EXPECT_FALSE(tiled_volume_mip_layout(20, 20, 20, 1, 5, 4, 1).in_tail);
+    // The first tail level sits highest: origin 4 * 256, whose lowest set bit (10) is y bit 1.
+    const TiledVolumeMipLayout level2 = tiled_volume_mip_layout(20, 20, 20, 1, 5, 4, 2);
+    EXPECT_TRUE(level2.in_tail);
+    EXPECT_EQ(level2.level_offset, 0u);
+    EXPECT_EQ(level2.tail_x, 0u);
+    EXPECT_EQ(level2.tail_y, 8u);
+}
+
+// 9 texels across at level 0, 5 stored (4 sampled) at level 1 with 4-texel blocks: the stored pitch
+// is two blocks although the sampled level fits in one.
+TEST(VolumeMipLayout, PitchUsesTheRoundedUpExtent) {
+    const TiledVolumeMipLayout level1 = tiled_volume_mip_layout(9, 32, 8, 16, 5, 1, 1);
+    ASSERT_TRUE(level1.supported);
+    EXPECT_FALSE(level1.in_tail);
+    EXPECT_EQ(level1.pitch_blocks, 2u);
+}
+
+TEST(VolumeMipLayout, SingleLevelVolumeHasNoTail) {
+    const TiledVolumeMipLayout small = tiled_volume_mip_layout(8, 8, 8, 4, 5, 0, 0);
+    ASSERT_TRUE(small.supported);
+    EXPECT_FALSE(small.in_tail) << "it starts at the allocation, not at a tail origin";
+    EXPECT_EQ(small.level_offset, 0u);
+    EXPECT_EQ(small.allocation_bytes, tiled_volume_bytes(8, 8, 8, 5, 4));
+}
+
+TEST(VolumeMipLayout, Refusals) {
+    EXPECT_FALSE(tiled_volume_mip_layout(64, 64, 32, 4, 27, 2, 0).supported) << "render swizzle";
+    EXPECT_FALSE(tiled_volume_mip_layout(64, 64, 32, 4, 0, 2, 0).supported) << "linear";
+    EXPECT_FALSE(tiled_volume_mip_layout(64, 64, 32, 3, 5, 2, 0).supported) << "3-byte texel";
+    EXPECT_FALSE(tiled_volume_mip_layout(64, 64, 32, 4, 5, 2, 3).supported) << "level past the end";
+    EXPECT_FALSE(tiled_volume_mip_layout(64, 0, 32, 4, 5, 2, 0).supported) << "empty extent";
+    const std::vector<uint8_t> source = self_addressed(4u * kGtaSlab);
+    std::vector<uint8_t> out(size_t{64} * 64u * 32u * 4u);
+    EXPECT_FALSE(detile_volume_mip_level(out.data(), source.data(), source.size() - 1u, 64, 64, 32,
+                                         kGtaTile, kGtaBpe, gta_level(0)))
+        << "a short allocation is refused, not zero-filled";
+    EXPECT_FALSE(detile_volume_mip_level(out.data(), source.data(), source.size(), 64, 64, 32,
+                                         kGtaTile, kGtaBpe, TiledVolumeMipLayout{}));
+    EXPECT_FALSE(detile_volume_mip_level(out.data(), source.data(), source.size(), 64, 64, 32,
+                                         kGtaTile, kGtaBpe, gta_level(1)))
+        << "an extent wider than the layout's pitch";
+}
+
+namespace {
+ShaderResource gta_resource() {
+    ShaderResource r{};
+    r.cls = ResourceClass::Texture;
+    r.format = DataFormat::Unorm8;
+    r.num_components = 4;
+    r.img_dim = 2;
+    r.width = r.height = 64;
+    r.depth = 32;
+    r.tile_mode = kGtaTile;
+    r.declared_mip_levels = 3;
+    r.mip_chain_element_width = r.mip_chain_element_height = 64;
+    r.mip_chain_bytes_per_block = 4;
+    r.mip_chain_max_level = kGtaMaxMip;
+    return r;
+}
+}   // namespace
+
+TEST(VolumeChainUpload, InterleavedPlanUploadsEveryLevel) {
+    const ShaderResource r = gta_resource();
+    const MipChainPlan plan = shader_resource_mip_chain_plan(r);
+    ASSERT_TRUE(plan.valid);
+    EXPECT_TRUE(mip_chain_plan_is_volume(plan));
+    EXPECT_EQ(plan.level_count, 3u);
+    EXPECT_EQ(plan.allocation_bytes, 4u * kGtaSlab);
+    const VolumeChainStaging staging = volume_chain_staging_layout(plan, 4, 4);
+    ASSERT_EQ(staging.offsets.size(), 3u);
+    EXPECT_EQ(staging.offsets[1], 524288u);
+    EXPECT_EQ(staging.offsets[2], 589824u);
+    EXPECT_EQ(staging.total_bytes, 598016u);
+    const std::vector<uint8_t> source = self_addressed(plan.allocation_bytes);
+    std::vector<uint8_t> upload(static_cast<size_t>(staging.total_bytes), 0xcd);
+    ASSERT_TRUE(upload_volume_chain_levels(plan, source.data(), source.size(), kGtaTile, 4, 4,
+                                           false, upload.data(), upload.size(),
+                                           staging.offsets.data(), staging.offsets.size()));
+    const auto word = [&](uint64_t offset) {
+        uint32_t value = 0;
+        std::memcpy(&value, upload.data() + offset, 4u);
+        return static_cast<uint64_t>(value) * 4u;
+    };
+    EXPECT_EQ(word(524288u), 2ull * 4096u) << "level 1 starts after level 2's two blocks";
+    EXPECT_EQ(word(524288u + 8ull * 32u * 32u * 4u), 2ull * 4096u + kGtaSlab) << "its slice 8";
+    EXPECT_EQ(word(589824u), 0u) << "level 2 opens the slab";
+    EXPECT_EQ(upload[0], 0xcd) << "level zero is the caller's";
+}
+
+TEST(VolumeChainUpload, SourceFollowsTheResourceLayout) {
+    ShaderResource r = gta_resource();
+    EXPECT_EQ(volume_source_bytes(r, 4), 4u * kGtaSlab);
+    const std::vector<uint8_t> source = self_addressed(4u * kGtaSlab);
+    std::vector<uint8_t> out(size_t{64} * 64u * 32u * 4u);
+    ASSERT_TRUE(detile_volume_source(out.data(), source.data(), source.size(), r, 4));
+    EXPECT_EQ(address_of(out, 64, 64, 0, 0, 8), 10ull * 4096u + kGtaSlab);
+    // Control: a volume without a chain keeps the plain layout.
+    r.declared_mip_levels = 1;
+    r.mip_chain_max_level = 0;
+    EXPECT_EQ(volume_source_bytes(r, 4), 128ull * 4096u);
+    ASSERT_TRUE(detile_volume_source(out.data(), source.data(), source.size(), r, 4));
+    EXPECT_EQ(address_of(out, 64, 64, 0, 0, 0), 0u);
+    EXPECT_EQ(address_of(out, 64, 64, 0, 0, 8), 32ull * 4096u);
+}
+
+TEST(VolumeChainUpload, DepthOneChainIsStillAVolume) {
+    ShaderResource r = gta_resource();
+    r.depth = 1;
+    EXPECT_TRUE(volume_layout_applies(r, 4)) << "level zero sits behind the smaller levels";
+    EXPECT_EQ(volume_source_bytes(r, 4), kGtaSlab);
+    r.mip_chain_max_level = 0;
+    r.declared_mip_levels = 1;
+    EXPECT_FALSE(volume_layout_applies(r, 4)) << "a plain one-slice volume keeps the 2D reader";
+    r.depth = 2;
+    EXPECT_TRUE(volume_layout_applies(r, 4));
+    r.img_dim = 5;
+    EXPECT_FALSE(volume_layout_applies(r, 4)) << "an array is not a volume";
 }

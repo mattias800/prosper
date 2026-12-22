@@ -31,6 +31,7 @@
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/mip_chain_plan.hpp"
+#include "gpu/resources/volume_chain_upload.hpp"   // volume_source_bytes
 #include "gpu/texture/tile.hpp"
 #include "gpu/present/videoout_present.hpp"
 
@@ -463,8 +464,8 @@ inline uint64_t resource_footprint_impl(const ShaderResource& r, bool legacy_lin
             if (tiled_msaa) {
                 decoded = tiled_msaa_surface_bytes(
                     w, h, r.tile_mode, bpt, r.sample_count);
-            } else if (r.img_dim == 2u && r.depth > 1u) {
-                decoded = tiled_volume_bytes(w, h, r.depth, r.tile_mode, bpt);
+            } else if (volume_layout_applies(r, bpt)) {
+                decoded = volume_source_bytes(r, bpt);
                 decoded_is_volume = decoded != 0;
             }
             if (!tiled_msaa && !decoded_is_volume)

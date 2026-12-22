@@ -125,14 +125,15 @@ inline uint64_t backend_texture_bytes(VkFormat format, uint32_t width, uint32_t 
     return result;
 }
 
-// Bytes of levels [0, levels) of a 2D chain, each level tightly packed at max(w>>L,1) x max(h>>L,1)
-// and concatenated level 0 first: the staging layout of FrameResource::uploaded_mip_levels.
+// Bytes of levels [0, levels) of a 2D or 3D chain, each level tightly packed at max(w>>L,1) x
+// max(h>>L,1) x max(d>>L,1) and concatenated level 0 first: the staging layout of FrameResource::uploaded_mip_levels.
 inline uint64_t backend_texture_chain_bytes(VkFormat format, uint32_t width, uint32_t height,
-                                            uint32_t levels) {
+                                            uint32_t levels, uint32_t depth = 1) {
     uint64_t total = 0;
     for (uint32_t level = 0; level < std::max(levels, 1u); ++level) {
-        const uint64_t bytes = backend_texture_bytes(format, std::max(width >> level, 1u),
-                                                     std::max(height >> level, 1u));
+        const uint64_t bytes =
+            backend_texture_bytes(format, std::max(width >> level, 1u),
+                                  std::max(height >> level, 1u), std::max(depth >> level, 1u));
         if (bytes == UINT64_MAX || total > UINT64_MAX - bytes) return UINT64_MAX;
         total += bytes;
     }

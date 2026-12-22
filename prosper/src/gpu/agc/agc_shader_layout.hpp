@@ -267,6 +267,8 @@ struct DecodedImageView {
     bool in_mip_tail = false;
     uint32_t mip_tail_bytes = 0;
     uint32_t mip_tail_x = 0, mip_tail_y = 0;
+    // A 3D chain interleaved per slab (tiled_volume_mip_layout). `base` stays at the allocation.
+    bool volume_chain = false;
     // Multi-layer thin arrays and cube faces keep gpu_addr at the selected first slice's allocation
     // base. Each layer owns one complete mip chain, so backends select this view at
     // base + layer*layer_stride + layer_mip_offset (or use the tail coordinates for a packed tail).

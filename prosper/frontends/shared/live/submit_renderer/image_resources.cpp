@@ -1,9 +1,12 @@
 // build_draw_frame_resources -- see draw_resources.hpp. Moved verbatim out of live_renderer.cpp (#3892).
 #include "gpu/resources/linear_row_pitch.hpp"   // the one linear row-pitch rule (#4618)
+#include "gpu/resources/volume_chain_upload.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/native_bc_chain_audit.hpp"
+#include "shared/live/submit_renderer/synthetic_texture.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
+#include "shared/live/submit_renderer/volume_chain_levels.hpp"
 #include "shared/live/submit_renderer/lazy_sampled_color_target.hpp"
 #include "diagnostics/readback_refusal.hpp"
 
@@ -1463,6 +1466,20 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   native_bc_mip_chain ? native_bc_plan->level_count : 0u;
               const uint64_t native_bc_chain_base = native_bc_mip_chain
                   ? sampled_source_addr - native_bc_plan->levels[0].byte_offset : 0u;
+              // The guest's own levels of a sampled 3D texture (#5561). RGBA8 only: its texels go
+              // to the backend unchanged, so every level is the same copy as level zero.
+              const prosper::gpu::MipChainPlan volume_chain_plan =
+                  is_volume && r.declared_mip_levels > 1u && !fr.is_storage_image &&
+                          !has_live_rtt_authority && !has_ds_live
+                      ? prosper::gpu::shader_resource_mip_chain_plan(r)
+                      : prosper::gpu::MipChainPlan{};
+              const uint32_t volume_chain_levels =
+                  volume_chain_plan.valid && r.format == prosper::gpu::DataFormat::Unorm8 &&
+                          r.num_components == 4u
+                      ? volume_chain_plan.level_count
+                      : 0u;
+              if (volume_chain_plan.valid && !volume_chain_levels)
+                  report_volume_chain_level_zero_only(r);
               // PROSPER_NATIVE_BC_LOG=1: one line per BC texture identity, naming why it
               // did or did not take the native path, for a per-title coverage census.
               if (PROSPER_ENV_ON("PROSPER_NATIVE_BC_LOG") &&
@@ -1592,24 +1609,19 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   }
                   if (persistent_packed32_texture)
                       return persistent_source_is_tiled
-                          ? (is_volume
-                                 ? prosper::gpu::tiled_volume_bytes(
-                                       tw, th, r.depth, r.tile_mode, 4u)
-                                 : prosper::gpu::tiled_surface_bytes(
-                                       tw, th, r.tile_mode, persistent_pitch, 4u))
-                          : static_cast<size_t>(tw) * th *
-                                (is_volume ? r.depth : 1u) * 4u;
+                                 ? (is_volume ? prosper::gpu::volume_source_bytes(r, 4u)
+                                              : prosper::gpu::tiled_surface_bytes(
+                                                    tw, th, r.tile_mode, persistent_pitch, 4u))
+                                 : static_cast<size_t>(tw) * th * (is_volume ? r.depth : 1u) * 4u;
                   // fp32 sources are 4 B/component, fp16/unorm16 are 2, and unorm8 is 1.
                   const uint32_t source_component_bytes =
                       (persistent_fp32_texture || persistent_uint32_texture) ? 4u
                       : ((persistent_fp16_texture || persistent_unorm16_texture) ? 2u : 1u);
                   const uint32_t source_bpt = r.num_components * source_component_bytes;
                   if (persistent_source_is_tiled)
-                      return is_volume
-                          ? prosper::gpu::tiled_volume_bytes(
-                                tw, th, r.depth, r.tile_mode, source_bpt)
-                          : prosper::gpu::tiled_surface_bytes(
-                                tw, th, r.tile_mode, persistent_pitch, source_bpt);
+                      return is_volume ? prosper::gpu::volume_source_bytes(r, source_bpt)
+                                       : prosper::gpu::tiled_surface_bytes(
+                                             tw, th, r.tile_mode, persistent_pitch, source_bpt);
                   // Forced detiling treats a nominally linear Unorm8x4 descriptor as tiled; its
                   // decode source is then not the linear byte range computed here. This exclusion
                   // is unorm8-specific — fp16 (which can also land at source_bpt==4 for RG16F)
@@ -1979,10 +1991,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // would make the backend read the missing levels past the end of the buffer
               // (#3883 review). So a BC entry is reusable only when its format AND its
               // packed level count are exactly what this reference would produce.
+              // A 3D texture's packed chain has the same hazard (#5561).
               const uint32_t expected_packed_mip_levels =
-                  native_bc_mip_chain ? native_bc_chain_levels : 0u;
-              auto native_bc_entry_matches = [&](VkFormat entry_format,
-                                                 uint32_t entry_levels) {
+                  native_bc_mip_chain ? native_bc_chain_levels : volume_chain_levels;
+              auto native_bc_entry_matches = [&](VkFormat entry_format, uint32_t entry_levels) {
+                  if (is_volume) return entry_levels == expected_packed_mip_levels;
                   if (!native_bc_sampled &&
                       prosper::test::backend_block_compressed_bytes(entry_format) == 0u)
                       return true;
@@ -2740,7 +2753,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       fr.declared_mip_levels = r.declared_mip_levels;
                   // native_bc_entry_matches proved the entry packs exactly this many levels;
                   // the byte count lets the backend refuse anything it cannot read.
-                  if (prosper::test::backend_block_compressed_bytes(fr.texture_format)) {
+                  if (volume_chain_levels ||
+                      prosper::test::backend_block_compressed_bytes(fr.texture_format)) {
                       fr.uploaded_mip_levels = decoded_reuse->packed_mip_levels;
                       fr.tex_byte_size = decoded_reuse->pixels_bytes;
                   }
@@ -4342,11 +4356,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   const bool snapshot_source = stage_linear_decoder_source(
                       flin, volume_texels * bpt, tiled);
                   if (tiled) {
-                      const size_t tbytes = is_volume
-                          ? prosper::gpu::tiled_volume_bytes(
-                                tw, th, r.depth, r.tile_mode, bpt)
-                          : prosper::gpu::tiled_surface_bytes(
-                                tw, th, r.tile_mode, 0, bpt);
+                      const size_t tbytes =
+                          is_volume
+                              ? prosper::gpu::volume_source_bytes(r, bpt)
+                              : prosper::gpu::tiled_surface_bytes(tw, th, r.tile_mode, 0, bpt);
                       prosper::frontend::DecodeScratchPool::Lease traw_lease;
                       size_t got = 0;
                       const uint8_t* traw = stage_tiled_source(
@@ -4355,10 +4368,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           flin.zero_tail(copy_resource(
                               flin.data(), sampled_source_addr, flin.size()));
                       } else if (is_volume) {
-                          flin.zero_all();
-                          prosper::gpu::detile_volume(
-                              flin.data(), traw, got, tw, th, r.depth,
-                              r.tile_mode, bpt);
+                          decode_volume_level_zero(flin.data(), flin.size(), traw, got, r, bpt);
                       } else if (r.in_mip_tail) {
                           flin.zero_all();
                           prosper::gpu::detile_surface_level(
@@ -4409,9 +4419,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   const bool snapshot_source = stage_linear_decoder_source(
                       hlin, volume_texels * bpt, tiled);
                   if (tiled) {
-                      size_t tbytes = is_volume
-                          ? prosper::gpu::tiled_volume_bytes(tw, th, r.depth, r.tile_mode, bpt)
-                          : prosper::gpu::tiled_surface_bytes(tw, th, r.tile_mode, 0, bpt);
+                      size_t tbytes =
+                          is_volume
+                              ? prosper::gpu::volume_source_bytes(r, bpt)
+                              : prosper::gpu::tiled_surface_bytes(tw, th, r.tile_mode, 0, bpt);
                       prosper::frontend::DecodeScratchPool::Lease traw_lease;
                       size_t got = 0;
                       const uint8_t* traw = stage_tiled_source(
@@ -4419,12 +4430,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       if (got < hlin.size())
                           hlin.zero_tail(copy_resource(hlin.data(), sampled_source_addr,
                                                        hlin.size()));  // short backing -> linear fallback
-                      else if (is_volume) { hlin.zero_all(); prosper::gpu::detile_volume(
-                          hlin.data(), traw, got, tw, th, r.depth, r.tile_mode, bpt); }
-                      else if (r.in_mip_tail) { hlin.zero_all(); prosper::gpu::detile_surface_level(
-                          hlin.data(), traw, got, tw, th, r.tile_mode, bpt,
-                          r.mip_tail_x, r.mip_tail_y); }
-                      else {
+                      else if (is_volume) {
+                          decode_volume_level_zero(hlin.data(), hlin.size(), traw, got, r, bpt);
+                      } else if (r.in_mip_tail) {
+                          hlin.zero_all();
+                          prosper::gpu::detile_surface_level(hlin.data(), traw, got, tw, th,
+                                                             r.tile_mode, bpt, r.mip_tail_x,
+                                                             r.mip_tail_y);
+                      } else {
                           // The only arm on Stray's hot path, and the only one whose
                           // destination coverage is asserted (test_tile). Everything else
                           // pre-zeroes, because a detiler that bounds its writes by a
@@ -4492,9 +4505,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   const bool snapshot_source = stage_linear_decoder_source(
                       nlin, volume_texels * bpt, tiled);
                   if (tiled) {
-                      size_t tbytes = is_volume
-                          ? prosper::gpu::tiled_volume_bytes(tw, th, r.depth, r.tile_mode, bpt)
-                          : prosper::gpu::tiled_surface_bytes(tw, th, r.tile_mode, 0, bpt);
+                      size_t tbytes =
+                          is_volume
+                              ? prosper::gpu::volume_source_bytes(r, bpt)
+                              : prosper::gpu::tiled_surface_bytes(tw, th, r.tile_mode, 0, bpt);
                       prosper::frontend::DecodeScratchPool::Lease traw_lease;
                       size_t got = 0;
                       const uint8_t* traw = stage_tiled_source(
@@ -4514,12 +4528,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       if (got < nlin.size())
                           nlin.zero_tail(copy_resource(nlin.data(), sampled_source_addr,
                                                        nlin.size()));  // short backing -> linear fallback
-                      else if (is_volume) { nlin.zero_all(); prosper::gpu::detile_volume(
-                          nlin.data(), traw, got, tw, th, r.depth, r.tile_mode, bpt); }
-                      else if (r.in_mip_tail) { nlin.zero_all(); prosper::gpu::detile_surface_level(
-                          nlin.data(), traw, got, tw, th, r.tile_mode, bpt,
-                          r.mip_tail_x, r.mip_tail_y); }
-                      else {
+                      else if (is_volume) {
+                          decode_volume_level_zero(nlin.data(), nlin.size(), traw, got, r, bpt);
+                      } else if (r.in_mip_tail) {
+                          nlin.zero_all();
+                          prosper::gpu::detile_surface_level(nlin.data(), traw, got, tw, th,
+                                                             r.tile_mode, bpt, r.mip_tail_x,
+                                                             r.mip_tail_y);
+                      } else {
                           if (!prosper::gpu::detile_writes_whole_destination(
                                   r.tile_mode, bpt))
                               nlin.zero_all();
@@ -4615,9 +4631,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   (auto_tiled || (!is_volume && dt && atoi(dt) != 0))) {
                   const uint32_t tmode = auto_tiled ? r.tile_mode : (uint32_t)prosper::gpu::TileMode::Sw4KbS;
                   const uint32_t pitch = PROSPER_ENV_VALUE("PROSPER_PITCH") ? (uint32_t)atoi(PROSPER_ENV_VALUE("PROSPER_PITCH")) : 0;
-                  size_t tiled_bytes = is_volume
-                      ? prosper::gpu::tiled_volume_bytes(tw, th, r.depth, tmode, 4)
-                      : prosper::gpu::tiled_surface_bytes(tw, th, tmode, pitch);
+                  size_t tiled_bytes =
+                      is_volume ? prosper::gpu::volume_source_bytes(r, 4u)
+                                : prosper::gpu::tiled_surface_bytes(tw, th, tmode, pitch);
                   // The `got < nb` recovery below WRITES into this buffer, so the source
                   // may only be read in place when it cannot be reached -- i.e. when the
                   // padded tiled extent already covers the linear one.
@@ -4675,8 +4691,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           if (FILE* bf = fopen(bn, "wb")) { fwrite(tiled, 1, tiled_bytes, bf); fclose(bf); }
                       }
                   }
-                  if (is_volume) prosper::gpu::detile_volume(
-                      texture_pixels.data(), tiled, got, tw, th, r.depth, tmode, 4);
+                  if (is_volume)
+                      decode_volume_level_zero(texture_pixels.data(), texture_pixels.size(), tiled,
+                                               got, r, 4u);
                   else if (r.in_mip_tail) prosper::gpu::detile_surface_level(
                       texture_pixels.data(), tiled, got, tw, th, tmode, 4,
                       r.mip_tail_x, r.mip_tail_y);
@@ -4802,86 +4819,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // Apply the synthetic texture after every decode/conversion step. Applying it before
               // auto-detile let the real tiled bytes overwrite the checker, producing a false-negative
               // sampling diagnosis (#522).
-              const char* test_texture = PROSPER_ENV_VALUE("PROSPER_TESTTEX");
-              const char* test_texture_binding = PROSPER_ENV_VALUE("PROSPER_TESTTEX_BINDING");
-              const char* test_texture_draw = PROSPER_ENV_VALUE("PROSPER_TESTTEX_DRAW");
-              const bool test_this_texture = test_texture &&
-                  (!test_texture_binding ||
-                   strtoul(test_texture_binding, nullptr, 0) == r.binding) &&
-                  (!test_texture_draw ||
-                   strtoull(test_texture_draw, nullptr, 0) == draw.draw_index);
-              if (test_this_texture) {
-                  const uint32_t slices = is_volume ? std::max(r.depth, 1u) : 1u;
-                  if (!strcmp(test_texture, "zero")) {
-                      std::fill(texture_pixels.begin(), texture_pixels.end(), 0);
-                  } else if (fr.texture_format == VK_FORMAT_R16G16B16A16_SFLOAT) {
-                      for (uint32_t z = 0; z < slices; ++z)
-                          for (uint32_t y = 0; y < th; ++y)
-                              for (uint32_t x = 0; x < tw; ++x) {
-                                  uint16_t* p = reinterpret_cast<uint16_t*>(
-                                      texture_pixels.data() +
-                                      (((size_t)z * th + y) * tw + x) * 8);
-                                  const bool ck = ((x / 64) ^ (y / 64) ^ z) & 1;
-                                  p[0] = prosper::gpu::float_to_half((float)x / tw);
-                                  p[1] = prosper::gpu::float_to_half((float)y / th);
-                                  p[2] = prosper::gpu::float_to_half(ck ? 0.8f : 0.16f);
-                                  p[3] = prosper::gpu::float_to_half(1.0f);
-                              }
-                  } else if (fr.texture_format == VK_FORMAT_R8_UNORM) {
-                      for (uint32_t z = 0; z < slices; ++z)
-                          for (uint32_t y = 0; y < th; ++y)
-                              for (uint32_t x = 0; x < tw; ++x) {
-                                  const bool ck = ((x / 64) ^ (y / 64) ^ z) & 1;
-                                  texture_pixels[((size_t)z * th + y) * tw + x] =
-                                      ck ? 200 : 40;
-                              }
-                  } else if (fr.texture_format == VK_FORMAT_R8G8_UNORM) {
-                      for (uint32_t z = 0; z < slices; ++z)
-                          for (uint32_t y = 0; y < th; ++y)
-                              for (uint32_t x = 0; x < tw; ++x) {
-                                  const bool ck = ((x / 64) ^ (y / 64) ^ z) & 1;
-                                  uint8_t* p = &texture_pixels[
-                                      (((size_t)z * th + y) * tw + x) * 2];
-                                  p[0] = ck ? 200 : 40;
-                                  p[1] = ck ? 40 : 200;
-                              }
-                  } else if (fr.texture_format ==
-                             VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
-                      for (uint32_t z = 0; z < slices; ++z)
-                          for (uint32_t y = 0; y < th; ++y)
-                              for (uint32_t x = 0; x < tw; ++x) {
-                                  const bool ck = ((x / 64) ^ (y / 64) ^ z) & 1;
-                                  const float values[3] = {
-                                      static_cast<float>(x) / tw,
-                                      static_cast<float>(y) / th,
-                                      ck ? 8.0f : 0.16f,
-                                  };
-                                  const uint32_t packed =
-                                      static_cast<uint32_t>(
-                                          prosper::gpu::float_to_f11(values[0])) |
-                                      (static_cast<uint32_t>(
-                                           prosper::gpu::float_to_f11(values[1])) << 11) |
-                                      (static_cast<uint32_t>(
-                                           prosper::gpu::float_to_f10(values[2])) << 22);
-                                  std::memcpy(
-                                      texture_pixels.data() +
-                                          (((size_t)z * th + y) * tw + x) * 4,
-                                      &packed, sizeof(packed));
-                              }
-                  } else {
-                      for (uint32_t z = 0; z < slices; ++z)
-                          for (uint32_t y = 0; y < th; ++y)
-                              for (uint32_t x = 0; x < tw; ++x) {
-                                  uint8_t* p = &texture_pixels[
-                                      (((size_t)z * th + y) * tw + x) * 4];
-                                  bool ck = ((x / 64) ^ (y / 64) ^ z) & 1;
-                                  p[0] = (uint8_t)(255 * x / tw);
-                                  p[1] = (uint8_t)(255 * y / th);
-                                  p[2] = ck ? 200 : 40;
-                                  p[3] = 255;
-                              }
-                  }
-              }
+              apply_synthetic_texture(texture_pixels, fr.texture_format, r, tw, th,
+                                      draw.draw_index);
               // This 256x16 sparse palette is addressed like 16 blue slices, each 16 texels wide.
               // The identity probe preserves source color through shaders using
               // u=r/17+b*15/16, v=1-g, distinguishing lookup contents from a broken
@@ -4937,6 +4876,12 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               if (PROSPER_ENV_ON("PROSPER_KILL_RING") && tw == 1024 && th == 1024 &&
                   r.num_components == 1 && r.cls == RC::Texture)
                   std::fill(texture_pixels.begin(), texture_pixels.end(), 0);
+              if (volume_chain_levels && !fr.tex_rgba && !fr.gpu_detile && !rtt_hit &&
+                  fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM && texture_pixels.size() == nb &&
+                  append_volume_chain_levels(texture_pixels, volume_chain_plan, r, copy_resource)) {
+                  fr.uploaded_mip_levels = volume_chain_levels;
+                  fr.tex_byte_size = texture_pixels.size();
+              }
               if (!fr.tex_rgba && !fr.gpu_detile) {
                   fr.tex_rgba = texture_pixels.data();
                   decoded_pixels_in_texstore = true;

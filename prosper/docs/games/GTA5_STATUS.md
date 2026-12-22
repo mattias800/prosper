@@ -82,6 +82,27 @@ project owner on a routed `reach-performance-story.pad` run with the bank interi
 Historical design note for the descriptor work: `docs/gpu/FLAT_LOAD_DESIGN.md`. Do not start from it; the
 descriptor-array lift it describes is complete.
 
+## Characters were invisible: one 3D texture with mip levels (2026-12-22, #5561)
+
+Every person in the bank scene was missing, and their weapons floated. Six fragment programs, the
+character materials among them, sample one 64x64x32 RGBA8 volume with three mip levels
+(`SW_4KB_S`). prosper refused the texture, so it refused the programs.
+
+| 200 s on `reach-performance-story.pad`, Linux/RADV, `prosper-app` | before | after |
+| --- | --- | --- |
+| Draws lost to refused shaders | 22,772 | 1,430 |
+| Refused fragment programs | 11 | 5 |
+| Presented fps in the bank scene, flips 4320-4500 | 5.6-5.8 | 5.4-5.7 |
+
+One run each, back to back. A lint job ran during both, so the fps row only shows that nothing
+large changed.
+
+Screenshots from September show the characters. #5011 (2026-10-12) started refusing this kind of
+view; until then it was drawn with the wrong texels. That fits, but no build from between was run.
+
+The five programs that remain are refused over uninitialised lane masks (ADR 0038), which is a
+different cause.
+
 ## Compute-publication regression restored (2026-09-19, #3731)
 
 The project owner confirms that **GTA V's world renders properly with #3731**, in contrast to the

@@ -36,7 +36,7 @@ uint32_t full_volume_mip_chain_levels(uint32_t width, uint32_t height, uint32_t 
 // deliberately NOT collapsed: this function has callers (the emitter, the compile key) that have no
 // BoundImage, no reflected descriptor and no live target, so the count must stay derivable from the
 // descriptor alone.
-bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, bool volume_tail) {
+bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, bool volume_chain) {
     components = components ? components : 1u;
     switch (format) {
         case DataFormat::Float32:
@@ -47,7 +47,7 @@ bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, 
         case DataFormat::Uint8:
             return components == 1 || components == 2 || components == 4;
         case DataFormat::Unorm8:
-            return components == 2 || components == 4 || (volume_tail && components == 1);
+            return components == 2 || components == 4 || (volume_chain && components == 1);
         default:
             return false;
     }
@@ -66,10 +66,10 @@ MipChainPlan compute_chain_plan(const ShaderResource& resource) {
     const uint32_t components = resource.num_components ? resource.num_components : 1u;
     // View admission and materialization share format eligibility (#5019). Geometry alone
     // cannot admit a chain: unsupported formats would silently retain only level zero.
-    const bool volume_tail = resource.img_dim == 2u && resource.in_mip_tail &&
-                             !resource.layer_stride_bytes && !resource.layer_mip_offset_bytes &&
-                             resource.mip_chain_base_level == 0u;
-    if (!sampled_mip_chain_format_supported(resource.format, components, volume_tail)) return {};
+    const bool volume_chain = resource.img_dim == 2u && !resource.layer_stride_bytes &&
+                              !resource.layer_mip_offset_bytes &&
+                              resource.mip_chain_base_level == 0u;
+    if (!sampled_mip_chain_format_supported(resource.format, components, volume_chain)) return {};
     if (resource.depth_compare) return {};
     const uint32_t component_bytes = data_format_bytes(resource.format);
     if (!component_bytes || component_bytes * components != resource.mip_chain_bytes_per_block)
@@ -157,8 +157,8 @@ MipChainPlan mip_chain_plan_impl(const ShaderResource& resource, uint32_t block_
     const uint32_t level_count = std::min(resource.declared_mip_levels, full);
     if (level_count < 2u) return plan;
 
-    // Volumes pack every placed level into the allocation's first 64 KiB block; the byte
-    // span is that block, not a 2D chain byte count.
+    // A volume's byte span is one shared 64 KiB block when level zero is in the tail, or else every
+    // slab of the chain. Never a 2D chain byte count.
     size_t allocation_bytes = 0;
     if (!volume) {
         allocation_bytes = tiled_mip_chain_bytes(element_width, element_height, bytes_per_block,
@@ -176,6 +176,18 @@ MipChainPlan mip_chain_plan_impl(const ShaderResource& resource, uint32_t block_
             // above means the selected level IS level zero, so no separate element-depth
             // provenance is needed the way the shifted width/height are.
             out.depth = std::max(resource.depth >> level, 1u);
+            if (!resource.in_mip_tail) {
+                out.volume =
+                    tiled_volume_mip_layout(element_width, element_height, resource.depth,
+                                            bytes_per_block, resource.tile_mode, max_mip, level);
+                if (!out.volume.supported) return {};
+                allocation_bytes = out.volume.allocation_bytes;
+                out.in_tail = out.volume.in_tail;
+                out.byte_size = allocation_bytes;
+                out.tail_x = out.volume.tail_x;
+                out.tail_y = out.volume.tail_y;
+                continue;
+            }
             const TiledVolumeTailLayout tlayout =
                 tiled_volume_tail_layout(element_width, element_height, resource.depth,
                                          bytes_per_block, resource.tile_mode, max_mip, level);

@@ -9125,28 +9125,29 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             VkDeviceSize mip_chain_extra_bytes = 0;
             if (declared_chain_levels > 1u) {
                 mip_chain = prosper::gpu::shader_resource_mip_chain_plan(*r);
-                // Volume-tail chains (#4842) carry the same independent terms, except the
+                // Volume chains (#4842, #5561) carry the same independent terms, except the
                 // texel count folds the depth axis and dim_3d is the admitted shape rather
                 // than an exclusion. sampled_layers/array_layers are 1 for these through
                 // the same alias-shape derivation every other shape uses.
-                const bool volume_tail_chain = dim_3d && r->img_dim == 2u && r->in_mip_tail &&
-                                               !r->layer_stride_bytes && !r->layer_mip_offset_bytes;
+                const bool volume_chain = dim_3d && r->img_dim == 2u &&
+                                          prosper::gpu::mip_chain_plan_is_volume(mip_chain) &&
+                                          !r->layer_stride_bytes && !r->layer_mip_offset_bytes;
                 const uint64_t chain_texels =
-                    volume_tail_chain ? static_cast<uint64_t>(r->width) * r->height * r->depth
-                                      : static_cast<uint64_t>(r->width) * r->height;
+                    volume_chain ? static_cast<uint64_t>(r->width) * r->height * r->depth
+                                 : static_cast<uint64_t>(r->width) * r->height;
                 // Native chains retain width identity; proven volume tails additionally admit
                 // the exact R8 broadcast reproduced by every level's uploader.
                 const bool chain_width_agrees =
-                    volume_tail_chain ? prosper::gpu::volume_chain_backend_width_agrees(
-                                            mip_chain, r->mip_chain_bytes_per_block, texel_bytes,
-                                            prosper::gpu::volume_chain_r8_broadcast_shape(
-                                                r->format, r->num_components))
-                                      : texel_bytes == r->mip_chain_bytes_per_block;
+                    volume_chain ? prosper::gpu::volume_chain_backend_width_agrees(
+                                       mip_chain, r->mip_chain_bytes_per_block, texel_bytes,
+                                       prosper::gpu::volume_chain_r8_broadcast_shape(
+                                           r->format, r->num_components))
+                                 : texel_bytes == r->mip_chain_bytes_per_block;
                 const bool chain_binding_shape =
                     mip_chain.valid && mip_chain.level_count == declared_chain_levels &&
                     !bi.storage && !bi.imported && !renderer_owned && !bi.depth_bits_source &&
                     !bi.unorm_rtt_value_reuse && !bi.depth_view && !dim_1d &&
-                    (!dim_3d || volume_tail_chain) && !dim_cube_stacked && !cube_face_as_2d &&
+                    (!dim_3d || volume_chain) && !dim_cube_stacked && !cube_face_as_2d &&
                     sampled_layers == 1u && bi.array_layers == 1u && !bi.stacked_cube &&
                     volume_texels == chain_texels && chain_width_agrees;
                 if (!chain_binding_shape) {
@@ -9184,7 +9185,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 const VkDeviceSize level_zero_bytes = volume_texels * texel_bytes;
                 bi.mip_staging_offsets.assign(mip_chain.level_count, 0);
                 VkDeviceSize offset = (level_zero_bytes + alignment - 1u) / alignment * alignment;
-                if (volume_tail_chain) {
+                if (volume_chain) {
                     // Single derivation with the uploader below: volume_chain_upload
                     // computes the same offsets the upload fills.
                     const prosper::gpu::VolumeChainStaging staging =
@@ -9302,10 +9303,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             skip_image(r, "sampled cube-face backing size overflows"); break;
                         }
                         sampled_guest_need = level_offset + selected_slice;
-                    } else if (r->tile_mode && dim_3d && (r->depth > 1 || r->in_mip_tail)) {
-                        sampled_guest_need = tiled_volume_bytes(
-                            r->width, r->height, r->depth, r->tile_mode, bpt);
-                    } else if ((dim_2d_array || dim_cube_stacked || native_cube_sampled) && sampled_layers > 1) {
+                    } else if (r->tile_mode && prosper::gpu::volume_layout_applies(*r, bpt)) {
+                        sampled_guest_need = prosper::gpu::volume_source_bytes(*r, bpt);
+                    } else if ((dim_2d_array || dim_cube_stacked || native_cube_sampled) &&
+                               sampled_layers > 1) {
                         const size_t slice = r->in_mip_tail
                             ? r->mip_tail_bytes
                             : (r->tile_mode
@@ -10660,19 +10661,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                         selected + static_cast<size_t>(y) * row_pitch,
                                         static_cast<size_t>(r->width) * bpt);
                             }
-                        } else if (r->tile_mode && dim_3d && (r->depth > 1 || r->in_mip_tail)) {
-                            if (r->in_mip_tail) {   // a 1^3 level too: never the 2D tail detile
-                                if (!detile_volume_tail_level(linear.get(), src, need, r->width,
-                                                              r->height, r->depth, r->tile_mode,
-                                                              bpt, r->mip_tail_x, r->mip_tail_y)) {
-                                    skip_image(r, "sampled volume tail detile failed");
-                                    break;
-                                }
-                            } else if (!detile_volume(linear.get(), src, need, r->width, r->height,
-                                                      r->depth, r->tile_mode, bpt)) {
+                        } else if (r->tile_mode && prosper::gpu::volume_layout_applies(*r, bpt)) {
+                            // A 1^3 tail level too: never the 2D tail detile.
+                            if (!prosper::gpu::detile_volume_source(linear.get(), src, need, *r,
+                                                                    bpt)) {
                                 skip_image(r, "sampled volume detile failed"); break;
                             }
-                        } else if ((dim_2d_array || dim_cube_stacked || native_cube_sampled) && sampled_layers > 1) {
+                        } else if ((dim_2d_array || dim_cube_stacked || native_cube_sampled) &&
+                                   sampled_layers > 1) {
                             const size_t selected_slice = r->in_mip_tail
                                 ? r->mip_tail_bytes
                                 : (r->tile_mode
@@ -10729,11 +10725,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             sampled_float16_native || sampled_depth) {  // Native sampled texels
                             std::memcpy(upload, sampled_source, linear_bytes);
                             if (bi.mip_levels > 1u) {
-                                if (prosper::gpu::mip_chain_plan_is_volume_tail(mip_chain)) {
+                                if (prosper::gpu::mip_chain_plan_is_volume(mip_chain)) {
                                     // Levels 1+ detile through their own tail origins; the
                                     // uploader repeats no conversion here (native path).
                                     mip_chain_levels_written =
-                                        prosper::gpu::upload_volume_tail_chain_levels(
+                                        prosper::gpu::upload_volume_chain_levels(
                                             mip_chain, src - mip_chain.levels[0].byte_offset,
                                             mip_chain.allocation_bytes, r->tile_mode, bpt,
                                             texel_bytes, false, upload, upload_size,
@@ -10774,19 +10770,18 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                     }
                                 });
                             if (bi.mip_levels > 1u &&
-                                prosper::gpu::mip_chain_plan_is_volume_tail(mip_chain)) {
+                                prosper::gpu::mip_chain_plan_is_volume(mip_chain)) {
                                 // The same 1-to-4 broadcast, repeated per level through
                                 // each level's own tail origin. The flag re-derives the
                                 // proven shape rather than trusting the arm: divergence
                                 // refuses instead of converting wrongly.
-                                mip_chain_levels_written =
-                                    prosper::gpu::upload_volume_tail_chain_levels(
-                                        mip_chain, src - mip_chain.levels[0].byte_offset,
-                                        mip_chain.allocation_bytes, r->tile_mode, bpt, texel_bytes,
-                                        prosper::gpu::volume_chain_r8_broadcast_shape(
-                                            r->format, r->num_components),
-                                        upload, upload_size, bi.mip_staging_offsets.data(),
-                                        bi.mip_staging_offsets.size());
+                                mip_chain_levels_written = prosper::gpu::upload_volume_chain_levels(
+                                    mip_chain, src - mip_chain.levels[0].byte_offset,
+                                    mip_chain.allocation_bytes, r->tile_mode, bpt, texel_bytes,
+                                    prosper::gpu::volume_chain_r8_broadcast_shape(
+                                        r->format, r->num_components),
+                                    upload, upload_size, bi.mip_staging_offsets.data(),
+                                    bi.mip_staging_offsets.size());
                             }
                         } else {   // Float16: half -> UNORM8 + default fill
                             sampled_float16_to_unorm8_range(
@@ -13505,15 +13500,14 @@ bool compute_binding_mip_chain_materializable(const prosper::gpu::ShaderResource
     const bool ordinary_2d = (r.img_dim == 1);
     const bool one_layer_2d_array =
         (r.img_dim == 5 && r.depth == 1u && !r.layer_stride_bytes && !r.layer_mip_offset_bytes);
-    // An all-in-tail thick-3D chain (#4842) materializes alongside plain 2D for the same
+    // A thick-3D chain (#4842, #5561) materializes alongside plain 2D for the same
     // reason the one-layer array does: every term below (level layout, staging arithmetic,
     // copy regions) is volume-aware through the plan's per-level depths, and the plan
-    // itself refuses every shape outside the proven tail derivation. As with layers, the
+    // itself refuses every shape whose levels it cannot place. As with layers, the
     // depth bound lives in the plan, not here.
-    const bool volume_tail_chain =
-        (r.img_dim == 2 && r.in_mip_tail && !r.layer_stride_bytes && !r.layer_mip_offset_bytes);
-    if ((!ordinary_2d && !one_layer_2d_array && !volume_tail_chain) || r.depth_compare)
-        return false;
+    const bool volume_chain =
+        (r.img_dim == 2 && !r.layer_stride_bytes && !r.layer_mip_offset_bytes);
+    if ((!ordinary_2d && !one_layer_2d_array && !volume_chain) || r.depth_compare) return false;
     return true;
 }
 

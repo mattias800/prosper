@@ -22,6 +22,10 @@ Turns descriptors into resolved, bindable resources, and answers questions about
   this is the one derivation that recovers them. It is deliberately read by **both** the backend
   that creates the image and the recompiler that lowers `IMAGE_LOAD_MIP` — if those two ever answer
   the level count differently, a shader fetches a level that was never created.
+- `volume_chain_upload` — reading a 3D texture that has mip levels. `volume_source_bytes` and
+  `detile_volume_source` answer "how many guest bytes, and which ones, are level zero?" for every 3D
+  layout, so a reader should use them and not `tiled_volume_bytes` directly: a chain interleaves all
+  its levels in every slab. `upload_volume_chain_levels` fills the smaller levels.
 - `atomic_image_staging` — the two byte counts an R32_UINT storage image has once it is lowered to a
   linear atomic SSBO, and the reason they differ. `linear_bytes` is the tightly packed extent the
   shader indexes; `slice_bytes`/`guest_bytes` are what the guest surface physically occupies once

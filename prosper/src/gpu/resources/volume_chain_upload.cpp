@@ -4,18 +4,63 @@
 
 namespace prosper::gpu {
 
-bool mip_chain_plan_is_volume_tail(const MipChainPlan& plan) {
+namespace {
+
+// Placed as a slab-interleaved chain by image_base_level_view, which publishes the provenance.
+TiledVolumeMipLayout interleaved_level_zero(const ShaderResource& r, uint32_t bytes_per_texel) {
+    if (r.in_mip_tail || r.declared_mip_levels < 2u || !r.mip_chain_max_level ||
+        r.mip_chain_base_level || r.mip_chain_bytes_per_block != bytes_per_texel)
+        return {};
+    return tiled_volume_mip_layout(r.mip_chain_element_width, r.mip_chain_element_height, r.depth,
+                                   bytes_per_texel, r.tile_mode, r.mip_chain_max_level, 0u);
+}
+
+bool detile_chain_level(uint8_t* dst, const uint8_t* src, size_t src_bytes,
+                        const MipChainLevel& level, uint32_t tile_mode, uint32_t bytes_per_texel) {
+    if (level.volume.supported)
+        return detile_volume_mip_level(dst, src, src_bytes, level.width, level.height, level.depth,
+                                       tile_mode, bytes_per_texel, level.volume);
+    return detile_volume_tail_level(dst, src, src_bytes, level.width, level.height, level.depth,
+                                    tile_mode, bytes_per_texel, level.tail_x, level.tail_y);
+}
+
+} // namespace
+
+size_t volume_source_bytes(const ShaderResource& r, uint32_t bytes_per_texel) {
+    if (const auto chain = interleaved_level_zero(r, bytes_per_texel); chain.supported)
+        return chain.allocation_bytes;
+    return tiled_volume_bytes(r.width, r.height, r.depth, r.tile_mode, bytes_per_texel);
+}
+
+bool volume_layout_applies(const ShaderResource& r, uint32_t bytes_per_texel) {
+    return r.img_dim == 2u &&
+           (r.depth > 1u || r.in_mip_tail || interleaved_level_zero(r, bytes_per_texel).supported);
+}
+
+bool detile_volume_source(uint8_t* dst, const uint8_t* src, size_t src_bytes,
+                          const ShaderResource& r, uint32_t bytes_per_texel) {
+    if (r.in_mip_tail)
+        return detile_volume_tail_level(dst, src, src_bytes, r.width, r.height, r.depth,
+                                        r.tile_mode, bytes_per_texel, r.mip_tail_x, r.mip_tail_y);
+    if (const auto chain = interleaved_level_zero(r, bytes_per_texel); chain.supported)
+        return detile_volume_mip_level(dst, src, src_bytes, r.width, r.height, r.depth, r.tile_mode,
+                                       bytes_per_texel, chain);
+    return detile_volume(dst, src, src_bytes, r.width, r.height, r.depth, r.tile_mode,
+                         bytes_per_texel);
+}
+
+bool mip_chain_plan_is_volume(const MipChainPlan& plan) {
     if (!plan.valid || plan.levels.empty()) return false;
     if (plan.levels.size() != plan.level_count) return false;
     for (const MipChainLevel& level : plan.levels) {
-        if (!level.in_tail || !level.depth) return false;
+        if (!level.depth || (!level.in_tail && !level.volume.supported)) return false;
     }
     return true;
 }
 
 bool volume_chain_backend_width_agrees(const MipChainPlan& plan, uint32_t guest_bytes_per_texel,
                                        uint64_t backend_bytes_per_texel, bool broadcast_r8) {
-    if (!mip_chain_plan_is_volume_tail(plan) || !guest_bytes_per_texel || !backend_bytes_per_texel)
+    if (!mip_chain_plan_is_volume(plan) || !guest_bytes_per_texel || !backend_bytes_per_texel)
         return false;
     if (broadcast_r8) return guest_bytes_per_texel == 1u && backend_bytes_per_texel == 4u;
     return guest_bytes_per_texel == backend_bytes_per_texel;
@@ -54,7 +99,7 @@ VolumeChainStaging volume_chain_staging_layout(const MipChainPlan& plan,
                                                uint64_t backend_bytes_per_texel,
                                                uint64_t alignment) {
     VolumeChainStaging out;
-    if (!mip_chain_plan_is_volume_tail(plan) || !backend_bytes_per_texel || !alignment) return out;
+    if (!mip_chain_plan_is_volume(plan) || !backend_bytes_per_texel || !alignment) return out;
     out.offsets.assign(plan.level_count, 0);
     uint64_t offset = 0;
     for (uint32_t level = 0; level < plan.level_count; ++level) {
@@ -75,13 +120,12 @@ VolumeChainStaging volume_chain_staging_layout(const MipChainPlan& plan,
     return out;
 }
 
-bool upload_volume_tail_chain_levels(const MipChainPlan& plan, const uint8_t* allocation_base,
-                                     size_t allocation_bytes, uint32_t tile_mode,
-                                     uint32_t guest_bytes_per_texel,
-                                     uint64_t backend_bytes_per_texel, bool broadcast_r8,
-                                     uint8_t* upload, size_t upload_bytes,
-                                     const uint64_t* staging_offsets, size_t staging_count) {
-    if (!mip_chain_plan_is_volume_tail(plan) || !allocation_base || !upload || !staging_offsets ||
+bool upload_volume_chain_levels(const MipChainPlan& plan, const uint8_t* allocation_base,
+                                size_t allocation_bytes, uint32_t tile_mode,
+                                uint32_t guest_bytes_per_texel, uint64_t backend_bytes_per_texel,
+                                bool broadcast_r8, uint8_t* upload, size_t upload_bytes,
+                                const uint64_t* staging_offsets, size_t staging_count) {
+    if (!mip_chain_plan_is_volume(plan) || !allocation_base || !upload || !staging_offsets ||
         staging_count != plan.level_count)
         return false;
     // The detiler zero-fills short reads and reports success, so a truncated source must
@@ -95,8 +139,7 @@ bool upload_volume_tail_chain_levels(const MipChainPlan& plan, const uint8_t* al
     if (!native && !r8_broadcast) return false;
     // Pass 1: validate every level before writing any. Offsets must fit the destination
     // and run monotonically past level zero (whose bytes open the upload) without
-    // overlapping; scratch is capped at one tail block, which every placeable level fits
-    // (origins address inside the shared 64 KiB block by construction).
+    // overlapping; no level can hold more bytes than the allocation it is read from.
     uint64_t prior_end = 0;
     if (!level_backend_bytes(plan.levels[0], backend_bytes_per_texel, prior_end)) return false;
     for (uint32_t level = 1; level < plan.level_count; ++level) {
@@ -105,7 +148,7 @@ bool upload_volume_tail_chain_levels(const MipChainPlan& plan, const uint8_t* al
         if (!level_backend_bytes(source, backend_bytes_per_texel, level_bytes) ||
             !level_backend_bytes(source, guest_bytes_per_texel, linear_bytes))
             return false;
-        if (linear_bytes > 65536u) return false;
+        if (linear_bytes > plan.allocation_bytes) return false;
         if (staging_offsets[level] > upload_bytes ||
             level_bytes > upload_bytes - staging_offsets[level])
             return false;
@@ -123,17 +166,15 @@ bool upload_volume_tail_chain_levels(const MipChainPlan& plan, const uint8_t* al
         const MipChainLevel& source = plan.levels[level];
         uint8_t* destination = upload + staging_offsets[level];
         if (native) {
-            if (!detile_volume_tail_level(destination, allocation_base, allocation_bytes,
-                                          source.width, source.height, source.depth, tile_mode,
-                                          guest_bytes_per_texel, source.tail_x, source.tail_y))
+            if (!detile_chain_level(destination, allocation_base, allocation_bytes, source,
+                                    tile_mode, guest_bytes_per_texel))
                 return false;
         } else {
             uint64_t linear_bytes = 0;
             if (!level_backend_bytes(source, guest_bytes_per_texel, linear_bytes)) return false;
             std::vector<uint8_t> linear(static_cast<size_t>(linear_bytes), 0);
-            if (!detile_volume_tail_level(linear.data(), allocation_base, allocation_bytes,
-                                          source.width, source.height, source.depth, tile_mode,
-                                          guest_bytes_per_texel, source.tail_x, source.tail_y))
+            if (!detile_chain_level(linear.data(), allocation_base, allocation_bytes, source,
+                                    tile_mode, guest_bytes_per_texel))
                 return false;
             const size_t texels = static_cast<size_t>(linear_bytes);
             for (size_t t = 0; t < texels; ++t) {

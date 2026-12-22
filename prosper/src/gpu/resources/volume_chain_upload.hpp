@@ -1,9 +1,10 @@
-// volume_chain_upload.hpp — per-level staging and upload for all-in-tail thick-3D chains.
+// volume_chain_upload.hpp — reading 3D textures that carry a mip chain.
 //
-// A base-zero chain view over a proven all-in-tail pyramid (tiled_volume_tail_layout)
-// materializes every declared level into one Vulkan 3D image. Level zero uploads through
-// the established single-level path; this file sizes and writes levels 1..N-1: each
-// through its own in-block origin (detile_volume_tail_level), then either straight-copied
+// A base-zero chain view materializes every declared level into one Vulkan 3D image. The
+// chain is either all in one tail block (tiled_volume_tail_layout) or interleaved per slab
+// (tiled_volume_mip_layout). Level zero uploads through the established single-level path,
+// which reads it with detile_volume_source; the rest of this file sizes and writes levels
+// 1..N-1: each through its own placement, then either straight-copied
 // (native formats, whose guest texels are already backend texels) or broadcast 1-to-4
 // (R8, which the backend samples as RGBA8 -- the same broadcast the single-level R8 path
 // performs, repeated per level).
@@ -21,10 +22,20 @@
 
 namespace prosper::gpu {
 
-// True when `plan` is a placed all-in-tail volume chain: every level carries a shifted
+// Bytes from gpu_addr that hold a 3D texture's sampled level zero, and the matching read. They
+// follow the resource's own layout: the shared tail block, a slab-interleaved chain, or a plain
+// single-level volume. Zero/false when that layout is not modelled.
+size_t volume_source_bytes(const ShaderResource& resource, uint32_t bytes_per_texel);
+// Whether a tiled 3D texture must be read through this pair. A plain volume of depth one is read as
+// a 2D surface; a tail level or an interleaved chain never is, whatever its depth.
+bool volume_layout_applies(const ShaderResource& resource, uint32_t bytes_per_texel);
+bool detile_volume_source(uint8_t* dst, const uint8_t* src, size_t src_bytes,
+                          const ShaderResource& resource, uint32_t bytes_per_texel);
+
+// True when `plan` is a placed volume chain: every level carries a shifted
 // depth (thin-2D plans leave depth zero, so this also discriminates the two shapes for
 // callers that must pick an uploader).
-bool mip_chain_plan_is_volume_tail(const MipChainPlan& plan);
+bool mip_chain_plan_is_volume(const MipChainPlan& plan);
 
 // The one conversion besides identity the uploader reproduces: R8 broadcast 1-to-4.
 // Shared by image creation (which admits the backend width) and the upload cascade
@@ -56,8 +67,8 @@ VolumeChainStaging volume_chain_staging_layout(const MipChainPlan& plan,
                                                uint64_t alignment);
 
 // Fill levels 1..N-1 of `upload` (level zero is written by the single-level path).
-// `allocation_base` is the shared tail block (plan.levels[*].byte_offset is 0 for every
-// tail level); `allocation_bytes` bounds the detile reads and must cover the plan's whole
+// `allocation_base` is the allocation's first byte (plan.levels[*].byte_offset is 0 for every
+// volume level); `allocation_bytes` bounds the detile reads and must cover the plan's whole
 // span -- a short allocation is refused BEFORE any detile, because the detiler zero-fills
 // short reads and reports success, which would bake zeros in as texels. `upload_bytes`
 // is the destination capacity: every level must fit, and levels must not overlap.
@@ -72,11 +83,10 @@ VolumeChainStaging volume_chain_staging_layout(const MipChainPlan& plan,
 // plan's own span (readability-probed over that span before upload), generated offsets
 // (single derivation with creation, above), and the mapped staging size; the unit tests
 // below pin every refusal for hand-built violations of each one.
-bool upload_volume_tail_chain_levels(const MipChainPlan& plan, const uint8_t* allocation_base,
-                                     size_t allocation_bytes, uint32_t tile_mode,
-                                     uint32_t guest_bytes_per_texel,
-                                     uint64_t backend_bytes_per_texel, bool broadcast_r8,
-                                     uint8_t* upload, size_t upload_bytes,
-                                     const uint64_t* staging_offsets, size_t staging_count);
+bool upload_volume_chain_levels(const MipChainPlan& plan, const uint8_t* allocation_base,
+                                size_t allocation_bytes, uint32_t tile_mode,
+                                uint32_t guest_bytes_per_texel, uint64_t backend_bytes_per_texel,
+                                bool broadcast_r8, uint8_t* upload, size_t upload_bytes,
+                                const uint64_t* staging_offsets, size_t staging_count);
 
 } // namespace prosper::gpu

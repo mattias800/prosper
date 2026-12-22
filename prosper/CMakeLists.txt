@@ -5518,6 +5518,8 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
+                                               frontends/shared/live/submit_renderer/volume_chain_levels.cpp
+                                               frontends/shared/live/submit_renderer/synthetic_texture.cpp
                                                frontends/shared/live/submit_renderer/timing_report.cpp
                                                frontends/shared/live/submit_renderer/backend_draws.cpp
                                                frontends/shared/live/submit_renderer/backend_timing.cpp
@@ -5938,6 +5940,8 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
+                                               frontends/shared/live/submit_renderer/volume_chain_levels.cpp
+                                               frontends/shared/live/submit_renderer/synthetic_texture.cpp
                                                frontends/shared/live/submit_renderer/timing_report.cpp
                                                frontends/shared/live/submit_renderer/backend_draws.cpp
                                                frontends/shared/live/submit_renderer/backend_timing.cpp
@@ -6125,6 +6129,11 @@ endif()
         ENVIRONMENT "PROSPER_TEXREF_CENSUS=1;PROSPER_NO_SHORT_BUFFER_VIEW=1" TIMEOUT 45)
       prosper_add_gtest(test_float32_array_upload
         SOURCES tests/shared/live/test_float32_array_upload.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
+      # #5561: a sampled 3D texture's own mip levels, through the live renderer.
+      prosper_add_gtest(test_volume_chain_render
+        SOURCES tests/shared/live/test_volume_chain_render.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_tiled_nv12_upload
@@ -6902,6 +6911,11 @@ endif()
       # (UE4 depth-of-field tiles; Kena's foreground blur).
       prosper_add_gtest(test_live_compute_narrow_float16
         SOURCES tests/shared/live/test_live_compute_narrow_float16.cpp
+        INCLUDES tests frontends src
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
+      prosper_add_gtest(test_live_compute_volume_chain
+        SOURCES tests/shared/live/test_live_compute_volume_chain.cpp
         INCLUDES tests frontends src
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
