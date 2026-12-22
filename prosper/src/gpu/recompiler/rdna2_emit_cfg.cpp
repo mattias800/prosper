@@ -101,6 +101,7 @@ bool emit_cfg_state_machine(
     auto& scratch = plan.scratch;
     const auto& blocks = plan.blocks;
     auto& registers = plan.registers;
+    const auto& facts = plan.facts;
     const dispatcher::DispatchRequest request{ins,
                                               safe,
                                               rt,
@@ -207,807 +208,13 @@ bool emit_cfg_state_machine(
         packet_raw_masks.sites.size());
     plan.entry_m0 = dispatcher::plan_entry_m0_tokens(ins, initial, blocks);
 
-    Wave32DispatchWords wave32_words(blocks.starts.size());
-    auto& b32_mask_in = wave32_words.masks;
-    auto& b64_mask_in = wave32_words.pairs;
-    auto& b32_mask_reachable = wave32_words.reachable;
-    std::unordered_set<uint32_t> proven_saved_mask_pair_compare_pcs;
-    if (!analyze_wave32_dispatch_words(
-            b, ins, initial, blocks.starts, blocks.successors, registers.direct_descriptor_sregs,
-            wave32_words, registers.static_mask_keys, proven_saved_mask_pair_compare_pcs,
-            [&](const Rdna2Inst& in) { return recognize.saved_mask_pair_compare_sources(in); },
-            services.native_b32_mask_scc_vote_pcs, shape.barrier_half_phase))
+    if (!dispatcher::plan_facts(b, request, initial, recognize, quad_or, packet_raw_masks, plan))
         return false;
-
-    // Which Wave64 mask half each spill slot and reloaded SGPR holds (rdna2_mask_half_alias.hpp).
-    std::vector<std::map<int, uint32_t>> wave64_mask_half_sreg_in(blocks.starts.size());
-    std::vector<bool> wave64_mask_half_reachable(blocks.starts.size(), false);
-    PhysicalMaskHalfSlots terminal_mask_half_slots;
-    analyze_wave64_mask_half_aliases(
-        b, ins, blocks.starts, blocks.successors,
-        [&](const Rdna2Inst& in, const std::function<void(int)>& visit) {
-            for_each_possible_vector_write(in, visit);
-        },
-        wave64_mask_half_sreg_in, wave64_mask_half_reachable,
-        shape.barrier_half_phase ? barrier_halves : nullptr, &terminal_mask_half_slots,
-        shape.end_pc);
-    // Type spill reloads as emit_alu did. Wave64 reload destinations also have Bool variables,
-    // whose presence alone cannot prove a slot's domain (rdna2_spill_slot_domain.hpp).
-    std::set<int> spill_mask_keys = registers.static_mask_keys;
-    for (const auto& in : ins) {
-        if (in.is_end) break;
-        if (b.is_compute && b.wave_size == 64 && in.fmt == Rdna2Format::VOP3 &&
-            in.opcode == 0x360 && in.dst.value <= 105)
-            spill_mask_keys.insert(in.dst.value);
-    }
-    const SpillSlotContext slot_context{
-        spill_mask_keys, b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64,
-        b.wave64_mask_readlane_half_for_pc, b.wave64_mask_writelane_alias_pcs,
-        b.is_compute && uses_native_saved_mask_words(b)};
-    std::vector<SpillSlotDomains> wave64_slot_domain_in(blocks.starts.size());
-    std::unordered_set<uint32_t> proven_mask_writelane_pcs;
-    std::unordered_map<uint32_t, uint32_t> proven_instance_half_readlane_pcs;
-
-    // Wave64 dispatcher Bool variables hold values, not lifetime tags. A scalar overwrite stores
-    // false for a dead mask, and an unfiltered load at a later case can therefore make mere map
-    // membership look like a valid saved mask. Prove the B64 mask domain separately at every
-    // Wave64 whole-mask comparisons (mask-vs-zero, EXEC-vs-saved or saved-vs-saved): mask producers
-    // generate the fact, every overlapping half/pair scalar write kills it, and joins retain it only
-    // when all reachable predecessors agree. Architectural VCC lives in `state.vcc`, not in the
-    // saved-mask map, so this proof is also the lifetime tag that lets the dispatcher distinguish a
-    // live VCC mask from a physical VCC pair that has been recycled as scalar data.
-    std::unordered_set<uint32_t> proven_wave64_mask_zero_compare_pcs;
-    std::unordered_set<uint32_t> proven_exec_saved_mask_compare_pcs;
-    std::unordered_set<uint32_t> proven_wave64_mask_reduction_pcs;
-    // MUST DATA at the write, including retained native words beside a Bool. Untyped READLANE
-    // cannot provide this fact: its scalar storage may be the mask slot's uint placeholder.
-    std::unordered_set<uint32_t> proven_scalar_data_writelane_pcs;
-    std::unordered_map<uint32_t, int> proven_wave64_mbcnt_mask_root_for_pc;
-    // Retain the entry facts beyond the consumer-specialization pass below. Function Bool
-    // variables persist values only; this MUST set is the separate lifetime tag load_state needs
-    // before reconstructing a saved-mask RegState entry in each dispatcher case. Domain conflicts
-    // at joins remain ambiguous until a definite overwrite and reject on their first read.
-    std::vector<std::set<int>> wave64_b64_mask_in(blocks.starts.size());
-    std::vector<std::set<int>> wave64_b64_ambiguous_in(blocks.starts.size());
-    // A mask/scalar join poisons the physical pair, but a later definite B32 write still makes the
-    // addressed scalar word safe to consume. Track those post-conflict scalar definitions with a
-    // separate MUST fact: the other half remains ambiguous until it too is definitely replaced.
-    // This matters for GTA V's scalar scratch in VCC/ordinary mask pairs, where readfirstlane,
-    // SMEM, or a B32 scalar ALU defines one half before a one-dword VALU/SALU consumer.
-    std::vector<std::set<int>> wave64_scalar_word_in(blocks.starts.size());
-    // Words that hold an entry-M0 token (`s_mov_b32 sN, m0`, #3133) on every path, i.e. a definite
-    // NON-mask definition that carries no value. It is deliberately NOT a scalar word: `load_state`
-    // would then reload the Function variable's zero placeholder as data (the silent fabrication
-    // #3308/#3312 record). Its one consumer is the restore `s_mov_b32 m0, sN`, which the emitter
-    // lowers by consuming the token without reading a value, so that read cannot pick up the wrong
-    // domain of an ambiguous pair. Any other write of the word ends the fact.
-    std::vector<std::set<int>> wave64_m0_token_word_in(blocks.starts.size());
-    // Words a V_READLANE may have written last (a MAY fact, joined by union). See
-    // proven_scalar_data_writelane_pcs.
-    std::vector<std::set<int>> wave64_readlane_word_in(blocks.starts.size());
-    // Which saved-mask half each spill slot and reloaded SGPR holds (rdna2_spilled_mask_halves),
-    // so `s_mov_b64 dst, s[N:N+1]` over both reloaded halves of one mask stays a mask. Tracked only
-    // with an exact native Wave64 subgroup, where that move also materializes the ballot words.
-    std::vector<SpilledMaskHalves> wave64_spilled_halves_in(blocks.starts.size());
-    const bool track_active_vectors = tracks_active_vector_words(b, shape.barrier_half_phase);
-    std::map<uint32_t, std::set<int>> active_vectors_after;
-    const bool track_spilled_halves =
-        b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64;
-    // Dispatcher Function variables persist SCC's Boolean value but not whether that value is an
-    // architectural SCC or the false placeholder stored for an unrepresentable wave-mask result.
-    // Carry a separate CFG MUST-validity bit and use it both for scalar-word provenance and when
-    // reconstructing RegState at each dispatcher case.
-    std::vector<bool> wave64_scalar_scc_valid_in(blocks.starts.size(), false);
-    std::unordered_set<uint32_t> proven_wave64_scalar_scc_branch_pcs;
-    std::vector<bool> wave64_b64_reachable(blocks.starts.size(), false);
-    if ((b.is_compute || b.is_fragment) && b.wave_size == 64 && !blocks.starts.empty()) {
-        seed_native_logical_entry_domains(
-            wave64_spilled_halves_in.front(), initial, registers.direct_descriptor_sregs,
-            wave64_b64_mask_in.front(), wave64_scalar_word_in.front());
-        wave64_spilled_halves_in.front().addtid_is_spill_slot = !b.is_compute;
-        if (track_active_vectors)
-            seed_active_vector_words(b, wave64_spilled_halves_in.front().active_vectors, initial,
-                                     wave64_spilled_halves_in.front().relayed_vectors);
-        wave64_scalar_scc_valid_in.front() = initial.scc != 0;
-        for (int reg : plan.entry_m0.inherited)
-            if (reg <= 105) wave64_m0_token_word_in.front().insert(reg);
-        wave64_b64_reachable.front() = true;
-        // Initial slots are untyped, which keeps main's behaviour for them. The terminal
-        // load_state of a previous barrier phase loads BOTH variables of every slot, so map
-        // membership is not what a slot last held, and the mask-half facts start over (#4607
-        // review: seeding the Bool slots as masks refused an EXEC restored after a barrier).
-        for (const auto* slots : {&initial.vgpr_lane_slots, &initial.vgpr_lane_mask_slots})
-            for (const auto& [vgpr, lanes] : *slots)
-                for (const auto& lane : lanes)
-                    wave64_slot_domain_in.front()[{vgpr, lane.first}] = SpillSlotDomain::Other;
-        if (shape.barrier_half_phase)
-            barrier_halves->seed_entry(wave64_spilled_halves_in.front(),
-                                       wave64_slot_domain_in.front());
-
-        enum class ScalarSourceRead : uint8_t {
-            None = 0, B32 = 1, Pair = 2, Quad = 4, Oct = 8,
-        };
-        auto scalar_source_read = [&](const Rdna2Inst& in, uint32_t source)
-                -> ScalarSourceRead {
-            const uint32_t alu_words = scalar_alu_source_words(in, source);
-            if (alu_words == UINT32_MAX) return ScalarSourceRead::None;
-            if (alu_words)
-                return static_cast<ScalarSourceRead>(alu_words);
-            switch (in.fmt) {
-                case Rdna2Format::SMEM:
-                    // Ordinary scalar memory uses a two-word base. S_BUFFER_* opcodes use a
-                    // complete four-word descriptor; SOFFSET remains one scalar dword.
-                    if (source == 1) return ScalarSourceRead::B32;
-                    return in.opcode >= 0x08
-                        ? ScalarSourceRead::Quad : ScalarSourceRead::Pair;
-                case Rdna2Format::MUBUF:
-                case Rdna2Format::MTBUF:
-                    // The four-word V# starts at SRC1 while optional SOFFSET is one dword.
-                    return source == 1 ? ScalarSourceRead::Quad : ScalarSourceRead::B32;
-                case Rdna2Format::MIMG: {
-                    // T# is eight words; the exact BVH form uses a four-word descriptor instead.
-                    // Storage/load/resinfo/BVH packets have no sampler, while sampled operations
-                    // consume the complete four-word S#.
-                    if (source == 1)
-                        return in.opcode == 0xe6
-                            ? ScalarSourceRead::Quad : ScalarSourceRead::Oct;
-                    const bool storage_only_op = in.opcode == 0x08 || in.opcode == 0x09 ||
-                        in.opcode == 0x0f ||
-                        (in.opcode >= 0x11 && in.opcode <= 0x1a && in.opcode != 0x13);
-                    if (source == 2)
-                        return in.opcode == 0x00 || in.opcode == 0x01 ||
-                                   in.opcode == 0x0e || in.opcode == 0xe6 || storage_only_op
-                            ? ScalarSourceRead::None : ScalarSourceRead::Quad;
-                    return ScalarSourceRead::B32;
-                }
-                default:
-                    return ScalarSourceRead::Pair;
-            }
-        };
-
-        auto advance_wave64_b64_masks = [&](std::set<int>& masks, std::set<int>& ambiguous,
-                                            std::set<int>& scalar_words, std::set<int>& m0_tokens,
-                                            std::set<int>& readlane_words,
-                                            SpilledMaskHalves& halves,
-                                            SpillSlotDomains& slot_domains, bool& scalar_scc,
-                                            const Rdna2Inst& in, bool record_compare) {
-            const bool definite_scc = scalar_scc && !halves.relayed_words.contains(kRelayedScc);
-            const auto relay_sources =
-                spilled_vector_source_marks(halves, in, masks, scalar_words, definite_scc, 64,
-                                            b.indirect_pointer_proof);
-            // Storage presence excludes neither a missing spill arm nor its scalar relays.
-            const auto definite_word = [&](int word) {
-                return scalar_words.contains(word) && !halves.relayed_words.contains(word);
-            };
-            auto source_is_scalar_word = [&](const Operand& source) {
-                switch (source.kind) {
-                    case OperandKind::InlineInt:
-                    case OperandKind::InlineFloat:
-                    case OperandKind::Literal:
-                        return true;
-                    case OperandKind::SGPR: return definite_word(source.value);
-                    case OperandKind::Special:
-                        if (source.value == 125) return true; // SGPR_NULL
-                        if (source.value == 253) return definite_scc;
-                        return source.value >= 106 && source.value <= 124 &&
-                               definite_word(source.value);
-                    default:
-                        return false;
-                }
-            };
-            auto reads_scc = [](const Rdna2Inst& candidate) {
-                return rdna2_reads_scc_as_data(candidate.fmt, candidate.opcode) != Rdna2Answer::No;
-            };
-            const bool valid_scc_read = !reads_scc(in) || definite_scc;
-            const bool b32_vcc_scalar_write =
-                is_wave64_vcc_lo_scalar_cselect(in) ||
-                is_wave64_vcc_lo_cselect_reading_vcc_hi(in) ||
-                (in.fmt == Rdna2Format::SOP2 && (in.dst.value == 106 || in.dst.value == 107) &&
-                 in.opcode >= 0x0e && in.opcode <= 0x1c && (in.opcode & 1u) == 0);
-            const bool b32_vcc_scalar_result = b32_vcc_scalar_write &&
-                source_is_scalar_word(in.src[0]) && source_is_scalar_word(in.src[1]);
-            const int b32_vcc_sibling = in.dst.value == 106 ? 107 : 106;
-            const bool b32_vcc_complete_scalar_pair =
-                b32_vcc_scalar_result && definite_word(b32_vcc_sibling);
-            if (record_compare && b32_vcc_scalar_write) {
-                if (b32_vcc_scalar_result)
-                    b.vcc_b32_scalar_result_pcs.insert(in.pc);
-                else
-                    b.vcc_b32_scalar_result_pcs.erase(in.pc);
-                if (b32_vcc_complete_scalar_pair)
-                    b.vcc_b32_scalar_pair_pcs.insert(in.pc);
-                else
-                    b.vcc_b32_scalar_pair_pcs.erase(in.pc);
-            }
-            // A block-entry join where the same physical pair is a mask on one predecessor and
-            // scalar data on another has no runtime type tag. Reject the first observable read;
-            // loading either the Bool's false placeholder or the scalar variable's zero placeholder
-            // would silently choose one predecessor's domain for both paths.
-            bool reads_ambiguous = false;
-            // `s_mov_b32 m0, sN` over a token word reads no value (see wave64_m0_token_word_in).
-            const bool m0_token_restore = in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 &&
-                                          in.dst.value == 124 &&
-                                          in.src[0].kind == OperandKind::SGPR;
-            // The save starts a token only while M0 itself is not scalar data, as in emit_alu.
-            const bool m0_token_save = in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 &&
-                                       in.dst.value <= 105 &&
-                                       in.src[0].kind == OperandKind::Special &&
-                                       in.src[0].value == 124 && !scalar_words.contains(124);
-            auto source_is_mask = [&](const Operand& source) {
-                if (source.kind == OperandKind::InlineInt) return true;
-                if (source.kind != OperandKind::SGPR &&
-                    source.kind != OperandKind::Special)
-                    return false;
-                if (source.value == 126 || source.value == 127) return true;
-                return masks.contains(source.value);
-            };
-            // Packet WQM consumes an architectural full mask OR two MUST-defined scalar words.
-            // Check the live domain before generic physical-word ambiguity handling. A destroyed
-            // saved-mask pair is neither its old mask nor the caller's initial scalar words.
-            const bool packet_wqm = recognize.packet_wqm_candidate(in);
-            const auto& wqm_source = in.src[0];
-            const bool packet_wqm_mask_source = packet_wqm &&
-                (wqm_source.kind == OperandKind::SGPR ||
-                 wqm_source.kind == OperandKind::Special) &&
-                (wqm_source.value == 126 || masks.contains(wqm_source.value)) &&
-                !ambiguous.contains(wqm_source.value);
-            const bool packet_wqm_scalar_source =
-                packet_wqm && wqm_source.kind == OperandKind::SGPR &&
-                definite_word(wqm_source.value) && definite_word(wqm_source.value + 1);
-            const bool packet_wqm_constant_source = packet_wqm &&
-                wqm_source.kind == OperandKind::InlineInt &&
-                (wqm_source.value == 0 || wqm_source.value == -1);
-            if (packet_wqm && !packet_wqm_mask_source && !packet_wqm_scalar_source &&
-                !packet_wqm_constant_source)
-                return dispatcher::reject_cfg(b, in.pc, "packet-wqm-source-state-unavailable");
-            if (const char* gap =
-                    packet_b64_mask_move_source_gap(b, in, masks, scalar_words, ambiguous))
-                return dispatcher::reject_cfg(b, in.pc, gap);
-            for (uint32_t source = 0; source < in.n_src; ++source) {
-                const Operand& operand = in.src[source];
-                if (operand.kind != OperandKind::SGPR &&
-                    operand.kind != OperandKind::Special)
-                    continue;
-                // The mask-only emitter for B64 logical operations consumes a proved Bool-domain
-                // source directly. A fresh VCC pair can overlap the high word of an older odd-rooted
-                // ambiguity without becoming scalar data; only the scalar-pair operand below needs
-                // per-word resolution. MBCNT likewise consumes one proved mask half, not a scalar
-                // pair beginning at its encoded SGPR.
-                const bool b64_logical_mask_source =
-                    in.fmt == Rdna2Format::SOP2 && in.opcode >= 0x0f &&
-                    in.opcode <= 0x1d && (in.opcode & 1u) && source_is_mask(operand);
-                const int mbcnt_root = in.opcode == 0x366
-                    ? operand.value - 1 : operand.value;
-                const bool mbcnt_mask_source = in.fmt == Rdna2Format::VOP3 && source == 0 &&
-                    (in.opcode == 0x365 || in.opcode == 0x366) &&
-                    (operand.value == (in.opcode == 0x366 ? 127 : 126) ||
-                     operand.value == (in.opcode == 0x366 ? 107 : 106) ||
-                     masks.contains(mbcnt_root));
-                if (b64_logical_mask_source || mbcnt_mask_source ||
-                    (source == 0 && packet_wqm_mask_source))
-                    continue;
-                const ScalarSourceRead read = scalar_source_read(in, source);
-                if (read == ScalarSourceRead::None) continue;
-                const int first = operand.value;
-                const int last = first + static_cast<int>(read);
-                for (int base : ambiguous) {
-                    const int overlap_first = std::max(first, base);
-                    const int overlap_last = std::min(last, base + 2);
-                    for (int word = overlap_first; word < overlap_last; ++word)
-                        if (!scalar_words.contains(word) &&
-                            !(m0_token_restore && m0_tokens.contains(word)))
-                            reads_ambiguous = true;
-                }
-            }
-            const bool implicit_vcc_read =
-                (in.fmt == Rdna2Format::SOPP &&
-                 (in.opcode == 0x06 || in.opcode == 0x07)) ||
-                (in.fmt == Rdna2Format::VOP2 &&
-                 (in.opcode == 0x01 || (in.opcode >= 0x28 && in.opcode <= 0x2a)));
-            reads_ambiguous |= implicit_vcc_read && ambiguous.contains(106);
-            const uint32_t implicit_scalar_words =
-                scalar_implicit_destination_read_width(in);
-            if (implicit_scalar_words) {
-                const int first = in.dst.value;
-                const int last = first + static_cast<int>(implicit_scalar_words);
-                for (int word = first; word < last; ++word)
-                    for (int mask_base : ambiguous)
-                        if ((word == mask_base || word == mask_base + 1) &&
-                            !scalar_words.contains(word))
-                            reads_ambiguous = true;
-            }
-            if (reads_ambiguous)
-                return dispatcher::reject_cfg(b, in.pc, "wave64-ambiguous-mask-read");
-            if (record_compare && in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361 &&
-                in.src[1].kind == OperandKind::InlineInt &&
-                spill_source_is_scalar_data(in, masks, ambiguous, scalar_words, readlane_words,
-                                            slot_context.physical_saved_words))
-                proven_scalar_data_writelane_pcs.insert(in.pc);
-
-            const int reduction_source = recognize.wave64_mask_reduction_source(in);
-            // EXEC needs no saved-mask lifetime: it is architectural state that always holds a
-            // live mask, so it is exact wherever the source helper admits it.
-            const bool exact_mask_reduction =
-                reduction_source == 126 ||
-                (reduction_source >= 0 &&
-                 portable_mask_common_pair_is_proven(b, in, reduction_source,
-                                                     masks.contains(reduction_source)));
-            if (record_compare && exact_mask_reduction)
-                proven_wave64_mask_reduction_pcs.insert(in.pc);
-            const int mbcnt_root = recognize.wave64_mbcnt_mask_root(in);
-            if (record_compare && mbcnt_root >= 0 && masks.contains(mbcnt_root))
-                proven_wave64_mbcnt_mask_root_for_pc.emplace(in.pc, mbcnt_root);
-            const int zero_compare_source = recognize.mask_zero_compare_candidate_source(in);
-            if (record_compare && zero_compare_source >= 0 &&
-                portable_mask_common_pair_is_proven(b, in, zero_compare_source,
-                                                    masks.contains(zero_compare_source)))
-                proven_wave64_mask_zero_compare_pcs.insert(in.pc);
-            const int compare_source = recognize.exec_saved_mask_compare_source(in);
-            if (record_compare && compare_source >= 0 &&
-                portable_mask_common_pair_is_proven(b, in, compare_source,
-                                                    masks.contains(compare_source)))
-                proven_exec_saved_mask_compare_pcs.insert(in.pc);
-            const auto pair_compare = recognize.saved_mask_pair_compare_sources(in);
-            if (record_compare && pair_compare[0] >= 0 &&
-                portable_mask_common_pair_is_proven(b, in, pair_compare[0],
-                                                    masks.contains(pair_compare[0])) &&
-                portable_mask_common_pair_is_proven(b, in, pair_compare[1],
-                                                    masks.contains(pair_compare[1])))
-                proven_saved_mask_pair_compare_pcs.insert(in.pc);
-            const bool writes_exact_wave_scc =
-                (zero_compare_source >= 0 &&
-                 portable_mask_common_pair_is_proven(b, in, zero_compare_source,
-                                                     masks.contains(zero_compare_source))) ||
-                (compare_source >= 0 &&
-                 portable_mask_common_pair_is_proven(b, in, compare_source,
-                                                     masks.contains(compare_source))) ||
-                (pair_compare[0] >= 0 &&
-                 portable_mask_common_pair_is_proven(b, in, pair_compare[0],
-                                                     masks.contains(pair_compare[0])) &&
-                 portable_mask_common_pair_is_proven(b, in, pair_compare[1],
-                                                     masks.contains(pair_compare[1])));
-
-            // Retain computed DATA independently of relay marks. SCC and mask proofs still
-            // require genuine sources; SOPK's implicit old SDST keeps its definite-word check.
-            auto source_is_scalar_range = [&](const Operand& source, uint32_t width,
-                                              bool value_only = false) {
-                if (source.kind == OperandKind::InlineInt ||
-                    source.kind == OperandKind::InlineFloat ||
-                    source.kind == OperandKind::Literal)
-                    return true;
-                if (source.kind != OperandKind::SGPR &&
-                    source.kind != OperandKind::Special)
-                    return false;
-                if (source.kind == OperandKind::Special && source.value == 125)
-                    return true; // SGPR_NULL
-                if (source.kind == OperandKind::Special && source.value == 253)
-                    return width == 1 && definite_scc;
-                if (source.kind == OperandKind::Special &&
-                    (source.value == 126 || source.value == 127))
-                    return width == 1 && b.is_compute && b.wave_size == 64 &&
-                        b.native_subgroup_size == 64;
-                for (uint32_t word = 0; word < std::max(width, 1u); ++word) {
-                    const int reg = source.value + static_cast<int>(word);
-                    if (value_only ? !scalar_words.contains(reg) : !definite_word(reg))
-                        return false;
-                }
-                return true;
-            };
-            bool scalar_sources = true, scalar_values = true;
-            for (uint32_t source = 0; source < in.n_src; ++source) {
-                const uint32_t width = scalar_alu_source_words(in, source);
-                if (width != UINT32_MAX && !s_movrels_b32_result_is_scalar_data(in)) {
-                    scalar_sources &= source_is_scalar_range(in.src[source], width);
-                    scalar_values &= source_is_scalar_range(in.src[source], width, true);
-                }
-            }
-            bool implicit_scalar_source = true;
-            if (implicit_scalar_words) {
-                implicit_scalar_source = in.dst.kind == OperandKind::SGPR;
-                for (uint32_t word = 0; word < implicit_scalar_words; ++word)
-                    implicit_scalar_source &= definite_word(in.dst.value + static_cast<int>(word));
-            }
-            const bool scalar_alu_result = scalar_sources && implicit_scalar_source;
-            // WQM storage may be a placeholder, so only intrinsic DATA grants a numeric proof.
-            const bool numeric_wqm = wqm_has_numeric_destination(in) &&
-                wqm_has_intrinsic_numeric_source(in);
-            const bool vcc_pack_scalar_pair = b.is_compute && b.wave_size == 64 &&
-                                              in.fmt == Rdna2Format::SOP2 && in.opcode >= 0x32 &&
-                                              in.opcode <= 0x34 && in.dst.value == 106 &&
-                                              scalar_alu_result && definite_word(107);
-            if (record_compare && vcc_pack_scalar_pair)
-                b.vcc_pack_scalar_pair_pcs.insert(in.pc);
-            if (record_compare && in.fmt == Rdna2Format::SOP2 &&
-                in.opcode == kSop2OpcodeBfeU64 &&
-                (in.dst.value == 106 || in.dst.value == 107)) {
-                if (scalar_alu_result)
-                    b.vcc_bfe_u64_scalar_result_pcs.insert(in.pc);
-                else
-                    b.vcc_bfe_u64_scalar_result_pcs.erase(in.pc);
-            }
-
-            const bool wave64_vcc_b32_mask_not =
-                in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeNotB32 &&
-                (in.dst.value == 106 || in.dst.value == 107) &&
-                in.src[0].value == in.dst.value && masks.contains(106) &&
-                !scalar_words.contains(in.src[0].value);
-            const bool exact_quadmask =
-                in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeQuadmaskB64 &&
-                b.wave_size == 64 && source_is_mask(in.src[0]) &&
-                (b.is_fragment || (b.is_compute && b.native_subgroup_size == 64));
-
-            int mask_write =
-                in.fmt == Rdna2Format::VOP2 && ir::find_vector_carry(in.fmt, in.opcode) ? 106 : -1;
-            if (in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode)) {
-                mask_write =
-                    in.dst.kind == OperandKind::SGPR && in.dst.value <= 105 ? in.dst.value : 106;
-            } else if (in.fmt == Rdna2Format::SOP1 && in.dst.value <= 107) {
-                if (packet_wqm)
-                    mask_write = in.dst.value;
-                else if (wave64_vcc_b32_mask_not)
-                    mask_write = 106;
-                else if (b.is_fragment_packet() && in.opcode == kSop1OpcodeMovB64 &&
-                         in.dst.value == 106 && scalar_alu_result)
-                    mask_write = 106;   // complete numeric pair also defines the current VCC mask
-                else if (!numeric_wqm &&
-                    (in.opcode == 0x04 || in.opcode == 0x08 || in.opcode == 0x0a) &&
-                    source_is_mask(in.src[0]))
-                    mask_write = in.dst.value;
-                else if (track_spilled_halves && reassembles_spilled_mask_pair(halves, in))
-                    mask_write = in.dst.value;   // emit_alu reloads the low half's Bool slot
-                else if ((in.opcode >= kSop1OpcodeAndSaveexecB64 &&
-                          in.opcode <= kSop1OpcodeXnorSaveexecB64) ||
-                         in.opcode == kSop1OpcodeAndn1SaveexecB64 ||
-                         in.opcode == kSop1OpcodeOrn1SaveexecB64 || exact_quadmask)
-                    mask_write = in.dst.value;
-            } else if (in.fmt == Rdna2Format::SOP2 && in.dst.value <= 107) {
-                if (vcc_pack_scalar_pair || b32_vcc_complete_scalar_pair)
-                    mask_write = 106;
-                else if (in.opcode == kSop2OpcodeBfmB64)
-                    mask_write = in.dst.value;
-                else if (in.opcode >= 0x0f && in.opcode <= 0x1d &&
-                         (in.opcode & 1u) == 1)
-                    // Every B64 logical has a Bool-domain result. Exact native Wave64 additionally
-                    // materializes that result's ballot words below, but its mask lifetime remains
-                    // the primary classification here.
-                    mask_write = in.dst.value;
-                else if (valid_scc_read && in.opcode == 0x0b && in.dst.value == 106 &&
-                         !b.cselect_b64_low_only_pcs.contains(in.pc))
-                    // A complete scalar-data pair selected into VCC has a dual lifetime: emit_alu
-                    // derives its per-lane predicate even though neither input is a mask. The one
-                    // incomplete GTA form deliberately has no predicate and is excluded here.
-                    mask_write = 106;
-                else if (valid_scc_read && in.opcode == 0x0b &&
-                         source_is_mask(in.src[0]) && source_is_mask(in.src[1]))
-                    mask_write = in.dst.value;
-            } else if (vop3_writes_mask_sdst(in) && in.sdst.value <= 107) {
-                mask_write = in.sdst.value;
-            }
-
-            const auto erase_overlapping = [&](int base, uint32_t width) {
-                retire_saved_mask_facts(b, masks, ambiguous, base, width);
-            };
-            std::vector<std::pair<int, uint32_t>> scalar_writes;
-            for_each_scalar_write(in, [&](int base, uint32_t width) {
-                scalar_writes.emplace_back(base, width);
-                erase_overlapping(base, width);
-            }, /*wave32_one_word_masks*/false);
-            // This exact B32 write resolves VCC_LO to scalar data while the whole-stream proof
-            // guarantees the untouched high half cannot be observed before a complete replacement.
-            // It is therefore safe to clear the pair-domain ambiguity for this path; a later join
-            // with a mask path will recreate the ambiguity in the ordinary MUST merge below.
-            if (b.is_compute && b.vcc_b32_low_only_pcs.contains(in.pc) && b32_vcc_scalar_result)
-                ambiguous.erase(106);
-            // Implicit VOPC and carry destinations are architectural VCC, absent from the explicit
-            // scalar-writer inventory.
-            if ((in.fmt == Rdna2Format::VOP2 && mask_write == 106) ||
-                (in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode) &&
-                 !(in.dst.kind == OperandKind::SGPR && in.dst.value <= 105))) {
-                if (in.fmt == Rdna2Format::VOP2) scalar_writes.emplace_back(106, 2);
-                erase_overlapping(106, 2);
-                // The writer replaces a complete Wave64 mask despite having no explicit scalar
-                // destination in the generic write inventory. End both physical words' old
-                // scalar lifetimes: retaining them can falsely classify a later one-word VCC_LO
-                // overwrite as a complete scalar pair after a dispatcher reload.
-                scalar_words.erase(106);
-                scalar_words.erase(107);
-            }
-            if (mask_write >= 0) {
-                masks.insert(mask_write);
-                ambiguous.erase(mask_write);
-                // Scalar copies need both original words; fresh masks need entry participation.
-                const bool mov_dual_domain = saved_mask_mov_defines_words(
-                    b, in, scalar_alu_result, source_is_mask(in.src[0]));
-                const bool cselect_scalar_branch = valid_scc_read &&
-                    in.fmt == Rdna2Format::SOP2 &&
-                    in.opcode == 0x0b && in.dst.value == 106 &&
-                    !b.cselect_b64_low_only_pcs.contains(in.pc) &&
-                    !(source_is_mask(in.src[0]) && source_is_mask(in.src[1])) &&
-                    scalar_alu_result;
-                const bool logical_native_ballot =
-                    saved_mask_logical_defines_words(b, in, scalar_alu_result);
-                const bool quadmask_native_ballot = exact_quadmask;
-                const bool dual_domain_scalar_write =
-                    mov_dual_domain || cselect_scalar_branch || logical_native_ballot ||
-                    saved_mask_write_retains_words(b, in, mask_write) || quadmask_native_ballot ||
-                    b32_vcc_complete_scalar_pair || vcc_pack_scalar_pair ||
-                    packet_raw_masks.contains(in.pc);
-                if (dual_domain_scalar_write && valid_scc_read) {
-                    for (const auto& [base, width] : scalar_writes)
-                        for (uint32_t word = 0; word < width; ++word)
-                            scalar_words.insert(base + static_cast<int>(word));
-                } else {
-                    for (const auto& [base, width] : scalar_writes)
-                        for (uint32_t word = 0; word < width; ++word)
-                            scalar_words.erase(base + static_cast<int>(word));
-                }
-            } else if (valid_scc_read &&
-                       ((in.fmt != Rdna2Format::SOP1 && in.fmt != Rdna2Format::SOP2 &&
-                         in.fmt != Rdna2Format::SOPK) ||
-                        (scalar_values && implicit_scalar_source) || exact_mask_reduction)) {
-                for (const auto& [base, width] : scalar_writes)
-                    for (uint32_t word = 0; word < width; ++word)
-                        scalar_words.insert(base + static_cast<int>(word));
-            } else {
-                for (const auto& [base, width] : scalar_writes)
-                    for (uint32_t word = 0; word < width; ++word)
-                        scalar_words.erase(base + static_cast<int>(word));
-            }
-            // B32 VCC logicals have a separate mask-domain lowering. If either input lacks a MUST
-            // scalar word, the emitter may take that path and erase its uint result. Never publish
-            // a scalar fact merely because the architectural destination is one dword: dispatcher
-            // Function variables contain zero placeholders for absent domains.
-            if (b32_vcc_scalar_write && !b32_vcc_scalar_result)
-                scalar_words.erase(in.dst.value);
-
-            // SCC needs genuine sources or an exact wave vote. Its persisted variable has no
-            // runtime validity tag, so a placeholder on any edge still poisons the CFG MUST join.
-            if (in.fmt == Rdna2Format::SOPC) {
-                scalar_scc = scalar_sources;
-            } else if (in.fmt == Rdna2Format::SOP2) {
-                const bool preserves_scc =
-                    in.opcode == kSop2OpcodeCselectB32 || in.opcode == 0x0bu ||
-                    in.opcode == kSop2OpcodeBfmB32 ||
-                    in.opcode == kSop2OpcodeBfmB64 || in.opcode == 0x26u ||
-                    (in.opcode >= 0x32u && in.opcode <= 0x36u);
-                if (in.opcode == 0x04u || in.opcode == 0x05u)
-                    scalar_scc = scalar_scc && scalar_sources;
-                else if (in.opcode == kSop2OpcodeBfeU64)
-                    scalar_scc = scalar_sources &&
-                        in.dst.value != 126 && in.dst.value != 127;
-                else if (!preserves_scc)
-                    // A B64 logical's SCC is a wave reduction. A compute B32 dual-domain
-                    // VCC result instead has ordinary scalar SCC (#2790, #2801). Fragment
-                    // lowering can publish a wave vote for that same shape, so keep the
-                    // exemption compute-only, matching the SOP1 scalar NOT rule below.
-                    scalar_scc = scalar_sources &&
-                        (mask_write < 0 ||
-                         (b.is_compute && b32_vcc_complete_scalar_pair));
-            } else if (in.fmt == Rdna2Format::SOP1) {
-                // The shared list, less S_BITREPLICATE (this transfer never carried it), plus the
-                // relative read: rdna2_movrels.cpp lowers it without touching SCC, and leaving it
-                // out poisoned the SCC of a compare that ran before it (#4559).
-                const bool preserves_scc = (sop1_opcode_leaves_scc_unmodified(in.opcode) &&
-                                            in.opcode != kSop1OpcodeBitreplicateB64B32) ||
-                                           in.opcode == kSop1OpcodeMovrelsB32;
-                const bool saveexec =
-                    (in.opcode >= kSop1OpcodeAndSaveexecB64 &&
-                     in.opcode <= kSop1OpcodeXnorSaveexecB64) ||
-                    in.opcode == kSop1OpcodeAndn1SaveexecB64 ||
-                    in.opcode == kSop1OpcodeOrn1SaveexecB64;
-                if (packet_wqm || numeric_wqm)
-                    scalar_scc = true;
-                else if (in.opcode == kSop1OpcodeNotB32 ||
-                    in.opcode == kSop1OpcodeAbsI32)
-                    scalar_scc = scalar_alu_result && !wave64_vcc_b32_mask_not;
-                else if (in.opcode == kSop1OpcodeBcnt1I32B64)
-                    scalar_scc = scalar_sources || exact_mask_reduction;
-                else if (saveexec)
-                    scalar_scc = b.is_fragment && initial.reads_scc &&
-                        source_is_mask(in.src[0]);
-                else if (in.opcode == kSop1OpcodeQuadmaskB64)
-                    scalar_scc = exact_quadmask;
-                else if (!preserves_scc)
-                    scalar_scc = false;
-            } else if (in.fmt == Rdna2Format::SOPK) {
-                const bool writes_scc =
-                    (in.opcode >= kSopkOpcodeCmpkFirst &&
-                     in.opcode <= kSopkOpcodeCmpkLast) ||
-                    in.opcode == kSopkOpcodeAddkI32;
-                const bool preserves_scc =
-                    in.opcode == kSopkOpcodeMovkI32 ||
-                    in.opcode == kSopkOpcodeCmovkI32 ||
-                    in.opcode == kSopkOpcodeMulkI32 ||
-                    in.opcode == kSopkOpcodeSetregB32 ||
-                    (in.opcode >= kSopkOpcodeWaitcntVscnt &&
-                     in.opcode <= kSopkOpcodeWaitcntLgkmcnt);
-                if (writes_scc)
-                    scalar_scc = implicit_scalar_source;
-                else if (!preserves_scc)
-                    scalar_scc = false;
-            }
-            if (services.b64_mask_scc_vote_pcs.contains(in.pc) ||
-                services.native_b32_mask_scc_vote_pcs.contains(in.pc) || writes_exact_wave_scc)
-                scalar_scc = true;
-            for (const auto& [base, width] : scalar_writes)
-                for (uint32_t word = 0; word < width; ++word) {
-                    m0_tokens.erase(base + static_cast<int>(word));
-                    readlane_words.erase(base + static_cast<int>(word));
-                }
-            if (m0_token_save) m0_tokens.insert(in.dst.value);
-            if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360)
-                for (const auto& [base, width] : scalar_writes)
-                    for (uint32_t word = 0; word < width; ++word)
-                        readlane_words.insert(base + static_cast<int>(word));
-            std::vector<int> vector_writes;
-            for_each_possible_vector_write(in, [&](int reg) { vector_writes.push_back(reg); });
-            if (track_active_vectors) {
-                advance_active_vector_words(
-                    halves.active_vectors, in, scalar_writes, vector_writes, mask_write,
-                    relay_sources.active_defined || native_interpolation_publishes(b, in),
-                    active_vector_write_completes(b, in));
-                if (record_compare) active_vectors_after[in.pc] = halves.active_vectors.current;
-            }
-            if (track_spilled_halves)
-                advance_spilled_mask_halves(halves, in, masks, registers.static_mask_keys,
-                                            scalar_writes, vector_writes, mask_write);
-            advance_defined_slots(halves, in, masks, scalar_words, scalar_writes, vector_writes,
-                                  relay_sources, definite_scc);
-            if (quad_or.contains(in.pc) && compute_dpp_quad_or(in)) {
-                // The authenticated per-lane coverage proof also owns the complete result.
-                // Preserve that refinement through the mandatory dispatcher storage reload.
-                forget_vector_relay(halves, in.dst.value);
-            }
-            // The #5175 retry spills a half of a saved-mask instance as the pair's Bool: the high
-            // half is typed MaskHi, and a reload of either half from such a slot is a proven half
-            // published on emit_alu's EXEC-half alias route (below).
-            const int half = track_spilled_halves && b.spilled_mask_bool_halves
-                                 ? spilled_slot_half(halves, in)
-                                 : -1;
-            const int slot_vgpr = in.opcode == 0x361 ? in.dst.value : in.src[0].value;
-            const auto slot = slot_domains.find({slot_vgpr, in.src[1].value});
-            const bool proven_reload =
-                half >= 0 && in.opcode == 0x360 && slot != slot_domains.end() &&
-                slot->second == (half ? SpillSlotDomain::MaskHi : SpillSlotDomain::MaskLo);
-            if (record_compare && proven_reload) proven_instance_half_readlane_pcs[in.pc] = half;
-            if (b.is_compute)
-                advance_spill_slot_domains(
-                    slot_domains, in, {masks, ambiguous, scalar_words, readlane_words},
-                    slot_context, vector_writes,
-                    record_compare ? &proven_mask_writelane_pcs : nullptr, proven_reload);
-            if (half == 1 && in.opcode == 0x361 &&
-                slot_domains[{in.dst.value, in.src[1].value}] == SpillSlotDomain::Other) {
-                slot_domains[{in.dst.value, in.src[1].value}] = SpillSlotDomain::MaskHi;
-                if (record_compare) proven_mask_writelane_pcs.insert(in.pc);
-                if (record_compare) b.wave64_mask_high_half_writelane_pcs.insert(in.pc);
-            }
-            refine_portable_mask_dispatch(b, in, writes_exact_wave_scc, relay_sources, halves,
-                                          slot_domains);
-            if (record_compare && in.fmt == Rdna2Format::SOPP &&
-                (in.opcode == 0x04 || in.opcode == 0x05) && definite_scc)
-                proven_wave64_scalar_scc_branch_pcs.insert(in.pc);
-            return true;
-        };
-
-        std::vector<uint32_t> pending{0};
-        while (!pending.empty()) {
-            const uint32_t block = pending.back();
-            pending.pop_back();
-            std::set<int> masks = wave64_b64_mask_in[block];
-            std::set<int> ambiguous = wave64_b64_ambiguous_in[block];
-            std::set<int> scalar_words = wave64_scalar_word_in[block];
-            std::set<int> m0_tokens = wave64_m0_token_word_in[block];
-            std::set<int> readlane_words = wave64_readlane_word_in[block];
-            SpilledMaskHalves halves = wave64_spilled_halves_in[block];
-            SpillSlotDomains slot_domains = wave64_slot_domain_in[block];
-            bool scalar_scc = wave64_scalar_scc_valid_in[block];
-            const uint32_t lo = blocks.starts[block];
-            const uint32_t hi =
-                block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
-            for (const auto& in : ins) {
-                if (in.pc < lo || in.pc >= hi || in.is_end) continue;
-                if (!advance_wave64_b64_masks(masks, ambiguous, scalar_words, m0_tokens,
-                                              readlane_words, halves, slot_domains, scalar_scc, in,
-                                              /*record_compare*/ false))
-                    return false;
-            }
-            for (uint32_t successor : blocks.successors[block]) {
-                const auto edge_halves = active_vector_edge_state(
-                    halves, ins, lo, hi, blocks.starts[successor], registers.vregs);
-                if (!wave64_b64_reachable[successor]) {
-                    wave64_b64_reachable[successor] = true;
-                    wave64_b64_mask_in[successor] = masks;
-                    wave64_b64_ambiguous_in[successor] = ambiguous;
-                    wave64_scalar_word_in[successor] = scalar_words;
-                    wave64_m0_token_word_in[successor] = m0_tokens;
-                    wave64_readlane_word_in[successor] = readlane_words;
-                    wave64_spilled_halves_in[successor] = edge_halves;
-                    wave64_slot_domain_in[successor] = slot_domains;
-                    wave64_scalar_scc_valid_in[successor] = scalar_scc;
-                    pending.push_back(successor);
-                    continue;
-                }
-                std::set<int> joined;
-                std::set<int> joined_ambiguous = wave64_b64_ambiguous_in[successor];
-                std::set_intersection(
-                    wave64_b64_mask_in[successor].begin(),
-                    wave64_b64_mask_in[successor].end(),
-                    masks.begin(), masks.end(),
-                    std::inserter(joined, joined.end()));
-                for (int base : wave64_b64_mask_in[successor])
-                    if (!masks.contains(base)) joined_ambiguous.insert(base);
-                for (int base : masks)
-                    if (!wave64_b64_mask_in[successor].contains(base))
-                        joined_ambiguous.insert(base);
-                joined_ambiguous.insert(ambiguous.begin(), ambiguous.end());
-                for (int base : joined_ambiguous) joined.erase(base);
-                std::set<int> joined_scalar_words;
-                std::set_intersection(
-                    wave64_scalar_word_in[successor].begin(),
-                    wave64_scalar_word_in[successor].end(),
-                    scalar_words.begin(), scalar_words.end(),
-                    std::inserter(joined_scalar_words, joined_scalar_words.end()));
-                std::set<int> joined_m0_tokens;
-                std::set_intersection(wave64_m0_token_word_in[successor].begin(),
-                                      wave64_m0_token_word_in[successor].end(), m0_tokens.begin(),
-                                      m0_tokens.end(),
-                                      std::inserter(joined_m0_tokens, joined_m0_tokens.end()));
-                std::set<int> joined_readlane_words = wave64_readlane_word_in[successor];
-                joined_readlane_words.insert(readlane_words.begin(), readlane_words.end());
-                SpilledMaskHalves joined_halves = wave64_spilled_halves_in[successor];
-                meet_spilled_mask_halves(joined_halves, edge_halves);
-                SpillSlotDomains joined_slots = wave64_slot_domain_in[successor];
-                meet_spill_slot_domains(joined_slots, slot_domains);
-                const bool joined_scalar_scc = wave64_scalar_scc_valid_in[successor] && scalar_scc;
-                if (joined != wave64_b64_mask_in[successor] ||
-                    joined_ambiguous != wave64_b64_ambiguous_in[successor] ||
-                    joined_scalar_words != wave64_scalar_word_in[successor] ||
-                    joined_m0_tokens != wave64_m0_token_word_in[successor] ||
-                    joined_readlane_words != wave64_readlane_word_in[successor] ||
-                    !(joined_halves == wave64_spilled_halves_in[successor]) ||
-                    joined_slots != wave64_slot_domain_in[successor] ||
-                    joined_scalar_scc != wave64_scalar_scc_valid_in[successor]) {
-                    wave64_b64_mask_in[successor] = std::move(joined);
-                    wave64_b64_ambiguous_in[successor] = std::move(joined_ambiguous);
-                    wave64_scalar_word_in[successor] = std::move(joined_scalar_words);
-                    wave64_m0_token_word_in[successor] = std::move(joined_m0_tokens);
-                    wave64_readlane_word_in[successor] = std::move(joined_readlane_words);
-                    wave64_spilled_halves_in[successor] = std::move(joined_halves);
-                    wave64_slot_domain_in[successor] = std::move(joined_slots);
-                    wave64_scalar_scc_valid_in[successor] = joined_scalar_scc;
-                    pending.push_back(successor);
-                }
-            }
-        }
-        for (uint32_t block = 0; block < blocks.starts.size(); ++block) {
-            if (!wave64_b64_reachable[block]) continue;
-            std::set<int> masks = wave64_b64_mask_in[block];
-            std::set<int> ambiguous = wave64_b64_ambiguous_in[block];
-            std::set<int> scalar_words = wave64_scalar_word_in[block];
-            std::set<int> m0_tokens = wave64_m0_token_word_in[block];
-            std::set<int> readlane_words = wave64_readlane_word_in[block];
-            SpilledMaskHalves halves = wave64_spilled_halves_in[block];
-            SpillSlotDomains slot_domains = wave64_slot_domain_in[block];
-            bool scalar_scc = wave64_scalar_scc_valid_in[block];
-            const uint32_t lo = blocks.starts[block];
-            const uint32_t hi =
-                block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
-            for (const auto& in : ins) {
-                if (in.pc < lo || in.pc >= hi || in.is_end) continue;
-                if (!advance_wave64_b64_masks(masks, ambiguous, scalar_words, m0_tokens,
-                                              readlane_words, halves, slot_domains, scalar_scc, in,
-                                              /*record_compare*/ true))
-                    return false;
-            }
-        }
-    }
-    for (const auto& [pc, half] : proven_instance_half_readlane_pcs)
-        b.wave64_mask_readlane_half_for_pc.emplace(pc, half);
 
     auto mask_zero_compare_is_proven = [&](const Rdna2Inst& in) {
         // Wave32 has its own one-word MUST-domain filtering in load_state. Wave64 needs the
         // pair-width analysis above because a persisted Bool value is not itself a lifetime tag.
-        return b.wave_size != 64 || proven_wave64_mask_zero_compare_pcs.contains(in.pc);
+        return b.wave_size != 64 || facts.wave64.mask_zero_compare_pcs.contains(in.pc);
     };
     auto mask_zero_compare_value = [&](const RegState& state, int source) -> uint32_t {
         // The current GTA V sites name canonical VCC_LO as the low word of a B64 source. Its exact
@@ -1031,7 +238,7 @@ bool emit_cfg_state_machine(
     if (b.is_fragment) {
         for (const auto& in : ins) {
             if (in.is_end) break;
-            if (!proven_saved_mask_pair_compare_pcs.contains(in.pc)) continue;
+            if (!facts.saved_mask_pair_compare_pcs.contains(in.pc)) continue;
             const auto sources = recognize.saved_mask_pair_compare_sources(in);
             if (sources[0] < 0) continue;
             saved_mask_pair_events.push_back({sources[0], sources[1], in.opcode});
@@ -1144,12 +351,12 @@ bool emit_cfg_state_machine(
     }
 
     // Saved mask pairs and scalar-spill lane slots have their own value domains.
-    std::set<int> mask_keys = spill_mask_keys;
+    std::set<int> mask_keys = facts.wave64.spill_mask_keys;
     add_portable_mask_half_keys(b, mask_keys);
     std::set<int> mask_half_alias_keys;
     for (uint32_t block = 0; block < blocks.starts.size(); ++block)
-        if (wave64_mask_half_reachable[block])
-            for (const auto& alias : wave64_mask_half_sreg_in[block])
+        if (facts.wave64_mask_half_reachable[block])
+            for (const auto& alias : facts.wave64_mask_half_sreg_in[block])
                 mask_half_alias_keys.insert(alias.first);
     std::set<std::pair<int, int>> lane_slots, mask_lane_slots;
     // A lane spill can precede another static definition of its mask in a back-edge block, hence the
@@ -1173,13 +380,13 @@ bool emit_cfg_state_machine(
             // static rule below would give it only a Bool variable and lose the value at the next
             // dispatcher block. Undecided sources keep the static rule.
             const bool proven_data_spill = b.is_compute &&
-                                           proven_scalar_data_writelane_pcs.contains(in.pc) &&
+                                           facts.wave64.scalar_data_writelane_pcs.contains(in.pc) &&
                                            !b.wave64_mask_writelane_alias_pcs.contains(in.pc);
             // A write the slot-domain analysis proves stores a Bool is a mask slot, including a
             // re-spill of a reloaded mask whose SGPR is not otherwise a mask key (#4600).
             const bool is_mask =
                 !fragment_physical_mask_word && !proven_data_spill &&
-                (proven_mask_writelane_pcs.contains(in.pc) || in.src[0].value == 106 ||
+                (facts.wave64.mask_writelane_pcs.contains(in.pc) || in.src[0].value == 106 ||
                  in.src[0].value == 107 || in.src[0].value == 126 || in.src[0].value == 127 ||
                  (in.src[0].kind == OperandKind::SGPR &&
                   (registers.static_mask_keys.count(in.src[0].value) ||
@@ -1729,29 +936,28 @@ bool emit_cfg_state_machine(
         // refused at pc491 without it.
         const std::set<int>* m0_kill_words = nullptr;
         if (narrow && (b.is_compute || b.is_fragment) && b.wave_size == 64 &&
-            wave64_b64_reachable[entry_block])
-            m0_kill_words = &wave64_scalar_word_in[entry_block];
+            facts.wave64.reachable[entry_block])
+            m0_kill_words = &facts.wave64.in[entry_block].scalar_words;
         for (int reg : entry_m0_here) {
             if (m0_kill_words && m0_kill_words->contains(reg)) continue;
             state.sreg.erase(reg);
             state.sreg_entry_m0.insert(reg);
         }
         if (b.allow_b32_masks) {
-            if (entry_block != UINT32_MAX && b32_mask_reachable[entry_block]) {
-                entry_b32 = &b32_mask_in[entry_block];
-                entry_b64 = &b64_mask_in[entry_block];
+            if (entry_block != UINT32_MAX && facts.wave32_words.reachable[entry_block]) {
+                entry_b32 = &facts.wave32_words.masks[entry_block];
+                entry_b64 = &facts.wave32_words.pairs[entry_block];
             }
         }
         const bool filters_wave64_b64 = (b.is_compute || b.is_fragment) &&
             b.wave_size == 64;
         if (filters_wave64_b64 && entry_block != UINT32_MAX &&
-            wave64_b64_reachable[entry_block]) {
-            entry_wave64_b64 = &wave64_b64_mask_in[entry_block];
-            entry_wave64_scalar_words = &wave64_scalar_word_in[entry_block];
+            facts.wave64.reachable[entry_block]) {
+            entry_wave64_b64 = &facts.wave64.in[entry_block].masks;
+            entry_wave64_scalar_words = &facts.wave64.in[entry_block].scalar_words;
         }
-        if (entry_block != UINT32_MAX &&
-            wave64_mask_half_reachable[entry_block])
-            entry_wave64_mask_halves = &wave64_mask_half_sreg_in[entry_block];
+        if (entry_block != UINT32_MAX && facts.wave64_mask_half_reachable[entry_block])
+            entry_wave64_mask_halves = &facts.wave64_mask_half_sreg_in[entry_block];
         for (const auto& kv : mv) {
             if (b.allow_b32_masks &&
                 (!entry_b64 || !entry_b64->contains(kv.first)) &&
@@ -1798,7 +1004,7 @@ bool emit_cfg_state_machine(
         // CFG analysis typed (#4600); an untyped slot keeps both views.
         const SpillSlotDomains* entry_slots =
             dispatch != UINT32_MAX && b.is_compute && entry_wave64_b64
-                ? &wave64_slot_domain_in[entry_block]
+                ? &facts.wave64.in[entry_block].slot_domains
                 : nullptr;
         auto slot_holds = [&](const std::pair<int, int>& slot, bool mask) {
             if (!entry_slots) return false;
@@ -1809,18 +1015,18 @@ bool emit_cfg_state_machine(
         // A slot never written on some path reloads the prologue's zero: mark every reloaded slot
         // (#4706) except one written on EVERY path from a defined word (defined_slots, #4714).
         const SpilledMaskHalves& halves_in =
-            wave64_spilled_halves_in[entry_block % blocks.starts.size()];
+            facts.wave64.in[entry_block % blocks.starts.size()].halves;
         if (b.wave_size == 32 && (b.is_compute || b.is_fragment))
-            restore_wave32_dispatch_words(wave32_words, entry_block, state);
+            restore_wave32_dispatch_words(facts.wave32_words, entry_block, state);
         if (entry_wave64_b64) mark_relayed_words(halves_in, state);   // and relayed SGPRs, #4749
         for (const auto& kv : lv)
             if (!(lmv.contains(kv.first) && slot_holds(kv.first, /*mask*/ true))) {
                 state.vgpr_lane_slots[kv.first.first][kv.first.second] =
                     b.load_function(b.t_u32, kv.second);
                 const bool wave32_slot =
-                    b.wave_size == 32 && entry_block < wave32_words.marks.size() &&
-                    wave32_words.reachable[entry_block] &&
-                    wave32_words.marks[entry_block].defined_slots.contains(kv.first);
+                    b.wave_size == 32 && entry_block < facts.wave32_words.marks.size() &&
+                    facts.wave32_words.reachable[entry_block] &&
+                    facts.wave32_words.marks[entry_block].defined_slots.contains(kv.first);
                 if (!(wave32_slot ||
                       (entry_wave64_b64 && halves_in.defined_slots.contains(kv.first))))
                     state.lane_slot_merge_placeholder.insert(kv.first);
@@ -1831,10 +1037,10 @@ bool emit_cfg_state_machine(
                     b.load_function(b.t_bool, kv.second);
         const bool filters_wave64_scalar_scc =
             (b.is_compute || b.is_fragment) && b.wave_size == 64;
-        const bool live_scalar_scc = !filters_wave64_scalar_scc ||
-            (entry_block != UINT32_MAX &&
-             entry_block < wave64_scalar_scc_valid_in.size() &&
-             wave64_scalar_scc_valid_in[entry_block]);
+        const bool live_scalar_scc =
+            !filters_wave64_scalar_scc ||
+            (entry_block != UINT32_MAX && entry_block < facts.wave64.in.size() &&
+             facts.wave64.in[entry_block].scalar_scc);
         state.scc = live_scalar_scc
             ? b.load_function(b.t_bool, scc_var) : 0;
         const bool live_vcc = filters_wave64_b64
@@ -1872,7 +1078,7 @@ bool emit_cfg_state_machine(
                     if (!entry_wave64_scalar_words->contains(word))
                         state.unavailable_saved_mask_words.insert(word);
             if (entry_block != UINT32_MAX)
-                load_missing_saved_mask_words(state, wave64_b64_ambiguous_in[entry_block],
+                load_missing_saved_mask_words(state, facts.wave64.in[entry_block].ambiguous,
                                               *entry_wave64_scalar_words);
             for (auto it = state.sreg.begin(); it != state.sreg.end();) {
                 if (it->first <= 124 && !entry_wave64_scalar_words->contains(it->first))
@@ -1911,11 +1117,12 @@ bool emit_cfg_state_machine(
             }
         }
         state.exec_narrowed = true; // state-machine joins may carry a narrowed EXEC edge
-        if (track_active_vectors && dispatch != UINT32_MAX && entry_wave64_b64)
+        if (facts.wave64.track_active_vectors && dispatch != UINT32_MAX && entry_wave64_b64)
             restore_active_vector_words(halves_in.active_vectors.current, state);
-        if (wave32_words.tracks_active_data && dispatch != UINT32_MAX &&
-            entry_block < wave32_words.reachable.size() && wave32_words.reachable[entry_block])
-            restore_active_vector_words(wave32_words.active_data[entry_block].current, state);
+        if (facts.wave32_words.tracks_active_data && dispatch != UINT32_MAX &&
+            entry_block < facts.wave32_words.reachable.size() &&
+            facts.wave32_words.reachable[entry_block])
+            restore_active_vector_words(facts.wave32_words.active_data[entry_block].current, state);
         state.mubuf_pcrel_tables = initial.mubuf_pcrel_tables;
         state.smem_pcrel_tables = initial.smem_pcrel_tables;
         state.mtbuf_pcrel_tables = initial.mtbuf_pcrel_tables;
@@ -2272,7 +1479,7 @@ bool emit_cfg_state_machine(
                     break;
                 }
                 if (recognize.portable_mask_reduction_candidate(in) &&
-                    proven_wave64_mask_reduction_pcs.contains(in.pc)) {
+                    facts.wave64.mask_reduction_pcs.contains(in.pc)) {
                     block_mask_reduction = &in;
                     break;
                 }
@@ -2325,7 +1532,7 @@ bool emit_cfg_state_machine(
                 }
                 const int exec_saved_mask_source = recognize.exec_saved_mask_compare_source(in);
                 if (exec_saved_mask_source >= 0 &&
-                    proven_exec_saved_mask_compare_pcs.contains(in.pc) &&
+                    facts.wave64.exec_saved_compare_pcs.contains(in.pc) &&
                     state.sreg_bool.contains(exec_saved_mask_source)) {
                     if (getenv("PROSPER_DBG"))
                         std::fprintf(stderr,
@@ -2337,7 +1544,7 @@ bool emit_cfg_state_machine(
                 }
                 const auto saved_pair_sources = recognize.saved_mask_pair_compare_sources(in);
                 if (saved_pair_sources[0] >= 0 &&
-                    proven_saved_mask_pair_compare_pcs.contains(in.pc) &&
+                    facts.saved_mask_pair_compare_pcs.contains(in.pc) &&
                     state.sreg_bool.contains(saved_pair_sources[0]) &&
                     state.sreg_bool.contains(saved_pair_sources[1])) {
                     if (getenv("PROSPER_DBG"))
@@ -2366,7 +1573,7 @@ bool emit_cfg_state_machine(
                     if (!exp_fn(state, in)) return dispatcher::reject_cfg(b, in.pc, "export");
                     continue;
                 }
-                if (proven_wave64_mask_reduction_pcs.contains(in.pc)) {
+                if (facts.wave64.mask_reduction_pcs.contains(in.pc)) {
                     const int source = recognize.wave64_mask_reduction_source(in);
                     const bool mask_available = source == 126
                         ? state.exec != 0
@@ -2407,8 +1614,8 @@ bool emit_cfg_state_machine(
                         state, in,
                         allows_compute_scalar_vcc_bridge(b), saved_masks);
                 if (handled && ok) retain_saved_mask_words(b, state, in);
-                if (handled && ok && track_active_vectors)
-                    restore_active_vector_instruction(active_vectors_after, in, state);
+                if (handled && ok && facts.wave64.track_active_vectors)
+                    restore_active_vector_instruction(facts.wave64.active_vectors_after, in, state);
                 if (handled && ok) {
                     packet_raw_masks.expire(state, in);
                     packet_raw_masks.stage(b, state, in);
@@ -2692,10 +1899,10 @@ bool emit_cfg_state_machine(
                 // Dispatcher Bool variables preserve values after a scalar overwrite by storing
                 // false, so map membership is not a lifetime proof. Admit a saved SGPR mask only
                 // at the exact consumer where the Wave64 MUST analysis proves its pair root live.
-                const auto proof = proven_wave64_mbcnt_mask_root_for_pc.find(mbcnt->pc);
+                const auto proof = facts.wave64.mbcnt_mask_root_for_pc.find(mbcnt->pc);
                 mask = portable_mask_common_mbcnt_source(
                     b, state, *mbcnt,
-                    proof == proven_wave64_mbcnt_mask_root_for_pc.end() ? -1 : proof->second);
+                    proof == facts.wave64.mbcnt_mask_root_for_pc.end() ? -1 : proof->second);
                 if (!mask) return dispatcher::reject_cfg(b, mbcnt->pc, "mbcnt-unproven-saved-mask");
             } else {
                 mask = mbcnt_source_bit(
@@ -3305,18 +2512,18 @@ bool emit_cfg_state_machine(
                 case 0x04:
                     if (!state.scc ||
                         ((b.is_compute || b.is_fragment) && b.wave_size == 32 &&
-                         !wave32_words.scalar_scc_branches.contains(terminator->pc)) ||
+                         !facts.wave32_words.scalar_scc_branches.contains(terminator->pc)) ||
                         ((b.is_compute || b.is_fragment) && b.wave_size == 64 &&
-                         !proven_wave64_scalar_scc_branch_pcs.contains(terminator->pc)))
+                         !facts.wave64.scalar_scc_branch_pcs.contains(terminator->pc)))
                         return dispatcher::reject_cfg(b, terminator->pc, "poisoned-scc");
                     condition = b.logical_not(state.scc);
                     break;   // s_cbranch_scc0
                 case 0x05:
                     if (!state.scc ||
                         ((b.is_compute || b.is_fragment) && b.wave_size == 32 &&
-                         !wave32_words.scalar_scc_branches.contains(terminator->pc)) ||
+                         !facts.wave32_words.scalar_scc_branches.contains(terminator->pc)) ||
                         ((b.is_compute || b.is_fragment) && b.wave_size == 64 &&
-                         !proven_wave64_scalar_scc_branch_pcs.contains(terminator->pc)))
+                         !facts.wave64.scalar_scc_branch_pcs.contains(terminator->pc)))
                         return dispatcher::reject_cfg(b, terminator->pc, "poisoned-scc");
                     condition = state.scc;
                     break;
@@ -4267,10 +3474,10 @@ bool emit_cfg_state_machine(
         std::move(terminal_invalidated_vgpr_lane_slots);
     if (shape.barrier_half_phase) {
         const auto terminal = blocks.block_for_pc.find(shape.end_pc);
-        if (terminal != blocks.block_for_pc.end() && wave64_b64_reachable[terminal->second])
-            barrier_halves->finish_phase(ins, terminal_mask_half_slots,
-                                         wave64_spilled_halves_in[terminal->second],
-                                         wave64_slot_domain_in[terminal->second]);
+        if (terminal != blocks.block_for_pc.end() && facts.wave64.reachable[terminal->second])
+            barrier_halves->finish_phase(ins, facts.terminal_mask_half_slots,
+                                         facts.wave64.in[terminal->second].halves,
+                                         facts.wave64.in[terminal->second].slot_domains);
     }
     // sreg_srt and lds_addtid are path-sensitive SSA provenance without dispatcher function
     // variables. Not reconstructing them across a phase is intentional and fail-closed: a later
@@ -4278,8 +3485,8 @@ bool emit_cfg_state_machine(
     if (shape.proven_wave32_masks) {
         const auto end_block = blocks.block_for_pc.find(shape.end_pc);
         if (end_block != blocks.block_for_pc.end() &&
-            (!b32_mask_reachable[end_block->second] ||
-             !b32_mask_in[end_block->second].contains(106))) {
+            (!facts.wave32_words.reachable[end_block->second] ||
+             !facts.wave32_words.masks[end_block->second].contains(106))) {
             initial.vcc = 0;
             initial.sreg_bool.erase(106);
             initial.sreg_bool_narrowed.erase(106);
