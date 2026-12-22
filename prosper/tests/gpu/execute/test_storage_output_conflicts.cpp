@@ -4,6 +4,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/texture/tile.hpp"
+#include "shared/compute/sampled_dcc_fast_clear.hpp"
 #include "shared/live/live_compute.hpp"
 #if defined(__linux__)
 #include "host/memory/guest_write_watch.hpp"

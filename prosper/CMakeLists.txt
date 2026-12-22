@@ -6937,6 +6937,12 @@ endif()
         INCLUDES tests frontends src
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
+      # A sampled image whose DCC plane says "cleared" reads as its clear value, not its base bytes.
+      prosper_add_gtest(test_cleared_sampled_images
+        SOURCES tests/shared/live/test_cleared_sampled_images.cpp
+        INCLUDES tests frontends src
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
       # A depth/stencil copy in compute (GTA V) reads the renderer's planes, and a compressed source
       # nobody holds pixels for is refused.
       prosper_add_gtest(test_live_compute_depth_stencil_copy
