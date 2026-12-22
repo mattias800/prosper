@@ -20,10 +20,12 @@ enum class Word { Constant, FragmentCoordinate };
 // if (any(convert(word) != 5)) colour = red
 std::vector<uint32_t>
 make_module(Conversion conversion, Word source,
-            FloatTransportProfile profile = FloatTransportProfile::ExplicitNonFinite32) {
+            FloatTransportProfile profile = FloatTransportProfile::ExplicitNonFinite32,
+            uint32_t unused_ids = 0) {
     SpirvCompute b;
     b.float_transport.profile = profile;
     b.begin_fragment();
+    for (uint32_t i = 0; i < unused_ids; ++i) (void)b.id();
     const uint32_t word =
         source == Word::Constant ? b.uconst(0x40800000U) : b.fragcoord_component(0);
     const uint32_t value = conversion == Conversion::Signed ? b.cvt_f2i(word) : b.cvt_f2u(word);
@@ -85,6 +87,17 @@ std::vector<Instruction> conversion_slice(const std::vector<uint32_t>& words) {
 TEST(FragmentGuardedConversion, AConvertedUniformWordIsUniform) {
     EXPECT_TRUE(admitted(make_module(Conversion::Signed, Word::Constant)));
     EXPECT_TRUE(admitted(make_module(Conversion::Unsigned, Word::Constant)));
+}
+
+// The width in OpTypeInt and the mode in OpExecutionMode sit where other instructions hold their result id.
+TEST(FragmentGuardedConversion, TheAnswerDoesNotDependOnIdNumbers) {
+    for (const uint32_t base : {0U, 4400U})
+        for (uint32_t offset = 0; offset < 64; ++offset)
+            for (const auto conversion : {Conversion::Signed, Conversion::Unsigned})
+                EXPECT_TRUE(admitted(make_module(conversion, Word::Constant,
+                                                 FloatTransportProfile::ExplicitNonFinite32,
+                                                 base + offset)))
+                    << "ids shifted by " << base + offset;
 }
 
 TEST(FragmentGuardedConversion, AConvertedVaryingWordIsNot) {

@@ -769,7 +769,9 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
     }
     std::unordered_map<uint32_t, size_t> definitions;
     for (const auto& in : instructions)
-        if (in.count >= 3 && !no_result(in.op)) definitions.emplace(source[in.at + 2], in.at);
+        // Outside functions only a constant: word 2 of a type or execution mode is not a result id.
+        if (in.count >= 3 && !no_result(in.op) && (in.in_function || in.op == 43))
+            definitions.emplace(source[in.at + 2], in.at);
     const GuardedConversionInput conversions{source,      definitions,   validated_transport,
                                              int32_types, float32_types, glsl_sets};
     for (bool changed = true; changed;) {
