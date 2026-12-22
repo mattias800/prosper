@@ -3,15 +3,35 @@
 
 namespace prosper::test::fragment_loop_votes {
 enum class Shape {
-    Counter, Nested, CrossCarried, CrossUndefined, BoolToggle, VaryingBoolUpdate,
-    BufferBound, VaryingTrip, UndefinedInit, VaryingInit, VoteInit,
-    UnsupportedUpdate, UniformDiamond, VaryingDiamond, UniformSwitch, VaryingSwitch,
-    InductionAddress, MaskedInductionAddress, SecondUnsafeVote, SecondUnsafeLoop, CounterWithDeadVote,
+    Counter,
+    Nested,
+    CrossCarried,
+    CrossUndefined,
+    BoolToggle,
+    VaryingBoolUpdate,
+    BufferBound,
+    VaryingTrip,
+    UndefinedInit,
+    VaryingInit,
+    VoteInit,
+    UnsupportedUpdate,
+    UniformDiamond,
+    VaryingDiamond,
+    UniformSwitch,
+    VaryingSwitch,
+    InductionAddress,
+    MaskedInductionAddress,
+    SecondUnsafeVote,
+    SecondUnsafeLoop,
+    CounterWithDeadVote,
     CounterWithDeadMaskedLoad,
-    ConstantWithVaryingControl, DeadWithVaryingControl,
+    ConstantWithVaryingControl,
+    DeadWithVaryingControl,
     // A varying vote carried only by two loop-header Phis that read each other. Nothing else reads
     // them in the first arm; a branch or an output reads one of them in the others.
-    DeadVotePhiCycle, VotePhiBranch, VotePhiOutput,
+    DeadVotePhiCycle,
+    VotePhiBranch,
+    VotePhiOutput,
 };
 
 // Independent synthetic SSA. The same loop carries an initialized integer counter and a
@@ -97,7 +117,8 @@ inline std::vector<uint32_t> make_module(Shape shape, uint32_t bound = 2, bool p
     op(249, {60}); op(248, {60});
     op(245, {3, 61, initial, preheader, 71, 70});
     if (vote_phi) {
-        op(245, {2, 131, 130, preheader, 132, 70}); op(245, {2, 132, 14, preheader, 131, 70});
+        op(245, {2, 131, 130, preheader, 132, 70});
+        op(245, {2, 132, 14, preheader, 131, 70});
     }
     const bool changing_bool = shape == Shape::BoolToggle || shape == Shape::VaryingBoolUpdate;
     op(245, {2, 62, nested ? 92u : 14u, preheader, changing_bool ? 125u : 62u, 70});
@@ -167,11 +188,17 @@ inline std::vector<uint32_t> make_module(Shape shape, uint32_t bound = 2, bool p
         op(80, {6, 83, 82, 12, 12, 13}); op(62, {23, 83});
     }
     if (shape == Shape::VotePhiBranch) {
-        op(247, {134, 0}); op(250, {131, 133, 134});
-        op(248, {133}); op(62, {23, 17}); op(249, {134}); op(248, {134});
+        op(247, {134, 0});
+        op(250, {131, 133, 134});
+        op(248, {133});
+        op(62, {23, 17});
+        op(249, {134});
+        op(248, {134});
     }
     if (shape == Shape::VotePhiOutput) {
-        op(169, {4, 82, 131, 13, 12}); op(80, {6, 83, 82, 12, 12, 13}); op(62, {23, 83});
+        op(169, {4, 82, 131, 13, 12});
+        op(80, {6, 83, 82, 12, 12, 13});
+        op(62, {23, 83});
     }
     if (shape == Shape::CounterWithDeadVote) {
         op(335, {2, 81, 11, 53}); op(169, {3, 82, 81, 9, 8});

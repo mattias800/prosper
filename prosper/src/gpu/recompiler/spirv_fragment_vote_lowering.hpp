@@ -23,8 +23,8 @@ struct FragmentVoteLowering {
 // Input must be a valid guest-generated SPIR-V module, not an unrestricted Vulkan peephole or
 // a replacement for spirv-val. Each Any needs an independent certificate: a predicate defined
 // uniformly across the intended logical guest wave (including helpers), a finite known-pure SSA
-// user graph with no control/effect consumer (a Phi is a pure user), or the neutral selection described below. This is
-// NOT a claim that a
+// user graph with no control/effect consumer (a Phi is a pure user), or the neutral selection
+// described below. This is NOT a claim that a
 // per-draw value is uniform across an arbitrary host Vulkan subgroup: fragment subgroups may mix
 // commands. The guest's complete-wave scalar EXEC/VCC test is the semantic target; its Any emission
 // is an implementation of that target, not unrestricted source-SPIR-V optimization authority.

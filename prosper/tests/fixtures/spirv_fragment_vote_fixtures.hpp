@@ -120,8 +120,10 @@ enum class TransportedCompare { Exact, UndecoratedWord, BothDynamic, RawBits };
 // Any(relation(float(word), float(constant))) over the same immutable word buffer. The module has
 // SignedZeroInfNanPreserve and exact (FPFastMathMode None) Int32->Float32 transports, but no
 // DenormPreserve: the device may flush a subnormal word. The vote selects value 0 or 1.
-inline std::vector<uint32_t> transported_compare(uint32_t relation, uint32_t constant,
-        TransportedCompare shape = TransportedCompare::Exact, bool constant_first = false) {
+inline std::vector<uint32_t>
+transported_compare(uint32_t relation, uint32_t constant,
+                    TransportedCompare shape = TransportedCompare::Exact,
+                    bool constant_first = false) {
     auto words = storage_predicate();
     words[3] = 105;
     std::vector<uint32_t> extra;
@@ -131,8 +133,10 @@ inline std::vector<uint32_t> transported_compare(uint32_t relation, uint32_t con
     op(124, {4, 102, 91});
     op(124, {4, 103, shape == TransportedCompare::BothDynamic ? 91u : 101u});
     if (shape == TransportedCompare::RawBits) {
-        op(124, {3, 104, 102}); op(171, {2, 93, 104, 101});
-    } else op(relation, {2, 93, constant_first ? 103u : 102u, constant_first ? 102u : 103u});
+        op(124, {3, 104, 102});
+        op(171, {2, 93, 104, 101});
+    } else
+        op(relation, {2, 93, constant_first ? 103u : 102u, constant_first ? 102u : 103u});
     const auto compare = find(words, 171);
     words.erase(words.begin() + compare, words.begin() + compare + 5);
     insert(words, compare, extra);
@@ -226,7 +230,8 @@ inline std::vector<Fixture> fixtures() {
                        transported_compare(relation, 0x3f800000u), true, true, 1, 0});
     for (const uint32_t constant : {0x00800000u, 0x80800000u, 0x7f7fffffu, 0xff7fffffu})
         out.push_back({"finite_normal_constant_" + std::to_string(constant),
-                       transported_compare(184, constant, TransportedCompare::Exact, true), true, true, 1, 0});
+                       transported_compare(184, constant, TransportedCompare::Exact, true), true,
+                       true, 1, 0});
     // Zero, subnormal: a flushed subnormal word can compare differently. Inf/NaN: not claimed.
     for (const uint32_t constant : {0u, 0x80000000u, 1u, 0x007fffffu, 0x7f800000u, 0x7fc00000u})
         out.push_back({"not_a_finite_normal_constant_" + std::to_string(constant),
@@ -234,12 +239,14 @@ inline std::vector<Fixture> fixtures() {
     out.push_back({"normal_constant_needs_immutable_words", transported_compare(183, 0x3f800000u),
                    false, false, 0, 0});
     out.push_back({"normal_constant_needs_exact_word_transport",
-                   transported_compare(183, 0x3f800000u, TransportedCompare::UndecoratedWord),
-                   true, false, 0, 0});
+                   transported_compare(183, 0x3f800000u, TransportedCompare::UndecoratedWord), true,
+                   false, 0, 0});
     out.push_back({"two_dynamic_words_have_no_normal_bound",
-                   transported_compare(183, 0x3f800000u, TransportedCompare::BothDynamic), true, false, 0, 0});
+                   transported_compare(183, 0x3f800000u, TransportedCompare::BothDynamic), true,
+                   false, 0, 0});
     out.push_back({"transported_word_is_not_a_raw_bit_fact",
-                   transported_compare(183, 0x3f800000u, TransportedCompare::RawBits), true, false, 0, 0});
+                   transported_compare(183, 0x3f800000u, TransportedCompare::RawBits), true, false,
+                   0, 0});
     auto float_bits = storage_predicate(true, true);
     size_t compare = 5;
     while ((float_bits[compare] & 0xffffu) != 186 || float_bits[compare + 2] != 93)
@@ -323,7 +330,11 @@ inline std::vector<Fixture> fixtures() {
         }
     }
     namespace loops = fragment_loop_votes;
-    const struct { const char* name; loops::Shape shape; bool admitted; } loop_cases[] = {
+    const struct {
+        const char* name;
+        loops::Shape shape;
+        bool admitted;
+    } loop_cases[] = {
         {"initialized_counter_self_bool", loops::Shape::Counter, true},
         {"coupled_nested_counter_reset", loops::Shape::Nested, true},
         {"cross_carried_initialized_phis", loops::Shape::CrossCarried, true},
@@ -341,11 +352,13 @@ inline std::vector<Fixture> fixtures() {
         {"uniform_switch_different_phi_values", loops::Shape::UniformSwitch, true},
         {"varying_switch_different_phi_values", loops::Shape::VaryingSwitch, false},
         {"uniform_induction_is_not_address_authority", loops::Shape::InductionAddress, false},
-        {"bounded_masked_induction_does_not_expand_load_authority", loops::Shape::MaskedInductionAddress, false},
+        {"bounded_masked_induction_does_not_expand_load_authority",
+         loops::Shape::MaskedInductionAddress, false},
         {"safe_counter_then_unsafe_vote_rollback", loops::Shape::SecondUnsafeVote, false},
         {"safe_loop_then_varying_loop_rollback", loops::Shape::SecondUnsafeLoop, false},
         {"uniform_loop_combines_with_genuinely_dead_vote", loops::Shape::CounterWithDeadVote, true},
-        {"committed_trace_facts_do_not_recertify_dead_masked_load", loops::Shape::CounterWithDeadMaskedLoad, true},
+        {"committed_trace_facts_do_not_recertify_dead_masked_load",
+         loops::Shape::CounterWithDeadMaskedLoad, true},
         {"old_constant_vote_with_varying_control", loops::Shape::ConstantWithVaryingControl, true},
         {"old_dead_vote_with_varying_control", loops::Shape::DeadWithVaryingControl, true},
         {"vote_carried_only_by_an_unread_phi_cycle", loops::Shape::DeadVotePhiCycle, true},
@@ -357,8 +370,10 @@ inline std::vector<Fixture> fixtures() {
         out.push_back({item.name, loops::make_module(item.shape), true, item.admitted,
                        item.admitted && !dead ? 1u : 0u,
                        dead || item.shape == loops::Shape::CounterWithDeadVote ||
-                           item.shape == loops::Shape::DeadVotePhiCycle ||
-                           item.shape == loops::Shape::CounterWithDeadMaskedLoad ? 1u : 0u});
+                               item.shape == loops::Shape::DeadVotePhiCycle ||
+                               item.shape == loops::Shape::CounterWithDeadMaskedLoad
+                           ? 1u
+                           : 0u});
     }
     for (uint32_t bound = 0; bound < 4; ++bound)
         out.push_back({"initialized_loop_bound_" + std::to_string(bound),

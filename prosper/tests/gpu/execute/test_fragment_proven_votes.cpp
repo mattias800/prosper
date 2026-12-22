@@ -105,33 +105,51 @@ void verify_normal_constant_compare(bool deterministic, bool explicit_transport)
         std::puts("[skip] normal-constant compare: shaderFloatControls2 transport is unavailable");
         return;
     }
-    struct Case { uint32_t relation, word; bool result; };
+    constexpr size_t kBytes = size_t{f::width} * f::height * 4;
+    struct Case {
+        uint32_t relation, word;
+        bool result;
+    };
     const Case cases[] = {
-        {183, 0x3f800000u, false}, {183, 0x40000000u, true}, {183, 0u, true},   // FUnordNotEqual
-        {183, 1u, true}, {183, 0x807fffffu, true},                              // subnormal words
-        {183, 0x7f800000u, true}, {183, 0x7fc00001u, true},                     // Inf, NaN
-        {184, 1u, true}, {184, 0x7fc00001u, false}, {186, 1u, false}, {186, 0x7f800000u, true},
+        {183, 0x3f800000u, false}, {183, 0x40000000u, true},  {183, 0u, true},   // FUnordNotEqual
+        {183, 1u, true},           {183, 0x807fffffu, true},   // subnormal words
+        {183, 0x7f800000u, true},  {183, 0x7fc00001u, true},   // Inf, NaN
+        {184, 1u, true},           {184, 0x7fc00001u, false}, {186, 1u, false},
+        {186, 0x7f800000u, true},
     };
     for (const auto& item : cases) {
         prosper::test::BackendDraw d;
-        d.vs = f::edge_vertex(2, 2); d.vcount = 3;
+        d.vs = f::edge_vertex(2, 2);
+        d.vcount = 3;
         d.fs_shared = std::make_shared<const std::vector<uint32_t>>(
             inputs::transported_compare(item.relation, 0x3f800000u));
         d.fragment_wave_policy = FragmentWavePolicy::ProvenVotes;
         for (uint32_t set = 0; set < 2; ++set) {
-            prosper::test::FrameResource cb; cb.binding = 2; cb.set = set; d.R.push_back(cb);
-            prosper::test::FrameResource vb; vb.binding = 3; vb.set = set; d.R.push_back(vb);
+            prosper::test::FrameResource cb;
+            cb.binding = 2;
+            cb.set = set;
+            d.R.push_back(cb);
+            prosper::test::FrameResource vb;
+            vb.binding = 3;
+            vb.set = set;
+            d.R.push_back(vb);
         }
-        prosper::test::FrameResource values; values.binding = 0; values.dwords = {0x3f000000u, 0x3f800000u};
+        prosper::test::FrameResource values;
+        values.binding = 0;
+        values.dwords = {0x3f000000u, 0x3f800000u};
         d.R.push_back(values);
-        prosper::test::FrameResource predicate; predicate.binding = 5; predicate.dwords = {item.word};
+        prosper::test::FrameResource predicate;
+        predicate.binding = 5;
+        predicate.dwords = {item.word};
         d.R.push_back(predicate);
         const auto pixels = prosper::test::render_draws_rgba({d}, f::width, f::height);
-        check(pixels.size() == f::width * f::height * 4, "normal-constant compare renders a target");
-        if (pixels.size() != f::width * f::height * 4) continue;
-        const int red = pixels[(2 * f::width + 2) * 4];
+        check(pixels.size() == kBytes, "normal-constant compare renders a target");
+        if (pixels.size() != kBytes) continue;
+        const int red = pixels[(size_t{2} * f::width + 2) * 4];
         std::printf("relation=%u word=%08x red=%d\n", item.relation, item.word, red);
-        check(!deterministic ? red == 0 : item.result ? red == 255 : red >= 127 && red <= 128,
+        check(!deterministic ? red == 0
+              : item.result  ? red == 255
+                             : red >= 127 && red <= 128,
               "relation against 1.0 gives the guest's answer, and only with buffer-read authority");
     }
 }
@@ -157,8 +175,9 @@ void verify_loop_votes(uint32_t x, uint32_t y, bool poison) {
         verify_clear(render(vertex, source, identity, FragmentWavePolicy::Strict));
         check(*source == captured, "loop lowering and pipeline reuse preserve shared captured bytes");
     }
-    for (const auto shape : {loops::Shape::Nested, loops::Shape::CrossCarried, loops::Shape::BoolToggle,
-                             loops::Shape::CounterWithDeadVote, loops::Shape::DeadVotePhiCycle}) {
+    for (const auto shape :
+         {loops::Shape::Nested, loops::Shape::CrossCarried, loops::Shape::BoolToggle,
+          loops::Shape::CounterWithDeadVote, loops::Shape::DeadVotePhiCycle}) {
         const auto source = std::make_shared<const std::vector<uint32_t>>(loops::make_module(shape, 2, poison));
         verify_derivatives(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes), x, y,
                            shape == loops::Shape::CrossCarried ? 10 : shape == loops::Shape::BoolToggle ? 9 : 2);
@@ -170,9 +189,9 @@ void verify_loop_votes(uint32_t x, uint32_t y, bool poison) {
             loops::make_module(loops::Shape::BoolToggle, bound, poison));
         verify_derivatives(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes), x, y, 4 * bound);
     }
-    for (const auto shape : {loops::Shape::VaryingTrip, loops::Shape::VaryingInit, loops::Shape::VaryingBoolUpdate,
-                             loops::Shape::SecondUnsafeLoop, loops::Shape::VotePhiBranch,
-                             loops::Shape::VotePhiOutput}) {
+    for (const auto shape : {loops::Shape::VaryingTrip, loops::Shape::VaryingInit,
+                             loops::Shape::VaryingBoolUpdate, loops::Shape::SecondUnsafeLoop,
+                             loops::Shape::VotePhiBranch, loops::Shape::VotePhiOutput}) {
         const auto source = std::make_shared<const std::vector<uint32_t>>(loops::make_module(shape));
         verify_clear(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes),
                      "helper-dependent recurrence refuses rather than executing a narrower vote");
