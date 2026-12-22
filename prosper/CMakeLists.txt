@@ -3830,6 +3830,8 @@ if(TARGET prosper_core)
           ir_vector_subword_to_float_e64_execution
           ir_lower_vop1_float_source
           ir_float_source_modifier
+          ir_ds_addtid_execution
+          ir_image_linear_index_execution
           ir_lower_vop3_float_integer
           ir_vector_float_integer_e64_execution
           ir_vector_cvt_flr_e64_execution

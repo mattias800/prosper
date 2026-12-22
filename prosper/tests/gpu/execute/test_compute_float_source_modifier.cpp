@@ -18,10 +18,7 @@ std::vector<uint32_t> dispatch(uint32_t opcode, bool absolute, bool negate, cons
         prosper::gpu::recompile_compute(p.code.data(), p.code.size(), &p.table, p.config);
     EXPECT_FALSE(module.empty());
     if (module.empty()) return {};
-    std::vector<uint32_t> buffer;
-    for (const auto* a : {&in.s0, &in.s1, &in.old_d})
-        buffer.insert(buffer.end(), a->begin(), a->end());
-    for (bool active : in.active) buffer.push_back(active ? 1 : 0);
+    const auto buffer = lane_buffer(in);
     std::vector<uint32_t> out;
     const auto done = prosper::test::run_compute(module, std::vector<float>(lanes), lanes, lanes,
                                                  {}, buffer, &out);
