@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 #include "gpu/capture/gpu_capture.hpp"
 #include "fixtures/render_runner.h"
+#include "fixtures/compute_row_copy.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "shared/live/live_target_format.hpp"
 
@@ -428,4 +429,43 @@ TEST(LiveTargetFormat, UnsetGuestFormatAdmitsAWiderView) {
     // The extent rule is unchanged for an unset guest format.
     EXPECT_FALSE(live_rtt_serves_sampled_view(1216, 684, 960, 540, 1, false, VK_FORMAT_R8G8B8A8_UNORM,
                                               VK_FORMAT_UNDEFINED, 0u, 16u));
+}
+
+// #4713: a compute write into an integer target leaves the renderer holding the whole result in the
+// target's own format. Otherwise the ordinary guest-write invalidation drops the entry, and the next
+// pass that loads the target clears it instead.
+TEST(LiveTargetFormat, AnIntegerTargetKeepsItsFormatAndPixelsAcrossAComputeWrite) {
+    using namespace prosper::test::row_copy;
+    set_test_env("PROSPER_GPU_REPLAY_RTT_SEEDS", "1");
+    prosper::frontend::register_live_renderer(std::string(), false);
+    struct Case {
+        GpuCaptureColorFormat held;
+        DataFormat view;
+        uint32_t components, bytes;
+    };
+    for (const Case& c : {Case{GpuCaptureColorFormat::Rg32Uint, DataFormat::Uint32, 2, 8},
+                          Case{GpuCaptureColorFormat::Rgba16Uint, DataFormat::Uint32, 2, 8},
+                          Case{GpuCaptureColorFormat::Rgba8Uint, DataFormat::Unorm8, 4, 4},
+                          Case{GpuCaptureColorFormat::R32Uint, DataFormat::Uint32, 1, 4}}) {
+        const size_t bytes = size_t{kWidth} * kHeight * c.bytes, line = bytes / kHeight;
+        std::vector<uint8_t> source = pattern(bytes, 5), target(bytes, 0);
+        GpuCaptureRttSeed seed;
+        seed.guest_addr = reinterpret_cast<uint64_t>(target.data());
+        seed.width = kWidth;
+        seed.height = kHeight;
+        seed.format = c.held;
+        seed.rgba = pattern(bytes, 91);
+        std::string error;
+        ASSERT_TRUE(restore_gpu_replay_rtt_seeds({seed}, error)) << error;
+        ASSERT_TRUE(copy_row_zero(image(4, c.view, c.components, source),
+                                  image(5, c.view, c.components, target)));
+        std::vector<uint8_t> expected = seed.rgba;
+        std::copy_n(source.begin(), line, expected.begin());
+        GpuCaptureRttSeed after;
+        ASSERT_TRUE(read_gpu_capture_rtt_seed(seed.guest_addr, after, error))
+            << "the renderer lost the target: " << static_cast<int>(c.held);
+        EXPECT_EQ(after.format, c.held);
+        EXPECT_EQ(after.rgba, expected) << static_cast<int>(c.held);
+        EXPECT_EQ(target, expected) << static_cast<int>(c.held);
+    }
 }

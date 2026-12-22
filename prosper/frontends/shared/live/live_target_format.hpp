@@ -35,6 +35,11 @@ constexpr bool live_target_component_order_bgra(VkFormat guest_format, VkFormat 
            host_format == VK_FORMAT_R8G8B8A8_UNORM;
 }
 
+// The integer form of the same swap. Compute and captures refuse such a target; a DMA copy undoes it.
+constexpr bool guest_format_is_bgra_integer(VkFormat guest_format) {
+    return guest_format == VK_FORMAT_B8G8R8A8_UINT || guest_format == VK_FORMAT_B8G8R8A8_SINT;
+}
+
 // A T# DST_SEL is expressed in the guest's component order; translate it into the canonical host
 // image's (SQ_SEL X <-> Z). Constants, G and A are unchanged. The graphics sampled path applies the
 // same composition (render_runner.h, backend_sampled_component_swizzle).
@@ -206,8 +211,7 @@ constexpr bool live_target_pixel_format_from_vk(VkFormat vk_format,
 // bytes are not the guest's, and only the UNORM form of that swap is undone for compute (#4291).
 constexpr bool live_target_readable_format(VkFormat guest_format, VkFormat host_format,
                                            prosper::gpu::LiveTargetPixelFormat& format) {
-    if (guest_format == VK_FORMAT_B8G8R8A8_UINT || guest_format == VK_FORMAT_B8G8R8A8_SINT)
-        return false;
+    if (guest_format_is_bgra_integer(guest_format)) return false;
     return live_target_pixel_format_from_vk(host_format, format);
 }
 
@@ -302,17 +306,8 @@ constexpr bool renderer_mip_target_requires_submit_retention(VkFormat format) {
     return format == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
 }
 
-
-// #3204: does a renderer-owned target's storage format match what this compute binding declares?
-//
-// Extracted from `execute_item`, where it was a 22-line `||` chain -- the exact shape this file
-// exists to eliminate. An `||` chain over an enum answers "no" for a member nobody taught it about,
-// so adding a LiveTargetPixelFormat would silently make every binding of that format incompatible
-// and fall back to a snapshot path, with no build error and no test failure. As a `switch` with no
-// `default:`, adding a member is a compile error here, which is this header's whole contract.
-//
-// Behaviour is otherwise identical to the chain it replaces, including R32Uint accepting a Float32
-// declaration (a guest that stores float bits through a uint view).
+// #3204: may a storage view with this declaration take the renderer-owned target's texels? The view
+// is the target's own, or the target is an integer one and the view covers the same bytes.
 inline bool live_target_format_matches_declaration(prosper::gpu::LiveTargetPixelFormat target,
                                                    prosper::gpu::DataFormat declared,
                                                    uint32_t num_components) {

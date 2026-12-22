@@ -299,6 +299,11 @@ bool sampled_rtt_snapshot_byte_compatible(
     prosper::gpu::LiveTargetPixelFormat target_format) {
     using prosper::gpu::DataFormat;
     using prosper::gpu::LiveTargetPixelFormat;
+    // A packed 10-bit texel is one word, which a four-byte integer target holds as it is.
+    if (format == DataFormat::Unorm2_10_10_10 && components == 4) {
+        const auto* row = prosper::gpu::color_target_format(target_format);
+        return row && prosper::gpu::color_target_is_integer(*row) && row->bytes == 4;
+    }
     if ((format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
          format == DataFormat::Uint32 || format == DataFormat::Float32) &&
         components != 3 &&
@@ -6512,7 +6517,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 if (r->format == DataFormat::Unorm2_10_10_10 && r->num_components == 4) {
                     prosper::frontend::publish_unorm10_as_rgba8(
                         r->gpu_addr, r->width, r->height, layout_source, linear_bytes);
-                } else if (const auto target_format = storage_target_format(*r)) {
+                } else if (const auto target_format = bi.held_integer_target
+                                                          ? bi.held_integer_target
+                                                          : storage_target_format(*r)) {
                     // This snapshot is distinct from architectural guest writeback. This
                     // opt-in per-record diagnostic is intrusive: it times allocation plus copy
                     // and writes one line per snapshot. Bound its observation window externally.
@@ -8872,9 +8879,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 if (renderer_owned && bi.storage) {
                     const uint32_t nc = r->num_components ? r->num_components : 1;  // used by the trace below
-                    // #3204: the format-compatibility table now lives in live_target_format.hpp as an
-                    // exhaustive switch, so adding a LiveTargetPixelFormat is a build error there instead
-                    // of silently reporting every binding of that format incompatible.
+                    // #3204: the compatibility rule lives in live_target_format.hpp, over the one table
+                    // of handed-over formats.
                     const bool compatible = prosper::frontend::live_target_format_matches_declaration(
                         live_target.format, r->format, r->num_components);
                     if (!compatible) {
@@ -8890,6 +8896,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          prosper::frontend::live_target_pixel_format_name(
                                              live_target.format),
                                          (unsigned)r->format, nc);
+                    } else if (prosper::gpu::color_target_is_integer(
+                                   *prosper::gpu::color_target_format(live_target.format))) {
+                        bi.held_integer_target = live_target.format;
                     }
                 }
                 bi.unorm_rtt_value_reuse = renderer_owned && !bi.storage &&
@@ -10257,8 +10266,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // guard and the `!bpp` decline above are what actually keep an unclassified
                     // layout out of the two-layout conversions below - where "not UNORM8" means
                     // "read eight bytes per texel" and a four-byte snapshot is read out of bounds.
-                    if (!bi.unorm_rtt_value_reuse && !r11g11b10 && !unorm2_10_10_10 &&
-                        !source_unorm8 && !source_float16 && !exact_narrow_layout) {
+                    if (!bi.unorm_rtt_value_reuse && !r11g11b10 && !source_unorm8 &&
+                        !source_float16 && !exact_narrow_layout) {
                         skip_image(r, "renderer-owned RTT layout has no sampled conversion"); break;
                     }
                     if (bi.unorm_rtt_value_reuse) {
@@ -10279,7 +10288,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          r->width, r->height,
                                          prosper::frontend::live_target_pixel_format_name(
                                              live_target.format));
-                    } else if (unorm2_10_10_10) {
+                    } else if (unorm2_10_10_10 && !source_integer) {
                         // The renderer currently retains this guest target as normalized RGBA8 or
                         // RGBA16F.  Re-quantize those numeric values into the exact sampled Vulkan
                         // layout.  Guest-backed surfaces take the lossless memcpy path below.
@@ -11866,6 +11875,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     ? std::optional<LiveTargetPixelFormat>(LiveTargetPixelFormat::Rgba8Unorm)
                     : storage_target_format(*r);
             if (!format) { decline(ExactResultDecline::FormatUnmapped); continue; }
+            // An integer target takes its result back through the CPU publication, in its own format.
+            if (bi.held_integer_target) {
+                decline(ExactResultDecline::FormatNoSeedPath);
+                continue;
+            }
             // A GPU-authoritative result must remain readable by the next partial writer.
             // Only these exact formats currently have a renderer-image storage seed path.
             if (*format != LiveTargetPixelFormat::Rgba8Unorm &&

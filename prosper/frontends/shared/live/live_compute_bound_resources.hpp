@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <vulkan/vulkan.h>
@@ -103,6 +104,10 @@ struct BoundImage {
     size_t dcc_metadata_bytes = 0;
     const uint8_t* sampled_metadata = nullptr; // input dependency, never a reset obligation
     size_t sampled_metadata_bytes = 0;
+    // The integer format the renderer holds this storage image's target in, when the image was seeded
+    // from it (#4713). The result goes back in that format, not in the one the view suggests: the
+    // next pass loads the target only if the format is still its own.
+    std::optional<prosper::gpu::LiveTargetPixelFormat> held_integer_target;
     // Borrowed renderer-owned image bound in place (#1095). `image` is then owned by the live
     // renderer: it must not be destroyed here, its layout must be restored, and the pin taken at
     // import time must be released.

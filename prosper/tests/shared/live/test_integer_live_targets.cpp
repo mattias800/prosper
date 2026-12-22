@@ -1,85 +1,31 @@
 // #4713: compute reads an integer render target as the renderer holds it. Before, every integer
 // format but R32_UINT had no snapshot, and the dispatch was skipped.
 #include "fixtures/backend_color_formats.h"
+#include "fixtures/compute_row_copy.hpp"
 #include "gpu/capture/color_target_formats.hpp"
-#include "gpu/recompiler/rdna2_to_spirv.hpp"
-#include "shared/live/live_compute.hpp"
 #include "shared/live/live_target_format.hpp"
 #include <gtest/gtest.h>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 
 namespace {
 using namespace prosper::gpu;
 namespace fe = prosper::frontend;
-constexpr uint32_t kWidth = 256, kHeight = 2;
-
-// Copies row 0 of the texture at s[0:7] to the storage image at s[8:15].
-constexpr uint32_t kCopyRowZero[] = {0x7e080300u, 0x7e0a0280u, 0xf0000f08u, 0x00000004u,
-                                     0xbf8c3f70u, 0xf0200f08u, 0x00020004u, 0xbf810000u};
+using namespace prosper::test::row_copy;
 
 struct Hooks {
     Hooks() = default;
     Hooks(const Hooks&) = delete;
     Hooks& operator=(const Hooks&) = delete;
     ~Hooks() {
+        set_live_target_image_destination_borrower({}, {});
         set_live_target_reader({});
         set_live_target_query({});
     }
 };
-
-std::vector<uint8_t> pattern(size_t bytes, uint32_t seed) {
-    std::vector<uint8_t> out(bytes);
-    for (size_t i = 0; i < bytes; ++i) out[i] = static_cast<uint8_t>(i * 37 + i / 256 + seed);
-    return out;
-}
-
-ShaderResource image(uint32_t binding, DataFormat format, uint32_t components,
-                     std::vector<uint8_t>& guest) {
-    ShaderResource r{};
-    r.cls = binding == 4 ? ResourceClass::Texture : ResourceClass::StorageImage;
-    r.binding = binding;
-    r.sgpr_base = binding == 4 ? 0 : 8;
-    r.img_dim = 1;
-    r.width = kWidth;
-    r.height = kHeight;
-    r.depth = 1;
-    r.format = format;
-    r.num_components = components;
-    r.gpu_addr = reinterpret_cast<uint64_t>(guest.data());
-    r.size = static_cast<uint32_t>(guest.size());
-    for (uint32_t c = 0; c < 4; ++c) r.swizzle[c] = 4 + c;
-    return r;
-}
-
-bool copy_row_zero(const ShaderResource& from, const ShaderResource& to) {
-    std::vector<uint32_t> indices(kWidth), dummy(4);
-    for (uint32_t i = 0; i < kWidth; ++i) indices[i] = i;
-    ShaderResourceTable table;
-    for (uint32_t binding = 0; binding < 4; ++binding) {
-        ShaderResource buffer{};
-        buffer.cls = ResourceClass::ConstantBuffer;
-        buffer.binding = binding;
-        buffer.gpu_addr = reinterpret_cast<uint64_t>(binding ? dummy.data() : indices.data());
-        buffer.size = binding ? 16 : kWidth * sizeof(uint32_t);
-        table.resources.push_back(buffer);
-    }
-    table.resources.push_back(from);
-    table.resources.push_back(to);
-    ComputeItem item;
-    item.spirv = recompile_valu(kCopyRowZero, std::size(kCopyRowZero), 1, 0, &table);
-    if (item.spirv.empty()) return false;
-    item.resources = std::make_shared<ShaderResourceTable>(table);
-    item.launch.threads_x = kWidth;
-    item.launch.local_x = 64;
-    item.launch.groups_x = kWidth / 64;
-    item.launch.local_y = item.launch.local_z = 1;
-    item.launch.groups_y = item.launch.groups_z = 1;
-    item.code_addr = 0x4713;
-    return fe::execute_live_compute_items({item});
-}
 
 // The renderer owns `guest` and holds `pixels` there in `format`.
 void own(const std::vector<uint8_t>& guest, LiveTargetPixelFormat format,
@@ -190,5 +136,75 @@ TEST(IntegerLiveTargets, APartialWriteKeepsTheRenderersOtherTexels) {
         EXPECT_TRUE(std::equal(source.begin(), source.begin() + line, target.begin()));
         EXPECT_TRUE(std::equal(held.begin() + line, held.end(), target.begin() + line))
             << "the row the shader did not write comes from the renderer, not from guest memory";
+    }
+}
+
+TEST(IntegerLiveTargets, AnIntegerTargetIsNeverMirroredIntoAnImageOfTheViewsFormat) {
+    const Hooks hooks;
+    // The same RGBA8 UNORM storage view over a UNORM target and over an integer one.
+    for (const LiveTargetPixelFormat format :
+         {LiveTargetPixelFormat::Rgba8Unorm, LiveTargetPixelFormat::Rgba8Uint}) {
+        const size_t bytes = size_t{kWidth} * kHeight * 4;
+        std::vector<uint8_t> source = pattern(bytes, 5), target(bytes, 0);
+        own(target, format, pattern(bytes, 91));
+        uint32_t asked = 0;
+        set_live_target_image_destination_borrower(
+            [&asked](uint64_t, const LiveTargetImageDestinationRequest&, LiveTargetImageImport&) {
+                ++asked;
+                return false;
+            },
+            {});
+        ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Unorm8, 4, source),
+                                  image(5, DataFormat::Unorm8, 4, target)));
+        EXPECT_EQ(asked, format == LiveTargetPixelFormat::Rgba8Unorm ? 1u : 0u);
+    }
+}
+
+TEST(IntegerLiveTargets, APackedTenBitViewReadsAWordAndNothingElse) {
+    const Hooks hooks;
+    const size_t texels = size_t{kWidth} * kHeight;
+    const auto sampled = [&](LiveTargetPixelFormat format, const std::vector<uint8_t>& held,
+                             std::vector<float>& output) {
+        std::vector<uint8_t> stale(texels * 4, 0), bytes(texels * 16, 0);
+        own(stale, format, held);
+        const bool ran = copy_row_zero(image(4, DataFormat::Unorm2_10_10_10, 4, stale),
+                                       image(5, DataFormat::Float32, 4, bytes));
+        output.resize(texels * 4);
+        std::memcpy(output.data(), bytes.data(), bytes.size());
+        return ran;
+    };
+    std::vector<uint8_t> words(texels * 4);
+    for (uint32_t i = 0; i < texels; ++i) {
+        const uint32_t word = (i * 4) | ((1023 - i) << 10) | (512u << 20) | (3u << 30);
+        std::memcpy(words.data() + i * size_t{4}, &word, 4);
+    }
+    EXPECT_TRUE(fe::sampled_rtt_snapshot_byte_compatible(DataFormat::Unorm2_10_10_10, 4,
+                                                         LiveTargetPixelFormat::Rgba8Sint));
+    EXPECT_FALSE(fe::sampled_rtt_snapshot_byte_compatible(DataFormat::Unorm2_10_10_10, 4,
+                                                          LiveTargetPixelFormat::Rgba16Uint));
+    std::vector<float> output;
+    ASSERT_TRUE(sampled(LiveTargetPixelFormat::Rg16Uint, words, output));
+    EXPECT_NEAR(output[200 * 4], 800.0f / 1023.0f, 1e-5f);
+    EXPECT_NEAR(output[200 * 4 + 1], 823.0f / 1023.0f, 1e-5f);
+    EXPECT_EQ(output[200 * 4 + 3], 1.0f);
+    // Fewer or more bytes per texel hold no such word. The narrow one used to be read past its end.
+    EXPECT_FALSE(sampled(LiveTargetPixelFormat::R8Uint, pattern(texels, 1), output));
+    EXPECT_FALSE(sampled(LiveTargetPixelFormat::Rg32Uint, pattern(texels * 8, 1), output));
+    EXPECT_FALSE(sampled(LiveTargetPixelFormat::R16Float, pattern(texels * 2, 1), output));
+}
+
+TEST(IntegerLiveTargets, OnlyFourChannelTexelsArePackedAsR11G11B10) {
+    for (const ColorTargetFormat& row : kColorTargetFormats) {
+        LiveTargetSnapshot snapshot;
+        snapshot.width = 4;
+        snapshot.height = 1;
+        snapshot.format = row.live;
+        snapshot.pixels = std::make_shared<const std::vector<uint8_t>>(size_t{4} * row.bytes);
+        std::vector<uint8_t> packed(16);
+        const bool converts = row.live == LiveTargetPixelFormat::Rgba8Unorm ||
+                              row.live == LiveTargetPixelFormat::Rgba16Float ||
+                              row.live == LiveTargetPixelFormat::R11G11B10Float;
+        EXPECT_EQ(fe::pack_live_target_r11g11b10(snapshot, packed.data(), packed.size()), converts)
+            << row.name;
     }
 }

@@ -200,10 +200,11 @@ void announce_unreadable_target_format(uint64_t addr, const RttSurf& surface, Vk
                  static_cast<int>(host), static_cast<int>(surface.guest_format));
 }
 
-bool capture_color_format(VkFormat format, prosper::gpu::GpuCaptureColorFormat& captured) {
+// The same rule as the live reader, so a replay never runs a dispatch the live run skipped.
+bool capture_color_format(const RttSurf& surface, prosper::gpu::GpuCaptureColorFormat& captured) {
     prosper::gpu::LiveTargetPixelFormat live{};
-    if (!prosper::frontend::live_target_pixel_format_from_vk(
-            prosper::test::backend_color_format(format), live))
+    if (!prosper::frontend::live_target_readable_format(
+            surface.guest_format, prosper::test::backend_color_format(surface.format), live))
         return false;
     captured = prosper::gpu::color_target_format(live)->captured;
     return true;
@@ -859,7 +860,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 auto it = g_rtt.find(addr); if (it == g_rtt.end()) return false;
                 if (it->second.volume_depth) return false;
                 prosper::gpu::GpuCaptureColorFormat captured_format;
-                if (!capture_color_format(it->second.format, captured_format)) return false;
+                if (!capture_color_format(it->second, captured_format)) return false;
                 std::string error;
                 if (!materialize_current_rtt(addr, it->second, error)) return false;
                 seed.guest_addr = addr; seed.width = it->second.w; seed.height = it->second.h;
@@ -876,7 +877,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 for (auto& [addr, surface] : g_rtt) {
                     if (surface.volume_depth) continue;
                     prosper::gpu::GpuCaptureColorFormat captured_format;
-                    if (!capture_color_format(surface.format, captured_format)) continue;
+                    if (!capture_color_format(surface, captured_format)) continue;
                     std::string readback_error;
                     if (!materialize_current_rtt(addr, surface, readback_error)) {
                         if (!readback_error.empty()) {
@@ -1478,8 +1479,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                     return prosper::gpu::LiveTargetByteReadResult::InvalidRange;
                 // A DMA copy reads GUEST memory: a CB_COLOR ALT target holds BGRA there, while the
                 // renderer keeps it as canonical RGBA8 (#4291). Hand over the guest's order (#4686 N1).
-                if (bpp == 4u && prosper::frontend::live_target_component_order_bgra(
-                                     surface.guest_format, format))
+                if (bpp == 4u &&
+                    (prosper::frontend::live_target_component_order_bgra(surface.guest_format,
+                                                                         format) ||
+                     prosper::frontend::guest_format_is_bgra_integer(surface.guest_format)))
                     prosper::frontend::copy_canonical_rgba8_range_as_bgra(surface.rgba->data(),
                                                                           offset, bytes, output);
                 else

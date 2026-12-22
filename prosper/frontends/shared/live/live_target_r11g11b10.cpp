@@ -26,10 +26,9 @@ bool pack_live_target_r11g11b10(const prosper::gpu::LiveTargetSnapshot& snapshot
         std::memcpy(packed, snapshot.pixels->data(), packed_size);
         return true;
     }
-    if (layout == prosper::frontend::LiveTargetSourceLayout::Unorm8x1 ||
-        layout == prosper::frontend::LiveTargetSourceLayout::Unorm8x2 ||
-        layout == prosper::frontend::LiveTargetSourceLayout::Integer ||
-        layout == prosper::frontend::LiveTargetSourceLayout::Float32x1)
+    // Only the two four-channel layouts convert; any other texel is narrower or not a colour.
+    if (layout != prosper::frontend::LiveTargetSourceLayout::Unorm8x4 &&
+        layout != prosper::frontend::LiveTargetSourceLayout::Float16x4)
         return false;
     for (size_t t = 0; t < static_cast<size_t>(texels); ++t) {
         float rgb[3]{};
