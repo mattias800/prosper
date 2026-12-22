@@ -8,7 +8,9 @@
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
 #include <gtest/gtest.h>
@@ -16,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -199,6 +202,85 @@ TEST(FragmentDispatcherActiveWords, ABlockNoBranchReachesDoesNotRefuseTheProgram
 TEST(FragmentDispatcherActiveWords, TheSameBlockBehindAConditionalBranchStillRefuses) {
     // s_cbranch_scc1 +2 on a genuine SCC: either arm may run, so the block is judged.
     refused_at(compile(cat({{kGenuineScc}, with_skipped_block(0xbf850002u)})), 3);
+}
+
+// The graphics dispatcher runs straight through a droppable s_cbranch_execz, so one can sit inside a
+// block and name the same target as the block's fall-through. That edge is taken with live lanes.
+Words nested_ifs(uint32_t inner_branch, uint32_t define_v5) {
+    return cat(
+        {{0x7e040280u, 0x7e0c0280u, 0x7e0e0280u,   // v2 = v6 = v7 = 0
+          define_v5, kWqm, 0x7d840d06u, kSaveExec, 0xbf880004u,   // vcc = v6 == v6; execz -> pc 12
+          0x7d840d06u, 0xbeaa246au, inner_branch,   // the same, saved in s[42:43]
+          0x7e0e0280u,   // v7 = 0
+          0x7c080a80u, 0x02040a80u,   // pc 12: vcc = 0 > v5; v2 = vcc ? v5 : 0
+          kRestore},
+         tail()});
+}
+
+TEST(FragmentDispatcherActiveWords, ASkipInsideABlockDoesNotMakeItsFallThroughEmpty) {
+    constexpr uint32_t kInnerExecz = 0xbf880001u;   // -> pc 12, where the fall-through also goes
+    refused_at(compile(nested_ifs(kInnerExecz, kMissingCoordinate)), 12);
+    refused_at(compile(nested_ifs(kNop, kMissingCoordinate)), 12);
+    accepted(nested_ifs(kInnerExecz, 0x7e0a02f2u));   // v5 = 1.0
+}
+
+// then: v1 = 1.0; else: `else_arm`; EXEC is restored at the loop header that reads v1.
+Words if_else(uint32_t else_arm) {
+    return cat({{0x7e040280u, 0x7e0c0280u, 0x7e0e0280u,
+                 0x7e02023cu,   // v1 = s60 (never written)
+                 kWqm, 0x7d840d06u, kSaveExec,
+                 0x7e0202f2u,   // v1 = 1.0
+                 0x8afe7e28u, 0xbf880001u, else_arm,   // exec = s[40:41] & ~exec; execz -> pc 11
+                 kRestore, 0x7c080280u, 0x02040280u,   // pc 12: vcc = 0 > v1
+                 kGenuineScc, 0xbf84fffbu},   // s_cbranch_scc0 -> pc 11
+                tail()});
+}
+
+TEST(FragmentDispatcherActiveWords, AnElseArmThatNeverWroteTheWordIsNotCompletedByTheThenArm) {
+    refused_at(compile(if_else(0x7e0e0280u)), 12);   // v7 = 0
+    accepted(if_else(0x7e0202f2u));   // v1 = 1.0
+}
+
+// DS_WRITE_ADDTID v5, DS_READ_ADDTID v1: in a fragment, a spill slot holding whatever v5 was.
+Words spilled(uint32_t define_v5, Words before_write = {}, Words before_read = {}) {
+    return cat({{0x7e040280u, 0x7e0c0280u, define_v5, 0xbefc0380u, kWqm},   // v2 = v6 = 0; m0 = 0
+                std::move(before_write),
+                {0xdac00000u, 0x00000500u},
+                std::move(before_read),
+                {0xdac40000u, 0x01000000u, 0x7d840d06u, 0xbeaa246au,
+                 0xbf880002u,   // vcc = v6 == v6, saved in s[42:43]
+                 0x7c080280u, 0x02040280u, 0xbefe042au},   // vcc = 0 > v1
+                tail()});
+}
+
+TEST(FragmentDispatcherActiveWords, AReloadedSpillIsNoMoreGenuineThanTheSpilledWord) {
+    refused_at(compile(spilled(kMissingCoordinate)), 12);
+    // Spilled under a narrowed EXEC and reloaded after its restore: the other lanes read a slot
+    // they never wrote, although v5 itself is genuine everywhere.
+    refused_at(compile(spilled(0x7e0a02f2u, {0x7d840d06u, kSaveExec}, {kRestore})), 15);
+}
+
+TEST(FragmentDispatcherActiveWords, OnlyComputeReadsAddtidFromLds) {
+    std::vector<Rdna2Inst> read;
+    constexpr uint32_t words[] = {0xdac40000u, 0x01000000u};
+    ASSERT_EQ(rdna2_walk(words, 2, read), 2u);
+    ActiveVectorWords facts;
+    facts.enabled = true;
+    EXPECT_TRUE(active_vector_sources_defined(facts, read.front(), {}, {}, {124}, {}, true));
+    facts.addtid_is_spill_slot = true;
+    EXPECT_FALSE(active_vector_sources_defined(facts, read.front(), {}, {}, {124}, {}, true));
+}
+
+TEST(FragmentDispatcherActiveWords, AWordReplacedBeforeTheDispatcherIsNotLaunchData) {
+    SpirvCompute builder;
+    auto program = std::make_shared<PlaceholderOriginProgram>();
+    program->loaded_scalars = {16, 17, 18};
+    builder.placeholder_origin_program = program;
+    RegState initial;
+    initial.sreg_written = {17};
+    ActiveVectorWords facts;
+    seed_active_vector_words(builder, facts, initial, {});
+    EXPECT_EQ(facts.launch_scalars, (std::set<int>{16, 18}));
 }
 
 TEST(FragmentDispatcherActiveWords, EveryScalarWriterRetiresTheLaunchWordsItMayReplace) {

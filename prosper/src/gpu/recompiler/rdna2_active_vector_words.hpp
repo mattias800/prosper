@@ -38,6 +38,9 @@ struct ActiveVectorWords {
     // the ordinary scalar map, so these must not join the MUST scalar words, whose reload would
     // turn the storage's zero placeholder into data.
     std::set<int> launch_scalars;
+    // Outside compute, DS_READ_ADDTID_B32 reloads a tracked spill slot rather than LDS, so its
+    // result is only as genuine as the word spilled there, which this model does not follow.
+    bool addtid_is_spill_slot = false;
     ComplementaryExecData complement;
     SavedExecDataEquality saved_exec;
     ExecSpillEquality exec_spill;

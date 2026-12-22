@@ -96,6 +96,9 @@ void seed_active_vector_words(const SpirvCompute& b, ActiveVectorWords& facts,
     facts.current_is_entry = facts.current_within_entry = true;
     if (b.placeholder_origin_program)
         facts.launch_scalars = b.placeholder_origin_program->loaded_scalars;
+    // The dispatcher may start after a structured prefix that already replaced some of them.
+    for (const int reg : initial.sreg_written) facts.launch_scalars.erase(reg);
+    facts.addtid_is_spill_slot = !b.is_compute;
     for (const auto& [reg, value] : initial.vreg)
         if (value && !relayed_vectors.contains(reg)) {
             facts.current.insert(reg);
@@ -175,8 +178,8 @@ bool active_vector_sources_defined(const ActiveVectorWords& state, const Rdna2In
     // M0 + offset + its own lane id. M0 must be a MUST scalar word that no relay fabricated
     // (#5183); a missing or relayed M0 addresses nothing genuine.
     if (in.fmt == Rdna2Format::DS && in.opcode == 0xb1)
-        return vector_read_completes_active_word(in) && scalar_words.contains(124) &&
-               !relayed_words.contains(124);
+        return !state.addtid_is_spill_slot && vector_read_completes_active_word(in) &&
+               scalar_words.contains(124) && !relayed_words.contains(124);
     if (in.fmt == Rdna2Format::DS)
         return vector_read_completes_active_word(in) && in.src[0].kind == OperandKind::VGPR &&
                in.src[0].value >= 0 && in.src[0].value < 256 && vector(in.src[0].value);
