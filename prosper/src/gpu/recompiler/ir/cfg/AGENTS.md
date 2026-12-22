@@ -29,7 +29,7 @@ existing owners. A consumer switches over after its own shadow check agrees. The
 | `state_placement.hpp/.cpp` | step 6: the phi sets of every if merge and loop header, the guard the emitter takes them through, and the census that observes it |
 | `exec_values.hpp/.cpp` | step 7a: a static identity for every EXEC value and the subset/complement relations between them |
 | `exec_value_census.hpp/.cpp` | step 7a: the shadow census, which answers every `exec_within` call and complement read again from `exec_values` |
-| `exec_relation_consumer.hpp/.cpp` | step 7b part 1: scoped id-to-value mapping and equality-guarded answers, with id-based fallback |
+| `exec_relation_consumer.hpp/.cpp` | step 7b: scoped id-to-value mapping, guarded answers and recovery of equal guest values after id replacement |
 
 Tests: `tests/gpu/recompiler/ir/test_ir_cfg_*.cpp`, one per source file.
 
@@ -331,7 +331,24 @@ invalidate that id for the program. Unmapped or foreign-builder observations gra
 
 `exec_within` and both complement reads take a static answer only when it equals the id-based
 answer. A complement must name the same two SPIR-V endpoints, not just report a relation present.
-Every disagreement retains the existing answer, so this stage cannot extend loop induction beyond
+In part 1 every disagreement retains the existing answer, so that stage cannot extend loop induction beyond
 admitted loops or strengthen the MED-confidence WQM-as-copy model. Chain relations retain their
 existing behavior. `ExecRelationCapture` observes equal/differing/unmapped answers; its withhold
 and corrupt modes exercise the fallback through real recompiles without an environment switch.
+
+
+## Identity refinements (step 7b, part 2)
+
+A new `within` answer requires two unambiguous ids naming the **same** static value through
+copy/reload aliases. `equal_identity` never follows `subset_of`: proper-subset chains and loop
+induction retain their id-based answers. The classification follows the original alias chain
+before canonicalization: a dispatcher reload, then a saved move, otherwise id churn at a join.
+Programs containing WQM keep equality-only consumption because its copy model is MED confidence.
+Complement endpoints keep their equality guard.
+
+A foreign builder, an instruction outside the modeled graph, or reused builder ids cannot supply
+a new identity. A dispatcher whose blocks differ from GuestCfg disables refinements for itself
+and its caller: a target inside a literal is an edge GuestCfg lacks. The guarded answers still
+preserve the existing output. Tests cover every category with hard missing lanes, exact read-site
+refusal when its identity is withheld, and Wave32/Wave64 execution preserving inactive outputs.
+The additional chain, unadmitted-loop, WQM, builder and dispatcher controls remain conservative.

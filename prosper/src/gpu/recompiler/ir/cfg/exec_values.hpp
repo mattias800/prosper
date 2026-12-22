@@ -10,7 +10,8 @@
 // those identities. The rules, and where they reach further than the emitter, are in AGENTS.md.
 //
 // Plain data: building it allocates no SPIR-V id. The shadow census (exec_value_census.hpp)
-// compares it with SPIR-V-id relations; exec_relation_consumer consumes equal answers only.
+// compares it with SPIR-V-id relations; exec_relation_consumer consumes guarded answers and
+// recovers equality of guest values across replaced ids.
 #pragma once
 
 #include "gpu/recompiler/ir/cfg/guest_cfg.hpp"

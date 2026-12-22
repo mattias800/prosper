@@ -1,5 +1,6 @@
 // dispatch_blocks.cpp -- see dispatch_blocks.hpp and AGENTS.md.
 #include "gpu/recompiler/ir/cfg/dispatch_blocks.hpp"
+#include "gpu/recompiler/ir/cfg/exec_relation_consumer.hpp"
 
 #include "gpu/recompiler/ir/cfg/exec_value_census.hpp"
 
@@ -75,6 +76,8 @@ bool adopt_guest_cfg_blocks(std::span<const Rdna2Inst> ins, const SplitPolicy& p
     record.cfg_blocks = from_cfg.starts.size();
     record.difference = dispatch_blocks_difference(own, from_cfg);
     record.adopted = record.difference.empty();
+    if (auto* consumer = ExecRelationScope::active(); consumer && !record.adopted)
+        consumer->withhold_identities();
     if (record.adopted) {
         starts = std::move(from_cfg.starts);
         successors = std::move(from_cfg.successors);
