@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_loop_exec_widening.hpp"
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_wave_scalar_route.hpp"
+#include "gpu/recompiler/structured/loop_phis.hpp"
 #include "gpu/recompiler/structured/regions.hpp"
 
 #include <algorithm>
@@ -78,70 +79,19 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
     b.emit_branch(hdr);
     b.emit_label(hdr);
-    struct PhiRec {
-        int reg;
-        int dom;
-        uint32_t phi;
-        size_t patch;
-    };   // dom: 0=vreg,1=sreg,2=scc,3=vcc,4=exec,5=mask
-    std::vector<PhiRec> phis;
-    // #3133: a loop-carried entry-M0 token has no value to seed a header phi with, and `sget`
-    // would supply the `uconst(0)` the token exists to withhold. Unlike an if merge, "untracked
-    // after the join" is not expressible here -- the phi is built before the body is emitted,
-    // and its back-edge operand is patched from whatever the body left, so both operands would
-    // have to be fabricated. Reject the region instead, which is exactly what happened to every
-    // shader containing this instruction before #3133.
-    if (const int m0_dst = entry_m0_save_in_range(ins, L.header_pc, L.backedge_pc); m0_dst >= 0) {
-        log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                 "entry-M0 save inside a loop body (s%d)", m0_dst);
-        return false;
-    }
-    for (int r : cs)
-        if (entry_m0_live(rs, r)) {
-            log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                     "entry-M0 token is loop-carried (s%d)", r);
-            return false;
-        }
-    for (int r : cv) {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_u32, walk.vget(r), preheader, p);
-        rs.vreg[r] = ph;
-        phis.push_back({r, 0, ph, p});
-    }
+    if (refuse_loop_entry_m0(walk, L.header_pc, L.backedge_pc, cs)) return false;
+    LoopPhis phis(walk, preheader);
+    phis.open_vgprs(cv);
     LoopBlanketCheck blanket_check(rs, cs, L.header_pc, retry_gate(b, ins, L, exec_proof));
-    for (int r : cs) {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_u32, walk.sget(r), preheader, p);
-        rs.sreg[r] = ph;
-        phis.push_back({r, 1, ph, p});
-    }
+    phis.open_sgprs(cs);
     LaneSlotLoopCarry lane_slots(rs,
                                  placement);   // V_WRITELANE spill slots, as in the counted loop
     mark_loop_carried(rs, cs, ins, L.header_pc, L.backedge_pc, blanket_check);
-    // A poisoned SCC live-in uses bfalse; loop headers reproduce SCC before any read.
-    {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_bool, rs.scc ? rs.scc : b.bfalse(), preheader, p);
-        rs.scc = ph;
-        phis.push_back({0, 2, ph, p});
-    }
-    if (rs.vcc) {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_bool, rs.vcc, preheader, p);
-        rs.vcc = ph;
-        phis.push_back({0, 3, ph, p});
-    }
-    open_narrowing_loop_exec_phi(b, rs, preheader, phis, exec_proof);
-    std::vector<int> mask_keys;   // saved masks live at entry: loop-carried bools
-    mask_keys.reserve(rs.sreg_bool.size());
-    for (auto& kv : rs.sreg_bool) mask_keys.push_back(kv.first);
-    std::sort(mask_keys.begin(), mask_keys.end());   // deterministic emission order
-    for (int k : mask_keys) {
-        size_t p;
-        uint32_t ph = b.emit_phi2(b.t_bool, rs.sreg_bool[k], preheader, p);
-        rs.sreg_bool[k] = ph;
-        phis.push_back({k, 5, ph, p});
-    }
+    // Loop headers reproduce SCC before any read.
+    phis.open_scc();
+    phis.open_vcc();
+    open_narrowing_loop_exec_phi(b, rs, preheader, phis.records(), exec_proof);
+    const std::vector<int> mask_keys = phis.open_masks();
     lane_slots.open(b, rs, ins, L.header_pc, L.backedge_pc, preheader);
     invalidate_loop_descriptor_provenance(rs, scalar_may_writes);
     // See the sibling loop above: the zero-trip path carries these aliases, not the body's.
@@ -223,18 +173,8 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     else
         b.emit_branch(cont);
     b.emit_label(cont);
-    for (auto& pr : phis) {
-        uint32_t nv = pr.dom == 0   ? walk.vget(pr.reg)
-                      : pr.dom == 1 ? walk.sget(pr.reg)
-                      : pr.dom == 2 ? rs.scc
-                      : pr.dom == 3 ? rs.vcc
-                      : pr.dom == 4 ? rs.exec
-                                    : (rs.sreg_bool.count(pr.reg) ? rs.sreg_bool[pr.reg] : pr.phi);
-        if (!nv && pr.dom == 3) nv = vcc_carry.backedge_value(b, ins, L);
-        if (!nv && pr.dom == 3) return false;
-        if (!nv && pr.dom == 2) nv = b.bfalse();
-        b.patch_phi(pr.patch, nv, cont);
-    }
+    if (!phis.patch_backedge(cont, [&] { return vcc_carry.backedge_value(b, ins, L); }))
+        return false;
     if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs)) return false;
     b.emit_branch(hdr);
     b.emit_label(merge);
@@ -242,38 +182,38 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     const RegState body_exit = rs;
     const LoopCheckMarks body_marks = loop_check_marks(body_exit);
     merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
-    for (auto& pr : phis) {
-        if (pr.dom == 3) {
+    for (const LoopPhi& pr : phis.records()) {
+        if (pr.dom == kPhiVcc) {
             if (!vcc_carry.merge_exit(b, rs, vcc_chk, body_exit.vcc, L, chk_end, body_end))
                 return false;
             continue;
         }
-        uint32_t chk_value = pr.dom == 0   ? (condv.count(pr.reg) ? condv_val[pr.reg] : pr.phi)
-                             : pr.dom == 1 ? (conds.count(pr.reg) ? conds_val[pr.reg] : pr.phi)
-                             : pr.dom == 2 ? (scc_chk ? scc_chk : b.bfalse())
-                             : pr.dom == 4
-                                 ? exec_chk
+        uint32_t chk_value =
+            pr.dom == kPhiVgpr   ? (condv.count(pr.reg) ? condv_val[pr.reg] : pr.phi)
+            : pr.dom == kPhiSgpr ? (conds.count(pr.reg) ? conds_val[pr.reg] : pr.phi)
+            : pr.dom == kPhiScc  ? (scc_chk ? scc_chk : b.bfalse())
+            : pr.dom == kPhiExec ? exec_chk
                                  : (bool_chk.count(pr.reg) ? bool_chk.at(pr.reg) : pr.phi);
         uint32_t body_value =
-            pr.dom == 0
+            pr.dom == kPhiVgpr
                 ? (body_exit.vreg.contains(pr.reg) ? body_exit.vreg.at(pr.reg) : b.uconst(0))
-            : pr.dom == 1 ? sreg_seed(b, body_exit, pr.reg)
-            : pr.dom == 2 ? (body_exit.scc ? body_exit.scc : b.bfalse())
-            : pr.dom == 4
+            : pr.dom == kPhiSgpr ? sreg_seed(b, body_exit, pr.reg)
+            : pr.dom == kPhiScc  ? (body_exit.scc ? body_exit.scc : b.bfalse())
+            : pr.dom == kPhiExec
                 ? body_exit.exec
                 : (body_exit.sreg_bool.count(pr.reg) ? body_exit.sreg_bool.at(pr.reg) : pr.phi);
         const uint32_t merged =
             (L.direct_exec_breaks || L.direct_wave_breaks) && chk_value != body_value
-                ? b.emit_phi_2way(pr.dom <= 1 ? b.t_u32 : b.t_bool, chk_value, chk_end, body_value,
-                                  body_end)
+                ? b.emit_phi_2way(pr.dom <= kPhiSgpr ? b.t_u32 : b.t_bool, chk_value, chk_end,
+                                  body_value, body_end)
                 : chk_value;
-        if (pr.dom == 0)
+        if (pr.dom == kPhiVgpr)
             rs.vreg[pr.reg] = merged;
-        else if (pr.dom == 1) {
+        else if (pr.dom == kPhiSgpr) {
             mark_loop_exit(rs, pr.reg, conds.count(pr.reg) != 0, check_marks,
                            L.direct_exec_breaks || L.direct_wave_breaks ? &body_marks : nullptr);
             rs.sreg[pr.reg] = merged;
-        } else if (pr.dom == 2) {
+        } else if (pr.dom == kPhiScc) {
             rs.scc = merged;
             if (b.wave_size == 32 || rs.track_scc_definition) {
                 rs.scc_merge_placeholder = check_marks.scc;
@@ -289,12 +229,13 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
                                                    body_marks.scc_blanket.end());
                 }
             }
-        } else if (pr.dom == 4)
+        } else if (pr.dom == kPhiExec)
             rs.exec = merged;
         else
             rs.sreg_bool[pr.reg] = merged;
     }
-    LoopVccCarry::exit_without_phi(rs, phis, vcc_chk, L.direct_exec_breaks || L.direct_wave_breaks);
+    LoopVccCarry::exit_without_phi(rs, phis.records(), vcc_chk,
+                                   L.direct_exec_breaks || L.direct_wave_breaks);
     if (!lane_slots.finish_exit(b, rs, L.direct_exec_breaks || L.direct_wave_breaks, chk_end,
                                 body_end))
         return false;
