@@ -28,7 +28,10 @@ bool Vop1CaseRoutes::lower() {
     uint32_t old_d = vreg_old(b, rs, in.dst.value);
     uint32_t dpp_active = 0;
     if (auto routed = ir::lower_vop1_dpp_source(b, rs, in, ok, a, dpp_active)) return *routed;
-    ir::lower_vop1_float_source(b, in, a);
+    if (!ir::lower_vop1_float_source(b, in, a)) {
+        ok = false;
+        return true;
+    }
     ir::select_vop1_conversion_source(b, in, a);
     ir::select_vop1_integer_source(b, in, a);
     if (auto routed = early_routes(a)) return *routed;

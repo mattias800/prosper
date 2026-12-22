@@ -164,6 +164,40 @@ TEST(IrVectorCubeAxisExecution, HandWorkedFacesTiesAndSignedMajorAxes) {
             }
         }
 }
+TEST(IrVectorCubeAxisExecution, NegatedCoordinateZerosHaveASignBit) {
+    // AMD 70648, V_CUBESC_F32 and V_CUBETC_F32: "D.f = -S0.f" and so on, a floating-point negation,
+    // so -(+0) is -0 (#5281). Two rows per negated coordinate: a zero and a one.
+    struct X {
+        uint32_t op, x, y, z, want;
+    };
+    const X cases[] = {
+        {0x145, 0, 0x3f800000, 0xc0000000, 0x80000000},   // Z major, z < 0: -x
+        {0x145, 0x3f800000, 0x3f800000, 0xc0000000, 0xbf800000},   //
+        {0x145, 0x40000000, 0x3f800000, 0, 0x80000000},   // X major, x >= 0: -z
+        {0x145, 0x40000000, 0x3f800000, 0x3f800000, 0xbf800000},   //
+        {0x146, 0x3f800000, 0, 0x40000000, 0x80000000},   // Z major: -y
+        {0x146, 0x3f800000, 0x3f800000, 0x40000000, 0xbf800000},   //
+        {0x146, 0x3f800000, 0xc0000000, 0, 0x80000000},   // Y major, y < 0: -z
+        {0x146, 0x3f800000, 0xc0000000, 0x3f800000, 0xbf800000},   //
+        {0x146, 0x40000000, 0, 0x3f800000, 0x80000000},   // X major: -y
+        {0x146, 0x40000000, 0x3f800000, 0x3f800000, 0xbf800000},   //
+        {0x145, 0x80000000, 0x3f800000, 0xc0000000, 0},   // -(-0) is +0
+        {0x145, 0, 0x40000000, 0x3f800000, 0},   // Y major: x, not negated
+    };
+    for (const auto& x : cases) {
+        auto in = inputs(19);
+        std::fill(in.s0.begin(), in.s0.end(), x.x);
+        std::fill(in.s1.begin(), in.s1.end(), x.y);
+        std::fill(in.s2.begin(), in.s2.end(), x.z);
+        for (uint32_t wave : {64u, 32u}) {
+            const auto run = run_vector_op_per_lane(words(x.op), in, wave);
+            ASSERT_TRUE(run.error.empty()) << run.error;
+            for (size_t lane = 0; lane < in.lanes(); ++lane)
+                ASSERT_EQ(run.d[lane], in.active[lane] ? x.want : in.old_d[lane])
+                    << std::hex << x.op << " " << x.x << " " << x.y << " " << x.z;
+        }
+    }
+}
 TEST(IrVectorCubeAxisExecution, InlineAndLiteralFormsKeepAllThreeSources) {
     for (const auto& def : vector_cube_axis_defs())
         for (uint32_t mode = 1; mode <= 7; ++mode)

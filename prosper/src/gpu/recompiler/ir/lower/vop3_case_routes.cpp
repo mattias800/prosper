@@ -1,6 +1,7 @@
 #include "gpu/recompiler/ir/lower/vop3_case_routes.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/ir/lower/native_half_fma_lowering.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 #include "gpu/recompiler/ir/ops/vector_fma_float.hpp"
 #include "gpu/recompiler/ir/lower/vop3_sad_lowering.hpp"
 #include "gpu/recompiler/ir/lower/vop3_permute_lowering.hpp"
@@ -90,7 +91,7 @@ void Vop3CaseRoutes::cube_and_integer() {
         uint32_t zneg = b.fcmp(Op_FOrdLessThan, z, b.uconst(0));
         uint32_t yneg = b.fcmp(Op_FOrdLessThan, y, b.uconst(0));
         uint32_t xneg = b.fcmp(Op_FOrdLessThan, x, b.uconst(0));
-        auto fneg = [&](uint32_t v) { return b.fbin(Op_FSub, b.uconst(0), v); };
+        auto fneg = [&](uint32_t v) { return emit_f32_source(b, v, false, true); };
         uint32_t r2;
         switch (in.opcode) {
             case 0x145: {   // sc: z-major: z<0 ? -x : x; y-major: x; x-major: x<0 ? z : -z

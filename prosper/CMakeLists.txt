@@ -3829,6 +3829,7 @@ if(TARGET prosper_core)
           ir_lower_vop3_subword_to_float
           ir_vector_subword_to_float_e64_execution
           ir_lower_vop1_float_source
+          ir_float_source_modifier
           ir_lower_vop3_float_integer
           ir_vector_float_integer_e64_execution
           ir_vector_cvt_flr_e64_execution
@@ -4127,6 +4128,11 @@ if(TARGET prosper_core)
       PROPERTIES TIMEOUT 120)
     prosper_add_gtest(test_compute_half_fma_finite
       SOURCES tests/gpu/execute/test_compute_half_fma_finite.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      PROPERTIES TIMEOUT 120)
+    prosper_add_gtest(test_compute_float_source_modifier
+      SOURCES tests/gpu/execute/test_compute_float_source_modifier.cpp
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       PROPERTIES TIMEOUT 120)
