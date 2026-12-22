@@ -323,6 +323,11 @@ weaker cases, the stronger proof shapes with one example each, the unmapped side
 `cfg-exec-values-end` summary; `test_ir_cfg_exec_values` runs it over the committed fixtures and
 over table-backed programs that reach each recorder, and fails on any static-weaker comparison.
 
+Two extras serve `ir/analysis` only. `EmissionObserver` is told of the same program and instruction
+events. `ExecValueOptions::ancestor_relations` adds relations the emitter's marks never had (phis
+for saved masks, merges and unions within a common ancestor, `s_cselect_b64`); emission must not
+turn it on without deciding what it would then admit.
+
 
 ## Guarded EXEC consumer (step 7b, part 1)
 

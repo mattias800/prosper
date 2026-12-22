@@ -7,6 +7,8 @@
 #include "gpu/execute/skippable_instruction.hpp"
 #include "gpu/recompiler/float64_support.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
+#include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
+#include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/ir/cfg/dispatch_blocks.hpp"
 #include "gpu/recompiler/ir/cfg/exec_value_census.hpp"
 #include "gpu/recompiler/ir/cfg/region_shadow.hpp"
@@ -18,6 +20,7 @@
 #include "cfg_services_report.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -342,7 +345,11 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
                 inputs.live_reject.empty() ? "unrecorded" : "rejected",
                 printable(inputs.live_reject).c_str());
     const RefusedShaderReplay replay = replay_refused_shader_inputs(words, inputs, true);
+    // The word-fact census is about the replay: without the table a program has no launch state.
+    std::optional<prosper::gpu::ir::cfg::ExecCensusSuspend> census_pause;
+    if (prosper::gpu::ir::analysis::WordFactCensus::active()) census_pause.emplace();
     const RefusedShaderReplay fallback = replay_refused_shader_inputs(words, inputs, false);
+    census_pause.reset();
     if (replay.choices_diverged && replay.incomplete.empty())
         std::printf("inputs-assumed settings=recorded-by-name\n");
     line("inputs-replay", replay);
@@ -470,6 +477,44 @@ struct ExecValuesReport {
     }
 };
 
+// --cfg-word-facts: the step-8b shadow census (word_fact_census.hpp). Each consult of the
+// emitter's word marks is answered again from ir/analysis. Printed when main returns: one
+// `cfg-word-facts case` line per consult that is not equal, one `cfg-word-facts program` line per
+// analysed program with what the analysis cost, then the `cfg-word-facts-end` sentinel.
+struct WordFactsReport {
+    prosper::gpu::ir::analysis::WordFactCensus census;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+
+    ~WordFactsReport() {
+        using namespace prosper::gpu::ir::analysis;
+        const std::chrono::duration<double, std::micro> total =
+            std::chrono::steady_clock::now() - start;
+        for (const auto& c : census.cases())
+            if (c.compare != WordCompare::Equal)
+                std::printf("cfg-word-facts case=%s site=%s pc=%u%s word=%s old=%s new=%s "
+                            "provisional=%d reason=\"%s\"\n",
+                            word_compare_name(c.compare), word_site_name(c.site), c.pc,
+                            c.after ? " after=1" : "", word_name(c.word).c_str(),
+                            validity_name(c.old_verdict), validity_name(c.new_verdict),
+                            c.provisional ? 1 : 0, c.reason.c_str());
+        for (const auto& p : census.programs())
+            std::printf("cfg-word-facts program route=%s instructions=%u blocks=%u facts-us=%.1f\n",
+                        p.dispatcher ? "dispatcher" : "structured", p.instructions, p.blocks,
+                        p.microseconds);
+        std::printf("cfg-word-facts-end programs=%zu consulted=%zu resumed=%zu misses=%zu "
+                    "recompile-us=%.1f",
+                    census.programs().size(), census.programs_consulted(), census.resumed(),
+                    census.misses(), total.count() - census.overhead_microseconds());
+        for (size_t site = 0; site < kWordSites; ++site)
+            for (size_t compare = 0; compare < kWordCompares; ++compare)
+                std::printf(" %s-%s=%zu", word_site_name(WordSite(site)),
+                            word_compare_name(WordCompare(compare)),
+                            census.count(WordSite(site), WordCompare(compare)));
+        std::printf("\n");
+        std::fflush(stdout);
+    }
+};
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -494,6 +539,7 @@ int main(int argc, char** argv) {
     bool cfg_placement = false;
     bool cfg_dispatch_blocks = false;
     bool cfg_exec_values = false;
+    bool cfg_word_facts = false;
     bool trace_words = false;
     bool cfg_services = false;
     std::string inputs_path;
@@ -525,6 +571,8 @@ int main(int argc, char** argv) {
             cfg_dispatch_blocks = true;
         } else if (arg == "--cfg-exec-values") {
             cfg_exec_values = true;
+        } else if (arg == "--cfg-word-facts") {
+            cfg_word_facts = true;
         } else if (arg == "--trace-words") {
             trace_words = true;
         } else if (arg == "--cfg-services") {
@@ -568,6 +616,7 @@ int main(int argc, char** argv) {
                            wave_reasons || raw_wide_proof || cfg_regions)) ||
         (cfg_dispatch_blocks && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_exec_values && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
+        (cfg_word_facts && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (trace_words && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_services && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (!stage.empty() && stage != "vertex" && stage != "fragment" && stage != "compute")) {
@@ -595,6 +644,7 @@ int main(int argc, char** argv) {
                      "       add --cfg-dispatch-blocks to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-exec-values to a --stage or --inputs recompile\n");
+        std::fprintf(stderr, "       add --cfg-word-facts to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-services to a --stage or --inputs recompile\n");
         std::fprintf(
             stderr,
@@ -671,6 +721,10 @@ int main(int argc, char** argv) {
             "relations (equal, static-stronger, static-weaker, unmapped, cross-context), one\n"
             "`cfg-exec-values weaker` line per static-weaker case, the stronger proof shapes,\n"
             "and a `cfg-exec-values-end` summary (IR_CONTROL_FLOW_PLAN step 7).\n"
+            "--cfg-word-facts adds the step-8b census: each question the emitter asks about a\n"
+            "register word's validity, answered again by the analysis in ir/analysis. One\n"
+            "`case=` line per difference with its reason or origin, the analysis' cost per\n"
+            "program, and a `cfg-word-facts-end` summary.\n"
             "\n"
             "--synthetic-table (vertex/fragment only) fabricates one descriptor per use so the\n"
             "recompile runs past descriptor resolution. It is a COMPILE PROBE: a pass shows only\n"
@@ -727,6 +781,8 @@ int main(int argc, char** argv) {
     if (cfg_dispatch_blocks) dispatch_blocks_report.emplace();
     std::optional<ExecValuesReport> exec_values_report;
     if (cfg_exec_values) exec_values_report.emplace();
+    std::optional<WordFactsReport> word_facts_report;
+    if (cfg_word_facts) word_facts_report.emplace();
     if (trace_words) prosper::gpu::set_vector_word_trace(stderr);
     std::optional<prosper::tools::CfgServicesReport> services_report;
     if (cfg_services) services_report.emplace();

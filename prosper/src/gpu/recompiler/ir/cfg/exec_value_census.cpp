@@ -7,11 +7,13 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace prosper::gpu::ir::cfg {
 namespace {
 
 thread_local ExecValueCensus* g_census = nullptr;
+thread_local EmissionObserver* g_observer = nullptr;
 
 // Kept per census; the counts stay complete past it.
 constexpr size_t kMaxWeakerCases = 200;
@@ -285,6 +287,7 @@ void ExecValueCensus::compare_complement(const RegState& rs, uint32_t value) {
 void exec_census_program(const GuestCfg& cfg, std::span<const Rdna2Inst> ins, bool dispatcher) {
     if (auto* consumer = ExecRelationScope::active()) consumer->begin_program(cfg, ins, dispatcher);
     if (g_census) g_census->begin_program(cfg, ins, dispatcher);
+    if (g_observer) g_observer->program(cfg, ins, dispatcher);
 }
 
 void exec_census_within(const RegState& rs, uint32_t reader, uint32_t owner, bool spirv) {
@@ -295,12 +298,21 @@ void exec_census_complement(const RegState& rs, uint32_t value) {
     if (g_census) g_census->compare_complement(rs, value);
 }
 
-ExecCensusSuspend::ExecCensusSuspend() : suspended_(g_census) {
-    g_census = nullptr;
+EmissionObserver* set_emission_observer(EmissionObserver* observer) {
+    return std::exchange(g_observer, observer);
 }
+
+EmissionObserver* emission_observer() {
+    return g_observer;
+}
+
+ExecCensusSuspend::ExecCensusSuspend()
+    : suspended_(std::exchange(g_census, nullptr)),
+      suspended_observer_(std::exchange(g_observer, nullptr)) {}
 
 ExecCensusSuspend::~ExecCensusSuspend() {
     g_census = suspended_;
+    g_observer = suspended_observer_;
 }
 
 ExecCensusObservation::ExecCensusObservation(const SpirvCompute& b, const RegState& rs,
@@ -308,6 +320,7 @@ ExecCensusObservation::ExecCensusObservation(const SpirvCompute& b, const RegSta
     : b_(b), rs_(rs), in_(in), active_(g_census != nullptr) {
     if (auto* consumer = ExecRelationScope::active()) consumer->observe(b_, rs_, in_, false);
     if (active_) g_census->observe(b_, rs_, in_, false);
+    if (g_observer) g_observer->instruction(in_);
 }
 
 ExecCensusObservation::~ExecCensusObservation() {

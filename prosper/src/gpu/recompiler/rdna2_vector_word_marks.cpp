@@ -3,6 +3,7 @@
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/rdna2_current_word_roots.hpp"
+#include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
 #include "gpu/recompiler/ir/cfg/exec_value_census.hpp"
 #include "gpu/recompiler/ir/cfg/exec_relation_consumer.hpp"
 
@@ -390,6 +391,7 @@ void seed_vector_word_definedness(RegState& rs, const std::vector<Rdna2Inst>& in
         mark.blanket_roots.clear();
         mark.arbitrary = launch && !loaded.contains(reg);
     }
+    ir::analysis::word_census_seed(rs, instructions, native_interpolation);
 }
 
 void union_source_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other) {
@@ -420,8 +422,11 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
         const auto address_word = [&](int reg) {
             const auto value = rs.vreg.find(reg);
             const auto source = vector_word(rs, reg);
-            if (reg >= 0 && reg <= 255 && vector_word_defined_in_exec(rs, source, rs.exec) &&
-                value != rs.vreg.end() && value->second) {
+            const bool defined = reg >= 0 && reg <= 255 &&
+                                 vector_word_defined_in_exec(rs, source, rs.exec) &&
+                                 value != rs.vreg.end() && value->second;
+            ir::analysis::word_census_address(in, reg, source, defined);
+            if (defined) {
                 // A defined address reads its owner's lanes only (kArbitraryOutsideRootOffset).
                 for (uint64_t root : source_roots_in_exec(rs, source, rs.exec))
                     if (!arbitrary_outside_root(root)) roots.insert(root);
@@ -634,7 +639,13 @@ bool fresh_mask_sources_defined(SpirvCompute& b, const RegState& rs, const Rdna2
     // physical widths, including both words of wide comparisons and marked ordinary VALU relays.
     // A memory-loaded value can form a fresh predicate; a missing spill's zero storage cannot.
     const auto marks = scalar_source_marks(rs, in);
-    if (!marks.placeholder) return true;
+    const auto observe = [&](bool defined) {
+        ir::analysis::word_census_fresh_mask(in, marks, defined);
+    };
+    if (!marks.placeholder) {
+        observe(true);
+        return true;
+    }
     // Keep the existing admission verdict. Observe each actual source's active roots
     // before their union can lose distinct EXEC owners; never erase earlier reads.
     const auto operand_roots = predicate_operand_roots(rs, in, &source_roots_in_exec);
@@ -649,6 +660,7 @@ bool fresh_mask_sources_defined(SpirvCompute& b, const RegState& rs, const Rdna2
     if ((marks.hard || marks.scoped_complete_word) && marks.outside_exec != 0 &&
         (rs.exec_narrowed || rs.exec == marks.outside_exec) &&
         exec_within(rs, rs.exec, marks.outside_exec)) {
+        observe(true);
         // An unchanged SSA EXEC owner does not prove the next iteration's carried value. Record
         // the header obligation before accepting this scoped read; the back edge checks it.
         // The lanes outside the owner are not read, so neither is their arbitrary-outside root.
@@ -659,6 +671,7 @@ bool fresh_mask_sources_defined(SpirvCompute& b, const RegState& rs, const Rdna2
     }
     const bool strict = in.pc >= b.strict_loop_condition.first &&
                         in.pc < b.strict_loop_condition.second;
+    observe(!marks.hard && !marks.blanket_roots.empty());
     if (marks.hard && marks.arbitrary && !strict) {
         // CONFIDENCE: MED -- #5174 / #5185 policy (decisions on the issues, 2026-10-15): every
         // lane this read may find missing holds an arbitrary value -- the launch value of a VGPR
@@ -716,6 +729,7 @@ void record_native_interpolation_publication(const SpirvCompute& b, RegState& rs
 
 void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSourceMarks& source) {
     const VectorWordTrace trace(rs, in);
+    const ir::analysis::WordCensusResult census;
     // Asked first: the destination may be SRC0 itself.
     const bool quad_perm = quad_perm_completes_active_word(rs, in);
     const auto current_roots = snapshot_current_word_roots(rs, in, source, source_roots_in_exec);
@@ -988,9 +1002,12 @@ void retire_vector_word_roots(ScalarSourceMarks& marks, const std::set<uint64_t>
 
 bool vector_word_defined_in_exec(const RegState& rs, const ScalarSourceMarks& marks,
                                  uint32_t exec) {
-    if (!marks.placeholder) return true;
-    if (!marks.hard) return !marks.blanket_roots.empty();
-    return marks.outside_exec != 0 && exec_within(rs, exec, marks.outside_exec);
+    const bool defined =
+        !marks.placeholder ||
+        (marks.hard ? marks.outside_exec != 0 && exec_within(rs, exec, marks.outside_exec)
+                    : !marks.blanket_roots.empty());
+    ir::analysis::word_census_active_word(rs, marks, exec, defined);
+    return defined;
 }
 
 void begin_mimg_source_proof(RegState& rs, uint32_t pc) {
@@ -1002,16 +1019,14 @@ void record_mimg_source_word(RegState& rs, int reg) {
     if (!proof.enabled || !proof.words.insert(reg).second) return;
     const auto value = rs.vreg.find(reg);
     const auto marks = vector_word(rs, reg);
-    if (reg < 0 || reg > 255 || value == rs.vreg.end() || !value->second ||
-        !vector_word_defined_in_exec(rs, marks, rs.exec))
-        proof.defined = false;
+    const bool defined = reg >= 0 && reg <= 255 && value != rs.vreg.end() && value->second &&
+                         vector_word_defined_in_exec(rs, marks, rs.exec);
+    ir::analysis::word_census_image_address(reg, marks, defined);
+    if (!defined) proof.defined = false;
     // #5193: an arbitrary address word (a value hardware could have held) leaves the read
     // arbitrary, not hard; any other undefined word is a hard lane.
     const bool arbitrary_word = marks.placeholder && marks.hard && marks.arbitrary;
-    if (reg < 0 || reg > 255 ||
-        (!arbitrary_word && (value == rs.vreg.end() || !value->second ||
-                             !vector_word_defined_in_exec(rs, marks, rs.exec))))
-        proof.no_hard = false;
+    if (reg < 0 || reg > 255 || (!arbitrary_word && !defined)) proof.no_hard = false;
     proof.roots.insert(marks.blanket_roots.begin(), marks.blanket_roots.end());
 }
 
