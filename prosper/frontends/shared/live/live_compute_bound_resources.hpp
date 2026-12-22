@@ -118,7 +118,9 @@ struct BoundImage {
     // cannot create an R32_UINT view of a depth image, so keep the borrowed DS image as a transfer
     // source and materialize the guest-declared integer view through a device buffer. This remains
     // entirely on the shared GPU; no stale guest backing or synchronous host readback is involved.
+    // A Uint8 T# over the stencil plane takes the same route through the stencil aspect.
     bool depth_bits_source = false;
+    VkImageAspectFlagBits depth_bits_aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
     VkImage depth_bits_image = VK_NULL_HANDLE;
     VkFormat depth_bits_format = VK_FORMAT_UNDEFINED;
     uint32_t depth_bits_saved_layout = 0;

@@ -2632,9 +2632,9 @@ int main() {
     const DecodedImageDescriptor dcc_zero_mip_descriptor =
         decode_image_descriptor(dcc_zero_mip_t8);
     CHECK(dcc_zero_mip_descriptor.compression_enabled &&
-              !shader_resource_allows_zero_mip_specialization(
+              shader_resource_allows_zero_mip_specialization(
                   materialized_zero_mip_use, dcc_zero_mip_descriptor, zero_mip_view),
-          "GTA V's DCC-backed IMAGE_LOAD_MIP remains fail-visible at materialization");
+          "GTA V's compressed IMAGE_LOAD_MIP keeps its level-zero proof at materialization");
 
     // The same live Astro visibility kernel assembles a sampled T# in s[44:51] from four
     // consecutive entry-user-data pairs before image_load. Preserve both lanes of s_mov_b64 and
