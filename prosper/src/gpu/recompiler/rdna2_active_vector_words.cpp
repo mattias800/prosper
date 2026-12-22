@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -76,16 +77,25 @@ bool mask_operand(const Operand& operand) {
 } // namespace
 
 bool tracks_active_vector_words(const SpirvCompute& b, bool barrier_half_phase) {
-    return b.is_compute && !b.is_fragment && b.wave_size == 64 && !b.ngg_workgroup_shell &&
+    // Every transfer below is lane-wise EXEC set logic, which holds for a native fragment wave as it
+    // does for a compute one (an owned fragment packet is a compute module and always had it).
+    return (b.is_compute || b.is_fragment) && b.wave_size == 64 && !b.ngg_workgroup_shell &&
            !b.ngg_one_lane && !barrier_half_phase;
 }
 
-void seed_active_vector_words(ActiveVectorWords& facts, const RegState& initial,
-                              const std::set<int>& relayed_vectors) {
+bool active_vector_write_completes(const SpirvCompute& b, const Rdna2Inst& in) {
+    return vector_write_completes_active_word(in) || vector_read_completes_active_word(in) ||
+           native_interpolation_publishes(b, in);
+}
+
+void seed_active_vector_words(const SpirvCompute& b, ActiveVectorWords& facts,
+                              const RegState& initial, const std::set<int>& relayed_vectors) {
     // CONFIDENCE: HIGH -- this names only the actual producer ENTRY EXEC. It proves neither a
     // full guest wave nor peer participation. Equality/subset transfer follows B64 ISA set logic.
     facts.enabled = true;
     facts.current_is_entry = facts.current_within_entry = true;
+    if (b.placeholder_origin_program)
+        facts.launch_scalars = b.placeholder_origin_program->loaded_scalars;
     for (const auto& [reg, value] : initial.vreg)
         if (value && !relayed_vectors.contains(reg)) {
             facts.current.insert(reg);
@@ -102,6 +112,7 @@ void meet_active_vector_words(ActiveVectorWords& into, const ActiveVectorWords& 
     into.current_is_entry = into.current_is_entry && incoming.current_is_entry;
     into.current_within_entry = into.current_within_entry && incoming.current_within_entry;
     into.entry_words = intersect(std::move(into.entry_words), incoming.entry_words);
+    into.launch_scalars = intersect(std::move(into.launch_scalars), incoming.launch_scalars);
     into.entry_masks = intersect(std::move(into.entry_masks), incoming.entry_masks);
     into.within_entry_masks =
         intersect(std::move(into.within_entry_masks), incoming.within_entry_masks);
@@ -150,7 +161,9 @@ bool active_vector_sources_defined(const ActiveVectorWords& state, const Rdna2In
             return false;
         for (uint32_t word = 0; word < width; ++word) {
             const int reg = operand.value + static_cast<int>(word);
-            if (!scalar_words.contains(reg) || relayed_words.contains(reg)) return false;
+            if ((!scalar_words.contains(reg) && !state.launch_scalars.contains(reg)) ||
+                relayed_words.contains(reg))
+                return false;
         }
         return true;
     };
@@ -272,6 +285,18 @@ void advance_active_vector_words(ActiveVectorWords& state, const Rdna2Inst& in,
                                  const std::vector<std::pair<int, uint32_t>>& scalar_writes,
                                  const std::vector<int>& vector_writes, int mask_write,
                                  bool genuine_active_sources, bool complete_active_word) {
+    const auto retire_launch = [&](int base, uint32_t width) {
+        state.launch_scalars.erase(
+            state.launch_scalars.lower_bound(base),
+            state.launch_scalars.lower_bound(base + static_cast<int>(width)));
+    };
+    for (const auto& [base, width] : scalar_writes) retire_launch(base, width);
+    if (mask_write >= 0) retire_launch(mask_write, 2);
+    // S_MOVRELD names its destination with M0, so it can replace any launch word.
+    if (in.fmt == Rdna2Format::SOP1 &&
+        (in.opcode == kSop1OpcodeMovreldB32 || in.opcode == kSop1OpcodeMovreldB64 ||
+         in.opcode == kSop1OpcodeMovrelsd2B32))
+        state.launch_scalars.clear();
     if (state.enabled &&
         advance_exec_spill_equality(state.exec_spill, in, scalar_writes, vector_writes, mask_write))
         return;   // A proved full restore of CURRENT EXEC changes none of its DATA domains.

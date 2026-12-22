@@ -33,6 +33,11 @@ struct ActiveVectorWords {
     // registers. A destroyed word leaves it as it leaves `masks`; a new definition at that pc ends
     // it. A reload that SpilledMaskHalves proves reassembles the instance re-publishes it (#5181).
     std::map<uint32_t, std::set<int>> instances;
+    // SGPRs that still hold the word hardware loaded at launch (user data and the first system
+    // word). They answer only "is this T#/S# word genuine?": a direct descriptor has no value in
+    // the ordinary scalar map, so these must not join the MUST scalar words, whose reload would
+    // turn the storage's zero placeholder into data.
+    std::set<int> launch_scalars;
     ComplementaryExecData complement;
     SavedExecDataEquality saved_exec;
     ExecSpillEquality exec_spill;
@@ -40,8 +45,11 @@ struct ActiveVectorWords {
 };
 
 bool tracks_active_vector_words(const SpirvCompute& builder, bool barrier_half_phase);
-void seed_active_vector_words(ActiveVectorWords& facts, const RegState& initial,
-                              const std::set<int>& relayed_vectors);
+void seed_active_vector_words(const SpirvCompute& b, ActiveVectorWords& facts,
+                              const RegState& initial, const std::set<int>& relayed_vectors);
+// Whether `in` writes every bit of its result words in each EXEC lane: an ordinary complete write
+// or read, or a V_INTERP the native fragment lowering publishes.
+bool active_vector_write_completes(const SpirvCompute& b, const Rdna2Inst& in);
 void meet_active_vector_words(ActiveVectorWords& into, const ActiveVectorWords& incoming);
 // Re-anchor only an existing hard vector mark to the newly loaded actual EXEC; other provenance
 // (scalar relays, spill slots, memory patterns and loop roots) retains its own obligations.

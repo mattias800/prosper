@@ -107,6 +107,9 @@ bool exec_within(const RegState& rs, uint32_t reader, uint32_t owner);
 // A VOPC result as the architecture writes it: EXEC & comparison (ISA 70648 3.9). Under a narrowed
 // EXEC the result is a fresh value, recorded as a subset of that EXEC (rdna2_loop_exec_subset.cpp).
 uint32_t exec_masked_predicate(SpirvCompute& b, RegState& rs, uint32_t cmp);
+// Whether the native fragment lowering writes this V_INTERP's result word in every EXEC lane. The
+// emitter's publication and the dispatcher's ActiveVectorWords pre-pass share this one rule.
+bool native_interpolation_publishes(const SpirvCompute& b, const Rdna2Inst& in);
 void record_native_interpolation_publication(const SpirvCompute& b, RegState& rs,
                                              const Rdna2Inst& in);
 void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSourceMarks& source);
