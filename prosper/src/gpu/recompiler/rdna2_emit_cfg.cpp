@@ -2,8 +2,10 @@
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/ir/cfg/exec_relation_consumer.hpp"
 #include "gpu/recompiler/ir/cfg/structured_if_cursor.hpp"
+#include "gpu/recompiler/dispatcher/dispatch_emission.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
+#include "gpu/recompiler/dispatcher/trip_bound.hpp"
 // rdna2_emit_cfg.cpp — the divergent-control-flow state machine and emit_body, split out of
 // rdna2_to_spirv.cpp. Shared state lives in gpu/recompiler/rdna2_to_spirv_internal.hpp.
 #include <atomic>
@@ -228,350 +230,180 @@ bool emit_cfg_state_machine(
     if (!dispatcher::plan_mask_storage(b, ins, initial, plan)) return false;
 
     const auto& ngg_ordinary_row_sources = b.ngg_ordinary_row_sources;
-    const bool ngg_terminal_full_exec = b.ngg_full_exec_pcs.contains(shape.end_pc);
-
-    uint32_t ptr_u32 = 0, ptr_bool = 0;
-    std::map<int, uint32_t> vv, sv, mv, mhv;
-    std::map<std::pair<int, int>, uint32_t> lv, lmv;
-    for (int r : registers.vregs) vv[r] = b.function_var(b.t_u32, ptr_u32);
-    for (int r : registers.sregs) sv[r] = b.function_var(b.t_u32, ptr_u32);
-    for (int r : storage.mask_keys) mv[r] = b.function_var(b.t_bool, ptr_bool);
-    for (int r : storage.mask_half_alias_keys) mhv[r] = b.function_var(b.t_bool, ptr_bool);
-    for (const auto& slot : storage.lane_slots) lv[slot] = b.function_var(b.t_u32, ptr_u32);
-    for (const auto& slot : storage.mask_lane_slots) lmv[slot] = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t scc_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t vcc_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t exec_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t pc_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t active_var = b.function_var(b.t_bool, ptr_bool);
-    // PROSPER_CFG_TRIP_BOUND=N — diagnostic only. Force the dispatcher out after N iterations.
-    //
-    // A dispatcher loop that never terminates hangs the GPU into a driver reset, which costs the
-    // whole process its compute backend and every later indirect draw. That failure is
-    // indistinguishable, from outside, from a shader that is merely slow or from a defect anywhere
-    // else in the submit. Bounding the loop turns "is this a non-terminating dispatcher?" into a
-    // one-run yes/no: if the device survives with a bound and dies without one, it is a loop.
-    //
-    // Unset, nothing is emitted and the module is byte-identical. It is NOT a fix — truncating a
-    // guest program's control flow produces wrong results by construction — which is why it is
-    // opt-in and says so.
-    const uint32_t cfg_phase = b.cfg_phase_ordinal++;
-    // ONE end-exclusive boundary for this phase, derived once and used by every report below.
-    //
-    // The two consumers disagreed before: the announcement used `ins.back().pc` (right for a phase
-    // closed by the emitter's synthetic terminator, wrong for a real tail, where it drops the final
-    // instruction) while the dispatch map used `pc + len_dwords` (right for a real tail, wrong for a
-    // synthetic one, where it re-includes a boundary marker that is not guest code). The fixture made
-    // them contradict each other in adjacent lines: `phase 0 guest pc 0..<14` above `6:pc14..<15`.
-    const uint32_t cfg_phase_end =
-        ins.empty() ? 0u
-                    : (ins.back().synthetic_terminator ? ins.back().pc
-                                                       : ins.back().pc + ins.back().len_dwords);
-    const uint32_t cfg_trip_bound =
-        emitted_loop_trip_bound(b.diagnostic.program_address, cfg_phase,
-                                ins.empty() ? 0u : ins.front().pc, cfg_phase_end,
-                                code, dwords);
-    const uint32_t trip_var = cfg_trip_bound ? b.function_var(b.t_u32, ptr_u32) : 0u;
-    if (trip_var) b.store_function(trip_var, b.uconst(0));
-    // Publish the ordinal -> guest pc map for this phase, once, when a bound arms.
-    //
-    // Every number the witness reports is a dispatch ordinal, and an ordinal means nothing on its
-    // own. Leaving the reader to reconstruct the mapping is not a documentation gap, it is a defect
-    // in the instrument: an ordinal that happens to fall inside the block COUNT reads as a plausible
-    // block index, and mapping it by hand onto a guest pc range is exactly how a wrong conclusion got
-    // published here (instrument trap 172). Emitting the map costs one line per ordinal, once.
-    if (compute_trip_bound_settings().bound) {
-        std::string map;
-        char entry[64];
-        for (uint32_t dispatch = 0; dispatch < groups.blocks.size(); ++dispatch) {
-            if (groups.blocks[dispatch].empty()) continue;
-            const uint32_t entry_block = groups.blocks[dispatch].front();
-            const uint32_t last_block = groups.blocks[dispatch].back();
-            const uint32_t lo = blocks.starts[entry_block];
-            // The final ordinal has no following block start to bound it. Use the phase's own end
-            // -- one dword past its last decoded instruction -- rather than UINT32_MAX, which is not
-            // a pc and made the last map entry unreadable. `len_dwords` is the decoded length, so
-            // this is exact for a variable-length ISA rather than assuming one dword.
-            const uint32_t hi = last_block + 1 < blocks.starts.size()
-                                    ? blocks.starts[last_block + 1]
-                                    : cfg_phase_end;
-            const int written = snprintf(entry, sizeof(entry), "%s%u:pc%u..<%u", dispatch ? " " : "",
-                                         dispatch, lo, hi);
-            if (written > 0) map.append(entry, static_cast<size_t>(
-                std::min<size_t>(static_cast<size_t>(written), sizeof(entry) - 1)));
-        }
-        fprintf(stderr, "[cfg-trip-bound] program 0x%llx phase %u dispatch map: %s\n",
-                static_cast<unsigned long long>(b.diagnostic.program_address), cfg_phase,
-                map.c_str());
-    }
-    // The span of DISPATCH ORDINALS the state machine actually visited, tracked only while a bound
-    // is armed.
-    //
-    // `pc_var` holds a dispatcher switch-case ordinal (`dispatch_for_block`), NOT a guest pc — read
-    // the store sites, not the variable's name. One ordinal at the instant the cap ran out is a
-    // single sample and cannot separate "spinning here" from "passing through here"; the extremes
-    // can, because a state machine confined to a few ordinals is cycling among them.
-    //
-    // Ordinals are only meaningful against the map this phase announces below, which is why that map
-    // is printed rather than left to be reconstructed by hand. Hand-mapping one of these numbers onto
-    // a guest pc range is precisely what produced a wrong published conclusion — instrument trap 172.
-    const uint32_t dispatch_min_var = cfg_trip_bound ? b.function_var(b.t_u32, ptr_u32) : 0u;
-    const uint32_t dispatch_max_var = cfg_trip_bound ? b.function_var(b.t_u32, ptr_u32) : 0u;
-    if (dispatch_min_var) b.store_function(dispatch_min_var, b.uconst(0xffffffffu));
-    if (dispatch_max_var) b.store_function(dispatch_max_var, b.uconst(0));
-    const uint32_t vote_pending_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t vote_value_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t vote_invert_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t vote_to_scc_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t vote_to_vcc_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t vote_taken_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t vote_next_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t mbcnt_pending_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t mbcnt_mask_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t mbcnt_low_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t mbcnt_write_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t mbcnt_event_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t mbcnt_acc_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t mbcnt_dst_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t mbcnt_sum_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t append_pending_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t append_active_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t append_event_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t append_consume_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t append_gds_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t append_idx_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t append_dst_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t append_count_var = b.function_var(b.t_u32, ptr_u32);
+    dispatcher::DispatchEmission e(b, initial, request, plan, recognize);
+    e.vars.declare(e);
+    dispatcher::TripBound trip_bound;
+    trip_bound.declare(e);
+    const uint32_t vote_pending_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t vote_value_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t vote_invert_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t vote_to_scc_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t vote_to_vcc_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t vote_taken_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t vote_next_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t mbcnt_pending_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t mbcnt_mask_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t mbcnt_low_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t mbcnt_write_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t mbcnt_event_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t mbcnt_acc_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t mbcnt_dst_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t mbcnt_sum_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t append_pending_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t append_active_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t append_event_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t append_consume_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t append_gds_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t append_idx_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t append_dst_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t append_count_var = b.function_var(b.t_u32, e.ptr_u32);
     const bool has_synchronized_lds_store_event = !services.synchronized_lds_store_pcs.empty();
-    const uint32_t synchronized_lds_store_pending_var = has_synchronized_lds_store_event
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t synchronized_lds_store_active_var = has_synchronized_lds_store_event
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t synchronized_lds_store_count_var = has_synchronized_lds_store_event
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t synchronized_lds_store_pending_var =
+        has_synchronized_lds_store_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t synchronized_lds_store_active_var =
+        has_synchronized_lds_store_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t synchronized_lds_store_count_var =
+        has_synchronized_lds_store_event ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     std::array<uint32_t, 4> synchronized_lds_store_idx_vars{};
     std::array<uint32_t, 4> synchronized_lds_store_value_vars{};
     if (has_synchronized_lds_store_event) {
         for (uint32_t& var : synchronized_lds_store_idx_vars)
-            var = b.function_var(b.t_u32, ptr_u32);
+            var = b.function_var(b.t_u32, e.ptr_u32);
         for (uint32_t& var : synchronized_lds_store_value_vars)
-            var = b.function_var(b.t_u32, ptr_u32);
+            var = b.function_var(b.t_u32, e.ptr_u32);
     }
     const bool has_lds_fminmax_event = !services.lds_fminmax_pcs.empty();
-    const uint32_t lds_fminmax_pending_var = has_lds_fminmax_event
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t lds_fminmax_active_var = has_lds_fminmax_event
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t lds_fminmax_min_var = has_lds_fminmax_event
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t lds_fminmax_idx_var = has_lds_fminmax_event
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t lds_fminmax_value_var = has_lds_fminmax_event
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t swizzle_pending_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t swizzle_active_var = b.function_var(b.t_bool, ptr_bool);
-    const uint32_t swizzle_source_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t swizzle_source_lane_var = b.function_var(b.t_u32, ptr_u32);
-    const uint32_t swizzle_dst_var = b.function_var(b.t_u32, ptr_u32);
+    const uint32_t lds_fminmax_pending_var =
+        has_lds_fminmax_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t lds_fminmax_active_var =
+        has_lds_fminmax_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t lds_fminmax_min_var =
+        has_lds_fminmax_event ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t lds_fminmax_idx_var =
+        has_lds_fminmax_event ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t lds_fminmax_value_var =
+        has_lds_fminmax_event ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t swizzle_pending_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t swizzle_active_var = b.function_var(b.t_bool, e.ptr_bool);
+    const uint32_t swizzle_source_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t swizzle_source_lane_var = b.function_var(b.t_u32, e.ptr_u32);
+    const uint32_t swizzle_dst_var = b.function_var(b.t_u32, e.ptr_u32);
     const bool has_bpermute = !services.bpermute_event_for_pc.empty();
-    const uint32_t bpermute_pending_var = has_bpermute
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t bpermute_active_var = has_bpermute
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t bpermute_address_var = has_bpermute
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t bpermute_source_var = has_bpermute
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t bpermute_offset_var = has_bpermute
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t bpermute_event_var = has_bpermute
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t bpermute_dst_var = has_bpermute
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t bpermute_pending_var = has_bpermute ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t bpermute_active_var = has_bpermute ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t bpermute_address_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t bpermute_source_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t bpermute_offset_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t bpermute_event_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t bpermute_dst_var = has_bpermute ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const bool has_saved_mask_pair_events = !plan.saved_mask_pairs.events.empty();
-    const uint32_t saved_mask_pair_pending_var = has_saved_mask_pair_events
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t saved_mask_pair_event_var = has_saved_mask_pair_events
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t saved_mask_pair_pending_var =
+        has_saved_mask_pair_events ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t saved_mask_pair_event_var =
+        has_saved_mask_pair_events ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const bool has_dpp_min_row_shr = !services.fragment_dpp_min_row_shr_pcs.empty();
-    const uint32_t dpp_min_pending_var = has_dpp_min_row_shr
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t dpp_min_active_var = has_dpp_min_row_shr
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t dpp_min_source_var = has_dpp_min_row_shr
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t dpp_min_amount_var = has_dpp_min_row_shr
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t dpp_min_dst_var = has_dpp_min_row_shr
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t dpp_min_event_var = has_dpp_min_row_shr
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t dpp_min_pending_var =
+        has_dpp_min_row_shr ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t dpp_min_active_var =
+        has_dpp_min_row_shr ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t dpp_min_source_var =
+        has_dpp_min_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t dpp_min_amount_var =
+        has_dpp_min_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t dpp_min_dst_var = has_dpp_min_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t dpp_min_event_var = has_dpp_min_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const uint32_t dpp_shr_pending_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, ptr_bool) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, e.ptr_bool) : 0;
     const uint32_t dpp_shr_active_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, ptr_bool) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, e.ptr_bool) : 0;
     const uint32_t dpp_shr_source_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const uint32_t dpp_shr_amount_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const uint32_t dpp_shr_dst_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const uint32_t dpp_shr_event_var =
-        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const uint32_t dpp_shr_maximum_var =
         services.has_portable_compute_dpp_row_shr && services.has_compute_dpp_row_maximum
-            ? b.function_var(b.t_bool, ptr_bool)
+            ? b.function_var(b.t_bool, e.ptr_bool)
             : 0;
     const uint32_t dpp_shr_or_var =
         services.has_portable_compute_dpp_row_shr && services.has_compute_dpp_row_or
-            ? b.function_var(b.t_bool, ptr_bool)
+            ? b.function_var(b.t_bool, e.ptr_bool)
             : 0;
     const uint32_t dpp_ror8_pending_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_bool, ptr_bool) : 0;
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_bool, e.ptr_bool) : 0;
     const uint32_t dpp_ror8_active_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_bool, ptr_bool) : 0;
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_bool, e.ptr_bool) : 0;
     const uint32_t dpp_ror8_src0_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const uint32_t dpp_ror8_src1_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const uint32_t dpp_ror8_op_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const uint32_t dpp_ror8_dst_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const uint32_t dpp_ror8_event_var =
-        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
-    quad_or.begin(b, ptr_bool, ptr_u32);
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    quad_or.begin(b, e.ptr_bool, e.ptr_u32);
     packet_raw_masks.begin(b, scratch.raw_mask_result_base);
     const bool has_portable_mask_ffbh = !services.portable_mask_ffbh_event_for_pc.empty();
-    const uint32_t mask_ffbh_pending_var = has_portable_mask_ffbh
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t mask_ffbh_mask_var = has_portable_mask_ffbh
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t mask_ffbh_write_var = has_portable_mask_ffbh
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t mask_ffbh_event_var = has_portable_mask_ffbh
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t mask_ffbh_half_var = has_portable_mask_ffbh
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t mask_ffbh_dst_var = has_portable_mask_ffbh
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t mask_ffbh_pending_var =
+        has_portable_mask_ffbh ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t mask_ffbh_mask_var =
+        has_portable_mask_ffbh ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t mask_ffbh_write_var =
+        has_portable_mask_ffbh ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t mask_ffbh_event_var =
+        has_portable_mask_ffbh ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t mask_ffbh_half_var =
+        has_portable_mask_ffbh ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t mask_ffbh_dst_var =
+        has_portable_mask_ffbh ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const bool has_portable_mask_reduction = !services.portable_mask_reduction_event_for_pc.empty();
-    const uint32_t mask_reduction_pending_var = has_portable_mask_reduction
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t mask_reduction_mask_var = has_portable_mask_reduction
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t mask_reduction_event_var = has_portable_mask_reduction
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t mask_reduction_count_var = has_portable_mask_reduction
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t mask_reduction_dst_var = has_portable_mask_reduction
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t mask_reduction_pending_var =
+        has_portable_mask_reduction ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t mask_reduction_mask_var =
+        has_portable_mask_reduction ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t mask_reduction_event_var =
+        has_portable_mask_reduction ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t mask_reduction_count_var =
+        has_portable_mask_reduction ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t mask_reduction_dst_var =
+        has_portable_mask_reduction ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const bool has_packet_wqm = !services.packet_wqm_event_for_pc.empty();
-    const uint32_t packet_wqm_pending_var = has_packet_wqm
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t packet_wqm_source_var = has_packet_wqm
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t packet_wqm_event_var = has_packet_wqm
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t packet_wqm_dst_var = has_packet_wqm
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t packet_wqm_pending_var =
+        has_packet_wqm ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t packet_wqm_source_var =
+        has_packet_wqm ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t packet_wqm_event_var = has_packet_wqm ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t packet_wqm_dst_var = has_packet_wqm ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const bool has_portable_readlane = !services.portable_readlane_event_for_pc.empty();
-    const uint32_t readlane_pending_var = has_portable_readlane
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t readlane_source_var = has_portable_readlane
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t readlane_selector_var = has_portable_readlane
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t readlane_dst_var = has_portable_readlane
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t readlane_pending_var =
+        has_portable_readlane ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t readlane_source_var =
+        has_portable_readlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t readlane_selector_var =
+        has_portable_readlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t readlane_dst_var =
+        has_portable_readlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
     const bool has_portable_readfirstlane = !services.portable_readfirstlane_event_for_pc.empty();
-    const uint32_t first_pending_var = has_portable_readfirstlane
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t first_exec_var = has_portable_readfirstlane
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t first_source_var = has_portable_readfirstlane
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t first_event_var = has_portable_readfirstlane
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t first_dst_var = has_portable_readfirstlane
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t first_pending_var =
+        has_portable_readfirstlane ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t first_exec_var =
+        has_portable_readfirstlane ? b.function_var(b.t_bool, e.ptr_bool) : 0;
+    const uint32_t first_source_var =
+        has_portable_readfirstlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t first_event_var =
+        has_portable_readfirstlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
+    const uint32_t first_dst_var =
+        has_portable_readfirstlane ? b.function_var(b.t_u32, e.ptr_u32) : 0;
 
-    const uint32_t zero = b.uconst(0), no = b.bfalse(), yes = b.btrue();
-    for (const auto& kv : vv) {
-        auto it = initial.vreg.find(kv.first);
-        b.store_function(kv.second, it == initial.vreg.end() ? zero : it->second);
-    }
-    for (const auto& kv : sv) b.store_function(kv.second, sreg_seed(b, initial, kv.first));
-    for (const auto& kv : mv) {
-        auto it = initial.sreg_bool.find(kv.first);
-        b.store_function(kv.second, it == initial.sreg_bool.end() ? no : it->second);
-    }
-    for (const auto& kv : mhv) b.store_function(kv.second, no);
-    for (const auto& kv : lv) {
-        uint32_t value = zero;
-        auto vg = initial.vgpr_lane_slots.find(kv.first.first);
-        if (vg != initial.vgpr_lane_slots.end()) {
-            auto slot = vg->second.find(kv.first.second);
-            if (slot != vg->second.end()) value = slot->second;
-        }
-        b.store_function(kv.second, value);
-    }
-    for (const auto& kv : lmv) {
-        uint32_t value = no;
-        auto vg = initial.vgpr_lane_mask_slots.find(kv.first.first);
-        if (vg != initial.vgpr_lane_mask_slots.end()) {
-            auto slot = vg->second.find(kv.first.second);
-            if (slot != vg->second.end()) value = slot->second;
-        }
-        b.store_function(kv.second, value);
-    }
-    b.store_function(scc_var, initial.scc ? initial.scc : no);
-    // The dispatcher has no runtime type tag for a physical VCC word recycled as scalar data.
-    // Wave32's compile-time mask-domain analysis above proves whether each implicit VCC consumer
-    // sees a real mask. It is therefore safe to persist false while that lifetime is absent/dead;
-    // load_state keeps the placeholder out of RegState on those entries. Other modes retain the
-    // old fail-visible contract because they have no equivalent proof.
-    // #3231: the entry value can also be provably DEAD. Astro Bot's world-map lighting consumer
-    // `0x500571000` recycles the physical VCC words as scalar data before its final barrier phase,
-    // then re-defines the pair with `v_cmp_le_u32 vcc, s12, v24` at the top of that phase's entry
-    // block — pc 322, ahead of the block's first VCC read at 323 and its terminator at 325. Nothing
-    // can observe what the dispatcher stored, so the old blanket refusal cost the title a
-    // full-screen lighting pass for no correctness gain.
-    //
-    // Restricted to Wave64 COMPUTE, which is where the evidence is and where a second, independent
-    // mechanism already stands behind this one: `load_state` only loads `vcc_var` into `state.vcc`
-    // for a block whose `wave64_b64_mask_in` MUST set contains 106, and that set seeds 106 only
-    // `if (initial.vcc)`. An absent entry VCC therefore reaches a consumer as *no value* (a
-    // fail-visible reject) rather than as a fabricated `false`. Fragment Wave64 has the same
-    // backstop but no live case, and every other stage has neither, so all of them keep the old
-    // contract. A partial-workgroup extent is excluded as well: its padded invocations never
-    // dispatch block 0, so they would keep the placeholder instead of the caller's value.
-    const bool entry_vcc_dead = !initial.vcc && !shape.proven_wave32_masks && b.is_compute &&
-                                b.wave_size == 64 && !initial_active &&
-                                (entry_block_defines_vcc_before_any_read(
-                                     ins, blocks.starts.front(),
-                                     blocks.starts.size() > 1 ? blocks.starts[1] : UINT32_MAX) ||
-                                 region_defines_vcc_before_any_read(ins) ||
-                                 (packet_masks && !(packet_masks->demanded & kPacketInitialVcc)));
-    if (!initial.vcc && !shape.proven_wave32_masks && !entry_vcc_dead) {
-        if (getenv("PROSPER_DBG"))
-            std::fprintf(stderr,
-                         "[missing-entry-vcc] pc=%u scalar-lo=%d scalar-hi=%d "
-                         "input-lo=%d input-hi=%d bool-lo=%d bool-hi=%d "
-                         "active=%d terminal-scalar-hi=%d\n",
-                         ins.front().pc, initial.sreg.contains(106),
-                         initial.sreg.contains(107), initial.sreg_input.contains(106),
-                         initial.sreg_input.contains(107), initial.sreg_bool.contains(106),
-                         initial.sreg_bool.contains(107), initial_active != 0,
-                         initial.terminal_wave64_scalar_words.contains(107));
-        return dispatcher::reject_cfg(b, ins.front().pc, "missing-entry-vcc");
-    }
-    b.store_function(vcc_var, initial.vcc ? initial.vcc : no);
-    // A missing initial EXEC may be unused until a genuine original writer. The internal slot
-    // still needs a valid SPIR-V initializer; load_state NEVER grants this placeholder authority.
-    b.store_function(exec_var, packet_masks && !initial.exec ? no : initial.exec);
-    b.store_function(pc_var, b.uconst(0));
-    b.store_function(active_var, initial_active ? initial_active : yes);
+    const uint32_t zero = e.zero = b.uconst(0);
+    const uint32_t no = e.no = b.bfalse();
+    const uint32_t yes = e.yes = b.btrue();
+    if (!e.vars.initialize(e)) return false;
     if (has_synchronized_lds_store_event) {
         b.store_function(synchronized_lds_store_count_var, zero);
         for (uint32_t var : synchronized_lds_store_idx_vars)
@@ -638,321 +470,6 @@ bool emit_cfg_state_machine(
         b.store_function(first_source_var, zero);
         b.store_function(first_dst_var, zero);
     }
-
-    auto load_state = [&](uint32_t dispatch = UINT32_MAX) {
-        RegState state;
-        state.vector_native_interpolation = initial.vector_native_interpolation;
-        state.vector_wave_size = initial.vector_wave_size;
-        state.track_scc_definition = initial.track_scc_definition;
-        state.scalar_presence_has_no_placeholders = false;
-        state.max_vgpr = initial.max_vgpr;
-        state.sreg_input = initial.sreg_input;
-        state.smem_x16_descriptor_loads = initial.smem_x16_descriptor_loads;
-        state.smem_x16_descriptor_analysis_done = initial.smem_x16_descriptor_analysis_done;
-        state.smem_pointer_loads = initial.smem_pointer_loads;
-        state.smem_raw_x2_data_loads = initial.smem_raw_x2_data_loads;
-        state.smem_raw_immediate_wide_data_loads = initial.smem_raw_immediate_wide_data_loads;
-        state.smem_raw_register_wide_data_loads = initial.smem_raw_register_wide_data_loads;
-        state.smem_raw_offset_scalar_source_pcs = initial.smem_raw_offset_scalar_source_pcs;
-        state.smem_raw_owned_wide_data_loads = initial.smem_raw_owned_wide_data_loads;
-        state.smem_raw_nested_wide_data_loads = initial.smem_raw_nested_wide_data_loads;
-        state.smem_owned_nested_wide_chains = initial.smem_owned_nested_wide_chains;
-        state.smem_owned_raw_x2_chains = initial.smem_owned_raw_x2_chains;
-        state.smem_raw_wide_data_loads = initial.smem_raw_wide_data_loads;
-        state.smem_pointer_analysis_done = initial.smem_pointer_analysis_done;
-        state.smem_x2_descriptor_fragment_loads =
-            initial.smem_x2_descriptor_fragment_loads;
-        state.smem_x2_descriptor_fragment_analysis_done =
-            initial.smem_x2_descriptor_fragment_analysis_done;
-        state.reads_scc = initial.reads_scc;
-        state.native_saved_mask_words = uses_native_saved_mask_words(b);
-        state.invalidated_vgpr_lane_slots = initial.invalidated_vgpr_lane_slots;
-        for (const auto& kv : vv) {
-            if (dispatch != UINT32_MAX && !groups.vector_reads[dispatch].contains(kv.first))
-                continue;
-            state.vreg[kv.first] = b.load_function(b.t_u32, kv.second);
-        }
-        for (const auto& kv : sv) state.sreg[kv.first] = b.load_function(b.t_u32, kv.second);
-        const std::set<int>* entry_b32 = nullptr;
-        const std::set<int>* entry_b64 = nullptr;
-        const std::set<int>* entry_wave64_b64 = nullptr;
-        const std::set<int>* entry_wave64_scalar_words = nullptr;
-        const std::map<int, uint32_t>* entry_wave64_mask_halves = nullptr;
-        uint32_t entry_block = UINT32_MAX;
-        if (dispatch != UINT32_MAX)
-            entry_block = groups.blocks[dispatch].front();
-        else if (const auto terminal = blocks.block_for_pc.find(shape.end_pc);
-                 terminal != blocks.block_for_pc.end())
-            entry_block = terminal->second;
-        // #3133's token, narrowed to the saves that can actually REACH this block entry.
-        //
-        // The TERMINAL call (`dispatch == UINT32_MAX`) deliberately does not narrow. `end_pc` is
-        // inserted into `start_set` above, so its block lookup always succeeds and a `block_for_pc`
-        // fallback here would be dead code -- but the terminal case is not entered only from that
-        // block's CFG predecessors: waves reach it through `s_trap` and `proven_exit_target` edges
-        // this walk does not model. Use the whole-stream set there, which is #3133's behaviour and
-        // covers every one of them.
-        const bool narrow = dispatch != UINT32_MAX && entry_block != UINT32_MAX &&
-                            plan.entry_m0.reachable[entry_block];
-        const std::set<int>& entry_m0_here =
-            narrow ? plan.entry_m0.in[entry_block] : plan.entry_m0.may_hold;
-        // The Wave64 MUST scalar-word set is this MAY set's KILL (#4706): a word in it had a value-
-        // publishing write after the last save on every path here (a save of a value-less M0 drops
-        // the word from it), the same tag the filter below trusts for every reloaded scalar. Kena's
-        // compute `0x5008dc0000` saves M0 into s14 at pc85, reuses s14 as a loop counter, and was
-        // refused at pc491 without it.
-        const std::set<int>* m0_kill_words = nullptr;
-        if (narrow && (b.is_compute || b.is_fragment) && b.wave_size == 64 &&
-            facts.wave64.reachable[entry_block])
-            m0_kill_words = &facts.wave64.in[entry_block].scalar_words;
-        for (int reg : entry_m0_here) {
-            if (m0_kill_words && m0_kill_words->contains(reg)) continue;
-            state.sreg.erase(reg);
-            state.sreg_entry_m0.insert(reg);
-        }
-        if (b.allow_b32_masks) {
-            if (entry_block != UINT32_MAX && facts.wave32_words.reachable[entry_block]) {
-                entry_b32 = &facts.wave32_words.masks[entry_block];
-                entry_b64 = &facts.wave32_words.pairs[entry_block];
-            }
-        }
-        const bool filters_wave64_b64 = (b.is_compute || b.is_fragment) &&
-            b.wave_size == 64;
-        if (filters_wave64_b64 && entry_block != UINT32_MAX &&
-            facts.wave64.reachable[entry_block]) {
-            entry_wave64_b64 = &facts.wave64.in[entry_block].masks;
-            entry_wave64_scalar_words = &facts.wave64.in[entry_block].scalar_words;
-        }
-        if (entry_block != UINT32_MAX && facts.wave64_mask_half_reachable[entry_block])
-            entry_wave64_mask_halves = &facts.wave64_mask_half_sreg_in[entry_block];
-        for (const auto& kv : mv) {
-            if (b.allow_b32_masks &&
-                (!entry_b64 || !entry_b64->contains(kv.first)) &&
-                (!entry_b32 || !entry_b32->contains(kv.first)))
-                continue;
-            if (filters_wave64_b64 &&
-                (!entry_wave64_b64 || !entry_wave64_b64->contains(kv.first)) &&
-                !(entry_block != UINT32_MAX &&
-                  portable_mask_half_at_entry(b, blocks.starts[entry_block], kv.first)))
-                continue;
-            state.sreg_bool[kv.first] = b.load_function(b.t_bool, kv.second);
-            state.sreg_bool_narrowed[kv.first] = true;
-        }
-        if (entry_block != UINT32_MAX)
-            load_portable_mask_half_types(b, state, blocks.starts[entry_block]);
-        if (entry_wave64_mask_halves)
-            for (const auto& kv : mhv)
-                if (const auto half = entry_wave64_mask_halves->find(kv.first);
-                    half != entry_wave64_mask_halves->end()) {
-                    state.sreg_wave64_mask_half[kv.first] =
-                        b.load_function(b.t_bool, kv.second);
-                    state.sreg_wave64_mask_half_index[kv.first] = half->second;
-                }
-        for (const auto& low : state.sreg_wave64_mask_half) {
-            const int base = low.first;
-            if (base & 1) continue;
-            const auto high = state.sreg_wave64_mask_half.find(base + 1);
-            const auto low_index = state.sreg_wave64_mask_half_index.find(base);
-            const auto high_index = state.sreg_wave64_mask_half_index.find(base + 1);
-            if (high == state.sreg_wave64_mask_half.end() ||
-                low_index == state.sreg_wave64_mask_half_index.end() ||
-                high_index == state.sreg_wave64_mask_half_index.end() ||
-                low_index->second != 0 || high_index->second != 1)
-                continue;
-            const uint32_t lane = b.ibin(
-                Op_BitwiseAnd, b.guest_lane_id(), b.uconst(63));
-            state.sreg_bool[base] = b.bsel(
-                b.ucmp(Op_UGreaterThanEqual, lane, b.uconst(32)),
-                high->second, low.second);
-            state.sreg_bool_narrowed[base] = true;
-        }
-        // A slot persisted in both domains holds only a placeholder in the one it did not last
-        // receive on every path here. Load just the live one, so emit_alu reloads the domain the
-        // CFG analysis typed (#4600); an untyped slot keeps both views.
-        const SpillSlotDomains* entry_slots =
-            dispatch != UINT32_MAX && b.is_compute && entry_wave64_b64
-                ? &facts.wave64.in[entry_block].slot_domains
-                : nullptr;
-        auto slot_holds = [&](const std::pair<int, int>& slot, bool mask) {
-            if (!entry_slots) return false;
-            const auto found = entry_slots->find(slot);
-            return found != entry_slots->end() &&
-                   (mask ? is_mask_domain(found->second) : found->second == SpillSlotDomain::Data);
-        };
-        // A slot never written on some path reloads the prologue's zero: mark every reloaded slot
-        // (#4706) except one written on EVERY path from a defined word (defined_slots, #4714).
-        const SpilledMaskHalves& halves_in =
-            facts.wave64.in[entry_block % blocks.starts.size()].halves;
-        if (b.wave_size == 32 && (b.is_compute || b.is_fragment))
-            restore_wave32_dispatch_words(facts.wave32_words, entry_block, state);
-        if (entry_wave64_b64) mark_relayed_words(halves_in, state);   // and relayed SGPRs, #4749
-        for (const auto& kv : lv)
-            if (!(lmv.contains(kv.first) && slot_holds(kv.first, /*mask*/ true))) {
-                state.vgpr_lane_slots[kv.first.first][kv.first.second] =
-                    b.load_function(b.t_u32, kv.second);
-                const bool wave32_slot =
-                    b.wave_size == 32 && entry_block < facts.wave32_words.marks.size() &&
-                    facts.wave32_words.reachable[entry_block] &&
-                    facts.wave32_words.marks[entry_block].defined_slots.contains(kv.first);
-                if (!(wave32_slot ||
-                      (entry_wave64_b64 && halves_in.defined_slots.contains(kv.first))))
-                    state.lane_slot_merge_placeholder.insert(kv.first);
-            }
-        for (const auto& kv : lmv)
-            if (!(lv.contains(kv.first) && slot_holds(kv.first, /*mask*/ false)))
-                state.vgpr_lane_mask_slots[kv.first.first][kv.first.second] =
-                    b.load_function(b.t_bool, kv.second);
-        const bool filters_wave64_scalar_scc =
-            (b.is_compute || b.is_fragment) && b.wave_size == 64;
-        const bool live_scalar_scc =
-            !filters_wave64_scalar_scc ||
-            (entry_block != UINT32_MAX && entry_block < facts.wave64.in.size() &&
-             facts.wave64.in[entry_block].scalar_scc);
-        state.scc = live_scalar_scc
-            ? b.load_function(b.t_bool, scc_var) : 0;
-        const bool live_vcc = filters_wave64_b64
-            ? entry_wave64_b64 && entry_wave64_b64->contains(106)
-            : (!entry_b32 || entry_b32->contains(106));
-        state.vcc = live_vcc ? b.load_function(b.t_bool, vcc_var) : 0;
-        const bool live_exec =
-            !packet_masks || initial.exec ||
-            (entry_block != UINT32_MAX &&
-             packet_masks->defined_before(blocks.starts[entry_block], kPacketInitialExec));
-        state.exec = live_exec ? b.load_function(b.t_bool, exec_var) : 0;
-        // `sv` has a Function variable for every statically observed scalar lifetime, including
-        // zero placeholders stored while the same physical pair carries only a Bool-domain mask.
-        // Do not let those placeholders shadow the live mask after a dispatcher reload. A genuinely
-        // dual-domain value (an inline/native-ballot S_MOV or scalar CSELECT-to-VCC) retains exact
-        // scalar-word MUST facts and therefore keeps its scalar loads.
-        if (entry_wave64_b64) {
-            for (int base : *entry_wave64_b64) {
-                for (int word = base; word < base + 2; ++word) {
-                    if (entry_wave64_scalar_words &&
-                        entry_wave64_scalar_words->contains(word))
-                        continue;
-                    state.sreg.erase(word);
-                    state.sreg_input.erase(word);
-                }
-            }
-        }
-        // Every referenced scalar has a Function variable, initialized to zero even when the
-        // architectural word has no value on this path. The Wave64 MUST analysis is its separate
-        // validity tag: remove all absent ordinary/special scalar words before emitting a case so
-        // an uninitialized M0/SGPR cannot become a valid zero merely by crossing the dispatcher.
-        if (entry_wave64_scalar_words) {
-            for (int root : b.native_logical_word_roots)
-                for (int word : {root, root + 1})
-                    if (!entry_wave64_scalar_words->contains(word))
-                        state.unavailable_saved_mask_words.insert(word);
-            if (entry_block != UINT32_MAX)
-                load_missing_saved_mask_words(state, facts.wave64.in[entry_block].ambiguous,
-                                              *entry_wave64_scalar_words);
-            for (auto it = state.sreg.begin(); it != state.sreg.end();) {
-                if (it->first <= 124 && !entry_wave64_scalar_words->contains(it->first))
-                    it = state.sreg.erase(it);
-                else
-                    ++it;
-            }
-            for (auto it = state.sreg_input.begin(); it != state.sreg_input.end();) {
-                if (it->first <= 124 && !entry_wave64_scalar_words->contains(it->first))
-                    it = state.sreg_input.erase(it);
-                else
-                    ++it;
-            }
-            if (dispatch == UINT32_MAX)
-                for (int word : *entry_wave64_scalar_words)
-                    if (state.sreg.contains(word) && !sreg_word_may_be_fabricated(state, word))
-                        state.terminal_wave64_scalar_words.insert(word);
-        } else if (filters_wave64_b64) {
-            // An entry block the MUST walk never reached (only edges it does not model lead there:
-            // s_trap, proven_exit_target) gets no filtering above, so no reloaded word is proven.
-            // Mark them all, and SCC, so the fragment projection refuses in such a case (#4725).
-            for (const auto* words : {&state.sreg, &state.sreg_input})
-                for (const auto& kv : *words)
-                    if (kv.first <= 124) state.sreg_merge_placeholder.insert(kv.first);
-            state.scc_merge_placeholder = true;
-        }
-        if (entry_b32) {
-            for (int reg : *entry_b32) {
-                state.sreg.erase(reg);
-                state.sreg_input.erase(reg);
-                state.sreg_bool_b32.insert(reg);
-                if (reg == 106) {
-                    state.sreg_bool[106] = state.vcc;
-                    state.sreg_bool_narrowed[106] = true;
-                }
-            }
-        }
-        state.exec_narrowed = true; // state-machine joins may carry a narrowed EXEC edge
-        if (facts.wave64.track_active_vectors && dispatch != UINT32_MAX && entry_wave64_b64)
-            restore_active_vector_words(halves_in.active_vectors.current, state);
-        if (facts.wave32_words.tracks_active_data && dispatch != UINT32_MAX &&
-            entry_block < facts.wave32_words.reachable.size() &&
-            facts.wave32_words.reachable[entry_block])
-            restore_active_vector_words(facts.wave32_words.active_data[entry_block].current, state);
-        state.mubuf_pcrel_tables = initial.mubuf_pcrel_tables;
-        state.smem_pcrel_tables = initial.smem_pcrel_tables;
-        state.mtbuf_pcrel_tables = initial.mtbuf_pcrel_tables;
-        if (b.ngg_workgroup_shell)
-            restore_ngg_row_source_state(b, state, ngg_ordinary_row_sources, blocks.starts,
-                                         groups.blocks, dispatch, shape.end_pc,
-                                         ngg_terminal_full_exec);
-        return state;
-    };
-    auto save_state = [&](const RegState& state, uint32_t dispatch) {
-        // A dispatcher case starts from the persistent register file, executes exactly one guest
-        // basic block, then returns to the common loop.  Only registers WRITTEN by that block need
-        // to be copied back.  Saving every tracked VGPR/SGPR at every edge generated thousands of
-        // redundant Function-memory stores for large kernels (Astro Bot's title compute shader has
-        // around one hundred tracked registers and dozens of cases), creating severe register
-        // pressure and scratch traffic in the host driver.  The conservative static writer sets
-        // include multi-register loads and secondary scalar destinations; unchanged variables keep
-        // the value loaded at the preceding dispatcher edge.
-        for (const auto& kv : vv) {
-            if (!groups.vector_writes[dispatch].contains(kv.first)) continue;
-            auto it = state.vreg.find(kv.first);
-            b.store_function(kv.second, it == state.vreg.end() ? zero : it->second);
-        }
-        for (const auto& kv : sv) {
-            if (!groups.scalar_writes[dispatch].contains(kv.first)) continue;
-            auto it = state.sreg.find(kv.first);
-            b.store_function(kv.second, it == state.sreg.end() ? zero : it->second);
-        }
-        for (const auto& kv : mv) {
-            if (!groups.scalar_writes[dispatch].contains(kv.first)) continue;
-            auto it = state.sreg_bool.find(kv.first);
-            b.store_function(kv.second, it == state.sreg_bool.end() ? no : it->second);
-        }
-        for (const auto& kv : mhv) {
-            if (!groups.scalar_writes[dispatch].contains(kv.first)) continue;
-            auto it = state.sreg_wave64_mask_half.find(kv.first);
-            b.store_function(kv.second,
-                             it == state.sreg_wave64_mask_half.end() ? no : it->second);
-        }
-        for (const auto& kv : lv) {
-            uint32_t value = zero;
-            auto vg = state.vgpr_lane_slots.find(kv.first.first);
-            if (vg != state.vgpr_lane_slots.end()) {
-                auto slot = vg->second.find(kv.first.second);
-                if (slot != vg->second.end()) value = slot->second;
-            }
-            b.store_function(kv.second, value);
-        }
-        for (const auto& kv : lmv) {
-            uint32_t value = no;
-            auto vg = state.vgpr_lane_mask_slots.find(kv.first.first);
-            if (vg != state.vgpr_lane_mask_slots.end()) {
-                auto slot = vg->second.find(kv.first.second);
-                if (slot != vg->second.end()) value = slot->second;
-            }
-            b.store_function(kv.second, value);
-        }
-        // A poisoned (0) SCC degrades to bfalse at the block boundary: the same-block consumers
-        // reject on the sentinel; cross-block staleness matches the pre-poison model.
-        b.store_function(scc_var, state.scc ? state.scc : b.bfalse());
-        b.store_function(vcc_var, state.vcc ? state.vcc : no);
-        if (!packet_masks || state.exec) b.store_function(exec_var, state.exec);
-    };
 
     const uint32_t loop_header = b.id(), switch_header = b.id(), switch_merge = b.id();
     const uint32_t loop_continue = b.id(), loop_merge = b.id(), fallback = b.id();
@@ -1059,8 +576,8 @@ bool emit_cfg_state_machine(
     b.emit_loopmerge(loop_merge, loop_continue);
     b.emit_branch(switch_header);
     b.emit_label(switch_header);
-    const uint32_t selector = b.sel(b.load_function(b.t_bool, active_var),
-                                    b.load_function(b.t_u32, pc_var), b.uconst(UINT32_MAX));
+    const uint32_t selector = b.sel(b.load_function(b.t_bool, e.vars.active),
+                                    b.load_function(b.t_u32, e.vars.pc), b.uconst(UINT32_MAX));
     b.emit_selmerge(switch_merge);
     b.emit_switch(selector, fallback, switch_cases);
 
@@ -1068,9 +585,9 @@ bool emit_cfg_state_machine(
         auto found = blocks.block_for_pc.find(pc);
         if (pc > shape.end_pc) {
             if (!proven_exit_target(pc)) return false;
-            b.store_function(active_var, no);
+            b.store_function(e.vars.active, no);
         } else if (found == blocks.block_for_pc.end()) {
-            if (getenv("PROSPER_DBG")) {
+            if (dispatcher::diagnostics_enabled()) {
                 log_recompile_diagnostic(b.diagnostic, "compute-cfg-successor-reject", "terminal",
                                          "pc=%u end=%u blocks=%zu", pc, shape.end_pc,
                                          blocks.block_for_pc.size());
@@ -1090,13 +607,13 @@ bool emit_cfg_state_machine(
         } else if (groups.dispatch_for_block[found->second] == UINT32_MAX)
             return false;
         else
-            b.store_function(pc_var, b.uconst(groups.dispatch_for_block[found->second]));
+            b.store_function(e.vars.pc, b.uconst(groups.dispatch_for_block[found->second]));
         return true;
     };
     for (uint32_t dispatch = 0; dispatch < groups.blocks.size(); ++dispatch) {
         const uint32_t entry_block = groups.blocks[dispatch].front();
         b.emit_label(labels[dispatch]);
-        RegState state = load_state(dispatch);
+        RegState state = dispatcher::load_state(e, dispatch);
         state.sreg_written = groups.scalar_may_write_in[entry_block];
         for (int reg : state.sreg_written) state.sreg_input.erase(reg);
         if (!registers.direct_descriptor_sregs.empty()) {
@@ -1197,7 +714,7 @@ bool emit_cfg_state_machine(
                     break;
                 }
                 if (services.fragment_dpp_min_row_shr_pcs.contains(in.pc)) {
-                    if (getenv("PROSPER_DBG"))
+                    if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[graphics-cfg-dpp-min-row-shr] "
                                      "pc=%u vgpr=v%d amount=%u\n",
@@ -1207,7 +724,7 @@ bool emit_cfg_state_machine(
                     break;
                 }
                 if (services.compute_dpp_row_shr_pcs.contains(in.pc)) {
-                    if (getenv("PROSPER_DBG"))
+                    if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[compute-cfg-dpp-add-row-shr] "
                                      "pc=%u vgpr=v%d amount=%u\n",
@@ -1221,7 +738,7 @@ bool emit_cfg_state_machine(
                     break;
                 }
                 if (services.compute_dpp_row_ror8_pcs.contains(in.pc)) {
-                    if (getenv("PROSPER_DBG"))
+                    if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[compute-cfg-dpp-row-ror8] "
                                      "pc=%u op=%u dst=v%d src0=v%d src1=v%d\n",
@@ -1232,7 +749,7 @@ bool emit_cfg_state_machine(
                     break;
                 }
                 if (services.compute_dpp_add_row_mask_pcs.contains(in.pc)) {
-                    if (getenv("PROSPER_DBG"))
+                    if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[compute-cfg-dpp-add-row-mask] "
                                      "pc=%u dst=v%d src1=v%d row_mask=0x%x\n",
@@ -1260,7 +777,7 @@ bool emit_cfg_state_machine(
                         state.sreg_bool.contains(source - 1) &&
                         !state.sreg_bool_b32.contains(source - 1);
                     if (source_is_b64_base || previous_is_b64_base) {
-                        if (getenv("PROSPER_DBG"))
+                        if (dispatcher::diagnostics_enabled())
                             std::fprintf(stderr,
                                          "[compute-cfg-mask-ffbh] pc=%u source=s%d half=%u\n",
                                          in.pc, source,
@@ -1277,7 +794,7 @@ bool emit_cfg_state_machine(
                     !storage.spill_vgprs.contains(in.src[0].value) &&
                     !state.vgpr_lane_slots.contains(in.src[0].value) &&
                     !state.vgpr_lane_mask_slots.contains(in.src[0].value)) {
-                    if (getenv("PROSPER_DBG"))
+                    if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[compute-cfg-portable-readlane] program=0x%llx "
                                      "pc=%u dst=s%d src=v%d\n",
@@ -1290,7 +807,7 @@ bool emit_cfg_state_machine(
                 if (mask_compare_source >= 0 &&
                     mask_zero_compare_is_proven(in) &&
                     mask_zero_compare_value(state, mask_compare_source)) {
-                    if (getenv("PROSPER_DBG"))
+                    if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[compute-mask-compare] pc=%u source=s%d op=0x%x\n",
                                      in.pc, mask_compare_source, in.opcode);
@@ -1301,7 +818,7 @@ bool emit_cfg_state_machine(
                 if (exec_saved_mask_source >= 0 &&
                     facts.wave64.exec_saved_compare_pcs.contains(in.pc) &&
                     state.sreg_bool.contains(exec_saved_mask_source)) {
-                    if (getenv("PROSPER_DBG"))
+                    if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[compute-exec-saved-mask-compare] "
                                      "pc=%u source=s%d op=0x%x\n",
@@ -1314,7 +831,7 @@ bool emit_cfg_state_machine(
                     facts.saved_mask_pair_compare_pcs.contains(in.pc) &&
                     state.sreg_bool.contains(saved_pair_sources[0]) &&
                     state.sreg_bool.contains(saved_pair_sources[1])) {
-                    if (getenv("PROSPER_DBG"))
+                    if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[%s-saved-mask-pair-compare] "
                                      "pc=%u sources=s[%d:%d],s[%d:%d] op=0x%x\n",
@@ -1329,7 +846,7 @@ bool emit_cfg_state_machine(
                 if (vopc_mask_compare_source >= 0 &&
                     (state.sreg_bool.contains(vopc_mask_compare_source) ||
                      (vopc_mask_compare_source == 106 && state.vcc))) {
-                    if (getenv("PROSPER_DBG"))
+                    if (dispatcher::diagnostics_enabled())
                         std::fprintf(stderr,
                                      "[compute-vopc-mask-compare] pc=%u source=s%d op=0x%x\n",
                                      in.pc, vopc_mask_compare_source, in.opcode);
@@ -2159,7 +1676,7 @@ bool emit_cfg_state_machine(
                 state.vcc = b.land(state.exec, condition);
                 state.sreg_bool[106] = state.vcc;
                 state.sreg_bool_narrowed[106] = true;
-                if (const auto saved_vcc = mv.find(106); saved_vcc != mv.end())
+                if (const auto saved_vcc = e.vars.masks.find(106); saved_vcc != e.vars.masks.end())
                     b.store_function(saved_vcc->second, state.vcc);
             } else {
                 b.store_function(vote_pending_var, yes);
@@ -2190,7 +1707,7 @@ bool emit_cfg_state_machine(
                 b.store_function(vote_to_scc_var, yes);
             }
         }
-        save_state(state, dispatch);
+        dispatcher::save_state(e, state, dispatch);
         if (packet_wqm) {
             if (!set_next(packet_wqm->pc + packet_wqm->len_dwords))
                 return dispatcher::reject_cfg(b, packet_wqm->pc, "packet-wqm-successor");
@@ -2266,7 +1783,7 @@ bool emit_cfg_state_machine(
             // Vulkan has no compute-stage trap instruction. Ending this dispatcher invocation is
             // the closest fail-closed model of s_trap when no guest trap handler is emulated; the
             // overwhelmingly common release-shader shape branches around the trap on valid data.
-            b.store_function(active_var, no);
+            b.store_function(e.vars.active, no);
         } else if (terminator->opcode == 0x02) {
             if (!set_next(branch_target(*terminator)))
                 return dispatcher::reject_cfg(b, terminator->pc, "branch-successor");
@@ -2326,13 +1843,12 @@ bool emit_cfg_state_machine(
                 if (taken_exit || next_exit) {
                     const uint32_t remains_active = taken_exit
                         ? b.logical_not(branch_condition) : branch_condition;
-                    b.store_function(active_var, remains_active);
-                    b.store_function(pc_var, b.uconst(
-                        taken_exit ? next_dispatch : taken_dispatch));
+                    b.store_function(e.vars.active, remains_active);
+                    b.store_function(e.vars.pc,
+                                     b.uconst(taken_exit ? next_dispatch : taken_dispatch));
                 } else {
-                    b.store_function(pc_var,
-                        b.sel(branch_condition, b.uconst(taken_dispatch),
-                              b.uconst(next_dispatch)));
+                    b.store_function(e.vars.pc, b.sel(branch_condition, b.uconst(taken_dispatch),
+                                                      b.uconst(next_dispatch)));
                 }
             };
             if (terminator->opcode == 0x04 || terminator->opcode == 0x05) {
@@ -2453,7 +1969,7 @@ bool emit_cfg_state_machine(
     }
     service_observation.complete();
     b.emit_label(fallback);
-    b.store_function(active_var, no);
+    b.store_function(e.vars.active, no);
     b.emit_branch(switch_merge);
     b.emit_label(switch_merge);
     b.emit_branch(loop_continue);
@@ -2476,7 +1992,7 @@ bool emit_cfg_state_machine(
         const uint32_t swizzle_result = b.sel(source_active, swizzle_value, zero);
         const uint32_t swizzle_dst = b.load_function(b.t_u32, swizzle_dst_var);
         const uint32_t swizzle_write = b.land(swizzle_pending, swizzle_active);
-        for (const auto& kv : vv) {
+        for (const auto& kv : e.vars.vgprs) {
             const uint32_t selected = b.land(
                 swizzle_write,
                 b.ucmp(Op_IEqual, swizzle_dst,
@@ -2485,7 +2001,7 @@ bool emit_cfg_state_machine(
             b.store_function(kv.second, b.sel(selected, swizzle_result, old));
         }
         // An ordinary VGPR definition ends a scalar lane-spill lifetime at that physical register.
-        for (const auto& kv : lv) {
+        for (const auto& kv : e.vars.lane_words) {
             const uint32_t selected = b.land(
                 swizzle_pending,
                 b.ucmp(Op_IEqual, swizzle_dst,
@@ -2493,7 +2009,7 @@ bool emit_cfg_state_machine(
             const uint32_t old = b.load_function(b.t_u32, kv.second);
             b.store_function(kv.second, b.sel(selected, zero, old));
         }
-        for (const auto& kv : lmv) {
+        for (const auto& kv : e.vars.lane_masks) {
             const uint32_t selected = b.land(
                 swizzle_pending,
                 b.ucmp(Op_IEqual, swizzle_dst,
@@ -2524,7 +2040,7 @@ bool emit_cfg_state_machine(
                                     b.load_function(b.t_u32, bpermute_offset_var), event);
         const uint32_t dst = b.load_function(b.t_u32, bpermute_dst_var);
         const uint32_t write = b.land(pending, active);
-        for (const auto& kv : vv) {
+        for (const auto& kv : e.vars.vgprs) {
             const uint32_t selected = b.land(
                 write, b.ucmp(Op_IEqual, dst,
                               b.uconst(static_cast<uint32_t>(kv.first))));
@@ -2533,14 +2049,14 @@ bool emit_cfg_state_machine(
         }
         // A physical VGPR definition ends any scalar lane-spill lifetime even when EXEC suppresses
         // this lane's data write, matching predicate_write and the DS_SWIZZLE phase above.
-        for (const auto& kv : lv) {
+        for (const auto& kv : e.vars.lane_words) {
             const uint32_t selected = b.land(
                 pending, b.ucmp(Op_IEqual, dst,
                                 b.uconst(static_cast<uint32_t>(kv.first.first))));
             const uint32_t old = b.load_function(b.t_u32, kv.second);
             b.store_function(kv.second, b.sel(selected, zero, old));
         }
-        for (const auto& kv : lmv) {
+        for (const auto& kv : e.vars.lane_masks) {
             const uint32_t selected = b.land(
                 pending, b.ucmp(Op_IEqual, dst,
                                 b.uconst(static_cast<uint32_t>(kv.first.first))));
@@ -2561,9 +2077,9 @@ bool emit_cfg_state_machine(
             b.load_function(b.t_u32, saved_mask_pair_event_var);
         for (size_t index = 0; index < plan.saved_mask_pairs.events.size(); ++index) {
             const auto& compare = plan.saved_mask_pairs.events[index];
-            const auto first_var = mv.find(compare.first);
-            const auto second_var = mv.find(compare.second);
-            if (first_var == mv.end() || second_var == mv.end())
+            const auto first_var = e.vars.masks.find(compare.first);
+            const auto second_var = e.vars.masks.find(compare.second);
+            if (first_var == e.vars.masks.end() || second_var == e.vars.masks.end())
                 return dispatcher::reject_cfg(b, 0, "missing-saved-mask-pair-common-source");
             const uint32_t first = b.load_function(b.t_bool, first_var->second);
             const uint32_t second = b.load_function(b.t_bool, second_var->second);
@@ -2577,8 +2093,8 @@ bool emit_cfg_state_machine(
                 pending,
                 b.ucmp(Op_IEqual, event,
                        b.uconst(static_cast<uint32_t>(index + 1))));
-            const uint32_t old = b.load_function(b.t_bool, scc_var);
-            b.store_function(scc_var, b.bsel(selected, result, old));
+            const uint32_t old = b.load_function(b.t_bool, e.vars.scc);
+            b.store_function(e.vars.scc, b.bsel(selected, result, old));
         }
     }
 
@@ -2600,8 +2116,9 @@ bool emit_cfg_state_machine(
         const uint32_t write = b.land(b.land(pending, active), valid_source);
         const uint32_t dst = b.load_function(b.t_u32, dpp_min_dst_var);
         for (int reg : services.fragment_dpp_min_row_shr_dsts) {
-            const auto kv = vv.find(reg);
-            if (kv == vv.end()) return dispatcher::reject_cfg(b, 0, "missing-dpp-min-row-shr-dst");
+            const auto kv = e.vars.vgprs.find(reg);
+            if (kv == e.vars.vgprs.end())
+                return dispatcher::reject_cfg(b, 0, "missing-dpp-min-row-shr-dst");
             const uint32_t selected = b.land(
                 write, b.ucmp(Op_IEqual, dst,
                               b.uconst(static_cast<uint32_t>(reg))));
@@ -2610,7 +2127,7 @@ bool emit_cfg_state_machine(
         }
         // A physical VGPR definition ends scalar lane-spill lifetimes even when EXEC suppresses
         // this lane's data write, matching predicate_write and the DS_SWIZZLE common phase above.
-        for (const auto& kv : lv) {
+        for (const auto& kv : e.vars.lane_words) {
             if (!services.fragment_dpp_min_row_shr_dsts.contains(kv.first.first)) continue;
             const uint32_t selected = b.land(
                 pending, b.ucmp(Op_IEqual, dst,
@@ -2618,7 +2135,7 @@ bool emit_cfg_state_machine(
             const uint32_t old = b.load_function(b.t_u32, kv.second);
             b.store_function(kv.second, b.sel(selected, zero, old));
         }
-        for (const auto& kv : lmv) {
+        for (const auto& kv : e.vars.lane_masks) {
             if (!services.fragment_dpp_min_row_shr_dsts.contains(kv.first.first)) continue;
             const uint32_t selected = b.land(
                 pending, b.ucmp(Op_IEqual, dst,
@@ -2628,104 +2145,12 @@ bool emit_cfg_state_machine(
         }
     }
 
-    // Apply the diagnostic trip bound to whichever back-edge this dispatcher actually emits.
-    //
-    // This used to live only in the portable branch below, while the arm was announced before the
-    // split — so a DIRECT dispatcher printed "bounded" and then emitted an unbounded loop. An
-    // announced-but-inert lever is worse than no lever: it invites exactly the reading that the
-    // instrument was applied, which is how a null result gets published as evidence.
-    const uint32_t cfg_trip_only_ordinal = compute_trip_bound_settings().only_ordinal;
-    auto apply_trip_bound = [&](uint32_t keep_going) {
-        if (!trip_var) return keep_going;
-        // Updated on EVERY back-edge traversal, not only on the hit, so the extremes describe the
-        // whole run rather than its final instant.
-        const uint32_t dispatch_now = b.load_function(b.t_u32, pc_var);
-        // PROSPER_CFG_TRIP_BOUND_ORDINAL=K counts only the traversals about to dispatch ordinal K.
-        // Unselected traversals still run -- they simply do not advance the counter -- so a cap
-        // aimed at one guest loop leaves every other loop in the same program running to its own
-        // natural end. That is what makes a NEGATIVE arm mean something: the loop was capped and the
-        // device still died, so this loop is not the runaway.
-        const uint32_t counts =
-            cfg_trip_only_ordinal == ComputeTripBoundSettings::kAllOrdinals
-                ? 0u
-                : b.ucmp(Op_IEqual, dispatch_now, b.uconst(cfg_trip_only_ordinal));
-        const uint32_t previous_trip = b.load_function(b.t_u32, trip_var);
-        const uint32_t incremented = b.ibin(Op_IAdd, previous_trip, b.uconst(1));
-        const uint32_t next_trip = counts ? b.sel(counts, incremented, previous_trip) : incremented;
-        b.store_function(trip_var, next_trip);
-        const uint32_t old_min = b.load_function(b.t_u32, dispatch_min_var);
-        b.store_function(dispatch_min_var,
-                         b.sel(b.ucmp(Op_ULessThan, dispatch_now, old_min), dispatch_now, old_min));
-        const uint32_t old_max = b.load_function(b.t_u32, dispatch_max_var);
-        b.store_function(dispatch_max_var,
-                         b.sel(b.ucmp(Op_UGreaterThan, dispatch_now, old_max), dispatch_now,
-                               old_max));
-        const uint32_t under_bound = b.ucmp(Op_ULessThan, next_trip, b.uconst(cfg_trip_bound));
-        // WITNESS. A cap that is armed but never reached proves nothing, so record the hit where the
-        // host can read it: the internal GDS buffer's top five dwords (kComputeTripWitnessDword),
-        // which the host prepares before this dispatch and only touches while armed.
-        // Predicated on "still nominally running AND the bound just ran out", so a loop that exits
-        // normally writes nothing and the ABSENCE of a record is itself an answer.
-        const uint32_t hit = b.land(keep_going, b.logical_not(under_bound));
-        // THE WITNESS IS COMPUTE-ONLY, AND THE BOUND IS NOT. Only the compute executor binds the
-        // internal GDS buffer (kComputeInternalGdsBinding, gpu_executor.cpp) and only the compute
-        // host prepares/reads/restores its top dwords. A graphics pipeline binds nothing at that
-        // slot, so emitting the witness in a vertex or fragment module declares a descriptor the
-        // pipeline layout does not have -- which does not merely lose the record, it can stop the
-        // instrumented draw from being created at all. That failure mode is the exact one this
-        // instrument exists to prevent: the draw disappears, the device survives, and the run reads
-        // as "the bound fixed it" when the bound never executed. So bound the loop in every stage,
-        // publish only where a reader exists, and say which case this is (#3193).
-        if (b.is_compute) {
-            // EVERY field is published with a device-scope atomic, including the two that are
-            // invocation-invariant. Concurrent non-atomic stores of the same value are still a data race
-            // by the memory model, and "they happen to agree" is not a publication protocol -- it is the
-            // same reasoning that made the last-writer range look coherent. Max is idempotent for a flag
-            // and for a compile-time constant, so this costs nothing and removes the exception.
-            b.compute_gds_atomic_minmax(Op_AtomicUMax, b.uconst(kComputeTripWitnessDword + 0),
-                                        b.uconst(1), hit);
-            b.compute_gds_atomic_minmax(Op_AtomicUMax, b.uconst(kComputeTripWitnessDword + 1),
-                                        b.uconst(cfg_phase), hit);
-            // Fields 2..4 are per-invocation and must be REDUCED, not overwritten. The deleted field
-            // here was the dispatcher ordinal at the instant one invocation hit the cap: a single
-            // sample, unusable for the question ("is it cycling?"), and the field whose label was
-            // published wrongly twice. The span it belonged to is what actually answers that, so only
-            // the span survives -- and as true extremes over every invocation rather than whichever
-            // wrote last.
-            b.compute_gds_atomic_minmax(Op_AtomicUMax, b.uconst(kComputeTripWitnessDword + 2),
-                                        next_trip, hit);
-            b.compute_gds_atomic_minmax(Op_AtomicUMin, b.uconst(kComputeTripWitnessDword + 3),
-                                        b.load_function(b.t_u32, dispatch_min_var), hit);
-            b.compute_gds_atomic_minmax(Op_AtomicUMax, b.uconst(kComputeTripWitnessDword + 4),
-                                        b.load_function(b.t_u32, dispatch_max_var), hit);
-        } else {
-            // Announced once per program, not per back-edge, and phrased as what the run CANNOT
-            // tell you: without a witness, a surviving device is evidence about the bound only if
-            // the draw is independently shown to have still executed (the census counts it).
-            static std::mutex graphics_note_mutex;
-            static std::set<uint64_t> graphics_noted;
-            bool first_note = false;
-            {
-                std::lock_guard lock(graphics_note_mutex);
-                first_note = graphics_noted.insert(b.diagnostic.program_address).second;
-            }
-            if (first_note)
-                fprintf(stderr,
-                        "[cfg-trip-bound] program 0x%llx is a GRAPHICS stage: the back edge IS "
-                        "bounded, but no witness is emitted (the internal GDS buffer is bound by "
-                        "the compute executor only). A surviving device therefore does not by "
-                        "itself prove the cap was reached -- confirm the draw still ran, e.g. with "
-                        "PROSPER_DRAW_PROGRAM_CENSUS.\n",
-                        static_cast<unsigned long long>(b.diagnostic.program_address));
-        }
-        return b.land(keep_going, under_bound);
-    };
     if (shape.direct_dispatch) {
         // Native wave operations and votes were already resolved in the selected case.  PC and
         // ACTIVE are scalar guest-wave state, so every invocation in this exact-size subgroup has
         // the same value; another subgroup in the workgroup may still leave independently because
         // this path contains no workgroup barriers.
-        b.emit_condbranch(apply_trip_bound(b.load_function(b.t_bool, active_var)),
+        b.emit_condbranch(trip_bound.apply(e, b.load_function(b.t_bool, e.vars.active)),
                           loop_header, loop_merge);
     } else {
         // Atomicized LDS-store common phase. Each guest DS_WRITE packet is one dispatcher event. The
@@ -2797,10 +2222,12 @@ bool emit_cfg_state_machine(
                 {dpp_shr_pending_var, dpp_shr_active_var, dpp_shr_source_var, dpp_shr_amount_var,
                  dpp_shr_dst_var, dpp_shr_event_var, dpp_shr_maximum_var, dpp_shr_or_var},
                 scratch.dpp_value_base, scratch.dpp_metadata_base,
-                services.compute_dpp_row_shr_dsts, vv, lv, lmv))
+                services.compute_dpp_row_shr_dsts, e.vars.vgprs, e.vars.lane_words,
+                e.vars.lane_masks))
             return dispatcher::reject_cfg(b, 0, "missing-dpp-row-shr-dst");
 
-        if (!quad_or.emit_phase(b, scratch.dpp_value_base, scratch.dpp_metadata_base, vv, lv, lmv))
+        if (!quad_or.emit_phase(b, scratch.dpp_value_base, scratch.dpp_metadata_base, e.vars.vgprs,
+                                e.vars.lane_words, e.vars.lane_masks))
             return dispatcher::reject_cfg(b, 0, "missing-dpp-quad-or-dst");
 
         // ROW_ROR has its own event-isolated phase before another service reuses these planes.
@@ -2810,7 +2237,8 @@ bool emit_cfg_state_machine(
                 {dpp_ror8_pending_var, dpp_ror8_active_var, dpp_ror8_src0_var, dpp_ror8_src1_var,
                  dpp_ror8_op_var, dpp_ror8_dst_var, dpp_ror8_event_var},
                 scratch.dpp_value_base, scratch.dpp_metadata_base,
-                services.compute_dpp_row_ror8_dsts, vv, lv, lmv, services.has_compute_dpp_row_fadd))
+                services.compute_dpp_row_ror8_dsts, e.vars.vgprs, e.vars.lane_words,
+                e.vars.lane_masks, services.has_compute_dpp_row_fadd))
             return dispatcher::reject_cfg(b, 0, "missing-dpp-row-ror8-dst");
 
         // MBCNT common phase. Cases publish an event-tagged mask bit and accumulator, but never emit a
@@ -2829,8 +2257,8 @@ bool emit_cfg_state_machine(
                                                   const std::set<int>& destinations,
                                                   const char* missing_destination) {
             for (int reg : destinations) {
-                const auto destination = sv.find(reg);
-                if (destination == sv.end())
+                const auto destination = e.vars.sgprs.find(reg);
+                if (destination == e.vars.sgprs.end())
                     return dispatcher::reject_cfg(b, 0, missing_destination);
                 const uint32_t selected =
                     b.land(pending, b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))));
@@ -2852,8 +2280,8 @@ bool emit_cfg_state_machine(
                         var, b.bsel(b.land(pending, overlaps), no, b.load_function(b.t_bool, var)));
                 }
             };
-            clear_overlapping_masks(mv);
-            clear_overlapping_masks(mhv);
+            clear_overlapping_masks(e.vars.masks);
+            clear_overlapping_masks(e.vars.mask_halves);
             return true;
         };
 
@@ -2867,16 +2295,16 @@ bool emit_cfg_state_machine(
                 b.packet_wqm_b64(source, pending, tag, scratch.wave_result_base);
             if (!widened || !any_result)
                 return dispatcher::reject_cfg(b, 0, "packet-wqm-ownership-contract");
-            b.store_function(scc_var,
-                             b.bsel(pending, any_result, b.load_function(b.t_bool, scc_var)));
+            b.store_function(e.vars.scc,
+                             b.bsel(pending, any_result, b.load_function(b.t_bool, e.vars.scc)));
             const uint32_t dst = b.load_function(b.t_u32, packet_wqm_dst_var);
             for (int reg : services.packet_wqm_dsts) {
                 const uint32_t selected =
                     b.land(pending, b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))));
-                const uint32_t destination = reg == 126         ? exec_var
-                                             : reg == 106       ? vcc_var
-                                             : mv.contains(reg) ? mv.at(reg)
-                                                                : 0;
+                const uint32_t destination = reg == 126                   ? e.vars.exec
+                                             : reg == 106                 ? e.vars.vcc
+                                             : e.vars.masks.contains(reg) ? e.vars.masks.at(reg)
+                                                                          : 0;
                 if (!destination)
                     return dispatcher::reject_cfg(b, 0, "packet-wqm-destination-state-unavailable");
                 b.store_function(destination,
@@ -2884,7 +2312,7 @@ bool emit_cfg_state_machine(
             }
         }
 
-        packet_raw_masks.phase(b, sv, mv);
+        packet_raw_masks.phase(b, e.vars.sgprs, e.vars.masks);
         if (has_portable_mask_reduction) {
             // Scalar mask operations ignore EXEC for their destination write. All launched guest
             // lanes publish the physical source bit, including EXEC-off lanes. The static event tag
@@ -2936,8 +2364,8 @@ bool emit_cfg_state_machine(
             // RDNA2 ISA 70648 section 12.3: BCNT sets SCC=(count != 0); FF1 preserves SCC.
             const uint32_t writes_scc =
                 b.land(pending, b.load_function(b.t_bool, mask_reduction_count_var));
-            b.store_function(scc_var, b.bsel(writes_scc, b.ucmp(Op_INotEqual, result, zero),
-                                             b.load_function(b.t_bool, scc_var)));
+            b.store_function(e.vars.scc, b.bsel(writes_scc, b.ucmp(Op_INotEqual, result, zero),
+                                                b.load_function(b.t_bool, e.vars.scc)));
             b.barrier();
         }
 
@@ -2946,7 +2374,7 @@ bool emit_cfg_state_machine(
                                       mask_ffbh_write_var, mask_ffbh_event_var, mask_ffbh_half_var,
                                       mask_ffbh_dst_var, mbcnt_lane, mbcnt_wave_index,
                                       scratch.wave_result_base, services.portable_mask_ffbh_dsts,
-                                      vv, lv, lmv))
+                                      e.vars.vgprs, e.vars.lane_words, e.vars.lane_masks))
             return dispatcher::reject_cfg(b, 0, "missing-mask-ffbh-dst");
 
         if (has_portable_readfirstlane) {
@@ -2963,10 +2391,10 @@ bool emit_cfg_state_machine(
         }
 
         if (has_portable_readlane) {
-            if (!emit_cfg_readlane_phase(b, packet_definedness, readlane_pending_var,
-                                         readlane_source_var, readlane_selector_var,
-                                         readlane_dst_var, services.portable_readlane_dsts, sv, mv,
-                                         mhv, vcc_var))
+            if (!emit_cfg_readlane_phase(
+                    b, packet_definedness, readlane_pending_var, readlane_source_var,
+                    readlane_selector_var, readlane_dst_var, services.portable_readlane_dsts,
+                    e.vars.sgprs, e.vars.masks, e.vars.mask_halves, e.vars.vcc))
                 return dispatcher::reject_cfg(b, 0, "missing-portable-readlane-dst");
         }
 
@@ -3014,7 +2442,7 @@ bool emit_cfg_state_machine(
             const uint32_t mbcnt_dst = b.load_function(b.t_u32, mbcnt_dst_var);
             const uint32_t mbcnt_write =
                 b.land(mbcnt_pending, b.load_function(b.t_bool, mbcnt_write_var));
-            for (const auto& kv : vv) {
+            for (const auto& kv : e.vars.vgprs) {
                 const uint32_t selected =
                     b.land(mbcnt_write,
                            b.ucmp(Op_IEqual, mbcnt_dst, b.uconst(static_cast<uint32_t>(kv.first))));
@@ -3022,14 +2450,14 @@ bool emit_cfg_state_machine(
                 b.store_function(kv.second, b.sel(selected, mbcnt_result, old));
             }
             // An ordinary VGPR write ends any scalar-spill lifetime even for lanes masked off by EXEC.
-            for (const auto& kv : lv) {
+            for (const auto& kv : e.vars.lane_words) {
                 const uint32_t selected =
                     b.land(mbcnt_pending, b.ucmp(Op_IEqual, mbcnt_dst,
                                                  b.uconst(static_cast<uint32_t>(kv.first.first))));
                 const uint32_t old = b.load_function(b.t_u32, kv.second);
                 b.store_function(kv.second, b.sel(selected, zero, old));
             }
-            for (const auto& kv : lmv) {
+            for (const auto& kv : e.vars.lane_masks) {
                 const uint32_t selected =
                     b.land(mbcnt_pending, b.ucmp(Op_IEqual, mbcnt_dst,
                                                  b.uconst(static_cast<uint32_t>(kv.first.first))));
@@ -3120,21 +2548,21 @@ bool emit_cfg_state_machine(
                 b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), mbcnt_wave_index));
             const uint32_t append_dst = b.load_function(b.t_u32, append_dst_var);
             const uint32_t append_write = b.land(append_pending, append_active);
-            for (const auto& kv : vv) {
+            for (const auto& kv : e.vars.vgprs) {
                 const uint32_t selected =
                     b.land(append_write, b.ucmp(Op_IEqual, append_dst,
                                                 b.uconst(static_cast<uint32_t>(kv.first))));
                 const uint32_t old = b.load_function(b.t_u32, kv.second);
                 b.store_function(kv.second, b.sel(selected, append_result, old));
             }
-            for (const auto& kv : lv) {
+            for (const auto& kv : e.vars.lane_words) {
                 const uint32_t selected =
                     b.land(append_pending, b.ucmp(Op_IEqual, append_dst,
                                                   b.uconst(static_cast<uint32_t>(kv.first.first))));
                 const uint32_t old = b.load_function(b.t_u32, kv.second);
                 b.store_function(kv.second, b.sel(selected, zero, old));
             }
-            for (const auto& kv : lmv) {
+            for (const auto& kv : e.vars.lane_masks) {
                 const uint32_t selected =
                     b.land(append_pending, b.ucmp(Op_IEqual, append_dst,
                                                   b.uconst(static_cast<uint32_t>(kv.first.first))));
@@ -3149,7 +2577,8 @@ bool emit_cfg_state_machine(
         const uint32_t pending = b.load_function(b.t_bool, vote_pending_var);
         const uint32_t vote_value = b.load_function(b.t_bool, vote_value_var);
         const uint32_t vote_bit = b.sel(b.land(pending, vote_value), b.uconst(1), zero);
-        const uint32_t active_bit = b.sel(b.load_function(b.t_bool, active_var), b.uconst(2), zero);
+        const uint32_t active_bit =
+            b.sel(b.load_function(b.t_bool, e.vars.active), b.uconst(2), zero);
         b.cfg_scratch_store(b.linear_localid, b.ibin(Op_BitwiseOr, vote_bit, active_bit));
         b.barrier();
 
@@ -3209,30 +2638,32 @@ bool emit_cfg_state_machine(
                                            b.load_function(b.t_u32, vote_next_var));
         const uint32_t vote_to_scc = b.load_function(b.t_bool, vote_to_scc_var);
         const uint32_t write_scc = b.land(pending, vote_to_scc);
-        b.store_function(scc_var,
-                         b.bsel(write_scc, vote_condition, b.load_function(b.t_bool, scc_var)));
+        b.store_function(e.vars.scc,
+                         b.bsel(write_scc, vote_condition, b.load_function(b.t_bool, e.vars.scc)));
         const uint32_t vote_to_vcc = b.load_function(b.t_bool, vote_to_vcc_var);
         const uint32_t write_vcc = b.land(pending, vote_to_vcc);
-        const uint32_t compared_vcc = b.land(b.load_function(b.t_bool, exec_var), vote_condition);
-        b.store_function(vcc_var,
-                         b.bsel(write_vcc, compared_vcc, b.load_function(b.t_bool, vcc_var)));
-        if (const auto saved_vcc = mv.find(106); saved_vcc != mv.end())
+        const uint32_t compared_vcc =
+            b.land(b.load_function(b.t_bool, e.vars.exec), vote_condition);
+        b.store_function(e.vars.vcc,
+                         b.bsel(write_vcc, compared_vcc, b.load_function(b.t_bool, e.vars.vcc)));
+        if (const auto saved_vcc = e.vars.masks.find(106); saved_vcc != e.vars.masks.end())
             b.store_function(
                 saved_vcc->second,
                 b.bsel(write_vcc, compared_vcc, b.load_function(b.t_bool, saved_vcc->second)));
         const uint32_t write_pc =
             b.land(pending, b.land(b.logical_not(vote_to_scc), b.logical_not(vote_to_vcc)));
-        b.store_function(pc_var, b.sel(write_pc, selected_pc, b.load_function(b.t_u32, pc_var)));
+        b.store_function(e.vars.pc,
+                         b.sel(write_pc, selected_pc, b.load_function(b.t_u32, e.vars.pc)));
         uint32_t group_active =
             b.ucmp(Op_INotEqual, b.cfg_scratch_load(b.uconst(scratch.group_active_slot)), zero);
-        group_active = apply_trip_bound(group_active);
+        group_active = trip_bound.apply(e, group_active);
         b.emit_condbranch(group_active, loop_header, loop_merge);
     }
     b.emit_label(loop_merge);
 
     // Expose the final emulated state to the caller. Graphics exports are emitted in their exact
     // cases, while any post-body bookkeeping still sees this invocation's final register values.
-    initial = load_state();
+    initial = dispatcher::load_state(e);
     if (const auto terminal = blocks.block_for_pc.find(shape.end_pc);
         terminal != blocks.block_for_pc.end() && groups.scalar_reachable[terminal->second]) {
         initial.sreg_written = groups.scalar_may_write_in[terminal->second];

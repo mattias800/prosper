@@ -256,6 +256,8 @@ struct DispatchPlan {
     MaskStorage storage;
 };
 
+// PROSPER_DBG, read on every call. It selects log output only.
+bool diagnostics_enabled();
 // Logs the terminal diagnostic of a refused region. Always returns false.
 bool reject_cfg(const SpirvCompute& b, uint32_t pc, const char* reason);
 

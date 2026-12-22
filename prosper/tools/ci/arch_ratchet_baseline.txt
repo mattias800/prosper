@@ -118,6 +118,7 @@ getenv|prosper/src/gpu/execute/shader_cache_internal.hpp 3
 getenv|prosper/src/gpu/execute/shader_decode_cache.cpp 1
 getenv|prosper/src/gpu/pm4/command_processor.cpp 59
 getenv|prosper/src/gpu/present/videoout_present.cpp 1
+getenv|prosper/src/gpu/recompiler/dispatcher/dispatch_shape.cpp 1  # note: eleven unchanged PROSPER_DBG reads in rdna2_emit_cfg.cpp became one accessor; the count drops by ten.
 getenv|prosper/src/gpu/recompiler/gta5/rdna2_gta5_compute_contracts.cpp 6
 getenv|prosper/src/gpu/recompiler/ir/lower/buffer_access_routes.cpp 2  # note: existing bad-format/unaligned diagnostic reads moved from rdna2_emit_alu.cpp; net zero.
 getenv|prosper/src/gpu/recompiler/ir/lower/ds_case_lowering.cpp 1  # note: unchanged oversized-LDS diagnostic read transferred from rdna2_emit_alu.cpp; net zero.
@@ -130,7 +131,7 @@ getenv|prosper/src/gpu/recompiler/rdna2_cfg_trip_settings.cpp 4
 getenv|prosper/src/gpu/recompiler/rdna2_cfg_forward_detector_passes.cpp 1  # note: existing forward-if diagnostic read moved from rdna2_cfg_support.hpp; net zero.
 getenv|prosper/src/gpu/recompiler/rdna2_cfg_divergent_detector.cpp 1  # note: one existing PROSPER_DBG read moved from rdna2_cfg_support.hpp; net zero.
 getenv|prosper/src/gpu/recompiler/rdna2_emit_alu.cpp 4  # note: ten SMEM (#5460), one DS (#5461), one storage-image (#5462) and two buffer-access (#5463) reads transferred unchanged to their route files; net zero.
-getenv|prosper/src/gpu/recompiler/rdna2_emit_cfg.cpp 17
+getenv|prosper/src/gpu/recompiler/rdna2_emit_cfg.cpp 5
 getenv|prosper/src/gpu/recompiler/rdna2_recompile_compute.cpp 1
 getenv|prosper/src/gpu/recompiler/rdna2_recompile_fragment.cpp 2
 getenv|prosper/src/gpu/recompiler/rdna2_recompile_vertex.cpp 7
@@ -230,7 +231,6 @@ file-size|prosper/src/gpu/pm4/command_processor.cpp 5539
 # dispatcher boundary, preserving the empty native callback and scalar lifetime invalidation.
 # note #5201: two hook lines (an include and one call) route a compute EXEC loop with a live-out
 # wave scalar to the exact dispatcher; the rule lives in rdna2_loop_wave_scalar_route.cpp.
-file-size|prosper/src/gpu/recompiler/rdna2_emit_cfg.cpp 6864  # lowered: counted-loop EXEC-guard proof moved to rdna2_counted_loop_guard.cpp; loop provenance helper to rdna2_cfg_registers.cpp; dispatcher SOP1 SCC list replaced by the shared predicate (#4559); Wave32 dispatch worklist extracted to rdna2_wave32_dispatch_words.cpp (#4964); bounded trip/GDS helpers moved to rdna2_cfg_trip_bound and barrier proof stays in its companion (#4966)
 file-size|prosper/src/hle/kernel/hle_kernel.cpp 5473  # lowered: shared TLS registries and entry bodies moved verbatim to kernel_tls.cpp
 # note #4200: fourteen net lines retain the APR binding/submit/tail dialect and test observer,
 # including changed-line formatting; other memory behavior is unchanged.

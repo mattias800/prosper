@@ -6,8 +6,13 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace prosper::gpu::dispatcher {
+
+bool diagnostics_enabled() {
+    return std::getenv("PROSPER_DBG") != nullptr;
+}
 
 bool reject_cfg(const SpirvCompute& b, uint32_t pc, const char* reason) {
     log_recompile_diagnostic(b.diagnostic,
