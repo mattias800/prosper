@@ -23,7 +23,7 @@ struct FragmentVoteLowering {
 // Input must be a valid guest-generated SPIR-V module, not an unrestricted Vulkan peephole or
 // a replacement for spirv-val. Each Any needs an independent certificate: a predicate defined
 // uniformly across the intended logical guest wave (including helpers), a finite known-pure SSA
-// user graph with no control/effect consumer, or the neutral selection described below. This is
+// user graph with no control/effect consumer (a Phi is a pure user), or the neutral selection described below. This is
 // NOT a claim that a
 // per-draw value is uniform across an arbitrary host Vulkan subgroup: fragment subgroups may mix
 // commands. The guest's complete-wave scalar EXEC/VCC test is the semantic target; its Any emission
@@ -41,7 +41,9 @@ struct FragmentVoteLowering {
 // Only the guest's single runtime-array word-buffer layout is certified; ordinary robust access,
 // fixed-array/UBO/push-constant address guesses are not range/definedness authority.
 // Word indexes require a non-wrapping stride4 range proof; Float32 word loads require the entry
-// point's SignedZeroInfNanPreserve contract, and floating comparisons also require DenormPreserve.
+// point's SignedZeroInfNanPreserve contract, and floating comparisons also require DenormPreserve,
+// unless one side is a finite normal constant and both sides are exact transports of Int32 words:
+// flushing a subnormal cannot change that relation.
 // Raw-bit predicates use integer loads; float-to-bits casts do not certify uniformity (sNaN
 // quieting is permitted). External writes/atomics/opaque calls retain their rendezvous obligation.
 // Initialized scalar Boolean/Int32 recurrences additionally require a closed, grounded proof of

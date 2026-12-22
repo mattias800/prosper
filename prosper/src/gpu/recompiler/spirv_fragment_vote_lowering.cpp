@@ -534,6 +534,34 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
             float32_types.contains(value_types.at(source[in.at + 4]));
     };
 
+    // A relation against a finite NORMAL constant has one answer whether or not the device flushes
+    // a subnormal operand: |subnormal| and zero are both below the constant's magnitude, so neither
+    // equality nor order can change. It therefore needs no DenormPreserve, which many devices do not
+    // offer for Float32. Both operands must be exact (FPFastMathMode None) transports of Int32
+    // words, so a nonfinite word is not poison. Only the Boolean gains a certificate; the
+    // transported float never becomes a uniform value or a raw-bit fact.
+    std::unordered_map<uint32_t, uint32_t> transported_words;
+    for (const auto& in : instructions)
+        if (in.in_function && in.op == 124 && in.count == 4 &&
+            validated_transport.contains(source[in.at + 2]) &&
+            float32_types.contains(source[in.at + 1]))
+            transported_words.emplace(source[in.at + 2], source[in.at + 3]);
+    const auto normal_constant = [&](uint32_t id) {
+        const auto found = constants.find(id);
+        if (found == constants.end()) return false;
+        const uint32_t exponent = (found->second >> 23) & 0xffu;
+        return exponent != 0 && exponent != 0xffu;
+    };
+    const auto flush_invariant_operands = [&](const Instruction& in) -> std::vector<uint32_t> {
+        if (in.op < 180 || in.op > 191 || in.count != 5 || !preserve_f32) return {};
+        const auto left = transported_words.find(source[in.at + 3]);
+        const auto right = transported_words.find(source[in.at + 4]);
+        if (left == transported_words.end() || right == transported_words.end() ||
+            (!normal_constant(left->second) && !normal_constant(right->second)))
+            return {};
+        return {left->second, right->second};
+    };
+
     std::unordered_set<uint32_t> uniform, uniform_pointers, bounded_word_indexes;
     std::unordered_map<uint32_t, uint32_t> word_buffer_roots;
     for (const auto& in : instructions) {
@@ -602,6 +630,7 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
                     identical &= source[at + i] == source[at + 3];
                 if (identical) operands = {source[at + 3]};
             } else operands = pure_operands(source, in, preserves_operands(in));
+            if (operands.empty()) operands = flush_invariant_operands(in);
             // Even preserved float operations may quiet a signaling NaN. Float value equality
             // is sufficient for ordered/unordered comparisons, not for a raw-bit predicate.
             // Only scalar integer-to-integer bitcasts carry the uniform certificate. Arbitrary
@@ -632,7 +661,12 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
             if (!seen.insert(value).second) continue;
             for (size_t user : users[value]) {
                 const auto& in = instructions[user];
-                if (pure_operands(source, in, preserves_operands(in)).empty()) { dead = false; break; }
+                // A Phi only selects a value, so it has no effect of its own. A branch, store,
+                // address or export that reads it is a user in turn and still ends the walk live.
+                if (in.op != 245 && pure_operands(source, in, preserves_operands(in)).empty()) {
+                    dead = false;
+                    break;
+                }
                 pending.push_back(source[in.at + 2]);
             }
         }
