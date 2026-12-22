@@ -1,5 +1,5 @@
 // Mixed VOP3P source preparation and result publication, moved by extract_case_routes.py.
-// Full-width sources delegate to shared F32 Fma; direct half rounding remains a #5225 gap.
+// Full-width sources delegate to shared F32 Fma; a half result is that F32 value converted.
 #include "gpu/recompiler/ir/lower/vop3p_mixed_float.hpp"
 #include "gpu/recompiler/ir/lower/lowering_context.hpp"
 #include "gpu/recompiler/ir/ops/vector_fma_float.hpp"
@@ -17,10 +17,12 @@ struct Vop3pMixedFloatLowering : LoweringContext {
 bool Vop3pMixedFloatLowering::lower() {
     // ISA 70648 12.10: F32 FMA after independent full/half source expansion. GLSL Fma has
     // MED hosted precision (#5225), as for the standard F32 forms; it is not a strict FMA
-    // feature or a correction of other guest MODE/nonfinite contracts. Mixed-half results
-    // use it when a source is full F32, removing the intermediate product rounding.
-    // CONFIDENCE: MED: F32 Fma followed by a half pack still has known double rounding;
-    // it does not establish direct single rounding to F16. All-half arithmetic stays as before.
+    // feature or a correction of other guest MODE/nonfinite contracts. MIXLO/MIXHI round twice
+    // in hardware too: AMD's machine-readable RDNA2 ISA describes a fused F32 multiply-add whose
+    // result is then converted to half precision, and LLVM folds fpround(fma) into them for that
+    // reason. Do not replace the pack with a single F16 rounding (V_FMA_F16 and V_PK_FMA_F16 are
+    // the single-rounding instructions). With three half sources the F32 product is exact, so a
+    // separate multiply and add gives the fused value. CONFIDENCE: MED, no console measurement.
     if (in.opcode != 0x20 && in.opcode != 0x21 && in.opcode != 0x22) {
         ok = false;
         return true;
