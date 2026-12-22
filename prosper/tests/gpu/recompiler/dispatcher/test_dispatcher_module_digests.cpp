@@ -99,6 +99,7 @@ TEST(DispatcherModuleDigests, AcceptedNativeModulesReachEveryNativeServiceKind) 
 TEST(DispatcherModuleDigests, CompilationIsDeterministicAndDigestsAreExported) {
     const auto again = compile_all();
     ASSERT_EQ(again.size(), rows().size());
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): a single-threaded test binary.
     const char* path = std::getenv("PROSPER_DISPATCHER_DIGESTS");
     std::ofstream out;
     if (path) out.open(path);

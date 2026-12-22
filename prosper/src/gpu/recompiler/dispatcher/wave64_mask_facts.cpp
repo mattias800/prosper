@@ -134,6 +134,7 @@ void Wave64MaskFlow::seed() {
         request.barrier_halves->seed_entry(facts.in.front().halves, facts.in.front().slot_domains);
 }
 
+// NOLINTNEXTLINE(readability-function-size): moved whole; plan step 9 replaces it.
 bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool record_compare) {
     auto& masks = state.masks;
     auto& ambiguous = state.ambiguous;

@@ -133,6 +133,7 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     }
     open_narrowing_loop_exec_phi(b, rs, preheader, phis, exec_proof);
     std::vector<int> mask_keys;   // saved masks live at entry: loop-carried bools
+    mask_keys.reserve(rs.sreg_bool.size());
     for (auto& kv : rs.sreg_bool) mask_keys.push_back(kv.first);
     std::sort(mask_keys.begin(), mask_keys.end());   // deterministic emission order
     for (int k : mask_keys) {

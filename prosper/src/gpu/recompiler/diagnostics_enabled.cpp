@@ -5,6 +5,7 @@
 namespace prosper::gpu {
 
 bool diagnostics_enabled() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing here writes the environment.
     return std::getenv("PROSPER_DBG") != nullptr;
 }
 
