@@ -14,7 +14,7 @@ CompilerChoiceScope::CompilerChoiceScope(const CompilerChoiceSet& supplied)
 CompilerChoiceScope::~CompilerChoiceScope() { active = previous_; }
 void CompilerChoiceScope::finish_replay() const {
     if (!replay_ || !replay_->error.empty() || position_ != replay_->reads.size())
-        throw std::runtime_error("compiler choice trace not completely consumed");
+        throw CompilerChoiceDivergence("compiler choice trace not completely consumed");
 }
 bool replay_compiler_choice(CompilerChoice choice, int64_t& value) {
     // Request and observation scopes may sit inside a replay. Its recorded sequence still owns
@@ -25,7 +25,8 @@ bool replay_compiler_choice(CompilerChoice choice, int64_t& value) {
     const auto& trace = *scope->replay_;
     if (!trace.error.empty() || scope->position_ >= trace.reads.size() ||
         trace.reads[scope->position_].choice != choice)
-        throw std::runtime_error("compiler choice trace diverged: unknown or missing semantic read");
+        throw CompilerChoiceDivergence(
+            "compiler choice trace diverged: unknown or missing semantic read");
     value = trace.reads[scope->position_++].value;
     return true;
 }

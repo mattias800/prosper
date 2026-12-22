@@ -5,6 +5,10 @@
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
 #include "build_revision.hpp"
 
+#include <cstdio>
+#include <string>
+#include <utility>
+
 namespace prosper::gpu {
 namespace {
 thread_local RefusedGraphicsLaunchScope* launch_scope = nullptr;
@@ -52,6 +56,27 @@ RefusedGraphicsLaunch refused_graphics_launch() {
         }
     }
     return out;
+}
+
+std::string refused_pixel_raster_state() {
+    if (!launch_scope) return {};
+    namespace P = prosper::agc::Pm4;
+    std::string out = " raster-state=[";
+    const char* separator = "";
+    for (const auto& [name, reg] :
+         {std::pair{"PA_SC_SHADER_CONTROL", P::PA_SC_SHADER_CONTROL},
+          std::pair{"PA_SC_MODE_CNTL_0", P::PA_SC_MODE_CNTL_0},
+          std::pair{"PA_SC_MODE_CNTL_1", P::PA_SC_MODE_CNTL_1},
+          std::pair{"PA_SC_AA_CONFIG", P::PA_SC_AA_CONFIG}, std::pair{"DB_EQAA", P::DB_EQAA},
+          std::pair{"DB_SHADER_CONTROL", P::DB_SHADER_CONTROL}}) {
+        const auto found = launch_scope->state_->cx.find(reg);
+        char word[16] = "unwritten";
+        if (found != launch_scope->state_->cx.end())
+            std::snprintf(word, sizeof word, "0x%x", found->second);
+        out += std::string(separator) + name + "=" + word;
+        separator = " ";
+    }
+    return out + "]";
 }
 
 std::vector<uint32_t> observe_refused_graphics_compile(const char* stage,
@@ -125,7 +150,10 @@ std::vector<uint32_t> observe_refused_graphics_compile(const char* stage,
                 return write_refused_graphics_inputs(stem + ".inputs", p->stage, *p->inputs);
             },
             [p = &context] { return refused_graphics_inputs_identity(*p->inputs); }};
-        note_refused_shader_inputs(stage, c.program_address, source, "actual-compiler-inputs",
+        // The state that decides sample iteration, for a program that reads the sample number.
+        note_refused_shader_inputs(stage, c.program_address, source,
+                                   "actual-compiler-inputs" +
+                                       (stage[0] == 'p' ? refused_pixel_raster_state() : ""),
                                    callbacks);
     } catch (const std::exception&) {
         // Publication, identity hashing and refusal strings cannot turn a module/refusal into a

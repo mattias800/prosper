@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_scalar_exec_scopes.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
+#include "gpu/recompiler/rdna2_vector_word_trace.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -32,15 +33,11 @@ std::optional<Packet> current_packet(const SpirvCompute& b, const RegState& rs,
                    instructions);
     const uint32_t read_pc = local_index_waterfall_read_pc(instructions, in);
     if (read_pc == UINT32_MAX) return std::nullopt;
-    const uint32_t latch = local_index_waterfall_latch(instructions, read_pc);
+    const auto waterfall = local_index_waterfall(instructions, read_pc);
     const auto read = std::find_if(instructions.begin(), instructions.end(),
                                    [&](const auto& item) { return item.pc == read_pc; });
-    const auto branch = std::find_if(instructions.begin(), instructions.end(),
-                                     [&](const auto& item) { return item.pc == latch; });
-    if (read == instructions.end() || branch == instructions.end() ||
-        branch + 1 == instructions.end())
-        return std::nullopt;
-    const auto saved = rs.sreg_bool.find((branch + 1)->src[0].value);
+    if (!waterfall || read == instructions.end()) return std::nullopt;
+    const auto saved = rs.sreg_bool.find(waterfall->saved_exec);
     if (saved == rs.sreg_bool.end() || !saved->second || !exec_within(rs, rs.exec, saved->second))
         return std::nullopt;
     return Packet{read->dst.value, saved->second};
@@ -130,5 +127,6 @@ void publish_relative_bank_word(RegState& rs, const Rdna2Inst& in, const ScalarS
     result->second.outside_exec = publication.cohort;
     result->second.scoped_complete_word = true;
     result->second.scoped_blanket_roots = source.blanket_roots;
+    trace_vector_word_update(rs, in, "lookup-loop");
 }
 } // namespace prosper::gpu

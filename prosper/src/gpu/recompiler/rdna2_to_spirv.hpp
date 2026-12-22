@@ -558,7 +558,14 @@ struct PixelSystemInputMapping {
     uint32_t addr = 0;
     FragmentFrontFaceEncoding front_face_encoding = FragmentFrontFaceEncoding::Unavailable;
     PixelParameterLaunch parameter_launch{};
+    // The producing raster state has one sample per pixel, so the ANCILLARY sample number is 0.
+    // Recorded only for a program that loads ANCILLARY; false says unproved, not multisampled.
+    bool single_sample = false;
 
+    void retain_sample_count(bool available, uint32_t aa_config) {
+        // PA_SC_AA_CONFIG.MSAA_NUM_SAMPLES (2:0) is the log2 sample count.
+        single_sample = available && (ena & addr & (1u << 13)) && (aa_config & 7u) == 0;
+    }
     void retain_front_face_encoding(bool available, uint32_t baryc_cntl) {
         front_face_encoding =
             available && (ena & addr & (1u << 12))
@@ -571,7 +578,8 @@ struct PixelSystemInputMapping {
                static_cast<uint8_t>(front_face_encoding) <=
                    static_cast<uint8_t>(FragmentFrontFaceEncoding::AllBits) &&
                (front_face_encoding == FragmentFrontFaceEncoding::Unavailable ||
-                (ena & addr & (1u << 12)));
+                (ena & addr & (1u << 12))) &&
+               (!single_sample || (ena & addr & (1u << 13)));
     }
     uint64_t layout_words() const { return uint64_t(ena) | (uint64_t(addr) << 32); }
     bool operator==(const PixelSystemInputMapping&) const = default;

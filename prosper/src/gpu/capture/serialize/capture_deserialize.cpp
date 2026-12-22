@@ -1857,6 +1857,11 @@ bool deserialize_gpu_capture(const std::vector<uint8_t>& bytes, GpuCaptureFile& 
                 error = "invalid realized-draw raster launch controls";
                 return false;
             }
+            // The compiler argument is a function of the recorded word, so it has no field of its
+            // own in the capture. A failed draw records no raster controls and leaves it unproved.
+            if (draw.has_system_inputs)
+                draw.system_inputs.retain_sample_count(launch.sc_aa_config_available,
+                                                       launch.sc_aa_config);
         }
     }
     if (version >= 72u) {

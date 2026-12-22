@@ -186,3 +186,8 @@ worse instrument than no names at all.
 
 Refused compute inputs schema 9 retains an explicit private VGPR allocation separately from raw
 RSRC1. Schema 8 and older remain unknown; neither serialization nor identity grants an allocation.
+
+A refused pixel shader's `index.txt` line ends with `raster-state=[...]`, the draw's sample-related
+registers (or `unwritten`). A graphics record whose compiler-choice trace this build does not read in
+the recorded order is replayed again by setting name, and says so (`choices_diverged`); a trace with
+two values for one setting stays incomplete.

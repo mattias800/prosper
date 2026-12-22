@@ -9,8 +9,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 #include <cstdlib>
+#include <optional>
+#include <vector>
 
 namespace prosper::gpu {
 namespace {
@@ -66,17 +67,48 @@ bool saved_cohort_prefix(const std::vector<Rdna2Inst>& ins, size_t read, int rem
     return true;
 }
 
-bool unobservable_after(const std::vector<Rdna2Inst>& ins, size_t tail, int index) {
-    const auto& restore_m0 = ins[tail + 4];
+// `restore` is the instruction that puts the saved EXEC back. Reloads of spilled scalars may stand
+// between the latch and it, so the index can already hold another value there.
+bool unobservable_after(const std::vector<Rdna2Inst>& ins, size_t latch, size_t restore,
+                        int index) {
+    const auto& restore_m0 = ins[restore + 1];
     if ((restore_m0.fmt != Rdna2Format::SOP1 || restore_m0.opcode != kSop1OpcodeMovB32 ||
          !scalar(restore_m0.dst, 124) || scalar(restore_m0.src[0], index) ||
          scalar(restore_m0.src[0], 124)) &&
-        !deferred_waterfall_m0_retirement(ins, tail + 4, index))
+        !deferred_waterfall_m0_retirement(ins, restore + 1, index))
         return false;
-    const uint32_t after = ins[tail + 3].pc;
     // CMPX on gfx10 writes EXEC only; the allowed body and tail also preserve VCC.
     // An outside VCC read therefore observes the same pre-waterfall generation.
-    return sgpr_dead_at_merge(ins, after, index);
+    return sgpr_dead_at_merge(ins, ins[latch + 1].pc, index);
+}
+
+// The EXEC restore after the latch. The compiler may schedule reloads of spilled scalars before it:
+// V_READLANE_B32 with a constant lane ignores EXEC, so it does the same on either side.
+size_t exec_restore_at(const std::vector<Rdna2Inst>& ins, size_t body, size_t tail, int remain) {
+    constexpr size_t kMaxReloads = 8;
+    size_t at = tail + 3;
+    for (; at < ins.size() && at - (tail + 3) < kMaxReloads; ++at) {
+        const auto& in = ins[at];
+        if (in.fmt != Rdna2Format::VOP3 || in.opcode != kVop3OpcodeReadlaneB32) break;
+        if (in.has_modifier || in.src[0].kind != OperandKind::VGPR ||
+            in.src[1].kind != OperandKind::InlineInt ||
+            // The decoder files this SGPR under VDST, with a VGPR kind.
+            in.dst.value < 0 || in.dst.value > 105 || in.dst.value == remain ||
+            in.dst.value == remain + 1)
+            return ins.size();
+        for (size_t moved = body; moved < tail; ++moved)
+            if (ins[moved].dst.value == in.src[0].value) return ins.size();
+    }
+    if (at + 1 >= ins.size()) return ins.size();
+    const auto& restore = ins[at];
+    if (restore.fmt != Rdna2Format::SOP1 || restore.opcode != kSop1OpcodeMovB64 ||
+        !scalar(restore.dst, 126) || !ordinary_pair(restore.src[0]))
+        return ins.size();
+    for (size_t reload = tail + 3; reload < at; ++reload)
+        if (writes_word(ins[reload], restore.src[0].value) ||
+            writes_word(ins[reload], restore.src[0].value + 1))
+            return ins.size();
+    return at;
 }
 
 size_t relative_moves_end(const std::vector<Rdna2Inst>& ins, size_t first) {
@@ -98,54 +130,61 @@ size_t relative_moves_end(const std::vector<Rdna2Inst>& ins, size_t first) {
 }
 } // namespace
 
-uint32_t local_index_waterfall_latch(const std::vector<Rdna2Inst>& ins, uint32_t read_pc) {
+std::optional<LocalIndexWaterfall> local_index_waterfall(const std::vector<Rdna2Inst>& ins,
+                                                         uint32_t read_pc) {
     const auto read =
         std::find_if(ins.begin(), ins.end(), [&](const auto& in) { return in.pc == read_pc; });
-    if (read == ins.end() || ins.empty() || !ins.back().is_end) return UINT32_MAX;
+    if (read == ins.end() || ins.empty() || !ins.back().is_end) return std::nullopt;
     const size_t at = static_cast<size_t>(read - ins.begin());
     if (at + 8 >= ins.size() || read->fmt != Rdna2Format::VOP1 ||
         !rdna2_lane_read_writes_sgpr(*read) || read->dst.value < 0 || read->dst.value > 105 ||
         read->src[0].kind != OperandKind::VGPR || read->has_modifier || read->has_dpp ||
         read->has_sdwa)
-        return UINT32_MAX;
+        return std::nullopt;
     const int index = read->dst.value;
     const auto& compare = ins[at + 1];
     if (compare.fmt != Rdna2Format::VOPC || compare.opcode != kVopcOpcodeCmpxEqU32 ||
         compare.has_modifier || compare.has_dpp || compare.has_sdwa ||
         !scalar(compare.src[0], index) || compare.src[1] != read->src[0] ||
         !move(ins[at + 2], 124, index, false))
-        return UINT32_MAX;
+        return std::nullopt;
     const size_t tail = relative_moves_end(ins, at + 3);
-    if (tail + 5 >= ins.size()) return UINT32_MAX;
+    if (tail + 5 >= ins.size()) return std::nullopt;
     const auto& andn2 = ins[tail];
     if (andn2.fmt != Rdna2Format::SOP2 || andn2.opcode != 0x15 || !ordinary_pair(andn2.dst) ||
         andn2.src[0] != andn2.dst || !scalar(andn2.src[1], 126))
-        return UINT32_MAX;
+        return std::nullopt;
     const int remain = andn2.dst.value;
     const auto& latch = ins[tail + 2];
-    const auto& restore = ins[tail + 3];
     if (!move(ins[tail + 1], 126, remain, true) || latch.fmt != Rdna2Format::SOPP ||
-        latch.opcode != 0x05 || latch.simm16 >= 0 || branch_target(latch) != read_pc ||
-        restore.fmt != Rdna2Format::SOP1 || restore.opcode != kSop1OpcodeMovB64 ||
-        !scalar(restore.dst, 126) || !ordinary_pair(restore.src[0]))
-        return UINT32_MAX;
+        latch.opcode != 0x05 || latch.simm16 >= 0 || branch_target(latch) != read_pc)
+        return std::nullopt;
+    const size_t restored = exec_restore_at(ins, at + 3, tail, remain);
+    if (restored == ins.size()) return std::nullopt;
+    const auto& restore = ins[restored];
     const int saved = restore.src[0].value;
     if (std::abs(remain - saved) < 2 || (index >= remain && index <= remain + 1) ||
         (index >= saved && index <= saved + 1))
-        return UINT32_MAX;
+        return std::nullopt;
     size_t first = 0;
     if (!saved_cohort_prefix(ins, at, remain, saved, first) ||
-        !unobservable_after(ins, tail, index))
-        return UINT32_MAX;
+        !unobservable_after(ins, tail + 2, restored, index))
+        return std::nullopt;
     for (const auto& in : ins) {
-        if (rdna2_escapes_decoded_effects(in)) return UINT32_MAX;
+        if (rdna2_escapes_decoded_effects(in)) return std::nullopt;
         if (in.pc == latch.pc || in.fmt != Rdna2Format::SOPP ||
             !sopp_opcode_is_direct_branch(in.opcode))
             continue;
         const uint32_t target = branch_target(in);
-        if (target > ins[first].pc && target <= ins[tail + 4].pc) return UINT32_MAX;
+        if (target > ins[first].pc && target <= ins[restored + 1].pc) return std::nullopt;
     }
-    return waterfall_branches(ins).contains(latch.pc) ? latch.pc : UINT32_MAX;
+    if (!waterfall_branches(ins).contains(latch.pc)) return std::nullopt;
+    return LocalIndexWaterfall{latch.pc, saved};
+}
+
+uint32_t local_index_waterfall_latch(const std::vector<Rdna2Inst>& ins, uint32_t read_pc) {
+    const auto packet = local_index_waterfall(ins, read_pc);
+    return packet ? packet->latch_pc : UINT32_MAX;
 }
 uint32_t local_index_waterfall_read_pc(const std::vector<Rdna2Inst>& ins, const Rdna2Inst& in) {
     const auto found = std::find(ins.begin(), ins.end(), in);

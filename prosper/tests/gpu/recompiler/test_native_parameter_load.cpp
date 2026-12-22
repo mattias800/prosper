@@ -81,9 +81,12 @@ TEST(NativeParameterLoad, TheEntryServiceDoesNotSupplyMissingMemory) {
                 compile(load::program(20, false, buffer), 20, false, wave32, {}).module.empty());
 }
 
-TEST(NativeParameterLoad, ALoadAfterControlCannotBorrowAnUnconditionalEntryLifetime) {
+TEST(NativeParameterLoad, ALoadOneBranchSkipsDoesNotEndTheEntryLifetime) {
     auto code = load::program();
-    code.insert(code.begin() + 2, 0xbf840000u); // a scalar-control boundary before the load
+    code.insert(code.begin() + 2, 0xbf840000u);   // both edges still execute the load
+    EXPECT_TRUE(prosper::gpu::native_parameter_base_plan(input::mapping(20).parameter_launch,
+                                                         code.data(), code.size()));
+    code[2] = 0xbf840002u;   // s_cbranch_scc0 over the two-dword load
     EXPECT_FALSE(prosper::gpu::native_parameter_base_plan(input::mapping(20).parameter_launch,
                                                           code.data(), code.size()));
 }

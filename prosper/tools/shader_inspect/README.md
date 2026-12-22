@@ -498,8 +498,10 @@ It prints `inputs-live`, `inputs-replay` (on the recorded inputs) and `inputs-ta
 default compute config), then `inputs-verdict match|differs|incomplete`, exiting `0`, `6`
 or `7`. `incomplete` means the compiler asked for something the sidecar does not hold,
 or the live/replayed terminal refusal was not recorded. A precompile draw refusal retains an
-unavailable selector and is INCOMPLETE. Exact-source mismatches and missing/extra semantic reads
-also fail closed. A genuinely absent table is a recorded argument, not missing authority.
+unavailable selector and is INCOMPLETE. Exact-source mismatches also fail closed. A recording ends
+where the live compile stopped, so a build that gets further reads settings it never reached: such a
+record is replayed by setting name instead, and prints `inputs-assumed settings=recorded-by-name`.
+A record holding two values for one setting stays INCOMPLETE. A genuinely absent table is a recorded argument, not missing authority.
 Compute schemas 1/4 still need the same compiler-choice environment and trip settings as the run;
 graphics schema 2 replays its recorded reads. Older bare dumps remain readable without a sidecar. An empty unrecorded reason never proves a
 match. The counter belongs to the stage and code hash, so relocating a program or reusing a shader
@@ -520,9 +522,9 @@ inputs-launch stage=cs tidig_comp_cnt=1 vgprs=v0:thread_id.x/supplied,v1:thread_
 
 `supplied` words are bound before emission; `unsupplied` ones are loaded by hardware but have no
 value in this backend, and `reserved` ones are ADDR-only slots hardware leaves untouched.
-`partial` identifies ANCILLARY: the shell currently binds only Layer bits16..26, not the complete
-hardware word (#5160). Its existing binding and seeding stay unchanged; the inventory does not
-assert that the missing fields are zero or grant them new authority. A
+`partial` identifies ANCILLARY when the program reads a bit the shell does not bind. Layer (bits
+16..26) is always bound; the sample number (bits 8..11) is bound, as 0, for a draw whose raster state
+has one sample per pixel -- `samples=1` on the same line, `unproved` otherwise (#5160, #5518). A
 `fabricated-fresh-mask-source` refusal that traces back to an `unsupplied` word is the backend
 lacking an input, not the guest reading garbage. Read `front_face=` before believing one: a
 fragment compile-case sidecar older than schema 7 (#5072) cannot record the `SPI_BARYC_CNTL`
@@ -531,6 +533,20 @@ encoding, so its replay always reports FRONT_FACE `unavailable` even where the l
 
 The input is bounded to 16 MiB and decoding stops at the first `s_endpgm` or unknown instruction.
 Raw and SPIR-V dumps contain title-derived code, are local-only, and must not be committed.
+
+### Where a register stopped being defined: `--trace-words`
+
+Added to a `--stage` or `--inputs` recompile, it prints one stderr line per VGPR write: what is known
+about each source, about the word being replaced, and about the result.
+
+```
+word pc=42 exec=%5 src v6=defined old v8=missing-everywhere -> v8=missing-outside-%5
+```
+
+A state is `defined`, `loop` (defined once a loop's proof holds), or `missing-`/`arbitrary-` with the
+EXEC value outside which it is so. Start at the register a `fabricated-fresh-mask-source` or
+`hard-placeholder-read` refusal names and read backwards to the write that first lost it. Every
+recompile attempt prints its own lines.
 
 ## Corpus gate: which real game shaders a recompiler change flips (#5146)
 
@@ -576,7 +592,8 @@ How each program is answered:
   A pixel record made before #5072 that enables FRONT_FACE lost its encoding and is `incomplete` on
   its own. The runner passes `--assume-front-face` when the build has it: both builds then replay
   the record as signed-float, and the answer carries `assumed` (#5159). That is a valid comparison
-  of two compilers, not evidence of what the live draw compiled.
+  of two compilers, not evidence of what the live draw compiled. `--assume-single-sample` does the same
+  for a record that loads ANCILLARY without its draw's sample count (#5518).
 - **Otherwise without inputs**: `--stage compute`, or the `--synthetic-table` probe for vertex and
   fragment. Every build can do this, but with no descriptor table both builds usually stop at the
   first image, buffer or scalar load. A later guard is then visible only as `refused-earlier`.

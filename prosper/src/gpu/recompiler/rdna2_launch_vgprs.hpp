@@ -29,8 +29,8 @@ enum class LaunchVgprState : uint8_t {
     Unsupplied,
     // Hardware loads the word and the stage shell binds the same value.
     Supplied,
-    // The shell binds only part of the hardware word (ANCILLARY layer bits, #5160).
-    // Preserve that existing binding while reporting its incomplete coverage honestly.
+    // The shell binds only part of the hardware word (ANCILLARY, #5160) and the program can read a
+    // bit outside that part. Preserve the binding, but report its incomplete coverage honestly.
     Partial,
 };
 
@@ -49,8 +49,17 @@ inline constexpr uint8_t kPixelLaunchFieldWidths[kPixelLaunchFields] = {2, 2, 2,
 // `interpolation_geometry` is FragmentInterpolationLayout::requires_geometry: only the generated
 // geometry stage publishes barycentric planes (fields 0..6). Without it, native VINTRP lowering
 // reads the attribute directly and never needs the barycentric words, so they are Unsupplied.
+// `program`, when given, settles whether the partly bound ANCILLARY word is complete for it.
 std::vector<LaunchVgpr> pixel_launch_vgprs(const PixelSystemInputMapping& inputs,
-                                           bool interpolation_geometry);
+                                           bool interpolation_geometry,
+                                           const std::vector<Rdna2Inst>* program = nullptr);
+// The ANCILLARY bits the fragment shell binds to the value hardware loads. Layer is a real input.
+// The sample number is the zero the shell leaves there, which is the hardware value exactly when
+// the raster state is proved to have one sample.
+uint32_t ancillary_bound_bits(const PixelSystemInputMapping& inputs);
+// Says on stderr, once per program and at most 64 times, that a program reads ANCILLARY bits the
+// shell leaves zero. False when nothing was printed.
+bool announce_unbound_ancillary_bits(uint64_t program_address, uint32_t bits);
 std::vector<LaunchVgpr> compute_launch_vgprs(uint32_t tidig_comp_cnt);
 
 // Whether every VGPR outside a launch inventory's loaded words is known not to be loaded (#5174).

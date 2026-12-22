@@ -104,8 +104,8 @@ TEST(PlaceholderOrigins, AScalarLayoutDoesNotInventSpecialRegisterInitialization
 }
 
 TEST(PlaceholderOrigins, AnUninventoriedImageAddressDoesNotBecomeAnUnloadedWord) {
-    auto p = program({0xf0800309u, 0x00820604u, 0x7d840d06u, 0xbf810000u});
-    ASSERT_EQ(p.instructions.front().opcode, 0xa0u);
+    auto p = program({0xf0840309u, 0x00820604u, 0x7d840d06u, 0xbf810000u});
+    ASSERT_EQ(p.instructions.front().opcode, 0xa1u);   // reserved: its address words are unknown
     p.observations->genuine_resources[0] = true;
     auto text = roots(p, 2, {PlaceholderFile::Vector, 6});
     EXPECT_NE(text.find("origin=unmodelled-transfer word=v6 at=0"), std::string::npos);

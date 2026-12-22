@@ -17,10 +17,11 @@ backedge roots. Partial launches force a zero origin.
 `pixel_parameter_launch` carries the producing PS RSRC2 word with independent knownness.
 `rdna2_native_parameter_base` admits an interpolation-only entry service during guarded retries
 on native fragments, preserving successful original modules byte-for-byte:
-the first automatic scalar word follows the recorded user prefix, one unconditional entry move
-loads M0, and only native VINTRP consumes it. Later scalar reads require a complete unconditional
-overwrite before control diverges. Numeric M0, LDS/GDS, relative uses, changed original code and
-unknown layouts remain outside this service. It publishes no SGPR/M0 bits and grants no mask
+the first automatic scalar word follows the recorded user prefix, moves load it into M0, and only
+native VINTRP consumes it. A flow analysis follows what M0 and that scalar word hold (the parameter
+word or a number) over every decoded branch: M0 may be reused as a number and reloaded, and every
+interpolation, load and numerical read must see one answer on all paths. Reading the parameter word
+as a number, changed original code and unknown layouts remain outside this service. It publishes no SGPR/M0 bits and grants no mask
 authority. The partial scalar inventory names loaded prefix words without declaring other words
 unloaded; ADR 0038's real-input boundary remains separate.
 Complete scalar loads also end the overwritten entry-word lifetime. Their own memory inputs and
@@ -146,12 +147,13 @@ Takes a guest shader's instruction bytes and emits a SPIR-V module.
 
 `rdna2_native_image_results` records and consumes the exact result generations of the
 established native Wave64 `0xa0` 2D sample lowering. Its complete-word proof requires the
-actual source proof and genuine descriptors, and expires after one transfer. It changes no
-global opcode/effects classification or image admission; inactive lanes retain their marks.
+actual source proof and genuine descriptors, and expires after one transfer. `0xa0` is also a
+named read in the opcode and effects tables (`image_sample_a0`, #5518), so `record_vector_word_marks`
+charges its address words itself; inactive lanes retain their marks.
 
 `rdna2_saved_mask_phi` recognizes completed Bool PHIs whose incoming values are the saved
 value and the PHI itself, or the same saved value twice. Both real predecessor branches must
-reach that header. Native Wave64 EXEC restores retain this immutable ancestry without changing
+reach that header. Native Wave64 EXEC restores, in compute and in a native fragment, retain this immutable ancestry without changing
 the move, physical mask words, lifetime marks or existing route admission.
 
 `rdna2_predicate_operand_roots` keeps each explicit vector operand's read dependencies separate
@@ -160,7 +162,8 @@ caller; source definedness and prior observations remain the existing guard's re
 
 `rdna2_cfg_local_index_waterfall` proves the closed register-only READFIRSTLANE/CMPX/M0
 sequence whose existing waterfall route runs once per lane. It requires a saved cohort,
-restored M0 and a dead scalar index; memory/cross-lane bodies need their own proof. CMPX
+restored M0 and a dead scalar index; memory/cross-lane bodies need their own proof. Constant-lane
+READLANE reloads of spilled scalars may stand between the latch and the EXEC restore. CMPX
 preserves VCC. This certificate supplies no source word or general broadcast implementation.
 The scalar scope consumer retains a complete current-cohort source only for that exact
 fragment packet and its direct M0 copy; other hard scalar relays and expanded-EXEC reads
@@ -294,8 +297,9 @@ roots and MEMORY; no EXEC ancestry or global scalar authority is added.
   and UE4's `s_mov sN, exec … v_cmpx` form). A shape it does not prove is left to `emit_alu`,
   which refuses the branch under narrowed EXEC.
 - `rdna2_launch_vgprs` — the one inventory of VGPRs a wave starts with: pixel `SPI_PS_INPUT_ENA`/`ADDR`
-  fields and compute `TIDIG_COMP_CNT` thread ids, each word marked supplied, partial (ANCILLARY
-  layer bits only), unsupplied (hardware loads it, this backend has no value) or reserved. The
+  fields and compute `TIDIG_COMP_CNT` thread ids, each word marked supplied, partial (ANCILLARY,
+  when `rdna2_launch_word_use` finds the program reading a bit nothing binds; the shell then prints one
+  `[launch-input-unbound]` line for the program), unsupplied (hardware loads it, this backend has no value) or reserved. The
   shells retain their existing supplied/partial bindings and seeding; `shader_inspect
   --inputs` prints the same inventory. A new system-value binding changes this file and its shell
   together.
@@ -307,7 +311,10 @@ roots and MEMORY; no EXEC ancestry or global scalar authority is added.
   not a proved narrowing clears it.
 - `rdna2_vector_word_marks` — emitter provenance for current vector generations. Complete arithmetic and buffer reads
   retains separate active-EXEC and inactive old-generation obligations; a scoped read does not
-  authenticate the whole word, an expanded EXEC or memory initialization.
+  authenticate the whole word, an expanded EXEC or memory initialization. A word written over an old
+  one that is defined, or defined once a loop's proof holds, is missing in no lane: it owes that loop's
+  roots, and keeps the active proof beside them. `rdna2_vector_word_trace` prints each step for
+  `shader_inspect --trace-words`.
 - `rdna2_smem_pointer_provenance` — the once-per-program SMEM pointer and raw-data provenance seed
   every compute and fragment shell runs before emission; it only fills `RegState` facts.
 - `rdna2_dead_wave_masks` — the liveness proof that lets the CFG emitter elide a 64-bit VCC mask

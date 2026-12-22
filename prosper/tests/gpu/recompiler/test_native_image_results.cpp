@@ -189,10 +189,15 @@ TEST(NativeImageResults, ARealPublicationNamesEveryResultGenerationAndIsConsumed
     EXPECT_TRUE(consume_native_image_result(h.rs, h.sample));
     EXPECT_FALSE(consume_native_image_result(h.rs, h.sample));
 }
-TEST(NativeImageResults, TheGlobalOpcodeAndWriteInventoriesRemainConservative) {
+TEST(NativeImageResults, TheOpcodeInventoriesNameTheSampleAndNotItsReservedNeighbour) {
     PublicationHarness h;
-    EXPECT_TRUE(rdna2_instruction_may_write_memory(h.sample));
-    EXPECT_FALSE(vector_write_completes_active_word(h.sample));
+    ASSERT_EQ(h.sample.opcode, 0xa0u);
+    EXPECT_FALSE(rdna2_instruction_may_write_memory(h.sample));
+    EXPECT_TRUE(vector_write_completes_active_word(h.sample));
+    auto reserved = h.sample;
+    reserved.opcode = 0xa1;
+    EXPECT_TRUE(rdna2_instruction_may_write_memory(reserved));
+    EXPECT_FALSE(vector_write_completes_active_word(reserved));
     EXPECT_TRUE(consume_native_image_result(h.rs, h.sample));
 }
 TEST(NativeImageResults, ChangedContextCannotConsumeAnEarlierPublication) {

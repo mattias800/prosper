@@ -115,12 +115,12 @@ static bool t8_samples_constant_zero(const std::array<uint32_t, 8>& t8) {
     return t8[0] == 0u && (t8[1] & 0xffu) == 0u && (t8[3] & 0xfffu) == 0u;
 }
 // MIMG ops whose result is texels routed through DST_SEL: image_load/load_mip (0x00/0x01) and the
-// sample and gather4 families (0x20-0x5f). The constant-zero argument holds only for these: a query
+// sample and gather4 families (0x20-0x5f, and the 0xa0 sample). The constant-zero argument holds only for these: a query
 // such as image_get_resinfo (0x0e, the descriptor's dimensions) or image_get_lod (0x60, computed from
 // the image size) reads fields DST_SEL does not touch, and writers and atomics are never null
 // reads. Every other op keeps the exact all-zero rule, whose words also describe a 1x1 image.
 static bool mimg_op_returns_selected_texels(uint32_t opcode) {
-    return opcode <= 0x01u || (opcode >= 0x20u && opcode <= 0x5fu);
+    return opcode <= 0x01u || (opcode >= 0x20u && opcode <= 0x5fu) || opcode == kMimgOpcodeSampleA0;
 }
 static bool t8_is_null_for_op(const std::array<uint32_t, 8>& t8, bool texel_read) {
     if (texel_read) return t8_samples_constant_zero(t8);
@@ -685,6 +685,7 @@ struct InterpolationCacheKeyHash {
             hash = hash_mix(hash, static_cast<uint8_t>(key.system_inputs.front_face_encoding));
             hash = hash_mix(hash, key.system_inputs.parameter_launch.available);
             hash = hash_mix(hash, key.system_inputs.parameter_launch.value);
+            hash = hash_mix(hash, key.system_inputs.single_sample);
         }
         hash = hash_mix(hash, key.passthrough_mask);
         hash = hash_mix(hash, key.flat_mask);

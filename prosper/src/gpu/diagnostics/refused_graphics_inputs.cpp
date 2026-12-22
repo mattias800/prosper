@@ -293,6 +293,18 @@ bool assume_front_face_encoding(RefusedShaderInputs& inputs, FragmentFrontFaceEn
     return true;
 }
 
+bool assume_single_sample(RefusedShaderInputs& inputs) {
+    if (!inputs.graphics || !inputs.graphics->invocation.has_system_inputs ||
+        inputs.graphics->invocation.system_inputs.single_sample)
+        return false;
+    auto assumed = std::make_shared<RefusedGraphicsInputs>(*inputs.graphics);
+    auto& system = assumed->invocation.system_inputs;
+    system.retain_sample_count(true, 0);
+    if (!system.single_sample) return false;
+    inputs.graphics = std::move(assumed);
+    return true;
+}
+
 uint64_t refused_graphics_inputs_identity(const RefusedGraphicsInputs& g) {
     Out o;
     write_arguments(o, g);
@@ -356,9 +368,25 @@ uint64_t refused_graphics_inputs_identity(const RefusedGraphicsInputs& g) {
     return hash(o.bytes);
 }
 
-RefusedShaderReplay replay_refused_graphics_inputs(const std::vector<uint32_t>& raw,
-                                                   const RefusedShaderInputs& inputs,
-                                                   bool use_inputs) {
+namespace {
+// The recorded settings by name instead of by sequence: a choice the recording read keeps its
+// value, any other falls through to this process's own. Empty when one choice was read with two
+// values, which no by-name answer can stand for.
+std::optional<CompilerChoiceSet> choices_by_name(const CompilerChoiceTrace& trace) {
+    CompilerChoiceSet set;
+    if (!trace.error.empty()) return std::nullopt;
+    for (const auto& read : trace.reads) {
+        if (static_cast<size_t>(read.choice) >= CompilerChoiceSet::kCount) return std::nullopt;
+        const auto known = set.get(read.choice);
+        if (known && *known != read.value) return std::nullopt;
+        set.set(read.choice, read.value);
+    }
+    return set;
+}
+
+RefusedShaderReplay replay_graphics(const std::vector<uint32_t>& raw,
+                                    const RefusedShaderInputs& inputs, bool use_inputs,
+                                    const CompilerChoiceSet* named) {
     RefusedShaderReplay replay;
     const auto& g = *inputs.graphics;
     const auto& c = g.invocation;
@@ -401,7 +429,10 @@ RefusedShaderReplay replay_refused_graphics_inputs(const std::vector<uint32_t>& 
         std::optional<CompilerChoiceScope> choices;
         if (use_inputs) {
             resource_scope.emplace(std::move(access));
-            choices.emplace(c.choices);
+            if (named)
+                choices.emplace(*named);
+            else
+                choices.emplace(c.choices);
         }
         TripBoundOperation trip(use_inputs ? c.trip : ComputeTripBoundSettings{});
         const auto* table = use_inputs && c.has_resources ? &owned.resources : nullptr;
@@ -436,7 +467,7 @@ RefusedShaderReplay replay_refused_graphics_inputs(const std::vector<uint32_t>& 
                 break;
             default: break;
         }
-        if (choices) choices->finish_replay();
+        if (choices && !named) choices->finish_replay();
         replay.produced = !module.empty();
         replay.spirv = std::move(module);
         const auto records = rejection.take();
@@ -444,7 +475,25 @@ RefusedShaderReplay replay_refused_graphics_inputs(const std::vector<uint32_t>& 
             replay.reject = records.back().first + " " + records.back().second;
         if (use_inputs && !replay.produced && replay.reject.empty())
             replay.incomplete = "recompile returned no module and no terminal refusal";
+    } catch (const CompilerChoiceDivergence& e) {
+        replay.incomplete = e.what();
+        replay.choices_diverged = true;
     } catch (const std::exception& e) { replay.incomplete = e.what(); }
     return replay;
+}
+}   // namespace
+
+RefusedShaderReplay replay_refused_graphics_inputs(const std::vector<uint32_t>& raw,
+                                                   const RefusedShaderInputs& inputs,
+                                                   bool use_inputs) {
+    auto replay = replay_graphics(raw, inputs, use_inputs, nullptr);
+    if (!replay.choices_diverged) return replay;
+    // The recording ends where the live compile refused. A build that gets further reads settings
+    // the recording never reached, and the question is then what THIS build does with the draw.
+    const auto named = choices_by_name(inputs.graphics->invocation.choices);
+    if (!named) return replay;
+    auto further = replay_graphics(raw, inputs, use_inputs, &*named);
+    further.choices_diverged = true;
+    return further;
 }
 }   // namespace prosper::gpu

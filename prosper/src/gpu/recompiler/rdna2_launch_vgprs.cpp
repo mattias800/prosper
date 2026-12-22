@@ -1,8 +1,14 @@
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 
+#include "gpu/recompiler/rdna2_launch_word_use.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <mutex>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu {
@@ -22,10 +28,40 @@ bool pixel_field_supplied(const PixelSystemInputMapping& inputs, uint32_t field,
     return false;
 }
 
+// CONFIDENCE: MED -- no published RDNA2 table gives the ANCILLARY layout. Layer at 26:16 is read by
+// Kena's V_BFE_U32(v2, 16, 11) and the sample number at 11:8 by GTA V's V_BFE_U32(v2, 8, 1) (#5518).
+constexpr uint32_t kAncillaryLayerBits = 0x07ff0000u, kAncillarySampleBits = 0x00000f00u;
+
 }   // namespace
 
+uint32_t ancillary_bound_bits(const PixelSystemInputMapping& inputs) {
+    return kAncillaryLayerBits | (inputs.single_sample ? kAncillarySampleBits : 0u);
+}
+
+bool announce_unbound_ancillary_bits(uint64_t program_address, uint32_t bits) {
+    if (!bits) return false;
+    struct State {
+        std::mutex mutex;
+        std::set<std::pair<uint64_t, uint32_t>> seen;
+    };
+    static State* const state =
+        new State;   // never destroyed: a compile may outlive static teardown
+    constexpr size_t kLimit = 64;
+    const std::lock_guard lock(state->mutex);
+    if (state->seen.size() >= kLimit || !state->seen.insert({program_address, bits}).second)
+        return false;
+    std::fprintf(stderr,
+                 "[launch-input-unbound] stage=fragment program=0x%llx field=ANCILLARY bits=0x%08x "
+                 "effect=read-as-zero%s; see #5160\n",
+                 static_cast<unsigned long long>(program_address), bits,
+                 bits & kAncillarySampleBits ? " (sample number of a draw not proved single-sample)"
+                                             : "");
+    return true;
+}
+
 std::vector<LaunchVgpr> pixel_launch_vgprs(const PixelSystemInputMapping& inputs,
-                                           bool interpolation_geometry) {
+                                           bool interpolation_geometry,
+                                           const std::vector<Rdna2Inst>* program) {
     std::vector<LaunchVgpr> out;
     out.reserve(32);   // the sixteen fields total 24 words
     uint32_t vgpr = 0;
@@ -36,7 +72,10 @@ std::vector<LaunchVgpr> pixel_launch_vgprs(const PixelSystemInputMapping& inputs
                                 : pixel_field_supplied(inputs, field, interpolation_geometry)
                                     ? LaunchVgprState::Supplied
                                     : LaunchVgprState::Unsupplied;
-        if (state == LaunchVgprState::Supplied && field == 13) state = LaunchVgprState::Partial;
+        if (state == LaunchVgprState::Supplied && field == 13 &&
+            (!program ||
+             (launch_word_bits_read(*program, vgpr, 64) & ~ancillary_bound_bits(inputs))))
+            state = LaunchVgprState::Partial;
         for (uint32_t component = 0; component < kPixelLaunchFieldWidths[field]; ++component)
             out.push_back({vgpr + component, field, component, state});
         vgpr += kPixelLaunchFieldWidths[field];

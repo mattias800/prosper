@@ -60,9 +60,13 @@ uint32_t saved_mask_phi_identity(const SpirvCompute& b, uint32_t value) {
 }
 
 void record_saved_mask_phi_subset(const SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
-    if (!b.is_compute || b.is_fragment || b.is_vertex || b.ngg_one_lane || b.ngg_workgroup_shell ||
-        b.wave_size != 64 || b.native_subgroup_size != 64 || rs.vector_wave_size != 64 ||
-        !rs.exec || rs.exec_subset_of.contains(rs.exec) || in.fmt != Rdna2Format::SOP1 ||
+    // The fact is about two Bool SSA values, so it needs no subgroup contract; the stage tests keep
+    // it to the two forms whose mask PHIs name this invocation's own bit.
+    const bool compute = b.is_compute && !b.is_fragment && b.native_subgroup_size == 64;
+    const bool fragment = b.is_fragment && !b.is_compute && !b.is_fragment_packet();
+    if ((!compute && !fragment) || b.is_vertex || b.ngg_one_lane || b.ngg_workgroup_shell ||
+        b.wave_size != 64 || rs.vector_wave_size != 64 || !rs.exec ||
+        rs.exec_subset_of.contains(rs.exec) || in.fmt != Rdna2Format::SOP1 ||
         in.opcode != kSop1OpcodeMovB64 || in.dst.value != 126 ||
         in.src[0].kind != OperandKind::SGPR || in.src[0].value < 0 || in.src[0].value > 104 ||
         in.synthetic_terminator || in.pc >= b.saved_mask_original_words.size())

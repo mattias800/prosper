@@ -2782,6 +2782,7 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_fragment_front_face.cpp
             tests/gpu/execute/test_front_face_producer.cpp
             tests/gpu/capture/test_front_face_compile_inputs.cpp
+            tests/gpu/capture/test_sample_count_compile_inputs.cpp
     INCLUDES src tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_native_entry_exec_proof
@@ -2810,6 +2811,8 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
   prosper_add_gtest(test_launch_vgprs
     SOURCES tests/gpu/recompiler/test_launch_vgprs.cpp
+            tests/gpu/recompiler/test_launch_word_use.cpp
+            tests/gpu/recompiler/test_vector_word_trace.cpp
     LIBRARIES prosper_core)
   prosper_add_gtest(test_fragment_scalar_vcc_pair
     SOURCES tests/gpu/recompiler/test_fragment_scalar_vcc_pair.cpp

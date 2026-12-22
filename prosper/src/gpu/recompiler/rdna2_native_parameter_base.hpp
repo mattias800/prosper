@@ -13,9 +13,11 @@ struct NativeParameterBasePlan;
 struct RegState;
 struct SpirvCompute;
 
-// A native interpolation service, never a numerical scalar value. The original entry load
-// dominates control, M0 has no other writer or numerical observer, and every later read of the
-// source SGPR follows an unconditional complete overwrite of its entry lifetime.
+// A native interpolation service, never a numerical scalar value. A flow analysis of the original
+// program follows the launch's parameter word through its SGPR and M0: each load the plan names
+// moves that word and nothing else, every VINTRP runs with it in M0 on all paths, and no
+// instruction can observe it as a number. A program may reuse M0 (a V_MOVRELS waterfall) or the
+// SGPR for ordinary numbers in between and load the word again.
 std::shared_ptr<const NativeParameterBasePlan>
 native_parameter_base_plan(const PixelParameterLaunch&, const std::vector<Rdna2Inst>&);
 // Complete original SOURCE with the already supported bounded terminal trailers. The existing

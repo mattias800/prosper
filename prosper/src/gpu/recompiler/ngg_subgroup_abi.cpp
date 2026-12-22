@@ -495,7 +495,8 @@ Reads instruction_reads(const Rdna2Inst& in, bool wave32) {
                 for (uint32_t b = 0; b < 4; ++b)
                     reads.vgpr.push_back(static_cast<int>((in.words[2 + k] >> (8 * b)) & 0xffu));
             add_scalar(reads, in, in.src[1], in.mimg_r128 ? 4u : 8u, 1);
-            if (in.opcode >= 0x20 && in.opcode <= 0x6f) add_scalar(reads, in, in.src[2], 4, 2);
+            if ((in.opcode >= 0x20 && in.opcode <= 0x6f) || in.opcode == kMimgOpcodeSampleA0)
+                add_scalar(reads, in, in.src[2], 4, 2);
             if (rdna2_instruction_may_write_memory(in) || in.mimg_d16)
                 add_vgpr(reads, in.dst, std::max(1u, rdna2_vgpr_destination_span(in)));
             break;
