@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/ir/cfg/exec_relation_consumer.hpp"
 #include "gpu/recompiler/ir/cfg/structured_if_cursor.hpp"
+#include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 // rdna2_emit_cfg.cpp — the divergent-control-flow state machine and emit_body, split out of
 // rdna2_to_spirv.cpp. Shared state lives in gpu/recompiler/rdna2_to_spirv_internal.hpp.
@@ -94,26 +95,39 @@ bool emit_cfg_state_machine(
     prepare_ngg_row_source_proof(b, initial, ins);
     PortableMaskHalfEntryScope half_entry_scope(b, initial_active);
     PortableMaskHalfBodyScope half_scope(b, initial, ins);
-    const bool barrier_half_phase =
+    dispatcher::DispatchPlan plan;
+    auto& shape = plan.shape;
+    auto& services = plan.services;
+    auto& scratch = plan.scratch;
+    const dispatcher::DispatchRequest request{ins,
+                                              safe,
+                                              rt,
+                                              allow_exec_update,
+                                              allow_smem,
+                                              exp_fn,
+                                              code,
+                                              dwords,
+                                              initial_active,
+                                              synchronize_lds_fminmax,
+                                              packet_instruction,
+                                              packet_definedness,
+                                              packet_masks,
+                                              barrier_halves};
+    shape.barrier_half_phase =
         barrier_halves && barrier_halves->begin_phase(b, ins, code, dwords, initial_active);
     initialize_saved_mask_word_proof(b, ins, code, dwords, initial_active, &initial);
     const SavedMaskDispatcherScope saved_mask_dispatcher_scope(b);
-    const bool graphics = !b.has_workgroup_execution() && (b.is_fragment || b.is_vertex);
-    auto reject_cfg = [&](uint32_t pc, const char* reason) {
-        log_recompile_diagnostic(b.diagnostic,
-                                 b.is_compute ? "compute-cfg-reject" : "graphics-cfg-reject",
-                                 "terminal", "pc=%u reason=%s", pc, reason);
-        return false;
-    };
-    if ((!b.has_workgroup_execution() && !graphics) || ins.empty()) return false;
+    shape.graphics = !b.has_workgroup_execution() && (b.is_fragment || b.is_vertex);
+    if ((!b.has_workgroup_execution() && !shape.graphics) || ins.empty()) return false;
     ComputeDppQuadOrService quad_or;
     if (!quad_or.prepare(b, initial, ins, code, dwords, initial_active))
-        return reject_cfg(ins.front().pc, quad_or.rejection());
+        return dispatcher::reject_cfg(b, ins.front().pc, quad_or.rejection());
     if (packet_masks &&
         (!b.is_fragment_packet() || initial_active || !packet_masks->rejection.empty() ||
          !packet_masks->source_words || packet_masks->source_words->data() != code ||
          packet_masks->source_words->size() != dwords))
-        return reject_cfg(ins.front().pc, "packet-mask-program-requirements-mismatch");
+        return dispatcher::reject_cfg(b, ins.front().pc,
+                                      "packet-mask-program-requirements-mismatch");
     if (b.ngg_workgroup_shell && b.is_compute && b.local_count == 64 &&
         std::all_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
             if (in.is_end) return true;
@@ -152,16 +166,13 @@ bool emit_cfg_state_machine(
                    b.ibin(Op_BitwiseAnd, lane, b.uconst(31))), b.uconst(1));
         initial.vcc = b.ucmp(Op_INotEqual, bit, b.uconst(0));
     }
-    const bool proven_wave32_masks =
+    shape.proven_wave32_masks =
         b.allow_b32_masks && (b.is_fragment || (b.is_compute && b.wave_size == 32));
-    const dispatcher::ServiceRecognizers recognize{b, graphics ? &safe : nullptr,
-                                                   proven_wave32_masks, initial_active};
-
-    uint32_t end_pc = UINT32_MAX;
-    for (const auto& in : ins) if (in.is_end) { end_pc = in.pc; break; }
-    if (end_pc == UINT32_MAX) return false;
+    const dispatcher::ServiceRecognizers recognize{b, shape.graphics ? &safe : nullptr,
+                                                   shape.proven_wave32_masks, initial_active};
+    if (!dispatcher::plan_shape(b, request, quad_or.present(), shape)) return false;
     auto proven_exit_target = [&](uint32_t target) {
-        if (target <= end_pc || !code || target >= dwords) return false;
+        if (target <= shape.end_pc || !code || target >= dwords) return false;
         std::vector<Rdna2Inst> tail;
         rdna2_walk(code + target, dwords - target, tail);
         for (const auto& in : tail) {
@@ -171,28 +182,6 @@ bool emit_cfg_state_machine(
         }
         return false;
     };
-    if (b.has_workgroup_execution() &&
-        ((b.wave_size != 32 && b.wave_size != 64) || !b.local_count || b.local_count > 1024))
-        return false;
-    const bool has_synchronized_lds_store = synchronize_lds_fminmax &&
-        !b.atomicized_lds_store_pcs.empty();
-    const bool has_synchronized_lds_fminmax = synchronize_lds_fminmax &&
-        std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-            return in.fmt == Rdna2Format::DS && !in.ds_gds &&
-                (in.opcode == kDsOpcodeMinF32 || in.opcode == kDsOpcodeMaxF32);
-        });
-    // The float-atomic event is bracketed by Workgroup barriers. Keep even an exact native subgroup
-    // on the common dispatcher path so lane zero's ordinary initializer stores are published before
-    // the first CAS and the final CAS completes before the later gather. Admission below limits this
-    // synthesized ordering to one guest wave, so ended/trapped lanes can safely remain participants.
-    const bool direct_dispatch = (graphics || b.native_subgroup_size) &&
-                                 !has_synchronized_lds_store && !has_synchronized_lds_fminmax &&
-                                 !quad_or.present();
-    const bool compute_scalar_vcc_bridge = allows_compute_scalar_vcc_bridge(b);
-    const uint32_t wave_count = b.has_workgroup_execution()
-        ? (b.local_count + b.wave_size - 1) / b.wave_size : 0;
-    const uint32_t padded_lanes = wave_count * b.wave_size;
-
     // Discover every scalar pair that lives in the per-lane mask domain.  Besides defining the
     // dispatcher variables below, this identifies s_cmp_{eq,lg}_u64 mask,0: its SCC result is a
     // whole-wave reduction and therefore must be lowered in the common synchronized phase.
@@ -200,320 +189,43 @@ bool emit_cfg_state_machine(
     for (const auto& kv : initial.sreg_bool) static_mask_keys.insert(kv.first);
     for (const auto& in : ins) {
         if (in.is_end) break;
-        for_each_scalar_write(in, [&](int base, uint32_t) {
-            const bool wave32_one_word_mask = proven_wave32_masks &&
-                ((in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode)) ||
-                 (in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x128 &&
-                  in.opcode <= 0x12a && base == in.sdst.value) ||
-                 (vop3b_fresh_carry_output(in) && base == in.sdst.value) ||
-                 (compute_scalar_vcc_bridge &&
-                  is_scalar_cselect_b32_to_vcc_lo(in) && base == 106));
-            if (wave32_one_word_mask)
-                static_mask_keys.insert(base);
-            else if (base <= 105 && scalar_write_is_b64_mask(in, base))
-                static_mask_keys.insert(base);
-        }, proven_wave32_masks);
+        for_each_scalar_write(
+            in,
+            [&](int base, uint32_t) {
+                const bool wave32_one_word_mask =
+                    shape.proven_wave32_masks &&
+                    ((in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode)) ||
+                     (in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x128 && in.opcode <= 0x12a &&
+                      base == in.sdst.value) ||
+                     (vop3b_fresh_carry_output(in) && base == in.sdst.value) ||
+                     (shape.compute_scalar_vcc_bridge && is_scalar_cselect_b32_to_vcc_lo(in) &&
+                      base == 106));
+                if (wave32_one_word_mask)
+                    static_mask_keys.insert(base);
+                else if (base <= 105 && scalar_write_is_b64_mask(in, base))
+                    static_mask_keys.insert(base);
+            },
+            shape.proven_wave32_masks);
     }
 
-    // A Wave32 B32 logical writes SCC=any(result mask). The ordinary lane-local emitter poisons
-    // that SCC because it cannot reduce a guest wave by itself. Inside an exact native dispatcher,
-    // however, every lane reaches the same switch case and an immediately consuming SCC branch can
-    // use one exact subgroup vote. Restrict the vote to the last architectural SCC writer before
-    // the branch; generated traversal kernels often chain several mask intersections and only the
-    // final result is live, so voting after every intermediate AND would add needless hot-loop work.
-    std::unordered_set<uint32_t> native_b32_mask_scc_vote_pcs;
-    if (b.native_subgroup_size && proven_wave32_masks) {
-        for (size_t i = 0; i + 1 < ins.size(); ++i) {
-            const Rdna2Inst& producer = ins[i];
-            const Rdna2Inst& consumer = ins[i + 1];
-            if (producer.fmt == Rdna2Format::SOP2 &&
-                sop2_is_b32_logical(producer.opcode) &&
-                consumer.fmt == Rdna2Format::SOPP &&
-                (consumer.opcode == 0x04 || consumer.opcode == 0x05) &&
-                producer.pc + producer.len_dwords == consumer.pc)
-                native_b32_mask_scc_vote_pcs.insert(producer.pc);
-        }
-    }
-
-    // A B64 mask logical writes SCC=(result mask != 0). Find the producer only when that SCC is
-    // actually consumed by a later scalar branch, walking backwards across instructions that are
-    // architecturally SCC-preserving. This avoids a synchronized vote after every intermediate
-    // mask operation in branch-heavy kernels while retaining fail-closed behavior across another
-    // scalar ALU/control-flow instruction whose SCC effect is not proven here.
-    std::unordered_set<uint32_t> scalar_block_starts{ins.front().pc};
-    for (size_t i = 0; i < ins.size(); ++i) {
-        const Rdna2Inst& terminator = ins[i];
-        if (!recognize.cfg_terminator(terminator)) continue;
-        if (terminator.fmt == Rdna2Format::SOPP && terminator.opcode >= 0x02 &&
-            terminator.opcode <= 0x09 && terminator.opcode != 0x03) {
-            const uint32_t target = scalar_branch_target(terminator);
-            if (target <= end_pc) scalar_block_starts.insert(target);
-        }
-        if (i + 1 < ins.size() && ins[i + 1].pc <= end_pc)
-            scalar_block_starts.insert(ins[i + 1].pc);
-    }
     PacketRawMasks packet_raw_masks(b, ins);
-    std::unordered_set<uint32_t> b64_mask_scc_vote_pcs;
-    // Newly admitted packet SOP1 masks need real SCC even across a preserving MOV/dispatcher.
-    b64_mask_scc_vote_pcs.insert(packet_raw_masks.scc_sites.begin(),
-                                 packet_raw_masks.scc_sites.end());
-    for (size_t i = 0; i < ins.size(); ++i) {
-        const Rdna2Inst& consumer = ins[i];
-        if (consumer.is_end) break;
-        if (consumer.fmt != Rdna2Format::SOPP ||
-            (consumer.opcode != 0x04 && consumer.opcode != 0x05))
-            continue;
-        // SCC at a block entry may come from more than one predecessor. Do not associate a linear
-        // producer across that join: this narrow proof owns only the branch's current basic block.
-        size_t block_begin = i;
-        while (block_begin > 0 && !scalar_block_starts.contains(ins[block_begin].pc))
-            --block_begin;
-        for (size_t j = i; j-- > block_begin;) {
-            const Rdna2Inst& candidate = ins[j];
-            if (recognize.b64_mask_logical_opcode(candidate)) {
-                b64_mask_scc_vote_pcs.insert(candidate.pc);
-                break;
-            }
-            const bool preserves_scc =
-                candidate.fmt == Rdna2Format::VOP1 ||
-                candidate.fmt == Rdna2Format::VOP2 ||
-                candidate.fmt == Rdna2Format::VOP3 ||
-                candidate.fmt == Rdna2Format::VOP3P ||
-                candidate.fmt == Rdna2Format::VOPC ||
-                candidate.fmt == Rdna2Format::SMEM ||
-                candidate.fmt == Rdna2Format::MUBUF ||
-                candidate.fmt == Rdna2Format::MTBUF ||
-                candidate.fmt == Rdna2Format::MIMG ||
-                candidate.fmt == Rdna2Format::DS ||
-                candidate.fmt == Rdna2Format::FLAT ||
-                candidate.fmt == Rdna2Format::EXP ||
-                candidate.fmt == Rdna2Format::VINTRP ||
-                (candidate.fmt == Rdna2Format::SOP1 &&
-                 candidate.opcode == kSop1OpcodeMovB64) ||
-                sopp_is_noop(candidate);
-            if (!preserves_scc) break;
-        }
-    }
-
-    // Split at every branch target/fallthrough and around every cross-lane operation. Case values are
-    // dense block indices, not guest PCs. A cross-lane op must end its block so the common synchronized
-    // phase can publish its result before any invocation advances to the following guest instruction.
-    std::set<uint32_t> start_set{ins.front().pc};
-    quad_or.split(start_set, ins);
-    // Ends the block before ins[i] and after it (unless the next instruction lies past s_endpgm).
-    auto split_around = [&](size_t i) {
-        start_set.insert(ins[i].pc);
-        if (i + 1 < ins.size() && ins[i + 1].pc <= end_pc) start_set.insert(ins[i + 1].pc);
-    };
-    // The services this dispatcher synchronizes: the service predicate that SplitPolicy carries
-    // into build_guest_cfg (IR_CONTROL_FLOW_PLAN step 5).
-    std::unordered_set<uint32_t> service_pcs;
-    for (const auto& in : ins)
-        if (quad_or.contains(in.pc)) service_pcs.insert(in.pc);
-    auto split_service = [&](size_t i) {
-        service_pcs.insert(ins[i].pc);
-        split_around(i);
-    };
-    std::unordered_map<uint32_t, uint32_t> mbcnt_event_for_pc;
-    std::unordered_map<uint32_t, uint32_t> append_event_for_pc;
-    bool has_gds_append = false;
-    bool has_lds_append = false;
-    std::unordered_set<uint32_t> swizzle_pcs;
-    std::unordered_map<uint32_t, uint32_t> bpermute_event_for_pc;
-    std::unordered_set<uint32_t> fragment_dpp_min_row_shr_pcs;
-    std::unordered_map<uint32_t, uint32_t> fragment_dpp_min_event_for_pc;
-    std::set<int> fragment_dpp_min_row_shr_dsts;
-    std::unordered_set<uint32_t> compute_dpp_row_shr_pcs;
-    std::unordered_map<uint32_t, uint32_t> compute_dpp_row_shr_event_for_pc;
-    std::set<int> compute_dpp_row_shr_dsts;
-    bool has_compute_dpp_row_maximum = false;
-    bool has_compute_dpp_row_or = false;
-    std::unordered_set<uint32_t> compute_dpp_row_ror8_pcs;
-    std::unordered_map<uint32_t, uint32_t> compute_dpp_ror8_event_for_pc;
-    std::set<int> compute_dpp_row_ror8_dsts;
-    bool has_compute_dpp_row_fadd = false;
-    uint32_t next_compute_dpp_event = 1;
-    std::unordered_set<uint32_t> compute_dpp_add_row_mask_pcs;
-    std::unordered_map<uint32_t, uint32_t> portable_mask_ffbh_event_for_pc;
-    std::set<int> portable_mask_ffbh_dsts;
-    std::unordered_map<uint32_t, uint32_t> portable_mask_reduction_event_for_pc;
-    std::set<int> portable_mask_reduction_dsts;
-    std::unordered_map<uint32_t, uint32_t> packet_wqm_event_for_pc;
-    std::set<int> packet_wqm_dsts;
-    std::unordered_map<uint32_t, uint32_t> portable_readlane_event_for_pc;
-    std::set<int> portable_readlane_dsts;
-    std::unordered_map<uint32_t, uint32_t> portable_readfirstlane_event_for_pc;
-    std::set<int> portable_readfirstlane_dsts;
-    // A VGPR written by V_WRITELANE is a scalar spill array. Its lane slots must remain in one
-    // dispatcher case so the exact slot lowering can resolve them; only ordinary VGPR lifetimes
-    // use the synchronized generic readlane phase.
-    std::set<int> writelane_spill_arrays;
-    for (const auto& in : ins) {
-        if (in.is_end) break;
-        if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361)
-            writelane_spill_arrays.insert(in.dst.value);
-    }
-    std::unordered_set<uint32_t> synchronized_lds_store_pcs;
-    std::unordered_set<uint32_t> lds_fminmax_pcs;
-    for (size_t i = 0; i < ins.size(); ++i) {
-        const auto& in = ins[i];
-        if (in.is_end) break;
-        if (in.fmt == Rdna2Format::VOP3 &&
-            (in.opcode == 0x365 || in.opcode == 0x366) &&
-            !mbcnt_has_intrinsic_numeric_source(in)) {
-            mbcnt_event_for_pc.emplace(in.pc,
-                static_cast<uint32_t>(mbcnt_event_for_pc.size()));
-            split_service(i);
-        }
-        if (in.fmt == Rdna2Format::DS && (in.opcode == 0x3d || in.opcode == 0x3e)) {
-            append_event_for_pc.emplace(in.pc,
-                static_cast<uint32_t>(append_event_for_pc.size()));
-            if (in.ds_gds) has_gds_append = true;
-            else has_lds_append = true;
-            split_service(i);
-        }
-        if (in.fmt == Rdna2Format::DS && in.opcode == 0x35) {
-            swizzle_pcs.insert(in.pc);
-            split_service(i);
-        }
-        if (in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeBpermuteB32) {
-            if (!b.is_compute || in.ds_gds ||
-                (b.native_subgroup_size && b.native_subgroup_size != b.wave_size))
-                return reject_cfg(in.pc, "ds-bpermute-native-wave-contract");
-            bpermute_event_for_pc.emplace(
-                in.pc, static_cast<uint32_t>(bpermute_event_for_pc.size() + 1));
-            split_service(i);
-        }
-        if (recognize.fragment_dpp_min_row_shr(in)) {
-            fragment_dpp_min_row_shr_pcs.insert(in.pc);
-            fragment_dpp_min_event_for_pc.emplace(
-                in.pc, static_cast<uint32_t>(fragment_dpp_min_event_for_pc.size() + 1));
-            fragment_dpp_min_row_shr_dsts.insert(in.dst.value);
-            split_service(i);
-        }
-        if (recognize.compute_dpp_row_shr(in)) {
-            has_compute_dpp_row_maximum |= is_inplace_vmax_u32_dpp_row_shr(in);
-            has_compute_dpp_row_or |=
-                is_inplace_vor_b32_dpp_row_shr(in) || is_vor_b32_dpp_row_shr_bounded(in);
-            compute_dpp_row_shr_pcs.insert(in.pc);
-            compute_dpp_row_shr_event_for_pc.emplace(in.pc, next_compute_dpp_event++);
-            compute_dpp_row_shr_dsts.insert(in.dst.value);
-            split_service(i);
-        }
-        if (recognize.compute_dpp_row_ror8(in)) {
-            has_compute_dpp_row_fadd |= dpp_row_ror8_op(in) == DppRowRor8Op::AddF32;
-            compute_dpp_row_ror8_pcs.insert(in.pc);
-            compute_dpp_ror8_event_for_pc.emplace(
-                in.pc, next_compute_dpp_event++);
-            compute_dpp_row_ror8_dsts.insert(in.dst.value);
-            split_service(i);
-        }
-        if (recognize.compute_dpp_add_row_mask(in)) {
-            compute_dpp_add_row_mask_pcs.insert(in.pc);
-            split_service(i);
-        }
-        if (packet_raw_masks.contains(in.pc))
-            split_service(i);
-        if (recognize.portable_mask_ffbh_candidate(in)) {
-            portable_mask_ffbh_event_for_pc.emplace(
-                in.pc, static_cast<uint32_t>(portable_mask_ffbh_event_for_pc.size() + 1));
-            portable_mask_ffbh_dsts.insert(in.dst.value);
-            split_service(i);
-        }
-        if (recognize.portable_mask_reduction_candidate(in)) {
-            portable_mask_reduction_event_for_pc.emplace(
-                in.pc, static_cast<uint32_t>(portable_mask_reduction_event_for_pc.size() + 1));
-            portable_mask_reduction_dsts.insert(in.dst.value);
-            split_service(i);
-        }
-        if (recognize.packet_wqm_candidate(in)) {
-            packet_wqm_event_for_pc.emplace(
-                in.pc, static_cast<uint32_t>(packet_wqm_event_for_pc.size() + 1));
-            packet_wqm_dsts.insert(in.dst.value);
-            split_service(i);
-        }
-        if (owned_or_portable_readfirstlane_enabled(b) && in.fmt == Rdna2Format::VOP1 &&
-            in.opcode == 0x02) {
-            if (!owned_or_portable_readfirstlane_candidate(b, in))
-                return reject_cfg(in.pc, "portable-readfirstlane-form");
-            portable_readfirstlane_event_for_pc.emplace(
-                in.pc, static_cast<uint32_t>(portable_readfirstlane_event_for_pc.size() + 1));
-            portable_readfirstlane_dsts.insert(in.dst.value);
-            split_service(i);
-        }
-        if (b.has_workgroup_execution() && !b.native_subgroup_size &&
-            in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360 &&
-            !writelane_spill_arrays.contains(in.src[0].value)) {
-            portable_readlane_event_for_pc.emplace(
-                in.pc, static_cast<uint32_t>(portable_readlane_event_for_pc.size() + 1));
-            portable_readlane_dsts.insert(in.dst.value);
-            split_service(i);
-        }
-        if (synchronize_lds_fminmax && b.atomicized_lds_store_pcs.contains(in.pc)) {
-            if (!b.is_compute || in.fmt != Rdna2Format::DS || in.ds_gds ||
-                b.local_count > b.wave_size)
-                return reject_cfg(in.pc, "lds-store-common-phase-contract");
-            synchronized_lds_store_pcs.insert(in.pc);
-            split_service(i);
-        }
-        if (synchronize_lds_fminmax && in.fmt == Rdna2Format::DS &&
-            (in.opcode == kDsOpcodeMinF32 || in.opcode == kDsOpcodeMaxF32)) {
-            if (!b.is_compute || in.ds_gds || b.local_count > b.wave_size ||
-                (in.words[1] & 0xffff0000u) != 0u ||
-                b.compute_pgm_rsrc1 == UINT32_MAX)
-                return reject_cfg(in.pc, "lds-fminmax-common-phase-contract");
-            lds_fminmax_pcs.insert(in.pc);
-            split_service(i);
-        }
-        if (recognize.mask_zero_compare_candidate_source(in) >= 0) split_service(i);
-        if (recognize.exec_saved_mask_compare_source(in) >= 0) split_service(i);
-        if (recognize.saved_mask_pair_compare_sources(in)[0] >= 0) split_service(i);
-        if (recognize.vopc_mask_zero_compare_source(in) >= 0) split_service(i);
-        if (b64_mask_scc_vote_pcs.contains(in.pc))
-            split_service(i);
-        if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x12) {
-            split_around(i);
-            continue;
-        }
-        if (recognize.linearized_branch(in) || in.fmt != Rdna2Format::SOPP || in.opcode < 0x02 ||
-            in.opcode > 0x09 || in.opcode == 0x03)
-            continue;
-        const uint32_t target = branch_target(in);
-        if (target <= end_pc) start_set.insert(target);
-        if (i + 1 < ins.size() && ins[i + 1].pc <= end_pc) start_set.insert(ins[i + 1].pc);
-    }
-    const bool has_portable_compute_dpp_row_shr =
-        !b.native_subgroup_size && !compute_dpp_row_shr_pcs.empty();
-    const bool has_portable_compute_dpp_ror8 =
-        !b.native_subgroup_size && !compute_dpp_row_ror8_pcs.empty();
-    const bool has_portable_compute_dpp =
-        has_portable_compute_dpp_row_shr || has_portable_compute_dpp_ror8 || quad_or.present();
-    const bool has_portable_compute_bpermute =
-        !b.native_subgroup_size && !bpermute_event_for_pc.empty();
-    // Portable gathers need a full-width value beside an event/EXEC word for every invocation.
-    // The first plane remains reusable by MBCNT/votes after each service's trailing barrier.
-    const uint32_t dpp_value_base = 0;
-    const uint32_t dpp_metadata_base = padded_lanes;
-    const uint32_t wave_result_base = padded_lanes +
-        ((has_portable_compute_dpp || has_portable_compute_bpermute ||
-          !portable_readfirstlane_event_for_pc.empty())
-             ? padded_lanes : 0u);
-    const uint32_t group_active_slot = wave_result_base + wave_count;
-    const uint32_t raw_mask_result_base =
-        group_active_slot + 1 + (packet_definedness ? b.local_count : 0u);
-    if (packet_definedness) packet_definedness->peer_scratch_base = group_active_slot + 1;
-    if (b.has_workgroup_execution() && !direct_dispatch &&
-        !b.declare_cfg_scratch(raw_mask_result_base + (packet_raw_masks.sites.empty() ? 0u : 2u)))
-        return reject_cfg(ins.front().pc, "cfg-scratch-too-small");
-    start_set.insert(end_pc);
-    std::vector<uint32_t> starts(start_set.begin(), start_set.end());
+    if (!dispatcher::plan_services(b, request, shape, recognize, quad_or, packet_raw_masks,
+                                   services))
+        return false;
+    scratch = dispatcher::plan_scratch(b, shape, services, packet_definedness != nullptr);
+    if (packet_definedness) packet_definedness->peer_scratch_base = scratch.group_active_slot + 1;
+    if (b.has_workgroup_execution() && !shape.direct_dispatch &&
+        !b.declare_cfg_scratch(scratch.raw_mask_result_base +
+                               (packet_raw_masks.sites.empty() ? 0u : 2u)))
+        return dispatcher::reject_cfg(b, ins.front().pc, "cfg-scratch-too-small");
+    std::vector<uint32_t> starts(services.start_set.begin(), services.start_set.end());
     if (starts.empty() || starts.front() != ins.front().pc) return false;
     std::unordered_map<uint32_t, uint32_t> block_for_pc;
     for (uint32_t i = 0; i < starts.size(); ++i) block_for_pc[starts[i]] = i;
 
     // Persist only registers that the stream reads or writes, plus the caller's initialized inputs.
     std::set<int> vregs, sregs;
-    loop_written_regs(ins, 0, end_pc, vregs, sregs, b.is_fragment_packet());
+    loop_written_regs(ins, 0, shape.end_pc, vregs, sregs, b.is_fragment_packet());
     for (const auto& in : ins) {
         if (in.is_end) break;
         for (uint32_t k = 0; k < in.n_src; ++k) {
@@ -612,15 +324,19 @@ bool emit_cfg_state_machine(
                 in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF ||
                 in.fmt == Rdna2Format::MIMG || in.fmt == Rdna2Format::FLAT ||
                 (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x43);
-            for_each_scalar_write(in, [&](int base, uint32_t width) {
-                const bool wave32_vop3b = proven_wave32_masks &&
-                    ((in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x128 &&
-                      in.opcode <= 0x12a) || vop3b_fresh_carry_output(in)) &&
-                    base == in.sdst.value;
-                const uint32_t effective_width = wave32_vop3b ? 1u : width;
-                for (uint32_t word = 0; word < effective_width; ++word)
-                    scalar_writes[block].insert(base + static_cast<int>(word));
-            }, proven_wave32_masks);
+            for_each_scalar_write(
+                in,
+                [&](int base, uint32_t width) {
+                    const bool wave32_vop3b = shape.proven_wave32_masks &&
+                                              ((in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x128 &&
+                                                in.opcode <= 0x12a) ||
+                                               vop3b_fresh_carry_output(in)) &&
+                                              base == in.sdst.value;
+                    const uint32_t effective_width = wave32_vop3b ? 1u : width;
+                    for (uint32_t word = 0; word < effective_width; ++word)
+                        scalar_writes[block].insert(base + static_cast<int>(word));
+                },
+                shape.proven_wave32_masks);
             if (b.allow_b32_masks && in.fmt == Rdna2Format::VOPC &&
                 !vopc_is_cmpx(in.opcode) && in.dst.kind == OperandKind::SGPR &&
                 (in.dst.value == 106 || in.dst.value == 107))
@@ -637,7 +353,7 @@ bool emit_cfg_state_machine(
         }
         auto add_successor = [&](uint32_t pc) {
             auto next = block_for_pc.find(pc);
-            if (pc <= end_pc && next != block_for_pc.end() &&
+            if (pc <= shape.end_pc && next != block_for_pc.end() &&
                 std::find(successors[block].begin(), successors[block].end(), next->second) ==
                     successors[block].end())
                 successors[block].push_back(next->second);
@@ -654,13 +370,14 @@ bool emit_cfg_state_machine(
     {
         ir::cfg::SplitPolicy split_policy;
         split_policy.split_at_services = true;
-        split_policy.services = &service_pcs;
-        split_policy.linearized = graphics ? &safe : nullptr;
+        split_policy.services = &services.service_pcs;
+        split_policy.linearized = shape.graphics ? &safe : nullptr;
         // Identical by the guard, so block_for_pc and the vectors above stay valid.
         ir::cfg::adopt_guest_cfg_blocks(ins, split_policy, starts, successors);
     }
     ir::cfg::ServiceObservation service_observation(
-        ins, {true, &service_pcs, graphics ? &safe : nullptr}, packet_raw_masks.sites.size());
+        ins, {true, &services.service_pcs, shape.graphics ? &safe : nullptr},
+        packet_raw_masks.sites.size());
 
     // #3133's `entry_m0_may_hold` is a WHOLE-STREAM MAY set, and `load_state` stamps it at EVERY
     // dispatcher block entry -- the program's own ENTRY block included. Its comment predicted the
@@ -809,7 +526,7 @@ bool emit_cfg_state_machine(
             b, ins, initial, starts, successors, direct_descriptor_sregs, wave32_words,
             static_mask_keys, proven_saved_mask_pair_compare_pcs,
             [&](const Rdna2Inst& in) { return recognize.saved_mask_pair_compare_sources(in); },
-            native_b32_mask_scc_vote_pcs, barrier_half_phase))
+            services.native_b32_mask_scc_vote_pcs, shape.barrier_half_phase))
         return false;
 
     // Which Wave64 mask half each spill slot and reloaded SGPR holds (rdna2_mask_half_alias.hpp).
@@ -822,7 +539,8 @@ bool emit_cfg_state_machine(
             for_each_possible_vector_write(in, visit);
         },
         wave64_mask_half_sreg_in, wave64_mask_half_reachable,
-        barrier_half_phase ? barrier_halves : nullptr, &terminal_mask_half_slots, end_pc);
+        shape.barrier_half_phase ? barrier_halves : nullptr, &terminal_mask_half_slots,
+        shape.end_pc);
     // Type spill reloads as emit_alu did. Wave64 reload destinations also have Bool variables,
     // whose presence alone cannot prove a slot's domain (rdna2_spill_slot_domain.hpp).
     std::set<int> spill_mask_keys = static_mask_keys;
@@ -881,7 +599,7 @@ bool emit_cfg_state_machine(
     // so `s_mov_b64 dst, s[N:N+1]` over both reloaded halves of one mask stays a mask. Tracked only
     // with an exact native Wave64 subgroup, where that move also materializes the ballot words.
     std::vector<SpilledMaskHalves> wave64_spilled_halves_in(starts.size());
-    const bool track_active_vectors = tracks_active_vector_words(b, barrier_half_phase);
+    const bool track_active_vectors = tracks_active_vector_words(b, shape.barrier_half_phase);
     std::map<uint32_t, std::set<int>> active_vectors_after;
     const bool track_spilled_halves =
         b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64;
@@ -912,7 +630,7 @@ bool emit_cfg_state_machine(
             for (const auto& [vgpr, lanes] : *slots)
                 for (const auto& lane : lanes)
                     wave64_slot_domain_in.front()[{vgpr, lane.first}] = SpillSlotDomain::Other;
-        if (barrier_half_phase)
+        if (shape.barrier_half_phase)
             barrier_halves->seed_entry(wave64_spilled_halves_in.front(),
                                        wave64_slot_domain_in.front());
 
@@ -1051,10 +769,10 @@ bool emit_cfg_state_machine(
                 (wqm_source.value == 0 || wqm_source.value == -1);
             if (packet_wqm && !packet_wqm_mask_source && !packet_wqm_scalar_source &&
                 !packet_wqm_constant_source)
-                return reject_cfg(in.pc, "packet-wqm-source-state-unavailable");
+                return dispatcher::reject_cfg(b, in.pc, "packet-wqm-source-state-unavailable");
             if (const char* gap =
                     packet_b64_mask_move_source_gap(b, in, masks, scalar_words, ambiguous))
-                return reject_cfg(in.pc, gap);
+                return dispatcher::reject_cfg(b, in.pc, gap);
             for (uint32_t source = 0; source < in.n_src; ++source) {
                 const Operand& operand = in.src[source];
                 if (operand.kind != OperandKind::SGPR &&
@@ -1109,7 +827,7 @@ bool emit_cfg_state_machine(
                             reads_ambiguous = true;
             }
             if (reads_ambiguous)
-                return reject_cfg(in.pc, "wave64-ambiguous-mask-read");
+                return dispatcher::reject_cfg(b, in.pc, "wave64-ambiguous-mask-read");
             if (record_compare && in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361 &&
                 in.src[1].kind == OperandKind::InlineInt &&
                 spill_source_is_scalar_data(in, masks, ambiguous, scalar_words, readlane_words,
@@ -1418,9 +1136,8 @@ bool emit_cfg_state_machine(
                 else if (!preserves_scc)
                     scalar_scc = false;
             }
-            if (b64_mask_scc_vote_pcs.contains(in.pc) ||
-                native_b32_mask_scc_vote_pcs.contains(in.pc) ||
-                writes_exact_wave_scc)
+            if (services.b64_mask_scc_vote_pcs.contains(in.pc) ||
+                services.native_b32_mask_scc_vote_pcs.contains(in.pc) || writes_exact_wave_scc)
                 scalar_scc = true;
             for (const auto& [base, width] : scalar_writes)
                 for (uint32_t word = 0; word < width; ++word) {
@@ -1676,20 +1393,21 @@ bool emit_cfg_state_machine(
         for (const auto& in : ins) {
             if (in.pc < lo || in.pc >= hi) continue;
             synchronized_block[block] =
-                synchronized_block[block] || mbcnt_event_for_pc.contains(in.pc) ||
-                append_event_for_pc.contains(in.pc) || swizzle_pcs.contains(in.pc) ||
-                bpermute_event_for_pc.contains(in.pc) ||
-                fragment_dpp_min_row_shr_pcs.contains(in.pc) ||
-                compute_dpp_row_shr_pcs.contains(in.pc) ||
-                compute_dpp_row_ror8_pcs.contains(in.pc) || quad_or.contains(in.pc) ||
-                compute_dpp_add_row_mask_pcs.contains(in.pc) ||
-                packet_wqm_event_for_pc.contains(in.pc) || packet_raw_masks.contains(in.pc) ||
-                lds_fminmax_pcs.contains(in.pc) ||
+                synchronized_block[block] || services.mbcnt_event_for_pc.contains(in.pc) ||
+                services.append_event_for_pc.contains(in.pc) ||
+                services.swizzle_pcs.contains(in.pc) ||
+                services.bpermute_event_for_pc.contains(in.pc) ||
+                services.fragment_dpp_min_row_shr_pcs.contains(in.pc) ||
+                services.compute_dpp_row_shr_pcs.contains(in.pc) ||
+                services.compute_dpp_row_ror8_pcs.contains(in.pc) || quad_or.contains(in.pc) ||
+                services.compute_dpp_add_row_mask_pcs.contains(in.pc) ||
+                services.packet_wqm_event_for_pc.contains(in.pc) ||
+                packet_raw_masks.contains(in.pc) || services.lds_fminmax_pcs.contains(in.pc) ||
                 recognize.mask_zero_compare_candidate_source(in) >= 0 ||
                 recognize.exec_saved_mask_compare_source(in) >= 0 ||
                 recognize.saved_mask_pair_compare_sources(in)[0] >= 0 ||
                 recognize.vopc_mask_zero_compare_source(in) >= 0 ||
-                b64_mask_scc_vote_pcs.contains(in.pc);
+                services.b64_mask_scc_vote_pcs.contains(in.pc);
             conditional_block[block] =
                 conditional_block[block] ||
                 (!recognize.linearized_branch(in) && in.fmt == Rdna2Format::SOPP &&
@@ -1708,8 +1426,9 @@ bool emit_cfg_state_machine(
         while (true) {
             dispatch_for_block[block] = dispatch;
             dispatch_blocks.back().push_back(block);
-            if (!direct_dispatch || synchronized_block[block] || conditional_block[block] ||
-                successors[block].size() != 1) break;
+            if (!shape.direct_dispatch || synchronized_block[block] || conditional_block[block] ||
+                successors[block].size() != 1)
+                break;
             const uint32_t successor = successors[block].front();
             if (successor <= block || predecessor_count[successor] != 1 ||
                 dispatch_for_block[successor] != UINT32_MAX) break;
@@ -1816,7 +1535,7 @@ bool emit_cfg_state_machine(
                 }
                 if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360 &&
                     invalidated.contains(in.src[0].value))
-                    return reject_cfg(in.pc, "invalidated-vgpr-lane-slot");
+                    return dispatcher::reject_cfg(b, in.pc, "invalidated-vgpr-lane-slot");
                 for_each_possible_vector_write(in, [&](int reg) {
                     if (spill_vgprs.contains(reg)) invalidated.insert(reg);
                 });
@@ -1835,7 +1554,7 @@ bool emit_cfg_state_machine(
                 if (invalidated_in[successor].size() != before) pending.push_back(successor);
             }
         }
-        if (const auto terminal = block_for_pc.find(end_pc);
+        if (const auto terminal = block_for_pc.find(shape.end_pc);
             terminal != block_for_pc.end() && invalidated_reachable[terminal->second])
             terminal_invalidated_vgpr_lane_slots = {
                 invalidated_in[terminal->second].begin(),
@@ -1843,7 +1562,7 @@ bool emit_cfg_state_machine(
     }
 
     const auto& ngg_ordinary_row_sources = b.ngg_ordinary_row_sources;
-    const bool ngg_terminal_full_exec = b.ngg_full_exec_pcs.contains(end_pc);
+    const bool ngg_terminal_full_exec = b.ngg_full_exec_pcs.contains(shape.end_pc);
 
     uint32_t ptr_u32 = 0, ptr_bool = 0;
     std::map<int, uint32_t> vv, sv, mv, mhv;
@@ -1956,7 +1675,7 @@ bool emit_cfg_state_machine(
     const uint32_t append_idx_var = b.function_var(b.t_u32, ptr_u32);
     const uint32_t append_dst_var = b.function_var(b.t_u32, ptr_u32);
     const uint32_t append_count_var = b.function_var(b.t_u32, ptr_u32);
-    const bool has_synchronized_lds_store_event = !synchronized_lds_store_pcs.empty();
+    const bool has_synchronized_lds_store_event = !services.synchronized_lds_store_pcs.empty();
     const uint32_t synchronized_lds_store_pending_var = has_synchronized_lds_store_event
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t synchronized_lds_store_active_var = has_synchronized_lds_store_event
@@ -1971,7 +1690,7 @@ bool emit_cfg_state_machine(
         for (uint32_t& var : synchronized_lds_store_value_vars)
             var = b.function_var(b.t_u32, ptr_u32);
     }
-    const bool has_lds_fminmax_event = !lds_fminmax_pcs.empty();
+    const bool has_lds_fminmax_event = !services.lds_fminmax_pcs.empty();
     const uint32_t lds_fminmax_pending_var = has_lds_fminmax_event
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t lds_fminmax_active_var = has_lds_fminmax_event
@@ -1987,7 +1706,7 @@ bool emit_cfg_state_machine(
     const uint32_t swizzle_source_var = b.function_var(b.t_u32, ptr_u32);
     const uint32_t swizzle_source_lane_var = b.function_var(b.t_u32, ptr_u32);
     const uint32_t swizzle_dst_var = b.function_var(b.t_u32, ptr_u32);
-    const bool has_bpermute = !bpermute_event_for_pc.empty();
+    const bool has_bpermute = !services.bpermute_event_for_pc.empty();
     const uint32_t bpermute_pending_var = has_bpermute
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t bpermute_active_var = has_bpermute
@@ -2007,7 +1726,7 @@ bool emit_cfg_state_machine(
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t saved_mask_pair_event_var = has_saved_mask_pair_events
         ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const bool has_dpp_min_row_shr = !fragment_dpp_min_row_shr_pcs.empty();
+    const bool has_dpp_min_row_shr = !services.fragment_dpp_min_row_shr_pcs.empty();
     const uint32_t dpp_min_pending_var = has_dpp_min_row_shr
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t dpp_min_active_var = has_dpp_min_row_shr
@@ -2021,41 +1740,42 @@ bool emit_cfg_state_machine(
     const uint32_t dpp_min_event_var = has_dpp_min_row_shr
         ? b.function_var(b.t_u32, ptr_u32) : 0;
     const uint32_t dpp_shr_pending_var =
-        has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, ptr_bool) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t dpp_shr_active_var =
-        has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, ptr_bool) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t dpp_shr_source_var =
-        has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
     const uint32_t dpp_shr_amount_var =
-        has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
     const uint32_t dpp_shr_dst_var =
-        has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
     const uint32_t dpp_shr_event_var =
-        has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
+        services.has_portable_compute_dpp_row_shr ? b.function_var(b.t_u32, ptr_u32) : 0;
     const uint32_t dpp_shr_maximum_var =
-        has_portable_compute_dpp_row_shr && has_compute_dpp_row_maximum
+        services.has_portable_compute_dpp_row_shr && services.has_compute_dpp_row_maximum
             ? b.function_var(b.t_bool, ptr_bool)
             : 0;
-    const uint32_t dpp_shr_or_var = has_portable_compute_dpp_row_shr && has_compute_dpp_row_or
-                                        ? b.function_var(b.t_bool, ptr_bool)
-                                        : 0;
-    const uint32_t dpp_ror8_pending_var = has_portable_compute_dpp_ror8
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t dpp_ror8_active_var = has_portable_compute_dpp_ror8
-        ? b.function_var(b.t_bool, ptr_bool) : 0;
-    const uint32_t dpp_ror8_src0_var = has_portable_compute_dpp_ror8
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t dpp_ror8_src1_var = has_portable_compute_dpp_ror8
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t dpp_ror8_op_var = has_portable_compute_dpp_ror8
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t dpp_ror8_dst_var = has_portable_compute_dpp_ror8
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const uint32_t dpp_ror8_event_var = has_portable_compute_dpp_ror8
-        ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t dpp_shr_or_var =
+        services.has_portable_compute_dpp_row_shr && services.has_compute_dpp_row_or
+            ? b.function_var(b.t_bool, ptr_bool)
+            : 0;
+    const uint32_t dpp_ror8_pending_var =
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_bool, ptr_bool) : 0;
+    const uint32_t dpp_ror8_active_var =
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_bool, ptr_bool) : 0;
+    const uint32_t dpp_ror8_src0_var =
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t dpp_ror8_src1_var =
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t dpp_ror8_op_var =
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t dpp_ror8_dst_var =
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
+    const uint32_t dpp_ror8_event_var =
+        services.has_portable_compute_dpp_ror8 ? b.function_var(b.t_u32, ptr_u32) : 0;
     quad_or.begin(b, ptr_bool, ptr_u32);
-    packet_raw_masks.begin(b, raw_mask_result_base);
-    const bool has_portable_mask_ffbh = !portable_mask_ffbh_event_for_pc.empty();
+    packet_raw_masks.begin(b, scratch.raw_mask_result_base);
+    const bool has_portable_mask_ffbh = !services.portable_mask_ffbh_event_for_pc.empty();
     const uint32_t mask_ffbh_pending_var = has_portable_mask_ffbh
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t mask_ffbh_mask_var = has_portable_mask_ffbh
@@ -2068,7 +1788,7 @@ bool emit_cfg_state_machine(
         ? b.function_var(b.t_u32, ptr_u32) : 0;
     const uint32_t mask_ffbh_dst_var = has_portable_mask_ffbh
         ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const bool has_portable_mask_reduction = !portable_mask_reduction_event_for_pc.empty();
+    const bool has_portable_mask_reduction = !services.portable_mask_reduction_event_for_pc.empty();
     const uint32_t mask_reduction_pending_var = has_portable_mask_reduction
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t mask_reduction_mask_var = has_portable_mask_reduction
@@ -2079,7 +1799,7 @@ bool emit_cfg_state_machine(
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t mask_reduction_dst_var = has_portable_mask_reduction
         ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const bool has_packet_wqm = !packet_wqm_event_for_pc.empty();
+    const bool has_packet_wqm = !services.packet_wqm_event_for_pc.empty();
     const uint32_t packet_wqm_pending_var = has_packet_wqm
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t packet_wqm_source_var = has_packet_wqm
@@ -2088,7 +1808,7 @@ bool emit_cfg_state_machine(
         ? b.function_var(b.t_u32, ptr_u32) : 0;
     const uint32_t packet_wqm_dst_var = has_packet_wqm
         ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const bool has_portable_readlane = !portable_readlane_event_for_pc.empty();
+    const bool has_portable_readlane = !services.portable_readlane_event_for_pc.empty();
     const uint32_t readlane_pending_var = has_portable_readlane
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t readlane_source_var = has_portable_readlane
@@ -2097,7 +1817,7 @@ bool emit_cfg_state_machine(
         ? b.function_var(b.t_u32, ptr_u32) : 0;
     const uint32_t readlane_dst_var = has_portable_readlane
         ? b.function_var(b.t_u32, ptr_u32) : 0;
-    const bool has_portable_readfirstlane = !portable_readfirstlane_event_for_pc.empty();
+    const bool has_portable_readfirstlane = !services.portable_readfirstlane_event_for_pc.empty();
     const uint32_t first_pending_var = has_portable_readfirstlane
         ? b.function_var(b.t_bool, ptr_bool) : 0;
     const uint32_t first_exec_var = has_portable_readfirstlane
@@ -2160,13 +1880,13 @@ bool emit_cfg_state_machine(
     // contract. A partial-workgroup extent is excluded as well: its padded invocations never
     // dispatch block 0, so they would keep the placeholder instead of the caller's value.
     const bool entry_vcc_dead =
-        !initial.vcc && !proven_wave32_masks && b.is_compute && b.wave_size == 64 &&
+        !initial.vcc && !shape.proven_wave32_masks && b.is_compute && b.wave_size == 64 &&
         !initial_active &&
         (entry_block_defines_vcc_before_any_read(ins, starts.front(),
                                                  starts.size() > 1 ? starts[1] : UINT32_MAX) ||
          region_defines_vcc_before_any_read(ins) ||
          (packet_masks && !(packet_masks->demanded & kPacketInitialVcc)));
-    if (!initial.vcc && !proven_wave32_masks && !entry_vcc_dead) {
+    if (!initial.vcc && !shape.proven_wave32_masks && !entry_vcc_dead) {
         if (getenv("PROSPER_DBG"))
             std::fprintf(stderr,
                          "[missing-entry-vcc] pc=%u scalar-lo=%d scalar-hi=%d "
@@ -2177,7 +1897,7 @@ bool emit_cfg_state_machine(
                          initial.sreg_input.contains(107), initial.sreg_bool.contains(106),
                          initial.sreg_bool.contains(107), initial_active != 0,
                          initial.terminal_wave64_scalar_words.contains(107));
-        return reject_cfg(ins.front().pc, "missing-entry-vcc");
+        return dispatcher::reject_cfg(b, ins.front().pc, "missing-entry-vcc");
     }
     b.store_function(vcc_var, initial.vcc ? initial.vcc : no);
     // A missing initial EXEC may be unused until a genuine original writer. The internal slot
@@ -2215,7 +1935,7 @@ bool emit_cfg_state_machine(
         b.store_function(dpp_min_dst_var, zero);
         b.store_function(dpp_min_event_var, zero);
     }
-    if (has_portable_compute_dpp_row_shr) {
+    if (services.has_portable_compute_dpp_row_shr) {
         b.store_function(dpp_shr_source_var, zero);
         b.store_function(dpp_shr_amount_var, zero);
         b.store_function(dpp_shr_dst_var, zero);
@@ -2224,7 +1944,7 @@ bool emit_cfg_state_machine(
         if (dpp_shr_or_var) b.store_function(dpp_shr_or_var, no);
     }
     quad_or.reset(b);
-    if (has_portable_compute_dpp_ror8) {
+    if (services.has_portable_compute_dpp_ror8) {
         b.store_function(dpp_ror8_src0_var, zero);
         b.store_function(dpp_ror8_src1_var, zero);
         b.store_function(dpp_ror8_op_var, zero);
@@ -2294,7 +2014,7 @@ bool emit_cfg_state_machine(
         uint32_t entry_block = UINT32_MAX;
         if (dispatch != UINT32_MAX)
             entry_block = dispatch_blocks[dispatch].front();
-        else if (const auto terminal = block_for_pc.find(end_pc);
+        else if (const auto terminal = block_for_pc.find(shape.end_pc);
                  terminal != block_for_pc.end())
             entry_block = terminal->second;
         // #3133's token, narrowed to the saves that can actually REACH this block entry.
@@ -2506,7 +2226,8 @@ bool emit_cfg_state_machine(
         state.mtbuf_pcrel_tables = initial.mtbuf_pcrel_tables;
         if (b.ngg_workgroup_shell)
             restore_ngg_row_source_state(b, state, ngg_ordinary_row_sources, starts,
-                                         dispatch_blocks, dispatch, end_pc, ngg_terminal_full_exec);
+                                         dispatch_blocks, dispatch, shape.end_pc,
+                                         ngg_terminal_full_exec);
         return state;
     };
     auto save_state = [&](const RegState& state, uint32_t dispatch) {
@@ -2581,7 +2302,7 @@ bool emit_cfg_state_machine(
     // old publish/merge phase remains necessary only for the portable workgroup-scratch fallback;
     // resetting all of its mailboxes on every native dispatcher iteration was a surprisingly large
     // SALU/function-memory tax for branch-heavy kernels.
-    if (!direct_dispatch) {
+    if (!shape.direct_dispatch) {
         b.store_function(vote_pending_var, no);
         b.store_function(vote_value_var, no);
         b.store_function(vote_invert_var, no);
@@ -2629,7 +2350,7 @@ bool emit_cfg_state_machine(
         b.store_function(dpp_min_active_var, no);
         b.store_function(dpp_min_event_var, zero);
     }
-    if (has_portable_compute_dpp_row_shr) {
+    if (services.has_portable_compute_dpp_row_shr) {
         b.store_function(dpp_shr_pending_var, no);
         b.store_function(dpp_shr_active_var, no);
         b.store_function(dpp_shr_event_var, zero);
@@ -2637,7 +2358,7 @@ bool emit_cfg_state_machine(
         if (dpp_shr_or_var) b.store_function(dpp_shr_or_var, no);
     }
     quad_or.reset(b);
-    if (has_portable_compute_dpp_ror8) {
+    if (services.has_portable_compute_dpp_ror8) {
         b.store_function(dpp_ror8_pending_var, no);
         b.store_function(dpp_ror8_active_var, no);
         b.store_function(dpp_ror8_event_var, zero);
@@ -2676,15 +2397,14 @@ bool emit_cfg_state_machine(
 
     auto set_next = [&](uint32_t pc) {
         auto found = block_for_pc.find(pc);
-        if (pc > end_pc) {
+        if (pc > shape.end_pc) {
             if (!proven_exit_target(pc)) return false;
             b.store_function(active_var, no);
-        }
-        else if (found == block_for_pc.end()) {
+        } else if (found == block_for_pc.end()) {
             if (getenv("PROSPER_DBG")) {
-                log_recompile_diagnostic(
-                    b.diagnostic, "compute-cfg-successor-reject", "terminal",
-                    "pc=%u end=%u blocks=%zu", pc, end_pc, block_for_pc.size());
+                log_recompile_diagnostic(b.diagnostic, "compute-cfg-successor-reject", "terminal",
+                                         "pc=%u end=%u blocks=%zu", pc, shape.end_pc,
+                                         block_for_pc.size());
                 std::string successors;
                 char successor[32];
                 for (const auto& entry : block_for_pc) {
@@ -2768,7 +2488,7 @@ bool emit_cfg_state_machine(
                 if (in.pc < lo || in.pc >= hi) continue;
                 if (const char* gap = prepare_portable_mask_common_sources(
                         b, state, in, b.portable_mask_common_partial_entry))
-                    return reject_cfg(in.pc, gap);
+                    return dispatcher::reject_cfg(b, in.pc, gap);
                 if (packet_definedness) packet_definedness->instruction(b, state, in);
                 if (recognize.cfg_terminator(in)) {
                     block_terminator = &in;
@@ -2789,11 +2509,11 @@ bool emit_cfg_state_machine(
                     block_append = &in;
                     break;
                 }
-                if (synchronized_lds_store_pcs.contains(in.pc)) {
+                if (services.synchronized_lds_store_pcs.contains(in.pc)) {
                     block_synchronized_lds_store = &in;
                     break;
                 }
-                if (lds_fminmax_pcs.contains(in.pc)) {
+                if (services.lds_fminmax_pcs.contains(in.pc)) {
                     block_lds_fminmax = &in;
                     break;
                 }
@@ -2805,7 +2525,7 @@ bool emit_cfg_state_machine(
                     block_bpermute = &in;
                     break;
                 }
-                if (fragment_dpp_min_row_shr_pcs.contains(in.pc)) {
+                if (services.fragment_dpp_min_row_shr_pcs.contains(in.pc)) {
                     if (getenv("PROSPER_DBG"))
                         std::fprintf(stderr,
                                      "[graphics-cfg-dpp-min-row-shr] "
@@ -2815,7 +2535,7 @@ bool emit_cfg_state_machine(
                     block_dpp_min_row_shr = &in;
                     break;
                 }
-                if (compute_dpp_row_shr_pcs.contains(in.pc)) {
+                if (services.compute_dpp_row_shr_pcs.contains(in.pc)) {
                     if (getenv("PROSPER_DBG"))
                         std::fprintf(stderr,
                                      "[compute-cfg-dpp-add-row-shr] "
@@ -2829,7 +2549,7 @@ bool emit_cfg_state_machine(
                     block_dpp_quad_or = &in;
                     break;
                 }
-                if (compute_dpp_row_ror8_pcs.contains(in.pc)) {
+                if (services.compute_dpp_row_ror8_pcs.contains(in.pc)) {
                     if (getenv("PROSPER_DBG"))
                         std::fprintf(stderr,
                                      "[compute-cfg-dpp-row-ror8] "
@@ -2840,7 +2560,7 @@ bool emit_cfg_state_machine(
                     block_dpp_row_ror8 = &in;
                     break;
                 }
-                if (compute_dpp_add_row_mask_pcs.contains(in.pc)) {
+                if (services.compute_dpp_add_row_mask_pcs.contains(in.pc)) {
                     if (getenv("PROSPER_DBG"))
                         std::fprintf(stderr,
                                      "[compute-cfg-dpp-add-row-mask] "
@@ -2850,7 +2570,7 @@ bool emit_cfg_state_machine(
                     block_dpp_add_row_mask = &in;
                     break;
                 }
-                if (packet_wqm_event_for_pc.contains(in.pc)) {
+                if (services.packet_wqm_event_for_pc.contains(in.pc)) {
                     block_packet_wqm = &in;
                     break;
                 }
@@ -2878,11 +2598,11 @@ bool emit_cfg_state_machine(
                         break;
                     }
                 }
-                if (portable_readfirstlane_event_for_pc.contains(in.pc)) {
+                if (services.portable_readfirstlane_event_for_pc.contains(in.pc)) {
                     block_readfirstlane = &in;
                     break;
                 }
-                if (portable_readlane_event_for_pc.contains(in.pc) &&
+                if (services.portable_readlane_event_for_pc.contains(in.pc) &&
                     !spill_vgprs.contains(in.src[0].value) &&
                     !state.vgpr_lane_slots.contains(in.src[0].value) &&
                     !state.vgpr_lane_mask_slots.contains(in.src[0].value)) {
@@ -2946,7 +2666,7 @@ bool emit_cfg_state_machine(
                     break;
                 }
                 if (in.fmt == Rdna2Format::EXP) {
-                    if (!exp_fn(state, in)) return reject_cfg(in.pc, "export");
+                    if (!exp_fn(state, in)) return dispatcher::reject_cfg(b, in.pc, "export");
                     continue;
                 }
                 if (proven_wave64_mask_reduction_pcs.contains(in.pc)) {
@@ -2957,7 +2677,8 @@ bool emit_cfg_state_machine(
                         ? state.vcc != 0
                         : state.sreg_bool.contains(source);
                     if (source < 0 || !mask_available)
-                        return reject_cfg(in.pc, "proven mask reduction missing mask state");
+                        return dispatcher::reject_cfg(b, in.pc,
+                                                      "proven mask reduction missing mask state");
                     // The dispatcher persists the physical SGPR file and Bool-domain masks in
                     // separate function variables.  At this exact MUST-proven consumer, the u32
                     // pair is only a synthetic placeholder from an earlier scalar lifetime; leave
@@ -2979,7 +2700,8 @@ bool emit_cfg_state_machine(
                 // this exact dispatcher boundary. Native paths have no callback and keep their
                 // old lowering. Services do not bypass scalar lifetime invalidation below.
                 const int packet_handled = packet_instruction ? packet_instruction(state, in) : 0;
-                if (packet_handled < 0) return reject_cfg(in.pc, "packet-owned-service-emission");
+                if (packet_handled < 0)
+                    return dispatcher::reject_cfg(b, in.pc, "packet-owned-service-emission");
                 const bool handled = packet_handled > 0 ||
                     emit_alu(b, state, in, ok, allow_exec_update, &safe,
                              allow_smem, rt, /*allow_wave*/false);
@@ -2997,7 +2719,7 @@ bool emit_cfg_state_machine(
                 if (handled && ok && in.pc == b.ngg_probe_trace_pc) {
                     const auto value = state.vreg.find(static_cast<int>(b.ngg_probe_trace_vgpr));
                     if (value == state.vreg.end())
-                        return reject_cfg(in.pc, "ngg trace missing VGPR");
+                        return dispatcher::reject_cfg(b, in.pc, "ngg trace missing VGPR");
                     b.store_output_word(value->second, kNggTraceProbeWords,
                                         kNggTraceValueWord, trace_entry_exec);
                     b.store_output_word(b.uconst(1), kNggTraceProbeWords,
@@ -3041,15 +2763,15 @@ bool emit_cfg_state_machine(
                 }
                 // Ordinary scalar B64 logicals already produced an exact nonzero SCC id above.
                 // Only divert the mask-domain form, whose cross-wave SCC is deliberately poisoned.
-                if (b64_mask_scc_vote_pcs.contains(in.pc) && !state.scc) {
+                if (services.b64_mask_scc_vote_pcs.contains(in.pc) && !state.scc) {
                     block_b64_mask_scc_vote = &in;
                     break;
                 }
-                if (!state.scc && native_b32_mask_scc_vote_pcs.contains(in.pc)) {
+                if (!state.scc && services.native_b32_mask_scc_vote_pcs.contains(in.pc)) {
                     const auto result = state.sreg_bool.find(in.dst.value);
                     if (result == state.sreg_bool.end() ||
                         !state.sreg_bool_b32.contains(in.dst.value))
-                        return reject_cfg(in.pc, "missing-b32-mask-scc-source");
+                        return dispatcher::reject_cfg(b, in.pc, "missing-b32-mask-scc-source");
                     state.scc = b.native_wave_any(result->second);
                 }
             }
@@ -3076,7 +2798,7 @@ bool emit_cfg_state_machine(
                     block_b64_mask_scc_vote ||
                     (block_terminator &&
                      (block_terminator->is_end || block_terminator->opcode != 0x02)))
-                    return reject_cfg(starts[block], "invalid-fused-block");
+                    return dispatcher::reject_cfg(b, starts[block], "invalid-fused-block");
                 continue; // consume an unconditional guest branch without a dispatcher round-trip
             }
             terminator = block_terminator;
@@ -3139,11 +2861,13 @@ bool emit_cfg_state_machine(
                     }
                 }
             }
-            if (!bit) return reject_cfg(packet_wqm->pc, "packet-wqm-source-state-unavailable");
+            if (!bit)
+                return dispatcher::reject_cfg(b, packet_wqm->pc,
+                                              "packet-wqm-source-state-unavailable");
             b.store_function(packet_wqm_pending_var, yes);
             b.store_function(packet_wqm_source_var, bit);
             b.store_function(packet_wqm_event_var,
-                b.uconst(packet_wqm_event_for_pc.at(packet_wqm->pc)));
+                             b.uconst(services.packet_wqm_event_for_pc.at(packet_wqm->pc)));
             const int dst = packet_wqm->dst.value;
             b.store_function(packet_wqm_dst_var, b.uconst(static_cast<uint32_t>(dst)));
             packet_raw_masks.stage(b, state, *packet_wqm, true);
@@ -3167,11 +2891,13 @@ bool emit_cfg_state_machine(
             const uint32_t mask = source == 126 ? state.exec :
                 source == 106 ? state.vcc :
                 saved != state.sreg_bool.end() ? saved->second : 0;
-            if (!mask) return reject_cfg(mask_reduction->pc, "mask-reduction-source");
+            if (!mask)
+                return dispatcher::reject_cfg(b, mask_reduction->pc, "mask-reduction-source");
             b.store_function(mask_reduction_pending_var, yes);
             b.store_function(mask_reduction_mask_var, mask);
-            b.store_function(mask_reduction_event_var,
-                b.uconst(portable_mask_reduction_event_for_pc.at(mask_reduction->pc)));
+            b.store_function(
+                mask_reduction_event_var,
+                b.uconst(services.portable_mask_reduction_event_for_pc.at(mask_reduction->pc)));
             b.store_function(mask_reduction_count_var,
                 mask_reduction->opcode == kSop1OpcodeBcnt1I32B64 ? yes : no);
             b.store_function(mask_reduction_dst_var,
@@ -3192,9 +2918,9 @@ bool emit_cfg_state_machine(
         }
         if (mask_ffbh) {
             const auto [mask, half] = portable_mask_common_ffbh_source(b, state, *mask_ffbh);
-            const auto event = portable_mask_ffbh_event_for_pc.find(mask_ffbh->pc);
-            if (!mask || event == portable_mask_ffbh_event_for_pc.end())
-                return reject_cfg(mask_ffbh->pc, "mask-ffbh-source");
+            const auto event = services.portable_mask_ffbh_event_for_pc.find(mask_ffbh->pc);
+            if (!mask || event == services.portable_mask_ffbh_event_for_pc.end())
+                return dispatcher::reject_cfg(b, mask_ffbh->pc, "mask-ffbh-source");
             b.store_function(mask_ffbh_pending_var, yes);
             b.store_function(mask_ffbh_mask_var, mask);
             b.store_function(mask_ffbh_write_var, state.exec);
@@ -3212,12 +2938,14 @@ bool emit_cfg_state_machine(
             if (source == state.vreg.end() ||
                 state.vgpr_lane_slots.contains(readfirstlane->src[0].value) ||
                 state.vgpr_lane_mask_slots.contains(readfirstlane->src[0].value))
-                return reject_cfg(readfirstlane->pc, "portable-readfirstlane-source");
+                return dispatcher::reject_cfg(b, readfirstlane->pc,
+                                              "portable-readfirstlane-source");
             b.store_function(first_pending_var, yes);
             b.store_function(first_exec_var, state.exec);
             b.store_function(first_source_var, source->second);
-            b.store_function(first_event_var,
-                b.uconst(portable_readfirstlane_event_for_pc.at(readfirstlane->pc)));
+            b.store_function(
+                first_event_var,
+                b.uconst(services.portable_readfirstlane_event_for_pc.at(readfirstlane->pc)));
             b.store_function(first_dst_var,
                 b.uconst(static_cast<uint32_t>(readfirstlane->dst.value)));
             state.sreg.erase(readfirstlane->dst.value);
@@ -3236,16 +2964,16 @@ bool emit_cfg_state_machine(
                 state.vcc = 0;
         }
         if (readlane) {
-            if (!portable_readlane_event_for_pc.contains(readlane->pc))
-                return reject_cfg(readlane->pc, "portable-readlane-event");
+            if (!services.portable_readlane_event_for_pc.contains(readlane->pc))
+                return dispatcher::reject_cfg(b, readlane->pc, "portable-readlane-event");
             const auto source = state.vreg.find(readlane->src[0].value);
             if (source == state.vreg.end())
-                return reject_cfg(readlane->pc, "portable-readlane-source");
+                return dispatcher::reject_cfg(b, readlane->pc, "portable-readlane-source");
             bool selector_ok = true;
             const uint32_t readlane_selector = operand_bits(
                 b, state, *readlane, readlane->src[1], &selector_ok);
             if (!selector_ok || !readlane_selector)
-                return reject_cfg(readlane->pc, "portable-readlane-selector");
+                return dispatcher::reject_cfg(b, readlane->pc, "portable-readlane-selector");
             b.store_function(readlane_pending_var, yes);
             b.store_function(readlane_source_var, source->second);
             b.store_function(readlane_selector_var, readlane_selector);
@@ -3256,7 +2984,7 @@ bool emit_cfg_state_machine(
             state.sreg_srt.erase(readlane->dst.value);
         }
         if (mbcnt) {
-            if (graphics) {
+            if (shape.graphics) {
                 log_recompile_diagnostic(b.diagnostic, "graphics-cfg-reject", "terminal",
                                          "pc=%u reason=mbcnt-cross-lane", mbcnt->pc);
                 return false;
@@ -3271,18 +2999,20 @@ bool emit_cfg_state_machine(
                 mask = portable_mask_common_mbcnt_source(
                     b, state, *mbcnt,
                     proof == proven_wave64_mbcnt_mask_root_for_pc.end() ? -1 : proof->second);
-                if (!mask) return reject_cfg(mbcnt->pc, "mbcnt-unproven-saved-mask");
+                if (!mask) return dispatcher::reject_cfg(b, mbcnt->pc, "mbcnt-unproven-saved-mask");
             } else {
                 mask = mbcnt_source_bit(
                     b, state, mbcnt->src[0], mbcnt->opcode == 0x366);
             }
             const uint32_t acc = operand_bits(b, state, *mbcnt, mbcnt->src[1], &operand_ok);
-            const auto event = mbcnt_event_for_pc.find(mbcnt->pc);
-            if (!mask || !operand_ok || event == mbcnt_event_for_pc.end()) {
+            const auto event = services.mbcnt_event_for_pc.find(mbcnt->pc);
+            if (!mask || !operand_ok || event == services.mbcnt_event_for_pc.end()) {
                 if (b.is_fragment_packet())
-                    return reject_cfg(mbcnt->pc, !mask ? "packet-mbcnt-mask-state-unavailable" :
-                        !operand_ok ? "packet-mbcnt-accumulator-state-unavailable" :
-                        "packet-mbcnt-event-unavailable");
+                    return dispatcher::reject_cfg(b, mbcnt->pc,
+                                                  !mask ? "packet-mbcnt-mask-state-unavailable"
+                                                  : !operand_ok
+                                                      ? "packet-mbcnt-accumulator-state-unavailable"
+                                                      : "packet-mbcnt-event-unavailable");
                 return false;
             }
             if (b.native_subgroup_size) {
@@ -3313,14 +3043,14 @@ bool emit_cfg_state_machine(
             }
         }
         if (append) {
-            if (graphics) {
+            if (shape.graphics) {
                 log_recompile_diagnostic(b.diagnostic, "graphics-cfg-reject", "terminal",
                                          "pc=%u reason=gds-cross-lane", append->pc);
                 return false;
             }
             const auto m0 = state.sreg.find(124);
-            const auto event = append_event_for_pc.find(append->pc);
-            if (m0 == state.sreg.end() || event == append_event_for_pc.end()) return false;
+            const auto event = services.append_event_for_pc.find(append->pc);
+            if (m0 == state.sreg.end() || event == services.append_event_for_pc.end()) return false;
             if (!append->ds_gds) b.declare_lds();
             const uint32_t idx = ds_append_consume_index(
                 b, m0->second, append->literal, append->ds_gds);
@@ -3349,14 +3079,14 @@ bool emit_cfg_state_machine(
             }
         }
         if (synchronized_lds_store) {
-            if (!synchronized_lds_store_pcs.contains(synchronized_lds_store->pc) ||
-                synchronized_lds_store->fmt != Rdna2Format::DS ||
-                synchronized_lds_store->ds_gds)
-                return reject_cfg(synchronized_lds_store->pc,
-                                  "lds-store-common-phase-contract");
+            if (!services.synchronized_lds_store_pcs.contains(synchronized_lds_store->pc) ||
+                synchronized_lds_store->fmt != Rdna2Format::DS || synchronized_lds_store->ds_gds)
+                return dispatcher::reject_cfg(b, synchronized_lds_store->pc,
+                                              "lds-store-common-phase-contract");
             b.declare_lds();
             if (!b.lds_var)
-                return reject_cfg(synchronized_lds_store->pc, "lds-store-common-phase-lds");
+                return dispatcher::reject_cfg(b, synchronized_lds_store->pc,
+                                              "lds-store-common-phase-lds");
             auto vread = [&](int reg) {
                 const auto value = state.vreg.find(reg);
                 return value == state.vreg.end() ? zero : value->second;
@@ -3369,7 +3099,7 @@ bool emit_cfg_state_machine(
             if (store.opcode == 0xb0) {
                 const auto m0 = state.sreg.find(124);
                 if (m0 == state.sreg.end())
-                    return reject_cfg(store.pc, "lds-store-common-phase-m0");
+                    return dispatcher::reject_cfg(b, store.pc, "lds-store-common-phase-m0");
                 const uint32_t base = b.ibin(
                     Op_BitwiseAnd, m0->second, b.uconst(0xffffu));
                 const uint32_t tid = b.ibin(
@@ -3410,7 +3140,7 @@ bool emit_cfg_state_machine(
                                  store.src[1].value + static_cast<int>(word));
             }
             if (writes.empty() || writes.size() > synchronized_lds_store_idx_vars.size())
-                return reject_cfg(store.pc, "lds-store-common-phase-shape");
+                return dispatcher::reject_cfg(b, store.pc, "lds-store-common-phase-shape");
             b.store_function(synchronized_lds_store_pending_var, yes);
             b.store_function(synchronized_lds_store_active_var, state.exec);
             b.store_function(synchronized_lds_store_count_var,
@@ -3421,13 +3151,13 @@ bool emit_cfg_state_machine(
             }
         }
         if (lds_fminmax) {
-            if (!lds_fminmax_pcs.contains(lds_fminmax->pc) || lds_fminmax->ds_gds ||
+            if (!services.lds_fminmax_pcs.contains(lds_fminmax->pc) || lds_fminmax->ds_gds ||
                 (lds_fminmax->words[1] & 0xffff0000u) != 0u ||
-                (lds_fminmax->opcode != kDsOpcodeMinF32 &&
-                 lds_fminmax->opcode != kDsOpcodeMaxF32))
-                return reject_cfg(lds_fminmax->pc, "lds-fminmax-common-phase-contract");
+                (lds_fminmax->opcode != kDsOpcodeMinF32 && lds_fminmax->opcode != kDsOpcodeMaxF32))
+                return dispatcher::reject_cfg(b, lds_fminmax->pc,
+                                              "lds-fminmax-common-phase-contract");
             b.declare_lds();
-            if (!b.lds_var) return reject_cfg(lds_fminmax->pc, "lds-fminmax-lds");
+            if (!b.lds_var) return dispatcher::reject_cfg(b, lds_fminmax->pc, "lds-fminmax-lds");
             const auto address = state.vreg.find(lds_fminmax->src[0].value);
             const auto value = state.vreg.find(lds_fminmax->src[1].value);
             const uint32_t byte_address = b.ibin(
@@ -3443,7 +3173,7 @@ bool emit_cfg_state_machine(
                 value == state.vreg.end() ? zero : value->second);
         }
         if (swizzle) {
-            if (!swizzle_pcs.contains(swizzle->pc)) return false;
+            if (!services.swizzle_pcs.contains(swizzle->pc)) return false;
             uint32_t source_lane = 0;
             if (!b.ds_swizzle_source_lane(swizzle->literal, &source_lane)) return false;
             const auto source = state.vreg.find(swizzle->src[0].value);
@@ -3456,11 +3186,11 @@ bool emit_cfg_state_machine(
                 b.uconst(static_cast<uint32_t>(swizzle->dst.value)));
         }
         if (bpermute) {
-            const auto event = bpermute_event_for_pc.find(bpermute->pc);
-            if (event == bpermute_event_for_pc.end() || !b.is_compute ||
+            const auto event = services.bpermute_event_for_pc.find(bpermute->pc);
+            if (event == services.bpermute_event_for_pc.end() || !b.is_compute ||
                 bpermute->ds_gds ||
                 (b.native_subgroup_size && b.native_subgroup_size != b.wave_size))
-                return reject_cfg(bpermute->pc, "ds-bpermute-native-wave-contract");
+                return dispatcher::reject_cfg(b, bpermute->pc, "ds-bpermute-native-wave-contract");
             // Publish lane-local operands in the selected case. The actual gathers run after the
             // switch merge, where every physical invocation participates in uniform control flow.
             const auto address = state.vreg.find(bpermute->src[0].value);
@@ -3478,10 +3208,10 @@ bool emit_cfg_state_machine(
         }
         if (dpp_min_row_shr) {
             if (!recognize.fragment_dpp_min_row_shr(*dpp_min_row_shr))
-                return reject_cfg(dpp_min_row_shr->pc, "dpp-min-row-shr-contract");
-            const auto event = fragment_dpp_min_event_for_pc.find(dpp_min_row_shr->pc);
-            if (event == fragment_dpp_min_event_for_pc.end())
-                return reject_cfg(dpp_min_row_shr->pc, "dpp-min-row-shr-event");
+                return dispatcher::reject_cfg(b, dpp_min_row_shr->pc, "dpp-min-row-shr-contract");
+            const auto event = services.fragment_dpp_min_event_for_pc.find(dpp_min_row_shr->pc);
+            if (event == services.fragment_dpp_min_event_for_pc.end())
+                return dispatcher::reject_cfg(b, dpp_min_row_shr->pc, "dpp-min-row-shr-event");
             const auto source = state.vreg.find(dpp_min_row_shr->src[0].value);
             b.store_function(dpp_min_pending_var, yes);
             b.store_function(dpp_min_active_var, state.exec);
@@ -3495,10 +3225,10 @@ bool emit_cfg_state_machine(
         }
         if (dpp_row_shr) {
             if (!recognize.compute_dpp_row_shr(*dpp_row_shr))
-                return reject_cfg(dpp_row_shr->pc, "dpp-add-row-shr-contract");
-            const auto event = compute_dpp_row_shr_event_for_pc.find(dpp_row_shr->pc);
-            if (event == compute_dpp_row_shr_event_for_pc.end())
-                return reject_cfg(dpp_row_shr->pc, "dpp-add-row-shr-event");
+                return dispatcher::reject_cfg(b, dpp_row_shr->pc, "dpp-add-row-shr-contract");
+            const auto event = services.compute_dpp_row_shr_event_for_pc.find(dpp_row_shr->pc);
+            if (event == services.compute_dpp_row_shr_event_for_pc.end())
+                return dispatcher::reject_cfg(b, dpp_row_shr->pc, "dpp-add-row-shr-event");
             const int dst = dpp_row_shr->dst.value;
             const bool maximum = is_inplace_vmax_u32_dpp_row_shr(*dpp_row_shr);
             const bool unbounded_or = is_inplace_vor_b32_dpp_row_shr(*dpp_row_shr);
@@ -3510,9 +3240,10 @@ bool emit_cfg_state_machine(
             if ((maximum || unbounded_or || b.ngg_workgroup_shell) &&
                 !resolve_compute_dpp_row_source(b, state, *dpp_row_shr, ngg_ordinary_row_sources,
                                                 source_value))
-                return reject_cfg(dpp_row_shr->pc, maximum      ? "dpp-row-max-source-unresolved"
-                                                   : bitwise_or ? "dpp-row-or-source-unresolved"
-                                                                : "dpp-row-add-source-unresolved");
+                return dispatcher::reject_cfg(b, dpp_row_shr->pc,
+                                              maximum      ? "dpp-row-max-source-unresolved"
+                                              : bitwise_or ? "dpp-row-or-source-unresolved"
+                                                           : "dpp-row-add-source-unresolved");
             const auto previous_destination = state.vreg.find(dst);
             const uint32_t old_destination = previous_destination == state.vreg.end()
                 ? zero : previous_destination->second;
@@ -3555,14 +3286,14 @@ bool emit_cfg_state_machine(
             }
         }
         if (dpp_quad_or && !quad_or.publish(b, state, *dpp_quad_or))
-            return reject_cfg(dpp_quad_or->pc, "dpp-quad-or-source-provenance");
+            return dispatcher::reject_cfg(b, dpp_quad_or->pc, "dpp-quad-or-source-provenance");
         if (dpp_row_ror8) {
             const DppRowRor8Op operation = dpp_row_ror8_op(*dpp_row_ror8);
             if (!recognize.compute_dpp_row_ror8(*dpp_row_ror8))
-                return reject_cfg(dpp_row_ror8->pc, "dpp-row-ror8-contract");
-            const auto event = compute_dpp_ror8_event_for_pc.find(dpp_row_ror8->pc);
-            if (event == compute_dpp_ror8_event_for_pc.end())
-                return reject_cfg(dpp_row_ror8->pc, "dpp-row-ror8-event");
+                return dispatcher::reject_cfg(b, dpp_row_ror8->pc, "dpp-row-ror8-contract");
+            const auto event = services.compute_dpp_ror8_event_for_pc.find(dpp_row_ror8->pc);
+            if (event == services.compute_dpp_ror8_event_for_pc.end())
+                return dispatcher::reject_cfg(b, dpp_row_ror8->pc, "dpp-row-ror8-event");
             const int dst = dpp_row_ror8->dst.value;
             const auto old = state.vreg.find(dst);
             const auto src0 = state.vreg.find(dpp_row_ror8->src[0].value);
@@ -3580,7 +3311,8 @@ bool emit_cfg_state_machine(
                 src1_value =
                     operand_bits(b, state, *dpp_row_ror8, dpp_row_ror8->src[1], &source_ok);
                 if (!source_ok)
-                    return reject_cfg(dpp_row_ror8->pc, "dpp-row-fadd-source-unresolved");
+                    return dispatcher::reject_cfg(b, dpp_row_ror8->pc,
+                                                  "dpp-row-fadd-source-unresolved");
             }
             if (b.native_subgroup_size) {
                 // One exact native subgroup is one guest wave and this case is subgroup-uniform.
@@ -3618,7 +3350,7 @@ bool emit_cfg_state_machine(
         }
         if (dpp_add_row_mask) {
             if (!recognize.compute_dpp_add_row_mask(*dpp_add_row_mask))
-                return reject_cfg(dpp_add_row_mask->pc, "dpp-add-row-mask-contract");
+                return dispatcher::reject_cfg(b, dpp_add_row_mask->pc, "dpp-add-row-mask-contract");
             const int dst = dpp_add_row_mask->dst.value;
             const auto old = state.vreg.find(dst);
             const auto addend = state.vreg.find(dpp_add_row_mask->src[1].value);
@@ -3653,12 +3385,12 @@ bool emit_cfg_state_machine(
             const int source = recognize.mask_zero_compare_candidate_source(*mask_compare);
             const uint32_t value = mask_zero_compare_value(state, source);
             if (!mask_zero_compare_is_proven(*mask_compare) || !value)
-                return reject_cfg(mask_compare->pc, "missing-mask-compare-source");
+                return dispatcher::reject_cfg(b, mask_compare->pc, "missing-mask-compare-source");
             if (b.native_subgroup_size || b.is_fragment) {
                 const uint32_t wave_any = b.is_fragment
                     ? b.fragment_wave_any(value)
                     : b.native_wave_any(value);
-                if (!wave_any) return reject_cfg(mask_compare->pc, "mask-vote");
+                if (!wave_any) return dispatcher::reject_cfg(b, mask_compare->pc, "mask-vote");
                 state.scc = recognize.mask_zero_compare_inverts(*mask_compare)
                                 ? b.logical_not(wave_any)
                                 : wave_any;
@@ -3674,15 +3406,15 @@ bool emit_cfg_state_machine(
             const int source = recognize.exec_saved_mask_compare_source(*exec_saved_mask_compare);
             const auto saved_mask = state.sreg_bool.find(source);
             if (saved_mask == state.sreg_bool.end())
-                return reject_cfg(exec_saved_mask_compare->pc,
-                                  "missing-exec-saved-mask-compare-source");
+                return dispatcher::reject_cfg(b, exec_saved_mask_compare->pc,
+                                              "missing-exec-saved-mask-compare-source");
             const uint32_t mismatch = b.bsel(
                 state.exec, b.logical_not(saved_mask->second), saved_mask->second);
             if (b.native_subgroup_size) {
                 const uint32_t different = b.native_wave_any(mismatch);
                 if (!different)
-                    return reject_cfg(exec_saved_mask_compare->pc,
-                                      "exec-saved-mask-vote");
+                    return dispatcher::reject_cfg(b, exec_saved_mask_compare->pc,
+                                                  "exec-saved-mask-vote");
                 state.scc = exec_saved_mask_compare->opcode == 0x12
                     ? b.logical_not(different) : different;
             } else {
@@ -3698,8 +3430,8 @@ bool emit_cfg_state_machine(
                 const auto event =
                     saved_mask_pair_event_for_pc.find(saved_mask_pair_compare->pc);
                 if (event == saved_mask_pair_event_for_pc.end())
-                    return reject_cfg(saved_mask_pair_compare->pc,
-                                      "saved-mask-pair-event");
+                    return dispatcher::reject_cfg(b, saved_mask_pair_compare->pc,
+                                                  "saved-mask-pair-event");
                 b.store_function(saved_mask_pair_pending_var, yes);
                 b.store_function(saved_mask_pair_event_var, b.uconst(event->second));
             } else {
@@ -3708,15 +3440,15 @@ bool emit_cfg_state_machine(
                 const auto first = state.sreg_bool.find(sources[0]);
                 const auto second = state.sreg_bool.find(sources[1]);
                 if (first == state.sreg_bool.end() || second == state.sreg_bool.end())
-                    return reject_cfg(saved_mask_pair_compare->pc,
-                                      "missing-saved-mask-pair-compare-source");
+                    return dispatcher::reject_cfg(b, saved_mask_pair_compare->pc,
+                                                  "missing-saved-mask-pair-compare-source");
                 const uint32_t mismatch = b.bsel(
                     first->second, b.logical_not(second->second), second->second);
                 if (b.native_subgroup_size) {
                     const uint32_t different = b.native_wave_any(mismatch);
                     if (!different)
-                        return reject_cfg(saved_mask_pair_compare->pc,
-                                          "saved-mask-pair-vote");
+                        return dispatcher::reject_cfg(b, saved_mask_pair_compare->pc,
+                                                      "saved-mask-pair-vote");
                     state.scc = saved_mask_pair_compare->opcode == 0x12
                         ? b.logical_not(different) : different;
                 } else {
@@ -3741,13 +3473,14 @@ bool emit_cfg_state_machine(
                 ? state.vcc
                 : saved_value != state.sreg_bool.end() ? saved_value->second : 0;
             if (!value)
-                return reject_cfg(vopc_mask_compare->pc,
-                                  "missing-vopc-mask-compare-source");
+                return dispatcher::reject_cfg(b, vopc_mask_compare->pc,
+                                              "missing-vopc-mask-compare-source");
             if (b.native_subgroup_size || b.is_fragment) {
                 const uint32_t wave_any = b.is_fragment
                     ? b.fragment_wave_any(value)
                     : b.native_wave_any(value);
-                if (!wave_any) return reject_cfg(vopc_mask_compare->pc, "vopc-mask-vote");
+                if (!wave_any)
+                    return dispatcher::reject_cfg(b, vopc_mask_compare->pc, "vopc-mask-vote");
                 const uint32_t condition =
                     recognize.vopc_mask_zero_compare_inverts(*vopc_mask_compare)
                         ? b.logical_not(wave_any)
@@ -3770,12 +3503,14 @@ bool emit_cfg_state_machine(
             const uint32_t value =
                 cfg_b64_mask_scc_value(*b64_mask_scc_vote, state, b.is_fragment_packet());
             if (!value)
-                return reject_cfg(b64_mask_scc_vote->pc, "missing-b64-mask-scc-source");
+                return dispatcher::reject_cfg(b, b64_mask_scc_vote->pc,
+                                              "missing-b64-mask-scc-source");
             if (b.native_subgroup_size || b.is_fragment) {
                 const uint32_t wave_any = b.is_fragment
                     ? b.fragment_wave_any(value)
                     : b.native_wave_any(value);
-                if (!wave_any) return reject_cfg(b64_mask_scc_vote->pc, "b64-mask-scc-vote");
+                if (!wave_any)
+                    return dispatcher::reject_cfg(b, b64_mask_scc_vote->pc, "b64-mask-scc-vote");
                 state.scc = wave_any;
             } else {
                 b.store_function(vote_pending_var, yes);
@@ -3787,76 +3522,74 @@ bool emit_cfg_state_machine(
         save_state(state, dispatch);
         if (packet_wqm) {
             if (!set_next(packet_wqm->pc + packet_wqm->len_dwords))
-                return reject_cfg(packet_wqm->pc, "packet-wqm-successor");
+                return dispatcher::reject_cfg(b, packet_wqm->pc, "packet-wqm-successor");
         } else if (mask_reduction) {
             if (!set_next(mask_reduction->pc + mask_reduction->len_dwords))
-                return reject_cfg(mask_reduction->pc, "mask-reduction-successor");
+                return dispatcher::reject_cfg(b, mask_reduction->pc, "mask-reduction-successor");
         } else if (mask_ffbh) {
             if (!set_next(mask_ffbh->pc + mask_ffbh->len_dwords))
-                return reject_cfg(mask_ffbh->pc, "mask-ffbh-successor");
+                return dispatcher::reject_cfg(b, mask_ffbh->pc, "mask-ffbh-successor");
         } else if (readlane) {
             if (!set_next(readlane->pc + readlane->len_dwords))
-                return reject_cfg(readlane->pc, "portable-readlane-successor");
+                return dispatcher::reject_cfg(b, readlane->pc, "portable-readlane-successor");
         } else if (mbcnt) {
             if (!set_next(mbcnt->pc + mbcnt->len_dwords))
-                return reject_cfg(mbcnt->pc, "mbcnt-successor");
+                return dispatcher::reject_cfg(b, mbcnt->pc, "mbcnt-successor");
         } else if (append) {
             if (!set_next(append->pc + append->len_dwords))
-                return reject_cfg(append->pc, "append-successor");
+                return dispatcher::reject_cfg(b, append->pc, "append-successor");
         } else if (synchronized_lds_store) {
             if (!set_next(synchronized_lds_store->pc +
                           synchronized_lds_store->len_dwords))
-                return reject_cfg(synchronized_lds_store->pc,
-                                  "lds-store-successor");
+                return dispatcher::reject_cfg(b, synchronized_lds_store->pc, "lds-store-successor");
         } else if (lds_fminmax) {
             if (!set_next(lds_fminmax->pc + lds_fminmax->len_dwords))
-                return reject_cfg(lds_fminmax->pc, "lds-fminmax-successor");
+                return dispatcher::reject_cfg(b, lds_fminmax->pc, "lds-fminmax-successor");
         } else if (swizzle) {
             if (!set_next(swizzle->pc + swizzle->len_dwords))
-                return reject_cfg(swizzle->pc, "swizzle-successor");
+                return dispatcher::reject_cfg(b, swizzle->pc, "swizzle-successor");
         } else if (bpermute) {
             if (!set_next(bpermute->pc + bpermute->len_dwords))
-                return reject_cfg(bpermute->pc, "bpermute-successor");
+                return dispatcher::reject_cfg(b, bpermute->pc, "bpermute-successor");
         } else if (dpp_min_row_shr) {
             if (!set_next(dpp_min_row_shr->pc + dpp_min_row_shr->len_dwords))
-                return reject_cfg(dpp_min_row_shr->pc,
-                                  "dpp-min-row-shr-successor");
+                return dispatcher::reject_cfg(b, dpp_min_row_shr->pc, "dpp-min-row-shr-successor");
         } else if (dpp_row_shr) {
             if (!set_next(dpp_row_shr->pc + dpp_row_shr->len_dwords))
-                return reject_cfg(dpp_row_shr->pc, "dpp-add-row-shr-successor");
+                return dispatcher::reject_cfg(b, dpp_row_shr->pc, "dpp-add-row-shr-successor");
         } else if (dpp_quad_or) {
             if (!set_next(dpp_quad_or->pc + dpp_quad_or->len_dwords))
-                return reject_cfg(dpp_quad_or->pc, "dpp-quad-or-successor");
+                return dispatcher::reject_cfg(b, dpp_quad_or->pc, "dpp-quad-or-successor");
         } else if (dpp_row_ror8) {
             if (!set_next(dpp_row_ror8->pc + dpp_row_ror8->len_dwords))
-                return reject_cfg(dpp_row_ror8->pc, "dpp-row-ror8-successor");
+                return dispatcher::reject_cfg(b, dpp_row_ror8->pc, "dpp-row-ror8-successor");
         } else if (dpp_add_row_mask) {
             if (!set_next(dpp_add_row_mask->pc + dpp_add_row_mask->len_dwords))
-                return reject_cfg(dpp_add_row_mask->pc,
-                                  "dpp-add-row-mask-successor");
+                return dispatcher::reject_cfg(b, dpp_add_row_mask->pc,
+                                              "dpp-add-row-mask-successor");
         } else if (mask_compare) {
             if (!set_next(mask_compare->pc + mask_compare->len_dwords))
-                return reject_cfg(mask_compare->pc, "mask-compare-successor");
+                return dispatcher::reject_cfg(b, mask_compare->pc, "mask-compare-successor");
         } else if (exec_saved_mask_compare) {
             if (!set_next(exec_saved_mask_compare->pc +
                           exec_saved_mask_compare->len_dwords))
-                return reject_cfg(exec_saved_mask_compare->pc,
-                                  "exec-saved-mask-compare-successor");
+                return dispatcher::reject_cfg(b, exec_saved_mask_compare->pc,
+                                              "exec-saved-mask-compare-successor");
         } else if (saved_mask_pair_compare) {
             if (!set_next(saved_mask_pair_compare->pc +
                           saved_mask_pair_compare->len_dwords))
-                return reject_cfg(saved_mask_pair_compare->pc,
-                                  "saved-mask-pair-compare-successor");
+                return dispatcher::reject_cfg(b, saved_mask_pair_compare->pc,
+                                              "saved-mask-pair-compare-successor");
         } else if (vopc_mask_compare) {
             if (!set_next(vopc_mask_compare->pc + vopc_mask_compare->len_dwords))
-                return reject_cfg(vopc_mask_compare->pc,
-                                  "vopc-mask-compare-successor");
+                return dispatcher::reject_cfg(b, vopc_mask_compare->pc,
+                                              "vopc-mask-compare-successor");
         } else if (b64_mask_scc_vote) {
             if (!set_next(b64_mask_scc_vote->pc + b64_mask_scc_vote->len_dwords))
-                return reject_cfg(b64_mask_scc_vote->pc,
-                                  "b64-mask-scc-successor");
+                return dispatcher::reject_cfg(b, b64_mask_scc_vote->pc, "b64-mask-scc-successor");
         } else if (!terminator) {
-            if (!set_next(final_hi)) return reject_cfg(starts[final_block], "fallthrough-successor");
+            if (!set_next(final_hi))
+                return dispatcher::reject_cfg(b, starts[final_block], "fallthrough-successor");
         } else if (terminator->is_end || terminator->opcode == 0x12) {
             // Vulkan has no compute-stage trap instruction. Ending this dispatcher invocation is
             // the closest fail-closed model of s_trap when no guest trap handler is emulated; the
@@ -3864,7 +3597,7 @@ bool emit_cfg_state_machine(
             b.store_function(active_var, no);
         } else if (terminator->opcode == 0x02) {
             if (!set_next(branch_target(*terminator)))
-                return reject_cfg(terminator->pc, "branch-successor");
+                return dispatcher::reject_cfg(b, terminator->pc, "branch-successor");
         } else {
             uint32_t condition = 0;
             switch (terminator->opcode) {
@@ -3877,7 +3610,7 @@ bool emit_cfg_state_machine(
                          !wave32_words.scalar_scc_branches.contains(terminator->pc)) ||
                         ((b.is_compute || b.is_fragment) && b.wave_size == 64 &&
                          !proven_wave64_scalar_scc_branch_pcs.contains(terminator->pc)))
-                        return reject_cfg(terminator->pc, "poisoned-scc");
+                        return dispatcher::reject_cfg(b, terminator->pc, "poisoned-scc");
                     condition = b.logical_not(state.scc);
                     break;   // s_cbranch_scc0
                 case 0x05:
@@ -3886,33 +3619,35 @@ bool emit_cfg_state_machine(
                          !wave32_words.scalar_scc_branches.contains(terminator->pc)) ||
                         ((b.is_compute || b.is_fragment) && b.wave_size == 64 &&
                          !proven_wave64_scalar_scc_branch_pcs.contains(terminator->pc)))
-                        return reject_cfg(terminator->pc, "poisoned-scc");
+                        return dispatcher::reject_cfg(b, terminator->pc, "poisoned-scc");
                     condition = state.scc;
                     break;
                 case 0x06:
                 case 0x07:
-                    if (!state.vcc) return reject_cfg(terminator->pc, "missing-vcc-mask");
+                    if (!state.vcc)
+                        return dispatcher::reject_cfg(b, terminator->pc, "missing-vcc-mask");
                     break;
                 case 0x08:
                 case 0x09:
-                    if (!state.exec) return reject_cfg(terminator->pc, "missing-exec-mask");
+                    if (!state.exec)
+                        return dispatcher::reject_cfg(b, terminator->pc, "missing-exec-mask");
                     break;
-                default: return reject_cfg(terminator->pc, "branch-opcode");
+                default: return dispatcher::reject_cfg(b, terminator->pc, "branch-opcode");
             }
             const uint32_t target = branch_target(*terminator);
             const uint32_t fallthrough = terminator->pc + terminator->len_dwords;
             auto taken = block_for_pc.find(target), next = block_for_pc.find(fallthrough);
-            const bool taken_exit = target > end_pc && proven_exit_target(target);
-            const bool next_exit = fallthrough > end_pc && proven_exit_target(fallthrough);
+            const bool taken_exit = target > shape.end_pc && proven_exit_target(target);
+            const bool next_exit = fallthrough > shape.end_pc && proven_exit_target(fallthrough);
             if ((!taken_exit && taken == block_for_pc.end()) ||
                 (!next_exit && next == block_for_pc.end()))
-                return reject_cfg(terminator->pc, "branch-target");
+                return dispatcher::reject_cfg(b, terminator->pc, "branch-target");
             if ((taken_exit || next_exit) && b.is_compute && !b.native_subgroup_size)
-                return reject_cfg(terminator->pc, "portable-compute-exit");
+                return dispatcher::reject_cfg(b, terminator->pc, "portable-compute-exit");
             const uint32_t taken_dispatch = taken_exit ? 0 : dispatch_for_block[taken->second];
             const uint32_t next_dispatch = next_exit ? 0 : dispatch_for_block[next->second];
             if (taken_dispatch == UINT32_MAX || next_dispatch == UINT32_MAX)
-                return reject_cfg(terminator->pc, "branch-target");
+                return dispatcher::reject_cfg(b, terminator->pc, "branch-target");
             auto route = [&](uint32_t branch_condition) {
                 if (taken_exit || next_exit) {
                     const uint32_t remains_active = taken_exit
@@ -3928,7 +3663,7 @@ bool emit_cfg_state_machine(
             };
             if (terminator->opcode == 0x04 || terminator->opcode == 0x05) {
                 route(condition);
-            } else if (graphics) {
+            } else if (shape.graphics) {
                 const uint32_t lane_condition =
                     terminator->opcode <= 0x07 ? state.vcc : state.exec;
                 // #3573. s_cbranch_execz/execnz/vccz/vccnz are SCALAR branches: the condition is
@@ -4054,7 +3789,7 @@ bool emit_cfg_state_machine(
     // every invocation executes the actual subgroup gathers here in uniform control flow. This is
     // required even though the instruction does not touch LDS: subgroup operations in a divergent
     // switch arm would have undefined participation on Vulkan.
-    if (!swizzle_pcs.empty()) {
+    if (!services.swizzle_pcs.empty()) {
         const uint32_t swizzle_pending = b.load_function(b.t_bool, swizzle_pending_var);
         const uint32_t swizzle_active = b.load_function(b.t_bool, swizzle_active_var);
         const uint32_t swizzle_lane = b.load_function(b.t_u32, swizzle_source_lane_var);
@@ -4102,17 +3837,17 @@ bool emit_cfg_state_machine(
         const uint32_t pending = b.load_function(b.t_bool, bpermute_pending_var);
         const uint32_t active = b.load_function(b.t_bool, bpermute_active_var);
         const uint32_t event = b.load_function(b.t_u32, bpermute_event_var);
-        const uint32_t result = has_portable_compute_bpermute
-            ? b.portable_ds_bpermute_b32(
-                b.load_function(b.t_u32, bpermute_address_var),
-                b.load_function(b.t_u32, bpermute_source_var),
-                b.land(pending, active),
-                b.load_function(b.t_u32, bpermute_offset_var), event, dpp_metadata_base)
-            : b.ds_bpermute_b32(
-                b.load_function(b.t_u32, bpermute_address_var),
-                b.load_function(b.t_u32, bpermute_source_var),
-                b.land(pending, active),
-                b.load_function(b.t_u32, bpermute_offset_var), event);
+        const uint32_t result =
+            services.has_portable_compute_bpermute
+                ? b.portable_ds_bpermute_b32(b.load_function(b.t_u32, bpermute_address_var),
+                                             b.load_function(b.t_u32, bpermute_source_var),
+                                             b.land(pending, active),
+                                             b.load_function(b.t_u32, bpermute_offset_var), event,
+                                             scratch.dpp_metadata_base)
+                : b.ds_bpermute_b32(b.load_function(b.t_u32, bpermute_address_var),
+                                    b.load_function(b.t_u32, bpermute_source_var),
+                                    b.land(pending, active),
+                                    b.load_function(b.t_u32, bpermute_offset_var), event);
         const uint32_t dst = b.load_function(b.t_u32, bpermute_dst_var);
         const uint32_t write = b.land(pending, active);
         for (const auto& kv : vv) {
@@ -4155,13 +3890,13 @@ bool emit_cfg_state_machine(
             const auto first_var = mv.find(compare.first);
             const auto second_var = mv.find(compare.second);
             if (first_var == mv.end() || second_var == mv.end())
-                return reject_cfg(0, "missing-saved-mask-pair-common-source");
+                return dispatcher::reject_cfg(b, 0, "missing-saved-mask-pair-common-source");
             const uint32_t first = b.load_function(b.t_bool, first_var->second);
             const uint32_t second = b.load_function(b.t_bool, second_var->second);
             const uint32_t mismatch = b.bsel(
                 first, b.logical_not(second), second);
             const uint32_t different = b.fragment_wave_any(mismatch);
-            if (!different) return reject_cfg(0, "saved-mask-pair-common-vote");
+            if (!different) return dispatcher::reject_cfg(b, 0, "saved-mask-pair-common-vote");
             const uint32_t result = compare.opcode == 0x12
                 ? b.logical_not(different) : different;
             const uint32_t selected = b.land(
@@ -4178,7 +3913,7 @@ bool emit_cfg_state_machine(
     // The source's event tag is shuffled beside its value and compared with the destination tag. The
     // unbounded ROW_SHR contract disables out-of-row/inactive-source lanes and preserves VDST;
     // active destination lanes reduce the shifted neighbor with their unchanged local value.
-    if (!fragment_dpp_min_row_shr_pcs.empty()) {
+    if (!services.fragment_dpp_min_row_shr_pcs.empty()) {
         const uint32_t pending = b.load_function(b.t_bool, dpp_min_pending_var);
         const uint32_t active = b.load_function(b.t_bool, dpp_min_active_var);
         const uint32_t source = b.load_function(b.t_u32, dpp_min_source_var);
@@ -4190,9 +3925,9 @@ bool emit_cfg_state_machine(
         const uint32_t result = b.uext2(Glsl_UMin, shifted, source);
         const uint32_t write = b.land(b.land(pending, active), valid_source);
         const uint32_t dst = b.load_function(b.t_u32, dpp_min_dst_var);
-        for (int reg : fragment_dpp_min_row_shr_dsts) {
+        for (int reg : services.fragment_dpp_min_row_shr_dsts) {
             const auto kv = vv.find(reg);
-            if (kv == vv.end()) return reject_cfg(0, "missing-dpp-min-row-shr-dst");
+            if (kv == vv.end()) return dispatcher::reject_cfg(b, 0, "missing-dpp-min-row-shr-dst");
             const uint32_t selected = b.land(
                 write, b.ucmp(Op_IEqual, dst,
                               b.uconst(static_cast<uint32_t>(reg))));
@@ -4202,7 +3937,7 @@ bool emit_cfg_state_machine(
         // A physical VGPR definition ends scalar lane-spill lifetimes even when EXEC suppresses
         // this lane's data write, matching predicate_write and the DS_SWIZZLE common phase above.
         for (const auto& kv : lv) {
-            if (!fragment_dpp_min_row_shr_dsts.contains(kv.first.first)) continue;
+            if (!services.fragment_dpp_min_row_shr_dsts.contains(kv.first.first)) continue;
             const uint32_t selected = b.land(
                 pending, b.ucmp(Op_IEqual, dst,
                                 b.uconst(static_cast<uint32_t>(kv.first.first))));
@@ -4210,7 +3945,7 @@ bool emit_cfg_state_machine(
             b.store_function(kv.second, b.sel(selected, zero, old));
         }
         for (const auto& kv : lmv) {
-            if (!fragment_dpp_min_row_shr_dsts.contains(kv.first.first)) continue;
+            if (!services.fragment_dpp_min_row_shr_dsts.contains(kv.first.first)) continue;
             const uint32_t selected = b.land(
                 pending, b.ucmp(Op_IEqual, dst,
                                 b.uconst(static_cast<uint32_t>(kv.first.first))));
@@ -4311,7 +4046,7 @@ bool emit_cfg_state_machine(
         }
         return b.land(keep_going, under_bound);
     };
-    if (direct_dispatch) {
+    if (shape.direct_dispatch) {
         // Native wave operations and votes were already resolved in the selected case.  PC and
         // ACTIVE are scalar guest-wave state, so every invocation in this exact-size subgroup has
         // the same value; another subgroup in the workgroup may still leave independently because
@@ -4319,520 +4054,520 @@ bool emit_cfg_state_machine(
         b.emit_condbranch(apply_trip_bound(b.load_function(b.t_bool, active_var)),
                           loop_header, loop_merge);
     } else {
-    // Atomicized LDS-store common phase. Each guest DS_WRITE packet is one dispatcher event. The
-    // trailing barrier completes every lane's complete packet before another guest store packet can
-    // begin, preserving RDNA wave instruction order even when two packets' address footprints alias.
-    if (has_synchronized_lds_store_event) {
-        b.barrier();
-        const uint32_t pending_and_active = b.land(
-            b.load_function(b.t_bool, synchronized_lds_store_pending_var),
-            b.load_function(b.t_bool, synchronized_lds_store_active_var));
-        const uint32_t count = b.load_function(
-            b.t_u32, synchronized_lds_store_count_var);
-        for (uint32_t word = 0; word < synchronized_lds_store_idx_vars.size(); ++word) {
-            const uint32_t word_block = b.id(), word_merge = b.id();
-            const uint32_t perform_word = b.land(
-                pending_and_active,
-                b.ucmp(Op_UGreaterThan, count, b.uconst(word)));
-            b.emit_selmerge(word_merge);
-            b.emit_condbranch(perform_word, word_block, word_merge);
-            b.emit_label(word_block);
-            b.lds_atomic(
-                Op_AtomicExchange,
-                b.load_function(b.t_u32, synchronized_lds_store_idx_vars[word]),
-                b.load_function(b.t_u32, synchronized_lds_store_value_vars[word]),
-                false, yes);
-            b.emit_branch(word_merge);
-            b.emit_label(word_merge);
-            // Wide/write2 DS instructions have ordered component effects. Keep each component's
-            // exchange globally complete before the following one can begin; the barrier remains
-            // outside the conditional so every workgroup invocation participates.
+        // Atomicized LDS-store common phase. Each guest DS_WRITE packet is one dispatcher event. The
+        // trailing barrier completes every lane's complete packet before another guest store packet can
+        // begin, preserving RDNA wave instruction order even when two packets' address footprints alias.
+        if (has_synchronized_lds_store_event) {
+            b.barrier();
+            const uint32_t pending_and_active =
+                b.land(b.load_function(b.t_bool, synchronized_lds_store_pending_var),
+                       b.load_function(b.t_bool, synchronized_lds_store_active_var));
+            const uint32_t count = b.load_function(b.t_u32, synchronized_lds_store_count_var);
+            for (uint32_t word = 0; word < synchronized_lds_store_idx_vars.size(); ++word) {
+                const uint32_t word_block = b.id(), word_merge = b.id();
+                const uint32_t perform_word =
+                    b.land(pending_and_active, b.ucmp(Op_UGreaterThan, count, b.uconst(word)));
+                b.emit_selmerge(word_merge);
+                b.emit_condbranch(perform_word, word_block, word_merge);
+                b.emit_label(word_block);
+                b.lds_atomic(Op_AtomicExchange,
+                             b.load_function(b.t_u32, synchronized_lds_store_idx_vars[word]),
+                             b.load_function(b.t_u32, synchronized_lds_store_value_vars[word]),
+                             false, yes);
+                b.emit_branch(word_merge);
+                b.emit_label(word_merge);
+                // Wide/write2 DS instructions have ordered component effects. Keep each component's
+                // exchange globally complete before the following one can begin; the barrier remains
+                // outside the conditional so every workgroup invocation participates.
+                b.barrier();
+            }
+        }
+
+        // DS_MIN/MAX_F32 common phase. Dispatcher cases publish one lane-local atomic request without
+        // touching LDS. Every invocation, including lanes whose guest wave trapped or ended, reaches the
+        // publication barrier here. The trailing barrier completes this event before the next dispatcher
+        // iteration can execute another atomic or the lane-zero gather. Admission requires a single guest
+        // wave whenever ordinary initializer stores precede the atomics, so this does not invent ownership
+        // between independently executing guest waves.
+        if (has_lds_fminmax_event) {
+            b.barrier();
+            const uint32_t perform = b.land(b.load_function(b.t_bool, lds_fminmax_pending_var),
+                                            b.load_function(b.t_bool, lds_fminmax_active_var));
+            const uint32_t atomic_block = b.id(), atomic_merge = b.id();
+            b.emit_selmerge(atomic_merge);
+            b.emit_condbranch(perform, atomic_block, atomic_merge);
+            b.emit_label(atomic_block);
+            const uint32_t min_block = b.id(), max_block = b.id(), operation_merge = b.id();
+            const uint32_t is_min = b.load_function(b.t_bool, lds_fminmax_min_var);
+            b.emit_selmerge(operation_merge);
+            b.emit_condbranch(is_min, min_block, max_block);
+            b.emit_label(min_block);
+            b.lds_atomic_fminmax(b.load_function(b.t_u32, lds_fminmax_idx_var),
+                                 b.load_function(b.t_u32, lds_fminmax_value_var), true, false, yes);
+            b.emit_branch(operation_merge);
+            b.emit_label(max_block);
+            b.lds_atomic_fminmax(b.load_function(b.t_u32, lds_fminmax_idx_var),
+                                 b.load_function(b.t_u32, lds_fminmax_value_var), false, false,
+                                 yes);
+            b.emit_branch(operation_merge);
+            b.emit_label(operation_merge);
+            b.emit_branch(atomic_merge);
+            b.emit_label(atomic_merge);
             b.barrier();
         }
-    }
 
-    // DS_MIN/MAX_F32 common phase. Dispatcher cases publish one lane-local atomic request without
-    // touching LDS. Every invocation, including lanes whose guest wave trapped or ended, reaches the
-    // publication barrier here. The trailing barrier completes this event before the next dispatcher
-    // iteration can execute another atomic or the lane-zero gather. Admission requires a single guest
-    // wave whenever ordinary initializer stores precede the atomics, so this does not invent ownership
-    // between independently executing guest waves.
-    if (has_lds_fminmax_event) {
-        b.barrier();
-        const uint32_t perform = b.land(
-            b.load_function(b.t_bool, lds_fminmax_pending_var),
-            b.load_function(b.t_bool, lds_fminmax_active_var));
-        const uint32_t atomic_block = b.id(), atomic_merge = b.id();
-        b.emit_selmerge(atomic_merge);
-        b.emit_condbranch(perform, atomic_block, atomic_merge);
-        b.emit_label(atomic_block);
-        const uint32_t min_block = b.id(), max_block = b.id(), operation_merge = b.id();
-        const uint32_t is_min = b.load_function(b.t_bool, lds_fminmax_min_var);
-        b.emit_selmerge(operation_merge);
-        b.emit_condbranch(is_min, min_block, max_block);
-        b.emit_label(min_block);
-        b.lds_atomic_fminmax(
-            b.load_function(b.t_u32, lds_fminmax_idx_var),
-            b.load_function(b.t_u32, lds_fminmax_value_var), true, false, yes);
-        b.emit_branch(operation_merge);
-        b.emit_label(max_block);
-        b.lds_atomic_fminmax(
-            b.load_function(b.t_u32, lds_fminmax_idx_var),
-            b.load_function(b.t_u32, lds_fminmax_value_var), false, false, yes);
-        b.emit_branch(operation_merge);
-        b.emit_label(operation_merge);
-        b.emit_branch(atomic_merge);
-        b.emit_label(atomic_merge);
-        b.barrier();
-    }
+        // Every invocation, including completed waves, reaches this event-isolated ROW_SHR phase.
+        if (services.has_portable_compute_dpp_row_shr &&
+            !emit_portable_compute_dpp_row_shr_phase(
+                b,
+                {dpp_shr_pending_var, dpp_shr_active_var, dpp_shr_source_var, dpp_shr_amount_var,
+                 dpp_shr_dst_var, dpp_shr_event_var, dpp_shr_maximum_var, dpp_shr_or_var},
+                scratch.dpp_value_base, scratch.dpp_metadata_base,
+                services.compute_dpp_row_shr_dsts, vv, lv, lmv))
+            return dispatcher::reject_cfg(b, 0, "missing-dpp-row-shr-dst");
 
-    // Every invocation, including completed waves, reaches this event-isolated ROW_SHR phase.
-    if (has_portable_compute_dpp_row_shr &&
-        !emit_portable_compute_dpp_row_shr_phase(
-            b,
-            {dpp_shr_pending_var, dpp_shr_active_var, dpp_shr_source_var, dpp_shr_amount_var,
-             dpp_shr_dst_var, dpp_shr_event_var, dpp_shr_maximum_var, dpp_shr_or_var},
-            dpp_value_base, dpp_metadata_base, compute_dpp_row_shr_dsts, vv, lv, lmv))
-        return reject_cfg(0, "missing-dpp-row-shr-dst");
+        if (!quad_or.emit_phase(b, scratch.dpp_value_base, scratch.dpp_metadata_base, vv, lv, lmv))
+            return dispatcher::reject_cfg(b, 0, "missing-dpp-quad-or-dst");
 
-    if (!quad_or.emit_phase(b, dpp_value_base, dpp_metadata_base, vv, lv, lmv))
-        return reject_cfg(0, "missing-dpp-quad-or-dst");
+        // ROW_ROR has its own event-isolated phase before another service reuses these planes.
+        if (services.has_portable_compute_dpp_ror8 &&
+            !emit_portable_compute_dpp_row_ror8_phase(
+                b,
+                {dpp_ror8_pending_var, dpp_ror8_active_var, dpp_ror8_src0_var, dpp_ror8_src1_var,
+                 dpp_ror8_op_var, dpp_ror8_dst_var, dpp_ror8_event_var},
+                scratch.dpp_value_base, scratch.dpp_metadata_base,
+                services.compute_dpp_row_ror8_dsts, vv, lv, lmv, services.has_compute_dpp_row_fadd))
+            return dispatcher::reject_cfg(b, 0, "missing-dpp-row-ror8-dst");
 
-    // ROW_ROR has its own event-isolated phase before another service reuses these planes.
-    if (has_portable_compute_dpp_ror8 &&
-        !emit_portable_compute_dpp_row_ror8_phase(
-            b,
-            {dpp_ror8_pending_var, dpp_ror8_active_var, dpp_ror8_src0_var, dpp_ror8_src1_var,
-             dpp_ror8_op_var, dpp_ror8_dst_var, dpp_ror8_event_var},
-            dpp_value_base, dpp_metadata_base, compute_dpp_row_ror8_dsts, vv, lv, lmv,
-            has_compute_dpp_row_fadd))
-        return reject_cfg(0, "missing-dpp-row-ror8-dst");
+        // MBCNT common phase. Cases publish an event-tagged mask bit and accumulator, but never emit a
+        // barrier themselves. Every invocation—including ended waves and lanes currently at a different
+        // guest block—therefore executes these two barriers in identical structured control flow. Event
+        // tags keep contributions from different static MBCNT sites isolated if malformed/nonuniform
+        // scalar state ever lets waves reach different sites during the same dispatcher iteration.
+        const uint32_t mbcnt_wave_index =
+            b.ibin(Op_ShiftRightLogical, b.linear_localid, b.uconst(b.wave_size == 32 ? 5u : 6u));
+        const uint32_t mbcnt_lane =
+            b.ibin(Op_BitwiseAnd, b.linear_localid, b.uconst(b.wave_size - 1));
 
-    // MBCNT common phase. Cases publish an event-tagged mask bit and accumulator, but never emit a
-    // barrier themselves. Every invocation—including ended waves and lanes currently at a different
-    // guest block—therefore executes these two barriers in identical structured control flow. Event
-    // tags keep contributions from different static MBCNT sites isolated if malformed/nonuniform
-    // scalar state ever lets waves reach different sites during the same dispatcher iteration.
-    const uint32_t mbcnt_wave_index = b.ibin(
-        Op_ShiftRightLogical, b.linear_localid,
-        b.uconst(b.wave_size == 32 ? 5u : 6u));
-    const uint32_t mbcnt_lane = b.ibin(
-        Op_BitwiseAnd, b.linear_localid, b.uconst(b.wave_size - 1));
-
-    // Scalar wave services write every replica, independent of EXEC, and invalidate both
-    // physical halves of overlapping saved B64 masks. Keep the shared destination contract here.
-    const auto store_scalar_wave_result = [&](uint32_t pending, uint32_t dst, uint32_t result,
-                                             const std::set<int>& destinations,
-                                             const char* missing_destination) {
-        for (int reg : destinations) {
-            const auto destination = sv.find(reg);
-            if (destination == sv.end()) return reject_cfg(0, missing_destination);
-            const uint32_t selected = b.land(pending,
-                b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))));
-            b.store_function(destination->second, b.sel(selected, result,
-                b.load_function(b.t_u32, destination->second)));
-        }
-        const auto clear_overlapping_masks = [&](const auto& vars) {
-            for (const auto& [reg, var] : vars) {
-                // Wave32 MUST domains already expire overlapping B64 lifetimes. The adjacent
-                // B32 lifetime may remain live and must retain its independently stored bit.
-                const uint32_t overlaps =
-                    b.wave_size == 32
-                        ? b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg)))
-                        : b.lor(b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))),
-                                b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg + 1))));
-                b.store_function(var, b.bsel(b.land(pending, overlaps), no,
-                    b.load_function(b.t_bool, var)));
+        // Scalar wave services write every replica, independent of EXEC, and invalidate both
+        // physical halves of overlapping saved B64 masks. Keep the shared destination contract here.
+        const auto store_scalar_wave_result = [&](uint32_t pending, uint32_t dst, uint32_t result,
+                                                  const std::set<int>& destinations,
+                                                  const char* missing_destination) {
+            for (int reg : destinations) {
+                const auto destination = sv.find(reg);
+                if (destination == sv.end())
+                    return dispatcher::reject_cfg(b, 0, missing_destination);
+                const uint32_t selected =
+                    b.land(pending, b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))));
+                b.store_function(
+                    destination->second,
+                    b.sel(selected, result, b.load_function(b.t_u32, destination->second)));
             }
+            const auto clear_overlapping_masks = [&](const auto& vars) {
+                for (const auto& [reg, var] : vars) {
+                    // Wave32 MUST domains already expire overlapping B64 lifetimes. The adjacent
+                    // B32 lifetime may remain live and must retain its independently stored bit.
+                    const uint32_t overlaps =
+                        b.wave_size == 32
+                            ? b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg)))
+                            : b.lor(
+                                  b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))),
+                                  b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg + 1))));
+                    b.store_function(
+                        var, b.bsel(b.land(pending, overlaps), no, b.load_function(b.t_bool, var)));
+                }
+            };
+            clear_overlapping_masks(mv);
+            clear_overlapping_masks(mhv);
+            return true;
         };
-        clear_overlapping_masks(mv);
-        clear_overlapping_masks(mhv);
-        return true;
-    };
 
-    if (has_packet_wqm) {
-        // Only common-phase code may call this Workgroup service: every physical participant,
-        // including EXEC-off/ended workers, reaches its publish/consume barriers.
-        const uint32_t pending = b.load_function(b.t_bool, packet_wqm_pending_var);
-        const uint32_t source = b.load_function(b.t_bool, packet_wqm_source_var);
-        const uint32_t tag = b.load_function(b.t_u32, packet_wqm_event_var);
-        const auto [widened, any_result] = b.packet_wqm_b64(source, pending, tag, wave_result_base);
-        if (!widened || !any_result) return reject_cfg(0, "packet-wqm-ownership-contract");
+        if (has_packet_wqm) {
+            // Only common-phase code may call this Workgroup service: every physical participant,
+            // including EXEC-off/ended workers, reaches its publish/consume barriers.
+            const uint32_t pending = b.load_function(b.t_bool, packet_wqm_pending_var);
+            const uint32_t source = b.load_function(b.t_bool, packet_wqm_source_var);
+            const uint32_t tag = b.load_function(b.t_u32, packet_wqm_event_var);
+            const auto [widened, any_result] =
+                b.packet_wqm_b64(source, pending, tag, scratch.wave_result_base);
+            if (!widened || !any_result)
+                return dispatcher::reject_cfg(b, 0, "packet-wqm-ownership-contract");
+            b.store_function(scc_var,
+                             b.bsel(pending, any_result, b.load_function(b.t_bool, scc_var)));
+            const uint32_t dst = b.load_function(b.t_u32, packet_wqm_dst_var);
+            for (int reg : services.packet_wqm_dsts) {
+                const uint32_t selected =
+                    b.land(pending, b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))));
+                const uint32_t destination = reg == 126         ? exec_var
+                                             : reg == 106       ? vcc_var
+                                             : mv.contains(reg) ? mv.at(reg)
+                                                                : 0;
+                if (!destination)
+                    return dispatcher::reject_cfg(b, 0, "packet-wqm-destination-state-unavailable");
+                b.store_function(destination,
+                                 b.bsel(selected, widened, b.load_function(b.t_bool, destination)));
+            }
+        }
+
+        packet_raw_masks.phase(b, sv, mv);
+        if (has_portable_mask_reduction) {
+            // Scalar mask operations ignore EXEC for their destination write. All launched guest
+            // lanes publish the physical source bit, including EXEC-off lanes. The static event tag
+            // and the guest-wave slice prevent unrelated sites/waves from supplying mask bits.
+            // A padded ACTIVE prefix was excluded at admission: it cannot supply absent mask bits.
+            const uint32_t pending = b.load_function(b.t_bool, mask_reduction_pending_var);
+            const uint32_t mask = b.load_function(b.t_bool, mask_reduction_mask_var);
+            const uint32_t tag = b.load_function(b.t_u32, mask_reduction_event_var);
+            const uint32_t encoded =
+                b.sel(pending,
+                      b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftLeftLogical, tag, b.uconst(1)),
+                             b.sel(mask, b.uconst(1), zero)),
+                      zero);
+            b.cfg_scratch_store(b.linear_localid, encoded);
+            b.barrier();
+            const uint32_t leader = b.id(), assembled = b.id();
+            const uint32_t is_leader = b.land(pending, b.ucmp(Op_IEqual, mbcnt_lane, zero));
+            b.emit_selmerge(assembled);
+            b.emit_condbranch(is_leader, leader, assembled);
+            b.emit_label(leader);
+            const uint32_t base = b.ibin(Op_ShiftLeftLogical, mbcnt_wave_index, b.uconst(6));
+            uint32_t count = zero, first = b.uconst(UINT32_MAX);
+            for (uint32_t lane = 0; lane < 64; ++lane) {
+                const uint32_t index = b.ibin(Op_IAdd, base, b.uconst(lane));
+                const uint32_t valid = b.ucmp(Op_ULessThan, index, b.uconst(b.local_count));
+                const uint32_t value = b.cfg_scratch_load(b.sel(valid, index, zero));
+                const uint32_t include = b.land(
+                    valid,
+                    b.land(b.ucmp(Op_IEqual, b.ibin(Op_ShiftRightLogical, value, b.uconst(1)), tag),
+                           b.ucmp(Op_INotEqual, b.ibin(Op_BitwiseAnd, value, b.uconst(1)), zero)));
+                count = b.ibin(Op_IAdd, count, b.sel(include, b.uconst(1), zero));
+                first = b.sel(b.land(include, b.ucmp(Op_IEqual, first, b.uconst(UINT32_MAX))),
+                              b.uconst(lane), first);
+            }
+            const uint32_t is_count = b.load_function(b.t_bool, mask_reduction_count_var);
+            b.cfg_scratch_store(
+                b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), mbcnt_wave_index),
+                b.sel(is_count, count, first));
+            b.emit_branch(assembled);
+            b.emit_label(assembled);
+            b.barrier();
+            const uint32_t result = b.cfg_scratch_load(
+                b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), mbcnt_wave_index));
+            const uint32_t dst = b.load_function(b.t_u32, mask_reduction_dst_var);
+            if (!store_scalar_wave_result(pending, dst, result,
+                                          services.portable_mask_reduction_dsts,
+                                          "missing-mask-reduction-dst"))
+                return false;
+            // RDNA2 ISA 70648 section 12.3: BCNT sets SCC=(count != 0); FF1 preserves SCC.
+            const uint32_t writes_scc =
+                b.land(pending, b.load_function(b.t_bool, mask_reduction_count_var));
+            b.store_function(scc_var, b.bsel(writes_scc, b.ucmp(Op_INotEqual, result, zero),
+                                             b.load_function(b.t_bool, scc_var)));
+            b.barrier();
+        }
+
+        if (has_portable_mask_ffbh &&
+            !emit_cfg_mask_ffbh_phase(b, mask_ffbh_pending_var, mask_ffbh_mask_var,
+                                      mask_ffbh_write_var, mask_ffbh_event_var, mask_ffbh_half_var,
+                                      mask_ffbh_dst_var, mbcnt_lane, mbcnt_wave_index,
+                                      scratch.wave_result_base, services.portable_mask_ffbh_dsts,
+                                      vv, lv, lmv))
+            return dispatcher::reject_cfg(b, 0, "missing-mask-ffbh-dst");
+
+        if (has_portable_readfirstlane) {
+            const auto [pending, dst, result] = emit_cfg_readfirstlane_gather(
+                b, {initial_active, shape.padded_lanes, mbcnt_lane, mbcnt_wave_index,
+                    scratch.wave_result_base, zero, first_pending_var, first_event_var,
+                    first_exec_var, first_source_var, first_dst_var});
+            if (!store_scalar_wave_result(pending, dst, result,
+                                          services.portable_readfirstlane_dsts,
+                                          "missing-readfirstlane-dst"))
+                return false;
+            // SCC is unchanged. The new scalar is wave-uniform, not workgroup-uniform.
+            b.barrier();
+        }
+
+        if (has_portable_readlane) {
+            if (!emit_cfg_readlane_phase(b, packet_definedness, readlane_pending_var,
+                                         readlane_source_var, readlane_selector_var,
+                                         readlane_dst_var, services.portable_readlane_dsts, sv, mv,
+                                         mhv, vcc_var))
+                return dispatcher::reject_cfg(b, 0, "missing-portable-readlane-dst");
+        }
+
+        if (!services.mbcnt_event_for_pc.empty()) {
+            const uint32_t mbcnt_pending = b.load_function(b.t_bool, mbcnt_pending_var);
+            const uint32_t mbcnt_mask = b.load_function(b.t_bool, mbcnt_mask_var);
+            const uint32_t mbcnt_tag =
+                b.ibin(Op_IAdd, b.load_function(b.t_u32, mbcnt_event_var), b.uconst(1));
+            const uint32_t mbcnt_encoded =
+                b.sel(mbcnt_pending,
+                      b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftLeftLogical, mbcnt_tag, b.uconst(1)),
+                             b.sel(mbcnt_mask, b.uconst(1), zero)),
+                      zero);
+            b.cfg_scratch_store(b.linear_localid, mbcnt_encoded);
+            b.barrier();
+
+            const uint32_t mbcnt_low = b.load_function(b.t_bool, mbcnt_low_var);
+            b.store_function(mbcnt_sum_var, zero);
+            const uint32_t mbcnt_scan = b.id(), mbcnt_scanned = b.id();
+            b.emit_selmerge(mbcnt_scanned);
+            b.emit_condbranch(mbcnt_pending, mbcnt_scan, mbcnt_scanned);
+            b.emit_label(mbcnt_scan);
+            uint32_t mbcnt_sum = zero;
+            const uint32_t mbcnt_wave_base = b.ibin(Op_ShiftLeftLogical, mbcnt_wave_index,
+                                                    b.uconst(b.wave_size == 32 ? 5u : 6u));
+            const uint32_t half_size = std::min(32u, b.wave_size);
+            for (uint32_t i = 0; i < half_size; ++i) {
+                const uint32_t candidate_lane =
+                    b.sel(mbcnt_low, b.uconst(i), b.uconst(i + (b.wave_size == 64 ? 32u : 0u)));
+                const uint32_t candidate =
+                    b.cfg_scratch_load(b.ibin(Op_IAdd, mbcnt_wave_base, candidate_lane));
+                const uint32_t candidate_tag = b.ibin(Op_ShiftRightLogical, candidate, b.uconst(1));
+                const uint32_t candidate_bit = b.ibin(Op_BitwiseAnd, candidate, b.uconst(1));
+                const uint32_t below = b.ucmp(Op_ULessThan, candidate_lane, mbcnt_lane);
+                uint32_t include = below;
+                if (b.wave_size == 32) include = b.land(include, mbcnt_low);
+                include = b.land(include, b.ucmp(Op_IEqual, candidate_tag, mbcnt_tag));
+                mbcnt_sum = b.b_iadd(mbcnt_sum, b.sel(include, candidate_bit, zero));
+            }
+            b.store_function(mbcnt_sum_var, mbcnt_sum);
+            b.emit_branch(mbcnt_scanned);
+            b.emit_label(mbcnt_scanned);
+            const uint32_t mbcnt_result = b.b_iadd(b.load_function(b.t_u32, mbcnt_acc_var),
+                                                   b.load_function(b.t_u32, mbcnt_sum_var));
+            const uint32_t mbcnt_dst = b.load_function(b.t_u32, mbcnt_dst_var);
+            const uint32_t mbcnt_write =
+                b.land(mbcnt_pending, b.load_function(b.t_bool, mbcnt_write_var));
+            for (const auto& kv : vv) {
+                const uint32_t selected =
+                    b.land(mbcnt_write,
+                           b.ucmp(Op_IEqual, mbcnt_dst, b.uconst(static_cast<uint32_t>(kv.first))));
+                const uint32_t old = b.load_function(b.t_u32, kv.second);
+                b.store_function(kv.second, b.sel(selected, mbcnt_result, old));
+            }
+            // An ordinary VGPR write ends any scalar-spill lifetime even for lanes masked off by EXEC.
+            for (const auto& kv : lv) {
+                const uint32_t selected =
+                    b.land(mbcnt_pending, b.ucmp(Op_IEqual, mbcnt_dst,
+                                                 b.uconst(static_cast<uint32_t>(kv.first.first))));
+                const uint32_t old = b.load_function(b.t_u32, kv.second);
+                b.store_function(kv.second, b.sel(selected, zero, old));
+            }
+            for (const auto& kv : lmv) {
+                const uint32_t selected =
+                    b.land(mbcnt_pending, b.ucmp(Op_IEqual, mbcnt_dst,
+                                                 b.uconst(static_cast<uint32_t>(kv.first.first))));
+                const uint32_t old = b.load_function(b.t_bool, kv.second);
+                b.store_function(kv.second, b.bsel(selected, no, old));
+            }
+            b.barrier();
+        }
+
+        if (!services.append_event_for_pc.empty()) {
+            // DS_APPEND/DS_CONSUME common phase. Each wave reduces popcount(EXEC), its lane zero performs
+            // exactly one LDS atomic add/subtract, and the pre-op value is broadcast through the result slot.
+            // The event tag prevents a wave at one static append from counting another event's lanes.
+            const uint32_t append_pending = b.load_function(b.t_bool, append_pending_var);
+            const uint32_t append_active = b.load_function(b.t_bool, append_active_var);
+            const uint32_t append_tag =
+                b.ibin(Op_IAdd, b.load_function(b.t_u32, append_event_var), b.uconst(1));
+            const uint32_t append_encoded =
+                b.sel(append_pending,
+                      b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftLeftLogical, append_tag, b.uconst(1)),
+                             b.sel(append_active, b.uconst(1), zero)),
+                      zero);
+            b.cfg_scratch_store(b.linear_localid, append_encoded);
+            b.barrier();
+
+            b.store_function(append_count_var, zero);
+            const uint32_t append_scan = b.id(), append_scanned = b.id();
+            b.emit_selmerge(append_scanned);
+            b.emit_condbranch(append_pending, append_scan, append_scanned);
+            b.emit_label(append_scan);
+            uint32_t append_count = zero;
+            const uint32_t append_wave_base = b.ibin(Op_ShiftLeftLogical, mbcnt_wave_index,
+                                                     b.uconst(b.wave_size == 32 ? 5u : 6u));
+            for (uint32_t i = 0; i < b.wave_size; ++i) {
+                const uint32_t candidate_index = b.ibin(Op_IAdd, append_wave_base, b.uconst(i));
+                const uint32_t candidate = b.cfg_scratch_load(candidate_index);
+                const uint32_t candidate_tag = b.ibin(Op_ShiftRightLogical, candidate, b.uconst(1));
+                uint32_t include = b.ucmp(Op_ULessThan, candidate_index, b.uconst(b.local_count));
+                include = b.land(include, b.ucmp(Op_IEqual, candidate_tag, append_tag));
+                append_count =
+                    b.b_iadd(append_count,
+                             b.sel(include, b.ibin(Op_BitwiseAnd, candidate, b.uconst(1)), zero));
+            }
+            b.store_function(append_count_var, append_count);
+            b.emit_branch(append_scanned);
+            b.emit_label(append_scanned);
+            const uint32_t append_is_leader =
+                b.land(append_pending, b.ucmp(Op_IEqual, mbcnt_lane, zero));
+            const uint32_t append_leader = b.id(), append_reduced = b.id();
+            b.emit_selmerge(append_reduced);
+            b.emit_condbranch(append_is_leader, append_leader, append_reduced);
+            b.emit_label(append_leader);
+            const uint32_t append_count_value = b.load_function(b.t_u32, append_count_var);
+            const uint32_t append_delta =
+                b.sel(b.load_function(b.t_bool, append_consume_var),
+                      b.ibin(Op_ISub, zero, append_count_value), append_count_value);
+            const uint32_t append_index = b.load_function(b.t_u32, append_idx_var);
+            uint32_t append_old = 0;
+            if (services.has_gds_append && services.has_lds_append) {
+                const uint32_t gds_block = b.id(), lds_block = b.id(), memory_merge = b.id();
+                b.emit_selmerge(memory_merge);
+                b.emit_condbranch(b.load_function(b.t_bool, append_gds_var), gds_block, lds_block);
+                b.emit_label(gds_block);
+                const uint32_t gds_old =
+                    b.compute_gds_atomic_rtn(Op_AtomicIAdd, append_index, append_delta);
+                const uint32_t gds_end = b.cur_block;
+                b.emit_branch(memory_merge);
+                b.emit_label(lds_block);
+                const uint32_t lds_old =
+                    b.lds_atomic_rtn(Op_AtomicIAdd, append_index, append_delta, false, yes, zero);
+                const uint32_t lds_end = b.cur_block;
+                b.emit_branch(memory_merge);
+                b.emit_label(memory_merge);
+                append_old = b.emit_phi_2way(b.t_u32, gds_old, gds_end, lds_old, lds_end);
+            } else if (services.has_gds_append) {
+                append_old = b.compute_gds_atomic_rtn(Op_AtomicIAdd, append_index, append_delta);
+            } else {
+                append_old =
+                    b.lds_atomic_rtn(Op_AtomicIAdd, append_index, append_delta, false, yes, zero);
+            }
+            b.cfg_scratch_store(
+                b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), mbcnt_wave_index), append_old);
+            b.emit_branch(append_reduced);
+            b.emit_label(append_reduced);
+            b.barrier();
+
+            const uint32_t append_result = b.cfg_scratch_load(
+                b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), mbcnt_wave_index));
+            const uint32_t append_dst = b.load_function(b.t_u32, append_dst_var);
+            const uint32_t append_write = b.land(append_pending, append_active);
+            for (const auto& kv : vv) {
+                const uint32_t selected =
+                    b.land(append_write, b.ucmp(Op_IEqual, append_dst,
+                                                b.uconst(static_cast<uint32_t>(kv.first))));
+                const uint32_t old = b.load_function(b.t_u32, kv.second);
+                b.store_function(kv.second, b.sel(selected, append_result, old));
+            }
+            for (const auto& kv : lv) {
+                const uint32_t selected =
+                    b.land(append_pending, b.ucmp(Op_IEqual, append_dst,
+                                                  b.uconst(static_cast<uint32_t>(kv.first.first))));
+                const uint32_t old = b.load_function(b.t_u32, kv.second);
+                b.store_function(kv.second, b.sel(selected, zero, old));
+            }
+            for (const auto& kv : lmv) {
+                const uint32_t selected =
+                    b.land(append_pending, b.ucmp(Op_IEqual, append_dst,
+                                                  b.uconst(static_cast<uint32_t>(kv.first.first))));
+                const uint32_t old = b.load_function(b.t_bool, kv.second);
+                b.store_function(kv.second, b.bsel(selected, no, old));
+            }
+            b.barrier();
+        }
+
+        // Publish this lane's pending vote bit and liveness. The switch merge is reached by every
+        // invocation on every iteration, including lanes whose emulated wave has already ended.
+        const uint32_t pending = b.load_function(b.t_bool, vote_pending_var);
+        const uint32_t vote_value = b.load_function(b.t_bool, vote_value_var);
+        const uint32_t vote_bit = b.sel(b.land(pending, vote_value), b.uconst(1), zero);
+        const uint32_t active_bit = b.sel(b.load_function(b.t_bool, active_var), b.uconst(2), zero);
+        b.cfg_scratch_store(b.linear_localid, b.ibin(Op_BitwiseOr, vote_bit, active_bit));
+        b.barrier();
+
+        const uint32_t wave_shift = b.wave_size == 32 ? 5u : 6u;
+        const uint32_t wave_index =
+            b.ibin(Op_ShiftRightLogical, b.linear_localid, b.uconst(wave_shift));
+        const uint32_t wave_base = b.ibin(Op_ShiftLeftLogical, wave_index, b.uconst(wave_shift));
+        const uint32_t lane_in_wave =
+            b.ibin(Op_BitwiseAnd, b.linear_localid, b.uconst(b.wave_size - 1));
+
+        // One lane per hardware wave reduces that wave's vote. Padding keeps every dynamic access in
+        // bounds for a partial final wave; padded values are explicitly masked out.
+        uint32_t wave_leader = b.id(), wave_reduced = b.id();
+        const uint32_t is_wave_leader = b.ucmp(Op_IEqual, lane_in_wave, zero);
+        b.emit_selmerge(wave_reduced);
+        b.emit_condbranch(is_wave_leader, wave_leader, wave_reduced);
+        b.emit_label(wave_leader);
+        uint32_t wave_flags = zero;
+        for (uint32_t lane = 0; lane < b.wave_size; ++lane) {
+            const uint32_t idx = b.ibin(Op_IAdd, wave_base, b.uconst(lane));
+            uint32_t flags = b.cfg_scratch_load(idx);
+            if (shape.padded_lanes != b.local_count)
+                flags = b.sel(b.ucmp(Op_ULessThan, idx, b.uconst(b.local_count)), flags, zero);
+            wave_flags =
+                b.ibin(Op_BitwiseOr, wave_flags, b.ibin(Op_BitwiseAnd, flags, b.uconst(1)));
+        }
+        b.cfg_scratch_store(b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), wave_index),
+                            wave_flags);
+        b.emit_branch(wave_reduced);
+        b.emit_label(wave_reduced);
+
+        // Lane zero also reduces workgroup liveness. This uniform dispatcher loop is what makes the
+        // internal barriers legal even after one hardware wave reaches S_ENDPGM before another.
+        uint32_t group_leader = b.id(), group_reduced = b.id();
+        const uint32_t is_group_leader = b.ucmp(Op_IEqual, b.linear_localid, zero);
+        b.emit_selmerge(group_reduced);
+        b.emit_condbranch(is_group_leader, group_leader, group_reduced);
+        b.emit_label(group_leader);
+        uint32_t group_flags = zero;
+        for (uint32_t lane = 0; lane < b.local_count; ++lane) {
+            const uint32_t flags = b.cfg_scratch_load(b.uconst(lane));
+            group_flags =
+                b.ibin(Op_BitwiseOr, group_flags, b.ibin(Op_BitwiseAnd, flags, b.uconst(2)));
+        }
+        b.cfg_scratch_store(b.uconst(scratch.group_active_slot), group_flags);
+        b.emit_branch(group_reduced);
+        b.emit_label(group_reduced);
+        b.barrier();
+
+        const uint32_t wave_flags_result =
+            b.cfg_scratch_load(b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), wave_index));
+        const uint32_t wave_any =
+            b.ucmp(Op_INotEqual, b.ibin(Op_BitwiseAnd, wave_flags_result, b.uconst(1)), zero);
+        const uint32_t vote_condition =
+            b.bsel(b.load_function(b.t_bool, vote_invert_var), b.logical_not(wave_any), wave_any);
+        const uint32_t selected_pc = b.sel(vote_condition, b.load_function(b.t_u32, vote_taken_var),
+                                           b.load_function(b.t_u32, vote_next_var));
+        const uint32_t vote_to_scc = b.load_function(b.t_bool, vote_to_scc_var);
+        const uint32_t write_scc = b.land(pending, vote_to_scc);
         b.store_function(scc_var,
-            b.bsel(pending, any_result, b.load_function(b.t_bool, scc_var)));
-        const uint32_t dst = b.load_function(b.t_u32, packet_wqm_dst_var);
-        for (int reg : packet_wqm_dsts) {
-            const uint32_t selected = b.land(pending,
-                b.ucmp(Op_IEqual, dst, b.uconst(static_cast<uint32_t>(reg))));
-            const uint32_t destination = reg == 126 ? exec_var : reg == 106 ? vcc_var :
-                mv.contains(reg) ? mv.at(reg) : 0;
-            if (!destination) return reject_cfg(0, "packet-wqm-destination-state-unavailable");
-            b.store_function(destination,
-                b.bsel(selected, widened, b.load_function(b.t_bool, destination)));
-        }
-    }
-
-    packet_raw_masks.phase(b, sv, mv);
-    if (has_portable_mask_reduction) {
-        // Scalar mask operations ignore EXEC for their destination write. All launched guest
-        // lanes publish the physical source bit, including EXEC-off lanes. The static event tag
-        // and the guest-wave slice prevent unrelated sites/waves from supplying mask bits.
-        // A padded ACTIVE prefix was excluded at admission: it cannot supply absent mask bits.
-        const uint32_t pending = b.load_function(b.t_bool, mask_reduction_pending_var);
-        const uint32_t mask = b.load_function(b.t_bool, mask_reduction_mask_var);
-        const uint32_t tag = b.load_function(b.t_u32, mask_reduction_event_var);
-        const uint32_t encoded = b.sel(pending,
-            b.ibin(Op_BitwiseOr, b.ibin(Op_ShiftLeftLogical, tag, b.uconst(1)),
-                   b.sel(mask, b.uconst(1), zero)), zero);
-        b.cfg_scratch_store(b.linear_localid, encoded);
-        b.barrier();
-        const uint32_t leader = b.id(), assembled = b.id();
-        const uint32_t is_leader = b.land(pending, b.ucmp(Op_IEqual, mbcnt_lane, zero));
-        b.emit_selmerge(assembled);
-        b.emit_condbranch(is_leader, leader, assembled);
-        b.emit_label(leader);
-        const uint32_t base = b.ibin(Op_ShiftLeftLogical, mbcnt_wave_index, b.uconst(6));
-        uint32_t count = zero, first = b.uconst(UINT32_MAX);
-        for (uint32_t lane = 0; lane < 64; ++lane) {
-            const uint32_t index = b.ibin(Op_IAdd, base, b.uconst(lane));
-            const uint32_t valid = b.ucmp(Op_ULessThan, index, b.uconst(b.local_count));
-            const uint32_t value = b.cfg_scratch_load(b.sel(valid, index, zero));
-            const uint32_t include = b.land(valid, b.land(
-                b.ucmp(Op_IEqual, b.ibin(Op_ShiftRightLogical, value, b.uconst(1)), tag),
-                b.ucmp(Op_INotEqual, b.ibin(Op_BitwiseAnd, value, b.uconst(1)), zero)));
-            count = b.ibin(Op_IAdd, count, b.sel(include, b.uconst(1), zero));
-            first = b.sel(b.land(include, b.ucmp(Op_IEqual, first, b.uconst(UINT32_MAX))),
-                          b.uconst(lane), first);
-        }
-        const uint32_t is_count = b.load_function(b.t_bool, mask_reduction_count_var);
-        b.cfg_scratch_store(b.ibin(Op_IAdd, b.uconst(wave_result_base), mbcnt_wave_index),
-                            b.sel(is_count, count, first));
-        b.emit_branch(assembled);
-        b.emit_label(assembled);
-        b.barrier();
-        const uint32_t result = b.cfg_scratch_load(
-            b.ibin(Op_IAdd, b.uconst(wave_result_base), mbcnt_wave_index));
-        const uint32_t dst = b.load_function(b.t_u32, mask_reduction_dst_var);
-        if (!store_scalar_wave_result(pending, dst, result, portable_mask_reduction_dsts,
-                                      "missing-mask-reduction-dst")) return false;
-        // RDNA2 ISA 70648 section 12.3: BCNT sets SCC=(count != 0); FF1 preserves SCC.
-        const uint32_t writes_scc = b.land(pending,
-            b.load_function(b.t_bool, mask_reduction_count_var));
-        b.store_function(scc_var, b.bsel(writes_scc,
-            b.ucmp(Op_INotEqual, result, zero), b.load_function(b.t_bool, scc_var)));
-        b.barrier();
-    }
-
-    if (has_portable_mask_ffbh &&
-        !emit_cfg_mask_ffbh_phase(b, mask_ffbh_pending_var, mask_ffbh_mask_var, mask_ffbh_write_var,
-                                  mask_ffbh_event_var, mask_ffbh_half_var, mask_ffbh_dst_var,
-                                  mbcnt_lane, mbcnt_wave_index, wave_result_base,
-                                  portable_mask_ffbh_dsts, vv, lv, lmv))
-        return reject_cfg(0, "missing-mask-ffbh-dst");
-
-    if (has_portable_readfirstlane) {
-        const auto [pending, dst, result] = emit_cfg_readfirstlane_gather(
-            b,
-            {initial_active, padded_lanes, mbcnt_lane, mbcnt_wave_index, wave_result_base, zero,
-             first_pending_var, first_event_var, first_exec_var, first_source_var, first_dst_var});
-        if (!store_scalar_wave_result(pending, dst, result, portable_readfirstlane_dsts,
-                                      "missing-readfirstlane-dst")) return false;
-        // SCC is unchanged. The new scalar is wave-uniform, not workgroup-uniform.
-        b.barrier();
-    }
-
-    if (has_portable_readlane) {
-        if (!emit_cfg_readlane_phase(b, packet_definedness, readlane_pending_var,
-                                     readlane_source_var, readlane_selector_var, readlane_dst_var,
-                                     portable_readlane_dsts, sv, mv, mhv, vcc_var))
-            return reject_cfg(0, "missing-portable-readlane-dst");
-    }
-
-    if (!mbcnt_event_for_pc.empty()) {
-    const uint32_t mbcnt_pending = b.load_function(b.t_bool, mbcnt_pending_var);
-    const uint32_t mbcnt_mask = b.load_function(b.t_bool, mbcnt_mask_var);
-    const uint32_t mbcnt_tag = b.ibin(
-        Op_IAdd, b.load_function(b.t_u32, mbcnt_event_var), b.uconst(1));
-    const uint32_t mbcnt_encoded = b.sel(
-        mbcnt_pending,
-        b.ibin(Op_BitwiseOr,
-               b.ibin(Op_ShiftLeftLogical, mbcnt_tag, b.uconst(1)),
-               b.sel(mbcnt_mask, b.uconst(1), zero)),
-        zero);
-    b.cfg_scratch_store(b.linear_localid, mbcnt_encoded);
-    b.barrier();
-
-    const uint32_t mbcnt_low = b.load_function(b.t_bool, mbcnt_low_var);
-    b.store_function(mbcnt_sum_var, zero);
-    const uint32_t mbcnt_scan = b.id(), mbcnt_scanned = b.id();
-    b.emit_selmerge(mbcnt_scanned);
-    b.emit_condbranch(mbcnt_pending, mbcnt_scan, mbcnt_scanned);
-    b.emit_label(mbcnt_scan);
-    uint32_t mbcnt_sum = zero;
-    const uint32_t mbcnt_wave_base = b.ibin(
-        Op_ShiftLeftLogical, mbcnt_wave_index,
-        b.uconst(b.wave_size == 32 ? 5u : 6u));
-    const uint32_t half_size = std::min(32u, b.wave_size);
-    for (uint32_t i = 0; i < half_size; ++i) {
-        const uint32_t candidate_lane = b.sel(
-            mbcnt_low, b.uconst(i), b.uconst(i + (b.wave_size == 64 ? 32u : 0u)));
-        const uint32_t candidate = b.cfg_scratch_load(
-            b.ibin(Op_IAdd, mbcnt_wave_base, candidate_lane));
-        const uint32_t candidate_tag = b.ibin(
-            Op_ShiftRightLogical, candidate, b.uconst(1));
-        const uint32_t candidate_bit = b.ibin(Op_BitwiseAnd, candidate, b.uconst(1));
-        const uint32_t below = b.ucmp(
-            Op_ULessThan, candidate_lane, mbcnt_lane);
-        uint32_t include = below;
-        if (b.wave_size == 32) include = b.land(include, mbcnt_low);
-        include = b.land(include, b.ucmp(Op_IEqual, candidate_tag, mbcnt_tag));
-        mbcnt_sum = b.b_iadd(mbcnt_sum, b.sel(include, candidate_bit, zero));
-    }
-    b.store_function(mbcnt_sum_var, mbcnt_sum);
-    b.emit_branch(mbcnt_scanned);
-    b.emit_label(mbcnt_scanned);
-    const uint32_t mbcnt_result = b.b_iadd(
-        b.load_function(b.t_u32, mbcnt_acc_var),
-        b.load_function(b.t_u32, mbcnt_sum_var));
-    const uint32_t mbcnt_dst = b.load_function(b.t_u32, mbcnt_dst_var);
-    const uint32_t mbcnt_write = b.land(
-        mbcnt_pending, b.load_function(b.t_bool, mbcnt_write_var));
-    for (const auto& kv : vv) {
-        const uint32_t selected = b.land(
-            mbcnt_write, b.ucmp(Op_IEqual, mbcnt_dst, b.uconst(static_cast<uint32_t>(kv.first))));
-        const uint32_t old = b.load_function(b.t_u32, kv.second);
-        b.store_function(kv.second, b.sel(selected, mbcnt_result, old));
-    }
-    // An ordinary VGPR write ends any scalar-spill lifetime even for lanes masked off by EXEC.
-    for (const auto& kv : lv) {
-        const uint32_t selected = b.land(
-            mbcnt_pending,
-            b.ucmp(Op_IEqual, mbcnt_dst, b.uconst(static_cast<uint32_t>(kv.first.first))));
-        const uint32_t old = b.load_function(b.t_u32, kv.second);
-        b.store_function(kv.second, b.sel(selected, zero, old));
-    }
-    for (const auto& kv : lmv) {
-        const uint32_t selected = b.land(
-            mbcnt_pending,
-            b.ucmp(Op_IEqual, mbcnt_dst, b.uconst(static_cast<uint32_t>(kv.first.first))));
-        const uint32_t old = b.load_function(b.t_bool, kv.second);
-        b.store_function(kv.second, b.bsel(selected, no, old));
-    }
-    b.barrier();
-    }
-
-    if (!append_event_for_pc.empty()) {
-    // DS_APPEND/DS_CONSUME common phase. Each wave reduces popcount(EXEC), its lane zero performs
-    // exactly one LDS atomic add/subtract, and the pre-op value is broadcast through the result slot.
-    // The event tag prevents a wave at one static append from counting another event's lanes.
-    const uint32_t append_pending = b.load_function(b.t_bool, append_pending_var);
-    const uint32_t append_active = b.load_function(b.t_bool, append_active_var);
-    const uint32_t append_tag = b.ibin(
-        Op_IAdd, b.load_function(b.t_u32, append_event_var), b.uconst(1));
-    const uint32_t append_encoded = b.sel(
-        append_pending,
-        b.ibin(Op_BitwiseOr,
-               b.ibin(Op_ShiftLeftLogical, append_tag, b.uconst(1)),
-               b.sel(append_active, b.uconst(1), zero)),
-        zero);
-    b.cfg_scratch_store(b.linear_localid, append_encoded);
-    b.barrier();
-
-    b.store_function(append_count_var, zero);
-    const uint32_t append_scan = b.id(), append_scanned = b.id();
-    b.emit_selmerge(append_scanned);
-    b.emit_condbranch(append_pending, append_scan, append_scanned);
-    b.emit_label(append_scan);
-    uint32_t append_count = zero;
-    const uint32_t append_wave_base = b.ibin(
-        Op_ShiftLeftLogical, mbcnt_wave_index,
-        b.uconst(b.wave_size == 32 ? 5u : 6u));
-    for (uint32_t i = 0; i < b.wave_size; ++i) {
-        const uint32_t candidate_index = b.ibin(
-            Op_IAdd, append_wave_base, b.uconst(i));
-        const uint32_t candidate = b.cfg_scratch_load(candidate_index);
-        const uint32_t candidate_tag = b.ibin(
-            Op_ShiftRightLogical, candidate, b.uconst(1));
-        uint32_t include = b.ucmp(
-            Op_ULessThan, candidate_index, b.uconst(b.local_count));
-        include = b.land(include, b.ucmp(Op_IEqual, candidate_tag, append_tag));
-        append_count = b.b_iadd(
-            append_count,
-            b.sel(include, b.ibin(Op_BitwiseAnd, candidate, b.uconst(1)), zero));
-    }
-    b.store_function(append_count_var, append_count);
-    b.emit_branch(append_scanned);
-    b.emit_label(append_scanned);
-    const uint32_t append_is_leader = b.land(
-        append_pending, b.ucmp(Op_IEqual, mbcnt_lane, zero));
-    const uint32_t append_leader = b.id(), append_reduced = b.id();
-    b.emit_selmerge(append_reduced);
-    b.emit_condbranch(append_is_leader, append_leader, append_reduced);
-    b.emit_label(append_leader);
-    const uint32_t append_count_value = b.load_function(b.t_u32, append_count_var);
-    const uint32_t append_delta = b.sel(
-        b.load_function(b.t_bool, append_consume_var),
-        b.ibin(Op_ISub, zero, append_count_value), append_count_value);
-    const uint32_t append_index = b.load_function(b.t_u32, append_idx_var);
-    uint32_t append_old = 0;
-    if (has_gds_append && has_lds_append) {
-        const uint32_t gds_block = b.id(), lds_block = b.id(), memory_merge = b.id();
-        b.emit_selmerge(memory_merge);
-        b.emit_condbranch(b.load_function(b.t_bool, append_gds_var),
-                          gds_block, lds_block);
-        b.emit_label(gds_block);
-        const uint32_t gds_old = b.compute_gds_atomic_rtn(
-            Op_AtomicIAdd, append_index, append_delta);
-        const uint32_t gds_end = b.cur_block;
-        b.emit_branch(memory_merge);
-        b.emit_label(lds_block);
-        const uint32_t lds_old = b.lds_atomic_rtn(
-            Op_AtomicIAdd, append_index, append_delta, false, yes, zero);
-        const uint32_t lds_end = b.cur_block;
-        b.emit_branch(memory_merge);
-        b.emit_label(memory_merge);
-        append_old = b.emit_phi_2way(
-            b.t_u32, gds_old, gds_end, lds_old, lds_end);
-    } else if (has_gds_append) {
-        append_old = b.compute_gds_atomic_rtn(
-            Op_AtomicIAdd, append_index, append_delta);
-    } else {
-        append_old = b.lds_atomic_rtn(
-            Op_AtomicIAdd, append_index, append_delta, false, yes, zero);
-    }
-    b.cfg_scratch_store(
-        b.ibin(Op_IAdd, b.uconst(wave_result_base), mbcnt_wave_index), append_old);
-    b.emit_branch(append_reduced);
-    b.emit_label(append_reduced);
-    b.barrier();
-
-    const uint32_t append_result = b.cfg_scratch_load(
-        b.ibin(Op_IAdd, b.uconst(wave_result_base), mbcnt_wave_index));
-    const uint32_t append_dst = b.load_function(b.t_u32, append_dst_var);
-    const uint32_t append_write = b.land(append_pending, append_active);
-    for (const auto& kv : vv) {
-        const uint32_t selected = b.land(
-            append_write,
-            b.ucmp(Op_IEqual, append_dst, b.uconst(static_cast<uint32_t>(kv.first))));
-        const uint32_t old = b.load_function(b.t_u32, kv.second);
-        b.store_function(kv.second, b.sel(selected, append_result, old));
-    }
-    for (const auto& kv : lv) {
-        const uint32_t selected = b.land(
-            append_pending,
-            b.ucmp(Op_IEqual, append_dst, b.uconst(static_cast<uint32_t>(kv.first.first))));
-        const uint32_t old = b.load_function(b.t_u32, kv.second);
-        b.store_function(kv.second, b.sel(selected, zero, old));
-    }
-    for (const auto& kv : lmv) {
-        const uint32_t selected = b.land(
-            append_pending,
-            b.ucmp(Op_IEqual, append_dst, b.uconst(static_cast<uint32_t>(kv.first.first))));
-        const uint32_t old = b.load_function(b.t_bool, kv.second);
-        b.store_function(kv.second, b.bsel(selected, no, old));
-    }
-    b.barrier();
-    }
-
-    // Publish this lane's pending vote bit and liveness. The switch merge is reached by every
-    // invocation on every iteration, including lanes whose emulated wave has already ended.
-    const uint32_t pending = b.load_function(b.t_bool, vote_pending_var);
-    const uint32_t vote_value = b.load_function(b.t_bool, vote_value_var);
-    const uint32_t vote_bit = b.sel(b.land(pending, vote_value), b.uconst(1), zero);
-    const uint32_t active_bit = b.sel(b.load_function(b.t_bool, active_var), b.uconst(2), zero);
-    b.cfg_scratch_store(b.linear_localid, b.ibin(Op_BitwiseOr, vote_bit, active_bit));
-    b.barrier();
-
-    const uint32_t wave_shift = b.wave_size == 32 ? 5u : 6u;
-    const uint32_t wave_index = b.ibin(Op_ShiftRightLogical, b.linear_localid,
-                                       b.uconst(wave_shift));
-    const uint32_t wave_base = b.ibin(Op_ShiftLeftLogical, wave_index,
-                                      b.uconst(wave_shift));
-    const uint32_t lane_in_wave = b.ibin(Op_BitwiseAnd, b.linear_localid,
-                                         b.uconst(b.wave_size - 1));
-
-    // One lane per hardware wave reduces that wave's vote. Padding keeps every dynamic access in
-    // bounds for a partial final wave; padded values are explicitly masked out.
-    uint32_t wave_leader = b.id(), wave_reduced = b.id();
-    const uint32_t is_wave_leader = b.ucmp(Op_IEqual, lane_in_wave, zero);
-    b.emit_selmerge(wave_reduced);
-    b.emit_condbranch(is_wave_leader, wave_leader, wave_reduced);
-    b.emit_label(wave_leader);
-    uint32_t wave_flags = zero;
-    for (uint32_t lane = 0; lane < b.wave_size; ++lane) {
-        const uint32_t idx = b.ibin(Op_IAdd, wave_base, b.uconst(lane));
-        uint32_t flags = b.cfg_scratch_load(idx);
-        if (padded_lanes != b.local_count)
-            flags = b.sel(b.ucmp(Op_ULessThan, idx, b.uconst(b.local_count)), flags, zero);
-        wave_flags = b.ibin(Op_BitwiseOr, wave_flags,
-                            b.ibin(Op_BitwiseAnd, flags, b.uconst(1)));
-    }
-    b.cfg_scratch_store(b.ibin(Op_IAdd, b.uconst(wave_result_base), wave_index), wave_flags);
-    b.emit_branch(wave_reduced);
-    b.emit_label(wave_reduced);
-
-    // Lane zero also reduces workgroup liveness. This uniform dispatcher loop is what makes the
-    // internal barriers legal even after one hardware wave reaches S_ENDPGM before another.
-    uint32_t group_leader = b.id(), group_reduced = b.id();
-    const uint32_t is_group_leader = b.ucmp(Op_IEqual, b.linear_localid, zero);
-    b.emit_selmerge(group_reduced);
-    b.emit_condbranch(is_group_leader, group_leader, group_reduced);
-    b.emit_label(group_leader);
-    uint32_t group_flags = zero;
-    for (uint32_t lane = 0; lane < b.local_count; ++lane) {
-        const uint32_t flags = b.cfg_scratch_load(b.uconst(lane));
-        group_flags = b.ibin(Op_BitwiseOr, group_flags,
-                             b.ibin(Op_BitwiseAnd, flags, b.uconst(2)));
-    }
-    b.cfg_scratch_store(b.uconst(group_active_slot), group_flags);
-    b.emit_branch(group_reduced);
-    b.emit_label(group_reduced);
-    b.barrier();
-
-    const uint32_t wave_flags_result = b.cfg_scratch_load(
-        b.ibin(Op_IAdd, b.uconst(wave_result_base), wave_index));
-    const uint32_t wave_any = b.ucmp(
-        Op_INotEqual, b.ibin(Op_BitwiseAnd, wave_flags_result, b.uconst(1)), zero);
-    const uint32_t vote_condition = b.bsel(
-        b.load_function(b.t_bool, vote_invert_var), b.logical_not(wave_any), wave_any);
-    const uint32_t selected_pc = b.sel(vote_condition,
-        b.load_function(b.t_u32, vote_taken_var), b.load_function(b.t_u32, vote_next_var));
-    const uint32_t vote_to_scc = b.load_function(b.t_bool, vote_to_scc_var);
-    const uint32_t write_scc = b.land(pending, vote_to_scc);
-    b.store_function(scc_var,
-        b.bsel(write_scc, vote_condition, b.load_function(b.t_bool, scc_var)));
-    const uint32_t vote_to_vcc = b.load_function(b.t_bool, vote_to_vcc_var);
-    const uint32_t write_vcc = b.land(pending, vote_to_vcc);
-    const uint32_t compared_vcc = b.land(
-        b.load_function(b.t_bool, exec_var), vote_condition);
-    b.store_function(vcc_var,
-        b.bsel(write_vcc, compared_vcc, b.load_function(b.t_bool, vcc_var)));
-    if (const auto saved_vcc = mv.find(106); saved_vcc != mv.end())
-        b.store_function(saved_vcc->second,
-            b.bsel(write_vcc, compared_vcc,
-                   b.load_function(b.t_bool, saved_vcc->second)));
-    const uint32_t write_pc = b.land(
-        pending, b.land(b.logical_not(vote_to_scc), b.logical_not(vote_to_vcc)));
-    b.store_function(pc_var, b.sel(write_pc, selected_pc, b.load_function(b.t_u32, pc_var)));
-    uint32_t group_active = b.ucmp(
-        Op_INotEqual, b.cfg_scratch_load(b.uconst(group_active_slot)), zero);
-    group_active = apply_trip_bound(group_active);
-    b.emit_condbranch(group_active, loop_header, loop_merge);
+                         b.bsel(write_scc, vote_condition, b.load_function(b.t_bool, scc_var)));
+        const uint32_t vote_to_vcc = b.load_function(b.t_bool, vote_to_vcc_var);
+        const uint32_t write_vcc = b.land(pending, vote_to_vcc);
+        const uint32_t compared_vcc = b.land(b.load_function(b.t_bool, exec_var), vote_condition);
+        b.store_function(vcc_var,
+                         b.bsel(write_vcc, compared_vcc, b.load_function(b.t_bool, vcc_var)));
+        if (const auto saved_vcc = mv.find(106); saved_vcc != mv.end())
+            b.store_function(
+                saved_vcc->second,
+                b.bsel(write_vcc, compared_vcc, b.load_function(b.t_bool, saved_vcc->second)));
+        const uint32_t write_pc =
+            b.land(pending, b.land(b.logical_not(vote_to_scc), b.logical_not(vote_to_vcc)));
+        b.store_function(pc_var, b.sel(write_pc, selected_pc, b.load_function(b.t_u32, pc_var)));
+        uint32_t group_active =
+            b.ucmp(Op_INotEqual, b.cfg_scratch_load(b.uconst(scratch.group_active_slot)), zero);
+        group_active = apply_trip_bound(group_active);
+        b.emit_condbranch(group_active, loop_header, loop_merge);
     }
     b.emit_label(loop_merge);
 
     // Expose the final emulated state to the caller. Graphics exports are emitted in their exact
     // cases, while any post-body bookkeeping still sees this invocation's final register values.
     initial = load_state();
-    if (const auto terminal = block_for_pc.find(end_pc);
+    if (const auto terminal = block_for_pc.find(shape.end_pc);
         terminal != block_for_pc.end() && scalar_reachable[terminal->second]) {
         initial.sreg_written = scalar_may_write_in[terminal->second];
         for (int reg : initial.sreg_written) initial.sreg_input.erase(reg);
     }
     initial.invalidated_vgpr_lane_slots =
         std::move(terminal_invalidated_vgpr_lane_slots);
-    if (barrier_half_phase) {
-        const auto terminal = block_for_pc.find(end_pc);
+    if (shape.barrier_half_phase) {
+        const auto terminal = block_for_pc.find(shape.end_pc);
         if (terminal != block_for_pc.end() && wave64_b64_reachable[terminal->second])
             barrier_halves->finish_phase(ins, terminal_mask_half_slots,
                                          wave64_spilled_halves_in[terminal->second],
@@ -4841,8 +4576,8 @@ bool emit_cfg_state_machine(
     // sreg_srt and lds_addtid are path-sensitive SSA provenance without dispatcher function
     // variables. Not reconstructing them across a phase is intentional and fail-closed: a later
     // descriptor/LDS consumer rejects instead of reviving provenance from an arbitrary path.
-    if (proven_wave32_masks) {
-        const auto end_block = block_for_pc.find(end_pc);
+    if (shape.proven_wave32_masks) {
+        const auto end_block = block_for_pc.find(shape.end_pc);
         if (end_block != block_for_pc.end() &&
             (!b32_mask_reachable[end_block->second] ||
              !b32_mask_in[end_block->second].contains(106))) {
