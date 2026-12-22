@@ -249,12 +249,10 @@ bool emit_compute_inplace_dpp_row_shr(SpirvCompute& b, const RegState& rs, const
     const bool bitwise_or = wave_uniform && is_inplace_vor_b32_dpp_row_shr(in);
     if (!add && !maximum && !bitwise_or) return false;
 
-    // DPP16 ROW_SHR selects lane-N inside its 16-lane row. BC0 keeps VDST at a row edge.
-    // Preserve VDST for an invalid source under this encoded BC0/FI0 contract. For an
-    // in-place unsigned maximum, max(own, 0) == own as well. OR has the same identity:
-    // CONFIDENCE: HIGH -- AMD RDNA2 70648 tables 90/91 define FI0's inactive source as zero
-    // and BC0's out-of-row destination as unwritten; own | 0 == own. Preserve the old
-    // destination for either unavailable source. The caller separately gates destination EXEC.
+    // CONFIDENCE: HIGH -- DPP16 ROW_SHR selects lane-N inside its 16-lane row. With BC0 and FI0 a
+    // lane without a source, before the row or switched off, keeps VDST (ir/ops/vector_dpp_source
+    // names the evidence). These in-place reductions could not tell: own + 0, max(own, 0) and
+    // own | 0 are own. The caller separately gates destination EXEC.
     uint32_t valid_source = 0;
     const uint32_t shifted =
         b.subgroup_row_shr(source, rs.exec, in.dpp_ctrl - 0x110u, &valid_source);

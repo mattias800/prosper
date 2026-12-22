@@ -897,6 +897,15 @@ are out of its domain and stay unknown.
   source lane (`v_permlane*` with FI=0, DPP with FI=0, `ds_swizzle`, `ds_bpermute`) receives the
   lowering's `rs.exec` as a `Type::Bool` input. The definition shuffles `Select(exec, 1, 0)` from the
   source lane, as the pre-IR helpers did.
+- **With FI 0, BOUND_CTRL decides what a lane without a source does.** "Without a source" is one case,
+  before the row or a source lane that is off. BOUND_CTRL 1 reads zero and writes; BOUND_CTRL 0 does
+  not write the lane, so its old word survives. AMD 70648 Table 90 ("read zero for any inactive
+  lanes") does not say that this holds for BOUND_CTRL 1 only; LLVM's `AMDGPUModifierSyntax` does
+  ("controlled by bound_ctrl"). Measured 2026-12-22 on a GFX11.5 GPU by patching the control word of
+  a compiled `v_mov_b32` DPP: with BOUND_CTRL 0, `row_shr:1` and `quad_perm` kept the old value in
+  every lane whose source was off. Not measured on GFX10. The definitions return `has_source` for the
+  caller to select with, and `vector_write_depends_on_old_word` counts such a write as reading the
+  old word.
 - **The subgroup-size contract stays in the lowering.** `mark_subgroup_min16/32/64` is called before
   the definition, exactly where the old code called it. It describes the module, not the value.
 - **What never moves:** the scratch route for a guest wave wider than the host subgroup
@@ -1288,7 +1297,6 @@ integer or untyped VOP1 or VOP2 source refuses both.
 | what | use | what stands in the way |
 | --- | --- | --- |
 | half FMA (`v_pk_fma_f16`, `v_fma_f16`, `v_pk_fmac_f16`) outside the exact kernel's domain | none seen | another FP16 MODE, OMOD, or a zero, overflowing or non-finite case still takes multiply, add and pack, which rounds twice (`ops/half_fma_finite`). Every half FMA the recorded programs reach (103 instructions, with their launch state) has FP16 MODE round-to-even with subnormals kept and no OMOD, so only the zero, overflow and non-finite cases can matter there |
-| DPP16 with BOUND_CTRL 0 and FI 0, source lane in the row but off | 40 compute and 10 fragment programs with `row_shr` | the fragment definition is right: the lane is not written. The compute definitions `dpp_row_shr_source` and `dpp_quad_source` read zero and write, which is wrong for BOUND_CTRL 0. Measured 2026-12-22 on a GFX11.5 GPU by patching the control word of a compiled `v_mov_b32` DPP: `row_shr:1` and `quad_perm` with BC 0 FI 0 kept the old value in every lane whose source was off, and read zero only with BC 1. LLVM's `AMDGPUModifierSyntax` says the same ("controlled by bound_ctrl"); AMD 70648 Table 90 ("read zero for any inactive lanes") holds only for BC 1. Not measured on GFX10. No recorded program is known to show it: each runs the `row_shr` after `S_ORN2_SAVEEXEC_B64`, which turns every lane on when its source is EXEC (39 compute and all 10 fragment programs; some sites read VCC or another SGPR pair and were not traced), and the `quad_perm` uses are the identity. The fix changes the SPIR-V of 3 programs |
 
 **Closed, nothing to move:**
 

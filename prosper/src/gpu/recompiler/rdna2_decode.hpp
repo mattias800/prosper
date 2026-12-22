@@ -350,6 +350,9 @@ uint32_t rdna2_vgpr_destination_span(const Rdna2Inst& in);
 // domain between them, or an opcode gains support in one form and not the other (#2013).
 bool vop1_is_f16_unary(uint32_t opcode);
 
+// DPP16 QUAD_PERM:[0,1,2,3]: every lane reads itself.
+inline constexpr uint32_t kDppQuadPermIdentity = 0xe4u;
+
 struct Rdna2Inst {
     Rdna2Format fmt = Rdna2Format::Unknown;
     uint32_t    pc = 0;            // dword offset from the start of the stream

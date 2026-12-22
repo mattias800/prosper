@@ -93,7 +93,7 @@ bool vector_write_depends_on_old_word(const Rdna2Inst& in, bool full_exec) {
     // including implicit accumulators. Full EXEC does not replace an unwritten half or lane.
     if (!full_exec || (in.sdwa_dst_sel != 6 && in.sdwa_dst_unused == 2)) return true;
     if (in.has_dpp && (in.dpp_row_mask != 15 || in.dpp_bank_mask != 15 ||
-                       (!in.dpp_bound_ctrl && in.dpp_ctrl >= 0x111 && in.dpp_ctrl <= 0x11f)))
+                       (!in.dpp_bound_ctrl && in.dpp_ctrl != kDppQuadPermIdentity)))
         return true;
     switch (in.fmt) {
         case Rdna2Format::VOP1:

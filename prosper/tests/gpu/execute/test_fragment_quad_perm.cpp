@@ -17,18 +17,21 @@ constexpr uint32_t kUntouched = 85;
 constexpr uint32_t wqm = 0xbefe0a7e;   // s_wqm_b64 exec, exec
 
 // v7 = 85; narrow EXEC; v7 = v4 of quad lane `control`; EXEC = -1; colour = v7 / 255
-Words program(uint32_t control, const Words& narrow, bool bound_control = true) {
+// `vop2`: the same in floats, with v7 = max(v4 of quad lane `control`, 0.0).
+Words program(uint32_t control, const Words& narrow, bool bound_control = true, bool vop2 = false) {
     Words code{0x7e040f00, 0x7e060f01,               // v2, v3 = pixel x, y
                0xd5690004, 0x00020702,               // v4 = x * y
                0x340a0484, 0x3a080b04, 0x4a080704,   // v4 = (v4 ^ (x << 4)) + y
                0x360808ff, 0x7f,                     // v4 &= 127
                0x3a0c0702, 0x360c0c81,               // v6 = (x ^ y) & 1
                0x7e0e02ff, kUntouched};
+    if (vop2) code.insert(code.end(), {0x7e080d04, 0x7e0e0d07});   // v4 and v7 to float
     code.insert(code.end(), narrow.begin(), narrow.end());
     code.insert(code.end(),
-                {0x7e0e02fa, 0xff000004 | (control << 8) | (bound_control ? 0x80000u : 0u),
-                 0xbefe04c1, 0x360e0eff, 0xff, 0x7e0e0d07, 0x100e0eff, 0x3b808081, 0x7e1002f2,
-                 0xf800180f, 0x08070707, 0xbf810000});
+                {vop2 ? 0x200e0afau : 0x7e0e02fau,
+                 0xff000004 | (control << 8) | (bound_control ? 0x80000u : 0u), 0xbefe04c1,
+                 vop2 ? 0x7e0e0f07u : 0xbf800000u, 0x360e0eff, 0xff, 0x7e0e0d07, 0x100e0eff,
+                 0x3b808081, 0x7e1002f2, 0xf800180f, 0x08070707, 0xbf810000});
     return code;
 }
 Words odd_lanes() {
@@ -78,12 +81,12 @@ size_t count(const Words& module, uint32_t opcode) {
 // it is instead of as zero.
 template <class On>
 void render(uint32_t control, const Words& narrow, On on, bool reads_off = false,
-            bool bound_control = true) {
+            bool bound_control = true, bool vop2 = false) {
     const auto& context = prosper::test::render_vk_ctx();
     if (!context.ok || !(context.subgroup_stages & VK_SHADER_STAGE_FRAGMENT_BIT) ||
         !(context.subgroup_operations & VK_SUBGROUP_FEATURE_QUAD_BIT))
         GTEST_SKIP() << "device has no quad operations in fragment shaders";
-    const auto module = compile(program(control, narrow, bound_control));
+    const auto module = compile(program(control, narrow, bound_control, vop2));
     ASSERT_FALSE(module.empty());
     const auto pixels = prosper::test::render_triangle_rgba(triangle(), module, kSize, kSize);
     ASSERT_EQ(pixels.size(), size_t{kSize} * kSize * 4);
@@ -92,7 +95,9 @@ void render(uint32_t control, const Words& narrow, On on, bool reads_off = false
             const uint32_t lane = (x & 1) + 2 * (y & 1);
             const uint32_t from = (control >> (2 * lane)) & 3;
             const uint32_t sx = (x & ~1u) + (from & 1), sy = (y & ~1u) + (from >> 1);
-            const uint32_t value = on(sx, sy) || reads_off ? source(sx, sy) : 0;
+            const uint32_t value = on(sx, sy) || reads_off ? source(sx, sy)
+                                   : bound_control         ? 0
+                                                           : kUntouched;
             EXPECT_EQ(pixels[(size_t{y} * kSize + x) * 4], on(x, y) ? value : kUntouched)
                 << "control=" << control << " pixel " << x << "," << y;
         }
@@ -110,6 +115,28 @@ TEST(FragmentQuadPerm, BoundControlSuppliesZeroForALaneThatIsOff) {
         render(control, odd_lanes(), odd);
         render(control, left_column(), [](uint32_t x, uint32_t) { return (x & 1) == 0; });
     }
+}
+
+TEST(FragmentQuadPerm, WithoutBoundControlALaneThatIsOffKeepsTheOldWord) {
+    for (const bool vop2 : {false, true})
+        for (const uint32_t control : controls) {
+            render(control, {}, [](uint32_t, uint32_t) { return true; }, false, false, vop2);
+            render(control, odd_lanes(), odd, false, false, vop2);
+            render(
+                control, left_column(), [](uint32_t x, uint32_t) { return (x & 1) == 0; }, false,
+                false, vop2);
+        }
+    render(0xe4, odd_lanes(), odd, false, false);   // every lane reads itself
+    // After a whole-quad mask that was not widened, the lane counts as on, as with BOUND_CTRL.
+    Words narrowed = odd_lanes();
+    narrowed.push_back(wqm);
+    render(0xb1, narrowed, odd, /*reads_off=*/true, false);
+}
+
+TEST(FragmentQuadPerm, AFullMaskNeedsNoOldWordWithoutBoundControl) {
+    Words code = program(0x55, {}, /*bound_control=*/false);
+    code.erase(code.begin() + 11, code.begin() + 13);   // v7 = 85
+    ASSERT_FALSE(compile(code).empty());
 }
 
 TEST(FragmentQuadPerm, AWholeQuadMaskThatWasNotWidenedDoesNotZeroALane) {

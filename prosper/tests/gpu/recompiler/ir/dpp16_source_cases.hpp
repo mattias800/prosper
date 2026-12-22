@@ -1,4 +1,5 @@
-// AMD70648 Tables90/91: FI0 zeroes inactive SRC0; BC gates only an out-of-row write.
+// With FI0 a source is missing when it lies before the row or its lane is off: BC1 reads zero and
+// writes, BC0 keeps the destination (measured on GFX11.5; see ir/ops/vector_dpp_source.hpp).
 #pragma once
 #include "gpu/recompiler/ir/vector_lane_harness.hpp"
 #include <array>
@@ -87,13 +88,14 @@ inline std::vector<uint32_t> expected(const Case& c, const LaneInputs& in) {
     for (uint32_t lane = 0; lane < c.wave; ++lane) {
         const bool row = c.control >= 0x111;
         const bool in_bounds = !row || lane % 16 >= c.control - 0x110;
-        if (!in.active[lane] || (!c.bound && !in_bounds)) {
+        const uint32_t peer = row ? (in_bounds ? lane - (c.control - 0x110) : lane)
+                                  : lane / 4 * 4 + ((c.control >> (2 * (lane % 4))) & 3);
+        const bool has_source = in_bounds && in.active[peer];
+        if (!in.active[lane] || (!c.bound && !has_source)) {
             out.push_back(in.old_d[lane]);
             continue;
         }
-        const uint32_t peer = row ? (in_bounds ? lane - (c.control - 0x110) : lane)
-                                  : lane / 4 * 4 + ((c.control >> (2 * (lane % 4))) & 3);
-        const uint32_t word = in_bounds && in.active[peer] ? in.s0[peer] : 0;
+        const uint32_t word = has_source ? in.s0[peer] : 0;
         if (c.op == Op::Mov) {
             out.push_back(word);
             continue;

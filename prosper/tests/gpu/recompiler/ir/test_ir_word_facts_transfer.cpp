@@ -78,6 +78,7 @@ TEST(IrWordFactsTransfer, AWriteThatKeepsOldBitsKeepsTheirStatus) {
     const Words forms[] = {{v_fmac(3, v(1), 2)},
                            {0x64060501u},   // v_add_f16: the high half
                            {0x7E0602F9u, 0x00061401u},   // SDWA WORD_0 UNUSED_PRESERVE
+                           v_mov_next_lane(3, 1),   // DPP: a lane whose source is off
                            {v_add(3, 250, 2), 0xAF00E401u}};   // DPP row_mask 0xa
     for (const Words& words : forms) {
         EXPECT_EQ(run(words, inputs({{v3, D}}))[v3], D) << std::hex << words[0];
@@ -92,7 +93,8 @@ TEST(IrWordFactsTransfer, ACrossLaneReadNeedsEveryLane) {
     const auto then = [&](Words more, Validity old) {
         Words words = narrow;
         words.insert(words.end(), more.begin(), more.end());
-        return run(words, inputs({{vgpr_word(1), old}}));
+        // v3 is Defined because DPP without BOUND_CTRL can leave a lane of it alone.
+        return run(words, inputs({{vgpr_word(1), old}, {v3, D}}));
     };
     EXPECT_EQ(then({v_mov(3, v(1))}, H)[v3], D);
     const Words cross[] = {v_mov_next_lane(3, 1),

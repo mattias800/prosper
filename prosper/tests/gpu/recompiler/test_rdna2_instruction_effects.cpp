@@ -1530,6 +1530,15 @@ TEST(Rdna2InstructionEffectsValu, CompleteResultsHonourTheEncoding) {
     EXPECT_EQ(rdna2_valu_complete_result_dwords(mov), 1u);
     mov.has_dpp = true;
     EXPECT_EQ(rdna2_valu_complete_result_dwords(mov), 0u);
+    // BOUND_CTRL 0 leaves a lane whose source lane is off with its old word.
+    mov.dpp_row_mask = mov.dpp_bank_mask = 15;
+    for (const uint16_t control : {uint16_t{0x111}, uint16_t{0xb1}, uint16_t{0xe4}})
+        for (const bool bound : {false, true}) {
+            mov.dpp_ctrl = control;
+            mov.dpp_bound_ctrl = bound;
+            EXPECT_EQ(vector_write_depends_on_old_word(mov, true), !bound && control != 0xe4)
+                << control << ' ' << bound;
+        }
     // An accumulator's result is not one of its explicit operands alone.
     EXPECT_EQ(rdna2_valu_complete_result_dwords(decode(Rdna2Format::VOP2, 0x2b)), 0u);
     EXPECT_EQ(rdna2_valu_result_keeps_old_vdst(Rdna2Format::VOP2, 0x2b), Rdna2Answer::Yes);

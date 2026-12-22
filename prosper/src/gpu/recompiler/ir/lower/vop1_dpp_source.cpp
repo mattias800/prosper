@@ -53,7 +53,7 @@ std::optional<bool> Vop1DppSourceLowering::stage_dpp_source() {
                 b.mark_subgroup_min16();
                 const auto source =
                     emit_dpp_row_shr_source(b, a, rs.exec, in.dpp_ctrl - 0x110u, in.dpp_bound_ctrl);
-                dpp_active = source.in_bounds;
+                dpp_active = source.has_source;
                 a = source.word;
             } else {
                 a = b.uconst(0);
@@ -64,8 +64,10 @@ std::optional<bool> Vop1DppSourceLowering::stage_dpp_source() {
                     ok = false;
                     return true;
                 }
-                a = emit_dpp_fragment_quad_source(b, a, dpp_quad_source_mask(b, rs, in),
-                                                  in.dpp_ctrl);
+                const auto source = emit_dpp_fragment_quad_source(
+                    b, a, dpp_quad_source_mask(b, rs, in), in.dpp_ctrl, in.dpp_bound_ctrl);
+                dpp_active = source.has_source;
+                a = source.word;
             } else if (b.is_compute) {
                 // DPP transforms SRC0 before the VOP1 operation. v_mov and the numeric
                 // v_cvt_u32_f32 used by UE light-grid kernels are lane-pure afterward.
@@ -73,7 +75,10 @@ std::optional<bool> Vop1DppSourceLowering::stage_dpp_source() {
                     ok = false;
                     return true;
                 }
-                a = b.subgroup_quad_permute(a, in.dpp_ctrl, rs.exec);
+                const auto source =
+                    emit_dpp_quad_source(b, a, rs.exec, in.dpp_ctrl, in.dpp_bound_ctrl);
+                dpp_active = source.has_source;
+                a = source.word;
             } else {
                 ok = false;
                 return true;

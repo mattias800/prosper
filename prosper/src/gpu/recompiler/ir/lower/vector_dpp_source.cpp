@@ -8,40 +8,40 @@
 #include <array>
 
 namespace prosper::gpu::ir {
-DppRowSourceIds emit_dpp_row_shr_source(SpirvCompute& b, uint32_t source, uint32_t active,
-                                        uint32_t shift, bool bound_control) {
+static DppSourceIds emitted(SpirvCompute& b, const Block& block, const DppSource& result,
+                            uint32_t source, uint32_t active) {
+    const auto ids = emit_spirv(b, block, std::array{source, active});
+    return {ids[result.word.index], result.has_source.valid() ? ids[result.has_source.index] : 0u};
+}
+DppSourceIds emit_dpp_row_shr_source(SpirvCompute& b, uint32_t source, uint32_t active,
+                                     uint32_t shift, bool bound_control) {
     Block block;
     Builder ir(block);
     const Value word = ir.input(Type::U32), exec = ir.input(Type::Bool);
-    const auto result = dpp_row_shr_source(ir, word, exec, shift, bound_control);
-    const std::array<uint32_t, 2> inputs{source, active};
-    const auto ids = emit_spirv(b, block, inputs);
-    return {ids[result.word.index], ids[result.in_bounds.index]};
+    return emitted(b, block, dpp_row_shr_source(ir, word, exec, shift, bound_control), source,
+                   active);
 }
-DppRowSourceIds emit_dpp_fragment_row_shr_source(SpirvCompute& b, uint32_t source, uint32_t active,
-                                                 uint32_t shift) {
+DppSourceIds emit_dpp_fragment_row_shr_source(SpirvCompute& b, uint32_t source, uint32_t active,
+                                              uint32_t shift) {
     b.mark_subgroup_min16();
     Block block;
     Builder ir(block);
     const Value word = ir.input(Type::U32), exec = ir.input(Type::Bool);
-    const auto result = dpp_fragment_row_shr_source(ir, word, exec, shift);
-    const auto ids = emit_spirv(b, block, std::array{source, active});
-    return {ids[result.word.index], ids[result.in_bounds.index]};
+    return emitted(b, block, dpp_fragment_row_shr_source(ir, word, exec, shift), source, active);
 }
 uint32_t dpp_quad_source_mask(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
-    // CONFIDENCE: HIGH -- ISA 70648 DPP16, FI=0: BOUND_CTRL=1 replaces a source lane that EXEC has
-    // switched off with zero. After an inexact WQM this EXEC may call a lane off that hardware has
-    // on, so the lane is then read as it is. No recorded fragment program uses BOUND_CTRL=0, which
-    // would keep the old destination instead; it also reads the lane as it is.
-    return in.dpp_bound_ctrl && rs.exec_narrowed && !b.inexact_wqm ? rs.exec : 0u;
+    // After an inexact WQM this EXEC may call a lane off that hardware has on, so every lane then
+    // counts as on. A lane that reads itself is on whenever it is written.
+    const bool reads_itself = in.dpp_ctrl == kDppQuadPermIdentity && !in.dpp_bound_ctrl;
+    return rs.exec_narrowed && !b.inexact_wqm && !reads_itself ? rs.exec : 0u;
 }
-uint32_t emit_dpp_quad_source(SpirvCompute& b, uint32_t source, uint32_t active, uint32_t control) {
+DppSourceIds emit_dpp_quad_source(SpirvCompute& b, uint32_t source, uint32_t active,
+                                  uint32_t control, bool bound_control) {
     Block block;
     Builder ir(block);
     const Value word = ir.input(Type::U32), exec = ir.input(Type::Bool);
-    const Value result = dpp_quad_source(ir, word, exec, control);
-    const std::array<uint32_t, 2> inputs{source, active};
-    return emit_spirv(b, block, inputs)[result.index];
+    return emitted(b, block, dpp_quad_source(ir, word, exec, control, bound_control), source,
+                   active);
 }
 // Vulkan's quad order is this invocation's own (x & 1) + 2 * (y & 1), as the guest's is.
 static uint32_t fragment_quad_lane(SpirvCompute& b) {
@@ -53,21 +53,17 @@ static uint32_t fragment_quad_lane(SpirvCompute& b) {
     const uint32_t x = parity(0), y = parity(1);
     return b.ibin(Op_BitwiseOr, x, b.ibin(Op_ShiftLeftLogical, y, b.uconst(1)));
 }
-uint32_t emit_dpp_fragment_quad_source(SpirvCompute& b, uint32_t source, uint32_t active,
-                                       uint32_t control) {
+DppSourceIds emit_dpp_fragment_quad_source(SpirvCompute& b, uint32_t source, uint32_t active,
+                                           uint32_t control, bool bound_control) {
     Block block;
     Builder ir(block);
     const Value word = ir.input(Type::U32), exec = active ? ir.input(Type::Bool) : Value{};
     const uint32_t lane_slot = block.input_count();
-    const Value result =
-        dpp_fragment_quad_source(ir, word, exec, control, [&] { return ir.input(Type::U32); });
-    return emit_spirv_resolving_inputs(b, block, [&](uint32_t slot) {
+    const DppSource result = dpp_fragment_quad_source(ir, word, exec, control, bound_control,
+                                                      [&] { return ir.input(Type::U32); });
+    const auto ids = emit_spirv_resolving_inputs(b, block, [&](uint32_t slot) {
         return slot == lane_slot ? fragment_quad_lane(b) : slot == 0 ? source : active;
-    })[result.index];
+    });
+    return {ids[result.word.index], result.has_source.valid() ? ids[result.has_source.index] : 0u};
 }
 }   // namespace prosper::gpu::ir
-namespace prosper::gpu {
-uint32_t SpirvCompute::subgroup_quad_permute(uint32_t value, uint32_t ctrl, uint32_t active) {
-    return ir::emit_dpp_quad_source(*this, value, active, ctrl);
-}
-}   // namespace prosper::gpu
