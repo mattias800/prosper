@@ -1,6 +1,6 @@
 ---
 kind: adr
-status: proposed
+status: accepted
 date: 2026-12-22
 ---
 
@@ -22,13 +22,19 @@ the same on every path. It never enters the region.
 first tutorial room, #5577 branch: five fragment programs were still refused. One has no reads in any
 region. For three, the only thing left is reads in a skipped region: one buffer read in two programs,
 and 21 and 4 buffer reads and explicit-LOD samples in the third. The fifth is a dispatcher
-(`OpSwitch` in a loop) and is not covered here. This is one title.
+(`OpSwitch` in a loop) and is not covered here. This is one title. The run used the #5577 branch before
+it merged as `4c475c201`. A second run with the #5580 certificate (PR #5586 at `323dafc81`, 229 s) admitted
+the program without reads and still refused the other four.
 
 ## Decision
 
 1. **A one-arm skip certified by the per-pixel rule may contain reads**: loads from read-only buffers
    and images, and samples with an explicit LOD. A pixel whose own `P` is false does not run them, so
    no read runs that the console would have skipped.
+   This includes the guest's scalar loads. The console runs those for the whole wave, so a skipping
+   pixel now misses one that its wave performed. That is allowed only because the same proof covers
+   it: a loaded value that is still live at the merge differs between the two paths and refuses the
+   vote, so a skipping pixel can only miss a value it never uses.
 2. **Still refused in any region**: writes, atomics, exits, loops, derivatives, implicit-LOD samples
    and quad operations. The region becomes per-pixel control flow, where derivatives are undefined.
 3. **Still refused in either side of a two-sided choice that is not itself inside such a skip**. Pixels
@@ -58,4 +64,7 @@ This amends ADR 0037 decision 4 for the per-pixel certificate only. It changes n
 
 ## Approval
 
-Requires the project owner's acceptance. It unblocks admitting reads under decisions 1 and 4.
+**Accepted by the project owner on 2026-12-22**, in answer to whether the rule change in PR #5583 was
+approved: "yes, of course". The note on scalar loads in decision 1 and the second run in the context
+were added when the acceptance was recorded; neither changes what is allowed.
+It unblocks admitting reads under decisions 1 and 4.
