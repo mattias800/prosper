@@ -77,7 +77,7 @@
 #include "gpu/recompiler/ir/cfg/dispatch_blocks.hpp"
 #include "gpu/recompiler/ir/cfg/service_census.hpp"
 #include "gpu/recompiler/diagnostics_enabled.hpp"
-#include "gpu/recompiler/structured/range_emitter.hpp"
+#include "gpu/recompiler/structured/routes.hpp"
 
 namespace prosper::gpu {
 
@@ -206,239 +206,498 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
     const auto placement = ir::cfg::place_state(ins, loop_policy);   // step 6: the join phi sets
     const CountedLoop L =
         ir::cfg::counted_loop_record(ins, detect_counted_loop(ins), loop_policy).loop;
-    // The counted-loop route claims the whole program, but `detect_counted_loop` misses a
-    // bottom-tested EXEC loop (`s_andn2_b64 exec, exec, vcc; s_cbranch_execnz header`) in the
-    // prelude. Probe the prelude first: one this route cannot structure falls back to the general
-    // route below (divergent loops, forward ifs, then the CFG dispatcher), which knows that shape.
-    bool counted_route = L.found;
-    bool guarded_narrow_entry = false;
-    std::vector<ForwardIf> preloop_ifs;
-    Rdna2Inst preloop_end;
-    if (counted_route) {
-        // Proven wave-empty EXEC guards around or inside the loop (rdna2_counted_loop_guard.cpp).
-        guarded_narrow_entry = mark_counted_loop_exec_guards(ins, L, walk.safe);
-        // 1. Pre-loop body. A compiler may place one ordinary uniform if/else before the canonical
-        // counted loop (Evergate selects one of two constant blocks this way; Astro's NGG culling
-        // prelude also has a one-arm conditional). Structure that choice with the same two-arm PHIs
-        // as the general forward-if path, then enter the existing counted-loop lowering. Anything
-        // nested/more complex stays unsupported and rejects visibly.
-        std::vector<Rdna2Inst> preloop;
-        for (const auto& in : ins) {
-            if (in.pc >= L.header_pc) break;
-            // A forward execz spanning the counted loop is a redundant wave-empty guard when the
-            // prelude reaches it with full EXEC. Leave it in the emitted stream (emit_alu proves
-            // full EXEC and otherwise rejects), but do not ask the pre-loop uniform-if detector to
-            // model a region whose body deliberately extends beyond its artificial end marker.
-            if (counted_route_exec_guard(in, L)) continue;
-            preloop.push_back(in);
+    const auto emit_postlude = [&](uint32_t exit_pc, const std::unordered_set<uint32_t>& proven) {
+        return copy_scope.emit_counted_postlude(exit_pc, proven, rt, allow_exec_update, allow_smem,
+                                                exp_fn);
+    };
+    if (const auto counted = structured::emit_counted_loop_route(walk, L, placement, emit_postlude);
+        counted != structured::RouteResult::NotTaken)
+        return counted == structured::RouteResult::Emitted;
+    // EXEC/VCC/SCC-exit loops (#273/#615/#1554) and structured scalar IFs: SPIR-V loops with
+    // header phis. Fragment conditions are wave64 votes; vertex and guarded compute per lane.
+    std::vector<DivLoop> Ls = detect_divergent_loops(ins, safe, b.is_fragment, b.diagnostic);
+    if (b.is_compute) {
+        // Compute VCC-exit loops (#590, extending #615): the fragment-stage uniformity proof is
+        // data-provenance-based, not stage-based — vcc_exit_is_wave_uniform accepts a compare only
+        // when every input is scalar/inline/literal or a VGPR whose nearest definition is an
+        // unmodified uniform VOP1 move from a scalar. With that proven, every lane's compare bool
+        // is identical, so the wave-empty vccz exit lowers to THIS invocation's !cond exactly as
+        // in the fragment shell (tid-derived/varying inputs fail the proof and keep rejecting).
+        // One compute-specific guard (see the per-condition detail below for why both Vcc- and
+        // Exec-condition loops are safe here — the Exec case is GTA V's exec_cs_2042d47600 grid-stride
+        // decode loop, #1183):
+        //   * the body must be barrier/LDS/cross-lane-free — the proof is per-WAVE, and a barrier
+        //     inside a loop whose trip count could differ across the workgroup's waves would be
+        //     workgroup-divergent control flow (UB). DOLL's blocked light/fill kernels are
+        //     straight-line bodies, so nothing observed is lost. CONFIDENCE: MED-HIGH (shared
+        //     emit machinery; spirv-val + coverage tests + Messenger guard gate it).
+        // SCC-condition loops use exact architectural scalar control and may retain ordinary
+        // LDS effects; their synchronized/cross-lane operations remain rejected below.
+        // Condition::Vcc loops are accepted under the detector's uniformity proof (#615/#590).
+        // Condition::Exec loops (#590 — DOLL's nested post-process kernel is the observed compute
+        // case) lower with the per-invocation model: this invocation
+        // iterates while ITS EXEC bit holds after the header's v_cmpx recompute. Both flavors
+        // require the barrier/LDS/cross-lane-free body below — the per-invocation trip count can
+        // differ across a workgroup, so a barrier inside the loop would be workgroup-divergent
+        // control flow (UB); barriers AFTER the loop are fine (the loop merge reconverges).
+        bool compute_ok = !Ls.empty();
+        const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
+        auto has_stable_post_barrier_lds_reads = [&](const DivLoop& loop) {
+            // The structured emitter performs the Workgroup load before predicating the VGPR
+            // result. Limit this exception to a top-tested EXEC loop, where the body entry
+            // proves this invocation active, and keep that proof live through every DS read.
+            if (!phased.found || loop.condition != DivLoop::Condition::Exec || loop.bottom_tested)
+                return false;
+            size_t phase_begin = ins.size();
+            size_t phase_end = phased.end_index;
+            for (size_t barrier : phased.barriers) {
+                if (ins[barrier].pc < loop.header_pc) {
+                    phase_begin = barrier + 1;
+                    continue;
+                }
+                phase_end = barrier;
+                break;
+            }
+            if (phase_begin == ins.size() ||
+                (phase_end < ins.size() && loop.exit_pc > ins[phase_end].pc))
+                return false;
+            // This narrow exception is read-only for the COMPLETE phase. A preceding proved
+            // top-level barrier publishes earlier LDS initialization; with no later LDS write,
+            // atomic, GDS access, or other DS opcode, each per-lane loop may repeat its own
+            // ordinary DS_READ_B32 without introducing visibility or synchronization edges.
+            for (size_t i = phase_begin; i < phase_end; ++i)
+                if (ins[i].fmt == Rdna2Format::DS && (ins[i].opcode != 0x36 || ins[i].ds_gds))
+                    return false;
+            for (const auto& read : ins) {
+                if (read.pc < loop.header_pc || read.pc >= loop.backedge_pc ||
+                    read.fmt != Rdna2Format::DS)
+                    continue;
+                // The condition region runs before the top-of-loop EXEC test. A load there has
+                // no active-lane proof yet, so the emitter's unconditional Workgroup access is
+                // not safe even though the rest of the phase is read-only.
+                if (read.pc <= loop.exit_branch_pc) return false;
+                for (const auto& prior : ins) {
+                    if (prior.pc <= loop.exit_branch_pc || prior.pc >= read.pc) continue;
+                    if (rdna2_instruction_may_change_exec(prior)) return false;
+                }
+            }
+            return true;
+        };
+        for (const auto& L : Ls) {
+            if (!compute_ok) break;
+            if (phased.found && L.condition == DivLoop::Condition::Exec)
+                compute_ok = loop_widening_exec_pc(ins, L) < 0;
+            if (!compute_ok) break;
+            const bool stable_post_barrier_reads = has_stable_post_barrier_lds_reads(L);
+            for (const auto& in : ins) {
+                if (in.is_end || in.pc >= L.exit_pc) break;
+                if (in.pc < L.header_pc) continue;
+                const bool ds_wave_collective =
+                    in.fmt == Rdna2Format::DS &&
+                    (in.opcode == 0x35 || in.opcode == 0x3d || in.opcode == 0x3e ||
+                     in.opcode == kDsOpcodeBpermuteB32);
+                // SCC is architectural scalar control, so an SCC loop executes ordinary LDS
+                // effects uniformly within each guest wave just like the existing CountedLoop
+                // path. EXEC/VCC loops retain their per-invocation approximation: only ordinary
+                // read-only LDS in the proved stable post-barrier phase above is safe. Cross-lane
+                // DS collectives, writes/atomics, MBCNT, and a guest barrier remain unavailable.
+                const bool stable_lds_read = stable_post_barrier_reads &&
+                                             in.fmt == Rdna2Format::DS && in.opcode == 0x36 &&
+                                             !in.ds_gds;
+                if ((in.fmt == Rdna2Format::DS &&
+                     ((L.condition != DivLoop::Condition::Scc && !stable_lds_read) ||
+                      ds_wave_collective)) ||
+                    (in.fmt == Rdna2Format::SOPP && in.opcode == 0x0a) ||
+                    (in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x365 || in.opcode == 0x366))) {
+                    compute_ok = false;
+                    break;
+                }
+            }
+            // Observation only: the later loop-contract check rejects unsafe scalar live-out.
+            // This optional trace inventories the scalar reads without granting any authority.
+            if (compute_ok && L.condition == DivLoop::Condition::Exec && diagnostics_enabled()) {
+                std::set<int> lv, lsr;
+                loop_written_regs(ins, L.header_pc, L.backedge_pc, lv, lsr);
+                for (const auto& in : ins) {
+                    if (in.is_end) break;
+                    if (in.pc < L.exit_pc) continue;
+                    for (uint32_t oi = 0; oi < in.n_src; ++oi)
+                        if (in.src[oi].kind == OperandKind::SGPR &&
+                            lsr.count((int)in.src[oi].value))
+                            fprintf(
+                                stderr,
+                                "[compute-exec-loop] post-loop read of loop-advanced s%u at pc=%u "
+                                "(per-invocation value; wave max-trip on hardware)\n",
+                                (unsigned)in.src[oi].value, in.pc);
+                }
+            }
         }
-        preloop_end.pc = L.header_pc;
-        preloop_end.is_end = true;
-        preloop.push_back(preloop_end);
-        bool preloop_rejected = false;
-        preloop_ifs = detect_forward_ifs(preloop, /*allow_vcc*/ !b.is_compute, code, dwords,
-                                         &walk.safe, nullptr, &preloop_rejected,
-                                         /*compute_wave_branches*/ b.is_compute, b.diagnostic);
-        // detect_forward_ifs clamps a branch to an immediate s_endpgm at its artificial end marker
-        // and records it as early_out. In this truncated prelude that can be a real branch over the
-        // entire counted loop, so it cannot be structured as an ordinary one-arm conditional.
-        const bool preloop_if_unsupported = std::any_of(
-            preloop_ifs.begin(), preloop_ifs.end(), [&](const ForwardIf& branch) {
-                return branch.early_out ||
-                    (branch.has_else ? branch.merge_pc : branch.target_pc) > L.header_pc;
-            });
-        if (preloop_if_unsupported) {
-            log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                     "counted-loop prelude cfg rejected=%u ifs=%zu header=%u",
-                                     preloop_rejected, preloop_ifs.size(), L.header_pc);
-            return false;
-        }
-        if (preloop_rejected) {
-            // The prelude holds control flow the forward-if scan refuses without loop information
-            // (Kena's 0x5006fb0000 carries a bottom-tested EXEC loop before its counted loop). Nothing
-            // has been emitted yet, so decline this route instead of refusing the program. Undo the
-            // guard marks above: they were proven for THIS route's loop structure, and the general
-            // route must start from the caller's linearization set, as it does for any program
-            // without a counted loop.
-            log_recompile_diagnostic(
-                b.diagnostic, "compute-struct-reject", "route-decline",
-                "counted-loop prelude cfg rejected header=%u: trying the general route",
-                L.header_pc);
-            walk.safe = safe;
-            guarded_narrow_entry = false;
-            preloop_ifs.clear();
-            counted_route = false;
+        if (!compute_ok)
+            Ls.clear();   // unchanged behavior: the branch reaches emit_alu -> loud reject
+    }
+    bool cf_rejected = false;
+    const std::vector<ForwardIf> Fs =
+        detect_forward_ifs(ins, /*allow_vcc*/ !b.is_compute, code, dwords, &safe,
+                           Ls.empty() ? nullptr : &Ls, &cf_rejected,
+                           /*compute_wave_branches*/ b.is_compute, b.diagnostic);
+
+    // UE4's volume-lighting kernels combine nested EXEC loops with a backward VCC vote loop.
+    // That shape is intentionally outside the narrow pattern structurizer above. Use the
+    // dispatcher fallback only when there is unmistakably complex compute control flow and the
+    // body is free of operations whose workgroup-uniform placement the dispatcher cannot prove.
+    // Raw DS operations are wave-local memory effects and are valid in a case. Guest barriers
+    // remain unsupported; MBCNT is hoisted into the dispatcher's uniform synchronized phase.
+    // Existing straight-line, single-if, and recognized single-loop shaders keep their old path.
+    size_t cfg_branches = 0;
+    const bool graphics_cfg = b.is_fragment || b.is_vertex;
+    bool cfg_has_backedge = false, cfg_dispatch_safe = b.is_compute || graphics_cfg;
+    for (const auto& in : ins) {
+        if (in.is_end) break;
+        if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x0a) cfg_dispatch_safe = false;
+        if (in.fmt == Rdna2Format::SOPP && in.opcode >= 0x02 && in.opcode <= 0x09 &&
+            in.opcode != 0x03) {
+            ++cfg_branches;
+            if (branch_target(in) <= in.pc) cfg_has_backedge = true;
         }
     }
-    if (counted_route) {
-        if (preloop_ifs.empty()) {
-            if (!walk.emit(0, L.header_pc)) return false;
-        } else if (preloop_ifs.size() > 1) {
-            // The general structurizer already owns nested and disjoint ForwardIf trees, including
-            // exact guest-wave EXEC/VCC tests in compute. Reuse it for a multi-choice prefix instead
-            // of duplicating another recursive IF emitter inside the counted-loop path. Keep every
-            // real prefix instruction here (including a proven-safe guard spanning the whole loop):
-            // the truncated scan above intentionally omitted that guard only so it was not mistaken
-            // for an early-out at the artificial end marker. effective_safe still makes emit_alu
-            // linearize a proven spanning guard, and inherited dead masks retain whole-shader liveness.
-            std::vector<Rdna2Inst> preloop_body;
-            for (const auto& in : ins) {
-                if (in.pc >= L.header_pc) break;
-                preloop_body.push_back(in);
-            }
-            preloop_body.push_back(preloop_end);
-            if (!emit_body(b, rs, preloop_body, walk.safe, rt, allow_exec_update, allow_smem,
-                           exp_fn, code, dwords, &dead_masks,
-                           /*allow_cfg_dispatcher*/ false))
-                return false;
-            while (walk.idx < ins.size() && ins[walk.idx].pc < L.header_pc) ++walk.idx;
-            if (walk.idx >= ins.size() || ins[walk.idx].pc != L.header_pc) return false;
-        } else {
-            const ForwardIf F = preloop_ifs[0];
-            if (!walk.emit(0, F.branch_pc)) return false;
-            if (walk.idx >= ins.size() || ins[walk.idx].pc != F.branch_pc) return false;
-            ++walk.idx;   // consume the conditional branch
-            // The structured PHIs below use zero for an SGPR absent on one predecessor. From this
-            // point onward map presence alone is no longer a scalar-lifetime MUST fact.
-            rs.scalar_presence_has_no_placeholders = false;
-            // An scc-conditioned forward-if with a POISONED SCC (rs.scc == 0: a 64-bit mask op was
-            // the last architectural SCC writer, unrepresentable per-lane) must reject — this is
-            // exactly the non-adjacent stale-SCC consumer from the ISA audit (#879).
-            if (!F.on_exec && !F.on_vcc && !scalar_condition_defined(b, rs, F.branch_pc))
-                return false;
-            if (F.on_vcc && !rs.vcc) return false;
-            uint32_t condition = F.on_exec ? rs.exec : (F.on_vcc ? rs.vcc : rs.scc);
-            if (b.is_fragment && (F.on_exec || F.on_vcc) &&
-                !(F.on_vcc && rs.vcc == rs.vcc_wave_uniform &&
-                  vcc_exit_is_wave_uniform(ins, F.branch_pc)))
-                condition = b.fragment_wave_any(condition);
-            condition = F.on_scc0 ? condition : b.logical_not(condition);
-            const RegState before = rs;
-            std::set<int> written_v, written_s;
-            const uint32_t then_end = F.has_else ? F.sb_pc : F.target_pc;
-            const uint32_t merge_pc = F.has_else ? F.merge_pc : F.target_pc;
-            if_join_regs(ins, F, merge_pc, placement, written_v, written_s);
-            const uint32_t then_label = b.id(), else_label = b.id(), merge_label = b.id();
-            b.emit_selmerge(merge_label);
-            b.emit_condbranch(condition, then_label, else_label);
-
-            b.emit_label(then_label);
-            if (!walk.emit(F.branch_pc + 1, then_end)) return false;
-            if (F.has_else) {
-                if (walk.idx >= ins.size() || ins[walk.idx].pc != F.sb_pc) return false;
-                ++walk.idx;   // consume the then arm's jump to the merge
-            }
-            const uint32_t then_block = b.cur_block;
-            const LaneSlotEdge then_slots = LaneSlotEdge::of(rs, then_block);
-            std::unordered_map<int, uint32_t> then_v, then_s;
-            for (int reg : written_v) then_v[reg] = walk.vget(reg);
-            for (int reg : written_s) then_s[reg] = walk.sget(reg);
-            // #3133: which of those scalars is the THEN edge holding as an entry-M0 token? `sget`
-            // rendered each of them as uconst(0) above; the meet below decides whether that value
-            // may be phi'd at all.
-            std::set<int> then_entry_m0;
-            for (int reg : written_s)
-                if (entry_m0_live(rs, reg)) then_entry_m0.insert(reg);
-            const MergeEdgeMarks then_marks = merge_edge_marks(rs, written_s);   // #4706
-            const uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
-            const bool then_narrowed = rs.exec_narrowed;
-            const auto then_bool = rs.sreg_bool;
-            const auto then_bool_b32 = rs.sreg_bool_b32;
-            const auto then_written = rs.sreg_written;
-            const auto then_ud_alias = rs.sreg_ud_alias;   // the then edge's copy-alias claims
-            b.emit_branch(merge_label);
-
-            rs = before;
-            b.emit_label(else_label);
-            if (F.has_else && !walk.emit(F.target_pc, merge_pc)) return false;
-            const uint32_t else_block = b.cur_block;
-            b.emit_branch(merge_label);
-            b.emit_label(merge_label);
-            for (int reg : written_v) {
-                const uint32_t else_value = walk.vget(reg);
-                if (then_v[reg] != else_value)
-                    rs.vreg[reg] = b.emit_phi_2way(
-                        b.t_u32, then_v[reg], then_block, else_value, else_block);
-            }
-            for (int reg : written_s) {
-                const uint32_t else_value = walk.sget(reg);
-                join_merge_edge(rs, reg, then_marks);
-                // `rs` is the else edge here; skip the phi entirely when the token decides (#3133).
-                if (!join_entry_m0(rs, reg, then_entry_m0.count(reg) != 0)) continue;
-                if (then_s[reg] != else_value)
-                    rs.sreg[reg] = b.emit_phi_2way(
-                        b.t_u32, then_s[reg], then_block, else_value, else_block);
-            }
-            join_merge_scc_and_slots(rs, then_marks);   // #4706, before SCC becomes the phi
-            if (then_scc != rs.scc)
-                // A poisoned (0) input degrades to bfalse across the merge — no invalid SPIR-V and
-                // no stricter rejection than the pre-poison behavior; straight-line consumers of a
-                // poisoned SCC are still rejected at their own sites.
-                rs.scc = b.emit_phi_2way(b.t_bool, then_scc ? then_scc : b.bfalse(), then_block,
-                                         rs.scc ? rs.scc : b.bfalse(), else_block);
-            if (then_vcc != rs.vcc)
-                rs.vcc = !then_vcc || !rs.vcc ? 0u : b.emit_phi_2way(
-                    b.t_bool, then_vcc, then_block, rs.vcc, else_block);
-            if (then_exec != rs.exec)
-                rs.exec = b.emit_phi_2way(b.t_bool, then_exec, then_block, rs.exec, else_block);
-            join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, else_block), F.branch_pc);
-            rs.exec_narrowed = then_narrowed || rs.exec_narrowed;
-            rs.sreg_written.insert(then_written.begin(), then_written.end());
-            for (int reg : then_written) rs.sreg_input.erase(reg);
-            merge_ud_alias(rs, then_ud_alias);   // `rs` holds the else edge here (#1773)
-            if (then_bool != rs.sreg_bool || then_bool_b32 != rs.sreg_bool_b32) {
-                log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                         "counted-loop prelude changes mask domain");
-                return false; // no mask-domain PHIs in this narrow composition
-            }
-            if (!walk.emit(merge_pc, L.header_pc)) return false;
+    // A lone exit + back-edge is the ordinary single-loop shape. Keep rejecting it when its
+    // wave-uniformity proof fails; the dispatcher is reserved for genuinely nested/multi-branch CFGs.
+    // The fallback is equally valid for an acyclic branch tree: Astro Bot's screen-space kernels
+    // contain several nested forward EXEC/SCC early-outs but no back-edge. Requiring a back-edge
+    // left those valid CFGs in the straight-line path, where their first branch rejected.
+    const bool complex_compute_cfg = b.is_compute && cfg_dispatch_safe && cfg_branches > 2;
+    const bool complex_graphics_cfg = graphics_cfg && cfg_dispatch_safe && cfg_branches > 2;
+    const bool exact_compute_wave_cfg =
+        b.is_compute && std::any_of(Fs.begin(), Fs.end(), [](const ForwardIf& branch) {
+            return branch.on_exec || branch.on_vcc;
+        });
+    // A structured shader may contain top-level guest-wave branches and workgroup-uniform barriers
+    // between those regions (DOLL's title grading kernel and UE4's barrier-separated reductions).
+    // The generic CFG dispatcher cannot contain guest barriers, but routing the entire shader there
+    // is unnecessary: reduce each top-level branch with exact 32/64-lane scratch votes and retain the
+    // structured emitter. Loops are not required; a sequence of forward top-level reductions has the
+    // same safety argument. Neither a vote nor a guest barrier may be nested in a varying region.
+    auto top_level_pc = [&](uint32_t pc) {
+        for (const auto& parent : Fs) {
+            // A proved workgroup-uniform region is entered or skipped by EVERY invocation of the
+            // workgroup together (#1554), so it does not make a nested barrier or scratch vote
+            // divergent. Only genuinely per-wave regions hide their contents from this test.
+            if (parent.uniform_workgroup) continue;
+            const uint32_t parent_end = parent.has_else ? parent.merge_pc : parent.target_pc;
+            if (parent.branch_pc < pc && pc < parent_end) return false;
         }
-        // Ordinary counted loops require full EXEC at entry. An NGG vertex is already represented by
-        // one independent Vulkan invocation, however, so its EXEC bit is an ordinary per-invocation
-        // Boolean. Carry that bit through the loop just like SCC/VCC instead of rejecting Astro Bot's
-        // fixed-trip culling loop merely because some guest lanes were masked before its header.
-        const bool carry_vertex_exec = b.ngg_one_lane && rs.exec_narrowed;
-        if (rs.exec_narrowed && !guarded_narrow_entry && !carry_vertex_exec) {
-            log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                     "counted-loop enters with narrowed EXEC");
+        for (const auto& loop : Ls)
+            if (pc >= loop.header_pc && pc <= loop.backedge_pc) return false;
+        return true;
+    };
+    const bool barriers_are_top_level =
+        std::all_of(ins.begin(), ins.end(), [&](const Rdna2Inst& in) {
+            return in.fmt != Rdna2Format::SOPP || in.opcode != 0x0a || top_level_pc(in.pc);
+        });
+    const bool structured_has_cross_lane_mbcnt =
+        std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
+            return in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x365 || in.opcode == 0x366) &&
+                   !(in.src[0].kind == OperandKind::InlineInt && in.src[0].value == -1);
+        });
+    const bool structured_wave_forward_ifs_ok =
+        std::all_of(Fs.begin(), Fs.end(), [&](const ForwardIf& branch) {
+            // An exact native guest-size subgroup performs the vote without synthesized
+            // workgroup barriers, so nested wave branches are safe. Portable scratch votes
+            // must remain top-level so every workgroup invocation reaches their barriers.
+            return (!branch.on_exec && !branch.on_vcc) || b.native_subgroup_size ||
+                   top_level_pc(branch.branch_pc);
+        });
+    const bool structured_compute_wave_cfg =
+        exact_compute_wave_cfg && !cf_rejected && barriers_are_top_level &&
+        !structured_has_cross_lane_mbcnt && structured_wave_forward_ifs_ok;
+    // PROSPER_DBG: name WHICH conjunct denied structured wave emission, and what that
+    // actually costs THIS stream.
+    //
+    // When `exact_compute_wave_cfg` holds and this conjunction does not, the stream loses
+    // structured wave emission. What happens instead is NOT one outcome, and an earlier revision
+    // of this reporter asserted the loop-emulating one unconditionally. That was wrong in a way
+    // worth recording, because the wrong case is not a corner:
+    //
+    //   `barriers_are_top_level == false` requires a barrier inside a ForwardIf/DivLoop region.
+    //   Any barrier before `is_end` also clears `cfg_dispatch_safe`, so the gate below always
+    //   takes its `!cfg_dispatch_safe` arm -- and `analyze_barrier_phased_compute` marks a
+    //   branch that crosses a barrier invalid, so the phased retry does not fire either and the
+    //   shader is REJECTED OUTRIGHT. A line claiming "emulates loops" would then describe loop
+    //   emulation for a program that emitted no SPIR-V at all.
+    //
+    // The census that accompanied that revision could not have caught it: the conjuncts it
+    // measured were the two that leave `cfg_dispatch_safe` alone, so every sampled line landed
+    // in the one arm where the sentence happened to be true. A control drawn from the arm that
+    // works cannot test the arm that does not.
+    //
+    // So the outcome is computed rather than assumed, and it is in the KEY as well as the
+    // message. `emit_body` reaches this point for one program address from the whole stream, the
+    // counted-loop prelude (dispatcher deliberately withheld), the post-loop suffix and per-phase
+    // sub-streams; keying on (program, conjunct) alone lets whichever ran first suppress the
+    // rest, so the line with the wrong consequence would win. That is the same shared-key
+    // suppression fixed on `divloop_reject` (#2684) and not inherited here until review.
+    //
+    // The neighbouring `[compute-cfg]` line prints `structured_wave=` as a single bool, which
+    // cannot name a conjunct at all.
+    if (b.is_compute && exact_compute_wave_cfg && !structured_compute_wave_cfg &&
+        recompile_diagnostic_verbose(b.diagnostic.program_address) &&
+        b.diagnostic.program_address != 0) {
+        const char* outcome =
+            !allow_cfg_dispatcher
+                ? "dispatcher withheld for this sub-stream; emission continues here"
+                : (!cfg_dispatch_safe
+                       ? "dispatcher unsafe (guest barrier): phased retry, else the whole "
+                         "program is rejected and emits nothing"
+                       : "stream goes to the CFG dispatcher, which emulates loops");
+        const std::pair<const char*, bool> conjuncts[] = {
+            {"cf-rejected", !cf_rejected},
+            {"barrier-not-top-level", barriers_are_top_level},
+            {"cross-lane-mbcnt", !structured_has_cross_lane_mbcnt},
+            {"nested-wave-forward-if", structured_wave_forward_ifs_ok},
+        };
+        static std::mutex swr_mu;
+        static std::set<std::tuple<uint64_t, std::string, std::string>> swr_seen;
+        std::lock_guard<std::mutex> lk(swr_mu);
+        // Clearing, not refusing: past the cap the reporter degrades into REPEATING lines rather
+        // than dropping them. For a diagnostic, losing tidiness beats losing findings.
+        if (swr_seen.size() >= 4096u) swr_seen.clear();
+        for (const auto& c : conjuncts) {
+            // EVERY false conjunct is named, not just the first. They are independent, so
+            // fixing the first one reported can leave the decision unchanged -- a report that
+            // stopped at one would send a reader to widen a guard that changes nothing.
+            if (c.second) continue;
+            if (!swr_seen.emplace(b.diagnostic.program_address, c.first, outcome).second) continue;
+            std::fprintf(stderr, "[structured-wave-reject] program=0x%llx %s (%s)\n",
+                         (unsigned long long)b.diagnostic.program_address, c.first, outcome);
+        }
+    }
+    if (b.is_compute && cfg_branches && recompile_diagnostic_verbose(b.diagnostic.program_address))
+        std::fprintf(stderr,
+                     "[compute-cfg] branches=%zu backedge=%d dispatch_safe=%d complex=%d "
+                     "structured_ifs=%zu loops=%zu cf_rejected=%d exact_wave=%d "
+                     "structured_wave=%d local=%u wave=%u\n",
+                     cfg_branches, cfg_has_backedge, cfg_dispatch_safe, complex_compute_cfg,
+                     Fs.size(), Ls.size(), cf_rejected, exact_compute_wave_cfg,
+                     structured_compute_wave_cfg, b.local_count, b.wave_size);
+    if (graphics_cfg && cfg_branches && recompile_diagnostic_verbose(b.diagnostic.program_address))
+        std::fprintf(stderr,
+                     "[graphics-cfg] stage=%s branches=%zu backedge=%d complex=%d "
+                     "structured_ifs=%zu loops=%zu cf_rejected=%d\n",
+                     b.is_fragment ? "fragment" : "vertex", cfg_branches, cfg_has_backedge,
+                     complex_graphics_cfg, Fs.size(), Ls.size(), cf_rejected);
+    if (allow_cfg_dispatcher && exact_compute_wave_cfg && !structured_compute_wave_cfg) {
+        // Native Vulkan subgroup widths may be 8/16/32 while the guest wave is 32/64. A native
+        // subgroupAny would let different pieces of one guest wave take different scalar edges.
+        // The dispatcher performs the reduction through Workgroup scratch and synchronized common
+        // phases. Top-level wave branches use the compact structured reduction above even without
+        // a guest barrier; nested wave branches still need this dispatcher. If a guest barrier
+        // makes that transformation unsafe, reject rather than silently changing the branch domain.
+        if (!cfg_dispatch_safe) {
+            const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
+            if (phased.found && !phased.guarded)
+                return structured::retry_in_barrier_phases(b, rs, request);
+            log_recompile_diagnostic(b.diagnostic, "compute-cfg-reject", "terminal",
+                                     "reason=exact-wave-dispatcher-unsafe guest-barrier=1");
             return false;
         }
-        // 2. Loop-carried registers -> a header OpPhi each. `cond_written` = regs written in the CONDITION
-        // region [header, exit_branch): those execute on the exiting iteration too, so their post-loop
-        // value is the condition-block value (which dominates the merge), NOT the phi (defect A). SCC/VCC
-        // always get a phi so any cross-iteration carry is valid SSA (defect C); they're recomputed each
-        // iteration in practice, so the phi is usually dead — harmless.
+        if (!structured::dispatch_body(b, rs, request)) return false;
+        return true;
+    }
+    // Attempting the dispatcher is only recoverable while it has emitted NOTHING.
+    // emit_cfg_state_machine writes the dispatcher loop's OpLoopMerge, its OpSelectionMerge and
+    // the OpSwitch into b.code *before* it emits the per-case block bodies, and it can still
+    // reject inside a case body (an unlowerable instruction, an unresolvable successor). Falling
+    // through to the structurizer after that leaves the half-written construct in the module: the
+    // switch and both merges survive, referencing case / default / continue / merge labels that
+    // are never emitted. That is structurally invalid SPIR-V, and nothing downstream catches it —
+    // `spirv-val` is a CI gate over representative modules, not over game shaders, so the module
+    // reaches the driver, `spirv_to_nir` returns NULL, and RADV dereferences that NULL (#2396).
+    // So the attempt is transactional: fall back only when the buffer is untouched, and reject
+    // loudly once anything has been written.
+    auto try_cfg_dispatcher = [&]() -> int {   // 1 = emitted, 0 = clean reject, -1 = partial
+        const size_t checkpoint = b.code.size();
+        if (structured::dispatch_body(b, rs, request)) return 1;
+        if (b.code.size() == checkpoint) return 0;
+        if (diagnostics_enabled())
+            std::fprintf(stderr,
+                         "[cfg-dispatcher-partial] rejected after emitting %zu words; failing the "
+                         "shader instead of shipping a half-written dispatcher\n",
+                         b.code.size() - checkpoint);
+        return -1;
+    };
+    const bool portable_compute_dpp_ror8 =
+        b.is_compute && !b.native_subgroup_size &&
+        std::any_of(ins.begin(), ins.end(),
+                    [](const Rdna2Inst& in) { return dpp_row_ror8_op(in) != DppRowRor8Op::None; });
+    if (allow_cfg_dispatcher && portable_compute_dpp_ror8) {
+        // The generic straight-line/structured emitter can use ROW_ROR only when the backend
+        // guarantees one exact native guest wave. Otherwise the complete program must enter the
+        // synchronized dispatcher so every invocation reaches both scratch barriers uniformly.
+        if (!cfg_dispatch_safe) {
+            log_recompile_diagnostic(
+                b.diagnostic, "compute-cfg-reject", "terminal",
+                "reason=portable-dpp-row-ror8-dispatcher-unsafe guest-barrier=1");
+            return false;
+        }
+        const int emitted = try_cfg_dispatcher();
+        if (emitted > 0) return true;
+        return false;
+    }
+    const bool portable_compute_cfg_readlane = b.is_compute && !b.native_subgroup_size &&
+                                               (!Fs.empty() || !Ls.empty()) &&
+                                               has_ordinary_cfg_readlane(ins);
+    if (allow_cfg_dispatcher && portable_compute_cfg_readlane) {
+        if (!cfg_dispatch_safe) {
+            if (!initial_dispatch_active && !force_barrier_phases &&
+                can_retry_readlane_barrier_phases(ins, rs))
+                return structured::retry_in_barrier_phases(b, rs, request);
+            log_recompile_diagnostic(b.diagnostic, "compute-cfg-reject", "terminal",
+                                     "reason=portable-readlane-dispatcher-unsafe guest-barrier=1");
+            return false;
+        }
+        const int emitted = try_cfg_dispatcher();
+        if (emitted > 0) return true;
+        return false;
+    }
+    if (allow_cfg_dispatcher && complex_compute_cfg && (cf_rejected || Ls.empty())) {
+        const int emitted = try_cfg_dispatcher();
+        if (emitted > 0) return true;
+        if (emitted < 0) return false;
+    }
+    // The same complex compute CFG, blocked from the dispatcher ONLY by guest barriers (#2952).
+    // `complex_compute_cfg` requires `cfg_dispatch_safe`, and any S_BARRIER clears that, because
+    // the whole-stream dispatcher cannot place an OpControlBarrier inside one switch case. The
+    // exact-wave arm above already answers that case with barrier phases: when no guest branch
+    // crosses a barrier, each barrier-free phase is its own complete region, compiled by the
+    // dispatcher, with the barrier emitted once between phases by the outer shell. That arm is
+    // entered only through a recognised ForwardIf, though, and a kernel whose FIRST branch is an
+    // EXEC-narrowing loop (`v_cmpx; s_cbranch_execz exit; ...; s_branch head`) makes
+    // detect_forward_ifs decline on `backward else` before any ForwardIf exists -- and when that
+    // loop's body writes LDS, detect_divergent_loops' per-invocation model refuses it too. So the
+    // program had no route at all and reached the straight-line emitter, which rejected the first
+    // branch (`mode=unresolved-operand` at the s_cbranch_execz).
+    //
+    // Observed: Metaphor: ReFantazio's program 0x2281c74100, which composites the 2844x1600 world
+    // image into the 4K UI target; three phases around two barriers, LDS-filling EXEC loops in
+    // the first two. The phased path is the existing, reviewed one (analyze_barrier_phased_compute
+    // proves the split; emit_body's phase shell emits the barriers). This only widens which shapes
+    // may enter it: complex (more than two branches), barrier-blocked, unguarded, and only once
+    // the structurizer has DECLINED the stream (cf_rejected). `Ls.empty()` alone was tried and is
+    // too wide: it also diverts barrier kernels the straight-line path already compiles, which
+    // changed the multi-wave barrier policy measured by test_rdna2_to_spirv. A guarded phase set
+    // is already taken at emit_body's entry. Transactional like try_cfg_dispatcher: a clean
+    // decline leaves the stream to the paths below.
+    // CONFIDENCE: HIGH that the phase split is sound (it is the proof the exact-wave arm relies
+    // on); MED on scope -- every shape this admits was previously rejected outright, so the
+    // change can only add compiled programs, never re-route one that already compiled.
+    if (allow_cfg_dispatcher && b.is_compute && !cfg_dispatch_safe && cfg_branches > 2 &&
+        cf_rejected && !force_barrier_phases && initial_dispatch_active == 0) {
+        const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
+        if (phased.found && !phased.guarded) {
+            const size_t checkpoint = b.code.size();
+            if (structured::retry_in_barrier_phases(b, rs, request)) return true;
+            if (b.code.size() != checkpoint) return false;
+        }
+    }
+    // In graphics, the SPIR-V invocation already represents one guest lane. Complex reducible
+    // control flow therefore needs no workgroup vote: the dispatcher selects the next block from
+    // this pixel/vertex's SCC, VCC, or EXEC bit. Keep ordinary structured shaders on their compact
+    // SSA path and use the Function-variable fallback only after the narrow structurizer rejects.
+    // Only one of these two blocks can run: complex_compute_cfg requires b.is_compute and
+    // complex_graphics_cfg requires graphics_cfg (b.is_fragment || b.is_vertex), and a module is
+    // one or the other. That exclusivity is what makes a clean reject (0) from the compute block
+    // safe to fall through — it reaches this block only in a stage that cannot enter it. If the
+    // stage predicates above ever stop being disjoint, this second attempt would run against
+    // builder state the first had already touched, and the checkpoint would no longer describe an
+    // untouched buffer.
+    if (allow_cfg_dispatcher && complex_graphics_cfg && cf_rejected) {
+        const int emitted = try_cfg_dispatcher();
+        if (emitted > 0) return true;
+        if (emitted < 0) return false;
+    }
+    if (cf_rejected)
+        Ls.clear();   // unmodeled CF somewhere: fall through to straight-line (loud reject)
+    if (Fs.empty() && Ls.empty()) {
+        walk.wave_ok =
+            true;   // straight-line: barriers are wave-uniform, so cross-lane mbcnt is safe here
+        if (!walk.emit(0, UINT32_MAX))
+            return false;   // loop-free: straight-line, unchanged behavior
+        return true;
+    }
+    // Structured IFs consume guarded tree preorder and one phi per write live after the merge.
+    // A cursor owns the branch position; recursive arm emission keeps RegState threaded
+    // in its existing order. CONFIDENCE: MED-HIGH, guarded by corpus/execution checks.
+    ir::cfg::StructuredIfCursor if_cursor(
+        ins, Fs, ir::cfg::structured_if_policy(b.is_compute, &safe, code, dwords), cf_rejected);
+    ir::cfg::StructuredLoopCursor loop_cursor(ins, Ls, loop_policy, cf_rejected);   // pc order
+    const DivLoop* active_direct_wave_loop = nullptr;
+    uint32_t* active_direct_wave_continue = nullptr;
+    // `cont` = the pc control flows to after `hi` — the enclosing construct's merge chain. An
+    // if/else whose merge ESCAPES the current region (the shared-outer-merge cascade) is legal
+    // only when it targets exactly this continuation (no skipped instructions); anything else
+    // rejects, fail-visible. Fragment EXEC/VCC branches vote over the enforced wave64; compute
+    // uses its exact guest-wave reduction paths. Either may enter/leave with EXEC narrowed, and
+    // EXEC is phi'd across the merge like any other value.
+    std::function<bool(uint32_t, uint32_t, uint32_t)> emit_structured;
+    if (b.is_fragment && b.wave_size == 64) {
+        std::set<int> considered;
+        for (const DivLoop& loop : Ls) {
+            for (const Rdna2Inst& in : ins) {
+                if (in.pc < loop.header_pc || in.pc >= loop.backedge_pc ||
+                    in.fmt != Rdna2Format::SOP2 || in.opcode < 0x0f || in.opcode > 0x1d ||
+                    !(in.opcode & 1) || in.dst.kind != OperandKind::SGPR || in.dst.value < 0 ||
+                    in.dst.value > 104 || (in.dst.value & 1) ||
+                    !considered.insert(in.dst.value).second)
+                    continue;
+                const auto proof = prove_fragment_loop_mask(ins, in.dst.value, loop.header_pc);
+                if (proof.admitted)
+                    walk.fragment_mask_seed_pc.emplace(
+                        in.dst.value, std::max(proof.definition_pc[0], proof.definition_pc[1]));
+                log_recompile_diagnostic(b.diagnostic, "fragment-loop-mask", "consequent",
+                                         "s%d header=%u admitted=%d reason=%s pc=%u wave=%u",
+                                         in.dst.value, loop.header_pc, proof.admitted, proof.reason,
+                                         proof.blocker_pc, b.wave_size);
+            }
+        }
+    }
+    // Emit one EXEC/VCC/SCC-exit loop (#273/#615/#1554) as structured SPIR-V. Same block shape as
+    // the counted-loop path (hdr -> chk -> body -> cont -> hdr, exit chk->merge) with three
+    // differences: (1) fragment votes the complete wave's EXEC/VCC after the header recompute
+    // (other guarded stages consume this lane's bool); (2) the body is
+    // emitted RECURSIVELY (nested forward-execz if regions live inside it); (3) per-lane MASKS
+    // (VCC/EXEC/saved sreg_bool pairs) are loop-carried too, so each gets a header phi. At the
+    // merge, a register written in the condition region keeps its exit-iteration (chk) value —
+    // it dominates the merge — while body-written state takes the header phi (its value when the
+    // exiting check ran); masks CREATED inside the loop are dropped at the merge (an SSA id from
+    // inside the body does not dominate it — a later read then rejects loudly instead of
+    // emitting invalid SPIR-V). Execution tests cover both wave-vote outcomes and direct breaks.
+    std::function<bool(const DivLoop&)> emit_divloop = [&](const DivLoop& L) -> bool {
+        // A loop-carried SGPR absent at the preheader receives a zero PHI input, so compact map
+        // presence inside or after the loop cannot stand in for a scalar-lifetime MUST proof.
+        rs.scalar_presence_has_no_placeholders = false;
+        const bool entry_exec_narrowed = rs.exec_narrowed;
+        const uint32_t loop_entry_exec = rs.exec;
+        LoopExecSubset exec_proof(b, ins, L, rs);
         std::set<int> cv, cs, condv, conds, scalar_may_writes;
         loop_join_regs(ins, L, placement, cv, cs, condv, conds);
+        walk.omit_promoted_scalar_phis(cs);
+        walk.omit_promoted_scalar_phis(conds);
         loop_scalar_may_writes(ins, L.header_pc, L.backedge_pc, scalar_may_writes);
-        // Both refusals below used to return in silence, so a Wave32 counted loop that recycles a
-        // live B32 mask register (VCC_LO after a compare) was refused with no reason at all.
         for (int reg : rs.sreg_bool_b32)
-            if (scalar_may_writes.contains(reg)) {
-                log_recompile_diagnostic(
-                    b.diagnostic, "recompile-reject", "terminal",
-                    "counted-loop body scalar-writes s%d while it holds a live "
-                    "B32 lane mask (header pc=%u)",
-                    reg, L.header_pc);
-                return false;
-            }
+            if (scalar_may_writes.contains(reg)) return false;
         if (b.allow_b32_masks &&
-            has_unpersisted_b32_mask_lifetime(ins, L.header_pc, L.backedge_pc, rs)) {
-            log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                     "counted-loop B32 mask lifetime is not persisted across the "
-                                     "loop (header pc=%u)",
-                                     L.header_pc);
+            has_unpersisted_b32_mask_lifetime(ins, L.header_pc, L.backedge_pc, rs))
             return false;
-        }
         const uint32_t preheader = b.cur_block;
-        // Whether each VCC half holds tracked scalar data before the loop; the header phis below
-        // replace the entries, so this is the last point the entry state is visible (#4680).
-        const bool vcc_half_tracked_at_entry[2] = {rs.sreg.contains(106), rs.sreg.contains(107)};
-        const uint32_t hdr = b.id(), check = b.id(), body = b.id(), cont = b.id(), merge = b.id();
-        // Loop-carried PHIs likewise seed a missing preheader SGPR with zero.
-        rs.scalar_presence_has_no_placeholders = false;
-        b.emit_branch(hdr); b.emit_label(hdr);
-        struct PhiRec { int reg; int dom; uint32_t phi; size_t patch; };   // dom: 0=vreg,1=sreg,2=scc,3=vcc,4=exec
+        const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
+        b.emit_branch(hdr);
+        b.emit_label(hdr);
+        struct PhiRec {
+            int reg;
+            int dom;
+            uint32_t phi;
+            size_t patch;
+        };   // dom: 0=vreg,1=sreg,2=scc,3=vcc,4=exec,5=mask
         std::vector<PhiRec> phis;
         // #3133: a loop-carried entry-M0 token has no value to seed a header phi with, and `sget`
         // would supply the `uconst(0)` the token exists to withhold. Unlike an if merge, "untracked
@@ -463,1099 +722,479 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
             rs.vreg[r] = ph;
             phis.push_back({r, 0, ph, p});
         }
-        LoopBlanketCheck blanket_check(rs, cs, L.header_pc);
+        LoopBlanketCheck blanket_check(rs, cs, L.header_pc, retry_gate(b, ins, L, exec_proof));
         for (int r : cs) {
             size_t p;
             uint32_t ph = b.emit_phi2(b.t_u32, walk.sget(r), preheader, p);
             rs.sreg[r] = ph;
             phis.push_back({r, 1, ph, p});
         }
-        LaneSlotLoopCarry lane_slots(rs,
-                                     placement);   // notes the preheader marks, before the header's
+        LaneSlotLoopCarry lane_slots(
+            rs, placement);   // V_WRITELANE spill slots, as in the counted loop
         mark_loop_carried(rs, cs, ins, L.header_pc, L.backedge_pc, blanket_check);
-        // A poisoned (0) SCC live-in degrades to bfalse — the loop shapes re-produce SCC via their
-        // in-loop s_cmp before any read, so the phi seed is dead in practice; 0 would be invalid SSA.
-        { size_t p; uint32_t ph = b.emit_phi2(b.t_bool, rs.scc ? rs.scc : b.bfalse(), preheader, p); rs.scc = ph; phis.push_back({0, 2, ph, p}); }
-        if (rs.vcc) { size_t p; uint32_t ph = b.emit_phi2(b.t_bool, rs.vcc, preheader, p); rs.vcc = ph; phis.push_back({0, 3, ph, p}); }
-        if (carry_vertex_exec) {
+        // A poisoned SCC live-in uses bfalse; loop headers reproduce SCC before any read.
+        {
             size_t p;
-            uint32_t ph = b.emit_phi2(b.t_bool, rs.exec, preheader, p);
-            rs.exec = ph;
-            phis.push_back({0, 4, ph, p});
+            uint32_t ph = b.emit_phi2(b.t_bool, rs.scc ? rs.scc : b.bfalse(), preheader, p);
+            rs.scc = ph;
+            phis.push_back({0, 2, ph, p});
         }
-        // V_WRITELANE spill slots are loop-carried state too (Kena 0x5007ad0000 keeps its loop
-        // counter in v20 lane 40; without these phis the exit test read the preheader value).
+        if (rs.vcc) {
+            size_t p;
+            uint32_t ph = b.emit_phi2(b.t_bool, rs.vcc, preheader, p);
+            rs.vcc = ph;
+            phis.push_back({0, 3, ph, p});
+        }
+        open_narrowing_loop_exec_phi(b, rs, preheader, phis, exec_proof);
+        std::vector<int> mask_keys;   // saved masks live at entry: loop-carried bools
+        for (auto& kv : rs.sreg_bool) mask_keys.push_back(kv.first);
+        std::sort(mask_keys.begin(), mask_keys.end());   // deterministic emission order
+        for (int k : mask_keys) {
+            size_t p;
+            uint32_t ph = b.emit_phi2(b.t_bool, rs.sreg_bool[k], preheader, p);
+            rs.sreg_bool[k] = ph;
+            phis.push_back({k, 5, ph, p});
+        }
         lane_slots.open(b, rs, ins, L.header_pc, L.backedge_pc, preheader);
-        // The header executes again after the back-edge. A direct/SRT descriptor overwritten
-        // anywhere in the loop is therefore not an invariant entry descriptor at header compile
-        // time. An exact descriptor load in the header may establish fresh provenance afterward.
         invalidate_loop_descriptor_provenance(rs, scalar_may_writes);
-        // Snapshot AFTER that invalidation: this is the alias state on the path that skips the body
-        // entirely (a top-tested loop may run zero times). Met against at the loop merge so an alias
-        // the BODY establishes cannot outlive it (#1773).
+        // See the sibling loop above: the zero-trip path carries these aliases, not the body's.
         const auto loop_entry_ud_alias = rs.sreg_ud_alias;
-        b.emit_loopmerge(merge, cont); b.emit_branch(check); b.emit_label(check);
-        // 3. Condition block: emit [header, exit_branch); the SCC exit becomes OpBranchConditional.
-        if (!walk.emit(L.header_pc, L.exit_branch_pc)) return false;
-        if (!scalar_condition_defined(b, rs, L.exit_branch_pc))
-            return false;   // condition region left SCC poisoned: the exit test is unknowable
-        // Snapshot condition-region register values (these dominate the merge — see defect A above).
-        std::unordered_map<int,uint32_t> condv_val, conds_val;
+        b.emit_loopmerge(merge, cont);
+        b.emit_branch(chk);
+        b.emit_label(chk);
+        // An EXEC-governed loop predicates vector writes. VCC/SCC-governed loops branch on their
+        // represented predicate but do not themselves change EXEC, matching the hardware body.
+        if (L.condition == DivLoop::Condition::Exec) rs.exec_narrowed = true;
+        // A top-tested condition region is branch-free. For a bottom-tested EXEC loop the
+        // same interval is the complete do-while body and may contain validated nested loops;
+        // recurse so those children keep their own structured merges before the latch test.
+        const uint32_t condition_entry_scc = rs.scc;
+        if (L.bottom_tested) {
+            if (!emit_structured(L.header_pc, L.exit_branch_pc, L.exit_branch_pc)) return false;
+        } else if (!walk.emit(L.header_pc, L.exit_branch_pc)) {
+            if (walk.idx < ins.size())
+                b.compute_store_loop_data_retry = closed_compute_store_loop_data_retry(
+                    b, rs, L, ins[walk.idx], loop_entry_exec, code, dwords);
+            return false;
+        }
+        // A canonical SCC loop must compute a fresh representable scalar predicate on every
+        // header visit. Reusing the header phi would admit stale SCC, while a B64 wave-mask
+        // producer poisons rs.scc to zero; both remain fail-visible.
+        if (L.condition == DivLoop::Condition::Scc &&
+            (!scalar_condition_defined(b, rs, L.exit_branch_pc) || rs.scc == condition_entry_scc))
+            return false;
+        // chk-end snapshots: the exit path flows THROUGH this block, so these dominate the merge.
+        std::unordered_map<int, uint32_t> condv_val, conds_val;
         for (int r : condv) condv_val[r] = walk.vget(r);
         for (int r : conds) conds_val[r] = walk.sget(r);
         LoopCheckMarks check_marks = loop_check_marks(rs);   // #4706
+        const uint32_t exec_chk = rs.exec, vcc_chk = rs.vcc, scc_chk = rs.scc;
+        const std::unordered_map<int, uint32_t> bool_chk = rs.sreg_bool;
         lane_slots.record_check(rs);
-        const uint32_t cond_exec = rs.exec;
-        const bool cond_exec_narrowed = rs.exec_narrowed;
-        // VCC as the exit sees it (#4680). The merge's ONLY predecessor is this check block, so its
-        // VCC -- the header phi if the region leaves VCC alone, a compare's mask if it redefines the
-        // pair, 0 if it wrote a half as scalar data -- is what a post-loop reader must observe. The
-        // header phi is not: after one trip its back-edge input may be the placeholder.
-        const uint32_t cond_vcc = rs.vcc;
-        // Which VCC halves the check block still tracks as scalar data. A mask write there erases
-        // them, and the merge must then not hand on the body's scratch (#4526's finish_exit rule).
-        const LoopVccCarry cond_vcc_halves(rs);
-        // s_cbranch_scc0 exits when SCC==0 (so the loop CONTINUES when SCC!=0); scc1 is the inverse.
-        uint32_t loop_cond = L.exit_on_scc0 ? rs.scc : b.bsel(rs.scc, b.bfalse(), b.btrue());
-        b.emit_condbranch(loop_cond, body, merge);
-        while (walk.idx < ins.size() && ins[walk.idx].pc < L.exit_branch_pc)
-            ++walk.idx;   // (already past it)
+        LoopVccCarry vcc_carry(rs);   // #4508: a body may recycle VCC as scalar scratch
+        uint32_t loop_cond = L.condition == DivLoop::Condition::Exec  ? rs.exec
+                             : L.condition == DivLoop::Condition::Vcc ? rs.vcc
+                                                                      : rs.scc;
+        if (!loop_cond) return false;
+        if (!L.continue_on_set) loop_cond = b.logical_not(loop_cond);
+        // EXECZ/VCCZ are scalar wave decisions. Keeping every fragment invocation in the loop
+        // until the complete guest wave becomes empty makes scalar state and nested wave votes
+        // exact; vector writes remain predicated by the per-lane EXEC bool.
+        if (b.is_fragment && L.condition != DivLoop::Condition::Scc &&
+            !(L.condition == DivLoop::Condition::Vcc && rs.vcc == rs.vcc_wave_uniform &&
+              vcc_exit_is_wave_uniform(ins, L.exit_branch_pc)))
+            loop_cond = b.fragment_wave_any(loop_cond);
+        const uint32_t chk_end = b.cur_block;
+        b.emit_condbranch(loop_cond, body, merge);   // canonical exit: branch on continue predicate
+        while (walk.idx < ins.size() && ins[walk.idx].pc < L.exit_branch_pc) ++walk.idx;
         if (walk.idx < ins.size() && ins[walk.idx].pc == L.exit_branch_pc)
-            ++walk.idx;   // skip the exit branch itself
+            ++walk.idx;   // consume the exit branch
         b.emit_label(body);
-        // 4. Body [after exit_branch, back-edge). Must restore EXEC before looping (bail if left narrowed).
-        if (!walk.emit(L.exit_branch_pc + 1, L.backedge_pc)) return false;
-        if (rs.exec_narrowed && !guarded_narrow_entry && !carry_vertex_exec) {
-            log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                     "counted-loop body leaves EXEC narrowed");
-            return false;
-        }
+        // Body (recursive: nested if regions + breaks); ends just before the back-edge.
+        uint32_t direct_wave_continue = b.btrue();
+        const DivLoop* prior_direct_wave_loop = active_direct_wave_loop;
+        uint32_t* prior_direct_wave_continue = active_direct_wave_continue;
+        active_direct_wave_loop = &L;
+        active_direct_wave_continue = &direct_wave_continue;
+        const bool body_ok =
+            L.bottom_tested || emit_structured(L.exit_branch_pc + 1, L.backedge_pc, L.backedge_pc);
+        active_direct_wave_loop = prior_direct_wave_loop;
+        active_direct_wave_continue = prior_direct_wave_continue;
+        if (!body_ok || !blanket_check.holds(b, rs, check_marks)) return false;
+        if (refuse_per_invocation_loop(b, ins, L, exec_proof, code, dwords)) return false;
+        const bool body_exec_narrowed = rs.exec_narrowed;
         if (walk.idx < ins.size() && ins[walk.idx].pc == L.backedge_pc)
-            ++walk.idx;   // skip the back-edge branch
-        if (!blanket_check.holds(b, rs, check_marks)) return false;   // #4749 review
-        // 5. Continue block branches back to the header; patch each phi's back-edge (value = current, cont).
-        b.emit_branch(cont); b.emit_label(cont);
+            ++walk.idx;   // consume the back-edge
+        const uint32_t body_end = b.cur_block;
+        // An unconditional back-edge can re-enable EXEC at the header. When an interior EXECZ
+        // targets the loop exit, send the inactive invocation straight to the loop merge; the
+        // ordinary path still reaches the continue block and patches the loop-carried phis.
+        uint32_t continue_condition = direct_wave_continue;
+        if (L.direct_exec_breaks) continue_condition = b.land(continue_condition, rs.exec);
+        if (L.direct_exec_breaks || L.direct_wave_breaks)
+            b.emit_condbranch(continue_condition, cont, merge);
+        else
+            b.emit_branch(cont);
+        b.emit_label(cont);
         for (auto& pr : phis) {
             uint32_t nv = pr.dom == 0   ? walk.vget(pr.reg)
                           : pr.dom == 1 ? walk.sget(pr.reg)
                           : pr.dom == 2 ? rs.scc
                           : pr.dom == 3 ? rs.vcc
-                                        : rs.exec;
-            if (!nv && pr.dom == 3) {
-                nv = LoopVccCarry::counted_backedge_value(b, ins, L.header_pc,
-                                                          vcc_half_tracked_at_entry);
-                if (!nv) return false;
-            }
-            if (!nv && pr.dom == 2)
-                nv = b.bfalse(); // poisoned SCC back-edge value: false when dead in practice
+                          : pr.dom == 4
+                              ? rs.exec
+                              : (rs.sreg_bool.count(pr.reg) ? rs.sreg_bool[pr.reg] : pr.phi);
+            if (!nv && pr.dom == 3) nv = vcc_carry.backedge_value(b, ins, L);
+            if (!nv && pr.dom == 3) return false;
+            if (!nv && pr.dom == 2) nv = b.bfalse();
             b.patch_phi(pr.patch, nv, cont);
         }
-        if (!lane_slots.patch_backedge(b, rs, cont)) return false;
+        if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs)) return false;
         b.emit_branch(hdr);
-        // 6. Merge (loop exit): a condition-region reg keeps its exit-iteration (%check) value; a body-only
-        //    reg (and scc) takes the header phi (its value when the loop exited). VCC takes the check
-        //    block's value, which is the header phi unless the condition region redefined it (#4680).
         b.emit_label(merge);
+        // Freeze both actual phi inputs before publishing any exit register or its marks.
+        const RegState body_exit = rs;
+        const LoopCheckMarks body_marks = loop_check_marks(body_exit);
         merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
         for (auto& pr : phis) {
-            if (pr.dom == 0)
-                rs.vreg[pr.reg] = condv.count(pr.reg) ? condv_val[pr.reg] : pr.phi;
-            else if (pr.dom == 1) {
-                mark_loop_exit(rs, pr.reg, conds.count(pr.reg) != 0, check_marks);
-                rs.sreg[pr.reg] = conds.count(pr.reg) ? conds_val[pr.reg] : pr.phi;
-            }
-            // SCC takes the phi (not a condition-region snapshot): reading a wave flag AFTER a loop is
-            // not a real codegen pattern (flags are transient, consumed by their branch), so the A-class
-            // exit-iteration refinement is intentionally omitted for it.
-            else if (pr.dom == 2) {
-                rs.scc = pr.phi;
-                if (b.wave_size == 32 || rs.track_scc_definition) {
-                    // This path publishes the header phi, not the fresh check predicate.
-                    rs.scc_merge_placeholder = true;
-                    rs.scc_loop_blanket.clear();
-                }
-            } else if (pr.dom == 3)
-                rs.vcc = cond_vcc;
-            else                  rs.exec = cond_exec;
-        }
-        // The merge's only predecessor is the check block: each slot keeps the value it had there.
-        LoopVccCarry::exit_without_phi(rs, phis, cond_vcc, false);   // #4848
-        if (!lane_slots.finish_exit(b, rs, /*body_edge*/ false, 0, 0)) return false;
-        // A VCC half the check block overwrote with a mask holds that mask's dword on exit, not the
-        // body scratch its header phi carries; leave it untracked so a data read takes the exact
-        // ballot or refuses loudly (#4680, the counted-loop form of #4526).
-        cond_vcc_halves.finish_exit(rs);
-        mark_loop_exit_slots(rs, check_marks);   // #4706
-        lane_slots.refine_exit_marks(rs);   // #4749
-        if (carry_vertex_exec) rs.exec_narrowed = cond_exec_narrowed;
-        // 7. Post-loop body. Feed the suffix back through the ordinary body selector: with this
-        // counted back-edge removed it can use the established nested forward-if/divergent-loop
-        // structurizer. This composes a counted loop with a non-trivial shared postlude without
-        // duplicating that CFG machinery or admitting arbitrary branches inside the counted loop.
-        if (!copy_scope.emit_counted_postlude(L.exit_pc, walk.safe, rt, allow_exec_update,
-                                              allow_smem, exp_fn))
-            return false;
-    } else if (std::vector<DivLoop> Ls; true) {
-        // EXEC/VCC/SCC-exit loops (#273/#615/#1554) and structured scalar IFs: SPIR-V loops with
-        // header phis. Fragment conditions are wave64 votes; vertex and guarded compute per lane.
-        Ls = detect_divergent_loops(ins, safe, b.is_fragment, b.diagnostic);
-        if (b.is_compute) {
-            // Compute VCC-exit loops (#590, extending #615): the fragment-stage uniformity proof is
-            // data-provenance-based, not stage-based — vcc_exit_is_wave_uniform accepts a compare only
-            // when every input is scalar/inline/literal or a VGPR whose nearest definition is an
-            // unmodified uniform VOP1 move from a scalar. With that proven, every lane's compare bool
-            // is identical, so the wave-empty vccz exit lowers to THIS invocation's !cond exactly as
-            // in the fragment shell (tid-derived/varying inputs fail the proof and keep rejecting).
-            // One compute-specific guard (see the per-condition detail below for why both Vcc- and
-            // Exec-condition loops are safe here — the Exec case is GTA V's exec_cs_2042d47600 grid-stride
-            // decode loop, #1183):
-            //   * the body must be barrier/LDS/cross-lane-free — the proof is per-WAVE, and a barrier
-            //     inside a loop whose trip count could differ across the workgroup's waves would be
-            //     workgroup-divergent control flow (UB). DOLL's blocked light/fill kernels are
-            //     straight-line bodies, so nothing observed is lost. CONFIDENCE: MED-HIGH (shared
-            //     emit machinery; spirv-val + coverage tests + Messenger guard gate it).
-            // SCC-condition loops use exact architectural scalar control and may retain ordinary
-            // LDS effects; their synchronized/cross-lane operations remain rejected below.
-            // Condition::Vcc loops are accepted under the detector's uniformity proof (#615/#590).
-            // Condition::Exec loops (#590 — DOLL's nested post-process kernel is the observed compute
-            // case) lower with the per-invocation model: this invocation
-            // iterates while ITS EXEC bit holds after the header's v_cmpx recompute. Both flavors
-            // require the barrier/LDS/cross-lane-free body below — the per-invocation trip count can
-            // differ across a workgroup, so a barrier inside the loop would be workgroup-divergent
-            // control flow (UB); barriers AFTER the loop are fine (the loop merge reconverges).
-            bool compute_ok = !Ls.empty();
-            const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
-            auto has_stable_post_barrier_lds_reads = [&](const DivLoop& loop) {
-                // The structured emitter performs the Workgroup load before predicating the VGPR
-                // result. Limit this exception to a top-tested EXEC loop, where the body entry
-                // proves this invocation active, and keep that proof live through every DS read.
-                if (!phased.found || loop.condition != DivLoop::Condition::Exec ||
-                    loop.bottom_tested) return false;
-                size_t phase_begin = ins.size();
-                size_t phase_end = phased.end_index;
-                for (size_t barrier : phased.barriers) {
-                    if (ins[barrier].pc < loop.header_pc) {
-                        phase_begin = barrier + 1;
-                        continue;
-                    }
-                    phase_end = barrier;
-                    break;
-                }
-                if (phase_begin == ins.size() ||
-                    (phase_end < ins.size() && loop.exit_pc > ins[phase_end].pc))
+            if (pr.dom == 3) {
+                if (!vcc_carry.merge_exit(b, rs, vcc_chk, body_exit.vcc, L, chk_end, body_end))
                     return false;
-                // This narrow exception is read-only for the COMPLETE phase. A preceding proved
-                // top-level barrier publishes earlier LDS initialization; with no later LDS write,
-                // atomic, GDS access, or other DS opcode, each per-lane loop may repeat its own
-                // ordinary DS_READ_B32 without introducing visibility or synchronization edges.
-                for (size_t i = phase_begin; i < phase_end; ++i)
-                    if (ins[i].fmt == Rdna2Format::DS &&
-                        (ins[i].opcode != 0x36 || ins[i].ds_gds))
-                        return false;
-                for (const auto& read : ins) {
-                    if (read.pc < loop.header_pc || read.pc >= loop.backedge_pc ||
-                        read.fmt != Rdna2Format::DS) continue;
-                    // The condition region runs before the top-of-loop EXEC test. A load there has
-                    // no active-lane proof yet, so the emitter's unconditional Workgroup access is
-                    // not safe even though the rest of the phase is read-only.
-                    if (read.pc <= loop.exit_branch_pc) return false;
-                    for (const auto& prior : ins) {
-                        if (prior.pc <= loop.exit_branch_pc || prior.pc >= read.pc) continue;
-                        if (rdna2_instruction_may_change_exec(prior)) return false;
-                    }
-                }
-                return true;
-            };
-            for (const auto& L : Ls) {
-                if (!compute_ok) break;
-                if (phased.found && L.condition == DivLoop::Condition::Exec)
-                    compute_ok = loop_widening_exec_pc(ins, L) < 0;
-                if (!compute_ok) break;
-                const bool stable_post_barrier_reads =
-                    has_stable_post_barrier_lds_reads(L);
-                for (const auto& in : ins) {
-                    if (in.is_end || in.pc >= L.exit_pc) break;
-                    if (in.pc < L.header_pc) continue;
-                    const bool ds_wave_collective = in.fmt == Rdna2Format::DS &&
-                        (in.opcode == 0x35 || in.opcode == 0x3d || in.opcode == 0x3e ||
-                         in.opcode == kDsOpcodeBpermuteB32);
-                    // SCC is architectural scalar control, so an SCC loop executes ordinary LDS
-                    // effects uniformly within each guest wave just like the existing CountedLoop
-                    // path. EXEC/VCC loops retain their per-invocation approximation: only ordinary
-                    // read-only LDS in the proved stable post-barrier phase above is safe. Cross-lane
-                    // DS collectives, writes/atomics, MBCNT, and a guest barrier remain unavailable.
-                    const bool stable_lds_read = stable_post_barrier_reads &&
-                        in.fmt == Rdna2Format::DS && in.opcode == 0x36 && !in.ds_gds;
-                    if ((in.fmt == Rdna2Format::DS &&
-                         ((L.condition != DivLoop::Condition::Scc && !stable_lds_read) ||
-                          ds_wave_collective)) ||
-                        (in.fmt == Rdna2Format::SOPP && in.opcode == 0x0a) ||
-                        (in.fmt == Rdna2Format::VOP3 &&
-                         (in.opcode == 0x365 || in.opcode == 0x366))) { compute_ok = false; break; }
-                }
-                // Observation only: the later loop-contract check rejects unsafe scalar live-out.
-                // This optional trace inventories the scalar reads without granting any authority.
-                if (compute_ok && L.condition == DivLoop::Condition::Exec &&
-                    diagnostics_enabled()) {
-                    std::set<int> lv, lsr;
-                    loop_written_regs(ins, L.header_pc, L.backedge_pc, lv, lsr);
-                    for (const auto& in : ins) {
-                        if (in.is_end) break;
-                        if (in.pc < L.exit_pc) continue;
-                        for (uint32_t oi = 0; oi < in.n_src; ++oi)
-                            if (in.src[oi].kind == OperandKind::SGPR && lsr.count((int)in.src[oi].value))
-                                fprintf(stderr,
-                                        "[compute-exec-loop] post-loop read of loop-advanced s%u at pc=%u "
-                                        "(per-invocation value; wave max-trip on hardware)\n",
-                                        (unsigned)in.src[oi].value, in.pc);
-                    }
-                }
+                continue;
             }
-            if (!compute_ok) Ls.clear();   // unchanged behavior: the branch reaches emit_alu -> loud reject
-        }
-        bool cf_rejected = false;
-        const std::vector<ForwardIf> Fs = detect_forward_ifs(ins, /*allow_vcc*/!b.is_compute, code, dwords, &safe,
-                                                             Ls.empty() ? nullptr : &Ls, &cf_rejected,
-                                                             /*compute_wave_branches*/b.is_compute,
-                                                             b.diagnostic);
-
-        // UE4's volume-lighting kernels combine nested EXEC loops with a backward VCC vote loop.
-        // That shape is intentionally outside the narrow pattern structurizer above. Use the
-        // dispatcher fallback only when there is unmistakably complex compute control flow and the
-        // body is free of operations whose workgroup-uniform placement the dispatcher cannot prove.
-        // Raw DS operations are wave-local memory effects and are valid in a case. Guest barriers
-        // remain unsupported; MBCNT is hoisted into the dispatcher's uniform synchronized phase.
-        // Existing straight-line, single-if, and recognized single-loop shaders keep their old path.
-        size_t cfg_branches = 0;
-        const bool graphics_cfg = b.is_fragment || b.is_vertex;
-        bool cfg_has_backedge = false, cfg_dispatch_safe = b.is_compute || graphics_cfg;
-        for (const auto& in : ins) {
-            if (in.is_end) break;
-            if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x0a)
-                cfg_dispatch_safe = false;
-            if (in.fmt == Rdna2Format::SOPP && in.opcode >= 0x02 && in.opcode <= 0x09 &&
-                in.opcode != 0x03) {
-                ++cfg_branches;
-                if (branch_target(in) <= in.pc) cfg_has_backedge = true;
-            }
-        }
-        // A lone exit + back-edge is the ordinary single-loop shape. Keep rejecting it when its
-        // wave-uniformity proof fails; the dispatcher is reserved for genuinely nested/multi-branch CFGs.
-        // The fallback is equally valid for an acyclic branch tree: Astro Bot's screen-space kernels
-        // contain several nested forward EXEC/SCC early-outs but no back-edge. Requiring a back-edge
-        // left those valid CFGs in the straight-line path, where their first branch rejected.
-        const bool complex_compute_cfg = b.is_compute && cfg_dispatch_safe && cfg_branches > 2;
-        const bool complex_graphics_cfg = graphics_cfg && cfg_dispatch_safe && cfg_branches > 2;
-        const bool exact_compute_wave_cfg = b.is_compute &&
-            std::any_of(Fs.begin(), Fs.end(), [](const ForwardIf& branch) {
-                return branch.on_exec || branch.on_vcc;
-            });
-        // A structured shader may contain top-level guest-wave branches and workgroup-uniform barriers
-        // between those regions (DOLL's title grading kernel and UE4's barrier-separated reductions).
-        // The generic CFG dispatcher cannot contain guest barriers, but routing the entire shader there
-        // is unnecessary: reduce each top-level branch with exact 32/64-lane scratch votes and retain the
-        // structured emitter. Loops are not required; a sequence of forward top-level reductions has the
-        // same safety argument. Neither a vote nor a guest barrier may be nested in a varying region.
-        auto top_level_pc = [&](uint32_t pc) {
-            for (const auto& parent : Fs) {
-                // A proved workgroup-uniform region is entered or skipped by EVERY invocation of the
-                // workgroup together (#1554), so it does not make a nested barrier or scratch vote
-                // divergent. Only genuinely per-wave regions hide their contents from this test.
-                if (parent.uniform_workgroup) continue;
-                const uint32_t parent_end = parent.has_else ? parent.merge_pc : parent.target_pc;
-                if (parent.branch_pc < pc && pc < parent_end)
-                    return false;
-            }
-            for (const auto& loop : Ls)
-                if (pc >= loop.header_pc && pc <= loop.backedge_pc)
-                    return false;
-            return true;
-        };
-        const bool barriers_are_top_level =
-            std::all_of(ins.begin(), ins.end(), [&](const Rdna2Inst& in) {
-                return in.fmt != Rdna2Format::SOPP || in.opcode != 0x0a ||
-                       top_level_pc(in.pc);
-            });
-        const bool structured_has_cross_lane_mbcnt =
-            std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-                return in.fmt == Rdna2Format::VOP3 &&
-                       (in.opcode == 0x365 || in.opcode == 0x366) &&
-                       !(in.src[0].kind == OperandKind::InlineInt && in.src[0].value == -1);
-            });
-        const bool structured_wave_forward_ifs_ok =
-            std::all_of(Fs.begin(), Fs.end(), [&](const ForwardIf& branch) {
-                // An exact native guest-size subgroup performs the vote without synthesized
-                // workgroup barriers, so nested wave branches are safe. Portable scratch votes
-                // must remain top-level so every workgroup invocation reaches their barriers.
-                return (!branch.on_exec && !branch.on_vcc) || b.native_subgroup_size ||
-                       top_level_pc(branch.branch_pc);
-            });
-        const bool structured_compute_wave_cfg = exact_compute_wave_cfg && !cf_rejected &&
-            barriers_are_top_level && !structured_has_cross_lane_mbcnt &&
-            structured_wave_forward_ifs_ok;
-        // PROSPER_DBG: name WHICH conjunct denied structured wave emission, and what that
-        // actually costs THIS stream.
-        //
-        // When `exact_compute_wave_cfg` holds and this conjunction does not, the stream loses
-        // structured wave emission. What happens instead is NOT one outcome, and an earlier revision
-        // of this reporter asserted the loop-emulating one unconditionally. That was wrong in a way
-        // worth recording, because the wrong case is not a corner:
-        //
-        //   `barriers_are_top_level == false` requires a barrier inside a ForwardIf/DivLoop region.
-        //   Any barrier before `is_end` also clears `cfg_dispatch_safe`, so the gate below always
-        //   takes its `!cfg_dispatch_safe` arm -- and `analyze_barrier_phased_compute` marks a
-        //   branch that crosses a barrier invalid, so the phased retry does not fire either and the
-        //   shader is REJECTED OUTRIGHT. A line claiming "emulates loops" would then describe loop
-        //   emulation for a program that emitted no SPIR-V at all.
-        //
-        // The census that accompanied that revision could not have caught it: the conjuncts it
-        // measured were the two that leave `cfg_dispatch_safe` alone, so every sampled line landed
-        // in the one arm where the sentence happened to be true. A control drawn from the arm that
-        // works cannot test the arm that does not.
-        //
-        // So the outcome is computed rather than assumed, and it is in the KEY as well as the
-        // message. `emit_body` reaches this point for one program address from the whole stream, the
-        // counted-loop prelude (dispatcher deliberately withheld), the post-loop suffix and per-phase
-        // sub-streams; keying on (program, conjunct) alone lets whichever ran first suppress the
-        // rest, so the line with the wrong consequence would win. That is the same shared-key
-        // suppression fixed on `divloop_reject` (#2684) and not inherited here until review.
-        //
-        // The neighbouring `[compute-cfg]` line prints `structured_wave=` as a single bool, which
-        // cannot name a conjunct at all.
-        if (b.is_compute && exact_compute_wave_cfg && !structured_compute_wave_cfg &&
-            recompile_diagnostic_verbose(b.diagnostic.program_address) &&
-            b.diagnostic.program_address != 0) {
-            const char* outcome =
-                !allow_cfg_dispatcher
-                    ? "dispatcher withheld for this sub-stream; emission continues here"
-                    : (!cfg_dispatch_safe
-                           ? "dispatcher unsafe (guest barrier): phased retry, else the whole "
-                             "program is rejected and emits nothing"
-                           : "stream goes to the CFG dispatcher, which emulates loops");
-            const std::pair<const char*, bool> conjuncts[] = {
-                {"cf-rejected",                  !cf_rejected},
-                {"barrier-not-top-level",        barriers_are_top_level},
-                {"cross-lane-mbcnt",             !structured_has_cross_lane_mbcnt},
-                {"nested-wave-forward-if",       structured_wave_forward_ifs_ok},
-            };
-            static std::mutex swr_mu;
-            static std::set<std::tuple<uint64_t, std::string, std::string>> swr_seen;
-            std::lock_guard<std::mutex> lk(swr_mu);
-            // Clearing, not refusing: past the cap the reporter degrades into REPEATING lines rather
-            // than dropping them. For a diagnostic, losing tidiness beats losing findings.
-            if (swr_seen.size() >= 4096u) swr_seen.clear();
-            for (const auto& c : conjuncts) {
-                // EVERY false conjunct is named, not just the first. They are independent, so
-                // fixing the first one reported can leave the decision unchanged -- a report that
-                // stopped at one would send a reader to widen a guard that changes nothing.
-                if (c.second) continue;
-                if (!swr_seen.emplace(b.diagnostic.program_address, c.first, outcome).second)
-                    continue;
-                std::fprintf(stderr,
-                             "[structured-wave-reject] program=0x%llx %s (%s)\n",
-                             (unsigned long long)b.diagnostic.program_address, c.first, outcome);
-            }
-        }
-        if (b.is_compute && cfg_branches && recompile_diagnostic_verbose(b.diagnostic.program_address))
-            std::fprintf(stderr,
-                         "[compute-cfg] branches=%zu backedge=%d dispatch_safe=%d complex=%d "
-                         "structured_ifs=%zu loops=%zu cf_rejected=%d exact_wave=%d "
-                         "structured_wave=%d local=%u wave=%u\n",
-                         cfg_branches, cfg_has_backedge, cfg_dispatch_safe, complex_compute_cfg,
-                         Fs.size(), Ls.size(), cf_rejected, exact_compute_wave_cfg,
-                         structured_compute_wave_cfg,
-                         b.local_count, b.wave_size);
-        if (graphics_cfg && cfg_branches && recompile_diagnostic_verbose(b.diagnostic.program_address))
-            std::fprintf(stderr,
-                         "[graphics-cfg] stage=%s branches=%zu backedge=%d complex=%d "
-                         "structured_ifs=%zu loops=%zu cf_rejected=%d\n",
-                         b.is_fragment ? "fragment" : "vertex", cfg_branches,
-                         cfg_has_backedge, complex_graphics_cfg, Fs.size(), Ls.size(), cf_rejected);
-        if (allow_cfg_dispatcher && exact_compute_wave_cfg && !structured_compute_wave_cfg) {
-            // Native Vulkan subgroup widths may be 8/16/32 while the guest wave is 32/64. A native
-            // subgroupAny would let different pieces of one guest wave take different scalar edges.
-            // The dispatcher performs the reduction through Workgroup scratch and synchronized common
-            // phases. Top-level wave branches use the compact structured reduction above even without
-            // a guest barrier; nested wave branches still need this dispatcher. If a guest barrier
-            // makes that transformation unsafe, reject rather than silently changing the branch domain.
-            if (!cfg_dispatch_safe) {
-                const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
-                if (phased.found && !phased.guarded)
-                    return structured::retry_in_barrier_phases(b, rs, request);
-                log_recompile_diagnostic(
-                    b.diagnostic, "compute-cfg-reject", "terminal",
-                    "reason=exact-wave-dispatcher-unsafe guest-barrier=1");
-                return false;
-            }
-            if (!structured::dispatch_body(b, rs, request)) return false;
-            return true;
-        }
-        // Attempting the dispatcher is only recoverable while it has emitted NOTHING.
-        // emit_cfg_state_machine writes the dispatcher loop's OpLoopMerge, its OpSelectionMerge and
-        // the OpSwitch into b.code *before* it emits the per-case block bodies, and it can still
-        // reject inside a case body (an unlowerable instruction, an unresolvable successor). Falling
-        // through to the structurizer after that leaves the half-written construct in the module: the
-        // switch and both merges survive, referencing case / default / continue / merge labels that
-        // are never emitted. That is structurally invalid SPIR-V, and nothing downstream catches it —
-        // `spirv-val` is a CI gate over representative modules, not over game shaders, so the module
-        // reaches the driver, `spirv_to_nir` returns NULL, and RADV dereferences that NULL (#2396).
-        // So the attempt is transactional: fall back only when the buffer is untouched, and reject
-        // loudly once anything has been written.
-        auto try_cfg_dispatcher = [&]() -> int {           // 1 = emitted, 0 = clean reject, -1 = partial
-            const size_t checkpoint = b.code.size();
-            if (structured::dispatch_body(b, rs, request)) return 1;
-            if (b.code.size() == checkpoint) return 0;
-            if (diagnostics_enabled())
-                std::fprintf(stderr,
-                             "[cfg-dispatcher-partial] rejected after emitting %zu words; failing the "
-                             "shader instead of shipping a half-written dispatcher\n",
-                             b.code.size() - checkpoint);
-            return -1;
-        };
-        const bool portable_compute_dpp_ror8 = b.is_compute &&
-            !b.native_subgroup_size &&
-            std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-                return dpp_row_ror8_op(in) != DppRowRor8Op::None;
-            });
-        if (allow_cfg_dispatcher && portable_compute_dpp_ror8) {
-            // The generic straight-line/structured emitter can use ROW_ROR only when the backend
-            // guarantees one exact native guest wave. Otherwise the complete program must enter the
-            // synchronized dispatcher so every invocation reaches both scratch barriers uniformly.
-            if (!cfg_dispatch_safe) {
-                log_recompile_diagnostic(
-                    b.diagnostic, "compute-cfg-reject", "terminal",
-                    "reason=portable-dpp-row-ror8-dispatcher-unsafe guest-barrier=1");
-                return false;
-            }
-            const int emitted = try_cfg_dispatcher();
-            if (emitted > 0) return true;
-            return false;
-        }
-        const bool portable_compute_cfg_readlane = b.is_compute && !b.native_subgroup_size &&
-                                                   (!Fs.empty() || !Ls.empty()) &&
-                                                   has_ordinary_cfg_readlane(ins);
-        if (allow_cfg_dispatcher && portable_compute_cfg_readlane) {
-            if (!cfg_dispatch_safe) {
-                if (!initial_dispatch_active && !force_barrier_phases &&
-                    can_retry_readlane_barrier_phases(ins, rs))
-                    return structured::retry_in_barrier_phases(b, rs, request);
-                log_recompile_diagnostic(
-                    b.diagnostic, "compute-cfg-reject", "terminal",
-                    "reason=portable-readlane-dispatcher-unsafe guest-barrier=1");
-                return false;
-            }
-            const int emitted = try_cfg_dispatcher();
-            if (emitted > 0) return true;
-            return false;
-        }
-        if (allow_cfg_dispatcher && complex_compute_cfg && (cf_rejected || Ls.empty())) {
-            const int emitted = try_cfg_dispatcher();
-            if (emitted > 0) return true;
-            if (emitted < 0) return false;
-        }
-        // The same complex compute CFG, blocked from the dispatcher ONLY by guest barriers (#2952).
-        // `complex_compute_cfg` requires `cfg_dispatch_safe`, and any S_BARRIER clears that, because
-        // the whole-stream dispatcher cannot place an OpControlBarrier inside one switch case. The
-        // exact-wave arm above already answers that case with barrier phases: when no guest branch
-        // crosses a barrier, each barrier-free phase is its own complete region, compiled by the
-        // dispatcher, with the barrier emitted once between phases by the outer shell. That arm is
-        // entered only through a recognised ForwardIf, though, and a kernel whose FIRST branch is an
-        // EXEC-narrowing loop (`v_cmpx; s_cbranch_execz exit; ...; s_branch head`) makes
-        // detect_forward_ifs decline on `backward else` before any ForwardIf exists -- and when that
-        // loop's body writes LDS, detect_divergent_loops' per-invocation model refuses it too. So the
-        // program had no route at all and reached the straight-line emitter, which rejected the first
-        // branch (`mode=unresolved-operand` at the s_cbranch_execz).
-        //
-        // Observed: Metaphor: ReFantazio's program 0x2281c74100, which composites the 2844x1600 world
-        // image into the 4K UI target; three phases around two barriers, LDS-filling EXEC loops in
-        // the first two. The phased path is the existing, reviewed one (analyze_barrier_phased_compute
-        // proves the split; emit_body's phase shell emits the barriers). This only widens which shapes
-        // may enter it: complex (more than two branches), barrier-blocked, unguarded, and only once
-        // the structurizer has DECLINED the stream (cf_rejected). `Ls.empty()` alone was tried and is
-        // too wide: it also diverts barrier kernels the straight-line path already compiles, which
-        // changed the multi-wave barrier policy measured by test_rdna2_to_spirv. A guarded phase set
-        // is already taken at emit_body's entry. Transactional like try_cfg_dispatcher: a clean
-        // decline leaves the stream to the paths below.
-        // CONFIDENCE: HIGH that the phase split is sound (it is the proof the exact-wave arm relies
-        // on); MED on scope -- every shape this admits was previously rejected outright, so the
-        // change can only add compiled programs, never re-route one that already compiled.
-        if (allow_cfg_dispatcher && b.is_compute && !cfg_dispatch_safe && cfg_branches > 2 &&
-            cf_rejected && !force_barrier_phases && initial_dispatch_active == 0) {
-            const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
-            if (phased.found && !phased.guarded) {
-                const size_t checkpoint = b.code.size();
-                if (structured::retry_in_barrier_phases(b, rs, request)) return true;
-                if (b.code.size() != checkpoint) return false;
-            }
-        }
-        // In graphics, the SPIR-V invocation already represents one guest lane. Complex reducible
-        // control flow therefore needs no workgroup vote: the dispatcher selects the next block from
-        // this pixel/vertex's SCC, VCC, or EXEC bit. Keep ordinary structured shaders on their compact
-        // SSA path and use the Function-variable fallback only after the narrow structurizer rejects.
-        // Only one of these two blocks can run: complex_compute_cfg requires b.is_compute and
-        // complex_graphics_cfg requires graphics_cfg (b.is_fragment || b.is_vertex), and a module is
-        // one or the other. That exclusivity is what makes a clean reject (0) from the compute block
-        // safe to fall through — it reaches this block only in a stage that cannot enter it. If the
-        // stage predicates above ever stop being disjoint, this second attempt would run against
-        // builder state the first had already touched, and the checkpoint would no longer describe an
-        // untouched buffer.
-        if (allow_cfg_dispatcher && complex_graphics_cfg && cf_rejected) {
-            const int emitted = try_cfg_dispatcher();
-            if (emitted > 0) return true;
-            if (emitted < 0) return false;
-        }
-        if (cf_rejected) Ls.clear();   // unmodeled CF somewhere: fall through to straight-line (loud reject)
-        if (Fs.empty() && Ls.empty()) {
-            walk.wave_ok =
-                true;   // straight-line: barriers are wave-uniform, so cross-lane mbcnt is safe here
-            if (!walk.emit(0, UINT32_MAX))
-                return false;   // loop-free: straight-line, unchanged behavior
-            return true;
-        }
-        // Structured IFs consume guarded tree preorder and one phi per write live after the merge.
-        // A cursor owns the branch position; recursive arm emission keeps RegState threaded
-        // in its existing order. CONFIDENCE: MED-HIGH, guarded by corpus/execution checks.
-        ir::cfg::StructuredIfCursor if_cursor(
-            ins, Fs, ir::cfg::structured_if_policy(b.is_compute, &safe, code, dwords), cf_rejected);
-        ir::cfg::StructuredLoopCursor loop_cursor(ins, Ls, loop_policy, cf_rejected);   // pc order
-        const DivLoop* active_direct_wave_loop = nullptr;
-        uint32_t* active_direct_wave_continue = nullptr;
-        // `cont` = the pc control flows to after `hi` — the enclosing construct's merge chain. An
-        // if/else whose merge ESCAPES the current region (the shared-outer-merge cascade) is legal
-        // only when it targets exactly this continuation (no skipped instructions); anything else
-        // rejects, fail-visible. Fragment EXEC/VCC branches vote over the enforced wave64; compute
-        // uses its exact guest-wave reduction paths. Either may enter/leave with EXEC narrowed, and
-        // EXEC is phi'd across the merge like any other value.
-        std::function<bool(uint32_t, uint32_t, uint32_t)> emit_structured;
-        if (b.is_fragment && b.wave_size == 64) {
-            std::set<int> considered;
-            for (const DivLoop& loop : Ls) {
-                for (const Rdna2Inst& in : ins) {
-                    if (in.pc < loop.header_pc || in.pc >= loop.backedge_pc ||
-                        in.fmt != Rdna2Format::SOP2 || in.opcode < 0x0f ||
-                        in.opcode > 0x1d || !(in.opcode & 1) ||
-                        in.dst.kind != OperandKind::SGPR || in.dst.value < 0 ||
-                        in.dst.value > 104 || (in.dst.value & 1) ||
-                        !considered.insert(in.dst.value).second)
-                        continue;
-                    const auto proof = prove_fragment_loop_mask(ins, in.dst.value, loop.header_pc);
-                    if (proof.admitted)
-                        walk.fragment_mask_seed_pc.emplace(
-                            in.dst.value, std::max(proof.definition_pc[0], proof.definition_pc[1]));
-                    log_recompile_diagnostic(b.diagnostic, "fragment-loop-mask", "consequent",
-                        "s%d header=%u admitted=%d reason=%s pc=%u wave=%u",
-                        in.dst.value, loop.header_pc, proof.admitted, proof.reason,
-                        proof.blocker_pc, b.wave_size);
-                }
-            }
-        }
-        // Emit one EXEC/VCC/SCC-exit loop (#273/#615/#1554) as structured SPIR-V. Same block shape as
-        // the counted-loop path (hdr -> chk -> body -> cont -> hdr, exit chk->merge) with three
-        // differences: (1) fragment votes the complete wave's EXEC/VCC after the header recompute
-        // (other guarded stages consume this lane's bool); (2) the body is
-        // emitted RECURSIVELY (nested forward-execz if regions live inside it); (3) per-lane MASKS
-        // (VCC/EXEC/saved sreg_bool pairs) are loop-carried too, so each gets a header phi. At the
-        // merge, a register written in the condition region keeps its exit-iteration (chk) value —
-        // it dominates the merge — while body-written state takes the header phi (its value when the
-        // exiting check ran); masks CREATED inside the loop are dropped at the merge (an SSA id from
-        // inside the body does not dominate it — a later read then rejects loudly instead of
-        // emitting invalid SPIR-V). Execution tests cover both wave-vote outcomes and direct breaks.
-        std::function<bool(const DivLoop&)> emit_divloop = [&](const DivLoop& L) -> bool {
-            // A loop-carried SGPR absent at the preheader receives a zero PHI input, so compact map
-            // presence inside or after the loop cannot stand in for a scalar-lifetime MUST proof.
-            rs.scalar_presence_has_no_placeholders = false;
-            const bool entry_exec_narrowed = rs.exec_narrowed;
-            const uint32_t loop_entry_exec = rs.exec;
-            LoopExecSubset exec_proof(b, ins, L, rs);
-            std::set<int> cv, cs, condv, conds, scalar_may_writes;
-            loop_join_regs(ins, L, placement, cv, cs, condv, conds);
-            walk.omit_promoted_scalar_phis(cs);
-            walk.omit_promoted_scalar_phis(conds);
-            loop_scalar_may_writes(ins, L.header_pc, L.backedge_pc, scalar_may_writes);
-            for (int reg : rs.sreg_bool_b32)
-                if (scalar_may_writes.contains(reg)) return false;
-            if (b.allow_b32_masks &&
-                has_unpersisted_b32_mask_lifetime(
-                    ins, L.header_pc, L.backedge_pc, rs))
-                return false;
-            const uint32_t preheader = b.cur_block;
-            const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
-            b.emit_branch(hdr); b.emit_label(hdr);
-            struct PhiRec { int reg; int dom; uint32_t phi; size_t patch; };  // dom: 0=vreg,1=sreg,2=scc,3=vcc,4=exec,5=mask
-            std::vector<PhiRec> phis;
-            // #3133: a loop-carried entry-M0 token has no value to seed a header phi with, and `sget`
-            // would supply the `uconst(0)` the token exists to withhold. Unlike an if merge, "untracked
-            // after the join" is not expressible here -- the phi is built before the body is emitted,
-            // and its back-edge operand is patched from whatever the body left, so both operands would
-            // have to be fabricated. Reject the region instead, which is exactly what happened to every
-            // shader containing this instruction before #3133.
-            if (const int m0_dst = entry_m0_save_in_range(ins, L.header_pc, L.backedge_pc); m0_dst >= 0) {
-                log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                         "entry-M0 save inside a loop body (s%d)", m0_dst);
-                return false;
-            }
-            for (int r : cs)
-                if (entry_m0_live(rs, r)) {
-                    log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                             "entry-M0 token is loop-carried (s%d)", r);
-                    return false;
-                }
-            for (int r : cv) {
-                size_t p;
-                uint32_t ph = b.emit_phi2(b.t_u32, walk.vget(r), preheader, p);
-                rs.vreg[r] = ph;
-                phis.push_back({r, 0, ph, p});
-            }
-            LoopBlanketCheck blanket_check(rs, cs, L.header_pc, retry_gate(b, ins, L, exec_proof));
-            for (int r : cs) {
-                size_t p;
-                uint32_t ph = b.emit_phi2(b.t_u32, walk.sget(r), preheader, p);
-                rs.sreg[r] = ph;
-                phis.push_back({r, 1, ph, p});
-            }
-            LaneSlotLoopCarry lane_slots(
-                rs, placement);   // V_WRITELANE spill slots, as in the counted loop
-            mark_loop_carried(rs, cs, ins, L.header_pc, L.backedge_pc, blanket_check);
-            // A poisoned SCC live-in uses bfalse; loop headers reproduce SCC before any read.
-            { size_t p; uint32_t ph = b.emit_phi2(b.t_bool, rs.scc ? rs.scc : b.bfalse(), preheader, p); rs.scc = ph; phis.push_back({0, 2, ph, p}); }
-            if (rs.vcc) { size_t p; uint32_t ph = b.emit_phi2(b.t_bool, rs.vcc, preheader, p); rs.vcc = ph; phis.push_back({0, 3, ph, p}); }
-            open_narrowing_loop_exec_phi(b, rs, preheader, phis, exec_proof);
-            std::vector<int> mask_keys;                        // saved masks live at entry: loop-carried bools
-            for (auto& kv : rs.sreg_bool) mask_keys.push_back(kv.first);
-            std::sort(mask_keys.begin(), mask_keys.end());     // deterministic emission order
-            for (int k : mask_keys) { size_t p; uint32_t ph = b.emit_phi2(b.t_bool, rs.sreg_bool[k], preheader, p); rs.sreg_bool[k] = ph; phis.push_back({k, 5, ph, p}); }
-            lane_slots.open(b, rs, ins, L.header_pc, L.backedge_pc, preheader);
-            invalidate_loop_descriptor_provenance(rs, scalar_may_writes);
-            // See the sibling loop above: the zero-trip path carries these aliases, not the body's.
-            const auto loop_entry_ud_alias = rs.sreg_ud_alias;
-            b.emit_loopmerge(merge, cont); b.emit_branch(chk); b.emit_label(chk);
-            // An EXEC-governed loop predicates vector writes. VCC/SCC-governed loops branch on their
-            // represented predicate but do not themselves change EXEC, matching the hardware body.
-            if (L.condition == DivLoop::Condition::Exec) rs.exec_narrowed = true;
-            // A top-tested condition region is branch-free. For a bottom-tested EXEC loop the
-            // same interval is the complete do-while body and may contain validated nested loops;
-            // recurse so those children keep their own structured merges before the latch test.
-            const uint32_t condition_entry_scc = rs.scc;
-            if (L.bottom_tested) {
-                if (!emit_structured(
-                        L.header_pc, L.exit_branch_pc, L.exit_branch_pc)) return false;
-            } else if (!walk.emit(L.header_pc, L.exit_branch_pc)) {
-                if (walk.idx < ins.size())
-                    b.compute_store_loop_data_retry = closed_compute_store_loop_data_retry(
-                        b, rs, L, ins[walk.idx], loop_entry_exec, code, dwords);
-                return false;
-            }
-            // A canonical SCC loop must compute a fresh representable scalar predicate on every
-            // header visit. Reusing the header phi would admit stale SCC, while a B64 wave-mask
-            // producer poisons rs.scc to zero; both remain fail-visible.
-            if (L.condition == DivLoop::Condition::Scc &&
-                (!scalar_condition_defined(b, rs, L.exit_branch_pc) ||
-                 rs.scc == condition_entry_scc))
-                return false;
-            // chk-end snapshots: the exit path flows THROUGH this block, so these dominate the merge.
-            std::unordered_map<int, uint32_t> condv_val, conds_val;
-            for (int r : condv) condv_val[r] = walk.vget(r);
-            for (int r : conds) conds_val[r] = walk.sget(r);
-            LoopCheckMarks check_marks = loop_check_marks(rs);   // #4706
-            const uint32_t exec_chk = rs.exec, vcc_chk = rs.vcc, scc_chk = rs.scc;
-            const std::unordered_map<int, uint32_t> bool_chk = rs.sreg_bool;
-            lane_slots.record_check(rs);
-            LoopVccCarry vcc_carry(rs);   // #4508: a body may recycle VCC as scalar scratch
-            uint32_t loop_cond = L.condition == DivLoop::Condition::Exec ? rs.exec
-                               : L.condition == DivLoop::Condition::Vcc ? rs.vcc : rs.scc;
-            if (!loop_cond) return false;
-            if (!L.continue_on_set)
-                loop_cond = b.logical_not(loop_cond);
-            // EXECZ/VCCZ are scalar wave decisions. Keeping every fragment invocation in the loop
-            // until the complete guest wave becomes empty makes scalar state and nested wave votes
-            // exact; vector writes remain predicated by the per-lane EXEC bool.
-            if (b.is_fragment && L.condition != DivLoop::Condition::Scc &&
-                !(L.condition == DivLoop::Condition::Vcc &&
-                  rs.vcc == rs.vcc_wave_uniform &&
-                  vcc_exit_is_wave_uniform(ins, L.exit_branch_pc)))
-                loop_cond = b.fragment_wave_any(loop_cond);
-            const uint32_t chk_end = b.cur_block;
-            b.emit_condbranch(loop_cond, body, merge);         // canonical exit: branch on continue predicate
-            while (walk.idx < ins.size() && ins[walk.idx].pc < L.exit_branch_pc) ++walk.idx;
-            if (walk.idx < ins.size() && ins[walk.idx].pc == L.exit_branch_pc)
-                ++walk.idx;   // consume the exit branch
-            b.emit_label(body);
-            // Body (recursive: nested if regions + breaks); ends just before the back-edge.
-            uint32_t direct_wave_continue = b.btrue();
-            const DivLoop* prior_direct_wave_loop = active_direct_wave_loop;
-            uint32_t* prior_direct_wave_continue = active_direct_wave_continue;
-            active_direct_wave_loop = &L;
-            active_direct_wave_continue = &direct_wave_continue;
-            const bool body_ok = L.bottom_tested || emit_structured(
-                L.exit_branch_pc + 1, L.backedge_pc, L.backedge_pc);
-            active_direct_wave_loop = prior_direct_wave_loop;
-            active_direct_wave_continue = prior_direct_wave_continue;
-            if (!body_ok || !blanket_check.holds(b, rs, check_marks)) return false;
-            if (refuse_per_invocation_loop(b, ins, L, exec_proof, code, dwords)) return false;
-            const bool body_exec_narrowed = rs.exec_narrowed;
-            if (walk.idx < ins.size() && ins[walk.idx].pc == L.backedge_pc)
-                ++walk.idx;   // consume the back-edge
-            const uint32_t body_end = b.cur_block;
-            // An unconditional back-edge can re-enable EXEC at the header. When an interior EXECZ
-            // targets the loop exit, send the inactive invocation straight to the loop merge; the
-            // ordinary path still reaches the continue block and patches the loop-carried phis.
-            uint32_t continue_condition = direct_wave_continue;
-            if (L.direct_exec_breaks) continue_condition = b.land(continue_condition, rs.exec);
-            if (L.direct_exec_breaks || L.direct_wave_breaks)
-                b.emit_condbranch(continue_condition, cont, merge);
-            else
-                b.emit_branch(cont);
-            b.emit_label(cont);
-            for (auto& pr : phis) {
-                uint32_t nv = pr.dom == 0   ? walk.vget(pr.reg)
-                              : pr.dom == 1 ? walk.sget(pr.reg)
-                              : pr.dom == 2 ? rs.scc
-                              : pr.dom == 3 ? rs.vcc
-                              : pr.dom == 4
-                                  ? rs.exec
-                                  : (rs.sreg_bool.count(pr.reg) ? rs.sreg_bool[pr.reg] : pr.phi);
-                if (!nv && pr.dom == 3) nv = vcc_carry.backedge_value(b, ins, L);
-                if (!nv && pr.dom == 3) return false;
-                if (!nv && pr.dom == 2) nv = b.bfalse();
-                b.patch_phi(pr.patch, nv, cont);
-            }
-            if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs)) return false;
-            b.emit_branch(hdr);
-            b.emit_label(merge);
-            // Freeze both actual phi inputs before publishing any exit register or its marks.
-            const RegState body_exit = rs;
-            const LoopCheckMarks body_marks = loop_check_marks(body_exit);
-            merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
-            for (auto& pr : phis) {
-                if (pr.dom == 3) {
-                    if (!vcc_carry.merge_exit(b, rs, vcc_chk, body_exit.vcc, L, chk_end, body_end))
-                        return false;
-                    continue;
-                }
-                uint32_t chk_value = pr.dom == 0 ? (condv.count(pr.reg) ? condv_val[pr.reg] : pr.phi)
-                                   : pr.dom == 1 ? (conds.count(pr.reg) ? conds_val[pr.reg] : pr.phi)
-                                   : pr.dom == 2 ? (scc_chk ? scc_chk : b.bfalse())
-                                   : pr.dom == 4 ? exec_chk
-                                   : (bool_chk.count(pr.reg) ? bool_chk.at(pr.reg) : pr.phi);
-                uint32_t body_value =
-                    pr.dom == 0   ? (body_exit.vreg.contains(pr.reg) ? body_exit.vreg.at(pr.reg)
-                                                                     : b.uconst(0))
-                    : pr.dom == 1 ? sreg_seed(b, body_exit, pr.reg)
-                    : pr.dom == 2 ? (body_exit.scc ? body_exit.scc : b.bfalse())
-                    : pr.dom == 4
-                        ? body_exit.exec
-                        : (body_exit.sreg_bool.count(pr.reg) ? body_exit.sreg_bool.at(pr.reg)
-                                                             : pr.phi);
-                const uint32_t merged = (L.direct_exec_breaks || L.direct_wave_breaks) &&
-                                                chk_value != body_value
-                    ? b.emit_phi_2way(pr.dom <= 1 ? b.t_u32 : b.t_bool,
-                                      chk_value, chk_end, body_value, body_end)
+            uint32_t chk_value = pr.dom == 0   ? (condv.count(pr.reg) ? condv_val[pr.reg] : pr.phi)
+                                 : pr.dom == 1 ? (conds.count(pr.reg) ? conds_val[pr.reg] : pr.phi)
+                                 : pr.dom == 2 ? (scc_chk ? scc_chk : b.bfalse())
+                                 : pr.dom == 4
+                                     ? exec_chk
+                                     : (bool_chk.count(pr.reg) ? bool_chk.at(pr.reg) : pr.phi);
+            uint32_t body_value =
+                pr.dom == 0
+                    ? (body_exit.vreg.contains(pr.reg) ? body_exit.vreg.at(pr.reg) : b.uconst(0))
+                : pr.dom == 1 ? sreg_seed(b, body_exit, pr.reg)
+                : pr.dom == 2 ? (body_exit.scc ? body_exit.scc : b.bfalse())
+                : pr.dom == 4
+                    ? body_exit.exec
+                    : (body_exit.sreg_bool.count(pr.reg) ? body_exit.sreg_bool.at(pr.reg) : pr.phi);
+            const uint32_t merged =
+                (L.direct_exec_breaks || L.direct_wave_breaks) && chk_value != body_value
+                    ? b.emit_phi_2way(pr.dom <= 1 ? b.t_u32 : b.t_bool, chk_value, chk_end,
+                                      body_value, body_end)
                     : chk_value;
-                if (pr.dom == 0)      rs.vreg[pr.reg] = merged;
-                else if (pr.dom == 1) {
-                    mark_loop_exit(rs, pr.reg, conds.count(pr.reg) != 0, check_marks,
-                                   L.direct_exec_breaks || L.direct_wave_breaks ? &body_marks
-                                                                                : nullptr);
-                    rs.sreg[pr.reg] = merged;
-                } else if (pr.dom == 2) {
-                    rs.scc = merged;
-                    if (b.wave_size == 32 || rs.track_scc_definition) {
-                        rs.scc_merge_placeholder = check_marks.scc;
-                        rs.scc_loop_blanket = check_marks.scc_blanket;
-                        if (L.direct_exec_breaks || L.direct_wave_breaks) {
-                            const bool hard =
-                                (check_marks.scc && check_marks.scc_blanket.empty()) ||
-                                (body_marks.scc && body_marks.scc_blanket.empty());
-                            rs.scc_merge_placeholder |= body_marks.scc;
-                            if (hard)
-                                rs.scc_loop_blanket.clear();
-                            else
-                                rs.scc_loop_blanket.insert(body_marks.scc_blanket.begin(),
-                                                           body_marks.scc_blanket.end());
-                        }
+            if (pr.dom == 0)
+                rs.vreg[pr.reg] = merged;
+            else if (pr.dom == 1) {
+                mark_loop_exit(rs, pr.reg, conds.count(pr.reg) != 0, check_marks,
+                               L.direct_exec_breaks || L.direct_wave_breaks ? &body_marks
+                                                                            : nullptr);
+                rs.sreg[pr.reg] = merged;
+            } else if (pr.dom == 2) {
+                rs.scc = merged;
+                if (b.wave_size == 32 || rs.track_scc_definition) {
+                    rs.scc_merge_placeholder = check_marks.scc;
+                    rs.scc_loop_blanket = check_marks.scc_blanket;
+                    if (L.direct_exec_breaks || L.direct_wave_breaks) {
+                        const bool hard = (check_marks.scc && check_marks.scc_blanket.empty()) ||
+                                          (body_marks.scc && body_marks.scc_blanket.empty());
+                        rs.scc_merge_placeholder |= body_marks.scc;
+                        if (hard)
+                            rs.scc_loop_blanket.clear();
+                        else
+                            rs.scc_loop_blanket.insert(body_marks.scc_blanket.begin(),
+                                                       body_marks.scc_blanket.end());
                     }
-                } else if (pr.dom == 4)
-                    rs.exec = merged;
-                else                  rs.sreg_bool[pr.reg] = merged;
-            }
-            LoopVccCarry::exit_without_phi(rs, phis, vcc_chk,
-                                           L.direct_exec_breaks || L.direct_wave_breaks);
-            if (!lane_slots.finish_exit(b, rs, L.direct_exec_breaks || L.direct_wave_breaks,
-                                        chk_end, body_end))
-                return false;
-            vcc_carry.finish_exit(rs);
-            mark_loop_exit_slots(rs, check_marks, &body_marks);   // #4706
-            if (!(L.direct_exec_breaks || L.direct_wave_breaks)) lane_slots.refine_exit_marks(rs);
-            // Masks CREATED inside the loop: their ids do not dominate the merge — drop them.
-            for (auto it = rs.sreg_bool.begin(); it != rs.sreg_bool.end();) {
-                if (!std::binary_search(mask_keys.begin(), mask_keys.end(), it->first)) {
-                    rs.sreg_bool_narrowed.erase(it->first);
-                    rs.sreg_bool_b32.erase(it->first);
-                    it = rs.sreg_bool.erase(it);
-                } else ++it;
-            }
-            // An execz exit leaves this lane inactive until the compiled restore. A vccz exit leaves
-            // EXEC unchanged; preserve any narrowing that existed on entry or occurred in the body.
-            rs.exec_narrowed = L.condition == DivLoop::Condition::Exec
-                ? true : (entry_exec_narrowed || body_exec_narrowed);
-            return true;
-        };
-        emit_structured =
-            [&](uint32_t lo, uint32_t hi, uint32_t cont) -> bool {
-            for (;;) {
-                const uint32_t next_br = if_cursor.next_before(hi);
-                const uint32_t next_lp = loop_cursor.next_before(hi);
-                if (next_lp < next_br) {                     // a loop begins before the next if
-                    if (!walk.emit(lo, next_lp)) return false;
-                    const DivLoop& L = loop_cursor.take();
-                    if (!emit_divloop(L)) return false;
-                    lo = L.exit_pc;
-                    continue;
                 }
-                if (!walk.emit(lo, next_br)) return false;
-                if (next_br == hi) return true;
-                const ForwardIf F = if_cursor.take();
-                if (walk.idx < ins.size() && ins[walk.idx].pc == F.branch_pc)
-                    ++walk.idx;   // skip the branch itself
-                // Arm merges synthesize zero for a scalar absent on either predecessor. Keep the
-                // branch-free prefix eligible for exact path-local proofs, then turn them off for
-                // both arms and every successor of this construct.
-                rs.scalar_presence_has_no_placeholders = false;
-                // scc0/vccz/execz: branch (skip block) taken when the flag==0 → the block runs when
-                // flag!=0; scc1/vccnz are the inverse. Compute and fragment reduce per-invocation
-                // mask bits to the architecture's wave-wide "any lane active" predicate.
-                // A poisoned SCC (0: last written by a 64-bit mask op) cannot condition a real
-                // structured if — reject (the ISA-audit #879 stale-SCC consumer).
-                if (!F.on_exec && !F.on_vcc && !scalar_condition_defined(b, rs, F.branch_pc)) {
-                    log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
-                                             b.wave_size == 32 ? "pc=%u reason=poisoned-scc"
-                                                               : "poisoned SCC at branch pc=%u",
-                                             F.branch_pc);
-                    return false;
-                }
-                if (F.on_vcc && !rs.vcc) {
-                    log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
-                                             "missing VCC at branch pc=%u", F.branch_pc);
-                    return false;
-                }
-                // Compute VCC/EXEC branches normally return through the exact guest-wave dispatcher.
-                // The narrow structured-wave path above accepts only top-level vote sites, where all
-                // workgroup invocations may participate in the scratch barriers uniformly.
-                if (b.is_compute && (F.on_exec || F.on_vcc) && !structured_compute_wave_cfg) {
-                    log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
-                                             "unavailable wave vote at branch pc=%u", F.branch_pc);
-                    return false;
-                }
-                uint32_t cond_reg = F.on_exec ? rs.exec : (F.on_vcc ? rs.vcc : rs.scc);
-                if (b.is_compute && (F.on_exec || F.on_vcc))
-                    cond_reg = b.native_subgroup_size
-                        ? b.native_wave_any(cond_reg)
-                        : b.guest_wave_any(cond_reg);
-                else if (b.is_fragment && (F.on_exec || F.on_vcc) &&
-                         !(F.on_vcc && rs.vcc == rs.vcc_wave_uniform &&
-                           vcc_exit_is_wave_uniform(ins, F.branch_pc)))
-                    cond_reg = b.fragment_wave_any(cond_reg);
-                // ADR 0028 route 2: tell lower_fragment_votes that the GUEST region this execz skips
-                // holds no scalar, memory, wave-level or exit effect -- facts the SPIR-V cannot
-                // carry. Only the forward execz one-arm form; the vote just taken is its sole user.
-                if (b.is_fragment && F.on_exec && F.on_scc0 && !F.has_else && cond_reg != rs.exec &&
-                    classify_exec_skip_region(ins, F.branch_pc, F.target_pc).clean())
-                    b.fragment_exec_skip_votes.push_back(cond_reg);
-                uint32_t exec_cond = F.on_scc0 ? cond_reg : b.bsel(cond_reg, b.bfalse(), b.btrue());
-                if (active_direct_wave_loop && active_direct_wave_continue &&
-                    active_direct_wave_loop->direct_wave_breaks && F.on_vcc &&
-                    std::find(active_direct_wave_loop->break_pcs.begin(),
-                              active_direct_wave_loop->break_pcs.end(), F.branch_pc) !=
-                        active_direct_wave_loop->break_pcs.end())
-                    *active_direct_wave_continue =
-                        b.land(*active_direct_wave_continue, exec_cond);
-                const uint32_t preblock = b.cur_block;      // block holding the OpBranchConditional
-                if (!F.has_else) {
-                    const LaneSlotEdge pre_slots = LaneSlotEdge::of(rs, preblock);   // skipped edge
-                    const auto pre_masks = structured_saved_mask_edge(b, rs);
-                    std::set<int> ifv, ifs;
-                    if_join_regs(ins, F, F.target_pc, placement, ifv, ifs);
-                    walk.omit_promoted_scalar_phis(ifs);
-                    std::unordered_map<int,uint32_t> pre_v, pre_s;
-                    for (int r : ifv) pre_v[r] = walk.vget(r);
-                    for (int r : ifs) pre_s[r] = walk.sget(r);
-                    // #3133: the SKIPPED edge's entry-M0 tokens. `sget` rendered each as uconst(0)
-                    // just now, which is exactly the fabrication the meet below refuses to phi.
-                    std::set<int> pre_entry_m0;
-                    for (int r : ifs)
-                        if (entry_m0_live(rs, r)) pre_entry_m0.insert(r);
-                    const auto pre_marks = merge_edge_marks(rs, ifs, F.on_exec && F.on_scc0);
-                    uint32_t pre_scc = rs.scc, pre_vcc = rs.vcc, pre_exec = rs.exec;
-                    const bool pre_narrowed = rs.exec_narrowed;
-                    // The SKIPPED edge keeps the pre-branch bits, so it keeps the pre-branch copy
-                    // aliases. Anything the arm establishes is true on one edge only (#1773).
-                    const auto pre_ud_alias = rs.sreg_ud_alias;
-                    uint32_t thenL = b.id(), mergeL = b.id();
-                    b.emit_selmerge(mergeL); b.emit_condbranch(exec_cond, thenL, mergeL);
-                    b.emit_label(thenL);
-                    if (!emit_structured(F.branch_pc + 1, F.target_pc, F.target_pc)) return false;
-                    const uint32_t thenEnd = b.cur_block;   // last block of the then-body (nested ifs move it)
-                    const auto then_masks = structured_saved_mask_edge(b, rs);
-                    std::unordered_map<int,uint32_t> then_v, then_s;
-                    for (int r : ifv) then_v[r] = walk.vget(r);
-                    for (int r : ifs) then_s[r] = walk.sget(r);
-                    uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
-                    const bool then_narrowed = rs.exec_narrowed;
-                    // The skipped edge retains the entry-time physical-word lifetime. A B32 mask
-                    // created or invalidated only in the taken arm therefore needs a validity phi,
-                    // which this narrow merge does not represent. Reject rather than attach the
-                    // taken arm's marker to the synthesized bool value on both paths.
-                    std::set<int> dead_b32_at_merge;
-                    for (int reg : rs.sreg_bool_b32)
-                        if (!pre_masks.b32.contains(reg)) dead_b32_at_merge.insert(reg);
-                    for (int reg : pre_masks.b32)
-                        if (!rs.sreg_bool_b32.contains(reg)) dead_b32_at_merge.insert(reg);
-                    const bool dead_domain_difference =
-                        std::all_of(dead_b32_at_merge.begin(), dead_b32_at_merge.end(),
-                                    [&](int reg) {
-                                        return sgpr_dead_at_merge(ins, F.target_pc, reg);
-                                    });
-                    if (!dead_domain_difference) {
-                        log_recompile_diagnostic(
-                            b.diagnostic, "compute-struct-reject", "terminal",
-                            "live b32 mask domain differs across branch pc=%u merge=%u",
-                            F.branch_pc, F.target_pc);
-                        return false;
-                    }
-                    b.emit_branch(mergeL); b.emit_label(mergeL);
-                    for (int r : ifv) rs.vreg[r] = b.emit_phi_2way(b.t_u32,  pre_v[r], preblock, then_v[r], thenEnd);
-                    for (int r : ifs) {   // `rs` is the taken arm; the skipped edge is `pre_*`
-                        join_merge_edge(rs, r, pre_marks);
-                        if (!join_entry_m0(rs, r, pre_entry_m0.count(r) != 0)) continue;   // #3133
-                        rs.sreg[r] = b.emit_phi_2way(b.t_u32,  pre_s[r], preblock, then_s[r], thenEnd);
-                    }
-                    join_merge_scc_and_slots(rs, pre_marks);   // #4706
-                    if (then_scc != pre_scc)   // poisoned (0) inputs degrade to bfalse across the merge
-                        rs.scc = b.emit_phi_2way(b.t_bool, pre_scc ? pre_scc : b.bfalse(), preblock,
-                                                 then_scc ? then_scc : b.bfalse(), thenEnd);
-                    if (then_vcc != pre_vcc)
-                        rs.vcc = !pre_vcc || !then_vcc ? 0u : b.emit_phi_2way(
-                            b.t_bool, pre_vcc, preblock, then_vcc, thenEnd);
-                    // Merge EXEC; narrowing on either edge keeps post-merge writes predicated.
-                    if (then_exec != pre_exec)
-                        rs.exec = merge_exec_arm(b, rs, pre_exec, preblock, then_exec, thenEnd);
-                    rs.exec_narrowed = pre_narrowed || then_narrowed;
-                    if (!join_structured_saved_masks(b, rs, pre_masks, then_masks, preblock,
-                                                     thenEnd, ins, F.branch_pc, F.target_pc))
-                        return false;
-                    join_lane_slots(b, rs, pre_slots, LaneSlotEdge::of(rs, thenEnd), F.branch_pc);
-                    // A differing physical-word domain needs no validity phi when that word is
-                    // provably overwritten before every post-merge read. Drop its stale typed view
-                    // on both synthesized paths; the later defining instruction recreates the
-                    // appropriate scalar or mask lifetime.
-                    for (int reg : dead_b32_at_merge) {
-                        rs.sreg_bool_b32.erase(reg);
-                        rs.sreg_bool.erase(reg);
-                        rs.sreg_bool_narrowed.erase(reg);
-                        if (reg == 106) rs.vcc = 0;
-                    }
-                    merge_ud_alias(rs, pre_ud_alias);   // meet against the skipped edge (#1773)
-                    lo = F.target_pc;   // continue after the merge (further sequential ifs handled here)
-                } else {
-                    // IF/ELSE: then = [branch_pc+1, sb_pc) (its s_branch terminator is consumed);
-                    // else = [target_pc, merge). A merge escaping this region must be exactly the
-                    // enclosing continuation `cont` (the cascade shape) — the else-arm then runs to
-                    // `hi` and the merge coincides with the region end.
-                    uint32_t else_hi = F.merge_pc;
-                    if (F.merge_pc >= hi) {
-                        if (F.merge_pc != cont && F.merge_pc != hi) {
-                            log_recompile_diagnostic(
-                                b.diagnostic, "compute-struct-reject", "terminal",
-                                "escaping merge pc=%u merge=%u region=%u continuation=%u",
-                                F.branch_pc, F.merge_pc, hi, cont);
-                            return false;
-                        }
-                        else_hi = hi;
-                    }
-                    const RegState pre = rs;                // FULL snapshot: the else-arm re-runs from it
-                    std::set<int> wv, ws;                   // regs written in EITHER arm
-                    if_join_regs(ins, F, else_hi, placement, wv, ws);
-                    walk.omit_promoted_scalar_phis(ws);
-                    uint32_t thenL = b.id(), elseL = b.id(), mergeL = b.id();
-                    b.emit_selmerge(mergeL); b.emit_condbranch(exec_cond, thenL, elseL);
-                    b.emit_label(thenL);
-                    if (!emit_structured(F.branch_pc + 1, F.sb_pc, F.merge_pc)) return false;
-                    if (walk.idx < ins.size() && ins[walk.idx].pc == F.sb_pc)
-                        ++walk.idx;   // consume the arm's s_branch
-                    const uint32_t thenEnd = b.cur_block;
-                    const auto then_masks = structured_saved_mask_edge(b, rs);
-                    std::unordered_map<int,uint32_t> then_v, then_s;
-                    for (int r : wv) then_v[r] = walk.vget(r);
-                    for (int r : ws) then_s[r] = walk.sget(r);
-                    std::set<int> then_entry_m0;                 // #3133, the then edge's tokens
-                    for (int r : ws)
-                        if (entry_m0_live(rs, r)) then_entry_m0.insert(r);
-                    const MergeEdgeMarks then_marks = merge_edge_marks(rs, ws);   // #4706
-                    uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
-                    const bool then_narrowed = rs.exec_narrowed;
-                    const auto then_written = rs.sreg_written;
-                    const auto then_ud_alias = rs.sreg_ud_alias;   // the then edge's alias claims
-                    const LaneSlotEdge then_slots = LaneSlotEdge::of(rs, thenEnd);
-                    b.emit_branch(mergeL);
-                    rs = pre;                               // else-arm starts from the pre-branch state
-                    b.emit_label(elseL);
-                    if (!emit_structured(F.target_pc, else_hi, F.merge_pc)) return false;
-                    const uint32_t elseEnd = b.cur_block;
-                    const auto else_masks = structured_saved_mask_edge(b, rs);
-                    b.emit_branch(mergeL); b.emit_label(mergeL);
-                    for (int r : wv) {
-                        uint32_t ev = walk.vget(r);
-                        if (then_v[r] != ev) rs.vreg[r] = b.emit_phi_2way(b.t_u32, then_v[r], thenEnd, ev, elseEnd);
-                    }
-                    for (int r : ws) {
-                        uint32_t es = walk.sget(r);
-                        join_merge_edge(rs, r, then_marks);
-                        // `rs` is the else edge here (the then arm's state was rolled back).
-                        if (!join_entry_m0(rs, r, then_entry_m0.count(r) != 0)) continue;   // #3133
-                        if (then_s[r] != es) rs.sreg[r] = b.emit_phi_2way(b.t_u32, then_s[r], thenEnd, es, elseEnd);
-                    }
-                    join_merge_scc_and_slots(rs, then_marks);   // #4706
-                    if (then_scc != rs.scc)   // poisoned (0) inputs degrade to bfalse across the merge
-                        rs.scc = b.emit_phi_2way(b.t_bool, then_scc ? then_scc : b.bfalse(), thenEnd,
-                                                 rs.scc ? rs.scc : b.bfalse(), elseEnd);
-                    if (then_vcc != rs.vcc)
-                        rs.vcc = !then_vcc || !rs.vcc ? 0u : b.emit_phi_2way(
-                            b.t_bool, then_vcc, thenEnd, rs.vcc, elseEnd);
-                    if (then_exec != rs.exec) rs.exec = b.emit_phi_2way(b.t_bool, then_exec, thenEnd, rs.exec, elseEnd);
-                    rs.exec_narrowed = then_narrowed || rs.exec_narrowed;
-                    rs.sreg_written.insert(then_written.begin(), then_written.end());
-                    for (int reg : then_written) rs.sreg_input.erase(reg);
-                    merge_ud_alias(rs, then_ud_alias);   // `rs` holds the else edge here (#1773)
-                    if (then_masks.b32 != rs.sreg_bool_b32) {
-                        log_recompile_diagnostic(
-                            b.diagnostic, "compute-struct-reject", "terminal",
-                            "b32 mask domain differs across if/else pc=%u merge=%u",
-                            F.branch_pc, F.merge_pc);
-                        return false;
-                    }
-                    if (!join_structured_saved_masks(b, rs, then_masks, else_masks, thenEnd,
-                                                     elseEnd, ins, F.branch_pc, F.merge_pc))
-                        return false;
-                    join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, elseEnd), F.branch_pc);
-                    lo = else_hi;   // continue after the merge (== hi for the escaping-cascade shape)
-                }
-            }
-        };
-        // This enables existing wave operations; saved-mask DATA has a separate participation proof.
-        // A structured loop/arm does not establish that save-time participants still execute.
-        walk.wave_ok = b.is_fragment;
-        if (!emit_structured(0, UINT32_MAX, UINT32_MAX)) {
-            if (diagnostics_enabled()) {
-                const uint32_t next_pc = walk.idx < ins.size() ? ins[walk.idx].pc : UINT32_MAX;
-                const uint32_t next_if = if_cursor.next_pc();
-                const uint32_t next_loop = loop_cursor.next_pc();
-                log_recompile_diagnostic(
-                    b.diagnostic, "compute-struct-reject", "consequent",
-                    "structured emission stopped next-pc=%u next-if=%u next-loop=%u",
-                    next_pc, next_if, next_loop);
-            }
-            return false;
+            } else if (pr.dom == 4)
+                rs.exec = merged;
+            else
+                rs.sreg_bool[pr.reg] = merged;
         }
+        LoopVccCarry::exit_without_phi(rs, phis, vcc_chk,
+                                       L.direct_exec_breaks || L.direct_wave_breaks);
+        if (!lane_slots.finish_exit(b, rs, L.direct_exec_breaks || L.direct_wave_breaks, chk_end,
+                                    body_end))
+            return false;
+        vcc_carry.finish_exit(rs);
+        mark_loop_exit_slots(rs, check_marks, &body_marks);   // #4706
+        if (!(L.direct_exec_breaks || L.direct_wave_breaks)) lane_slots.refine_exit_marks(rs);
+        // Masks CREATED inside the loop: their ids do not dominate the merge — drop them.
+        for (auto it = rs.sreg_bool.begin(); it != rs.sreg_bool.end();) {
+            if (!std::binary_search(mask_keys.begin(), mask_keys.end(), it->first)) {
+                rs.sreg_bool_narrowed.erase(it->first);
+                rs.sreg_bool_b32.erase(it->first);
+                it = rs.sreg_bool.erase(it);
+            } else
+                ++it;
+        }
+        // An execz exit leaves this lane inactive until the compiled restore. A vccz exit leaves
+        // EXEC unchanged; preserve any narrowing that existed on entry or occurred in the body.
+        rs.exec_narrowed = L.condition == DivLoop::Condition::Exec
+                               ? true
+                               : (entry_exec_narrowed || body_exec_narrowed);
+        return true;
+    };
+    emit_structured = [&](uint32_t lo, uint32_t hi, uint32_t cont) -> bool {
+        for (;;) {
+            const uint32_t next_br = if_cursor.next_before(hi);
+            const uint32_t next_lp = loop_cursor.next_before(hi);
+            if (next_lp < next_br) {   // a loop begins before the next if
+                if (!walk.emit(lo, next_lp)) return false;
+                const DivLoop& L = loop_cursor.take();
+                if (!emit_divloop(L)) return false;
+                lo = L.exit_pc;
+                continue;
+            }
+            if (!walk.emit(lo, next_br)) return false;
+            if (next_br == hi) return true;
+            const ForwardIf F = if_cursor.take();
+            if (walk.idx < ins.size() && ins[walk.idx].pc == F.branch_pc)
+                ++walk.idx;   // skip the branch itself
+            // Arm merges synthesize zero for a scalar absent on either predecessor. Keep the
+            // branch-free prefix eligible for exact path-local proofs, then turn them off for
+            // both arms and every successor of this construct.
+            rs.scalar_presence_has_no_placeholders = false;
+            // scc0/vccz/execz: branch (skip block) taken when the flag==0 → the block runs when
+            // flag!=0; scc1/vccnz are the inverse. Compute and fragment reduce per-invocation
+            // mask bits to the architecture's wave-wide "any lane active" predicate.
+            // A poisoned SCC (0: last written by a 64-bit mask op) cannot condition a real
+            // structured if — reject (the ISA-audit #879 stale-SCC consumer).
+            if (!F.on_exec && !F.on_vcc && !scalar_condition_defined(b, rs, F.branch_pc)) {
+                log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                         b.wave_size == 32 ? "pc=%u reason=poisoned-scc"
+                                                           : "poisoned SCC at branch pc=%u",
+                                         F.branch_pc);
+                return false;
+            }
+            if (F.on_vcc && !rs.vcc) {
+                log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                         "missing VCC at branch pc=%u", F.branch_pc);
+                return false;
+            }
+            // Compute VCC/EXEC branches normally return through the exact guest-wave dispatcher.
+            // The narrow structured-wave path above accepts only top-level vote sites, where all
+            // workgroup invocations may participate in the scratch barriers uniformly.
+            if (b.is_compute && (F.on_exec || F.on_vcc) && !structured_compute_wave_cfg) {
+                log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                         "unavailable wave vote at branch pc=%u", F.branch_pc);
+                return false;
+            }
+            uint32_t cond_reg = F.on_exec ? rs.exec : (F.on_vcc ? rs.vcc : rs.scc);
+            if (b.is_compute && (F.on_exec || F.on_vcc))
+                cond_reg = b.native_subgroup_size ? b.native_wave_any(cond_reg)
+                                                  : b.guest_wave_any(cond_reg);
+            else if (b.is_fragment && (F.on_exec || F.on_vcc) &&
+                     !(F.on_vcc && rs.vcc == rs.vcc_wave_uniform &&
+                       vcc_exit_is_wave_uniform(ins, F.branch_pc)))
+                cond_reg = b.fragment_wave_any(cond_reg);
+            // ADR 0028 route 2: tell lower_fragment_votes that the GUEST region this execz skips
+            // holds no scalar, memory, wave-level or exit effect -- facts the SPIR-V cannot
+            // carry. Only the forward execz one-arm form; the vote just taken is its sole user.
+            if (b.is_fragment && F.on_exec && F.on_scc0 && !F.has_else && cond_reg != rs.exec &&
+                classify_exec_skip_region(ins, F.branch_pc, F.target_pc).clean())
+                b.fragment_exec_skip_votes.push_back(cond_reg);
+            uint32_t exec_cond = F.on_scc0 ? cond_reg : b.bsel(cond_reg, b.bfalse(), b.btrue());
+            if (active_direct_wave_loop && active_direct_wave_continue &&
+                active_direct_wave_loop->direct_wave_breaks && F.on_vcc &&
+                std::find(active_direct_wave_loop->break_pcs.begin(),
+                          active_direct_wave_loop->break_pcs.end(),
+                          F.branch_pc) != active_direct_wave_loop->break_pcs.end())
+                *active_direct_wave_continue = b.land(*active_direct_wave_continue, exec_cond);
+            const uint32_t preblock = b.cur_block;   // block holding the OpBranchConditional
+            if (!F.has_else) {
+                const LaneSlotEdge pre_slots = LaneSlotEdge::of(rs, preblock);   // skipped edge
+                const auto pre_masks = structured_saved_mask_edge(b, rs);
+                std::set<int> ifv, ifs;
+                if_join_regs(ins, F, F.target_pc, placement, ifv, ifs);
+                walk.omit_promoted_scalar_phis(ifs);
+                std::unordered_map<int, uint32_t> pre_v, pre_s;
+                for (int r : ifv) pre_v[r] = walk.vget(r);
+                for (int r : ifs) pre_s[r] = walk.sget(r);
+                // #3133: the SKIPPED edge's entry-M0 tokens. `sget` rendered each as uconst(0)
+                // just now, which is exactly the fabrication the meet below refuses to phi.
+                std::set<int> pre_entry_m0;
+                for (int r : ifs)
+                    if (entry_m0_live(rs, r)) pre_entry_m0.insert(r);
+                const auto pre_marks = merge_edge_marks(rs, ifs, F.on_exec && F.on_scc0);
+                uint32_t pre_scc = rs.scc, pre_vcc = rs.vcc, pre_exec = rs.exec;
+                const bool pre_narrowed = rs.exec_narrowed;
+                // The SKIPPED edge keeps the pre-branch bits, so it keeps the pre-branch copy
+                // aliases. Anything the arm establishes is true on one edge only (#1773).
+                const auto pre_ud_alias = rs.sreg_ud_alias;
+                uint32_t thenL = b.id(), mergeL = b.id();
+                b.emit_selmerge(mergeL);
+                b.emit_condbranch(exec_cond, thenL, mergeL);
+                b.emit_label(thenL);
+                if (!emit_structured(F.branch_pc + 1, F.target_pc, F.target_pc)) return false;
+                const uint32_t thenEnd =
+                    b.cur_block;   // last block of the then-body (nested ifs move it)
+                const auto then_masks = structured_saved_mask_edge(b, rs);
+                std::unordered_map<int, uint32_t> then_v, then_s;
+                for (int r : ifv) then_v[r] = walk.vget(r);
+                for (int r : ifs) then_s[r] = walk.sget(r);
+                uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
+                const bool then_narrowed = rs.exec_narrowed;
+                // The skipped edge retains the entry-time physical-word lifetime. A B32 mask
+                // created or invalidated only in the taken arm therefore needs a validity phi,
+                // which this narrow merge does not represent. Reject rather than attach the
+                // taken arm's marker to the synthesized bool value on both paths.
+                std::set<int> dead_b32_at_merge;
+                for (int reg : rs.sreg_bool_b32)
+                    if (!pre_masks.b32.contains(reg)) dead_b32_at_merge.insert(reg);
+                for (int reg : pre_masks.b32)
+                    if (!rs.sreg_bool_b32.contains(reg)) dead_b32_at_merge.insert(reg);
+                const bool dead_domain_difference =
+                    std::all_of(dead_b32_at_merge.begin(), dead_b32_at_merge.end(),
+                                [&](int reg) { return sgpr_dead_at_merge(ins, F.target_pc, reg); });
+                if (!dead_domain_difference) {
+                    log_recompile_diagnostic(
+                        b.diagnostic, "compute-struct-reject", "terminal",
+                        "live b32 mask domain differs across branch pc=%u merge=%u", F.branch_pc,
+                        F.target_pc);
+                    return false;
+                }
+                b.emit_branch(mergeL);
+                b.emit_label(mergeL);
+                for (int r : ifv)
+                    rs.vreg[r] = b.emit_phi_2way(b.t_u32, pre_v[r], preblock, then_v[r], thenEnd);
+                for (int r : ifs) {   // `rs` is the taken arm; the skipped edge is `pre_*`
+                    join_merge_edge(rs, r, pre_marks);
+                    if (!join_entry_m0(rs, r, pre_entry_m0.count(r) != 0)) continue;   // #3133
+                    rs.sreg[r] = b.emit_phi_2way(b.t_u32, pre_s[r], preblock, then_s[r], thenEnd);
+                }
+                join_merge_scc_and_slots(rs, pre_marks);   // #4706
+                if (then_scc != pre_scc)   // poisoned (0) inputs degrade to bfalse across the merge
+                    rs.scc = b.emit_phi_2way(b.t_bool, pre_scc ? pre_scc : b.bfalse(), preblock,
+                                             then_scc ? then_scc : b.bfalse(), thenEnd);
+                if (then_vcc != pre_vcc)
+                    rs.vcc = !pre_vcc || !then_vcc
+                                 ? 0u
+                                 : b.emit_phi_2way(b.t_bool, pre_vcc, preblock, then_vcc, thenEnd);
+                // Merge EXEC; narrowing on either edge keeps post-merge writes predicated.
+                if (then_exec != pre_exec)
+                    rs.exec = merge_exec_arm(b, rs, pre_exec, preblock, then_exec, thenEnd);
+                rs.exec_narrowed = pre_narrowed || then_narrowed;
+                if (!join_structured_saved_masks(b, rs, pre_masks, then_masks, preblock, thenEnd,
+                                                 ins, F.branch_pc, F.target_pc))
+                    return false;
+                join_lane_slots(b, rs, pre_slots, LaneSlotEdge::of(rs, thenEnd), F.branch_pc);
+                // A differing physical-word domain needs no validity phi when that word is
+                // provably overwritten before every post-merge read. Drop its stale typed view
+                // on both synthesized paths; the later defining instruction recreates the
+                // appropriate scalar or mask lifetime.
+                for (int reg : dead_b32_at_merge) {
+                    rs.sreg_bool_b32.erase(reg);
+                    rs.sreg_bool.erase(reg);
+                    rs.sreg_bool_narrowed.erase(reg);
+                    if (reg == 106) rs.vcc = 0;
+                }
+                merge_ud_alias(rs, pre_ud_alias);   // meet against the skipped edge (#1773)
+                lo =
+                    F.target_pc;   // continue after the merge (further sequential ifs handled here)
+            } else {
+                // IF/ELSE: then = [branch_pc+1, sb_pc) (its s_branch terminator is consumed);
+                // else = [target_pc, merge). A merge escaping this region must be exactly the
+                // enclosing continuation `cont` (the cascade shape) — the else-arm then runs to
+                // `hi` and the merge coincides with the region end.
+                uint32_t else_hi = F.merge_pc;
+                if (F.merge_pc >= hi) {
+                    if (F.merge_pc != cont && F.merge_pc != hi) {
+                        log_recompile_diagnostic(
+                            b.diagnostic, "compute-struct-reject", "terminal",
+                            "escaping merge pc=%u merge=%u region=%u continuation=%u", F.branch_pc,
+                            F.merge_pc, hi, cont);
+                        return false;
+                    }
+                    else_hi = hi;
+                }
+                const RegState pre = rs;   // FULL snapshot: the else-arm re-runs from it
+                std::set<int> wv, ws;   // regs written in EITHER arm
+                if_join_regs(ins, F, else_hi, placement, wv, ws);
+                walk.omit_promoted_scalar_phis(ws);
+                uint32_t thenL = b.id(), elseL = b.id(), mergeL = b.id();
+                b.emit_selmerge(mergeL);
+                b.emit_condbranch(exec_cond, thenL, elseL);
+                b.emit_label(thenL);
+                if (!emit_structured(F.branch_pc + 1, F.sb_pc, F.merge_pc)) return false;
+                if (walk.idx < ins.size() && ins[walk.idx].pc == F.sb_pc)
+                    ++walk.idx;   // consume the arm's s_branch
+                const uint32_t thenEnd = b.cur_block;
+                const auto then_masks = structured_saved_mask_edge(b, rs);
+                std::unordered_map<int, uint32_t> then_v, then_s;
+                for (int r : wv) then_v[r] = walk.vget(r);
+                for (int r : ws) then_s[r] = walk.sget(r);
+                std::set<int> then_entry_m0;   // #3133, the then edge's tokens
+                for (int r : ws)
+                    if (entry_m0_live(rs, r)) then_entry_m0.insert(r);
+                const MergeEdgeMarks then_marks = merge_edge_marks(rs, ws);   // #4706
+                uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
+                const bool then_narrowed = rs.exec_narrowed;
+                const auto then_written = rs.sreg_written;
+                const auto then_ud_alias = rs.sreg_ud_alias;   // the then edge's alias claims
+                const LaneSlotEdge then_slots = LaneSlotEdge::of(rs, thenEnd);
+                b.emit_branch(mergeL);
+                rs = pre;   // else-arm starts from the pre-branch state
+                b.emit_label(elseL);
+                if (!emit_structured(F.target_pc, else_hi, F.merge_pc)) return false;
+                const uint32_t elseEnd = b.cur_block;
+                const auto else_masks = structured_saved_mask_edge(b, rs);
+                b.emit_branch(mergeL);
+                b.emit_label(mergeL);
+                for (int r : wv) {
+                    uint32_t ev = walk.vget(r);
+                    if (then_v[r] != ev)
+                        rs.vreg[r] = b.emit_phi_2way(b.t_u32, then_v[r], thenEnd, ev, elseEnd);
+                }
+                for (int r : ws) {
+                    uint32_t es = walk.sget(r);
+                    join_merge_edge(rs, r, then_marks);
+                    // `rs` is the else edge here (the then arm's state was rolled back).
+                    if (!join_entry_m0(rs, r, then_entry_m0.count(r) != 0)) continue;   // #3133
+                    if (then_s[r] != es)
+                        rs.sreg[r] = b.emit_phi_2way(b.t_u32, then_s[r], thenEnd, es, elseEnd);
+                }
+                join_merge_scc_and_slots(rs, then_marks);   // #4706
+                if (then_scc != rs.scc)   // poisoned (0) inputs degrade to bfalse across the merge
+                    rs.scc = b.emit_phi_2way(b.t_bool, then_scc ? then_scc : b.bfalse(), thenEnd,
+                                             rs.scc ? rs.scc : b.bfalse(), elseEnd);
+                if (then_vcc != rs.vcc)
+                    rs.vcc = !then_vcc || !rs.vcc
+                                 ? 0u
+                                 : b.emit_phi_2way(b.t_bool, then_vcc, thenEnd, rs.vcc, elseEnd);
+                if (then_exec != rs.exec)
+                    rs.exec = b.emit_phi_2way(b.t_bool, then_exec, thenEnd, rs.exec, elseEnd);
+                rs.exec_narrowed = then_narrowed || rs.exec_narrowed;
+                rs.sreg_written.insert(then_written.begin(), then_written.end());
+                for (int reg : then_written) rs.sreg_input.erase(reg);
+                merge_ud_alias(rs, then_ud_alias);   // `rs` holds the else edge here (#1773)
+                if (then_masks.b32 != rs.sreg_bool_b32) {
+                    log_recompile_diagnostic(
+                        b.diagnostic, "compute-struct-reject", "terminal",
+                        "b32 mask domain differs across if/else pc=%u merge=%u", F.branch_pc,
+                        F.merge_pc);
+                    return false;
+                }
+                if (!join_structured_saved_masks(b, rs, then_masks, else_masks, thenEnd, elseEnd,
+                                                 ins, F.branch_pc, F.merge_pc))
+                    return false;
+                join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, elseEnd), F.branch_pc);
+                lo = else_hi;   // continue after the merge (== hi for the escaping-cascade shape)
+            }
+        }
+    };
+    // This enables existing wave operations; saved-mask DATA has a separate participation proof.
+    // A structured loop/arm does not establish that save-time participants still execute.
+    walk.wave_ok = b.is_fragment;
+    if (!emit_structured(0, UINT32_MAX, UINT32_MAX)) {
+        if (diagnostics_enabled()) {
+            const uint32_t next_pc = walk.idx < ins.size() ? ins[walk.idx].pc : UINT32_MAX;
+            const uint32_t next_if = if_cursor.next_pc();
+            const uint32_t next_loop = loop_cursor.next_pc();
+            log_recompile_diagnostic(
+                b.diagnostic, "compute-struct-reject", "consequent",
+                "structured emission stopped next-pc=%u next-if=%u next-loop=%u", next_pc, next_if,
+                next_loop);
+        }
+        return false;
     }
     return true;
 }
