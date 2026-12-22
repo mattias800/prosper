@@ -1,13 +1,15 @@
 // The lane certificate (#5580): when Any(P) may become the lane's own P. Each refusal arm changes one
 // fact of an admitted graph, so an arm that starts passing names the rule that was lost.
 #include "gpu/recompiler/spirv_fragment_lane_selection.hpp"
+#include "fixtures/spirv_fragment_lane_fixtures.hpp"
+#include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
 #include <gtest/gtest.h>
 
 namespace {
 using namespace prosper::gpu;
 
-constexpr uint32_t kLoad = 61, kCopy = 83, kAnd = 167, kNot = 168, kSelect = 169, kAdd = 128,
-                   kAny = 335, kPhi = 245, kUndef = 1;
+constexpr uint32_t kLoad = 61, kExtract = 81, kCopy = 83, kAnd = 167, kNot = 168, kSelect = 169,
+                   kAdd = 128, kAny = 335, kPhi = 245, kUndef = 1;
 // Blocks.
 constexpr uint32_t kHeader = 1, kTrue = 2, kFalse = 3, kMerge = 4;
 // Values: a varying mask, a uniform setting, the predicate `mask AND setting`, its vote, and state.
@@ -48,6 +50,7 @@ FragmentLaneGraph two_arms() {
     v[kNewFalse] = word(kAdd, {kState, kOther}, kFalse);
     v[kKeptFalse] = word(kSelect, {kMask, kNewFalse, kState}, kFalse);
     v[kResult] = word(kPhi, {kKeptTrue, kKeptFalse}, kMerge);
+    v[kResult].phi_predecessors = {kTrue, kFalse};
     graph.uniform = {kFalseWord, kSetting};
     graph.live = {kResult};
     graph.blocks[kHeader] = {{},  {kMask, kSetting, kPredicate}, {kTrue, kFalse}, kVote, kMerge,
@@ -57,6 +60,13 @@ FragmentLaneGraph two_arms() {
     graph.blocks[kMerge] = {{kResult}, {kResult}, {}, 0, 0, false};
     graph.votes = {{kVote, kPredicate, kHeader, true}};
     return graph;
+}
+// Drops the FALSE block: the header branches to the TRUE block or straight to the merge.
+void make_one_arm(FragmentLaneGraph& graph, uint32_t skipped_value) {
+    graph.values[kResult].operands = {kKeptTrue, skipped_value};
+    graph.values[kResult].phi_predecessors = {kTrue, kHeader};
+    graph.blocks.erase(kFalse);
+    graph.blocks[kHeader].successors = {kTrue, kMerge};
 }
 bool admitted(const FragmentLaneGraph& graph) {
     return prove_fragment_lane_selections(graph).contains(kVote);
@@ -102,9 +112,7 @@ TEST(FragmentLaneSelection, OneArmSkipNeedsNoUniformPart) {
     auto graph = two_arms();
     graph.uniform = {kFalseWord};
     graph.values[kPredicate] = boolean(kCopy, {kMask}, kHeader);
-    graph.values[kResult].operands = {kKeptTrue, kState};
-    graph.blocks.erase(kFalse);
-    graph.blocks[kHeader].successors = {kTrue, kMerge};
+    make_one_arm(graph, kState);
     EXPECT_TRUE(admitted(graph));
     graph.values[kResult].operands = {kKeptTrue, kOther};
     EXPECT_FALSE(admitted(graph));
@@ -128,6 +136,8 @@ TEST(FragmentLaneSelection, LoopsOtherReadersAndSideEntriesAreRefused) {
     graph = two_arms();
     graph.blocks[9] = {{}, {}, {kFalse}, 0, 0, true};
     EXPECT_FALSE(admitted(graph));
+    graph.blocks[9].successors = {kMerge};
+    EXPECT_FALSE(admitted(graph));
     graph = two_arms();
     graph.blocks[kMerge].uses.push_back(kNewTrue);   // a region value read without a Phi
     EXPECT_FALSE(admitted(graph));
@@ -143,12 +153,65 @@ TEST(FragmentLaneSelection, FalseSideMayNotPublishAnUndefinedValue) {
     EXPECT_FALSE(admitted(graph));
     graph.values[kKeptFalse] = boolean(kSelect, {kMask, kWild, kFalseWord}, kFalse);
     EXPECT_TRUE(admitted(graph));
-    // A one-arm skip adds no lane to the region, so there the AND is accepted.
+    // The TRUE side only loses lanes, so there the AND is accepted.
     graph.values[kKeptTrue] = boolean(kAnd, {kMask, kWild}, kTrue);
-    graph.values[kResult].operands = {kKeptTrue, kFalseWord};
-    graph.blocks.erase(kFalse);
-    graph.blocks[kHeader].successors = {kTrue, kMerge};
     EXPECT_TRUE(admitted(graph));
+}
+
+TEST(FragmentLaneSelection, SkippedEdgeMayNotPublishAnUndefinedValue) {
+    // A lane that now skips the region publishes the header's value instead of the region's.
+    constexpr uint32_t kHeld = 25;
+    auto graph = two_arms();
+    graph.values[kResult].boolean = true;
+    graph.values[kKeptTrue] = boolean(kCopy, {kFalseWord}, kTrue);
+    graph.values[kHeld] = boolean(kAnd, {kMask, kWild}, kHeader);
+    make_one_arm(graph, kHeld);
+    EXPECT_FALSE(admitted(graph));
+    graph.values[kHeld] = boolean(kSelect, {kMask, kWild, kFalseWord}, kHeader);
+    EXPECT_TRUE(admitted(graph));
+    // On the region's own edge the same AND is accepted.
+    graph.values[kKeptTrue] = boolean(kAnd, {kMask, kWild}, kTrue);
+    make_one_arm(graph, kFalseWord);
+    EXPECT_TRUE(admitted(graph));
+}
+
+TEST(FragmentLaneSelection, UniformPartIsFoundInEveryConjunctionForm) {
+    for (uint32_t opcode : {kSelect, kAnd})
+        for (bool setting_first : {false, true}) {
+            auto graph = two_arms();
+            std::vector<uint32_t> operands{kMask, kSetting};
+            if (setting_first) operands = {kSetting, kMask};
+            if (opcode == kSelect) operands.push_back(kFalseWord);
+            graph.values[kPredicate] = boolean(opcode, operands, kHeader);
+            // `setting ? mask : false` does not evaluate the mask when the setting is off, so it does
+            // not vouch for a mask that may be undefined.
+            EXPECT_EQ(admitted(graph), !(opcode == kSelect && setting_first))
+                << opcode << setting_first;
+            graph.uniform.erase(kSetting);
+            EXPECT_FALSE(admitted(graph)) << opcode << setting_first;
+        }
+    // `mask ? setting : true` is not a conjunction.
+    auto graph = two_arms();
+    constexpr uint32_t kTrueWord = 26;
+    graph.values[kTrueWord] = graph.values[kFalseWord];
+    graph.values[kTrueWord].literal = 1;
+    graph.values[kPredicate] = boolean(kSelect, {kMask, kSetting, kTrueWord}, kHeader);
+    EXPECT_FALSE(admitted(graph));
+}
+
+TEST(FragmentLaneSelection, AnExtractDoesNotVouchForTheWholeVector) {
+    constexpr uint32_t kVector = 27, kPart = 28, kWildWord = 29;
+    auto graph = two_arms();
+    graph.values[kWildWord] = boolean(kUndef, {}, 0);
+    graph.values[kVector] = word(80, {kState, kWildWord}, kHeader);
+    graph.values[kVector].word = false;
+    graph.values[kPart] = boolean(kExtract, {kVector}, kHeader);
+    graph.values[kMask] = boolean(kCopy, {kPart}, kHeader);
+    EXPECT_TRUE(admitted(graph));
+    graph.values[kKeptTrue] = boolean(kCopy, {kFalseWord}, kTrue);
+    graph.values[kKeptFalse] = boolean(kAnd, {kMask, kWildWord}, kFalse);
+    graph.values[kResult].boolean = true;
+    EXPECT_FALSE(admitted(graph));
 }
 
 TEST(FragmentLaneSelection, FalseSideMayNotBranchOnAnUndefinedValue) {
@@ -182,12 +245,17 @@ TEST(FragmentLaneSelection, ANestedVoteMayRelyOnItsCertifiedOuterVote) {
     graph.values[kOuterVote] = boolean(kAny, {kMask}, kOuter);
     graph.values[kMaskedResult] = word(kSelect, {kMask, kResult, kState}, kMerge);
     graph.values[kFinal] = word(kPhi, {kMaskedResult, kState}, kEnd);
+    graph.values[kFinal].phi_predecessors = {kMerge, kOuter};
     graph.live = {kResult, kFinal};
     graph.blocks[kOuter] = {{}, {kMask}, {kHeader, kEnd}, kOuterVote, kEnd, true};
     graph.blocks[kMerge] = {{kResult}, {kResult, kMask, kState}, {kEnd}, 0, 0, true};
     graph.blocks[kEnd] = {{kFinal}, {kFinal}, {}, 0, 0, false};
     graph.votes = {{kVote, kPredicate, kHeader, true}, {kOuterVote, kMask, kOuter, true}};
     EXPECT_EQ(prove_fragment_lane_selections(graph).size(), 2u);
+    // On the outer FALSE side the mask is off, so nothing vouches for the inner selection.
+    auto inverted = graph;
+    inverted.blocks[kOuter].successors = {kEnd, kHeader};
+    EXPECT_FALSE(prove_fragment_lane_selections(inverted).contains(kVote));
     // An outer vote that is not certified restricts nothing.
     auto unproved = graph;
     unproved.values[kFinal].operands[1] = kOther;
@@ -201,5 +269,19 @@ TEST(FragmentLaneSelection, ANestedVoteMayRelyOnItsCertifiedOuterVote) {
     const auto proved = prove_fragment_lane_selections(unrelated);
     EXPECT_TRUE(proved.contains(kOuterVote));
     EXPECT_FALSE(proved.contains(kVote));
+}
+
+TEST(FragmentLaneSelection, ModulesReachTheProofWithTheRightFacts) {
+    namespace lanes = prosper::test::fragment_lanes;
+    for (const auto& fixture : lanes::fixtures()) {
+        const auto lowered = lower_fragment_votes(lanes::make_module(fixture.shape), true, true);
+        EXPECT_EQ(lowered.refusal,
+                  fixture.admitted ? FragmentVoteRefusal::None : FragmentVoteRefusal::UnprovedVote)
+            << fixture.name;
+        EXPECT_EQ(lowered.lane_votes, fixture.admitted ? 1u : 0u) << fixture.name;
+    }
+    // Without buffer-read authority the setting is not uniform.
+    EXPECT_EQ(lower_fragment_votes(lanes::make_module(lanes::Shape::TwoArms)).refusal,
+              FragmentVoteRefusal::UnprovedVote);
 }
 }   // namespace

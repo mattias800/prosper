@@ -10447,10 +10447,12 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 prosper::diagnostics::perf::note_proven_fragment_wave64(
                     !fragment_subgroup_skip, first_sighting, bd.fs_guest_addr, bd.fs_identity);
                 if (first_sighting) {
-                    std::fprintf(stderr, "[render] proven fragment votes: subgroup 64 -> independent "
-                        "(uniform=%u dead=%u neutral=%u fs=%016llx)\n", lowered->uniform_votes, lowered->dead_votes,
-                        lowered->neutral_votes,
-                        (unsigned long long)shader_key);
+                    std::fprintf(stderr,
+                                 "[render] proven fragment votes: subgroup 64 -> independent "
+                                 "(uniform=%u dead=%u neutral=%u lane=%u fs=%016llx)\n",
+                                 lowered->uniform_votes, lowered->dead_votes,
+                                 lowered->neutral_votes, lowered->lane_votes,
+                                 (unsigned long long)shader_key);
                     dump_fragment_wave_module("lowered", shader_key, 0);
                 }
             }

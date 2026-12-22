@@ -5,7 +5,8 @@
 
 namespace prosper::gpu {
 namespace {
-constexpr uint32_t kCopy = 83, kSelect = 169, kOr = 166, kAnd = 167, kNot = 168, kPhi = 245;
+constexpr uint32_t kExtract = 81, kCopy = 83, kSelect = 169, kOr = 166, kAnd = 167, kNot = 168,
+                   kPhi = 245;
 
 // A value under the assumptions: a known word, or "the same value as this id".
 struct Known {
@@ -103,9 +104,10 @@ public:
         while (!pending.empty()) {
             const uint32_t current = pending.back();
             pending.pop_back();
-            if (!seen.insert(current).second) continue;
+            // Its own representative: this is the leaf.
+            if (!seen.insert(current).second || resolve(current) == Known{false, current}) continue;
             const auto found = graph_.values.find(current);
-            if (found == graph_.values.end() || !found->second.word) continue;
+            if (found == graph_.values.end()) continue;
             const auto& in = found->second.operands;
             const uint32_t op = found->second.opcode;
             if (op == kCopy || op == kPhi) {
@@ -216,7 +218,8 @@ std::optional<Region> selection_region(const FragmentLaneGraph& graph,
 }
 
 // Every lane that reaches a vote evaluated its predicate, so what the predicate strictly depends on
-// is defined there. A Select vouches for its condition only, a Phi for nothing.
+// is defined there. A Select vouches for its condition only, an extract for its component but not
+// for the rest of the vector, a Phi for nothing.
 std::unordered_set<uint32_t> defined_by(const FragmentLaneGraph& graph, uint32_t predicate) {
     std::unordered_set<uint32_t> defined = graph.uniform;
     std::unordered_set<uint32_t> seen;
@@ -227,7 +230,8 @@ std::unordered_set<uint32_t> defined_by(const FragmentLaneGraph& graph, uint32_t
         if (!seen.insert(id).second) continue;
         defined.insert(id);
         const auto found = graph.values.find(id);
-        if (found == graph.values.end() || !found->second.total || found->second.opcode == kPhi)
+        if (found == graph.values.end() || !found->second.total || found->second.opcode == kPhi ||
+            found->second.opcode == kExtract)
             continue;
         const auto& in = found->second.operands;
         if (found->second.opcode == kSelect)
@@ -274,7 +278,8 @@ std::unordered_set<uint32_t> prove_fragment_lane_selections(const FragmentLaneGr
                 return true;   // no lane reaches this block
         if (!view.assume(varying_part(graph, view, vote.predicate), false)) return true;
         // The FALSE side gains lanes, so each branch in it needs a defined condition there, and what
-        // it publishes must not depend on an undefined value. The TRUE side only loses lanes.
+        // it publishes must not depend on an undefined value. For a one-arm skip that side is the
+        // header's own edge. The TRUE side only loses lanes.
         const auto seeds = defined_by(graph, vote.predicate);
         for (uint32_t id : region.when_false)
             if (const auto& block = graph.blocks.at(id);
@@ -285,10 +290,13 @@ std::unordered_set<uint32_t> prove_fragment_lane_selections(const FragmentLaneGr
         return std::all_of(phis.begin(), phis.end(), [&](uint32_t id) {
             if (!graph.live.contains(id)) return true;
             const auto& in = graph.values.at(id).operands;
-            return !in.empty() && std::all_of(in.begin(), in.end(), [&](uint32_t value) {
-                return view.resolve(value) == view.resolve(in.front()) &&
-                       (region.when_false.empty() || view.resolves_cleanly(value, seeds));
-            });
+            const auto& from = graph.values.at(id).phi_predecessors;
+            if (in.empty() || from.size() != in.size()) return false;
+            for (size_t n = 0; n < in.size(); ++n)
+                if (view.resolve(in[n]) != view.resolve(in.front()) ||
+                    (!region.when_true.contains(from[n]) && !view.resolves_cleanly(in[n], seeds)))
+                    return false;
+            return true;
         });
     };
     for (bool changed = true; changed;) {

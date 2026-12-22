@@ -10,6 +10,7 @@ struct FragmentLaneValue {
     uint32_t opcode = 0;
     // Operand ids. A Phi lists its incoming values only, in the module's order.
     std::vector<uint32_t> operands;
+    std::vector<uint32_t> phi_predecessors; // a Phi's incoming blocks, parallel to `operands`
     bool word = false; // a Boolean or Int32 scalar: a Select or Copy forwards it bit for bit
     bool boolean = false;
     bool constant = false; // an ordinary scalar constant, never a specialization constant

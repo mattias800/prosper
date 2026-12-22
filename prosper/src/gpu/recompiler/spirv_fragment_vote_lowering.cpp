@@ -402,6 +402,9 @@ std::unordered_set<uint32_t> lane_selection_votes(const LaneSelectionInput& inpu
         if (pure) definitions.emplace(id, &in);
         FragmentLaneValue result;
         result.block = block;
+        if (in.op == 245)
+            for (uint32_t n = 4; n < in.count; n += 2)
+                result.phi_predecessors.push_back(words[at + n]);
         result.opcode = in.op;
         result.operands = uses;
         result.boolean = input.bool_types.contains(type);
