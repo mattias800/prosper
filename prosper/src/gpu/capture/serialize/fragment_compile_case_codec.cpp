@@ -291,6 +291,13 @@ FragmentCompileCase decode_fragment_compile_case(std::span<const uint8_t> bytes)
         c.complete = false;
         if (c.reason.empty()) c.reason = "fragment-float-flags-unavailable";
     }
+    if (schema < 7 && c.has_system_inputs &&
+        (c.system_inputs.ena & c.system_inputs.addr & (1u << 12))) {
+        // Replaying the enabled word as unavailable refuses a program the live draw may compile.
+        c.front_face_unrecorded = true;
+        c.complete = false;
+        if (c.reason.empty()) c.reason = kFrontFaceUnrecorded;
+    }
     return c;
 }
 FragmentCompileCase read_fragment_compile_case(const std::filesystem::path& path) {

@@ -76,6 +76,9 @@ void own_refused_graphics_resources(RefusedGraphicsInputs&, const ShaderResource
 bool write_refused_graphics_inputs(const std::filesystem::path&, const std::string& stage,
                                    const RefusedGraphicsInputs&);
 RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>&);
+// For a record whose only gap is the lost FRONT_FACE encoding, replay with `encoding` instead. An
+// offline compiler comparison may use it; it says nothing about what the live draw compiled.
+bool assume_front_face_encoding(RefusedShaderInputs&, FragmentFrontFaceEncoding encoding);
 RefusedShaderReplay replay_refused_graphics_inputs(const std::vector<uint32_t>&,
                                                    const RefusedShaderInputs&, bool use_inputs);
 uint64_t refused_graphics_inputs_identity(const RefusedGraphicsInputs&);

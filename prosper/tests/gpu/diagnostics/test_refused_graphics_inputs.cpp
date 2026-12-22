@@ -115,7 +115,7 @@ void append_checksum(std::vector<uint8_t>& bytes) {
 }
 std::vector<uint8_t> with_carrier(std::vector<uint8_t> bytes, const FragmentCompileCase& carrier,
                                   uint32_t schema, const std::string& reject,
-                                  const std::string& incomplete) {
+                                  const std::string& incomplete, bool carrier_schema_six = false) {
     // Serialize a genuine legacy carrier, not a newer file with a changed schema number alone.
     const std::array<uint8_t, 8> magic{'P', 'R', 'F', 'C', 'A', 'S', 'E', 0};
     const auto first = std::search(bytes.begin(), bytes.end(), magic.begin(), magic.end());
@@ -134,7 +134,14 @@ std::vector<uint8_t> with_carrier(std::vector<uint8_t> bytes, const FragmentComp
     result.insert(result.end(), incomplete.begin(), incomplete.end());
     result.insert(result.end(), bytes.begin() + ptrdiff_t(arguments_at),
                   bytes.begin() + ptrdiff_t(carrier_length_at));
-    const auto encoded = encode_fragment_compile_case(carrier);
+    auto encoded = encode_fragment_compile_case(carrier);
+    if (carrier_schema_six) {
+        // Schema 7 only appended the front-face byte that sits before the checksum.
+        if (encoded.at(8) != 7) throw std::runtime_error("fixture carrier must be schema 7");
+        encoded.resize(encoded.size() - 9);
+        encoded[8] = 6;
+        append_checksum(encoded);
+    }
     append_u32(result, uint32_t(encoded.size()));
     result.insert(result.end(), encoded.begin(), encoded.end());
     append_checksum(result);
@@ -300,6 +307,35 @@ TEST(RefusedGraphicsInputs, ShippingPixelCompilerKeepsActualMappingAndSpan) {
     EXPECT_EQ(inputs.graphics->invocation.pixel_inputs.controls[0], 3u);
     expect_match(inputs);
 }
+// #5159: a pixel record older than the FRONT_FACE encoding replayed the enabled word as absent and
+// counted as a compiler refusal the live draw does not make.
+TEST(RefusedGraphicsInputs, AnOldPixelRecordSaysItsFrontFaceEncodingWasLost) {
+    fresh("refused_graphics_old_front_face");
+    const auto inputs = produce(ShaderProgramStage::Fragment, pixel());
+    ASSERT_TRUE(inputs.graphics);
+    auto carrier = inputs.graphics->invocation;
+    carrier.system_inputs = {0x1001u, 0x1001u};
+    const auto record = [&](bool old) {
+        return decode_refused_shader_inputs(
+            with_carrier(read_sidecar_bytes(), carrier, 3, inputs.live_reject, "", old));
+    };
+    auto old = record(true);
+    EXPECT_EQ(old.incomplete, kFrontFaceUnrecorded);
+    EXPECT_EQ(replay_refused_shader_inputs(pixel(), old).incomplete, kFrontFaceUnrecorded);
+    ASSERT_TRUE(assume_front_face_encoding(old, FragmentFrontFaceEncoding::SignedFloat));
+    EXPECT_EQ(old.graphics->invocation.system_inputs.front_face_encoding,
+              FragmentFrontFaceEncoding::SignedFloat);
+    const auto replay = replay_refused_shader_inputs(pixel(), old);
+    EXPECT_TRUE(replay.incomplete.empty()) << replay.incomplete;
+    EXPECT_EQ(replay.reject, inputs.live_reject);
+    // A current record without the encoding observed none, so there is nothing to assume.
+    auto current = record(false);
+    EXPECT_TRUE(current.incomplete.empty()) << current.incomplete;
+    EXPECT_FALSE(assume_front_face_encoding(current, FragmentFrontFaceEncoding::SignedFloat));
+    EXPECT_EQ(current.graphics->invocation.system_inputs.front_face_encoding,
+              FragmentFrontFaceEncoding::Unavailable);
+}
+
 TEST(RefusedGraphicsInputs, ShippingChainCompilerRetainsBothSpansAndSelector) {
     fresh("refused_graphics_chain");
     const auto main = vertex();

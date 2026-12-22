@@ -244,7 +244,8 @@ std::string printable(std::string text) {
 // historical table-less recompile says -- so a disagreement between the last two is visible as the
 // thing the sidecar fixed, and one between the first two as a replay gap to investigate.
 int replay_recorded_inputs(const std::string& code_path, const std::string& inputs_path,
-                           const std::vector<uint32_t>& words, const std::string& spirv_out) {
+                           const std::vector<uint32_t>& words, const std::string& spirv_out,
+                           bool assume_front_face) {
     RefusedShaderInputs inputs;
     try {
         inputs = read_refused_shader_inputs(inputs_path);
@@ -252,6 +253,9 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
         std::fprintf(stderr, "shader_inspect: %s: %s\n", inputs_path.c_str(), e.what());
         return 2;
     }
+    if (assume_front_face &&
+        assume_front_face_encoding(inputs, FragmentFrontFaceEncoding::SignedFloat))
+        std::printf("inputs-assumed front_face=signed-float\n");
     std::string sets = "unrecorded";
     {
         std::filesystem::path counter = inputs_path;
@@ -474,6 +478,7 @@ int main(int argc, char** argv) {
     bool cfg_exec_values = false;
     bool cfg_services = false;
     std::string inputs_path;
+    bool assume_front_face = false;
     std::string spirv_out;
     bool bad_usage = false;
     for (int i = 1; i < argc && !bad_usage; ++i) {
@@ -508,6 +513,8 @@ int main(int argc, char** argv) {
                 bad_usage = true;
             else
                 inputs_path = argv[++i];
+        } else if (arg == "--assume-front-face") {
+            assume_front_face = true;
         } else if (arg == "--spirv-out") {
             if (i + 1 >= argc)
                 bad_usage = true;
@@ -531,6 +538,7 @@ int main(int argc, char** argv) {
         (!inputs_path.empty() &&
          ((!stage.empty() && stage != "compute") || mimg_sites || skippable_mimg || wave_reasons ||
           raw_wide_proof || synthetic_table)) ||
+        (assume_front_face && inputs_path.empty()) ||
         (cfg_regions && (stage.empty() || mimg_sites || skippable_mimg || wave_reasons ||
                          raw_wide_proof || synthetic_table || !inputs_path.empty())) ||
         (cfg_placement && ((stage.empty() && inputs_path.empty()) || mimg_sites || skippable_mimg ||
@@ -544,7 +552,9 @@ int main(int argc, char** argv) {
                      "       %s <raw-rdna2.bin> --stage vertex|fragment --synthetic-table "
                      "[--spirv-out FILE]\n",
                      argv[0]);
-        std::fprintf(stderr, "       %s <stage_*.bin> --inputs <stage_*.inputs> [--spirv-out FILE]\n",
+        std::fprintf(stderr,
+                     "       %s <stage_*.bin> --inputs <stage_*.inputs> [--spirv-out FILE] "
+                     "[--assume-front-face]\n",
                      argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --mimg-sites\n", argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --skippable-mimg\n", argv[0]);
@@ -641,6 +651,9 @@ int main(int argc, char** argv) {
             "descriptor table, and the buffer bytes the compiler may read. It prints the live\n"
             "reject, the replayed reject, and the table-less answer for comparison. With\n"
             "--spirv-out it also writes the module the replay produced, if it produced one.\n"
+            "A pixel record from before #5072 that enables FRONT_FACE lost its encoding and "
+            "replays\n"
+            "as incomplete. --assume-front-face replays it as signed-float and says so.\n"
             "\n"
             "Exit: 0 ok, 1 genuine defect, 2 usage/IO error, 3 undetermined (no resource "
             "table), 4 synthetic-table compile passed, 5 synthetic-table compile refused,\n"
@@ -682,7 +695,7 @@ int main(int argc, char** argv) {
     std::optional<prosper::tools::CfgServicesReport> services_report;
     if (cfg_services) services_report.emplace();
     if (!inputs_path.empty())
-        return replay_recorded_inputs(input_path, inputs_path, words, spirv_out);
+        return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face);
     std::vector<Rdna2Inst> instructions;
     const size_t consumed = rdna2_walk(words.data(), words.size(), instructions);
     if (cfg_regions) return print_cfg_regions(instructions, stage, words);
