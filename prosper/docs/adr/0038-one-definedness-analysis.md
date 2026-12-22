@@ -1,6 +1,6 @@
 ---
 kind: adr
-status: proposed
+status: accepted
 date: 2026-10-18
 ---
 
@@ -332,7 +332,8 @@ a transfer, so read that as an upper bound.
   Validity depends on the path and on the EXEC owner at the read, which a value's type cannot
   express without a dataflow fact. Typed masks help the mask-domain part (`Domain`). They do not
   replace the analysis.
-- **Prove less: carry the uncertainty in the shader instead** (added 2026-10-23, not yet decided).
+- **Prove less: carry the uncertainty in the shader instead** (added 2026-10-23; decided 2026-10-26:
+  the honest version of policy 1 only, see its owner direction).
   See the next section.
 
 ### The prove-less alternative (2026-10-23)
@@ -372,8 +373,14 @@ two policy changes, subject to the proof obligations and measurements below:
     fabricated: policy 1;
   - **523** `structured-saved-mask-domain-missing-edge` (522 fragment): policy 2.
 
-  That is **1,165 of 1,755 (66%)**. These are entries, not distinct programs. `CONFIDENCE: MED` that
-  the synthetic-table filter separates every artefact.
+  That is **1,165 of 1,755 (66%)**. These are entries, not distinct programs.
+
+  **Correction, 2026-12-22: most of the fragment share was a recording artefact, not a proof gap.**
+  Old pixel records had lost how FRONT_FACE was encoded, so their replay lacked a launch input the
+  game had supplied. With that repaired (#5159, #5567), 463 of the 504 fragment fresh-mask refusals
+  then in the corpus translate (42 distinct programs, every module passes `spirv-val`), and 56
+  entries refuse as `structured-saved-mask-domain-missing-edge`. Do not quote 66% as this ADR's
+  payoff. On 2026-12-22 a GTA V run reported no refused shader.
 
 **Why prosper refuses, and where that is right.** Admitting policy 1 blindly gives up exactly the
 failure ADR 0038 exists to prevent: a placeholder that stands for a real input prosper failed to
@@ -456,7 +463,7 @@ numbers count distinct roots in that program; a dash is not an unloaded classifi
 | Game / program | Replay result | Root origins |
 | --- | --- | --- |
 | GTA `cs_4042f47600` | Accepted | — |
-| GTA `cs_4042f49a00` | Unresolved operand, PC 16 | — |
+| GTA `cs_4042f49a00` | Unresolved operand, PC 16 (no longer refused, 2026-12-22) | — |
 | GTA `cs_405b540600` | Accepted | — |
 | GTA `cs_405b552200` | VCC exit, header 53 | — |
 | GTA `cs_405b56dc00` | No sidecar; not replayed | — |
@@ -494,7 +501,7 @@ inputs, three unknown launch roots and two unmodelled transfers (overlapping gro
 a spill root.
 
 The mixed GTA inputs remain Hard: [#5518](https://github.com/mattias800/prosper/issues/5518)
-tracks partial ANCILLARY v2, including an actual bit-8 extraction outside the supplied layer bits;
+(fixed since) tracked partial ANCILLARY v2, including an actual bit-8 extraction outside the supplied layer bits;
 [#5519](https://github.com/mattias800/prosper/issues/5519) tracks raw perspective-center v0/v1 in
 `ps_405b3ddc00`. These follow-ups do not establish which runtime path executes. The separate
 WQM/DPP proof loss, MIMG-address/unresolved-operand refusals, VCC exits and vertex MBCNT are
@@ -746,5 +753,17 @@ Only the project owner can accept this ADR. Acceptance unblocks plan step 8b and
 policy. Step 8a (the effects-table extension) is #5146 step 4 and needs no acceptance. Step 7 is
 covered by ADR 0012. Steps 9 and 10 additionally need a census with no open contradiction.
 
-**Held (2026-10-23):** acceptance waits for the three measurements in *The prove-less
-alternative*, because they decide how large the lattice in Decision 1 needs to be.
+**Held (2026-10-23)** for the three measurements in *The prove-less alternative*.
+
+**Accepted 2026-12-22.** The project owner delegated GPU and recompiler design decisions to the lead
+that day, asking for a correct solution with good performance in the end, and the lead accepts this
+ADR on that authority. What the measurements changed:
+
+- **The reason is correctness and a dispatcher that can be changed, not a refusal count.** Two fact
+  models caused the #5172-#5188 class. The corpus count that made the payoff look large was mostly an
+  artefact (see the correction above), so steps 9 and 10 must not be justified, or rushed, by it.
+- **Policy 2 stays out.** `Domain` remains part of the lattice.
+- **Translation time is measured from step 8b on**, as median, p95 and worst per program beside the
+  total recompile time. The analysis adds no work to a frame, but it runs when a shader is first seen.
+- **Staged:** 8b lands in shadow, then step 9, then step 10. Each is a separate change with its own
+  census and witnesses, and either of the last two can wait without leaving the tree worse.

@@ -11,9 +11,19 @@ definedness/proof machinery that is threaded through it. This document measures 
 target, and orders the migration into small steps that each keep the corpus gate (ADR 0006)
 byte-identical or explain every change.
 
-It is a proposal. Steps 1-7 fit inside ADR 0012 decision 1, which already names "structurisation"
-as an IR pass. Step 8 changes who owns validity facts and should get its own ADR first (see
-[Open questions](#open-questions)).
+Steps 1-7 fit inside ADR 0012 decision 1, which already names "structurisation" as an IR pass.
+Step 8 changes who owns validity facts; ADR 0038 (accepted 2026-12-22) covers it.
+
+**Where it stands (2026-12-22).** Steps 1-7 and 8a are merged. Three areas run in parallel because
+they touch different files:
+
+| Area | Files | Leads to |
+| --- | --- | --- |
+| Step 8b, the validity analysis in shadow | `ir/analysis/`, its census | step 9 |
+| Splitting `emit_cfg_state_machine` by responsibility, byte-identical | `rdna2_emit_cfg.cpp` | steps 9 and 11 |
+| The instruction families still emitted directly | `ir/ops/`, `ir/lower/`, `rdna2_emit_alu.cpp` | step 12 |
+
+Step 9 needs the first two; steps 9, 10, 11 and 12 are sequential.
 
 Measured on `origin/main` at `6cb4a9774` (2026-10-18). Line numbers refer to that commit.
 
@@ -545,6 +555,13 @@ compare rule from the static pass makes 147,327 answers static-weaker, and remov
 rule 34,440 complement reads, so the census does see a missing rule. Step 7b maps `ExecValue` to
 SPIR-V ids in emission and makes `exec_subset_of` a view of these relations.
 
+**Step 7b result** (`ir/cfg/exec_relation_consumer`, #5452). The emitter answers `exec_within` and
+complement reads from the static relations when they equal its own id-based answer, and keeps its own
+otherwise. A second part would have used the static answer where it is *stronger*. It was built and
+dropped on 2026-12-22: `changes: none` over the 4,000 corpus entries and over 117 recent dumps from
+GTA V, Kena and other titles, so it changes no known shader. Step 8b's owners are `ExecValue`s
+directly, which is where the stronger relations are used.
+
 **When the parked red tests become fixable:**
 
 - `indirect_pointer_descriptor_range` has two gaps (#5202). The first, charging a Wave32 lane-mask
@@ -571,8 +588,8 @@ SPIR-V ids in emission and makes `exec_subset_of` a view of these relations.
    ADR 0012 already covers. Step 8 makes one analysis the single owner of validity facts. That
    replaces most of the 37 analyses #5146 counts, and step 9 knowingly flips verdicts. That is an
    architectural decision for the owner, not a family migration.
-   Drafted as ADR 0038 (`docs/adr/0038-one-definedness-analysis.md`, proposed), which also
-   recommends an answer to question 4.
+   **Answered:** ADR 0038 (`docs/adr/0038-one-definedness-analysis.md`), accepted 2026-12-22. It also
+   answers question 4: execution witnesses per flip group, without waiting for corpus growth.
 2. **#5202 now or in step 10?** Adding an inside/outside split to `ScalarSourceMarks` now would
    unblock `indirect_pointer_descriptor_range` and some Kena guards sooner, at the cost of one more
    field that step 8 must reproduce exactly. Owner's call.
@@ -589,6 +606,8 @@ SPIR-V ids in emission and makes `exec_subset_of` a view of these relations.
 
 ## Ruled out
 
+- **Using static EXEC relations where they are stronger than the emitter's (step 7b, part 2) admits
+  more shaders.** It changes none of 4,000 corpus entries or 117 recent dumps (2026-12-22, #5325).
 - **#5202's second gap was the refusal at pc507.** With only the structured walk charging one SGPR,
   the fixture is refused at pc507 (`v_add_co_u32 v11, vcc_hi, v27, v12`). When the dispatcher's
   `spilled_vector_source_marks` charges one SGPR too, pc507 passes and the refusal moves to pc582.
