@@ -36,6 +36,13 @@
     // spirv-val with a LAYOUT complaint that says nothing about descriptors.
     std::vector<uint32_t> caps, exts, extimp, mem, entry, exec, debug, deco, types, code;
     RecompileDiagnosticContext diagnostic{};
+    // Where the code of each instruction given to emit_alu starts, for diagnostics. The offset is
+    // from `function_var_insert`: function_var() inserts there and moves all code after it.
+    std::vector<std::pair<size_t, uint32_t>> guest_pc_marks;
+    void mark_guest_pc(uint32_t pc) {
+        guest_pc_marks.emplace_back(code.size() - function_var_insert, pc);
+    }
+    bool refuse_zero_id_operand();
     FragmentFloatMode fragment_float_mode{};
     // Explicit packet-owned launch facts only; native fragment arithmetic remains unchanged.
     FragmentFloatFlags fragment_float_flags{};

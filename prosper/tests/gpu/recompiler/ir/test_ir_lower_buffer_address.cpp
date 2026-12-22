@@ -18,6 +18,8 @@ const std::vector<uint32_t> kLoad = {0xe0302008u, 0x0c020102u};
 
 bool lower(const BufferAddressFacts& facts, BufferAddressIds* ids = nullptr) {
     LoweringFixture f;
+    f.b.v_vid = f.b.id();   // as in a vertex stage, which declares the draw indices
+    f.b.v_iid = f.b.id();
     f.rs.unavailable_saved_mask_words.insert(12);
     const Rdna2Inst in = LoweringFixture::decode(kLoad);
     EXPECT_EQ(in.fmt, Rdna2Format::MUBUF);
