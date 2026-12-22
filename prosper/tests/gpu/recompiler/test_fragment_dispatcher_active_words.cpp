@@ -93,7 +93,7 @@ struct Result {
 };
 
 // `user_sgprs` < 0 leaves SPI_SHADER_PGM_RSRC2_PS unavailable.
-Result compile(const Words& code, int user_sgprs = 32) {
+Result compile(const Words& code, int user_sgprs = 32, bool wave32 = false) {
     namespace P = prosper::agc::Pm4;
     static uint64_t address = 0x5558000000ull;
     address += 0x100;
@@ -117,7 +117,7 @@ Result compile(const Words& code, int user_sgprs = 32) {
                       ((count >> 5u) << P::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_MSB_SHIFT)};
     }
     auto module = recompile_fragment(code.data(), code.size(), &table, &inputs, UINT32_MAX, nullptr,
-                                     false, {RecompileDiagnosticStage::Fragment, address});
+                                     wave32, {RecompileDiagnosticStage::Fragment, address});
     return {std::move(module), last_terminal_reject_reason(address)};
 }
 
@@ -260,6 +260,131 @@ TEST(FragmentDispatcherActiveWords, AReloadedSpillIsNoMoreGenuineThanTheSpilledW
     refused_at(compile(spilled(0x7e0a02f2u, {0x7d840d06u, kSaveExec}, {kRestore})), 15);
 }
 
+// #5560: the relay facts did not follow the slot, so a reload counted as clean in every lane.
+TEST(FragmentDispatcherActiveWords, AReloadInALaneThatNeverSpilledIsRefused) {
+    constexpr uint32_t kOne = 0x7e0a02f2u;   // v5 = 1.0
+    // The spill runs under an EXEC v_cmpx may have narrowed; the reload runs in every lane.
+    refused_at(compile(spilled(kOne, {0x7da40d06u}, {kFullExec})), 14);   // v_cmpx_eq_u32 v6, v6
+    refused_at(compile(spilled(kOne, {0x7daa0d06u}, {kFullExec})), 14);   // v_cmpx_ne_u32 v6, v6
+    // An M0 write between them may name another slot.
+    EXPECT_TRUE(compile(spilled(kOne, {}, {0xbefc0384u})).module.empty());   // m0 = 4
+}
+
+TEST(FragmentDispatcherActiveWords, AReloadInTheLanesThatSpilledIsGenuine) {
+    constexpr uint32_t kOne = 0x7e0a02f2u;
+    accepted(spilled(kOne));
+    // Narrowing after the spill leaves only lanes that wrote the slot, and so does restoring the
+    // mask that was saved while the slot was already written.
+    accepted(spilled(kOne, {}, {0x7da40d06u}));
+    accepted(spilled(kOne, {}, {0x7d840d06u, kSaveExec, kRestore}));
+}
+
+constexpr uint32_t kSpillV5 = 0x00000500u, kSpillV6 = 0x00000600u;   // second DS dword
+
+// Hardware keeps the first spill in the lanes the second one skipped; the emitter stores one word.
+TEST(FragmentDispatcherActiveWords, ANarrowerSecondSpillEndsTheFirstOnesGuarantee) {
+    constexpr uint32_t kOne = 0x7e0a02f2u;
+    const Words narrow{0x7d840d06u, kSaveExec, 0xdac00000u, kSpillV6};
+    refused_at(compile(spilled(kOne, {}, cat({narrow, {kRestore}}))), 17);
+    refused_at(compile(spilled(kOne, {kFullExec}, cat({narrow, {kFullExec}}))), 18);
+    // Read back inside the narrower EXEC, only lanes the second spill wrote look at the slot.
+    accepted(spilled(kOne, {}, narrow));
+    // The same two spills in every lane leave one genuine word.
+    accepted(spilled(kOne, {}, {0xdac00000u, kSpillV6}));
+}
+
+// As spilled(), but nothing separates the reload from the comparison.
+Words same_case(const Words& respill) {
+    return cat({{0x7e040280u, 0x7e0c0280u, 0x7e0a02f2u, 0xbefc0380u, kWqm, 0xdac00000u, kSpillV5,
+                 0x7d840d06u, kSaveExec},
+                respill,
+                {kRestore, 0xdac40000u, 0x01000000u, 0x7c080280u, 0x02040280u},
+                tail()});
+}
+
+TEST(FragmentDispatcherActiveWords, ASecondSpillIsRefusedByAReaderInItsOwnCase) {
+    refused_at(compile(same_case({0xdac00000u, kSpillV6})), 14);
+    accepted(same_case({kNop, kNop}));
+}
+
+TEST(FragmentDispatcherActiveWords, ASpillInEveryLaneOutlivesALaterExec) {
+    constexpr uint32_t kOne = 0x7e0a02f2u;
+    accepted(spilled(kOne, {kFullExec}, {0x7d840d06u, kSaveExec, kFullExec}));
+    refused_at(compile(spilled(kMissingCoordinate, {kFullExec}, {kNop, kNop, kFullExec})), 16);
+    // Without the full EXEC before the spill the same reload covers lanes that never spilled.
+    refused_at(compile(spilled(kOne, {0x7da40d06u}, {kNop, kNop, kFullExec})), 16);
+}
+
+// A Wave32 fragment dispatcher follows no active words, but a spill in every lane needs none.
+TEST(FragmentDispatcherActiveWords, AWave32SpillInEveryLaneIsGenuine) {
+    const auto program = [](uint32_t define_v5, uint32_t before_write, const Words& before_read) {
+        return cat({{0x7e040280u, 0x7e0c0280u, define_v5, 0xbefc0380u, before_write, 0xdac00000u,
+                     kSpillV5},
+                    before_read,
+                    {0xbefe03c1u,   // exec_lo = -1
+                     0xdac40000u, 0x01000000u, 0x7d840d06u,
+                     0xbeaa3c6au,   // s_and_saveexec_b32 s42, vcc_lo
+                     0xbf880002u, 0x7c080280u, 0x02040280u, 0xbefe032au},
+                    tail()});
+    };
+    constexpr uint32_t kOne = 0x7e0a02f2u, kFullExecLo = 0xbefe03c1u, kCmpx = 0x7da40d06u;
+    const auto full = compile(program(kOne, kFullExecLo, {kNop}), 32, true);
+    ASSERT_FALSE(full.module.empty()) << full.reason;
+    EXPECT_TRUE(uses_dispatcher(full.module));
+    refused_at(compile(program(kOne, kCmpx, {kNop}), 32, true), 14);
+    refused_at(compile(program(kMissingCoordinate, kFullExecLo, {kNop}), 32, true), 14);
+    // A second spill in fewer lanes: the others keep the first word, which the emitter has lost.
+    refused_at(compile(program(kOne, kFullExecLo, {kCmpx, 0xdac00000u, kSpillV6}), 32, true), 16);
+    EXPECT_TRUE(compile(program(kOne, kFullExecLo, {0xbefc0384u}), 32, true).module.empty());
+}
+
+TEST(FragmentDispatcherActiveWords, RewritingM0WithTheSameConstantKeepsTheSlot) {
+    accepted(spilled(0x7e0a02f2u, {}, {0xbefc0380u}));   // m0 = 0 again
+    accepted(spilled(0x7e0a02f2u, {}, {0xb07c0000u}));   // s_movk_i32 m0, 0
+    refused_at(compile(spilled(kMissingCoordinate, {}, {0xbefc0380u})), 13);
+}
+
+TEST(FragmentDispatcherActiveWords, ASpillEndsAnOverlappingSlot) {
+    // Offset 4 in lane k is offset 0 in lane k + 1; offset 256 is the next slot of a 64-lane wave.
+    EXPECT_TRUE(compile(spilled(0x7e0a02f2u, {}, {0xdac00004u, kSpillV6})).module.empty());
+    accepted(spilled(0x7e0a02f2u, {}, {0xdac00100u, kSpillV6}));
+    // The same memory reached through another M0: m0 = 4, spill at offset 0, m0 = 0.
+    const Words through_m0{0xbefc0384u, 0xdac00000u, kSpillV6, 0xbefc0380u};
+    EXPECT_TRUE(compile(same_case(through_m0)).module.empty());
+    accepted(same_case({0xbefc0380u, 0xdac00100u, kSpillV6, 0xbefc0380u}));
+}
+
+// The slot's lifetime in the facts alone: the emitter refuses some of these for its own reasons.
+TEST(FragmentDispatcherActiveWords, ASpillSlotEndsWithAnUnprovenSpillOrAnM0Write) {
+    std::vector<Rdna2Inst> spill;
+    constexpr uint32_t words[] = {0xdac00000u, 0x00000500u};
+    ASSERT_EQ(rdna2_walk(words, 2, spill), 2u);
+    const int slot = addtid_spill_word(spill.front());
+    const auto spilled_slot = [&] {
+        ActiveVectorWords facts;
+        facts.enabled = facts.addtid_is_spill_slot = true;
+        facts.masks[42];
+        advance_active_vector_words(facts, spill.front(), {}, {}, -1, true, false);
+        facts.masks[42] = facts.current;
+        return facts;
+    };
+    ASSERT_TRUE(spilled_slot().current.contains(slot));
+    auto facts = spilled_slot();
+    advance_active_vector_words(facts, spill.front(), {}, {}, -1, false, false);
+    EXPECT_FALSE(facts.current.contains(slot) || facts.masks[42].contains(slot));
+    facts = spilled_slot();
+    advance_active_vector_words(facts, decode(0xbefc0384u), {{124, 1}}, {}, -1, false, false);
+    EXPECT_FALSE(facts.current.contains(slot) || facts.masks[42].contains(slot));   // s_mov m0, 4
+    facts = spilled_slot();
+    advance_active_vector_words(facts, decode(0xbe8a0384u), {{10, 1}}, {}, -1, false, false);
+    EXPECT_TRUE(facts.current.contains(slot) && facts.masks[42].contains(slot));   // s_mov s10, 4
+    // In compute the same instruction writes real LDS and publishes nothing.
+    ActiveVectorWords compute;
+    compute.enabled = true;
+    advance_active_vector_words(compute, spill.front(), {}, {}, -1, true, false);
+    EXPECT_TRUE(compute.current.empty());
+}
+
 TEST(FragmentDispatcherActiveWords, OnlyComputeReadsAddtidFromLds) {
     std::vector<Rdna2Inst> read;
     constexpr uint32_t words[] = {0xdac40000u, 0x01000000u};
@@ -269,6 +394,10 @@ TEST(FragmentDispatcherActiveWords, OnlyComputeReadsAddtidFromLds) {
     EXPECT_TRUE(active_vector_sources_defined(facts, read.front(), {}, {}, {124}, {}, true));
     facts.addtid_is_spill_slot = true;
     EXPECT_FALSE(active_vector_sources_defined(facts, read.front(), {}, {}, {124}, {}, true));
+    facts.current.insert(addtid_spill_word(read.front()));
+    EXPECT_TRUE(active_vector_sources_defined(facts, read.front(), {}, {}, {124}, {}, true));
+    EXPECT_FALSE(
+        active_vector_sources_defined(facts, read.front(), {}, {}, {}, {}, true));   // no M0
 }
 
 TEST(FragmentDispatcherActiveWords, AWordReplacedBeforeTheDispatcherIsNotLaunchData) {

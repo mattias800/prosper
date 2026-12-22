@@ -505,6 +505,23 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
 
 void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, uint32_t m0) {
     const uint64_t key = (static_cast<uint64_t>(m0) << 32) | write.literal;
+    // CONFIDENCE: HIGH -- the address is M0 + offset + 4 * lane, so a slot less than one wave of
+    // dwords away shares memory with this one in some lanes. The model cannot express that; end it.
+    // Two different M0 values are comparable only as constants; otherwise they may overlap.
+    uint32_t m0_constant = 0;
+    const bool constant = b.uconst_literal(m0, &m0_constant);
+    const auto overlaps = [&](uint64_t other) {
+        if (other == key) return false;
+        const auto other_m0 = static_cast<uint32_t>(other >> 32);
+        uint32_t other_constant = m0_constant;
+        if (other_m0 != m0 && (!constant || !b.uconst_literal(other_m0, &other_constant)))
+            return true;
+        const uint32_t a = other_constant + (static_cast<uint32_t>(other) & 0xffffu);
+        const uint32_t c = m0_constant + (write.literal & 0xffffu);
+        return std::min(a - c, c - a) < 4u * b.wave_size;
+    };
+    std::erase_if(rs.lds_addtid, [&](const auto& slot) { return overlaps(slot.first); });
+    std::erase_if(rs.lds_addtid_marks, [&](const auto& slot) { return overlaps(slot.first); });
     auto marks = vector_word(rs, write.src[1].value);
     const auto value = rs.vreg.find(write.src[1].value);
     rs.lds_addtid[key] = value != rs.vreg.end() ? value->second : b.uconst(0);

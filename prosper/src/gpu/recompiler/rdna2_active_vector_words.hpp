@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -39,13 +40,35 @@ struct ActiveVectorWords {
     // turn the storage's zero placeholder into data.
     std::set<int> launch_scalars;
     // Outside compute, DS_READ_ADDTID_B32 reloads a tracked spill slot rather than LDS, so its
-    // result is only as genuine as the word spilled there, which this model does not follow.
+    // result is only as genuine as the word spilled there. Each slot is followed as one more vector
+    // word (addtid_spill_word) in `current`, `entry_words`, `masks` and `instances` (#5560). Every
+    // spill first retires the slot: the emitter stores one value for all lanes, so a second spill
+    // under a narrower EXEC loses the word the other lanes still hold in hardware. A spill of a
+    // genuine word then publishes it for the lanes of its own EXEC. The saved-EXEC equality and
+    // complement proofs name VGPRs only and never publish a slot.
     bool addtid_is_spill_slot = false;
+    // Slots last spilled, with a genuine word, while EXEC enabled every lane. They stay genuine
+    // under any later EXEC, as a fully written VGPR leaves the relay facts.
+    std::set<int> full_slots;
+    // The constant M0 holds. M0 addresses every slot, so a write to it retires them all unless it
+    // rewrites this value.
+    std::optional<uint32_t> spill_m0;
     ComplementaryExecData complement;
     SavedExecDataEquality saved_exec;
     ExecSpillEquality exec_spill;
     bool operator==(const ActiveVectorWords&) const = default;
 };
+
+// The word id of the slot a non-GDS ds_write_addtid_b32 / ds_read_addtid_b32 names, above every
+// VGPR number; -1 for any other instruction.
+int addtid_spill_word(const Rdna2Inst& in);
+
+// The slot lifetimes of one instruction: an M0 write or a spill retires, and a spill of a genuine
+// word publishes. advance_active_vector_words calls it; a dispatcher that does not follow active
+// words calls it alone, to keep `full_slots` sound.
+void advance_addtid_spill_words(ActiveVectorWords& state, const Rdna2Inst& in,
+                                const std::vector<std::pair<int, uint32_t>>& scalar_writes,
+                                bool genuine_active_sources);
 
 bool tracks_active_vector_words(const SpirvCompute& builder, bool barrier_half_phase);
 void seed_active_vector_words(const SpirvCompute& b, ActiveVectorWords& facts,
