@@ -19,6 +19,15 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-23
+
+### The Dead Cells hero gets a body back on NVIDIA
+
+The *Dead Cells* hero is drawn in full on an RTX 4090, and the stone edge of the floor is back too
+([#5600](https://github.com/mattias800/prosper/issues/5600)).
+
+![Dead Cells: the hero in the Prisoners' Quarters](assets/screenshots/PPSA15552-dead-cells/2026-12-23-hero-body-nvidia-i5600.webp)
+
 ## 2026-12-22
 
 ### Dead Cells gets past its loading screen on Windows

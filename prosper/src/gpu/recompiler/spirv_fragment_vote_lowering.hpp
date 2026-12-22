@@ -49,11 +49,14 @@ struct FragmentVoteLowering {
 // point's SignedZeroInfNanPreserve contract, and floating comparisons also require DenormPreserve,
 // unless one side is a finite normal constant and both sides are exact transports of Int32 words:
 // flushing a subnormal cannot change that relation.
+// The one float-to-integer route is the recompiler's saturating conversion, matched as a whole
+// (spirv_fragment_guarded_conversion.hpp).
 // Raw-bit predicates use integer loads; float-to-bits casts do not certify uniformity (sNaN
 // quieting is permitted). External writes/atomics/opaque calls retain their rendezvous obligation.
 // Initialized scalar Boolean/Int32 recurrences additionally require a closed, grounded proof of
-// EVERY entry-function branch/switch selector. Equal values at matching visits do not imply equal
-// values across iterations or bounded addresses; recurrence facts never expand load admission.
+// every branch/switch selector from which a vote still under proof can be reached. Equal values
+// at matching visits do not imply equal values across iterations or bounded addresses; recurrence
+// facts never expand load admission.
 FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
                                          bool immutable_storage_inputs = false,
                                          bool deterministic_storage_reads = false);
