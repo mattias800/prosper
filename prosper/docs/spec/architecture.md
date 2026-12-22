@@ -217,7 +217,7 @@ table cannot describe makes the words it may write hard, never defined. Descript
 Violated today: the structured emitter records facts in `RegState` while it emits, and the
 dispatcher re-derives a coarser set in its own pre-pass and restores part of it at each case
 (`emit_cfg_state_machine`, `rdna2_spilled_mask_halves.cpp`, `rdna2_active_vector_words.cpp`).
-Status: proposed (adr:0038)
+Status: accepted
 Enforcement: adr:0038, review: (whether code derives a validity fact privately is a semantic property no scan can see; the analysis's shadow census reports disagreements between models, not a new private one)
 
 ### SYNC-1 -- one wait model, no host-thread identity across a fiber switch
