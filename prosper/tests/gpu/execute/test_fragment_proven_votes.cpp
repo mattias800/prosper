@@ -336,8 +336,9 @@ void verify_neutral_votes(uint32_t x, uint32_t y, bool poison) {
             neutral::make_module(shape, neutral::Predicate::AllFalse, poison));
         verify_derivatives(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes), x, y);
     }
-    for (const auto shape : {neutral::Shape::PoisonConjunction, neutral::Shape::BitcastPoisonConjunction,
-                             neutral::Shape::FloatPoisonConjunction}) {
+    for (const auto shape :
+         {neutral::Shape::PoisonConjunction, neutral::Shape::BitcastPoisonConjunction,
+          neutral::Shape::FloatPoisonConjunction}) {
         // The region's live mask can be undefined, so an extra lane may not run it (Any -> TRUE is
         // refused). Under Any -> P (#5580) a lane whose P is false skips it and keeps the header state.
         const auto source = std::make_shared<const std::vector<uint32_t>>(
