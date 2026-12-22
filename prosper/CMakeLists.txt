@@ -4203,6 +4203,7 @@ if(TARGET prosper_core)
   # #5580: Any(P) replaced by the lane's own P.
   prosper_add_gtest(test_fragment_lane_selection
     SOURCES tests/gpu/recompiler/test_fragment_lane_selection.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
   add_executable(test_fragment_neutral_selection tests/gpu/recompiler/test_fragment_neutral_selection.cpp)
   target_link_libraries(test_fragment_neutral_selection PRIVATE prosper_core)
