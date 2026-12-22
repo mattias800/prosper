@@ -12,6 +12,14 @@ static void check(bool ok, const char *what) {
     std::printf("[%s] %s\n", ok ? "ok" : "FAIL", what);
     failures += !ok;
 }
+// 0.5 is exactly between two UNORM8 values. RADV stores 128 and NVIDIA 127; Vulkan allows both. Only
+// that value is loosened, by one step.
+static bool same_unorm8(const std::vector<uint8_t>& actual, const std::vector<uint8_t>& expected) {
+    if (actual.size() != expected.size()) return false;
+    for (size_t i = 0; i < expected.size(); ++i)
+        if (actual[i] != expected[i] && !(expected[i] == 128 && actual[i] == 127)) return false;
+    return true;
+}
 TEST(GpuDetileStorage, Contract) {
     prosper::frontend::register_live_renderer("", false);
     const bool unshared = std::getenv("PROSPER_NO_BACKEND_TEXTURE_SHARE") != nullptr;
@@ -85,8 +93,7 @@ TEST(GpuDetileStorage, Contract) {
             draw.fs = read;
             draw.R = {plane};
             const auto old_pixels = render_draws_rgba({draw}, 1, 1);
-            check(old_pixels ==
-                      std::vector<uint8_t>({128, 255, uint8_t(components == 2 ? 0 : 64), 255}),
+            check(same_unorm8(old_pixels, {128, 255, uint8_t(components == 2 ? 0 : 64), 255}),
                   "storage shader reads exact GPU-expanded channels through UINT image ABI");
             std::vector<uint32_t> result;
             unsigned callbacks = 0;
@@ -172,8 +179,8 @@ TEST(GpuDetileStorage, Contract) {
             "live graphics store reaches tiled guest backing with GPU preparation or CPU control");
         item.fs = read;
         const auto fresh = render_submit_items({item}, 1, 1);
-        check(fresh == std::vector<uint8_t>({255, 64, uint8_t(components == 2 ? 0 : 32),
-                                             uint8_t(components == 2 ? 255 : 128)}) &&
+        check(same_unorm8(fresh, {255, 64, uint8_t(components == 2 ? 0 : 32),
+                                  uint8_t(components == 2 ? 255 : 128)}) &&
                   gpu_detile_recordings().load() == before + write_dispatch + read_dispatch,
               "later live storage read uses the newly written guest version, not the old snapshot");
         const auto before_short = tiled;
