@@ -2,6 +2,7 @@
 // The plan is plain data. Emission reads it and never writes it.
 #pragma once
 
+#include "gpu/recompiler/diagnostics_enabled.hpp"
 #include "gpu/recompiler/rdna2_barrier_mask_halves.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_spill_slot_domain.hpp"
@@ -256,8 +257,6 @@ struct DispatchPlan {
     MaskStorage storage;
 };
 
-// PROSPER_DBG, read on every call. It selects log output only.
-bool diagnostics_enabled();
 // Logs the terminal diagnostic of a refused region. Always returns false.
 bool reject_cfg(const SpirvCompute& b, uint32_t pc, const char* reason);
 

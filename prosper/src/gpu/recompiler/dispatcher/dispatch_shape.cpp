@@ -10,10 +10,6 @@
 
 namespace prosper::gpu::dispatcher {
 
-bool diagnostics_enabled() {
-    return std::getenv("PROSPER_DBG") != nullptr;
-}
-
 bool reject_cfg(const SpirvCompute& b, uint32_t pc, const char* reason) {
     log_recompile_diagnostic(b.diagnostic,
                              b.is_compute ? "compute-cfg-reject" : "graphics-cfg-reject",

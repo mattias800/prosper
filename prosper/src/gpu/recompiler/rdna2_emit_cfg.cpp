@@ -76,6 +76,8 @@
 #include "gpu/recompiler/rdna2_structured_saved_masks.hpp"
 #include "gpu/recompiler/ir/cfg/dispatch_blocks.hpp"
 #include "gpu/recompiler/ir/cfg/service_census.hpp"
+#include "gpu/recompiler/diagnostics_enabled.hpp"
+#include "gpu/recompiler/structured/body_request.hpp"
 
 namespace prosper::gpu {
 
@@ -155,184 +157,37 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
     if (!inherited_dead_masks) local_dead_masks = dead_wave_mask_writes(ins);
     const std::unordered_set<uint32_t>& dead_masks = inherited_dead_masks
         ? *inherited_dead_masks : local_dead_masks;
-    const bool portable_compute_mask_reduction = b.is_compute &&
-        b.wave_size == 64 && !b.native_subgroup_size &&
-        b.local_count >= 64 && b.local_count % 64 == 0 &&
-        std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-            return in.fmt == Rdna2Format::SOP1 &&
-                (in.opcode == kSop1OpcodeBcnt1I32B64 ||
-                 in.opcode == kSop1OpcodeFf1I32B64) &&
-                (in.src[0].kind == OperandKind::SGPR ||
-                 (in.src[0].kind == OperandKind::Special &&
-                  (in.src[0].value == 106 || in.src[0].value == 126)));
-        });
-    const bool portable_compute_readfirstlane =
-        owned_or_portable_readfirstlane_enabled(b) &&
-        std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-            return in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02;
-        });
-    const bool portable_compute_bpermute = b.is_compute && !b.native_subgroup_size &&
-        std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-            return in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeBpermuteB32;
-        });
-    const bool compute_cfg_row_fadd =
-        b.is_compute && needs_compute_dpp_row_fadd_dispatcher(ins, b.native_subgroup_size);
-    const bool compute_cfg_row_integer =
-        b.is_compute &&
-        needs_compute_dpp_row_shr_dispatcher(ins, b.ngg_workgroup_shell, b.native_subgroup_size);
-    const auto append_emitter_only_end = [](std::vector<Rdna2Inst>& region, uint32_t pc) {
-        Rdna2Inst end;
-        end.pc = pc;
-        end.fmt = Rdna2Format::SOPP;
-        end.opcode = 0x01u;
-        end.len_dwords = 1;
-        end.is_end = true;
-        end.synthetic_terminator = true;
-        region.push_back(end);
-    };
-
-    // A large generated compute kernel may put a workgroup-uniform scalar early-out around several
-    // barrier-separated phases, then use arbitrary (but barrier-free) control flow in its final
-    // phase. The whole-stream CFG dispatcher cannot legally place an OpControlBarrier in one switch
-    // case, while the narrow structurizer rejects the final phase's branch graph. Peel the terminal
-    // scalar guard and compile each barrier-free phase independently. Every invocation in one
-    // workgroup takes the guard together, and no guest edge may cross a split, so each explicit
-    // barrier remains uniform while the final phase can use the ordinary CFG dispatcher.
+    const structured::BodyRequest request{ins,
+                                          safe,
+                                          rt,
+                                          allow_exec_update,
+                                          allow_smem,
+                                          exp_fn,
+                                          code,
+                                          dwords,
+                                          dead_masks,
+                                          allow_cfg_dispatcher,
+                                          initial_dispatch_active,
+                                          force_barrier_phases,
+                                          force_lds_fminmax_dispatcher};
+    const auto services = structured::find_dispatcher_services(b, ins);
     if (b.is_compute) {
         const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
         if (phased.found &&
-            (phased.guarded || initial_dispatch_active || force_barrier_phases ||
-             portable_compute_mask_reduction || portable_compute_readfirstlane ||
-             portable_compute_bpermute || compute_cfg_row_integer || compute_cfg_row_fadd)) {
+            (phased.guarded || initial_dispatch_active || force_barrier_phases || services.any())) {
             NativeBarrierHalfProof barrier_halves(b, ins, code, dwords, phased.guarded,
                                                   initial_dispatch_active);
-            // Every phase shares one immutable Workgroup OpTypeArray. Size it from the complete
-            // phased stream before the first dispatcher: a later portable DPP operation needs a
-            // second per-lane plane even when the earlier phase needed only votes/liveness.
-            if (!b.native_subgroup_size) {
-                const uint32_t wave_count =
-                    (b.local_count + b.wave_size - 1) / b.wave_size;
-                const uint32_t padded_lanes = wave_count * b.wave_size;
-                const bool has_portable_dpp = std::any_of(
-                    ins.begin(), ins.begin() + phased.end_index, [&b](const Rdna2Inst& in) {
-                        return is_inplace_vadd_nc_u32_dpp_row_shr(in) ||
-                               is_inplace_vmax_u32_dpp_row_shr(in) ||
-                               is_inplace_vor_b32_dpp_row_shr(in) ||
-                               (b.ngg_workgroup_shell && is_dpp_row_shr_bounded(in)) ||
-                               dpp_row_ror8_op(in) != DppRowRor8Op::None;
-                    });
-                const uint32_t scratch_dwords = padded_lanes +
-                    ((has_portable_dpp || portable_compute_readfirstlane ||
-                      portable_compute_bpermute) ? padded_lanes : 0u) +
-                    wave_count + 1;
-                if (!b.declare_cfg_scratch(scratch_dwords)) return false;
-            }
-            uint32_t merge_label = 0;
-            if (phased.guarded) {
-                // Padded invocations cannot follow a divergent extent guard around this selection.
-                // Keep that uncommon combination on the existing fail-closed path; the unguarded
-                // phase form below is the one proved safe for partial workgroups.
-                if (initial_dispatch_active) return false;
-                std::vector<Rdna2Inst> prefix(
-                    ins.begin(), ins.begin() + phased.guard_index);
-                const bool portable_service_prefix = !b.native_subgroup_size &&
-                    (portable_compute_mask_reduction || portable_compute_readfirstlane ||
-                     portable_compute_bpermute);
-                if (!prefix.empty() && portable_service_prefix) {
-                    // The uniform guard prefix is a complete region too. A common wave service
-                    // needs a dispatcher end block even though the real END follows the body.
-                    // No guest edge crosses this proven split; preserve SCC for the guard.
-                    append_emitter_only_end(prefix, ins[phased.guard_index].pc);
-                }
-                if (!prefix.empty() &&
-                    !emit_body(b, rs, prefix, safe, rt, allow_exec_update, allow_smem,
-                               exp_fn, code, dwords, &dead_masks, portable_service_prefix))
-                    return false;
-                if (!scalar_condition_defined(b, rs, ins[phased.guard_index].pc)) return false;
-                const uint32_t execute_body = ins[phased.guard_index].opcode == 0x04
-                    ? rs.scc : b.logical_not(rs.scc);
-                const uint32_t body_label = b.id();
-                merge_label = b.id();
-                b.emit_selmerge(merge_label);
-                b.emit_condbranch(execute_body, body_label, merge_label);
-                b.emit_label(body_label);
-            }
-
-            auto emit_phase = [&](std::vector<Rdna2Inst>& phase, size_t begin, size_t end) {
-                // Unguarded phases are admitted specifically because the whole-stream exact-wave
-                // dispatcher was blocked by a guest barrier. Use that dispatcher directly for each
-                // now barrier-free region; re-entering the narrow structurizer could reject the same
-                // backward-else/complex shape before it ever reaches the fallback.
-                if (!phased.guarded || initial_dispatch_active)
+            return structured::emit_barrier_phases(
+                b, rs, request, phased, services, [&](size_t begin, size_t end) {
                     return copy_scope.emit_barrier_phase(
                         begin, end, safe, rt, allow_exec_update, allow_smem, exp_fn,
                         initial_dispatch_active, force_lds_fminmax_dispatcher, &barrier_halves);
-                return emit_body(b, rs, phase, safe, rt, allow_exec_update, allow_smem,
-                                 exp_fn, code, dwords, &dead_masks, true, 0, false,
-                                 force_lds_fminmax_dispatcher);
-            };
-
-            size_t phase_begin = phased.guarded ? phased.guard_index + 1 : 0;
-            for (size_t barrier_index : phased.barriers) {
-                std::vector<Rdna2Inst> phase(
-                    ins.begin() + phase_begin, ins.begin() + barrier_index);
-                if (!phase.empty()) {
-                    // A phase is a complete control-flow region even though the guest's real
-                    // S_ENDPGM follows the final phase. The arbitrary-CFG fallback requires an end
-                    // block so its persistent dispatcher can become inactive and rejoin this outer
-                    // barrier sequence. Give each proven split a synthetic, emitter-only terminator
-                    // at the boundary; no branch crosses the boundary (proved above), and the raw
-                    // barrier remains emitted exactly once by this outer shell.
-                    append_emitter_only_end(phase, ins[barrier_index].pc);
-                    if (getenv("PROSPER_DBG"))
-                        std::fprintf(stderr, "[compute-phase] begin=%u end=%u barrier=%u\n",
-                                     phase.front().pc, phase[phase.size() - 2].pc,
-                                     ins[barrier_index].pc);
-                    if (!emit_phase(phase, phase_begin, barrier_index)) {
-                        log_recompile_diagnostic(
-                            b.diagnostic, "compute-phase-reject", "consequent",
-                            "begin=%u end=%u", phase.front().pc, phase[phase.size() - 2].pc);
-                        return false;
-                    }
-                }
-                b.barrier();
-                phase_begin = barrier_index + 1;
-            }
-            std::vector<Rdna2Inst> tail(ins.begin() + phase_begin, ins.end());
-            if (!tail.empty()) {
-                if (getenv("PROSPER_DBG"))
-                    std::fprintf(stderr, "[compute-phase] begin=%u end=%u tail=1\n",
-                                 tail.front().pc, tail.back().pc);
-                if (!emit_phase(tail, phase_begin, ins.size())) {
-                    log_recompile_diagnostic(b.diagnostic, "compute-phase-reject", "consequent",
-                                             "begin=%u end=%u tail=1",
-                                             tail.front().pc, tail.back().pc);
-                    return false;
-                }
-            }
-            if (phased.guarded) {
-                b.emit_branch(merge_label);
-                b.emit_label(merge_label);
-                // This join deliberately merges NOTHING -- no phis, and no meet for sreg_srt,
-                // sreg_bool, sreg_written or sreg_ud_alias. That is safe only because the peeled
-                // guard is TERMINAL: `tail` runs to ins.end(), so no guest instruction follows this
-                // label and nothing can consume a per-path fact that escaped it. If
-                // analyze_barrier_phased_compute is ever relaxed to peel a NON-terminal guard, every
-                // one of those domains becomes a silent hole here at once, and each needs the
-                // treatment the ordinary if-only region gets (#1773 added merge_ud_alias there).
-            }
-            if (initial_dispatch_active)
-                b.partial_barrier_phases_emitted = true;
-            return true;
+                });
         }
     }
     if (force_lds_fminmax_dispatcher)
-        return emit_cfg_state_machine(
-            b, rs, ins, safe, rt, allow_exec_update, allow_smem,
-            exp_fn, code, dwords, initial_dispatch_active, true);
-    if (allow_cfg_dispatcher &&
-        (portable_compute_mask_reduction || portable_compute_readfirstlane ||
-         portable_compute_bpermute || compute_cfg_row_integer || compute_cfg_row_fadd) &&
+        return structured::dispatch_body(b, rs, request, /*synchronize_lds_fminmax=*/true);
+    if (allow_cfg_dispatcher && services.any() &&
         std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) { return in.is_end; })) {
         // Do this before the counted-loop prefix can narrow EXEC: portable wave services need
         // a common host barrier site, not an invocation-local structured loop body.
@@ -343,8 +198,7 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                 "reason=portable-wave-service-dispatcher-unsafe guest-barrier=1");
             return false;
         }
-        return emit_cfg_state_machine(b, rs, ins, safe, rt, allow_exec_update, allow_smem,
-                                      exp_fn, code, dwords, initial_dispatch_active);
+        return structured::dispatch_body(b, rs, request);
     }
     std::unordered_set<uint32_t> effective_safe = safe;
     const auto loop_policy =
@@ -962,7 +816,8 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                 }
                 // Observation only: the later loop-contract check rejects unsafe scalar live-out.
                 // This optional trace inventories the scalar reads without granting any authority.
-                if (compute_ok && L.condition == DivLoop::Condition::Exec && getenv("PROSPER_DBG")) {
+                if (compute_ok && L.condition == DivLoop::Condition::Exec &&
+                    diagnostics_enabled()) {
                     std::set<int> lv, lsr;
                     loop_written_regs(ins, L.header_pc, L.backedge_pc, lv, lsr);
                     for (const auto& in : ins) {
@@ -1147,19 +1002,13 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
             if (!cfg_dispatch_safe) {
                 const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
                 if (phased.found && !phased.guarded)
-                    return emit_body(
-                        b, rs, ins, safe, rt, allow_exec_update, allow_smem,
-                        exp_fn, code, dwords, &dead_masks, allow_cfg_dispatcher,
-                        /*initial_dispatch_active=*/0, /*force_barrier_phases=*/true);
+                    return structured::retry_in_barrier_phases(b, rs, request);
                 log_recompile_diagnostic(
                     b.diagnostic, "compute-cfg-reject", "terminal",
                     "reason=exact-wave-dispatcher-unsafe guest-barrier=1");
                 return false;
             }
-            if (!emit_cfg_state_machine(b, rs, ins, safe, rt,
-                                        allow_exec_update, allow_smem, exp_fn, code, dwords,
-                                        initial_dispatch_active))
-                return false;
+            if (!structured::dispatch_body(b, rs, request)) return false;
             return true;
         }
         // Attempting the dispatcher is only recoverable while it has emitted NOTHING.
@@ -1175,12 +1024,9 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
         // loudly once anything has been written.
         auto try_cfg_dispatcher = [&]() -> int {           // 1 = emitted, 0 = clean reject, -1 = partial
             const size_t checkpoint = b.code.size();
-            if (emit_cfg_state_machine(b, rs, ins, safe, rt,
-                                       allow_exec_update, allow_smem, exp_fn, code, dwords,
-                                       initial_dispatch_active))
-                return 1;
+            if (structured::dispatch_body(b, rs, request)) return 1;
             if (b.code.size() == checkpoint) return 0;
-            if (getenv("PROSPER_DBG"))
+            if (diagnostics_enabled())
                 std::fprintf(stderr,
                              "[cfg-dispatcher-partial] rejected after emitting %zu words; failing the "
                              "shader instead of shipping a half-written dispatcher\n",
@@ -1213,9 +1059,7 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
             if (!cfg_dispatch_safe) {
                 if (!initial_dispatch_active && !force_barrier_phases &&
                     can_retry_readlane_barrier_phases(ins, rs))
-                    return emit_body(b, rs, ins, safe, rt, allow_exec_update, allow_smem, exp_fn,
-                                     code, dwords, &dead_masks, allow_cfg_dispatcher, 0,
-                                     /*force_barrier_phases=*/true);
+                    return structured::retry_in_barrier_phases(b, rs, request);
                 log_recompile_diagnostic(
                     b.diagnostic, "compute-cfg-reject", "terminal",
                     "reason=portable-readlane-dispatcher-unsafe guest-barrier=1");
@@ -1261,10 +1105,7 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
             const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);
             if (phased.found && !phased.guarded) {
                 const size_t checkpoint = b.code.size();
-                if (emit_body(b, rs, ins, safe, rt, allow_exec_update, allow_smem,
-                              exp_fn, code, dwords, &dead_masks, allow_cfg_dispatcher,
-                              /*initial_dispatch_active=*/0, /*force_barrier_phases=*/true))
-                    return true;
+                if (structured::retry_in_barrier_phases(b, rs, request)) return true;
                 if (b.code.size() != checkpoint) return false;
             }
         }
@@ -1807,7 +1648,7 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
         // A structured loop/arm does not establish that save-time participants still execute.
         wave_ok = b.is_fragment;
         if (!emit_structured(0, UINT32_MAX, UINT32_MAX)) {
-            if (getenv("PROSPER_DBG")) {
+            if (diagnostics_enabled()) {
                 const uint32_t next_pc = idx < ins.size() ? ins[idx].pc : UINT32_MAX;
                 const uint32_t next_if = if_cursor.next_pc();
                 const uint32_t next_loop = loop_cursor.next_pc();
