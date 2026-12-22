@@ -25,6 +25,7 @@ std::unordered_set<uint32_t> blocks_reaching(const FragmentUniformTrace& trace,
         for (const uint32_t successor : next) predecessors[successor].push_back(block);
     std::unordered_set<uint32_t> reaching;
     std::vector<uint32_t> pending;
+    pending.reserve(votes.size());
     for (const auto& vote : votes) pending.push_back(vote.block);
     while (!pending.empty()) {
         const uint32_t block = pending.back();
