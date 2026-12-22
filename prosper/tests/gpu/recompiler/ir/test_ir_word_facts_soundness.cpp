@@ -368,6 +368,7 @@ void execute(const Case& c, Rng& rng, Tally& tally) {
 }
 
 TEST(IrWordFactsSoundness, EveryFactHoldsOnEveryExecutedPath) {
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): a failure must be reproducible.
     Rng rng(20260101);
     Tally tally;
     for (int program = 0; program < 20000; ++program) {

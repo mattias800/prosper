@@ -48,7 +48,7 @@ WordFactOptions wave32() {
     return options;
 }
 
-const WordId v3 = vgpr_word(3), v4 = vgpr_word(4), s0 = 0, s1 = 1, s8 = 8, s20 = 20;
+constexpr WordId v3 = vgpr_word(3), v4 = vgpr_word(4), s0 = 0, s1 = 1, s8 = 8, s20 = 20;
 
 TEST(IrWordFactsTransfer, AnInstructionTheTableCannotDescribeMakesEverythingHard) {
     const Words unmodeled = {0xDA000000u, 0x00000001u};   // ds_add_src2_u32
@@ -193,7 +193,9 @@ TEST(IrWordFactsTransfer, ScalarResultsJoinTheirSourcesAndSccFollows) {
     EXPECT_EQ(run({s_mov32(8, 125)}, inputs({{s8, H}}))[s8], D);   // null reads zero
 }
 
-const Words kBufferLoad = {0xE0301000u, 0x0C020301u};   // v3, v1, s[8:11], s12 offen
+// v3, v1, s[8:11], s12 offen
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization): two words, in a test binary.
+const Words kBufferLoad = {0xE0301000u, 0x0C020301u};
 
 TEST(IrWordFactsTransfer, ALoadFromAnArbitraryAddressIsArbitrary) {
     const Words loads[] = {kBufferLoad,
