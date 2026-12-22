@@ -32,6 +32,9 @@ enum class Shape {
     DeadVotePhiCycle,
     VotePhiBranch,
     VotePhiOutput,
+    // A varying discard, after the loop has voted for the last time or between two of its votes.
+    DiscardAfterLoop,
+    DiscardInLoop,
 };
 
 // Independent synthetic SSA. The same loop carries an initialized integer counter and a
@@ -148,7 +151,18 @@ inline std::vector<uint32_t> make_module(Shape shape, uint32_t bound = 2, bool p
     op(207, {4, 73, x}); op(208, {4, 74, y});
     op(133, {4, 75, 73, 16}); op(133, {4, 76, 74, 16});
     op(80, {6, 77, 75, 76, 12, 13}); op(62, {23, 77});
-    op(249, {68}); op(248, {68}); op(249, {70}); op(248, {70});
+    op(249, {68});
+    op(248, {68});
+    const auto discard_helpers = [&](uint32_t arm, uint32_t merge) {
+        op(247, {merge, 0});
+        op(250, {53, arm, merge});
+        op(248, {arm});
+        op(252, {});
+        op(248, {merge});
+    };
+    if (shape == Shape::DiscardInLoop) discard_helpers(135, 136);
+    op(249, {70});
+    op(248, {70});
     op(shape == Shape::UnsupportedUpdate ? 134u : 128u, {3, 71, 61, 9});
     if (shape == Shape::BoolToggle) op(168, {2, 125, 62});
     if (shape == Shape::VaryingBoolUpdate) op(167, {2, 125, 62, 53});
@@ -195,6 +209,7 @@ inline std::vector<uint32_t> make_module(Shape shape, uint32_t bound = 2, bool p
         op(249, {134});
         op(248, {134});
     }
+    if (shape == Shape::DiscardAfterLoop) discard_helpers(135, 136);
     if (shape == Shape::VotePhiOutput) {
         op(169, {4, 82, 131, 13, 12});
         op(80, {6, 83, 82, 12, 12, 13});

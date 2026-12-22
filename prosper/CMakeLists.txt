@@ -4225,6 +4225,10 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_fragment_exec_skip_vote
     SOURCES tests/gpu/recompiler/test_fragment_exec_skip_vote.cpp
     LIBRARIES prosper_core)
+  # #5600: a saturating float-to-integer conversion of a uniform word is uniform.
+  prosper_add_gtest(test_fragment_guarded_conversion
+    SOURCES tests/gpu/recompiler/test_fragment_guarded_conversion.cpp
+    LIBRARIES prosper_core)
   # #5580: Any(P) replaced by the lane's own P.
   prosper_add_gtest(test_fragment_lane_selection
     SOURCES tests/gpu/recompiler/test_fragment_lane_selection.cpp

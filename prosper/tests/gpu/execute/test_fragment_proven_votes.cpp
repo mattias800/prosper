@@ -214,9 +214,9 @@ void verify_loop_votes(uint32_t x, uint32_t y, bool poison) {
         verify_clear(render(vertex, source, identity, FragmentWavePolicy::Strict));
         check(*source == captured, "loop lowering and pipeline reuse preserve shared captured bytes");
     }
-    for (const auto shape :
-         {loops::Shape::Nested, loops::Shape::CrossCarried, loops::Shape::BoolToggle,
-          loops::Shape::CounterWithDeadVote, loops::Shape::DeadVotePhiCycle}) {
+    for (const auto shape : {loops::Shape::Nested, loops::Shape::CrossCarried,
+                             loops::Shape::BoolToggle, loops::Shape::CounterWithDeadVote,
+                             loops::Shape::DeadVotePhiCycle, loops::Shape::DiscardAfterLoop}) {
         const auto source = std::make_shared<const std::vector<uint32_t>>(loops::make_module(shape, 2, poison));
         verify_derivatives(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes), x, y,
                            shape == loops::Shape::CrossCarried ? 10 : shape == loops::Shape::BoolToggle ? 9 : 2);
@@ -228,9 +228,10 @@ void verify_loop_votes(uint32_t x, uint32_t y, bool poison) {
             loops::make_module(loops::Shape::BoolToggle, bound, poison));
         verify_derivatives(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes), x, y, 4 * bound);
     }
-    for (const auto shape : {loops::Shape::VaryingTrip, loops::Shape::VaryingInit,
-                             loops::Shape::VaryingBoolUpdate, loops::Shape::SecondUnsafeLoop,
-                             loops::Shape::VotePhiBranch, loops::Shape::VotePhiOutput}) {
+    for (const auto shape :
+         {loops::Shape::VaryingTrip, loops::Shape::VaryingInit, loops::Shape::VaryingBoolUpdate,
+          loops::Shape::SecondUnsafeLoop, loops::Shape::VotePhiBranch, loops::Shape::VotePhiOutput,
+          loops::Shape::DiscardInLoop}) {
         const auto source = std::make_shared<const std::vector<uint32_t>>(loops::make_module(shape));
         verify_clear(render(vertex, source, 0, FragmentWavePolicy::ProvenVotes),
                      "helper-dependent recurrence refuses rather than executing a narrower vote");

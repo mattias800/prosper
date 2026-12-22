@@ -19,29 +19,41 @@ void graph_controls() {
     trace.successors = {{1, {2}}, {2, {3, 4}}, {3, {2}}, {4, {}}};
     trace.values = {{10, {2, {5, 11}, {1, 3}}}, {11, {3, {10, 6}, {}}},
                     {12, {2, {10, 6}, {}}}};
-    trace.selectors = {12};
+    trace.selectors = {{12, 2}};
     const std::unordered_set<uint32_t> leaves{5, 6};
-    check(prove_fragment_uniform_trace(trace, leaves, {12}).size() == 3,
+    check(prove_fragment_uniform_trace(trace, leaves, {{12, 2}}).size() == 3,
           "initialized recurrence and its selector ground together");
     auto bad = trace;
     bad.values.at(10).operands[0] = 99;
-    check(prove_fragment_uniform_trace(bad, leaves, {12}).empty(),
+    check(prove_fragment_uniform_trace(bad, leaves, {{12, 2}}).empty(),
           "unknown initializer refuses the entire certificate");
     bad = trace;
     bad.values.at(10).operands[0] = 11;
-    check(prove_fragment_uniform_trace(bad, leaves, {12}).empty(),
+    check(prove_fragment_uniform_trace(bad, leaves, {{12, 2}}).empty(),
           "a constant somewhere in a cycle is not a real initializer");
     bad = trace;
     bad.values.at(10).phi_predecessors = {3, 3};
-    check(prove_fragment_uniform_trace(bad, leaves, {12}).empty(),
+    check(prove_fragment_uniform_trace(bad, leaves, {{12, 2}}).empty(),
           "back-edge-only Phi cannot initialize itself");
     bad = trace;
-    bad.selectors.push_back(99);
-    check(prove_fragment_uniform_trace(bad, leaves, {12}).empty(),
-          "an unrelated varying selector invalidates the new trace certificate");
+    bad.selectors.push_back({99, 3});
+    check(prove_fragment_uniform_trace(bad, leaves, {{12, 2}}).empty(),
+          "a varying selector that leads back to a vote invalidates the certificate");
+    bad = trace;
+    bad.selectors.push_back({99, 1});
+    check(prove_fragment_uniform_trace(bad, leaves, {{12, 2}}).empty(),
+          "a varying selector before the loop invalidates the certificate");
+    auto after = trace;
+    after.selectors.push_back({99, 4});
+    check(prove_fragment_uniform_trace(after, leaves, {{12, 2}}).size() == 3,
+          "a varying selector after the last vote does not matter");
+    check(prove_fragment_uniform_trace(after, leaves, {{12, 2}, {12, 4}}).empty(),
+          "the same selector matters once its block votes too");
+    check(prove_fragment_uniform_trace(trace, leaves, {{12, 0}}).empty(),
+          "a vote in no known block refuses");
     bad = trace;
     bad.successors.emplace(9, std::vector<uint32_t>{9});
-    check(prove_fragment_uniform_trace(bad, leaves, {12}).empty(),
+    check(prove_fragment_uniform_trace(bad, leaves, {{12, 2}}).empty(),
           "unreachable cycles cannot create vacuous dominance authority");
     check(leaves == std::unordered_set<uint32_t>({5, 6}), "refused attempts leave prior certificates unchanged");
 }

@@ -16,14 +16,40 @@ std::unordered_set<uint32_t> reachable_without(const FragmentUniformTrace& trace
     }
     return seen;
 }
+
+// Every block from which a block that votes can be reached, those blocks included.
+std::unordered_set<uint32_t> blocks_reaching(const FragmentUniformTrace& trace,
+                                             const std::vector<FragmentTraceUse>& votes) {
+    std::unordered_map<uint32_t, std::vector<uint32_t>> predecessors;
+    for (const auto& [block, next] : trace.successors)
+        for (const uint32_t successor : next) predecessors[successor].push_back(block);
+    std::unordered_set<uint32_t> reaching;
+    std::vector<uint32_t> pending;
+    for (const auto& vote : votes) pending.push_back(vote.block);
+    while (!pending.empty()) {
+        const uint32_t block = pending.back();
+        pending.pop_back();
+        if (!reaching.insert(block).second) continue;
+        const auto& before = predecessors[block];
+        pending.insert(pending.end(), before.begin(), before.end());
+    }
+    return reaching;
+}
 } // namespace
 
-std::unordered_set<uint32_t> prove_fragment_uniform_trace(
-    const FragmentUniformTrace& trace, const std::unordered_set<uint32_t>& leaves,
-    const std::vector<uint32_t>& predicates) {
+std::unordered_set<uint32_t>
+prove_fragment_uniform_trace(const FragmentUniformTrace& trace,
+                             const std::unordered_set<uint32_t>& leaves,
+                             const std::vector<FragmentTraceUse>& votes) {
     if (!trace.entry_block || reachable_without(trace, 0).size() != trace.successors.size()) return {};
-    std::vector<uint32_t> pending = predicates;
-    pending.insert(pending.end(), trace.selectors.begin(), trace.selectors.end());
+    std::vector<uint32_t> pending;
+    for (const auto& vote : votes) {
+        if (!trace.successors.contains(vote.block)) return {};
+        pending.push_back(vote.value);
+    }
+    const auto reaching = blocks_reaching(trace, votes);
+    for (const auto& selector : trace.selectors)
+        if (reaching.contains(selector.block)) pending.push_back(selector.value);
     std::unordered_set<uint32_t> candidates;
     while (!pending.empty()) {
         const uint32_t value = pending.back();

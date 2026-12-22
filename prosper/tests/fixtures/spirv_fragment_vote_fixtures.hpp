@@ -364,6 +364,8 @@ inline std::vector<Fixture> fixtures() {
         {"vote_carried_only_by_an_unread_phi_cycle", loops::Shape::DeadVotePhiCycle, true},
         {"vote_phi_read_by_a_branch", loops::Shape::VotePhiBranch, false},
         {"vote_phi_read_by_an_output", loops::Shape::VotePhiOutput, false},
+        {"varying_discard_after_the_last_vote", loops::Shape::DiscardAfterLoop, true},
+        {"varying_discard_between_votes", loops::Shape::DiscardInLoop, false},
     };
     for (const auto& item : loop_cases) {
         const bool dead = item.shape == loops::Shape::DeadWithVaryingControl;

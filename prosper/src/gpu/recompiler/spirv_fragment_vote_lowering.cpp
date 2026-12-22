@@ -1,4 +1,5 @@
 #include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
+#include "gpu/recompiler/spirv_fragment_guarded_conversion.hpp"
 #include "gpu/recompiler/spirv_fragment_uniform_trace.hpp"
 #include "gpu/recompiler/spirv_fragment_neutral_selection.hpp"
 #include "gpu/recompiler/spirv_fragment_lane_selection.hpp"
@@ -21,7 +22,8 @@ struct Instruction {
 
 // Explicit, total core operations only. In particular, integer divide/variable shifts,
 // float-to-integer conversion, arbitrary GLSL operations, derivatives and collectives do not
-// inherit a proof from uniform inputs. The dead-SSA graph has the same domain plus OpPhi.
+// inherit a proof from uniform inputs. (One emitted conversion does as a whole: see
+// spirv_fragment_guarded_conversion.hpp.) The dead-SSA graph has the same domain plus OpPhi.
 std::vector<uint32_t> pure_operands(const std::vector<uint32_t>& words,
                                   const Instruction& in, bool preserve_f32) {
     const auto at = in.at;
@@ -765,6 +767,11 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
                 word_buffer_roots.emplace(source[in.at + 2], element);
         }
     }
+    std::unordered_map<uint32_t, size_t> definitions;
+    for (const auto& in : instructions)
+        if (in.count >= 3 && !no_result(in.op)) definitions.emplace(source[in.at + 2], in.at);
+    const GuardedConversionInput conversions{source,      definitions,   validated_transport,
+                                             int32_types, float32_types, glsl_sets};
     for (bool changed = true; changed;) {
         changed = false;
         for (const auto& in : instructions) {
@@ -813,6 +820,9 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
                 if (identical) operands = {source[at + 3]};
             } else operands = pure_operands(source, in, preserves_operands(in));
             if (operands.empty()) operands = flush_invariant_operands(in);
+            if (in.op == 169 && preserve_f32)
+                if (const auto word = guarded_conversion_source(conversions, id))
+                    operands = {*word};
             // Even preserved float operations may quiet a signaling NaN. Float value equality
             // is sufficient for ordered/unordered comparisons, not for a raw-bit predicate.
             // Only scalar integer-to-integer bitcasts carry the uniform certificate. Arbitrary
@@ -880,6 +890,7 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
     FragmentUniformTrace trace;
     uint32_t function = 0, block = 0;
     bool trace_supported = true;
+    std::unordered_map<uint32_t, uint32_t> vote_blocks;
     for (const auto& in : instructions) {
         const auto at = in.at;
         if (in.op == 54) { function = source[at + 2]; block = 0; }
@@ -891,14 +902,15 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
         }
         if (in.op == 56) { function = block = 0; continue; }
         if (!block) continue;
+        if (in.op == 335 && in.count == 5) vote_blocks.emplace(source[at + 2], block);
         auto& successors = trace.successors.at(block);
         if (in.op == 249) successors.push_back(source[at + 1]);
         if (in.op == 250) {
-            trace.selectors.push_back(source[at + 1]);
+            trace.selectors.push_back({source[at + 1], block});
             successors.insert(successors.end(), {source[at + 2], source[at + 3]});
         }
         if (in.op == 251) {
-            trace.selectors.push_back(source[at + 1]);
+            trace.selectors.push_back({source[at + 1], block});
             if (!value_types.contains(source[at + 1]) ||
                 !int32_types.contains(value_types.at(source[at + 1]))) { trace_supported = false; continue; }
             successors.push_back(source[at + 2]);
@@ -923,15 +935,16 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
     if (trace_supported) {
         // A failed fallback must not revoke the older constant/dead-SSA certificates, even if
         // unrelated control flow is varying. Only predicates missing those facts need this proof.
-        std::vector<uint32_t> predicates;
+        std::vector<FragmentTraceUse> open;
         for (const auto& vote : votes)
             if (!uniform.contains(source[vote.at + 4]) &&
                 !dead_vote_ids.contains(source[vote.at + 2]) &&
                 !neutral_vote_ids.contains(source[vote.at + 2]) &&
                 !lane_vote_ids.contains(source[vote.at + 2]))
-                predicates.push_back(source[vote.at + 4]);
-        if (!predicates.empty()) {
-            const auto proved = prove_fragment_uniform_trace(trace, effective_leaves, predicates);
+                // Block 0 (a vote outside the entry function) is in no trace and refuses the proof.
+                open.push_back({source[vote.at + 4], vote_blocks[source[vote.at + 2]]});
+        if (!open.empty()) {
+            const auto proved = prove_fragment_uniform_trace(trace, effective_leaves, open);
             uniform.insert(proved.begin(), proved.end());
         }
     }
