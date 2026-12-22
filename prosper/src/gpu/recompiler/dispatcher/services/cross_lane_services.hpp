@@ -355,6 +355,15 @@ struct CrossLaneServices {
     MaskFfbhService mask_ffbh;
     ReadlaneService readlane;
     ReadfirstlaneService readfirstlane;
+
+    void declare(DispatchEmission& e);
+    void initialize(DispatchEmission& e) const;
+    void reset(DispatchEmission& e) const;
+    // Phases built from subgroup operations. Every kind of dispatcher runs them.
+    bool emit_subgroup_phases(DispatchEmission& e) const;
+    // Phases built from Workgroup scratch and barriers, for a dispatcher whose guest wave is not one
+    // exact host subgroup. `group_active` becomes the Bool "keep looping".
+    bool emit_workgroup_phases(DispatchEmission& e, uint32_t& group_active) const;
 };
 
 }   // namespace prosper::gpu::dispatcher
