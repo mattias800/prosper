@@ -97,14 +97,20 @@ images that later passes sample. It was the last refused program on this route. 
 | --- | --- | --- |
 | Skipped dispatches | 1,675 | 0 |
 | Refused shaders | 1 | 0 |
-| Detail in the sign area at 330 s (mean absolute Laplacian) | 8.3-8.6 (5 runs) | 12.2 (1 run) |
-| Guest flips per second, whole run | 13.7 | 13.3 |
+| Detail in the sign area at 330 s (mean absolute Laplacian) | 8.3-8.6 (5 runs) | 12.2, 11.6 |
+| Guest flips per second, whole run | 13.7 | 13.3, 13.3 |
 
-One run after the change, on a different build. Which later pass caused the blur was not traced.
-**Still open:** `0x405b557e00` reads two compressed 2560x1440 images as plain
-texels: `0x40df360000` (`Float16`x1, first metadata byte `0x10`) and `0x40dfb00000` (`Unorm8`x1, uniform
-fast-clear code `0x00`). The log now names such reads (`unproven compressed source`). Sharp edges look
-stair-stepped; whether these two images cause that is not known.
+Two runs after the change, on a different build from the runs before it. Which later pass caused the blur was not traced.
+**Still open:** `0x405b557e00` reads two cleared 2560x1440 images as plain texels, which is wrong for both.
+The log now names such reads (`unproven compressed source`). Guest memory, read twice in one run:
+
+- `0x40df360000` (`Float16`x1): every metadata byte is `0x10`, and every 256-byte block is zero except its
+  first dword, `0x7bff7bff` (65504 twice). So `0x10` reads as "the block's clear value is its first texel".
+  CONFIDENCE: MED-HIGH, one surface.
+- `0x40dfb00000` (`Unorm8`x1): every metadata byte is `0x00` (clear to zero), but the bytes under it hold
+  the same `0x7bff7bff` dwords, left over from another use of the memory.
+
+Sharp edges look stair-stepped; whether these two images cause that is not known.
 
 ## The ceiling and back room were black: compute could not read one render target (2026-12-22, #4713)
 
