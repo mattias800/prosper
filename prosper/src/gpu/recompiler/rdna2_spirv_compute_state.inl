@@ -172,6 +172,10 @@
     // one terminal line so the recorded reason names the cause rather than the effect.
     uint32_t stage_reject_pc = UINT32_MAX;
     std::string stage_reject_reason;
+    // Which input an `unresolved-operand` refusal at this pc could not resolve. Log text only
+    // (rdna2_unresolved_operand.hpp).
+    uint32_t unresolved_operand_pc = UINT32_MAX;
+    std::string unresolved_operand_cause;
     // Private attempt result, never an admission fact: the original closed store loop may retry
     // its lost header DATA through a fresh exact dispatcher, keeping every dispatcher proof.
     bool compute_store_loop_data_retry = false;

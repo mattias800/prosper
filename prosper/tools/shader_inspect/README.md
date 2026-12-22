@@ -590,6 +590,8 @@ mode decided how many programs.
 
 SPIR-V is hashed for the vertex/fragment synthetic probe on every build, and for `--inputs` replays
 on builds whose `--inputs` accepts `--spirv-out` (this change). Each step can also run alone:
-`survey <corpus> --inspect <bin> --out X.json` answers every program with one build, and
+`survey <corpus> --inspect <bin> --out X.json` answers every program with one build and prints what
+that build still refuses, ranked by cause. Programs whose recording stops at the first `s_endpgm`
+while a branch goes past it are counted apart: their refusal is a recording artefact (#5171).
 `flips <corpus> A.json B.json` compares two such files. Use these to add a third build without
 re-running the first two.

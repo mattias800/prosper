@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_diagnostic_identity.hpp"
 #include "gpu/capture/fragment_compile_case.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
@@ -474,7 +475,9 @@ static void owned_marker_tests() {
             CHECK(replay_fragment_compile_case(decoded, true) == c.source);
             std::string refusal;
             CHECK(replay_fragment_compile_case(decoded, false, &refusal) == c.source);
-            CHECK(produced ? refusal.empty() : !refusal.empty() && refusal == c.expected_reject);
+            CHECK(produced ? refusal.empty()
+                           : !refusal.empty() &&
+                                 recompile_refusal_identity(refusal) == c.expected_reject);
             return wire;
         };
         const auto wire = check_roundtrip(table, true);
@@ -601,7 +604,9 @@ static void nested_marker_tests() {
             std::string refusal;
             CHECK(replay_fragment_compile_case(decoded, true) == c.source);
             CHECK(replay_fragment_compile_case(decoded, false, &refusal) == c.source);
-            CHECK(produced ? refusal.empty() : !refusal.empty() && refusal == c.expected_reject);
+            CHECK(produced ? refusal.empty()
+                           : !refusal.empty() &&
+                                 recompile_refusal_identity(refusal) == c.expected_reject);
             return c;
         };
         const auto positive = roundtrip(table, true);

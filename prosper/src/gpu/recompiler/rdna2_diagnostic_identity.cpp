@@ -3,6 +3,11 @@
 
 namespace prosper::gpu {
 std::string_view recompile_refusal_identity(std::string_view reason) {
+    // The unresolved operand explains the refusal at the same pc; it is not part of its identity,
+    // and records made before it was added must still compare equal.
+    if (const auto named = reason.rfind(" unresolved=[");
+        named != std::string_view::npos && reason.ends_with(']'))
+        return reason.substr(0, named);
     const auto at = reason.rfind(" placeholder-roots=[");
     if (at == std::string_view::npos || !reason.ends_with(']')) return reason;
     const auto identity = reason.substr(0, at);

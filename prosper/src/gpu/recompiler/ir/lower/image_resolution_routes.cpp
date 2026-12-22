@@ -4,6 +4,7 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/rdna2_unresolved_operand.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -43,6 +44,10 @@ std::optional<bool> ImageResolutionRoutes::route() {
                 mimg_reported.emplace(b.diagnostic.program_address, in.pc, in.src[1].value).second;
         }
         report(first_report);
+        const bool computed = sreg_range_written(rs, in.src[1].value, 8);
+        name_unresolved_operand(b, in.pc,
+                                std::string("no image for ") + (computed ? "computed" : "launch") +
+                                    " descriptor s" + std::to_string(in.src[1].value));
 
         // NOLINTNEXTLINE(bugprone-optional-value-conversion): Preserve the original bool-return route protocol.
         if (auto routed = soften()) return *routed;

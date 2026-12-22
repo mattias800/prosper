@@ -236,6 +236,26 @@ TEST(RefusedGraphicsText, TerminalEnvelopeHasAReal512ByteBoundary) {
     EXPECT_FALSE(fs::exists(oversized));
 }
 
+TEST(RefusedGraphicsText, ALongPlaceholderRootListDoesNotCostTheReplay) {
+    fresh("refused_graphics_long_roots");
+    const std::string identity = "recompile-reject reason=fabricated-fresh-mask-source pc=324";
+    const std::string reason = identity + " placeholder-roots=[" + std::string(600, 'r') + "]";
+    const auto code = vertex();
+    const auto analysis = acquire_shader_analysis(code.data(), code.size());
+    ASSERT_TRUE(analysis);
+    const RefusedShaderSource source{{analysis, &analysis->code}, &analysis->refused_shader_memo};
+    RefusedGraphicsInputs inputs;
+    inputs.selector = RefusedGraphicsCompiler::Vertex;
+    inputs.invocation.program_address = uint64_t(uintptr_t(code.data()));
+    inputs.invocation.code = code;
+    (void)observe_refused_graphics_compile(
+        "vs", source, inputs, nullptr, [] { return std::vector<uint32_t>{}; }, &reason);
+    ASSERT_FALSE(sidecar().empty());
+    const auto decoded = read_refused_shader_inputs(sidecar());
+    EXPECT_EQ(decoded.live_reject, identity);
+    EXPECT_TRUE(decoded.incomplete.empty()) << decoded.incomplete;
+}
+
 TEST(RefusedGraphicsText, OversizedProducingRefusalIsExplicitlyIncompleteAndCalledOnce) {
     fresh("refused_graphics_terminal_overflow");
     const auto code = vertex();

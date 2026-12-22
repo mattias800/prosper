@@ -1,4 +1,5 @@
 #include "gpu/execute/refused_graphics_compile.hpp"
+#include "gpu/recompiler/rdna2_diagnostic_identity.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
@@ -103,6 +104,9 @@ std::vector<uint32_t> observe_refused_graphics_compile(const char* stage,
             inputs.live_reject = *direct_refusal;
         else if (!rejects.empty())
             inputs.live_reject = rejects.back().first + " " + rejects.back().second;
+        // A long placeholder-root list must not cost the replay: the identity is what it compares.
+        if (inputs.live_reject.size() > kRefusedGraphicsRejectMaxBytes)
+            inputs.live_reject = std::string(recompile_refusal_identity(inputs.live_reject));
         if (inputs.live_reject.size() > kRefusedGraphicsRejectMaxBytes) {
             inputs.live_reject.resize(kRefusedGraphicsRejectMaxBytes);
             inputs.incomplete = "live terminal refusal exceeds diagnostic budget";
