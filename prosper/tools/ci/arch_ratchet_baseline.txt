@@ -120,7 +120,10 @@ getenv|prosper/src/gpu/pm4/command_processor.cpp 59
 getenv|prosper/src/gpu/present/videoout_present.cpp 1
 getenv|prosper/src/gpu/recompiler/gta5/rdna2_gta5_compute_contracts.cpp 6
 getenv|prosper/src/gpu/recompiler/ir/lower/buffer_access_routes.cpp 2  # note: existing bad-format/unaligned diagnostic reads moved from rdna2_emit_alu.cpp; net zero.
+getenv|prosper/src/gpu/recompiler/ir/lower/buffer_case_routes.cpp 1  # note: the [buf-op] disposition read, moved unchanged from rdna2_emit_alu.cpp; net zero.
+getenv|prosper/src/gpu/recompiler/ir/lower/buffer_resolution_routes.cpp 2  # note: the two unresolved-descriptor diagnostic reads, moved unchanged from rdna2_emit_alu.cpp; net zero.
 getenv|prosper/src/gpu/recompiler/ir/lower/ds_case_lowering.cpp 1  # note: unchanged oversized-LDS diagnostic read transferred from rdna2_emit_alu.cpp; net zero.
+getenv|prosper/src/gpu/recompiler/ir/lower/image_sampled_routes.cpp 1  # note: the array-image diagnostic read, moved unchanged from rdna2_emit_alu.cpp; net zero.
 getenv|prosper/src/gpu/recompiler/ir/lower/image_storage_routes.cpp 1  # note: existing cached single-layer-array storage diagnostic choice moved from rdna2_emit_alu.cpp; net zero.
 getenv|prosper/src/gpu/recompiler/ir/lower/smem_memory_route.cpp 9  # note: nine unchanged diagnostic reads moved out of rdna2_emit_alu.cpp; no new reads or caching policy.
 getenv|prosper/src/gpu/recompiler/ir/lower/smem_resolved_routes.cpp 1  # note: unchanged graphics-disabled diagnostic read moved out of rdna2_emit_alu.cpp; net zero with the lowered source row.
@@ -129,7 +132,6 @@ getenv|prosper/src/gpu/recompiler/rdna2_alu_support.hpp 1
 getenv|prosper/src/gpu/recompiler/rdna2_cfg_trip_settings.cpp 4
 getenv|prosper/src/gpu/recompiler/rdna2_cfg_forward_detector_passes.cpp 1  # note: existing forward-if diagnostic read moved from rdna2_cfg_support.hpp; net zero.
 getenv|prosper/src/gpu/recompiler/rdna2_cfg_divergent_detector.cpp 1  # note: one existing PROSPER_DBG read moved from rdna2_cfg_support.hpp; net zero.
-getenv|prosper/src/gpu/recompiler/rdna2_emit_alu.cpp 4  # note: ten SMEM (#5460), one DS (#5461), one storage-image (#5462) and two buffer-access (#5463) reads transferred unchanged to their route files; net zero.
 getenv|prosper/src/gpu/recompiler/rdna2_emit_cfg.cpp 17
 getenv|prosper/src/gpu/recompiler/rdna2_recompile_compute.cpp 1
 getenv|prosper/src/gpu/recompiler/rdna2_recompile_fragment.cpp 2
@@ -367,7 +369,6 @@ layer-include|prosper/src/loader/tls_layout.hpp|hle 1
 recompiler-include|prosper/src/gpu/recompiler/compute_wave_route.cpp|diagnostics 2
 recompiler-include|prosper/src/gpu/recompiler/rdna2_alu_support.hpp|gpu/diagnostics 1
 recompiler-include|prosper/src/gpu/recompiler/rdna2_cfg_support.hpp|gpu/diagnostics 1
-recompiler-include|prosper/src/gpu/recompiler/rdna2_emit_alu.cpp|gpu/diagnostics 1
 recompiler-include|prosper/src/gpu/recompiler/rdna2_emit_cfg.cpp|gpu/diagnostics 1
 recompiler-include|prosper/src/gpu/recompiler/rdna2_recompile_compute.cpp|gpu/diagnostics 1
 recompiler-include|prosper/src/gpu/recompiler/rdna2_recompile_fragment.cpp|gpu/diagnostics 2
