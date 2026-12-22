@@ -27,8 +27,8 @@
 //                                     wrote (#4725 round 4)
 //   BallotOfMemoryCompareProjects     Kena's live shape: a spilled compare mask whose compared scalar
 //                                     came from SMEM must still project (main refused it live)
-//   UnreachedDispatcherCaseRefuses    a dispatcher case the MUST walk never reaches, whose reloaded
-//                                     words are therefore unfiltered (#4725's approval, non-blocking)
+//   UnreachedDispatcherCaseIsLeftOut  a block the MUST walk never reaches has only unfiltered reloaded
+//                                     words (#4725's approval, non-blocking); nothing of it is emitted
 //   MemoryPatternRefuses              projecting a pattern loaded from memory onto host lanes,
 //                                     directly and through a spill slot; its control overwrites the
 //                                     loaded words and must compile
@@ -212,16 +212,21 @@ constexpr uint32_t kBallotOfScalarMemoryCompare[] = {
     0x7e040280u, 0x7e0602f2u, 0xf800180fu, 0x03020100u, 0xbf810000u};
 // A dispatcher case whose entry block the Wave64 MUST walk never reaches: the projection sits in a
 // block only reachable past an unconditional s_branch, and the irreducible tail forces the
-// dispatcher. Such a case gets no definite-assignment filtering (the walk's facts do not exist for
-// it), so its reloaded words must be marked. The AND's other operand is an inline -1, so the data
-// pair s[4:5] is the only thing that can refuse. The control replaces that block with s_nop.
-#define UNREACHED_CASE(w0, w1, w2)                                                                 \
-    {0xd4c2000au, 0x00010080u, 0xbe8403c1u, 0xbe8503c1u, 0x7e020280u, 0xbf820003u, w0,             \
+// dispatcher. Such a case would get no definite-assignment filtering (the walk's facts do not exist
+// for it), so its words must never project. It used to be emitted with every word marked, which
+// refused the whole program for code that cannot run; since #5558 the block is left out. The control
+// replaces that block with s_nop. A projection selects each lane's bit by its lane id, so a module
+// that never reads the lane id projected nothing; the reachable twin (s_nop for the s_branch) does.
+#define UNREACHED_CASE(branch, w0, w1, w2)                                                         \
+    {0xd4c2000au, 0x00010080u, 0xbe8403c1u, 0xbe8503c1u, 0x7e020280u, branch,      w0,             \
      w1,          w2,          0x7e040280u, 0x7c020300u, 0xbf860001u, 0x7e040281u, 0x7d840100u,    \
      0xbf870001u, 0xbf82fffdu, 0x7e000280u, 0x7e0602f2u, 0xf800180fu, 0x03020100u, 0xbf810000u}
-constexpr uint32_t kProbeUnreachedCase[] = UNREACHED_CASE(0x8786c104u, 0xd5010001u, 0x0019e480u);
+constexpr uint32_t kProbeUnreachedCase[] =
+    UNREACHED_CASE(0xbf820003u, 0x8786c104u, 0xd5010001u, 0x0019e480u);
 constexpr uint32_t kProbeUnreachedCaseControl[] =
-    UNREACHED_CASE(0xbf800000u, 0xbf800000u, 0xbf800000u);
+    UNREACHED_CASE(0xbf820003u, 0xbf800000u, 0xbf800000u, 0xbf800000u);
+constexpr uint32_t kProbeReachedCase[] =
+    UNREACHED_CASE(0xbf800000u, 0x8786c104u, 0xd5010001u, 0x0019e480u);
 #undef UNREACHED_CASE
 // The irreducible tail reads v0 before the final export overwrites it. Supply genuine PS
 // position X without changing either instruction array or the unreachable projection's PC.
@@ -444,7 +449,7 @@ TEST(FragmentScalarPairMask, DispatcherSlotReloadRefuses) {
     EXPECT_NE(reason.find("pc=15 words=87860a04"), std::string::npos) << reason;
 }
 
-TEST(FragmentScalarPairMask, UnreachedDispatcherCaseRefuses) {
+TEST(FragmentScalarPairMask, UnreachedDispatcherCaseIsLeftOut) {
     const std::vector<uint32_t> control =
         recompile_fragment(kProbeUnreachedCaseControl, std::size(kProbeUnreachedCaseControl),
                            nullptr, &kUnreachedCaseInputs);
@@ -456,14 +461,17 @@ TEST(FragmentScalarPairMask, UnreachedDispatcherCaseRefuses) {
     }
     EXPECT_TRUE(has_switch) << "control: the program lowers through the CFG dispatcher";
     constexpr uint64_t kAddress = 0xa4725005ull;
-    EXPECT_TRUE(recompile_fragment(kProbeUnreachedCase, std::size(kProbeUnreachedCase), nullptr,
-                                   &kUnreachedCaseInputs, UINT32_MAX, nullptr, false,
-                                   {RecompileDiagnosticStage::Fragment, kAddress})
-                    .empty())
-        << "unreached case: words the MUST walk never filtered must not project";
-    const std::string reason = last_terminal_reject_reason(kAddress);
-    EXPECT_NE(reason.find("cfg-recompile-reject"), std::string::npos) << reason;
-    EXPECT_NE(reason.find("pc=6 words=8786c104"), std::string::npos) << reason;
+    const std::vector<uint32_t> probe = recompile_fragment(
+        kProbeUnreachedCase, std::size(kProbeUnreachedCase), nullptr, &kUnreachedCaseInputs,
+        UINT32_MAX, nullptr, false, {RecompileDiagnosticStage::Fragment, kAddress});
+    ASSERT_FALSE(probe.empty()) << last_terminal_reject_reason(kAddress);
+    const std::vector<uint32_t> reached = recompile_fragment(
+        kProbeReachedCase, std::size(kProbeReachedCase), nullptr, &kUnreachedCaseInputs);
+    ASSERT_FALSE(reached.empty()) << "positive control: the same block on a live path compiles";
+    EXPECT_TRUE(fragment_spirv_required_subgroup_reasons(reached) & kFragmentWaveReasonLaneId)
+        << "positive control: a live projection reads the lane id";
+    EXPECT_FALSE(fragment_spirv_required_subgroup_reasons(probe) & kFragmentWaveReasonLaneId)
+        << "words the MUST walk never filtered must not project";
 }
 
 TEST(FragmentScalarPairMask, UnreachedDispatcherControlNeedsGenuinePosition) {

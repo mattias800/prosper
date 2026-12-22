@@ -2931,6 +2931,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_active_image_word_definedness.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_fragment_dispatcher_active_words
+    SOURCES tests/gpu/recompiler/test_fragment_dispatcher_active_words.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_native_image_results
     SOURCES tests/gpu/recompiler/test_native_image_results.cpp
     INCLUDES tests tests/gpu/recompiler

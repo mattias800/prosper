@@ -19,6 +19,15 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-22
+
+### Evergate's lightning strikes
+
+The thunderstorm behind Evergate's intro and tutorial room now has its lightning; the shader that draws it was refused until now ([#5558](https://github.com/mattias800/prosper/issues/5558)).
+
+<p align="center"><img src="assets/screenshots/evergate-lightning-intro.webp" alt="Evergate intro: white lightning branches across a dark red sky above glowing bulb flowers; Linux prosper-app, route reach-first-gameplay-realtime.pad, pad flip 2700"></p>
+<p align="center"><img src="assets/screenshots/evergate-lightning-tutorial.webp" alt="Evergate tutorial room: a large lightning strike over the platform with the Hold to jump higher prompt; Linux prosper-app, route reach-first-gameplay-realtime.pad, pad flip 5700"></p>
+
 ## 2026-10-26
 
 ### Tomb Raider I's Croft Manor renders

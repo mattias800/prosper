@@ -1140,7 +1140,7 @@ bool emit_cfg_state_machine(
                                           direct_descriptor_sregs, wave64_b64_mask_in.front(),
                                           wave64_scalar_word_in.front());
         if (track_active_vectors)
-            seed_active_vector_words(wave64_spilled_halves_in.front().active_vectors, initial,
+            seed_active_vector_words(b, wave64_spilled_halves_in.front().active_vectors, initial,
                                      wave64_spilled_halves_in.front().relayed_vectors);
         wave64_scalar_scc_valid_in.front() = initial.scc != 0;
         for (int reg : inherited_entry_m0)
@@ -1677,10 +1677,10 @@ bool emit_cfg_state_machine(
             std::vector<int> vector_writes;
             for_each_possible_vector_write(in, [&](int reg) { vector_writes.push_back(reg); });
             if (track_active_vectors) {
-                advance_active_vector_words(halves.active_vectors, in, scalar_writes, vector_writes,
-                                            mask_write, relay_sources.active_defined,
-                                            vector_write_completes_active_word(in) ||
-                                                vector_read_completes_active_word(in));
+                advance_active_vector_words(
+                    halves.active_vectors, in, scalar_writes, vector_writes, mask_write,
+                    relay_sources.active_defined || native_interpolation_publishes(b, in),
+                    active_vector_write_completes(b, in));
                 if (record_compare) active_vectors_after[in.pc] = halves.active_vectors.current;
             }
             if (track_spilled_halves)
@@ -1936,13 +1936,10 @@ bool emit_cfg_state_machine(
         }
     }
     for (uint32_t first = 0; first < starts.size(); ++first) {
-        // Packet MUST facts describe only entry-reachable blocks. A forward S_BRANCH can
-        // bypass the entire body, whose saved-mask/reduction operands then have no live
-        // lifetime to load or emit. Keep those blocks out of this owned packet's dispatcher
-        // rather than fabricating state for them. scalar_reachable follows both successors
-        // of every conditional branch: supplied SCC/EXEC values never prune a possible arm.
-        // The packet caller still inventories every original instruction and supplied slot.
-        if (b.is_fragment_packet() && !scalar_reachable[first]) continue;
+        // MUST facts exist only for entry-reachable blocks (both arms of every conditional). A
+        // fragment block behind an S_BRANCH, or in an unselected jump-table target's routine
+        // (#5558), has no live operand to judge: it is left out, and an edge into it refuses.
+        if ((b.is_fragment || b.is_fragment_packet()) && !scalar_reachable[first]) continue;
         if (dispatch_for_block[first] != UINT32_MAX) continue;
         const uint32_t dispatch = static_cast<uint32_t>(dispatch_blocks.size());
         dispatch_blocks.push_back({});
@@ -2940,7 +2937,8 @@ bool emit_cfg_state_machine(
                                          "%s", successors.c_str());
             }
             return false;
-        }
+        } else if (dispatch_for_block[found->second] == UINT32_MAX)
+            return false;
         else b.store_function(pc_var, b.uconst(dispatch_for_block[found->second]));
         return true;
     };
@@ -4152,6 +4150,8 @@ bool emit_cfg_state_machine(
                 return reject_cfg(terminator->pc, "portable-compute-exit");
             const uint32_t taken_dispatch = taken_exit ? 0 : dispatch_for_block[taken->second];
             const uint32_t next_dispatch = next_exit ? 0 : dispatch_for_block[next->second];
+            if (taken_dispatch == UINT32_MAX || next_dispatch == UINT32_MAX)
+                return reject_cfg(terminator->pc, "branch-target");
             auto route = [&](uint32_t branch_condition) {
                 if (taken_exit || next_exit) {
                     const uint32_t remains_active = taken_exit

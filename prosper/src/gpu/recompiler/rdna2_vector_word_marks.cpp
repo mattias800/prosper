@@ -632,16 +632,13 @@ bool fresh_mask_sources_defined(SpirvCompute& b, const RegState& rs, const Rdna2
     return true;
 }
 
-void record_native_interpolation_publication(const SpirvCompute& b, RegState& rs,
-                                             const Rdna2Inst& in) {
-    rs.native_interpolation_publication = {};
+bool native_interpolation_publishes(const SpirvCompute& b, const Rdna2Inst& in) {
     // CONFIDENCE: HIGH -- only the existing native fragment lowering publishes this Input
     // word. P1 remains its no-op, and owned packets still need the architectural P1/old-P2/M0
     // inputs. Neither a decoder write span nor a CFG storage reload authenticates this fact.
     if (!b.is_fragment || b.is_compute || b.is_vertex || b.ngg_workgroup_shell || b.ngg_one_lane ||
         b.guest_stage != GuestShaderStage::Fragment ||
-        b.physical_domain != PhysicalExecutionDomain::Invocation ||
-        !rs.vector_native_interpolation || !rs.exec || in.fmt != Rdna2Format::VINTRP ||
+        b.physical_domain != PhysicalExecutionDomain::Invocation || in.fmt != Rdna2Format::VINTRP ||
         (in.opcode != 1 && in.opcode != 2) || in.len_dwords != 1 || in.n_src != 1 ||
         in.dst.kind != OperandKind::VGPR || in.dst.value < 0 || in.dst.value > 255 ||
         in.src[0].kind != OperandKind::VGPR || in.src[0].value < 0 || in.src[0].value > 255 ||
@@ -650,17 +647,22 @@ void record_native_interpolation_publication(const SpirvCompute& b, RegState& rs
         in.words[0] != (0xc8000000u | (in.opcode << 16u) |
                         (static_cast<uint32_t>(in.dst.value) << 18u) | (in.vintrp_attr << 10u) |
                         (in.vintrp_chan << 8u) | static_cast<uint32_t>(in.src[0].value)))
-        return;
+        return false;
     const auto* layout = b.fragment_interpolation;
     const uint32_t attribute = 1u << in.vintrp_attr;
-    if (!layout || !layout->valid || !(layout->attribute_mask & attribute)) return;
-    if (in.opcode == 1) {
-        if (!(layout->smooth_mask & attribute)) return;
-    } else if (in.src[0].value >= 3 || (!layout->requires_geometry && in.src[0].value != 2) ||
-               (layout->requires_geometry &&
-                layout->parameter_locations[in.vintrp_attr][in.src[0].value] >= 32)) {
+    if (!layout || !layout->valid || !(layout->attribute_mask & attribute)) return false;
+    if (in.opcode == 1) return (layout->smooth_mask & attribute) != 0;
+    return in.src[0].value < 3 &&
+           (layout->requires_geometry
+                ? layout->parameter_locations[in.vintrp_attr][in.src[0].value] < 32
+                : in.src[0].value == 2);
+}
+
+void record_native_interpolation_publication(const SpirvCompute& b, RegState& rs,
+                                             const Rdna2Inst& in) {
+    rs.native_interpolation_publication = {};
+    if (!rs.vector_native_interpolation || !rs.exec || !native_interpolation_publishes(b, in))
         return;
-    }
     const auto value = rs.vreg.find(in.dst.value);
     if (value == rs.vreg.end() || !value->second) return;
     rs.native_interpolation_publication = {in.pc, in.dst.value, rs.exec, value->second};

@@ -299,7 +299,8 @@ roots and MEMORY; no EXEC ancestry or global scalar authority is added.
   shells retain their existing supplied/partial bindings and seeding; `shader_inspect
   --inputs` prints the same inventory. A new system-value binding changes this file and its shell
   together.
-- `rdna2_active_vector_words` — the compute Wave64 CFG MUST set of vector words genuine in every lane of
+- `rdna2_active_vector_words` — the Wave64 CFG MUST set, for a compute module (owned fragment packets
+  included) or a native fragment wave, of vector words genuine in every lane of
   the CURRENT EXEC. The dispatcher re-anchors those words to the reloaded EXEC at every case entry, so this,
   not the emitter's per-block marks, is what carries a word's EXEC confinement across a block edge (#5173).
   A writer joins the set only when `active_vector_sources_defined` proves its inputs; an EXEC write that is

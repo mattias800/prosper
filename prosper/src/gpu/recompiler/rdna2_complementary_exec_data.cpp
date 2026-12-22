@@ -219,6 +219,10 @@ SpilledMaskHalves active_vector_edge_state(const SpilledMaskHalves& outgoing,
     for (const auto& in : instructions) {
         if (in.pc < lo) continue;
         if (in.pc >= hi) break;
+        // Only the instruction that ENDS the block chooses its successor. The graphics dispatcher
+        // runs straight through a droppable EXECZ skip, so one inside the block may name the same
+        // target as the fall-through, and that edge is taken with live lanes.
+        if (in.pc + in.len_dwords != hi) continue;
         if (in.fmt != Rdna2Format::SOPP ||
             (in.opcode != kSoppOpcodeCbranchExecz && in.opcode != kSoppOpcodeCbranchExecnz))
             continue;
