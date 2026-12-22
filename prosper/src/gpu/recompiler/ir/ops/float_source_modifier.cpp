@@ -12,9 +12,10 @@ namespace prosper::gpu::ir {
 namespace {
 using Build = Value (*)(Builder&, Value, bool, bool);
 Value sign_bit_modifiers(Builder& ir, Value bits, bool absolute, bool negate, uint32_t sign) {
-    if (absolute) bits = ir.and_(bits, ir.c32(sign - 1));
-    if (negate) bits = ir.xor_(bits, ir.c32(sign));
-    return bits;
+    // -|x| sets the sign bit: the same bits as clearing and then flipping it, in one operation.
+    if (absolute && negate) return ir.or_(bits, ir.c32(sign));
+    if (absolute) return ir.and_(bits, ir.c32(sign - 1));
+    return negate ? ir.xor_(bits, ir.c32(sign)) : bits;
 }
 uint32_t emit(SpirvCompute& b, Build build, uint32_t bits, bool absolute, bool negate) {
     if (!absolute && !negate) return bits;
