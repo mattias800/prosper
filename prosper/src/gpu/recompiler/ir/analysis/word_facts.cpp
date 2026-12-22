@@ -1,0 +1,168 @@
+// word_facts.cpp -- the solver. See word_facts.hpp.
+#include "gpu/recompiler/ir/analysis/word_facts.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace prosper::gpu::ir::analysis {
+
+using cfg::GuestBlock;
+using cfg::Terminator;
+
+namespace {
+
+bool taken_with_exec_empty(const GuestBlock& from, uint32_t to) {
+    if (from.succ[0] == from.succ[1]) return false;
+    return (from.term == Terminator::CondExecz && from.succ[1] == to) ||
+           (from.term == Terminator::CondExecnz && from.succ[0] == to);
+}
+
+}   // namespace
+
+WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
+                     const cfg::ExecValues& values, const EntryFact& entry,
+                     const WordFactOptions& options)
+    : cfg_(cfg), values_(values), options_(options),
+      lanes_(cfg, ins, values, options.wave_size, options.entry_exec_full),
+      program_(build_steps(ins, {options.wave_size, options.native_interpolation})),
+      entry_fact_([entry, options](WordId word) {
+          // CONFIDENCE: HIGH -- a region is entered with an EXEC, and the lane sets are stated
+          // relative to it. Wave32 ignores the upper half (ISA 70648 2.1).
+          if (word == kExecWord || word == kExecWord + 1)
+              return uniform_fact(Validity::Defined, options.wave_size == 32 ? Domain::Data
+                                                     : word == kExecWord     ? Domain::MaskLo
+                                                                             : Domain::MaskHi);
+          return word == kUnknownWord ? WordFact{} : entry(word);
+      }) {
+    launch_.reserve(program_.words.size());
+    for (size_t i = 0; i < program_.words.size(); ++i)
+        launch_.push_back(entry_fact_(program_.words.word(i)));
+    if (options_.ablations.loop_written_hard) find_loop_writes();
+    solve();
+}
+
+// A round-robin worklist in reverse post-order. Unreached predecessors are left out of a join, so
+// a loop header starts from its forward edges; every entry fact is then met with its previous
+// value. CONFIDENCE: HIGH -- facts only descend and a chain of nested lane sets is finite, so this
+// ends; and when it does, each entry lies below the join of all its predecessors' exits, which is
+// what makes the facts hold on every path.
+void WordFacts::solve() {
+    const size_t blocks = cfg_.blocks.size();
+    entry_.resize(blocks);
+    exit_.resize(blocks);
+    if (launch_.empty()) return;   // the program names no word
+    std::vector<bool> pending(blocks, true);
+    for (bool again = true; again;) {
+        again = false;
+        for (uint32_t block : cfg_.rpo) {
+            if (!pending[block]) continue;
+            pending[block] = false;
+            FactState state = join(block);
+            ablate_entry(block, state);
+            if (!entry_[block].empty()) {
+                for (size_t i = 0; i < state.size(); ++i)
+                    state[i] = lanes_.join(state[i], entry_[block][i]);
+                if (state == entry_[block]) continue;
+            }
+            entry_[block] = state;
+            run_block(block, cfg_.blocks[block].last + 1, state);
+            ++transfers_;
+            if (state == exit_[block]) continue;
+            exit_[block] = std::move(state);
+            for (uint32_t next : cfg_.blocks[block].succ)
+                if (next != cfg::kNone) pending[next] = again = true;
+        }
+    }
+}
+
+FactState WordFacts::join(uint32_t block) const {
+    std::vector<IncomingEdge> edges;
+    if (block == 0) edges.push_back({&launch_, lanes_.of(0), false});
+    for (uint32_t pred : cfg_.preds[block]) {
+        if (!cfg_.reachable[pred] || exit_[pred].empty()) continue;
+        const GuestBlock& from = cfg_.blocks[pred];
+        edges.push_back(
+            {&exit_[pred], lanes_.of(values_.exec_after[from.last]),
+             !options_.ablations.no_exec_empty_edges && taken_with_exec_empty(from, block)});
+    }
+    const JoinTarget target{block, exec_before(cfg_.blocks[block].first)};
+    FactState state(launch_.size());
+    if (edges.empty()) return state;
+    for (size_t i = 0; i < state.size(); ++i) state[i] = join_word(lanes_, edges, target, i);
+    return state;
+}
+
+void WordFacts::run_block(uint32_t block, uint32_t end, FactState& state) const {
+    for (uint32_t inst = cfg_.blocks[block].first; inst < end; ++inst) {
+        apply_step(program_, program_.steps[inst], lanes_, exec_before(inst), state);
+        if (!options_.ablations.one_sided) continue;
+        for (WordFact& fact : state)
+            if (fact.defined_in != kNoLanes) fact.no_hard_in = fact.defined_in;
+    }
+}
+
+void WordFacts::ablate_entry(uint32_t block, FactState& state) const {
+    const WordFactAblations& ablate = options_.ablations;
+    if (ablate.drop_owners_at_entries)
+        for (WordFact& fact : state) {
+            if (fact.defined_in != kAllLanes) fact.defined_in = kNoLanes;
+            if (fact.no_hard_in != kAllLanes) fact.no_hard_in = kNoLanes;
+        }
+    if (ablate.loop_written_hard && !loop_writes_[block].empty())
+        for (size_t i = 0; i < state.size(); ++i)
+            if (loop_writes_[block][i]) state[i].defined_in = state[i].no_hard_in = kNoLanes;
+}
+
+// loop_writes_: per loop header, the words its natural loops write.
+void WordFacts::find_loop_writes() {
+    loop_writes_.resize(cfg_.blocks.size());
+    for (const auto& [tail, header] : cfg_.back_edges) {
+        std::vector<bool> inside(cfg_.blocks.size());
+        std::vector<uint32_t> body{header}, work{tail};
+        inside[header] = true;
+        while (!work.empty()) {
+            const uint32_t block = work.back();
+            work.pop_back();
+            if (inside[block]) continue;
+            inside[block] = true;
+            body.push_back(block);
+            for (uint32_t pred : cfg_.preds[block])
+                if (cfg_.reachable[pred]) work.push_back(pred);
+        }
+        auto& written = loop_writes_[header];
+        written.resize(program_.words.size());
+        for (uint32_t block : body)
+            for (uint32_t inst = cfg_.blocks[block].first; inst <= cfg_.blocks[block].last; ++inst)
+                for (const WordWrite& write : program_.writes_of(program_.steps[inst]))
+                    written[program_.words.index(write.word)] = true;
+    }
+}
+
+const FactState* WordFacts::facts_at_entry(uint32_t block) const {
+    return block < entry_.size() && cfg_.reachable[block] ? &entry_[block] : nullptr;
+}
+
+FactState WordFacts::facts_at(uint32_t block, uint32_t inst) const {
+    FactState state;
+    if (const FactState* entry = facts_at_entry(block)) {
+        state = *entry;
+        run_block(block, inst, state);
+    }
+    return state;
+}
+
+LaneSet WordFacts::exec_before(uint32_t inst) const {
+    return inst < values_.exec_before.size() ? lanes_.of(values_.exec_before[inst]) : kNoLanes;
+}
+
+WordFact WordFacts::fact(const FactState& state, WordId word) const {
+    const uint16_t index = program_.words.index(word);
+    if (index == kNoWord) return entry_fact_(word);
+    return index < state.size() ? state[index] : WordFact{};
+}
+
+Validity WordFacts::validity(uint32_t block, uint32_t inst, WordId word) const {
+    return lanes_.validity(fact(facts_at(block, inst), word), exec_before(inst));
+}
+
+}   // namespace prosper::gpu::ir::analysis

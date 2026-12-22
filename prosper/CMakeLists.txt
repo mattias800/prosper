@@ -3985,6 +3985,8 @@ if(TARGET prosper_core)
           ir_cfg_service_witnesses
           ir_cfg_exec_values
           ir_cfg_exec_relation_consumer
+          ir_word_facts
+          ir_word_facts_soundness
           )
     prosper_add_gtest(test_${ir_test}
       SOURCES tests/gpu/recompiler/ir/test_${ir_test}.cpp
