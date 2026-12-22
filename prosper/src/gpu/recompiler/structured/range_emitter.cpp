@@ -15,6 +15,15 @@ void RangeEmitter::omit_promoted_scalar_phis(std::set<int>& writes) const {
     }
 }
 
+void RangeEmitter::skip_branch(uint32_t pc) {
+    if (idx < q.ins.size() && q.ins[idx].pc == pc) ++idx;
+}
+
+void RangeEmitter::skip_through_branch(uint32_t pc) {
+    while (idx < q.ins.size() && q.ins[idx].pc < pc) ++idx;
+    skip_branch(pc);
+}
+
 uint32_t RangeEmitter::vget(int reg) const {
     return vreg_seed(b, rs, reg);
 }

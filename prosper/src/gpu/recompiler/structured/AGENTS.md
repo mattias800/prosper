@@ -13,7 +13,7 @@ same builder and `RegState`.
 | `body_route` | the choice for every other program: dispatcher, straight-line, or structured regions |
 | `regions` | nested ifs and the walk between them; the if and if/else joins |
 | `exec_loop` | one loop that leaves on EXEC, VCC or SCC |
-| `loop_phis` | the header phis both loop emitters carry their registers with |
+| `loop_phis` | what both loop emitters share: the registers a loop writes, their header phis, and the check block's values |
 | `range_emitter` | the branch-free instructions between branches, and the position all units share |
 
 **A route may only decline while it has emitted nothing.** `RouteResult::NotTaken` promises that. Once

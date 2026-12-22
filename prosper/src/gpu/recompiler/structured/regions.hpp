@@ -30,6 +30,10 @@ public:
 
 private:
     bool emit_loop(const DivLoop& L);
+    // The region before the exit test. `loop_entry_exec` is EXEC in the preheader.
+    bool emit_loop_condition(const DivLoop& L, uint32_t loop_entry_exec);
+    // The region after it. `wave_continue` gathers the wave votes that break out of the loop.
+    bool emit_loop_body(const DivLoop& L, uint32_t& wave_continue);
     // Consumes the branch. False when its condition cannot be represented here.
     bool take_branch(const ForwardIf& F);
     uint32_t branch_condition(const ForwardIf& F);

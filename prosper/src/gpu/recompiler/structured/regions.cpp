@@ -32,8 +32,7 @@ bool RegionEmitter::take_branch(const ForwardIf& F) {
     const auto& ins = walk.q.ins;
     auto& b = walk.b;
     auto& rs = walk.rs;
-    if (walk.idx < ins.size() && ins[walk.idx].pc == F.branch_pc)
-        ++walk.idx;   // skip the branch itself
+    walk.skip_branch(F.branch_pc);
     // Arm merges synthesize zero for a scalar absent on either predecessor. Keep the
     // branch-free prefix eligible for exact path-local proofs, then turn them off for
     // both arms and every successor of this construct.
@@ -215,8 +214,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     b.emit_condbranch(exec_cond, thenL, elseL);
     b.emit_label(thenL);
     if (!emit(F.branch_pc + 1, F.sb_pc, F.merge_pc)) return false;
-    if (walk.idx < ins.size() && ins[walk.idx].pc == F.sb_pc)
-        ++walk.idx;   // consume the arm's s_branch
+    walk.skip_branch(F.sb_pc);   // the arm's s_branch
     const uint32_t thenEnd = b.cur_block;
     const auto then_masks = structured_saved_mask_edge(b, rs);
     std::unordered_map<int, uint32_t> then_v, then_s;
