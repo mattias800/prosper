@@ -14,7 +14,12 @@ struct HalfFmaFiniteResult {
     Value eligible;
 };
 HalfFmaFiniteResult build_half_fma_finite(Builder& ir, Value a, Value b, Value c);
+// CLAMP of a finite nonzero half, on its bits: negative gives +0, above 1.0 gives 1.0. Only an
+// eligible kernel result may be passed; zeros, infinities and NaNs are not defined here.
+Value clamp_finite_half(Builder& ir, Value bits);
 // Returns raw half bits and eligibility, in that order. No guest folder gains a new domain.
 std::array<Known, 2> eval_half_fma_finite(Known a, Known b, Known c);
-std::array<uint32_t, 2> emit_half_fma_finite(SpirvCompute& b, uint32_t a, uint32_t c, uint32_t d);
+// With `clamp`, the returned bits are clamp_finite_half of the kernel's; eligibility is the kernel's.
+std::array<uint32_t, 2> emit_half_fma_finite(SpirvCompute& b, uint32_t a, uint32_t c, uint32_t d,
+                                             bool clamp);
 }   // namespace prosper::gpu::ir
