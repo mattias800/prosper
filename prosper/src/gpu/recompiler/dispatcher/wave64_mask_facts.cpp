@@ -8,7 +8,8 @@
 // lifetime tag that lets the dispatcher distinguish a live VCC mask from a physical VCC pair that
 // has been recycled as scalar data. Domain conflicts at joins remain ambiguous until a definite
 // overwrite and reject on their first read.
-#include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
+#include "gpu/recompiler/dispatcher/wave64_mask_facts.hpp"
+
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 #include "gpu/recompiler/ir/ops/vector_carry.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -75,9 +76,9 @@ class Wave64MaskFlow {
 public:
     Wave64MaskFlow(const SpirvCompute& builder, const DispatchRequest& r, const RegState& entry,
                    const ServiceRecognizers& rec, const ComputeDppQuadOrService& quad,
-                   const PacketRawMasks& raw, DispatchPlan& p)
+                   const PacketRawMasks& raw, DispatchPlan& p, Wave64Solution& solution)
         : b(builder), request(r), ins(r.ins), initial(entry), recognize(rec), quad_or(quad),
-          packet_raw_masks(raw), plan(p), facts(p.facts.wave64) {}
+          packet_raw_masks(raw), plan(p), facts(solution) {}
     bool run();
 
 private:
@@ -96,15 +97,16 @@ private:
     const ComputeDppQuadOrService& quad_or;
     const PacketRawMasks& packet_raw_masks;
     DispatchPlan& plan;
-    Wave64MaskFacts& facts;
-    EmitterPcProofs& proofs = plan.facts.emitter_proofs;
+    Wave64Solution& facts;
+    DispatchTags& tags = plan.tags;
+    PcValidity& proofs = plan.validity.at_pc;
     const DispatchShape& shape = plan.shape;
     const ServicePlan& services = plan.services;
     const DispatchBlocks& blocks = plan.blocks;
     const DispatchRegisters& registers = plan.registers;
     const SpillSlotContext slot_context{
-        facts.spill_mask_keys, b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64,
-        proofs.wave64_mask_readlane_half_for_pc, proofs.wave64_mask_writelane_alias_pcs,
+        tags.spill_mask_keys, b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64,
+        tags.readlane_half_for_pc, tags.writelane_alias_pcs,
         b.is_compute && uses_native_saved_mask_words(b)};
     const bool track_spilled_halves =
         b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64;
@@ -112,14 +114,14 @@ private:
 };
 
 void Wave64MaskFlow::seed() {
-    seed_native_logical_entry_domains(facts.in.front().halves, initial,
-                                      registers.direct_descriptor_sregs, facts.in.front().masks,
-                                      facts.in.front().scalar_words);
+    seed_native_logical_entry_domains(
+        facts.in.front().halves, initial, registers.direct_descriptor_sregs,
+        facts.in.front().tags.mask_pairs, facts.in.front().tags.scalar_words);
     facts.in.front().halves.addtid_is_spill_slot = !b.is_compute;
-    if (facts.track_active_vectors)
+    if (plan.validity.tracks_exec_vectors)
         seed_active_vector_words(b, facts.in.front().halves.active_vectors, initial,
                                  facts.in.front().halves.relayed_vectors);
-    facts.in.front().scalar_scc = initial.scc != 0;
+    facts.in.front().tags.scalar_scc = initial.scc != 0;
     for (int reg : plan.entry_m0.inherited)
         if (reg <= 105) facts.in.front().m0_tokens.insert(reg);
     facts.reachable.front() = true;
@@ -130,21 +132,22 @@ void Wave64MaskFlow::seed() {
     for (const auto* slots : {&initial.vgpr_lane_slots, &initial.vgpr_lane_mask_slots})
         for (const auto& [vgpr, lanes] : *slots)
             for (const auto& lane : lanes)
-                facts.in.front().slot_domains[{vgpr, lane.first}] = SpillSlotDomain::Other;
+                facts.in.front().tags.slot_domains[{vgpr, lane.first}] = SpillSlotDomain::Other;
     if (shape.barrier_half_phase)
-        request.barrier_halves->seed_entry(facts.in.front().halves, facts.in.front().slot_domains);
+        request.barrier_halves->seed_entry(facts.in.front().halves,
+                                           facts.in.front().tags.slot_domains);
 }
 
 // NOLINTNEXTLINE(readability-function-size): moved whole; plan step 9 replaces it.
 bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool record_compare) {
-    auto& masks = state.masks;
-    auto& ambiguous = state.ambiguous;
-    auto& scalar_words = state.scalar_words;
+    auto& masks = state.tags.mask_pairs;
+    auto& ambiguous = state.tags.ambiguous_pairs;
+    auto& scalar_words = state.tags.scalar_words;
     auto& m0_tokens = state.m0_tokens;
     auto& readlane_words = state.readlane_words;
     auto& halves = state.halves;
-    auto& slot_domains = state.slot_domains;
-    bool& scalar_scc = state.scalar_scc;
+    auto& slot_domains = state.tags.slot_domains;
+    bool& scalar_scc = state.tags.scalar_scc;
     const bool definite_scc = scalar_scc && !halves.relayed_words.contains(kRelayedScc);
     const auto relay_sources = spilled_vector_source_marks(
         halves, in, masks, scalar_words, definite_scc, 64, b.indirect_pointer_proof);
@@ -177,13 +180,13 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         b32_vcc_scalar_result && definite_word(b32_vcc_sibling);
     if (record_compare && b32_vcc_scalar_write) {
         if (b32_vcc_scalar_result)
-            proofs.vcc_b32_scalar_result_pcs.insert(in.pc);
+            proofs.vcc_b32_result.insert(in.pc);
         else
-            proofs.vcc_b32_scalar_result_pcs.erase(in.pc);
+            proofs.vcc_b32_result.erase(in.pc);
         if (b32_vcc_complete_scalar_pair)
-            proofs.vcc_b32_scalar_pair_pcs.insert(in.pc);
+            proofs.vcc_b32_pair.insert(in.pc);
         else
-            proofs.vcc_b32_scalar_pair_pcs.erase(in.pc);
+            proofs.vcc_b32_pair.erase(in.pc);
     }
     // A block-entry join where the same physical pair is a mask on one predecessor and
     // scalar data on another has no runtime type tag. Reject the first observable read;
@@ -274,7 +277,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         in.src[1].kind == OperandKind::InlineInt &&
         spill_source_is_scalar_data(in, masks, ambiguous, scalar_words, readlane_words,
                                     slot_context.physical_saved_words))
-        facts.scalar_data_writelane_pcs.insert(in.pc);
+        proofs.scalar_data_writelane.insert(in.pc);
 
     const int reduction_source = recognize.wave64_mask_reduction_source(in);
     // EXEC needs no saved-mask lifetime: it is architectural state that always holds a
@@ -283,26 +286,26 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         reduction_source == 126 ||
         (reduction_source >= 0 && portable_mask_common_pair_is_proven(
                                       b, in, reduction_source, masks.contains(reduction_source)));
-    if (record_compare && exact_mask_reduction) facts.mask_reduction_pcs.insert(in.pc);
+    if (record_compare && exact_mask_reduction) proofs.mask_reduction.insert(in.pc);
     const int mbcnt_root = recognize.wave64_mbcnt_mask_root(in);
     if (record_compare && mbcnt_root >= 0 && masks.contains(mbcnt_root))
-        facts.mbcnt_mask_root_for_pc.emplace(in.pc, mbcnt_root);
+        proofs.mbcnt_mask_root.emplace(in.pc, mbcnt_root);
     const int zero_compare_source = recognize.mask_zero_compare_candidate_source(in);
     if (record_compare && zero_compare_source >= 0 &&
         portable_mask_common_pair_is_proven(b, in, zero_compare_source,
                                             masks.contains(zero_compare_source)))
-        facts.mask_zero_compare_pcs.insert(in.pc);
+        proofs.mask_zero_compare.insert(in.pc);
     const int compare_source = recognize.exec_saved_mask_compare_source(in);
     if (record_compare && compare_source >= 0 &&
         portable_mask_common_pair_is_proven(b, in, compare_source, masks.contains(compare_source)))
-        facts.exec_saved_compare_pcs.insert(in.pc);
+        proofs.exec_saved_compare.insert(in.pc);
     const auto pair_compare = recognize.saved_mask_pair_compare_sources(in);
     if (record_compare && pair_compare[0] >= 0 &&
         portable_mask_common_pair_is_proven(b, in, pair_compare[0],
                                             masks.contains(pair_compare[0])) &&
         portable_mask_common_pair_is_proven(b, in, pair_compare[1],
                                             masks.contains(pair_compare[1])))
-        plan.facts.saved_mask_pair_compare_pcs.insert(in.pc);
+        proofs.saved_mask_pair_compare.insert(in.pc);
     const bool writes_exact_wave_scc =
         (zero_compare_source >= 0 &&
          portable_mask_common_pair_is_proven(b, in, zero_compare_source,
@@ -355,13 +358,13 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     const bool vcc_pack_scalar_pair =
         b.is_compute && b.wave_size == 64 && in.fmt == Rdna2Format::SOP2 && in.opcode >= 0x32 &&
         in.opcode <= 0x34 && in.dst.value == 106 && scalar_alu_result && definite_word(107);
-    if (record_compare && vcc_pack_scalar_pair) proofs.vcc_pack_scalar_pair_pcs.insert(in.pc);
+    if (record_compare && vcc_pack_scalar_pair) proofs.vcc_pack_pair.insert(in.pc);
     if (record_compare && in.fmt == Rdna2Format::SOP2 && in.opcode == kSop2OpcodeBfeU64 &&
         (in.dst.value == 106 || in.dst.value == 107)) {
         if (scalar_alu_result)
-            proofs.vcc_bfe_u64_scalar_result_pcs.insert(in.pc);
+            proofs.vcc_bfe_u64_result.insert(in.pc);
         else
-            proofs.vcc_bfe_u64_scalar_result_pcs.erase(in.pc);
+            proofs.vcc_bfe_u64_result.erase(in.pc);
     }
 
     const bool wave64_vcc_b32_mask_not =
@@ -565,12 +568,12 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     std::vector<int> vector_writes;
     for_each_possible_vector_write(in, registers.max_observable_vgpr,
                                    [&](int reg) { vector_writes.push_back(reg); });
-    if (facts.track_active_vectors) {
+    if (plan.validity.tracks_exec_vectors) {
         advance_active_vector_words(
             halves.active_vectors, in, scalar_writes, vector_writes, mask_write,
             relay_sources.active_defined || native_interpolation_publishes(b, in),
             active_vector_write_completes(b, in));
-        if (record_compare) facts.active_vectors_after[in.pc] = halves.active_vectors.current;
+        if (record_compare) plan.validity.exec_vectors_after[in.pc] = halves.active_vectors.current;
     }
     if (track_spilled_halves)
         advance_spilled_mask_halves(halves, in, masks, registers.static_mask_keys, scalar_writes,
@@ -596,18 +599,18 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     if (b.is_compute)
         advance_spill_slot_domains(
             slot_domains, in, {masks, ambiguous, scalar_words, readlane_words}, slot_context,
-            vector_writes, record_compare ? &facts.mask_writelane_pcs : nullptr, proven_reload);
+            vector_writes, record_compare ? &tags.mask_writelane_pcs : nullptr, proven_reload);
     if (half == 1 && in.opcode == 0x361 &&
         slot_domains[{in.dst.value, in.src[1].value}] == SpillSlotDomain::Other) {
         slot_domains[{in.dst.value, in.src[1].value}] = SpillSlotDomain::MaskHi;
-        if (record_compare) facts.mask_writelane_pcs.insert(in.pc);
-        if (record_compare) proofs.wave64_mask_high_half_writelane_pcs.insert(in.pc);
+        if (record_compare) tags.mask_writelane_pcs.insert(in.pc);
+        if (record_compare) tags.high_half_writelane_pcs.insert(in.pc);
     }
     refine_portable_mask_dispatch(b, in, writes_exact_wave_scc, relay_sources, halves,
                                   slot_domains);
     if (record_compare && in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04 || in.opcode == 0x05) &&
         definite_scc)
-        facts.scalar_scc_branch_pcs.insert(in.pc);
+        proofs.scc_branch.insert(in.pc);
     return true;
 }
 
@@ -631,23 +634,25 @@ std::set<int> intersection(const std::set<int>& x, const std::set<int>& y) {
 bool Wave64MaskFlow::join(Wave64BlockFacts& into, const Wave64BlockFacts& state,
                           const SpilledMaskHalves& edge_halves) const {
     Wave64BlockFacts joined;
-    joined.masks = intersection(into.masks, state.masks);
-    joined.ambiguous = into.ambiguous;
-    for (int base : into.masks)
-        if (!state.masks.contains(base)) joined.ambiguous.insert(base);
-    for (int base : state.masks)
-        if (!into.masks.contains(base)) joined.ambiguous.insert(base);
-    joined.ambiguous.insert(state.ambiguous.begin(), state.ambiguous.end());
-    for (int base : joined.ambiguous) joined.masks.erase(base);
-    joined.scalar_words = intersection(into.scalar_words, state.scalar_words);
+    const BlockTags &ours = into.tags, &theirs = state.tags;
+    BlockTags& met = joined.tags;
+    met.mask_pairs = intersection(ours.mask_pairs, theirs.mask_pairs);
+    met.ambiguous_pairs = ours.ambiguous_pairs;
+    for (int base : ours.mask_pairs)
+        if (!theirs.mask_pairs.contains(base)) met.ambiguous_pairs.insert(base);
+    for (int base : theirs.mask_pairs)
+        if (!ours.mask_pairs.contains(base)) met.ambiguous_pairs.insert(base);
+    met.ambiguous_pairs.insert(theirs.ambiguous_pairs.begin(), theirs.ambiguous_pairs.end());
+    for (int base : met.ambiguous_pairs) met.mask_pairs.erase(base);
+    met.scalar_words = intersection(ours.scalar_words, theirs.scalar_words);
     joined.m0_tokens = intersection(into.m0_tokens, state.m0_tokens);
     joined.readlane_words = into.readlane_words;
     joined.readlane_words.insert(state.readlane_words.begin(), state.readlane_words.end());
     joined.halves = into.halves;
     meet_spilled_mask_halves(joined.halves, edge_halves);
-    joined.slot_domains = into.slot_domains;
-    meet_spill_slot_domains(joined.slot_domains, state.slot_domains);
-    joined.scalar_scc = into.scalar_scc && state.scalar_scc;
+    met.slot_domains = ours.slot_domains;
+    meet_spill_slot_domains(met.slot_domains, theirs.slot_domains);
+    met.scalar_scc = ours.scalar_scc && theirs.scalar_scc;
     if (joined == into) return false;
     into = std::move(joined);
     return true;
@@ -683,7 +688,7 @@ bool Wave64MaskFlow::run() {
         if (!advance_block(state, block, /*record_compare*/ true)) return false;
     }
     for (const auto& [pc, half] : instance_half_readlane_pcs)
-        proofs.wave64_mask_readlane_half_for_pc.emplace(pc, half);
+        tags.readlane_half_for_pc.emplace(pc, half);
     return true;
 }
 
@@ -698,24 +703,26 @@ bool writes_vcc_word_as_scalar(const Rdna2Inst& in) {
 bool solve_wave64_mask_facts(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const ServiceRecognizers& recognize,
                              const ComputeDppQuadOrService& quad_or,
-                             const PacketRawMasks& packet_raw_masks, DispatchPlan& plan) {
+                             const PacketRawMasks& packet_raw_masks, DispatchPlan& plan,
+                             Wave64Solution& solution) {
     const auto& ins = request.ins;
-    auto& facts = plan.facts.wave64;
-    facts.in.resize(plan.blocks.starts.size());
-    facts.reachable.resize(plan.blocks.starts.size(), false);
+    solution.in.resize(plan.blocks.starts.size());
+    solution.reachable.resize(plan.blocks.starts.size(), false);
     // Type spill reloads as emit_alu did. Wave64 reload destinations also have Bool variables,
     // whose presence alone cannot prove a slot's domain (rdna2_spill_slot_domain.hpp).
-    facts.spill_mask_keys = plan.registers.static_mask_keys;
+    plan.tags.spill_mask_keys = plan.registers.static_mask_keys;
     for (const auto& in : ins) {
         if (in.is_end) break;
         if (b.is_compute && b.wave_size == 64 && in.fmt == Rdna2Format::VOP3 &&
             in.opcode == 0x360 && in.dst.value <= 105)
-            facts.spill_mask_keys.insert(in.dst.value);
+            plan.tags.spill_mask_keys.insert(in.dst.value);
     }
-    facts.track_active_vectors = tracks_active_vector_words(b, plan.shape.barrier_half_phase);
     if ((!b.is_compute && !b.is_fragment) || b.wave_size != 64 || plan.blocks.starts.empty())
         return true;
-    return Wave64MaskFlow(b, request, initial, recognize, quad_or, packet_raw_masks, plan).run();
+    plan.validity.tracks_exec_vectors =
+        tracks_active_vector_words(b, plan.shape.barrier_half_phase);
+    return Wave64MaskFlow(b, request, initial, recognize, quad_or, packet_raw_masks, plan, solution)
+        .run();
 }
 
 }   // namespace prosper::gpu::dispatcher

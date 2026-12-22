@@ -3,11 +3,8 @@
 #pragma once
 
 #include "gpu/recompiler/diagnostics_enabled.hpp"
-#include "gpu/recompiler/rdna2_barrier_mask_halves.hpp"
+#include "gpu/recompiler/dispatcher/dispatch_facts.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
-#include "gpu/recompiler/rdna2_spill_slot_domain.hpp"
-#include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
-#include "gpu/recompiler/rdna2_wave32_dispatch_words.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -140,86 +137,6 @@ struct EntryM0Tokens {
     std::vector<bool> reachable;
 };
 
-// What is proven about one Wave64 block at its entry. MUST facts hold on every path.
-struct Wave64BlockFacts {
-    // Wave64 dispatcher Bool variables hold values, not lifetime tags: this MUST set of live B64
-    // masks is the separate tag load_state needs before it rebuilds a saved-mask entry.
-    std::set<int> masks;
-    // Pairs that are a mask on some paths and data on others, until a definite overwrite.
-    std::set<int> ambiguous;
-    // A mask/scalar join poisons the physical pair, but a later definite B32 write still makes the
-    // addressed scalar word safe to consume. Track those post-conflict scalar definitions with a
-    // separate MUST fact: the other half remains ambiguous until it too is definitely replaced.
-    // This matters for GTA V's scalar scratch in VCC/ordinary mask pairs, where readfirstlane,
-    // SMEM, or a B32 scalar ALU defines one half before a one-dword VALU/SALU consumer.
-    std::set<int> scalar_words;
-    // Words that hold an entry-M0 token (`s_mov_b32 sN, m0`, #3133) on every path, i.e. a definite
-    // NON-mask definition that carries no value. It is deliberately NOT a scalar word: `load_state`
-    // would then reload the Function variable's zero placeholder as data (the silent fabrication
-    // #3308/#3312 record). Its one consumer is the restore `s_mov_b32 m0, sN`, which the emitter
-    // lowers by consuming the token without reading a value, so that read cannot pick up the wrong
-    // domain of an ambiguous pair. Any other write of the word ends the fact.
-    std::set<int> m0_tokens;
-    // Words a V_READLANE may have written last (a MAY fact, joined by union). See
-    // Wave64MaskFacts::scalar_data_writelane_pcs.
-    std::set<int> readlane_words;
-    // Which saved-mask half each spill slot and reloaded SGPR holds (rdna2_spilled_mask_halves),
-    // so `s_mov_b64 dst, s[N:N+1]` over both reloaded halves of one mask stays a mask. Tracked only
-    // with an exact native Wave64 subgroup, where that move also materializes the ballot words.
-    SpilledMaskHalves halves;
-    SpillSlotDomains slot_domains;
-    // Dispatcher Function variables persist SCC's Boolean value but not whether that value is an
-    // architectural SCC or the false placeholder stored for an unrepresentable wave-mask result.
-    // Carry a separate CFG MUST-validity bit and use it both for scalar-word provenance and when
-    // reconstructing RegState at each dispatcher case.
-    bool scalar_scc = false;
-    bool operator==(const Wave64BlockFacts&) const = default;
-};
-
-struct Wave64MaskFacts {
-    std::vector<Wave64BlockFacts> in;
-    std::vector<bool> reachable;
-    // Reads whose mask operand is a live MUST mask at that instruction.
-    std::unordered_set<uint32_t> mask_zero_compare_pcs, exec_saved_compare_pcs;
-    std::unordered_set<uint32_t> mask_reduction_pcs;
-    std::unordered_map<uint32_t, int> mbcnt_mask_root_for_pc;
-    // Branches whose SCC is a genuine architectural SCC on every path.
-    std::unordered_set<uint32_t> scalar_scc_branch_pcs;
-    // MUST DATA at the write, including retained native words beside a Bool. Untyped READLANE
-    // cannot provide this fact: its scalar storage may be the mask slot's uint placeholder.
-    std::unordered_set<uint32_t> scalar_data_writelane_pcs;
-    std::unordered_set<uint32_t> mask_writelane_pcs;
-    std::set<int> spill_mask_keys;   // static mask keys plus every compute V_READLANE result
-    bool track_active_vectors = false;
-    std::map<uint32_t, std::set<int>> active_vectors_after;
-};
-
-// Per-pc proofs that emit_alu reads off the builder. plan_facts collects them here and hands them
-// over once (publish_emitter_proofs), so nothing else in the dispatcher writes them.
-struct EmitterPcProofs {
-    // B32 writes of one VCC word: both sources are scalar data; and the other VCC word is too.
-    std::unordered_set<uint32_t> vcc_b32_scalar_result_pcs, vcc_b32_scalar_pair_pcs;
-    std::unordered_set<uint32_t> vcc_pack_scalar_pair_pcs, vcc_bfe_u64_scalar_result_pcs;
-    // V_READLANE sites that reload one known half of a saved mask, and the V_WRITELANE sites that
-    // store one: from an SGPR that was itself reloaded, or as the high dword of a live pair.
-    std::unordered_map<uint32_t, uint32_t> wave64_mask_readlane_half_for_pc;
-    std::unordered_set<uint32_t> wave64_mask_writelane_alias_pcs;
-    std::unordered_set<uint32_t> wave64_mask_high_half_writelane_pcs;
-};
-
-// Every value-domain fact emission relies on. This is the part of the plan that a validity analysis
-// over the IR replaces: nothing else in the plan depends on it except the mask and lane storage.
-struct DispatchFacts {
-    Wave32DispatchWords wave32_words{0};
-    std::unordered_set<uint32_t> saved_mask_pair_compare_pcs;
-    // Which Wave64 mask half each reloaded SGPR holds (rdna2_mask_half_alias.hpp).
-    std::vector<std::map<int, uint32_t>> wave64_mask_half_sreg_in;
-    std::vector<bool> wave64_mask_half_reachable;
-    PhysicalMaskHalfSlots terminal_mask_half_slots;
-    Wave64MaskFacts wave64;
-    EmitterPcProofs emitter_proofs;
-};
-
 // Fragment scalar PCs are lane-local in the dispatcher.  A saved-mask pair comparison must
 // nevertheless vote over every lane in the guest wave, including lanes currently executing a
 // different switch case.  Give every proven static comparison an identity and retain its exact
@@ -265,7 +182,8 @@ struct DispatchPlan {
     DispatchBlocks blocks;
     DispatchRegisters registers;
     EntryM0Tokens entry_m0;
-    DispatchFacts facts;
+    DispatchTags tags;
+    DispatchValidity validity;
     SavedMaskPairEvents saved_mask_pairs;
     DispatchGroups groups;
     MaskStorage storage;
@@ -293,21 +211,17 @@ void plan_registers(const SpirvCompute& b, const DispatchRequest& request, const
                     const DispatchShape& shape, DispatchRegisters& registers);
 EntryM0Tokens plan_entry_m0_tokens(const std::vector<Rdna2Inst>& ins, const RegState& initial,
                                    const DispatchBlocks& blocks);
-// Runs the mask-domain analyses, then puts `facts.emitter_proofs` on the builder. That is the
-// builder's only change here.
+// Fills `plan.tags` and `plan.validity`, then puts the per-pc parts that emit_alu reads on the
+// builder. That is the builder's only change here.
 bool plan_facts(SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
                 const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
                 const PacketRawMasks& packet_raw_masks, DispatchPlan& plan);
-// The Wave64 B32 writes of one VCC word whose sources EmitterPcProofs answers for.
+// The Wave64 B32 writes of one VCC word whose sources PcValidity::vcc_b32_* answer for.
 bool writes_vcc_word_as_scalar(const Rdna2Inst& in);
-bool solve_wave64_mask_facts(const SpirvCompute& b, const DispatchRequest& request,
-                             const RegState& initial, const ServiceRecognizers& recognize,
-                             const ComputeDppQuadOrService& quad_or,
-                             const PacketRawMasks& packet_raw_masks, DispatchPlan& plan);
 SavedMaskPairEvents plan_saved_mask_pair_events(const SpirvCompute& b,
                                                 const std::vector<Rdna2Inst>& ins,
                                                 const ServiceRecognizers& recognize,
-                                                const DispatchFacts& facts);
+                                                const PcValidity& proofs);
 DispatchGroups plan_groups(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
                            const RegState& initial, const ServiceRecognizers& recognize,
                            const ComputeDppQuadOrService& quad_or,

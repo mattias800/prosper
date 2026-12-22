@@ -79,12 +79,11 @@ ServiceKind select_wave_scalar(const DispatchEmission& e, const RegState& state,
                                const Rdna2Inst& in) {
     auto& b = e.b;
     const auto& services = e.plan.services;
-    const auto& facts = e.plan.facts;
+    const auto& proofs = e.plan.validity.at_pc;
     const auto& recognize = e.recognize;
     const auto& storage = e.plan.storage;
     if (services.packet_wqm_event_for_pc.contains(in.pc)) return ServiceKind::PacketWqm;
-    if (recognize.portable_mask_reduction_candidate(in) &&
-        facts.wave64.mask_reduction_pcs.contains(in.pc))
+    if (recognize.portable_mask_reduction_candidate(in) && proofs.mask_reduction.contains(in.pc))
         return ServiceKind::MaskReduction;
     if (recognize.portable_mask_ffbh_candidate(in) && !state.sreg.contains(in.src[0].value) &&
         !state.sreg_input.contains(in.src[0].value)) {
@@ -120,7 +119,7 @@ ServiceKind select_wave_scalar(const DispatchEmission& e, const RegState& state,
 ServiceKind select_mask_compare(const DispatchEmission& e, const RegState& state,
                                 const Rdna2Inst& in) {
     auto& b = e.b;
-    const auto& facts = e.plan.facts;
+    const auto& proofs = e.plan.validity.at_pc;
     const auto& recognize = e.recognize;
     const int mask_compare_source = recognize.mask_zero_compare_candidate_source(in);
     if (mask_compare_source >= 0 && mask_zero_compare_is_proven(e, in) &&
@@ -131,7 +130,7 @@ ServiceKind select_mask_compare(const DispatchEmission& e, const RegState& state
         return ServiceKind::MaskZeroCompare;
     }
     const int exec_saved_mask_source = recognize.exec_saved_mask_compare_source(in);
-    if (exec_saved_mask_source >= 0 && facts.wave64.exec_saved_compare_pcs.contains(in.pc) &&
+    if (exec_saved_mask_source >= 0 && proofs.exec_saved_compare.contains(in.pc) &&
         state.sreg_bool.contains(exec_saved_mask_source)) {
         if (diagnostics_enabled())
             std::fprintf(stderr,
@@ -141,7 +140,7 @@ ServiceKind select_mask_compare(const DispatchEmission& e, const RegState& state
         return ServiceKind::ExecSavedMaskCompare;
     }
     const auto saved_pair_sources = recognize.saved_mask_pair_compare_sources(in);
-    if (saved_pair_sources[0] >= 0 && facts.saved_mask_pair_compare_pcs.contains(in.pc) &&
+    if (saved_pair_sources[0] >= 0 && proofs.saved_mask_pair_compare.contains(in.pc) &&
         state.sreg_bool.contains(saved_pair_sources[0]) &&
         state.sreg_bool.contains(saved_pair_sources[1])) {
         if (diagnostics_enabled())
@@ -244,7 +243,7 @@ void report_unlowered(const DispatchEmission& e, const RegState& state, const Rd
 bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState& state,
                    const Rdna2Inst& in) {
     auto& b = e.b;
-    const auto& facts = e.plan.facts;
+    const auto& validity = e.plan.validity;
     const auto& request = e.request;
     bool ok = true;
     // CMPX may narrow EXEC while emitting this instruction. A reached-lane trace
@@ -264,8 +263,8 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     if (handled && ok)
         record_scalar_write(state, in, allows_compute_scalar_vcc_bridge(b), saved_masks);
     if (handled && ok) retain_saved_mask_words(b, state, in);
-    if (handled && ok && facts.wave64.track_active_vectors)
-        restore_active_vector_instruction(facts.wave64.active_vectors_after, in, state);
+    if (handled && ok && validity.tracks_exec_vectors)
+        restore_active_vector_instruction(validity.exec_vectors_after, in, state);
     if (handled && ok) {
         cross_lane.raw_masks.expire(state, in);
         cross_lane.raw_masks.stage(b, state, in);
@@ -295,7 +294,7 @@ bool walk_block(DispatchEmission& e, CrossLaneServices& cross_lane, RegState& st
     auto& b = e.b;
     const auto& ins = e.request.ins;
     const auto& services = e.plan.services;
-    const auto& facts = e.plan.facts;
+    const auto& proofs = e.plan.validity.at_pc;
     const auto& recognize = e.recognize;
     const auto& request = e.request;
     const uint32_t lo = e.plan.blocks.starts[block];
@@ -320,7 +319,7 @@ bool walk_block(DispatchEmission& e, CrossLaneServices& cross_lane, RegState& st
             if (!request.exp_fn(state, in)) return reject_cfg(b, in.pc, "export");
             continue;
         }
-        if (facts.wave64.mask_reduction_pcs.contains(in.pc) && !expose_proven_mask(e, state, in))
+        if (proofs.mask_reduction.contains(in.pc) && !expose_proven_mask(e, state, in))
             return false;
         if (!emit_ordinary(e, cross_lane, state, in)) return false;
         // Ordinary scalar B64 logicals already produced an exact nonzero SCC id above.

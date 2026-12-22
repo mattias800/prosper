@@ -11,15 +11,15 @@ namespace prosper::gpu::dispatcher::shadow {
 
 // The part of the plan an answer comes from. AGENTS.md has the question behind each.
 enum class FactField : uint8_t {
-    ScalarWord,   // scalar_words without relayed_words
-    MaskPair,   // masks (Wave64), masks and pairs (Wave32)
-    AmbiguousPair,   // ambiguous, ambiguous_pairs: any read is refused
+    ScalarWord,   // BlockTags::scalar_words without missing_scalars
+    MaskPair,   // mask_pairs, mask_words
+    AmbiguousPair,   // ambiguous_pairs, ambiguous_words: any read is refused
     EntryM0,   // EntryM0Tokens
-    Scc,   // scalar_scc without the relayed SCC
-    VectorWord,   // relayed_vectors, nonarbitrary_vectors and the current active words
-    VccScalarWrite,   // the four VCC per-pc proofs
-    SccBranch,   // scalar_scc_branch_pcs, scalar_scc_branches
-    WritelaneData,   // scalar_data_writelane_pcs
+    Scc,   // scalar_scc without a missing SCC
+    VectorWord,   // missing_vectors, hard_vectors, exec_vectors
+    VccScalarWrite,   // PcValidity's four VCC proofs
+    SccBranch,   // PcValidity::scc_branch
+    WritelaneData,   // PcValidity::scalar_data_writelane
     MaskRead,   // the pcs whose mask operand is proved live
 };
 inline constexpr size_t kFactFields = 10;
@@ -36,7 +36,7 @@ struct PlanAnswer {
 };
 
 // False where the plan computed nothing (a vertex stage, or a block it never reached).
-bool plan_knows_block(const DispatchPlan& plan, uint32_t wave_size, uint32_t block);
+bool plan_knows_block(const DispatchPlan& plan, uint32_t block);
 // What `read` finds of the values held at the entry of `block`.
 PlanAnswer plan_answer(const DispatchPlan& plan, uint32_t wave_size, uint32_t block,
                        const ir::analysis::WordRead& read);

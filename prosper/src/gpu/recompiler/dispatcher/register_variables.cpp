@@ -76,7 +76,7 @@ bool RegisterVariables::initialize(DispatchEmission& e) {
     //
     // Restricted to Wave64 COMPUTE, which is where the evidence is and where a second, independent
     // mechanism already stands behind this one: `load_state` only loads `vars.vcc` into `state.vcc`
-    // for a block whose `Wave64BlockFacts::masks` contains 106, and that set seeds 106 only
+    // for a block whose `BlockTags::mask_pairs` contains 106, and that set seeds 106 only
     // `if (initial.vcc)`. An absent entry VCC therefore reaches a consumer as *no value* (a
     // fail-visible reject) rather than as a fabricated `false`. Fragment Wave64 has the same
     // backstop but no live case, and every other stage has neither, so all of them keep the old

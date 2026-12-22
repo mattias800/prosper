@@ -80,12 +80,12 @@ void accumulate_effects(const DispatchBlocks& blocks, DispatchGroups& groups) {
 SavedMaskPairEvents plan_saved_mask_pair_events(const SpirvCompute& b,
                                                 const std::vector<Rdna2Inst>& ins,
                                                 const ServiceRecognizers& recognize,
-                                                const DispatchFacts& facts) {
+                                                const PcValidity& proofs) {
     SavedMaskPairEvents result;
     if (b.is_fragment) {
         for (const auto& in : ins) {
             if (in.is_end) break;
-            if (!facts.saved_mask_pair_compare_pcs.contains(in.pc)) continue;
+            if (!proofs.saved_mask_pair_compare.contains(in.pc)) continue;
             const auto sources = recognize.saved_mask_pair_compare_sources(in);
             if (sources[0] < 0) continue;
             result.events.push_back({sources[0], sources[1], in.opcode});

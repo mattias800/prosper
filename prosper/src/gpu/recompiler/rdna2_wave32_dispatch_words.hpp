@@ -29,6 +29,4 @@ bool analyze_wave32_dispatch_words(
     std::set<int>& static_mask_keys, std::unordered_set<uint32_t>& proven_pair_compares,
     const std::function<std::array<int, 2>(const Rdna2Inst&)>& pair_compare_sources,
     const std::unordered_set<uint32_t>& native_mask_scc_vote_pcs, bool barrier_half_phase);
-void restore_wave32_dispatch_words(const Wave32DispatchWords& words, uint32_t block,
-                                   RegState& state);
 } // namespace prosper::gpu

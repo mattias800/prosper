@@ -479,21 +479,4 @@ bool analyze_wave32_dispatch_words(
 
     return true;
 }
-void restore_wave32_dispatch_words(const Wave32DispatchWords& words, uint32_t block,
-                                   RegState& state) {
-    if (block >= words.reachable.size() || !words.reachable[block]) {
-        for (const auto& [reg, value] : state.sreg) state.sreg_merge_placeholder.insert(reg);
-        for (const auto& [reg, value] : state.vreg) {
-            auto& mark = state.vreg_source_marks[reg];
-            mark.placeholder = mark.hard = true;
-        }
-        state.scc_merge_placeholder = true;
-        state.vector_full_exec = false;
-        return;
-    }
-    mark_relayed_words(words.marks[block], state);
-    for (const auto& [reg, value] : state.sreg)
-        if (!words.scalar_words[block].contains(reg)) state.sreg_merge_placeholder.insert(reg);
-    if (!words.scalar_scc[block]) state.scc_merge_placeholder = true;
-}
 }   // namespace prosper::gpu

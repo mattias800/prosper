@@ -366,24 +366,6 @@ void advance_defined_slots(SpilledMaskHalves& state, const Rdna2Inst& in,
     }
 }
 
-void mark_relayed_words(const SpilledMaskHalves& entry, RegState& rs) {
-    rs.vector_full_exec = entry.exec_known_full;
-    rs.vector_native_interpolation = entry.native_interpolation;
-    for (int word : entry.relayed_words)
-        if (word == kRelayedScc)
-            rs.scc_merge_placeholder = true;
-        else
-            rs.sreg_merge_placeholder.insert(word);
-    for (int reg : entry.relayed_vectors) {
-        auto& mark = rs.vreg_source_marks[reg];
-        mark.placeholder = mark.hard = true;
-        mark.arbitrary = !entry.nonarbitrary_vectors.contains(reg);
-    }
-    for (int reg : entry.memory_vectors) rs.vreg_source_marks[reg].memory = true;
-    rs.sreg_memory_pattern.insert(entry.memory_words.begin(), entry.memory_words.end());
-    rs.lane_slot_memory_pattern.insert(entry.memory_slots.begin(), entry.memory_slots.end());
-}
-
 void forget_vector_relay(SpilledMaskHalves& state, int vgpr) {
     state.relayed_vectors.erase(vgpr);
     state.nonarbitrary_vectors.erase(vgpr);

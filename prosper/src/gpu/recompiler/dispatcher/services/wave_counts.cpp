@@ -32,7 +32,7 @@ bool MbcntService::publish(DispatchEmission& e, RegState& state, const Rdna2Inst
     auto& b = e.b;
     const auto& services = e.plan.services;
     const auto& shape = e.plan.shape;
-    const auto& facts = e.plan.facts;
+    const auto& proofs = e.plan.validity.at_pc;
     if (shape.graphics) {
         log_recompile_diagnostic(b.diagnostic, "graphics-cfg-reject", "terminal",
                                  "pc=%u reason=mbcnt-cross-lane", in.pc);
@@ -44,9 +44,9 @@ bool MbcntService::publish(DispatchEmission& e, RegState& state, const Rdna2Inst
         // Dispatcher Bool variables preserve values after a scalar overwrite by storing
         // false, so map membership is not a lifetime proof. Admit a saved SGPR mask only
         // at the exact consumer where the Wave64 MUST analysis proves its pair root live.
-        const auto proof = facts.wave64.mbcnt_mask_root_for_pc.find(in.pc);
+        const auto proof = proofs.mbcnt_mask_root.find(in.pc);
         mask = portable_mask_common_mbcnt_source(
-            b, state, in, proof == facts.wave64.mbcnt_mask_root_for_pc.end() ? -1 : proof->second);
+            b, state, in, proof == proofs.mbcnt_mask_root.end() ? -1 : proof->second);
         if (!mask) return reject_cfg(b, in.pc, "mbcnt-unproven-saved-mask");
     } else {
         mask = mbcnt_source_bit(b, state, in.src[0], in.opcode == 0x366);

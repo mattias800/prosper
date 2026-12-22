@@ -196,8 +196,7 @@ void RegionComparison::reader(uint32_t block, const EntryReader& reader) {
 void RegionComparison::block_entries() {
     for (uint32_t block : region_.cfg.rpo) {
         const FactState* entry = facts_.facts_at_entry(block);
-        if (!entry || entry->empty() || !plan_knows_block(plan_, region_.options.wave_size, block))
-            continue;
+        if (!entry || entry->empty() || !plan_knows_block(plan_, block)) continue;
         for (const EntryReader& found : entry_readers(region_.cfg, facts_, block))
             reader(block, found);
     }
@@ -219,11 +218,10 @@ void RegionComparison::proof(FactField field, uint32_t inst, bool plan_proves, W
 
 void RegionComparison::pc_proofs() {
     const bool wave64 = region_.options.wave_size == 64;
-    const auto& proofs = plan_.facts.emitter_proofs;
-    const auto& masks = plan_.facts.wave64;
+    const PcValidity& proofs = plan_.validity.at_pc;
     const StepProgram& program = facts_.program();
     for (uint32_t block : region_.cfg.rpo) {
-        if (!plan_knows_block(plan_, region_.options.wave_size, block)) continue;
+        if (!plan_knows_block(plan_, block)) continue;
         const auto& guest = region_.cfg.blocks[block];
         for (uint32_t inst = guest.first; inst <= guest.last; ++inst) {
             const Rdna2Inst& in = region_.ins[inst];
@@ -248,31 +246,27 @@ void RegionComparison::pc_proofs() {
                 };
             };
             if (in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04 || in.opcode == 0x05))
-                proof(FactField::SccBranch, inst,
-                      (wave64 ? masks.scalar_scc_branch_pcs
-                              : plan_.facts.wave32_words.scalar_scc_branches)
-                          .contains(in.pc),
-                      kSccWord, one_word(kSccWord));
+                proof(FactField::SccBranch, inst, proofs.scc_branch.contains(in.pc), kSccWord,
+                      one_word(kSccWord));
             if (!wave64) continue;
             if (writes_vcc_word_as_scalar(in)) {
                 const WordId sibling = static_cast<WordId>(in.dst.value ^ 1);
-                proof(FactField::VccScalarWrite, inst,
-                      proofs.vcc_b32_scalar_result_pcs.contains(in.pc), kNoWord, all_reads);
-                proof(FactField::VccScalarWrite, inst,
-                      proofs.vcc_b32_scalar_pair_pcs.contains(in.pc), sibling, and_word(sibling));
+                proof(FactField::VccScalarWrite, inst, proofs.vcc_b32_result.contains(in.pc),
+                      kNoWord, all_reads);
+                proof(FactField::VccScalarWrite, inst, proofs.vcc_b32_pair.contains(in.pc), sibling,
+                      and_word(sibling));
             }
-            if (proofs.vcc_pack_scalar_pair_pcs.contains(in.pc))
+            if (proofs.vcc_pack_pair.contains(in.pc))
                 proof(FactField::VccScalarWrite, inst, true, kVccWord + 1, and_word(kVccWord + 1));
-            if (proofs.vcc_bfe_u64_scalar_result_pcs.contains(in.pc))
+            if (proofs.vcc_bfe_u64_result.contains(in.pc))
                 proof(FactField::VccScalarWrite, inst, true, kNoWord, all_reads);
-            if (masks.scalar_data_writelane_pcs.contains(in.pc))
+            if (proofs.scalar_data_writelane.contains(in.pc))
                 proof(FactField::WritelaneData, inst, true, scalar_word(in.src[0].value),
                       one_word(scalar_word(in.src[0].value)));
-            if (masks.mask_zero_compare_pcs.contains(in.pc) ||
-                masks.exec_saved_compare_pcs.contains(in.pc) ||
-                masks.mask_reduction_pcs.contains(in.pc) ||
-                masks.mbcnt_mask_root_for_pc.contains(in.pc) ||
-                plan_.facts.saved_mask_pair_compare_pcs.contains(in.pc))
+            if (proofs.mask_zero_compare.contains(in.pc) ||
+                proofs.exec_saved_compare.contains(in.pc) ||
+                proofs.mask_reduction.contains(in.pc) || proofs.mbcnt_mask_root.contains(in.pc) ||
+                proofs.saved_mask_pair_compare.contains(in.pc))
                 proof(FactField::MaskRead, inst, true, kNoWord, all_reads);
         }
     }
