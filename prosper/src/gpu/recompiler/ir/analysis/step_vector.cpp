@@ -1,0 +1,100 @@
+// step_vector.cpp -- the steps of VOP1, VOP2, VOPC, VOP3 and VOP3P.
+#include "gpu/recompiler/ir/analysis/step_builder.hpp"
+
+#include "gpu/recompiler/rdna2_cfg_support.hpp"
+#include "gpu/recompiler/rdna2_vector_old_word.hpp"
+
+#include <algorithm>
+
+namespace prosper::gpu::ir::analysis {
+
+void StepBuilder::vector_sources(const Rdna2Inst& in, const Rdna2InstructionEffects& row) {
+    const bool any_lane =
+        row.lane_flow == Rdna2LaneFlow::CrossLane || row.lane_flow == Rdna2LaneFlow::ReadLane;
+    for (uint32_t k = 0; k < in.n_src && k < 3; ++k) {
+        const Operand& operand = in.src[k];
+        if (operand.kind != OperandKind::VGPR) {
+            const uint32_t words = scalar_alu_source_words(in, k, options_.wave_size);
+            const size_t before = program_.reads.size();
+            read_scalar_operand(operand, words);
+            // v_mbcnt counts the bits of half a mask: the half is exactly what it wants.
+            if (row.lane_flow == Rdna2LaneFlow::LaneIndex)
+                for (size_t i = before; i < program_.reads.size(); ++i)
+                    program_.reads[i].any_domain = true;
+            continue;
+        }
+        const uint32_t words = rdna2_valu_vgpr_source_span(in, k);
+        for (uint32_t i = 0; i < words; ++i)
+            read({.word = vgpr_word(operand.value + static_cast<int>(i)),
+                  .every_lane = any_lane || (in.has_dpp && k == 0)});
+    }
+    if (row.implicit_reads & kRdna2ImplicitVcc) read_mask(kVccWord);
+    if (row.implicit_reads & kRdna2ImplicitM0) read_word(kM0Word);
+    // An undecoded second dword (a DPP or SDWA form the decoder rejects) changes the sources.
+    if (in.has_modifier) read_word(kUnknownWord);
+}
+
+void StepBuilder::vector_scalar_result(const Rdna2Inst& in, const Rdna2InstructionEffects& row) {
+    const Rdna2ScalarResult& result = row.scalar_result;
+    int number = -1;
+    switch (result.destination) {
+        case Rdna2ScalarDestination::None: return;
+        case Rdna2ScalarDestination::Dst: number = in.dst.value; break;
+        case Rdna2ScalarDestination::Sdst: number = in.sdst.value; break;
+        case Rdna2ScalarDestination::Vcc: number = kVccWord; break;
+        case Rdna2ScalarDestination::Exec: number = kExecWord; break;
+    }
+    WordWrite shape;
+    if (result.lane_mask) {
+        shape.rule = WriteRule::LaneMask;
+        shape.always_mask = true;
+        return write_scalar(number, wave64() ? result.dwords : 1u, shape);
+    }
+    // v_readfirstlane picks a lane of EXEC; v_readlane an operand's, whatever EXEC is.
+    const bool first_lane = in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02;
+    shape.rule = first_lane ? WriteRule::FirstLane : WriteRule::Assign;
+    write_scalar(number, result.dwords, shape);
+}
+
+void StepBuilder::vector(const Rdna2Inst& in, const Rdna2InstructionEffects& row) {
+    const bool first_lane = in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02;
+    if (row.lane_flow == Rdna2LaneFlow::None && !row.vdst_dwords &&
+        row.scalar_result.destination == Rdna2ScalarDestination::None)
+        return;   // v_nop, v_pipeflush, v_clrexcp
+    const bool ignores_exec = row.lane_flow == Rdna2LaneFlow::WriteLane ||
+                              (row.lane_flow == Rdna2LaneFlow::ReadLane && !first_lane);
+    if (!ignores_exec) read_exec();
+    const size_t first_source = program_.reads.size();
+    vector_sources(in, row);
+    if (first_lane)   // one active lane: the FirstLane rule states which facts reach it
+        for (size_t i = first_source; i < program_.reads.size(); ++i)
+            program_.reads[i].every_lane = false;
+    // The VGPR a relative read selects is not known here, and an attribute is not a register.
+    if (row.m0_relative == Rdna2M0Relative::Source || row.m0_relative == Rdna2M0Relative::Both ||
+        row.lane_flow == Rdna2LaneFlow::Interpolate)
+        read_word(kUnknownWord);
+
+    vector_scalar_result(in, row);
+    if (!row.vdst_dwords || in.dst.kind != OperandKind::VGPR) return;
+    if (rdna2_writes_m0_relative_vgpr(in)) {
+        read_word(kM0Word);
+        const bool swaps = row.writes_src0 && in.src[0].kind == OperandKind::VGPR;
+        return write(
+            {.word = vgpr_word(swaps ? std::min(in.dst.value, in.src[0].value) : in.dst.value),
+             .last = kVgprEnd - 1,
+             .rule = WriteRule::MayWrite});
+    }
+    const WriteRule rule = row.lane_flow == Rdna2LaneFlow::WriteLane    ? WriteRule::MayWrite
+                           : vector_write_depends_on_old_word(in, true) ? WriteRule::LanePartial
+                                                                        : WriteRule::LaneComplete;
+    if (row.lane_flow == Rdna2LaneFlow::WriteLane)
+        return write({.word = vgpr_word(in.dst.value), .rule = rule});
+    write_vgprs(in.dst.value, row.vdst_dwords, rule);
+    if (row.writes_src0 && in.src[0].kind == OperandKind::VGPR) {
+        // v_swap_b32: SRC0 receives the old VDST, so both words depend on both.
+        read_word(vgpr_word(in.dst.value));
+        write_vgprs(in.src[0].value, row.vdst_dwords, WriteRule::LaneComplete);
+    }
+}
+
+}   // namespace prosper::gpu::ir::analysis

@@ -1,0 +1,60 @@
+// lane_sets.hpp -- the order on lane sets, from the static EXEC relations (ir/cfg/exec_values).
+//
+// The subset relation gives every EXEC value at most one parent, so the sets form a tree under
+// kAllLanes and the meet of two is the narrower when they are nested and none otherwise. That
+// makes every law of the lattice a law of a tree.
+#pragma once
+
+#include "gpu/recompiler/ir/analysis/word_fact.hpp"
+#include "gpu/recompiler/ir/cfg/exec_values.hpp"
+#include "gpu/recompiler/ir/cfg/guest_cfg.hpp"
+#include "gpu/recompiler/rdna2_decode.hpp"
+
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace prosper::gpu::ir::analysis {
+
+class LaneSets {
+public:
+    // `entry_full`: EXEC at the region's entry enables every lane the region was entered with (it
+    // is not a phase or a suffix resumed under a narrowed mask). `recognize_full` off names an EXEC
+    // that enables every lane like any other (WordFactAblations).
+    LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
+             const cfg::ExecValues& values, uint32_t wave_size, bool entry_full,
+             bool recognize_full = true);
+
+    // The set an EXEC value enables. kNone (no value known) is none: nothing is proved in it.
+    LaneSet of(uint32_t exec_value) const;
+    bool within(LaneSet inner, LaneSet outer) const;
+    LaneSet meet(LaneSet a, LaneSet b) const;
+    WordFact join(const WordFact& a, const WordFact& b) const;
+    // The lanes of `old` and `exec`, or a subset of them that is at least `exec`. Recognizes the
+    // second arm of a partition: exec = whole & ~part with part within old covers whole.
+    LaneSet unite(LaneSet old, LaneSet exec) const;
+    // {whole, part} when exec = whole & ~part and part lies within whole; both none otherwise.
+    struct Partition {
+        LaneSet whole = kNoLanes, part = kNoLanes;
+    };
+    Partition partition(LaneSet exec) const;
+
+    // A name is one dynamic instance of an EXEC value. It still names the same instance at the
+    // entry of `block` only when its definition strictly dominates the block; round a loop, a
+    // value defined in the body (or the header's own phi) is the previous iteration's.
+    bool valid_at_entry(LaneSet set, uint32_t block) const;
+    Validity validity(const WordFact& fact, LaneSet exec) const;
+
+private:
+    void mark_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
+                   const cfg::ExecValues& values, uint32_t wave_size, bool entry_full);
+    void number_dominators(const cfg::GuestCfg& cfg);
+
+    std::vector<LaneSet> set_of_;   // per ExecValue id
+    std::vector<LaneSet> parent_;   // per ExecValue id: the set it is within
+    std::vector<Partition> partition_;
+    std::vector<uint32_t> block_;   // per ExecValue id: the defining block
+    std::vector<uint32_t> dom_in_, dom_out_;   // per block: dominator-tree interval
+};
+
+}   // namespace prosper::gpu::ir::analysis
