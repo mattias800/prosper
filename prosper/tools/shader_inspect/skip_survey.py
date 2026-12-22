@@ -76,7 +76,8 @@ ADMIT = re.compile(r"\[render\] native-width fragment vote: subgroup (\d+) -> (\
 ADMIT_PARTIAL = re.compile(r"\[render\] partial-wave fragment: subgroup (\d+) -> (\d+)\.\.(\d+) "
                            r"\(why=(\S+?)[ )]")
 ADMIT_PROVEN = re.compile(r"\[render\] proven fragment votes: subgroup 64 -> independent "
-                         r"\(uniform=(\d+) dead=(\d+)(?: neutral=(\d+))? fs=([0-9a-f]+)\)")
+                         r"\(uniform=(\d+) dead=(\d+)(?: neutral=(\d+))?(?: lane=(\d+))? "
+                         r"fs=([0-9a-f]+)\)")
 FPS = re.compile(r"\[app\] [\d.]+ fps \((\d+) frames")
 # Belt and braces against the failure that invalidated every routed run before it was noticed: the
 # path is checked before the corpus starts, and the log is checked after each boot, because a file
