@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 namespace prosper::gpu::ir {
 void select_vop1_conversion_source(SpirvCompute& b, const Rdna2Inst& in, uint32_t& a) {
     if ((in.opcode == 0x05 || in.opcode == 0x06) && in.sdwa_src0_sel <= 5) {
@@ -116,8 +117,7 @@ bool Vop1ConversionLowering::values() {
             else if (in.src[0].kind == OperandKind::InlineInt)
                 raw = b.uconst(static_cast<uint32_t>(in.src[0].value));
             d = emit_conversion_op(b, *def, raw, in.sdwa_src0_sel == 5);
-            if (in.src_abs[0]) d = b.fext1(Glsl_FAbs, d);
-            if (in.src_neg[0]) d = b.fneg(d);
+            d = emit_f32_source(b, d, in.src_abs[0], in.src_neg[0]);
             break;
         }
         case 0x0C:

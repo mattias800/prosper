@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 
 #include <cstdint>
 
@@ -45,8 +46,7 @@ bool Vop3pMixedFloatLowering::lower() {
             else
                 v = b.unpack_half(v, sel);
         }
-        if (in.src_abs[k]) v = b.fext1(Glsl_FAbs, v);
-        if (in.src_neg[k]) v = b.fneg(v);
+        v = emit_f32_source(b, v, in.src_abs[k], in.src_neg[k]);
         return v;
     };
     uint32_t r = in.opcode == 0x20 || in.vop3p_opsel_hi != 7

@@ -4,6 +4,7 @@
 #include "gpu/recompiler/ir/lower/vopc_mask_write.hpp"
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -148,10 +149,8 @@ void VopcLowering::magnitude_compare() {
 }
 
 void VopcLowering::source_modifiers() {
-    if (in.src_abs[0]) a = b.fext1(Glsl_FAbs, a);
-    if (in.src_neg[0]) a = b.fneg(a);
-    if (in.src_abs[1]) c = b.fext1(Glsl_FAbs, c);
-    if (in.src_neg[1]) c = b.fneg(c);
+    a = emit_f32_source(b, a, in.src_abs[0], in.src_neg[0]);
+    c = emit_f32_source(b, c, in.src_abs[1], in.src_neg[1]);
 }
 
 void VopcLowering::integer_sdwa_sources() {

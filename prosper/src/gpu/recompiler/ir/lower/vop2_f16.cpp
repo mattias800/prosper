@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 #include <cstdint>
 namespace prosper::gpu::ir {
 uint32_t Vop2Lowering::half_source(uint32_t raw, const Operand& operand, uint8_t sel, int k) {
@@ -21,8 +22,7 @@ uint32_t Vop2Lowering::half_source(uint32_t raw, const Operand& operand, uint8_t
         : operand.kind == OperandKind::InlineInt
             ? b.unpack_half(b.uconst(static_cast<uint32_t>(operand.value)), sel == 5 ? 1 : 0)
             : b.unpack_half(raw, sel == 5 ? 1 : 0);
-    if (in.src_abs[k]) v = b.fext1(Glsl_FAbs, v);
-    if (in.src_neg[k]) v = b.fneg(v);
+    v = emit_f32_source(b, v, in.src_abs[k], in.src_neg[k]);
     return v;
 }
 bool Vop2Lowering::compute_f16(uint32_t& d) {

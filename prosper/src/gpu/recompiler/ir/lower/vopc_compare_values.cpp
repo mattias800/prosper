@@ -4,6 +4,7 @@
 // compares").
 #include "gpu/recompiler/ir/lower/vopc_lowering_internal.hpp"
 #include "gpu/recompiler/ir/ops/vector_compare.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -39,11 +40,7 @@ uint32_t VopcLowering::compare_class_f32() {
     // CLASS tests the raw IEEE-754 category rather than doing a floating-point
     // comparison. Keep this entirely in the integer domain so signalling/quiet
     // NaNs and the sign of zero/NaN survive on every SPIR-V target.
-    uint32_t class_raw = ra;
-    if (in.src_abs[0])
-        class_raw = b.ibin(Op_BitwiseAnd, class_raw, b.uconst(0x7fffffffu));
-    if (in.src_neg[0])
-        class_raw = b.ibin(Op_BitwiseXor, class_raw, b.uconst(0x80000000u));
+    const uint32_t class_raw = emit_f32_source(b, ra, in.src_abs[0], in.src_neg[0]);
     if (const VectorCompareDef* def = find_vector_compare(eff))
         return emit_vector_compare(b, *def, class_raw, rc);
     ok = false;
@@ -68,8 +65,7 @@ uint32_t VopcLowering::compare_f16() {
                          ? b.unpack_half(b.uconst(static_cast<uint32_t>(in.src[k].value)), 0)
                          : b.unpack_half(raw, in.sdwa_src0_sel == 5u && k == 0 ? 1u :
                                               in.sdwa_src1_sel == 5u && k == 1 ? 1u : 0u);
-        if (in.src_abs[k]) v = b.fext1(Glsl_FAbs, v);
-        if (in.src_neg[k]) v = b.fneg(v);
+        v = emit_f32_source(b, v, in.src_abs[k], in.src_neg[k]);
         return v;
     };
     uint32_t ha = f16v(0, ra), hc = f16v(1, rc);

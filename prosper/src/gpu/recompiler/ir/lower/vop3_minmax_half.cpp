@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -37,8 +38,7 @@ bool Vop3MinmaxHalfLowering::lower() {
         uint32_t value = inline_16bit_operand_dword(operand, inline_dword)
                              ? b.unpack_half(b.uconst(inline_dword), sel)
                              : b.unpack_half(raw, sel);
-        if (in.src_abs[k]) value = b.fext1(Glsl_FAbs, value);
-        if (in.src_neg[k]) value = b.fneg(value);
+        value = emit_f32_source(b, value, in.src_abs[k], in.src_neg[k]);
         return value;
     };
     uint32_t result =

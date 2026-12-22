@@ -6,6 +6,7 @@
 #include "gpu/recompiler/ir/ops/vector_float_integer_e64.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 namespace prosper::gpu::ir {
 bool lower_vop3_float_integer(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok) {
     if (lower_vop3_exact_integer_float(b, rs, in, ok)) return true;
@@ -29,8 +30,7 @@ bool lower_vop3_float_integer(SpirvCompute& b, RegState& rs, const Rdna2Inst& in
     if (!ok) return true;
     // The existing truncating aliases retain their exact sign-bit modifiers and NaN-zero
     // contract. The new plain FLR shape has no modifiers and reuses its legacy graph.
-    if (in.src_abs[0]) source = b.ibin(Op_BitwiseAnd, source, b.uconst(0x7fffffffu));
-    if (in.src_neg[0]) source = b.ibin(Op_BitwiseXor, source, b.uconst(0x80000000u));
+    source = emit_f32_source(b, source, in.src_abs[0], in.src_neg[0]);
     rs.vreg[in.dst.value] = emit_conversion_op(b, *def, source);
     return true;
 }

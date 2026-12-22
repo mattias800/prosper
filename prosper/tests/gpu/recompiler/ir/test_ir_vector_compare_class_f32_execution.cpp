@@ -213,17 +213,18 @@ TEST(IrVectorCompareClassF32Execution, NegatedNanPayloadsKeepTheirRawClass) {
             check_class_run(in, form, wave, compare_program(0x88, form, 0, 1), 0, 1);
 }
 
-TEST(IrVectorCompareClassF32Execution, UnusedGenericAbsRetainsTheExistingNanOracleBoundary) {
+TEST(IrVectorCompareClassF32Execution, AbsKeepsASignallingNanSignalling) {
     auto in = class_inputs(0x5338);
     for (size_t lane = 0; lane < in.lanes(); ++lane) {
         in.s0[lane] = 0xff800001u;
         in.s1[lane] = 1u;
     }
     check_class_run(in, Form::Vop3Vcc, 64, compare_program(0x88, Form::Vop3Vcc));
-    // The old generic modifier emission is deliberately kept even though CLASS uses raw bits.
-    // The eager VM cannot define FAbs(NaN); this is an oracle limit, not a driver result.
+    // Class bit 0 is "signalling NaN" in AMD 70648, V_CMP_CLASS_F32; ABS clears the sign alone.
+    const auto plain = run_vector_op_per_lane(compare_program(0x88, Form::Vop3Vcc), in, 64);
     const auto run = run_vector_op_per_lane(compare_program(0x88, Form::Vop3Vcc, 1), in, 64);
-    EXPECT_EQ(run.error, "unspecified float bound NaN");
+    ASSERT_TRUE(run.error.empty()) << run.error;
+    EXPECT_EQ(run.d, plain.d);
 }
 
 TEST(IrVectorCompareClassF32Execution, SdwaDwordSourcesKeepClassAndScalarDestination) {

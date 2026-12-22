@@ -3,6 +3,7 @@
 #include "gpu/recompiler/ir/lower/vector_lowering_internal.hpp"
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/ir/lower/float_output_modifiers.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -17,10 +18,8 @@ std::optional<bool> Vop2Lowering::stage_source_modifiers() {
         a = select(a, in.sdwa_src0_sel, in.sdwa_src0_sext);
         c = select(c, in.sdwa_src1_sel, in.sdwa_src1_sext);
     } else if (!packed_f16) {
-        if (in.src_abs[0]) a = b.fext1(Glsl_FAbs, a);
-        if (in.src_neg[0]) a = b.fneg(a);
-        if (in.src_abs[1]) c = b.fext1(Glsl_FAbs, c);
-        if (in.src_neg[1]) c = b.fneg(c);
+        a = emit_f32_source(b, a, in.src_abs[0], in.src_neg[0]);
+        c = emit_f32_source(b, c, in.src_abs[1], in.src_neg[1]);
     }
     return std::nullopt;
 }

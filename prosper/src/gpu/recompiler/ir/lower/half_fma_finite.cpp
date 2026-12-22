@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 namespace prosper::gpu::ir {
 bool use_half_fma_finite(const SpirvCompute& b, const Rdna2Inst& in) {
     if (in.omod) return false;
@@ -33,10 +34,7 @@ uint32_t source_bits(SpirvCompute& b, const Operand& operand, uint32_t raw, uint
                      bool absolute, bool negate) {
     uint32_t inline_dword;
     if (inline_16bit_operand_dword(operand, inline_dword)) raw = b.uconst(inline_dword);
-    auto bits = half_bits(b, raw, component);
-    if (absolute) bits = b.ibin(Op_BitwiseAnd, bits, b.uconst(0x7fff));
-    if (negate) bits = b.ibin(Op_BitwiseXor, bits, b.uconst(0x8000));
-    return bits;
+    return emit_f16_source(b, half_bits(b, raw, component), absolute, negate);
 }
 // `fallback` already has CLAMP applied by its own route.
 uint32_t select_exact(SpirvCompute& b, const std::array<uint32_t, 3>& raw, bool clamp,
