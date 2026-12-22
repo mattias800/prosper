@@ -1,7 +1,9 @@
-// A finished module may only name ids that were made; finish() refuses any other by name.
+// A finished module may only name ids that were made. Two pixel shaders of the corpus compiled to a
+// load from pointer id 0, because a buffer fetch asked a pixel shader for gl_VertexIndex.
 #include "gpu/recompiler/ir/lowering_fixture.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/spirv/module_ids.hpp"
+#include "gpu/resources/shader_resources.hpp"
 
 #include <gtest/gtest.h>
 
@@ -24,6 +26,31 @@ std::string terminal_reasons(const std::vector<std::pair<std::string, std::strin
     for (const auto& [tag, payload] : records)
         all.append(tag).append(" ").append(payload).append("\n");
     return all;
+}
+
+// v_mov_b32 v[vaddr], 3; buffer_load_format_xyzw v[1:4], v[vaddr], s[0:3], 0 idxen; exp mrt0.
+std::vector<uint32_t> fetching_fragment(uint32_t vaddr) {
+    return {0x7e000283u | (vaddr << 17),
+            0xe00c2000u,
+            0x80000100u | vaddr,
+            0xf800180fu,
+            0x04030201u,
+            0xbf810000u};
+}
+
+ShaderResourceTable fetch_table(VertexFetchIndexMode mode) {
+    ShaderResource buffer{};
+    buffer.cls = ResourceClass::VertexBuffer;
+    buffer.format = DataFormat::Float32;
+    buffer.num_components = 4;
+    buffer.binding = 8;
+    buffer.size = 0x1000;
+    buffer.stride = 16;
+    buffer.fetch_pc = 1;
+    buffer.fetch_index_mode = mode;
+    ShaderResourceTable table;
+    table.resources.push_back(buffer);
+    return table;
 }
 
 }   // namespace
@@ -102,4 +129,25 @@ TEST(ModuleIds, FinishRefusesByNameAndGuestPc) {
     EXPECT_NE(
         terminal_reasons(capture.take()).find("reason=emitted-zero-id pc=9 spirv-op=128 operand=4"),
         std::string::npos);
+}
+
+TEST(ModuleIds, APixelShaderFetchesWithItsOwnElementIndex) {
+    const auto table = fetch_table(VertexFetchIndexMode::Automatic);
+    const auto v0 = fetching_fragment(0), v5 = fetching_fragment(5);
+    const auto module = recompile_fragment(v0.data(), v0.size(), &table);
+    ASSERT_FALSE(module.empty());   // finish() refuses a load from an index it never declared
+    // The register that holds the index has no meaning of its own outside a vertex shader.
+    EXPECT_EQ(module, recompile_fragment(v5.data(), v5.size(), &table));
+}
+
+TEST(ModuleIds, ADrawIndexOutsideAVertexShaderIsRefused) {
+    const auto code = fetching_fragment(0);
+    for (const auto mode : {VertexFetchIndexMode::Vertex, VertexFetchIndexMode::Instance}) {
+        const auto table = fetch_table(mode);
+        TerminalRejectCapture capture;
+        EXPECT_TRUE(recompile_fragment(code.data(), code.size(), &table).empty());
+        const auto reasons = terminal_reasons(capture.take());
+        EXPECT_NE(reasons.find("draw-index-fetch-outside-vertex-stage"), std::string::npos)
+            << reasons;
+    }
 }

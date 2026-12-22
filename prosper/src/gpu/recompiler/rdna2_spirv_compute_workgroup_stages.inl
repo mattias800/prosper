@@ -186,6 +186,8 @@
     // --- Vertex-shader shell: draw inputs + gl_Position (member 0 of a gl_PerVertex Block). ---
     uint32_t v_vid = 0, v_iid = 0, v_pos = 0, t_ptr_out_v4f = 0;
     void begin_vertex(const ShaderResourceTable* rt = nullptr);
+    // Only a vertex shell declares the draw indices, or a workgroup shell that supplies them.
+    bool has_draw_indices() const { return v_vid || (ngg_workgroup_shell && ngg_vertex_index_value); }
     // Load gl_VertexIndex as raw bits (VGPR v0 for a vertex shader).
     uint32_t load_vertex_index() {
         if (ngg_workgroup_shell && ngg_vertex_index_value) return ngg_vertex_index_value;
