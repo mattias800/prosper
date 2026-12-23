@@ -305,6 +305,26 @@ bool assume_single_sample(RefusedShaderInputs& inputs) {
     return true;
 }
 
+bool assume_usual_float_mode(RefusedShaderInputs& inputs) {
+    if (!inputs.graphics) return false;
+    auto assumed = std::make_shared<RefusedGraphicsInputs>(*inputs.graphics);
+    auto& pixel = assumed->invocation;
+    bool changed = false;
+    constexpr uint8_t kUsual = 0xc0;
+    if (assumed->selector == RefusedGraphicsCompiler::Fragment) {
+        if (!pixel.float_mode.available) changed = true, pixel.float_mode = {true, kUsual};
+        if (!pixel.float_flags.available)
+            changed = true,
+            pixel.float_flags = {true, false, true, pixel.float_flags.fp16_overflow};
+    } else {
+        for (GraphicsFloatMode* mode : {&assumed->vertex_float_mode, &assumed->shell.float_mode})
+            if (!mode->available)
+                changed = true, *mode = {true, kUsual, false, mode->fp16_overflow};
+    }
+    if (changed) inputs.graphics = std::move(assumed);
+    return changed;
+}
+
 uint64_t refused_graphics_inputs_identity(const RefusedGraphicsInputs& g) {
     Out o;
     write_arguments(o, g);
@@ -459,7 +479,7 @@ RefusedShaderReplay replay_graphics(const std::vector<uint32_t>& raw,
                     c.code.data(), c.code.size(), table,
                     use_inputs && c.has_system_inputs ? &c.system_inputs : nullptr, c.pcrel_target,
                     use_inputs ? &c.interpolation : nullptr, c.wave32, diagnostic, c.float_mode,
-                    nullptr, c.float_transport, c.float_flags, c.export_formats);
+                    c.float_transport, c.float_flags, c.export_formats);
                 break;
             case RefusedGraphicsCompiler::NggSubgroup:
                 module = recompile_ngg_subgroup(c.code.data(), c.code.size(), table, g.shell,

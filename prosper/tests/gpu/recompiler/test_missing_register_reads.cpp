@@ -73,6 +73,29 @@ std::string explained(const Words& code, std::vector<MissingRegisterRead> reads)
     return text(explain_missing_register_reads(std::move(reads), ins, nullptr));
 }
 constexpr PlaceholderFile kScalar = PlaceholderFile::Scalar;
+constexpr uint32_t kAllocate = 0xbf900009u;   // s_sendmsg GS_ALLOC_REQ: a merged vertex stage
+constexpr uint32_t kNop = 0xbf800000u;   // s_nop 0
+constexpr uint32_t kPosition = 0xf80008cfu;   // exp pos0 done
+constexpr uint32_t kEnd = 0xbf810000u;
+
+// The reads a finished module reports, or the reason that there is none.
+std::string outcome(const std::vector<uint32_t>& module, const MissingRegisterReadCapture& capture,
+                    TerminalRejectCapture& rejects) {
+    if (!module.empty()) return text(capture.reads());
+    const auto records = rejects.take();
+    return "refused: " + (records.empty() ? std::string{} : records.back().second);
+}
+
+// A pixel program launched with `users` user SGPRs.
+std::string pixel(uint32_t users, Words code) {
+    code.insert(code.end(), {0xf800180fu, 0u, kEnd});   // exp mrt0 v0, v0, v0, v0 done vm
+    PixelSystemInputMapping inputs;
+    inputs.parameter_launch = {true, users << 1};   // SPI_SHADER_PGM_RSRC2_PS.USER_SGPR
+    const MissingRegisterReadCapture capture;
+    TerminalRejectCapture rejects;
+    return outcome(recompile_fragment(code.data(), code.size(), nullptr, &inputs), capture,
+                   rejects);
+}
 }   // namespace
 
 TEST(MissingRegisterReads, NamesARegisterTheLaunchNeverLoads) {
@@ -172,4 +195,80 @@ TEST(MissingRegisterReads, LeavesOutTheProgramCounterOnlyWhileLoadsAloneReadIt) 
     Words leaks = code;
     leaks.insert(leaks.end() - 1, 0x7e020208u);   // v_mov_b32 v1, s8
     EXPECT_EQ(explained(leaks, reads), "s8@1:lost-write");
+}
+
+TEST(MissingRegisterReads, LeavesOutAWordThatOnlyFeedsADescriptor) {
+    // s_and_b32 s17, s17, s2; image_sample v[0:3], v[0:1], s[8:15], s[16:19]
+    const Words code{0x87110211u, 0xf0800f08u, 0x00820000u, 0xbf810000u};
+    const std::vector<MissingRegisterRead> reads{{0, kScalar, 2}, {0, kScalar, 17}};
+    EXPECT_EQ(explained(code, reads), "");
+    Words number = code;
+    number.insert(number.end() - 1, 0x7e020211u);   // v_mov_b32 v1, s17
+    EXPECT_EQ(explained(number, reads), "s2@0:launch-unknown s17@0:launch-unknown");
+}
+
+// A pixel shader with a discard keeps its PRIM_MASK exemption.
+TEST(MissingRegisterReads, LeavesOutPrimMaskBesideAnEarlyEnd) {
+    // s_mov_b32 m0, s3; v_interp_p1_f32 v2, v0, attr0.x; s_cbranch_execz +3, past the
+    // end; v_mov_b32 v0, s4; s_nop 0; s_endpgm
+    const Words code{0xbefc0303u, 0xc8080000u, 0xbf880003u, 0x7e000204u, 0xbf800000u, 0xbf810000u};
+    EXPECT_EQ(explained(code, {{0, kScalar, 3}, {3, kScalar, 4}}), "s4@3:launch-unknown");
+}
+
+// v_nop encodes source 0, which is s0. A merged vertex stage has a launch word there.
+TEST(MissingRegisterReads, ANopReadsNoRegister) {
+    const auto reads = [](uint32_t first) {
+        const Words code{first, kAllocate, 0x7e000280u, kPosition, 0u, kEnd};
+        const MissingRegisterReadCapture capture;
+        EXPECT_FALSE(recompile_vertex(code.data(), code.size()).empty());
+        return text(capture.reads());
+    };
+    EXPECT_EQ(reads(0x7e000000u), "");   // v_nop
+    EXPECT_EQ(reads(0x7e000208u), "s8@0:launch-unknown");   // v_mov_b32 v0, s8
+}
+
+// Five user SGPRs, so hardware puts PRIM_MASK in s5 (ISA 70648 3.12.2).
+TEST(MissingRegisterReads, RefusesAPixelProgramThatComputesWithPrimMask) {
+    const uint32_t interpolate = 0xc8080000u, to_m0 = 0xbefc0305u;   // s_mov_b32 m0, s5
+    EXPECT_EQ(pixel(5, {to_m0, interpolate, 0x7e000280u}), "");   // v_mov_b32 v0, 0
+    EXPECT_EQ(pixel(5, {0x7e000205u}),
+              "refused: launch-system-word s5 pc=0 has no value");   // v_mov_b32 v0, s5
+    EXPECT_EQ(pixel(5, {to_m0, interpolate, 0x7e00027cu}),   // v_mov_b32 v0, m0
+              "refused: launch-system-word s5 pc=0 has no value");
+    EXPECT_EQ(pixel(5, {0xbe850380u, 0x7e000205u}), "");   // s_mov_b32 s5, 0
+    // The words on either side of it keep the alarm: one is user data, the other is not known.
+    EXPECT_EQ(pixel(6, {0x7e000205u}), "s5@0:launch-unsupplied");
+    EXPECT_EQ(pixel(4, {0x7e000205u}), "s5@0:launch-unknown");
+}
+
+TEST(MissingRegisterReads, RefusesAMergedVertexProgramThatComputesWithASystemWord) {
+    const auto vertex = [](uint32_t allocate, uint32_t source) {
+        const Words code{allocate, 0x7e000200u | source, kPosition, 0u, kEnd};
+        const MissingRegisterReadCapture capture;
+        TerminalRejectCapture rejects;
+        return outcome(recompile_vertex(code.data(), code.size()), capture, rejects);
+    };
+    EXPECT_EQ(vertex(kAllocate, 0), "refused: launch-system-word s0 pc=1 has no value");
+    EXPECT_EQ(vertex(kAllocate, 7), "refused: launch-system-word s7 pc=1 has no value");
+    EXPECT_EQ(vertex(kAllocate, 1), "refused: launch-system-word s1 pc=1 has no value");
+    EXPECT_EQ(vertex(kAllocate, 4), "refused: launch-system-word s4 pc=1 has no value: "
+                                    "off-chip LDS base (tessellation)");
+    EXPECT_EQ(vertex(kAllocate, 2), "s2@1:launch-unknown");   // compiled, with the alarm
+    EXPECT_EQ(vertex(kAllocate, 3), "");   // the merged wave information is supplied
+    EXPECT_EQ(vertex(kAllocate, 8), "s8@1:launch-unknown");
+    EXPECT_EQ(vertex(kNop, 0), "s0@1:launch-unknown");   // not known to be a merged stage
+}
+
+// Another path may still bring the launch word, but the zero is the emitter's: the alarm names it.
+TEST(MissingRegisterReads, DoesNotCallALostWriteALaunchWord) {
+    const auto refuses = [](uint32_t first) {
+        const Words code{first, 0x7e000205u, kEnd};   // v_mov_b32 v0, s5
+        std::vector<Rdna2Inst> ins;
+        rdna2_walk(code.data(), code.size(), ins);
+        SpirvCompute b;
+        note_missing_register_read(b, ins.at(1), kScalar, 5);
+        return refuse_launch_system_read(b, ins, 5, 1);
+    };
+    EXPECT_TRUE(refuses(kNop));
+    EXPECT_FALSE(refuses(0xbe850380u));   // s_mov_b32 s5, 0
 }

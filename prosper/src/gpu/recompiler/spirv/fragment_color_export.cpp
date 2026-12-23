@@ -56,7 +56,7 @@ uint32_t SpirvCompute::compressed_export_channel(uint32_t dword, uint32_t which,
     const uint32_t value =
         format == ColorExportFormat::Unorm16Abgr   ? unpack_norm(dword, offset, 16, false, 65535.0f)
         : format == ColorExportFormat::Snorm16Abgr ? unpack_norm(dword, offset, 16, true, 32767.0f)
-                                                   : unpack_half(dword, which);
+                                                   : unpack_format_half(dword, which);
     if (output_class == FragmentOutputClass::Uint) return cvt_f2u(value);
     if (output_class == FragmentOutputClass::Sint) return cvt_f2i(value);
     return value;

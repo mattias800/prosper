@@ -3,6 +3,8 @@
 // live-out, scalar memory effect, wave-level side effect, foreign exit) and the SPIR-V proof that
 // consumes its verdict. Positive controls are hand-built here, outside the code that admits them.
 #include <gtest/gtest.h>
+#include "gpu/recompiler/compiler_choices.hpp"
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_exec_skip_region.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -513,6 +515,39 @@ TEST(FragmentExecSkipEmitter, RegionWithReadFirstLaneCarriesNone) {
                                      0x06040405u /* v_add_f32 v2, s5, v2 */});
     ASSERT_EQ(e.votes.size(), 1u);
     EXPECT_TRUE(e.marked.empty());
+}
+
+// A half result after the vote: its word comes from two halves, not from an f32, so it must not carry
+// the f32 transport decoration that the vote lowering admits on f32 casts only.
+TEST(FragmentExecSkipEmitter, HalfResultsDoNotPreventTheVoteLowering) {
+    CompilerChoiceSet request;
+    request.set(CompilerChoice::FloatModeSupport, kFloatModeSupportAll);
+    const CompilerChoiceScope supplied(request);
+    const auto inputs = pixel_depth_input();
+    const auto has_float16 = [](const std::vector<uint32_t>& module) {
+        for (size_t at = 5; at < module.size(); at += module[at] >> 16)
+            if (module[at] == (2u << 16 | 17u) && module[at + 1] == 9) return true;
+        return false;
+    };
+    const std::vector<uint32_t> convert{0x7e0a1501u /* v_cvt_f16_f32 v5, v1 */};
+    const std::vector<uint32_t> add{0x640a0301u /* v_add_f16 v5, v1, v1 */};
+    for (const auto& half : {convert, add})
+        for (auto profile :
+             {FloatTransportProfile::ExplicitNonFinite32, FloatTransportProfile::Implicit}) {
+            auto code = execz_shader({kVCmpGtU32, kVMovOne});
+            std::vector<uint32_t> tail = half;
+            tail.push_back(0x7e021705u);   // v_cvt_f32_f16 v1, v5
+            code.insert(code.end() - 3, tail.begin(), tail.end());
+            const auto module = recompile_fragment(
+                code.data(), code.size(), nullptr, &inputs, UINT32_MAX, nullptr, false,
+                {RecompileDiagnosticStage::Fragment, 0}, FragmentFloatMode{true, 0xc0}, {profile});
+            ASSERT_FALSE(module.empty());
+            ASSERT_TRUE(has_float16(module));
+            ASSERT_EQ(evidence(module).votes.size(), 1u);
+            const auto lowered = lower_fragment_votes(module);
+            EXPECT_EQ(lowered.refusal, FragmentVoteRefusal::None) << half[0];
+            EXPECT_FALSE(lowered.words.empty());
+        }
 }
 
 TEST(FragmentExecSkipEmitter, LaneIdInTheRegionCarriesNoEvidenceAndIsRefused) {

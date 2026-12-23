@@ -137,6 +137,8 @@ enum class Counter : uint8_t {
     MissingReadsLostWrite,
     OwnLaneReadfirstPrograms,   // selected modules with an unproven own-lane v_readfirstlane_b32
     OwnLaneReadfirstSites,   // their static sites of that kind
+    UnrealizedFloatModePrograms,   // selected modules whose launch FLOAT_MODE the host may ignore
+    UnrealizedFloatModeUnknown,   // of those, the ones with no launch FLOAT_MODE
     // Proven guest Wave64 refusals, counted per shader USE, not per distinct shader (#3992).
     Wave64FragmentRecompile,
     Wave64ComputeRecompile,
@@ -152,16 +154,6 @@ enum class Counter : uint8_t {
     Wave64RouteNative,   // a host that offers the required 64-lane subgroup (required size 64)
     Wave64RouteProven,   // proven width-independent (FragmentWavePolicy::ProvenVotes)
     Wave64RouteExchange,   // a compute dispatch admitted through PROSPER_WAVE64_EXCHANGE (#4753)
-    // Actual direct/cached fragment compiler requests, NOT draws, execution or wrong pixels.
-    // Families describe emitted guest ADD/MUL sites only; other arithmetic is not inventoried.
-    FragmentArithmeticRequests,
-    FragmentArithmeticKnownMode,
-    FragmentArithmeticUnknownMode,
-    FragmentArithmeticAddRequests,
-    FragmentArithmeticMulRequests,
-    FragmentArithmeticRefusedRequests,   // qualifying requests whose final module was empty
-    FragmentArithmeticTruncatedRequests,
-    FragmentArithmeticInventoryOverflowRequests,
     // Fresh direct-fold WAIT_REG_MEM predicate evaluations only. Ordered-effect acceptance,
     // queued-without-evaluation waits and deferred rechecks do not enter this denominator.
     WaitRegMemDirectEvaluations,

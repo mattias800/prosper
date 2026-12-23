@@ -11,6 +11,8 @@ and address-naming summaries. The actual public-compiler-to-observer route is ex
 `test_missing_register_read_alarm` checks the same for `missing-register-read`; the compiler's
 side is `tests/gpu/recompiler/test_missing_register_reads.cpp`. `test_readfirst_own_lane_alarm`
 checks `readfirstlane-own-lane`; which sites count is `tests/gpu/recompiler/test_readfirst_route.cpp`.
+`test_unrealized_float_mode_alarm` checks `float-mode-unrealized`, the compiler's side included; which
+modes a device can take is `tests/gpu/recompiler/test_float_mode_support.cpp`.
 
 ## Ruled out
 

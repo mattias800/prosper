@@ -991,6 +991,11 @@ temporal-AA history) with their live pixels (#1291), so a single submit no longe
 into one submit with `--bundle-extract-submit K sub.prgcap`, then `--draw-steps` / `--inspect-only` /
 `--dump-resource`.
 
+A bundle whose picture cannot be traced to one captured submit (`without known producer lineage`, a
+skipped flip, an expired wait) is still written when the frame reached its closing flip. The log, the
+sidecar's `producer_note` and `gpu_replay --bundle` all name the reason. Check that the replay shows the
+same scene before trusting a pixel comparison. A frame that never reached its closing flip is discarded.
+
 **Shift+F9: a burst of consecutive frames, for a picture that flickers** (#5152). F9 and every other
 picture instrument take ONE frame, and one frame of a good / broken / good alternation lands on one
 parity: the build reads as good or broken by chance, and a bisect over that oracle converges on the

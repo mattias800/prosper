@@ -21,6 +21,7 @@
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 #include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/split_t8_proof.hpp"
 #include "diagnostics/env_submit.hpp"
 #include "diagnostics/watch_list.hpp"   // strict 0x-only watch parsing (shared with the RTT watch)
@@ -117,6 +118,7 @@ struct ShaderResourceCompileKey {
     uint32_t scalar_buffer_dword_count = 0;
     bool scalar_buffer_contract_valid = true;
     uint32_t srt_offset = 0;
+    uint32_t user_data_bytes = 0;   // the shell loads the words the draw supplies, and no more
     uint32_t sgpr_base = 0;
     uint32_t fetch_pc = 0;
     uint32_t nested_raw_snapshot_bytes = 0;
@@ -203,6 +205,7 @@ struct ShaderCompileKey {
     GraphicsFloatMode vertex_float_mode{};
     FloatTransportConfig float_transport{};
     bool float32_rte = false;
+    uint32_t float_mode_support = 0;   // which FLOAT_MODE declarations the module may carry
     FragmentFloatFlags fragment_float_flags{};
     FragmentLaunchRsrc1 fragment_launch_rsrc1{};
     // #4703: compressed-export unpack and integer outputs. Normalized, so a draw whose exports
@@ -280,6 +283,7 @@ struct ShaderCompileKey {
                fragment_float_mode == other.fragment_float_mode &&
                vertex_float_mode == other.vertex_float_mode &&
                float_transport == other.float_transport && float32_rte == other.float32_rte &&
+               float_mode_support == other.float_mode_support &&
                fragment_float_flags == other.fragment_float_flags &&
                fragment_launch_rsrc1 == other.fragment_launch_rsrc1 &&
                fragment_export_formats == other.fragment_export_formats &&
@@ -386,6 +390,7 @@ struct ShaderCompileKeyHash {
         hash = hash_mix(hash, key.vertex_float_mode.fp16_overflow.saturate);
         hash = hash_mix(hash, static_cast<uint8_t>(key.float_transport.profile));
         hash = hash_mix(hash, key.float32_rte);
+        hash = hash_mix(hash, key.float_mode_support);
         hash = hash_mix(hash, key.fragment_float_flags.available);
         hash = hash_mix(hash, key.fragment_float_flags.ieee_mode);
         hash = hash_mix(hash, key.fragment_float_flags.dx10_clamp);
@@ -480,6 +485,7 @@ struct ShaderCompileKeyHash {
             hash = hash_mix(hash, resource.flat_base_sgpr);
             hash = hash_mix(hash, resource.bvh_box_grow);
             hash = hash_mix(hash, resource.bvh_sort_enabled);
+            hash = hash_mix(hash, resource.user_data_bytes);
             hash = hash_mix(hash, resource.null_bvh);
             hash = hash_mix(hash, resource.zero_record_raw);
             hash = hash_mix(hash, resource.optional_null_raw_load);
@@ -534,7 +540,6 @@ struct ShaderCompileKeyHash {
 
 struct CachedShader {
     SharedShaderWords spirv;
-    FragmentArithmeticObservation fragment_arithmetic;
     std::shared_ptr<const FragmentCompileCase> fragment_case;
     uint64_t identity = 0;
     mutable std::atomic<uint64_t> last_use{0};
@@ -550,14 +555,12 @@ struct CachedShader {
     // ordering is irrelevant to correctness and the stronger one costs nothing measurable here.
     CachedShader() = default;
     CachedShader(CachedShader&& other) noexcept
-        : spirv(std::move(other.spirv)), fragment_arithmetic(other.fragment_arithmetic),
-          fragment_case(std::move(other.fragment_case)), identity(other.identity),
-          last_use(other.last_use.load()),
-          bytes(other.bytes), writes_trip_witness(other.writes_trip_witness) {}
+        : spirv(std::move(other.spirv)), fragment_case(std::move(other.fragment_case)),
+          identity(other.identity), last_use(other.last_use.load()), bytes(other.bytes),
+          writes_trip_witness(other.writes_trip_witness) {}
     CachedShader& operator=(CachedShader&& other) noexcept {
         if (this != &other) {
             spirv = std::move(other.spirv);
-            fragment_arithmetic = other.fragment_arithmetic;
             fragment_case = std::move(other.fragment_case);
             identity = other.identity;
             last_use.store(other.last_use.load());
@@ -567,14 +570,12 @@ struct CachedShader {
         return *this;
     }
     CachedShader(const CachedShader& other)
-        : spirv(other.spirv), fragment_arithmetic(other.fragment_arithmetic),
-          fragment_case(other.fragment_case), identity(other.identity),
-          last_use(other.last_use.load(std::memory_order_relaxed)),
-          bytes(other.bytes), writes_trip_witness(other.writes_trip_witness) {}
+        : spirv(other.spirv), fragment_case(other.fragment_case), identity(other.identity),
+          last_use(other.last_use.load(std::memory_order_relaxed)), bytes(other.bytes),
+          writes_trip_witness(other.writes_trip_witness) {}
     CachedShader& operator=(const CachedShader& other) {
         if (this != &other) {
             spirv = other.spirv;
-            fragment_arithmetic = other.fragment_arithmetic;
             fragment_case = other.fragment_case;
             identity = other.identity;
             last_use.store(other.last_use.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -624,6 +625,8 @@ struct DecodedShader {
     FoldControlPlan shader_constant_control_plan;
     // Code-only split-T# proof results for this byte version (split_t8_proof.hpp).
     std::shared_ptr<SplitT8ProofCache> split_t8_cache = make_split_t8_proof_cache();
+    // Which user SGPRs a graphics stage of this program reads as values, solved at its first draw.
+    std::shared_ptr<GraphicsValueWordsMemo> value_words = make_graphics_value_words_memo();
     // Where the decoded stream ends and whether the code past it is proven closed; both control
     // plans and any invocation-local plan are built against it (fold_control_plan.hpp).
     FoldStreamTail fold_tail;

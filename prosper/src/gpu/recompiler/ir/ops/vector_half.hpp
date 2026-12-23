@@ -30,5 +30,4 @@ Known eval_half_op(const HalfOpDef& def, Known s0, Known s1, bool clamp = false,
                    FloatOutputModifier modifier = {});
 uint32_t emit_half_op(SpirvCompute& b, const HalfOpDef& def, uint32_t s0, uint32_t s1,
                       bool clamp = false, FloatOutputModifier modifier = {});
-uint32_t emit_half_rtz(SpirvCompute& b, uint32_t s0, uint32_t s1);
 } // namespace prosper::gpu::ir

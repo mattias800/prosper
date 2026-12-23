@@ -70,6 +70,18 @@ sets whichever key matches (leaving the other `0xFFFFFFFF`):
 So the recompiler resolves a memory op's descriptor by: (1) an `s_load` provenance tag → `by_srt_offset`,
 else (2) the SRSRC/SBASE SGPR index → `by_sgpr_base`.
 
+A user-data SGPR can also be a plain NUMBER: a pixel shader may export s0..s3 as its colour. Compute
+and the NGG subgroup shell get those words from push constants. A vertex or fragment table carries
+them in one more constant buffer, only when the program reads such a word as a value
+(`src/gpu/resources/graphics_user_data.hpp`, #5608). It has a reserved `srt_offset`, host bytes and
+no guest address.
+
+The words are the draw's registers at the time of the draw. An indirect draw whose arguments name
+user SGPRs for the base vertex and the start instance (`BASE_VTX_LOC` and `START_INST_LOC` of
+`DRAW_INDIRECT` / `DRAW_INDEX_INDIRECT`) is not covered: hardware writes those two words from the
+argument buffer, and `pm4_decode.cpp` drops the two fields. A vertex shader that adds such a word
+gets the register's old value.
+
 `DataFormat` is decoded from the descriptor's `DFMT`/`NFMT` (e.g. `DFMT=32_32_32_32,NFMT=FLOAT` →
 `Float32`, `num_components=4`; `DFMT=8_8_8_8,NFMT=UNORM` → `Unorm8`, `num_components=4`). That decode
 lives front-half (it owns the descriptor bit layout); the recompiler only consumes `DataFormat`.

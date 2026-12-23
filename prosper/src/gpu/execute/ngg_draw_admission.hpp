@@ -55,6 +55,18 @@ inline constexpr uint32_t kPsInputFrontFace = 1u << 12;
 inline uint32_t ngg_rsrc2_gs_user_sgprs(uint32_t rsrc2) {
     return ((rsrc2 >> 1) & 0x1fu) | (((rsrc2 >> 27) & 1u) << 5);
 }
+// How many user SGPRs (s8..) the SPI loads for a merged ES/GS program from SPI_SHADER_USER_DATA_GS_*.
+// USER_SGPR is the hardware's count. AGC leaves it zero on some programs that do read s8 and up
+// (Kena's LUT producer reads exactly its 8-dword range), and then the user-data range the program
+// declares from 0 is the count. A count below a longer range is ordinary: the rest is reached
+// through the user-data address in s0:s1, as Kena's 4324d9f3 does (USER_SGPR 12, range 0..24).
+// CONFIDENCE: HIGH on the field's meaning, MED on reading zero as "the range" (#3135).
+// Not for a pixel stage: there a zero is the count. Its programs start with s_mov_b32 m0, s0, so
+// s0 has the PRIM_MASK that follows zero user SGPRs (#5608).
+inline uint32_t gs_loaded_user_sgprs(uint32_t rsrc2, uint32_t user_data_range_end) {
+    const uint32_t count = ngg_rsrc2_gs_user_sgprs(rsrc2);
+    return count ? count : user_data_range_end;
+}
 
 // The subgroup shell's push-constant budget in words (128 bytes): the user SGPRs, then s0:s1 when
 // the program reads the user-data address.

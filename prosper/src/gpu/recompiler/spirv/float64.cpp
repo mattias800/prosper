@@ -7,9 +7,7 @@
 namespace prosper::gpu {
 
 namespace {
-// SPIR-V 1.6 unified: Capability Float64 (10) and DenormPreserve (4464, SPV_KHR_float_controls);
-// ExecutionMode DenormPreserve (4459), whose literal operand is the bit width.
-constexpr uint32_t kCapFloat64 = 10, kCapDenormPreserve = 4464, kModeDenormPreserve = 4459;
+constexpr uint32_t kCapFloat64 = 10;   // SPIR-V 1.6 Capability Float64
 } // namespace
 
 void SpirvCompute::declare_float_controls_extension() {
@@ -29,7 +27,7 @@ uint32_t SpirvCompute::t_f64() {
     // The lowering refuses (or flushes itself) for the other modes, so every subnormal an F64
     // relation sees here is one the guest meant to keep; DenormPreserve 64 stops the host from
     // flushing it. CONFIDENCE: HIGH (Vulkan float controls; RDNA2 ISA Table 24).
-    put(caps, Op_Capability, {kCapDenormPreserve});
+    put(caps, Op_Capability, {float_mode_capability(kModeDenormPreserve)});
     declare_float_controls_extension();
     put(exec, Op_ExecutionMode, {f_main, kModeDenormPreserve, 64});
     // Comparisons need nonfinite semantics; their U64 -> F64 Bitcasts additionally need

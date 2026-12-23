@@ -1171,12 +1171,13 @@ int main(int argc, char** argv) {
     // is the half that reddens if it starts declining for some other reason instead.
     CHECK(!uniform_scc_barrier.empty(),
           "a guest barrier inside a PROVED workgroup-uniform scalar arm compiles");
-    // The one line that may name it is the alarm for s0, which has no launch value here.
+    // Two alarms may name it: s0 has no launch value here, and no device publishes float controls.
     constexpr const char* kUniformProgram = "program=0x2468ace000005577";
-    const std::string alarm =
-        std::string("[perf-alarm] rule=missing-register-read ") + kUniformProgram;
-    CHECK(count_occurrences(final_reject_log, kUniformProgram) ==
-              count_occurrences(final_reject_log, alarm),
+    size_t alarms = 0;
+    for (const char* rule : {"missing-register-read ", "float-mode-unrealized "})
+        alarms += count_occurrences(final_reject_log,
+                                    std::string("[perf-alarm] rule=") + rule + kUniformProgram);
+    CHECK(count_occurrences(final_reject_log, kUniformProgram) == alarms,
           "the proved-uniform scalar barrier emits no compute-cfg-reject of any reason");
     // With TIDIG_COMP_CNT = 0 hardware does not load v1 and nothing writes it, so #5174 admits
     // the compare as an arbitrary value; this control was a refusal before that decision made it

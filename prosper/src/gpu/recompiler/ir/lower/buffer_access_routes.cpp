@@ -333,7 +333,7 @@ bool BufferAccessRoutes::lower() {
             const uint32_t in_bounds = b.ucmp(Op_IEqual, val(in.src[0]), b.uconst(0));
             const uint32_t typed_value =
                 one_record_tail_semantic == StorageBufferTailSemantic::Float16
-                    ? b.unpack_half(packed_value, 0)
+                    ? b.unpack_format_half(packed_value, 0)
                     : b.bfe_u(packed_value, b.uconst(0), b.uconst(16));
             value = b.sel(in_bounds, typed_value, b.uconst(0));
         } else if (raw_subword) {

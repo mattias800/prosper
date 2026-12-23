@@ -16,8 +16,11 @@ namespace {
 WordFact scalar_entry(const RegState& rs, int reg, const std::set<int>& direct_descriptors) {
     const bool bound = direct_descriptors.contains(reg) && !rs.sreg_written.contains(reg);
     const bool held = rs.sreg.contains(reg) || rs.sreg_input.contains(reg);
-    return uniform_fact(bound || (held && !sreg_word_may_be_fabricated(rs, reg)) ? Validity::Defined
-                                                                                 : Validity::Hard);
+    WordFact fact =
+        uniform_fact(bound || (held && !sreg_word_may_be_fabricated(rs, reg)) ? Validity::Defined
+                                                                              : Validity::Hard);
+    fact.loaded = rs.sreg_memory_pattern.contains(reg);
+    return fact;
 }
 
 // A lane mask lives in a Bool variable beside the scalar ones, and either half of it may be held as a

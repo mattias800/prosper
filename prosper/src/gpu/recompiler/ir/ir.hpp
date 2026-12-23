@@ -168,6 +168,8 @@ enum class Opcode : uint8_t {
     // MIMG D16 only: inexact half conversions evaluate to unknown (#5420).
     ImagePackHalfLo,
     ImagePackHalf2,
+    // UnpackHalf for a buffer or image FORMAT, which FLOAT_MODE does not govern.
+    FormatUnpackHalf,
     // Cross-lane values (HOW_TO_ADD_A_FAMILY.md, "Cross-lane operations"). Their result depends on
     // other invocations of the host subgroup, so `evaluate` (one invocation; the constant folder)
     // never knows one. eval_lanes.hpp evaluates a Block over an explicit vector of invocations.

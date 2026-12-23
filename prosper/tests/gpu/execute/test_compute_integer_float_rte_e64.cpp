@@ -37,7 +37,8 @@ bool publish_on_created_device(VkPhysicalDevice physical) {
     ci.ppEnabledExtensionNames = &extension;
     VkDevice device = VK_NULL_HANDLE;
     if (vkCreateDevice(physical, &ci, nullptr, &device) != VK_SUCCESS) return false;
-    publish_device_float_controls("integer-float-rte-test", physical, VK_API_VERSION_1_1, true);
+    publish_device_float_controls("integer-float-rte-test", physical, VK_API_VERSION_1_1, true,
+                                  false);
     const bool admitted = float32_rte_admitted();
     vkDestroyDevice(device, nullptr);
     return admitted;

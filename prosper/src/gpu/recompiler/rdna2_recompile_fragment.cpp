@@ -1,11 +1,12 @@
+#include "gpu/recompiler/graphics_user_data_entry.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "gpu/recompiler/spirv/fragment_reconvergence.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 // rdna2_to_spirv.cpp — see rdna2_to_spirv.hpp. Internal SpirvCompute builder + the VALU translator.
 #include <atomic>
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/diagnostics/diagnostic_selectors.hpp"
-#include "gpu/diagnostics/fragment_arithmetic.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
@@ -375,13 +376,14 @@ bool rdna2_fragment_compiles_wave64(const uint32_t* code, size_t program_dwords)
                                         shader_program_hash(code, program_dwords)) == 64;
 }
 
-std::vector<uint32_t> recompile_fragment_impl(
-    const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
-    const PixelSystemInputMapping* system_inputs, uint32_t pcrel_dispatch_target,
-    const FragmentInterpolationLayout* interpolation, uint32_t wave_size,
-    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
-    FragmentArithmeticObservation* arithmetic_observation, FloatTransportConfig float_transport,
-    FragmentFloatFlags float_flags, FragmentExportFormats export_formats) {
+std::vector<uint32_t>
+recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
+                        const PixelSystemInputMapping* system_inputs,
+                        uint32_t pcrel_dispatch_target,
+                        const FragmentInterpolationLayout* interpolation, uint32_t wave_size,
+                        const RecompileDiagnosticContext& diagnostic, FragmentFloatMode float_mode,
+                        FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
+                        FragmentExportFormats export_formats) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
         !float_transport.canonical() || !float_flags.canonical() || !export_formats.canonical() ||
         (system_inputs && !system_inputs->parameter_launch.canonical()))
@@ -494,10 +496,6 @@ std::vector<uint32_t> recompile_fragment_impl(
     b.fragment_float_flags = float_flags;
     b.float_transport = float_transport;
     b.fragment_program_hash = shader_program_hash(code, program_dwords);
-    b.fragment_arithmetic_observation = arithmetic_observation;
-    arithmetic_observation->producing_program = diagnostic.program_address;
-    arithmetic_observation->source_fingerprint = b.fragment_program_hash;
-    arithmetic_observation->float_mode = float_mode;
     b.wave_size = effective_wave_size;
     for (uint32_t mrt = 0; mrt < kFragmentColorOutputs; ++mrt)
         b.color_output_class[mrt] = export_formats.output_class(mrt);
@@ -556,6 +554,8 @@ std::vector<uint32_t> recompile_fragment_impl(
     // only in the CFG dispatcher: a shader emitted straight-line otherwise carries an empty set and
     // its SRT pointer load reaches the constant-buffer path and rejects the whole shader (#3616).
     seed_smem_pointer_provenance(rs, ins);
+    load_graphics_user_data(b, rs, ins, rt);
+    rt = guest_resources(rt);
     if (!retain_original_owned_nested_wide_proof(rs, original_owned_nested_wide)) {
         log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
                                  "specialization lacks original nested wide source authority");
@@ -728,6 +728,9 @@ std::vector<uint32_t> recompile_fragment_impl(
                                      "emitted no fragment color");
         return {};
     }
+    const auto prim_mask =
+        system_inputs ? pixel_parameter_sgpr(system_inputs->parameter_launch) : std::nullopt;
+    if (prim_mask && refuse_launch_system_read(b, ins, *prim_mask, 1)) return {};
     auto module = b.finish();
     retain_missing_register_reads(b, ins, module);
     return module;
@@ -738,19 +741,13 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    const PixelSystemInputMapping* system_inputs, uint32_t pcrel_dispatch_target,
                    const FragmentInterpolationLayout* interpolation, bool wave32,
                    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
-                   FragmentArithmeticObservation* arithmetic_observation,
                    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                    FragmentExportFormats export_formats) {
-    FragmentArithmeticObservation observation;
-    auto result = recompile_with_arbitrary_placeholders(diagnostic, [&] {
-        observation = {};
+    return recompile_with_arbitrary_placeholders(diagnostic, [&] {
         return recompile_fragment_impl(code, dwords, rt, system_inputs, pcrel_dispatch_target,
                                        interpolation, wave32 ? 32u : 64u, diagnostic, float_mode,
-                                       &observation, float_transport, float_flags, export_formats);
+                                       float_transport, float_flags, export_formats);
     });
-    if (arithmetic_observation) *arithmetic_observation = observation;
-    else observe_fragment_arithmetic(observation, diagnostic.program_address, !result.empty());
-    return result;
 }
 
 std::vector<uint32_t> recompile_fragment_wave32_for_test(
