@@ -34,8 +34,8 @@ protected:
         volume.gpu_valid = true;
         settle_volume_guest_footprint(kVolume, volume, true, kVolumeBytes, true);
     }
-    bool blocks(uint64_t address, uint64_t bytes) {
-        return unpublished_volume_blocks_read(kVolume, cache_.at(kVolume), address, bytes);
+    bool blocks(uint64_t address, uint64_t bytes, const RendererImageReader& reader = {}) {
+        return unpublished_volume_blocks_read(kVolume, cache_.at(kVolume), address, bytes, reader);
     }
     RttCache cache_;
 };
@@ -69,10 +69,17 @@ TEST_F(VolumeMemoryReuse, AColourTargetTakesItsFootprint) {
     EXPECT_TRUE(blocks(kReused + kReusedBytes, 0x1000));
 }
 
-TEST_F(VolumeMemoryReuse, AColourTargetOfUnknownSizeAnswersForItsOwnAddress) {
+TEST_F(VolumeMemoryReuse, AColourTargetOfUnknownSizeAnswersForAViewItsImageServes) {
     note_2d_target_over_volumes(cache_, kReused, 0);
-    EXPECT_FALSE(blocks(kReused, kReusedBytes));
-    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000));
+    EXPECT_FALSE(blocks(kReused, kReusedBytes, {.color_image_serves = true}));
+    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000, {.color_image_serves = true}));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "a reader of the bytes themselves";
+}
+
+TEST_F(VolumeMemoryReuse, ATextureLargerThanTheTargetStillNeedsTheVolumesBytes) {
+    note_2d_target_over_volumes(cache_, kReused, 0x10000);
+    EXPECT_FALSE(blocks(kReused, 0x10000));
+    EXPECT_TRUE(blocks(kReused, 0x100000));
 }
 
 TEST_F(VolumeMemoryReuse, OnlyANewerDepthTargetAnswers) {
@@ -81,11 +88,14 @@ TEST_F(VolumeMemoryReuse, OnlyANewerDepthTargetAnswers) {
     auto& depth = prosper::test::persistent_ds_cache()[key];
     depth.depth_valid = true;
     depth.last_depth_write = ++prosper::test::persistent_ds_write_generation();
-    EXPECT_FALSE(blocks(kReused, kReusedBytes));
-    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000));
+    const RendererImageReader same{.w = 1920, .h = 1080}, larger{.w = 3840, .h = 2160};
+    EXPECT_FALSE(blocks(kReused, kReusedBytes, same));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes, larger));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "a reader of the bytes themselves";
+    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000, same));
     claim();
-    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "the volume was written after this depth";
+    EXPECT_TRUE(blocks(kReused, kReusedBytes, same)) << "the volume was written after this depth";
     depth.last_depth_write = ++prosper::test::persistent_ds_write_generation();
     depth.depth_valid = false;
-    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "the renderer no longer holds the depth";
+    EXPECT_TRUE(blocks(kReused, kReusedBytes, same)) << "the renderer no longer holds the depth";
 }

@@ -523,28 +523,37 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   fr.max_aniso_ratio = r.max_aniso_ratio;
                   for (int k = 0; k < 4; ++k) fr.swizzle[k] = r.swizzle[k];
               } else {
-              if (g_ever_volume_target && sampled_source_addr) {
-                  const uint64_t sampled_bytes = std::max<uint64_t>(
-                      1u, prosper::gpu::gpu_capture_resource_footprint(r));
-                  uint64_t owner = 0;
-                  const bool unpublished_interior_alias = any_volume_target(g_rtt,
-                      [&](uint64_t volume_base, const RttSurf& surface) {
-                          owner = volume_base;
-                          return volume_base != sampled_source_addr &&
-                              unpublished_volume_blocks_read(volume_base, surface,
-                                                             sampled_source_addr, sampled_bytes);
-                      });
-                  if (unpublished_interior_alias) {
-                      report_volume_sample_drop("interior-alias", sampled_source_addr, sampled_bytes, owner);
-                      return {ImageDisposition::Reject, DropReason::VolumeInteriorAlias};
-                  }
-              }
               auto live_rtt = rtt_on ? g_rtt.find(sampled_source_addr) : g_rtt.end();
               static const uint32_t render_scale = [] {
                   const char* e = PROSPER_ENV_VALUE("PROSPER_RENDER_SCALE");
                   const long v = e ? std::strtol(e, nullptr, 10) : 1;
                   return v > 0 ? static_cast<uint32_t>(v) : 1u;
               }();
+              if (g_ever_volume_target && sampled_source_addr) {
+                  const uint64_t sampled_bytes = std::max<uint64_t>(
+                      1u, prosper::gpu::gpu_capture_resource_footprint(r));
+                  RendererImageReader reader{.w = tw, .h = th};
+                  if (live_rtt != g_rtt.end()) {
+                      const RttSurf& target = live_rtt->second;
+                      reader.color_image_serves = prosper::frontend::live_rtt_serves_sampled_view(
+                          tw, th, target.w, target.h, render_scale, normalized_sampling,
+                          target.format, target.guest_format, target.volume_depth,
+                          prosper::gpu::data_format_bytes(r.format) * r.num_components);
+                  }
+                  uint64_t owner = 0;
+                  const bool unpublished_interior_alias = any_volume_target(g_rtt,
+                      [&](uint64_t volume_base, const RttSurf& surface) {
+                          owner = volume_base;
+                          return volume_base != sampled_source_addr &&
+                              unpublished_volume_blocks_read(volume_base, surface,
+                                                             sampled_source_addr, sampled_bytes,
+                                                             reader);
+                      });
+                  if (unpublished_interior_alias) {
+                      report_volume_sample_drop("interior-alias", sampled_source_addr, sampled_bytes, owner);
+                      return {ImageDisposition::Reject, DropReason::VolumeInteriorAlias};
+                  }
+              }
               const bool sampled_retained_volume =
                   live_rtt != g_rtt.end() && live_rtt->second.volume_guest_bytes != 0u;
               if (live_rtt != g_rtt.end() &&

@@ -41,8 +41,8 @@ public:
                });
     }
 
-    // A renderer target written later at exactly this address. Its tiled size may be unknown, but the
-    // renderer serves a reader of that address from the target's own image.
+    // A renderer target written later at exactly this address. Its tiled size may be unknown; a
+    // reader whose view the target's own image serves needs no size.
     void add_target(uint64_t base) {
         if (base && !holds_target(base)) targets_.push_back(base);
     }
