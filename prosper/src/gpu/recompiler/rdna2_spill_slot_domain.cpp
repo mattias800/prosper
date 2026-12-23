@@ -117,13 +117,16 @@ void meet_spill_slot_domains(SpillSlotDomains& into, const SpillSlotDomains& inc
 bool spill_source_is_scalar_data(const Rdna2Inst& in, const std::set<int>& masks,
                                  const std::set<int>& ambiguous, const std::set<int>& scalar_words,
                                  const std::set<int>& readlane_words, bool physical_saved_words) {
-    if (in.src[0].kind != OperandKind::SGPR) return false;
     const int source = in.src[0].value;
+    // VCC is a register pair like any other here: loaded with constants, its words are spilled as
+    // data. emit_alu stores a Bool only for one that holds no scalar value.
+    const bool vcc = in.src[0].kind == OperandKind::Special && (source == 106 || source == 107);
+    if (in.src[0].kind != OperandKind::SGPR && !vcc) return false;
     const auto in_pair = [&](const std::set<int>& pairs) {
         return pairs.contains(source) || (source > 0 && pairs.contains(source - 1));
     };
     return scalar_words.contains(source) &&
-           (physical_saved_words || (!in_pair(masks) && !in_pair(ambiguous))) &&
+           ((physical_saved_words && !vcc) || (!in_pair(masks) && !in_pair(ambiguous))) &&
            !readlane_words.contains(source);
 }
 

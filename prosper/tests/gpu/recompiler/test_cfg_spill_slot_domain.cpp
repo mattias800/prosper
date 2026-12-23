@@ -24,6 +24,7 @@
 // (block 0) and the reload (the join block). The kernels were assembled with
 // llvm-mc -mcpu=gfx1030 -mattr=+wavefrontsize64.
 #include "fixtures/dispatcher_route.hpp"
+#include "gpu/recompiler/rdna2_spill_slot_domain.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <gtest/gtest.h>
@@ -33,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -152,6 +154,47 @@ const uint32_t kWave32MaskReloadDataRead[] = {
 const uint32_t kWave32VccReloadCndmask[] = {
     0x7E080281u, 0x7D880094u, 0xD7610014u, 0x0001066Au, 0x7D880088u, 0xD760006Au,
     0x00010714u, 0x02060880u, 0xE0702000u, 0x80020300u, 0xBF810000u,
+};
+// Constants in VCC, which held a mask just before, spilled word by word across the edge. Every other
+// VCC spill is a mask, so these slots got only a Bool and the constants were lost.
+// x = lane; vcc = exec; vcc_lo = 7; vcc_hi = 9; v20[28] = vcc_lo; v20[29] = vcc_hi;
+// if (s4 == 0) v2 = 1; join: s14 = v20[28]; s15 = v20[29]; s2 = v0[0]; v3 = float(s15 + s14 + x)
+const uint32_t kDataSpillOfVcc[] = {
+    0x7E000F00u, 0xBEEA047Eu, 0xBEEA0387u, 0xBEEB0389u, 0xD7610014u, 0x0001386Au, 0xD7610014u,
+    0x00013A6Bu, 0xBF068004u, 0xBF840001u, 0x7E040281u, 0xD760000Eu, 0x00013914u, 0xD760000Fu,
+    0x00013B14u, 0xD7600002u, 0x00010100u, 0x4A06000Eu, 0x4A06060Fu, 0x7E060D03u, 0xBF810000u,
+};
+// The native Wave64 form, after a compare into VCC. A structured if would stay in one dispatcher
+// group, where the stored value is still at hand, so kTail's irreducible loop lies between the spill
+// and the reload. out[x] = 9 + 7 + x
+const uint32_t kNativeDataSpillOfVcc[] = {
+    0x7E060280u,
+    0x7D8800A8u,
+    0xBEEA0387u,
+    0xBEEB0389u,
+    0xD7610014u,
+    0x0001386Au,
+    0xD7610014u,
+    0x00013A6Bu,
+    0x7E020280u,
+    // kTail without its s_endpgm
+    0x7E040280u,
+    0x7C020300u,
+    0xBF860001u,
+    0x7E040281u,
+    0x7D840100u,
+    0xBF870001u,
+    0xBF82FFFDu,
+    0x7E040D02u,
+    // the reload
+    0xD760000Eu,
+    0x00013914u,
+    0xD760000Fu,
+    0x00013B14u,
+    0x4A06000Eu,
+    0x4A06060Fu,
+    0xE0702000u,
+    0x80020300u,
 };
 const uint32_t kTail[] = {
     0x7e040280u, 0x7c020300u, 0xbf860001u, 0x7e040281u, 0x7d840100u,
@@ -273,6 +316,53 @@ TEST(CfgSpillSlotDomain, DataSpilledBeforeTheSameSgprBecomesAMaskSurvivesTheBloc
     for (uint32_t lane = 0; lane < kLanes; ++lane)
         EXPECT_FLOAT_EQ(got[lane], static_cast<float>(lane + 7u))
             << "lane " << lane << ": the reloaded spill must be the stored 7";
+}
+
+TEST(CfgSpillSlotDomain, ConstantsSpilledFromVccSurviveTheBlockEdge) {
+    const std::vector<uint32_t> spv = compile(kDataSpillOfVcc);
+    ASSERT_FALSE(spv.empty()) << "VCC holds two constants at the spill, not a mask";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
+    std::vector<float> input(kLanes);
+    for (uint32_t lane = 0; lane < kLanes; ++lane) input[lane] = static_cast<float>(lane);
+    const std::vector<float> got = prosper::test::run_compute(spv, input, kLanes, kLanes);
+    if (got.empty()) GTEST_SKIP() << "no Vulkan compute device";
+    for (uint32_t lane = 0; lane < kLanes; ++lane)
+        EXPECT_FLOAT_EQ(got[lane], static_cast<float>(lane + 16u)) << "lane " << lane;
+}
+
+TEST(CfgSpillSlotDomain, ConstantsSpilledFromVccSurviveOnANativeSubgroup) {
+    const std::vector<uint32_t> spv = compile_native(kNativeDataSpillOfVcc);
+    ASSERT_FALSE(spv.empty()) << last_terminal_reject_reason(0x50611000u);
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
+    const std::vector<uint32_t> out = run_native(spv, kLanes);
+    if (out.empty()) GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
+    for (uint32_t lane = 0; lane < kLanes; ++lane)
+        EXPECT_EQ(out[lane], lane + 16u) << "lane " << lane;
+}
+
+// Storage follows this answer: a VCC word that may be a mask must keep its Bool.
+TEST(CfgSpillSlotDomain, AVccWordIsDataOnlyWhereItCannotBeAMask) {
+    Rdna2Inst spill{};
+    for (const int word : {106, 107}) {
+        SCOPED_TRACE(word);
+        spill.src[0].kind = OperandKind::Special;
+        spill.src[0].value = word;
+        for (const bool physical_words : {false, true}) {
+            SCOPED_TRACE(physical_words);
+            const auto data = [&](const std::set<int>& masks, const std::set<int>& ambiguous,
+                                  const std::set<int>& words, const std::set<int>& reloaded) {
+                return spill_source_is_scalar_data(spill, masks, ambiguous, words, reloaded,
+                                                   physical_words);
+            };
+            EXPECT_TRUE(data({}, {}, {106, 107}, {}));
+            EXPECT_FALSE(data({}, {}, {}, {})) << "no value on every path";
+            EXPECT_FALSE(data({106}, {}, {106, 107}, {})) << "a mask too";
+            EXPECT_FALSE(data({}, {106}, {106, 107}, {})) << "a mask on some path";
+            EXPECT_FALSE(data({}, {}, {106, 107}, {word})) << "an untyped reload";
+        }
+    }
+    spill.src[0].value = 126;
+    EXPECT_FALSE(spill_source_is_scalar_data(spill, {}, {}, {126}, {})) << "EXEC is a mask";
 }
 
 TEST(CfgSpillSlotDomain, AMaskSpillKeepsTheMaskDomain) {
