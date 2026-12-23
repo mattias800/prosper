@@ -82,6 +82,45 @@ TEST(RefusedShaderDump, WritesCodeAndIndexOnce) {
     EXPECT_EQ(text.find("draw-order=8"), std::string::npos) << "one index line per program";
 }
 
+// The merged-NGG route compiles the refused vertex program with its GS linked behind it, and a
+// refusal it recovers loses no draw. An unrelated program at the same address is still lost.
+TEST(RefusedShaderDump, AnotherRoutesSuccessIsReportedOnceInEitherOrder) {
+    std::vector<uint32_t> code(20, 0xBF800000u);   // s_nop
+    code[0] = 0xBE800380u;
+    code.back() = 0xBF810000u;
+    std::vector<uint32_t> linked = code;
+    linked.resize(40, 0xBF800000u);
+    std::vector<uint32_t> other = code;
+    other[1] = 0xBE810380u;
+    for (const bool refusal_first : {true, false}) {
+        SCOPED_TRACE(refusal_first);
+        fresh_root(refusal_first ? "refused-shader-recovered" : "refused-shader-recovered-late");
+        const auto refuse = [&](const std::vector<uint32_t>& words) {
+            EXPECT_TRUE(note_refused_shader("vs", 0x3000, words.data(), words.size(), ""));
+        };
+        const auto recover = [&] {
+            note_refused_shader_recovered("vs", 0x3000, linked.data(), linked.size(),
+                                          "other-route");
+        };
+        testing::internal::CaptureStderr();
+        if (refusal_first) refuse(code);
+        recover();
+        if (!refusal_first) refuse(code);
+        recover();
+        refuse(other);
+        const std::string log = testing::internal::GetCapturedStderr();
+        const std::string line = "[refused-shader] vs 0x3000 recovered: the other-route route";
+        const size_t at = log.find(line);
+        ASSERT_NE(at, std::string::npos) << log;
+        EXPECT_EQ(log.find(line, at + 1), std::string::npos) << log;
+        std::ifstream index(fs::path(refused_shader_dump_directory()) / "index.txt");
+        const std::string text((std::istreambuf_iterator<char>(index)), {});
+        EXPECT_NE(text.find("vs addr=0x3000 recovered-by=other-route file=vs_3000_"),
+                  std::string::npos)
+            << text;
+    }
+}
+
 TEST(RefusedShaderDump, DistinctProgramsAreKept) {
     fresh_root("refused-shader-distinct");
     const std::vector<uint32_t> a = {0xBE800380u, 0xBF810000u};

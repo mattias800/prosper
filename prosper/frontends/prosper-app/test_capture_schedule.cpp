@@ -56,6 +56,23 @@ int main() {
     CHECK(!capture_pad_flip_due(0, std::numeric_limits<int64_t>::max(), false),
           "disabled pad capture never arms at a large ordinal");
 
+    {
+        constexpr uint64_t kMs = 1'000'000u, kStart = 5'000u * kMs;
+        prosper::frontend::IntervalScreenshots off(0);
+        CHECK(!off.enabled() && !off.take_if_due(kStart, kStart + 60'000u * kMs),
+              "no period takes no screenshot");
+        prosper::frontend::IntervalScreenshots shots(1'000);
+        CHECK(!shots.take_if_due(kStart, kStart + 999u * kMs), "nothing before the first period");
+        CHECK(shots.take_if_due(kStart, kStart + 1'004u * kMs) == 1'004u,
+              "due after a period, naming the elapsed time");
+        CHECK(!shots.take_if_due(kStart, kStart + 1'999u * kMs), "one screenshot per period");
+        CHECK(shots.take_if_due(kStart, kStart + 7'500u * kMs) == 7'500u,
+              "a stall yields one screenshot");
+        CHECK(!shots.take_if_due(kStart, kStart + 7'999u * kMs), "and no burst to catch up");
+        CHECK(shots.take_if_due(kStart, kStart + 8'000u * kMs) == 8'000u, "the grid is kept");
+        CHECK(!shots.take_if_due(kStart, kStart - 1u), "a clock before the start is not due");
+    }
+
     if (fails) { std::printf("== FAIL: %d ==\n", fails); return 1; }
     std::printf("== PASS ==\n");
     return 0;

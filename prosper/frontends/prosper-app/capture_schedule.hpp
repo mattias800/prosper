@@ -44,4 +44,25 @@ constexpr bool capture_pad_flip_due(int64_t requested, int64_t observed, bool ar
     return requested > 0 && observed >= 0 && !armed && observed >= requested;
 }
 
+// PROSPER_CAPTURE_SCREENSHOT_EVERY_MS: one screenshot per period, by wall clock. Neither a pad flip nor
+// a host frame says when a slow title reaches anything; time does. A period that passed without a
+// present is skipped, not caught up on.
+class IntervalScreenshots {
+public:
+    explicit IntervalScreenshots(uint64_t period_ms) : period_ms_(period_ms) {}
+    bool enabled() const { return period_ms_ != 0; }
+    // The elapsed time in milliseconds when a screenshot is due, otherwise 0.
+    uint64_t take_if_due(uint64_t start_ns, uint64_t now_ns) {
+        if (!enabled() || now_ns < start_ns) return 0;
+        const uint64_t elapsed_ms = (now_ns - start_ns) / 1'000'000u;
+        const uint64_t periods = elapsed_ms / period_ms_;
+        if (periods <= taken_) return 0;
+        taken_ = periods;
+        return elapsed_ms;
+    }
+
+private:
+    uint64_t period_ms_ = 0, taken_ = 0;
+};
+
 } // namespace prosper::frontend

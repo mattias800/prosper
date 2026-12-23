@@ -88,6 +88,13 @@ bool note_refused_shader(const char* stage, uint64_t address, const uint32_t* co
                          RefusedShaderBudget budget = RefusedShaderBudget::Refusal,
                          const RefusedShaderInputSet* inputs = nullptr);
 
+// Another route compiled a program whose first attempt was noted as refused, so that refusal loses no
+// draw. Prints one line and appends one to index.txt, whichever of the two came first. `code` may be
+// longer than the refused program (a linked ES and GS): address and first words identify it. Call it
+// on a compile, not per draw.
+void note_refused_shader_recovered(const char* stage, uint64_t address, const uint32_t* code,
+                                   size_t dwords, const char* route);
+
 // Stops default diagnostic work, not shader execution/rejection or explicit unbounded dumping.
 bool refused_shader_dump_full();
 // The same for the backend-declined budget, which fills independently of the refusal budget.

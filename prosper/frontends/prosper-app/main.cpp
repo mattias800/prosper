@@ -16,6 +16,7 @@
 // two-device path, where frames cross as shared immutable CPU pixels.
 #include "guest_end_status.hpp"         // exit status + fault banner for a dead guest (#4140)
 #include "loadexec.hpp"
+#include "diagnostics/env_cache.hpp"
 #include "diagnostics/exit_reports.hpp"         // flush_exit_reports before std::_Exit (#3353)
 #include "gpu/present/videoout_present.hpp"   // present_acquire_rendered_frame / present_write_frame
 #include "gpu/execute/gpu_execute.hpp"         // shared_vulkan_context / gpu-present activation (#1270)
@@ -3061,6 +3062,17 @@ int main(int argc, char** argv) {
                 scheduledScreenshotPath.c_str());
     }
 
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): startup read before guest environment writes.
+    const char* screenshotEveryEnv = PROSPER_ENV_VALUE("PROSPER_CAPTURE_SCREENSHOT_EVERY_MS");
+    prosper::frontend::IntervalScreenshots intervalScreenshots(
+        prosper::frontend::parse_capture_frame(screenshotEveryEnv));
+    if (intervalScreenshots.enabled())
+        fprintf(stderr, "[grab] a screenshot every %s ms; target directory %s\n",
+                screenshotEveryEnv, grabDir.c_str());
+    else if (screenshotEveryEnv && *screenshotEveryEnv)
+        fprintf(stderr, "[grab] ignoring malformed PROSPER_CAPTURE_SCREENSHOT_EVERY_MS=\"%s\"\n",
+                screenshotEveryEnv);
+
     // --- Headless capture triggers (#2233) -------------------------------------------------
     // F8 and F9 are the richest diagnostics this project has, and the bundle grab could previously
     // be reached ONLY by a human pressing a key. Every agent here runs headless, so the best
@@ -4126,6 +4138,15 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(shown + 1),
                     static_cast<unsigned long long>(pendingGrabGuestPresent));
         }
+        // Not before the first present: there is no picture to read, and the period would be spent.
+        if (pendingGrabScreenshot.empty() && shown)
+            if (const uint64_t ms = intervalScreenshots.take_if_due(perfLoopStartNs, perfNow)) {
+                pendingGrabScreenshot = grabDir + "/screenshot_" + std::to_string(ms) + "ms.bmp";
+                pendingGrabBundlePath.clear();
+                pendingGrabGuestPresent = gpu::present_count();
+                pendingGrabSuffix = 0;
+                pendingGrabReserved = false;
+            }
 
         // Present the latest finished frame from the core's present layer.
         // The frame dimensions: from the guest's registered VideoOut display in normal use; in
