@@ -40,6 +40,11 @@ private:
     // Consumes the branch. False when its condition cannot be represented here.
     bool take_branch(const ForwardIf& F);
     uint32_t branch_condition(const ForwardIf& F);
+    // The continue predicate of the enclosing loop so far, 0 outside a loop, and its value where two
+    // paths of the body meet.
+    uint32_t loop_continue() const;
+    void join_loop_continue(uint32_t left, uint32_t left_block, uint32_t right,
+                            uint32_t right_block);
     bool emit_one_arm(const ForwardIf& F, uint32_t exec_cond);
     // `resume` is where the enclosing region continues.
     bool emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32_t hi, uint32_t cont,

@@ -98,6 +98,10 @@ std::vector<Shape> shapes() {
         {"LoopInIf",
          body({save, twice(23, body({first_turn(twice(22, body({mix(1), branch()}))), mix(1)})),
                load, mix(1)}), 5, 5},
+        // Both breaks end the loop for the whole wave; the second is known in the first one's arm.
+        {"TwoWaveBreaks",
+         body({narrow(), top_tested({}, body({mix(1), low(), {0xbf860000u + 6u}, mix(1),
+                                              {0x7d880e80u, 0xbf860002u}}))}), 2, 0},
         // The turn that goes on has EXEC restored; only the break leaves with it empty.
         {"RestoredAfterBreak",
          body({top_tested({}, body({mix(1), branch(), narrow(), {0xbf880005u}, mix(1), restore})),

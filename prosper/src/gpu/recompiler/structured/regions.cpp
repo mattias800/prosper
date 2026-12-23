@@ -111,6 +111,19 @@ void RegionEmitter::record_backedge_words(BackedgeWords& words, const RegState& 
     for (int r : registers) words.try_emplace(r, carried_word_marks(rs, r));
 }
 
+uint32_t RegionEmitter::loop_continue() const {
+    return active_direct_wave_continue_ ? *active_direct_wave_continue_ : 0;
+}
+
+// A break inside an arm is known in that arm only.
+void RegionEmitter::join_loop_continue(uint32_t left, uint32_t left_block, uint32_t right,
+                                       uint32_t right_block) {
+    if (left == right) return;
+    auto& b = walk.b;
+    *active_direct_wave_continue_ =
+        b.emit_phi_2way(b.t_bool, left, left_block, right, right_block);
+}
+
 bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     const auto& ins = walk.q.ins;
     auto& b = walk.b;
@@ -135,6 +148,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     // The SKIPPED edge keeps the pre-branch bits, so it keeps the pre-branch copy
     // aliases. Anything the arm establishes is true on one edge only (#1773).
     const auto pre_ud_alias = rs.sreg_ud_alias;
+    const uint32_t pre_continue = loop_continue();
     uint32_t thenL = b.id(), mergeL = b.id();
     b.emit_selmerge(mergeL);
     b.emit_condbranch(exec_cond, thenL, mergeL);
@@ -177,6 +191,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     }
     b.emit_branch(mergeL);
     b.emit_label(mergeL);
+    join_loop_continue(pre_continue, preblock, loop_continue(), thenEnd);
     for (int r : ifv) rs.vreg[r] = b.emit_phi_2way(b.t_u32, pre_v[r], preblock, then_v[r], thenEnd);
     for (int r : ifs) {   // `rs` is the taken arm; the skipped edge is `pre_*`
         join_merge_edge(rs, r, pre_marks);
@@ -237,6 +252,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     std::set<int> wv, ws;   // regs written in EITHER arm
     if_join_regs(ins, F, else_hi, placement, wv, ws);
     walk.omit_promoted_scalar_phis(ws);
+    const uint32_t pre_continue = loop_continue();
     uint32_t thenL = b.id(), elseL = b.id(), mergeL = b.id();
     b.emit_selmerge(mergeL);
     b.emit_condbranch(exec_cond, thenL, elseL);
@@ -257,8 +273,10 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     const auto then_written = rs.sreg_written;
     const auto then_ud_alias = rs.sreg_ud_alias;   // the then edge's alias claims
     const LaneSlotEdge then_slots = LaneSlotEdge::of(rs, thenEnd);
+    const uint32_t then_continue = loop_continue();
     b.emit_branch(mergeL);
     rs = pre;   // else-arm starts from the pre-branch state
+    if (then_continue) *active_direct_wave_continue_ = pre_continue;
     b.emit_label(elseL);
     if (!emit(F.target_pc, else_hi, F.merge_pc)) return false;
     const uint32_t elseEnd = b.cur_block;
@@ -267,6 +285,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     backedge_masks_.reset();
     b.emit_branch(mergeL);
     b.emit_label(mergeL);
+    join_loop_continue(then_continue, thenEnd, loop_continue(), elseEnd);
     for (int r : wv) {
         uint32_t ev = walk.vget(r);
         if (then_v[r] != ev) rs.vreg[r] = b.emit_phi_2way(b.t_u32, then_v[r], thenEnd, ev, elseEnd);
