@@ -1,5 +1,6 @@
 // CFG step2 must retain arm execution, inactive words and the structured SPIR-V shape; a
 // dispatcher that happens to compute the right result does not exercise the region consumer.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/ir/cfg_structured_cases.hpp"
 #include "gpu/recompiler/ir/vector_compare_harness.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -38,17 +39,16 @@ TEST(IrCfgStructuredExecution, ProgramsReachStructuredSelectionsWithoutSwitchDis
             const auto p = lane_program(cases::words({shape, 3}), 64, wave, true, true);
             const auto module = recompile_compute(p.code.data(), p.code.size(), &p.table, p.config);
             ASSERT_FALSE(module.empty());
-            uint32_t selections = 0, switches = 0;
+            uint32_t selections = 0;
             for (size_t at = 5; at < module.size();) {
                 const uint32_t count = module[at] >> 16, op = module[at] & 0xffffu;
                 ASSERT_GT(count, 0u);
                 ASSERT_LE(at + count, module.size());
                 selections += op == 247u;
-                switches += op == 251u;
                 at += count;
             }
             EXPECT_GT(selections, 0u);
-            EXPECT_EQ(switches, 0u);
+            EXPECT_FALSE(prosper::test::uses_dispatcher(module));
         }
 }
 TEST(IrCfgStructuredExecution, InvalidBranchTargetIsRefusedWithAnOtherwiseIdenticalSibling) {

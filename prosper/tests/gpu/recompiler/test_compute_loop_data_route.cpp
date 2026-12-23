@@ -1,6 +1,7 @@
 // A confined preheader word can lose its owner at a structured EXEC-loop phi. Retrying the
 // exact wave dispatcher must retain scalar wave-maximum state and real masked memory effects;
 // missing DATA or backing remains a refusal. This is CPU compilation and a SPIR-V interpreter.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -103,7 +104,7 @@ bool has_op(const std::vector<uint32_t>& m, uint32_t op) {
 }
 void wave_maximum(const Result& r) {
     ASSERT_FALSE(r.module.empty()) << r.reason;
-    ASSERT_TRUE(has_op(r.module, 251u)) << "exact synchronized dispatcher route";
+    ASSERT_TRUE(prosper::test::uses_dispatcher(r.module)) << "exact synchronized dispatcher route";
     bpermute_oracle::Interpreter vm(r.module);
     vm.native_subgroup_width = 64;
     vm.push_constants = config().user_sgprs;
@@ -244,12 +245,12 @@ TEST(ComputeLoopDataRoute, GenuineBackedgeRelayRetainsActiveData) {
     p.words[11] = 0x7e020307u;
     const auto r = compile(p);
     ASSERT_FALSE(r.module.empty()) << r.reason;
-    ASSERT_TRUE(has_op(r.module, 251u));
+    ASSERT_TRUE(prosper::test::uses_dispatcher(r.module));
 }
 TEST(ComputeLoopDataRoute, GenuineFormatLoadRetainsItsCurrentProducer) {
     const auto r = compile(memory_producer(true), config(), input_table());
     ASSERT_FALSE(r.module.empty()) << r.reason;
-    ASSERT_TRUE(has_op(r.module, 251u));
+    ASSERT_TRUE(prosper::test::uses_dispatcher(r.module));
 }
 TEST(ComputeLoopDataRoute, AFormatBindingCannotSupplyAnUnwrittenAddress) {
     // The address v9 must be hard: a never-written one is arbitrary, and a bounded format load
@@ -330,7 +331,8 @@ TEST(ComputeLoopDataRoute, AnEstablishedPureLoopKeepsItsStructuredRoute) {
     const auto r = compile(p);
     ASSERT_FALSE(r.module.empty()) << r.reason;
     EXPECT_TRUE(has_op(r.module, 246u));
-    EXPECT_FALSE(has_op(r.module, 251u)) << "successful established modules are never retried";
+    EXPECT_FALSE(prosper::test::uses_dispatcher(r.module))
+        << "successful established modules are never retried";
 }
 TEST(ComputeLoopDataRoute, AnOriginalExtraHeaderEdgeCannotBorrowItsFoldedAlias) {
     auto p = program();
@@ -364,7 +366,7 @@ std::vector<uint32_t> structured(const Result& r, std::vector<uint32_t>* stores 
     EXPECT_FALSE(r.module.empty()) << r.reason;
     if (r.module.empty()) return {};
     EXPECT_TRUE(has_op(r.module, 246u)) << "OpLoopMerge";
-    EXPECT_FALSE(has_op(r.module, 251u)) << "no dispatcher OpSwitch";
+    EXPECT_FALSE(prosper::test::uses_dispatcher(r.module)) << "no dispatcher region";
     bpermute_oracle::Interpreter vm(r.module);
     vm.native_subgroup_width = 64;
     vm.push_constants = config().user_sgprs;
@@ -412,7 +414,7 @@ TEST(LoopWaveScalarRoute, ALiveSccTakesTheExactRoute) {
     p.words.insert(p.words.begin() + 14, 0x85078180u);   // s_cselect_b32 s7, 1, 0
     const auto r = compile(p);
     ASSERT_FALSE(r.module.empty()) << r.reason;
-    EXPECT_TRUE(has_op(r.module, 251u)) << "exact synchronized dispatcher route";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(r.module)) << "exact synchronized dispatcher route";
 }
 TEST(LoopWaveScalarRoute, WithoutANativeEntryALiveWaveScalarIsRefused) {
     auto c = config();
@@ -435,7 +437,7 @@ Program widening(uint32_t restore) {
 // Exact route; output3 (binding 3) holds `last` in every lane of `lanes`, untouched elsewhere.
 void exact_stores(const Result& r, uint32_t first_lane, uint32_t last) {
     ASSERT_FALSE(r.module.empty()) << r.reason;
-    ASSERT_TRUE(has_op(r.module, 251u)) << "exact synchronized dispatcher route";
+    ASSERT_TRUE(prosper::test::uses_dispatcher(r.module)) << "exact synchronized dispatcher route";
     bpermute_oracle::Interpreter vm(r.module);
     vm.native_subgroup_width = 64;
     vm.push_constants = config().user_sgprs;
@@ -466,7 +468,8 @@ TEST(LoopExecWidening, AHighToLowExecCopyReEnablesDepartedLowLanes) {
     p.words[14] = 0xbf82fff7u;
     const auto r = compile(p);   // s25 = exec_hi; exec = s[24:25]
     ASSERT_FALSE(r.module.empty()) << r.reason;
-    EXPECT_TRUE(has_op(r.module, 251u)) << "cross-half restore needs the exact route";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(r.module))
+        << "cross-half restore needs the exact route";
     bpermute_oracle::Interpreter vm(r.module);
     vm.native_subgroup_width = 64;
     vm.push_constants = config().user_sgprs;
@@ -489,7 +492,8 @@ TEST(LoopExecWidening, MatchingExecHalvesMayTravelThroughOppositeRegisterParitie
     const auto r = compile(p);   // s24 = exec_hi; s26 = s25; s27 = s24; exec = s[26:27]
     ASSERT_FALSE(r.module.empty()) << r.reason;
     EXPECT_TRUE(has_op(r.module, 246u)) << "matching physical halves stay structured";
-    EXPECT_FALSE(has_op(r.module, 251u)) << "SGPR parity must not select the dispatcher";
+    EXPECT_FALSE(prosper::test::uses_dispatcher(r.module))
+        << "SGPR parity must not select the dispatcher";
 }
 TEST(LoopExecWidening, ARestoreOfAMaskSavedBeforeTheLoopWidens) {
     exact_stores(compile(widening(0xbefe0414u)), 0, 62);   // s_mov_b64 exec, s[20:21]
@@ -537,6 +541,6 @@ TEST(LoopExecWidening, APortableBarrierPhaseKeepsAnExactRouteForNestedExecRestor
         0xbefe0480u, 0xbf82fffbu, 0xbefe0402u, 0x7e040d02u, kEnd};
     const auto module = recompile_valu(words.data(), words.size(), 1, 2);
     ASSERT_FALSE(module.empty());
-    EXPECT_TRUE(has_op(module, 251u)) << "the phase uses the exact dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(module)) << "the phase uses the exact dispatcher";
     EXPECT_TRUE(has_op(module, 224u)) << "the proved guest barrier separates phases";
 }

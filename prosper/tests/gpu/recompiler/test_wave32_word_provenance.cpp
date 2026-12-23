@@ -1,4 +1,5 @@
 // Wave32 ordinary DATA provenance is independent of the one-word Bool mask domain.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -78,17 +79,9 @@ void admitted(const Words& body) {
 void values(const Words& body, uint32_t expected, bool dispatcher = false) {
     const auto module = compile(body, true);
     ASSERT_FALSE(module.empty()) << reason;
-    if (dispatcher) {
-        bool has_switch = false;
-        for (size_t pc = 5; pc < module.size();) {
-            const uint32_t count = module[pc] >> 16;
-            ASSERT_GT(count, 0u);
-            ASSERT_LE(pc + count, module.size());
-            has_switch |= (module[pc] & 0xffffu) == 251u;
-            pc += count;
-        }
-        ASSERT_TRUE(has_switch) << "crossing scalar branches must exercise dispatcher reloads";
-    }
+    if (dispatcher)
+        ASSERT_TRUE(prosper::test::uses_dispatcher(module))
+            << "crossing scalar branches must exercise dispatcher reloads";
     for (uint32_t group : {0u, 1u}) {
         bpermute_oracle::Interpreter vm(module);
         vm.supplied_push_constants.resize(user_word_count);

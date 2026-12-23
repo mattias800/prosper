@@ -3,10 +3,11 @@
 //
 // Each program is checked twice. The cursor, run over the complete harness stream with the
 // detector's records, must take the tree route, so the records emit_body consumed were the
-// tree's. The recompiled module must then hold one OpLoopMerge per guest loop and no OpSwitch:
+// tree's. The recompiled module must then hold one OpLoopMerge per guest loop and no dispatcher region:
 // the structured route emitted it, not the whole-program dispatcher, which would compute the same
 // answer without exercising the loop consumer. Results are checked lane by lane against values
 // computed here, independently of the encoder, including EXEC-inactive lanes.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/ir/cfg/structured_loop_cursor.hpp"
 #include "gpu/recompiler/ir/vector_lane_harness.hpp"
 #include "gpu/recompiler/rdna2_recompile_shared.hpp"
@@ -113,17 +114,16 @@ TEST(IrCfgStructuredLoopExecution, TreeRecordsDriveTheStructuredLoops) {
             const auto module = recompile_compute(p.code.data(), p.code.size(), &p.table, p.config,
                                                   {RecompileDiagnosticStage::Compute, address});
             ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
-            size_t loop_merges = 0, switches = 0;
+            size_t loop_merges = 0;
             for (size_t at = 5; at < module.size();) {
                 const uint32_t count = module[at] >> 16, op = module[at] & 0xffffu;
                 ASSERT_GT(count, 0u);
                 ASSERT_LE(at + count, module.size());
                 loop_merges += op == 246u;
-                switches += op == 251u;
                 at += count;
             }
             EXPECT_EQ(loop_merges, c.loops);
-            EXPECT_EQ(switches, 0u);
+            EXPECT_FALSE(prosper::test::uses_dispatcher(module));
         }
 }
 

@@ -1,5 +1,6 @@
 // #5497: preheader DATA stays genuine in a counter-capped EXEC loop. DATA CMPX may
 // leave early; scalar live-outs and missing words gain no authority.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -112,7 +113,7 @@ TEST(UniformCmpxLoopData, AUniformCounterExitKeepsThePreheaderDataCohort) {
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     ASSERT_TRUE(has_op(module, 246));
-    ASSERT_FALSE(has_op(module, 251));
+    ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;
@@ -215,7 +216,7 @@ TEST(UniformCmpxLoopData, AnAlreadyGenuineGlobalWordKeepsTheNativeRoute) {
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     EXPECT_TRUE(has_op(module, 246));
-    EXPECT_FALSE(has_op(module, 251));
+    EXPECT_FALSE(prosper::test::uses_dispatcher(module));
 }
 
 TEST(UniformCmpxLoopData, ADataCmpxCanExitEarlyBeforeTheSeparateScalarCap) {
@@ -227,7 +228,7 @@ TEST(UniformCmpxLoopData, ADataCmpxCanExitEarlyBeforeTheSeparateScalarCap) {
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     ASSERT_TRUE(has_op(module, 246));
-    ASSERT_FALSE(has_op(module, 251));
+    ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;

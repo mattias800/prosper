@@ -2,6 +2,7 @@
 // available to its branch, while missing words or an incomplete producing launch cannot
 // authenticate that condition. Losing either distinction rejects valid code or branches on
 // fabricated state. These compile-time tests exercise emitted SPIR-V, not a device interpreter.
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -113,7 +114,8 @@ bool has_opcode(const std::vector<uint32_t>& module, uint32_t opcode) {
 
 void actual_native_condition(const Compilation& result) {
     ASSERT_FALSE(result.module.empty()) << result.reason;
-    EXPECT_TRUE(has_opcode(result.module, 251)) << "OpSwitch must own the real CFG route";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(result.module))
+        << "the CFG dispatcher must own the route";
     EXPECT_TRUE(has_opcode(result.module, 335)) << "OpGroupNonUniformAny must compute wave SCC";
 }
 

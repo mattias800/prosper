@@ -57,40 +57,42 @@ bool publish_service(DispatchEmission& e, CrossLaneServices& cross_lane, RegStat
     return false;
 }
 
+bool emit_group(DispatchEmission& e, CrossLaneServices& cross_lane,
+                ir::cfg::ServiceObservation& observation, uint32_t dispatch, BlockEnd& end) {
+    const auto& blocks = e.plan.blocks;
+    const auto& groups = e.plan.groups;
+    const uint32_t entry_block = groups.blocks[dispatch].front();
+    RegState state = load_state(e, dispatch);
+    state.sreg_written = groups.scalar_may_write_in[entry_block];
+    for (int reg : state.sreg_written) state.sreg_input.erase(reg);
+    for (int reg : e.plan.registers.direct_descriptor_sregs)
+        if (!state.sreg_written.contains(reg)) state.sreg.erase(reg);
+    for (const uint32_t block : groups.blocks[dispatch]) {
+        end = {};
+        if (!walk_block(e, cross_lane, state, block, end)) return false;
+        observation.block(dispatch, blocks.starts[block], selected(end));
+        // Group construction admits only one-successor plain blocks before the tail, so an
+        // unconditional guest branch between two members costs no dispatcher round-trip.
+        const bool leaves =
+            end.service ||
+            (end.terminator && (end.terminator->is_end || end.terminator->opcode != 0x02));
+        if (leaves && block != groups.blocks[dispatch].back())
+            return reject_cfg(e.b, blocks.starts[block], "invalid-fused-block");
+    }
+    observation.group(dispatch, selected(end));
+    if (!publish_service(e, cross_lane, state, end)) return false;
+    save_state(e, state, dispatch);
+    return emit_case_exit(e, cross_lane, state, dispatch, end);
+}
+
 bool emit_cases(DispatchEmission& e, CrossLaneServices& cross_lane,
                 ir::cfg::ServiceObservation& observation, std::span<const uint32_t> labels,
                 uint32_t switch_merge) {
-    auto& b = e.b;
-    const auto& blocks = e.plan.blocks;
-    const auto& groups = e.plan.groups;
-    for (uint32_t dispatch = 0; dispatch < groups.blocks.size(); ++dispatch) {
-        const uint32_t entry_block = groups.blocks[dispatch].front();
-        b.emit_label(labels[dispatch]);
-        RegState state = load_state(e, dispatch);
-        state.sreg_written = groups.scalar_may_write_in[entry_block];
-        for (int reg : state.sreg_written) state.sreg_input.erase(reg);
-        if (!e.plan.registers.direct_descriptor_sregs.empty()) {
-            for (int reg : e.plan.registers.direct_descriptor_sregs)
-                if (!state.sreg_written.count(reg)) state.sreg.erase(reg);
-        }
+    for (uint32_t dispatch = 0; dispatch < e.plan.groups.blocks.size(); ++dispatch) {
+        e.b.emit_label(labels[dispatch]);
         BlockEnd end;
-        for (const uint32_t block : groups.blocks[dispatch]) {
-            end = {};
-            if (!walk_block(e, cross_lane, state, block, end)) return false;
-            observation.block(dispatch, blocks.starts[block], selected(end));
-            // Group construction admits only one-successor plain blocks before the tail, so an
-            // unconditional guest branch between two members costs no dispatcher round-trip.
-            const bool leaves =
-                end.service ||
-                (end.terminator && (end.terminator->is_end || end.terminator->opcode != 0x02));
-            if (leaves && block != groups.blocks[dispatch].back())
-                return reject_cfg(b, blocks.starts[block], "invalid-fused-block");
-        }
-        observation.group(dispatch, selected(end));
-        if (!publish_service(e, cross_lane, state, end)) return false;
-        save_state(e, state, dispatch);
-        if (!emit_case_exit(e, cross_lane, state, dispatch, end)) return false;
-        b.emit_branch(switch_merge);
+        if (!emit_group(e, cross_lane, observation, dispatch, end)) return false;
+        e.b.emit_branch(switch_merge);
     }
     observation.complete();
     return true;

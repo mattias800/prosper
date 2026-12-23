@@ -45,6 +45,9 @@ struct BlockStructure {
 
 // `successors` lists each block's distinct successors, taken first, as DispatchBlocks does. Block 0
 // is the entry. Unreachable blocks are left out.
+//
+// Control stops in a block without successors. Two arms that both stop still get a common rest after
+// them, so an emitter whose blocks cannot stop must give every such block one shared exit.
 BlockStructure build_block_structure(std::span<const std::vector<uint32_t>> successors);
 
 }   // namespace prosper::gpu::ir::cfg

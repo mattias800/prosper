@@ -319,6 +319,9 @@
     // lifetime fact to select the Bool-domain value at the consumer without guessing from maps.
     // Original-program entry participation, never re-seeded from a sliced recursive phase.
     bool saved_mask_word_analysis_done = false;
+    // A dispatcher region has been emitted. Its structured form may contain no branch at all, and
+    // what follows it is still not the program's entry.
+    bool dispatcher_region_emitted = false;
     std::vector<uint32_t> saved_mask_original_words;
     std::set<uint32_t> saved_mask_entry_prefix_pcs;
     std::set<uint32_t> saved_mask_reconverged_entry_pcs;

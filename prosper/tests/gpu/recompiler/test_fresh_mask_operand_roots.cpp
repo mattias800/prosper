@@ -1,5 +1,6 @@
 // #5497: a fresh predicate reads each operand in current EXEC. An unrelated
 // source's unconfined mark must not resurrect another operand's inactive root.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -122,7 +123,7 @@ TEST(FreshMaskOperandRoots, ASeparateOperandDoesNotReadTheInactiveOldGeneration)
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     ASSERT_TRUE(has_op(module, 246));
-    ASSERT_FALSE(has_op(module, 251));
+    ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;

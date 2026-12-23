@@ -1,5 +1,6 @@
 // A carry write replaces SAVEEXEC's numeric words and Bool mirror, including across a CFG edge.
 // Returning a prior lane mask can choose the wrong lanes or publish the wrong numeric value.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/arbitrary_placeholder.hpp"
 #include "fixtures/checked_compute_launch.hpp"
@@ -56,15 +57,6 @@ std::vector<uint32_t> compile(Options o) {
     config.user_sgprs.resize(12);
     return recompile_compute(code.data(), code.size(), &resources, config);
 }
-bool dispatcher(const std::vector<uint32_t>& module) {
-    for (size_t at = 5; at < module.size();) {
-        const uint32_t width = module[at] >> 16u;
-        if (!width || width > module.size() - at) return false;
-        if ((module[at] & 65535u) == 251) return true;
-        at += width;
-    }
-    return false;
-}
 uint32_t expected(Options o) {
     return o.replace ? replacement : o.output ? (o.mask_read ? 1u : UINT32_MAX) : 0u;
 }
@@ -75,7 +67,7 @@ void values(Options o) {
     SCOPED_TRACE(o.output);
     const auto module = compile(o);
     ASSERT_FALSE(module.empty());
-    if (o.split) ASSERT_TRUE(dispatcher(module));
+    if (o.split) ASSERT_TRUE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants.resize(12);
@@ -134,7 +126,7 @@ TEST(NativeVccCarryReplacement, BothWordsExecuteOnARequiredWave64Subgroup) {
                                         .literal_input = literal};
                         const auto module = compile(o);
                         ASSERT_FALSE(module.empty());
-                        if (split) ASSERT_TRUE(dispatcher(module));
+                        if (split) ASSERT_TRUE(prosper::test::uses_dispatcher(module));
                         std::vector<uint32_t> result;
                         prosper::test::run_compute(module, {0.0f}, 64, 1, {},
                                                    std::vector<uint32_t>(64, 0xdeadbeefu), &result,

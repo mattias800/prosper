@@ -1,6 +1,7 @@
 // A structured loop's EXEC phi must retain a proved narrowing relationship to its preheader.
 // That relationship permits genuine active-lane data, never absent inputs or a poisoned next
 // generation. These public-module controls also identify the actual structured emitter route.
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -73,17 +74,16 @@ Result compile(const std::vector<uint32_t>& code, uint32_t native_width = 64,
 
 void structured(const Result& result) {
     ASSERT_FALSE(result.module.empty()) << result.reason;
-    bool loop = false, dispatch = false;
+    bool loop = false;
     for (size_t word = 5; word < result.module.size();) {
         const uint32_t count = result.module[word] >> 16u;
         ASSERT_NE(count, 0u);
         ASSERT_LE(word + count, result.module.size());
         loop |= (result.module[word] & 0xffffu) == 246u;   // OpLoopMerge
-        dispatch |= (result.module[word] & 0xffffu) == 251u;   // OpSwitch
         word += count;
     }
     EXPECT_TRUE(loop);
-    EXPECT_FALSE(dispatch);
+    EXPECT_FALSE(prosper::test::uses_dispatcher(result.module));
 }
 
 void missing(const Result& result, uint32_t pc) {

@@ -1,6 +1,7 @@
 // #4878: a dead entry VCC need not have both physical words overwritten before a B32 read.
 // Demand the actual read word while preserving pair, conditional-write and all-path contracts.
 // A synthetic CPU oracle executes production dispatcher storage; it does not claim live NGG inputs.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "gpu/recompiler/rdna2_entry_vcc.hpp"
 #include <gtest/gtest.h>
@@ -66,16 +67,6 @@ Compiled compile(const std::vector<uint32_t>& words, uint32_t native = 0, bool p
     return result;
 }
 
-bool has_switch(const std::vector<uint32_t>& module) {
-    for (size_t at = 5; at < module.size();) {
-        const uint32_t count = module[at] >> 16u;
-        if (!count || count > module.size() - at) return false;
-        if ((module[at] & 0xffffu) == Op_Switch) return true;
-        at += count;
-    }
-    return false;
-}
-
 void expect_missing(const std::vector<uint32_t>& words, bool partial = false) {
     for (uint32_t native : {0u, 64u}) {
         SCOPED_TRACE(native);
@@ -112,7 +103,7 @@ TEST(EntryVccWordDemand, OnlyTheReadWordNeedsAnEarlierDefinition) {
         EXPECT_TRUE(region_defines_vcc_before_any_read(ins));
         const auto native = compile(code(word, word), 64u);
         EXPECT_FALSE(native.module.empty()) << testing::PrintToString(native.rejects);
-        EXPECT_TRUE(has_switch(native.module));
+        EXPECT_TRUE(prosper::test::uses_dispatcher(native.module));
     }
 }
 
@@ -123,7 +114,7 @@ TEST(EntryVccWordDemand, CompletePairControlAlreadyCompiles) {
         SCOPED_TRACE(native);
         const auto result = compile(words, native);
         ASSERT_FALSE(result.module.empty()) << testing::PrintToString(result.rejects);
-        EXPECT_TRUE(has_switch(result.module));
+        EXPECT_TRUE(prosper::test::uses_dispatcher(result.module));
     }
 }
 
@@ -132,7 +123,7 @@ TEST(EntryVccWordDemand, ProductionDispatcherPreservesTheDefinedWord) {
         SCOPED_TRACE(word);
         const auto result = compile(code(word, word));
         ASSERT_FALSE(result.module.empty()) << testing::PrintToString(result.rejects);
-        ASSERT_TRUE(has_switch(result.module));
+        ASSERT_TRUE(prosper::test::uses_dispatcher(result.module));
         bpermute_oracle::Interpreter vm(result.module);
         const auto output =
             vm.run_buffers(64u, {{1u, std::vector<uint32_t>(64u, 0xdeadbeefu)}}, 1u);

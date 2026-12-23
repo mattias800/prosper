@@ -5,6 +5,7 @@
 // compare was refused as `fabricated-fresh-mask-source` although each reading lane was written.
 // Three facts were missing: the fragment stage itself, a published V_INTERP result, and the launch
 // SGPRs holding a direct S#. Every refused twin below makes one of them false.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -43,7 +44,6 @@ constexpr uint32_t kGenuineScc = 0xbf068080u;   // s_cmp_eq_u32 0, 0: no arm is 
 // s_wqm_b64 exec, exec. Without it EXEC is still the full launch mask, every write below completes
 // the whole register, and none of these programs would need the fact under test.
 constexpr uint32_t kWqm = 0xbefe0a7eu;
-constexpr uint32_t kOpSwitch = 251;
 
 Words cat(std::initializer_list<Words> pieces) {
     Words code;
@@ -121,20 +121,11 @@ Result compile(const Words& code, int user_sgprs = 32, bool wave32 = false) {
     return {std::move(module), last_terminal_reject_reason(address)};
 }
 
-bool uses_dispatcher(const Words& module) {
-    for (std::size_t at = 5; at < module.size();) {
-        const uint32_t words = module[at] >> 16u;
-        if (!words) return false;
-        if ((module[at] & 0xffffu) == kOpSwitch) return true;
-        at += words;
-    }
-    return false;
-}
-
 void accepted(const Words& code) {
     const auto result = compile(code);
     ASSERT_FALSE(result.module.empty()) << result.reason;
-    EXPECT_TRUE(uses_dispatcher(result.module)) << "the reload this test is about never happened";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(result.module))
+        << "the reload this test is about never happened";
 }
 
 void refused_at(const Result& result, uint32_t pc) {
@@ -330,7 +321,7 @@ TEST(FragmentDispatcherActiveWords, AWave32SpillInEveryLaneIsGenuine) {
     constexpr uint32_t kOne = 0x7e0a02f2u, kFullExecLo = 0xbefe03c1u, kCmpx = 0x7da40d06u;
     const auto full = compile(program(kOne, kFullExecLo, {kNop}), 32, true);
     ASSERT_FALSE(full.module.empty()) << full.reason;
-    EXPECT_TRUE(uses_dispatcher(full.module));
+    EXPECT_TRUE(prosper::test::uses_dispatcher(full.module));
     refused_at(compile(program(kOne, kCmpx, {kNop}), 32, true), 14);
     refused_at(compile(program(kMissingCoordinate, kFullExecLo, {kNop}), 32, true), 14);
     // A second spill in fewer lanes: the others keep the first word, which the emitter has lost.

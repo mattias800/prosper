@@ -1,11 +1,14 @@
 // These producing compiler tests retain the complete legacy fixture shapes. Missing words or
 // malformed packet edits must be fixed in fixture construction while old compiler guards remain.
+#include "gpu/recompiler/dispatcher/region_form.hpp"
 #include "fixtures/legacy_coverage_fixtures.hpp"
 #include "fixtures/compute_coverage_inputs.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <optional>
+#include <utility>
 #include <cstdint>
 #include <cstddef>
 #include <string>
@@ -39,16 +42,10 @@ void reject(const std::vector<uint32_t>& code, const ComputeShaderConfig& config
     }
     EXPECT_TRUE(exact_consumer) << diagnostic;
 }
-uint32_t largest_dispatch(const std::vector<uint32_t>& module) {
-    uint32_t count = 0;
-    for (size_t word = 5; word < module.size();) {
-        const auto length = module[word] >> 16;
-        if (length == 0 || word + length > module.size()) return 0;
-        if ((module[word] & 0xffffu) == 251u && length >= 3) // OpSwitch
-            count = std::max(count, (length - 3) / 2);
-        word += length;
-    }
-    return count;
+size_t largest_dispatch(const dispatcher::RegionFormCapture& regions) {
+    size_t groups = 0;
+    for (const auto& region : regions.records()) groups = std::max(groups, region.groups);
+    return groups;
 }
 } // namespace
 
@@ -189,7 +186,10 @@ TEST(LegacyCoverageFixtures, DynamicBranchInputRetainsBothArmsInsteadOfFoldingTh
         auto one = zero;
         ASSERT_EQ(zero.user_sgprs.size(), 1u);
         one.user_sgprs[0] = 1;
+        std::optional<dispatcher::RegionFormCapture> dynamic_regions(std::in_place);
         const auto dynamic_zero = compile(code, zero, 0x5125000300ull);
+        const size_t dynamic_groups = largest_dispatch(*dynamic_regions);
+        dynamic_regions.reset();
         const auto dynamic_one = compile(code, one, 0x5125000310ull);
         ASSERT_FALSE(dynamic_zero.empty());
         ASSERT_FALSE(dynamic_one.empty());
@@ -198,8 +198,9 @@ TEST(LegacyCoverageFixtures, DynamicBranchInputRetainsBothArmsInsteadOfFoldingTh
         // Matched compiling control: an inline value really folds the branch. Both source forms
         // are genuine, but only the runtime form keeps the original mask/scalar join observable.
         code.insert(code.begin() + 1, 0xbe800380u);   // s_mov_b32 s0,0 before the compare
+        const dispatcher::RegionFormCapture folded_regions;
         const auto folded = compile(code, zero, 0x5125000320ull);
         ASSERT_FALSE(folded.empty());
-        EXPECT_GT(largest_dispatch(dynamic_zero), largest_dispatch(folded));
+        EXPECT_GT(dynamic_groups, largest_dispatch(folded_regions));
     }
 }

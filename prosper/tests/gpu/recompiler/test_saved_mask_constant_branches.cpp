@@ -1,6 +1,7 @@
 // #4969: optional SCC folding must not destroy an otherwise proved saved EXEC dword.
 // Check the actual DATA sink, including asymmetric halves and an older mask restored to full
 // EXEC before the reload; a late ballot or a fabricated zero would corrupt that sink.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/native_execution_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -91,7 +92,7 @@ void values(const std::vector<uint32_t>& p, const ComputeShaderConfig& c, uint32
         reason += '\n';
     }
     ASSERT_FALSE(module.empty()) << reason;
-    ASSERT_TRUE(has_op(module, 251)) << "must use the public CFG dispatcher";
+    ASSERT_TRUE(prosper::test::uses_dispatcher(module)) << "must use the public CFG dispatcher";
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;

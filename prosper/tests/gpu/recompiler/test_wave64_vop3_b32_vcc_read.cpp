@@ -18,6 +18,7 @@
 //
 // V_BFE_U32 is `D.u32 = (S0.u32 >> S1.u32[4:0]) & ((1 << S2.u32[4:0]) - 1)`: three 32-bit
 // operands (RDNA2 ISA reference, document 70648), and the emitter lowers S0 with a one-dword read.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -126,7 +127,7 @@ TEST(Wave64Vop3B32VccRead, BfeU32ChargesOneDwordPerSource) {
 TEST(Wave64Vop3B32VccRead, ScalarVccLoBesideAmbiguousVccHiCompiles) {
     const auto spirv = compile(program(kBfeVccLo0, kBfeVccLo1, true));
     ASSERT_FALSE(spirv.empty());
-    EXPECT_TRUE(has_opcode(spirv, 251u)) << "OpSwitch proves the CFG dispatcher route";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spirv)) << "the CFG dispatcher must own the route";
 }
 
 // Positive control for the FIXTURE, from a different source than the subject: V_LSHL_ADD_U32 was
@@ -136,7 +137,8 @@ TEST(Wave64Vop3B32VccRead, ControlAlreadyClassifiedSiblingCompiles) {
     // v_lshl_add_u32 v7, v6, 2, vcc_lo
     const auto spirv = compile(program(0xd7460007u, 0x01a90506u, true));
     ASSERT_FALSE(spirv.empty());
-    EXPECT_TRUE(has_opcode(spirv, 251u)) << "the sibling must exercise the same CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spirv))
+        << "the sibling must exercise the same CFG dispatcher";
 }
 
 TEST(Wave64Vop3B32VccRead, MissingLocalYCannotFabricateCompareMask) {

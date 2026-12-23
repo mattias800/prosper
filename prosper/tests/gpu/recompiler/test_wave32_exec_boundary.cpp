@@ -1,5 +1,6 @@
 // A masked word stays genuine inside the same guest EXEC after an authenticated spill/restore.
 // Losing that domain rejects inactive comparisons; inventing it after a widening writes bad data.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/compute_coverage_inputs.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -98,15 +99,8 @@ std::vector<uint32_t> compile(const std::vector<uint32_t>& code, bool original, 
 void observes(const std::vector<uint32_t>& code, uint32_t expected, uint64_t address) {
     const auto module = compile(code, false, address);
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
-    bool dispatcher = false;
-    for (std::size_t at = 5; at < module.size();) {
-        const auto size = module[at] >> 16;
-        ASSERT_NE(size, 0u);
-        ASSERT_LE(at + size, module.size());
-        dispatcher |= (module[at] & 0xffffu) == 251;
-        at += size;
-    }
-    EXPECT_TRUE(dispatcher) << "the producing module must exercise the actual CFG boundary";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(module))
+        << "the producing module must exercise the actual CFG boundary";
     std::vector<uint32_t> result(64, 0xdeadbeefu);
     for (uint32_t subgroup = 0; subgroup < 2; ++subgroup) {
         bpermute_oracle::Interpreter vm(module);

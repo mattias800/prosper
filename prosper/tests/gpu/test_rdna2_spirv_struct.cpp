@@ -1,4 +1,5 @@
 // test_rdna2_spirv_struct -- structural checks for RDNA2->SPIR-V output that do not require Vulkan.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "fixtures/fragment_control_flow_inputs.hpp"
@@ -1912,7 +1913,7 @@ int main() {
     const auto fragment_exec_ballot_lane_spill_spv =
         prosper::test::compile_fragment_control_flow_fixture(fragment_exec_ballot_lane_spill);
     if (fragment_exec_ballot_lane_spill_spv.empty() ||
-        !has_opcode(fragment_exec_ballot_lane_spill_spv, 251) ||
+        !prosper::test::uses_dispatcher(fragment_exec_ballot_lane_spill_spv) ||
         !has_opcode(fragment_exec_ballot_lane_spill_spv, 339) ||
         fragment_spirv_required_subgroup_size(fragment_exec_ballot_lane_spill_spv) != 64 ||
         !(fragment_spirv_required_subgroup_reasons(fragment_exec_ballot_lane_spill_spv) &
@@ -1921,8 +1922,7 @@ int main() {
           prosper::gpu::kFragmentSubgroupBallot) ||
         fragment_subgroup_features_supported(
             fragment_spirv_required_subgroup_features(fragment_exec_ballot_lane_spill_spv),
-            prosper::gpu::kFragmentSubgroupVote |
-                prosper::gpu::kFragmentSubgroupArithmetic |
+            prosper::gpu::kFragmentSubgroupVote | prosper::gpu::kFragmentSubgroupArithmetic |
                 prosper::gpu::kFragmentSubgroupShuffle) ||
         !type_result_ids_are_nonzero(fragment_exec_ballot_lane_spill_spv, nullptr) ||
         !phi_ids_are_nonzero(fragment_exec_ballot_lane_spill_spv)) {
@@ -2359,7 +2359,7 @@ int main() {
         wave32_compute_scalar_cselect_cfg,
         std::size(wave32_compute_scalar_cselect_cfg), nullptr,
         wave32_compute_config);
-    if (scalar_cselect_cfg_spv.empty() || !has_opcode(scalar_cselect_cfg_spv, 251) ||
+    if (scalar_cselect_cfg_spv.empty() || !prosper::test::uses_dispatcher(scalar_cselect_cfg_spv) ||
         !type_result_ids_are_nonzero(scalar_cselect_cfg_spv, nullptr) ||
         !phi_ids_are_nonzero(scalar_cselect_cfg_spv)) {
         printf("  [FAIL] Wave32 CFG did not discover GTA V's scalar-cselect VCC lifetime\n");
@@ -2563,7 +2563,8 @@ int main() {
     const auto vop3b_two_source_join_spv = recompile_compute(
         declared_vop3b_two_source_join.data(), declared_vop3b_two_source_join.size(), nullptr,
         wave32_vop3b_two_source_config, {RecompileDiagnosticStage::Compute, 0x50630240u});
-    if (vop3b_two_source_join_spv.empty() || !has_opcode(vop3b_two_source_join_spv, 251) ||
+    if (vop3b_two_source_join_spv.empty() ||
+        !prosper::test::uses_dispatcher(vop3b_two_source_join_spv) ||
         !type_result_ids_are_nonzero(vop3b_two_source_join_spv, nullptr) ||
         !phi_ids_are_nonzero(vop3b_two_source_join_spv)) {
         printf("  [FAIL] Wave32 CFG treated two-source VOP3B carry output as reading SRC2\n");
@@ -2598,7 +2599,7 @@ int main() {
         declared_vop3_mul_two_source_join.data(), declared_vop3_mul_two_source_join.size(), nullptr,
         wave32_vop3b_two_source_config);
     if (vop3_mul_two_source_join_spv.empty() ||
-        !has_opcode(vop3_mul_two_source_join_spv, 251) ||
+        !prosper::test::uses_dispatcher(vop3_mul_two_source_join_spv) ||
         !type_result_ids_are_nonzero(vop3_mul_two_source_join_spv, nullptr) ||
         !phi_ids_are_nonzero(vop3_mul_two_source_join_spv)) {
         printf("  [FAIL] Wave32 CFG treated two-source VOP3 multiply as reading SRC2\n");
@@ -2654,7 +2655,7 @@ int main() {
     const auto fresh_carry_cfg_spv = recompile_compute(
         wave32_compute_fresh_carry_cfg, std::size(wave32_compute_fresh_carry_cfg), nullptr,
         wave32_carry_cfg_config, {RecompileDiagnosticStage::Compute, 0x50630241u});
-    if (fresh_carry_cfg_spv.empty() || !has_opcode(fresh_carry_cfg_spv, 251) ||
+    if (fresh_carry_cfg_spv.empty() || !prosper::test::uses_dispatcher(fresh_carry_cfg_spv) ||
         !type_result_ids_are_nonzero(fresh_carry_cfg_spv, nullptr) ||
         !phi_ids_are_nonzero(fresh_carry_cfg_spv)) {
         printf("  [FAIL] Wave32 CFG lost a fresh VOP3B carry before its implicit VCC consumer\n");
@@ -2702,7 +2703,7 @@ int main() {
     const auto dead_vcc_join_spv = recompile_compute(
         wave32_compute_dead_vcc_join, std::size(wave32_compute_dead_vcc_join), nullptr,
         wave32_compute_config);
-    if (dead_vcc_join_spv.empty() || !has_opcode(dead_vcc_join_spv, 251) ||
+    if (dead_vcc_join_spv.empty() || !prosper::test::uses_dispatcher(dead_vcc_join_spv) ||
         !type_result_ids_are_nonzero(dead_vcc_join_spv, nullptr) ||
         !phi_ids_are_nonzero(dead_vcc_join_spv)) {
         printf("  [FAIL] Wave32 CFG rejected Astro's dead VCC lifetime at a crossing join\n");
@@ -2774,7 +2775,7 @@ int main() {
         wave32_compute_recycled_b64_before_loop,
         std::size(wave32_compute_recycled_b64_before_loop), &recycled_b64_resources,
         recycled_b64_config);
-    if (recycled_b64_loop_spv.empty() || !has_opcode(recycled_b64_loop_spv, 251) ||
+    if (recycled_b64_loop_spv.empty() || !prosper::test::uses_dispatcher(recycled_b64_loop_spv) ||
         !type_result_ids_are_nonzero(recycled_b64_loop_spv, nullptr) ||
         !phi_ids_are_nonzero(recycled_b64_loop_spv)) {
         printf("  [FAIL] dominating scalar overwrite did not end a stale B64 mask lifetime\n");
@@ -2852,7 +2853,7 @@ int main() {
     const auto guarded_cfg_phase_spv = recompile_compute(
         wave32_compute_guarded_cfg_phase, std::size(wave32_compute_guarded_cfg_phase), nullptr,
         wave32_compute_config);
-    if (guarded_cfg_phase_spv.empty() || !has_opcode(guarded_cfg_phase_spv, 251) ||
+    if (guarded_cfg_phase_spv.empty() || !prosper::test::uses_dispatcher(guarded_cfg_phase_spv) ||
         !type_result_ids_are_nonzero(guarded_cfg_phase_spv, nullptr) ||
         !phi_ids_are_nonzero(guarded_cfg_phase_spv)) {
         printf("  [FAIL] barrier phase rejected Astro's crossing Wave32 CFG\n");
@@ -2886,7 +2887,8 @@ int main() {
         wave32_compute_vector_prefixed_guarded_phase,
         std::size(wave32_compute_vector_prefixed_guarded_phase), nullptr,
         wave32_compute_config);
-    if (vector_prefixed_guarded_spv.empty() || !has_opcode(vector_prefixed_guarded_spv, 251) ||
+    if (vector_prefixed_guarded_spv.empty() ||
+        !prosper::test::uses_dispatcher(vector_prefixed_guarded_spv) ||
         !type_result_ids_are_nonzero(vector_prefixed_guarded_spv, nullptr) ||
         !phi_ids_are_nonzero(vector_prefixed_guarded_spv)) {
         printf("  [FAIL] lane-local setup hid a scalar-uniform terminal barrier guard\n");
@@ -2990,7 +2992,7 @@ int main() {
     const auto gta_compute_dpp_spv = recompile_compute(
         gta_compute_dpp_add_cfg.data(), gta_compute_dpp_add_cfg.size(),
         &gta_compute_dpp_table, portable_wave64_compute_config);
-    if (gta_compute_dpp_spv.empty() || !has_opcode(gta_compute_dpp_spv, 251) ||
+    if (gta_compute_dpp_spv.empty() || !prosper::test::uses_dispatcher(gta_compute_dpp_spv) ||
         !compute_dpp_add_row_shr_updates_dispatch_vgpr(gta_compute_dpp_spv, 128, 20) ||
         !type_result_ids_are_nonzero(gta_compute_dpp_spv, nullptr) ||
         !phi_ids_are_nonzero(gta_compute_dpp_spv)) {
@@ -3186,8 +3188,8 @@ int main() {
         wave64_compute_live_b64_mask_scc, std::size(wave64_compute_live_b64_mask_scc),
         nullptr, portable_wave64_compute_config);
     if (live_b64_mask_scc_spv.empty() ||
-        !has_opcode(live_b64_mask_scc_spv, 224) || // synchronized guest-wave vote
-        !has_opcode(live_b64_mask_scc_spv, 251) || // arbitrary CFG dispatcher
+        !has_opcode(live_b64_mask_scc_spv, 224) ||   // synchronized guest-wave vote
+        !prosper::test::uses_dispatcher(live_b64_mask_scc_spv) ||   // arbitrary CFG dispatcher
         !type_result_ids_are_nonzero(live_b64_mask_scc_spv, nullptr) ||
         !phi_ids_are_nonzero(live_b64_mask_scc_spv)) {
         printf("  [FAIL] live B64 mask SCC did not reach its crossing dispatcher branch\n");
@@ -3208,8 +3210,8 @@ int main() {
         gta_b64_mask_scc_mov.data(), gta_b64_mask_scc_mov.size(), nullptr,
         portable_wave64_compute_config);
     if (gta_b64_mask_scc_mov_spv.empty() ||
-        !has_opcode(gta_b64_mask_scc_mov_spv, 224) || // synchronized guest-wave vote
-        !has_opcode(gta_b64_mask_scc_mov_spv, 251) || // arbitrary CFG dispatcher
+        !has_opcode(gta_b64_mask_scc_mov_spv, 224) ||   // synchronized guest-wave vote
+        !prosper::test::uses_dispatcher(gta_b64_mask_scc_mov_spv) ||   // arbitrary CFG dispatcher
         !type_result_ids_are_nonzero(gta_b64_mask_scc_mov_spv, nullptr) ||
         !phi_ids_are_nonzero(gta_b64_mask_scc_mov_spv)) {
         printf("  [FAIL] GTA B64 mask SCC did not survive S_MOV_B64 to its branch\n");
@@ -3266,8 +3268,8 @@ int main() {
         gta_structured_vcc_scalar_pair.data(), gta_structured_vcc_scalar_pair.size(), nullptr,
         gta_structured_vcc_config);
     if (gta_structured_vcc_scalar_pair_spv.empty() ||
-        !has_opcode(gta_structured_vcc_scalar_pair_spv, 247) || // OpSelectionMerge
-        has_opcode(gta_structured_vcc_scalar_pair_spv, 251) ||  // no CFG dispatcher
+        !has_opcode(gta_structured_vcc_scalar_pair_spv, 247) ||   // OpSelectionMerge
+        prosper::test::uses_dispatcher(gta_structured_vcc_scalar_pair_spv) ||   // no CFG dispatcher
         !type_result_ids_are_nonzero(gta_structured_vcc_scalar_pair_spv, nullptr) ||
         !phi_ids_are_nonzero(gta_structured_vcc_scalar_pair_spv)) {
         printf("  [FAIL] GTA structured CSELECT did not retain its path-local scalar VCC pair\n");
@@ -3324,8 +3326,8 @@ int main() {
         gta_compute_ffbh_cfg.data(), gta_compute_ffbh_cfg.size(), nullptr,
         portable_wave64_compute_config);
     if (gta_compute_ffbh_cfg_spv.empty() ||
-        !has_opcode(gta_compute_ffbh_cfg_spv, 251) || // arbitrary CFG dispatcher
-        !has_glsl_ext_inst(gta_compute_ffbh_cfg_spv, 75) || // FindUMsb
+        !prosper::test::uses_dispatcher(gta_compute_ffbh_cfg_spv) ||   // arbitrary CFG dispatcher
+        !has_glsl_ext_inst(gta_compute_ffbh_cfg_spv, 75) ||   // FindUMsb
         !type_result_ids_are_nonzero(gta_compute_ffbh_cfg_spv, nullptr) ||
         !phi_ids_are_nonzero(gta_compute_ffbh_cfg_spv)) {
         printf("  [FAIL] GTA V v_ffbh_u32 did not lower inside crossing Wave64 compute CFG\n");
@@ -3360,10 +3362,10 @@ int main() {
         declared_mask_ffbh_cfg.data(), declared_mask_ffbh_cfg.size(), nullptr,
         portable_wave64_compute_config, {RecompileDiagnosticStage::Compute, 0x50630242u});
     if (gta_portable_mask_ffbh_spv.empty() ||
-        !has_opcode(gta_portable_mask_ffbh_spv, 251) || // arbitrary CFG dispatcher
-        !has_opcode(gta_portable_mask_ffbh_spv, 224) || // synchronized scratch phase
-        !has_glsl_ext_inst(gta_portable_mask_ffbh_spv, 75) || // shared FFBH semantics
-        has_opcode(gta_portable_mask_ffbh_spv, 339) || // no exact-width subgroup ballot
+        !prosper::test::uses_dispatcher(gta_portable_mask_ffbh_spv) ||   // arbitrary CFG dispatcher
+        !has_opcode(gta_portable_mask_ffbh_spv, 224) ||   // synchronized scratch phase
+        !has_glsl_ext_inst(gta_portable_mask_ffbh_spv, 75) ||   // shared FFBH semantics
+        has_opcode(gta_portable_mask_ffbh_spv, 339) ||   // no exact-width subgroup ballot
         !type_result_ids_are_nonzero(gta_portable_mask_ffbh_spv, nullptr) ||
         !phi_ids_are_nonzero(gta_portable_mask_ffbh_spv)) {
         printf("  [FAIL] GTA portable saved-mask FFBH did not assemble both physical halves\n");
@@ -3379,8 +3381,8 @@ int main() {
         recompile_compute(declared_mask_ffbh_cfg.data(), declared_mask_ffbh_cfg.size(), nullptr,
                           native_wave64_mask_ffbh_config);
     if (gta_native_mask_ffbh_spv.empty() ||
-        !has_opcode(gta_native_mask_ffbh_spv, 251) || // arbitrary CFG dispatcher
-        !has_opcode(gta_native_mask_ffbh_spv, 339) || // exact saved-mask dword ballot
+        !prosper::test::uses_dispatcher(gta_native_mask_ffbh_spv) ||   // arbitrary CFG dispatcher
+        !has_opcode(gta_native_mask_ffbh_spv, 339) ||   // exact saved-mask dword ballot
         !has_glsl_ext_inst(gta_native_mask_ffbh_spv, 75) ||
         !type_result_ids_are_nonzero(gta_native_mask_ffbh_spv, nullptr) ||
         !phi_ids_are_nonzero(gta_native_mask_ffbh_spv)) {
@@ -3475,9 +3477,8 @@ int main() {
         gta_compute_dpp_partial_rows.data(), gta_compute_dpp_partial_rows.size(), nullptr,
         portable_wave64_compute_config);
     if (gta_compute_dpp_partial_rows_spv.empty() ||
-        !has_opcode(gta_compute_dpp_partial_rows_spv, 251) ||
-        !compute_dpp_add_partial_rows_updates_dispatch_vgpr(
-            gta_compute_dpp_partial_rows_spv) ||
+        !prosper::test::uses_dispatcher(gta_compute_dpp_partial_rows_spv) ||
+        !compute_dpp_add_partial_rows_updates_dispatch_vgpr(gta_compute_dpp_partial_rows_spv) ||
         !type_result_ids_are_nonzero(gta_compute_dpp_partial_rows_spv, nullptr) ||
         !phi_ids_are_nonzero(gta_compute_dpp_partial_rows_spv)) {
         printf("  [FAIL] GTA V partial-row DPP add did not preserve masked dispatcher rows\n");
@@ -3554,7 +3555,7 @@ int main() {
         ordinary_b64_scalar_scc, std::size(ordinary_b64_scalar_scc), nullptr,
         portable_wave64_compute_config);
     if (ordinary_b64_scalar_scc_spv.empty() ||
-        !has_opcode(ordinary_b64_scalar_scc_spv, 251)) {
+        !prosper::test::uses_dispatcher(ordinary_b64_scalar_scc_spv)) {
         printf("  [FAIL] ordinary scalar B64 SCC was diverted into a mask vote\n");
         return 1;
     }
@@ -3600,9 +3601,10 @@ int main() {
         wave64_compute_exec_readlane, std::size(wave64_compute_exec_readlane), nullptr,
         portable_wave64_compute_config);
     if (wave64_compute_exec_readlane_spv.empty() ||
-        !has_opcode(wave64_compute_exec_readlane_spv, 224) || // OpControlBarrier
-        !has_opcode(wave64_compute_exec_readlane_spv, 251) || // OpSwitch dispatcher
-        has_opcode(wave64_compute_exec_readlane_spv, 345) ||  // no native subgroup shuffle
+        !has_opcode(wave64_compute_exec_readlane_spv, 224) ||   // OpControlBarrier
+        !prosper::test::uses_dispatcher(
+            wave64_compute_exec_readlane_spv) ||   // OpSwitch dispatcher
+        has_opcode(wave64_compute_exec_readlane_spv, 345) ||   // no native subgroup shuffle
         compute_spirv_min_subgroup_size(wave64_compute_exec_readlane_spv) != 0 ||
         !type_result_ids_are_nonzero(wave64_compute_exec_readlane_spv, nullptr) ||
         !phi_ids_are_nonzero(wave64_compute_exec_readlane_spv)) {
@@ -4663,7 +4665,7 @@ int main() {
     };
     const auto fragment_cfg_spv =
         prosper::test::compile_fragment_control_flow_fixture(fragment_cfg_dispatch);
-    if (fragment_cfg_spv.empty() || !has_opcode(fragment_cfg_spv, 251) ||
+    if (fragment_cfg_spv.empty() || !prosper::test::uses_dispatcher(fragment_cfg_spv) ||
         !type_result_ids_are_nonzero(fragment_cfg_spv, nullptr) ||
         !phi_ids_are_nonzero(fragment_cfg_spv)) {
         printf("  [FAIL] complex fragment CFG did not lower through a valid OpSwitch dispatcher\n");
@@ -4696,7 +4698,7 @@ int main() {
         prosper::test::compile_fragment_control_flow_fixture(fragment_saveexec_scc);
     if (fragment_saveexec_scc_spv.empty() ||
         fragment_spirv_required_subgroup_size(fragment_saveexec_scc_spv) != 64 ||
-        !has_opcode(fragment_saveexec_scc_spv, 251)) {
+        !prosper::test::uses_dispatcher(fragment_saveexec_scc_spv)) {
         printf("  [FAIL] fragment SAVEEXEC SCC did not survive a dispatcher reload\n");
         return 1;
     }
@@ -4742,7 +4744,8 @@ int main() {
     };
     const auto wave32_fragment_cfg_spv =
         prosper::test::compile_wave32_fragment_control_flow_fixture(wave32_fragment_cfg_masks);
-    if (wave32_fragment_cfg_spv.empty() || !has_opcode(wave32_fragment_cfg_spv, 251) ||
+    if (wave32_fragment_cfg_spv.empty() ||
+        !prosper::test::uses_dispatcher(wave32_fragment_cfg_spv) ||
         !type_result_ids_are_nonzero(wave32_fragment_cfg_spv, nullptr) ||
         !phi_ids_are_nonzero(wave32_fragment_cfg_spv)) {
         printf("  [FAIL] complex Wave32 fragment CFG lost saved-mask state across cases\n");
@@ -4765,7 +4768,7 @@ int main() {
     const auto fragment_cfg_mask_compare_spv =
         prosper::test::compile_fragment_control_flow_fixture(fragment_cfg_mask_compare);
     if (fragment_cfg_mask_compare_spv.empty() ||
-        !has_opcode(fragment_cfg_mask_compare_spv, 251) ||
+        !prosper::test::uses_dispatcher(fragment_cfg_mask_compare_spv) ||
         !has_opcode(fragment_cfg_mask_compare_spv, 335) ||
         fragment_spirv_required_subgroup_size(fragment_cfg_mask_compare_spv) != 64 ||
         !type_result_ids_are_nonzero(fragment_cfg_mask_compare_spv, nullptr) ||
@@ -4826,14 +4829,12 @@ int main() {
     auto mask_pair_module_is_exact = [&](const std::vector<uint32_t>& spirv,
                                          uint32_t wave_size, bool inverted) {
         const uint32_t reasons = fragment_spirv_required_subgroup_reasons(spirv);
-        return !spirv.empty() && has_opcode(spirv, 251) &&
-            opcode_count(spirv, 335) == 1 &&
-            fragment_spirv_required_subgroup_size(spirv) == wave_size &&
-            reasons != UINT32_MAX &&
-            (reasons & kFragmentWaveReasonScalarReduce) != 0 &&
-            wave_vote_reaches_later_select(spirv, inverted) &&
-            type_result_ids_are_nonzero(spirv, nullptr) &&
-            phi_ids_are_nonzero(spirv);
+        return !spirv.empty() && prosper::test::uses_dispatcher(spirv) &&
+               opcode_count(spirv, 335) == 1 &&
+               fragment_spirv_required_subgroup_size(spirv) == wave_size && reasons != UINT32_MAX &&
+               (reasons & kFragmentWaveReasonScalarReduce) != 0 &&
+               wave_vote_reaches_later_select(spirv, inverted) &&
+               type_result_ids_are_nonzero(spirv, nullptr) && phi_ids_are_nonzero(spirv);
     };
     std::vector<uint32_t> fragment_saved_mask_pair_eq = saved_mask_pair_shader();
     const auto fragment_saved_mask_pair_eq_spv =
@@ -4964,15 +4965,12 @@ int main() {
                       std::end(fragment_scalar_cfg_dispatch));
         return shader;
     };
-    auto dpp_min_module_is_exact = [&](const std::vector<uint32_t>& spirv,
-                                       uint32_t wave_size) {
-        return !spirv.empty() && has_opcode(spirv, 251) &&
-            dpp_min_row_shr_updates_dispatch_vgpr(spirv) &&
-            fragment_spirv_required_subgroup_size(spirv) == wave_size &&
-            (fragment_spirv_required_subgroup_features(spirv) &
-             kFragmentSubgroupShuffle) &&
-            type_result_ids_are_nonzero(spirv, nullptr) &&
-            phi_ids_are_nonzero(spirv);
+    auto dpp_min_module_is_exact = [&](const std::vector<uint32_t>& spirv, uint32_t wave_size) {
+        return !spirv.empty() && prosper::test::uses_dispatcher(spirv) &&
+               dpp_min_row_shr_updates_dispatch_vgpr(spirv) &&
+               fragment_spirv_required_subgroup_size(spirv) == wave_size &&
+               (fragment_spirv_required_subgroup_features(spirv) & kFragmentSubgroupShuffle) &&
+               type_result_ids_are_nonzero(spirv, nullptr) && phi_ids_are_nonzero(spirv);
     };
 
     // Four alternate static DPP sites make the cross-PC hazard explicit.  A source lane parked at
@@ -5074,7 +5072,7 @@ int main() {
     };
     const auto fragment_cfg_orn2_spv =
         prosper::test::compile_fragment_control_flow_fixture(fragment_cfg_orn2_saveexec);
-    if (fragment_cfg_orn2_spv.empty() || !has_opcode(fragment_cfg_orn2_spv, 251) ||
+    if (fragment_cfg_orn2_spv.empty() || !prosper::test::uses_dispatcher(fragment_cfg_orn2_spv) ||
         !type_result_ids_are_nonzero(fragment_cfg_orn2_spv, nullptr) ||
         !phi_ids_are_nonzero(fragment_cfg_orn2_spv)) {
         printf("  [FAIL] complex fragment CFG rejected s_orn2_saveexec_b64 VCC form\n");
@@ -5219,7 +5217,7 @@ int main() {
     };
     const auto overlapping_spv =
         prosper::test::compile_fragment_control_flow_fixture(overlapping_loops);
-    if (overlapping_spv.empty() || !has_opcode(overlapping_spv, 251) ||
+    if (overlapping_spv.empty() || !prosper::test::uses_dispatcher(overlapping_spv) ||
         !type_result_ids_are_nonzero(overlapping_spv, nullptr) ||
         !phi_ids_are_nonzero(overlapping_spv)) {
         printf("  [FAIL] #1474: partially-overlapping fragment loops did not lower through a valid "
@@ -5262,9 +5260,9 @@ int main() {
     };
     const auto numeric_cfg =
         prosper::test::compile_fragment_control_flow_fixture(overlapping_loops_numeric);
-    if (numeric_cfg.empty() || !has_opcode(numeric_cfg, 251) || !has_opcode(numeric_cfg, 205) ||
-        !type_result_ids_are_nonzero(numeric_cfg, nullptr) || !phi_ids_are_nonzero(numeric_cfg) ||
-        output_store_stats(numeric_cfg).stores != 1) {
+    if (numeric_cfg.empty() || !prosper::test::uses_dispatcher(numeric_cfg) ||
+        !has_opcode(numeric_cfg, 205) || !type_result_ids_are_nonzero(numeric_cfg, nullptr) ||
+        !phi_ids_are_nonzero(numeric_cfg) || output_store_stats(numeric_cfg).stores != 1) {
         printf("  [FAIL] numeric MBCNT in a crossing fragment CFG must lower locally and export once\n");
         return 1;
     }
@@ -5314,7 +5312,7 @@ int main() {
     };
     const auto fragment_cfg_kill_spv =
         prosper::test::compile_fragment_control_flow_fixture(fragment_cfg_kill_dispatch);
-    if (fragment_cfg_kill_spv.empty() || !has_opcode(fragment_cfg_kill_spv, 251) ||
+    if (fragment_cfg_kill_spv.empty() || !prosper::test::uses_dispatcher(fragment_cfg_kill_spv) ||
         !has_opcode(fragment_cfg_kill_spv, 252) ||
         !type_result_ids_are_nonzero(fragment_cfg_kill_spv, nullptr) ||
         !phi_ids_are_nonzero(fragment_cfg_kill_spv)) {

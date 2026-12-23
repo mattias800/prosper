@@ -45,6 +45,12 @@ int64_t environment_compiler_choice(CompilerChoice choice) {
     }
 }
 
+bool dispatch_switch_from_environment() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): launch-environment read; no concurrent edits.
+    static const bool v = std::getenv("PROSPER_DISPATCH_SWITCH") != nullptr;
+    return v;
+}
+
 CompilerChoiceSet compiler_choices_from_environment() {
     CompilerChoiceSet set;
     for (const auto choice :

@@ -1,3 +1,4 @@
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_phi.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -83,7 +84,7 @@ void evaluate(const std::vector<uint32_t>& code, uint64_t address, uint32_t coun
     const auto module = compile(code, address);
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     EXPECT_EQ(has_op(module, 246), count != 0);
-    EXPECT_FALSE(has_op(module, 251));
+    EXPECT_FALSE(prosper::test::uses_dispatcher(module));
     const auto c = config();
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;

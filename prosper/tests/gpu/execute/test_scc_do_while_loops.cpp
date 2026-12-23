@@ -18,12 +18,13 @@
 //   * a taken branch landing on the back-edge, so SCC there has a second producer.
 // The two negatives that add a forward branch have three branches, which routes the whole program
 // to the CFG dispatcher (`complex_graphics_cfg`, more than two branches); those are executed and
-// must compute the guest's answer, and the route is asserted from the module's structure (the
-// dispatcher is an OpSwitch state machine; the structured route emits one OpLoopMerge per loop).
+// must compute the guest's answer, and the route is asserted from the module itself
+// (`fixtures/dispatcher_route.hpp`; the structured route emits one OpLoopMerge per loop).
 // The other two negatives stay refused.
 // The positives are executed: the program exports sum(0..4)=10 and sum(0..3)=6 as unorm bytes.
 // A third positive puts a forward if inside an SCC do-while; it also has three branches, so it
 // went to the dispatcher before this change and takes the structured route now.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -122,7 +123,7 @@ size_t count_op(const std::vector<uint32_t>& spirv, uint32_t op) {
     }
     return n;
 }
-constexpr uint32_t kOpLoopMerge = 246, kOpSwitch = 251;
+constexpr uint32_t kOpLoopMerge = 246;
 
 TEST(SccDoWhileLoops, DetectorAcceptsSequentialBottomTestedLoops) {
     const auto loops = loops_of(kTwoLoops);
@@ -203,7 +204,7 @@ TEST(SccDoWhileLoops, FragmentProgramRunsBothLoopsToCompletion) {
     ASSERT_FALSE(opposite.empty()) << "opposite back-edge polarity recompiles";
     for (const auto* program : {&two, &opposite}) {
         EXPECT_EQ(count_op(*program, kOpLoopMerge), 2u) << "one structured loop per do-while";
-        EXPECT_EQ(count_op(*program, kOpSwitch), 0u) << "not the CFG dispatcher";
+        EXPECT_FALSE(prosper::test::uses_dispatcher(*program)) << "not the CFG dispatcher";
     }
     for (const auto* program : {&two, &opposite}) {
         const RenderResult r = render(*program, 10, 6);
@@ -218,7 +219,7 @@ TEST(SccDoWhileLoops, ForwardIfInsideTheBodyTakesTheStructuredRoute) {
     const auto with_if = fragment(kForwardIfInBody, 0x45180007u);
     ASSERT_FALSE(with_if.empty());
     EXPECT_EQ(count_op(with_if, kOpLoopMerge), 2u);
-    EXPECT_EQ(count_op(with_if, kOpSwitch), 0u);
+    EXPECT_FALSE(prosper::test::uses_dispatcher(with_if));
     const RenderResult r = render(with_if, 10, 4);
     if (r.skipped) GTEST_SKIP() << "device cannot execute the required fragment wave64 contract";
     EXPECT_GT(r.covered, 256u);
@@ -232,8 +233,10 @@ TEST(SccDoWhileLoops, DispatcherRoutedNegativesComputeTheGuestAnswer) {
     const auto with_landing = fragment(kBranchOntoBackEdge, 0x45180006u);
     ASSERT_FALSE(with_break.empty());
     ASSERT_FALSE(with_landing.empty());
-    EXPECT_GE(count_op(with_break, kOpSwitch), 1u) << "the CFG dispatcher, not a structured loop";
-    EXPECT_GE(count_op(with_landing, kOpSwitch), 1u) << "the CFG dispatcher, not a structured loop";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(with_break))
+        << "the CFG dispatcher, not a structured loop";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(with_landing))
+        << "the CFG dispatcher, not a structured loop";
     const RenderResult a = render(with_break, 10, 3);
     const RenderResult b = render(with_landing, 10, 1);
     if (a.skipped || b.skipped)

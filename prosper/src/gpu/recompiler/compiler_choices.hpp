@@ -91,6 +91,10 @@ int64_t environment_compiler_choice(CompilerChoice choice);
 // Every switch-type choice's value from the environment, for a caller to hand to a request. Reading
 // the environment is the caller's act, not the recompiler's (ADR 0006).
 CompilerChoiceSet compiler_choices_from_environment();
+// PROSPER_DISPATCH_SWITCH: the CFG dispatcher keeps the loop around a switch everywhere, to compare
+// the two forms (dispatcher/region_form.hpp). It is not a CompilerChoice: a recorded sequence of
+// reads must match exactly, and one more read would make every existing recording diverge.
+bool dispatch_switch_from_environment();
 inline int64_t compiler_choice(CompilerChoice choice) {
     return compiler_choice(choice, [choice] { return environment_compiler_choice(choice); });
 }

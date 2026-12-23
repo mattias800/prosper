@@ -1,5 +1,6 @@
 // Wave64 fragment scalar CSELECTs write physical VCC words. A later live mask must use both
 // genuine words and the producing SCC, rather than requiring a stale Bool view or inventing one.
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/fragment_compare_kill.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 
@@ -236,7 +237,8 @@ bool has_opcode(const std::vector<uint32_t>& module, uint32_t opcode) {
 TEST(FragmentScalarVccPair, DispatcherCannotAuthenticateTheEntrySccPlaceholder) {
     const auto genuine = compile(dispatcher_select(true), 0x27610014u);
     ASSERT_FALSE(genuine.module.empty()) << genuine.reason;
-    ASSERT_TRUE(has_opcode(genuine.module, 251u)) << "OpSwitch must own the actual CFG route";
+    ASSERT_TRUE(prosper::test::uses_dispatcher(genuine.module))
+        << "the CFG dispatcher must own the route";
     const auto missing = compile(dispatcher_select(false), 0x27610015u);
     rejected_at(missing, 14);
 }
@@ -253,7 +255,8 @@ TEST(FragmentScalarVccPair, CountedLoopHeaderSccCannotBecomeAProducedExitValue) 
     const auto refreshed = compile(code, 0x27610016u);
     ASSERT_FALSE(refreshed.module.empty()) << refreshed.reason;
     ASSERT_TRUE(has_opcode(refreshed.module, 246u)) << "OpLoopMerge must own the loop";
-    ASSERT_FALSE(has_opcode(refreshed.module, 251u)) << "this must exercise the structured emitter";
+    ASSERT_FALSE(prosper::test::uses_dispatcher(refreshed.module))
+        << "this must exercise the structured emitter";
     code[6] = 0xbf800000u;
     const auto carried = compile(code, 0x27610017u);
     rejected_at(carried, 8);
@@ -270,7 +273,8 @@ TEST(FragmentScalarVccPair, DivergentLoopCheckSccCannotBorrowTheBodyDefinition) 
     const auto refreshed = compile(code, 0x27610018u);
     ASSERT_FALSE(refreshed.module.empty()) << refreshed.reason;
     ASSERT_TRUE(has_opcode(refreshed.module, 246u)) << "OpLoopMerge must own the loop";
-    ASSERT_FALSE(has_opcode(refreshed.module, 251u)) << "this must exercise the structured emitter";
+    ASSERT_FALSE(prosper::test::uses_dispatcher(refreshed.module))
+        << "this must exercise the structured emitter";
     code[7] = 0xbf800000u;
     const auto carried = compile(code, 0x27610019u);
     rejected_at(carried, 9);
