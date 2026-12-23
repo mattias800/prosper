@@ -155,6 +155,25 @@ transported_compare(uint32_t relation, uint32_t constant,
     return words;
 }
 
+// transported_compare plus a depth export that stores a FPFastMathMode None value directly: the
+// Int32->Float32 bit cast itself, or a negation of it, which no transport rule covers.
+inline std::vector<uint32_t> stored_transport(bool negated) {
+    auto words = transported_compare(184, 0);
+    words[3] = 113;
+    std::vector<uint32_t> store;
+    if (negated) wave_width::instruction(store, 127, {4, 112, 102});
+    wave_width::instruction(store, 62, {111, negated ? 112u : 102u});
+    insert(words, find(words, 335), store);
+    insert(words, find(words, 54), {(4u << 16) | 32u, 110, 3, 4, (4u << 16) | 59u, 110, 111, 3});
+    if (negated) insert(words, find(words, 71), {(4u << 16) | 71u, 112, 40, 0});
+    insert(words, find(words, 71), {(4u << 16) | 71u, 111, 11, 22});
+    insert(words, find(words, 16), {(3u << 16) | 16u, 40, 12});
+    const auto entry = find(words, 15);
+    insert(words, entry + (words[entry] >> 16), {111});
+    words[entry] += 1u << 16;
+    return words;
+}
+
 inline std::vector<uint32_t> derivative_branch(bool uniform) {
     auto words = wave_width::make_module(wave_width::Shape::EarlyReturn, false, uniform);
     // Replace the constant branch by Any and its early return by an unused derivative.

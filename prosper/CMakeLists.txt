@@ -8690,6 +8690,11 @@ if(TARGET prosper_live_renderer AND TARGET prosper_core)
     INCLUDES frontends src tests
     LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
+  prosper_add_gtest(test_gpu_clock_request
+    SOURCES tests/shared/present/test_gpu_clock_request.cpp
+    INCLUDES frontends src
+    LIBRARIES Vulkan::Vulkan)
+
   # #3915: a display buffer written by a compute storage store is presented through GPU present from
   # a mirror of the dispatch's own result, byte-identical to the CPU fallback, and never after the
   # guest bytes change. Real device, real HLE VideoOut registration, real guest write watch.

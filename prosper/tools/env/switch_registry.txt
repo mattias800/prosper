@@ -627,6 +627,7 @@ PROSPER_NO_FRAME_DUMPS  unclassified
 PROSPER_NO_FRONTEND_BUFFER_VIEW  unclassified
 PROSPER_NO_FUSED_RETILE_COMPARE  unclassified
 PROSPER_NO_GDS_SCAN_MEMO  unclassified
+PROSPER_NO_GPU_CLOCK_REQUEST  host-capability  # leaves an NVIDIA card's clocks to the driver (#5642)
 PROSPER_NO_GPU_DEPTH_ARRAY  unclassified
 PROSPER_NO_GPU_DEPTH_CUBE  unclassified
 PROSPER_NO_GPU_DETILE  unclassified
@@ -797,6 +798,7 @@ PROSPER_PUNCH  unclassified
 PROSPER_READBACK_WHY  unclassified
 PROSPER_READBACK_WHY_MIN_SUBMIT  unclassified
 PROSPER_READBYTES  unclassified
+PROSPER_RECORD_COMPILES  diagnostic  # writes every program a run compiles (#5607)
 PROSPER_RECTLOG  unclassified
 PROSPER_REGBLOAT  unclassified
 PROSPER_REGWATCH  unclassified

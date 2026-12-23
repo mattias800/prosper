@@ -28,6 +28,7 @@
 #include "gpu/timeline/gpu_timeline.hpp"        // request_interactive_capture_bundle (F9 whole-frame grab)
 #include "snapshot_capture.hpp"
 #include "capture_schedule.hpp"        // exact host-frame screenshot calibration trigger
+#include "shared/present/gpu_clock_request.hpp"   // ask NVIDIA for full clocks while a game runs
 #include "shared/present/present_blit.hpp"           // GPU scanout handoff: acquire/release the renderer's front image
 #include "shared/present/present_blit_policy.hpp"    // reject stale CPU/GPU representations of guest flips
 #include "shared/device/vulkan_runtime.hpp"
@@ -476,6 +477,14 @@ bool create_swapchain(Vk& vk, uint32_t w, uint32_t h,
     si.presentMode = vkPresentMode;
     si.clipped = VK_TRUE;
     VKCHECK(vkCreateSwapchainKHR(vk.device, &si, nullptr, &vk.swapchain), "vkCreateSwapchainKHR");
+    // Only with a game on the renderer's device; the library has no use for the power.
+    if (vk.gpu_present) {
+        const auto clocks = prosper::frontend::request_full_gpu_clocks(vk.device, vk.swapchain);
+        fprintf(stderr, "[app] full GPU clocks: %s\n",
+                clocks == prosper::frontend::GpuClockRequest::Requested ? "requested"
+                : clocks == prosper::frontend::GpuClockRequest::Refused ? "refused by the driver"
+                                                                        : "left to the driver");
+    }
     uint32_t n = 0; vkGetSwapchainImagesKHR(vk.device, vk.swapchain, &n, nullptr);
     vk.scImages.resize(n); vkGetSwapchainImagesKHR(vk.device, vk.swapchain, &n, vk.scImages.data());
     return true;
