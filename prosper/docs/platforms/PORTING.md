@@ -443,7 +443,7 @@ table reach a host dereference. The 360-second acceptance produced 36/36 compact
   Also: `run_entry` now points `NT_TIB.StackBase/StackLimit` at the switched guest stack during guest
   execution so exception dispatch on that stack doesn't spuriously report stack exhaustion.
 
-### Guest `%fs` TLS — SOLVED (FSGSBASE + VEH re-apply)
+### Guest `%fs` TLS — SOLVED (TLS slot, with FSGSBASE + VEH re-apply behind it)
 
 Was: boot stopped at `eboot+0x808f35` (`mov %fs:0x0,%rax` faulting at `addr=0x0`, zero Sony imports
 called) — uninitialized guest initial-exec TLS, guest `%fs` base 0 on Windows. An FS-base probe
@@ -459,6 +459,16 @@ magic + guest canary), `wrfsbase(TP)` on each guest entry/thread start, and a VE
 fault per kernel-transition boundary, not per access; a loop guard only re-applies when the base
 actually changed). `PROSPER_NO_GUEST_FS=1` reverts to the old wall, confirming this is the enabler.
 Result: boot advances far past the wall into deep guest code.
+
+**The usual access no longer faults (#5619).** One fault per kernel transition was expensive: Windows
+drops the base at every sleep and, on a busy machine, at nearly every thread switch, and a fault
+costs 2-5 us before prosper's own checks. Windows also builds the exception record below the
+interrupted stack pointer, where System V code may keep live locals. So `map_image()` rewrites
+`mov %fs:0, %reg`, the only 64-bit absolute `%fs` form in the nine titles checked, to
+`mov %gs:disp32, %reg`, which has the same length. The displacement is a Win32 TLS slot in the TEB
+that `guest_tls_activate_thread()` fills with the thread's pointer
+(`src/host/tls/thread_pointer_load.hpp`). Any other `%fs` access, or a process with no free slot
+among the first 64, still uses the re-apply path.
 
 ### Guest allocator + worker threads — SOLVED (lazy-commit + worker trampoline)
 
