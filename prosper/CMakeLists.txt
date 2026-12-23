@@ -5106,6 +5106,28 @@ endif()
   add_executable(shader_histo tools/shader_histo/shader_histo.cpp)
   target_link_libraries(shader_histo PRIVATE prosper_core)
 
+  # shader_fuzz: random RDNA2 programs, the recompiler, and an independent model of a 64-lane wave.
+  # The ctest runs a fixed seed range against the known failures; the tool runs any range.
+  add_library(prosper_shader_fuzz STATIC
+    tools/shader_fuzz/alu.cpp tools/shader_fuzz/generate.cpp tools/shader_fuzz/interpret.cpp
+    tools/shader_fuzz/known.cpp tools/shader_fuzz/model.cpp tools/shader_fuzz/program.cpp
+    tools/shader_fuzz/shrink.cpp tools/shader_fuzz/target.cpp)
+  target_include_directories(prosper_shader_fuzz PUBLIC tools tests)
+  target_link_libraries(prosper_shader_fuzz PUBLIC prosper_core)
+  add_executable(shader_fuzz tools/shader_fuzz/main.cpp)
+  target_link_libraries(shader_fuzz PRIVATE prosper_shader_fuzz)
+
+  prosper_add_gtest(test_shader_fuzz_model
+    SOURCES tests/tools/test_shader_fuzz_model.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_shader_fuzz
+    SOURCES tests/tools/test_shader_fuzz.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 120)
+  target_compile_definitions(test_shader_fuzz PRIVATE
+    PROSPER_SHADER_FUZZ_KNOWN="${CMAKE_CURRENT_SOURCE_DIR}/tools/shader_fuzz/known_failures.txt")
+
   # shader_inspect: bounded offline decode/CFG listing for raw PROSPER_SHADER_DUMP binaries.
   add_executable(shader_inspect tools/shader_inspect/shader_inspect.cpp)
   target_link_libraries(shader_inspect PRIVATE prosper_core)
@@ -8917,6 +8939,12 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)
+  if(TARGET shader_fuzz)
+    target_sources(shader_fuzz PRIVATE tools/shader_fuzz/gpu.cpp)
+    target_include_directories(shader_fuzz PRIVATE frontends)
+    target_link_libraries(shader_fuzz PRIVATE prosper_live_renderer Vulkan::Vulkan)
+    target_compile_definitions(shader_fuzz PRIVATE PROSPER_SHADER_FUZZ_GPU=1)
+  endif()
   prosper_add_gtest(test_addtid_spill_exec
     SOURCES tests/gpu/execute/test_addtid_spill_exec.cpp
     INCLUDES frontends tests
