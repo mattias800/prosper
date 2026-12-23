@@ -283,6 +283,17 @@ bool gen5_image_format(uint32_t fmt, Gen5ImageFormatInfo* out) {
         fi.format = f; fi.num_components = n; fi.bytes_per_block = bpb;
         fi.block_width = fi.block_height = 4; fi.srgb = srgb; fi.snorm = snorm;
     };
+    if (fmt == 54) {
+        // GFX10_FORMAT_2_10_10_10_UINT: the packed word of format 50 read as four raw integers. The
+        // Pathless copies a 400x400 image of this format into a 2D array in compute. The signed
+        // packed formats (51 SNORM, 55 SINT) stay refused below, with every other packed word that
+        // has no case of its own. CONFIDENCE: HIGH (Mesa's gfx10 register database and a live T#).
+        fi.format = DataFormat::Uint2_10_10_10;
+        fi.num_components = 4;
+        fi.bytes_per_block = 4;
+        if (out) *out = fi;
+        return true;
+    }
     if (fmt == 36) {
         // GFX10_FORMAT_10_11_11_FLOAT — packed 32-bit R11G11B10F (R=bits[10:0], G=[21:11],
         // B=[31:22], unsigned small floats, no alpha). UE4's scene-color render-target format;

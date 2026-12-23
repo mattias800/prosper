@@ -34,7 +34,8 @@ bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint3
     using prosper::gpu::DataFormat;
     using prosper::gpu::LiveTargetPixelFormat;
     // A packed 10-bit texel is one word, which a four-byte integer target holds as it is.
-    if (format == DataFormat::Unorm2_10_10_10 && components == 4) {
+    if ((format == DataFormat::Unorm2_10_10_10 || format == DataFormat::Uint2_10_10_10) &&
+        components == 4) {
         const auto* row = prosper::gpu::color_target_format(target_format);
         return row && prosper::gpu::color_target_is_integer(*row) && row->bytes == 4;
     }

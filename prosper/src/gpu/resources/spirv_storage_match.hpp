@@ -36,10 +36,10 @@ inline bool spirv_native_float_storage(const SpirvStorageDeclaration& decl) {
 
 // A uint storage image must additionally match the guest's format AND component count, because the
 // uint vocabulary distinguishes widths the float one does not.
-inline bool spirv_native_uint_storage(const SpirvStorageDeclaration& decl,
-                                      DataFormat guest_format, uint32_t components,
-                                      uint32_t fmt_r32ui, uint32_t fmt_r16ui,
-                                      uint32_t fmt_r8ui, uint32_t fmt_rgba8ui) {
+inline bool spirv_native_uint_storage(const SpirvStorageDeclaration& decl, DataFormat guest_format,
+                                      uint32_t components, uint32_t fmt_r32ui, uint32_t fmt_r16ui,
+                                      uint32_t fmt_r8ui, uint32_t fmt_rgba8ui,
+                                      uint32_t fmt_rgb10a2ui) {
     if (!decl.numeric_class_is_uint) return false;
     // Atomics are served by a linear SSBO view, never a native storage image, so a native match
     // here would bind the wrong thing however well the formats agree.
@@ -50,6 +50,8 @@ inline bool spirv_native_uint_storage(const SpirvStorageDeclaration& decl,
         return decl.storage_image_format == fmt_r8ui;
     if (guest_format == DataFormat::Uint8 && components == 4)
         return decl.storage_image_format == fmt_rgba8ui;
+    if (guest_format == DataFormat::Uint2_10_10_10 && components == 4)
+        return decl.storage_image_format == fmt_rgb10a2ui;
     if (guest_format == DataFormat::Uint16 && components == 1)
         return decl.storage_image_format == fmt_r16ui;
     return false;

@@ -520,9 +520,7 @@ inline uint64_t dcc_metadata_footprint(const ShaderResource& r) {
         return gfx10_htile_msaa_metadata_bytes(
             r.width, r.height, r.tile_mode, r.sample_count, r.meta_pipe_aligned);
     uint32_t bytes_per_texel = data_format_bytes(r.format) * (r.num_components ? r.num_components : 1u);
-    if (!bytes_per_texel &&
-        (r.format == DataFormat::Float10_11_11 || r.format == DataFormat::Unorm2_10_10_10))
-        bytes_per_texel = 4;
+    if (!bytes_per_texel) bytes_per_texel = packed_image_texel_bytes(r.format);
     const uint32_t layers = r.img_dim == 3u ? 6u : (r.img_dim == 2u ? std::max(r.depth, 1u) : 1u);
     return gfx10_dcc_metadata_bytes(r.width, r.height, layers, r.tile_mode,
                                     bytes_per_texel, r.meta_pipe_aligned);

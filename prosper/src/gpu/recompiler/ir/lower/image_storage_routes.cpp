@@ -165,8 +165,10 @@ bool ImageStorageRoutes::lower() {
         const bool native_r32ui = is_atomic;
         const uint32_t native_uint_format = res->format == DataFormat::Uint32   ? ImgFmt_R32ui
                                             : res->format == DataFormat::Uint16 ? ImgFmt_R16ui
-                                            : components == 4                   ? ImgFmt_Rgba8ui
-                                                                                : ImgFmt_R8ui;
+                                            : res->format == DataFormat::Uint2_10_10_10
+                                                ? kSpirvImageFormatRgb10a2ui
+                                            : components == 4 ? ImgFmt_Rgba8ui
+                                                              : ImgFmt_R8ui;
         b.declare_storage_image(res->binding, dim, arrayed, ms, native_float,
                                 (native_r32ui || packed_r11) ? ImgFmt_R32ui
                                 : native_uint                ? native_uint_format

@@ -731,6 +731,12 @@ TEST(ShaderResources, Contract) {
           data_format_bytes(DataFormat::Uint2_10_10_10) == 0 &&
           data_format_bytes(DataFormat::Sint2_10_10_10) == 0,
           "packed 2_10_10_10 vertex variants have no uniform per-component byte size");
+    CHECK(packed_image_texel_bytes(DataFormat::Float10_11_11) == 4 &&
+              packed_image_texel_bytes(DataFormat::Unorm2_10_10_10) == 4 &&
+              packed_image_texel_bytes(DataFormat::Uint2_10_10_10) == 4 &&
+              packed_image_texel_bytes(DataFormat::Sint2_10_10_10) == 0 &&
+              packed_image_texel_bytes(DataFormat::Uint8) == 0,
+          "every packed image format is one 4-byte texel; other formats have no packed size");
 
     CHECK(native_float_storage_image_supported(DataFormat::Unorm8, 1, false, true) &&
               native_float_storage_image_supported(DataFormat::Unorm8, 2, false, true) &&
@@ -753,9 +759,11 @@ TEST(ShaderResources, Contract) {
               native_uint_storage_image_supported(DataFormat::Uint16, 1, false, true) &&
               native_uint_storage_image_supported(DataFormat::Uint8, 1, false, true) &&
               native_uint_storage_image_supported(DataFormat::Uint8, 4, false, true) &&
+              native_uint_storage_image_supported(DataFormat::Uint2_10_10_10, 4, false, true) &&
+              !native_uint_storage_image_supported(DataFormat::Uint2_10_10_10, 4, false, false) &&
               !native_uint_storage_image_supported(DataFormat::Uint16, 4, false, true) &&
               !native_uint_storage_image_supported(DataFormat::Uint8, 1, true, true),
-          "native unsigned storage accepts exact scalar and RGBA8 linear formats");
+          "native unsigned storage accepts exact scalar, RGBA8 and packed RGB10A2 linear formats");
     const uint32_t r8_storage =
         native_storage_format_support_bit(DataFormat::Unorm8, 1);
     const uint32_t rg8_storage =
