@@ -43,9 +43,10 @@ Ordered by how many titles each one unblocks.
    still violates P1 (the main render submit waits on its fence, staged fix #3948) and P5 (full `memcmp`
    revalidation of resident buffers once write-watch disables itself, #3155). *GTA V*'s frontier is
    framerate, not the picture. Method: `docs/performance/`.
-2. **Submit-race on SDK < 13 titles.** The post-submit completion-visibility contract is armed only for
-   SDK ≥ 13, so *ArcRunner* and *Crisis Core* lose their command-chunk recycler mid-fold (#2217, #2219).
-   The fix regresses *Sonic Frontiers* (#2223), so it waits on a cross-title snapshot pass (#2220).
+2. **Submit-race on SDK < 13 titles.** Completion writes now stay private until the submit returns for
+   every SDK (#2220). Before, only SDK ≥ 13 had this, so *ArcRunner* and *Crisis Core* lost their
+   command-chunk recycler mid-fold (#2217, #2219). An earlier version of the change regressed *Sonic
+   Frontiers* (#2223).
 3. **Resource binding and the recompiler.** The user-data-window mismatch that drops *Nikoderiko*'s 3D
    world (#1607); the white clipped band in *Sonic Frontiers*' post-process chain (#2790); remaining
    recompiler gaps (`docs/gpu/RECOMPILER_REMAINING.md`). An unsupported GPU operation is a fatal gap to

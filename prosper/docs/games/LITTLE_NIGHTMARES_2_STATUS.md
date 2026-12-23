@@ -27,11 +27,10 @@ a waterfall loop). `0x417e8bf00` also waits in a loop for the counts of earlier 
 the two together: without that table, or without progress in the earlier groups, the sort itself
 could spin.
 
-About 45 more programs are refused with `no image` / `no buffer for computed descriptor`. The guest
-reuses descriptor memory as soon as a completion write lands, and prosper publishes those writes
-while it still reads the submit. The contract that prevents this is armed only for SDK 13 and later
-([#2220](https://github.com/mattias800/prosper/issues/2220)). With `PROSPER_POST_SUBMIT_VISIBILITY=1`,
-and nothing else changed, those refusals are gone.
+Fixed on the way: about 45 more programs were refused with `no image` / `no buffer for computed
+descriptor`. The guest reuses descriptor memory as soon as a completion write lands, and prosper
+published those writes while it still read the submit. The contract that prevents this was armed only
+for SDK 13 and later ([#2220](https://github.com/mattias800/prosper/issues/2220)).
 
 ## Ruled out
 
