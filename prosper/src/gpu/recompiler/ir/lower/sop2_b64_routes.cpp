@@ -151,7 +151,15 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
         rs.scc = 0;   // poison: hardware SCC=(result!=0) is unrepresentable per-lane
         const uint32_t n0 = b.logical_not(m0), n1 = b.logical_not(m1);
         const uint32_t x = b.bsel(m0, n1, m1);               // xor = m0 ? !m1 : m1
-        uint32_t r = in.opcode == 0x0f ? b.land(m0, m1)      // and
+        const auto same_and = [&] {
+            const auto& last = rs.last_mask_and;
+            if (b.cur_block && last.block == b.cur_block && last.left == m0 && last.right == m1)
+                return last.result;
+            const uint32_t both = b.land(m0, m1);
+            rs.last_mask_and = {b.cur_block, m0, m1, both};
+            return both;
+        };
+        uint32_t r = in.opcode == 0x0f ? same_and()            // and
                    : in.opcode == 0x11 ? b.lor(m0, m1)       // or
                    : in.opcode == 0x13 ? x                    // xor
                    : in.opcode == 0x15 ? b.land(m0, n1)      // andn2

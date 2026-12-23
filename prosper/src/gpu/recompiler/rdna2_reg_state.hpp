@@ -239,6 +239,14 @@ struct RegState {
     // whole & ~part and part was already proved a subset of whole, so part | child == whole. An
     // if/else lowering's second arm runs under such a child of the saved outer mask.
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> exec_complement_in;
+    // The last AND of two masks and the block that computed it. Compilers form one mask twice, once
+    // for EXEC and once for the pair that EXEC is reloaded from (`s_and_b64 s[34:35], s[34:35], vcc`,
+    // `s_and_b64 exec, exec, vcc`). One SSA value for both keeps what is proved under the first EXEC
+    // true under the reloaded one.
+    struct MaskAnd {
+        uint32_t block = 0, left = 0, right = 0, result = 0;
+    };
+    MaskAnd last_mask_and;
     // PC-relative EMBEDDED TABLES (#273): load pc -> the table's dwords, resolved by
     // detect_pcrel_tables (an s_getpc_b64-derived V# whose num_records is a known constant). The
     // shader BLOB carries the table; the recompiler folds it into a compile-time constant lookup.

@@ -285,3 +285,25 @@ TEST(LoopExecSubset, AnIndexedWriteOfADefinedWordLosesNothing) {
     const auto undefined_index = compile(fill(0xbefc0305u /* m0, s5 */, move), 0x5039000eu);
     EXPECT_TRUE(undefined_index.module.empty());
 }
+
+// Sonic Origins' light loop narrows its live mask and EXEC with the same test, works under EXEC, and
+// then reloads EXEC from the live mask. What the body wrote is defined in every lane it reads then.
+TEST(LoopExecSubset, TheSameMaskFormedTwiceIsOneMask) {
+    const auto body = [](uint32_t live_and) {
+        return around_scalar_loop({
+            0x7d0212f0u,   // v_cmp_lt_f32 vcc, 0.5, v9
+            0xbed8047eu,   // s_mov_b64 s[88:89], exec
+            live_and,
+            0x87fe6a7eu,   // s_and_b64 exec, exec, vcc
+            0x7e3c0280u,   // v_mov_b32 v30, 0
+            0xbefe0458u,   // s_mov_b64 exec, s[88:89]
+            0x7d023cf0u,   // v_cmp_lt_f32 vcc, 0.5, v30
+        });
+    };
+    const auto same = compile(body(0x87d86a58u /* s_and_b64 s[88:89], s[88:89], vcc */),
+                              0x50390010u);
+    EXPECT_FALSE(same.module.empty()) << testing::PrintToString(same.rejects);
+    const auto wider = compile(body(0xbf800000u /* s_nop: the live mask keeps every lane */),
+                               0x50390011u);
+    EXPECT_TRUE(wider.module.empty());
+}
