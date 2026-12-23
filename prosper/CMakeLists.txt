@@ -6615,6 +6615,10 @@ endif()
         SOURCES tests/shared/live/test_dcc_clear_render_target.cpp
         INCLUDES tests frontends
         LIBRARIES prosper_live_renderer)
+      prosper_add_gtest(test_target_byte_reader
+        SOURCES tests/shared/live/test_target_byte_reader.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_live_renderer)
       prosper_add_gtest(test_volume_memory_reuse
         SOURCES tests/shared/live/test_volume_memory_reuse.cpp
         INCLUDES tests frontends

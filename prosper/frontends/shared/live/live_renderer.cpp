@@ -1,5 +1,6 @@
 // live_renderer.cpp — see live_renderer.hpp. Extracted from boot_trace's PROSPER_RENDER lambda
 // (behavior-preserving); Vulkan-backed, so this unit links Vulkan::Vulkan.
+#include "shared/live/target_byte_reader.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "shared/live/submit_renderer/dcc_write_content.hpp"
 #include "diagnostics/readback_refusal.hpp"
@@ -1469,69 +1470,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         }));
     prosper::gpu::set_live_target_byte_range_reader(
         [invalidate_ds](uint64_t addr, uint32_t bytes, std::vector<uint8_t>& output) {
-            drain_guest_gpu_writes(g_rtt, invalidate_ds);
-            if (!addr || !bytes) return prosper::gpu::LiveTargetByteReadResult::InvalidRange;
-            // A retained 3D attachment has not been published in the guest's native tiled byte
-            // order. Check its entire physical footprint first, including reads beginning just
-            // before the base. Returning NotFound would make ordered DMA copy stale guest bytes.
-            if (any_volume_target(g_rtt, [&](uint64_t base, const RttSurf& surface) {
-                    return unpublished_volume_may_overlap(
-                        base, cpu_rtt_guest_write_bytes(surface, nullptr), addr, bytes);
-                }))
-                return prosper::gpu::LiveTargetByteReadResult::InvalidRange;
-            for (auto& [base, surface] : g_rtt) {
-                if (addr < base) continue;
-                if (!surface.w || !surface.h) {
-                    if (addr == base) return prosper::gpu::LiveTargetByteReadResult::InvalidRange;
-                    continue;
-                }
-                const VkFormat format = prosper::test::backend_color_format(surface.format);
-                const uint64_t bpp = prosper::test::backend_color_bytes_per_pixel(format);
-                const uint64_t pixels = static_cast<uint64_t>(surface.w) * surface.h;
-                if (!bpp || pixels > UINT64_MAX / bpp) continue;
-                const uint64_t target_bytes = pixels * bpp;
-                const uint64_t offset = addr - base;
-                if (offset >= target_bytes) continue;
-                if ((!surface.rgba || surface.rgba->size() != target_bytes) &&
-                    surface.has_uniform_color)
-                    materialize_uniform_rtt(surface);
-                if ((!surface.rgba || surface.rgba->size() != target_bytes) &&
-                    surface.gpu_valid) {
-                    std::vector<uint8_t> materialized;
-                    std::string error;
-                    if (prosper::test::readback_persistent_color_target(
-                            base, surface.w, surface.h, format, materialized, error) &&
-                        materialized.size() == target_bytes) {
-                        surface.rgba = std::make_shared<const std::vector<uint8_t>>(
-                            std::move(materialized));
-                    } else {
-                        static std::atomic<int> warned{0};
-                        if (warned.fetch_add(1) < 24)
-                            std::fprintf(stderr,
-                                         "[rtt] ordered DMA target readback failed: base=0x%llx "
-                                         "extent=%ux%u error=%s\n",
-                                         static_cast<unsigned long long>(base), surface.w, surface.h,
-                                         error.c_str());
-                        return prosper::gpu::LiveTargetByteReadResult::InvalidRange;
-                    }
-                }
-                if (!surface.rgba || surface.rgba->size() != target_bytes ||
-                    bytes > target_bytes - offset)
-                    return prosper::gpu::LiveTargetByteReadResult::InvalidRange;
-                // A DMA copy reads GUEST memory: a CB_COLOR ALT target holds BGRA there, while the
-                // renderer keeps it as canonical RGBA8 (#4291). Hand over the guest's order (#4686 N1).
-                if (bpp == 4u &&
-                    (prosper::frontend::live_target_component_order_bgra(surface.guest_format,
-                                                                         format) ||
-                     prosper::frontend::guest_format_is_bgra_integer(surface.guest_format)))
-                    prosper::frontend::copy_canonical_rgba8_range_as_bgra(surface.rgba->data(),
-                                                                          offset, bytes, output);
-                else
-                    output.assign(surface.rgba->begin() + static_cast<size_t>(offset),
-                                  surface.rgba->begin() + static_cast<size_t>(offset + bytes));
-                return prosper::gpu::LiveTargetByteReadResult::Success;
-            }
-            return prosper::gpu::LiveTargetByteReadResult::NotFound;
+            return prosper::frontend::read_target_bytes(
+                g_rtt, addr, bytes, output, [&] { drain_guest_gpu_writes(g_rtt, invalidate_ds); });
         });
     // Register unconditionally, as for RTT seeds above: the interactive F9 bundle has no capture
     // environment variable and snapshots persistent depth/stencil state only after it is armed.
