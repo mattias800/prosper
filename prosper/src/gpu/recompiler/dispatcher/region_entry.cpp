@@ -25,7 +25,11 @@ void add_masks(const RegState& rs, uint32_t wave_size, RegionEntry& entry) {
     const auto add = [&](int base, bool one_word) {
         const auto set = [&](int reg, Domain half) {
             WordFact& word = entry.words[scalar_word(reg)];
-            if (word.defined_in != kAllLanes) word = uniform_fact(Validity::Defined, half);
+            // One fact cannot say that the mask is good and the dword beside it is not, and the
+            // dispatcher copies the dword too.
+            const bool dword = rs.sreg.contains(reg) || rs.sreg_input.contains(reg);
+            if (word.defined_in != kAllLanes && !dword)
+                word = uniform_fact(Validity::Defined, half);
         };
         if (wave_size == 32) {
             set(base, Domain::Data);
@@ -37,7 +41,6 @@ void add_masks(const RegState& rs, uint32_t wave_size, RegionEntry& entry) {
     };
     for (const auto& [base, value] : rs.sreg_bool)
         if (value && base < kVccWord) add(base, rs.sreg_bool_b32.contains(base));
-    if (rs.vcc) add(kVccWord, wave_size == 32);
 }
 
 // CONFIDENCE: HIGH -- the marks' own meaning (ScalarSourceMarks): a hard placeholder misses lanes
@@ -75,8 +78,11 @@ RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
     for (int reg = 0; reg <= kM0Word; ++reg)
         entry.words[scalar_word(reg)] = scalar_entry(initial, reg, direct_descriptors);
     add_masks(initial, wave_size, entry);
-    if (initial.scc && !initial.scc_merge_placeholder)
-        entry.words[kSccWord] = uniform_fact(Validity::Defined);
+    // CONFIDENCE: HIGH -- every shell starts with a false VCC mask and SCC of its own making, which
+    // no launch provides, and RegState does not say whether an id is that false, was merged with it
+    // or was handed on by a phase that never wrote it. So neither is a value here. VCC words held
+    // as scalar data have marks of their own and are answered above.
+    entry.words[kSccWord] = uniform_fact(Validity::Hard);
     for (int reg = 0; reg < kVgprEnd - kVgprWords; ++reg)
         entry.words[vgpr_word(reg)] = vector_entry(initial, reg, entry_exec);
     return entry;

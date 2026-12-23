@@ -240,11 +240,25 @@ void report_unlowered(const DispatchEmission& e, const RegState& state, const Rd
         named_refusal || !handled ? "" : unresolved_operand_text(b, state, in).c_str());
 }
 
+// Whether an image sample takes a sampler word that the program wrote without a value for it. The
+// emitter binds the sampler of the resource table whatever the words hold, so nothing after it
+// notices. A word nothing wrote is the launch's, which is what the table was resolved from.
+bool samples_with_a_missing_word(const RegState& state, const Rdna2Inst& in) {
+    if (in.fmt != Rdna2Format::MIMG || !rdna2_instruction_effects(in).memory.image_sampler)
+        return false;
+    for (int word = in.src[2].value; word < in.src[2].value + 4; ++word)
+        if (state.sreg_written.contains(word) && sreg_word_may_be_fabricated(state, word))
+            return true;
+    return false;
+}
+
 bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState& state,
                    const Rdna2Inst& in) {
     auto& b = e.b;
     const auto& validity = e.plan.validity;
     const auto& request = e.request;
+    if (validity.refuses_missing_samplers && samples_with_a_missing_word(state, in))
+        return reject_cfg(b, in.pc, "missing-sampler-word");
     bool ok = true;
     // CMPX may narrow EXEC while emitting this instruction. A reached-lane trace
     // records the post-instruction VGPR under the entry EXEC, not the new mask.

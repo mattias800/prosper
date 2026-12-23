@@ -3,6 +3,7 @@
 #include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/compute_coverage_inputs.hpp"
+#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -500,6 +501,19 @@ TEST(Wave32ExecBoundary, AFullExecExplicitMaskRelayCannotAuthenticateLaterContro
     const auto reason = last_terminal_reject_reason(0x5138000331ull);
     EXPECT_NE(reason.find("fabricated-fresh-mask-source"), std::string::npos) << reason;
     EXPECT_NE(reason.find("pc=7 "), std::string::npos) << reason;
+}
+// The plan's rules find the missing VCC through its never-written high word. The validity analysis
+// reads one word in Wave32 and has to know that no launch provides it.
+TEST(Wave32ExecBoundary, TheValidityAnalysisKnowsThatNoLaunchProvidesVcc) {
+    const dispatcher::ValiditySourceScope scope(dispatcher::ValiditySource::Analysis);
+    missing(explicit_mask_writer(false, false), 0x5138000510ull);
+    EXPECT_TRUE(compile(vcc_relay_control_code(true, false), false, 0x5138000511ull).empty());
+    const auto reason = last_terminal_reject_reason(0x5138000511ull);
+    EXPECT_NE(reason.find("fabricated-fresh-mask-source"), std::string::npos) << reason;
+    EXPECT_NE(reason.find("pc=7 "), std::string::npos) << reason;
+    observes(explicit_mask_writer(false, true), 0xdeadbeefu, 0x5138000512ull);
+    EXPECT_GT(scope.regions, 0u);
+    EXPECT_EQ(scope.fallbacks, 0u);
 }
 TEST(Wave32ExecBoundary, AnIndependentLiteralAuthenticatesTheMatchedRelayControl) {
     observes(vcc_relay_control_code(false, true), 0xdeadbeefu, 0x5138000332ull);

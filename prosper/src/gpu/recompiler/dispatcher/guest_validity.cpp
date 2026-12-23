@@ -179,6 +179,7 @@ EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
 void GuestValidity::publish(DispatchPlan& plan) const {
     auto& validity = plan.validity;
     validity.tracks_exec_vectors = true;
+    validity.refuses_missing_samplers = true;
     validity.exec_vectors_after = exec_vectors_after_;
     for (uint32_t block = 0; block < validity.in.size(); ++block) {
         const BlockTags* tags = plan.tags.at(block);

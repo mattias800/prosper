@@ -1,7 +1,10 @@
 // A program whose verdict depends on who answers DispatchValidity: the plan's relay marks lose a
 // value that passes through VCC read as data, the validity analysis does not.
 #pragma once
+#include "gpu/resources/shader_resources.hpp"
+
 #include <cstdint>
+#include <iterator>
 #include <vector>
 
 namespace prosper::test::dispatch_validity {
@@ -47,5 +50,72 @@ inline Words expected() {
     Words out(64, 22);
     for (int lane = 0; lane < 32; ++lane) out[lane] = 14;
     return out;
+}
+
+// A pixel shader that samples s[8:15] with the sampler in s[16:19], which it never writes, and
+// compares a second channel of the texel in a later block, under a narrower EXEC. Lanes 0..31
+// sample the left half of the texture, the others the right. With the texels of
+// `half_yellow_texels`, green is 1 in lanes 0..31 and red is 1 where the comparison found the texel:
+// they are equal in every pixel, however the pixels are grouped into waves.
+inline Words texel_read_under_a_narrower_exec(const Words& before_sample = {}) {
+    Words code{
+        0xbefe0a7eu,   // s_wqm_b64 exec, exec
+        0xd7650007u,
+        0x000100c1u,
+        0xd7660007u,
+        0x00020ec1u,   // v7 = the lane number
+        0xd4c1006au,
+        0x107u | (0xa0u << 9u),   // v_cmp_lt_u32 vcc, v7, 32
+        0xd501000bu,
+        0x80u | (0xf2u << 9u) | (106u << 18u),   // v11 = vcc ? 1.0 : 0
+        0x7e140280u,   // v_mov_b32 v10, 0
+        0x7e0a02ffu,
+        0x3e800000u,   // v5 = 0.25
+        0x7e0c02ffu,
+        0x3f400000u,   // v6 = 0.75
+        0x02080b06u,   // v4 = vcc ? v5 : v6
+    };
+    code.insert(code.end(), before_sample.begin(), before_sample.end());
+    const uint32_t rest[] = {
+        0xf0800f08u,
+        0x00820004u,   // image_sample v[0:3], v[4:5], s[8:15], s[16:19]
+        0x7c020080u,   // v_cmp_lt_f32 vcc, 0, v0
+        0xbea8246au,   // s_and_saveexec_b64 s[40:41], vcc
+        0xbf880003u,   // s_cbranch_execz to the restore
+        0x7c0402f2u,   // v_cmp_eq_f32 vcc, 1.0, v1
+        0xd501000au,
+        0x80u | (0xf2u << 9u) | (106u << 18u),   // v10 = vcc ? 1.0 : 0
+        0xbefe0428u,   // s_mov_b64 exec, s[40:41]
+        // Two sides that meet in a third block: no structured form.
+        0x7e180280u,
+        0x7c020f07u,
+        0xbf860001u,
+        0x7e180281u,
+        0x7d840f07u,
+        0xbf870001u,
+        0xbf82fffdu,
+        0x7e1a02f2u,   // v_mov_b32 v13, 1.0
+        0x7e1c0280u,   // v_mov_b32 v14, 0
+        0xf800080fu,
+        0x0d0e0b0au,   // exp mrt0 v10, v11, v14, v13 done
+        0xbf810000u,
+    };
+    code.insert(code.end(), std::begin(rest), std::end(rest));
+    return code;
+}
+// Two by two texels: yellow on the left, black on the right.
+inline constexpr uint8_t half_yellow_texels[] = {255, 255, 0, 255, 0, 0, 0, 255,
+                                                 255, 255, 0, 255, 0, 0, 0, 255};
+inline prosper::gpu::ShaderResourceTable sampled_table() {
+    prosper::gpu::ShaderResource texture;
+    texture.cls = prosper::gpu::ResourceClass::Texture;
+    texture.binding = 4;
+    texture.img_dim = 1;
+    texture.width = texture.height = 2;
+    texture.sgpr_base = 8;
+    texture.sampler_sgpr_base = 16;
+    prosper::gpu::ShaderResourceTable table;
+    table.resources.push_back(texture);
+    return table;
 }
 }   // namespace prosper::test::dispatch_validity

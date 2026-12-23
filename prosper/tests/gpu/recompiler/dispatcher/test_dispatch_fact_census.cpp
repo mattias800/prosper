@@ -222,27 +222,41 @@ TEST_F(Entry, ABoundDescriptorIsTheLaunchsUntilItIsWritten) {
     EXPECT_EQ(at(scalar_word(40)), uniform_fact(Validity::Hard));
 }
 
-TEST_F(Entry, SccNeedsAValueThatIsNoPlaceholder) {
-    EXPECT_EQ(at(kSccWord), uniform_fact(Validity::Hard));
+// The Bool of s[20:21] is good and so is the dword in s20, but the one in s21 may be a zero from a
+// merge. A mask fact would let the next block read that zero as data.
+TEST_F(Entry, AMaskDoesNotHideAFabricatedDword) {
+    rs.sreg_bool = {{20, 9}};
+    rs.sreg = {{20, 11}, {21, 11}};
+    rs.sreg_merge_placeholder.insert(21);
+    EXPECT_EQ(at(scalar_word(20)), uniform_fact(Validity::Defined));
+    EXPECT_EQ(at(scalar_word(21)), uniform_fact(Validity::Hard));
+}
+
+// Every shell starts with a false SCC and VCC mask that no launch provides, and an id does not say
+// whether it is that false. VCC's words as scalar data were written by somebody.
+TEST_F(Entry, SccAndTheVccMaskAreNotKnownToBeWritten) {
     rs.scc = 3;
-    EXPECT_EQ(at(kSccWord), uniform_fact(Validity::Defined));
-    rs.scc_merge_placeholder = true;
-    EXPECT_EQ(at(kSccWord), uniform_fact(Validity::Hard));
+    rs.vcc = 9;
+    for (const uint32_t wave : {32u, 64u}) {
+        EXPECT_EQ(at(kSccWord, wave), uniform_fact(Validity::Hard));
+        EXPECT_EQ(at(kVccWord, wave), uniform_fact(Validity::Hard));
+        EXPECT_EQ(at(kVccWord + 1, wave), uniform_fact(Validity::Hard));
+    }
+    rs.sreg = {{106, 11}, {107, 11}};
+    EXPECT_EQ(at(kVccWord), uniform_fact(Validity::Defined));
+    EXPECT_EQ(at(kVccWord + 1), uniform_fact(Validity::Defined));
 }
 
 TEST_F(Entry, AMaskIsAPairInWave64AndAWordInWave32) {
-    rs.sreg_bool = {{20, 9}, {24, 9}};
+    rs.sreg_bool = {{20, 9}, {22, 9}, {24, 9}};
     rs.sreg_bool_b32.insert(24);
-    rs.vcc = 9;
     rs.sreg = {{21, 11}};
     EXPECT_EQ(at(scalar_word(20)), uniform_fact(Validity::Defined, Domain::MaskLo));
     EXPECT_EQ(at(scalar_word(21)), uniform_fact(Validity::Defined));   // held as data as well
-    EXPECT_EQ(at(kVccWord), uniform_fact(Validity::Defined, Domain::MaskLo));
-    EXPECT_EQ(at(kVccWord + 1), uniform_fact(Validity::Defined, Domain::MaskHi));
+    EXPECT_EQ(at(scalar_word(23)), uniform_fact(Validity::Defined, Domain::MaskHi));
     EXPECT_EQ(at(scalar_word(24)), uniform_fact(Validity::Hard));   // no Wave64 mask
     EXPECT_EQ(at(scalar_word(24), 32), uniform_fact(Validity::Defined));
     EXPECT_EQ(at(scalar_word(25), 32), uniform_fact(Validity::Hard));
-    EXPECT_EQ(at(kVccWord + 1, 32), uniform_fact(Validity::Hard));
 }
 
 TEST_F(Entry, AVectorMarkSaysWhichLanesAreMissing) {
