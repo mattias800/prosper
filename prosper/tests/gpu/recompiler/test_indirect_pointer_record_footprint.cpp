@@ -54,7 +54,8 @@ struct Scene {
     ComputeShaderConfig config;
 
     explicit Scene(uint32_t count = kRecords)
-        : record_count(count), records(count * kStride / 4), output(count * 4, 0xdeadbeefu) {
+        : record_count(count), records(size_t{count} * kStride / 4),
+          output(size_t{count} * 4, 0xdeadbeefu) {
         for (uint32_t p = 0; p < pointees.size(); ++p)
             for (uint32_t w = 0; w < kPointeeWords; ++w) pointees[p][w] = 100 * (p + 1) + w;
         // Two records share a pointee, one is null, and one points where nothing is mapped. The
@@ -74,23 +75,23 @@ struct Scene {
         config.wave_size = 64;
     }
     void point(uint32_t record, uint64_t address, uint32_t offset = kPointerOffset) {
-        std::memcpy(reinterpret_cast<uint8_t*>(records.data()) + record * kStride + offset,
+        std::memcpy(reinterpret_cast<uint8_t*>(records.data()) + size_t{record} * kStride + offset,
                     &address, sizeof(address));
     }
     // Lanes for records that the buffer does not have.
     void run_all_lanes() {
         config.threads_x = kLanes;
-        output.assign(kLanes * 4, 0xdeadbeefu);
+        output.assign(size_t{kLanes} * 4, 0xdeadbeefu);
         table.resources.pop_back();
         add(kStorePc, output, 16);
     }
     // Give every record of the scene a pointee of its own, in no order, with a gap after each: one
     // carrier interval per record. Record r reads word w of its pointee as 16 * slot(r) + w.
     void scatter(uint32_t count) {
-        heap.resize(16 * record_count);
+        heap.resize(size_t{16} * record_count);
         for (uint32_t w = 0; w < heap.size(); ++w) heap[w] = w;
         for (uint32_t r = 0; r < record_count; ++r)
-            point(r, r < count ? reinterpret_cast<uint64_t>(&heap[16 * slot(r)]) : 0);
+            point(r, r < count ? reinterpret_cast<uint64_t>(&heap[size_t{16} * slot(r)]) : 0);
     }
     uint32_t slot(uint32_t record) const { return record * 7u % record_count; }
     bool discover(const Program& code) {
@@ -111,7 +112,7 @@ struct Scene {
         EXPECT_FALSE(
             prosper::test::run_compute(module, unused, kLanes, 0, carrier, output, &stored).empty())
             << "no Vulkan device executed the program";
-        stored.resize(config.threads_x * 4);
+        stored.resize(size_t{config.threads_x} * 4);
         return stored;
     }
     void add(uint32_t pc, std::vector<uint32_t>& words, uint32_t stride) {
@@ -157,6 +158,7 @@ TEST(RecordPointerFootprint, NamesEveryByteALaneCanAskFor) {
     EXPECT_EQ(proof.accesses[1].components, 1u);
     ASSERT_EQ(proof.records.size(), kRecords);
     std::vector<uint32_t> bytes;
+    bytes.reserve(proof.records.size());
     for (const auto& record : proof.records) bytes.push_back(record.byte_count);
     EXPECT_EQ(bytes, (std::vector<uint32_t>{28, 0, 28, 0, 28}));
 }
@@ -266,7 +268,8 @@ TEST(RecordPointerFootprint, APartlyMappedRecordReadsZeroAndIsReported) {
     munmap(pages, 3 * page);
     const std::vector<uint32_t> read(4, 0xffffffffu), nothing(4, 0u);
     const auto of = [&](uint32_t r) {
-        return std::vector<uint32_t>(stored.begin() + r * 4, stored.begin() + r * 4 + 4);
+        const auto first = stored.begin() + ptrdiff_t{r} * 4;
+        return std::vector<uint32_t>(first, first + 4);
     };
     EXPECT_EQ(of(0), read);
     EXPECT_EQ(of(1), nothing) << "not the bytes of the next interval";

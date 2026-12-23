@@ -525,6 +525,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               } else {
                   auto live_rtt = rtt_on ? g_rtt.find(sampled_source_addr) : g_rtt.end();
                   static const uint32_t render_scale = [] {
+                      // NOLINTNEXTLINE(concurrency-mt-unsafe): one cached read of a start setting
                       const char* e = PROSPER_ENV_VALUE("PROSPER_RENDER_SCALE");
                       const long v = e ? std::strtol(e, nullptr, 10) : 1;
                       return v > 0 ? static_cast<uint32_t>(v) : 1u;

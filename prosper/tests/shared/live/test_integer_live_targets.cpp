@@ -58,6 +58,7 @@ void own(const std::vector<uint8_t>& guest, LiveTargetPixelFormat format,
 
 // The refusal line is printed once per image address, so each case below needs an address no other
 // test in this process has used: these are allocated before the first test and never freed.
+// NOLINTBEGIN(bugprone-throwing-static-initialization): test memory, a throw fails the run
 std::array<std::vector<uint8_t>, 3> refused_targets{
     std::vector<uint8_t>(size_t{kWidth} * kHeight * 4),
     std::vector<uint8_t>(size_t{kWidth} * kHeight * 4),
@@ -66,6 +67,7 @@ std::array<std::vector<uint8_t>, 2> folded_targets{
     std::vector<uint8_t>(size_t{kWidth} * kHeight * 4),
     std::vector<uint8_t>(size_t{kWidth} * kHeight * 8)};
 std::vector<uint8_t> store_target(size_t{kWidth} * kHeight * 4, 0x5a);
+// NOLINTEND(bugprone-throwing-static-initialization)
 }   // namespace
 
 TEST(IntegerLiveTargets, EveryIntegerAttachmentTheRendererKeepsHasAMapping) {
@@ -384,7 +386,8 @@ TEST(IntegerLiveTargets, AFoldedTargetOfAnotherExtentReadsGuestMemory) {
         SCOPED_TRACE(c.guest);
         std::vector<uint8_t> guest = pattern(texels * c.bytes, 5);
         std::vector<uint8_t> output(guest.size(), 0xee);
-        own(guest, LiveTargetPixelFormat::Rgba8Unorm, pattern(64 * 64 * 4, 9), c.guest, {64, 64});
+        own(guest, LiveTargetPixelFormat::Rgba8Unorm, pattern(size_t{64} * 64 * 4, 9), c.guest,
+            {64, 64});
         ASSERT_TRUE(copy_row_zero(image(4, c.view, c.components, guest),
                                   image(5, c.view, c.components, output)));
         const size_t row = size_t{kWidth} * c.bytes;

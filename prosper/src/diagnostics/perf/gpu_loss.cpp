@@ -52,7 +52,7 @@ std::string took(const GpuWait& wait) {
 // short and succeeded.
 std::string suspects(std::span<const GpuWait> history) {
     const auto newest_first = history | std::views::reverse;
-    const auto named = [&](auto wait) {
+    const auto named = [&](const auto& wait) {
         return "[" + describe(wait->work) + took(*wait) + "] waits-after-it=" +
                std::to_string(std::ranges::distance(newest_first.begin(), wait));
     };

@@ -74,8 +74,8 @@ inline std::vector<uint8_t> image_bytes(const Geometry& g = kAllTail64R32) {
         std::vector<uint8_t> pixels(texels * bpe, 0);
         const uint32_t value = 0x7100u + level;
         for (size_t t = 0; t < texels; ++t) {
-            const float place =
-                static_cast<float>(t % level_width + t / level_width * 64 + size_t{level} * 4096);
+            const size_t x = t % level_width, y = t / level_width;
+            const auto place = static_cast<float>(x + y * 64 + size_t{level} * 4096);
             std::memcpy(pixels.data() + t * bpe,
                         g.coordinates ? static_cast<const void*>(&place) : &value, bpe);
         }

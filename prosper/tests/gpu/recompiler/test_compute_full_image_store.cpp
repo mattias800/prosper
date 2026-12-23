@@ -33,10 +33,12 @@ Words operator+(Words a, const Words& b) {
     a.insert(a.end(), b.begin(), b.end());
     return a;
 }
+// NOLINTBEGIN(bugprone-throwing-static-initialization): test programs, a throw fails the run
 const Words kCoordinates = lshl_add(4, 10, 2, 0) + lshl_add(5, 11, 2, 1) + lshl_add(6, 12, 2, 2);
 const Words kClear = Words{0xbfa00001u} + kCoordinates +
                      Words{0x7e000280u, 0x7e020280u, 0x7e040280u, 0x7e060280u} + store() +
                      Words{0xbf8cc07fu, kEnd};
+// NOLINTEND(bugprone-throwing-static-initialization)
 
 class FullImageStore : public ::testing::Test {
 protected:

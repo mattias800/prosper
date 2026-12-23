@@ -125,9 +125,10 @@ bool pointer_comes_from(uint32_t source, std::span<const Rdna2Inst> ins, const C
         for (uint32_t block : cfg.rpo) {
             std::optional<LaneSet> held;
             if (block == 0u) held = kNoLanes;
-            for (uint32_t pred : cfg.preds[block])
-                if (cfg.reachable[pred] && at_exit[pred])
-                    held = held ? lanes.meet(*held, *at_exit[pred]) : *at_exit[pred];
+            for (uint32_t pred : cfg.preds[block]) {
+                const std::optional<LaneSet>& left = at_exit[pred];
+                if (cfg.reachable[pred] && left) held = held ? lanes.meet(*held, *left) : *left;
+            }
             LaneSet state = held.value_or(kNoLanes);
             if (!lanes.valid_at_entry(state, block)) state = kNoLanes;
             for (uint32_t i = cfg.blocks[block].first; i <= cfg.blocks[block].last; ++i) {
