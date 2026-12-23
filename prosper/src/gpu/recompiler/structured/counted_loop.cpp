@@ -154,6 +154,8 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
     b.emit_label(else_label);
     if (F.has_else && !walk.emit(F.target_pc, merge_pc)) return false;
     const uint32_t else_block = b.cur_block;
+    std::unordered_map<int, uint32_t> else_s;
+    for (int reg : written_s) else_s[reg] = walk.sget(reg);
     b.emit_branch(merge_label);
     b.emit_label(merge_label);
     for (int reg : written_v) {
@@ -163,7 +165,7 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
                 b.emit_phi_2way(b.t_u32, then_v[reg], then_block, else_value, else_block);
     }
     for (int reg : written_s) {
-        const uint32_t else_value = walk.sget(reg);
+        const uint32_t else_value = else_s[reg];
         join_merge_edge(rs, reg, then_marks);
         // `rs` is the else edge here; skip the phi entirely when the token decides (#3133).
         if (!join_entry_m0(rs, reg, then_entry_m0.count(reg) != 0)) continue;

@@ -235,6 +235,8 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     if (!emit(F.target_pc, else_hi, F.merge_pc)) return false;
     const uint32_t elseEnd = b.cur_block;
     const auto else_masks = structured_saved_mask_edge(b, rs);
+    std::unordered_map<int, uint32_t> else_s;
+    for (int r : ws) else_s[r] = walk.sget(r);   // its edge is the else arm's last block
     b.emit_branch(mergeL);
     b.emit_label(mergeL);
     for (int r : wv) {
@@ -242,7 +244,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
         if (then_v[r] != ev) rs.vreg[r] = b.emit_phi_2way(b.t_u32, then_v[r], thenEnd, ev, elseEnd);
     }
     for (int r : ws) {
-        uint32_t es = walk.sget(r);
+        const uint32_t es = else_s[r];
         join_merge_edge(rs, r, then_marks);
         // `rs` is the else edge here (the then arm's state was rolled back).
         if (!join_entry_m0(rs, r, then_entry_m0.count(r) != 0)) continue;   // #3133

@@ -1,5 +1,5 @@
 // A scalar word the guest wrote is never read as zero because a lowering kept only a lane mask of
-// it: the device computes the guest's value.
+// it: the device computes the guest's value, or the program is refused by name.
 #include "fixtures/arbitrary_placeholder.hpp"
 #include "fixtures/render_runner.h"
 #include "gpu/execute/gpu_execute.hpp"
@@ -86,6 +86,21 @@ Words bit_mask_carried() {
                     0x81148114u, 0x811a811au, 0xbf04821au, 0xbf85fffau});
 }
 
+// VCC is a compare's mask (lanes 0..29); an arm that runs when s20 is not 10 writes 7 to it. Then
+// v1 = lane + vcc_lo.
+Words mask_or_words(uint32_t s20) {
+    return program({0xbe940380u | s20,
+                    0x7d88009eu,   // v_cmp_gt_u32 vcc, 30, v0
+                    0xbf078a14u, 0xbf840002u,   // s_cmp_lg_u32 s20, 10; s_cbranch_scc0 +2
+                    0xbeea0387u, 0xbeeb0380u,   // vcc = 7
+                    0x4a02006au});
+}
+
+// The two writers of VCC in the two arms of one branch, each with its own v2, added to v1.
+Words words_else_mask(uint32_t s20) {
+    return program({0xbe940380u | s20, 0x7e040281u, 0xbf078a14u, 0xbf840003u, 0xbeea0387u,
+                    0xbeeb0380u, 0xbf820002u, 0x7d88009eu, 0x7e040282u, 0x4a02006au, 0x4a020501u});
+}
 }   // namespace
 
 TEST(LostScalarWords, ALoopCarriesTheFieldAnInstructionPutInVcc) {
@@ -96,6 +111,13 @@ TEST(LostScalarWords, ALoopCarriesTheBitMaskAnInstructionPutInAPair) {
     execute(bit_mask_carried(), lane_plus(0x1ff8), 0x5586000200ull);
 }
 
+TEST(LostScalarWords, AMergeTakesTheWordOfAnEdgeThatHoldsALaneMask) {
+    execute(mask_or_words(10), lane_plus(0x3fffffff), 0x5586000300ull);
+    execute(mask_or_words(11), lane_plus(7), 0x5586000301ull);
+    execute(words_else_mask(10), lane_plus(0x3fffffff + 2), 0x5586000302ull);
+    execute(words_else_mask(11), lane_plus(7 + 1), 0x5586000303ull);
+}
+
 TEST(LostScalarWords, TheDispatcherCarriesTheFieldAnInstructionPutInVcc) {
     execute(dispatched(vcc_field_carried()), lane_plus(10), 0x5586000400ull);
 }
@@ -104,4 +126,21 @@ TEST(LostScalarWords, AWave32LoopCarriesTheSameWords) {
     execute(vcc_field_carried(), lane_plus(10), 0x5586000500ull, 32);
     execute(bit_mask_carried(), lane_plus(0x1ff8), 0x5586000501ull, 32);
     execute(dispatched(vcc_field_carried()), lane_plus(10), 0x5586000502ull, 32);
+}
+
+// The compare's word is per wave: lanes 0..29 in the first, none in the second.
+TEST(LostScalarWords, AWave32MergeTakesEachWavesOwnMask) {
+    const auto masks = [](uint32_t added) {
+        Words out = lane_plus(added);
+        for (uint32_t lane = 0; lane < 32; ++lane) out[lane] += 0x3fffffff;
+        return out;
+    };
+    for (const bool dispatcher : {false, true}) {
+        const auto route = [&](const Words& code) { return dispatcher ? dispatched(code) : code; };
+        const uint64_t address = dispatcher ? 0x5586000700ull : 0x5586000600ull;
+        execute(route(mask_or_words(10)), masks(0), address, 32);
+        execute(route(mask_or_words(11)), lane_plus(7), address + 1, 32);
+        execute(route(words_else_mask(10)), masks(2), address + 2, 32);
+        execute(route(words_else_mask(11)), lane_plus(7 + 1), address + 3, 32);
+    }
 }

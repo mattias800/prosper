@@ -1,4 +1,5 @@
 // rdna2_to_spirv.cpp — see rdna2_to_spirv.hpp. Internal SpirvCompute builder + the VALU translator.
+#include "gpu/recompiler/spirv_operand_roles.hpp"
 #include <atomic>
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/diagnostics/diagnostic_selectors.hpp"
@@ -165,6 +166,8 @@ uint32_t spirv_result_word(uint32_t op) {
     }
 }
 
+}   // namespace
+
 bool spirv_is_id_operand(uint32_t op, uint32_t i) {
     switch (op) {
         case Op_ExtInst:        return i == 3 || i >= 5;          // set id, LITERAL instr, args
@@ -188,6 +191,8 @@ bool spirv_is_id_operand(uint32_t op, uint32_t i) {
         default:                return i >= 3;
     }
 }
+
+namespace {
 
 // Values that differ between the invocations of one draw, and so cannot carry uniformity. Listing
 // the DIVERGENT sources rather than the uniform ones is deliberate: an opcode nobody thought about
@@ -252,7 +257,7 @@ bool spirv_storage_is_uniform(uint32_t sc, bool module_writes_memory) {
     return sc == 2 /*Uniform*/ || sc == SC_PushConstant || sc == SC_UniformConstant;
 }
 
-}  // namespace
+}   // namespace
 
 bool fragment_spirv_wave_width_independent(const std::vector<uint32_t>& spirv) {
     // Unparseable is not proven: a module we cannot read has not been shown to be width-independent,

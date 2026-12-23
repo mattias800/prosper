@@ -130,7 +130,9 @@ void retire_scalar_data_word_mask(RegState& rs, int destination) {
 
 // Resolve the entire old pair before publishing either destination. A legal self-copy must
 // retain both original values and descriptor offsets throughout publication.
-bool copy_s_mov_b64_scalar_pair(RegState& rs, int source, int destination, bool source_mask) {
+bool copy_s_mov_b64_scalar_pair(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
+                                bool source_mask) {
+    const int source = in.src[0].value, destination = in.dst.value;
     std::array<std::optional<uint32_t>, 2> values, descriptors;
     for (int word = 0; word < 2; ++word) {
         const int reg = source + word;
@@ -139,7 +141,15 @@ bool copy_s_mov_b64_scalar_pair(RegState& rs, int source, int destination, bool 
             values[word] = current->second;
         else {
             const auto input = rs.sreg_input.find(reg);
-            if (input != rs.sreg_input.end()) values[word] = input->second;
+            if (input != rs.sreg_input.end()) {
+                values[word] = input->second;
+            } else if (!source_mask && in.src[0].kind == OperandKind::SGPR &&
+                       !b.is_fragment_packet() && !rs.sreg_written.contains(reg)) {
+                // Nothing has written the source: its copy is the same leftover, zero as in
+                // S_MOV_B32. A word that was written and lost stays lost in the copy.
+                note_missing_register_read(b, in, PlaceholderFile::Scalar, reg);
+                values[word] = b.uconst(0);
+            }
         }
         const auto descriptor = rs.sreg_srt.find(reg);
         if (descriptor != rs.sreg_srt.end()) descriptors[word] = descriptor->second;

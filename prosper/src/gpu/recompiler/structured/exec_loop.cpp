@@ -117,7 +117,9 @@ uint32_t LoopExit::body_value(const LoopPhi& phi) const {
     auto& b = walk.b;
     switch (phi.dom) {
         case kPhiVgpr: return body.vreg.contains(phi.reg) ? body.vreg.at(phi.reg) : b.uconst(0);
-        case kPhiSgpr: return sreg_seed(b, body, phi.reg);
+        case kPhiSgpr:
+            return scalar_word_lost(body, phi.reg) ? lost_scalar_marker(b, phi.reg)
+                                                   : sreg_seed(b, body, phi.reg);
         case kPhiScc: return body.scc ? body.scc : b.bfalse();
         case kPhiExec: return body.exec;
         default: return body.sreg_bool.contains(phi.reg) ? body.sreg_bool.at(phi.reg) : phi.phi;

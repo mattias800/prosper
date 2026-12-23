@@ -10,6 +10,7 @@ struct PacketRawMasks {
     std::set<uint32_t> scc_sites;
     uint32_t pending_var = 0, mask_var = 0, event_var = 0, dst_var = 0, deferred_var = 0;
     uint32_t result_base = 0;
+    int staged_root = -1;   // the pair whose two words the phase after this case stores
     PacketRawMasks(const SpirvCompute&, const std::vector<Rdna2Inst>&);
     bool contains(uint32_t pc) const { return sites.contains(pc); }
     void begin(SpirvCompute&, uint32_t result_base);

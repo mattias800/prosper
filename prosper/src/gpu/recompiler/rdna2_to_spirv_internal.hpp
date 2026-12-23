@@ -1,4 +1,6 @@
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
+#include "gpu/recompiler/rdna2_legacy_vcc_writes.hpp"
+#include "gpu/recompiler/rdna2_lost_scalar_words.hpp"
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
@@ -512,7 +514,9 @@ inline uint32_t vreg_seed(SpirvCompute& b, RegState& rs, int r) {
     marks.blanket_roots.clear();
     return b.uconst(0);
 }
+// A word an instruction has written and no lowering kept is not zero: the seed says it is lost.
 inline uint32_t scalar_merge_seed(SpirvCompute& b, RegState& rs, int r) {
+    if (scalar_word_lost(rs, r)) return lost_scalar_edge_marker(b, rs, r);
     const uint32_t value = sreg_seed(b, rs, r);
     // Equal incoming SSA IDs need no phi. Retain their genuine value before the merge retires
     // sreg_input for any word written on the other edge (including an s_mov sN,sN).
@@ -1396,6 +1400,14 @@ inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
             rs.sreg_ud_alias.erase(reg);
         }
     }, vopc_b32_write || vop3_b32_mask);
+    // for_each_scalar_write leaves out the VCC that these write without naming it as an SGPR.
+    const bool compares_into_vcc =
+        in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode) && in.dst.value == 106;
+    if (compares_into_vcc || legacy_valu_writes_vcc(in))
+        for (int word = 106; word <= (rs.sreg_bool_b32.contains(106) ? 106 : 107); ++word) {
+            rs.sreg_written.insert(word);
+            rs.sreg_input.erase(word);
+        }
 
     if (ud_alias_dst >= 0) rs.sreg_ud_alias[ud_alias_dst] = ud_alias_origin;
 }

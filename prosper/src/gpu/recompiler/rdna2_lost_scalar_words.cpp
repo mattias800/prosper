@@ -1,0 +1,362 @@
+#include "gpu/recompiler/rdna2_lost_scalar_words.hpp"
+
+#include "gpu/recompiler/rdna2_native_launch.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/spirv_operand_roles.hpp"
+
+#include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace prosper::gpu {
+namespace {
+// Above every id a module can reach. Marker n stands for LostScalarWords::words[n], and no marker
+// leaves settle_lost_scalar_words.
+constexpr uint32_t kFirstMarker = 0x7f000000u;
+constexpr uint32_t kMarkers = 0x00ffffffu;
+
+bool is_marker(uint32_t word) { return word - kFirstMarker < kMarkers; }
+
+bool has_no_result(uint32_t op) {
+    switch (op) {
+        case 0:   // OpNop
+        case 8:   // OpLine
+        case 56:   // OpFunctionEnd
+        case 62:   // OpStore
+        case 63:   // OpCopyMemory
+        case 64:   // OpCopyMemorySized
+        case 99:   // OpImageWrite
+        case 224:   // OpControlBarrier
+        case 225:   // OpMemoryBarrier
+        case 228:   // OpAtomicStore
+        case 246:   // OpLoopMerge
+        case 247:   // OpSelectionMerge
+        case 249:   // OpBranch
+        case 250:   // OpBranchConditional
+        case 251:   // OpSwitch
+        case 252:   // OpKill
+        case 253:   // OpReturn
+        case 254:   // OpReturnValue
+        case 255:   // OpUnreachable
+        case 317:   // OpNoLine
+        case 4416:   // OpTerminateInvocation
+        case 5380:   // OpDemoteToHelperInvocation
+            return true;
+        default: return op >= 218 && op <= 221;   // OpEmitVertex and its family
+    }
+}
+
+// An atomic or a call acts on its operands, whatever becomes of its result.
+bool acts(uint32_t op) { return (op >= 227 && op <= 242) || op == 57 || has_no_result(op); }
+
+constexpr uint32_t kOutside = UINT32_MAX;
+
+// The dispatchers' cases by position.
+class CaseIndex {
+public:
+    struct Entry {
+        size_t begin = 0, end = 0;
+        uint32_t dispatcher = kOutside, number = 0;
+    };
+
+    CaseIndex(const LostScalarWords& lost, size_t origin) {
+        for (uint32_t d = 0; d < lost.dispatchers.size(); ++d)
+            for (uint32_t c = 0; c < lost.dispatchers[d].cases.size(); ++c) {
+                const auto& one = lost.dispatchers[d].cases[c];
+                if (one.end > one.begin)
+                    entries_.push_back({origin + one.begin, origin + one.end, d, c});
+            }
+        std::ranges::sort(entries_, {}, &Entry::begin);
+    }
+
+    // The case at `at`. Positions are asked for in ascending order, from 0 on in every pass.
+    Entry at(size_t at) {
+        if (!at) next_ = 0;
+        while (next_ < entries_.size() && entries_[next_].end <= at) ++next_;
+        if (next_ < entries_.size() && entries_[next_].begin <= at) return entries_[next_];
+        return {};
+    }
+    size_t first_of(uint32_t dispatcher) const {
+        const auto it = std::ranges::find(entries_, dispatcher, &Entry::dispatcher);
+        return it == entries_.end() ? 0 : it->begin;
+    }
+
+private:
+    std::vector<Entry> entries_;
+    size_t next_ = 0;
+};
+
+// Follows the markers through the function body. Phis of a loop take values from below them, so it
+// goes over the code until nothing new is reached.
+//
+// A store to a function variable is no effect: the dispatcher keeps the guest's registers in them.
+// A load in a case sees what the cases before it stored, along the guest's own edges; the
+// dispatcher's loop would join every case with every other. Code outside the cases has no such
+// edges, so a word stored there reaches every load, and a load there sees every store. After the
+// dispatcher a load sees what the cases stored that end the wave.
+class LostWordFlow {
+public:
+    LostWordFlow(const std::vector<uint32_t>& code, const LostScalarWords& lost, size_t origin)
+        : code_(code), lost_(lost), origin_(origin), cases_(lost, origin) {
+        for (const auto& dispatcher : lost.dispatchers) {
+            at_entry_.emplace_back(dispatcher.cases.size());
+            at_exit_.emplace_back();
+        }
+        find_owners();
+    }
+
+    // The marker that reaches an effect, or -1.
+    int reaches_effect() {
+        for (grew_ = true; grew_ && hit_ < 0;) {
+            grew_ = false;
+            CaseIndex::Entry here;
+            for (size_t at = 0; at < code_.size() && hit_ < 0; at += code_[at] >> 16) {
+                if (!(code_[at] >> 16)) return hit_;
+                const auto now = cases_.at(at);
+                if (now.begin != here.begin || now.dispatcher != here.dispatcher) {
+                    leave(here);
+                    here = now;
+                    ends_ = false;
+                    if (here.dispatcher != kOutside)
+                        in_case_ = at_entry_[here.dispatcher][here.number];
+                }
+                visit(at, code_[at] >> 16, code_[at] & 0xffffu, here);
+            }
+            leave(here);
+        }
+        return hit_;
+    }
+
+    size_t effect_at() const { return hit_at_; }
+
+private:
+    using Variables = std::unordered_map<uint32_t, int>;   // a variable, and the marker it holds
+
+    static constexpr uint32_t kVariable = 59, kLoad = 61, kStore = 62, kSelect = 169, kLabel = 248;
+    static constexpr uint32_t kFunctionStorage = 7;
+
+    // The variables a dispatcher's cases use are its registers: a store ahead of its first case
+    // is their value at entry.
+    void find_owners() {
+        for (size_t at = 0; at < code_.size() && code_[at] >> 16; at += code_[at] >> 16) {
+            const uint32_t op = code_[at] & 0xffffu, count = code_[at] >> 16;
+            if (op == kVariable && count > 3 && code_[at + 3] == kFunctionStorage)
+                owner_.emplace(code_[at + 2], kOutside);
+            const uint32_t variable = op == kStore  ? code_[at + 1]
+                                      : op == kLoad ? code_[at + 3]
+                                                    : 0;
+            const auto known = owner_.find(variable);
+            const auto here = cases_.at(at);
+            if (known != owner_.end() && known->second == kOutside) known->second = here.dispatcher;
+        }
+    }
+
+    void join(Variables& into, uint32_t variable, int marker) {
+        if (marker >= 0) grew_ = into.emplace(variable, marker).second || grew_;
+    }
+
+    void leave(const CaseIndex::Entry& here) {
+        if (here.dispatcher == kOutside) return;
+        const auto& left = lost_.dispatchers[here.dispatcher].cases[here.number];
+        for (const auto& [variable, marker] : left.dropped)
+            if (is_marker(marker)) in_case_[variable] = from(marker);
+        if (ends_)
+            for (const auto& [variable, marker] : in_case_)
+                join(at_exit_[here.dispatcher], variable, marker);
+        for (uint32_t next : left.successors)
+            if (next < at_entry_[here.dispatcher].size())
+                for (const auto& [variable, marker] : in_case_)
+                    join(at_entry_[here.dispatcher][next], variable, marker);
+    }
+
+    static int find(const Variables& words, uint32_t id) {
+        const auto known = words.find(id);
+        return known == words.end() ? -1 : known->second;
+    }
+    int from(uint32_t id) const {
+        return is_marker(id) ? static_cast<int>(id - kFirstMarker) : find(reached_, id);
+    }
+
+    int source(size_t at, uint32_t count, uint32_t op) const {
+        const bool bare = has_no_result(op);
+        for (uint32_t i = bare ? 1 : 3; i < count; ++i) {
+            if (!bare && !spirv_is_id_operand(op, i)) continue;
+            if (const int marker = from(code_[at + i]); marker >= 0) return marker;
+        }
+        return -1;
+    }
+
+    // The marker in the value that the store at `at` writes. The code after a case stores
+    // select(chosen, result, the variable itself): the last operand is what the cases left there,
+    // which their own edges carry, and no new word.
+    int stored(size_t at, const CaseIndex::Entry& here) const {
+        const uint32_t value = code_[at + 2];
+        const auto select = here.dispatcher == kOutside ? selects_.find(value) : selects_.end();
+        if (select == selects_.end()) return from(value);
+        const auto kept = loads_.find(code_[select->second + 5]);
+        if (kept == loads_.end() || kept->second != code_[at + 1]) return from(value);
+        const int chosen = from(code_[select->second + 3]);
+        return chosen >= 0 ? chosen : from(code_[select->second + 4]);
+    }
+
+    void store(size_t at, uint32_t variable, int marker, const CaseIndex::Entry& here) {
+        join(stored_anywhere_, variable, marker);
+        if (here.dispatcher != kOutside) {
+            ends_ |= variable == lost_.dispatchers[here.dispatcher].active;
+            // A case stores its registers once, in its last block, so the store replaces.
+            in_case_.erase(variable);
+            if (marker >= 0) in_case_.emplace(variable, marker);
+            return;
+        }
+        const uint32_t owner = owner_.at(variable);
+        if (owner != kOutside && at < cases_.first_of(owner))
+            join(at_entry_[owner][lost_.dispatchers[owner].entry], variable, marker);
+        else
+            join(stored_outside_, variable, marker);
+    }
+
+    const Variables& seen_outside(size_t at, uint32_t variable) const {
+        const uint32_t owner = owner_.at(variable);
+        if (owner == kOutside || at < origin_ + lost_.dispatchers[owner].end)
+            return stored_anywhere_;
+        return at_exit_[owner];
+    }
+
+    void visit(size_t at, uint32_t count, uint32_t op, const CaseIndex::Entry& here) {
+        if (op == kLabel || op == kVariable) return;
+        if (op == kStore && owner_.contains(code_[at + 1]))
+            return store(at, code_[at + 1], stored(at, here), here);
+        if (here.dispatcher == kOutside) {
+            if (op == kLoad) loads_[code_[at + 2]] = code_[at + 3];
+            if (op == kSelect && count == 6) selects_[code_[at + 2]] = at;
+        }
+        int marker = -1;
+        if (op == kLoad && owner_.contains(code_[at + 3])) {
+            const uint32_t variable = code_[at + 3];
+            marker =
+                find(here.dispatcher != kOutside ? in_case_ : seen_outside(at, variable), variable);
+            if (marker < 0) marker = find(stored_outside_, variable);
+        } else {
+            marker = source(at, count, op);
+        }
+        if (marker < 0) return;
+        if (acts(op)) {
+            hit_ = marker;
+            hit_at_ = at;
+        } else
+            join(reached_, code_[at + 2], marker);
+    }
+
+    const std::vector<uint32_t>& code_;
+    const LostScalarWords& lost_;
+    const size_t origin_;
+    CaseIndex cases_;
+    std::unordered_map<uint32_t, uint32_t> owner_;   // a function variable, and its dispatcher
+    std::vector<std::vector<Variables>> at_entry_;   // by dispatcher and case
+    std::vector<Variables> at_exit_;   // by dispatcher
+    Variables in_case_, stored_anywhere_, stored_outside_;
+    std::unordered_map<uint32_t, uint32_t> loads_;   // outside the cases: an id, and its variable
+    std::unordered_map<uint32_t, size_t> selects_;   // outside the cases: an id, and its place
+    std::unordered_map<uint32_t, int> reached_;   // an id, and the marker its value comes from
+    bool ends_ = false;   // the current case ends the wave on some path
+    bool grew_ = false;
+    size_t hit_at_ = 0;
+    int hit_ = -1;
+};
+
+// The guest instruction whose code is at `at`; common code after a case has none of its own.
+uint32_t guest_pc_at(const SpirvCompute& b, size_t at) {
+    uint32_t pc = 0;
+    for (const auto& [offset, mark] : b.guest_pc_marks)
+        if (b.function_var_insert + offset <= at) pc = mark;
+    return pc;
+}
+
+void replace_marker(SpirvCompute& b, uint32_t marker, uint32_t id) {
+    std::ranges::replace(b.code, marker, id);
+}
+
+// Puts the ballot of the lane mask where the edge asked for the word.
+void take_from_mask(SpirvCompute& b, uint32_t marker) {
+    auto& words = b.lost_scalars.words;
+    const LostScalarWords::Word word = words[marker];
+    std::vector<uint32_t> after(b.code.begin() +
+                                    static_cast<std::ptrdiff_t>(b.function_var_insert + word.at),
+                                b.code.end());
+    b.code.resize(b.function_var_insert + word.at);
+    const uint32_t value = b.native_wave_ballot_half(word.mask, word.reg == 107 ? 1 : 0);
+    const size_t added = b.code.size() - b.function_var_insert - word.at;
+    b.code.insert(b.code.end(), after.begin(), after.end());
+    replace_marker(b, kFirstMarker + marker, value);
+    const auto moved = [&](size_t& at) {
+        if (at >= word.at) at += added;
+    };
+    for (auto& other : words) moved(other.at);
+    for (auto& mark : b.guest_pc_marks) moved(mark.first);
+    for (auto& dispatcher : b.lost_scalars.dispatchers) {
+        moved(dispatcher.end);
+        for (auto& one : dispatcher.cases) {
+            moved(one.begin);
+            moved(one.end);
+        }
+    }
+}
+
+uint32_t new_marker(SpirvCompute& b, LostScalarWords::Word word) {
+    auto& words = b.lost_scalars.words;
+    if (!word.mask)
+        for (size_t i = 0; i < words.size(); ++i)
+            if (words[i].reg == word.reg && !words[i].mask)
+                return kFirstMarker + static_cast<uint32_t>(i);
+    (void)b.uconst(0);   // its likely replacement, declared where a zero seed would declare it
+    words.push_back(word);
+    return kFirstMarker + static_cast<uint32_t>(words.size() - 1);
+}
+
+// Whether the lane mask of VCC is the register's bits, all of them. The same terms as the direct
+// read of VCC as data (operand_bits), for the compute stage: every lane of the wave runs the
+// block, since structured compute branches on votes of the whole wave.
+bool vcc_mask_is_word(const SpirvCompute& b, const RegState& rs, int reg) {
+    return b.is_compute && rs.vcc && (reg == 106 || (reg == 107 && b.wave_size == 64)) &&
+           b.native_subgroup_size && b.native_subgroup_size == b.wave_size &&
+           (b.wave_size != 64 || saved_mask_physical_launch_matches_original(b));
+}
+}   // namespace
+
+bool scalar_word_lost(const RegState& rs, int reg) {
+    return rs.sreg_written.contains(reg) && !rs.sreg.contains(reg) && !rs.sreg_input.contains(reg);
+}
+
+uint32_t lost_scalar_marker(SpirvCompute& b, int reg) {
+    return new_marker(b, {.reg = reg});
+}
+
+uint32_t lost_scalar_edge_marker(SpirvCompute& b, const RegState& rs, int reg) {
+    if (!vcc_mask_is_word(b, rs, reg)) return lost_scalar_marker(b, reg);
+    return new_marker(b, {reg, rs.vcc, b.code.size() - b.function_var_insert});
+}
+
+bool settle_lost_scalar_words(SpirvCompute& b) {
+    auto& lost = b.lost_scalars;
+    for (;;) {
+        if (lost.words.empty()) return true;
+        LostWordFlow flow(b.code, lost, b.function_var_insert);
+        const int marker = flow.reaches_effect();
+        if (marker < 0) break;
+        const auto& word = lost.words[static_cast<size_t>(marker)];
+        if (!word.mask) {
+            log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
+                                     "reason=lost-scalar-word s%d was written, its dword was not "
+                                     "kept, and the effect at pc=%u depends on it",
+                                     word.reg, guest_pc_at(b, flow.effect_at()));
+            return false;
+        }
+        take_from_mask(b, static_cast<uint32_t>(marker));
+    }
+    const uint32_t zero = b.uconst(0);
+    for (uint32_t& word : b.code)
+        if (is_marker(word)) word = zero;
+    lost = {};
+    return true;
+}
+}   // namespace prosper::gpu

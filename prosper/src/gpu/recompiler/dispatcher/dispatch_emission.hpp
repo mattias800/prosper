@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <utility>
 
 namespace prosper::gpu::dispatcher {
@@ -61,7 +62,8 @@ constexpr uint32_t kTerminalState = UINT32_MAX;
 // the plan's facts decide which reloaded words and masks the case may use. kTerminalState reads the
 // state after the loop.
 RegState load_state(DispatchEmission& e, uint32_t dispatch = kTerminalState);
-// Stores what the case wrote.
-void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch);
+// Stores what the case wrote. `service_words`: the scalar words its service writes later.
+void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch,
+                const std::set<int>& service_words);
 
 }   // namespace prosper::gpu::dispatcher

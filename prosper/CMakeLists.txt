@@ -2876,6 +2876,10 @@ if(TARGET prosper_core)
             tests/gpu/recompiler/test_arbitrary_placeholder_scalar_words.cpp
     INCLUDES tests tests/gpu/recompiler src
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_lost_scalar_words
+    SOURCES tests/gpu/recompiler/test_lost_scalar_words.cpp
+    INCLUDES tests src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_placeholder_origins
     SOURCES tests/gpu/recompiler/test_placeholder_origins.cpp
             tests/gpu/recompiler/test_placeholder_origin_diagnostics.cpp

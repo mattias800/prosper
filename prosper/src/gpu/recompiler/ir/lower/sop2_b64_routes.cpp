@@ -321,6 +321,8 @@ std::optional<bool> Sop2Lowering::route_bfe_u64() {
                 auto input = rs.sreg_input.find(source.value + 1);
                 if (input != rs.sreg_input.end()) return input->second;
                 note_missing_register_read(b, in, PlaceholderFile::Scalar, source.value + 1);
+                if (scalar_word_lost(rs, source.value + 1))
+                    return lost_scalar_marker(b, source.value + 1);
                 return b.uconst(0);
             }
             if (source.kind == OperandKind::Special &&

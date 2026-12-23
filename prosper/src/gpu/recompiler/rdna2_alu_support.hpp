@@ -59,7 +59,7 @@ bool numeric_vcc_move_has_lane_context(const SpirvCompute& b);
 uint32_t s_mov_b64_numeric_mask_bit(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in);
 void retire_data_only_b64_mask(RegState& rs, int destination);
 void retire_scalar_data_word_mask(RegState& rs, int destination);
-bool copy_s_mov_b64_scalar_pair(RegState& rs, int source, int destination, bool source_mask);
+bool copy_s_mov_b64_scalar_pair(SpirvCompute&, RegState&, const Rdna2Inst&, bool source_mask);
 uint32_t packet_and_saveexec_source_mask(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
                                          uint32_t fallback);
 const char* packet_b64_mask_move_source_gap(const SpirvCompute& b, const Rdna2Inst& in,
@@ -429,6 +429,7 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 if (ok) *ok = false;
             } else if (!b.is_fragment_packet()) {
                 note_missing_register_read(b, in, PlaceholderFile::Scalar, o.value);
+                if (scalar_word_lost(rs, o.value)) return lost_scalar_marker(b, o.value);
             }
             if (b.is_fragment_packet() && ok) *ok = false;
             return b.uconst(0);
