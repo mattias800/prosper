@@ -73,10 +73,13 @@ uint32_t continue_predicate(RangeEmitter& walk, const DivLoop& L) {
 // An unconditional back-edge can re-enable EXEC at the header. When an interior EXECZ
 // targets the loop exit, send the inactive invocation straight to the loop merge; the
 // ordinary path still reaches the continue block and patches the loop-carried phis.
+// Not in a fragment: there `wave_continue` holds the vote at that branch. The wave leaves when no
+// lane is on, and until then a lane that is off stays, for the scalars and masks of later turns.
 void end_loop_body(RangeEmitter& walk, const DivLoop& L, uint32_t wave_continue, uint32_t cont,
                    uint32_t merge) {
     auto& b = walk.b;
-    if (L.direct_exec_breaks) wave_continue = b.land(wave_continue, walk.rs.exec);
+    if (L.direct_exec_breaks && !b.is_fragment)
+        wave_continue = b.land(wave_continue, walk.rs.exec);
     if (leaves_early(L))
         b.emit_condbranch(wave_continue, cont, merge);
     else

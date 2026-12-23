@@ -65,6 +65,19 @@ bool RegionEmitter::take_branch(const ForwardIf& F) {
     return true;
 }
 
+namespace {
+
+// Whether `F` is a break that all lanes of the wave take together, by the vote on its mask. In the
+// other stages an EXECZ break is taken by each lane at the end of the body (end_loop_body).
+bool breaks_for_the_wave(const SpirvCompute& b, const DivLoop& loop, const ForwardIf& F) {
+    if (!(loop.direct_wave_breaks && F.on_vcc) &&
+        !(loop.direct_exec_breaks && F.on_exec && b.is_fragment))
+        return false;
+    return std::ranges::find(loop.break_pcs, F.branch_pc) != loop.break_pcs.end();
+}
+
+}   // namespace
+
 uint32_t RegionEmitter::branch_condition(const ForwardIf& F) {
     const auto& ins = walk.q.ins;
     auto& b = walk.b;
@@ -80,15 +93,14 @@ uint32_t RegionEmitter::branch_condition(const ForwardIf& F) {
     // ADR 0028 route 2: tell lower_fragment_votes that the GUEST region this execz skips
     // holds no scalar, memory, wave-level or exit effect -- facts the SPIR-V cannot
     // carry. Only the forward execz one-arm form; the vote just taken is its sole user.
-    if (b.is_fragment && F.on_exec && F.on_scc0 && !F.has_else && cond_reg != rs.exec &&
+    // A loop break is a second user: the whole wave leaves by it.
+    const bool breaks = active_direct_wave_loop_ && active_direct_wave_continue_ &&
+                        breaks_for_the_wave(b, *active_direct_wave_loop_, F);
+    if (b.is_fragment && F.on_exec && F.on_scc0 && !F.has_else && !breaks && cond_reg != rs.exec &&
         classify_exec_skip_region(ins, F.branch_pc, F.target_pc).clean())
         b.fragment_exec_skip_votes.push_back(cond_reg);
     const uint32_t exec_cond = F.on_scc0 ? cond_reg : b.bsel(cond_reg, b.bfalse(), b.btrue());
-    if (active_direct_wave_loop_ && active_direct_wave_continue_ &&
-        active_direct_wave_loop_->direct_wave_breaks && F.on_vcc &&
-        std::find(active_direct_wave_loop_->break_pcs.begin(),
-                  active_direct_wave_loop_->break_pcs.end(),
-                  F.branch_pc) != active_direct_wave_loop_->break_pcs.end())
+    if (breaks)
         *active_direct_wave_continue_ = b.land(*active_direct_wave_continue_, exec_cond);
     return exec_cond;
 }

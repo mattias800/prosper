@@ -102,6 +102,14 @@ std::vector<Shape> shapes() {
         {"TwoWaveBreaks",
          body({narrow(), top_tested({}, body({mix(1), low(), {0xbf860000u + 6u}, mix(1),
                                               {0x7d880e80u, 0xbf860002u}}))}), 2, 0},
+        // Both breaks end the loop for the whole wave; the second is known in the first one's arm.
+        {"TwoWaveBreaks",
+         body({narrow(), top_tested({}, body({mix(1), low(), {0xbf860000u + 6u}, mix(1),
+                                              {0x7d880e80u, 0xbf860002u}}))}), 2, 0},
+        // Lanes 0..10 stay on, so the wave stays, and the second turn saves their mask over s[42:43].
+        {"ExecBreak",
+         body({{0xbeaa047eu}, top_tested({}, body({branch(), narrow(), {0xbf880002u}})), restore,
+               mix(1)}), 1, 0},
         // The turn that goes on has EXEC restored; only the break leaves with it empty.
         {"RestoredAfterBreak",
          body({top_tested({}, body({mix(1), branch(), narrow(), {0xbf880005u}, mix(1), restore})),
