@@ -31,6 +31,25 @@ std::vector<uint32_t> program(uint32_t first, uint32_t test, uint32_t exit, uint
         0xbf810000u,   // 8
     };
 }
+
+// The same behind a loop that tests at its end: s20 counts to two.
+std::vector<uint32_t> bottom_tested(uint32_t test, uint32_t back) {
+    return {
+        0xbe940380u,   // 0 s20 = 0
+        0x80148114u,   // 1 loop: s_add_u32 s20, s20, 1
+        test,   // 2
+        back,   // 3
+        0x85048281u,   // 4 s_cselect_b32 s4, 1, 2
+        0x7e060c04u,   // 5 v_cvt_f32_u32 v3, s4
+        0xbf810000u,   // 6
+    };
+}
+
+std::vector<float> run(const std::vector<uint32_t>& code) {
+    const auto module = recompile_valu(code.data(), code.size(), 1, 3);
+    EXPECT_FALSE(module.empty());
+    return prosper::test::run_compute(module, std::vector<float>(kLanes), kLanes);
+}
 }   // namespace
 
 TEST(CountedLoopExitScc, IsTheValueTheExitBranchTested) {
@@ -44,10 +63,16 @@ TEST(CountedLoopExitScc, IsTheValueTheExitBranchTested) {
             std::vector<Rdna2Inst> ins;
             rdna2_walk(code.data(), code.size(), ins);
             ASSERT_TRUE(detect_counted_loop(ins).found);
-            const auto module = recompile_valu(code.data(), code.size(), 1, 3);
-            ASSERT_FALSE(module.empty());
-            const auto got = prosper::test::run_compute(module, std::vector<float>(kLanes), kLanes);
+            const auto got = run(code);
             if (got.empty()) GTEST_SKIP() << "no Vulkan compute device";
             EXPECT_EQ(got, std::vector<float>(kLanes, exit_on_true ? 1.0f : 2.0f));
         }
+}
+
+TEST(CountedLoopExitScc, IsTheValueABottomTestLeft) {
+    const uint32_t back_on_true = 0xbf85fffdu, back_on_false = 0xbf84fffdu;   // s_cbranch_scc1/0 1
+    const auto cleared = run(bottom_tested(kLess, back_on_true));
+    if (cleared.empty()) GTEST_SKIP() << "no Vulkan compute device";
+    EXPECT_EQ(cleared, std::vector<float>(kLanes, 2.0f));
+    EXPECT_EQ(run(bottom_tested(kNotLess, back_on_false)), std::vector<float>(kLanes, 1.0f));
 }
