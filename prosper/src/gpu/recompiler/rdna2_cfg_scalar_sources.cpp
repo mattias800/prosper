@@ -18,22 +18,28 @@ namespace prosper::gpu {
 namespace {
 void scalar_source_word_marks(const RegState& rs, ScalarSourceMarks& marks, int& r) {
     if (const auto* scope = current_scalar_exec_scope(rs, r)) {
-        union_source_marks(marks, *scope);
+        union_operand_marks(marks, *scope);
         return;
     }
-    const bool fabricated = sreg_word_may_be_fabricated(rs, r);
-    marks.placeholder = marks.placeholder || fabricated;
-    // A scalar word is unconfined: it may be absent in every lane, so no EXEC confinement survives it.
-    // Nor is it a never-loaded VGPR: scalar data stays hard under #5174 and #5185. A loop
-    // assumption's word is not hard: like a soft vector word it adds only its roots, which an
-    // arbitrary result keeps as obligations (#5193 companion rule).
-    const auto blanket = rs.sreg_loop_blanket.find(r);
-    if (fabricated) marks.outside_exec = 0;
-    if (fabricated && blanket == rs.sreg_loop_blanket.end()) marks.arbitrary = false;
-    if (fabricated && blanket == rs.sreg_loop_blanket.end())
-        marks.hard = true;
-    else if (fabricated)
-        marks.blanket_roots.insert(blanket->second.begin(), blanket->second.end());
+    if (sreg_word_blanket_only(rs, r) && sreg_word_may_be_fabricated(rs, r)) {
+        // CONFIDENCE: HIGH -- a loop assumption covers the whole word, so it restricts no EXEC
+        // confinement of the other operands: like a soft vector word it only adds its roots, which
+        // the back edge checks (#5193 companion rule). A counter added to a word that is defined in
+        // this EXEC is defined in this EXEC.
+        ScalarSourceMarks assumed;
+        assumed.placeholder = true;
+        assumed.memory = rs.sreg_memory_pattern.contains(r);
+        assumed.blanket_roots = rs.sreg_loop_blanket.at(r);
+        union_operand_marks(marks, assumed);
+        return;
+    }
+    if (sreg_word_may_be_fabricated(rs, r)) {
+        // A scalar word is unconfined: it may be absent in every lane, so no EXEC confinement
+        // survives it. Nor is it a never-loaded VGPR: scalar data stays hard under #5174 and #5185.
+        marks.placeholder = marks.hard = true;
+        marks.outside_exec = 0;
+        marks.arbitrary = false;
+    }
     marks.memory = marks.memory || rs.sreg_memory_pattern.contains(r);
 }
 }   // namespace
@@ -57,7 +63,7 @@ ScalarSourceMarks scalar_source_marks(const RegState& rs, const Rdna2Inst& in) {
         condition.placeholder = true;
         condition.hard = !rs.scc || rs.scc_loop_blanket.empty();
         condition.blanket_roots = rs.scc_loop_blanket;
-        union_source_marks(marks, condition);
+        union_operand_marks(marks, condition);
     }
     if (in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x360 || in.opcode == 0x361)) {
         // A dynamic selector is a numeric input too. Its storage value does not prove which

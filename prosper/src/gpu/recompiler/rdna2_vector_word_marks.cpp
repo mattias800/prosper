@@ -236,12 +236,18 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
         // obligation of that domain. Without this, a complete load or relay confined under a
         // narrowed EXEC lost its owner the first time it met an ordinary loop-carried word. A
         // soft mark without roots proves nothing and still vetoes the owner.
-        if (!owner && explicit_sources) {
-            if (!other.hard && !other.blanket_roots.empty() && into_side) {
+        // The soft side may have a proof of its own in a narrower EXEC beside that global one. When
+        // the reader is outside that EXEC, the global one is the proof that serves it.
+        const auto serves_reader = [&](uint32_t side) {
+            return side && (!owner || (current && !exec_within(*current, current->exec, owner) &&
+                                       exec_within(*current, current->exec, side)));
+        };
+        if (explicit_sources) {
+            if (!other.hard && !other.blanket_roots.empty() && serves_reader(into_side)) {
                 owner = into_side;
                 scoped = into.scoped_complete_word ? into.scoped_blanket_roots : into.blanket_roots;
                 scoped.insert(other.blanket_roots.begin(), other.blanket_roots.end());
-            } else if (!into.hard && !into.blanket_roots.empty() && other_side) {
+            } else if (!into.hard && !into.blanket_roots.empty() && serves_reader(other_side)) {
                 owner = other_side;
                 scoped =
                     other.scoped_complete_word ? other.scoped_blanket_roots : other.blanket_roots;
@@ -428,6 +434,12 @@ void union_source_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other)
     // EXEC confinement survives a join only when every placeholder side shares it. A clean side
     // contributes no placeholder lanes; a soft placeholder may sit in any lane.
     union_marks(into, other);
+}
+
+void union_operand_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other) {
+    // Operands of one instruction: a soft one (a loop assumption) adds its roots and leaves the
+    // other's EXEC confinement alone, as for two vector operands (union_marks).
+    union_marks(into, other, nullptr, true);
 }
 
 ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
