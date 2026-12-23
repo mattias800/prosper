@@ -2,6 +2,7 @@
 // Execute the production integer words independently; partial and marked mask-only sources stay DATA gaps.
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
+#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -292,7 +293,7 @@ TEST(NativeLogicalWords, DispatcherMaskOnlyVccCannotReloadPlaceholderData) {
 }
 
 namespace {
-bool dispatcher(Emitter& e, const std::vector<uint32_t>& code) {
+bool run_dispatcher(Emitter& e, const std::vector<uint32_t>& code) {
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code.data(), code.size(), ins);
     return emit_cfg_state_machine(e.b, e.rs, ins, {}, nullptr, true, false, {}, code.data(),
@@ -303,13 +304,13 @@ bool dispatcher(Emitter& e, const std::vector<uint32_t>& code) {
 TEST(NativeLogicalWords, DispatcherMarkedPeerStillAcceptsBoolOnlyConsumption) {
     Emitter e;
     e.rs.sreg_merge_placeholder.insert(1);
-    ASSERT_TRUE(dispatcher(e, {logical(0x0f), 0xbf800000u, logical(0x11, 22, 20, 2), end}));
+    ASSERT_TRUE(run_dispatcher(e, {logical(0x0f), 0xbf800000u, logical(0x11, 22, 20, 2), end}));
 }
 
 TEST(NativeLogicalWords, DispatcherMarkedPeerRejectsCrossCaseDataBeforePublication) {
     Emitter e;
     e.rs.sreg_merge_placeholder.insert(1);
-    EXPECT_FALSE(dispatcher(e, {logical(0x0f), 0xbf800000u, 0xbe9e0314u, end}));
+    EXPECT_FALSE(run_dispatcher(e, {logical(0x0f), 0xbf800000u, 0xbe9e0314u, end}));
     EXPECT_EQ(e.b.stage_reject_reason, "native-logical-data-words-unavailable");
     EXPECT_EQ(e.b.stage_reject_pc, 0u) << last_terminal_reject_reason(0xa4892001ull);
 }
@@ -317,14 +318,14 @@ TEST(NativeLogicalWords, DispatcherMarkedPeerRejectsCrossCaseDataBeforePublicati
 TEST(NativeLogicalWords, CanonicalMbcntHalvesConsumeBoolWithoutDemandingPackedData) {
     Emitter e;
     e.rs.sreg_merge_placeholder.insert(1);
-    ASSERT_TRUE(
-        dispatcher(e, {logical(0x0f), 0xd7650001u, 0x00010014u, 0xd7660001u, 0x00020215u, end}));
+    ASSERT_TRUE(run_dispatcher(
+        e, {logical(0x0f), 0xd7650001u, 0x00010014u, 0xd7660001u, 0x00020215u, end}));
 }
 
 TEST(NativeLogicalWords, BoolMbcntDoesNotHideASeparatePhysicalDataConsumer) {
     Emitter e;
     e.rs.sreg_merge_placeholder.insert(1);
-    EXPECT_FALSE(dispatcher(
+    EXPECT_FALSE(run_dispatcher(
         e, {logical(0x0f), 0xd7650001u, 0x00010014u, 0xd7660001u, 0x00020215u, 0xbe9e0314u, end}));
     EXPECT_EQ(e.b.stage_reject_reason, "native-logical-data-words-unavailable");
     EXPECT_EQ(e.b.stage_reject_pc, 0u);
@@ -334,7 +335,7 @@ TEST(NativeLogicalWords, MbcntAccumulatorStillDemandsItsNumericScalarWord) {
     Emitter e;
     e.rs.sreg_merge_placeholder.insert(1);
     // The first source is the canonical Bool low half; source1 independently reads DATA s20.
-    EXPECT_FALSE(dispatcher(e, {logical(0x0f), 0xd7650001u, 0x00002814u, end}));
+    EXPECT_FALSE(run_dispatcher(e, {logical(0x0f), 0xd7650001u, 0x00002814u, end}));
     EXPECT_EQ(e.b.stage_reject_reason, "native-logical-data-words-unavailable");
     EXPECT_EQ(e.b.stage_reject_pc, 0u);
 }
@@ -342,17 +343,37 @@ TEST(NativeLogicalWords, MbcntAccumulatorStillDemandsItsNumericScalarWord) {
 TEST(NativeLogicalWords, BothMaskCselectPreservesMarkedBoolOnlyChain) {
     Emitter e;
     e.rs.sreg_merge_placeholder.insert(1);
-    ASSERT_TRUE(dispatcher(
+    ASSERT_TRUE(run_dispatcher(
         e, {logical(0x0f), 0xbf060202u, logical(0x0b, 22, 20, 2), logical(0x11, 24, 22, 2), end}));
 }
 
 TEST(NativeLogicalWords, BothMaskCselectPropagatesLaterPhysicalDataDemand) {
     Emitter e;
     e.rs.sreg_merge_placeholder.insert(1);
-    EXPECT_FALSE(
-        dispatcher(e, {logical(0x0f), 0xbf060202u, logical(0x0b, 22, 20, 2), 0xbe9e0317u, end}));
+    EXPECT_FALSE(run_dispatcher(
+        e, {logical(0x0f), 0xbf060202u, logical(0x0b, 22, 20, 2), 0xbe9e0317u, end}));
     EXPECT_EQ(e.b.stage_reject_pc, 0u);
     EXPECT_EQ(e.b.stage_reject_reason, "native-logical-data-words-unavailable");
+}
+
+// The same programs with the validity analysis in place of the plan's marks.
+TEST(NativeLogicalWords, TheValidityAnalysisAlsoRefusesDataFromAMarkedPeer) {
+    const dispatcher::ValiditySourceScope scope(dispatcher::ValiditySource::Analysis);
+    const std::vector<uint32_t> programs[] = {
+        {logical(0x0f), 0xbf800000u, 0xbe9e0314u, end},
+        {logical(0x0f), 0xbf060202u, logical(0x0b, 22, 20, 4), logical(0x11, 24, 22, 2), end},
+    };
+    for (const auto& program : programs) {
+        for (const bool marked : {false, true}) {
+            Emitter e;
+            e.pair(4, c);
+            e.rs.sreg_bool.erase(4);   // one input of the select is a dword pair, not a Bool
+            if (marked) e.rs.sreg_merge_placeholder.insert(1);
+            EXPECT_EQ(run_dispatcher(e, program), !marked) << e.b.stage_reject_reason;
+        }
+    }
+    EXPECT_EQ(scope.regions, 4u);
+    EXPECT_EQ(scope.fallbacks, 0u);
 }
 
 TEST(NativeLogicalWords, MixedCselectChargesWordsEvenWithOnlyLaterBoolConsumption) {
@@ -361,8 +382,8 @@ TEST(NativeLogicalWords, MixedCselectChargesWordsEvenWithOnlyLaterBoolConsumptio
         e.pair(4, c);
         e.rs.sreg_bool.erase(4);   // one actual input is DATA, not a Bool
         if (marked) e.rs.sreg_merge_placeholder.insert(1);
-        const bool ok = dispatcher(e, {logical(0x0f), 0xbf060202u, logical(0x0b, 22, 20, 4),
-                                       logical(0x11, 24, 22, 2), end});
+        const bool ok = run_dispatcher(e, {logical(0x0f), 0xbf060202u, logical(0x0b, 22, 20, 4),
+                                           logical(0x11, 24, 22, 2), end});
         EXPECT_EQ(ok, !marked);
         if (marked) EXPECT_EQ(e.b.stage_reject_pc, 0u);
     }
@@ -410,7 +431,7 @@ TEST(NativeLogicalWords, ImplicitVopcRetiresOverlappingOddMaskBeforeCselect) {
         Emitter e;
         e.rs.sreg_merge_placeholder.insert(1);
         e.rs.vreg[0] = e.b.linear_localid;
-        const bool ok = dispatcher(
+        const bool ok = run_dispatcher(
             e, {logical(0x0f, 105),
                 overwrite ? 0x7d840080u
                           : 0xbf800000u,   // implicit VCC compare / lifetime-preserving NOP
@@ -423,7 +444,7 @@ TEST(NativeLogicalWords, ImplicitVopcRetiresOverlappingOddMaskBeforeCselect) {
 TEST(NativeLogicalWords, LogicalExecDestinationPreservesMarkedBoolOnlyConsumption) {
     Emitter e;
     e.rs.sreg_merge_placeholder.insert(1);
-    ASSERT_TRUE(dispatcher(e, {logical(0x0f), logical(0x0f, 126, 20, 2), end}));
+    ASSERT_TRUE(run_dispatcher(e, {logical(0x0f), logical(0x0f, 126, 20, 2), end}));
 }
 
 TEST(NativeLogicalWords, SaveexecVariantsConsumeBoolWithoutDemandingSourceData) {
@@ -431,7 +452,7 @@ TEST(NativeLogicalWords, SaveexecVariantsConsumeBoolWithoutDemandingSourceData) 
         Emitter e;
         e.rs.sreg_merge_placeholder.insert(1);
         const uint32_t save = 0xbe960014u | (opcode << 8);
-        ASSERT_TRUE(dispatcher(e, {logical(0x0f), save, logical(0x11, 24, 22, 2), end}));
+        ASSERT_TRUE(run_dispatcher(e, {logical(0x0f), save, logical(0x11, 24, 22, 2), end}));
     }
 }
 
@@ -440,7 +461,7 @@ TEST(NativeLogicalWords, SaveexecDoesNotHideAnIndependentSourceDataRead) {
         Emitter e;
         e.rs.sreg_merge_placeholder.insert(1);
         const uint32_t save = 0xbe960014u | (opcode << 8);
-        EXPECT_FALSE(dispatcher(e, {logical(0x0f), save, 0xbe9e0314u, end}));
+        EXPECT_FALSE(run_dispatcher(e, {logical(0x0f), save, 0xbe9e0314u, end}));
         EXPECT_EQ(e.b.stage_reject_pc, 0u);
     }
 }
@@ -448,13 +469,13 @@ TEST(NativeLogicalWords, SaveexecDoesNotHideAnIndependentSourceDataRead) {
 TEST(NativeLogicalWords, FullOverwriteKillsOnlyTheOldLogicalDataDemand) {
     Emitter e;
     e.no_data(0);
-    ASSERT_TRUE(dispatcher(e, {logical(0x0f), 0xbe940381u, 0xbe950382u, 0xbe9e0314u, end}));
+    ASSERT_TRUE(run_dispatcher(e, {logical(0x0f), 0xbe940381u, 0xbe950382u, 0xbe9e0314u, end}));
 }
 
 TEST(NativeLogicalWords, OneWordOverwriteCannotKillTheOtherLogicalDataDemand) {
     Emitter e;
     e.no_data(0);
-    EXPECT_FALSE(dispatcher(e, {logical(0x0f), 0xbe950382u, 0xbe9e0314u, end}));
+    EXPECT_FALSE(run_dispatcher(e, {logical(0x0f), 0xbe950382u, 0xbe9e0314u, end}));
     EXPECT_EQ(last_terminal_reject_reason(0xa4892001ull),
               "compute-cfg-reject pc=2 reason=wave64-ambiguous-mask-read");
 }
@@ -463,14 +484,14 @@ TEST(NativeLogicalWords, APreviousScalarReadDoesNotDemandALaterBoolOnlyGeneratio
     Emitter e;
     e.rs.sreg[20] = e.b.uconst(42);
     e.no_data(0);
-    ASSERT_TRUE(dispatcher(e, {0xbe9e0314u, logical(0x0f), end}));
+    ASSERT_TRUE(run_dispatcher(e, {0xbe9e0314u, logical(0x0f), end}));
 }
 
 TEST(NativeLogicalWords, CopyChainCarriesDataDemandBackToItsExactLogicalProducer) {
     Emitter e;
     e.no_data(0);
     // s_mov_b64 s[22:23],s[20:21]; s_mov_b32 s30,s23 observes the copied high word.
-    EXPECT_FALSE(dispatcher(e, {logical(0x0f), 0xbe960414u, 0xbe9e0317u, end}));
+    EXPECT_FALSE(run_dispatcher(e, {logical(0x0f), 0xbe960414u, 0xbe9e0317u, end}));
     EXPECT_EQ(e.b.stage_reject_pc, 0u) << last_terminal_reject_reason(0xa4892001ull);
 }
 
@@ -479,15 +500,15 @@ TEST(NativeLogicalWords, EitherBranchMayDemandTheCurrentLogicalWords) {
     e.no_data(0);
     // Both targets are retained; the data consumer on the fallthrough cannot be hidden by the
     // other arm's complete overwrite. No scalar SCC condition is assumed at the producer.
-    EXPECT_FALSE(dispatcher(e, {logical(0x0f), 0xbf068002u, 0xbf840002u, 0xbe9e0314u, 0xbf820002u,
-                                0xbe940381u, 0xbe950382u, end}));
+    EXPECT_FALSE(run_dispatcher(e, {logical(0x0f), 0xbf068002u, 0xbf840002u, 0xbe9e0314u,
+                                    0xbf820002u, 0xbe940381u, 0xbe950382u, end}));
     EXPECT_EQ(e.b.stage_reject_pc, 0u) << last_terminal_reject_reason(0xa4892001ull);
 }
 
 TEST(NativeLogicalWords, ConditionalMoveDoesNotDefinitelyKillCurrentLogicalWords) {
     Emitter e;
     e.no_data(0);
-    EXPECT_FALSE(dispatcher(e, {logical(0x0f), 0xbf068002u, 0xbe940580u, 0xbe9e0314u, end}));
+    EXPECT_FALSE(run_dispatcher(e, {logical(0x0f), 0xbf068002u, 0xbe940580u, 0xbe9e0314u, end}));
     EXPECT_EQ(last_terminal_reject_reason(0xa4892001ull),
               "compute-cfg-reject pc=3 reason=wave64-ambiguous-mask-read");
 }
@@ -608,8 +629,8 @@ TEST(NativeLogicalWords, ChangedOrTruncatedBytesCannotReuseCachedProducerPartici
 TEST(NativeLogicalWords, LoopSuccessorRetainsDemandOnTheCurrentLogicalGeneration) {
     Emitter e;
     e.no_data(0);
-    EXPECT_FALSE(
-        dispatcher(e, {logical(0x0f), 0xbf068002u, 0xbf840001u, 0xbf82fffdu, 0xbe9e0314u, end}));
+    EXPECT_FALSE(run_dispatcher(
+        e, {logical(0x0f), 0xbf068002u, 0xbf840001u, 0xbf82fffdu, 0xbe9e0314u, end}));
     EXPECT_EQ(e.b.stage_reject_pc, 0u) << last_terminal_reject_reason(0xa4892001ull);
 }
 

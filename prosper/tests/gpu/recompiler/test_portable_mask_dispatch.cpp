@@ -4,6 +4,7 @@
 #include "fixtures/portable_mask_slots.hpp"
 #include "fixtures/portable_mask_half.hpp"
 #include "bpermute_spirv_oracle.hpp"
+#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_dispatch.hpp"
@@ -291,4 +292,26 @@ TEST(PortableMaskDispatch, ExplicitActiveCallerCannotPublishACompleteHalfPair) {
         for (uint32_t mode : {0u, 1u, 2u, 3u, 4u}) run(mode, compare, false);
         for (uint32_t mode : {0u, 1u}) run(mode, compare, true);
     }
+}
+
+// The validity analysis has no rule for the typed halves of a mask that a portable wave keeps in
+// Bools. It may refuse a good pair, but never accepts one that is no mask.
+TEST(PortableMaskDispatch, TheValidityAnalysisRefusesEveryPairThatIsNoMask) {
+    using namespace prosper::gpu;
+    auto high = relayed(), low = relayed(), one_arm = relayed(), crossed = c::halves(false, true);
+    high.push_back(base::mov(25, 128));
+    low.push_back(base::mov(24, 128));
+    one_arm.insert(one_arm.end(), {0xbf068000u, 0xbf840001u, base::mov(25, 128)});
+    crossed.insert(crossed.end(), {base::mov(24, 21), base::mov(25, 20)});
+    const std::vector<uint32_t> programs[] = {
+        c::branch(high, 24),
+        c::branch(low, 24),
+        c::branch(one_arm, 24),
+        c::branch(crossed, 24),
+        c::reduction(crossed_slots(true), 0x10),
+    };
+    const dispatcher::ValiditySourceScope scope(dispatcher::ValiditySource::Analysis);
+    for (const auto& program : programs) EXPECT_TRUE(f::compile(program, true).module.empty());
+    EXPECT_GT(scope.regions, 0u);
+    EXPECT_EQ(scope.fallbacks, 0u);
 }

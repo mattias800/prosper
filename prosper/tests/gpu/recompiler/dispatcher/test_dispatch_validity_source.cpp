@@ -46,6 +46,20 @@ Verdict compile(const Words& code, ValiditySource source) {
     return out;
 }
 
+Verdict compile_sampling(const Words& code, ValiditySource source) {
+    static uint64_t address = 0x7d2b000000ull;
+    const auto resources = fixture::sampled_table();
+    ValiditySourceScope scope(source);
+    Verdict out;
+    out.module =
+        recompile_fragment(code.data(), code.size(), &resources, nullptr, UINT32_MAX, nullptr,
+                           false, {RecompileDiagnosticStage::Fragment, ++address});
+    if (out.module.empty()) out.rejection = last_terminal_reject_reason(address);
+    out.regions = scope.regions;
+    out.fallbacks = scope.fallbacks;
+    return out;
+}
+
 matrix::Compiled compile_region(const Words& code, uint32_t wave, ValiditySource source) {
     ValiditySourceScope scope(source);
     return matrix::compile_compute(code, {wave, wave, wave});
@@ -78,9 +92,42 @@ TEST(DispatchValiditySource, TheAnalysisFollowsAValueThroughVccAndAFirstLane) {
     EXPECT_EQ(analysis.missing_reads, 0u);
 }
 
+// The program never writes the sampler's words and the launch does not say how many user SGPRs
+// there are, so the plan does not know them and drops the texel. The emitter takes the sampler from
+// the resource table, so the texel is loaded data all the same.
+TEST(DispatchValiditySource, OnlyTheAnalysisKnowsATexelWhoseSamplerIsNeverWritten) {
+    const auto code = fixture::texel_read_under_a_narrower_exec();
+    const auto plan = compile_sampling(code, ValiditySource::Plan);
+    EXPECT_TRUE(plan.module.empty());
+    EXPECT_NE(plan.rejection.find("fabricated-fresh-mask-source"), std::string::npos)
+        << plan.rejection;
+    const auto analysis = compile_sampling(code, ValiditySource::Analysis);
+    EXPECT_FALSE(analysis.module.empty()) << analysis.rejection;
+    EXPECT_EQ(analysis.fallbacks, 0u);
+}
+
+// s17 = s60, which nothing wrote: the guest samples with a word that has no value, on every path or
+// on one of two.
+TEST(DispatchValiditySource, ASamplerWordWrittenWithoutAValueRefusesTheSample) {
+    constexpr uint32_t kMissing = 0xbe91033cu, kSccTrue = 0xbf068080u, kScc1SkipsOne = 0xbf850001u;
+    for (const Words& before : {Words{kMissing}, Words{kSccTrue, kScc1SkipsOne, kMissing}}) {
+        const auto code = fixture::texel_read_under_a_narrower_exec(before);
+        const auto refused = compile_sampling(code, ValiditySource::Analysis);
+        EXPECT_TRUE(refused.module.empty());
+        EXPECT_NE(refused.rejection.find("reason=missing-sampler-word"), std::string::npos)
+            << refused.rejection;
+    }
+    // s17 = 0 is a value.
+    const auto written = compile_sampling(fixture::texel_read_under_a_narrower_exec({0xbe910380u}),
+                                          ValiditySource::Analysis);
+    EXPECT_FALSE(written.module.empty()) << written.rejection;
+}
+
 // Lane 0..31 write v9 and s12 takes the first of them; then every lane reads s12. Without the
 // branch EXEC may be empty: v_readfirstlane reads lane 0 of v9, which never had a value. The inner
 // branch makes the reader a case of its own: inside one case the emitter's own marks answer.
+// The plan accepts the unguarded program too, which is a defect of the plan's rules: they take s12
+// for good when v9 is good in EXEC's lanes, and forget that EXEC may have none.
 TEST(DispatchValiditySource, AFirstLaneNeedsABranchThatProvesALaneOn) {
     const auto program = [](bool guarded) {
         return Words{s_mov64(24, kExec),
@@ -101,6 +148,7 @@ TEST(DispatchValiditySource, AFirstLaneNeedsABranchThatProvesALaneOn) {
     EXPECT_FALSE(proved.module.empty()) << proved.rejection;
     const auto open = compile_region(program(false), 64, ValiditySource::Analysis);
     EXPECT_TRUE(open.module.empty());
+    EXPECT_NE(open.rejection.find("s12"), std::string::npos) << open.rejection;
 }
 
 // The guest defined s22, but the dispatcher holds s[20:21] as one Bool per lane and so has no
