@@ -1546,6 +1546,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
             !resource.scalar_buffer_dword_count ||
             shader_resource_buffer_binding_bytes(resource) != 0u;
         compiled.srt_offset = resource.srt_offset;
+        compiled.user_data_bytes = is_graphics_user_data(resource) ? resource.size : 0u;
         compiled.sgpr_base = resource.sgpr_base;
         compiled.fetch_pc = resource.fetch_pc;
         compiled.nested_raw_snapshot_bytes =
@@ -6746,8 +6747,6 @@ std::vector<SrtUse> add_compute_buffer_resources(
     }
     return srt_uses;
 }
-
-namespace { constexpr uint32_t kPsBindingBase = 32; }
 
 // Preserve the exact resource-path proof across the decoded analysis and raw-byte translation
 // passes. Ordinary instruction-scoped resources disappear with their consumers, but the dispatch-

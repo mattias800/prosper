@@ -109,8 +109,8 @@ struct RegState {
     // Whether a DATA read of an ordinary SGPR that holds nothing (absent from `sreg` and
     // `sreg_input`, no mask covering it) is the fabricated zero `operand_bits` reads it as. True in
     // every emitting shell: compute seeds its whole launch state, so absence is "never written";
-    // fragment models no user data, so its absent words read as 0 and count as never-written
-    // (#4725). recompile_coverage() clears it: its census seeds no launch state at all and discards
+    // fragment holds the user-data words it reads as values (graphics_user_data_entry.hpp), so any
+    // other absent word reads as 0 and counts as never-written (#4725). recompile_coverage() clears it: its census seeds no launch state at all and discards
     // its code, so a stage's launch word there (Messenger's VS `s_and_b32 vcc_hi, s3, ...`) is not
     // a fabricated word (#4714 review). Merge edges ignore it: `sget()` always supplies uconst(0).
     bool absent_sgpr_reads_fabricated_zero = true;

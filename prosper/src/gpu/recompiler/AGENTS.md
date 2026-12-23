@@ -95,8 +95,15 @@ legacy loop liveness scan and diagnostic roots; it consumes no new effects-table
 `rdna2_missing_register_reads` records each read of a register the emitter holds no value for,
 which emits 0, and reports those of the module the compiler returns. It observes only. An emitter
 that falls back to 0 for a missing SOURCE calls `note_missing_register_read` (a missing old
-destination is not a read). Two values that something else replaces are left out: PRIM_MASK in M0
-while only V_INTERP reads it, and the s_getpc_b64 base while only resolved loads read it.
+destination is not a read). A word that never becomes a number is left out: one that only names
+resolved descriptors or base pointers, and PRIM_MASK in M0 while only V_INTERP reads it.
+`ir/analysis/value_uses` answers that. It walks backwards from the real uses, and a scalar ALU
+instruction is one only when its result is.
+
+`graphics_user_data_entry` loads the user SGPRs that a vertex or fragment program reads as values
+from the draw's own constant buffer (`resources/graphics_user_data.hpp`), and only those (#5608).
+A fragment's words carry the memory mark: they are no ballot of the wave, so they cannot be a lane
+mask.
 
 `rdna2_readfirst_route` says how each V_READFIRSTLANE_B32 of the returned module got its value: the
 first active lane's (`wave`), or this lane's own where the active lanes agree (`equal-lanes`, proved

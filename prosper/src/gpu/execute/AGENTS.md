@@ -27,6 +27,8 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
   shell compiler. Exact source/config/table ownership and physical register knownness are captured
   before the actual call; warm cache hits do not copy registers or resources. The diagnostic never
   supplies inputs or authority to live compilation.
+- `graphics_user_data` — gives a stage's table the draw's user SGPR words, for a program that reads
+  one as a value. The question is answered once per program (or vertex chain), not per draw.
 - `split_t8_proof` — whether the const-fold may publish an image descriptor assembled from two
   scalar loads: a must-dataflow over the program's CFG, so every path into the consumer has to
   deliver the same load words. `sopp_cfg` (now in `gpu/recompiler`) holds the direct-branch helpers the executor's CFG
