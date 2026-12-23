@@ -98,7 +98,7 @@ TEST(DescriptorDecline, NamesATableThatIsNotMapped) {
 }
 
 TEST(DescriptorDecline, ATableLoadedThroughANullPointerKeepsThatCause) {
-    LostScalarWords lost;
+    LostLoadCauses lost;
     lost.lost(0, 2, lost.load_cause(0, true, true, 0));
     EXPECT_STREQ(lost.load_cause(0, false, true, 0), "loaded-through-null-pointer");
     lost.clear(0);
