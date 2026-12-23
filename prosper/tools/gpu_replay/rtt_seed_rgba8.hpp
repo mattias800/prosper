@@ -58,16 +58,14 @@ inline uint8_t rtt_unit_to_byte(float value) {
 inline void write_integer_rgba8(const prosper::gpu::GpuCaptureRttSeed& seed,
                                 const prosper::gpu::ColorTargetFormat& format,
                                 std::vector<uint8_t>& rgba) {
-    const uint32_t width = format.bytes / format.components;
     for (size_t texel = 0; texel * 4 < rgba.size(); ++texel) {
         uint8_t* out = &rgba[texel * 4];
         out[3] = 255;
         for (uint32_t channel = 0; channel < format.components; ++channel) {
-            uint32_t value = 0;
-            std::memcpy(&value, seed.rgba.data() + texel * format.bytes + size_t{channel} * width,
-                        width);
+            const auto [value, bits] = prosper::gpu::integer_target_channel(
+                format, seed.rgba.data() + texel * format.bytes, channel);
             const bool negative =
-                prosper::gpu::color_target_is_sint(format) && (value >> (width * 8 - 1)) != 0;
+                prosper::gpu::color_target_is_sint(format) && (value >> (bits - 1)) != 0;
             out[channel] = negative ? 0 : static_cast<uint8_t>(std::min(value, 255u));
         }
         if (format.components == 1) out[1] = out[2] = out[0];
@@ -138,6 +136,7 @@ inline std::vector<uint8_t> rtt_seed_to_rgba8(const prosper::gpu::GpuCaptureRttS
         case F::R32Sint:
         case F::Rg32Sint:
         case F::Rgba32Sint:
+        case F::Rgb10a2Uint:
             write_integer_rgba8(seed, *prosper::gpu::color_target_format(seed.format), rgba);
             return rgba;
         case F::Rgba16Float:

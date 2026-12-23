@@ -1320,9 +1320,10 @@ enum class LiveTargetPixelFormat : uint8_t {
     R32Sint,
     Rg32Sint,
     Rgba32Sint,
+    Rgb10a2Uint,   // one word: red in bits 0..9, alpha in bits 30..31
 };
 inline constexpr size_t kLiveTargetPixelFormatCount =
-    static_cast<size_t>(LiveTargetPixelFormat::Rgba32Sint) + 1;
+    static_cast<size_t>(LiveTargetPixelFormat::Rgb10a2Uint) + 1;
 struct LiveTargetSnapshot {
     uint32_t width = 0, height = 0;
     LiveTargetPixelFormat format = LiveTargetPixelFormat::Rgba8Unorm;
@@ -1331,6 +1332,9 @@ struct LiveTargetSnapshot {
     // that decodes the bytes as GUEST memory (live compute) must swap R and B; one that shows the
     // rendered picture (replay dumps, hashes) must not.
     bool component_order_bgra = false;
+    // The format the guest wrote the target in (a VkFormat), or 0 when nobody recorded it. The
+    // renderer folds several guest formats into RGBA8, and `pixels` are then not the guest's bits.
+    uint32_t guest_format = 0;
 };
 using LiveTargetReaderFn = std::function<bool(uint64_t gpu_addr, LiveTargetSnapshot& snapshot)>;
 void set_live_target_reader(LiveTargetReaderFn fn);
@@ -1408,6 +1412,7 @@ struct LiveTargetImageImport {
     // RGBA8, so the guest's X and Z components are the host image's B and R (#4291). A sampled
     // view composes the swap into its selector; a raw copy or seed cannot and must decline.
     bool component_order_bgra = false;
+    uint32_t guest_format = 0;   // see LiveTargetSnapshot::guest_format; 0 for a depth import
     bool valid() const { return image && device && width && height; }
 };
 
@@ -1484,6 +1489,8 @@ struct LiveTargetImageWrite {
     // Successful full overwrite of an image initially in UNDEFINED. The exact-image check in the
     // renderer still applies before it grants the newly initialized image read authority.
     bool fresh_uninitialized = false;
+    // The guest format the result has in memory when `format` folds it (a VkFormat), or 0.
+    uint32_t guest_format = 0;
     bool valid() const { return gpu_addr && width && height; }
 };
 using LiveTargetImageWrittenFn = std::function<void(const LiveTargetImageWrite& write)>;
