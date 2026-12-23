@@ -59,6 +59,7 @@
 #include "shared/device/image_robustness.hpp"  // #3531: the recompiler's OOB image-read contract
 #include "shared/perf/performance_timing_gate.hpp"
 #include "shared/perf/performance_timing_policy.hpp"
+#include "shared/present/gpu_clock_request.hpp"
 #include "shared/present/readback_policy.hpp"
 #include "shared/present/producer_lineage.hpp"
 #include "shared/live/pass_buffer_lookup_memory.hpp"
@@ -1470,7 +1471,8 @@ inline const RenderVkCtx& render_vk_ctx() {
 #endif
               }
 #endif
-          } }
+          }
+          if (r.present_swapchain_capable) prosper::frontend::add_gpu_clock_request_extensions(de, dev_exts); }
         const auto reconvergence_enabled = reconvergence_device.prepare(r.phys, dci, dev_exts);
         dci.enabledExtensionCount = (uint32_t)dev_exts.size();
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
