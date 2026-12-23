@@ -360,6 +360,20 @@ TEST(IrWordFactsTransfer, ALoadFromAnArbitraryAddressIsArbitrary) {
     }
 }
 
+// A mask of a comparison is about the lanes of this wave, whatever memory the operands came from.
+TEST(IrWordFactsTransfer, AComparesMaskIsNotAWordFromMemory) {
+    // s_buffer_load_dwordx2 s[20:21], s[8:11], 0; then a compare into the pair, or a copy of it.
+    const Words load = {0xF4240504u, 0xFA000000u};
+    const auto loaded = run(load);
+    const auto compared = run({load[0], load[1], 0xD4C20014u, 0x00020214u});   // of s20 and v1
+    const auto copied = run({load[0], load[1], 0xBE960414u});   // s_mov_b64 s[22:23], s[20:21]
+    for (WordId half : {20, 21}) {
+        EXPECT_TRUE(loaded.fact(half).loaded);
+        EXPECT_FALSE(compared.fact(half).loaded);
+        EXPECT_TRUE(copied.fact(half + 2).loaded);
+    }
+}
+
 TEST(IrWordFactsTransfer, AScalarAddressMustBeDefined) {
     for (Validity bad : {A, H}) {
         EXPECT_EQ(run(kBufferLoad, inputs({{12, bad}}))[v3], H);   // SOFFSET

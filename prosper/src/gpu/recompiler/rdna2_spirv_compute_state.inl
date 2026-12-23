@@ -105,6 +105,8 @@
     std::unordered_map<uint32_t, uint32_t> fconst_cache, uconst_cache;
     std::shared_ptr<const PlaceholderOriginProgram> placeholder_origin_program;
     std::set<int> whole_lane_vgprs;   // find_whole_lane_vgprs; set by the compute and fragment shells
+    // The v_writelane_b32 pcs whose slot is not read again (unread_lane_spills).
+    std::unordered_set<uint32_t> unread_lane_spill_pcs;
     // Observation only (rdna2_missing_register_reads.hpp).
     std::vector<MissingRegisterRead> missing_register_reads;
     LostScalarWords lost_scalars;   // whose markers `code` may hold

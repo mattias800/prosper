@@ -257,6 +257,7 @@ void GuestValidity::publish(DispatchPlan& plan) const {
     validity.from_analysis = validity.tracks_exec_vectors = true;
     validity.exec_vectors_after = exec_vectors_after_;
     validity.at_pc.addtid_reload = addtid_reloads_;
+    validity.addtid_m0 = addtid_m0_;
     for (uint32_t block = 0; block < validity.in.size(); ++block) {
         const BlockTags* tags = plan.tags.at(block);
         if (tags && region_.facts->facts_at_entry(block))

@@ -1,6 +1,7 @@
 #include "gpu/recompiler/fragment_mask_skips.hpp"
 #include "gpu/recompiler/fragment_barycentrics.hpp"
 #include "gpu/recompiler/graphics_user_data_entry.hpp"
+#include "gpu/recompiler/rdna2_unread_lane_spills.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "gpu/recompiler/spirv/fragment_reconvergence.hpp"
@@ -736,6 +737,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                                         system_inputs ? &system_inputs->parameter_launch : nullptr);
     b.placeholder_origin_program = rs.placeholder_origin_program;
     b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
+    b.unread_lane_spill_pcs = unread_lane_spills(ins, b.wave_size, b.whole_lane_vgprs);
     b.own_lane_readfirst = exact_own_lane_readfirst(ins, b.wave_size, /*entry_full=*/false);
     SavedMaskCopyFragmentDispatchScope copy_dispatch_scope(b, rs, ins, code, dwords,
                                                            pcrel_dispatch_target);

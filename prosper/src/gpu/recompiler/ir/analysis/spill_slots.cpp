@@ -49,10 +49,12 @@ M0Value after(const Rdna2Inst& in, M0Value before) {
     return M0Value::unknown();
 }
 
-// CONFIDENCE: HIGH -- LDS address = LDS_BASE + offset + M0[15:0] + TID * 4 (ISA 70648 10.4).
+// CONFIDENCE: HIGH -- LDS address = LDS_BASE + offset + M0[15:0] + TID * 4 (ISA 70648 10.4). The
+// emitter names a slot by all of M0, so a constant with more bits would be two slots to it.
 WordId slot_at(const Rdna2Inst& in, M0Value m0) {
     if (m0.kind != M0Value::Kind::Constant) return kUnknownWord;
-    const uint32_t address = (m0.value & 0xffffu) + (in.literal & 0xffffu);
+    if (m0.value > 0xffffu) return kUnknownWord;
+    const uint32_t address = m0.value + (in.literal & 0xffffu);
     return address % 4 || address > 0xffffu ? kUnknownWord
                                             : static_cast<WordId>(kAddtidSlots + address / 4);
 }

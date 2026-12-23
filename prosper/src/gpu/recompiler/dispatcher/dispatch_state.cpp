@@ -16,6 +16,14 @@
 
 namespace prosper::gpu::dispatcher {
 namespace {
+
+// What RegState keys an ADDTID slot by: the program's constant where there is one, whatever M0 holds
+// here, or else M0's value. 0: M0 has none.
+uint32_t addtid_slot_base(DispatchEmission& e, const RegState& state) {
+    if (e.plan.validity.addtid_m0) return e.b.uconst(*e.plan.validity.addtid_m0);
+    const auto m0 = state.sreg.find(124);
+    return m0 == state.sreg.end() ? 0 : m0->second;
+}
 // Builds the register file one case starts from. The steps run in one fixed order: the loads are the
 // byte contract, and later steps withdraw what earlier ones loaded.
 class CaseReload {
@@ -304,12 +312,13 @@ void CaseReload::enter_wave32_masks() {
 // answer both, so every lane they do not name is marked missing.
 void CaseReload::load_addtid_slots() {
     if (dispatch_ == kTerminalState || !tags_ || !known_ || e.vars.addtid_words.empty()) return;
-    const auto m0 = state.sreg.find(124);
-    if (m0 == state.sreg.end()) return;
     // A case that writes the same constant to M0 again still addresses the same slots.
-    if (tags_->addtid_m0) m0->second = b.uconst(*tags_->addtid_m0);
+    if (const auto m0 = state.sreg.find(124); tags_->addtid_m0 && m0 != state.sreg.end())
+        m0->second = b.uconst(*tags_->addtid_m0);
+    const uint32_t base = addtid_slot_base(e, state);
+    if (!base) return;
     for (const uint32_t offset : e.plan.addtid_slots.used[dispatch_]) {
-        const uint64_t key = addtid_slot_key(m0->second, offset);
+        const uint64_t key = addtid_slot_key(base, offset);
         state.lds_addtid[key] = b.load_function(b.t_u32, e.vars.addtid_words.at(offset));
         auto& marks = state.lds_addtid_marks[key];
         marks.memory = true;
@@ -553,9 +562,9 @@ bool save_state(DispatchEmission& e, RegState& state, uint32_t dispatch,
         }
         b.store_function(kv.second, value);
     }
-    if (const auto m0 = state.sreg.find(124); !vars.addtid_words.empty() && m0 != state.sreg.end())
+    if (const uint32_t base = vars.addtid_words.empty() ? 0 : addtid_slot_base(e, state))
         for (const uint32_t offset : e.plan.addtid_slots.spilled[dispatch])
-            if (const auto slot = state.lds_addtid.find(addtid_slot_key(m0->second, offset));
+            if (const auto slot = state.lds_addtid.find(addtid_slot_key(base, offset));
                 slot != state.lds_addtid.end())
                 b.store_function(vars.addtid_words.at(offset), slot->second);
     uint32_t scc = state.scc;

@@ -4586,6 +4586,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_loop_vcc_data_exit.cpp
     INCLUDES tests tests/gpu/recompiler
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_vcc_number_branch
+    SOURCES tests/gpu/recompiler/test_vcc_number_branch.cpp
+    INCLUDES tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_saved_mask_phi
     SOURCES tests/gpu/recompiler/test_saved_mask_phi.cpp
     INCLUDES tests tests/gpu/recompiler
@@ -5174,6 +5178,10 @@ endif()
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_whole_lane_vgprs
     SOURCES tests/gpu/recompiler/test_whole_lane_vgprs.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_unread_lane_spills
+    SOURCES tests/gpu/recompiler/test_unread_lane_spills.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_shader_fuzz
