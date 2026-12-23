@@ -94,9 +94,14 @@ uint32_t choice_condition(RangeEmitter& walk, const ForwardIf& F) {
     if (!F.on_exec && !F.on_vcc && !scalar_condition_defined(b, rs, F.branch_pc)) return 0;
     if (F.on_vcc && !rs.vcc) return 0;
     uint32_t condition = F.on_exec ? rs.exec : (F.on_vcc ? rs.vcc : rs.scc);
-    if (b.is_fragment && (F.on_exec || F.on_vcc) &&
-        !(F.on_vcc && rs.vcc == rs.vcc_wave_uniform &&
-          vcc_exit_is_wave_uniform(walk.q.ins, F.branch_pc)))
+    // A branch on a mask is the wave's. The prelude stands outside every branch and loop, so the
+    // whole workgroup reaches the barriers of a portable vote.
+    if (b.is_compute && (F.on_exec || F.on_vcc))
+        condition =
+            b.native_subgroup_size ? b.native_wave_any(condition) : b.guest_wave_any(condition);
+    else if (b.is_fragment && (F.on_exec || F.on_vcc) &&
+             !(F.on_vcc && rs.vcc == rs.vcc_wave_uniform &&
+               vcc_exit_is_wave_uniform(walk.q.ins, F.branch_pc)))
         condition = b.fragment_wave_any(condition);
     return F.on_scc0 ? condition : b.logical_not(condition);
 }

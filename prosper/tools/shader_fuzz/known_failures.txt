@@ -50,22 +50,6 @@ L2:
 s_mov_b64 exec, s[40:41]
 v_mov_b32_e32 v3, s22
 
-== scalar-written-under-a-constant-mask
-targets: compute-portable=wrong compute-native64=wrong
-# The lanes a saveexec with a constant switches off keep the old scalar, when a loop follows.
-s_mov_b32 s22, 5
-s_nand_saveexec_b64 s[40:41], 1
-s_cbranch_execz L0
-s_mov_b32 s22, 1
-L0:
-s_mov_b64 exec, s[40:41]
-s_mov_b32 s30, 0
-L2:
-s_add_i32 s30, s30, 1
-s_cmp_lt_u32 s30, 2
-s_cbranch_scc1 L2
-v_mov_b32_e32 v3, s22
-
 == mask-of-both-arms-read-as-a-number
 targets: compute-native64=broken
 # A compare in each arm of a branch, and a half of the mask read after it. The device stores nothing at all.

@@ -5125,6 +5125,10 @@ endif()
     SOURCES tests/gpu/recompiler/test_fragment_wave_readfirst.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_counted_loop_prelude_votes
+    SOURCES tests/gpu/recompiler/test_counted_loop_prelude_votes.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_whole_quad_masks
     SOURCES tests/gpu/recompiler/test_whole_quad_masks.cpp
     LIBRARIES prosper_shader_fuzz
