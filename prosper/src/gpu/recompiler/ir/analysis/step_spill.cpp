@@ -40,8 +40,9 @@ void StepBuilder::write_lane(const Rdna2Inst& in, const Rdna2InstructionEffects&
     vector_sources(in, row);
     if (in.dst.kind != OperandKind::VGPR) return unknown();
     const WordId vgpr = vgpr_word(in.dst.value);
-    write({.word = vgpr, .rule = WriteRule::MayWrite});
-    write_halves(vgpr, vgpr, WriteRule::MayWrite, false);
+    const WriteRule rest = options_.lane_write_drops_vgpr ? WriteRule::Forget : WriteRule::MayWrite;
+    write({.word = vgpr, .rule = rest});
+    write_halves(vgpr, vgpr, rest, false);
     const int lane = constant_lane(in, options_.wave_size);
     if (lane < 0) return write_lane_slots(vgpr, vgpr, WriteRule::MayWrite, false);
     for (WordId slot : program_.words.slots())   // only a slot somebody reads is a word

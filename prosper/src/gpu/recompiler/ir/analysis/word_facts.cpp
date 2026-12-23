@@ -34,7 +34,8 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
           build_steps(ins, {options.wave_size, options.native_interpolation, options.guest_words,
                             options.followed_slots, options.ablations.unruled_results,
                             options.ablations.whole_vgprs, options.ablations.as_good_as_exec,
-                            options.ablations.image_address_not_listed, addtid_slots_})),
+                            options.ablations.image_address_not_listed, options.lane_write_drops_vgpr,
+                            options_.own_lane_readfirsts, addtid_slots_})),
       entry_fact_([entry, options, lanes = lanes_.of(0)](WordId word) {
           // CONFIDENCE: HIGH -- a region is entered with an EXEC, and the lane sets are stated
           // relative to it. Wave32 ignores the upper half (ISA 70648 2.1).
@@ -275,6 +276,29 @@ Validity WordFacts::validity(uint32_t block, uint32_t inst, WordId word) const {
 
 Validity WordFacts::validity_after(uint32_t block, uint32_t inst, WordId word) const {
     return lanes_.validity(fact(facts_at(block, inst + 1), word), exec_after(inst));
+}
+
+std::optional<Validity> WordFacts::read_validity(uint32_t block, uint32_t inst, WordId word) const {
+    if (!facts_at_entry(block)) return Validity::Hard;   // unreachable
+    const FactState state = facts_at(block, inst);
+    SourceFacts sources;
+    bool read_it = false;
+    for (const WordRead& read : program_.reads_of(program_.steps[inst])) {
+        if (read.word != word) continue;
+        read_it = true;
+        add_source(sources, program_, lanes_, state, read);
+    }
+    // An accumulator, or a write of part of the word, reads the old one in the lanes it writes.
+    for (const WordWrite& write : program_.writes_of(program_.steps[inst])) {
+        if (write.rule != WriteRule::LanePartial || word < write.word ||
+            word > (write.last == kNoWord ? write.word : write.last))
+            continue;
+        read_it = true;
+        add_source(sources, program_, lanes_, state, {.word = word});
+    }
+    if (!read_it) return std::nullopt;
+    return lanes_.validity({sources.defined_in, sources.no_hard_in, Domain::Data, false},
+                           exec_before(inst));
 }
 
 Validity WordFacts::source_validity(uint32_t block, uint32_t inst) const {

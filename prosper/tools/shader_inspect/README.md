@@ -197,7 +197,8 @@ line is a branch condition the analysis does not call Defined, and `branch-defin
 `branch-arbitrary` and `branch-hard` count all of them; a Hard one in an accepted program means the
 other answers for it rest on a path hardware may not take. `--trace-words` shows the old model's side of the same program. A `write` line and
 `write-<input>-<validity>` say the same of the words behind each store and atomic (`input`: `address`,
-`data`, or `lanes` for EXEC).
+`data`, or `lanes` for EXEC). A `hard-read-proven` line is a VGPR read that would have refused the
+program but for the facts (`ir/analysis/emission_facts.hpp`); the last line counts them.
 
 ## `--dispatch-form`: which form each dispatcher region took
 
