@@ -37,6 +37,14 @@ protected:
     bool blocks(uint64_t address, uint64_t bytes, const RendererImageReader& reader = {}) {
         return unpublished_volume_blocks_read(kVolume, cache_.at(kVolume), address, bytes, reader);
     }
+    // The renderer handles a volume pass at `base`: `held` says whether it now holds the result.
+    void later_volume(uint64_t base, uint64_t bytes, bool held, bool proven = true) {
+        RttSurf& volume = cache_[base];
+        volume.w = volume.h = volume.volume_depth = 32;
+        volume.gpu_valid = held;
+        settle_volume_guest_footprint(base, volume, held, bytes, proven);
+        note_volume_over_older_volumes(cache_, base, volume);
+    }
     RttCache cache_;
 };
 }   // namespace
@@ -80,6 +88,48 @@ TEST_F(VolumeMemoryReuse, ATextureLargerThanTheTargetStillNeedsTheVolumesBytes) 
     note_2d_target_over_volumes(cache_, kReused, 0x10000);
     EXPECT_FALSE(blocks(kReused, 0x10000));
     EXPECT_TRUE(blocks(kReused, 0x100000));
+}
+
+TEST_F(VolumeMemoryReuse, ALaterVolumeTakesItsFootprint) {
+    later_volume(kReused, kReusedBytes, true);
+    EXPECT_FALSE(blocks(kReused, kReusedBytes));
+    EXPECT_FALSE(blocks(kReused + 0x1000, 0x1000));
+    EXPECT_TRUE(blocks(kReused - 1, kReusedBytes))
+        << "the bytes before it are still the older one's";
+    EXPECT_TRUE(blocks(kReused, kReusedBytes + 1));
+    const RttSurf& later = cache_.at(kReused);
+    EXPECT_TRUE(unpublished_volume_blocks_read(kReused, later, kReused, kReusedBytes))
+        << "its own bytes are not in guest memory either";
+    claim();
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "the older address was written again";
+}
+
+TEST_F(VolumeMemoryReuse, AVolumeTheRendererDoesNotHoldTakesNothing) {
+    later_volume(kReused, kReusedBytes, false);
+    EXPECT_TRUE(blocks(kReused, kReusedBytes));
+    // Its image is gone but its claim is kept: a partial guest write leaves a volume like this.
+    later_volume(kReused, kReusedBytes, true);
+    claim();
+    cache_.at(kReused).gpu_valid = false;
+    note_volume_over_older_volumes(cache_, kReused, cache_.at(kReused));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes));
+}
+
+TEST_F(VolumeMemoryReuse, ALaterVolumeOfUnprovenSizeAnswersForAViewItsImageServes) {
+    later_volume(kReused, kReusedBytes, true, /*proven=*/false);
+    EXPECT_FALSE(blocks(kReused, kReusedBytes, {.color_image_serves = true}));
+    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000, {.color_image_serves = true}));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "a reader of the bytes themselves";
+}
+
+TEST_F(VolumeMemoryReuse, LaterVolumesAndGuestWritesTogetherReleaseTheWholeVolume) {
+    later_volume(kVolume, kVolumeBytes, true);
+    EXPECT_TRUE(blocks(kVolume, kVolumeBytes)) << "a volume does not take its own bytes";
+    later_volume(kVolume - 0x100000, 0x200000, true);
+    invalidate_cpu_rtt_guest_write(cache_, kVolume + 0x100000, 0x40000);
+    later_volume(kVolume + 0x140000, kVolumeBytes, true);
+    ASSERT_TRUE(cache_.contains(kVolume));
+    EXPECT_FALSE(blocks(kVolume, kVolumeBytes));
 }
 
 TEST_F(VolumeMemoryReuse, OnlyANewerDepthTargetAnswers) {

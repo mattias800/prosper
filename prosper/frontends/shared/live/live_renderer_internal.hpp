@@ -1264,6 +1264,25 @@ inline void note_2d_target_over_volumes(RttCache& cache, uint64_t base, uint64_t
     });
 }
 
+// The same for a volume that was just written at `base`: older volumes under its guest footprint no
+// longer own those bytes. Only a version the renderer holds counts; a planned or refused one leaves
+// the older claims alone. An unproven footprint is an upper bound, so it hands over no range, only
+// the readers of its own address that its image serves.
+inline void note_volume_over_older_volumes(RttCache& cache, uint64_t base, const RttSurf& written) {
+    if (!base || !written.gpu_valid || !written.volume_guest_bytes) return;
+    any_volume_target(cache, [&](uint64_t older_base, RttSurf& older) {
+        if (older_base != base &&
+            prosper::frontend::live_rtt_ranges_overlap(older_base, older.volume_guest_bytes, base,
+                                                       written.volume_guest_bytes)) {
+            if (written.volume_footprint_proven)
+                older.volume_superseded.add(base, written.volume_guest_bytes);
+            else
+                older.volume_superseded.add_target(base);
+        }
+        return false;
+    });
+}
+
 // A volume producer pass the renderer declined, or whose view or backend admission it refused. The
 // renderer holds no image for the attempted version, so the entry records the shape only and guest
 // memory stays authoritative for the footprint (settle_volume_guest_footprint).
