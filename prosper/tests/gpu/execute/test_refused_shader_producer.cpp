@@ -699,6 +699,32 @@ TEST_F(RefusedShaderProducer, ChainedVertexRefusalRecordsNggShapeAndDumpsTheMain
         << "a repeated chained refusal is answered by the memo";
 }
 
+// A fused program is compiled as its back half, so the front half the draw binds is kept beside it.
+TEST_F(RefusedShaderProducer, AFusedVertexRefusalDumpsTheFrontHalfToo) {
+    static const uint32_t front[] = {0x7e000280u, 0xbe804a08u, 0xbf810000u};
+    static const uint32_t back[] = {0x7e020282u, 0x7e040285u, 0xbf810000u};
+    RefusedDrawShaders shaders{{},   {},
+                               {},   reinterpret_cast<uint64_t>(back),
+                               0,    reinterpret_cast<uint64_t>(front),
+                               3136, std::size(back),
+                               0,    0,
+                               0,    true,
+                               false};
+    shaders.ngg_class = "merged-gs";
+    shaders.link = "fused";
+    note_refused_draw_shaders(shaders);
+    const auto words = recorded_words();
+    EXPECT_NE(std::find(words.begin(), words.end(),
+                        std::vector<uint32_t>(std::begin(front), std::end(front))),
+              words.end());
+    EXPECT_NE(std::find(words.begin(), words.end(),
+                        std::vector<uint32_t>(std::begin(back), std::end(back))),
+              words.end());
+    const uint64_t hashed = refused_shader_dump_stats().hash_evaluations;
+    note_refused_draw_shaders(shaders);
+    EXPECT_EQ(refused_shader_dump_stats().hash_evaluations, hashed) << "the front has its memo bit";
+}
+
 TEST(VgtShaderStages, ClassifiesTheNggShape) {
     EXPECT_STREQ(ngg_stage_class(VgtShaderStages{0x2030u}), "merged-gs")
         << "Kena's merged ES+GS NGG draw";

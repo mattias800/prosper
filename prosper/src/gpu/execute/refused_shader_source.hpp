@@ -24,7 +24,8 @@ struct RefusedDrawShaders {
     // The draw's NGG shape (vgt_shader_stages.hpp) and how its vertex program is linked: "prolog"
     // (a prolog chained to a main by s_setpc), "fused" (AGC's fused-back form, VS address differs
     // from the ES address) or "none". A chained main is dumped beside its prolog as "vsmain", so an
-    // offline reader has both halves (#3135 P0).
+    // offline reader has both halves (#3135 P0); a fused program's front half is dumped as
+    // "vsfront" for the same reason. It is evidence, not a program that compiles alone.
     const char* ngg_class = nullptr;
     const char* link = nullptr;
     uint64_t chain_address = 0;

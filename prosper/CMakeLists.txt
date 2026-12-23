@@ -1555,6 +1555,11 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/execute/test_ngg_draw_admission.cpp
     INCLUDES src tests
     LIBRARIES prosper_core)
+  # #3135: a lost NGG draw is tried by the subgroup path or names why not. Pure CPU.
+  prosper_add_gtest(test_ngg_draw_candidate
+    SOURCES tests/gpu/execute/test_ngg_draw_candidate.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
   # #3135 P6: an indexed merged-NGG draw's index decode and primitive restart. Pure CPU.
   prosper_add_gtest(test_ngg_draw_indices
     SOURCES tests/gpu/execute/test_ngg_draw_indices.cpp
@@ -6634,6 +6639,12 @@ endif()
         INCLUDES src tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 240)
+      # #3135: a merged ES+GS draw of the volume-slice shape, front half linked by its swappc.
+      prosper_add_gtest(test_ngg_volume_slice_gs
+        SOURCES tests/gpu/execute/test_ngg_volume_slice_gs.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
       add_executable(test_ngg_workgroup_contract
                      tests/gpu/execute/test_ngg_workgroup_contract.cpp)
       target_include_directories(test_ngg_workgroup_contract PRIVATE tests)
