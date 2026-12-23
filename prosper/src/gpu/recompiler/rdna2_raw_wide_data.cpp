@@ -1162,18 +1162,24 @@ std::vector<uint32_t> rdna2_raw_wave_wide_data_loads(const std::vector<Rdna2Inst
             return in.fmt == Rdna2Format::VOP1 && in.opcode == 2u;
         }))
         return {};
-    // Only the numeric set takes the width. The three proofs below decide which loads get real
+    // Only the numeric set takes the width. The four proofs below decide which loads get real
     // bytes on the ordinary path, and the front half and the emitter both read them without a
     // width; a load they own is not in this obligation at either width.
     const auto numeric = rdna2_raw_wide_data_loads(ins, wave64);
+    if (numeric.empty()) return {};
     const auto immediate = rdna2_proven_raw_immediate_wide_data_loads(ins);
     const auto ordinary = rdna2_proven_raw_register_wide_data_loads(ins);
     const auto nested = rdna2_proven_raw_nested_wide_data_loads(ins);
+    // The load reads through an entry pair that the program reuses later. Realization snapshots
+    // the exact words at the load, and the emitter refuses the program when that snapshot is
+    // missing, so the words are real here too. GTA V's vertex program a44b7ada8b525f6c (#4580).
+    const auto owned = rdna2_owned_raw_wide_data_loads(ins);
     std::vector<uint32_t> required;
     for (uint32_t pc : numeric)
         if (!std::binary_search(immediate.begin(), immediate.end(), pc) &&
             !std::binary_search(ordinary.begin(), ordinary.end(), pc) &&
-            !std::binary_search(nested.begin(), nested.end(), pc))
+            !std::binary_search(nested.begin(), nested.end(), pc) &&
+            !std::binary_search(owned.begin(), owned.end(), pc))
             required.push_back(pc);
     // MAY population, not an admission certificate: independently proved ordinary paths keep
     // their own owners; every remaining numeric load coexisting with a guest-wave read needs
