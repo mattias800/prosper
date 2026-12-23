@@ -32,6 +32,7 @@
 #include "shared/live/depth_cube_quantize.hpp"
 #include "shared/live/decode_scratch.hpp"     // pooled full-surface decode intermediates
 #include "shared/live/claimed_volume_image.hpp"
+#include "shared/live/volume_publisher.hpp"
 #include "shared/live/live_target_format.hpp"       // the one LiveTargetPixelFormat mapping (exhaustive)
 #include "shared/perf/performance_capture.hpp"      // bounded F8 post-trigger renderer timing
 #include "shared/perf/unchanged_publication_hook.hpp"   // F8-window census of unchanged publications
@@ -995,44 +996,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     // written back. Each is read back, tiled into the producer's native layout, and its claim
     // released; the write notification then retires the retained image like any guest write.
     prosper::gpu::set_renderer_volume_publisher([invalidate_ds](uint64_t addr, uint64_t bytes) {
-        using prosper::gpu::VolumePublication;
         drain_guest_gpu_writes(g_rtt, invalidate_ds);
-        std::vector<uint64_t> bases;
-        any_volume_target(g_rtt, [&](uint64_t base, const RttSurf& surface) {
-            if (unpublished_volume_blocks_read(base, surface, addr, bytes)) bases.push_back(base);
-            return false;
-        });
-        if (bases.empty()) return VolumePublication::NothingToPublish;
-        for (const uint64_t base : bases) {
-            RttSurf& surface = g_rtt[base];
-            const auto [source, alias, alias_bytes] =
-                prosper::frontend::claimed_volume(g_rtt, base, surface);
-            const VolumePublication result = prosper::gpu::publish_volume_to_guest(
-                source,
-                [&](std::vector<uint8_t>& linear) {
-                    std::string error;
-                    return prosper::test::readback_persistent_color_target(
-                        base, surface.w, surface.h, surface.format, linear, error,
-                        surface.volume_depth);
-                },
-                reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(base)));
-            static std::atomic<uint32_t> logged{0};
-            if (logged.fetch_add(1, std::memory_order_relaxed) < 16u)
-                std::fprintf(stderr,
-                             "[render-volume] publish target=0x%llx bytes=%llu %ux%ux%u "
-                             "tile=%u alias=0x%llx+%llu result=%s\n",
-                             static_cast<unsigned long long>(base),
-                             static_cast<unsigned long long>(surface.volume_guest_bytes), surface.w,
-                             surface.h, surface.volume_depth, surface.volume_layout.tile_mode,
-                             static_cast<unsigned long long>(alias),
-                             static_cast<unsigned long long>(alias_bytes),
-                             prosper::gpu::volume_publication_name(result));
-            if (result != VolumePublication::Published) return result;
-            // Guest memory now holds every slice. The queued notification erases this entry and
-            // invalidates the retained image at the next drain.
-            prosper::frontend::release_volume_claim(surface);
-        }
-        return VolumePublication::Published;
+        return prosper::frontend::publish_claimed_volumes(g_rtt, addr, bytes);
     });
     prosper::gpu::set_live_target_reader(
         [invalidate_ds](uint64_t addr, prosper::gpu::LiveTargetSnapshot& snapshot) {

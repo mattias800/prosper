@@ -11,6 +11,7 @@
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/submit_renderer/volume_chain_levels.hpp"
 #include "shared/live/submit_renderer/lazy_sampled_color_target.hpp"
+#include "shared/live/volume_publisher.hpp"
 #include "diagnostics/readback_refusal.hpp"
 
 namespace prosper::frontend::submit_renderer {
@@ -24,6 +25,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
     auto& live_gpu_targets = ctx.live_gpu_targets;
     auto& write_watch_promotion_budget = ctx.write_watch_promotion_budget;
     auto& g_this_submit = ctx.g_this_submit;
+    const bool invalidate_ds = ctx.invalidate_ds;
     auto& rtt_log = ctx.rtt_log;
     auto& pending_timing = ctx.pending_timing;
     auto& validation_census = ctx.validation_census;
@@ -545,29 +547,17 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                   target.format, target.guest_format, target.volume_depth,
                                   prosper::gpu::data_format_bytes(r.format) * r.num_components);
                       }
-                      uint64_t owner = 0;
-                      const bool unpublished_interior_alias = any_volume_target(
-                          g_rtt, [&](uint64_t volume_base, const RttSurf& surface) {
-                              owner = volume_base;
-                              return volume_base != sampled_source_addr &&
-                                     unpublished_volume_blocks_read(volume_base, surface,
-                                                                    sampled_source_addr,
-                                                                    sampled_bytes, reader);
-                          });
-                      if (unpublished_interior_alias) {
-                          report_volume_sample_drop(
-                              "interior-alias", sampled_source_addr, sampled_bytes, owner, [&] {
-                                  return " view=" + std::to_string(tw) + "x" + std::to_string(th) +
-                                         "/format" + std::to_string(int(r.format)) +
-                                         describe_renderer_images_at(
-                                             g_rtt, sampled_source_addr,
-                                             g_rtt.at(owner).volume_claim_depth_generation);
-                              });
+                      if (prosper::frontend::volume_drops_draw(g_rtt, invalidate_ds,
+                                                               sampled_source_addr, sampled_bytes,
+                                                               reader, r, producer_batch))
                           return {ImageDisposition::Reject, DropReason::VolumeInteriorAlias};
-                      }
+                      live_rtt = rtt_on ? g_rtt.find(sampled_source_addr) : g_rtt.end();
                   }
               const bool sampled_retained_volume =
                   live_rtt != g_rtt.end() && live_rtt->second.volume_guest_bytes != 0u;
+              // A newer 2D target at the volume's own address is in no guest bytes either.
+              const bool only_volume_at_address =
+                  sampled_retained_volume && live_rtt->second.volume_depth != 0u;
               if (live_rtt != g_rtt.end() &&
                   (draw_reads_guest_memory_instead(live_rtt->second, *reflected_binding) ||
                    !prosper::frontend::live_rtt_serves_sampled_view(
@@ -575,7 +565,12 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                        normalized_sampling,
                        prosper::gpu::data_format_bytes(r.format) * r.num_components)))
                   live_rtt = g_rtt.end();
-              if (sampled_retained_volume && live_rtt == g_rtt.end()) {
+              if (sampled_retained_volume && live_rtt == g_rtt.end() &&
+                  !(only_volume_at_address &&
+                    prosper::frontend::publish_volumes_for_draw(
+                        g_rtt, invalidate_ds, sampled_source_addr,
+                        std::max<uint64_t>(1u, prosper::gpu::gpu_capture_resource_footprint(r)), {},
+                        producer_batch))) {
                   // A shape mismatch cannot turn a renderer-only volume into valid guest bytes. The
                   // retained producer stays authoritative when this descriptor cannot use its image.
                   report_volume_sample_drop("shape-mismatch", sampled_source_addr,
@@ -966,19 +961,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           // Complete earlier work before testing the source identity. An
                           // unrelated color pass need not discard an unchanged DS snapshot;
                           // a depth producer changes its generation and misses below.
-                          bool completed = false;
                           const uint64_t census_flush_start =
                               texref_census ? TexCensus::aux_begin() : 0;
-                          {
-                              const prosper::test::BackendPersistentResourceGuard guard;
-                              const auto& ctx = prosper::test::render_vk_ctx();
-                              if (ctx.ok && !prosper::test::backend_has_unproven_submission()) {
-                                  const auto result = producer_batch->submit_and_wait(
-                                      ctx.dev, ctx.queue, false);
-                                  completed = result.submit_result == VK_SUCCESS &&
-                                              result.wait_result == VK_SUCCESS;
-                              }
-                          }
+                          const bool completed = prosper::frontend::complete_batch(producer_batch);
                           if (texref_census)
                               texref_census->aux_end(TexCensus::kAuxDsFlush, census_flush_start);
                           if (!completed) {

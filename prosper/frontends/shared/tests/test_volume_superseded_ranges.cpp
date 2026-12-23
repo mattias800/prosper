@@ -3,6 +3,9 @@
 
 #include <gtest/gtest.h>
 
+#include <utility>
+#include <vector>
+
 using prosper::frontend::VolumeSupersededRanges;
 
 namespace {
@@ -61,10 +64,33 @@ TEST(VolumeSupersededRanges, EmptyAndOverflowingWrites) {
 
 TEST(VolumeSupersededRanges, ATargetSpeaksOnlyForItsOwnAddress) {
     VolumeSupersededRanges r;
-    r.add_target(kBase + 0x1000);
+    r.add_target(kBase + 0x1000, true);
     EXPECT_TRUE(r.holds_target(kBase + 0x1000));
     EXPECT_FALSE(r.holds_target(kBase + 0x1001));
     EXPECT_FALSE(covered(r, kBase + 0x1000, 1)) << "its size is not known";
     r.clear();
     EXPECT_FALSE(r.holds_target(kBase + 0x1000)) << "a new volume version is the newest again";
+}
+
+TEST(VolumeSupersededRanges, TheRemainderIsWhatNobodyTookOver) {
+    using Parts = std::vector<std::pair<uint64_t, uint64_t>>;
+    VolumeSupersededRanges r;
+    EXPECT_EQ(r.remaining(kBase, kBytes), (Parts{{kBase, kBytes}}));
+    r.add(kBase - 0x1000, 0x1800);   // over the start
+    r.add(kBase + 0x2000, 0x1000);
+    r.add(kBase + 2 * kBytes, 0x1000);   // elsewhere
+    EXPECT_EQ(r.remaining(kBase, kBytes),
+              (Parts{{kBase + 0x800, 0x1800}, {kBase + 0x3000, 0x1000}}));
+    r.add(kBase, kBytes);
+    EXPECT_EQ(r.remaining(kBase, kBytes), Parts{});
+}
+
+TEST(VolumeSupersededRanges, ATargetOfUnknownSizeIsRemembered) {
+    VolumeSupersededRanges r;
+    r.add_target(kBase, true);
+    EXPECT_FALSE(r.has_unsized_target());
+    r.add_target(kBase, false);
+    EXPECT_TRUE(r.has_unsized_target());
+    r.clear();
+    EXPECT_FALSE(r.has_unsized_target());
 }

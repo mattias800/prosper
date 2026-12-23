@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace prosper::frontend {
@@ -41,11 +42,29 @@ public:
                });
     }
 
+    // The parts of [base, base + bytes) nothing has taken over, as {address, bytes}.
+    std::vector<std::pair<uint64_t, uint64_t>> remaining(uint64_t base, uint64_t bytes) const {
+        std::vector<std::pair<uint64_t, uint64_t>> rest;
+        const uint64_t end = end_of(base, bytes);
+        uint64_t at = base;
+        for (const Range& r : ranges_) {
+            if (r.end <= at) continue;
+            if (r.begin >= end) break;
+            if (r.begin > at) rest.emplace_back(at, r.begin - at);
+            at = r.end;
+        }
+        if (at < end) rest.emplace_back(at, end - at);
+        return rest;
+    }
+
     // A renderer target written later at exactly this address. Its tiled size may be unknown; a
     // reader whose view the target's own image serves needs no size.
-    void add_target(uint64_t base) {
+    void add_target(uint64_t base, bool size_known) {
         if (base && !holds_target(base)) targets_.push_back(base);
+        unsized_target_ |= !size_known;
     }
+    // Some later target's bytes are in no range, so remaining() may name bytes it owns.
+    bool has_unsized_target() const { return unsized_target_; }
     bool holds_target(uint64_t base) const {
         return std::find(targets_.begin(), targets_.end(), base) != targets_.end();
     }
@@ -53,6 +72,7 @@ public:
     void clear() {
         ranges_.clear();
         targets_.clear();
+        unsized_target_ = false;
     }
     size_t size() const { return ranges_.size(); }
 
@@ -67,6 +87,7 @@ private:
     };
     std::vector<Range> ranges_;
     std::vector<uint64_t> targets_;
+    bool unsized_target_ = false;
 };
 
 }   // namespace prosper::frontend

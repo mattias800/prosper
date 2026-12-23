@@ -231,6 +231,50 @@ TEST(RendererVolumePublication, PublishTilesTheRetainedImageIntoTheNativeLayout)
     set_guest_gpu_write_observer({});
 }
 
+// Unreal draws a volume into its transient heap and gives part of the memory to something else.
+TEST(RendererVolumePublication, OnlyThePartsNobodyWroteSinceArePublished) {
+    std::vector<uint8_t> guest(tiled_bytes(), 0xcd), expected(tiled_bytes(), 0xcd);
+    ASSERT_GT(guest.size(), 0x6000u);
+    const std::vector<uint8_t> linear = pattern(linear_bytes(), 31, 7);
+    const auto source = claimed(guest);
+    std::vector<uint8_t> whole(tiled_bytes());
+    ASSERT_TRUE(tile_volume(whole.data(), whole.size(), linear.data(), kW, kH, kD, kMode, kBpe));
+    prosper::frontend::VolumeSupersededRanges later;
+    later.add(source.base + 0x1000, 0x2000);
+    const VolumeParts parts = later.remaining(source.base, source.claimed_bytes);
+    for (const auto& [address, bytes] : parts)
+        std::copy_n(whole.begin() + static_cast<ptrdiff_t>(address - source.base), bytes,
+                    expected.begin() + static_cast<ptrdiff_t>(address - source.base));
+    ASSERT_NE(expected, whole);
+    const auto readback = [&](std::vector<uint8_t>& out) {
+        out = linear;
+        return true;
+    };
+    EXPECT_EQ(publish_volume_to_guest(source, readback, guest.data(), &parts),
+              VolumePublication::Published);
+    EXPECT_TRUE(guest == expected);
+    const VolumeParts outside{{source.base + 0x1000, source.claimed_bytes}};
+    EXPECT_NE(publish_volume_to_guest(source, readback, guest.data(), &outside),
+              VolumePublication::Published);
+}
+
+// No drain sees a store by the guest's CPU (#4653), so the bytes themselves are asked.
+TEST(RendererVolumePublication, APageTheGuestWroteSinceIsLeftOut) {
+    std::vector<uint8_t> guest(0x5000, 0x11);
+    const auto base = reinterpret_cast<uint64_t>(guest.data());
+    const auto samples = sample_volume_pages(base, guest.size());
+    ASSERT_TRUE(samples);
+    const VolumeParts all{{base, guest.size()}};
+    EXPECT_EQ(unchanged_volume_parts(*samples, all), all);
+    std::memset(guest.data() + 0x2000, 0x22, 0x1000);
+    EXPECT_EQ(unchanged_volume_parts(*samples, all),
+              (VolumeParts{{base, 0x2000}, {base + 0x3000, 0x2000}}));
+    // The write that owns the other half of the page explains the change.
+    const VolumeParts half{{base + 0x2800, 0x2800}};
+    EXPECT_EQ(unchanged_volume_parts(*samples, half), half);
+    EXPECT_EQ(sample_volume_pages(0x10, 0x1000), nullptr) << "not mapped";
+}
+
 TEST(RendererVolumePublication, ComputeGateAsksThePublisherAndRechecksTheClaim) {
     HookReset reset;
     bool claimed_volume = true;
@@ -278,6 +322,7 @@ struct FakeSurface {
     int format = 0, guest_format = 0;
     bool gpu_valid = false;
     prosper::frontend::VolumeSupersededRanges volume_superseded;
+    prosper::frontend::OverwrittenVolumeImage overwritten_volume;
 };
 
 TEST(RendererVolumePublication, RendererClaimBecomesThePublicationSource) {
@@ -306,6 +351,36 @@ TEST(RendererVolumePublication, RendererClaimBecomesThePublicationSource) {
     EXPECT_EQ(claim.volume_guest_bytes, 0u);
     EXPECT_FALSE(claim.volume_footprint_proven);
     EXPECT_EQ(claim.volume_layout, VolumeGuestLayout{});
+}
+
+TEST(RendererVolumePublication, AWriteIntoTheFootprintKeepsTheImageForTheRest) {
+    using prosper::frontend::keep_overwritten_volume;
+    using prosper::frontend::volume_publication_source;
+    std::vector<uint8_t> guest(tiled_bytes());
+    const auto base = reinterpret_cast<uint64_t>(guest.data());
+    const FakeSurface drawn{kW, kH, kD,  guest.size(), true, {kW, kH, kD, kMode, kBpe},
+                            97, 97, true};
+    const auto after = [&](bool known_range, FakeSurface surface) {
+        keep_overwritten_volume(base, surface, known_range ? nullptr : "test");
+        surface.gpu_valid = false;
+        surface.w = 256;   // a 2D pass at the same address
+        surface.volume_depth = 0;
+        return surface;
+    };
+    auto kept = after(true, drawn);
+    EXPECT_EQ(plan_volume_publication(volume_publication_source(base, kept)),
+              VolumePublication::Published);
+    keep_overwritten_volume(base, kept,
+                            nullptr);   // the next write finds no image and changes nothing
+    EXPECT_EQ(kept.overwritten_volume.depth, kD);
+    keep_overwritten_volume(base, kept, "test");
+    EXPECT_EQ(kept.overwritten_volume.depth, 0u);
+
+    EXPECT_EQ(after(false, drawn).overwritten_volume.depth, 0u)
+        << "who owns which byte is not known";
+    auto incomplete = drawn;
+    incomplete.volume_footprint_proven = false;
+    EXPECT_EQ(after(true, incomplete).overwritten_volume.depth, 0u);
 }
 
 TEST(RendererVolumePublication, AliasRuleIsTheGuestWriteDrains) {
@@ -342,6 +417,25 @@ TEST(RendererVolumePublication, AliasRuleIsTheGuestWriteDrains) {
     const auto disjoint = [](uint64_t, uint64_t, uint64_t, uint64_t) { return false; };
     EXPECT_EQ(
         prosper::frontend::volume_publication_alias(cache, base, claim, bytes, disjoint).first, 0u);
+
+    // A surface wholly inside what later writes took over is newer, and is not touched.
+    prosper::frontend::VolumeSupersededRanges later;
+    later.add(base + 0x100000, uint64_t{256} * 256 * 4);
+    cache[base + 0x100000] = FakeSurface{256, 256};
+    const auto newer_left_out = [&] {
+        return prosper::frontend::volume_publication_alias(cache, base, claim, bytes, disjoint,
+                                                           &later);
+    };
+    EXPECT_EQ(newer_left_out().first, 0u);
+    cache[base + 0x100000] = FakeSurface{256, 257};
+    EXPECT_EQ(newer_left_out().first, 0u) << "older: the volume was drawn over it";
+    later.add_target(base + 0x100000, true);
+    EXPECT_EQ(newer_left_out().first, base + 0x100000) << "newer, and not wholly accounted for";
+    cache.erase(base + 0x100000);
+    cache[base - 0x10000] = FakeSurface{256, 257};
+    EXPECT_EQ(newer_left_out().first, 0u) << "older, reaching in from below";
+    later.add_target(base - 0x10000, false);
+    EXPECT_EQ(newer_left_out().first, base - 0x10000) << "newer, and of unknown size";
 }
 
 #if defined(__linux__)

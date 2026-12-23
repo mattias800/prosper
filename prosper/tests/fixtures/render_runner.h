@@ -3205,10 +3205,10 @@ inline void destroy_persistent_color_target(const RenderVkCtx& ctx,
     target = {};
 }
 
-inline bool readback_persistent_color_target(uint64_t id, uint32_t width, uint32_t height,
-                                             VkFormat format, std::vector<uint8_t>& output,
-                                             std::string& error, uint32_t volume_depth = 0,
-                                             prosper::diagnostics::readback_refusal::Record* record = nullptr);
+inline bool readback_persistent_color_target(
+    uint64_t id, uint32_t width, uint32_t height, VkFormat format, std::vector<uint8_t>& output,
+    std::string& error, uint32_t volume_depth = 0,
+    prosper::diagnostics::readback_refusal::Record* record = nullptr, bool require_valid = true);
 
 // With deferred RTT readback (#1284) a valid persistent target can hold the ONLY copy of its
 // rendered pixels. Eviction must hand those pixels back to the frontend's CPU cache before the
@@ -6396,7 +6396,8 @@ inline BackendSubmissionState submit_persistent_ds_transfer(
 inline bool readback_persistent_color_target(uint64_t id, uint32_t width, uint32_t height,
                                              VkFormat format, std::vector<uint8_t>& output,
                                              std::string& error, uint32_t volume_depth,
-                                             prosper::diagnostics::readback_refusal::Record* record) {
+                                             prosper::diagnostics::readback_refusal::Record* record,
+                                             bool require_valid) {
     namespace refusal = prosper::diagnostics::readback_refusal;
     output.clear(); error.clear();
     // #3891: a CPU readback of a GPU surface (outermost scope only; nested helpers are one event).
@@ -6430,7 +6431,7 @@ inline bool readback_persistent_color_target(uint64_t id, uint32_t width, uint32
         record->canonical_known = true;
     }
     PersistentColorTargetImage* target = find_persistent_color_target(
-        id, width, height, format, true, volume_depth, record ? &record->lookup : nullptr);
+        id, width, height, format, require_valid, volume_depth, record ? &record->lookup : nullptr);
     if (!target) {
         error = "persistent color target is unavailable";
         if (record)
