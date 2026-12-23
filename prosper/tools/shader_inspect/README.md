@@ -239,6 +239,18 @@ others are each lane's own: `equal-lanes` when the active lanes provably hold on
 in an index waterfall that runs once per lane, and `own-lane` when neither holds and the result can
 be wrong. `own-lane` is what the `readfirstlane-own-lane` alarm counts.
 
+## User SGPRs that a graphics program reads as values
+
+```
+inputs-user-data values=s0,s1,s2,s3 words=4 source=recorded-table
+```
+
+`--inputs` prints this line when a vertex or fragment program reads user SGPRs as values. The live
+draw supplies them in one constant buffer of the table (`src/gpu/resources/graphics_user_data.hpp`).
+`source=none` is a recording without that buffer, for example one made before it existed: the
+replay compiles, and its module reads the words as 0. `--supply-user-data` then builds the buffer
+from the launch registers of the recording (`source=recorded-registers`).
+
 ## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
 
 ```bash
