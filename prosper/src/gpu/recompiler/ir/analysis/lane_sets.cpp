@@ -28,10 +28,11 @@ LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
     parent_.assign(count, kNoLanes);
     partition_.resize(count);
     block_.resize(count);
-    if (recognize_full)
-        mark_full(cfg, ins, values, wave_size, entry_full);
-    else
-        for (uint32_t id = 0; id < count; ++id) set_of_[id] = values.representative(id);
+    find_full(cfg, ins, values, wave_size, entry_full);
+    for (uint32_t id = 0; id < count; ++id) {
+        const uint32_t name = values.representative(id);
+        set_of_[id] = recognize_full && full_[name] ? kAllLanes : name;
+    }
     for (uint32_t id = 0; id < count; ++id) {
         // The region's entry value has one instance: it is valid everywhere.
         const ExecValue& value = values.values[id];
@@ -42,14 +43,52 @@ LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
             partition_[id] = {of(complement.whole), of(complement.part)};
     }
     number_dominators(cfg);
+    name_loop_left(cfg, values);
 }
 
-// set_of_: the representative of each value, or kAllLanes when it enables every lane. A phi is
-// full when every incoming value is, a greatest fixpoint over the phis.
-void LaneSets::mark_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
+// CONFIDENCE: HIGH -- E lies within W on every pass (the relation is an induction over the loop's
+// back edges, ir/cfg/exec_values), and on the way in E is W itself.
+void LaneSets::name_loop_left(const cfg::GuestCfg& cfg, const cfg::ExecValues& values) {
+    for (const auto& [tail, header] : cfg.back_edges) {
+        if (header == 0 || left_loop_.contains(header)) continue;
+        const LaneSet exec = of(values.exec_before[cfg.blocks[header].first]);
+        if (exec >= block_.size() || block_[exec] != header) continue;   // the loop keeps EXEC
+        LaneSet whole = kNoLanes;
+        bool one = true;
+        for (uint32_t pred : cfg.preds[header]) {
+            if (!cfg.reachable[pred] || dominates(header, pred)) continue;
+            const LaneSet incoming = of(values.exec_after[cfg.blocks[pred].last]);
+            one = one && incoming != kNoLanes && (whole == kNoLanes || whole == incoming);
+            whole = incoming;
+        }
+        if (!one || whole == kNoLanes || !within(exec, whole) || !valid_at_entry(whole, header))
+            continue;
+        const LaneSet left = static_cast<LaneSet>(parent_.size());
+        parent_.push_back(whole);
+        partition_.push_back({whole, exec});
+        block_.push_back(header);
+        if (partition_[exec].part == kNoLanes) partition_[exec] = {whole, left};
+        left_loop_.emplace(header, LoopLeft{whole, left});
+    }
+}
+
+LaneSets::LoopLeft LaneSets::left_loop(uint32_t header) const {
+    const auto found = left_loop_.find(header);
+    return found == left_loop_.end() ? LoopLeft{} : found->second;
+}
+
+bool LaneSets::dominates(uint32_t block, uint32_t other) const {
+    return block < dom_in_.size() && other < dom_in_.size() && dom_in_[block] && dom_in_[other] &&
+           dom_in_[block] <= dom_in_[other] && dom_out_[other] <= dom_out_[block];
+}
+
+// full_: which representatives enable every lane. A phi does when every incoming value does, a
+// greatest fixpoint over the phis.
+void LaneSets::find_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                          const cfg::ExecValues& values, uint32_t wave_size, bool entry_full) {
     const uint32_t count = static_cast<uint32_t>(values.values.size());
-    std::vector<bool> full(count, true);
+    std::vector<bool>& full = full_;
+    full.assign(count, true);
     const auto full_value = [&](uint32_t id) {
         return id < count && full[values.representative(id)];
     };
@@ -81,10 +120,6 @@ void LaneSets::mark_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> in
                 full[id] = false;
                 changed = true;
             }
-    }
-    for (uint32_t id = 0; id < count; ++id) {
-        const uint32_t name = values.representative(id);
-        set_of_[id] = full[name] ? kAllLanes : name;
     }
 }
 
@@ -134,7 +169,8 @@ LaneSet LaneSets::meet(LaneSet a, LaneSet b) const {
 
 WordFact LaneSets::join(const WordFact& a, const WordFact& b) const {
     return {meet(a.defined_in, b.defined_in), meet(a.no_hard_in, b.no_hard_in),
-            analysis::join(a.domain, b.domain), a.loaded || b.loaded};
+            analysis::join(a.domain, b.domain), a.loaded || b.loaded,
+            a.mask == b.mask ? a.mask : kUnknownMask};
 }
 
 LaneSets::Partition LaneSets::partition(LaneSet exec) const {
@@ -152,8 +188,7 @@ bool LaneSets::valid_at_entry(LaneSet set, uint32_t block) const {
     if (set == kNoLanes || set == kAllLanes) return true;
     const uint32_t definition = set < block_.size() ? block_[set] : kNone;
     if (definition == kNone) return true;
-    return definition != block && definition < dom_in_.size() && dom_in_[definition] &&
-           dom_in_[definition] < dom_in_[block] && dom_out_[block] < dom_out_[definition];
+    return definition != block && dominates(definition, block);
 }
 
 Validity LaneSets::validity(const WordFact& fact, LaneSet exec) const {

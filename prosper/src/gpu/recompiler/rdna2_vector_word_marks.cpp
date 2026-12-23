@@ -727,7 +727,31 @@ void record_native_interpolation_publication(const SpirvCompute& b, RegState& rs
     note_placeholder_native_input(b, rs, in);
 }
 
-void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSourceMarks& source) {
+namespace {
+// CONFIDENCE: HIGH -- a loaded texel is only as good as its address, whatever EXEC is and whatever
+// the destination held before (#5064). The instruction's own source marks do not see the address
+// words; the lowering recorded them in mimg_sources. Folding them in here, before the old word is
+// met, makes a missing address word a source like any other: a hard one leaves a hard result, an
+// arbitrary one an arbitrary result (#5193), and a loop-carried one its loop's obligation.
+ScalarSourceMarks with_image_address(const RegState& rs, const Rdna2Inst& in,
+                                     ScalarSourceMarks source) {
+    const auto& proof = rs.mimg_sources;
+    if (in.fmt != Rdna2Format::MIMG || proof.pc != in.pc || !proof.enabled) return source;
+    if (!proof.defined) {
+        source.arbitrary = mimg_result_may_be_arbitrary(rs, in);
+        source.placeholder = source.hard = true;
+        source.outside_exec = 0;
+    } else if (!proof.roots.empty()) {
+        source.placeholder = true;
+        source.blanket_roots.insert(proof.roots.begin(), proof.roots.end());
+    }
+    return source;
+}
+}   // namespace
+
+void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
+                              const ScalarSourceMarks& instruction_source) {
+    const ScalarSourceMarks source = with_image_address(rs, in, instruction_source);
     const VectorWordTrace trace(rs, in);
     const ir::analysis::WordCensusResult census;
     // Asked first: the destination may be SRC0 itself.
@@ -762,19 +786,6 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in, const ScalarSou
         // CONFIDENCE: HIGH -- RDNA2 70648's ordinary VALU writes retain inactive lanes; WRITELANE
         // replaces one selected lane regardless of EXEC. Partial/relative writes retain old bits.
         if (preserve) union_marks(result, old, &rs);
-        // A full-EXEC image read keeps no old lane, so its address words are the whole question; the
-        // source marks above do not see them.
-        if (!preserve && in.fmt == Rdna2Format::MIMG && rs.mimg_sources.pc == in.pc &&
-            rs.mimg_sources.enabled) {
-            if (!rs.mimg_sources.defined) {
-                result.placeholder = result.hard = result.arbitrary = true;
-                result.outside_exec = 0;
-            } else if (!rs.mimg_sources.roots.empty()) {
-                result.placeholder = true;
-                result.blanket_roots.insert(rs.mimg_sources.roots.begin(),
-                                            rs.mimg_sources.roots.end());
-            }
-        }
         // CONFIDENCE: MED -- #5185: each written lane is a deterministic function of the lanes the
         // instruction reads -- its own lane for a lane-wise form, others for DPP, permlane or
         // WRITELANE -- and a kept lane is the old word's. The source meet and the old-word meet
@@ -1011,7 +1022,7 @@ bool vector_word_defined_in_exec(const RegState& rs, const ScalarSourceMarks& ma
 }
 
 void begin_mimg_source_proof(RegState& rs, uint32_t pc) {
-    rs.mimg_sources = {pc, rs.exec_narrowed, true, true, {}, {}};
+    rs.mimg_sources = {pc, /*enabled=*/true, true, true, {}, {}};
 }
 
 void record_mimg_source_word(RegState& rs, int reg) {

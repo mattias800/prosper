@@ -518,19 +518,27 @@ struct WordFactsReport {
                             c.after ? " after=1" : "", word_name(c.word).c_str(),
                             validity_name(c.old_verdict), validity_name(c.new_verdict),
                             c.provisional ? 1 : 0, c.reason.c_str());
+        std::vector<WordCensusBranch> undefined;
+        const auto branches = census.branches(&undefined);
+        for (const auto& branch : undefined)
+            std::printf("cfg-word-facts branch pc=%u word=%s validity=%s reason=\"%s\"\n",
+                        branch.pc, word_name(branch.word).c_str(), validity_name(branch.validity),
+                        branch.reason.c_str());
         for (const auto& p : census.programs())
             std::printf("cfg-word-facts program route=%s instructions=%u blocks=%u facts-us=%.1f\n",
                         p.dispatcher ? "dispatcher" : "structured", p.instructions, p.blocks,
                         p.microseconds);
-        std::printf("cfg-word-facts-end programs=%zu consulted=%zu resumed=%zu misses=%zu "
+        std::printf("cfg-word-facts-end programs=%zu consulted=%zu unseeded=%zu misses=%zu "
                     "recompile-us=%.1f",
-                    census.programs().size(), census.programs_consulted(), census.resumed(),
+                    census.programs().size(), census.programs_consulted(), census.unseeded(),
                     census.misses(), total.count() - census.overhead_microseconds());
         for (size_t site = 0; site < kWordSites; ++site)
             for (size_t compare = 0; compare < kWordCompares; ++compare)
                 std::printf(" %s-%s=%zu", word_site_name(WordSite(site)),
                             word_compare_name(WordCompare(compare)),
                             census.count(WordSite(site), WordCompare(compare)));
+        for (size_t i = 0; i < branches.size(); ++i)
+            std::printf(" branch-%s=%zu", validity_name(Validity(i)), branches[i]);
         std::printf("\n");
         std::fflush(stdout);
     }

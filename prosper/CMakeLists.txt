@@ -4021,6 +4021,7 @@ if(TARGET prosper_core)
           ir_cfg_exec_relation_consumer
           ir_word_facts
           ir_word_facts_soundness
+          ir_word_facts_spill
           ir_word_facts_transfer
           ir_word_fact_census
           )

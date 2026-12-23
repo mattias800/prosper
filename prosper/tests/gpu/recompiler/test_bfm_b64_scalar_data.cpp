@@ -121,6 +121,32 @@ TEST(BfmB64ScalarData, UnresolvableWidthRefuses) {
         << "BFM width from an undefined register must refuse fail-visible, not fabricate";
 }
 
+// The word facts say the same (ir/analysis/transfer.cpp, written_domain). v3 is written under a
+// narrowed EXEC and nowhere else, so s12, read from its first active lane, is known only while that
+// EXEC has a lane. That is no proof to the lowering: the DATA words are not recorded, neither for a
+// select under that EXEC nor after it. Each control changes one instruction.
+TEST(BfmB64ScalarData, AWidthKnownInTheCurrentExecOnlyKeepsNoDwords) {
+    constexpr uint32_t kCompare = 0x7C020080u, kSaveExec = 0xBE86246Au, kRestoreExec = 0xBEFE0406u,
+                       kWriteV3 = 0x7E060281u, kReadS12 = 0x7E180503u, kMovS12 = 0xBE8C0381u,
+                       kBfm = 0x9284BF0Cu, kNop = 0xBF800000u;
+    const ShaderResourceTable table = buffer_table();
+    const auto accepted = [&](std::vector<uint32_t> code) {
+        // As kBfmSelectSrc1 behind its s_bfm_b64: select s[4:5] into VCC and store both halves.
+        code.insert(code.end(),
+                    {0xBE800387u, 0xBF068800u, 0xBE820381u, 0xBE830B81u, 0x85EA0402u, 0x7E04026Au,
+                     0x7E06026Bu, 0xE0702000u, 0x80020200u, 0xE0702004u, 0x80020300u, 0xBF810000u});
+        return !recompile_valu(code.data(), code.size(), 1, 2, &table).empty();
+    };
+    for (const uint32_t after : {kNop, kRestoreExec}) {
+        SCOPED_TRACE(after);
+        EXPECT_FALSE(accepted({kCompare, kSaveExec, kWriteV3, kReadS12, kBfm, after}));
+        EXPECT_TRUE(accepted({kCompare, kSaveExec, kWriteV3, kMovS12, kBfm, after}))
+            << "control: the width from s_mov_b32";
+        EXPECT_TRUE(accepted({kWriteV3, kCompare, kSaveExec, kReadS12, kBfm, after}))
+            << "control: v3 written in every lane";
+    }
+}
+
 TEST(BfmB64ScalarData, StoredHalvesAreExactOnDevice) {
     // SCC=0 selects s[4:5] = bfm(1, 63) = 1<<63: lane 0 stores (0, 0x80000000).
     // The SCC=1 shape is covered at compile level above; only the taken source's

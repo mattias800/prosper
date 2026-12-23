@@ -13,12 +13,16 @@ namespace prosper::gpu::ir::analysis {
 
 using FactState = std::vector<WordFact>;   // by StateWords index
 
+// Whether a word written by `rule` keeps something of what it held.
+bool keeps_old_value(WriteRule rule);
+
 // The join of a list of reads: the lanes in which every one of them is Defined, or not Hard.
 struct SourceFacts {
     LaneSet defined_in = kAllLanes;
     LaneSet no_hard_in = kAllLanes;
     bool unproven_resource = false;   // no Arbitrary lane is acceptable
-    bool mask = false;   // a source was a 64-bit lane mask
+    bool mask = false;   // a source was half of a lane mask, or a pair prosper has as a Bool alone
+    bool every_pair_has_bool = true;   // of the 64-bit sources (Domain::DataAndBool or a mask)
     bool loaded = false;
 };
 void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& lanes,

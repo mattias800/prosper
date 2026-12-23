@@ -182,18 +182,20 @@ died before printing.
 ./build-linux/shader_inspect cs_<key>.bin --inputs cs_<key>.inputs --cfg-word-facts
 cfg-word-facts case=contradicts site=fresh-mask pc=516 word=sources old=defined new=hard provisional=0 reason="write 104 v_cmp_gt_f32 s58 ... [514 513 ...]"
 cfg-word-facts program route=dispatcher instructions=5012 blocks=241 facts-us=2310.4
-cfg-word-facts-end programs=1 consulted=1 resumed=0 misses=0 recompile-us=310022.1 fresh-mask-equal=61 ...
+cfg-word-facts-end programs=1 consulted=1 unseeded=0 misses=0 recompile-us=310022.1 fresh-mask-equal=61 ...
 ```
 
 The step 8b census (`src/gpu/recompiler/ir/analysis/word_fact_census.hpp`). Each time the emitter
 asks whether a VGPR word holds what hardware holds, `ir/analysis` answers too. `refines`: the new
-answer is better, for a reason on ADR 0038's list. `unexplained`: better without one. `downgrade`:
-Arbitrary where the old model says Defined. `contradicts`: Hard where it does not. `reason` then
-names where the fact went bad, with the pcs passed on the way back to it. `after=1` marks a question
+answer is better, for a reason on the closed list in `ir/analysis/AGENTS.md`. `unexplained`: better
+without one. `downgrade`: Arbitrary where the old model says Defined. `contradicts`: Hard where it
+does not. `reason` then names where the fact went bad, with the pcs passed on the way back to it. `after=1` marks a question
 asked once the instruction's own result was recorded; `provisional=1` an old answer that still
-rests on a loop assumption. `resumed` counts questions in a program whose
-launch state the census was not given: a phase after a barrier, or a merged vertex program that
-never seeds its marks. They are not compared. `--trace-words` shows the old model's side of the same program.
+rests on a loop assumption. `unseeded` counts questions in a program whose
+start state the census was not given; they are not compared, and there should be none. A `branch`
+line is a branch condition the analysis does not call Defined, and `branch-defined`,
+`branch-arbitrary` and `branch-hard` count all of them; a Hard one in an accepted program means the
+other answers for it rest on a path hardware may not take. `--trace-words` shows the old model's side of the same program.
 
 ## `--dispatch-form`: which form each dispatcher region took
 

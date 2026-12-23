@@ -194,14 +194,34 @@ TEST(ActiveImageWordDefinedness, MissingImageCoordinatesCannotAuthenticateANewAc
     }
 }
 
-TEST(ActiveImageWordDefinedness, CoordinateProofLeavesTheInheritedFullExecAdmissionUnchanged) {
+TEST(ActiveImageWordDefinedness, AMissingCoordinateIsRefusedUnderFullExecToo) {
+    // #5064: this accepted all three until the address proof ran under a full EXEC.
     Harness h;
     const auto genuine = guarded_loop(kSampleLz, kImageWord1, true);
     for (int missing : {-1, 0, 1}) {
+        SCOPED_TRACE(missing);
         auto code = genuine;
-        code[4] = 0xbf800000u;   // full EXEC: outside the new active-word proof boundary
+        code[4] = 0xbf800000u;   // no CMPX: EXEC stays full
         if (missing >= 0) code[static_cast<size_t>(missing)] = 0xbf800000u;
-        EXPECT_FALSE(recompile_fragment(code.data(), code.size(), &h.table).empty());
+        EXPECT_EQ(recompile_fragment(code.data(), code.size(), &h.table).empty(), missing >= 0);
+    }
+}
+
+TEST(ActiveImageWordDefinedness, ACoordinateLoopObligationSurvivesFullExecAndACleanOldWord) {
+    // The loop samples at a carried v0. Neither a full EXEC nor a defined old v6 may drop what the
+    // sampled word owes the back edge.
+    Harness h;
+    for (const bool full : {false, true}) {
+        for (const bool old_defined : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "full " << full << " old " << old_defined);
+            for (const bool clean : {true, false}) {
+                auto code = loop_with_coordinate_root(clean);
+                if (full) code[4] = 0xbf800000u;
+                if (old_defined) code.insert(code.begin(), 0x7e0c0287u);   // v_mov_b32 v6, 7
+                EXPECT_EQ(recompile_fragment(code.data(), code.size(), &h.table).empty(), !clean)
+                    << "clean " << clean;
+            }
+        }
     }
 }
 

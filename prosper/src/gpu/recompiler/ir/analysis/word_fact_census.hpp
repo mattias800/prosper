@@ -37,7 +37,7 @@ enum class WordSite : uint8_t {
 inline constexpr size_t kWordSites = 4;
 const char* word_site_name(WordSite site);
 
-// Equal: the same validity. Refines: the new one is lower, with a reason from ADR 0038's list.
+// Equal: the same validity. Refines: the new one is lower, with a reason from the closed list.
 // Unexplained: lower without one. Downgrade: Arbitrary where the old model says Defined.
 // Contradicts: Hard where it does not. Only Equal and Refines let step 9 proceed.
 enum class WordCompare : uint8_t { Equal, Refines, Unexplained, Downgrade, Contradicts };
@@ -53,8 +53,8 @@ struct WordCensusCase {
     Validity old_verdict = Validity::Hard, new_verdict = Validity::Hard;
     // The old verdict rests on a loop assumption that its back edge may still refuse.
     bool provisional = false;
-    // Refines: the fact the old model lost. Unexplained: a hint, or empty. Otherwise where the new
-    // fact went bad.
+    // Refines: the fact the old model lost. Unexplained: empty. Otherwise where the new fact went
+    // bad.
     std::string reason;
 };
 
@@ -62,6 +62,14 @@ struct WordCensusProgram {
     uint32_t instructions = 0, blocks = 0;
     bool dispatcher = false;
     double microseconds = 0;   // the EXEC values, the lane sets, the steps and the fixpoint
+};
+
+// A condition the last program emitted branches on that hardware may see otherwise than prosper.
+struct WordCensusBranch {
+    uint32_t pc = 0;
+    WordId word = kNoWord;
+    Validity validity = Validity::Hard;
+    std::string reason;   // where the fact went bad
 };
 
 class WordFactCensus final : public cfg::EmissionObserver {
@@ -77,13 +85,20 @@ public:
     size_t count(WordSite site, WordCompare compare) const;
     const std::vector<WordCensusProgram>& programs() const { return programs_; }
     size_t programs_consulted() const { return consulted_; }
-    // Consults that could not be answered: outside every program entered from its launch state (a
-    // phase resumed after a barrier has no launch facts), or about a pc the program lacks.
-    size_t resumed() const { return resumed_; }
+    // Consults that could not be answered: in a program nobody said the start state of, or about a
+    // pc no program has.
+    size_t unseeded() const { return unseeded_; }
     size_t misses() const { return misses_; }
+    // The conditional branches of the programs begun since the last launch, by validity, and those
+    // that are not Defined. A branch counts once, in the innermost program that holds it.
+    std::array<size_t, 3> branches(std::vector<WordCensusBranch>* undefined = nullptr) const;
     // Time spent in this census, to subtract from a recompile's.
     double overhead_microseconds() const { return overhead_; }
 
+    // What the program or phase that begins at `pc` starts from. A launch forgets the programs seen
+    // before it.
+    void seed(const std::array<WordFact, kWordIds>& words, const WordFactOptions& options,
+              uint32_t pc, bool launch);
     void seed(const RegState& rs, std::span<const Rdna2Inst> ins, bool native_interpolation);
     void consult(WordSite site, uint32_t pc, WordId word, Validity old_verdict, bool provisional);
     uint32_t pc() const { return pc_; }
@@ -91,10 +106,10 @@ public:
 
 private:
     struct Launch {
-        std::array<Validity, kWordIds> words{};
+        std::array<WordFact, kWordIds> words{};
         WordFactOptions options;
         uint32_t pc = 0;
-        bool operator==(const Launch& other) const;
+        bool operator==(const Launch&) const = default;
     };
     struct Context {
         std::vector<Rdna2Inst> ins;
@@ -115,6 +130,7 @@ private:
 
     std::unique_ptr<WordFacts> build(const Context& context, const WordFactAblations& ablate) const;
     Context* context_at(uint32_t pc);
+    Context* innermost(uint32_t pc) const;   // of the programs entered from their launch state
     // The new model's answer to the question `asked` records.
     Validity answer(const Context& context, const WordFacts& facts,
                     const WordCensusCase& asked) const;
@@ -130,7 +146,7 @@ private:
     std::map<std::tuple<const Context*, WordSite, uint32_t, bool, WordId, Validity>, size_t> seen_;
     std::vector<WordCensusCase> cases_;
     std::vector<WordCensusProgram> programs_;
-    size_t consulted_ = 0, resumed_ = 0, misses_ = 0;
+    size_t consulted_ = 0, unseeded_ = 0, misses_ = 0;
     double overhead_ = 0;
     cfg::EmissionObserver* previous_ = nullptr;
 };

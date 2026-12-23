@@ -2,8 +2,10 @@
 // program names.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace prosper::gpu::ir::analysis {
@@ -23,6 +25,21 @@ inline constexpr WordId kVgprEnd = 512;
 inline constexpr WordId kUnknownWord = 512;
 inline constexpr WordId kWordIds = 513;
 inline constexpr WordId kNoWord = UINT16_MAX;
+// Storage a compiler spills into, by the name an instruction gives it (spill_slots.hpp): one lane
+// of a VGPR (v_writelane), which holds a scalar, and a graphics stage's LDS dword per lane
+// (ds_write_addtid), which holds a VGPR.
+inline constexpr WordId kLaneSlots = 1024;
+inline constexpr WordId kLaneSlotEnd = kLaneSlots + 256 * 64;
+inline constexpr WordId kAddtidSlots = 0x8000;
+constexpr bool is_lane_slot(WordId word) {
+    return word >= kLaneSlots && word < kLaneSlotEnd;
+}
+constexpr bool is_addtid_slot(WordId word) {
+    return word >= kAddtidSlots && word != kNoWord;
+}
+constexpr WordId lane_slot(int vgpr, int lane) {
+    return static_cast<WordId>(kLaneSlots + vgpr * 64 + lane);
+}
 
 constexpr WordId vgpr_word(int reg) {
     return reg >= 0 && reg < 256 ? static_cast<WordId>(kVgprWords + reg) : kUnknownWord;
@@ -32,21 +49,40 @@ constexpr WordId scalar_word(int number) {
     return number >= 0 && number < kSccWord ? static_cast<WordId>(number) : kUnknownWord;
 }
 
+// The VGPR a lane slot is a lane of.
+constexpr WordId slot_vgpr(WordId slot) {
+    return static_cast<WordId>(kVgprWords + (slot - kLaneSlots) / 64);
+}
+
 // Word ids to dense indices, ascending, over the words a program mentions.
 class StateWords {
 public:
     StateWords() { index_.fill(kNoWord); }
-    void mention(WordId word) { index_[word] = 0; }
+    void mention(WordId word) {
+        if (word < kWordIds)
+            index_[word] = 0;
+        else if (std::ranges::find(slots_, word) == slots_.end())
+            slots_.push_back(word);
+    }
     void seal();   // after the last mention: assigns the indices
 
     size_t size() const { return words_.size(); }
     WordId word(size_t index) const { return words_[index]; }
     // kNoWord for a word the program does not name.
-    uint16_t index(WordId word) const { return word < kWordIds ? index_[word] : kNoWord; }
+    uint16_t index(WordId word) const {
+        if (word < kWordIds) return index_[word];
+        const auto found = std::lower_bound(words_.begin(), words_.end(), word);
+        return found == words_.end() || *found != word
+                   ? kNoWord
+                   : static_cast<uint16_t>(found - words_.begin());
+    }
+    // The slots a program reads, ascending. Known before the steps are built, so that a write can
+    // name every slot it changes.
+    std::span<const WordId> slots() const { return slots_; }
 
 private:
     std::array<uint16_t, kWordIds> index_{};
-    std::vector<WordId> words_;
+    std::vector<WordId> words_, slots_;
 };
 
 inline void StateWords::seal() {
@@ -56,6 +92,8 @@ inline void StateWords::seal() {
         index_[word] = static_cast<uint16_t>(words_.size());
         words_.push_back(word);
     }
+    std::ranges::sort(slots_);
+    words_.insert(words_.end(), slots_.begin(), slots_.end());
 }
 
 }   // namespace prosper::gpu::ir::analysis

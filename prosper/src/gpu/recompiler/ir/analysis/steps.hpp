@@ -28,6 +28,9 @@ struct WordRead {
     // provenance is ADR 0027's analysis). An arbitrary address does need it Defined (#5193).
     bool resource = false;
     bool any_domain = false;   // the bits of half a lane mask are what the instruction wants
+    // `word` is a lane slot and this the VGPR it is a lane of. What holds in every lane of the
+    // VGPR holds in the slot; the VGPR can know more, when a join united two arms' lanes.
+    WordId whole = kNoWord;
 };
 
 enum class WriteRule : uint8_t {
@@ -37,6 +40,21 @@ enum class WriteRule : uint8_t {
     LaneMask,   // a compare or carry: one bit per lane in EXEC, zero elsewhere
     FirstLane,   // a scalar taken from one active lane
     MayWrite,   // the word may or may not be written, or one lane of it is, whatever EXEC is
+    Copy,   // the step's first read, whatever it holds: half a lane mask stays one
+    // The lane slot of a VGPR written lane by lane: whether EXEC enables that lane is not known.
+    SlotLane,   // the VGPR's write is LaneComplete
+    SlotLanePartial,   // the VGPR's write keeps old bits, or M0 chose the VGPR
+    Forget,   // overwritten with something no fact describes
+};
+
+// What prosper keeps of a scalar result, by the lowering that writes it (step_scalar.cpp).
+enum class Held : uint8_t {
+    BySource,   // the dwords, or the Bool alone where a source is one
+    Copied,   // s_mov_b64: whatever the source pair is
+    DwordsIfProved,   // the dwords when every source is Defined in all lanes, else the Bool alone
+    DwordsIfDefined,   // the dwords when every source is Defined in EXEC's lanes, else the Bool
+    Selected,   // s_cselect_b64: the Bool alone when every source pair has one
+    Bool,   // the Bool alone
 };
 
 struct WordWrite {
@@ -46,24 +64,34 @@ struct WordWrite {
     // The result depends on the step's first read alone (s_and_saveexec's saved mask is the old
     // EXEC, which its builder reads first).
     bool first_read_only = false;
-    // MaskLo/MaskHi: the word is that half of a 64-bit result, which is a mask if a source was.
-    // `always_mask` marks a result that is one whatever the sources were.
+    // Of a word that can be half a lane mask: which half, and when it is one.
     Domain half = Domain::Data;
-    bool always_mask = false;
+    Held held = Held::BySource;
+    bool also_bool = false;   // where the dwords are kept, the Bool is too
     bool loaded = false;
+    // WordFactAblations::unruled_results: Defined in every lane, or Hard.
+    bool all_or_nothing = false;
 };
 
 struct Step {
     uint32_t first_read = 0, read_count = 0;
     uint32_t first_write = 0, write_count = 0;
+    uint32_t mask_id = 0;   // the first of the names of the lane masks it writes (WordFact::mask)
     // The effects table does not describe the instruction, or it moves EXEC in a way the lane
     // sets do not model: every word becomes Hard.
     bool unknown = false;
+    // The first read is the EXEC that says which lanes the instruction works on. It is not one of
+    // its sources; an EXEC a scalar instruction reads is.
+    bool lanes_first = false;
 };
 
 struct StepOptions {
     uint32_t wave_size = 64;
     bool native_interpolation = false;   // VINTRP is lowered to native fragment inputs
+    bool unruled_results = false;   // WordFactAblations::unruled_results
+    // Per instruction, the slot a graphics stage's ds_*_addtid_b32 names or kUnknownWord. Empty
+    // where they are plain LDS accesses (compute).
+    std::span<const WordId> addtid_slots = {};
 };
 
 struct StepProgram {
@@ -79,6 +107,11 @@ struct StepProgram {
         return std::span(writes).subspan(step.first_write, step.write_count);
     }
 };
+
+// Instructions whose result the ScalarSourceMarks have no rule for, so they never call it complete
+// under a narrowed EXEC. Each entry needs its own hand-checked program; the list only names
+// census cases.
+bool old_model_has_no_rule(const Rdna2Inst& in);
 
 StepProgram build_steps(std::span<const Rdna2Inst> ins, const StepOptions& options);
 

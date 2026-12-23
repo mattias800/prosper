@@ -1,5 +1,6 @@
 // test_ir_word_facts -- IR_CONTROL_FLOW_PLAN step 8b: the lattice laws, the EXEC-confined facts
 // at merges, the EXEC-empty edge and the loop fixpoint of ir/analysis (ADR 0038).
+#include "gpu/recompiler/ir/analysis/branch_conditions.hpp"
 #include "gpu/recompiler/ir/word_facts_fixture.hpp"
 
 #include <gtest/gtest.h>
@@ -46,8 +47,11 @@ std::vector<WordFact> all_facts(const Program& p) {
     for (LaneSet defined : all_sets(p))
         for (LaneSet no_hard : all_sets(p)) {
             if (!p.lanes().within(defined, no_hard)) continue;
-            for (Domain domain : {Domain::Data, Domain::MaskLo, Domain::MaskHi, Domain::Ambiguous})
-                facts.push_back({defined, no_hard, domain, domain == Domain::MaskLo});
+            for (Domain domain : {Domain::Data, Domain::DataAndBool, Domain::MaskLo, Domain::MaskHi,
+                                  Domain::Ambiguous})
+                facts.push_back(
+                    {defined, no_hard, domain, domain == Domain::MaskLo,
+                     domain == Domain::MaskHi ? kUnknownMask : uint32_t{!holds_dword(domain)}});
         }
     return facts;
 }
@@ -55,13 +59,16 @@ std::vector<WordFact> all_facts(const Program& p) {
 // a <= b: a claims no more than b.
 bool below(const LaneSets& lanes, const WordFact& a, const WordFact& b) {
     return lanes.within(a.defined_in, b.defined_in) && lanes.within(a.no_hard_in, b.no_hard_in) &&
-           join(a.domain, b.domain) == a.domain && (a.loaded || !b.loaded);
+           join(a.domain, b.domain) == a.domain && (a.mask == b.mask || a.mask == kUnknownMask) &&
+           (a.loaded || !b.loaded);
 }
 
 TEST(IrWordFacts, ValidityAndDomainJoinsAreTheLaterOfTheTwo) {
     EXPECT_EQ(join(D, A), A);
     EXPECT_EQ(join(A, H), H);
     EXPECT_EQ(join(Domain::Data, Domain::MaskLo), Domain::MaskLo);
+    EXPECT_EQ(join(Domain::DataAndBool, Domain::Data), Domain::DataAndBool);
+    EXPECT_EQ(join(Domain::MaskHi, Domain::DataAndBool), Domain::MaskHi);
     EXPECT_EQ(join(Domain::MaskLo, Domain::MaskHi), Domain::Ambiguous);
 }
 
@@ -145,6 +152,62 @@ TEST(IrWordFacts, AnSccSkipEdgeDoesNotKeepIt) {
     EXPECT_EQ(p->at(3, vgpr_word(3)), H);
 }
 
+// SCC from a Hard word, VCC from an Arbitrary one, EXEC from a Defined one, and the VCC of a
+// program entered with half of it.
+TEST(IrWordFacts, ABranchConditionIsJudgedOverTheWholeWave) {
+    const auto validities = [](const std::vector<uint32_t>& words, const Entry& entry) {
+        const auto p = analyze(words, entry);
+        std::vector<std::pair<WordId, Validity>> out;
+        for (const BranchCondition& c : branch_conditions(p->cfg, p->ins, *p->facts, 64))
+            out.emplace_back(c.word, c.validity);
+        return out;
+    };
+    using Expected = std::vector<std::pair<WordId, Validity>>;
+    const Entry entry = {{vgpr_word(0), D}, {vgpr_word(1), A}, {kVccWord, D}};
+    EXPECT_EQ(validities({s_add32(9, 7, 7), sopp(kScc1, 0), v_cmp(v(1), 0), sopp(kVccnz, 0),
+                          v_cmpx(v(0), 0), sopp(kExecz, 0), kEndpgm},
+                         entry),
+              (Expected{{kSccWord, H}, {kVccWord, A}, {kExecWord, D}}));
+    EXPECT_EQ(validities({sopp(kVccnz, 0), kEndpgm}, entry), (Expected{{kVccWord, H}}));
+    // A compare writes its bit in every lane, a Defined zero where EXEC is off.
+    EXPECT_EQ(validities({v_cmpx(v(0), 0), v_cmp(v(0), 0), sopp(kVccnz, 0), kEndpgm}, entry),
+              (Expected{{kVccWord, D}}));
+    // A branch nothing reaches is not counted.
+    EXPECT_EQ(validities({sopp(2, 1), sopp(kScc1, 0), kEndpgm}, entry), Expected{});
+}
+
+// A phase entered under a narrowed EXEC, with a word written under it: known until EXEC widens.
+TEST(IrWordFacts, TheEntryMayNameTheLanesOfItsOwnExec) {
+    const auto p = analyze({v_mov(4, v(3)), s_mov64(kExec, 193), v_mov(5, v(3)), kEndpgm}, {});
+    const WordFacts facts(p->cfg, p->ins, p->values,
+                          [](WordId word) {
+                              return word == vgpr_word(3) ? WordFact{.defined_in = kEntryLanes,
+                                                                     .no_hard_in = kEntryLanes}
+                                                          : WordFact{};
+                          },
+                          {.entry_exec_full = false});
+    EXPECT_EQ(facts.validity(0, 0, vgpr_word(3)), D);
+    EXPECT_EQ(facts.validity(0, 2, vgpr_word(3)), H);
+}
+
+// s7 is read from a lane of the narrowed EXEC: whatever it says is known only while one is on.
+TEST(IrWordFacts, ABranchBelowAnExeczKnowsThatALaneIsOn) {
+    const uint32_t read = v_readfirstlane(7, 3), test = s_add32(9, 7, 7);
+    const Entry entry = {{vgpr_word(0), D}, {vgpr_word(5), A}};
+    const auto last = [&](std::vector<uint32_t> words) {
+        words.insert(words.end(), {sopp(kScc1, 0), kEndpgm});
+        const auto p = analyze(words, entry);
+        return branch_conditions(p->cfg, p->ins, *p->facts, 64).back().validity;
+    };
+    const uint32_t narrow = v_cmpx(v(0), 0), fill = v_mov(3, v(0));
+    EXPECT_EQ(last({narrow, fill, sopp(kExecz, 4), read, test, kNop}), D);
+    EXPECT_EQ(last({narrow, fill, sopp(kExecz, 4), v_mov(3, v(5)), read, test}), A);
+    EXPECT_EQ(last({narrow, fill, read, test}), H);                      // nobody asked
+    EXPECT_EQ(last({narrow, fill, sopp(kExecz, 0), read, test}), H);     // both ways lead there
+    EXPECT_EQ(last({narrow, fill, sopp(kExecnz, 3), read, test}), H);    // the way with none on
+    EXPECT_EQ(last({sopp(kExecz, 5), narrow, fill, read, test}), H);     // of a wider EXEC
+}
+
 TEST(IrWordFacts, ExecnzNotTakenIsTheEmptyEdge) {
     // s_cbranch_execnz arm; s_branch merge; arm: v3 = 0; merge.
     const auto p = analyze(
@@ -221,6 +284,61 @@ TEST(IrWordFacts, ANarrowingLoopKeepsAWordInTheHeadersExec) {
     EXPECT_EQ(q->at(3, vgpr_word(3)), D);
 }
 
+// `outer` lanes run a loop whose EXEC loses lanes every pass, until none is left. The outer EXEC
+// is then restored and v3 read, as compute cs_05c366158238a527cb5969c5 does.
+Validity after_loop(const std::vector<uint32_t>& body, uint32_t outer = v_cmpx(v(0), 0),
+                    Validity before = H) {
+    std::vector<uint32_t> words = {s_mov64(0, kExec), outer, s_mov64(4, kExec)};
+    words.insert(words.end(), body.begin(), body.end());
+    words.push_back(sopp(kExecnz, -static_cast<int>(body.size()) - 1));
+    words.insert(words.end(), {s_mov64(kExec, 4), v_mov(5, v(3)), kEndpgm});
+    const auto p = analyze(words, {{vgpr_word(0), D}, {vgpr_word(3), before}, {kSccWord, D}});
+    return p->at(static_cast<uint32_t>(words.size()) - 2, vgpr_word(3));
+}
+
+TEST(IrWordFacts, AWordEveryPassWritesIsKnownWhereLanesLeftTheLoop) {
+    const uint32_t leave = v_cmpx(v(0), 0), write = v_mov(3, 128);
+    EXPECT_EQ(after_loop({write, leave}), D);
+    EXPECT_EQ(after_loop({write, leave}, kNop), D) << "a loop under the entry's EXEC";
+    EXPECT_EQ(after_loop({write, leave}, leave, A), D);
+    // Skipping the write only while EXEC is empty skips nothing.
+    EXPECT_EQ(after_loop({sopp(kExecz, 2), write, leave}), D);
+    // A lane that leaves before the write never gets it.
+    EXPECT_EQ(after_loop({leave, write}), H);
+    EXPECT_EQ(after_loop({leave, write}, leave, A), A);
+    EXPECT_EQ(after_loop({write, leave, v_mov(3, v(1))}), H) << "and is not overwritten later";
+    // A pass that skips the write.
+    EXPECT_EQ(after_loop({sopp(kScc1, 1), write, leave}), H);
+}
+
+// v3 comes in good in lanes that have nothing to do with the loop's (cs_7bfa8caf80a931bfae361d5a).
+TEST(IrWordFacts, AWordGoodInOtherLanesBeforeTheLoopIsKnownAfterIt) {
+    const uint32_t narrow = v_cmpx(v(0), 0);
+    const auto run = [&](uint32_t in_loop) {
+        const auto p = analyze({s_mov64(0, kExec), narrow, v_mov(3, 128), s_mov64(kExec, 0), narrow,
+                                s_mov64(4, kExec), sopp(kExecz, 3), in_loop, narrow,
+                                sopp(kExecnz, -4), s_mov64(kExec, 4), v_mov(5, v(3)), kEndpgm},
+                               {{vgpr_word(0), D}});
+        return p->at(11, vgpr_word(3));
+    };
+    EXPECT_EQ(run(v_mov(3, 129)), D);
+    EXPECT_EQ(run(v_mov(3, v(7))), H) << "written on every pass, with a hard word";
+    EXPECT_EQ(run(kNop), H);
+}
+
+TEST(IrWordFacts, OnlyTheLanesThatEnteredTheLoopAreKnownAfterIt) {
+    const uint32_t leave = v_cmpx(v(0), 0);
+    const auto p = analyze({s_mov64(0, kExec), leave, v_mov(3, 128), leave, sopp(kExecnz, -3),
+                            s_mov64(kExec, 0), v_mov(5, v(3)), kEndpgm},
+                           {{vgpr_word(0), D}});
+    EXPECT_EQ(p->at(6, vgpr_word(3)), H) << "s[0:1] is wider than the EXEC that entered";
+    // Two ways into the loop with different EXECs.
+    const auto q = analyze({s_mov64(4, kExec), sopp(kScc1, 1), leave, v_mov(3, 128), leave,
+                            sopp(kExecnz, -3), s_mov64(kExec, 4), v_mov(5, v(3)), kEndpgm},
+                           {{vgpr_word(0), D}, {kSccWord, D}});
+    EXPECT_EQ(q->at(7, vgpr_word(3)), H);
+}
+
 TEST(IrWordFacts, AnUnmentionedWordKeepsItsEntryFact) {
     const auto p = analyze({kNop, kEndpgm}, {{vgpr_word(9), A}});
     EXPECT_EQ(p->at(0, vgpr_word(9)), A);
@@ -235,6 +353,29 @@ TEST(IrWordFacts, ANarrowedEntryIsNotEveryLane) {
     EXPECT_EQ(p->at(1, vgpr_word(3)), D);
     EXPECT_EQ(p->at(3, vgpr_word(3)), H);
     EXPECT_EQ(analyze(words, {})->at(3, vgpr_word(3)), D);
+}
+
+// The census names "an all-lanes EXEC given an owner and lost at a join" when only this loss
+// reproduces the old verdict, so it must not lose a word confined to a narrower EXEC, nor one the
+// launch defined.
+TEST(IrWordFacts, TheAllLanesOwnerAblationLosesNothingElse) {
+    // EXEC = `mask`; v3 = v2; a branch, and the read in the block after it.
+    const auto read = [](uint32_t mask, WordId word, bool ablate) {
+        WordFactOptions options;
+        options.ablations.full_exec_owner_lost = ablate;
+        const auto p = analyze(
+            {s_mov64(kExec, mask), v_mov(3, v(2)), 0xbf840000u, v_mov(4, v(3)), 0xbf810000u},
+            {{vgpr_word(2), Validity::Defined},
+             {kVcc, Validity::Defined},
+             {kVcc + 1, Validity::Defined}},
+            options);
+        return p->at(3, word);
+    };
+    constexpr uint32_t kMinusOne = 193;
+    EXPECT_EQ(read(kMinusOne, vgpr_word(3), false), Validity::Defined);
+    EXPECT_EQ(read(kMinusOne, vgpr_word(3), true), Validity::Hard);
+    EXPECT_EQ(read(kMinusOne, vgpr_word(2), true), Validity::Defined);
+    EXPECT_EQ(read(kVcc, vgpr_word(3), true), Validity::Defined);
 }
 
 }   // namespace

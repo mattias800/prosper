@@ -86,9 +86,7 @@ private:
     bool keeps_old(uint32_t inst, WordId word) const {
         const StepProgram& program = facts_.program();
         for (const WordWrite& write : program.writes_of(program.steps[inst]))
-            if (write.word == word)
-                return write.rule == WriteRule::LaneComplete ||
-                       write.rule == WriteRule::LanePartial || write.rule == WriteRule::MayWrite;
+            if (write.word == word) return keeps_old_value(write.rule);
         return false;
     }
 
@@ -143,7 +141,7 @@ private:
         const char* name = rdna2_instruction_effects(in).name;
         std::string text = std::string(what) + " " + std::to_string(in.pc) + " " +
                            (name ? name : "?") + " " + word_name(word);
-        if (word < kUnknownWord && inst < ins_.size()) {
+        if (word != kUnknownWord && word != kNoWord && inst < ins_.size()) {
             const WordFact fact = facts_.fact(facts_.facts_at(block_of(cfg_, inst), inst), word);
             text += " in=" + lane_set(fact.defined_in) + "/" + lane_set(fact.no_hard_in) +
                     " want=" + lane_set(exec_);
@@ -176,6 +174,9 @@ uint32_t block_of(const cfg::GuestCfg& cfg, uint32_t inst) {
 std::string word_name(WordId word) {
     if (word == kNoWord) return "sources";
     if (word == kUnknownWord) return "unknown";
+    if (is_lane_slot(word))
+        return word_name(slot_vgpr(word)) + "[" + std::to_string((word - kLaneSlots) % 64) + "]";
+    if (is_addtid_slot(word)) return "lds[" + std::to_string((word - kAddtidSlots) * 4) + "]";
     if (word >= kVgprWords) return "v" + std::to_string(word - kVgprWords);
     if (word == kSccWord) return "scc";
     if (word == kM0Word) return "m0";

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <set>
+#include <string>
 #include <utility>
 
 using namespace prosper::gpu;
@@ -127,7 +128,33 @@ TEST(Rdna2MemoryEffects, UndocumentedLlvmFormsNeverClaimNoEffect) {
         EXPECT_FALSE(row.effects.memory.described);
         EXPECT_FALSE(row.effects.known());
     }
-    EXPECT_EQ(count, 47u);   // 31 DS src2 and 16 image CD forms absent from ISA 70648
+    EXPECT_EQ(count, 31u);   // the DS src2 forms absent from ISA 70648
+}
+
+// llvm-mc gfx1030 assembles `image_sample_cd v[6:9], v[0:5], ...` where it assembles image_sample_d,
+// and so on for each suffix.
+TEST(Rdna2MemoryEffects, ACoarseDerivativeSampleTakesTheOperandsOfItsDerivativeTwin) {
+    for (const uint32_t g16 : {0x00u, 0x80u})
+        for (uint32_t form = 0; form < 8; ++form) {
+            // 0x22, 0x23, 0x2a, 0x2b, 0x32, 0x33, 0x3a, 0x3b
+            const uint32_t twin = 0x22u + (form & 1u) + (form & 6u) * 4u;
+            const auto& cd = rdna2_instruction_effects(Rdna2Format::MIMG, g16 + 0x68u + form);
+            const auto& d = rdna2_instruction_effects(Rdna2Format::MIMG, g16 + twin);
+            std::string name = d.name;
+            name.insert(name.find("_d") + 1, "c");
+            EXPECT_EQ(cd.name, name);
+            EXPECT_EQ(cd.status, Rdna2EffectsStatus::Memory) << name;
+            EXPECT_EQ(cd.memory.access, d.memory.access) << name;
+            EXPECT_EQ(cd.memory.address, d.memory.address) << name;
+            EXPECT_EQ(cd.memory.data, d.memory.data) << name;
+            EXPECT_EQ(cd.memory.ssrc_dwords[1], d.memory.ssrc_dwords[1]) << name;
+            EXPECT_EQ(cd.memory.ssrc_dwords[2], d.memory.ssrc_dwords[2]) << name;
+            EXPECT_TRUE(cd.memory.image_derivatives && cd.memory.image_sampler) << name;
+            EXPECT_EQ(cd.memory.image_offset, d.memory.image_offset) << name;
+            EXPECT_EQ(cd.memory.image_compare, d.memory.image_compare) << name;
+            EXPECT_EQ(cd.memory.image_tail, d.memory.image_tail) << name;
+            EXPECT_EQ(cd.memory.image_g16, d.memory.image_g16) << name;
+        }
 }
 
 TEST(Rdna2MemoryEffects, DsHasSeparateAddressDataAndReturnedWords) {

@@ -14,18 +14,19 @@ byte-identical or explain every change.
 Steps 1-7 fit inside ADR 0012 decision 1, which already names "structurisation" as an IR pass.
 Step 8 changes who owns validity facts; ADR 0038 (accepted 2026-12-22) covers it.
 
-**Where it stands (2026-12-22).** Steps 1-7 and 8a are merged. Step 8b, the validity analysis, is
-merged in shadow (#5591), and `emit_cfg_state_machine` is split into `dispatcher/` with its byte
-matrix (#5592). In progress:
+**Where it stands (2026-12-23).** Steps 1-7 and 8a are merged. Step 8b, the validity analysis, runs
+in shadow over the structured emitters (#5591) and the dispatcher (#5594). Over the accepted recorded
+programs it contradicts today's rules in no case; where it is still more cautious, its census lists
+the instruction. `emit_cfg_state_machine` is split into `dispatcher/` with its byte matrix (#5592).
 
-| Area | Files | Leads to |
+| Next | Files | Leads to |
 | --- | --- | --- |
-| The analysis: spill slots, loop exits, the remaining contradictions | `ir/analysis/`, its census | step 9 |
-| The dispatcher's facts against the analysis, in shadow | `dispatcher/` | step 9 |
-| The instruction families, and what the driver makes of the output | `ir/ops/`, `ir/lower/` | step 12 |
+| The analysis: the cases where it is more cautious than today's rules | `ir/analysis/`, its census | step 9 |
+| The dispatcher deciding on the analysis, behind an offline option first | `dispatcher/` | step 9 |
+| What the driver makes of our output (`tools/shader_cost`, #5597), and a dispatcher lowered from the region tree | `ir/cfg/`, `dispatcher/` | step 11 |
 
-Step 9 switches over when no accepted program is contradicted without an explanation; steps 9, 10,
-11 and 12 are sequential.
+Step 9 switches over when every program the analysis would refuse or newly admit is explained, and the
+recorded corpus and real games agree; steps 9, 10, 11 and 12 are sequential.
 
 Measured on `origin/main` at `6cb4a9774` (2026-10-18). Line numbers refer to that commit.
 

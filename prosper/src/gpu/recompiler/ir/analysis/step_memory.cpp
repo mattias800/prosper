@@ -4,6 +4,7 @@
 // a bounds-checked read without side effects whose descriptor and scalar inputs are Defined
 // (#5193); a store, an atomic, GDS and every form whose result depends on other lanes need a
 // Defined address.
+#include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/ir/analysis/step_builder.hpp"
 
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -29,6 +30,14 @@ bool returns_data(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
 
 bool redirected_to_lds(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
     return row.lds_redirect && (in.fmt == Rdna2Format::MUBUF ? in.mubuf_lds : in.flat_lds);
+}
+
+// CONFIDENCE: HIGH -- a FLAT-segment address can lie in the LDS aperture (ISA 70648 9.1).
+bool may_write_lds(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
+    const bool writes =
+        row.access != Rdna2MemoryAccess::Load && row.access != Rdna2MemoryAccess::Interpolate;
+    return (in.fmt == Rdna2Format::DS && !in.ds_gds && writes) || redirected_to_lds(in, row) ||
+           (in.fmt == Rdna2Format::FLAT && in.flat_segment == 0 && writes);
 }
 
 bool image_address_layout(Rdna2MemoryAddress layout) {
@@ -67,6 +76,13 @@ uint32_t image_address_count(const Rdna2Inst& in, const Rdna2MemoryEffects& row)
 }
 
 }   // namespace
+
+bool old_model_has_no_rule(const Rdna2Inst& in) {
+    // ds_add_rtn_u32 (compute cs_19bf55d55002a803ede0f474 pc 58, read at 61): every active lane
+    // receives the old LDS word, as with a load, but memory_read_completes_active_word lists only
+    // loads.
+    return in.fmt == Rdna2Format::DS && !in.ds_gds && in.opcode == 0x20;
+}
 
 void StepBuilder::image_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects& row,
                                   bool bounded) {
@@ -193,6 +209,10 @@ void StepBuilder::interpolate(const Rdna2Inst& in, const Rdna2MemoryEffects& row
 void StepBuilder::memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row) {
     const Rdna2MemoryEffects& effects = row.memory;
     if (!effects.described) return unknown();
+    if (!options_.addtid_slots.empty()) {
+        if (is_addtid(in)) return addtid_spill(in);
+        if (may_write_lds(in, effects)) forget_addtid_slots();
+    }
     const bool writes_vgprs = effects.access == Rdna2MemoryAccess::Load ||
                               effects.access == Rdna2MemoryAccess::Atomic ||
                               effects.access == Rdna2MemoryAccess::CrossLane ||
@@ -205,9 +225,6 @@ void StepBuilder::memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row
     if (effects.access == Rdna2MemoryAccess::Interpolate) return interpolate(in, effects);
     memory_addresses(in, effects, arbitrary_read_form(in));
     memory_data(in, effects);
-    // CONFIDENCE: MED -- LDS_ADDTID words are spill slots; until the analysis tracks them the
-    // load is Hard (ADR 0038 keeps them as state words of their own).
-    if (in.fmt == Rdna2Format::DS && in.opcode == 0xb1) read_word(kUnknownWord);
     const bool partial = effects.result_half != Rdna2MemoryHalf::Full || in.mimg_d16 ||
                          vector_write_depends_on_old_word(in, true);
     const WriteRule rule = partial ? WriteRule::LanePartial : WriteRule::LaneComplete;
@@ -219,7 +236,13 @@ void StepBuilder::memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row
     int first = in.dst.value;
     if (in.fmt == Rdna2Format::FLAT && effects.access == Rdna2MemoryAccess::Atomic)
         first = static_cast<int>(in.words[1] >> 24);   // decoded dst is not VDST here
-    if (!to_lds) write_vgprs(first, width, rule, /*loaded=*/true);
+    if (!to_lds) {
+        const size_t before = program_.writes.size();
+        write_vgprs(first, width, rule, /*loaded=*/true);
+        if (options_.unruled_results && old_model_has_no_rule(in))
+            for (size_t i = before; i < program_.writes.size(); ++i)
+                program_.writes[i].all_or_nothing = true;
+    }
     if (status >= 0) write_vgprs(status, 1, WriteRule::LaneComplete, true);
     if (in.fmt == Rdna2Format::MIMG && in.mimg_lwe && !in.mimg_tfe)
         write_vgprs(first + static_cast<int>(width), 1, WriteRule::LaneComplete, true);

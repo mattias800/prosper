@@ -1,7 +1,10 @@
 // word_facts.cpp -- the solver. See word_facts.hpp.
 #include "gpu/recompiler/ir/analysis/word_facts.hpp"
 
+#include "gpu/recompiler/ir/analysis/spill_slots.hpp"
+
 #include <algorithm>
+#include <map>
 #include <utility>
 
 namespace prosper::gpu::ir::analysis {
@@ -24,22 +27,70 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                      const WordFactOptions& options)
     : cfg_(cfg), values_(values), options_(options),
       lanes_(cfg, ins, values, options.wave_size, options.entry_exec_full,
-             !options.ablations.full_exec_has_owner),
-      program_(build_steps(ins, {options.wave_size, options.native_interpolation})),
-      entry_fact_([entry, options](WordId word) {
+             !options.ablations.full_exec_owner_lost),
+      addtid_slots_(options.addtid_is_spill_slot ? addtid_slots(cfg, ins) : std::vector<WordId>{}),
+      program_(build_steps(ins, {options.wave_size, options.native_interpolation,
+                                 options.ablations.unruled_results, addtid_slots_})),
+      entry_fact_([entry, options, lanes = lanes_.of(0)](WordId word) {
           // CONFIDENCE: HIGH -- a region is entered with an EXEC, and the lane sets are stated
           // relative to it. Wave32 ignores the upper half (ISA 70648 2.1).
-          if (word == kExecWord || word == kExecWord + 1)
-              return uniform_fact(Validity::Defined, options.wave_size == 32 ? Domain::Data
-                                                     : word == kExecWord     ? Domain::MaskLo
-                                                                             : Domain::MaskHi);
-          return word == kUnknownWord ? WordFact{} : entry(word);
+          if (word == kExecWord || word == kExecWord + 1) {
+              WordFact exec = uniform_fact(Validity::Defined);
+              if (options.wave_size == 32) return exec;
+              exec.domain = word == kExecWord ? Domain::MaskLo : Domain::MaskHi;
+              exec.mask = kEntryMask;
+              return exec;
+          }
+          // A set of lanes says nothing about one constant lane.
+          if (is_lane_slot(word)) {
+              WordFact fact = entry(slot_vgpr(word));
+              if (fact.defined_in != kAllLanes) fact.defined_in = kNoLanes;
+              if (fact.no_hard_in != kAllLanes) fact.no_hard_in = kNoLanes;
+              return fact;
+          }
+          // Nothing has been spilled yet, and what LDS held before is not known.
+          WordFact fact = word >= kUnknownWord ? WordFact{} : entry(word);
+          if (fact.defined_in == kEntryLanes) fact.defined_in = lanes;
+          if (fact.no_hard_in == kEntryLanes) fact.no_hard_in = lanes;
+          if (options.wave_size == 32) return fact;
+          if (holds_dword(fact.domain)) {
+              if (word == kVccWord || word == kVccWord + 1) fact.domain = Domain::DataAndBool;
+          } else if (fact.mask == kNoMask) {
+              fact.mask = kEntryMasks + word - (fact.domain == Domain::MaskHi ? 1u : 0u);
+          }
+          return fact;
       }) {
     launch_.reserve(program_.words.size());
     for (size_t i = 0; i < program_.words.size(); ++i)
         launch_.push_back(entry_fact_(program_.words.word(i)));
     if (options_.ablations.loop_written_hard) find_loop_writes();
+    find_rewritten();
     solve();
+}
+
+// A hint only: join_lanes_that_left still asks every back edge whether the word is good there.
+void WordFacts::find_rewritten() {
+    for (uint32_t header = 0; header < cfg_.blocks.size(); ++header) {
+        if (lanes_.left_loop(header).left == kNoLanes) continue;
+        const LaneSet exec = exec_before(cfg_.blocks[header].first);
+        std::vector<bool>& words = rewritten_[header];
+        words.assign(program_.words.size(), false);
+        for (uint32_t block = header; block < cfg_.blocks.size(); ++block) {
+            const bool every_pass =
+                std::all_of(cfg_.back_edges.begin(), cfg_.back_edges.end(), [&](const auto& edge) {
+                    return edge.second != header || lanes_.dominates(block, edge.first);
+                });
+            if (!every_pass || !lanes_.dominates(header, block)) continue;
+            for (uint32_t i = cfg_.blocks[block].first; i <= cfg_.blocks[block].last; ++i) {
+                if (exec_before(i) != exec) continue;
+                for (const WordWrite& write : program_.writes_of(program_.steps[i])) {
+                    const uint16_t index = program_.words.index(write.word);
+                    if (write.rule == WriteRule::LaneComplete && index != kNoWord)
+                        words[index] = true;
+                }
+            }
+        }
+    }
 }
 
 // A round-robin worklist in reverse post-order. Unreached predecessors are left out of a join, so
@@ -61,8 +112,11 @@ void WordFacts::solve() {
             FactState state = join(block);
             ablate_entry(block, state);
             if (!entry_[block].empty()) {
-                for (size_t i = 0; i < state.size(); ++i)
+                for (size_t i = 0; i < state.size(); ++i) {
+                    const uint32_t mask = state[i].mask;   // join_masks has met it already
                     state[i] = lanes_.join(state[i], entry_[block][i]);
+                    state[i].mask = mask;
+                }
                 if (state == entry_[block]) continue;
             }
             entry_[block] = state;
@@ -78,19 +132,57 @@ void WordFacts::solve() {
 
 FactState WordFacts::join(uint32_t block) const {
     std::vector<IncomingEdge> edges;
-    if (block == 0) edges.push_back({&launch_, lanes_.of(0), false});
+    if (block == 0) edges.push_back({&launch_, lanes_.of(0)});
     for (uint32_t pred : cfg_.preds[block]) {
         if (!cfg_.reachable[pred] || exit_[pred].empty()) continue;
         const GuestBlock& from = cfg_.blocks[pred];
         edges.push_back(
             {&exit_[pred], lanes_.of(values_.exec_after[from.last]),
-             !options_.ablations.no_exec_empty_edges && taken_with_exec_empty(from, block)});
+             !options_.ablations.no_exec_empty_edges && taken_with_exec_empty(from, block),
+             lanes_.dominates(block, pred)});
     }
-    const JoinTarget target{block, exec_before(cfg_.blocks[block].first)};
+    const auto rewritten = rewritten_.find(block);
+    const JoinTarget target{block, exec_before(cfg_.blocks[block].first),
+                            rewritten == rewritten_.end() ? nullptr : &rewritten->second};
     FactState state(launch_.size());
     if (edges.empty()) return state;
     for (size_t i = 0; i < state.size(); ++i) state[i] = join_word(lanes_, edges, target, i);
+    join_masks(block, edges, state);
     return state;
+}
+
+// Names the masks words hold halves of at a block's entry. A name every edge agrees on stays.
+// Otherwise the words that hold the same masks, edge by edge, are halves of one phi, named by the
+// first of them. A phi of this very block is never what every edge agrees on: on the first way in
+// there is none.
+//
+// Solving revises the names: one that was ever a phi, or that changed, is one from then on, and
+// words told apart once stay apart. CONFIDENCE: HIGH -- so each word's name changes finitely often,
+// and at the fixpoint two words share a name only if they agree on every edge.
+void WordFacts::join_masks(uint32_t block, std::span<const IncomingEdge> edges,
+                           FactState& state) const {
+    constexpr uint32_t kPhi = 0x80000000u, kIndexBits = 12;
+    const FactState& before = entry_[block];
+    std::map<std::vector<uint32_t>, uint32_t> phis;
+    for (size_t i = 0; i < state.size(); ++i) {
+        const uint32_t first = (*edges.front().facts)[i].mask;
+        const uint32_t last = before.empty() ? first : before[i].mask;
+        bool unknown = last == kUnknownMask, same = last == first;
+        for (const IncomingEdge& edge : edges) {
+            unknown |= (*edge.facts)[i].mask == kUnknownMask;
+            same &= (*edge.facts)[i].mask == first;
+        }
+        if (same || unknown) {
+            state[i].mask = same ? first : kUnknownMask;
+            continue;
+        }
+        std::vector<uint32_t> key{last};
+        for (const IncomingEdge& edge : edges) key.push_back((*edge.facts)[i].mask);
+        const auto name =
+            phis.try_emplace(std::move(key), kPhi | block << kIndexBits | static_cast<uint32_t>(i));
+        const bool fits = i < 1u << kIndexBits && block < 1u << (31 - kIndexBits);
+        state[i].mask = fits ? name.first->second : kUnknownMask;
+    }
 }
 
 void WordFacts::run_block(uint32_t block, uint32_t end, FactState& state) const {
@@ -108,6 +200,11 @@ void WordFacts::ablate_entry(uint32_t block, FactState& state) const {
         for (WordFact& fact : state) {
             if (fact.defined_in != kAllLanes) fact.defined_in = kNoLanes;
             if (fact.no_hard_in != kAllLanes) fact.no_hard_in = kNoLanes;
+        }
+    if (ablate.full_exec_owner_lost)
+        for (WordFact& fact : state) {
+            if (lanes_.enables_every_lane(fact.defined_in)) fact.defined_in = kNoLanes;
+            if (lanes_.enables_every_lane(fact.no_hard_in)) fact.no_hard_in = kNoLanes;
         }
     if (ablate.loop_written_hard && !loop_writes_[block].empty())
         for (size_t i = 0; i < state.size(); ++i)
@@ -175,7 +272,7 @@ Validity WordFacts::source_validity(uint32_t block, uint32_t inst) const {
     if (state.empty()) return Validity::Hard;
     SourceFacts sources;
     const auto reads = program_.reads_of(program_.steps[inst]);
-    for (size_t i = 1; i < reads.size(); ++i)
+    for (size_t i = program_.steps[inst].lanes_first; i < reads.size(); ++i)
         add_source(sources, program_, lanes_, state, reads[i]);
     const WordFact fact{sources.defined_in, sources.no_hard_in, Domain::Data, false};
     return lanes_.validity(fact, exec_before(inst));

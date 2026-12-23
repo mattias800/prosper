@@ -25,6 +25,19 @@ LaneSet join_empty_edge(const LaneSets& lanes, LaneSet joined, LaneSet good, Lan
     return best;
 }
 
+// CONFIDENCE: HIGH -- entering the loop no lane has left it. After a pass the lanes that have are
+// lanes of W, so a word that is good in W is good in them.
+LaneSet join_lanes_that_left(const LaneSets& lanes, std::span<const IncomingEdge> edges,
+                             const JoinTarget& target, size_t index,
+                             LaneSet WordFact::* threshold) {
+    const LaneSets::LoopLeft loop = lanes.left_loop(target.block);
+    if (loop.left == kNoLanes) return kNoLanes;
+    for (const IncomingEdge& edge : edges)
+        if (edge.back && !lanes.within(loop.whole, (*edge.facts)[index].*threshold))
+            return kNoLanes;
+    return loop.left;
+}
+
 LaneSet join_threshold(const LaneSets& lanes, std::span<const IncomingEdge> edges,
                        const JoinTarget& target, size_t index, LaneSet WordFact::* threshold) {
     LaneSet joined = kAllLanes;
@@ -41,7 +54,9 @@ LaneSet join_threshold(const LaneSets& lanes, std::span<const IncomingEdge> edge
                                      target.block);
     // CONFIDENCE: HIGH -- whichever edge was taken, the block's EXEC is that edge's EXEC.
     if (covers_exec && !lanes.within(target.exec, joined)) return target.exec;
-    return joined;
+    if (joined != kNoLanes && !(target.rewritten && (*target.rewritten)[index])) return joined;
+    const LaneSet left = join_lanes_that_left(lanes, edges, target, index, threshold);
+    return left == kNoLanes || lanes.within(left, joined) ? joined : left;
 }
 
 }   // namespace

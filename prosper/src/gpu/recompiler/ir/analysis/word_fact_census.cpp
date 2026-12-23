@@ -1,9 +1,13 @@
 // word_fact_census.cpp -- see word_fact_census.hpp.
 #include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
 
+#include "gpu/recompiler/ir/analysis/branch_conditions.hpp"
+#include "gpu/recompiler/ir/analysis/known_losses.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <ranges>
+#include <set>
 #include <algorithm>
 #include <chrono>
 #include <utility>
@@ -34,25 +38,6 @@ public:
 private:
     double& into_;
     std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
-};
-
-struct Ablation {
-    const char* reason;
-    WordFactAblations options;
-    bool listed = true;   // on ADR 0038's closed list
-};
-
-// ADR 0038's closed list. "Relay coarsened" is the dispatcher's form of losing an owner between
-// blocks, so one ablation finds both and the program's route names it.
-constexpr Ablation kAblations[] = {
-    {"owner dropped at a reload", {.drop_owners_at_entries = true}},
-    {"single-pass loop check", {.loop_written_hard = true}},
-    {"two-sided owner needed", {.one_sided = true}},
-    // A hint for reading an unexplained case, not a reason: this loses most facts, so it also
-    // matches a word the old model has no rule for at all.
-    {"only by losing the owner of an all-lanes EXEC",
-     {.drop_owners_at_entries = true, .full_exec_has_owner = true},
-     false},
 };
 
 }   // namespace
@@ -89,44 +74,46 @@ WordFactCensus* WordFactCensus::active() {
     return observer ? dynamic_cast<WordFactCensus*>(observer) : nullptr;
 }
 
-bool WordFactCensus::Launch::operator==(const Launch& other) const {
-    return words == other.words && pc == other.pc && options.wave_size == other.options.wave_size &&
-           options.native_interpolation == other.options.native_interpolation &&
-           options.entry_exec_full == other.options.entry_exec_full;
-}
-
 // The launch state, as the old model holds it once it is seeded: an input is Defined, a VGPR the
 // launch inventory says hardware does not load is Arbitrary, and everything else is Hard.
 void WordFactCensus::seed(const RegState& rs, std::span<const Rdna2Inst> ins,
                           bool native_interpolation) {
     const Stopwatch overhead(overhead_);
-    launch_ = {};
-    launch_.words.fill(Validity::Hard);
+    std::array<WordFact, kWordIds> words{};
     for (int reg = 0; reg < kM0Word + 1; ++reg)
         if (reg < kSgprWords ? !sreg_word_may_be_fabricated(rs, reg) : rs.sreg.contains(reg))
-            launch_.words[scalar_word(reg)] = Validity::Defined;
+            words[scalar_word(reg)] = uniform_fact(Validity::Defined);
     for (int reg = 0; reg < 256; ++reg) {
         const auto value = rs.vreg.find(reg);
         const auto mark = rs.vreg_source_marks.find(reg);
-        Validity& word = launch_.words[vgpr_word(reg)];
+        WordFact& word = words[vgpr_word(reg)];
         if (value != rs.vreg.end() && value->second)
-            word = Validity::Defined;
+            word = uniform_fact(Validity::Defined);
         else if (mark != rs.vreg_source_marks.end())
-            word = old_verdict(mark->second, false);
+            word = uniform_fact(old_verdict(mark->second, false));
     }
-    launch_.options.wave_size = rs.vector_wave_size;
-    launch_.options.native_interpolation = native_interpolation;
-    launch_.options.entry_exec_full = rs.vector_full_exec;
-    launch_.pc = ins.empty() ? 0 : ins.front().pc;
+    WordFactOptions options;
+    options.wave_size = rs.vector_wave_size;
+    options.native_interpolation = native_interpolation;
+    options.entry_exec_full = rs.vector_full_exec;
+    // Only the fragment recompiler seeds native interpolation; every other route that seeds is a
+    // compute module, where ds_*_addtid_b32 is real LDS.
+    options.addtid_is_spill_slot = native_interpolation;
+    seed(words, options, ins.empty() ? 0 : ins.front().pc, true);
+}
+
+void WordFactCensus::seed(const std::array<WordFact, kWordIds>& words,
+                          const WordFactOptions& options, uint32_t pc, bool launch) {
+    launch_ = {words, options, pc};
     seeded_ = true;
-    current_.clear();
+    if (launch) current_.clear();
 }
 
 std::unique_ptr<WordFacts> WordFactCensus::build(const Context& context,
                                                  const WordFactAblations& ablate) const {
     WordFactOptions options = context.launch.options;
     options.ablations = ablate;
-    const auto entry = [&context](WordId word) { return uniform_fact(context.launch.words[word]); };
+    const auto entry = [&context](WordId word) { return context.launch.words[word]; };
     return std::make_unique<WordFacts>(context.cfg, context.ins, context.values, entry, options);
 }
 
@@ -169,16 +156,36 @@ void WordFactCensus::program(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst
     current_.push_back(contexts_.back().get());
 }
 
-// The innermost program that holds the pc and was entered from its launch state.
-WordFactCensus::Context* WordFactCensus::context_at(uint32_t pc) {
-    bool held = false;
-    for (auto it = current_.rbegin(); it != current_.rend(); ++it) {
-        if (!(*it)->index_of_pc.contains(pc)) continue;
-        held = true;
-        if ((*it)->from_launch) return *it;
-    }
-    ++(held ? resumed_ : misses_);
+WordFactCensus::Context* WordFactCensus::innermost(uint32_t pc) const {
+    for (Context* context : current_ | std::views::reverse)
+        if (context->from_launch && context->index_of_pc.contains(pc)) return context;
     return nullptr;
+}
+
+WordFactCensus::Context* WordFactCensus::context_at(uint32_t pc) {
+    if (Context* context = innermost(pc)) return context;
+    const bool held = std::ranges::any_of(
+        current_, [pc](const Context* context) { return context->index_of_pc.contains(pc); });
+    ++(held ? unseeded_ : misses_);
+    return nullptr;
+}
+
+std::array<size_t, 3> WordFactCensus::branches(std::vector<WordCensusBranch>* undefined) const {
+    std::array<size_t, 3> counts{};
+    std::set<const Context*> done;
+    for (const Context* context : current_) {
+        if (!context->from_launch || !done.insert(context).second) continue;
+        for (const BranchCondition& c : branch_conditions(
+                 context->cfg, context->ins, *context->facts, context->launch.options.wave_size)) {
+            if (innermost(c.pc) != context) continue;
+            ++counts[static_cast<size_t>(c.validity)];
+            if (undefined && c.validity != Validity::Defined)
+                undefined->push_back({c.pc, c.word, c.validity,
+                                      fact_origin(*context->facts, context->cfg, context->ins,
+                                                  c.inst, false, c.word, Validity::Defined)});
+        }
+    }
+    return counts;
 }
 
 Validity WordFactCensus::answer(const Context& context, const WordFacts& facts,
@@ -192,13 +199,13 @@ Validity WordFactCensus::answer(const Context& context, const WordFacts& facts,
 
 void WordFactCensus::explain(Context& context, WordCensusCase& asked) {
     asked.compare = WordCompare::Unexplained;
-    for (int i = 0; i < static_cast<int>(std::size(kAblations)); ++i) {
+    for (int i = 0; i < static_cast<int>(kKnownLosses.size()); ++i) {
+        const KnownLoss& loss = kKnownLosses[i];
         auto& facts = context.ablated[i];
-        if (!facts) facts = build(context, kAblations[i].options);
+        if (!facts) facts = build(context, loss.ablate);
         if (answer(context, *facts, asked) < asked.old_verdict) continue;
-        asked.reason =
-            i == 0 && context.dispatcher ? "relay coarsened to four flags" : kAblations[i].reason;
-        if (kAblations[i].listed) asked.compare = WordCompare::Refines;
+        asked.reason = context.dispatcher ? loss.in_dispatcher : loss.reason;
+        asked.compare = WordCompare::Refines;
         return;
     }
 }

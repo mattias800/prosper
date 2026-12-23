@@ -11,6 +11,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 
 #include <cstdint>
+#include <map>
 #include <span>
 #include <vector>
 
@@ -39,21 +40,37 @@ public:
     };
     Partition partition(LaneSet exec) const;
 
+    // For the header of a loop whose EXEC only narrows: the lanes that have left, W & ~E, with W
+    // the EXEC every way into the loop has and E the header's own. {W, that set}, or none.
+    // Entering the loop nothing has left, so any fact holds there; the header's EXEC and the lanes
+    // that left partition W, so writing under E a word known in the others makes it known in W.
+    struct LoopLeft {
+        LaneSet whole = kNoLanes, left = kNoLanes;
+    };
+    LoopLeft left_loop(uint32_t header) const;
+    bool dominates(uint32_t block, uint32_t other) const;
+
     // A name is one dynamic instance of an EXEC value. It still names the same instance at the
     // entry of `block` only when its definition strictly dominates the block; round a loop, a
     // value defined in the body (or the header's own phi) is the previous iteration's.
     bool valid_at_entry(LaneSet set, uint32_t block) const;
+    // Whether `set` names an EXEC that enables every lane, which only happens with
+    // `recognize_full` off.
+    bool enables_every_lane(LaneSet set) const { return set < full_.size() && full_[set]; }
     Validity validity(const WordFact& fact, LaneSet exec) const;
 
 private:
-    void mark_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
+    void find_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                    const cfg::ExecValues& values, uint32_t wave_size, bool entry_full);
     void number_dominators(const cfg::GuestCfg& cfg);
+    void name_loop_left(const cfg::GuestCfg& cfg, const cfg::ExecValues& values);
 
     std::vector<LaneSet> set_of_;   // per ExecValue id
+    std::vector<bool> full_;   // per ExecValue id: it enables every lane
     std::vector<LaneSet> parent_;   // per ExecValue id: the set it is within
     std::vector<Partition> partition_;
     std::vector<uint32_t> block_;   // per ExecValue id: the defining block
+    std::map<uint32_t, LoopLeft> left_loop_;   // by header; the sets are named past the values
     std::vector<uint32_t> dom_in_, dom_out_;   // per block: dominator-tree interval
 };
 

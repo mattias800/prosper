@@ -1,12 +1,12 @@
 // region_comparison.cpp -- see region_comparison.hpp.
 #include "gpu/recompiler/dispatcher/shadow/region_comparison.hpp"
 
+#include "gpu/recompiler/ir/analysis/known_losses.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
 #include <cstdlib>
-#include <iterator>
 #include <utility>
 
 namespace prosper::gpu::dispatcher::shadow {
@@ -16,23 +16,6 @@ using namespace ir::analysis;
 namespace {
 
 constexpr uint32_t kReadlane = 0x360, kWritelane = 0x361;
-
-struct Loss {
-    const char* reason;
-    WordFactAblations ablate;
-    bool listed = true;   // on ADR 0038's closed list
-};
-
-// The same losses, under the same names, as ir/analysis' word_fact_census: in a dispatcher program
-// a dropped owner is the block relay's.
-constexpr Loss kLosses[] = {
-    {"relay coarsened to four flags", {.drop_owners_at_entries = true}},
-    {"single-pass loop check", {.loop_written_hard = true}},
-    {"two-sided owner needed", {.one_sided = true}},
-    {"only by losing the owner of an all-lanes EXEC",
-     {.drop_owners_at_entries = true, .full_exec_has_owner = true},
-     false},
-};
 
 Validity read_validity(const WordFacts& facts, const FactState& state, LaneSet exec,
                        const WordRead& read) {
@@ -87,19 +70,19 @@ FactGap RegionComparison::gap_at(const std::string& origin) const {
     const StepProgram& program = facts_.program();
     const bool wrote_mask =
         std::ranges::any_of(program.writes_of(program.steps[inst]), [&](const WordWrite& write) {
-            return facts_.fact(after, write.word).domain != Domain::Data;
+            return !holds_dword(facts_.fact(after, write.word).domain);
         });
     return wrote_mask ? FactGap::MaskHalf : FactGap::None;
 }
 
 void RegionComparison::explain_better(FactCase& asked, const Question& question) {
     asked.compare = WordCompare::Unexplained;
-    for (int i = 0; i < static_cast<int>(std::size(kLosses)); ++i) {
+    for (int i = 0; i < static_cast<int>(kKnownLosses.size()); ++i) {
         auto& facts = ablated_[i];
-        if (!facts) facts = region_.solve(kLosses[i].ablate);
+        if (!facts) facts = region_.solve(kKnownLosses[i].ablate);
         if (question(*facts) < asked.plan) continue;
-        asked.reason = kLosses[i].reason;
-        if (kLosses[i].listed) asked.compare = WordCompare::Refines;
+        asked.reason = kKnownLosses[i].in_dispatcher;
+        asked.compare = WordCompare::Refines;
         return;
     }
 }

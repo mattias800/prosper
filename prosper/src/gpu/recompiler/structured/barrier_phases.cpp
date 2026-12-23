@@ -1,6 +1,7 @@
 // barrier_phases.cpp -- a compute program emitted as barrier-free phases with the guest barriers
 // between them.
 #include "gpu/recompiler/diagnostics_enabled.hpp"
+#include "gpu/recompiler/dispatcher/region_entry.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_readfirstlane.hpp"
 #include "gpu/recompiler/rdna2_dpp_row_ror8.hpp"
@@ -129,6 +130,7 @@ bool emit_barrier_phases(SpirvCompute& b, RegState& rs, const BodyRequest& q,
     if (phased.guarded && !open_guard(b, rs, q, phased, services, merge_label)) return false;
 
     auto emit_phase = [&](std::vector<Rdna2Inst>& phase, size_t begin, size_t end) {
+        if (!phase.empty()) dispatcher::seed_word_census(rs, b.wave_size, phase.front().pc, false);
         // Unguarded phases are admitted specifically because the whole-stream exact-wave
         // dispatcher was blocked by a guest barrier. Use that dispatcher directly for each
         // now barrier-free region; re-entering the narrow structurizer could reject the same

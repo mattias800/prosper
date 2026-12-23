@@ -12,15 +12,26 @@ class StepBuilder {
 public:
     explicit StepBuilder(const StepOptions& options) : options_(options) {}
 
+    void mention_slots(std::span<const Rdna2Inst> ins);   // before the first add
     void add(std::span<const Rdna2Inst> rest);   // rest.front(), with what follows it
     StepProgram finish();
 
 private:
     // Per family. Each appends reads and writes for `in`, or calls unknown().
     void scalar(const Rdna2Inst& in, const Rdna2InstructionEffects& row);   // step_scalar.cpp
+    void hold_result(const Rdna2Inst& in, const Rdna2InstructionEffects& row,
+                     WordWrite& result) const;
     void scalar_memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row);
     void vector(const Rdna2Inst& in, const Rdna2InstructionEffects& row);   // step_vector.cpp
     void vector_scalar_result(const Rdna2Inst& in, const Rdna2InstructionEffects& row);
+    // step_spill.cpp: v_writelane, v_readlane of a constant lane, and a graphics stage's
+    // ds_*_addtid_b32.
+    void write_lane(const Rdna2Inst& in, const Rdna2InstructionEffects& row);
+    void read_lane_slot(const Rdna2Inst& in, int lane);
+    void addtid_spill(const Rdna2Inst& in);
+    void forget_addtid_slots();
+    // The write of a VGPR reaches the slots that are lanes of it.
+    void write_lane_slots(WordId first, WordId last, WriteRule rule, bool loaded);
     void vector_sources(const Rdna2Inst& in, const Rdna2InstructionEffects& row);
     void memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row);   // step_memory.cpp
     void memory_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects& row, bool bounded);

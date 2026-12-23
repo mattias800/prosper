@@ -1,6 +1,7 @@
 // region_entry.cpp -- see region_entry.hpp.
 #include "gpu/recompiler/dispatcher/region_entry.hpp"
 
+#include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 
 namespace prosper::gpu::dispatcher {
@@ -19,24 +20,30 @@ WordFact scalar_entry(const RegState& rs, int reg, const std::set<int>& direct_d
                                                                                  : Validity::Hard);
 }
 
-// A lane mask lives in a Bool variable beside the scalar ones. Where the words are held as data
-// too, they stay data: a pair of plain words can be read as a mask.
+// A lane mask lives in a Bool variable beside the scalar ones, and either half of it may be held as a
+// dword too.
 void add_masks(const RegState& rs, uint32_t wave_size, RegionEntry& entry) {
+    // One fact cannot say that the mask is good and the dword beside it is not, and the dispatcher
+    // copies the dword too: such a word keeps what the dword says.
+    const auto placeholder_beside = [&](int reg) {
+        return entry.words[scalar_word(reg)].defined_in != kAllLanes &&
+               (rs.sreg.contains(reg) || rs.sreg_input.contains(reg));
+    };
     const auto add = [&](int base, bool one_word) {
-        const auto set = [&](int reg, Domain half) {
-            WordFact& word = entry.words[scalar_word(reg)];
-            // One fact cannot say that the mask is good and the dword beside it is not, and the
-            // dispatcher copies the dword too.
-            const bool dword = rs.sreg.contains(reg) || rs.sreg_input.contains(reg);
-            if (word.defined_in != kAllLanes && !dword)
-                word = uniform_fact(Validity::Defined, half);
-        };
         if (wave_size == 32) {
-            set(base, Domain::Data);
-            if (!one_word) set(base + 1, Domain::Data);
-        } else if (!one_word) {
-            set(base, Domain::MaskLo);
-            set(base + 1, Domain::MaskHi);
+            for (int reg = base; reg <= base + !one_word; ++reg)
+                if (!placeholder_beside(reg))
+                    entry.words[scalar_word(reg)] = uniform_fact(Validity::Defined);
+            return;
+        }
+        if (one_word) return;
+        for (const Domain half : {Domain::MaskLo, Domain::MaskHi}) {
+            const int reg = base + (half == Domain::MaskHi);
+            if (placeholder_beside(reg)) continue;
+            WordFact& word = entry.words[scalar_word(reg)];
+            word = uniform_fact(Validity::Defined,
+                                word.defined_in == kAllLanes ? Domain::DataAndBool : half);
+            word.mask = kEntryMasks + static_cast<uint32_t>(base);
         }
     };
     for (const auto& [base, value] : rs.sreg_bool)
@@ -46,7 +53,7 @@ void add_masks(const RegState& rs, uint32_t wave_size, RegionEntry& entry) {
 // CONFIDENCE: HIGH -- the marks' own meaning (ScalarSourceMarks): a hard placeholder misses lanes
 // outside its owner only, and `arbitrary` says none of the missing ones is a value hardware knows.
 // A loop assumption that is still open counts as held, as it does for the mark's other readers.
-WordFact vector_entry(const RegState& rs, int reg, LaneSet entry_exec) {
+WordFact vector_entry(const RegState& rs, int reg) {
     const auto mark = rs.vreg_source_marks.find(reg);
     if (mark == rs.vreg_source_marks.end() || !(mark->second.placeholder || mark->second.hard)) {
         const auto value = rs.vreg.find(reg);
@@ -56,12 +63,10 @@ WordFact vector_entry(const RegState& rs, int reg, LaneSet entry_exec) {
     WordFact fact;
     const bool confined = mark->second.placeholder && mark->second.hard;
     if (confined && mark->second.outside_exec && mark->second.outside_exec == rs.exec)
-        fact.defined_in = fact.no_hard_in = entry_exec;
+        fact.defined_in = fact.no_hard_in = kEntryLanes;
     if (confined && mark->second.arbitrary) fact.no_hard_in = kAllLanes;
     return fact;
 }
-
-}   // namespace
 
 WordFactOptions region_options(const RegState& initial, uint32_t wave_size) {
     WordFactOptions options;
@@ -71,8 +76,10 @@ WordFactOptions region_options(const RegState& initial, uint32_t wave_size) {
     return options;
 }
 
+}   // namespace
+
 RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
-                         const std::set<int>& direct_descriptors, LaneSet entry_exec) {
+                         const std::set<int>& direct_descriptors) {
     RegionEntry entry;
     entry.options = region_options(initial, wave_size);
     for (int reg = 0; reg <= kM0Word; ++reg)
@@ -84,8 +91,15 @@ RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
     // as scalar data have marks of their own and are answered above.
     entry.words[kSccWord] = uniform_fact(Validity::Hard);
     for (int reg = 0; reg < kVgprEnd - kVgprWords; ++reg)
-        entry.words[vgpr_word(reg)] = vector_entry(initial, reg, entry_exec);
+        entry.words[vgpr_word(reg)] = vector_entry(initial, reg);
     return entry;
+}
+
+void seed_word_census(const RegState& initial, uint32_t wave_size, uint32_t pc, bool launch) {
+    auto* census = WordFactCensus::active();
+    if (!census) return;
+    const RegionEntry entry = region_entry(initial, wave_size);
+    census->seed(entry.words, entry.options, pc, launch);
 }
 
 }   // namespace prosper::gpu::dispatcher
