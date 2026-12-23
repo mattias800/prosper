@@ -123,12 +123,6 @@ inline void describe_memory_type(const VkPhysicalDeviceMemoryProperties& props, 
                   heap_local ? "device-local" : "host", heap_mib);
 }
 
-inline bool memory_type_is_device_local(const VkPhysicalDeviceMemoryProperties& props,
-                                        uint32_t type) {
-    return type < memory_type_count(props) &&
-           (props.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
-}
-
 // Does the device have ANY usable device-local type? On a device without one (a software
 // rasterizer reporting none), a host placement is the only placement and not worth an alarm.
 inline bool device_has_device_local_memory(const VkPhysicalDeviceMemoryProperties& props) {

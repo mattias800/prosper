@@ -67,6 +67,12 @@ inline uint32_t memory_type_count(const VkPhysicalDeviceMemoryProperties& props)
                                                        : static_cast<uint32_t>(VK_MAX_MEMORY_TYPES);
 }
 
+inline bool memory_type_is_device_local(const VkPhysicalDeviceMemoryProperties& props,
+                                        uint32_t type) {
+    return type < memory_type_count(props) &&
+           (props.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+}
+
 // Flags of memory types prosper may never allocate from (see the header comment).
 inline constexpr VkMemoryPropertyFlags kUnusableMemoryTypeFlags =
     VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;

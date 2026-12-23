@@ -1254,6 +1254,7 @@ struct VulkanComputeContext {
     VkQueryPool dispatch_timestamp_pool = VK_NULL_HANDLE;
     uint32_t dispatch_timestamp_capacity = 0;
     float timestamp_period_ns = 0.0f;
+    prosper::frontend::DeviceMemoryBackoff device_memory_backoff;
     uint32_t timestamp_valid_bits = 0;
     bool timestamp_properties_observed = false;
     uint32_t descriptor_buffer_capacity = 0;
@@ -12680,11 +12681,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 const uint32_t retile_start = storage_timestamp();
                 (bi.fused_retile ? *bi.fused_retile
                                  : ctx.image_retile_pipelines[bi.image_retile_index])
-                    .record(command, staging[i], bi.retile_output(), bi.retile_set,
+                    .record(command, staging[i], bi.retile_buffer, bi.retile_set,
                             bi.retile_parameters, bi.image, bi.result_baseline, compare_flags,
-                            bi.compare_flag_offset(ctx.compare_flag_stride()));
-                bi.retile_device_output.record_copy_to(command, bi.retile_buffer,
-                                                       bi.retile_parameters.tiled_bytes);
+                            bi.compare_flag_offset(ctx.compare_flag_stride()),
+                            bi.retile_device_output);
                 storage_timestamp();
                 if (perf_gpu_timing) storage_timestamp_spans.emplace_back(retile_start, true);
             }
@@ -12724,11 +12724,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                      : bi.retile_parameters.kind == RetileShaderKind::Volume3D
                          ? ctx.volume_retile_pipeline
                          : ctx.retile_pipeline)
-                        .record(command, staging[i], bi.retile_output(), bi.retile_set,
+                        .record(command, staging[i], bi.retile_buffer, bi.retile_set,
                                 bi.retile_parameters, VK_NULL_HANDLE, bi.result_baseline,
-                                compare_flags, bi.compare_flag_offset(ctx.compare_flag_stride()));
-                    bi.retile_device_output.record_copy_to(command, bi.retile_buffer,
-                                                           bi.retile_parameters.tiled_bytes);
+                                compare_flags, bi.compare_flag_offset(ctx.compare_flag_stride()),
+                                bi.retile_device_output);
                     storage_timestamp();
                     if (perf_gpu_timing) storage_timestamp_spans.emplace_back(retile_start, true);
                 }
@@ -14117,10 +14116,9 @@ int live_compute_timestamp_support_for_test() {
     return context->timestamp_valid_bits != 0 && context->timestamp_period_ns > 0 ? 1 : 0;
 }
 
-bool live_compute_retiles_to_device_memory_for_test() {
+void* live_compute_physical_device_for_test() {
     auto* context = g_live_compute_context.load(std::memory_order_acquire);
-    return context && prosper::frontend::host_memory_crosses_bus(compute_memory_is_discrete(),
-                                                                 context->memory, UINT32_MAX);
+    return context ? context->physical : VK_NULL_HANDLE;
 }
 
 uint64_t live_compute_queue_submit_attempts() {

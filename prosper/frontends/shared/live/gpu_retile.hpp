@@ -1,5 +1,6 @@
 // Exact device-side guest tiling from linear staging or a typed storage image.
 #pragma once
+#include "shared/live/discrete_compute_memory.hpp"
 #include "gpu/recompiler/spirv_builder.hpp"
 #include "gpu/diagnostics/vk_object_names.hpp"   // #3578
 #include "gpu/texture/tile.hpp"
@@ -287,10 +288,12 @@ struct GpuRetilePipeline {
         vkUpdateDescriptorSets(device, buffers + unsigned(from_image), writes, 0, nullptr);
         return VK_SUCCESS;
     }
-    void record(VkCommandBuffer command, VkBuffer source, VkBuffer output,
-                VkDescriptorSet set, const GpuRetileParameters& p,
-                VkImage image = VK_NULL_HANDLE, VkBuffer baseline = VK_NULL_HANDLE,
-                VkBuffer flag = VK_NULL_HANDLE, VkDeviceSize flag_offset = 0) const {
+    void record(VkCommandBuffer command, VkBuffer source, VkBuffer output, VkDescriptorSet set,
+                const GpuRetileParameters& p, VkImage image = VK_NULL_HANDLE,
+                VkBuffer baseline = VK_NULL_HANDLE, VkBuffer flag = VK_NULL_HANDLE,
+                VkDeviceSize flag_offset = 0, const RetileDeviceOutput& device_output = {}) const {
+        // The shader's own target; `set` must bind the same buffer.
+        const VkBuffer written = device_output.buffer ? device_output.buffer : output;
         const bool from_image = image_source != prosper::gpu::RetileImageSource::LinearBuffer;
         if (compare_result) {
             VkBufferMemoryBarrier before[2]{};
@@ -318,7 +321,7 @@ struct GpuRetilePipeline {
             before_poison.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before_poison, 0, nullptr, 0, nullptr);
-            vkCmdFillBuffer(command, output, 0, p.tiled_bytes, 0xa5a5a5a5u);
+            vkCmdFillBuffer(command, written, 0, p.tiled_bytes, 0xa5a5a5a5u);
         }
         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &recycled, 0, nullptr, 0, nullptr);
@@ -358,10 +361,13 @@ struct GpuRetilePipeline {
             prosper::gpu::record_host_read_barrier(command, source,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
         }
-        // The host reads the entire shader-written allocation, even if exact-result
-        // comparison later skips this mapping.
-        prosper::gpu::record_host_read_barrier(command, output,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+        // The host reads the entire tiled output, even if exact-result comparison later skips
+        // this mapping.
+        if (written != output)
+            device_output.record_copy_to(command, output, p.tiled_bytes);
+        else
+            prosper::gpu::record_host_read_barrier(
+                command, output, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     }
 };
 } // namespace prosper::frontend

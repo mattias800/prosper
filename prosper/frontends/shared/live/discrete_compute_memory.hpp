@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 
 namespace prosper::frontend {
 
@@ -18,6 +19,29 @@ inline std::atomic<uint64_t>& gpu_retile_device_output_copies() {
     static std::atomic<uint64_t> count{0};
     return count;
 }
+
+// Makes every retile's device allocation fail, as on a full card.
+inline std::atomic<bool>& gpu_retile_device_output_failure_for_test() {
+    static std::atomic<bool> fail{false};
+    return fail;
+}
+
+// A failed allocation empties the compute memory pool before it gives up, so on a full card asking
+// again for every retile would cost more than the device memory saves. Ask again after a while.
+struct DeviceMemoryBackoff {
+    static constexpr uint32_t kSkippedRequests = 600;
+    uint32_t skip = 0;
+    bool allowed() {
+        if (!skip) return true;
+        --skip;
+        return false;
+    }
+    void failed(const char* what) {
+        skip = kSkippedRequests;
+        std::fprintf(stderr, "[compute] no device memory for %s; using host memory for now\n",
+                     what);
+    }
+};
 
 // The memory type a host-read buffer uses: coherent, and cached when the device offers it.
 inline uint32_t host_read_memory_type(const VkPhysicalDeviceMemoryProperties& props,
@@ -40,10 +64,13 @@ inline bool host_memory_crosses_bus(bool discrete, const VkPhysicalDeviceMemoryP
 inline uint32_t compare_flag_memory_type(bool discrete,
                                          const VkPhysicalDeviceMemoryProperties& props,
                                          uint32_t bits) {
-    if (!host_memory_crosses_bus(discrete, props, bits)) return host_read_memory_type(props, bits);
-    return prosper::gpu::select_memory_type(
-        props, bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    const uint32_t host = host_read_memory_type(props, bits);
+    if (!host_memory_crosses_bus(discrete, props, bits)) return host;
+    const uint32_t device = prosper::gpu::find_memory_type(
+        props, bits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    return device == UINT32_MAX ? host : device;
 }
 
 // Mapped memory for the comparison flags, falling back to the host type when device memory is full.
@@ -53,8 +80,12 @@ VkDeviceMemory allocate_compare_flags(Context& ctx, bool discrete,
     const uint32_t host = host_read_memory_type(ctx.memory, requirements.memoryTypeBits);
     const uint32_t type =
         compare_flag_memory_type(discrete, ctx.memory, requirements.memoryTypeBits);
-    const VkDeviceMemory memory = ctx.allocate_memory(requirements.size, type, true);
-    return memory || type == host ? memory : ctx.allocate_memory(requirements.size, host, true);
+    if (type != host && ctx.device_memory_backoff.allowed()) {
+        if (const VkDeviceMemory memory = ctx.allocate_memory(requirements.size, type, true))
+            return memory;
+        ctx.device_memory_backoff.failed("comparison flags");
+    }
+    return ctx.allocate_memory(requirements.size, host, true);
 }
 
 // Optional device-memory target of one retile. Absent, the shader writes the host buffer itself.
@@ -63,10 +94,13 @@ struct RetileDeviceOutput {
     VkDeviceMemory memory = VK_NULL_HANDLE;
 
     // Stays absent when host memory is not across a bus, or on any failure. `Context` supplies
-    // `device`, `memory`, `allocate_memory(bytes, type)` (null on failure) and `release_memory`.
+    // `device`, `memory`, `device_memory_backoff`, `allocate_memory(bytes, type)` (null on failure)
+    // and `release_memory(memory)`.
     template <class Context>
     void prepare(Context& ctx, bool discrete, uint32_t host_buffer_type_bits, VkDeviceSize bytes) {
-        if (!host_memory_crosses_bus(discrete, ctx.memory, host_buffer_type_bits)) return;
+        if (!host_memory_crosses_bus(discrete, ctx.memory, host_buffer_type_bits) ||
+            !ctx.device_memory_backoff.allowed())
+            return;
         VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         ci.size = bytes;
         ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
@@ -79,9 +113,12 @@ struct RetileDeviceOutput {
         vkGetBufferMemoryRequirements(ctx.device, buffer, &requirements);
         const uint32_t type = prosper::gpu::find_memory_type(
             ctx.memory, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (type != UINT32_MAX) memory = ctx.allocate_memory(requirements.size, type);
-        if (!memory || vkBindBufferMemory(ctx.device, buffer, memory, 0) != VK_SUCCESS)
+        if (type != UINT32_MAX && !gpu_retile_device_output_failure_for_test().load())
+            memory = ctx.allocate_memory(requirements.size, type);
+        if (!memory || vkBindBufferMemory(ctx.device, buffer, memory, 0) != VK_SUCCESS) {
             destroy(ctx);
+            ctx.device_memory_backoff.failed("a retile");
+        }
     }
 
     // Only for work that was never submitted or has completed.
