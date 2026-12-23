@@ -12,6 +12,7 @@ std::string create_capture_directory(const std::string& root, const char* prefix
                                      std::string& error) {
     std::string base = root;
     if (base.empty()) {
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): read once; nothing sets it at run time.
         const char* capture = PROSPER_ENV_VALUE("PROSPER_CAPTURE_DIR");
         base = capture && *capture ? capture : ".";
     }

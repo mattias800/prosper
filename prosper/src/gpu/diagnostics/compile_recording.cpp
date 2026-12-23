@@ -48,6 +48,7 @@ void stop(Recording& r, const std::string& why) {
 }   // namespace
 
 bool compile_recording_on() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once; nothing sets it at run time.
     return PROSPER_ENV_ON("PROSPER_RECORD_COMPILES");
 }
 
@@ -88,9 +89,9 @@ void record_compute_compile(uint64_t address, std::span<const uint32_t> code,
                             bool produced) {
     if (!compile_recording_on()) return;
     record_compile("cs", 0, address, code, [&](const std::string& stem) {
-        return write_refused_compute_inputs(
-            stem + ".inputs", address, table, config,
-            produced ? kLiveCompiled : last_terminal_reject_reason(address));
+        return write_refused_compute_inputs(stem + ".inputs", address, table, config,
+                                            produced ? kLiveCompiled
+                                                     : last_terminal_reject_reason(address));
     });
 }
 
