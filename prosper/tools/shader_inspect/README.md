@@ -239,6 +239,17 @@ others are each lane's own: `equal-lanes` when the active lanes provably hold on
 in an index waterfall that runs once per lane, and `own-lane` when neither holds and the result can
 be wrong. `own-lane` is what the `readfirstlane-own-lane` alarm counts.
 
+## `--float-mode`: the launch FLOAT_MODE and what it governs
+
+```
+./build-linux/shader_inspect ps_<key>.bin --inputs ps_<key>.inputs --float-mode
+float-mode stage=fragment mode=0xc0 ieee=0 dx10-clamp=1 f32=41 f16=0 f64=0 minmax32=2 ...
+```
+
+Compiles nothing. `mode` is FLOAT_MODE (`unknown` in recordings that predate it), and the counts are
+static instructions: float arithmetic per width, min/max, compares, `omod`, `clamp`, and
+literals that are subnormal as F32.
+
 ## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
 
 ```bash
