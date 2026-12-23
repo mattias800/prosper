@@ -596,7 +596,7 @@ MergeEdgeMarks merge_edge_marks(const RegState& rs, const Registers& registers,
     marks.memory = rs.sreg_memory_pattern;
     marks.unavailable_saved_mask_words = rs.unavailable_saved_mask_words;
     marks.scc = rs.scc_merge_placeholder || !rs.scc;
-    marks.scc_blanket = rs.scc_loop_blanket;
+    if (rs.scc) marks.scc_blanket = rs.scc_loop_blanket;   // a lost SCC depends on no assumption
     marks.slot_fabricated = rs.lane_slot_merge_placeholder;
     marks.slot_memory = rs.lane_slot_memory_pattern;
     marks.vectors = rs.vreg_source_marks;
@@ -630,7 +630,7 @@ inline void join_merge_scc_and_slots(RegState& rs, const MergeEdgeMarks& other) 
     rs.vector_full_exec = rs.vector_full_exec && other.vector_full_exec;
     rs.unavailable_saved_mask_words.insert(other.unavailable_saved_mask_words.begin(),
                                            other.unavailable_saved_mask_words.end());
-    const bool scc_hard = ((rs.scc_merge_placeholder || !rs.scc) && rs.scc_loop_blanket.empty()) ||
+    const bool scc_hard = !rs.scc || (rs.scc_merge_placeholder && rs.scc_loop_blanket.empty()) ||
                           (other.scc && other.scc_blanket.empty());
     if (scc_hard)
         rs.scc_loop_blanket.clear();
@@ -844,6 +844,7 @@ inline void mark_loop_exit(RegState& rs, int r, bool written_in_condition,
     else
         rs.sreg_memory_pattern.erase(r);
     rs.scc_merge_placeholder = true;
+    rs.scc_loop_blanket.clear();   // the header phi, whatever the body left behind
 }
 
 inline bool ordinary_portable_wave64_masks(const SpirvCompute& b) {
@@ -1210,24 +1211,15 @@ inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
         }
     });
     retire_vcc_marks_of_compare(rs, in);
-    // SCC: a marked input marks an operation which may rewrite it. Only a compare from definite
-    // inputs clears it here; other scalar writers retain the old mark conservatively.
+    // SCC: a marked input marks an operation that writes it, with the roots of that input, so a
+    // compare of a loop-carried word stays conditional on the back edge instead of turning into a
+    // lost value. Wave64: only a compare clears an old mark; other writers from definite inputs
+    // keep it.
     const bool scalar_alu = in.fmt == Rdna2Format::SOP1 || in.fmt == Rdna2Format::SOP2 ||
                             in.fmt == Rdna2Format::SOPK || in.fmt == Rdna2Format::SOPC;
-    // S_MOV_B32/B64 copy marked numeric data without writing SCC. Keep the destination's marks
-    // above, but neither poison nor refresh the prior condition. CONFIDENCE: HIGH -- RDNA2 70648
-    // section 12.3 gives only the destination assignment for these moves, unlike SCC writers.
-    const bool move_preserves_scc =
-        in.fmt == Rdna2Format::SOP1 &&
-        (in.opcode == kSop1OpcodeMovB32 || in.opcode == kSop1OpcodeMovB64);
-    if (rs.vector_wave_size == 32 || rs.track_scc_definition) {
-        record_wave32_scalar_condition(rs, in, marks);
-        return;
-    }
-    if (scalar_alu && marks.placeholder && !move_preserves_scc)
-        rs.scc_merge_placeholder = true;
-    else if (in.fmt == Rdna2Format::SOPC)
-        rs.scc_merge_placeholder = false;
+    if (rs.vector_wave_size == 32 || rs.track_scc_definition || in.fmt == Rdna2Format::SOPC ||
+        (scalar_alu && marks.placeholder))
+        record_scalar_condition(rs, in, marks);
 }
 
 inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,

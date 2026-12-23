@@ -178,3 +178,71 @@ TEST(ScalarConditionPreservation, MulkCannotRepairTheEarlierCondition) {
     poisoned_sopk_branch(compile_sopk(0xb80c0001u, true, false));
     poisoned_sopk_branch(compile_sopk(0xb80c0001u, false, false));
 }
+
+// Little Nightmares 2, cs 0x417e69c00 (a bitonic sort): the loop's step s4 is selected by a compare
+// of the step itself. That compare is as good as the step at the loop header, so the select does
+// not lose the step. `compare` may name a register that nothing writes, and `inserted` goes between
+// the compare and the select.
+namespace {
+std::string sort_step_loop_reject(uint32_t compare, const std::vector<uint32_t>& inserted = {}) {
+    std::vector<uint32_t> code{
+        0xbe840388u,   //  0 s4 = 8
+        0xbe920380u,   //  1 s18 = 0
+        0xbf0a8312u,   //  2 loop: s_cmp_lt_u32 s18, 3
+        0xbe940304u,   //  3 s20 = s4
+        0xbf840009u,   //  4 s_cbranch_scc0 14
+        0x7d880014u,   //  5 v_cmp_gt_u32 vcc, s20, v0
+        0xbe80246au,   //  6 s_and_saveexec_b64 s[0:1], vcc
+        0x7e020281u,   //  7 v1 = 1
+        0xbefe0400u,   //  8 exec = s[0:1]
+        0x81128112u,   //  9 s_add_i32 s18, s18, 1
+        0x90088114u,   // 10 s8 = s20 >> 1
+        compare,   // 11 s_cmp_le_u32 s20, 1
+        0x85040884u,   // 12 s4 = scc ? 4 : s8
+        0xbf82fff4u,   // 13 s_branch 2
+        0xbf810000u,   // 14
+    };
+    const auto words = static_cast<uint32_t>(inserted.size());
+    code.insert(code.begin() + 12, inserted.begin(), inserted.end());
+    code[4] += words;
+    code[13 + words] -= words;
+    ComputeShaderConfig config;
+    config.local_x = 64;
+    config.wave_size = 64;
+    static uint64_t next_address = 0x5041002000ull;
+    const uint64_t address = next_address++;
+    const auto module = recompile_compute(code.data(), code.size(), nullptr, config,
+                                          {RecompileDiagnosticStage::Compute, address});
+    return module.empty() ? last_terminal_reject_reason(address) : "";
+}
+}   // namespace
+
+TEST(ScalarConditionPreservation, ACompareOfALoopCarriedWordDoesNotLoseTheWord) {
+    EXPECT_EQ(sort_step_loop_reject(0xbf0b8114u), "");
+}
+
+TEST(ScalarConditionPreservation, ACompareOfAnAbsentWordStillRefusesTheLoop) {
+    const auto reason = sort_step_loop_reject(0xbf0b811eu);   // s_cmp_le_u32 s30, 1
+    EXPECT_NE(reason.find("loop-carried s4 is fabricated on the back edge"), std::string::npos)
+        << reason;
+}
+
+// Two instructions decide the select below: the compare, or on one arm s_and_b64 of two Wave64
+// masks, whose SCC the translation does not have. The select may take the wrong side, and that must
+// not count as "as good as the step at the header". The program would end with s4 = 1, not 4.
+TEST(ScalarConditionPreservation, AnSccLostOnOneArmLosesTheLoopCarriedWord) {
+    constexpr uint32_t kLoss = 0x87a26a7eu;   // s_and_b64 s[34:35], exec, vcc
+    constexpr uint32_t kFresh = 0xbf068080u;   // s_cmp_eq_u32 0, 0
+    const auto one_arm = [](uint32_t instruction) {
+        return sort_step_loop_reject(0xbf0b8114u, {0xbf850001u, instruction});
+    };
+    const auto first_of_two = [](uint32_t instruction) {   // the other arm: s30 = 0
+        return sort_step_loop_reject(0xbf0b8114u,
+                                     {0xbf850002u, instruction, 0xbf820001u, 0xbe9e0380u});
+    };
+    EXPECT_EQ(one_arm(kFresh), "");
+    EXPECT_EQ(first_of_two(kFresh), "");
+    for (const auto& reason : {one_arm(kLoss), first_of_two(kLoss)})
+        EXPECT_NE(reason.find("loop-carried s4 is fabricated on the back edge"), std::string::npos)
+            << reason;
+}
