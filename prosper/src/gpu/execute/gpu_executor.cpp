@@ -8454,15 +8454,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             *mapping_lease = std::make_unique<GuestMappingLease>();
         std::unique_ptr<GraphicsNestedWideReader> raw_x2_reader;
 
-        uint32_t range_start = 0;
-        if (header->specials && guest_readable((uint64_t)(uintptr_t)header->specials,
-                                               sizeof(AgcShaderSpecials))) {
-            const uint32_t start = header->specials->user_data_range_start;
-            const uint32_t end = header->specials->user_data_range_end;
-            if (start < kUserSgprs && end > start && end <= 2 * kUserSgprs) range_start = start;
-        }
+        // COMPUTE_USER_DATA_n is s[n] in the program, and the header's offsets count from s0 too. A
+        // header whose user-data range starts at 4 only says that other code sets s0..s3.
         uint32_t sgprs[kUserSgprs] = {};
-        read_user_sgprs(ds.sh, P::COMPUTE_USER_DATA_0 + range_start, sgprs);
+        read_user_sgprs(ds.sh, P::COMPUTE_USER_DATA_0, sgprs);
         const uint32_t rsrc2 = rd(ds.sh, P::COMPUTE_PGM_RSRC2);
         auto field = [&](uint32_t shift, uint32_t mask) { return (rsrc2 >> shift) & mask; };
         const uint32_t user_count = field(P::COMPUTE_PGM_RSRC2_USER_SGPR_SHIFT,
