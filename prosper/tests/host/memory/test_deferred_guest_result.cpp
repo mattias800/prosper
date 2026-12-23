@@ -16,6 +16,7 @@
 #include "fixtures/deferred_result_mapping.hpp"
 
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/renderer_volume_publication.hpp"
 
 #include <atomic>
 #include <barrier>
@@ -110,6 +111,16 @@ protected:
     uint8_t* view_[2] = {};
     DeferredGuestResultStats before_;
 };
+
+// #4625: the write that takes over part of a renderer volume may itself be a result nobody read yet.
+TEST_F(DeferredGuestResultTest, SamplingAVolumeKeepsAPendingResult) {
+    std::memset(view_[0], 0x11, kSize);
+    ASSERT_TRUE(defer(view_[0] + 16 * kPage, result(16 * kPage, 0x40)));
+    ASSERT_TRUE(prosper::gpu::sample_volume_pages(address(view_[0]), kSize));
+    EXPECT_EQ(load(view_[0] + 16 * kPage), 0x40);
+    EXPECT_EQ(load(view_[0] + 31 * kPage), 0x4f);
+    EXPECT_EQ(load(view_[0]), 0x11);
+}
 
 TEST_F(DeferredGuestResultTest, NothingIsCopiedUntilSomebodyLooks) {
     std::memset(view_[0], 0xee, kSize);

@@ -1434,8 +1434,11 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
                                              getenv("PROSPER_RTT_PERTARGET") != nullptr;
                 if (!rtt_bind) {
                     if (!warned[d.format & 511u].exchange(true)) {
-                        fprintf(stderr, "[t#] UNMAPPED Gen5 IMG_FMT %u (%ux%u T#) -> skipping texture binding "
-                                        "(extend gen5_image_format)\n", d.format, d.width, d.height);
+                        fprintf(
+                            stderr,
+                            "[t#] UNMAPPED Gen5 IMG_FMT %u (%ux%u T#) -> skipping texture binding "
+                            "(extend gen5_image_format)\n",
+                            d.format, d.width, d.height);
                     }
                     tex_drop(slot, off, s.size(), "unmapped Gen5 IMG_FMT");
                     continue;
@@ -1450,9 +1453,10 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
             const bool is_bcn = fi.block_width > 1;
             if (is_bcn && fi.snorm) {
                 if (!warned[d.format & 511u].exchange(true)) {
-                    fprintf(stderr, "[t#] Gen5 IMG_FMT %u is %s (%ux%u T#) -> decode not "
-                                    "wired; skipping texture binding\n", d.format,
-                            fi.format == DataFormat::Bc6 ? "BC6H SF16" : "SNORM BCn",
+                    fprintf(stderr,
+                            "[t#] Gen5 IMG_FMT %u is %s (%ux%u T#) -> decode not "
+                            "wired; skipping texture binding\n",
+                            d.format, fi.format == DataFormat::Bc6 ? "BC6H SF16" : "SNORM BCn",
                             d.width, d.height);
                 }
                 tex_drop(slot, off, s.size(), "signed block-compressed format (decode not wired)");

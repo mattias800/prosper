@@ -62,6 +62,7 @@
 #include "shared/live/texture_reference_census.hpp"  // PROSPER_TEXREF_CENSUS (#3873)
 #include "shared/live/submit_renderer/callback_types.hpp" // the callback's own types (#3892)
 #include "shared/live/submit_renderer/guest_reads.hpp"    // safe_span / safe_copy / safe_equal
+#include "shared/rtt/volume_publication_source.hpp"   // the image an overwritten claim keeps
 #include "shared/rtt/volume_target_index.hpp"        // volume-footprint candidates (#3873)
 #include "shared/present/guest_scanout_present.hpp"    // publishing the guest's own flipped buffer (#1968)
 #include "shared/diagnostics/diagnostic_window.hpp"        // census window by callback ordinal or by elapsed time
@@ -158,6 +159,7 @@ struct RttSurf {
     // claim: a depth target written later is newer than the volume.
     prosper::frontend::VolumeSupersededRanges volume_superseded;
     uint64_t volume_claim_depth_generation = 0;
+    prosper::frontend::OverwrittenVolumeImage overwritten_volume;
     // The native layout the producer wrote, so the claim can be published to guest memory (#4625).
     prosper::gpu::VolumeGuestLayout volume_layout;
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -556,6 +558,13 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
             // A partial write or an unproven native tile footprint cannot make untouched
             // renderer-only slices valid guest bytes. The written ones are.
             it->second.volume_superseded.add(addr, size);
+            // A write that only aliases the volume physically names none of its addresses.
+            prosper::frontend::keep_overwritten_volume(
+                it->first, it->second,
+                prosper::frontend::live_rtt_ranges_overlap(it->first, it->second.volume_guest_bytes,
+                                                           addr, size)
+                    ? nullptr
+                    : "a write to an alias of its memory");
             prosper::test::invalidate_persistent_color_target(it->first);
             it->second.rgba.reset();
             it->second.has_uniform_color = false;
@@ -574,6 +583,8 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
             census->dcc_color_visits += prosper::test::persistent_color_target_cache().size();
         }
         prosper::test::invalidate_persistent_color_target(it->first);
+        prosper::frontend::keep_overwritten_volume(it->first, it->second,
+                                                   "a write to its compression metadata");
         it->second.rgba.reset();
         it->second.has_uniform_color = false;
         it->second.gpu_valid = false;
@@ -731,6 +742,8 @@ inline void drain_guest_gpu_writes(RttCache& cache, bool invalidate_ds) {
             // The overflow omits the address of one or more writes. A volume's untouched guest
             // slices are still stale, so keep a tombstone until a future complete overwrite or
             // successful GPU producer restores authority.
+            prosper::frontend::keep_overwritten_volume(it->first, it->second,
+                                                       "more writes than the queue holds");
             it->second.rgba.reset();
             it->second.has_uniform_color = false;
             it->second.gpu_valid = false;
@@ -1282,20 +1295,25 @@ inline void settle_volume_guest_footprint(uint64_t base, RttSurf& surface, bool 
     surface.volume_footprint_proven = settled.proven;
     if (surface.volume_depth) {
         surface.volume_superseded.clear();   // the volume is the newest version of its bytes again
+        surface.overwritten_volume = {};
         surface.volume_claim_depth_generation = prosper::test::persistent_ds_write_generation();
     }
     if (surface.volume_guest_bytes) g_volume_targets.note(base);
 }
 
 // A 2D colour target was just written at `base`. A volume that claimed those bytes earlier no longer
-// owns them. `bytes` is the target's guest footprint, zero when its layout is not known.
+// owns them. `bytes` is the target's guest footprint, zero when its layout is not known. The cache
+// already holds the target: its extent then bounds which volumes it may reach into.
 inline void note_2d_target_over_volumes(RttCache& cache, uint64_t base, uint64_t bytes) {
     if (!g_ever_volume_target || !base) return;
+    const auto target = cache.find(base);
+    const uint64_t reach =
+        bytes || target == cache.end() ? bytes : cpu_rtt_guest_write_bytes(target->second, nullptr);
     any_volume_target(cache, [&](uint64_t volume_base, RttSurf& volume) {
         if (prosper::frontend::live_rtt_ranges_overlap(volume_base, volume.volume_guest_bytes, base,
-                                                       std::max<uint64_t>(bytes, 1u))) {
+                                                       std::max<uint64_t>(reach, 1u))) {
             volume.volume_superseded.add(base, bytes);
-            volume.volume_superseded.add_target(base);
+            volume.volume_superseded.add_target(base, bytes != 0);
         }
         return false;
     });
@@ -1314,7 +1332,7 @@ inline void note_volume_over_older_volumes(RttCache& cache, uint64_t base, const
             if (written.volume_footprint_proven)
                 older.volume_superseded.add(base, written.volume_guest_bytes);
             else
-                older.volume_superseded.add_target(base);
+                older.volume_superseded.add_target(base, false);
         }
         return false;
     });

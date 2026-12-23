@@ -135,6 +135,8 @@ void resolve_pass(ResolvePassContext& ctx) {
         resolved.volume_superseded = old_destination != g_rtt.end()
                                          ? old_destination->second.volume_superseded
                                          : prosper::frontend::VolumeSupersededRanges{};
+        // The destination's volume image is not followed through a resolve.
+        resolved.overwritten_volume = {};
         resolved.volume_claim_depth_generation =
             old_destination != g_rtt.end() ? old_destination->second.volume_claim_depth_generation
                                            : 0u;

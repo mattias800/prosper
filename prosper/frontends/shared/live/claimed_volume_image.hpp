@@ -16,13 +16,15 @@ struct ClaimedVolume {
     uint64_t alias = 0, alias_bytes = 0;   // another surface that may share the footprint
 };
 
-inline ClaimedVolume claimed_volume(const RttCache& cache, uint64_t base, const RttSurf& surface) {
+// `superseded`: leave out the surfaces inside what later writes took over (volume_publication_alias).
+inline ClaimedVolume claimed_volume(const RttCache& cache, uint64_t base, const RttSurf& surface,
+                                    const VolumeSupersededRanges* superseded = nullptr) {
     ClaimedVolume volume;
     volume.source = volume_publication_source(base, surface);
     std::tie(volume.alias, volume.alias_bytes) = volume_publication_alias(
         cache, base, surface.volume_guest_bytes,
         [](const RttSurf& other) { return cpu_rtt_guest_write_bytes(other, nullptr); },
-        unpublished_volume_may_overlap);
+        unpublished_volume_may_overlap, superseded);
     volume.source.overlapping_alias = volume.alias != 0;
     return volume;
 }
@@ -47,6 +49,8 @@ inline bool find_claimed_volume_image(const RttCache& cache, uint64_t base,
                                                  request.volume_texel_bytes};
     if (surface.volume_layout != wanted || surface.volume_guest_bytes != request.volume_guest_bytes)
         return refuse(Refusal::ExtentMismatch);
+    // An image that outlived a write into the footprint can be published in part, not handed out.
+    if (!surface.gpu_valid || !surface.volume_depth) return refuse(Refusal::NoAuthority);
     // The same proof a publication needs: every slice is in this image, in the guest's own format.
     if (prosper::gpu::plan_volume_publication(claimed_volume(cache, base, surface).source) !=
         prosper::gpu::VolumePublication::Published)

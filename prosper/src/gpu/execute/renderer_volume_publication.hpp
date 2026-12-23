@@ -23,6 +23,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu {
@@ -52,6 +54,24 @@ enum class VolumePublication : uint8_t {
     Count
 };
 const char* volume_publication_name(VolumePublication publication);
+// Says, a bounded number of times, that the renderer lost the only copy of a claimed volume: from here
+// every reader of those bytes is refused until something writes all of them.
+void note_volume_lost(uint64_t base, const char* why);
+
+using VolumeParts = std::vector<std::pair<uint64_t, uint64_t>>;   // {guest address, bytes}
+
+// A few bytes of every guest page under a volume, taken when its claim outlives its image. A guest CPU
+// store is seen by no drain (#4653); a page that no longer matches has newer bytes than the volume.
+struct VolumePageSamples {
+    uint64_t base = 0;
+    std::vector<uint64_t> pages;   // by 4 KiB page from `base`
+};
+// Null when the footprint is not mapped. Older compute results the GPU side still keeps for it are
+// dropped first: the volume replaced them.
+std::shared_ptr<const VolumePageSamples> sample_volume_pages(uint64_t base, uint64_t bytes);
+// `parts` without the pages whose sample changed. A page only partly in `parts` is not checked: the
+// write that owns the rest of it changed the page.
+VolumeParts unchanged_volume_parts(const VolumePageSamples& samples, const VolumeParts& parts);
 
 // What the renderer knows about one claimed volume.
 struct VolumePublicationSource {
@@ -74,8 +94,11 @@ using VolumeReadbackFn = std::function<bool(std::vector<uint8_t>& linear)>;
 // Plans, reads back, tiles into `guest` (the footprint's host view, `claimed_bytes` long) and
 // notifies the write as a GPU write so guest-memory caches, watches and renderer aliases all see it.
 // On Published the caller must release its claim before its next guest-write drain.
+// `parts`, as {address, bytes} within the footprint, are what to write where later data owns the rest;
+// null is all of it.
 VolumePublication publish_volume_to_guest(const VolumePublicationSource& source,
-                                          const VolumeReadbackFn& readback, uint8_t* guest);
+                                          const VolumeReadbackFn& readback, uint8_t* guest,
+                                          const VolumeParts* parts = nullptr);
 
 // The live renderer: publish every claimed volume overlapping [gpu_addr, gpu_addr + bytes).
 using RendererVolumePublisherFn =

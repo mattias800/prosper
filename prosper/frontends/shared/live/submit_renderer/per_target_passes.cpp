@@ -1071,6 +1071,8 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
             RttSurf& surface = g_rtt[base];
             if (completed_target) surface.guest_origins.merge(completed_target->guest_origins);
             else surface.guest_origins.observe(base, 0u);
+            // A 2D pass here records its own bytes below (note_2d_target_over_volumes).
+            prosper::frontend::keep_overwritten_volume(base, surface, nullptr);
             surface.w = gw;
             surface.h = gh;
             surface.samples = pass.empty()
@@ -1153,6 +1155,9 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
             RttSurf& surface = g_rtt[base];
             surface.guest_origins.observe(base, backend_target.guest_footprint_bytes[0]);
             surface.rgba = pass_pixels;
+            // Nothing records which bytes this one covers.
+            prosper::frontend::keep_overwritten_volume(base, surface,
+                                                       "a target kept in host memory");
             surface.w = gw;
             surface.h = gh;
             surface.volume_depth = 0;
@@ -1164,6 +1169,7 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
             surface.gpu_valid = false;
             surface.has_uniform_color = false;
             surface.dcc_metadata_dirty = false;
+            note_2d_target_over_volumes(g_rtt, base, backend_target.guest_footprint_bytes[0]);
             // Observe the actual slot-0 CPU publication, not seed-size aliases or unrelated
             // compute/resolve/materialization writers. The #3907 guard keeps this zero; its
             // removal must expose a real colourless publication rather than a noisy signature.
@@ -1238,6 +1244,8 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 pass_bases[slot], gw, gh, pass_formats[slot], true, slot_volume.depth);
             if (retained && color_target_call.writes) surface.guest_origins.merge(retained->guest_origins);
             else surface.guest_origins.observe(pass_bases[slot], backend_target.guest_footprint_bytes[slot]);
+            // A 2D pass here records its own bytes below (note_2d_target_over_volumes).
+            prosper::frontend::keep_overwritten_volume(pass_bases[slot], surface, nullptr);
             surface.w = gw;
             surface.h = gh;
             surface.samples = pass.empty()

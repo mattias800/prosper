@@ -249,7 +249,7 @@ file-size|prosper/src/hle/memory/hle_kernel_mem.cpp 8458  # lowered: shared AMPR
 # note: +6, every graphics draw pushes its vertex count (backend_draw.h).
 file-size|prosper/tests/fixtures/render_runner.h 15887  # #5519: +7, the barycentric extension is requested where the device enables the others; #4643: the segment helpers moved to render_pass_segments.h and the volume contract lives in render_volume_slots.h
 test-dep|prosper/frontends/shared/live/claimed_volume_image.hpp 6  # #4652: finds the claimed 3D target in the backend's persistent colour cache, which lives in prosper::test
-test-dep|prosper/frontends/shared/live/live_renderer.cpp 72  # +1 #4652: a compute dispatch pins the claimed 3D target it copies; +1 #4625: the volume publisher reads a claimed 3D target back (readback_persistent_color_target); a compute dispatch consumes the published bytes
+test-dep|prosper/frontends/shared/live/live_renderer.cpp 71  # -1: the volume publisher moved to volume_publisher.hpp; +1 #4652: a compute dispatch pins the claimed 3D target it copies; +1 #4625: the volume publisher reads a claimed 3D target back (readback_persistent_color_target); a compute dispatch consumes the published bytes
 test-dep|prosper/frontends/shared/live/live_renderer_internal.hpp 21  # +2 #4625: a volume claim records the depth-write generation it was made at, and asks whether a newer depth target took its memory; both live in the persistent depth cache
 test-dep|prosper/frontends/shared/live/submit_renderer/backend_draws.cpp 9
 test-dep|prosper/frontends/shared/live/submit_renderer/backend_draws.hpp 2
@@ -261,7 +261,7 @@ test-dep|prosper/frontends/shared/live/submit_renderer/callback_types.hpp 6
 test-dep|prosper/frontends/shared/live/submit_renderer/draw_resources.cpp 7
 test-dep|prosper/frontends/shared/live/submit_renderer/draw_resources.hpp 2
 test-dep|prosper/frontends/shared/live/submit_renderer/final_span_present.cpp 6
-test-dep|prosper/frontends/shared/live/submit_renderer/image_resources.cpp 88  # lowered: two prosper::test:: references moved with the lazy sampled colour-target materializer
+test-dep|prosper/frontends/shared/live/submit_renderer/image_resources.cpp 85  # lowered: two prosper::test:: references moved with the lazy sampled colour-target materializer
 test-dep|prosper/frontends/shared/live/submit_renderer/image_resources.hpp 2
 test-dep|prosper/frontends/shared/live/submit_renderer/lazy_sampled_color_target.hpp 2  # moved from image_resources.cpp, net zero
 test-dep|prosper/frontends/shared/live/submit_renderer/mrt_slots.hpp 1
@@ -273,6 +273,7 @@ test-dep|prosper/frontends/shared/live/submit_renderer/resolve_pass.hpp 1
 test-dep|prosper/frontends/shared/live/submit_renderer/single_framebuffer.cpp 13
 test-dep|prosper/frontends/shared/live/submit_renderer/timing_report.cpp 2
 test-dep|prosper/frontends/shared/live/target_byte_reader.hpp 3  # moved from live_renderer.cpp, net zero
+test-dep|prosper/frontends/shared/live/volume_publisher.hpp 6  # one moved from live_renderer.cpp; +1: a newer depth target inside a claimed volume, from the backend's depth cache; +4: completing the open batch moved here from image_resources.cpp
 test-dep|prosper/frontends/shared/present/compute_scanout.cpp 6
 test-dep|prosper/frontends/shared/present/present_blit.cpp 2
 test-dep|prosper/frontends/video_mf/test_videodec2_mf.cpp 1
