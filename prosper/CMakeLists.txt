@@ -5657,6 +5657,7 @@ endif()
                                                frontends/shared/live/live_compute.cpp
                                                frontends/shared/live/output_write_notify.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp
+                                               frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
@@ -6079,6 +6080,7 @@ endif()
                                                frontends/shared/live/live_compute.cpp
                                                frontends/shared/live/output_write_notify.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp
+                                               frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
