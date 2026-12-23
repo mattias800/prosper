@@ -1,0 +1,53 @@
+// value_uses.hpp -- which scalar words a program reads as values.
+//
+// A descriptor or base pointer word is read, but not as a value: the emitter binds what the
+// resource table resolved. A move or a scalar operation passes the question on to its result, so a
+// word that is copied and then used as a descriptor is not a value either. This is liveness in
+// which only a value use makes a word live, and an instruction whose results are not live uses
+// nothing.
+//
+// The unsafe error is to miss a use: the stage shell would not supply the word, and the
+// missing-register-read alarm would say nothing. What the steps do not describe counts as a use.
+// `ins` is the code of the module: a use behind a branch out of it is in no module.
+#pragma once
+
+#include "gpu/recompiler/ir/analysis/steps.hpp"
+
+#include <bitset>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace prosper::gpu::ir::analysis {
+
+// By word number, 0..kSccWord. VGPRs are not followed: every vector instruction is a use.
+using ScalarWords = std::bitset<kSccWord + 1>;
+
+class ValueUses {
+public:
+    ValueUses(std::span<const Rdna2Inst> ins, const StepOptions& options);
+
+    // The words whose value at entry can reach a use.
+    const ScalarWords& at_entry() const { return entry_; }
+    // Whether the value instruction `inst` reads in `word` can reach a use. True for a word the
+    // steps do not say it reads.
+    bool reads_value(uint32_t inst, WordId word) const;
+
+private:
+    struct Effect {
+        ScalarWords values, resources, kills;
+        bool passes_on = false;   // uses its values only if a result is used
+        ScalarWords results;
+    };
+    static Effect effect_of(const Rdna2Inst& in, const StepProgram& program, const Step& step);
+    static bool used(const Effect& effect, const ScalarWords& after) {
+        return !effect.passes_on || (effect.results & after).any();
+    }
+    void solve(std::span<const Rdna2Inst> ins);
+
+    std::vector<Effect> effects_;
+    std::vector<ScalarWords> after_;   // per instruction: the words live after it
+    ScalarWords entry_;
+};
+
+}   // namespace prosper::gpu::ir::analysis
