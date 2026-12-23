@@ -12,6 +12,7 @@ constexpr VectorOpDef kDefs[] = {
     {Rdna2Format::VOP3, 0x1b8, build_integer_unary_bfrev_b32},
     {Rdna2Format::VOP3, 0x1b9, build_integer_unary_ffbh_u32},
     {Rdna2Format::VOP3, 0x1ba, build_integer_unary_ffbl_b32},
+    {Rdna2Format::VOP3, 0x1bb, build_integer_unary_ffbh_i32},
 };
 }
 std::span<const VectorOpDef> vector_unary_integer_e64_defs() {

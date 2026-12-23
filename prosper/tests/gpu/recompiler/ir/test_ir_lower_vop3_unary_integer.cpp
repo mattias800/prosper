@@ -17,7 +17,7 @@ Rdna2Inst instruction(uint32_t op = 0x1b7, uint32_t source = 258) {
 }
 }   // namespace
 TEST(IrLowerVop3UnaryInteger, FourAliasesShareTheExistingBuildersWithoutExtendingTheOldLookup) {
-    ASSERT_EQ(vector_unary_integer_e64_defs().size(), 4u);
+    ASSERT_EQ(vector_unary_integer_e64_defs().size(), 5u);
     for (const auto& def : vector_unary_integer_e64_defs()) {
         const auto* old = find_vector_integer_unary_op(Rdna2Format::VOP1, def.opcode - 0x180);
         ASSERT_NE(old, nullptr);
@@ -102,7 +102,7 @@ TEST(IrLowerVop3UnaryInteger, ArchitecturalUnaryArityDoesNotAdmitReservedMovOrOt
     EXPECT_EQ(rdna2_instruction_effects(Rdna2Format::VOP3, 0x1c2).m0_relative,
               Rdna2M0Relative::Destination);
     EXPECT_TRUE(rdna2_instruction_effects(Rdna2Format::VOP3, 0x1d4).vdst_half);
-    for (uint32_t op : {0x181u, 0x182u, 0x1bbu, 0x1c2u, 0x1c3u, 0x1d4u, 0x360u}) {
+    for (uint32_t op : {0x181u, 0x182u, 0x1bcu, 0x1c2u, 0x1c3u, 0x1d4u, 0x360u}) {
         LoweringFixture t;
         EXPECT_FALSE(lower_vop3_unary_integer(t.b, t.rs, instruction(op), t.ok, false));
         EXPECT_TRUE(t.ok);
