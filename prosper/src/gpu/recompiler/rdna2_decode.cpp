@@ -711,8 +711,10 @@ void decode_operands(Rdna2Inst& i) {
                     }
                     // Integer VOPC SDWA may compare a selected byte/word after zero extension.
                     // Astro Bot uses `v_cmp_ne_u32 1, v63 src1_sel:BYTE_0` in its visibility
-                    // kernel. Admit the exact no-SEXT/no-neg/abs subset; signed extension and
-                    // integer source modifiers remain fail-visible until modeled.
+                    // kernel. SEXT (19/27) sign-extends the selected byte/word instead: Dawnwalker's
+                    // `v_cmp_gt_i32_sdwa vcc, 0, sext(v5) src1_sel:BYTE_0` (7d080af9,08860080). It is
+                    // admitted for a sub-dword select only, as for V_ADD_NC_U32 above; integer
+                    // neg/abs remain fail-visible until modeled.
                     // The 32-bit windows (i32 0x80-0x87, u32 0xc0-0xc7) and the 16-bit ones
                     // (i16 0x88-0x8f, u16 0xa8-0xaf) — VERIFIED(round-trip llvm-mc gfx1030:
                     // `7d5700f9,86060003` = `v_cmp_le_u16_sdwa vcc_lo, v3, 0`, opcode 0xab, #2013).
@@ -721,8 +723,12 @@ void decode_operands(Rdna2Inst& i) {
                         (eff >= 0x89u && eff <= 0x8Eu) ||
                         (eff >= 0xA9u && eff <= 0xAEu) ||
                         (eff >= 0xC1u && eff <= 0xC6u);
+                    const bool s0_sext = ((sd >> 19) & 1u) != 0, s1_sext = ((sd >> 27) & 1u) != 0;
                     if (integer_compare && s0sel <= 6u && s1sel <= 6u &&
-                        !((sd >> 19) & 0xFu) && !((sd >> 27) & 0xFu)) {
+                        !(s0_sext && s0sel == 6u) && !(s1_sext && s1sel == 6u) &&
+                        !((sd >> 20) & 0x7u) && !((sd >> 28) & 0x7u)) {
+                        i.sdwa_src0_sext = s0_sext;
+                        i.sdwa_src1_sext = s1_sext;
                         i.sdwa_src0_sel = static_cast<uint8_t>(s0sel);
                         i.sdwa_src1_sel = static_cast<uint8_t>(s1sel);
                         i.has_modifier = false;

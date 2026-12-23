@@ -160,11 +160,11 @@ void VopcLowering::integer_sdwa_sources() {
         (eff >= 0xA9u && eff <= 0xAEu) ||
         (eff >= 0xC1u && eff <= 0xC6u);
     if (integer_compare) {
-        auto sdwa_integer = [&](uint32_t raw, uint8_t sel) {
-            return sel > 5u ? raw : emit_extract_field(b, raw, sdwa_field(sel), false);
+        auto sdwa_integer = [&](uint32_t raw, uint8_t sel, bool sext) {
+            return sel > 5u ? raw : emit_extract_field(b, raw, sdwa_field(sel), sext);
         };
-        a = sdwa_integer(ra, in.sdwa_src0_sel);
-        c = sdwa_integer(rc, in.sdwa_src1_sel);
+        a = sdwa_integer(ra, in.sdwa_src0_sel, in.sdwa_src0_sext);
+        c = sdwa_integer(rc, in.sdwa_src1_sel, in.sdwa_src1_sext);
     }
 }
 
