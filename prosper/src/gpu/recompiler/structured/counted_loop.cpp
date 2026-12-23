@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_counted_loop_guard.hpp"
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
+#include "gpu/recompiler/structured/loop_full_masks.hpp"
 #include "gpu/recompiler/structured/loop_phis.hpp"
 #include "gpu/recompiler/structured/overwritten_numbers.hpp"
 #include "gpu/recompiler/structured/routes.hpp"
@@ -286,6 +287,7 @@ void publish_exit(const RangeEmitter& walk, const LoopPhi& phi, const LoopCheckV
         // phi itself is not what a post-loop reader must observe: after one trip its back-edge
         // input may be the placeholder.
         case kPhiVcc: rs.vcc = check.vcc; break;
+        case kPhiMask: break;   // leave_loop takes every mask from the check block
         default: rs.exec = check.exec; break;
     }
 }
@@ -303,6 +305,9 @@ bool leave_loop(RangeEmitter& walk, LoopPhis& phis, const LoopCheckValues& check
                 LaneSlotLoopCarry& lane_slots, const LoopVccCarry& vcc_halves) {
     auto& rs = walk.rs;
     for (const LoopPhi& phi : phis.records()) publish_exit(walk, phi, check);
+    rs.sreg_bool = check.masks;
+    rs.sreg_bool_narrowed = check.narrowed;
+    rs.sreg_bool_b32 = check.masks_b32;
     // The merge's only predecessor is the check block: each slot keeps the value it had there.
     LoopVccCarry::exit_without_phi(rs, phis.records(), check.vcc, false);   // #4848
     if (!lane_slots.finish_exit(walk.b, rs, /*body_edge*/ false, 0, 0)) return false;
@@ -326,6 +331,8 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     // fixed-trip culling loop merely because some guest lanes were masked before its header.
     const bool carry_vertex_exec = b.ngg_one_lane && rs.exec_narrowed;
     const bool may_be_narrow = guarded_narrow_entry || carry_vertex_exec;
+    const uint32_t entry_exec = rs.exec;
+    const bool entry_narrowed = rs.exec_narrowed;
     if (!may_be_narrow && refuse_narrowed_exec(walk, "enters with narrowed EXEC")) return false;
     // 2. Loop-carried registers -> a header OpPhi each. `cond_written` = regs written in the CONDITION
     // region [header, exit_branch): those execute on the exiting iteration too, so their post-loop
@@ -336,12 +343,13 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     if (refuse_b32_masks(walk, L, writes.scalar_may)) return false;
     OverwrittenNumbers numbers(walk);
     numbers.add_range(L.header_pc, L.backedge_pc, writes.sgprs);
+    numbers.prefer_masks(L.header_pc, L.backedge_pc, rs, writes.sgprs);
     numbers.add_condition(L.header_pc, L.exit_branch_pc, writes.condition_sgprs);
     const uint32_t preheader = b.cur_block;
     const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
     // Loop-carried PHIs likewise seed a missing preheader SGPR with zero.
     rs.scalar_presence_has_no_placeholders = false;
-    LoopPhis phis(walk, preheader);
+    LoopPhis phis(walk, preheader, L.header_pc);
     phis.take_lost_words(writes.sgprs);
     // Whether each VCC half has a scalar word before the loop; the header phis below replace the
     // entries, so this is the last point the entry state is visible (#4680).
@@ -363,6 +371,12 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     phis.open_scc();
     phis.open_vcc();
     if (carry_vertex_exec) phis.open_exec();
+    DivLoop trips;
+    trips.header_pc = L.header_pc;
+    trips.backedge_pc = L.backedge_pc;
+    trips.condition = DivLoop::Condition::Scc;
+    phis.open_masks({}, [&](int reg) { return loop_may_write_mask(b, ins, trips, reg); });
+    const LoopNarrowing narrowing(b, rs, ins, trips);
     // V_WRITELANE spill slots are loop-carried state too (Kena 0x5007ad0000 keeps its loop
     // counter in v20 lane 40; without these phis the exit test read the preheader value).
     lane_slots.open(b, rs, ins, L.header_pc, L.backedge_pc, preheader);
@@ -385,7 +399,6 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     LoopCheckValues check(walk, writes.condition_vgprs, writes.condition_sgprs);
     numbers.note_check(rs);
     lane_slots.record_check(rs);
-    const bool check_exec_narrowed = rs.exec_narrowed;
     // Which VCC halves the check block still tracks as scalar data. A mask write there erases
     // them, and the merge must then not hand on the body's scratch (#4526's finish_exit rule).
     const LoopVccCarry check_vcc_halves(rs);
@@ -397,6 +410,14 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     // 4. Body [after exit_branch, back-edge). Must restore EXEC before looping (bail if left narrowed).
     if (!walk.emit(L.exit_branch_pc + 1, L.backedge_pc)) return false;
     if (!may_be_narrow && refuse_narrowed_exec(walk, "body leaves EXEC narrowed")) return false;
+    // A guarded narrow EXEC has no header phi, so the body has to leave the one it found.
+    if (!carry_vertex_exec && rs.exec != entry_exec && (entry_narrowed || rs.exec_narrowed)) {
+        log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
+                                 "counted-loop body leaves another EXEC than the narrowed one it "
+                                 "found (header pc=%u)",
+                                 L.header_pc);
+        return false;
+    }
     walk.skip_branch(L.backedge_pc);
     if (!blanket_check.holds(b, rs, check.marks)) return false;   // #4749 review
     // 5. Continue block branches back to the header; patch each phi's back-edge (value = current, cont).
@@ -407,14 +428,16 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
                                                         vcc_half_tracked_at_entry);
         }))
         return false;
-    if (!lane_slots.patch_backedge(b, rs, cont)) return false;
+    if (!lane_slots.patch_backedge(b, rs, cont) || !narrowing.holds(b, rs, {})) return false;
     b.emit_branch(hdr);
     // 6. Merge (loop exit).
     b.emit_label(merge);
     merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
     if (!leave_loop(walk, phis, check, lane_slots, check_vcc_halves)) return false;
     numbers.leave_loop(rs, true);
-    if (carry_vertex_exec) rs.exec_narrowed = check_exec_narrowed;
+    // The way out is the check block's: the body may have widened EXEC again after it.
+    rs.exec = check.exec;
+    rs.exec_narrowed = check.exec_narrowed;
     return true;
 }
 

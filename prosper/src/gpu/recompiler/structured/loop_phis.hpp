@@ -32,7 +32,8 @@ struct LoopPhi {
 
 class LoopPhis {
 public:
-    LoopPhis(RangeEmitter& walk, uint32_t preheader) : walk_(walk), preheader_(preheader) {}
+    LoopPhis(RangeEmitter& walk, uint32_t preheader, uint32_t header_pc)
+        : walk_(walk), preheader_(preheader), header_pc_(header_pc) {}
 
     // Ahead of the branch to the header. The ballot that may stand in for a lost word belongs in the
     // preheader: nothing but phis may come before the header's phis.
@@ -54,17 +55,19 @@ public:
                                 const std::function<bool(int)>& may_write = {});
 
     // Gives each phi the value its register holds now, in the continue block `cont`. `vcc_backedge`
-    // supplies VCC when the body left no mask; false when it cannot.
+    // supplies VCC when the body left no mask; false when it cannot, or when the next trip may read a
+    // saved mask that the body replaced with scalar data.
     bool patch_backedge(uint32_t cont, const std::function<uint32_t()>& vcc_backedge) const;
 
     std::vector<LoopPhi>& records() { return phis_; }
 
 private:
     uint32_t open(int dom, int reg, uint32_t type, uint32_t seed);
+    uint32_t missing_mask_backedge(int reg) const;
     uint32_t backedge_value(const LoopPhi& phi) const;
 
     RangeEmitter& walk_;
-    uint32_t preheader_;
+    uint32_t preheader_, header_pc_;
     std::vector<LoopPhi> phis_;
     std::unordered_map<int, uint32_t> lost_words_;
 };
@@ -78,7 +81,11 @@ struct LoopCheckValues {
 
     uint32_t vgpr(const LoopPhi& phi) const { return value_or_phi(vgprs, phi); }
     uint32_t sgpr(const LoopPhi& phi) const { return value_or_phi(sgprs, phi); }
-    uint32_t mask(const LoopPhi& phi) const { return value_or_phi(masks, phi); }
+    // 0: the register holds no mask there.
+    uint32_t mask(const LoopPhi& phi) const {
+        const auto known = masks.find(phi.reg);
+        return known == masks.end() ? 0 : known->second;
+    }
     bool writes_sgpr(int reg) const { return sgprs.contains(reg); }
 
     std::unordered_map<int, uint32_t> vgprs, sgprs;
@@ -87,6 +94,7 @@ struct LoopCheckValues {
     std::unordered_map<int, uint32_t> masks;
     bool exec_narrowed;   // the flags of `exec` and `masks`
     std::unordered_map<int, bool> narrowed;
+    decltype(RegState::sreg_bool_b32) masks_b32;
 
 private:
     static uint32_t value_or_phi(const std::unordered_map<int, uint32_t>& values,

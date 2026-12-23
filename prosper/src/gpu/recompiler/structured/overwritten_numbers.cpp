@@ -46,6 +46,34 @@ void OverwrittenNumbers::add_range(uint32_t lo, uint32_t hi, std::set<int>& carr
     });
 }
 
+void OverwrittenNumbers::prefer_masks(uint32_t lo, uint32_t hi, RegState& entry,
+                                      std::set<int>& carried) {
+    const auto written_as_number = [&](int reg) {
+        for (const Rdna2Inst& in : walk_.q.ins) {
+            if (in.pc < lo || in.pc >= hi) continue;
+            bool number = false;
+            for_each_scalar_write(in, [&](int base, uint32_t width) {
+                if (reg < base || reg >= base + static_cast<int>(width)) return;
+                number |= !scalar_write_is_b64_mask(in, base);
+            });
+            if (number) return true;
+        }
+        return false;
+    };
+    const auto carry_as_mask = [&](int pair) {
+        for (int reg : {pair, pair + 1}) {
+            if (!carried.contains(reg) || written_as_number(reg)) continue;
+            entry.sreg.erase(reg);
+            carried.erase(reg);
+            carried_.erase(reg);
+            others_.insert(reg);
+        }
+    };
+    for (const auto& [reg, mask] : entry.sreg_bool)
+        if (!entry.sreg_bool_b32.contains(reg) && reg != 106) carry_as_mask(reg);
+    if (entry.vcc && walk_.b.wave_size == 64) carry_as_mask(106);
+}
+
 void OverwrittenNumbers::add_condition(uint32_t lo, uint32_t hi, std::set<int>& condition) const {
     visit_words(lo, hi, [&](int reg) {
         if (carried_.contains(reg)) condition.insert(reg);

@@ -6909,6 +6909,12 @@ endif()
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan)
 
+      # Lane masks in SGPR pairs that a counted loop writes.
+      prosper_add_gtest(test_counted_loop_masks
+        SOURCES tests/gpu/recompiler/test_counted_loop_masks.cpp
+        INCLUDES tests
+        LIBRARIES prosper_core)
+
       # The SCC that a counted loop leaves behind, executed.
       prosper_add_gtest(test_counted_loop_exit_scc
         SOURCES tests/gpu/recompiler/test_counted_loop_exit_scc.cpp
