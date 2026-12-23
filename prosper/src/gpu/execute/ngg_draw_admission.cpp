@@ -160,8 +160,8 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
             return refuse("ngg-strip-order-visible");
     }
 
-    if (!facts.user_data_range_known || facts.user_data_range_start != 0 ||
-        facts.user_data_range_end > kNggShellMaxPushWords)
+    // The range is absolute, so its start says only which words the program does not read.
+    if (!facts.user_data_range_known || facts.user_data_range_end > kNggShellMaxPushWords)
         return refuse("ngg-user-data-range");
     // Whether two more push words are needed for s0:s1 depends on the program, so the live producer
     // checks that room (ngg_live_draw.cpp).
