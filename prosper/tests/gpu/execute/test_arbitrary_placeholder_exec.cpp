@@ -100,26 +100,9 @@ TEST(ArbitraryPlaceholderGpu, TheScalarPairLoopKeepsTheCurrentValueInBothHalves)
     execute(fixture::scalar_loop_relay(), fixture::Words(64, 22), 0x5497b00700ull);
 }
 
-TEST(ArbitraryPlaceholderGpu, MissingReadfirstPublicationsStayHardInStraightAndLoopPrograms) {
-    for (bool loop : {false, true}) {
-        SCOPED_TRACE(loop ? "loop" : "straight");
-        const auto words =
-            loop ? fixture::readfirst_loop_relay() : fixture::readfirst_straight_relay();
-        const auto resources = fixture::table();
-        const uint64_t address = 0x5497b00c00ull + loop;
-        const auto module =
-            recompile_compute(words.data(), words.size(), &resources, fixture::config(),
-                              {RecompileDiagnosticStage::Compute, address});
-        EXPECT_TRUE(module.empty());
-        if (module.empty()) {
-            EXPECT_NE(
-                last_terminal_reject_reason(address).find("origin=unmodelled-scalar-publication"),
-                std::string::npos);
-            continue;
-        }
-        // Mutation control: any admitted module must still broadcast the first active lane.
-        execute(words, loop ? fixture::Words(64, 7) : fixture::cmpx_expected(), address);
-    }
+TEST(ArbitraryPlaceholderGpu, AReadfirstPublishesTheFirstActiveLanesValue) {
+    execute(fixture::readfirst_straight_relay(), fixture::cmpx_expected(), 0x5497b00c00ull);
+    execute(fixture::readfirst_loop_relay(), fixture::Words(64, 7), 0x5497b00c01ull);
 }
 
 TEST(ArbitraryPlaceholderGpu, AnUnloadedDataReadAfterThePredicateStillStoresEveryLane) {
@@ -283,12 +266,15 @@ TEST(ArbitraryPlaceholderGpu, AnUnloadedSccRetainsItsComputedExecSelection) {
     execute(fixture::implicit_scc_exec(2), fixture::Words(64, 7), 0x5497b04500ull);
 }
 
-// The plan's own marks refuse this program, the validity analysis accepts it. Zero in place of the
-// value that passes through VCC would store 22 in every lane.
-TEST(ArbitraryPlaceholderGpu, AValueThroughVccThatOnlyTheAnalysisFollowsIsTheRightOne) {
-    prosper::gpu::dispatcher::ValiditySourceScope scope(
-        prosper::gpu::dispatcher::ValiditySource::Analysis);
-    execute(prosper::test::dispatch_validity::value_through_vcc(),
-            prosper::test::dispatch_validity::expected(), 0x5497b03700ull);
-    EXPECT_GE(scope.regions, 1u);
+// s12 is a value that went through VCC, broadcast. Zero in its place would store 22 in every lane.
+TEST(ArbitraryPlaceholderGpu, AValueThroughVccIsTheRightOneWhoeverAnswers) {
+    using prosper::gpu::dispatcher::ValiditySource;
+    uint64_t address = 0x5497b03700ull;
+    for (const auto source : {ValiditySource::Plan, ValiditySource::Analysis}) {
+        SCOPED_TRACE(static_cast<int>(source));
+        prosper::gpu::dispatcher::ValiditySourceScope scope(source);
+        execute(prosper::test::dispatch_validity::value_through_vcc(),
+                prosper::test::dispatch_validity::expected(), address++);
+        EXPECT_GE(scope.regions, 1u);
+    }
 }

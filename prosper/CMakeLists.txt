@@ -2770,6 +2770,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_missing_register_read_alarm
     SOURCES tests/diagnostics/test_missing_register_read_alarm.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_readfirst_own_lane_alarm
+    SOURCES tests/diagnostics/test_readfirst_own_lane_alarm.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_arbitrary_placeholder_alarm
     SOURCES tests/diagnostics/test_arbitrary_placeholder_alarm.cpp
     LIBRARIES prosper_core)
@@ -2846,6 +2849,10 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
   prosper_add_gtest(test_fresh_mask_lane_wise_relay
     SOURCES tests/gpu/recompiler/test_fresh_mask_lane_wise_relay.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_readfirst_route
+    SOURCES tests/gpu/recompiler/test_readfirst_route.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_missing_register_reads
@@ -4226,6 +4233,11 @@ if(TARGET prosper_core)
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       PROPERTIES TIMEOUT 60)
+    prosper_add_gtest(test_native_compute_readfirstlane
+      SOURCES tests/gpu/execute/test_native_compute_readfirstlane.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      PROPERTIES TIMEOUT 120)
     prosper_add_gtest(test_dispatch_forms
       SOURCES tests/gpu/execute/test_dispatch_forms.cpp
       INCLUDES tests

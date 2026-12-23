@@ -983,7 +983,7 @@ The recorded corpus reaches this route in 5 modules, so the witness is required.
 | DPP16 `quad_perm` (fragment) | **done**: `dpp_fragment_quad_source`, on the opcodes `QuadBroadcast` and `QuadBroadcastBool`. A `Shuffle` would add a subgroup-width requirement (#5570) |
 | `v_mbcnt_lo/hi_b32` over whole EXEC or SGPR mask words | **done** (`ops/vector_mask_count`). The count over per-lane mask bits is a wave service in the lowering |
 | DPP16 `row_shr` on VOP2 in a fragment shader | **done**: `dpp_fragment_row_shr_source` |
-| `v_readfirstlane_b32` | nothing to define. The direct route stores this lane's own value and taints it in `lane_local_scalars` (#3596); the broadcast is the portable dispatcher's service |
+| `v_readfirstlane_b32` | nothing to define. `vop1_compute_readfirst` broadcasts where the host subgroup is the guest wave, the dispatcher's service where it is not. The other direct routes store this lane's own value and taint it in `lane_local_scalars` (#3596) |
 | `guest_wave_readlane`, NGG one-lane projection, lane slots, mask halves, portable `ds_bpermute_b32`, `ds_permute_b32` | not value semantics: scratch, collapsed-wave, proof and workgroup state |
 | DPP8 | skip: not admitted, and no program in the corpus uses it |
 

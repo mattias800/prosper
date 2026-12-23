@@ -11,13 +11,16 @@
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 #include "gpu/recompiler/ir/cfg/service_census.hpp"
 #include "gpu/recompiler/ir/cfg_service_witnesses.hpp"
+#include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_recompile_shared.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <cstdint>
 #include <functional>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -140,11 +143,12 @@ struct Variant {
     uint32_t lanes = 64;
     bool synchronize_lds = false;
     bool partial = false;   // a padded launch with an ACTIVE mask
+    bool body = false;   // the ordinary route chooser instead of the dispatcher
 
     std::string name() const {
         return "wave" + std::to_string(wave) + (native ? "-native" : "-portable") + "-lanes" +
                std::to_string(lanes) + (synchronize_lds ? "-lds" : "") +
-               (partial ? "-partial" : "");
+               (partial ? "-partial" : "") + (body ? "-body" : "");
     }
 };
 
@@ -172,7 +176,9 @@ inline std::set<ServiceKind> selected(const gpu::ir::cfg::ServiceCapture& captur
     return out;
 }
 
-// Enters the dispatcher directly, so that every body takes this route in every variant. `prepare`
+// Enters the dispatcher directly, so that every body takes this route in every variant but `body`,
+// which goes through emit_body as recompile_compute does and reaches the structured emitters.
+// `prepare`
 // changes the state the region is entered with, `inspect` sees the state behind it.
 inline Compiled
 compile_compute(const Words& code, const Variant& variant,
@@ -204,9 +210,14 @@ compile_compute(const Words& code, const Variant& variant,
                 b.atomicized_lds_store_pcs.insert(in.pc);
     const uint32_t active = variant.partial ? b.invocation_within_extent(100, 1, 1) : 0u;
     ir::cfg::ServiceCapture capture;
-    const bool ok = emit_cfg_state_machine(
-        b, state, ins, {}, nullptr, true, false, [](RegState&, const Rdna2Inst&) { return false; },
-        code.data(), code.size(), active, variant.synchronize_lds);
+    const auto no_export = [](RegState&, const Rdna2Inst&) { return false; };
+    auto safe = variant.body ? safe_execz_branches(ins) : std::unordered_set<uint32_t>{};
+    if (variant.body) safe.merge(waterfall_branches(ins));
+    const bool ok = variant.body ? emit_body(b, state, ins, safe, nullptr, true, false, no_export,
+                                             code.data(), code.size(), nullptr, true, active)
+                                 : emit_cfg_state_machine(b, state, ins, {}, nullptr, true, false,
+                                                          no_export, code.data(), code.size(),
+                                                          active, variant.synchronize_lds);
     out.reached = selected(capture);
     if (!ok) {
         out.rejection = last_terminal_reject_reason(b.diagnostic.program_address);

@@ -63,5 +63,8 @@ diagnostic selection and refusal order remain together, while descriptor lookup 
 Wave32 writes one word and preserves an independent VCC high word; Wave64 implicit writes retire
 both old numeric words before publishing the new VCC lifetime. Arithmetic stays in `ops/vector_carry`.
 
+`vop1_compute_readfirst` reads the first active lane where the host subgroup is the guest wave: a
+ballot over guest EXEC, not over the host's active lanes. It declines inside a waterfall whose back
+edge the structured emitters drop, because each lane then runs the body with its own index.
 `vop1_fragment_readfirst` selects the real native fragment broadcast during guarded retries.
 The legacy route and its publication guard retain other execution domains and instruction forms.

@@ -317,6 +317,7 @@ bool ReadfirstlaneService::publish(DispatchEmission& e, RegState& state,
     if (source == state.vreg.end() || state.vgpr_lane_slots.contains(in.src[0].value) ||
         state.vgpr_lane_mask_slots.contains(in.src[0].value))
         return reject_cfg(b, in.pc, "portable-readfirstlane-source");
+    note_readfirst(b, in, true);
     b.store_function(pending_var, e.yes);
     b.store_function(exec_var, state.exec);
     b.store_function(source_var, vgpr_or_zero(e, state, in, in.src[0].value));

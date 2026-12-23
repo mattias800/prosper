@@ -23,6 +23,7 @@
 #include "dispatch_form_report.hpp"
 #include "dispatch_validity_report.hpp"
 #include "missing_reads_report.hpp"
+#include "readfirst_report.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -367,7 +368,8 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
     std::optional<prosper::gpu::ir::cfg::ExecCensusSuspend> census_pause;
     if (prosper::gpu::ir::analysis::WordFactCensus::active()) census_pause.emplace();
     const prosper::gpu::dispatcher::shadow::DispatchFactCensus::Suspend dispatch_facts_pause;
-    // --dispatch-form is not about these.
+    // --dispatch-form and --readfirst are not about these.
+    const prosper::gpu::ReadfirstCapture fallback_sites;
     const prosper::gpu::dispatcher::RegionFormCapture fallback_forms;
     const RefusedShaderReplay fallback = replay_refused_shader_inputs(words, inputs, false);
     census_pause.reset();
@@ -584,6 +586,7 @@ int main(int argc, char** argv) {
     bool missing_reads = false;
     bool analysis_validity = false;
     bool dispatch_form = false;
+    bool readfirst = false;
     bool trace_words = false;
     bool cfg_services = false;
     std::string inputs_path;
@@ -621,6 +624,8 @@ int main(int argc, char** argv) {
             cfg_dispatch_facts = true;
         } else if (arg == "--dispatch-form") {
             dispatch_form = true;
+        } else if (arg == "--readfirst") {
+            readfirst = true;
         } else if (arg == "--missing-reads") {
             missing_reads = true;
         } else if (arg == "--dispatch-validity=analysis") {
@@ -672,7 +677,7 @@ int main(int argc, char** argv) {
         (cfg_word_facts && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_dispatch_facts && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (trace_words && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
-        (dispatch_form && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
+        ((dispatch_form || readfirst) && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_services && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (!stage.empty() && stage != "vertex" && stage != "fragment" && stage != "compute")) {
         std::fprintf(stderr, "usage: %s <raw-rdna2.bin> [--stage vertex|fragment|compute]\n", argv[0]);
@@ -698,6 +703,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "       add --cfg-dispatch-blocks to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --dispatch-form to a --stage or --inputs recompile\n");
+        std::fprintf(stderr, "       add --readfirst to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --missing-reads to an --inputs recompile\n");
         std::fprintf(stderr, "       add --dispatch-validity=analysis to an --inputs recompile\n");
         std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
@@ -791,6 +797,9 @@ int main(int argc, char** argv) {
             "and a `cfg-dispatch-facts-end` summary (IR_CONTROL_FLOW_PLAN step 9).\n"
             "--dispatch-form says, for each CFG dispatcher region the recompile built, whether it\n"
             "became structured control flow or a loop around a switch, and why (the same modes).\n"
+            "--readfirst says how each v_readfirstlane_b32 got its value: the first active\n"
+            "lane's (wave), or each lane's own where the lanes agree (equal-lanes), in an index\n"
+            "waterfall, or with no proof (own-lane, which can be wrong).\n"
             "--missing-reads lists each guest register the replayed module reads as zero because\n"
             "prosper holds no value for it: its cause (never-loaded, launch-unsupplied,\n"
             "launch-unknown, lost-write) and what the recorded launch registers put there.\n"
@@ -862,6 +871,8 @@ int main(int argc, char** argv) {
     if (cfg_services) services_report.emplace();
     std::optional<prosper::tools::DispatchFormReport> dispatch_form_report;
     if (dispatch_form) dispatch_form_report.emplace();
+    std::optional<prosper::tools::ReadfirstReport> readfirst_report;
+    if (readfirst) readfirst_report.emplace();
     if (!inputs_path.empty())
         return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
                                       assume_one_sample, missing_reads, analysis_validity);

@@ -135,6 +135,8 @@ enum class Counter : uint8_t {
     MissingReadsLaunchUnsupplied,
     MissingReadsLaunchUnknown,
     MissingReadsLostWrite,
+    OwnLaneReadfirstPrograms,   // selected modules with an unproven own-lane v_readfirstlane_b32
+    OwnLaneReadfirstSites,   // their static sites of that kind
     // Proven guest Wave64 refusals, counted per shader USE, not per distinct shader (#3992).
     Wave64FragmentRecompile,
     Wave64ComputeRecompile,

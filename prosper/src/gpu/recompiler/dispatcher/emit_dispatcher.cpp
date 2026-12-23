@@ -207,6 +207,7 @@ bool emit_cfg_state_machine(
     PacketVgprDefinedness* packet_definedness, const FragmentPacketMaskRequirements* packet_masks,
     NativeBarrierHalfProof* barrier_halves) {
     ir::cfg::ExecRelationScope exec_relations(b);
+    const LinearizedWaterfalls none(b);
     prepare_ngg_row_source_proof(b, initial, ins);
     PortableMaskHalfEntryScope half_entry_scope(b, initial_active);
     PortableMaskHalfBodyScope half_scope(b, initial, ins);

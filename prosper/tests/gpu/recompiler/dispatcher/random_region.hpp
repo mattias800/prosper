@@ -21,6 +21,7 @@ struct Statement {
     enum Kind : uint8_t {
         Mix,   // v4 = v4 * 5 + value
         Swizzle,   // v5 = v4 of the neighbour lane, then v4 += v5
+        FirstLane,   // v4 += v4 of the lowest lane that is on
         IfScalar,   // a loop counter or a constant decides: then, or els
         IfAnyLane,   // body for the whole wave when v0 < value in a lane that is on (vccz)
         IfLane,   // body for the lanes with v0 < value (saveexec, execz)
@@ -97,6 +98,10 @@ private:
                 put(0xd8d480b1u);   // ds_swizzle_b32 v5, v4, quad (1,0,3,2)
                 put(0x05000004u);
                 add(4, 0x105, 4);
+                break;
+            case Statement::FirstLane:
+                put(0x7e200504u);   // v_readfirstlane_b32 s16, v4
+                add(4, 16, 4);
                 break;
             case Statement::IfScalar: {
                 compare_scalar(loop ? loop->counter : counter_sgpr(3), s.value);
@@ -221,6 +226,10 @@ struct RegionWave {
                     if (on(lane)) v5[lane] = value[lane];
                 add_to_v4(value);
                 break;
+            case Statement::FirstLane:
+                value.fill(v4[exec ? std::countr_zero(exec) : 0]);
+                add_to_v4(value);
+                break;
             case Statement::IfScalar: return run(counter == s.value ? s.body : s.els, counter);
             case Statement::IfAnyLane:
                 if (lanes(below)) return run(s.body, counter);
@@ -281,6 +290,7 @@ private:
             return list(depth + deeper, loop, 3);
         };
         switch (kind) {
+            case 2: return {Statement::FirstLane, 0, {}, {}};
             case 3: return {Statement::Swizzle, 0, {}, {}};
             case 4: return {Statement::IfScalar, below(3), body(in_loop), {}};
             case 5:

@@ -226,6 +226,19 @@ One line for each register the replayed module reads as 0 because prosper holds 
 the `missing-register-read` alarm counts them. `launch=` is what the recorded launch registers put
 in that SGPR. A refused program has no module, so it reports `reads=0`.
 
+## `--readfirst`: how each v_readfirstlane_b32 got its value
+
+```
+./build-linux/shader_inspect cs_<key>.bin --inputs cs_<key>.inputs --readfirst
+readfirst pc=36 s4=v2 route=wave
+readfirst-end sites=1 wave=1 equal-lanes=0 waterfall=0 own-lane=0
+```
+
+A modifier for a `--stage` or `--inputs` recompile. `wave` is the first active lane's value. The
+others are each lane's own: `equal-lanes` when the active lanes provably hold one value, `waterfall`
+in an index waterfall that runs once per lane, and `own-lane` when neither holds and the result can
+be wrong. `own-lane` is what the `readfirstlane-own-lane` alarm counts.
+
 ## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
 
 ```bash

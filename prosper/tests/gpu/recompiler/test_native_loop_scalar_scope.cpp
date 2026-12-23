@@ -95,6 +95,7 @@ void values(bool project) {
     ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
+    vm.partial_collectives = true;   // lanes leave this loop one by one
     vm.push_constants = c.user_sgprs;
     const auto out = vm.run_buffers(64, {{3, std::vector<uint32_t>(64, 0xdeadbeef)}}, 3);
     ASSERT_TRUE(vm.error.empty()) << vm.error;

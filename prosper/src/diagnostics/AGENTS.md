@@ -4,6 +4,7 @@
 `arbitrary-placeholder-admitted` rule and an address-naming run summary. Only the recompiler
 decides admission; this observer receives the selected module's read counts and changes no value.
 `perf/missing_register_read` reports reads of registers without a value (`missing-register-read`).
+`perf/readfirst_own_lane` reports `v_readfirstlane_b32` results that may differ between lanes.
 
 This folder holds the **observer-only** layer for prosper's boot: the seven `BootPhase`
 transitions `boot_program()` records, the in-memory history of those events, and the JSON report

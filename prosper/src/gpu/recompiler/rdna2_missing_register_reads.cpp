@@ -189,6 +189,8 @@ explain_missing_register_reads(std::vector<MissingRegisterRead> reads,
 struct MissingRegisterReadSelection::Retained {
     std::vector<uint32_t> module;
     std::vector<MissingRegisterRead> reads;
+    std::vector<ReadfirstSite> readfirst;
+    uint32_t wave_size = 0;
 };
 
 MissingRegisterReadSelection::MissingRegisterReadSelection()
@@ -200,11 +202,14 @@ MissingRegisterReadSelection::~MissingRegisterReadSelection() {
 
 void retain_missing_register_reads(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
                                    std::span<const uint32_t> module) {
-    if (b.missing_register_reads.empty() || module.empty() || !selection) return;
+    if (module.empty() || !selection) return;
+    if (b.missing_register_reads.empty() && b.readfirst_sites.empty()) return;
     auto reads = explain_missing_register_reads(b.missing_register_reads, ins,
                                                 b.placeholder_origin_program.get());
-    if (!reads.empty())
-        selection->retained_.push_back({{module.begin(), module.end()}, std::move(reads)});
+    auto readfirst = explain_readfirst_sites(b.readfirst_sites, ins, b.wave_size, b.is_compute);
+    if (!reads.empty() || !readfirst.empty())
+        selection->retained_.push_back(
+            {{module.begin(), module.end()}, std::move(reads), std::move(readfirst), b.wave_size});
 }
 
 MissingRegisterReadCapture::MissingRegisterReadCapture()
@@ -222,6 +227,9 @@ void MissingRegisterReadSelection::selected(const RecompileDiagnosticContext& di
             if (capture)
                 capture->reads_.insert(capture->reads_.end(), attempt.reads.begin(),
                                        attempt.reads.end());
+            report_readfirst_sites(attempt.readfirst);
+            observe_readfirst_sites(stage_name(diagnostic.stage), diagnostic.program_address,
+                                    attempt.wave_size, attempt.readfirst);
             observe_missing_register_reads(stage_name(diagnostic.stage), diagnostic.program_address,
                                            attempt.reads);
             return;

@@ -382,19 +382,14 @@ TEST(LoadedArbitrary, AnUnboundedAddressReadNeedsTheHeaderDefined) {
             "fabricated on the back edge");
 }
 
-TEST(LoadedArbitrary, ALoopThatReadsAVectorIntoAScalarDoesNotHoldWeakly) {
-    // The legacy lane-local READFIRST lowering cannot supply a whole-wave scalar from this back edge.
+TEST(LoadedArbitrary, ALoopMayPublishAnUnloadedVectorButNotAHardOne) {
+    // The host subgroup is the guest wave, so the read publishes one value of the wave.
     constexpr uint32_t readfirstlane_s21_v6 = 0x7e2a0506u;
     const auto in = decode({readfirstlane_s21_v6});
     ASSERT_EQ(in.at(0).fmt, Rdna2Format::VOP1);
     ASSERT_EQ(in.at(0).opcode, 0x02u);
     accepted(compile_compute(cat({{mov6_3}, loop_over_v6({readfirstlane_s21_v6, mov6_3})})));
-    const auto unloaded =
-        compile_compute(cat({{mov6_3}, loop_over_v6({readfirstlane_s21_v6, mov6_v7})}));
-    refused(unloaded, "unmodelled-scalar-publication pc=6");
-    EXPECT_NE(unloaded.reason.find("origin=unloaded word=v7"), std::string::npos);
-    EXPECT_NE(unloaded.reason.find("origin=unmodelled-scalar-publication word=s21 at=6"),
-              std::string::npos);
+    accepted(compile_compute(cat({{mov6_3}, loop_over_v6({readfirstlane_s21_v6, mov6_v7})})));
     refused(compile_compute(cat({{mov6_3}, loop_over_v6({readfirstlane_s21_v6, mov6_s8})})),
             "fabricated on the back edge");
 }

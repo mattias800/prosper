@@ -362,6 +362,8 @@ std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t
         return {};
     }
     if (layout_out) *layout_out = layout;
+    observe_readfirst_sites("ngg", diagnostic.program_address, b.wave_size,
+                            explain_readfirst_sites(b.readfirst_sites, ins, b.wave_size, false));
     return b.finish();
 }
 

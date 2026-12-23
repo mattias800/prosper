@@ -5,6 +5,7 @@
 #include "gpu/recompiler/dispatcher/dispatcher_matrix.hpp"
 #include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/ir/word_facts_fixture.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 
 #include <gtest/gtest.h>
@@ -28,6 +29,7 @@ struct Verdict {
     Words module;
     std::string rejection;
     size_t regions = 0, fallbacks = 0, missing_reads = 0;
+    uint64_t arbitrary_reads = 0;   // reads that take a register for never loaded
 };
 
 Verdict compile(const Words& code, ValiditySource source) {
@@ -43,6 +45,7 @@ Verdict compile(const Words& code, ValiditySource source) {
     out.regions = scope.regions;
     out.fallbacks = scope.fallbacks;
     out.missing_reads = reads.reads().size();
+    out.arbitrary_reads = arbitrary_placeholder_reads(out.module).total();
     return out;
 }
 
@@ -71,25 +74,24 @@ TEST(DispatchValiditySource, ThePlanAnswersUnlessAScopeSaysOtherwise) {
     const auto code = fixture::value_through_vcc();
     const auto resources = prosper::test::arbitrary_placeholder::table();
     constexpr uint64_t address = 0x7d29000000ull;
-    EXPECT_TRUE(recompile_compute(code.data(), code.size(), &resources,
-                                  prosper::test::arbitrary_placeholder::config(),
-                                  {RecompileDiagnosticStage::Compute, address})
-                    .empty());
-    EXPECT_EQ(last_terminal_reject_reason(address), compile(code, ValiditySource::Plan).rejection);
+    const auto module = recompile_compute(code.data(), code.size(), &resources,
+                                          prosper::test::arbitrary_placeholder::config(),
+                                          {RecompileDiagnosticStage::Compute, address});
+    EXPECT_EQ(arbitrary_placeholder_reads(module).total(), 1u);
+    EXPECT_EQ(module, compile(code, ValiditySource::Plan).module);
 }
 
 TEST(DispatchValiditySource, TheAnalysisFollowsAValueThroughVccAndAFirstLane) {
     const auto code = fixture::value_through_vcc();
     const Verdict plan = compile(code, ValiditySource::Plan);
-    EXPECT_TRUE(plan.module.empty());
-    EXPECT_NE(plan.rejection.find("origin=unmodelled-scalar-publication word=s12"),
-              std::string::npos)
-        << plan.rejection;
+    EXPECT_FALSE(plan.module.empty()) << plan.rejection;
+    EXPECT_EQ(plan.arbitrary_reads, 1u);   // it lost sight of the value and takes it for unloaded
     const Verdict analysis = compile(code, ValiditySource::Analysis);
     EXPECT_FALSE(analysis.module.empty()) << analysis.rejection;
     EXPECT_GE(analysis.regions, 1u);
     EXPECT_EQ(analysis.fallbacks, 0u);
     EXPECT_EQ(analysis.missing_reads, 0u);
+    EXPECT_EQ(analysis.arbitrary_reads, 0u);
 }
 
 // The program never writes the sampler's words and the launch does not say how many user SGPRs

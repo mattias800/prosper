@@ -9,7 +9,8 @@ actual report path in controls, with discriminating mutations for missing or sub
 and address-naming summaries. The actual public-compiler-to-observer route is exercised by
 `ArbitraryPlaceholderPolicy.ActualCompilerAdmissionReachesTheWindowAndExitReport`.
 `test_missing_register_read_alarm` checks the same for `missing-register-read`; the compiler's
-side is `tests/gpu/recompiler/test_missing_register_reads.cpp`.
+side is `tests/gpu/recompiler/test_missing_register_reads.cpp`. `test_readfirst_own_lane_alarm`
+checks `readfirstlane-own-lane`; which sites count is `tests/gpu/recompiler/test_readfirst_route.cpp`.
 
 ## Ruled out
 

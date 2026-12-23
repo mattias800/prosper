@@ -17,7 +17,7 @@
 
 namespace prosper::gpu {
 namespace {
-// Native READFIRSTLANE currently lowers to THIS lane's value. A new definedness view must
+// READFIRSTLANE without a broadcast is THIS lane's value. A new definedness view must
 // therefore prove that expression agrees in the active cohort; it cannot admit a missing
 // broadcast. Restrict this proof to complete lane-wise definitions in the same basic block,
 // from constants and still-current launch scalars. Cross-lane lowering remains separate.

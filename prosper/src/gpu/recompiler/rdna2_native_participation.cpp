@@ -439,7 +439,7 @@ Facts transfer(const Facts& before, const SpirvCompute& b, const Rdna2Inst& in) 
         if (in.mubuf_tfe || in.mubuf_lds)
             genuine = 0;   // Status/owned LDS writes are not ordinary loaded VDST words.
     } else if (in.fmt == Rdna2Format::VOP1 && (in.opcode == 2 || in.opcode == 0x43)) {
-        genuine = 0;   // READFIRSTLANE is lane-local here; opaque MOVRELS is not DATA authority.
+        genuine = 0;   // READFIRSTLANE may be lane-local; opaque MOVRELS is not DATA authority.
     } else if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361) {
         f.common = false;   // spill services and mixed mask/word slots are a separate contract
         if (dst >= 0 && dst < 256) {

@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/ir/lower/vop1_integer_lowering.hpp"
+#include "gpu/recompiler/ir/lower/vop1_compute_readfirst.hpp"
 #include "gpu/recompiler/ir/lower/vop1_fragment_readfirst.hpp"
 #include "gpu/recompiler/ir/lower/vop1_output_modifiers.hpp"
 #include "gpu/recompiler/ir/lower/vop1_conversion_lowering.hpp"
@@ -54,17 +55,20 @@ bool Vop1CaseRoutes::lower() {
 
 std::optional<bool> Vop1CaseRoutes::early_routes(uint32_t& a) {
     if (in.opcode == 0x02) {   // v_readfirstlane_b32: SGPR dst = value of the lowest active lane
-        const auto broadcast = native_fragment_readfirst(b, rs, in, a);
+        uint32_t broadcast = native_compute_readfirst(b, rs, in, a);
+        if (!broadcast) broadcast = native_fragment_readfirst(b, rs, in, a);
         if (!broadcast && refuse_arbitrary_scalar_publication(b, rs, in)) {
             ok = false;
             return true;
         }
-        // The native service supplies one actual subgroup value. The legacy fallback still uses
-        // this lane's value, exact only for an agreeing source; the retry guard owns that proof.
+        // The native services supply one actual subgroup value. The fallback still uses this
+        // lane's value, exact only for an agreeing source or inside a waterfall
+        // (rdna2_readfirst_route.hpp reports the others); the retry guard owns that proof.
+        note_readfirst(b, in, broadcast != 0);
         rs.sreg[in.dst.value] = broadcast ? broadcast : a;
         rs.sreg_srt.erase(in.dst.value);
         retire_scalar_data_word_mask(rs, in.dst.value);
-        // #3596: the legacy scalar is NOT wave-uniform. Its value above is one lane's,
+        // #3596: the fallback scalar is NOT wave-uniform. Its value above is one lane's,
         // so any later proof that reasons "it is in an SGPR, therefore it broadcasts" is
         // wrong about it. Tainting the SSA value rather than the register makes the taint
         // survive scalar copies for free.

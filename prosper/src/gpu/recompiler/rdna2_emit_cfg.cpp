@@ -157,6 +157,7 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
         }
         return structured::dispatch_body(b, rs, request);
     }
+    const LinearizedWaterfalls waterfalls(b, ins, safe);
     structured::RangeEmitter walk{b, rs, request, safe};
     const auto loop_policy =
         ir::cfg::structured_loop_policy(b.is_compute, b.is_fragment, &safe, code, dwords);

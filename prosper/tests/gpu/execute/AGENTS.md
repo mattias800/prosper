@@ -28,6 +28,10 @@ Aliased destinations also retain this check before their temporary map slot beco
 Wide scalar and implicit SCC selectors observe every lane for both supplied condition values;
 genuinely unloaded high words and SCC sources retain their consistent computed selections.
 
+`test_native_compute_readfirstlane` gives every lane its own source value and runs
+`v_readfirstlane_b32` through the structured emitters and both dispatcher forms: partial and empty
+EXEC, one-lane election, index waterfalls and a loop that lanes leave one by one.
+
 `test_dispatch_forms` runs random nested programs and the dispatcher's service matrix through both
 forms of the CFG dispatcher. The random programs have a CPU model of the guest wave as oracle.
 
