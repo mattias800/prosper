@@ -6,6 +6,7 @@
 #include "gpu/recompiler/ir/ops/vector_cross_lane.hpp"
 #include "gpu/recompiler/ir/ops/vector_permlane.hpp"
 
+#include "gpu/recompiler/rdna2_unread_lane_spills.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_native_launch.hpp"
@@ -57,6 +58,16 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
         }
         const int lane = in.src[1].value;
         rs.invalidated_vgpr_lane_slots.erase(in.dst.value);
+        if (b.unread_lane_spill_pcs.contains(in.pc) && lane_spill_word_is_missing(rs, in)) {
+            // Nothing reloads this slot before the next spill into it, so it needs no word. Silent
+            // Hill 2's pixel program 0x4c011cb000 saves one half of a compare result this way.
+            for (auto* slots : {&rs.vgpr_lane_slots, &rs.vgpr_lane_mask_slots})
+                if (const auto held = slots->find(in.dst.value); held != slots->end()) {
+                    held->second.erase(lane);
+                    if (held->second.empty()) slots->erase(held);
+                }
+            return true;
+        }
         uint32_t mask_value = 0;
         bool mask_source = false;
         const bool proven_half_alias =

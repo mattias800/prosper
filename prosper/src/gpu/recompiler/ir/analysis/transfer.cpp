@@ -125,7 +125,9 @@ void write_word(const WordWrite& write, const Step& step, const SourceFacts& sou
     // `unite` picks one of several valid subsets, so the two thresholds can part; a Defined lane
     // is never Hard.
     if (!lanes.within(fact.defined_in, fact.no_hard_in)) fact.no_hard_in = fact.defined_in;
-    fact.loaded = write.loaded || source.loaded || (keeps_old_value(write.rule) && old.loaded);
+    // A compare's or a carry's mask is about this wave's own lanes, whatever it compared.
+    fact.loaded = write.loaded || (source.loaded && write.rule != WriteRule::LaneMask) ||
+                  (keeps_old_value(write.rule) && old.loaded);
     fact.domain = written_domain(write, source, lanes, exec);
     // CONFIDENCE: MED -- a write of VCC's dwords from marked sources keeps them where a proof about
     // the block or the CFG says they are scalar data (vcc_b32_scalar_write_proven), and the Bool

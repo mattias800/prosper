@@ -160,11 +160,13 @@ TEST(AddtidSpillCases, ASlotIsNamedByTheM0ThatAddressesIt) {
     constexpr std::array same{0xbefc0380u}, other{0xbefc0384u};   // s_mov_b32 m0, 0; m0, 4
     accepted(cat({kSpillV5, kNewCase, same, kReload}));
     refused(cat({kSpillV5, kNewCase, other, kReload}));
-    // M0 is 0 again, so the address is the spill's and the analysis proves the reload. The emitter
-    // entered the last case with the slot under M0 = 4, finds none under 0, and refuses by itself.
-    const auto back = cat({kSpillV5, kNewCase, other, kNewCase, same, kReload});
-    refused_from(ValiditySource::Plan, back);
-    EXPECT_TRUE(compile(back, ValiditySource::Analysis).module.empty());
+    // M0 is 0 again, so the address is the spill's and the analysis proves the reload: M0 may hold
+    // something else in between, also at the end of the case that spills (Silent Hill 2's 0x4c011cb000).
+    for (const auto& back : {cat({kSpillV5, kNewCase, other, kNewCase, same, kReload}),
+                             cat({kSpillV5, other, kNewCase, same, kReload})}) {
+        refused_from(ValiditySource::Plan, back);
+        accepted_from(ValiditySource::Analysis, back);
+    }
     // An M0 the facts have no constant for, unchanged between the two.
     constexpr std::array copied{0xbe940380u, 0xbefc0314u};   // s_mov_b32 s20, 0; s_mov_b32 m0, s20
     accepted_from(ValiditySource::Plan, cat({copied, kSpillV5, kNewCase, kReload}));
@@ -178,6 +180,9 @@ TEST(AddtidSpillCases, ASlotIsNamedByTheM0ThatAddressesIt) {
 TEST(AddtidSpillCases, TwoNamesOfOneAddressAreNotOneVariable) {
     constexpr std::array four{0xbefc0384u}, zero{0xbefc0380u};
     refused(cat({four, kSpillV5, zero, kSpillV6At4, kNewCase, four, kReload}));
+    // The address has M0's low 16 bits only, and the emitter tells these two values of M0 apart.
+    constexpr std::array high{0xbefc03ffu, 0x00010000u};   // s_mov_b32 m0, 0x10000
+    refused(cat({zero, kSpillV5, kNewCase, high, kSpillV6, kNewCase, zero, kReload}));
 }
 
 TEST(AddtidSpillCases, ASpillToOverlappingMemoryEndsTheSlot) {

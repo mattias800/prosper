@@ -1435,7 +1435,8 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
                 if (!rtt_bind) {
                     if (!warned[d.format & 511u].exchange(true)) {
                         fprintf(stderr, "[t#] UNMAPPED Gen5 IMG_FMT %u (%ux%u T#) -> skipping texture binding "
-                                        "(extend gen5_image_format)\n", d.format, d.width, d.height); }
+                                        "(extend gen5_image_format)\n", d.format, d.width, d.height);
+                    }
                     tex_drop(slot, off, s.size(), "unmapped Gen5 IMG_FMT");
                     continue;
                 }
@@ -1452,7 +1453,8 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
                     fprintf(stderr, "[t#] Gen5 IMG_FMT %u is %s (%ux%u T#) -> decode not "
                                     "wired; skipping texture binding\n", d.format,
                             fi.format == DataFormat::Bc6 ? "BC6H SF16" : "SNORM BCn",
-                            d.width, d.height); }
+                            d.width, d.height);
+                }
                 tex_drop(slot, off, s.size(), "signed block-compressed format (decode not wired)");
                 continue;
             }

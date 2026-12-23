@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_unread_lane_spills.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
@@ -1214,6 +1215,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     configure_compute_placeholder_origins(rs, config);
     b.placeholder_origin_program = rs.placeholder_origin_program;
     b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
+    b.unread_lane_spill_pcs = unread_lane_spills(ins, b.wave_size, b.whole_lane_vgprs);
 
     auto safe_branches = safe_execz_branches(ins);
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);

@@ -3,6 +3,7 @@
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
+#include "gpu/recompiler/rdna2_native_logical_words.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -90,6 +91,23 @@ const char* successor_reject_reason(ServiceKind kind) {
         case ServiceKind::B64MaskSccVote: return "b64-mask-scc-successor";
         default: return "service-successor";
     }
+}
+
+// `s_cbranch_vccz` and `s_cbranch_vccnz` test the VCC register, and that may hold a number instead of a
+// compare result: a compiler reloads a spilled constant into the pair and branches on it (Silent Hill
+// 2's pixel program 0x4c011cb000). Returns "the number is not zero", or 0 when a word is missing, may be
+// a stand-in for a missing one, or can differ between the lanes of the wave.
+uint32_t vcc_number_is_nonzero(SpirvCompute& b, const RegState& state) {
+    if (state.vcc) return 0;
+    uint32_t bits = 0;
+    for (int word = 106; word < (state.vector_wave_size == 32 ? 107 : 108); ++word) {
+        uint32_t value = 0;
+        if (!native_logical_data_word(state, word, value) ||
+            sreg_word_may_be_fabricated(state, word) || state.lane_local_scalars.contains(value))
+            return 0;
+        bits = bits ? b.ibin(Op_BitwiseOr, bits, value) : value;
+    }
+    return b.ucmp(Op_INotEqual, bits, b.uconst(0));
 }
 
 // The Bool that takes a graphics EXEC or VCC branch.
@@ -189,7 +207,8 @@ uint32_t graphics_branch_condition(DispatchEmission& e, const RegState& state,
                                                   : condition_source;
 }
 
-// Refuses a branch whose condition this case cannot prove. `condition` is set for SCC branches only.
+// Refuses a branch whose condition this case cannot prove. `condition` is set when it is one scalar
+// for the whole wave: an SCC branch, or a VCC branch on a number.
 bool branch_condition_available(DispatchEmission& e, const RegState& state, const Rdna2Inst& in,
                                 uint32_t& condition) {
     auto& b = e.b;
@@ -209,7 +228,10 @@ bool branch_condition_available(DispatchEmission& e, const RegState& state, cons
             break;
         case 0x06:
         case 0x07:
-            if (!state.vcc) return reject_cfg(b, in.pc, "missing-vcc-mask");
+            if (state.vcc) break;
+            condition = vcc_number_is_nonzero(b, state);
+            if (!condition) return reject_cfg(b, in.pc, "missing-vcc-mask");
+            if (in.opcode == 0x06) condition = b.logical_not(condition);
             break;
         case 0x08:
         case 0x09:
@@ -253,7 +275,7 @@ bool emit_conditional_branch(DispatchEmission& e, const CrossLaneServices& cross
                                               b.uconst(next_dispatch)));
         }
     };
-    if (in.opcode == 0x04 || in.opcode == 0x05) {
+    if (condition) {
         route(condition);
     } else if (shape.graphics) {
         route(graphics_branch_condition(e, state, in));

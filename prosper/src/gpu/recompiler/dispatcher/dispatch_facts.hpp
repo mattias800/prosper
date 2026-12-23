@@ -126,6 +126,9 @@ struct DispatchValidity {
     // What the next phase of a native barrier program starts from.
     std::optional<SpilledMaskHalves> barrier_handoff;
     bool from_analysis = false;   // GuestValidity filled this
+    // The constant that M0 holds at every ADDTID access of the program, where there is one. M0 may
+    // hold something else between them.
+    std::optional<uint32_t> addtid_m0;
 
     const EntryValidity* at(uint32_t block) const {
         if (block >= in.size()) return nullptr;
