@@ -310,7 +310,7 @@ inline uint64_t thrd_rc_from_timed_cond_wait(uint64_t posix_rc) {
 
 // Test-only. The missed-wakeup generation counter is bumped by exactly one function
 // (`guest_cond_advance`, hle_kernel.cpp) whose only callers are the signal/broadcast bodies, and its
-// only PRODUCTION reader is the retry loop in `interruptible_cond_clock_timedwait` — a
+// only PRODUCTION reader is the retry loops under `interruptible_cond_clock_timedwait` — a
 // slice-boundary race no test can schedule. Reading the counter is therefore the only way to assert
 // that a signal was ACCOUNTED FOR, which is the first divergence #2623 records.
 uint64_t guest_cond_generation_for_test(pthread_cond_t* cond);

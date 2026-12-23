@@ -97,10 +97,9 @@ TEST(CondTimedwaitClock, TheGuestMutexCondattrAndWaitEntryPointsAreRegistered) {
 TEST(CondTimedwaitClock, TheDefaultRealtimePathStillTimesOutWithTheGuestEncoding) {
     // ARM 1 — the DEFAULT realtime path still times out and still encodes as the guest reads it.
     //
-    // NOT a discriminator, and said so plainly: this arm passes both before and after the fix,
-    // because for SCE_KERNEL_CLOCK_REALTIME the fixed code takes the identical route
-    // (interruptible_cond_clock_timedwait forwards a realtime deadline straight to
-    // interruptible_cond_timedwait). Its job is to pin that the common case — every title that
+    // NOT a discriminator for #3056, and said so plainly: this arm passes both before and after
+    // that fix, because it changed nothing for SCE_KERNEL_CLOCK_REALTIME. Its job is to pin that
+    // the common case — every title that
     // never sets a condattr clock, including the Blasphemous 2 census #3056 was filed from — did
     // not change, and to pin the 0x8002003c encoding, which nothing else in the suite covers for
     // this entry point.

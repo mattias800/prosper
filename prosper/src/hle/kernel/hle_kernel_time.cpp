@@ -182,13 +182,29 @@ namespace {
         }();
         return a;
     }
+    std::atomic<int64_t> g_wall_shift_us_for_test{0};
     uint64_t wall_now_us() {   // microseconds since the unix epoch, monotonically advancing
         const WallAnchor& a = wall_anchor();
-        return a.base_us + (real_ns() - a.mono_ns) / 1000ull;
+        return a.base_us + (real_ns() - a.mono_ns) / 1000ull +
+               (uint64_t)g_wall_shift_us_for_test.load(std::memory_order_relaxed);
     }
     // RTC epoch: SceRtcTick counts microseconds since 0001-01-01 00:00:00 UTC; the unix epoch is
     // 62135596800 s after it (the documented Orbis RTC convention, also shadPS4 UNIX_EPOCH_TICKS).
     constexpr uint64_t kRtcUnixEpochOffsetUs = 62135596800ull * 1000000ull;
+}
+
+void shift_guest_realtime_for_test(int64_t us) {
+    g_wall_shift_us_for_test.store(us, std::memory_order_relaxed);
+}
+
+host::WaitDeadline guest_realtime_now() {
+    const uint64_t us = wall_now_us();
+    return {(int64_t)(us / 1000000ull), (int64_t)(us % 1000000ull) * 1000};
+}
+
+host::WaitDeadline guest_monotonic_now() {
+    const uint64_t ns = ns_now();
+    return {(int64_t)(ns / 1000000000ull), (int64_t)(ns % 1000000000ull)};
 }
 
 uint64_t host_gpu_progress_ns() {
@@ -266,8 +282,9 @@ HLE(k_clock_gettime) {                                     // (clockid, struct t
     int64_t sec, nsec;
     switch ((int)a0) {
     case 0: case 9: case 10: {                              // REALTIME / _PRECISE / _FAST
-        uint64_t us = wall_now_us();
-        sec = (int64_t)(us / 1000000ull); nsec = (int64_t)(us % 1000000ull) * 1000;
+        const host::WaitDeadline now = guest_realtime_now();
+        sec = now.sec;
+        nsec = now.nsec;
         break;
     }
     case 13: {                                              // CLOCK_SECOND: realtime, 1 s resolution
@@ -277,8 +294,9 @@ HLE(k_clock_gettime) {                                     // (clockid, struct t
     case 4: case 5: case 7: case 8: case 11: case 12:       // MONOTONIC/UPTIME family
     case 15:                                                // PROCTIME (uptime == our process time)
     default: {                                              // incl. cpu-time ids — steady fallback
-        uint64_t ns = ns_now();
-        sec = (int64_t)(ns / 1000000000ull); nsec = (int64_t)(ns % 1000000000ull);
+        const host::WaitDeadline now = guest_monotonic_now();
+        sec = now.sec;
+        nsec = now.nsec;
         break;
     }
     }

@@ -1,8 +1,22 @@
 #pragma once
 
+#include "host/platform/precise_sleep.hpp"
+
 #include <cstdint>
 
 namespace prosper {
+
+// What the guest reads from clock_gettime(CLOCK_REALTIME) / gettimeofday() and from
+// clock_gettime(CLOCK_MONOTONIC). An ABSOLUTE guest deadline was built from one of these, so it must
+// be compared with the same one. The host's own clocks are not substitutes: guest realtime is
+// anchored once and then follows the steady clock, so it parts from a host realtime clock that is
+// disciplined at another rate or stepped, and guest monotonic counts from process start while the
+// host's counts from boot. Compared with the host clocks, a short deadline is already past, and a
+// guest that retries on ETIMEDOUT spins.
+host::WaitDeadline guest_realtime_now();
+host::WaitDeadline guest_monotonic_now();
+// Moves guest realtime `us` away from where the host's clock put it; 0 undoes it.
+void shift_guest_realtime_for_test(int64_t us);
 
 // Internal GPU dependency-watchdog clock, never a guest-visible timestamp. A synchronous host
 // submit holds the queue mutex and prevents its producer from advancing. Exclude excess backend

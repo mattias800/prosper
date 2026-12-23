@@ -247,6 +247,19 @@ constexpr WaitDeadline normalize_wait_deadline(WaitDeadline t) {
     return WaitDeadline{t.sec + carry, nsec};
 }
 
+// Nanoseconds from `now` to `deadline`: zero when it is already reached, saturating at kMaxWaitNs.
+// The cap (~31 years) keeps `steady_now + result` from wrapping; no caller can tell it from forever.
+constexpr uint64_t kMaxWaitNs = 1'000'000'000ull * 1'000'000'000ull;
+constexpr uint64_t ns_until_deadline(WaitDeadline now, WaitDeadline deadline) {
+    const WaitDeadline a = normalize_wait_deadline(now);
+    const WaitDeadline b = normalize_wait_deadline(deadline);
+    if (b.sec < a.sec || (b.sec == a.sec && b.nsec <= a.nsec)) return 0;
+    // Exact for every pair, including one spanning the whole signed range.
+    const uint64_t seconds = (uint64_t)b.sec - (uint64_t)a.sec;
+    if (seconds >= kMaxWaitNs / 1'000'000'000ull) return kMaxWaitNs;
+    return seconds * 1'000'000'000ull + (uint64_t)b.nsec - (uint64_t)a.nsec;
+}
+
 struct C11Timeout32 {
     bool valid;
     uint32_t usec;
