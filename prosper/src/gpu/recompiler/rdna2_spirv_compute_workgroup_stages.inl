@@ -21,7 +21,8 @@
     // allocation therefore becomes per-invocation Function memory. The exact allocation comes from
     // RSRC2_GS and remains disabled unless the caller supplied that hardware state.
     uint32_t vertex_lds_dwords = 0;
-    uint32_t vertices_per_instance = 0;
+    uint32_t vertices_per_instance = 0;   // compute stages of a merged draw: a constant
+    bool pushed_invocation_stride = false;   // vertex: gpu::ShaderResourceTable::invocation_stride()
     uint32_t lds_var = 0, t_ptr_lds_u32 = 0;
     void declare_lds();
     uint32_t lds_load(uint32_t idx);
@@ -188,6 +189,7 @@
 
     // --- Vertex-shader shell: draw inputs + gl_Position (member 0 of a gl_PerVertex Block). ---
     uint32_t v_vid = 0, v_iid = 0, v_pos = 0, t_ptr_out_v4f = 0;
+    void declare_push_constants(uint32_t dwords);   // after the integer types
     void begin_vertex(const ShaderResourceTable* rt = nullptr);
     // Only a vertex shell declares the draw indices, or a workgroup shell that supplies them.
     bool has_draw_indices() const { return v_vid || (ngg_workgroup_shell && ngg_vertex_index_value); }

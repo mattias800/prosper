@@ -311,6 +311,8 @@ inline void collect_backend_raster_quads(const RenderVkCtx& ctx, const BackendDr
     }
     VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layout_info.setLayoutCount = 2; layout_info.pSetLayouts = owner->layouts.data();
+    layout_info.pushConstantRangeCount = 1;
+    layout_info.pPushConstantRanges = &kInvocationStridePush;
     if (vkCreatePipelineLayout(ctx.dev, &layout_info, nullptr, &owner->layout) != VK_SUCCESS)
         return refuse("quad-collector-pipeline-layout-failed");
     VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, static_cast<uint32_t>(owner->buffers.size())};
@@ -440,6 +442,7 @@ inline void collect_backend_raster_quads(const RenderVkCtx& ctx, const BackendDr
     vkCmdBeginRenderPass(command, &render_begin, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, owner->pipeline);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, owner->layout, 0, 2, sets.data(), 0, nullptr);
+    push_invocation_stride(command, owner->layout, draw.pushed_invocation_stride());
     if (!indices.empty()) {
         vkCmdBindIndexBuffer(command, owner->buffers[index_buffer].buffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(command, static_cast<uint32_t>(indices.size()), 1, 0, draw.vertex_offset, 0);

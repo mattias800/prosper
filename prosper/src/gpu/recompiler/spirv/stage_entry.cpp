@@ -116,6 +116,7 @@ void SpirvCompute::begin_vertex(const ShaderResourceTable* rt) {
     put(types, Op_TypePointer, {t_ptr_out_pv, SC_Output, t_pv});
     put(types, Op_Variable, {t_ptr_out_pv, v_pos, SC_Output});
     put(types, Op_TypePointer, {t_ptr_out_v4f, SC_Output, t_v4f});
+    if (pushed_invocation_stride) declare_push_constants(1);
     if (with_cbufs) declare_cbufs(rt);   // vertex fetch (buffer_load_format_*) reads these
     put(code, Op_Function, {t_void, f_main, FC_None, t_fn});
     put(code, Op_Label, {lbl});

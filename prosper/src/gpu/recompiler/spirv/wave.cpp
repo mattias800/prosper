@@ -622,9 +622,8 @@ void SpirvCompute::guard_invocation_extent(uint32_t threads_x, uint32_t threads_
 
 uint32_t SpirvCompute::vertex_invocation_id() {
         const uint32_t vertex = load_vertex_index();
-        if (!vertices_per_instance) return vertex;
-        return ibin(Op_IAdd,
-                    ibin(Op_IMul, load_instance_index(), uconst(vertices_per_instance)), vertex);
+        if (!pushed_invocation_stride) return vertex;
+        return ibin(Op_IAdd, ibin(Op_IMul, load_instance_index(), load_push_constant(0)), vertex);
     }
 
 uint32_t SpirvCompute::guest_lane_id() {

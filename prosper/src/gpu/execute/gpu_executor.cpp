@@ -1155,8 +1155,8 @@ ShaderCompileKey make_shader_compile_key(
     key.stage = stage;
     key.vertex_lds_dwords = stage == ShaderProgramStage::Vertex
         ? std::min(vertex_lds_dwords, 16384u) : 0u;
-    key.vertices_per_instance =
-        stage == ShaderProgramStage::Vertex && resources ? resources->invocation_stride() : 0u;
+    key.numbers_invocations =
+        stage == ShaderProgramStage::Vertex && resources && resources->vertices_per_instance;
     key.has_resource_table = resources != nullptr;
     // #2395: also once, not per key. make_shader_compile_key is 4.52% of total CPU in Blue
     // Prince gameplay and runs per draw per stage.

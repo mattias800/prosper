@@ -26,10 +26,10 @@ TEST(ShaderVariants, NamesEveryKindOfDifference) {
     const auto base = vertex_key();
     EXPECT_TRUE(shader_key_differences(base, vertex_key()).empty()) << "equal words, other storage";
     auto other = base;
-    other.vertices_per_instance = 3;
+    other.numbers_invocations = true;
     other.resources[1].stride = 12;
     EXPECT_EQ(shader_key_differences(base, other),
-              (std::vector<std::string>{"vertices_per_instance", "resource.stride"}));
+              (std::vector<std::string>{"numbers_invocations", "resource.stride"}));
     other = base;
     other.resources.pop_back();
     EXPECT_EQ(shader_key_differences(base, other), std::vector<std::string>{"resource-count"});
@@ -61,8 +61,8 @@ TEST(ShaderVariants, AnnouncesAProgramOnceItReachesSixteen) {
               "changed=resource.stride:19");
 }
 
-// Hi-Fi Rush: one program, one instance, hundreds of vertex counts.
-TEST(ShaderVariants, TheVertexCountOfASingleInstanceIsNoVariant) {
+// Hi-Fi Rush: one program, hundreds of vertex and instance counts. The draw pushes them.
+TEST(ShaderVariants, TheVertexCountIsNoVariant) {
     // v_mov_b32 v1, 0; exp pos0 v0, v0, v1, v1 done; s_endpgm
     static const uint32_t code[] = {0x7e020280u, 0xf80008cfu, 0x01010000u, 0xbf810000u};
     const auto identity = [](uint32_t vertices, uint32_t instances) {
@@ -76,6 +76,7 @@ TEST(ShaderVariants, TheVertexCountOfASingleInstanceIsNoVariant) {
         return id;
     };
     EXPECT_EQ(identity(3, 1), identity(3000, 1));
-    EXPECT_NE(identity(3, 2), identity(3000, 2)) << "the count numbers the second instance's lanes";
-    EXPECT_NE(identity(3, 0), identity(3000, 0)) << "an unknown instance count";
+    EXPECT_EQ(identity(3, 2), identity(3000, 2));
+    EXPECT_EQ(identity(3, 1), identity(3000, 0)) << "an unknown instance count";
+    EXPECT_NE(identity(3, 1), identity(0, 1)) << "without a count nothing is pushed";
 }

@@ -9323,6 +9323,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         VkBool32 depth_bounds_test = VK_FALSE;
         float depth_bounds_min = 0.0f, depth_bounds_max = 1.0f;
         uint32_t n_sets = 1, vcount = 3, icount = 0, instance_count = 1, first_instance = 0;
+        uint32_t invocation_stride = 0;
         bool mesh_draw = false;
         std::array<uint32_t, 3> mesh_groups{1, 1, 1};
         int32_t vertex_offset = 0;
@@ -10668,6 +10669,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         const prosper::gpu::ResolvedPipelineState* ps = bd.ps;
         v.vcount = bd.vcount;
         v.instance_count = bd.instance_count;
+        v.invocation_stride = bd.pushed_invocation_stride();
         v.first_instance = bd.first_instance;
         v.vertex_offset = bd.vertex_offset;
         v.scissor = {{0, 0}, {W, H}};
@@ -12692,6 +12694,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         layout_info.setLayoutCount = v.n_sets;
                         layout_info.pSetLayouts = draw_dsls.data();
                     }
+                    layout_info.pushConstantRangeCount = 1;
+                    layout_info.pPushConstantRanges = &kInvocationStridePush;
                     vkCreatePipelineLayout(dev, &layout_info, nullptr, &shared_layout.handle);
                     if (can_persist_pipeline_layout) {
                         ++resource_reuse_stats.persistent_pipeline_layout_misses;
@@ -13977,6 +13981,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             ps->depth_compare_op == VK_COMPARE_OP_ALWAYS && ps->depth_write_enable &&
             !v.depth_write)
             backend_depth_clear_probe_armed_count().fetch_add(1);
+        push_invocation_stride(cmd, v.layout, v.invocation_stride);
         if (v.use_desc) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, v.n_sets, v.dsets.data(), 0, nullptr);
         const bool geom_here = geom_active && di == geom_item;
         if (geom_here) {
@@ -15128,6 +15133,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 for (size_t di = 0; di < dv.size(); di++) { auto& v = dv[di]; if (!v.ok) continue; if ((int)di == kk) continue;
                     vkCmdBindPipeline(c2, VK_PIPELINE_BIND_POINT_GRAPHICS, v.pipe);
                     record_draw_dynamic_state(c2, v, draws[di].ps);   // #3248: same state as the pass being isolated
+                    push_invocation_stride(c2, v.layout, v.invocation_stride);
                     if (v.use_desc) vkCmdBindDescriptorSets(c2, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, v.n_sets, v.dsets.data(), 0, nullptr);
                     if (v.mesh_draw) ctx.cmd_draw_mesh_tasks(
                         c2, v.mesh_groups[0], v.mesh_groups[1], v.mesh_groups[2]);
