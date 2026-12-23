@@ -68,6 +68,11 @@ std::vector<ReadfirstSite> explain_readfirst_sites(std::vector<ReadfirstSite> si
                                                    const std::vector<Rdna2Inst>& ins,
                                                    uint32_t wave_size, bool entry_full);
 
+// The pcs of the V_READFIRSTLANE_B32 for which each lane's own value is right: the active lanes agree,
+// or the read opens an index waterfall. `entry_full` as above.
+std::unordered_set<uint32_t> exact_own_lane_readfirst(const std::vector<Rdna2Inst>& ins,
+                                                      uint32_t wave_size, bool entry_full);
+
 // Collects the sites of the modules the outermost compiler requests on this thread return.
 class ReadfirstCapture {
 public:

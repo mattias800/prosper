@@ -29,8 +29,8 @@ constexpr uint32_t kSlots = 4;
 Program with_frame(const Program& body, Target target);
 bool fits(const Program& body, Target target);   // a pixel program has no output buffer
 // Whether a random program is worth running on `target`: it fits, and has no instruction whose lowering is
-// a known approximation. Those have an entry of their own in known_failures.txt (wqm-is-a-copy,
-// pixel-readfirstlane); drawn at random they would hide every other error.
+// a known approximation. That one has an entry of its own in known_failures.txt (wqm-is-a-copy);
+// drawn at random it would hide every other error.
 bool worth_running(const Program& body, Target target);
 WaveInput model_input(Target target);
 

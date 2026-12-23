@@ -62,8 +62,8 @@ bool fits(const Program& body, Target target) {
 }
 
 bool worth_running(const Program& body, Target target) {
-    return fits(body, target) && std::none_of(body.begin(), body.end(), [&](const Inst& inst) {
-               return inst.op == Op::SWqm64 || (inst.op == Op::VReadFirst && is_pixel(target));
+    return fits(body, target) && std::none_of(body.begin(), body.end(), [](const Inst& inst) {
+               return inst.op == Op::SWqm64;
            });
 }
 

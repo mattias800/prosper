@@ -5121,6 +5121,10 @@ endif()
     SOURCES tests/tools/test_shader_fuzz_model.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_fragment_wave_readfirst
+    SOURCES tests/gpu/recompiler/test_fragment_wave_readfirst.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_whole_lane_vgprs
     SOURCES tests/gpu/recompiler/test_whole_lane_vgprs.cpp
     LIBRARIES prosper_shader_fuzz

@@ -49,9 +49,8 @@ variant of an entry.
 
 ## What the programs leave out on purpose
 
-- `s_wqm_b64`, and `v_readfirstlane_b32` in pixel shaders, are lowered to a known approximation. They have
-  an entry in the list, and `worth_running` keeps them out of the random ranges, where they would hide
-  every other error.
+- `s_wqm_b64` is lowered to a known approximation. It has an entry in the list, and `worth_running` keeps
+  it out of the random ranges, where it would hide every other error.
 - `s_cbranch_execz` over code without a loop is only an optimisation. The model runs a program with and
   without the skip, and one whose result depends on it has no answer.
 - An active lane that reads a word nothing wrote makes the program one without an answer, except for the

@@ -405,9 +405,3 @@ v_mov_b32_e32 v1, 1
 v_cmp_le_u32_e64 s[16:17], 23, v0
 s_wqm_b64 vcc, s[16:17]
 v_cndmask_b32_e32 v3, 0, v1, vcc
-
-== pixel-readfirstlane
-targets: pixel-native64=wrong
-# A pixel shader's v_readfirstlane returns each lane's own value (perf-alarm readfirstlane-own-lane).
-v_readfirstlane_b32 s23, v0
-v_mov_b32_e32 v3, s23

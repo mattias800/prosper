@@ -703,6 +703,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                                         system_inputs ? &system_inputs->parameter_launch : nullptr);
     b.placeholder_origin_program = rs.placeholder_origin_program;
     b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
+    b.own_lane_readfirst = exact_own_lane_readfirst(ins, b.wave_size, /*entry_full=*/false);
     SavedMaskCopyFragmentDispatchScope copy_dispatch_scope(b, rs, ins, code, dwords,
                                                            pcrel_dispatch_target);
     if (!emit_body(b, rs, ins, safe_branches, rt, /*allow_exec_update*/true, /*allow_smem*/rt != nullptr, exp_fn, code, dwords)) {
