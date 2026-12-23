@@ -118,7 +118,6 @@ getenv|prosper/src/gpu/execute/shader_cache_internal.hpp 3
 getenv|prosper/src/gpu/execute/shader_decode_cache.cpp 1
 getenv|prosper/src/gpu/pm4/command_processor.cpp 59
 getenv|prosper/src/gpu/present/videoout_present.cpp 1
-getenv|prosper/src/gpu/recompiler/compiler_choice_environment.cpp 4  # ADR 0006: the four switch-type choices (PROSPER_FORCE_LAYER, _VCC_SCALAR_DATA_MERGE, _MIMG_SOFT, _NO_UNNORMALIZED_COORD_NORMALIZE) moved here from rdna2_cfg_support, rdna2_emit_alu (2) and rdna2_to_spirv_internal; net zero. The adapter leaves the recompiler when the last stage supplies its own choices.
 getenv|prosper/src/gpu/recompiler/diagnostics_enabled.cpp 1  # note: the PROSPER_DBG reads of rdna2_emit_cfg.cpp became one accessor; the count drops.
 getenv|prosper/src/gpu/recompiler/gta5/rdna2_gta5_compute_contracts.cpp 6
 getenv|prosper/src/gpu/recompiler/ir/lower/buffer_access_routes.cpp 2  # note: existing bad-format/unaligned diagnostic reads moved from rdna2_emit_alu.cpp; net zero.
@@ -130,16 +129,17 @@ getenv|prosper/src/gpu/recompiler/ir/lower/image_storage_routes.cpp 1  # note: e
 getenv|prosper/src/gpu/recompiler/ir/lower/smem_memory_route.cpp 9  # note: nine unchanged diagnostic reads moved out of rdna2_emit_alu.cpp; no new reads or caching policy.
 getenv|prosper/src/gpu/recompiler/ir/lower/smem_resolved_routes.cpp 1  # note: unchanged graphics-disabled diagnostic read moved out of rdna2_emit_alu.cpp; net zero with the lowered source row.
 getenv|prosper/src/gpu/recompiler/rdna2_alu_support.hpp 1
-getenv|prosper/src/gpu/recompiler/rdna2_cfg_divergent_detector.cpp 1  # note: one existing PROSPER_DBG read moved from rdna2_cfg_support.hpp; net zero.
-getenv|prosper/src/gpu/recompiler/rdna2_cfg_forward_detector_passes.cpp 1  # note: existing forward-if diagnostic read moved from rdna2_cfg_support.hpp; net zero.
 # note: four existing trip-bound selector reads moved from rdna2_cfg_support.hpp; total unchanged (#5325).
 getenv|prosper/src/gpu/recompiler/rdna2_cfg_trip_settings.cpp 4
+getenv|prosper/src/gpu/recompiler/rdna2_cfg_forward_detector_passes.cpp 1  # note: existing forward-if diagnostic read moved from rdna2_cfg_support.hpp; net zero.
+getenv|prosper/src/gpu/recompiler/rdna2_cfg_divergent_detector.cpp 1  # note: one existing PROSPER_DBG read moved from rdna2_cfg_support.hpp; net zero.
 getenv|prosper/src/gpu/recompiler/rdna2_recompile_compute.cpp 1
 getenv|prosper/src/gpu/recompiler/rdna2_recompile_fragment.cpp 2
 getenv|prosper/src/gpu/recompiler/rdna2_recompile_vertex.cpp 7
 getenv|prosper/src/gpu/recompiler/rdna2_to_spirv.cpp 1
 getenv|prosper/src/gpu/recompiler/rdna2_to_spirv_internal.hpp 2
 getenv|prosper/src/gpu/recompiler/spirv/shader_io.cpp 1
+getenv|prosper/src/gpu/recompiler/compiler_choice_environment.cpp 4  # ADR 0006: the four switch-type choices (PROSPER_FORCE_LAYER, _VCC_SCALAR_DATA_MERGE, _MIMG_SOFT, _NO_UNNORMALIZED_COORD_NORMALIZE) moved here from rdna2_cfg_support, rdna2_emit_alu (2) and rdna2_to_spirv_internal; net zero. The adapter leaves the recompiler when the last stage supplies its own choices.
 getenv|prosper/src/gpu/state/render_state.cpp 4
 getenv|prosper/src/gpu/texture/tile.cpp 13
 getenv|prosper/src/gpu/timeline/gpu_timeline.cpp 56
@@ -157,9 +157,9 @@ getenv|prosper/src/hle/graphics/hle_graphics.cpp 15
 getenv|prosper/src/hle/input/hle_pad.cpp 10
 getenv|prosper/src/hle/input/ime.cpp 3
 getenv|prosper/src/hle/kernel/hle_kernel.cpp 36
-getenv|prosper/src/hle/kernel/hle_kernel_time.cpp 17
 # note: unchanged per-publication TLS diagnostic read moved from hle_kernel.cpp; net zero.
 getenv|prosper/src/hle/kernel/kernel_tls.cpp 1
+getenv|prosper/src/hle/kernel/hle_kernel_time.cpp 17
 getenv|prosper/src/hle/kernel/mutex_diagnostics.hpp 2  # moved verbatim from hle_kernel.cpp (the PROSPER_MUTEX_TRACE and _WAITLOG gates); no new reads
 getenv|prosper/src/hle/kernel/timedwait_census.hpp 1
 getenv|prosper/src/hle/memory/hle_kernel_mem.cpp 20
@@ -182,6 +182,7 @@ getenv|prosper/src/host/tls/guest_tls.cpp 6
 getenv|prosper/src/loader/linker.cpp 1
 getenv|prosper/src/self/module.cpp 5
 getenv|prosper/tests/fixtures/render_runner.h 77
+getenv|prosper/tests/fixtures/render_resource_contracts.cpp 1  # note: unchanged texture-share selector read moved from render_runner.h; net zero.
 blocking-sync|prosper/frontends/prosper-app/fps_overlay.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/prosper-app/library_media.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/prosper-app/library_media.cpp|vkWaitForFences 1
@@ -298,22 +299,22 @@ platform-ifdef|prosper/src/hle/input/ime.cpp 8
 platform-ifdef|prosper/src/hle/kernel/guest_thread_handle.cpp 1
 platform-ifdef|prosper/src/hle/kernel/guest_thread_handle.hpp 1
 platform-ifdef|prosper/src/hle/kernel/hle_kernel.cpp 52
-platform-ifdef|prosper/src/hle/kernel/hle_kernel_time.cpp 9
 # note: original pre-include Windows feature guard moved to the shared private interface; net zero.
 platform-ifdef|prosper/src/hle/kernel/kernel_tls_internal.hpp 1
+platform-ifdef|prosper/src/hle/kernel/hle_kernel_time.cpp 9
 platform-ifdef|prosper/src/hle/kernel/mutex_diagnostics.hpp 4  # moved verbatim from hle_kernel.cpp with the diagnostics; hle_kernel.cpp's row dropped by the same amount
 platform-ifdef|prosper/src/hle/kernel/sce_errno.hpp 1
 platform-ifdef|prosper/src/hle/libc/hle_libc.cpp 17
 platform-ifdef|prosper/src/hle/libc/libc_variadic_capture.cpp 4
 platform-ifdef|prosper/src/hle/libc/libc_variadic_capture.hpp 1
-# note: original pre-include Windows feature guard moved to the shared private interface; net zero.
-platform-ifdef|prosper/src/hle/memory/ampr_command_buffer_internal.hpp 1
 platform-ifdef|prosper/src/hle/memory/heap_mutex.hpp 1
 # note #3951: Linux lazy-fault granules, Windows committed/readable and Darwin mach_vm_region narrowing
 # supplement the same HLE origin proof; the query never commits or repairs guest mappings.
 # #4349: bounded Windows tracking bridge for committed-direct section fault safety; native VM
 # policy lives in a companion. Linux granule proof and unsupported-host refusal remain separate.
 platform-ifdef|prosper/src/hle/memory/hle_kernel_mem.cpp 19
+# note: original pre-include Windows feature guard moved to the shared private interface; net zero.
+platform-ifdef|prosper/src/hle/memory/ampr_command_buffer_internal.hpp 1
 platform-ifdef|prosper/src/hle/np/np.cpp 2
 platform-ifdef|prosper/src/hle/service/hle_service.cpp 2
 platform-ifdef|prosper/src/hle/service/service_trace.hpp 1
@@ -329,7 +330,7 @@ host-throw|prosper/src/gpu/capture/fold_capture.cpp 4
 host-throw|prosper/src/gpu/capture/fragment_compile_case.cpp 2
 host-throw|prosper/src/gpu/capture/serialize/fold_capture_codec.cpp 2
 host-throw|prosper/src/gpu/capture/serialize/fragment_compile_case_codec.cpp 2
-host-throw|prosper/src/gpu/diagnostics/refused_graphics_inputs.cpp 1  # bounded parser; writer/replay catch all validation throws, offline decoding errors stay in shader_inspect (#4877)
+host-throw|prosper/src/gpu/diagnostics/refused_graphics_inputs.cpp 1 # bounded parser; writer/replay catch all validation throws, offline decoding errors stay in shader_inspect (#4877)
 host-throw|prosper/src/gpu/diagnostics/refused_shader_inputs.cpp 1  # one require() helper; the live writer catches every throw inside write_refused_compute_inputs, and offline decode/replay errors are caught by shader_inspect (#4808)
 host-throw|prosper/src/gpu/execute/gpu_executor.cpp 1
 # #4877: the existing caught fragment capture throw moved with the compile boundary.
