@@ -323,6 +323,24 @@ TEST_F(NggIndexedRealize, AnIndexedMergedDrawIsRealizedThroughTheSubgroupPath) {
     EXPECT_EQ(ngg_live_draw_cache_stats().indexed_draws, 1u);
 }
 
+// #3135: a front half that leaves with `s_swappc_b64 null, s[6:7]` (Unreal 5's volume-slice
+// programs) is linked like one that leaves with s_setpc_b64: the same draw, the same plan.
+TEST_F(NggIndexedRealize, AFrontHalfEndingInSwappcNullIsLinked) {
+    alignas(4) static const uint16_t kIndices[6] = {7, 3, 12, 12, 3, 9};
+    alignas(256) static const uint32_t kSwappc[] = {0xbe940380u, 0xbefd2106u, 0xbf9f0000u,
+                                                    0xbf9f0000u};
+    static ShaderBlob blob;
+    ASSERT_TRUE(register_blob(blob, kSwappc, sizeof(kSwappc), P::SPI_SHADER_PGM_LO_ES,
+                              P::SPI_SHADER_PGM_HI_ES, 4));
+    GpuState st = merged_state();
+    set_pgm(st, P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, kSwappc);
+    DrawItem swappc, setpc;
+    ASSERT_TRUE(realize(st, kIndices, 6, 2, swappc));
+    ASSERT_TRUE(realize(merged_state(), kIndices, 6, 2, setpc));
+    ASSERT_TRUE(swappc.ngg_subgroup);
+    EXPECT_EQ(swappc.ngg_subgroup, setpc.ngg_subgroup) << "the linked words are the same program";
+}
+
 // #3135: a main that reads s0:s1 is admitted when the GS user-data address is in the draw state.
 // The linked fold follows s0:s1 into the table, so the constant buffer it resolves is the one the
 // RELOADED V# names (not the one in SPI_SHADER_USER_DATA_GS_0..3), and the shell receives the

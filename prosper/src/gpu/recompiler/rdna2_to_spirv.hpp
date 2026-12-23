@@ -367,12 +367,13 @@ struct PcrelDispatchInfo {
 // A compiler-generated vertex-fetch prolog can be installed as the hardware entry point while the
 // main vertex/NGG program remains a separate allocation. The prolog loads attributes into VGPRs and
 // tail-transfers through s_setpc_b64. This descriptor is returned only for the bounded terminal
-// `s_setpc_b64 s[6:7]` ABI shape with no export or program end in the prefix; arbitrary indirect
+// `s_setpc_b64 s[6:7]` ABI shape (or its equal, `s_swappc_b64 null, s[6:7]`, whose return address is
+// discarded) with no export or program end in the prefix; arbitrary indirect
 // control flow remains unsupported.
 struct VertexPrologInfo {
     bool valid = false;
-    uint32_t setpc_pc = 0;
-    size_t prefix_dwords = 0; // executable prolog words before s_setpc_b64
+    uint32_t setpc_pc = 0;   // the transfer, whichever spelling
+    size_t prefix_dwords = 0;   // executable prolog words before the transfer
     // Why the program is not such a prolog, null when it is (or when there was no code). A fixed
     // name, so a lost draw can report it ("ngg-front-*"), and the instruction it stopped at.
     const char* refusal = nullptr;

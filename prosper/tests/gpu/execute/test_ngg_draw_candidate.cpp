@@ -89,6 +89,11 @@ TEST(VertexPrologRefusal, NamesWhereAFrontHalfStopsBeingAPrologue) {
     };
     constexpr uint32_t kMov = 0x7e000280u;   // v_mov_b32 v0, 0
     EXPECT_EQ(refusal({kMov, 0xbe802006u}), "valid@1");
+    EXPECT_EQ(refusal({kMov, 0xbefd2106u}), "valid@1") << "s_swappc_b64 null, s[6:7]";
+    EXPECT_EQ(refusal({kMov, 0xbe882106u}), "ngg-front-transfer-returns@1")
+        << "s_swappc_b64 s[8:9], s[6:7] keeps its return address";
+    EXPECT_EQ(refusal({kMov, 0xbefd2108u}), "ngg-front-transfer-register@1")
+        << "s_swappc_b64 null, s[8:9]";
     EXPECT_EQ(refusal({kMov, 0xbf810000u}), "ngg-front-ends@1");
     EXPECT_EQ(refusal({kMov, kMov, 0xf8000941u, 0u}), "ngg-front-exports@2");
     EXPECT_EQ(refusal({kMov, 0xbe802008u}), "ngg-front-transfer-register@1");

@@ -210,7 +210,16 @@ VertexPrologInfo rdna2_vertex_prolog_info(const uint32_t* code, size_t dwords) {
                                                                 : "ngg-front-undecoded",
                           instruction.pc);
         }
-        if (instruction.fmt == Rdna2Format::SOP1 && instruction.opcode == 0x20) {
+        // Two spellings of one transfer: s_setpc_b64 s[6:7], and s_swappc_b64 null, s[6:7], which
+        // jumps the same way and writes its return address to NULL, so nothing can come back.
+        // Unreal 5's volume-slice front halves end in the second (Beast of Reincarnation, Blood of
+        // Dawnwalker). A swappc that keeps the return address is a call, not a link.
+        const bool swappc =
+            instruction.fmt == Rdna2Format::SOP1 && instruction.opcode == kSop1OpcodeSwappcB64;
+        if (swappc && instruction.dst.value != 125)
+            return refuse("ngg-front-transfer-returns", instruction.pc);
+        if (swappc ||
+            (instruction.fmt == Rdna2Format::SOP1 && instruction.opcode == kSop1OpcodeSetpcB64)) {
             // GFX9+ merged-stage fetch prologs receive the continuation PC in reserved s[6:7].
             // Keep this exact pair: an arbitrary indirect jump must not become host fallthrough.
             if (instruction.n_src != 1 || instruction.src[0].kind != OperandKind::SGPR ||
