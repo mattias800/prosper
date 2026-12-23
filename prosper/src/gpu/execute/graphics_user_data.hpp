@@ -10,6 +10,7 @@
 #include <span>
 
 namespace prosper::gpu {
+struct AgcShaderHeader;
 struct DecodedShader;
 struct GpuState;
 struct ShaderResourceTable;
@@ -24,6 +25,7 @@ struct GraphicsStageProgram {
     const std::shared_ptr<const DecodedShader>& code;
     const std::shared_ptr<const DecodedShader>& main;
     size_t prolog_dwords = 0;   // the part of `code` that runs before `main`
+    const AgcShaderHeader* header = nullptr;   // of a vertex stage: its declared user-data range
 };
 
 // The wave size of a pixel shader is the draw's; the vertex shell has one.
