@@ -1113,8 +1113,8 @@ HLE(k_cond_destroy) { return guest_cond_destroy_slot(a0, SyncObjectKind::Cond); 
 // #2168 makes this body fallible, so the Sony spelling needs the encoding split -- previously it
 // was registered straight onto k_cond_destroy with the comment "always 0", which was true until now.
 SCE_PTHREAD_ALIAS(k_sce_cond_destroy, k_cond_destroy)
-// `guest_cond_advance` is the missed-wakeup guard: `interruptible_cond_clock_timedwait` converts a
-// non-realtime deadline by waiting in slices, and a signal that lands between two slices is
+// `guest_cond_advance` is the missed-wakeup guard: `interruptible_cond_clock_timedwait` waits for a
+// CPU-time deadline (Virtual, Prof) in slices, and a signal that lands between two slices is
 // recovered ONLY by observing the generation change. The C11 `_Cnd_signal`/`_Cnd_broadcast` did not
 // bump it (#2623), so a guest signalling through the C11 spelling and waiting through the Sony one
 // — possible on the SAME object since #2596 made both resolve the same slot — could lose the wakeup

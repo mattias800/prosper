@@ -240,8 +240,8 @@ TEST(CondClock, AMonotonicDeadlineWaitsAndReturnsFreeBsdEtimedout) {
     ASSERT_EQ(f.cond_init(U(&cond), U(&attr.handle), 0, 0, 0, 0), 0u);
     ASSERT_EQ(f.mutex_init(U(&mutex), 0, 0, 0, 0, 0), 0u);
     ASSERT_EQ(f.mutex_lock(U(&mutex), 0, 0, 0, 0, 0), 0u) << "mutex locks before monotonic wait";
-    GuestTimespec monotonic_deadline = deadline_after(kGuestMonotonic, 25);
     const auto started = std::chrono::steady_clock::now();
+    GuestTimespec monotonic_deadline = deadline_after(kGuestMonotonic, 25);
     const uint64_t timeout_result =
         f.cond_timedwait(U(&cond), U(&mutex), U(&monotonic_deadline), 0, 0, 0);
     const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -254,6 +254,35 @@ TEST(CondClock, AMonotonicDeadlineWaitsAndReturnsFreeBsdEtimedout) {
     f.cond_destroy(U(&cond), 0, 0, 0, 0, 0);
     f.mutex_destroy(U(&mutex), 0, 0, 0, 0, 0);
 }
+
+#ifndef __APPLE__
+TEST(CondClock, ARelativeWaitCountsTheTimeSpentBeforeItSleeps) {
+    // A guest exception handler can run between the unlock and the wait, for as long as it likes.
+    // The slow release hook stands in for it: time spent there must not be added to the interval.
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+    CondWaitMutexBookkeeping slow;
+    slow.release = [](pthread_mutex_t*) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        return false;
+    };
+    const timespec interval{0, 500'000'000};
+    ASSERT_EQ(pthread_mutex_lock(&mutex), 0);
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_EQ(interruptible_cond_timedwait_relative(
+                  &cond, &mutex, &interval, GuestWaitKind::ConditionSequence, 0, nullptr, &slow),
+              ETIMEDOUT);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - started)
+                                .count();
+    EXPECT_GE(elapsed_ms, 480);
+    EXPECT_LT(elapsed_ms, 800) << "the interval restarted after the hook: 400 + 500 ms";
+    pthread_mutex_unlock(&mutex);
+    interruptible_cond_forget(&cond);
+    pthread_cond_destroy(&cond);
+    pthread_mutex_destroy(&mutex);
+}
+#endif
 
 TEST(CondClock, ARealtimeDeadlineIsMeasuredOnTheGuestsOwnClock) {
     // The guest's realtime clock and the host's drift apart. Measured on the host's, a guest clock

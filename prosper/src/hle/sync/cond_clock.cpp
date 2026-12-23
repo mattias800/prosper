@@ -63,9 +63,10 @@ uint64_t guest_deadline_remaining_ns(int32_t clock_id, const timespec& deadline)
 }
 
 namespace {
-// Realtime and monotonic guest deadlines. Both guest clocks advance with the host's steady
-// clock, so the deadline is converted to an interval ONCE and that interval is spent on it: no
-// wall-clock step can shorten or stretch the wait, and there is nothing to poll.
+// Realtime and monotonic guest deadlines. Both guest clocks advance with the host's steady clock,
+// so the deadline is converted to an interval ONCE and that interval is spent on it: no wall-clock
+// step can shorten or stretch the wait, and there is nothing to poll. Under PROSPER_DET_CLOCK the
+// monotonic clock counts flips instead; the interval is then only as exact as the flip rate.
 int cond_wait_steady_interval(pthread_cond_t* cond, pthread_mutex_t* mutex, uint64_t remaining_ns,
                               CondWaitMutexState* mutex_state,
                               const CondWaitMutexBookkeeping* bookkeeping) {
