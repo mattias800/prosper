@@ -266,16 +266,11 @@ void publish_exit(const RangeEmitter& walk, const LoopPhi& phi, const LoopCheckV
             mark_loop_exit(rs, phi.reg, check.writes_sgpr(phi.reg), check.marks);
             rs.sreg[phi.reg] = check.sgpr(phi);
             break;
-        // SCC takes the phi (not a condition-region snapshot): reading a wave flag AFTER a loop is
-        // not a real codegen pattern (flags are transient, consumed by their branch), so the
-        // A-class exit-iteration refinement is intentionally omitted for it.
+        // SCC as the exit branch tested it. The phi is what the last pass of the body left.
         case kPhiScc:
-            rs.scc = phi.phi;
-            if (walk.b.wave_size == 32 || rs.track_scc_definition) {
-                // This path publishes the header phi, not the fresh check predicate.
-                rs.scc_merge_placeholder = true;
-                rs.scc_loop_blanket.clear();
-            }
+            rs.scc = check.scc;
+            rs.scc_merge_placeholder = check.marks.scc;
+            rs.scc_loop_blanket = check.marks.scc_blanket;
             break;
         // VCC as the exit sees it (#4680): the header phi if the region leaves VCC alone, a
         // compare's mask if it redefines the pair, 0 if it wrote a half as scalar data. The header
