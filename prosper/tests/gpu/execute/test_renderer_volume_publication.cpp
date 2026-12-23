@@ -10,6 +10,7 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/rtt/volume_publication_source.hpp"
+#include "shared/rtt/volume_superseded_ranges.hpp"
 #include "shared/live/live_compute.hpp"
 
 #include <gtest/gtest.h>
@@ -212,6 +213,7 @@ struct FakeSurface {
     VolumeGuestLayout volume_layout;
     int format = 0, guest_format = 0;
     bool gpu_valid = false;
+    prosper::frontend::VolumeSupersededRanges volume_superseded;
 };
 
 TEST(RendererVolumePublication, RendererClaimBecomesThePublicationSource) {

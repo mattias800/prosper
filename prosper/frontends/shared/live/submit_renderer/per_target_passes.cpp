@@ -1099,6 +1099,7 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                                           producer_volume_guard_bytes,
                                           producer_volume_footprint_proven);
             if (backend_target.volume_depth) surface.volume_layout = producer_volume.layout;
+            else note_2d_target_over_volumes(g_rtt, base, backend_target.guest_footprint_bytes[0]);
             if (!pass_pixels->empty()) surface.rgba = pass_pixels;
             else surface.rgba.reset();
             // GTA V builds its packed-HDR bloom pyramid as separate CB_COLOR targets,
@@ -1256,6 +1257,9 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 settle_volume_guest_footprint(pass_bases[slot], surface, surface.gpu_valid,
                                               slot_volume.guard_bytes, slot_volume.proven());
                 surface.volume_layout = slot_volume.layout;
+            } else {
+                note_2d_target_over_volumes(g_rtt, pass_bases[slot],
+                                            backend_target.guest_footprint_bytes[slot]);
             }
             pin_renderer_mip_target(pass_bases[slot], gw, gh, pass_formats[slot],
                                     surface.gpu_valid);

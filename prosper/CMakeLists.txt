@@ -2317,6 +2317,10 @@ if(TARGET prosper_core)
     SOURCES frontends/shared/tests/test_rtt_injection.cpp
     INCLUDES frontends)
 
+  prosper_add_gtest(test_volume_superseded_ranges
+    SOURCES frontends/shared/tests/test_volume_superseded_ranges.cpp
+    INCLUDES frontends)
+
   prosper_add_gtest(test_volume_target_index
     SOURCES frontends/shared/tests/test_volume_target_index.cpp
     INCLUDES frontends)
@@ -6417,6 +6421,10 @@ endif()
       # that samples it.
       prosper_add_gtest(test_dcc_clear_render_target
         SOURCES tests/shared/live/test_dcc_clear_render_target.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_live_renderer)
+      prosper_add_gtest(test_volume_memory_reuse
+        SOURCES tests/shared/live/test_volume_memory_reuse.cpp
         INCLUDES tests frontends
         LIBRARIES prosper_live_renderer)
       if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

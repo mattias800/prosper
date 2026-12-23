@@ -1,0 +1,91 @@
+// A renderer-owned volume whose memory the guest hands to another texture.
+//
+// Unreal places short-lived targets on one shared block of memory. A 64^3 lighting volume the
+// renderer produced claimed its 4 MiB of guest bytes for the rest of the run, so every draw that
+// sampled a depth buffer, colour target or compute result placed there later was dropped: 6,665 of
+// 34,700 draws in one Sonic Racing: CrossWorlds run. The claim now ends where a later write begins.
+#include "shared/live/live_renderer_internal.hpp"
+
+#include <cstdint>
+#include <gtest/gtest.h>
+
+namespace {
+using namespace prosper::frontend;
+
+constexpr uint64_t kVolume = 0x601de50000ull, kVolumeBytes = 4ull << 20;
+constexpr uint64_t kReused = kVolume + 0x100000, kReusedBytes = 0x80000;
+
+class VolumeMemoryReuse : public ::testing::Test {
+protected:
+    void SetUp() override {
+        prosper::test::persistent_ds_cache().clear();
+        g_ever_volume_target = true;
+        claim();
+    }
+    void TearDown() override {
+        prosper::test::persistent_ds_cache().clear();
+        g_volume_targets.clear();
+        g_ever_volume_target = false;
+    }
+    // The renderer writes a version of the volume.
+    void claim() {
+        RttSurf& volume = cache_[kVolume];
+        volume.w = volume.h = volume.volume_depth = 64;
+        volume.gpu_valid = true;
+        settle_volume_guest_footprint(kVolume, volume, true, kVolumeBytes, true);
+    }
+    bool blocks(uint64_t address, uint64_t bytes) {
+        return unpublished_volume_blocks_read(kVolume, cache_.at(kVolume), address, bytes);
+    }
+    RttCache cache_;
+};
+}   // namespace
+
+TEST_F(VolumeMemoryReuse, AVolumeKeepsReadersOffItsBytes) {
+    EXPECT_TRUE(blocks(kReused, kReusedBytes));
+    EXPECT_TRUE(blocks(kVolume, kVolumeBytes));
+}
+
+TEST_F(VolumeMemoryReuse, AGuestWriteTakesItsRangeAndNoMore) {
+    invalidate_cpu_rtt_guest_write(cache_, kReused, kReusedBytes);
+    ASSERT_TRUE(cache_.contains(kVolume));
+    EXPECT_FALSE(blocks(kReused, kReusedBytes));
+    EXPECT_TRUE(blocks(kReused - 1, kReusedBytes));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes + 1));
+    EXPECT_TRUE(blocks(kVolume, kVolumeBytes)) << "the volume itself is still incomplete in memory";
+}
+
+TEST_F(VolumeMemoryReuse, ANewVolumeVersionTakesTheBytesBack) {
+    invalidate_cpu_rtt_guest_write(cache_, kReused, kReusedBytes);
+    note_2d_target_over_volumes(cache_, kReused, 0);
+    claim();
+    EXPECT_TRUE(blocks(kReused, kReusedBytes));
+}
+
+TEST_F(VolumeMemoryReuse, AColourTargetTakesItsFootprint) {
+    note_2d_target_over_volumes(cache_, kReused, kReusedBytes);
+    EXPECT_FALSE(blocks(kReused, kReusedBytes));
+    EXPECT_FALSE(blocks(kReused + 0x1000, 0x1000)) << "a level or slice inside the target";
+    EXPECT_TRUE(blocks(kReused + kReusedBytes, 0x1000));
+}
+
+TEST_F(VolumeMemoryReuse, AColourTargetOfUnknownSizeAnswersForItsOwnAddress) {
+    note_2d_target_over_volumes(cache_, kReused, 0);
+    EXPECT_FALSE(blocks(kReused, kReusedBytes));
+    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000));
+}
+
+TEST_F(VolumeMemoryReuse, OnlyANewerDepthTargetAnswers) {
+    prosper::test::PersistentDsKey key;
+    key.dr = key.dw = kReused, key.w = 1920, key.h = 1080;
+    auto& depth = prosper::test::persistent_ds_cache()[key];
+    depth.depth_valid = true;
+    depth.last_depth_write = ++prosper::test::persistent_ds_write_generation();
+    EXPECT_FALSE(blocks(kReused, kReusedBytes));
+    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000));
+    claim();
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "the volume was written after this depth";
+    depth.last_depth_write = ++prosper::test::persistent_ds_write_generation();
+    depth.depth_valid = false;
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "the renderer no longer holds the depth";
+}
