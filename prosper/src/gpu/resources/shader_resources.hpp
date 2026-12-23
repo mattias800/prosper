@@ -632,7 +632,10 @@ inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sa
     }
     int32_t bias14              = static_cast<int32_t>(sampler[2] & 0x3FFFu);
     if (bias14 & 0x2000) bias14 -= 0x4000;
-    resource.lod_bias           = static_cast<float>(bias14) / 256.0f;
+    // S# LOD_BIAS reaches +/-32, more than Vulkan devices allow (15 or 16). An image has at most 15
+    // levels, so 15 already moves any level to an end of the chain. Clamped here, the sampler and
+    // the gather that subtracts the bias (gather_lod_terms) agree on its value.
+    resource.lod_bias = std::clamp(static_cast<float>(bias14) / 256.0f, -15.0f, 15.0f);
     resource.border_color_type  = (sampler[3] >> 30) & 0x3u;
 }
 
@@ -650,7 +653,8 @@ inline GatherLodTerms gather_lod_terms(const ShaderResource& resource) {
     if (resource.max_lod + 1.0f < static_cast<float>(resource.declared_mip_levels))
         terms.max_lod = resource.max_lod;
     const auto between = [](float lod) { return std::isfinite(lod) && lod != std::floor(lod); };
-    terms.blends_levels = resource.mip_filter && (between(terms.min_lod) || between(terms.max_lod));
+    terms.blends_levels = resource.declared_mip_levels > 1 && resource.mip_filter &&
+                          (between(terms.min_lod) || between(terms.max_lod));
     return terms;
 }
 

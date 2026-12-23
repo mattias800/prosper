@@ -10935,7 +10935,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                       : VK_SAMPLER_MIPMAP_MODE_NEAREST;
                 smci.minLod = r->min_lod;
                 smci.maxLod = std::max(r->min_lod, r->max_lod);
-                // S# LOD_BIAS reaches +/-32, more than the 16 a device commonly allows.
                 smci.mipLodBias =
                     std::clamp(r->lod_bias, -ctx.max_sampler_lod_bias, ctx.max_sampler_lod_bias);
                 smci.addressModeU = wrap(r->addr_uvw[0]);
