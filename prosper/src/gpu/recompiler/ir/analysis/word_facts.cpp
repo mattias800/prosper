@@ -26,11 +26,14 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                      const cfg::ExecValues& values, const EntryFact& entry,
                      const WordFactOptions& options)
     : cfg_(cfg), values_(values), options_(options),
-      lanes_(cfg, ins, values, options.wave_size, options.entry_exec_full,
-             !options.ablations.full_exec_owner_lost),
+      lanes_(cfg, ins, values,
+             {options.wave_size, options.entry_exec_full, !options.ablations.full_exec_owner_lost,
+              !options.ablations.inverted_exec_unknown}),
       addtid_slots_(options.addtid_is_spill_slot ? addtid_slots(cfg, ins) : std::vector<WordId>{}),
       program_(build_steps(ins, {options.wave_size, options.native_interpolation,
-                                 options.ablations.unruled_results, addtid_slots_})),
+                                 options.ablations.unruled_results, options.ablations.whole_vgprs,
+                                 options.ablations.as_good_as_exec,
+                                 options.ablations.image_address_not_listed, addtid_slots_})),
       entry_fact_([entry, options, lanes = lanes_.of(0)](WordId word) {
           // CONFIDENCE: HIGH -- a region is entered with an EXEC, and the lane sets are stated
           // relative to it. Wave32 ignores the upper half (ISA 70648 2.1).
@@ -48,6 +51,7 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
               if (fact.no_hard_in != kAllLanes) fact.no_hard_in = kNoLanes;
               return fact;
           }
+          if (is_vgpr_half(word)) word = half_vgpr(word);
           // Nothing has been spilled yet, and what LDS held before is not known.
           WordFact fact = word >= kUnknownWord ? WordFact{} : entry(word);
           if (fact.defined_in == kEntryLanes) fact.defined_in = lanes;

@@ -84,6 +84,47 @@ std::vector<uint32_t> program(bool skip_definition = false, bool widen_back_edge
     };
 }
 
+// v8 is written under a narrowed EXEC, and read under it again behind `loop`, which counts VCC_LO up.
+// The loop at the end is there because a program with one loop takes the counted form.
+std::vector<uint32_t> around_scalar_loop(const std::vector<uint32_t>& loop) {
+    std::vector<uint32_t> words = {
+        0xd7650007u, 0x000100c1u, 0xd7660007u, 0x00020ec1u,   // v7 = lane id
+        0x7e120281u,   // v9 = 1
+        0x7d8c0e81u,   // v_cmp_ge_u32 vcc, 1, v7
+        0xbed4246au,   // s_and_saveexec_b64 s[84:85], vcc
+        0x7e100280u,   // v8 = 0
+        0xbeea0380u,   // s_mov_b32 vcc_lo, 0
+    };
+    words.insert(words.end(), loop.begin(), loop.end());
+    words.insert(words.end(), {
+                                  0x7d8c1308u,   // v_cmp_ge_u32 vcc, v8, v9
+                                  0xbefe0454u,   // s_mov_b64 exec, s[84:85]
+                                  0xd5010000u,
+                                  0x01a9e480u,   // v_cndmask_b32 v0, 0, 1.0, vcc
+                                  0xbeda0380u,
+                                  0x805a815au,
+                                  0xbf0a835au,
+                                  0xbf85fffdu,   // s90 = 0; do ++s90 while (s90 < 3)
+                                  0x7e0202f2u,
+                                  0x7e040280u,
+                                  0x7e0602f2u,
+                                  0xf800080fu,
+                                  0x03020100u,
+                                  0xbf810000u,
+                              });
+    return words;
+}
+
+std::vector<uint32_t> scalar_loop(uint32_t in_loop) {
+    return around_scalar_loop({
+        in_loop,
+        0x806a816au,   // s_add_u32 vcc_lo, vcc_lo, 1
+        0xbf0a836au,   // s_cmp_lt_u32 vcc_lo, 3
+        0x4a101081u,   // v_add_nc_u32 v8, 1, v8
+        0xbf85fffbu,   // s_cbranch_scc1 -> in_loop
+    });
+}
+
 struct Result {
     std::vector<uint32_t> module;
     std::vector<std::pair<std::string, std::string>> rejects;
@@ -124,4 +165,31 @@ TEST(LoopExecSubset, ADefinitionOnOnlyOnePreheaderPathIsRefused) {
     EXPECT_TRUE(result.module.empty());
     EXPECT_TRUE(rejected_with(result, "fabricated-fresh-mask-source", "pc=28 "))
         << testing::PrintToString(result.rejects);
+}
+
+TEST(LoopExecSubset, AScalarLoopKeepsTheLanesAWordIsKnownIn) {
+    const auto result = compile(scalar_loop(kNop), 0x50390004u);
+    EXPECT_FALSE(result.module.empty()) << testing::PrintToString(result.rejects);
+}
+
+TEST(LoopExecSubset, ALoopThatEnablesEveryLaneDoesNot) {
+    const auto result = compile(scalar_loop(0xbefe04c1u /* s_mov_b64 exec, -1 */), 0x50390005u);
+    EXPECT_TRUE(result.module.empty());
+    EXPECT_TRUE(rejected_with(result, "fabricated-fresh-mask-source", "pc=14 "))
+        << testing::PrintToString(result.rejects);
+}
+
+// The back edge refuses an EXEC other than the preheader's. A join of two equal ones is not one.
+TEST(LoopExecSubset, AnIfInAScalarLoopKeepsExec) {
+    const auto result = compile(around_scalar_loop({
+                                    0xbf0a836au,   // s_cmp_lt_u32 vcc_lo, 3
+                                    0xbf840005u,   // s_cbranch_scc0 -> behind the loop
+                                    0x806a816au,   // s_add_u32 vcc_lo, vcc_lo, 1
+                                    0xbf06816au,   // s_cmp_eq_u32 vcc_lo, 1
+                                    0xbf850001u,   // s_cbranch_scc1 +1
+                                    0x4a101081u,   // v_add_nc_u32 v8, 1, v8
+                                    0xbf82fff9u,   // s_branch -> the first compare
+                                }),
+                                0x50390006u);
+    EXPECT_FALSE(result.module.empty()) << testing::PrintToString(result.rejects);
 }

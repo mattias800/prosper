@@ -30,6 +30,14 @@ struct WordFactAblations {
     bool unruled_results = false;
     bool loop_written_hard = false;   // a word a loop writes is Hard at the loop's header
     bool no_exec_empty_edges = false;   // treat an EXEC-empty edge like any other
+    // A VGPR is one word: a write of 16 bits keeps the status of the rest.
+    bool whole_vgprs = false;
+    // A lane-wise result is no better than the EXEC it was written under.
+    bool as_good_as_exec = false;
+    // The lanes s_not_b64 exec, exec enables have nothing to do with those it disables.
+    bool inverted_exec_unknown = false;
+    // What an image read loads under a narrowed EXEC, at an address that is Defined in every lane.
+    bool image_address_not_listed = false;
     bool one_sided = false;   // a fact cannot say "arbitrary outside the lanes it is defined in"
     bool operator==(const WordFactAblations&) const = default;
 };

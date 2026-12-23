@@ -15,6 +15,7 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -73,6 +74,9 @@ uint32_t merge_exec_arm(SpirvCompute& b, RegState& rs, uint32_t skipped_exec,
 
 LoopExecSubset::LoopExecSubset(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
                                const DivLoop& loop, const RegState& entry) {
+    exec_written_ = std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
+        return in.pc >= loop.header_pc && in.pc <= loop.backedge_pc && writes_exec(in);
+    });
     certified_ = b.is_compute && narrowing_loop_exec_admission(ins, loop, entry);
     // An independent EXEC bound supplies DATA ancestry without adding route permission.
     data_certified_ = !certified_ && native_loop_data_exec_bound(b, ins, loop, entry);
@@ -91,6 +95,12 @@ LoopExecSubset::LoopExecSubset(const SpirvCompute& b, const std::vector<Rdna2Ins
 }
 
 bool LoopExecSubset::holds(SpirvCompute& b, const RegState& rs) const {
+    // Without a phi the value has to be the preheader's: joins keep an EXEC neither side changed.
+    if (!exec_written_ && rs.exec != preheader_exec_) {
+        log_recompile_diagnostic(b.diagnostic, "loop-exec-write-unlisted", "terminal",
+                                 "a loop without a listed EXEC write changed EXEC");
+        return false;
+    }
     if (certified_ || !checked_) return true;
     // CONFIDENCE: HIGH -- the induction step: the body entered with header EXEC H, H within the
     // preheader EXEC P by the hypothesis, and computed its final EXEC from H. If that value is

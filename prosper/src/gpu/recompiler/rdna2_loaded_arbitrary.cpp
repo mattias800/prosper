@@ -164,7 +164,7 @@ bool mimg_result_may_be_arbitrary(const RegState& rs, const Rdna2Inst& in) {
 
 void note_memory_address(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
                          ScalarSourceMarks& source) {
-    b.lds_bound_reads = false;
+    b.lds_bounded = false;
     const bool relocated = relocated_global_read(b, in);
     if (relocated && source.placeholder && source.hard) admit_relocated_read(rs, in, source);
     if (in.fmt == Rdna2Format::FLAT || in.fmt == Rdna2Format::MUBUF ||
@@ -188,11 +188,11 @@ void note_memory_address(SpirvCompute& b, const RegState& rs, const Rdna2Inst& i
     // in-range word, or that zero, is a value hardware could have read, so the property this
     // admits does not rest on the exact out-of-range value. A hard address keeps a hard result
     // (vector_source_marks), so bounding it changes nothing it admits.
-    if (address.hard && !vector_word_defined_in_exec(rs, address, rs.exec) &&
-        arbitrary_read_form(in)) {
-        b.lds_bound_reads = true;
-        return;
-    }
+    // A store or atomic there is bounded too: hardware drops one outside the allocation, and an
+    // in-range one lands where hardware could have put it. What it returns stays hard. The flag
+    // stands until the next instruction's note; a bound on a known index changes nothing.
+    b.lds_bounded = address.hard && !vector_word_defined_in_exec(rs, address, rs.exec);
+    if (b.lds_bounded && arbitrary_read_form(in)) return;
     // A loop assumption read through an unbounded LDS address: an arbitrary back edge would make
     // this access out of range, so the assumption must hold strictly (the address DEFINED).
     b.loop_blanket_roots_strong.insert(address.blanket_roots.begin(), address.blanket_roots.end());
@@ -201,7 +201,7 @@ void note_memory_address(SpirvCompute& b, const RegState& rs, const Rdna2Inst& i
 }
 
 uint32_t lds_index_inside_if_noted(SpirvCompute& b, uint32_t index) {
-    if (!b.lds_bound_reads) return 0;
+    if (!b.lds_bounded) return 0;
     const uint32_t dwords = b.is_compute ? b.lds_dwords : b.vertex_lds_dwords;
     return b.ucmp(Op_ULessThan, index, b.uconst(dwords));
 }

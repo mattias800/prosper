@@ -31,6 +31,9 @@
     // active lane. Keep the memory access inside the active selection and join the architectural
     // old destination through OpPhi, matching the returning-atomic helper below.
     uint32_t lds_load(uint32_t idx, bool predicated, uint32_t pred, uint32_t fallback);
+    // Narrows a store's or atomic's predicate to the allocation when note_memory_address asked for
+    // it: hardware drops an LDS write outside it (ISA 70648).
+    void bound_lds_write(uint32_t idx, bool& predicated, uint32_t& pred);
     // Store to LDS[idx]; EXEC-predicated (conditional store) under a narrowed mask, like cbuf_store.
     void lds_store(uint32_t idx, uint32_t value, bool predicated, uint32_t pred,
                    bool atomicize = false);

@@ -19,6 +19,8 @@ bool domain_readable(const WordRead& read, const WordFact& low, const WordFact& 
 
 // The word a read names, or the slot's lane in what the whole VGPR is known to hold.
 WordFact read_word_fact(const StepProgram& program, const FactState& state, const WordRead& read) {
+    if (read.half != kNoWord && program.words.index(read.half) != kNoWord)
+        return state[program.words.index(read.half)];
     WordFact fact = state[program.words.index(read.word)];
     if (read.whole == kNoWord) return fact;
     const WordFact& whole = state[program.words.index(read.whole)];
@@ -43,6 +45,7 @@ LaneSet written_lanes(const LaneSets& lanes, WriteRule rule, LaneSet old, LaneSe
             // good on both sides are known.
             if (exec != kNoLanes && source != kNoLanes && lanes.within(source, exec)) return source;
             return lanes.meet(old, source);
+        case WriteRule::BothHalves:   // both_halves() raises it to what the halves are
         case WriteRule::LanePartial:
             if (exec != kNoLanes && lanes.within(exec, source)) return old;
             return lanes.meet(old, source);
@@ -62,6 +65,7 @@ LaneSet written_lanes(const LaneSets& lanes, WriteRule rule, LaneSet old, LaneSe
             return source == kAllLanes || (exec != kNoLanes && lanes.within(exec, source))
                        ? old
                        : kNoLanes;
+        case WriteRule::OfWhole:   // apply_step takes the VGPR's fact
         case WriteRule::Copy:   // write_word takes the read's own fact
         case WriteRule::Forget: return kNoLanes;
     }
@@ -91,15 +95,32 @@ uint32_t written_mask(const Step& step, WordId word) {
     return step.mask_id + (word >= kExecWord ? 2u : word >= kVccWord ? 1u : 0u);
 }
 
+// Under an EXEC that is some value the program never fixed, every EXEC it can be is one hardware
+// may have had (ADR 0038). A lane written with a Defined word is then Defined to whoever reads it
+// under that same EXEC; which lanes have the new word and which the old depends on the choice, so
+// nothing is Defined in any other set, and two arms never add up to one.
+// CONFIDENCE: HIGH -- a Hard EXEC never gets here.
+bool defined_under_any_exec(const WordWrite& write, const SourceFacts& source,
+                            const LaneSets& lanes, LaneSet exec, const WordFact& old) {
+    const bool keeps = write.rule == WriteRule::LanePartial || write.rule == WriteRule::BothHalves;
+    return source.exec_arbitrary && exec != kNoLanes &&
+           (keeps || write.rule == WriteRule::LaneComplete) &&
+           lanes.within(exec, source.own_defined_in) &&
+           (!keeps || lanes.within(exec, old.defined_in));
+}
+
 void write_word(const WordWrite& write, const Step& step, const SourceFacts& source,
                 const LaneSets& lanes, LaneSet exec, WordFact& fact) {
     const WordFact old = fact;
     fact.defined_in = written_lanes(lanes, write.rule, old.defined_in, source.defined_in, exec);
     fact.no_hard_in = written_lanes(lanes, write.rule, old.no_hard_in, source.no_hard_in, exec);
+    if (defined_under_any_exec(write, source, lanes, exec, old)) fact.defined_in = exec;
     // The bits a partial write keeps are data to it, and prosper has no dword for half a mask.
     if (write.rule == WriteRule::SlotLanePartial && !holds_dword(old.domain))
         fact.defined_in = fact.no_hard_in = kNoLanes;
-    if (write.all_or_nothing && fact.defined_in != kAllLanes)
+    if (fact.defined_in != kAllLanes &&
+        (write.lost == WordWrite::Lost::Narrowed ||
+         (write.lost == WordWrite::Lost::NarrowedFromAll && source.defined_in == kAllLanes)))
         fact.defined_in = fact.no_hard_in = kNoLanes;
     // `unite` picks one of several valid subsets, so the two thresholds can part; a Defined lane
     // is never Hard.
@@ -125,12 +146,29 @@ void write_word(const WordWrite& write, const Step& step, const SourceFacts& sou
     if (fact.mask != old.mask) fact.mask = kUnknownMask;
 }
 
+// A VGPR one half of which the step has written holds what its halves hold.
+void both_halves(const StepProgram& program, const LaneSets& lanes, const FactState& state,
+                 WordId vgpr, WordFact& fact) {
+    const WordFact& low = state[program.words.index(vgpr_half(vgpr, 0))];
+    const WordFact& high = state[program.words.index(vgpr_half(vgpr, 1))];
+    const auto raise = [&](LaneSet WordFact::* threshold) {
+        const LaneSet both = lanes.meet(low.*threshold, high.*threshold);
+        if (lanes.within(fact.*threshold, both)) fact.*threshold = both;
+    };
+    raise(&WordFact::no_hard_in);
+    raise(&WordFact::defined_in);
+    if (!lanes.within(fact.defined_in, fact.no_hard_in)) fact.no_hard_in = fact.defined_in;
+    fact.loaded = low.loaded || high.loaded;
+}
+
 }   // namespace
 
 bool keeps_old_value(WriteRule rule) {
     switch (rule) {
         case WriteRule::LaneComplete:
         case WriteRule::LanePartial:
+        case WriteRule::BothHalves:
+        case WriteRule::OfWhole:
         case WriteRule::MayWrite:
         case WriteRule::SlotLane:
         case WriteRule::SlotLanePartial: return true;
@@ -187,6 +225,14 @@ void apply_step(const StepProgram& program, const Step& step, const LaneSets& la
     for (size_t i = 0; i < reads.size(); ++i) {
         add_source(all, program, lanes, state, reads[i]);
         if (i == 0) first = all;
+        if (i == 0 && step.any_exec_will_do) {
+            all.exec_arbitrary = all.defined_in == kNoLanes && all.no_hard_in == kAllLanes;
+            continue;
+        }
+        if (!all.exec_arbitrary) continue;
+        SourceFacts own;
+        add_source(own, program, lanes, state, reads[i]);
+        all.own_defined_in = lanes.meet(all.own_defined_in, own.defined_in);
     }
     WordFact copied;
     if (!reads.empty() && reads[0].word != kUnknownWord)
@@ -198,8 +244,12 @@ void apply_step(const StepProgram& program, const Step& step, const LaneSets& la
             if (index == kNoWord) continue;
             if (write.rule == WriteRule::Copy)
                 state[index] = copied;
+            else if (write.rule == WriteRule::OfWhole)
+                state[index] = state[program.words.index(half_vgpr(write.word))];
             else
                 write_word(write, step, source, lanes, exec, state[index]);
+            if (write.rule == WriteRule::BothHalves)
+                both_halves(program, lanes, state, write.word, state[index]);
             continue;
         }
         for (size_t i = index; i < program.words.size() && program.words.word(i) <= write.last; ++i)

@@ -181,4 +181,38 @@ TEST(IrWordFactCensus, AnAtomicResultIsNamedAsAMissingRule) {
     EXPECT_GT(unexplained, 0u) << "the twin never reached the question";
 }
 
+// What the lanes of `v_cmp` know of v3, written at the start of a phase whose recompiler does not
+// know its EXEC, and read once every lane is on. `first` is the phase before it, `gap` the words
+// between the two.
+Validity behind_phase(Words first, uint32_t gap) {
+    constexpr uint32_t kAllOn = 0xC1;   // the inline constant -1
+    WordFactCensus census;
+    cfg::EmissionObserver& observer = census;
+    std::array<WordFact, kWordIds> words;
+    words.fill(uniform_fact(Validity::Hard));
+    words[0] = words[1] = uniform_fact(Validity::Defined);   // the mask s_and_saveexec takes
+    const auto phase = [&](Words code, uint32_t pc, bool launch) {
+        code.push_back(prosper::test::cfg_streams::kEndpgm);
+        auto ins = prosper::test::cfg_streams::walk(code);
+        for (Rdna2Inst& in : ins) in.pc += pc;
+        WordFactOptions options;
+        options.entry_exec_full = launch;
+        census.seed(words, options, pc, launch);
+        observer.program(cfg::build_guest_cfg(ins, cfg::SplitPolicy{}), ins, false);
+        return ins.back().pc;
+    };
+    const uint32_t end = phase(std::move(first), 0, true), next = end + 1 + gap;
+    phase({v_mov(3, 0x80), s_mov64(kExec, kAllOn), v_cmp(v(3), 3)}, next, false);
+    census.consult(WordSite::FreshMask, next + 2, vgpr_word(3), Validity::Defined, false);
+    return census.cases().at(0).new_verdict;
+}
+
+TEST(IrWordFactCensus, APhaseStartsWithTheExecTheLastOneLeft) {
+    EXPECT_EQ(behind_phase({v_mov(1, 0x80)}, 0), Validity::Defined);
+    EXPECT_EQ(behind_phase({s_and_saveexec(8, 0)}, 0), Validity::Hard);
+    EXPECT_EQ(behind_phase({s_and_saveexec(8, 0), s_mov64(kExec, 0xC1)}, 0), Validity::Defined);
+    // Code between the two that the census did not see may have changed EXEC.
+    EXPECT_EQ(behind_phase({v_mov(1, 0x80)}, 3), Validity::Hard);
+}
+
 }   // namespace

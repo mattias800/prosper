@@ -64,17 +64,21 @@ LaneSet join_threshold(const LaneSets& lanes, std::span<const IncomingEdge> edge
 WordFact join_word(const LaneSets& lanes, std::span<const IncomingEdge> edges,
                    const JoinTarget& target, size_t index) {
     WordFact joined = (*edges.front().facts)[index];
-    bool same = true;
+    bool same = true, no_arbitrary = joined.defined_in == joined.no_hard_in;
     for (const IncomingEdge& edge : edges.subspan(1)) {
         const WordFact& fact = (*edge.facts)[index];
         same = same && fact.defined_in == joined.defined_in && fact.no_hard_in == joined.no_hard_in;
+        no_arbitrary = no_arbitrary && fact.defined_in == fact.no_hard_in;
         joined.domain = join(joined.domain, fact.domain);
         joined.loaded = joined.loaded || fact.loaded;
     }
     // The common case by far: one fact on every edge, about every lane.
     if (same && joined.defined_in == kAllLanes) return joined;
     joined.defined_in = join_threshold(lanes, edges, target, index, &WordFact::defined_in);
-    joined.no_hard_in = join_threshold(lanes, edges, target, index, &WordFact::no_hard_in);
+    // One set for both thresholds on every edge is one question.
+    joined.no_hard_in = no_arbitrary
+                            ? joined.defined_in
+                            : join_threshold(lanes, edges, target, index, &WordFact::no_hard_in);
     if (!lanes.within(joined.defined_in, joined.no_hard_in)) joined.no_hard_in = joined.defined_in;
     return joined;
 }

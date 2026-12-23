@@ -1,6 +1,7 @@
 // lane_sets.cpp -- see lane_sets.hpp.
 #include "gpu/recompiler/ir/analysis/lane_sets.hpp"
 
+#include "gpu/recompiler/ir/analysis/state_words.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 
 #include <algorithm>
@@ -21,17 +22,16 @@ const char* validity_name(Validity validity) {
 }
 
 LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
-                   const cfg::ExecValues& values, uint32_t wave_size, bool entry_full,
-                   bool recognize_full) {
+                   const cfg::ExecValues& values, const Options& options) {
     const size_t count = values.values.size();
     set_of_.resize(count);
     parent_.assign(count, kNoLanes);
     partition_.resize(count);
     block_.resize(count);
-    find_full(cfg, ins, values, wave_size, entry_full);
+    find_full(cfg, ins, values, options.wave_size, options.entry_full);
     for (uint32_t id = 0; id < count; ++id) {
         const uint32_t name = values.representative(id);
-        set_of_[id] = recognize_full && full_[name] ? kAllLanes : name;
+        set_of_[id] = options.recognize_full && full_[name] ? kAllLanes : name;
     }
     for (uint32_t id = 0; id < count; ++id) {
         // The region's entry value has one instance: it is valid everywhere.
@@ -42,8 +42,29 @@ LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
         if (const auto complement = values.complement(id); complement.present())
             partition_[id] = {of(complement.whole), of(complement.part)};
     }
+    if (options.recognize_inverted) find_inverted(ins, values, options.wave_size);
     number_dominators(cfg);
     name_loop_left(cfg, values);
+}
+
+// CONFIDENCE: HIGH -- s_not_b64 exec, exec (s_not_b32 exec_lo in Wave32) enables the lanes that
+// were off, and with those that were on they are all.
+void LaneSets::find_inverted(std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
+                             uint32_t wave_size) {
+    const uint32_t opcode = wave_size == 32 ? 0x07 : 0x08;
+    const auto is_exec = [](const Operand& operand) {
+        return (operand.kind == OperandKind::SGPR || operand.kind == OperandKind::Special) &&
+               operand.value == kExecWord;
+    };
+    for (uint32_t i = 0; i < ins.size() && i < values.exec_after.size(); ++i) {
+        const Rdna2Inst& in = ins[i];
+        if (in.fmt != Rdna2Format::SOP1 || in.opcode != opcode || !is_exec(in.dst) ||
+            !is_exec(in.src[0]))
+            continue;
+        const uint32_t after = values.exec_after[i];
+        if (after < partition_.size() && values.values[after].same_as == kNone)
+            partition_[after] = {kAllLanes, of(values.exec_before[i])};
+    }
 }
 
 // CONFIDENCE: HIGH -- E lies within W on every pass (the relation is an induction over the loop's

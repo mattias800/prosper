@@ -44,6 +44,7 @@ void StepBuilder::add(std::span<const Rdna2Inst> rest) {
     step.lanes_first = per_lane && step.read_count &&
                        program_.reads[step.first_read].word == kExecWord &&
                        program_.reads[step.first_read].every_lane;
+    step.any_exec_will_do = step.lanes_first && !options_.as_good_as_exec;
 }
 
 StepProgram StepBuilder::finish() {
@@ -131,8 +132,25 @@ void StepBuilder::write_vgprs(int first, uint32_t count, WriteRule rule, bool lo
         const WordId word = vgpr_word(first + static_cast<int>(i));
         if (word == kUnknownWord) continue;
         write({.word = word, .rule = rule, .loaded = loaded});
+        write_halves(word, word, rule, loaded);
         write_lane_slots(word, word, rule, loaded);
     }
+}
+
+void StepBuilder::write_halves(WordId first, WordId last, WriteRule rule, bool loaded) {
+    if (rule == WriteRule::LanePartial)
+        rule = WriteRule::OfWhole;   // an accumulator reads all of it
+    for (WordId half : program_.words.slots())
+        if (is_vgpr_half(half) && half_vgpr(half) >= first && half_vgpr(half) <= last)
+            write({.word = half, .rule = rule, .loaded = loaded});
+}
+
+void StepBuilder::write_half(int vgpr, int half, bool loaded) {
+    const WordId word = vgpr_word(vgpr);
+    if (word == kUnknownWord) return unknown();
+    write({.word = vgpr_half(word, half), .rule = WriteRule::LaneComplete, .loaded = loaded});
+    write({.word = word, .rule = WriteRule::BothHalves, .loaded = loaded});   // after its half
+    write_lane_slots(word, word, WriteRule::LanePartial, loaded);
 }
 
 // What prosper keeps of a scalar result; AGENTS.md has the list in words. `scalar_write_is_b64_mask`

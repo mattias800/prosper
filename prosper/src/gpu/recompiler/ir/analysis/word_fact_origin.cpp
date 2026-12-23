@@ -74,6 +74,8 @@ private:
             if (facts_.lanes().validity(fact, exec) <= wanted_) continue;
             word = reads[i].word;
             whole_ = reads[i].every_lane;
+            if (reads[i].half != kNoWord && program.words.index(reads[i].half) != kNoWord)
+                word = reads[i].half;
             // A pair is as bad as its worse half.
             if (reads[i].pair_hi != kNoWord &&
                 facts_.lanes().validity(facts_.fact(state, word), exec) <= wanted_)
@@ -176,6 +178,8 @@ std::string word_name(WordId word) {
     if (word == kUnknownWord) return "unknown";
     if (is_lane_slot(word))
         return word_name(slot_vgpr(word)) + "[" + std::to_string((word - kLaneSlots) % 64) + "]";
+    if (is_vgpr_half(word))
+        return word_name(half_vgpr(word)) + ((word - kVgprHalves) % 2 ? ".hi" : ".lo");
     if (is_addtid_slot(word)) return "lds[" + std::to_string((word - kAddtidSlots) * 4) + "]";
     if (word >= kVgprWords) return "v" + std::to_string(word - kVgprWords);
     if (word == kSccWord) return "scc";

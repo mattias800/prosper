@@ -19,6 +19,8 @@
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
+#include <map>
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -277,6 +279,48 @@ TEST(LoadedArbitrary, AnLdsReadAtAnArbitraryAddressBoundsItsIndex) {
     constexpr uint32_t kOpULessThan = 176;
     EXPECT_EQ(count_opcode(arbitrary.module, kOpULessThan),
               count_opcode(defined.module, kOpULessThan) + 1);
+}
+
+// The compares that decide whether a block runs, alone or in a conjunction (`joined`).
+size_t guarding_compares(const Words& module, bool joined) {
+    constexpr uint32_t kOpLogicalAnd = 167, kOpULessThan = 176, kOpBranchConditional = 250;
+    std::set<uint32_t> compares, direct, conjoined;
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> ands;
+    for (size_t at = 5; at < module.size() && module[at] >> 16; at += module[at] >> 16) {
+        const uint32_t op = module[at] & 0xffffu;
+        if (op == kOpULessThan) compares.insert(module[at + 2]);
+        if (op == kOpLogicalAnd) ands[module[at + 2]] = {module[at + 3], module[at + 4]};
+        if (op != kOpBranchConditional) continue;
+        direct.insert(module[at + 1]);
+        if (const auto both = ands.find(module[at + 1]); both != ands.end())
+            conjoined.insert({both->second.first, both->second.second});
+    }
+    const auto& guards = joined ? conjoined : direct;
+    return std::ranges::count_if(compares, [&](uint32_t id) { return guards.contains(id); });
+}
+
+// The same for the forms that write: nothing bounds a Workgroup index, and a write outside the
+// allocation is undefined behaviour where hardware drops it.
+TEST(LoadedArbitrary, AnLdsWriteAtAnUnknownAddressBoundsItsIndex) {
+    constexpr uint32_t ds_write_b32 = 0xd8340000u, ds_add_u32 = 0xd8000000u;
+    constexpr uint32_t ds_write2_b32 = 0xd8380100u;
+    const std::pair<uint32_t, size_t> forms[] = {
+        {ds_write_b32, 1}, {ds_write2_b32, 2}, {ds_add_u32, 1}, {ds_add_rtn_u32, 1}};
+    const Words predicate = {mov6_3, compare6};
+    for (const bool narrowed : {false, true}) {
+        const Words exec = narrowed ? Words{cmpx_v0} : Words{};
+        for (const auto& [op, dwords] : forms) {
+            SCOPED_TRACE(testing::Message() << std::hex << op << " narrowed " << narrowed);
+            const auto guards = [&](const Words& address, uint32_t reg) {
+                const Result r = compile_compute(cat({address, exec, ds(op, 11, reg), predicate}));
+                accepted(r);
+                return guarding_compares(r.module, narrowed);
+            };
+            EXPECT_EQ(guards({}, 0), 0u) << "v0 is a launch input";
+            EXPECT_EQ(guards({}, 7), dwords) << "v7 is not loaded: arbitrary";
+            EXPECT_EQ(guards({mov7_s8}, 7), dwords) << "v7 is hard";
+        }
+    }
 }
 
 TEST(LoadedArbitrary, ABufferReadIsArbitraryOnlyThroughAGenuineDescriptor) {

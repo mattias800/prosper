@@ -52,7 +52,7 @@ asked of `WordFacts` for the region's own blocks (`region_facts`) from `region_e
 | --- | --- |
 | `EntryValidity::missing_scalars` | is the word (SCC) Defined, with domain Data, at the block entry, in the reader's EXEC |
 | `missing_vectors`, `hard_vectors`, `exec_vectors` | validity of the VGPR at the block entry: Defined, Defined in the entry EXEC, Arbitrary or Hard |
-| `defined_slots`, `loaded_slots` | validity (and `loaded`) of a spill slot: the analysis has no slots yet |
+| `defined_slots`, `loaded_slots` | validity (and `loaded`) of a spill slot, which the analysis has as a word per lane some instruction names (`kLaneSlots`, `kAddtidSlots` in `ir/analysis/state_words.hpp`). `GuestValidity` does not ask it yet |
 | `loaded_vectors`, `loaded_scalars` | `WordFact::loaded` |
 | `EntryM0Tokens::in`, `Wave64BlockFacts::m0_tokens` | validity: Hard. That the save and the restore of the token read no value is a rule about those two instructions |
 | `PcValidity`: `vcc_*`, `scalar_data_writelane`, `scc_branch` | are the sources (and the other VCC word) Defined and Data at the pc |
@@ -83,7 +83,7 @@ Inside one switch case the emitter's own marks answer, under either source.
 
 `shader_inspect --cfg-dispatch-facts` prints the comparison for one program, a case per reader.
 `effect=admits` and `effect=refuses` are the ones a switch-over would feel; `gap` names what the
-analysis does not model (spill slots, half a mask, `ds_read_addtid`). A case without a gap needs an
+analysis answers conservatively (a lane chosen at run time, half a mask, `ds_read_addtid`). A case without a gap needs an
 explanation before the switch-over. A region the plan refused is not compared.
 
 **A service has a fixed shape**: `declare` (Function variables), `initialize`, `reset` at the top of

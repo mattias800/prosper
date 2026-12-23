@@ -2,6 +2,7 @@
 #include "gpu/recompiler/dispatcher/shadow/region_comparison.hpp"
 
 #include "gpu/recompiler/ir/analysis/known_losses.hpp"
+#include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
@@ -59,7 +60,8 @@ FactGap RegionComparison::gap_at(const std::string& origin) const {
     const uint32_t inst = origin_inst(region_.ins, origin);
     if (inst == ir::cfg::kNone) return FactGap::None;
     const Rdna2Inst& in = region_.ins[inst];
-    if (in.fmt == Rdna2Format::VOP3 && (in.opcode == kReadlane || in.opcode == kWritelane))
+    if (in.fmt == Rdna2Format::VOP3 && (in.opcode == kReadlane || in.opcode == kWritelane) &&
+        constant_lane(in, region_.options.wave_size) < 0)
         return FactGap::SpillSlot;
     if (addtid_spill_word(in) >= 0) return FactGap::Addtid;
     // Every lane of the word is there: what cannot be read is one half of a lane mask.

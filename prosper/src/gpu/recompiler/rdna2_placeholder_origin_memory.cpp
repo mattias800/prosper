@@ -48,7 +48,7 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
     const bool genuine_address =
         !source.placeholder && source.blanket_roots.empty() && source.scoped_blanket_roots.empty();
     bool contract = arbitrary_read_form(in) && arbitrary_read_resource_genuine(rs, in);
-    if (in.fmt == Rdna2Format::DS) contract = contract && (b.lds_bound_reads || genuine_address);
+    if (in.fmt == Rdna2Format::DS) contract = contract && (b.lds_bounded || genuine_address);
     if (in.fmt == Rdna2Format::FLAT)
         contract = !rdna2_instruction_may_write_memory(in) &&
                    (genuine_address ||

@@ -197,8 +197,8 @@
     // unbounded or writing memory address (rdna2_loaded_arbitrary.cpp). Such a root cannot be held
     // weakly by an arbitrary back edge (rdna2_loop_arbitrary_carry.cpp, #5193).
     mutable std::set<uint64_t> loop_blanket_roots_strong;
-    // Set per instruction by note_memory_address: this LDS read bounds its index (#5193).
-    bool lds_bound_reads = false;
+    // Set per instruction by note_memory_address: this LDS access bounds its index (#5193).
+    bool lds_bounded = false;
     // The exit condition [first, second) of the top-tested compute EXEC loop being emitted, when
     // it has no narrowing certificate. A fresh predicate there may not rest on an ARBITRARY lane:
     // its structured invocations leave one by one, so a lane outside the preheader EXEC reaching

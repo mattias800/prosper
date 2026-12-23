@@ -18,11 +18,13 @@ with the emitter; EXEC identities and their subset relations come from `ir/cfg/e
 | `steps.hpp` | `Step`: one instruction as reads and writes. The only thing the transfer sees |
 | `step_scalar.cpp`, `step_vector.cpp`, `step_memory.cpp`, `step_spill.cpp` | the builders, per format family and one for spills; `step_builder.hpp` is their shared, internal half |
 | `spill_slots.hpp/.cpp` | which slots a program names: constant lanes, and the constant M0 an ADDTID address needs |
+| `vgpr_halves.hpp/.cpp` | which half of a VGPR an instruction writes or reads |
 | `transfer.hpp/.cpp` | applies a `Step` to the facts |
 | `joins.hpp/.cpp` | the facts at a block entry from its predecessors, with the EXEC-empty edge |
 | `word_facts.hpp/.cpp` | the solver, and the queries (`facts_at`, `validity`) |
 | `known_losses.hpp` | the closed list of what the older models lose, for both shadow comparisons |
 | `branch_conditions.hpp/.cpp` | what the facts say of each condition a program branches on |
+| `memory_writes.hpp/.cpp` | what the facts say of each word behind a store or atomic |
 | `word_fact_census.hpp/.cpp` | the shadow check: each question the emitter asks its own marks, answered again and compared |
 | `word_fact_origin.hpp/.cpp` | where a fact went bad, for reading a census line |
 
@@ -59,6 +61,13 @@ list anywhere else. A row the table does not describe makes every word Hard.
   the VGPR reaches them, but whether EXEC enables that one lane is not known, so the slot keeps what
   it had unless EXEC is every lane. A read takes the better of the slot and the whole VGPR: after
   two arms that partition EXEC only the VGPR's word knows the lane was written.
+- **A VGPR some instruction writes one half of has a word per half beside its own.** Two SDWA writes
+  then make a whole word, and an SDWA source reads its half alone. The VGPR's own word is raised to
+  what both halves are; it is never lowered to them, because a join can lose a half's lanes.
+- **Under an Arbitrary EXEC a Defined result is Defined in that EXEC's lanes, and nowhere else.** The
+  EXEC prosper runs is one hardware may have had. Which lanes hold the new word depends on that
+  choice, so a union of two arms, or any wider EXEC, is Arbitrary. A scalar cannot say this (its
+  fact is about the whole word), so a lane mask computed under such an EXEC stays Arbitrary.
 - **`Domain` is what prosper holds, not what the guest wrote.** The hardware has 64 bits; prosper has
   two dwords, or one Bool per lane, or both. A read of one dword needs the dword. The builders take
   the answer from the lowerings (`StepBuilder::hold_result`), and where a lowering keeps the dwords
@@ -94,9 +103,13 @@ list anywhere else. A row the table does not describe makes every word Hard.
   and the address needs one constant M0. In compute it is LDS every lane and wave can reach, so it
   is an ordinary load whose contents the store answers for.
 - **Gaps, all answered Hard or Arbitrary and never Defined:** an ADDTID slot under an M0 that is not
-  constant; `v_movrels`; BVH, G16 and A16 sample addresses; every opcode without a table row; a word
-  written as two SDWA halves; a Defined word written under an Arbitrary EXEC and read under the same
-  one; `s_not_b64 exec, exec`, whose result `LaneSets` does not know to be the complement.
+  constant; `v_movrels`; BVH, G16 and A16 sample addresses; every opcode without a table row; a
+  16-bit operand without an SDWA selector (`v_mul_f16`, an OP_SEL source), read as the whole dword
+  because the effects table has no source width; a lane mask computed under an Arbitrary EXEC and read
+  lane by lane under the same one (`v_cndmask`); a word both arms know under an Arbitrary EXEC, since
+  a fact names one set of lanes; an EXEC restored from a saved word whose relation to the loop's EXEC
+  `ir/cfg/exec_values` does not know; a `quad_perm` with BOUND_CTRL=1, which reads only lanes that
+  are on, except after an inexact WQM (`dpp_quad_source_mask`). The census has an example of each.
 - **Implicit-LOD samples are treated as lane-wise.** Their LOD depends on the quad's other lanes;
   that dependence is on filtering, and today's emitter ignores it too. `CONFIDENCE: MED`.
 - **The EXEC relations of a loop assume the wave's EXEC.** A SPIR-V loop left per invocation has a
@@ -117,21 +130,78 @@ from a lane counts as Defined below a branch that proves a lane on. What the emi
 | EXECZ, EXECNZ | nothing | presence |
 
 For VCC and EXEC the definedness rests on the instruction that wrote the mask: a compare refuses a
-Hard source (`fabricated-fresh-mask-source`) and admits an Arbitrary one. A vertex
-stage branches on its own lane's bit, not the wave's (`graphics_branch_condition`), so a lane that
-skips a region skips its scalar writes too: there no condition can be proved to be hardware's.
+Hard source (`fabricated-fresh-mask-source`) and admits an Arbitrary one.
+
+What step 10 has to ask, at every branch of a compute or fragment program:
+
+| place | condition | question |
+| --- | --- | --- |
+| `structured/regions.cpp`: `branch_condition`, `emit_one_arm` | SCC | `kSccWord` over every lane, or in a set a dominating EXECZ proves not empty (`holds_outright`) |
+| the same | VCCZ | `kVccWord` and, in Wave64, `kVccWord + 1` over every lane: the vote reads every bit, and a bit outside EXEC is known (zero) |
+| the same | EXECZ | `kExecWord` over every lane. Nothing asks this today, not even presence |
+| `structured/exec_loop.cpp`: `emit_loop_condition`, `continue_predicate` | EXEC, VCC, SCC | the same questions at the exit branch. The fixpoint covers every pass, so a loop needs no second check |
+| `structured/counted_loop.cpp`, `structured/barrier_phases.cpp` (`open_guard`) | SCC | as in `regions.cpp` |
+| `dispatcher/case_exit.cpp`: `branch_condition_available` | all | the same; `service_plan`'s votes read the same words |
+
+Defined is admitted and Hard is refused. Arbitrary is hardware's own choice, and admitted only where
+the emitter admits it today: a mask from a compare of Arbitrary words, and `unloaded` words of an
+SCC (the 2026-10-26 decision on ADR 0038). Every invocation of a wave must then take the same one:
+a voted mask bit is one value for the wave, a value each invocation computes for itself is not.
+
+**A vertex branch** is taken on the lane's own bit, not the wave's (`graphics_branch_condition`), so
+the question above is not enough there. The shell runs one lane of the wave and may assume:
+
+- SCC: the wave's when the fact is Defined and no lane went into it. A compare of launch scalars or of
+  loaded constants qualifies. After `v_readfirstlane`, `s_and_saveexec` or any mask operation, SCC
+  is about this lane alone, and the fact does not say which of the two it is.
+- VCCNZ or EXECNZ with the lane's bit set: hardware takes the same path, because the wave's vote
+  includes this lane.
+- The bit clear: nothing. Hardware may still run the region for another lane. Skipping it is right only
+  if the region leaves nothing this lane reads later: VGPR writes are off for it below an EXEC
+  branch, but not below a VCC branch, and scalar, SCC and EXEC writes reach it in both cases.
+
+So step 10 can use the facts in a vertex program for words, and must keep the emitter's own proof of
+the skipped region for branches.
+
+## Memory writes
+
+A loaded word is Defined when its address is: the analysis takes memory for hardware's. That rests on
+every write (`memory_writes.hpp`): a Hard address or Hard data puts a value in memory hardware could
+not have put there, and the load that reads it back, in this program or a later one, does not know.
+The emitter refuses neither today: a compute program that stores a Hard word, or stores at a Hard
+address, compiles, whether to a buffer, an image or LDS. The emitter's marks cannot carry the
+refusal. They call such a word Hard in 53 accepted programs of the corpus, most of them behind a
+`ds_add_rtn_u32`, which the marks have no rule for; the analysis finds a Hard one in two programs.
+Those two (`cs_7ec241ad`, `cs_cabab4fa`) are split at their barriers, where the facts at a phase's
+entry come from the marks; one analysis over the whole program knows every one of the words.
+
+So the refusal belongs to step 10, which has to ask `memory_write_inputs` at every store and atomic:
+refuse Hard; admit Arbitrary data and lanes; admit an Arbitrary address where the access is bounded:
+buffers and images by the device's robustness, LDS by `lds_index_inside_if_noted`, a FLAT form by
+nothing. The two common phases of the dispatcher that write LDS (`services/lds_events.cpp`) do not
+bound their index yet. What an atomic returns at an Arbitrary address is Hard already.
 
 ## The census
 
 `shader_inspect --cfg-word-facts` prints it for one program; `test_ir_word_fact_census` runs it over
 the committed fixtures. A lower verdict than the old model's is `refines` only when taking away one
 known loss of the old model explains it; otherwise it is `unexplained`. The list is closed: the
-losses ADR 0038 names, plus two added when the first census was reviewed:
+losses ADR 0038 names, plus the ones added when a census was reviewed:
 
 - *an all-lanes EXEC given an owner and lost at a join*: the marks give a word written under a full
   EXEC that is not the entry's one an owner, and forget it at the next reload or join.
 - *result the old model has no rule for*: only the opcodes in `old_model_has_no_rule`
   (`step_memory.cpp`). Each needs its own hand-checked program, named there.
+- *a VGPR is written one half at a time* (compute `cs_2a40fa6c3fcfdf093bbb7877`, pc 7 and 15, read at
+  59), *written under an EXEC that is Arbitrary* (`cs_fbf45e6c16ed3425bd4720b6`) and *an inverted EXEC
+  is not known to be the complement* (`cs_0a24279bcff804f0b22ff7f2`, pc 582): rules only the analysis
+  has.
+- *an all-lanes EXEC lost at a join, then an EXEC that is Arbitrary*: two of the losses in one
+  program (`cs_0f9e6a2218e9421bbe0d007a`: v0 loaded at 394 under the EXEC of 390, lost at the join
+  422, decides the `v_cmpx` at 424, and what is written below it is read at 449).
+- *an image read at an address the plan does not list*, dispatcher only and tried last
+  (`cs_7ec241ad409c4d78577399ab`, pc 315). `active_vector_sources_defined` wants the address among
+  the words it lists for the current EXEC, and a word no relay ever touched is in no such list.
 
 An ablation must take away exactly its own loss. One that loses more "explains" anything: dropping
 every owner once claimed all the `ds_add_rtn_u32` cases. The first match names the case, so the

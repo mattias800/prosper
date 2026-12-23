@@ -7,6 +7,7 @@
 // saved mask are one mask again only when both are of the same one (#4943).
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/ir/analysis/step_builder.hpp"
+#include "gpu/recompiler/ir/analysis/vgpr_halves.hpp"
 
 #include <cstdlib>
 
@@ -15,6 +16,9 @@ namespace prosper::gpu::ir::analysis {
 void StepBuilder::mention_slots(std::span<const Rdna2Inst> ins) {
     for (size_t i = 0; i < ins.size(); ++i) {
         const Rdna2Inst& in = ins[i];
+        if (const WordId vgpr = vgpr_word(in.dst.value);
+            in.dst.kind == OperandKind::VGPR && written_half(in) >= 0 && vgpr != kUnknownWord)
+            for (int half = 0; half < 2; ++half) program_.words.mention(vgpr_half(vgpr, half));
         const int lane = constant_lane(in, options_.wave_size);
         if (lane >= 0 && in.opcode == 0x360 && in.src[0].kind == OperandKind::VGPR)
             program_.words.mention(lane_slot(in.src[0].value, lane));
@@ -36,6 +40,7 @@ void StepBuilder::write_lane(const Rdna2Inst& in, const Rdna2InstructionEffects&
     if (in.dst.kind != OperandKind::VGPR) return unknown();
     const WordId vgpr = vgpr_word(in.dst.value);
     write({.word = vgpr, .rule = WriteRule::MayWrite});
+    write_halves(vgpr, vgpr, WriteRule::MayWrite, false);
     const int lane = constant_lane(in, options_.wave_size);
     if (lane < 0) return write_lane_slots(vgpr, vgpr, WriteRule::MayWrite, false);
     for (WordId slot : program_.words.slots())   // only a slot somebody reads is a word

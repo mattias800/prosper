@@ -1,6 +1,7 @@
 // step_vector.cpp -- the steps of VOP1, VOP2, VOPC, VOP3 and VOP3P.
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/ir/analysis/step_builder.hpp"
+#include "gpu/recompiler/ir/analysis/vgpr_halves.hpp"
 
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
@@ -25,9 +26,13 @@ void StepBuilder::vector_sources(const Rdna2Inst& in, const Rdna2InstructionEffe
             continue;
         }
         const uint32_t words = rdna2_valu_vgpr_source_span(in, k);
-        for (uint32_t i = 0; i < words; ++i)
-            read({.word = vgpr_word(operand.value + static_cast<int>(i)),
-                  .every_lane = any_lane || (in.has_dpp && k == 0)});
+        const int half = words == 1 && !options_.whole_vgprs ? read_half(in, k) : -1;
+        for (uint32_t i = 0; i < words; ++i) {
+            const WordId word = vgpr_word(operand.value + static_cast<int>(i));
+            read({.word = word,
+                  .every_lane = any_lane || (in.has_dpp && k == 0),
+                  .half = half < 0 || word == kUnknownWord ? kNoWord : vgpr_half(word, half)});
+        }
     }
     if (row.implicit_reads & kRdna2ImplicitVcc) read_mask(kVccWord);
     if (row.implicit_reads & kRdna2ImplicitM0) read_word(kM0Word);
@@ -84,8 +89,11 @@ void StepBuilder::vector(const Rdna2Inst& in, const Rdna2InstructionEffects& row
         const WordId first =
             vgpr_word(swaps ? std::min(in.dst.value, in.src[0].value) : in.dst.value);
         write({.word = first, .last = kVgprEnd - 1, .rule = WriteRule::MayWrite});
+        write_halves(first, kVgprEnd - 1, WriteRule::MayWrite, false);
         return write_lane_slots(first, kVgprEnd - 1, WriteRule::LanePartial, false);
     }
+    if (const int half = written_half(in); half >= 0 && !options_.whole_vgprs)
+        return write_half(in.dst.value, half);
     write_vgprs(in.dst.value, row.vdst_dwords,
                 vector_write_depends_on_old_word(in, true) ? WriteRule::LanePartial
                                                            : WriteRule::LaneComplete);
