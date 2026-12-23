@@ -90,16 +90,17 @@ inline std::vector<uint32_t> make_module(Shape shape) {
     const bool storage = shape == Shape::SkipStorageImageSize;
     const bool size = storage || shape == Shape::SkipImageSize || shape == Shape::ElseImageSize ||
                       shape == Shape::SkipQueryLod;
-    const bool fetch = shape == Shape::SkipFetch || shape == Shape::SkipFetchVolatile ||
-                       shape == Shape::ElseFetch;
-    const bool sample = size || fetch || shape == Shape::SkipSampleLod || shape == Shape::SkipSampleImplicit;
+    const bool fetch =
+        shape == Shape::SkipFetch || shape == Shape::SkipFetchVolatile || shape == Shape::ElseFetch;
+    const bool sample =
+        size || fetch || shape == Shape::SkipSampleLod || shape == Shape::SkipSampleImplicit;
     const bool quad = shape == Shape::SkipQuadBroadcast, demote = shape == Shape::SkipDemote;
     const bool local_chain =
         quad || demote || shape == Shape::SkipLoad || shape == Shape::SkipVolatileBuffer;
-    const bool skip = held || (sample && shape != Shape::ElseImageSize && shape != Shape::ElseFetch) ||
-                      shape == Shape::SkipDivide || local_chain ||
-                      shape == Shape::SkipLoadUnmasked || shape == Shape::SkipVolatileLoad ||
-                      shape == Shape::SkipInputLoad;
+    const bool skip =
+        held || (sample && shape != Shape::ElseImageSize && shape != Shape::ElseFetch) ||
+        shape == Shape::SkipDivide || local_chain || shape == Shape::SkipLoadUnmasked ||
+        shape == Shape::SkipVolatileLoad || shape == Shape::SkipInputLoad;
     const bool nested = shape == Shape::NestedLoads;
     op(17, {1});
     if (size) op(17, {50});
