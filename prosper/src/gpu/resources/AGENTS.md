@@ -42,7 +42,9 @@ Turns descriptors into resolved, bindable resources, and answers questions about
   words that are no descriptor. The second kind usually means that the guest reused the memory while
   prosper still read it (#2220). `loaded-through-null-pointer` names the first cause, however many
   loads later the descriptor is used. `no record of this use` means that the fold did not reach the
-  instruction, or that the compile is an offline replay. No admission may read it.
+  instruction, or that the compile is an offline replay. In a linked vertex program it can also mean
+  that the record exists under another pc: the main half records under its own pcs, and the refusal
+  asks with the linked pc, which is higher by the length of the front half. No admission may read it.
 
 The lookup contract is the thing to understand first: most "the descriptor is right but nothing
 binds" investigations end at a resource whose key does not match the key its consumer looks up.

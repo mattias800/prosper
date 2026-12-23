@@ -310,6 +310,19 @@ TEST_F(RefusedShaderProducer, RefusedIndirectDispatchIsLostOnlyWhenItsCountsAreN
         << "the report carries the counts the guest wrote: " << lines;
 }
 
+TEST_F(RefusedShaderProducer, AnIndirectDispatchWithUnreadableCountsNamesItsProgram) {
+    alignas(256) static const uint32_t code[] = {0xf4080606u, 0xfa000050u, 0xf420000cu, 0xfa000000u,
+                                                 0xbf810000u};
+    static ComputeShaderBlob blob;
+    ASSERT_TRUE(register_compute(code, std::size(code), blob));
+    const auto& unmapped = *reinterpret_cast<const uint32_t (*)[3]>(uintptr_t{0x123400000000});
+    const IndirectRefusal lost = run_refused_indirect(blob, unmapped);
+    char program[64];
+    std::snprintf(program, sizeof program, "indirect dispatch of program 0x%llx skipped",
+                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(code)));
+    EXPECT_NE(lost.log.find(program), std::string::npos) << lost.log;
+}
+
 TEST_F(RefusedShaderProducer, BackendDeclinedDumpsAreBoundedAndNeverStarveRecompileRefusals) {
     // #4808 review. Backend declines are the largest skip category, so they get their own budget:
     // a title that declines more distinct programs than the budget must not use up the slots a

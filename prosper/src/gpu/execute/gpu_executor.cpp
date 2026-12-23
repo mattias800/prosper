@@ -10577,7 +10577,11 @@ DispatchArgumentResolution resolve_indirect_dispatch_arguments(
         !guest_readable(source.indirect_args_addr, kArgumentBytes)) {
         static std::atomic<int> warned{0};
         if (warned.fetch_add(1) < 24)
-            std::fprintf(stderr, "[agc] indirect dispatch skipped: unreadable arguments at 0x%llx\n",
+            std::fprintf(stderr,
+                         "[agc] indirect dispatch of program 0x%llx skipped: unreadable arguments "
+                         "at 0x%llx\n",
+                         static_cast<unsigned long long>(
+                             source.state ? compute_dispatch_code_addr(*source.state, source) : 0),
                          static_cast<unsigned long long>(source.indirect_args_addr));
         census.unreadable.fetch_add(1, std::memory_order_relaxed);
         return DispatchArgumentResolution::Invalid;
