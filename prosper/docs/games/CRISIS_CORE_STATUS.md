@@ -151,6 +151,12 @@ PROSPER_GUEST_ARGS= PROSPER_RENDER=1 PROSPER_POST_SUBMIT_VISIBILITY=1 \
   timeout 40 ./build-linux/boot_trace <DUMP_ROOT>/PPSA07809-app0
 ```
 
+**2026-12-23: the gate is gone and every SDK has the contract ([#2220](https://github.com/mattias800/prosper/issues/2220)).**
+Two runs with it and one with the old rule all reached the title screen and the main menu without a
+fault, so today's default launch no longer separates the two. `ARCRUNNER_STATUS.md`, section
+2026-12-23, has the comparison. The switch in the command above no longer exists. What follows is the
+text of 2026-08-07.
+
 Read the scope narrowly. This is a 40 s survival endpoint, not a progression claim for this title,
 and the gate is **not** removed — three rung-6 snapshot-guarded titles are also pre-13 (*Dead Cells*
 10, *Blasphemous 2* 10, *Alex Kidd* 8), so removing it needs the matrix

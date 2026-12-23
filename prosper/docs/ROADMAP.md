@@ -46,7 +46,7 @@ Ordered by how many titles each one unblocks.
 2. **Submit-race on SDK < 13 titles.** Completion writes now stay private until the submit returns for
    every SDK (#2220). Before, only SDK ≥ 13 had this, so *ArcRunner* and *Crisis Core* lost their
    command-chunk recycler mid-fold (#2217, #2219). An earlier version of the change regressed *Sonic
-   Frontiers* (#2223).
+   Frontiers* (#2223); this one does not, in 12 starts (`docs/games/ARCRUNNER_STATUS.md`, 2026-12-23).
 3. **Resource binding and the recompiler.** The user-data-window mismatch that drops *Nikoderiko*'s 3D
    world (#1607); the white clipped band in *Sonic Frontiers*' post-process chain (#2790); remaining
    recompiler gaps (`docs/gpu/RECOMPILER_REMAINING.md`). An unsupported GPU operation is a fatal gap to
