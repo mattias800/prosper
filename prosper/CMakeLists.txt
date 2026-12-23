@@ -4098,6 +4098,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/dispatcher/test_dispatcher_module_digests.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_region_form
+    SOURCES tests/gpu/recompiler/dispatcher/test_region_form.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_dispatch_fact_census
     SOURCES tests/gpu/recompiler/dispatcher/test_dispatch_fact_census.cpp
     INCLUDES tests
@@ -4215,6 +4219,11 @@ if(TARGET prosper_core)
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       PROPERTIES TIMEOUT 60)
+    prosper_add_gtest(test_dispatch_forms
+      SOURCES tests/gpu/execute/test_dispatch_forms.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      PROPERTIES TIMEOUT 300)
     prosper_add_gtest(test_compute_wqm_into_vcc_execution
       SOURCES tests/gpu/execute/test_compute_wqm_into_vcc.cpp
       INCLUDES tests
@@ -4306,6 +4315,7 @@ if(TARGET prosper_core)
 
   prosper_add_gtest(test_entry_m0_dispatcher
     SOURCES tests/gpu/recompiler/test_entry_m0_dispatcher.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
 
   prosper_add_gtest(test_scalar_ff1_b32
@@ -4486,14 +4496,17 @@ if(TARGET prosper_core)
   # now admit. Both directions, in its own binary for the same reason as the file above.
   prosper_add_gtest(test_entry_vcc_dead
     SOURCES tests/gpu/recompiler/test_entry_vcc_dead.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
 
   prosper_add_gtest(test_entry_vcc_word_demand
     SOURCES tests/gpu/recompiler/test_entry_vcc_word_demand.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
 
   prosper_add_gtest(test_descriptor_if_merge
     SOURCES tests/gpu/recompiler/test_descriptor_if_merge.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
 
   prosper_add_gtest(test_if_merge_scalar_pair_writes
@@ -4507,6 +4520,7 @@ if(TARGET prosper_core)
 
   prosper_add_gtest(test_wave64_vop3_b32_vcc_read
     SOURCES tests/gpu/recompiler/test_wave64_vop3_b32_vcc_read.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_bcnt_source_width
     SOURCES tests/gpu/recompiler/test_bcnt_source_width.cpp
@@ -4634,6 +4648,7 @@ endif()
   # #3596: a lane-local scalar must not satisfy the wave-uniformity proof.
   prosper_add_gtest(test_readfirstlane_uniformity
     SOURCES tests/gpu/recompiler/test_readfirstlane_uniformity.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
 
   add_executable(test_portable_bpermute tests/gpu/recompiler/test_portable_bpermute.cpp)
@@ -4697,6 +4712,7 @@ endif()
 
   prosper_add_gtest(test_scalar_condition_preservation
     SOURCES tests/gpu/recompiler/test_scalar_condition_preservation.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
 
   prosper_add_gtest(test_wave32_lane_mask_source_marks
@@ -4715,6 +4731,7 @@ endif()
   # #3573: the CFG dispatcher must lower a fragment exec/vcc branch as a wave vote.
   prosper_add_gtest(test_dispatcher_wave_vote
     SOURCES tests/gpu/recompiler/test_dispatcher_wave_vote.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
 
   # #3577: a null image descriptor must carry the shape the shader declares.

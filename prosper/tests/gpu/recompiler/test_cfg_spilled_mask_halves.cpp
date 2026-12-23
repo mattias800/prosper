@@ -20,6 +20,7 @@
 // the CFG dispatcher. Execution needs a device that can REQUIRE a 64-lane compute subgroup (RADV
 // yes, CI's lavapipe no), so it is gated; the compile-level assertions run everywhere. Kernels were
 // assembled with llvm-mc -mcpu=gfx1030 -mattr=+wavefrontsize64.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -38,7 +39,6 @@ using namespace prosper::gpu;
 namespace {
 
 constexpr uint32_t kLanes = 64;
-constexpr uint32_t kOpSwitch = 251;
 
 // v3 = 0; vcc = (40 > x); s[20:21] = exec & vcc; v18[7] = s21; v18[6] = s20; s20 = s21 = 0;
 // s2 = v18[6]; s3 = v18[7]; vcc = s[2:3]; exec &= (16 > x); execz -> L; v3 = 7;
@@ -210,7 +210,7 @@ TEST(CfgSpilledMaskHalves, HostSubgroupWidthDoesNotSupplyGuestLaunchWords) {
 TEST(CfgSpilledMaskHalves, AMaskRebuiltFromBothSpilledHalvesRestoresExecAcrossTheEdge) {
     const std::vector<uint32_t> spv = compile(kReassembled);
     ASSERT_FALSE(spv.empty()) << "VCC rebuilt from both proven halves is a mask at the block edge";
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     if (!prosper::test::default_compute_required_subgroup_supported(64u, kLanes))
         GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
     std::vector<uint32_t> out;
@@ -298,7 +298,7 @@ TEST(CfgSpilledMaskHalves, HalvesThatAreNotOneProvenPairRestoreExecFromTheirWord
 TEST(CfgSpilledMaskHalves, ReloadedHalvesFeedAB64LogicalAsTheSpilledMask) {
     const std::vector<uint32_t> spv = compile(kVopcHalvesIntoLogical, 64, true, true, 0x50610010u);
     ASSERT_FALSE(spv.empty()) << last_terminal_reject_reason(0x50610010u);
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     if (!prosper::test::default_compute_required_subgroup_supported(64u, kLanes))
         GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
     const auto out = run_native(spv);
@@ -387,7 +387,7 @@ TEST(CfgSpilledMaskHalves, ConstantBranchRecoveryAlsoRetriesWordlessMaskHalves) 
     const auto spv = recompile_compute(code.data(), code.size(), &table, config,
                                        {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(spv.empty()) << last_terminal_reject_reason(address);
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch));
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv));
     for (const auto& [tag, payload] : capture.take()) {
         EXPECT_NE(tag, "cfg-recompile-reject") << payload;
         EXPECT_NE(tag, "compute-cfg-reject") << payload;

@@ -214,6 +214,7 @@ PROSPER_DET_FPS  unclassified
 PROSPER_DIAG_CLEAR_OVERWRITE  unclassified
 PROSPER_DISABLE_COMPUTE_TILED_2D_STORAGE  unclassified
 PROSPER_DISK_PIPELINE_CACHE  unclassified
+PROSPER_DISPATCH_SWITCH  diagnostic  # comparison arm: every CFG dispatcher region keeps the loop around a switch; guest-visible result identical. Deleted with that form for direct dispatch
 PROSPER_DISPLAY_MODE  unclassified
 PROSPER_DMA_ALWAYS_AUTHORITATIVE  unclassified
 PROSPER_DMA_BACKING_LOG  unclassified

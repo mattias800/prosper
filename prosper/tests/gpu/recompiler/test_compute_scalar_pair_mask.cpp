@@ -12,6 +12,7 @@
 // Each negative arm pins the refusal REASON (the shared guard's own diagnostic), so a refusal that
 // merely happens for another reason cannot satisfy it. The controls keep admitting a fully defined
 // pair, and a pair written on BOTH arms of the if.
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -502,15 +503,7 @@ TEST(ScalarPairMask, DispatcherComparisonsRequireBothCorrectlyPlacedPixelInputs)
         cat({&saved_exec, &kWriteLanes, &kDispatcherBody, &kReadLanesAndRestore, &kExecTail});
     const Words control = compile_dispatcher_fragment(code);
     ASSERT_FALSE(control.empty()) << last_terminal_reject_reason(kAddress);
-    bool has_switch = false;
-    for (size_t at = 5; at < control.size();) {
-        const uint32_t width = control[at] >> 16u;
-        ASSERT_NE(width, 0u);
-        ASSERT_LE(width, control.size() - at);
-        has_switch |= (control[at] & 0xffffu) == 251u;   // OpSwitch: actual CFG dispatcher.
-        at += width;
-    }
-    ASSERT_TRUE(has_switch);
+    ASSERT_TRUE(prosper::test::uses_dispatcher(control));
 
     const PixelSystemInputMapping absent{};
     const PixelSystemInputMapping disabled{.ena = 0, .addr = kDispatcherPositionFields};

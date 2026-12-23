@@ -1,6 +1,7 @@
 // #4970: a typed direct EXEC spill half must not grant numeric ballot authority from host
 // width alone. Exercise the public CFG dispatcher and its real DATA sink; unknown/partial raw
 // launches stay refused, while both physical halves keep their exact values on complete launches.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/native_execution_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -95,7 +96,8 @@ bool has_opcode(const std::vector<uint32_t>& module, uint32_t opcode) {
 void values(Options o) {
     const auto result = compile(program(o), prosper::test::native_execution_launch());
     ASSERT_FALSE(result.module.empty()) << result.reason;
-    ASSERT_TRUE(has_opcode(result.module, 251u)) << "the public CFG dispatcher must produce it";
+    ASSERT_TRUE(prosper::test::uses_dispatcher(result.module))
+        << "the public CFG dispatcher must produce it";
     ASSERT_TRUE(has_opcode(result.module, 339u)) << "the physical DATA read must emit a ballot";
     bpermute_oracle::Interpreter vm(result.module);
     vm.native_subgroup_width = 64; // explicit complete-control oracle contract, never inferred

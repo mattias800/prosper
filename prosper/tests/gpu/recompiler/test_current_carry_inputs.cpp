@@ -1,6 +1,7 @@
 // #5092: carry-in arithmetic consumes two B32 values and a current Bool predicate.
 // Requiring an unrelated high numeric word or ballot storage refuses genuine address math;
 // treating an absent/retired predicate as carry zero would silently produce the wrong address.
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -53,15 +54,8 @@ Result compile(const std::vector<uint32_t>& code, uint32_t native_width = 64) {
 }
 void accepted(const Result& r) {
     ASSERT_FALSE(r.module.empty()) << r.reject;
-    bool dispatcher = false;
-    for (std::size_t at = 5; at < r.module.size();) {
-        const uint32_t count = r.module[at] >> 16;
-        ASSERT_GT(count, 0u);
-        ASSERT_LE(at + count, r.module.size());
-        dispatcher |= (r.module[at] & 0xffffu) == 251u;
-        at += count;
-    }
-    EXPECT_TRUE(dispatcher) << "the real dispatcher must consume the current predicate";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(r.module))
+        << "the real dispatcher must consume the current predicate";
 }
 void refused(const Result& r, uint32_t pc, const std::string& reason = "mode=unresolved-operand") {
     EXPECT_TRUE(r.module.empty());

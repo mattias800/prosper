@@ -139,7 +139,7 @@ getenv|prosper/src/gpu/recompiler/rdna2_recompile_vertex.cpp 7
 getenv|prosper/src/gpu/recompiler/rdna2_to_spirv.cpp 1
 getenv|prosper/src/gpu/recompiler/rdna2_to_spirv_internal.hpp 2
 getenv|prosper/src/gpu/recompiler/spirv/shader_io.cpp 1
-getenv|prosper/src/gpu/recompiler/compiler_choice_environment.cpp 4  # ADR 0006: the four switch-type choices (PROSPER_FORCE_LAYER, _VCC_SCALAR_DATA_MERGE, _MIMG_SOFT, _NO_UNNORMALIZED_COORD_NORMALIZE) moved here from rdna2_cfg_support, rdna2_emit_alu (2) and rdna2_to_spirv_internal; net zero. The adapter leaves the recompiler when the last stage supplies its own choices.
+getenv|prosper/src/gpu/recompiler/compiler_choice_environment.cpp 5  # +1: PROSPER_DISPATCH_SWITCH, the comparison arm of the structured dispatcher; it goes with the switch form. ADR 0006: the four switch-type choices (PROSPER_FORCE_LAYER, _VCC_SCALAR_DATA_MERGE, _MIMG_SOFT, _NO_UNNORMALIZED_COORD_NORMALIZE) moved here from rdna2_cfg_support, rdna2_emit_alu (2) and rdna2_to_spirv_internal; net zero. The adapter leaves the recompiler when the last stage supplies its own choices.
 getenv|prosper/src/gpu/state/render_state.cpp 4
 getenv|prosper/src/gpu/texture/tile.cpp 13
 getenv|prosper/src/gpu/timeline/gpu_timeline.cpp 56

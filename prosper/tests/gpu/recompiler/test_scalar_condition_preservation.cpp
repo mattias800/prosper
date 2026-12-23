@@ -1,5 +1,6 @@
 // #5041: DATA dependencies of an SCC-preserving instruction cannot poison an earlier
 // comparison. A genuine SCC writer replaces old provenance; a missing source stays missing.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -148,16 +149,6 @@ SopkCompilation compile_sopk(uint32_t instruction, bool old_destination, bool ol
     return {std::move(module), last_terminal_reject_reason(address), branch_pc};
 }
 
-bool uses_dispatcher(const std::vector<uint32_t>& module) {
-    for (std::size_t at = 5; at < module.size();) {
-        const uint32_t width = module[at] >> 16;
-        if (!width || width > module.size() - at) return false;
-        if ((module[at] & 0xffffu) == 251u) return true;
-        at += width;
-    }
-    return false;
-}
-
 void poisoned_sopk_branch(const SopkCompilation& result) {
     EXPECT_TRUE(result.module.empty());
     EXPECT_NE(result.reason.find("poisoned-scc"), std::string::npos) << result.reason;
@@ -171,17 +162,19 @@ TEST(ScalarConditionPreservation, AddkRequiresItsImplicitOldDestinationAtTheSccB
     // clearing a MAY taint cannot grant a condition: the dispatcher's independent MUST gate rejects.
     const auto genuine = compile_sopk(0xb78c0001u, true, false);
     ASSERT_FALSE(genuine.module.empty()) << genuine.reason;
-    ASSERT_TRUE(uses_dispatcher(genuine.module)) << "the real CFG route must own the condition";
+    ASSERT_TRUE(prosper::test::uses_dispatcher(genuine.module))
+        << "the real CFG route must own the condition";
     poisoned_sopk_branch(compile_sopk(0xb78c0001u, false, false));
 }
 
 TEST(ScalarConditionPreservation, MulkCannotRepairTheEarlierCondition) {
     const auto genuine = compile_sopk(0xb80c0001u, true, true);
     ASSERT_FALSE(genuine.module.empty()) << genuine.reason;
-    ASSERT_TRUE(uses_dispatcher(genuine.module)) << "the real CFG route must own the condition";
+    ASSERT_TRUE(prosper::test::uses_dispatcher(genuine.module))
+        << "the real CFG route must own the condition";
     const auto unobserved_missing_data = compile_sopk(0xb80c0001u, false, true);
     ASSERT_FALSE(unobserved_missing_data.module.empty()) << unobserved_missing_data.reason;
-    ASSERT_TRUE(uses_dispatcher(unobserved_missing_data.module));
+    ASSERT_TRUE(prosper::test::uses_dispatcher(unobserved_missing_data.module));
     poisoned_sopk_branch(compile_sopk(0xb80c0001u, true, false));
     poisoned_sopk_branch(compile_sopk(0xb80c0001u, false, false));
 }

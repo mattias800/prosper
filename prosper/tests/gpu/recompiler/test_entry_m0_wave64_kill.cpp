@@ -24,6 +24,7 @@
 // the CFG dispatcher, and puts the read at a join (below), in a later case than the save. Execution needs
 // a device that can REQUIRE a 64-lane compute subgroup (RADV yes, CI's lavapipe no), so it is gated;
 // the compile-level assertions run everywhere.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <gtest/gtest.h>
@@ -40,7 +41,6 @@ using namespace prosper::gpu;
 namespace {
 
 constexpr uint32_t kLanes = 64;
-constexpr uint32_t kOpSwitch = 251;
 
 // Every kernel reads s2 at the HEADER of a two-trip loop, the shape Kena's counter loop has: a
 // backward-branch target starts its own dispatcher case, entered from the prologue and from the
@@ -142,7 +142,7 @@ TEST(EntryM0Wave64Kill, DataWriteOnEveryPathCompiles) {
     const std::vector<uint32_t> spv = compile(kDataWriteOnEveryPath);
     ASSERT_FALSE(spv.empty())
         << "s2 was overwritten with data after the M0 save on the only path to the read";
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
 }
 
 TEST(EntryM0Wave64Kill, DataWriteOnEveryPathIsData) {
@@ -181,7 +181,7 @@ TEST(EntryM0Wave64Kill, FragmentDispatcherAppliesTheSameKill) {
     const std::vector<uint32_t> data = compile_fragment(kFragmentDataWriteOnEveryPath);
     ASSERT_FALSE(data.empty())
         << "a Wave64 pixel program's dispatcher kills the token the same way";
-    EXPECT_TRUE(has_opcode(data, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(data)) << "it lowered through the CFG dispatcher";
     constexpr uint64_t token_program = 0x49900007ull;
     EXPECT_TRUE(compile_fragment(kFragmentTokenAlone, true, token_program).empty())
         << "the token alone still rejects in a pixel program";

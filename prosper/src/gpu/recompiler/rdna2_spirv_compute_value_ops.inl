@@ -117,6 +117,7 @@
     uint32_t cur_block = 0;   // label id of the block currently being emitted (predecessor for OpPhi)
     void emit_label(uint32_t l)          { put(code, Op_Label, {l}); cur_block = l; }
     void emit_branch(uint32_t t)         { put(code, Op_Branch, {t}); }
+    void emit_unreachable()              { put(code, Op_Unreachable, {}); }
     void emit_condbranch(uint32_t c, uint32_t t, uint32_t f) { put(code, Op_BranchConditional, {c, t, f}); }
     void emit_loopmerge(uint32_t m, uint32_t c)              { put(code, Op_LoopMerge, {m, c, 0}); }
     // OpPhi with two predecessors; the back-edge (value,label) is patched later via patch_phi(). Returns

@@ -1,3 +1,4 @@
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_native_launch.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_loop_exec_data.hpp"
@@ -126,7 +127,7 @@ TEST(NativeLoopExecData, ASeparateOperandDoesNotReadTheInactiveOldGeneration) {
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     ASSERT_TRUE(has_op(module, 246));
-    ASSERT_FALSE(has_op(module, 251));
+    ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;
@@ -191,7 +192,7 @@ TEST(NativeLoopExecData, ARealCmpxBackedgeKeepsOnlyItsOriginalEntryCohort) {
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     ASSERT_TRUE(has_op(module, 246));
-    ASSERT_FALSE(has_op(module, 251));
+    ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;
@@ -228,7 +229,7 @@ TEST(NativeLoopExecData, AnAlreadyAcceptedGlobalControlKeepsItsValues) {
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     ASSERT_TRUE(has_op(module, 246));
-    ASSERT_FALSE(has_op(module, 251));
+    ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;

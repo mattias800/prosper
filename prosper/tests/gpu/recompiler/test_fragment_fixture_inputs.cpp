@@ -1,6 +1,7 @@
 // Reduced fragment control-flow fixtures must declare the two genuine varying words their
 // comparisons consume. Missing/partial mappings remain refusals at the actual compare, while
 // usable inputs preserve the NULL-export and saved-ballot dispatcher contracts.
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/fragment_control_flow_inputs.hpp"
 #include "fixtures/native_structural_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -59,7 +60,7 @@ TEST(FragmentFixtureInputs, BothComparedInputsKeepTheSavedBallotDispatcherUsable
     const auto module = prosper::test::compile_fragment_control_flow_fixture(
         ballot_spill, {RecompileDiagnosticStage::Fragment, 0x50630003u});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x50630003u);
-    EXPECT_TRUE(has_opcode(module, 251)) << "the spill crosses the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(module)) << "the spill crosses the CFG dispatcher";
     EXPECT_TRUE(has_opcode(module, 339)) << "the saved EXEC retains physical ballot words";
     EXPECT_EQ(fragment_spirv_required_subgroup_size(module), 64u);
     EXPECT_TRUE(compile_without_mapping(ballot_spill, 0x50630004u).empty());
@@ -198,7 +199,8 @@ TEST(StructuralFixtureInputs, TwoSourceCarryRequiresTheOriginalComparedWord) {
     };
     const auto module = compile(0x50630300u);
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x50630300u);
-    EXPECT_TRUE(has_opcode(module, 251)) << "the original join retains its CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(module))
+        << "the original join retains its CFG dispatcher";
     // v3 supplies the original SDWA predicate. An unrelated v27 producer cannot replace it: a v3
     // relayed from s30, which no launch loads, is hard on every route. (A never-written v3 would
     // be arbitrary under #5185 on every route, #5039.)
@@ -226,7 +228,7 @@ TEST(StructuralFixtureInputs, RuntimeBranchKeepsTheOriginalThreeSourceAmbiguity)
     };
     const auto module = compile(0x50630302u);
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x50630302u);
-    EXPECT_TRUE(has_opcode(module, 251));
+    EXPECT_TRUE(prosper::test::uses_dispatcher(module));
     code[prosper::test::two_source_cfg_inputs.size() + 5] = 0xd5430001u;
     EXPECT_TRUE(compile(0x50630303u).empty())
         << "the genuine third source reads the original path-dependent s0 lifetime";

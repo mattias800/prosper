@@ -36,6 +36,7 @@
 // The render arms need a host that can REQUIRE a 64-lane fragment subgroup, and they count pixels
 // rather than placing them, so they hold for any assignment of pixels to lanes: a 64x64 fullscreen
 // draw is 64 full waves, so exactly half of the pixels are lanes 0..31.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "fixtures/render_runner.h"
@@ -454,12 +455,8 @@ TEST(FragmentScalarPairMask, UnreachedDispatcherCaseIsLeftOut) {
         recompile_fragment(kProbeUnreachedCaseControl, std::size(kProbeUnreachedCaseControl),
                            nullptr, &kUnreachedCaseInputs);
     ASSERT_FALSE(control.empty()) << "control: the same program without the unreached projection";
-    bool has_switch = false;   // OpSwitch (251): only the CFG dispatcher emits one here
-    for (size_t i = 5; i < control.size() && control[i] >> 16u;) {
-        has_switch = has_switch || (control[i] & 0xffffu) == 251u;
-        i += control[i] >> 16u;
-    }
-    EXPECT_TRUE(has_switch) << "control: the program lowers through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(control))
+        << "control: the program lowers through the CFG dispatcher";
     constexpr uint64_t kAddress = 0xa4725005ull;
     const std::vector<uint32_t> probe = recompile_fragment(
         kProbeUnreachedCase, std::size(kProbeUnreachedCase), nullptr, &kUnreachedCaseInputs,

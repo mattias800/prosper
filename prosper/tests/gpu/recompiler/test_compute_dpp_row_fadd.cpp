@@ -1,4 +1,5 @@
 // #4300: portable floating row rotations must write their distinct destination, not skip a producer.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "fixtures/dpp_row_fadd.hpp"
@@ -65,7 +66,7 @@ TEST(ComputeDppRowFadd, LinearBranchesLoopsAndLaterPhasesCompileBothProfiles) {
             ASSERT_FALSE(module.empty()) << static_cast<int>(shape) << ", native " << native;
             EXPECT_GT(count(module, Op_FAdd), 0u);
             if (!native) {
-                EXPECT_GT(count(module, Op_Switch), 0u);
+                EXPECT_TRUE(prosper::test::uses_dispatcher(module));
                 EXPECT_GE(count(module, Op_ControlBarrier), 2u);
                 EXPECT_EQ(count(module, Op_GroupNonUniformShuffle), 0u);
             }

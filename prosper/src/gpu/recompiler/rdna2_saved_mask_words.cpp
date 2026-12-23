@@ -41,6 +41,7 @@ bool same_original_instruction(const Rdna2Inst& in, const Rdna2Inst& original) {
 }
 
 bool has_prior_partial_control(const SpirvCompute& b) {
+    if (b.dispatcher_region_emitted) return true;
     for (size_t n = 0; n < b.code.size();) {
         const uint32_t width = b.code[n] >> 16;
         if (!width || width > b.code.size() - n) return true;

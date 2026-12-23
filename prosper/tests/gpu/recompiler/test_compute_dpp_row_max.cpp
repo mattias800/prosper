@@ -1,4 +1,5 @@
 // #4268: skipped unsigned DPP row maxima leave a compute producer's output unwritten.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_dpp_row_shr.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "fixtures/dpp_row_max.hpp"
@@ -71,7 +72,7 @@ TEST(ComputeDppRowMax, LinearLoweringUsesUnsignedMaxAndSourceExecShuffle) {
     EXPECT_EQ(count(module, Op_ExtInst, Glsl_UMax), 4u);
     EXPECT_EQ(count(module, Op_GroupNonUniformShuffle), 8u)
         << "each static site shuffles the source value and its EXEC bit";
-    EXPECT_EQ(count(module, Op_Switch), 0u) << "this checkpoint owns the linear route";
+    EXPECT_FALSE(prosper::test::uses_dispatcher(module)) << "this checkpoint owns the linear route";
 }
 
 TEST(ComputeDppRowMax, RefusesUnresolvedSpillSourcesBeforeWriting) {
@@ -100,7 +101,7 @@ TEST(ComputeDppRowMax, DispatcherUsesTaggedPortablePhaseInsteadOfHostShuffles) {
         const auto code = prosper::test::dpp_row_max_program({1, 2, 4, 8}, false, add);
         const auto module = compile(code, true);
         ASSERT_FALSE(module.empty()) << "MAX and the established ADD control both compile";
-        EXPECT_GT(count(module, Op_Switch), 0u);
+        EXPECT_TRUE(prosper::test::uses_dispatcher(module));
         EXPECT_GE(count(module, Op_ControlBarrier), 2u);
         EXPECT_EQ(count(module, Op_GroupNonUniformShuffle), 0u)
             << "portable CFG peers are addressed through event/EXEC scratch";
@@ -120,7 +121,7 @@ TEST(ComputeDppRowMax, MixedBranchesLoopsAndLaterBarrierCompileBothProfiles) {
                 code.data(), code.size(), 10, 0, nullptr, 4, 0, {}, true, true, native);
             ASSERT_FALSE(module.empty())
                 << "shape " << static_cast<int>(shape) << ", exact native " << native;
-            EXPECT_GT(count(module, Op_Switch), 0u);
+            EXPECT_TRUE(prosper::test::uses_dispatcher(module));
             EXPECT_GT(count(module, Op_ExtInst, Glsl_UMax), 0u);
             EXPECT_EQ(count(module, Op_GroupNonUniformShuffle) != 0, native);
         }
@@ -178,7 +179,7 @@ TEST_P(ComputeDppRowMaxCfgSpill, RejectsScalarSpillBeforePublishingRowSource) {
             EXPECT_NE(reason.find("pc=" + std::to_string(max_pc)), std::string::npos) << reason;
         } else {
             ASSERT_FALSE(module.empty()) << "unrelated spill must not erase genuine v1 input";
-            EXPECT_GT(count(module, Op_Switch), 0u);
+            EXPECT_TRUE(prosper::test::uses_dispatcher(module));
             EXPECT_GT(count(module, Op_ExtInst, Glsl_UMax), 0u);
         }
     }

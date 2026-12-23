@@ -36,10 +36,11 @@
 //    stays 0), contains one structured forward SCC if, and contains a `v_readlane_b32` whose source
 //    is not a writelane spill array — `portable_compute_cfg_readlane` in `emit_body`, the one
 //    dispatcher entry with no fallback after a clean reject. Asserted rather than assumed: every
-//    compiling arm must contain an `OpSwitch`, which only the dispatcher emits.
+//    compiling arm must hold a dispatcher region (`fixtures/dispatcher_route.hpp`).
 //
 // Every arm reports independently instead of returning at the first failure, so a mutation run can
 // see which arms moved.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <gtest/gtest.h>
 
@@ -68,7 +69,6 @@ static bool has(const std::string& haystack, const char* needle) {
     return haystack.find(needle) != std::string::npos;
 }
 
-constexpr uint32_t kOpSwitch = 251;
 
 // Distinct non-zero program addresses per arm: reject reasons are keyed by address and a zero
 // address is not recorded at all, so sharing one would let a later arm overwrite an earlier verdict.
@@ -254,8 +254,9 @@ TEST(EntryVccDead, Contract) {
     // The control first: an arm whose control has not been read is a verdict with no denominator.
     CHECK(!control_a.empty(),
           "control A: the same skeleton compiles when the entry VCC was never retired");
-    CHECK(has_opcode(control_a, kOpSwitch),
-          "control A: it lowered through the CFG DISPATCHER (the module contains an OpSwitch)");
+    CHECK(
+        prosper::test::uses_dispatcher(control_a),
+        "control A: it lowered through the CFG DISPATCHER (the module names a dispatcher region)");
 
     auto missing_s4 = input_config();
     missing_s4.user_sgprs.resize(4);
@@ -268,7 +269,7 @@ TEST(EntryVccDead, Contract) {
 
     CHECK(!arm.empty(),
           "#3231: an entry block that DEFINES the VCC pair before reading it compiles");
-    CHECK(has_opcode(arm, kOpSwitch),
+    CHECK(prosper::test::uses_dispatcher(arm),
           "#3231: and it too lowered through the CFG dispatcher, not the structurizer");
 
     CHECK(negative.empty(),
@@ -294,8 +295,9 @@ TEST(EntryVccDead, Contract) {
               "#3231: the bypassable-define refusal comes from a VCC-lifetime gate, not elsewhere");
     }
 
-    CHECK(!dominated.empty() && has_opcode(dominated, kOpSwitch),
-          "#2952: a successor-block define that DOMINATES every VCC read compiles, via the dispatcher");
+    CHECK(!dominated.empty() && prosper::test::uses_dispatcher(dominated),
+          "#2952: a successor-block define that DOMINATES every VCC read compiles, via the "
+          "dispatcher");
 
     if (::testing::Test::HasFailure()) {
         printf("  [info] arm reject reason:           '%s'\n",

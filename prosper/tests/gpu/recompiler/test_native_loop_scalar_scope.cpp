@@ -1,4 +1,5 @@
 // #5497: a current-EXEC overwrite must not read the previous iteration's inactive lanes.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -91,7 +92,7 @@ void values(bool project) {
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     ASSERT_TRUE(has_op(module, 246));
-    ASSERT_FALSE(has_op(module, 251));
+    ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;

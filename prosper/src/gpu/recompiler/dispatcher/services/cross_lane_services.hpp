@@ -14,6 +14,7 @@
 #pragma once
 
 #include "gpu/recompiler/dispatcher/dispatch_emission.hpp"
+#include "gpu/recompiler/ir/cfg/service_census.hpp"
 
 #include <array>
 #include <cstdint>
@@ -361,6 +362,9 @@ struct CrossLaneServices {
     void reset(DispatchEmission& e) const;
     // Phases built from subgroup operations. Every kind of dispatcher runs them.
     bool emit_subgroup_phases(DispatchEmission& e) const;
+    // The one of them that a compute group ending in a service of `kind` needs, for a region that
+    // has no common point after the group; nothing for a kind the group resolved itself.
+    void emit_subgroup_phase(DispatchEmission& e, ir::cfg::ServiceKind kind) const;
     // Phases built from Workgroup scratch and barriers, for a dispatcher whose guest wave is not one
     // exact host subgroup. `group_active` becomes the Bool "keep looping".
     bool emit_workgroup_phases(DispatchEmission& e, uint32_t& group_active) const;

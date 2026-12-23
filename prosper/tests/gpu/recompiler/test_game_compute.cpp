@@ -1,3 +1,4 @@
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_cf9200_contract.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_compute_contracts.hpp"
@@ -938,7 +939,7 @@ int main() {
             }
             return count;
         };
-        constexpr uint16_t kOpSwitch = 251, kOpControlBarrier = 224;
+        constexpr uint16_t kOpControlBarrier = 224;
         // SOPP opcode 0x0a (SoppOpcode::Barrier) at the SOPP encoding base 0xbf800000.
         constexpr uint32_t kSBarrier = 0xbf8a0000u;
         std::vector<uint32_t> barrier_code(code, code + std::size(code));
@@ -963,19 +964,20 @@ int main() {
         // THE discriminator, and the reason this is asserted by structure rather than by exit code.
         // Two lowerings both produce a module that compiles and contains a barrier:
         //   sound -- split at the barrier, one dispatcher per phase, barrier between them at
-        //            function scope, reached by every invocation: TWO OpSwitch.
+        //            function scope, reached by every invocation: TWO dispatcher regions.
         //   unsound -- one dispatcher over the whole stream with the barrier inside a switch case,
-        //            reached only by invocations whose ACTIVE bit is set: ONE OpSwitch, and a
+        //            reached only by invocations whose ACTIVE bit is set: ONE region, and a
         //            latent deadlock that no exit code, and no spirv-val run, would report.
         // Counting them is what tells those two apart.
-        CHECK(count_opcode(barrier_spirv, kOpSwitch) == 2,
-              "the barrier splits the program into two dispatched phases rather than sitting inside "
-              "one switch case, where only active invocations would reach it");
+        CHECK(
+            prosper::test::dispatcher_regions(barrier_spirv).total() == 2,
+            "the barrier splits the program into two dispatched phases rather than sitting inside "
+            "one switch case, where only active invocations would reach it");
 
         const std::vector<uint32_t> guarded_spirv =
             recompile_compute(code, std::size(code), &rt, config);
         CHECK(!guarded_spirv.empty() && count_opcode(guarded_spirv, kOpControlBarrier) == 0 &&
-                  count_opcode(guarded_spirv, kOpSwitch) == 0,
+                  !prosper::test::uses_dispatcher(guarded_spirv),
               "the same program without the barrier still takes the cheap entry guard, so the fix "
               "did not route every partial workgroup through a dispatcher");
 

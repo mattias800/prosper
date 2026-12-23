@@ -1,8 +1,23 @@
-# `gpu/recompiler/dispatcher` — a divergent CFG run as one loop around a switch
+# `gpu/recompiler/dispatcher` — a divergent CFG run block by block
 
-`emit_cfg_state_machine` handles the programs the structured emitters cannot: every lane keeps its
-own guest block number, one switch case runs per loop iteration, and a lane that is not in the
-selected case does nothing. The code is ordered plan → emission context → cases → services.
+`emit_cfg_state_machine` handles the programs the structured emitters cannot. Registers live in
+Function variables, and each group of guest blocks stores which group comes next. The code is
+ordered plan → emission context → cases → services. A region takes one of two forms:
+
+- **Structured control flow** (`structured_groups`), when every lane of the host subgroup takes the
+  same branch (`shape.direct_dispatch`): the groups run inside ordinary ifs and loops, nested by
+  `ir/cfg/block_structure`. A branch tests the group number the case exit stored, so a guest loop is
+  left by the same wave vote as in the other form.
+- **A loop around a switch**, when lanes wait for each other after each case: every lane keeps its
+  own group number, one case runs per iteration, and a lane that is not in the selected case does
+  nothing.
+
+`region_form` names the reason a region keeps the switch. `shader_inspect --dispatch-form` prints
+it, and `PROSPER_DISPATCH_SWITCH=1` selects the switch everywhere, to compare the two in one binary.
+**The form never decides whether a program compiles.** Both run `emit_group` over the same groups in
+the same order, with the same plan and proofs; `test_region_form` holds them to that. So a region
+with unreachable groups keeps the switch, which alone compiles those.
+**No form bounds a guest loop** unless `PROSPER_CFG_TRIP_BOUND` is armed, which selects the switch.
 
 | part | files |
 | --- | --- |
@@ -12,7 +27,8 @@ selected case does nothing. The code is ordered plan → emission context → ca
 | which instruction is a service | `service_recognizers` |
 | emission context: Function variables, constants, `load_state` / `save_state` | `dispatch_emission.hpp`, `register_variables`, `dispatch_state` |
 | which registers may have been written before a block (a read of the others is reported) | `written_words` |
-| one switch case: body, service hand-off, exit | `dispatch_case.hpp`, `case_body`, `dispatch_cases`, `case_exit` |
+| the structured form, and why a region keeps the switch | `structured_groups`, `region_form` |
+| one group: body, service hand-off, exit | `dispatch_case.hpp`, `case_body`, `dispatch_cases`, `case_exit` |
 | one unit per cross-lane service | `services/` |
 | the trip-bound diagnostic | `trip_bound` |
 | `DispatchValidity` answered by the validity analysis; off unless a scope asks for it | `validity_source`, `guest_validity`, `region_facts`, `region_entry` |
@@ -74,7 +90,9 @@ explanation before the switch-over. A region the plan refused is not compared.
 every iteration, `publish` in the case that selected it, and `emit_phase` after the switch, where
 every lane arrives together. `CrossLaneServices` runs all of them in one fixed order. Phases reuse the
 same Workgroup scratch array, so a new service states its slots in `ScratchLayout`. A block ends at
-one service or one terminator, never both (`BlockEnd`).
+one service or one terminator, never both (`BlockEnd`). The structured form has no meeting point
+after a case, so it runs a compute service's phase (`emit_subgroup_phase`) right after its group; a
+graphics phase also reads lanes parked in another case, and such a region keeps the switch.
 
 **The order of `SpirvCompute` calls is a contract**, including calls inside argument lists: ids are
 allocated in call order. `tests/gpu/recompiler/dispatcher/` pins the module digest of every service

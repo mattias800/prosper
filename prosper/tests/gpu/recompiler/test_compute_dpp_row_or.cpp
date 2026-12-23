@@ -1,6 +1,7 @@
 // #4891: refused OR row reductions leave compute producer masks unwritten.
 // Execute the production portable dispatcher with an independent instruction-order CPU oracle;
 // native modules have separate compilation/structure checks, not simulated subgroup execution.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/dpp_row_max.hpp"
 #include "fixtures/dpp_row_or.hpp"
@@ -126,7 +127,7 @@ std::vector<uint32_t> compile_dispatcher(const std::vector<uint32_t>& words, uin
 void execute(const std::vector<uint32_t>& words, const Words& wanted, bool phase = false) {
     const auto module = compile_dispatcher(words, 0u, phase);
     ASSERT_FALSE(module.empty());
-    EXPECT_GT(count(module, Op_Switch), 0u);
+    EXPECT_TRUE(prosper::test::uses_dispatcher(module));
     EXPECT_GE(count(module, Op_ControlBarrier), 2u);
     EXPECT_EQ(count(module, Op_GroupNonUniformShuffle), 0u)
         << "portable workers must consume the tagged common scratch phase";
@@ -173,7 +174,7 @@ TEST(ComputeDppRowOr, PortableNggIntegerRowsUseWorkgroupPhasesWithoutScalarBranc
                 ASSERT_FALSE(module.empty());
                 EXPECT_EQ(count(module, Op_GroupNonUniformShuffle) != 0, native);
                 if (!native) {
-                    EXPECT_GT(count(module, Op_Switch), 0u);
+                    EXPECT_TRUE(prosper::test::uses_dispatcher(module));
                     EXPECT_GE(count(module, Op_ControlBarrier), 2u);
                 }
             }
@@ -569,7 +570,7 @@ TEST(ComputeDppRowOr, NativeAndPortableDispatchersKeepTheirParticipationRoutes) 
     for (uint32_t native : {0u, 64u}) {
         const auto module = compile_dispatcher(words, native);
         ASSERT_FALSE(module.empty()) << native;
-        EXPECT_GT(count(module, Op_Switch), 0u);
+        EXPECT_TRUE(prosper::test::uses_dispatcher(module));
         EXPECT_EQ(count(module, Op_GroupNonUniformShuffle) != 0, native != 0);
     }
 }

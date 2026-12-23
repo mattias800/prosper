@@ -22,6 +22,7 @@
 // WHAT THIS TEST DOES NOT CLAIM. It does not establish that the proof is now sound in general — see
 // the residual recorded in #3596. It establishes that the one demonstrated counterexample no longer
 // passes, and it is built as a PAIR so it cannot pass by the escape simply never firing.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <gtest/gtest.h>
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -51,7 +52,6 @@ static uint32_t count_opcode(const std::vector<uint32_t>& spv, uint32_t opcode) 
     return n;
 }
 
-constexpr uint32_t kOpSwitch = 251;
 constexpr uint32_t kOpGroupNonUniformAny = 335;
 
 static std::vector<uint32_t> compile_fixture(const uint32_t* code, size_t dwords,
@@ -131,7 +131,7 @@ TEST(ReadfirstlaneUniformity, Contract) {
 
     // CONTROLS FIRST. If either program failed to reach the dispatcher, the comparison below would be
     // about routing rather than about the uniformity proof.
-    CHECK(count_opcode(spv_imm, kOpSwitch) >= 1 && count_opcode(spv_rfl, kOpSwitch) >= 1,
+    CHECK(prosper::test::uses_dispatcher(spv_imm) && prosper::test::uses_dispatcher(spv_rfl),
           "CONTROL: both variants lower through the CFG dispatcher");
     CHECK(count_opcode(spv_imm, kOpGroupNonUniformAny) == 0,
           "CONTROL: the immediate-sourced compare IS wave-uniform, so the escape fires and no vote "
@@ -160,7 +160,7 @@ TEST(ReadfirstlaneUniformity, Contract) {
         const std::vector<uint32_t> tail = build(0xBF800000u, 0u, false);  // s_nop as the producer slot
         via_copy.insert(via_copy.end(), tail.begin() + 1, tail.end());
         const std::vector<uint32_t> spv_copy = compile_fixture(via_copy.data(), via_copy.size());
-        CHECK(!spv_copy.empty() && count_opcode(spv_copy, kOpSwitch) >= 1,
+        CHECK(!spv_copy.empty() && prosper::test::uses_dispatcher(spv_copy),
               "CONTROL: the laundered variant also recompiles and reaches the dispatcher");
         CHECK(count_opcode(spv_copy, kOpGroupNonUniformAny) >= 1,
               "#3596: laundering the lane-local value through an s_mov_b32 does not clean it -- the "
@@ -179,7 +179,7 @@ TEST(ReadfirstlaneUniformity, Contract) {
         clean_launder.insert(clean_launder.end(), tail_a.begin() + 1, tail_a.end());
         const std::vector<uint32_t> spv_a =
             compile_fixture(clean_launder.data(), clean_launder.size());
-        CHECK(!spv_a.empty() && count_opcode(spv_a, kOpSwitch) >= 1,
+        CHECK(!spv_a.empty() && prosper::test::uses_dispatcher(spv_a),
               "CONTROL: the clean two-move launder recompiles and reaches the dispatcher");
         CHECK(count_opcode(spv_a, kOpGroupNonUniformAny) == 0,
               "CONTROL: laundering a CLEAN scalar through the same two moves still escapes -- so the "
@@ -193,7 +193,7 @@ TEST(ReadfirstlaneUniformity, Contract) {
         const std::vector<uint32_t> tail_b = build(0xBF800000u, 0u, false);
         unused_rfl.insert(unused_rfl.end(), tail_b.begin() + 1, tail_b.end());
         const std::vector<uint32_t> spv_b = compile_fixture(unused_rfl.data(), unused_rfl.size());
-        CHECK(!spv_b.empty() && count_opcode(spv_b, kOpSwitch) >= 1,
+        CHECK(!spv_b.empty() && prosper::test::uses_dispatcher(spv_b),
               "CONTROL: the unused-readfirstlane variant recompiles and reaches the dispatcher");
         CHECK(count_opcode(spv_b, kOpGroupNonUniformAny) == 0,
               "CONTROL: a readfirstlane whose result never reaches the compare does NOT suppress the "

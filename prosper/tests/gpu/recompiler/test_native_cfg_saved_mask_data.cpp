@@ -1,5 +1,6 @@
 // #4943: a retained physical mask dword must survive a genuine public CFG edge as DATA.
 // A false Bool slot disables live lanes; promoting one dword to a B64 alias invents its sibling.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "fixtures/arbitrary_placeholder.hpp"
@@ -90,7 +91,8 @@ bool has_op(const std::vector<uint32_t>& module, uint32_t op) {
 void values(Options o, uint64_t mask, const ComputeShaderConfig& c = config()) {
     const auto module = compile(o, c);
     ASSERT_FALSE(module.empty());
-    ASSERT_TRUE(has_op(module, 251)) << "must exercise the public CFG dispatcher";
+    ASSERT_TRUE(prosper::test::uses_dispatcher(module))
+        << "must exercise the public CFG dispatcher";
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64; // explicit CPU oracle input, not inferred entry authority
     vm.push_constants = c.user_sgprs;
@@ -140,7 +142,7 @@ void all_ones(const std::vector<uint32_t>& p) {
         std::string reason;
         for (const auto& [tag, payload] : capture.take()) reason += tag + payload;
         ASSERT_FALSE(module.empty()) << "path " << path << ' ' << reason;
-        ASSERT_TRUE(has_op(module, 251));
+        ASSERT_TRUE(prosper::test::uses_dispatcher(module));
         bpermute_oracle::Interpreter vm(module);
         vm.native_subgroup_width = 64;
         vm.push_constants = c.user_sgprs;
@@ -364,7 +366,7 @@ void mask_values(const std::vector<uint32_t>& p, bool carry = false, bool first_
         std::string reason;
         for (const auto& [tag, payload] : capture.take()) reason += tag + payload;
         ASSERT_FALSE(module.empty()) << reason;
-        ASSERT_TRUE(has_op(module, 251));
+        ASSERT_TRUE(prosper::test::uses_dispatcher(module));
         bpermute_oracle::Interpreter vm(module);
         vm.native_subgroup_width = 64;
         vm.push_constants = c.user_sgprs;
@@ -526,7 +528,8 @@ void loop_values(unsigned mode, uint32_t expected) {
         ASSERT_FALSE(module.empty());
         // s0 is written in the loop and read after it: a compute loop leaves per invocation, so
         // the wave's final s0 needs the exact route (#5201). Its values are the same contract.
-        ASSERT_TRUE(has_op(module, 251)) << "a live-out wave scalar takes the exact route";
+        ASSERT_TRUE(prosper::test::uses_dispatcher(module))
+            << "a live-out wave scalar takes the exact route";
         bpermute_oracle::Interpreter vm(module);
         vm.native_subgroup_width = 64;
         vm.push_constants = c.user_sgprs;
@@ -673,7 +676,7 @@ void current_scc_values(const std::vector<uint32_t>& p) {
         std::string reason;
         for (const auto& [tag, payload] : capture.take()) reason += tag + payload;
         ASSERT_FALSE(module.empty()) << reason;
-        ASSERT_TRUE(has_op(module, 251));
+        ASSERT_TRUE(prosper::test::uses_dispatcher(module));
         bpermute_oracle::Interpreter vm(module);
         vm.native_subgroup_width = 64;
         vm.push_constants = c.user_sgprs;
@@ -784,7 +787,7 @@ void lane_selector_values(const std::vector<uint32_t>& p, unsigned first, unsign
         c.user_sgprs[4] = path;
         const auto module = recompile_compute(p.data(), p.size(), &resources, c);
         ASSERT_FALSE(module.empty());
-        ASSERT_TRUE(has_op(module, 251));
+        ASSERT_TRUE(prosper::test::uses_dispatcher(module));
         bpermute_oracle::Interpreter vm(module);
         vm.native_subgroup_width = 64;
         vm.push_constants = c.user_sgprs;
@@ -936,7 +939,8 @@ void delayed_body_root_values(unsigned variant, uint32_t expected) {
         ASSERT_FALSE(module.empty());
         // s0 is written in the loop and read after it: a compute loop leaves per invocation, so
         // the wave's final s0 needs the exact route (#5201). Its values are the same contract.
-        ASSERT_TRUE(has_op(module, 251)) << "a live-out wave scalar takes the exact route";
+        ASSERT_TRUE(prosper::test::uses_dispatcher(module))
+            << "a live-out wave scalar takes the exact route";
         bpermute_oracle::Interpreter vm(module);
         vm.native_subgroup_width = 64;
         vm.push_constants = c.user_sgprs;
@@ -989,7 +993,8 @@ void delayed_vector_body_root_values(unsigned variant, uint32_t expected) {
         ASSERT_FALSE(module.empty());
         // The check sets EXEC to -1 every iteration, which re-enables any lane that left at the
         // direct break: the loop takes the exact route (#5206). Its values are the same contract.
-        ASSERT_TRUE(has_op(module, 251)) << "a widening loop takes the exact route";
+        ASSERT_TRUE(prosper::test::uses_dispatcher(module))
+            << "a widening loop takes the exact route";
         bpermute_oracle::Interpreter vm(module);
         vm.native_subgroup_width = 64;
         vm.push_constants = c.user_sgprs;
