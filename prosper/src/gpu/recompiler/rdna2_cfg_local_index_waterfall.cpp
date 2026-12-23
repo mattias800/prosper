@@ -60,6 +60,8 @@ bool saved_cohort_prefix(const std::vector<Rdna2Inst>& ins, size_t read, int rem
         if (remain_at != ins.size() && saved_at != ins.size()) break;
     }
     if (remain_at == ins.size() || saved_at == ins.size()) return false;
+    // A copy of `saved` from before `saved` took this EXEC holds other lanes.
+    if (remain_at < saved_at && move(ins[remain_at], remain, saved, true)) return false;
     first = std::min(remain_at, saved_at);
     for (size_t at = first; at < read; ++at) {
         const auto& in = ins[at];

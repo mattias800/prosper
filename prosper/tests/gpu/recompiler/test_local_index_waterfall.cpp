@@ -167,6 +167,11 @@ TEST(LocalIndexWaterfall, ASecondLoopOverTheSameLanesIsProvenToo) {
     auto other_lanes = code;
     other_lanes[20] = 0xbea40422u;   // remaining = s[34:35], some other mask
     EXPECT_FALSE(matched(other_lanes, 21));
+    auto stale = program();   // remaining = the old s[32:33], and only then s[32:33] = EXEC
+    stale[8] = 0xbea40420u;
+    stale[9] = 0xbea0047eu;
+    ASSERT_TRUE(matched(program(), 12));
+    EXPECT_FALSE(matched(stale, 12));
     auto narrowed = code;
     narrowed.insert(narrowed.begin() + 20, 0x7da6009fu);   // EXEC changes after the restore
     EXPECT_FALSE(matched(narrowed, 22));
