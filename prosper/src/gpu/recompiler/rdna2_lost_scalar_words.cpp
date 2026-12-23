@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -321,7 +322,8 @@ void take_from_masks(SpirvCompute& b, std::vector<uint32_t> markers) {
         const auto& word = words[marker];
         copy_to(word.at);
         values[kFirstMarker + marker] =
-            b.native_wave_ballot_half(word.mask, word.reg == 107 ? 1 : 0);
+            word.reg == kLostScc ? b.native_wave_any(word.mask)
+                                 : b.native_wave_ballot_half(word.mask, word.reg == 107 ? 1 : 0);
         moves.emplace_back(word.at, b.code.size() - b.function_var_insert - copied);
     }
     copy_to(before.size());
@@ -350,19 +352,24 @@ uint32_t new_marker(SpirvCompute& b, LostScalarWords::Word word) {
         for (size_t i = 0; i < words.size(); ++i)
             if (words[i].reg == word.reg && !words[i].mask)
                 return kFirstMarker + static_cast<uint32_t>(i);
-    (void)b.uconst(0);   // its likely replacement, declared where a zero seed would declare it
+    // Its likely replacement, declared where a zero seed would declare it.
+    (void)(word.reg == kLostScc ? b.bfalse() : b.uconst(0));
     words.push_back(word);
     return kFirstMarker + static_cast<uint32_t>(words.size() - 1);
 }
 
-// Whether the lane mask of VCC is the register's bits, all of them. The same terms as the direct
-// read of VCC as data (operand_bits), for the compute stage: every lane of the wave runs the
-// block, except in a loop that they leave one by one.
-bool vcc_mask_is_word(const SpirvCompute& b, const RegState& rs, int reg) {
-    return b.is_compute && !b.lost_scalars.loops_lanes_leave && rs.vcc &&
-           (reg == 106 || (reg == 107 && b.wave_size == 64)) && b.native_subgroup_size &&
+// Whether a ballot in the current block hears every lane of the wave. The same terms as the direct
+// read of VCC as data (operand_bits), for the compute stage: every lane runs the block, except in a
+// loop that they leave one by one.
+bool all_lanes_vote(const SpirvCompute& b) {
+    return b.is_compute && !b.lost_scalars.loops_lanes_leave && b.native_subgroup_size &&
            b.native_subgroup_size == b.wave_size &&
            (b.wave_size != 64 || saved_mask_physical_launch_matches_original(b));
+}
+
+// Whether the lane mask of VCC is the register's bits, all of them.
+bool vcc_mask_is_word(const SpirvCompute& b, const RegState& rs, int reg) {
+    return rs.vcc && (reg == 106 || (reg == 107 && b.wave_size == 64)) && all_lanes_vote(b);
 }
 }   // namespace
 
@@ -379,6 +386,11 @@ uint32_t lost_scalar_edge_marker(SpirvCompute& b, const RegState& rs, int reg) {
     return new_marker(b, {reg, rs.vcc, b.code.size() - b.function_var_insert});
 }
 
+uint32_t lost_scc_marker(SpirvCompute& b, uint32_t mask) {
+    if (!mask || !all_lanes_vote(b)) return new_marker(b, {.reg = kLostScc});
+    return new_marker(b, {kLostScc, mask, b.code.size() - b.function_var_insert});
+}
+
 bool settle_lost_scalar_words(SpirvCompute& b) {
     auto& lost = b.lost_scalars;
     if (lost.words.empty()) return true;
@@ -390,10 +402,12 @@ bool settle_lost_scalar_words(SpirvCompute& b) {
         for (const auto& [marker, at] : effects) {
             const auto& word = lost.words[static_cast<size_t>(marker)];
             if (!word.mask) {
+                const bool scc = word.reg == kLostScc;
+                const std::string name = scc ? "scc" : "s" + std::to_string(word.reg);
                 log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                         "reason=lost-scalar-word s%d was written, its dword was "
-                                         "not kept, and the effect at pc=%u depends on it",
-                                         word.reg, guest_pc_at(b, at));
+                                         "reason=lost-scalar-word %s was written, its %s was not "
+                                         "kept, and the effect at pc=%u depends on it",
+                                         name.c_str(), scc ? "value" : "dword", guest_pc_at(b, at));
                 return false;
             }
             needed.insert(flow.group(marker));
@@ -405,9 +419,9 @@ bool settle_lost_scalar_words(SpirvCompute& b) {
         take_from_masks(b, markers);
         for (const uint32_t marker : markers) lost.words[marker].mask = 0;   // it is gone
     }
-    const uint32_t zero = b.uconst(0);
     for (uint32_t& word : b.code)
-        if (is_marker(word)) word = zero;
+        if (is_marker(word))
+            word = lost.words[word - kFirstMarker].reg == kLostScc ? b.bfalse() : b.uconst(0);
     lost = {};
     return true;
 }

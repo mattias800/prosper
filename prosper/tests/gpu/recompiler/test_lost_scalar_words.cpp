@@ -109,6 +109,27 @@ TEST(LostScalarWordFlow, AnInstructionThatReadsALostWordTakesTheMarker) {
     }
 }
 
+TEST(LostScalarWordFlow, AMarkerOfSccIsABool) {
+    Body dead;
+    const uint32_t scc = lost_scc_marker(dead.b);
+    dead.op(245, {6, 20, scc, 210, 21, 211});   // OpPhi
+    EXPECT_TRUE(dead.settles());
+    EXPECT_EQ(dead.b.code[3], dead.b.bfalse());
+
+    Body branches;
+    branches.op(250, {lost_scc_marker(branches.b), 201, 202});   // OpBranchConditional
+    EXPECT_FALSE(branches.settles());
+
+    // Where all lanes vote, the SCC of a lane mask is "any lane set".
+    Body votes;
+    votes.b.is_compute = true;
+    votes.b.wave_size = votes.b.native_subgroup_size = 32;
+    votes.op(250, {lost_scc_marker(votes.b, 40), 201, 202});
+    EXPECT_TRUE(votes.settles());
+    EXPECT_FALSE(votes.has_marker());
+    EXPECT_EQ(votes.b.code[0] & 0xffffu, 335u);   // OpGroupNonUniformAny
+}
+
 TEST(LostScalarWordFlow, AMarkerReachesABranchAndAnAtomic) {
     Body branch;
     branch.op(170, {kWord, 10, branch.lost(), 2});   // compare
