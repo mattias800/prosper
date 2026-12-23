@@ -27,6 +27,9 @@ constexpr uint32_t kLastWordFromS60 = 0xbe93033cu;   // s_mov_b32 s19, s60 (neve
 constexpr uint32_t kLastWordOrS20 = 0x88131413u;   // s_or_b32 s19, s19, s20 (user data)
 constexpr uint32_t kUpperWordsFromS20 = 0xbe920414u;   // s_mov_b64 s[18:19], s[20:21] (user data)
 constexpr uint32_t kLastWordIsZero = 0xbe930380u;   // s_mov_b32 s19, 0
+constexpr uint32_t kLastWordFromV60 = 0x7e26053cu;   // v_readfirstlane_b32 s19, v60 (never loaded)
+constexpr uint32_t kLastWordFromV4 = 0x7e260504u;   // v_readfirstlane_b32 s19, v4
+constexpr uint32_t kLastWordFromScc = 0x85138180u;   // s_cselect_b32 s19, 0, 1
 constexpr uint32_t kSetScc = 0xbf068080u;   // s_cmp_eq_u32 0, 0
 constexpr uint32_t kSkipOne = 0xbf850001u;   // s_cbranch_scc1 +1
 constexpr uint32_t kSamplePc = 2;
@@ -104,6 +107,16 @@ TEST_P(ImageSamplerWords, AWordNothingDefinesRefusesTheSample) {
 
 TEST_P(ImageSamplerWords, AWordNothingDefinesOnOnePathRefusesTheSample) {
     refuses({kSetScc, kSkipOne, kLastWordFromS60});
+}
+
+TEST_P(ImageSamplerWords, AWordFromAVgprNothingLoadsRefusesTheSample) {
+    refuses({kLastWordFromV60});
+    accepts({kLastWordFromV4});
+}
+
+TEST_P(ImageSamplerWords, AWordFromAnUnsetSccRefusesTheSample) {
+    refuses({kLastWordFromScc});
+    accepts({kSetScc, kLastWordFromScc});
 }
 
 // GTA V patches word 3 per quad: s_or_b32 word3, word3, vcc_lo.
