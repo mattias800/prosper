@@ -10,6 +10,10 @@
 namespace prosper::gpu::ir {
 
 bool lower_sop1(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok, bool allow_wave);
+// An addition that only moves the program's own address towards a table behind the program. The load
+// of that table is folded by pc (detect_pcrel_tables) and s_getpc_b64 left no value to add to, so the
+// sum and its carry have none either. True when `in` was one.
+bool drop_program_address(RegState& rs, const Rdna2Inst& in);
 bool lower_sop2(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok, bool allow_wave);
 bool lower_sopc(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok, bool allow_wave);
 bool lower_sopk(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok, bool allow_wave);

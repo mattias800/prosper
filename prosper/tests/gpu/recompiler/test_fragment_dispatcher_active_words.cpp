@@ -44,6 +44,7 @@ constexpr uint32_t kGenuineScc = 0xbf068080u;   // s_cmp_eq_u32 0, 0: no arm is 
 // s_wqm_b64 exec, exec. Without it EXEC is still the full launch mask, every write below completes
 // the whole register, and none of these programs would need the fact under test.
 constexpr uint32_t kWqm = 0xbefe0a7eu;
+constexpr uint32_t kCmpxV6 = 0x7da40d06u;   // v_cmpx_eq_u32 v6, v6
 
 Words cat(std::initializer_list<Words> pieces) {
     Words code;
@@ -164,8 +165,11 @@ TEST(FragmentDispatcherActiveWords, AMissingCoordinateStillRefuses) {
     refused_at(compile(sampled({kMissingCoordinate})), 8);
 }
 
-TEST(FragmentDispatcherActiveWords, WideningExecAfterTheSampleStillRefuses) {
-    refused_at(compile(sampled({kNop}, kFullExec)), 12);
+// s_mov_b64 exec, -1 turns on the lanes of the wave no pixel was launched in, and nothing shows what
+// those compute. A pixel the sample left out is another matter.
+TEST(FragmentDispatcherActiveWords, WideningExecKeepsTheSampleWhenEveryPixelTookIt) {
+    accepted(sampled({kNop}, kFullExec));
+    refused_at(compile(sampled({0x7e0c0280u /* v6 = 0 */, kCmpxV6}, kFullExec)), 13);
 }
 
 // The sample itself is refused (test_image_sampler_words), so no word depends on it.
@@ -184,10 +188,14 @@ TEST(FragmentDispatcherActiveWords, ASamplerOverwrittenOnOnePathIsNotLaunchDataA
     refused_at_the_sample(compile(sampled({kGenuineScc, 0xbf850001u, kMissingSamplerWord})), 8);
 }
 
-TEST(FragmentDispatcherActiveWords, SamplerWordsPastTheUserDataAreNotLaunchData) {
-    // s[0:15] are user data and s16 the first system word, so s[17:19] were never loaded.
-    refused_at(compile(sampled(), 16), 12);
-    refused_at(compile(sampled(), -1), 12);
+TEST(FragmentDispatcherActiveWords, SamplerWordsPastTheUserDataAreTheTablesAnswer) {
+    // s[0:15] are user data and s16 the first system word, so s[17:19] were never loaded. The
+    // sampler comes from the resource table, and its words are judged at the sample
+    // (test_image_sampler_words), in this route as in the structured one.
+    for (const int user_sgprs : {16, -1}) {
+        const auto result = compile(sampled(), user_sgprs);
+        EXPECT_FALSE(result.module.empty()) << result.reason;
+    }
 }
 
 // A program specialized to one jump-table target leaves the other targets' routines unreachable.
@@ -350,14 +358,20 @@ TEST(FragmentDispatcherActiveWords, AWave32SpillInEveryLaneIsGenuine) {
                      0xbf880002u, 0x7c080280u, 0x02040280u, 0xbefe032au},
                     tail()});
     };
-    constexpr uint32_t kOne = 0x7e0a02f2u, kFullExecLo = 0xbefe03c1u, kCmpx = 0x7da40d06u;
+    constexpr uint32_t kOne = 0x7e0a02f2u, kFullExecLo = 0xbefe03c1u, kCmpx = kCmpxV6;
     const auto full = compile(program(kOne, kFullExecLo, {kNop}), 32, true);
     ASSERT_FALSE(full.module.empty()) << full.reason;
     EXPECT_TRUE(prosper::test::uses_dispatcher(full.module));
     refused_reload_at(compile(program(kOne, kCmpx, {kNop}), 32, true), 9);
     refused_at(compile(program(kMissingCoordinate, kFullExecLo, {kNop}), 32, true), 14);
-    // A second spill in fewer lanes: the others keep the first word, which these facts do not follow.
-    refused_at(compile(program(kOne, kFullExecLo, {kCmpx, 0xdac00000u, kSpillV6}), 32, true), 16);
+    // A second spill in fewer lanes: the others keep the first word.
+    const auto twice =
+        compile(program(kOne, kFullExecLo, {kCmpx, 0xdac00000u, kSpillV6}), 32, true);
+    EXPECT_FALSE(twice.module.empty()) << twice.reason;
+    refused_at(
+        compile(program(kOne, kFullExecLo, {kCmpx, kMissingCoordinate, 0xdac00000u, kSpillV5}), 32,
+                true),
+        17);
     EXPECT_TRUE(compile(program(kOne, kFullExecLo, {0xbefc0384u}), 32, true).module.empty());
 }
 

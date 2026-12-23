@@ -82,6 +82,9 @@ struct ExecValueOptions {
     // values share only an ancestor, a union of two masks that do, a logical result kept outside
     // EXEC, and s_cselect_b64 between masks. ir/analysis asks for them.
     bool ancestor_relations = false;
+    // Follow a mask that is moved or spilled one half at a time. For Wave64 only: a Wave32 mask is
+    // one dword, and its lanes 5 and 37 are the same storage.
+    bool mask_halves = false;
 };
 
 // `ins` is the instruction vector `cfg` was built from.

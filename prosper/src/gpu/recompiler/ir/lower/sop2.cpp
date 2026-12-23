@@ -4,6 +4,14 @@
 
 namespace prosper::gpu::ir {
 
+bool drop_program_address(RegState& rs, const Rdna2Inst& in) {
+    if (!rs.pcrel_address_pcs.contains(in.pc)) return false;
+    rs.sreg.erase(in.dst.value);
+    rs.sreg_srt.erase(in.dst.value);
+    rs.scc = 0;
+    return true;
+}
+
 bool lower_sop2(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok, bool allow_wave) {
     return Sop2Lowering({b, rs, in, ok, allow_wave}).lower();
 }

@@ -74,6 +74,7 @@ void prepare_body_proofs(SpirvCompute& b, RegState& rs, const std::vector<Rdna2I
         rs.mubuf_pcrel_tables = std::move(tables.mubuf);
         rs.smem_pcrel_tables = std::move(tables.smem);
         rs.mtbuf_pcrel_tables = std::move(tables.mtbuf);
+        rs.pcrel_address_pcs = std::move(tables.address_pcs);
     }
 }
 

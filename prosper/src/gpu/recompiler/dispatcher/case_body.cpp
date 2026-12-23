@@ -270,6 +270,13 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     if (handled && ok)
         record_scalar_write(state, in, allows_compute_scalar_vcc_bridge(b), saved_masks);
     if (handled && ok) retain_saved_mask_words(b, state, in);
+    // The word lost before this case is gone, whether or not a dword stands for the new one
+    // (s_getpc_b64 leaves none, and its table load needs none).
+    if (handled && ok && !state.lost_scalars.empty())
+        for_each_scalar_write(in, [&](int base, uint32_t width) {
+            for (uint32_t k = 0; k < width; ++k)
+                state.lost_scalars.erase(base + static_cast<int>(k));
+        });
     if (handled && ok && validity.tracks_exec_vectors)
         restore_active_vector_instruction(validity.exec_vectors_after, in, state);
     if (handled && ok) {

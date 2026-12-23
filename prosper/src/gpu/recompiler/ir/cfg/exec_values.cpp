@@ -3,7 +3,9 @@
 #include "gpu/recompiler/ir/cfg/exec_values.hpp"
 
 #include "gpu/recompiler/ir/cfg/guest_cfg.hpp"
+#include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
@@ -103,10 +105,27 @@ bool sop1_mask_copy(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::SOP1 && (in.opcode == kSop1OpcodeMovB64 || sop1_wqm(in));
 }
 
+// A dword that holds one half of a mask, by the mask it is a half of: an SGPR, or one lane of a VGPR
+// (v_writelane_b32 with a constant lane). A mask saved half by half is the same mask again in the
+// pair both halves are read back into.
+constexpr int kHalfLocations = 1024;
+constexpr int kLaneStorage = 128;   // storage 0..127: the scalar registers; then 64 lanes per VGPR
+constexpr int half_location(int storage, int half) {
+    return kHalfLocations + storage * 2 + half;
+}
+constexpr int lane_storage(int vgpr, int lane) {
+    return kLaneStorage + vgpr * 64 + lane;
+}
+void clobber_halves(MaskState& state, int storage, int count) {
+    state.erase(state.lower_bound(half_location(storage, 0)),
+                state.lower_bound(half_location(storage + count, 0)));
+}
+
 // A write to [base, base + width) ends every mask held in an overlapping pair. EXEC is not
 // cleared here: its writers define a new value.
 void clobber(MaskState& state, int base, uint32_t width) {
     const int end = base + static_cast<int>(width);
+    clobber_halves(state, base, static_cast<int>(width));
     for (auto it = state.begin(); it != state.end();) {
         if (it->first != kExecLocation && it->first < end && it->first + 2 > base)
             it = state.erase(it);
@@ -118,6 +137,29 @@ void clobber(MaskState& state, int base, uint32_t width) {
 uint32_t lookup(const MaskState& state, int location) {
     const auto found = location < 0 ? state.end() : state.find(location);
     return found == state.end() ? kNone : found->second;
+}
+
+// {half, mask}: what a scalar dword holds of a known mask; half is -1 when it holds none.
+std::pair<int, uint32_t> half_in(const MaskState& state, const Operand& source) {
+    const int pair = exec_mask_location(source);
+    if (pair < 0) return {-1, kNone};
+    for (const int half : {0, 1}) {
+        const bool special = pair == kExecLocation || pair == kVccLocation;
+        if (special && (source.value & 1) != half) continue;
+        uint32_t mask = lookup(state, special ? pair : source.value - half);
+        if (mask == kNone) mask = lookup(state, half_location(source.value, half));
+        if (mask != kNone) return {half, mask};
+    }
+    return {-1, kNone};
+}
+
+// The half `storage` now holds; in a scalar register it may complete a pair.
+void put_half(MaskState& state, int storage, int half, uint32_t mask) {
+    state[half_location(storage, half)] = mask;
+    if (storage >= kLaneStorage) return;
+    const int pair = storage - half;
+    if (pair < 0 || pair == kVccLocation - 1 || pair > kVccLocation) return;
+    if (lookup(state, half_location(pair + 1 - half, 1 - half)) == mask) state[pair] = mask;
 }
 
 // The two mask operands a relation reads, from the solve's final pass.
@@ -146,6 +188,7 @@ private:
     MaskState join(uint32_t block);
     void join_masks(uint32_t block, MaskState& state);
     void transfer(uint32_t block, uint32_t inst, MaskState& state);
+    void move_half(const Rdna2Inst& in, MaskState& state) const;
     bool solve_pass();
     void subset(uint32_t value, uint32_t parent);
     void record_mask_subset(uint32_t result, uint32_t left, uint32_t right, uint32_t opcode,
@@ -273,7 +316,8 @@ MaskState Builder::join(uint32_t block) {
     return state;
 }
 
-// Every location known on all predecessors keeps its value, or a phi of the different ones.
+// Every location known on all predecessors keeps its value, or a phi of the different ones. Half a
+// mask has no phi: the two halves would get one each and never be a mask again.
 // `state` holds one predecessor's.
 void Builder::join_masks(uint32_t block, MaskState& state) {
     for (auto it = state.begin(); it != state.end();) {
@@ -285,7 +329,7 @@ void Builder::join_masks(uint32_t block, MaskState& state) {
             known = known && other != kNone;
             same = same && other != kNone && rep(other) == rep(it->second);
         }
-        if (!known) {
+        if (!known || (!same && location >= kHalfLocations)) {
             it = state.erase(it);
             continue;
         }
@@ -297,6 +341,37 @@ void Builder::join_masks(uint32_t block, MaskState& state) {
                 add({Kind::Phi, block, kNone, location, kNone});
         ++it;
     }
+}
+
+// s_mov_b32, v_readlane_b32 and v_writelane_b32 with a constant lane move one half of a mask; every
+// other write of a VGPR ends what its lanes held.
+void Builder::move_half(const Rdna2Inst& in, MaskState& state) const {
+    const int lane = rdna2_constant_lane(in, 64);
+    const bool writelane = lane >= 0 && in.opcode == 0x361;
+    std::pair<int, uint32_t> moved{-1, kNone};
+    if (writelane || (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB32)) {
+        moved = half_in(state, in.src[0]);
+    } else if (lane >= 0 && in.src[0].kind == OperandKind::VGPR) {
+        for (const int half : {0, 1}) {
+            const uint32_t mask =
+                lookup(state, half_location(lane_storage(in.src[0].value, lane), half));
+            if (mask != kNone) moved = {half, mask};
+        }
+    }
+    if (writelane) {
+        const int storage = lane_storage(in.dst.value, lane);
+        clobber_halves(state, storage, 1);
+        if (moved.first >= 0) put_half(state, storage, moved.first, moved.second);
+        return;
+    }
+    // A lane read decodes with a VGPR destination, but the register it writes is an SGPR.
+    const bool scalar_result = lane >= 0 || in.fmt == Rdna2Format::SOP1;
+    if (!scalar_result)
+        for_each_possible_vector_write(
+            in, 255, [&](int vgpr) { clobber_halves(state, lane_storage(vgpr, 0), 64); });
+    for_each_scalar_write(in, [&](int base, uint32_t width) { clobber(state, base, width); });
+    if (moved.first >= 0 && in.dst.value >= 0 && in.dst.value <= kVccLocation + 1)
+        put_half(state, in.dst.value, moved.first, moved.second);
 }
 
 void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
@@ -351,9 +426,12 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
             if (source != kNone) state[dst] = source;
         }
     } else {
+        if (options_.mask_halves) move_half(in, state);
+        // A carry names no SGPR for the VCC it writes, so the list below leaves it out.
+        if (writes_vcc_as_mask(in)) define(kVccLocation);
         bool exec_written = rdna2_instruction_may_change_exec(in);
         for_each_scalar_write(in, [&](int base, uint32_t width) {
-            clobber(state, base, width);
+            if (!options_.mask_halves) clobber(state, base, width);   // move_half
             exec_written |= base <= 127 && base + static_cast<int>(width) > 126;
         });
         if (exec_written) define(kExecLocation);

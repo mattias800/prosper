@@ -260,6 +260,15 @@ uint32_t rdna2_valu_vgpr_source_span(const Rdna2Inst& in, uint32_t source) {
     return e.ssrc_dwords[source];
 }
 
+int rdna2_constant_lane(const Rdna2Inst& in, uint32_t wave_size) {
+    if (in.fmt != Rdna2Format::VOP3 || (in.opcode != 0x360 && in.opcode != 0x361)) return -1;
+    const Operand& lane = in.src[1];
+    return lane.kind == OperandKind::InlineInt && lane.value >= 0 &&
+                   lane.value < static_cast<int>(wave_size)
+               ? lane.value
+               : -1;
+}
+
 uint32_t rdna2_smem_load_dwords(uint32_t opcode) {
     const Rdna2InstructionEffects& e = rdna2_instruction_effects(Rdna2Format::SMEM, opcode);
     return e.known() && e.smem == Rdna2ScalarMemory::Load ? e.sdst_dwords : 0u;

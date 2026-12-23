@@ -52,6 +52,47 @@ inline Words expected() {
     return out;
 }
 
+// v1 = the sum of two words of a table behind the program, each loaded in a block of its own. Both
+// blocks form the table's address in s[24:25], which held data before: prosper has no value for the
+// program's own address, and folds the loads by their pc. The read of s60 makes the recompiler take
+// its second attempt, which refuses a word that was written and has no value.
+inline Words table_address_formed_twice() {
+    Words out{
+        0xbe980385u,   // s_mov_b32 s24, 5
+        0xbe990386u,   // s_mov_b32 s25, 6
+        0xbf820000u,   // the next block
+        0x7e020218u,   // v_mov_b32 v1, s24
+        0xb01a0010u,   // s_movk_i32 s26, 16
+        0xbe9b03ffu,
+        0x10005004u,   // s_mov_b32 s27, 0x10005004
+        0x7e020280u,   // v_mov_b32 v1, 0
+        0x7e0c023cu,   // v_mov_b32 v6, s60: never loaded
+        0x7d840d06u,   // v_cmp_eq_u32 vcc, v6, v6
+    };
+    std::vector<size_t> literals;
+    for (const uint32_t offset : {0u, 4u}) {
+        const Words load{
+            0xbf820000u,   // the next block
+            0xbe981f00u,   // s_getpc_b64 s[24:25]
+            0x801818ffu,
+            0u,   // s_add_u32 s24, <the table>, s24
+            0x82191980u,   // s_addc_u32 s25, 0, s25
+            0xf420030cu,
+            0xfa000000u | offset,   // s_buffer_load_dword s12, s[24:27], offset
+            0x4a02020cu,   // v_add_nc_u32 v1, s12, v1
+        };
+        literals.push_back(out.size() + 3);
+        out.insert(out.end(), load.begin(), load.end());
+    }
+    out.push_back(0xbf820000u);
+    append_dispatched_output(out);
+    // The address is that of the instruction after s_getpc_b64, one word before the literal.
+    for (const size_t literal : literals)
+        out[literal] = static_cast<uint32_t>((out.size() - (literal - 1)) * 4);
+    out.insert(out.end(), {37u, 41u, 43u, 47u});
+    return out;
+}
+
 // A pixel shader that samples s[8:15] with the sampler in s[16:19], which it never writes, and
 // compares a second channel of the texel in a later block, under a narrower EXEC. Lanes 0..31
 // sample the left half of the texture, the others the right. With the texels of

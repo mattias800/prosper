@@ -60,9 +60,10 @@ LaneRun run(const Words& code, const Wave& wave) {
 void refuses(const Words& code, const Wave& wave) {
     const LaneRun got = run(code, wave);
     EXPECT_TRUE(got.d.empty()) << "lane 0 has " << got.d[0];
-    // The dispatcher's validity facts can refuse the read before a marker reaches it.
+    // The dispatcher can refuse the read before a marker reaches it, by its facts or by the word.
     EXPECT_TRUE(got.error.find("scc was written, its value was not kept") != std::string::npos ||
-                got.error.find("unresolved=[no-value scc]") != std::string::npos)
+                got.error.find("unresolved=[no-value scc]") != std::string::npos ||
+                got.error.find("reason=defined-word-not-kept") != std::string::npos)
         << got.error;
 }
 

@@ -60,6 +60,10 @@ bool reads_lost_word(const SpirvCompute& b, const RegState& state, const Rdna2In
             return true;
     }
     if (state.lost_scalars.empty()) return false;
+    // Neither computes a dword here: s_getpc_b64 has no source, whatever its SRC0 field says.
+    if ((in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeGetpcB64) ||
+        state.pcrel_address_pcs.contains(in.pc))
+        return false;
     return first_scalar_read(in, b.wave_size, [&](int reg) {
                // A token of the entry M0 is no dword, and is read as what it is or refused.
                return state.lost_scalars.contains(reg) && sreg_word_absent_unmasked(state, reg) &&

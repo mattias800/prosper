@@ -238,6 +238,9 @@ bool rdna2_operand_reads_scc(const Rdna2Inst& in);
 // question a caller asks before deciding it may skip computing SCC, so the safe answer is yes.
 bool rdna2_program_reads_scc(const std::vector<Rdna2Inst>& ins);
 
+// The lane a v_readlane_b32 or v_writelane_b32 names when it is a constant within the wave, or -1.
+int rdna2_constant_lane(const Rdna2Inst& in, uint32_t wave_size);
+
 // ---- SMEM questions -----------------------------------------------------------------------
 // SGPRs an SMEM load writes: its width for a load row (s_load*, s_buffer_load*), 0 for every other
 // SMEM row and for a reserved encoding. s_scratch_load* is not counted: it reads the wave's

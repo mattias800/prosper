@@ -31,7 +31,7 @@ with unreachable groups keeps the switch, which alone compiles those.
 | one group: body, service hand-off, exit | `dispatch_case.hpp`, `case_body`, `dispatch_cases`, `case_exit` |
 | one unit per cross-lane service | `services/` |
 | the trip-bound diagnostic | `trip_bound` |
-| `DispatchValidity` answered by the validity analysis; off unless a scope asks for it | `validity_source`, `guest_validity`, `region_facts`, `region_entry` |
+| `DispatchValidity` answered by the validity analysis | `validity_source`, `guest_validity`, `region_facts`, `region_entry` |
 | the step 9 shadow check: plan facts against the validity analysis; nothing in emission reads it | `shadow/` |
 
 **The plan is the only input to emission.** `plan_facts` is the part step 9 of
@@ -67,11 +67,12 @@ as data but kept as a Bool. A switch-over must keep the tag, or the reload picks
 for both. `scalar_scc` is a tag for the same reason: a fragment's `s_and_b32` into VCC_LO may store
 a wave vote in the SCC variable, whatever its sources are.
 
-**Two implementations of `DispatchValidity`.** The default is the relay marks the solvers carry
-beside their tags. `ValiditySourceScope(ValiditySource::Analysis)` replaces them for the regions
-compiled in its lifetime; only tests and `shader_inspect --dispatch-validity=analysis` open one. The
-solvers then run without marks, for the tags alone, and ask `GuestWordValidity` where they asked a
-mark; `GuestValidity` publishes the block entries from the same facts. These rules hold there:
+**Two implementations of `DispatchValidity`.** The validity analysis answers (plan step 9). The
+solvers run for the tags alone, and ask `GuestWordValidity` where they need to know whether a word is
+genuine; `GuestValidity` publishes the block entries from the same facts. The relay marks the solvers
+used to carry beside their tags remain behind `ValiditySourceScope(ValiditySource::Plan)`, for the
+census that compares the two (`shader_inspect --dispatch-validity=analysis` prints both) and as the
+fallback of a region the analysis cannot take. These rules hold:
 
 - A value is used only when its tag and its validity both allow it. A word that the guest defined
   and no variable holds is refused where a case reads it as a dword (`RegState::lost_scalars` and
@@ -88,12 +89,10 @@ mark; `GuestValidity` publishes the block entries from the same facts. These rul
 - A mark of a register that the region does not name passes through every block, because the code
   after the region may read it.
 
-Inside one switch case the emitter's own marks answer, under either source.
+- The address `s_getpc_b64` gives names a guest table. Only the instructions of the table's own read
+  may form it again (`PcrelTables::address_pcs`); any other write there ends it.
 
-`test_suites_under_analysis` runs suites written for the plan's solvers with the analysis as the
-source. Known difference: a saved mask whose halves went through lane slots names no set of lanes, so
-a VGPR written under the outer EXEC is not proved after it is restored
-(`DispatcherEntryActiveWords.ASavedMaskKeepsItsWordsThroughAWritelaneSpill`).
+Inside one switch case the emitter's own marks answer, under either source.
 
 `shader_inspect --cfg-dispatch-facts` prints the comparison for one program, a case per reader.
 `effect=admits` and `effect=refuses` are the ones a switch-over would feel; `gap` names what the

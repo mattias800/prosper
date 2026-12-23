@@ -18,15 +18,16 @@ Step 8 changes who owns validity facts; ADR 0038 (accepted 2026-12-22) covers it
 in shadow over the structured emitters (#5591) and the dispatcher (#5594). Over the accepted recorded
 programs it contradicts today's rules in no case; where it is still more cautious, its census lists
 the instruction. `emit_cfg_state_machine` is split into `dispatcher/` with its byte matrix (#5592).
+The dispatcher now decides on the analysis: of 6,511 recorded programs 56 more compile and none is
+newly refused. Its old marks are the fallback and the census's other side.
 
 | Next | Files | Leads to |
 | --- | --- | --- |
 | The analysis: the cases where it is more cautious than today's rules | `ir/analysis/`, its census | step 9 |
-| The dispatcher deciding on the analysis, behind an offline option first | `dispatcher/` | step 9 |
+| Deleting the dispatcher's relay marks, once no region falls back to them | `dispatcher/` | step 9 |
 | What the driver makes of our output (`tools/shader_cost`, #5597), and a dispatcher lowered from the region tree | `ir/cfg/`, `dispatcher/` | step 11 |
 
-Step 9 switches over when every program the analysis would refuse or newly admit is explained, and the
-recorded corpus and real games agree; steps 9, 10, 11 and 12 are sequential.
+Step 9 is complete when the relay marks are gone; steps 9, 10, 11 and 12 are sequential.
 
 Measured on `origin/main` at `6cb4a9774` (2026-10-18). Line numbers refer to that commit.
 

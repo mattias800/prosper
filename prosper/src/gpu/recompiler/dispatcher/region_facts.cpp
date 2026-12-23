@@ -12,9 +12,10 @@ using namespace ir::analysis;
 namespace {
 
 ir::cfg::ExecValues dispatcher_exec_values(const ir::cfg::GuestCfg& cfg,
-                                           std::span<const Rdna2Inst> ins) {
-    return ir::cfg::build_exec_values(cfg, ins,
-                                      {.dispatch_reloads = true, .ancestor_relations = true});
+                                           std::span<const Rdna2Inst> ins, uint32_t wave_size) {
+    return ir::cfg::build_exec_values(
+        cfg, ins,
+        {.dispatch_reloads = true, .ancestor_relations = true, .mask_halves = wave_size == 64});
 }
 
 // CONFIDENCE: HIGH -- recompile_fragment_packet loads VCC and SCC from the packet where the packet
@@ -36,7 +37,7 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
                                     .services = &plan.services.service_pcs,
                                     .linearized = plan.shape.graphics ? &request.safe : nullptr});
     if (cfg.blocks.size() != plan.blocks.starts.size()) return;   // plan_blocks kept its own graph
-    values = dispatcher_exec_values(cfg, ins);
+    values = dispatcher_exec_values(cfg, ins, b.wave_size);
     RegionEntry from = region_entry(initial, b.wave_size, plan.registers.direct_descriptor_sregs);
     if (b.is_fragment_packet() && ins.front().pc == 0) enter_packet(initial, from);
     options = from.options;

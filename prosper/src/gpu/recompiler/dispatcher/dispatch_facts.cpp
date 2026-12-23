@@ -173,8 +173,8 @@ bool plan_facts(SpirvCompute& b, const DispatchRequest& request, const RegState&
     const auto solve = [&](const GuestWordValidity* guest) {
         return solve_facts(b, request, initial, recognize, quad_or, packet_raw_masks, guest, plan);
     };
-    const bool solved =
-        scope ? solve_from(*scope, b, request, initial, plan, solve) : solve(nullptr);
+    ValiditySourceScope unscoped(ValiditySource::Analysis);
+    const bool solved = solve_from(scope ? *scope : unscoped, b, request, initial, plan, solve);
     // Also after a refusal: the structured emitter may still take the region on this builder, and it
     // reads the mask-half entries.
     publish_emitter_proofs(request.ins, plan, b);

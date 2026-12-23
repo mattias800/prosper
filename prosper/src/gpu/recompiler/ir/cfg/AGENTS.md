@@ -296,7 +296,9 @@ block entry whose `same_as` is the value reaching that case. A copy into EXEC (`
 other `s_wqm_b64` makes a superset of its source (`whole_quads_of`), which lies within every mask of
 whole quads that holds the source. Lane masks in VCC and SGPR pairs are
 values too (a compare's result, a 64-bit mask operation's), because they become EXEC through a copy;
-a SAVEEXEC's destination holds the old EXEC value itself. The step-6 placement keeps EXEC out of
+a SAVEEXEC's destination holds the old EXEC value itself. With `mask_halves` (the dispatcher, Wave64) the
+two dwords of a pair carry their half of the value through `s_mov_b32`, `v_writelane_b32` and
+`v_readlane_b32`, so a mask spilled one dword at a time is the same value when it is restored. The step-6 placement keeps EXEC out of
 its sets (the emitter phis it from `RegState`), so the phis here come from the same rule over the
 same graph: a phi where reaching definitions differ, which at a structured if merge or loop header
 is where the emitter phis EXEC.

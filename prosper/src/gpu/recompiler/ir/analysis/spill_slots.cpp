@@ -60,12 +60,7 @@ WordId slot_at(const Rdna2Inst& in, M0Value m0) {
 }   // namespace
 
 int constant_lane(const Rdna2Inst& in, uint32_t wave_size) {
-    if (in.fmt != Rdna2Format::VOP3 || (in.opcode != 0x360 && in.opcode != 0x361)) return -1;
-    const Operand& lane = in.src[1];
-    return lane.kind == OperandKind::InlineInt && lane.value >= 0 &&
-                   lane.value < static_cast<int>(wave_size)
-               ? lane.value
-               : -1;
+    return rdna2_constant_lane(in, wave_size);
 }
 
 bool is_addtid(const Rdna2Inst& in) {
