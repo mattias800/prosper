@@ -250,6 +250,18 @@ Compiles nothing. `mode` is FLOAT_MODE (`unknown` in recordings that predate it)
 static instructions: float arithmetic per width, min/max, compares, `omod`, `clamp`, and
 literals that are subnormal as F32.
 
+## User SGPRs that a graphics program reads as values
+
+```
+inputs-user-data values=s0,s1,s2,s3 words=4 source=recorded-table
+```
+
+`--inputs` prints this line when a vertex or fragment program reads user SGPRs as values. The live
+draw supplies them in one constant buffer of the table (`src/gpu/resources/graphics_user_data.hpp`).
+`source=none` is a recording without that buffer, for example one made before it existed: the
+replay compiles, and its module reads the words as 0. `--supply-user-data` then builds the buffer
+from the launch registers of the recording (`source=recorded-registers`).
+
 ## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
 
 ```bash
