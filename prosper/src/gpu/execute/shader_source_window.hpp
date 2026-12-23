@@ -22,6 +22,13 @@ size_t shader_source_dwords(uint64_t address, size_t maximum_dwords,
 // unreadable registration never falls back to a guessed headerless window.
 size_t native_shader_source_dwords(uint64_t address, size_t maximum_dwords);
 
+// Says once per program, in the log, why the two functions above answered 0 for it: what its header
+// holds now, whether that range is readable, and what the newest registration of the address says.
+// `draw` describes the draw that wanted it: one that writes no colour may only have inherited a
+// pixel shader the guest already freed.
+void report_unavailable_shader_source(const char* stage, uint64_t address,
+                                      const AgcShaderHeader* registered_header, const char* draw);
+
 // Cold walkers only: reject a cut-off encoded instruction rather than laundering the decoder's
 // legacy clamped operand storage into a complete native program. Ordinary bounded prefixes need
 // not contain END (the scalar fold also accepts such streams); unknown full words stay observable.

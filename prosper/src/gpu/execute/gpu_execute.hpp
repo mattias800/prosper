@@ -15,6 +15,7 @@
 #include "gpu/diagnostics/refused_graphics_inputs.hpp"
 #include "gpu/execute/refused_shader_source.hpp"   // default original refused-shader evidence
 #include "gpu/execute/shader_source_window.hpp"
+#include "gpu/state/pixel_shader_effect.hpp"
 #include "gpu/execute/graphics_execution_activity.hpp"
 #include "diagnostics/perf/wave64_refusal.hpp"
 #include <map>
@@ -2189,12 +2190,8 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const char* const refused_link =
         vertex_chain ? "prolog" : (vs_program_addr != rs.es_addr ? "fused" : "none");
     const auto* producer_header = vs_program_addr == rs.es_addr ? vertex_header : fused_back;
-    const auto* pixel_header =
-        static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code(rs.ps_addr));
     const size_t vs_program_dwords =
         shader_source_dwords(vs_program_addr, max_shader_dwords, producer_header);
-    const size_t fragment_dwords =
-        shader_source_dwords(rs.ps_addr, max_shader_dwords, pixel_header);
     // #1588 / #4610: AGC's own rectangle under CB_COLOR_CONTROL.MODE = ELIMINATE_FAST_CLEAR, or under
     // MODE = DISABLE with DB_RENDER_CONTROL's compress-disable bits ("Decompress Htile"), is a
     // metadata operation that writes no colour (efc_helper_program.hpp). Its colour masks are
@@ -2247,6 +2244,26 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                     (unsigned long long)(draw ? draw->command_order : 0));
         return false;
     }
+    // A draw that writes no colour keeps the pixel shader of whatever ran before it, which the guest
+    // may have freed since. When the registers say that program cannot matter, do not read it: a
+    // freed one used to drop the draw, a stencil clear (#5609). The pinned path authenticates the
+    // program the guest bound, so it keeps that program.
+    const bool pixel_shader_unused =
+        !scalar_read_point && !helper_force_colorwrite &&
+        pixel_shader_cannot_affect_draw(ds, helper_eliminate || helper_decompress);
+    if (pixel_shader_unused) {
+        report_unused_pixel_shader(rs.ps_addr, rs.es_addr, rs.db_shader_control);
+        rs.ps_addr = null_pixel_shader().address;
+        rs.ps_input_ena = 0;
+        rs.ps_input_addr = 0;
+    }
+    const auto* pixel_header =
+        pixel_shader_unused
+            ? nullptr
+            : static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code(rs.ps_addr));
+    const size_t fragment_dwords =
+        pixel_shader_unused ? null_pixel_shader().dwords
+                            : shader_source_dwords(rs.ps_addr, max_shader_dwords, pixel_header);
     if (!vs_program_dwords || !fragment_dwords) {
         if (failure) {
             failure->reason = RealizationFailureReason::MissingProgram;
@@ -2258,6 +2275,18 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         note_lost_draw_program(vs_program_dwords ? "ps" : "es",
                                vs_program_dwords ? rs.ps_addr : vs_program_addr,
                                "shader-source-window-unavailable", dropped_draw_census_enabled());
+        char draw_facts[192];
+        std::snprintf(draw_facts, sizeof draw_facts,
+                      "colour-write=%d depth-stencil-write=%d target-mask=0x%x shader-mask=0x%x "
+                      "color-control=0x%x db-shader-control=0x%x vertices=%u es=0x%llx",
+                      preexport_color_effect ? 1 : 0,
+                      has_depth_stencil_side_effect(resolved_pipeline) ? 1 : 0, rs.cb_target_mask,
+                      rs.cb_shader_mask, rs.cb_color_control, rs.db_shader_control, vcount_hint,
+                      (unsigned long long)rs.es_addr);
+        if (vs_program_dwords)
+            report_unavailable_shader_source("ps", rs.ps_addr, pixel_header, draw_facts);
+        else
+            report_unavailable_shader_source("es", vs_program_addr, producer_header, draw_facts);
         prosper::diagnostics::perf::drop_draw_at_realization(
             prosper::diagnostics::perf::DropReason::ShaderSourceWindow);
         return false;
@@ -2271,10 +2300,11 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     // is not plumbed, so the vertex stage keeps the width-agnostic answer.
     const bool fragment_launch_wave64 = !rs.ps_wave32;
     const bool owned_fragment =
-        checked_fragment
-            ? checked_graphics_source_requires_owned_waves(checked_fragment.get(),
-                                                           fragment_launch_wave64)
-            : graphics_program_requires_owned_waves(rs.ps_addr, fragment_launch_wave64);
+        !pixel_shader_unused &&
+        (checked_fragment
+             ? checked_graphics_source_requires_owned_waves(checked_fragment.get(),
+                                                            fragment_launch_wave64)
+             : graphics_program_requires_owned_waves(rs.ps_addr, fragment_launch_wave64));
     std::shared_ptr<const GraphicsOwnedWaveDraw> owned_waves;
     std::vector<uint32_t> owned_indices;
     if (owned_vertex || owned_fragment) {
@@ -2355,7 +2385,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             }
     }
     std::shared_ptr<ShaderResourceTable> prt =
-        owned_fragment || scalar_bank
+        owned_fragment || scalar_bank || pixel_shader_unused
             ? nullptr
             : build_stage_table(ds, rs.ps_addr, true, vcount_hint, draw ? draw->command_order : 0,
                                 raw_context, checked_fragment.get(),

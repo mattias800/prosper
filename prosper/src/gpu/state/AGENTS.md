@@ -15,3 +15,8 @@ all one defect — the RT0 blend state was never submitted.
 
 When adding a translation, prefer failing visibly on an unknown enum over mapping it to a plausible
 default.
+- `pixel_shader_effect` — whether a draw's registers say its bound pixel shader cannot matter (no
+  colour, no depth export, no discard, no side effects), and the null program run in its place. The
+  guest leaves the previous pixel shader bound on depth and stencil clears and may have freed it
+  (#5609). Such a draw's `fs_guest_addr` is prosper's own null program, not a guest address; the
+  `[unused-ps]` log line names the guest's.
