@@ -4,6 +4,15 @@
 // boundary changes, and no independent backend/device is created here.
 #pragma once
 
+// Every pipeline layout that runs a guest vertex module declares this range, and every such draw
+// pushes its BackendDraw::pushed_invocation_stride().
+inline constexpr VkPushConstantRange kInvocationStridePush{VK_SHADER_STAGE_VERTEX_BIT, 0, 4};
+inline void push_invocation_stride(VkCommandBuffer command, VkPipelineLayout layout,
+                                   uint32_t stride) {
+    vkCmdPushConstants(command, layout, kInvocationStridePush.stageFlags,
+                       kInvocationStridePush.offset, kInvocationStridePush.size, &stride);
+}
+
 // One draw for the multi-draw backend: recompiled VS+PS SPIR-V, its resolved fixed-function state, its
 // set-tagged resources, vertex count, and instance count. render_draws_rgba preserves every draw in
 // order, normally in one render pass; an attached-depth write/sample transition is the narrow case
@@ -56,6 +65,15 @@ struct BackendDraw {
     // A layered depth replay (#3135): the layer this item's ngg_subgroup draws (DrawItem's).
     uint32_t ngg_layer_select = 0;
     int32_t vertex_offset = 0;
+    // What a vertex module multiplies the instance index by (ShaderResourceTable::invocation_stride).
+    // Without a value: the count this draw submits, which is the guest's unless it was converted.
+    std::optional<uint32_t> invocation_stride{};
+    uint32_t pushed_invocation_stride() const {
+        if (invocation_stride) return *invocation_stride;
+        if (instance_count == 1) return 0;
+        const auto words = index_words();
+        return words.empty() ? vcount : static_cast<uint32_t>(words.size());
+    }
     // Indexed draw: 32-bit index data (the executor widens guest 16-bit indices). The live frontend
     // lends the DrawItem's already-owned words for this synchronous backend call; replay and direct
     // tests keep using the owned vector. The backend copies either form into its host-visible Vulkan

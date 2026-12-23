@@ -215,6 +215,7 @@ std::vector<prosper::test::BackendDraw> build_backend_draws(BackendDrawContext& 
         bd.command_order = it.command_order;
         bd.vcount = refvs ? 3u : it.vertex_count;
         bd.instance_count = it.instance_count;
+        bd.invocation_stride = it.instance_count == 1 ? 0u : it.vertex_count;
         bd.vertex_offset = refvs ? 0 : it.vertex_offset;
         bd.ps     = nops ? nullptr : &it.ps;
         bd.raster_quads = it.raster_quads;

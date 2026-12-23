@@ -521,7 +521,7 @@ static std::vector<uint32_t> recompile_vertex_impl(
     b.vertex_float_mode = float_mode;
     b.capture_position = capture_position;   // geometry-probe: mark gl_Position for xfb capture (gated)
     b.vertex_lds_dwords = std::min(virtual_lds_dwords, 16384u);
-    b.vertices_per_instance = rt ? rt->invocation_stride() : 0u;
+    b.pushed_invocation_stride = rt && rt->vertices_per_instance;
     // Shader I/O value tap (PROSPER_SHADER_TAP=pc): redirect the position export to the intermediate VGPR
     // produced at that PC. Applies to the vertex stage only; captured via the geometry probe.
     b.tap_pc = static_cast<uint32_t>(compiler_choice(CompilerChoice::VertexTapPc, [] {

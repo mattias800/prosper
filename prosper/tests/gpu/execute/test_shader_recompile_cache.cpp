@@ -233,7 +233,8 @@ static void check_warm_key_preparation(size_t iterations, bool report_timing) {
             const auto direct = recompile_vertex(kVs, std::size(kVs), &table);
             direct_match &= modules[context] && !modules[context]->empty() && *modules[context] == direct;
             for (size_t previous = 0; previous < context; ++previous)
-                distinct &= identities[context] != identities[previous];
+                // Without resources only the vertex count differs, and the draw pushes that.
+                distinct &= (identities[context] != identities[previous]) == (resource_count != 0);
         }
         CHECK(direct_match, "resource-key preparation preserves direct SPIR-V");
         CHECK(distinct, "changed compilation context remains a distinct cache entry");

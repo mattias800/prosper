@@ -38,23 +38,25 @@ void SpirvCompute::begin_compute_layout(uint32_t& local_x, uint32_t& local_y, ui
     put(types, Op_TypeVector, {t_v3u, t_u32, 3});
     put(types, Op_TypeVector, {t_v4f, t_f32, 4});
     put(types, Op_TypeBool, {t_bool});
-    if (push_constant_dwords) {
-        const uint32_t count = id();
-        put(types, Op_Constant, {t_u32, count, push_constant_dwords});
-        const uint32_t array = id();
-        put(types, Op_TypeArray, {array, t_u32, count});
-        put(deco, Op_Decorate, {array, Dec_ArrayStride, 4});
-        const uint32_t block = id();
-        put(types, Op_TypeStruct, {block, array});
-        put(deco, Op_MemberDecorate, {block, 0, Dec_Offset, 0});
-        put(deco, Op_Decorate, {block, Dec_Block});
-        const uint32_t block_pointer = id();
-        put(types, Op_TypePointer, {block_pointer, SC_PushConstant, block});
-        t_ptr_push_u32 = id();
-        put(types, Op_TypePointer, {t_ptr_push_u32, SC_PushConstant, t_u32});
-        v_push_constants = id();
-        put(types, Op_Variable, {block_pointer, v_push_constants, SC_PushConstant});
-    }
+    if (push_constant_dwords) declare_push_constants(push_constant_dwords);
+}
+
+void SpirvCompute::declare_push_constants(uint32_t dwords) {
+    const uint32_t count = id();
+    put(types, Op_Constant, {t_u32, count, dwords});
+    const uint32_t array = id();
+    put(types, Op_TypeArray, {array, t_u32, count});
+    put(deco, Op_Decorate, {array, Dec_ArrayStride, 4});
+    const uint32_t block = id();
+    put(types, Op_TypeStruct, {block, array});
+    put(deco, Op_MemberDecorate, {block, 0, Dec_Offset, 0});
+    put(deco, Op_Decorate, {block, Dec_Block});
+    const uint32_t block_pointer = id();
+    put(types, Op_TypePointer, {block_pointer, SC_PushConstant, block});
+    t_ptr_push_u32 = id();
+    put(types, Op_TypePointer, {t_ptr_push_u32, SC_PushConstant, t_u32});
+    v_push_constants = id();
+    put(types, Op_Variable, {block_pointer, v_push_constants, SC_PushConstant});
 }
 
 void SpirvCompute::begin_compute_invocations(uint32_t& lbl, uint32_t& local_x, uint32_t& local_y,

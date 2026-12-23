@@ -239,7 +239,7 @@ struct ShaderCompileKey {
     bool compute_packed_r11_storage = true;
     CompilerChoiceSet compute_choices{};   // ADR 0006: request-carried switches, part of the module
     uint32_t vertex_lds_dwords = 0;
-    uint32_t vertices_per_instance = 0;
+    bool numbers_invocations = false;   // the vertex module reads the pushed count
     // Aliases ShaderCodeAnalysis::code and keeps that immutable analysis alive. Warm lookups used to
     // copy and re-hash the complete raw program for every draw before reaching the shader cache.
     std::shared_ptr<const std::vector<uint32_t>> code;
@@ -319,8 +319,8 @@ struct ShaderCompileKey {
                compute_packed_r11_storage == other.compute_packed_r11_storage &&
                compute_choices == other.compute_choices &&
                vertex_lds_dwords == other.vertex_lds_dwords &&
-               vertices_per_instance == other.vertices_per_instance &&
-               resources == other.resources && same_code && same_chain_code;
+               numbers_invocations == other.numbers_invocations && resources == other.resources &&
+               same_code && same_chain_code;
     }
 };
 
@@ -444,7 +444,7 @@ struct ShaderCompileKeyHash {
             }
         }
         hash = hash_mix(hash, key.vertex_lds_dwords);
-        hash = hash_mix(hash, key.vertices_per_instance);
+        hash = hash_mix(hash, key.numbers_invocations);
         hash = hash_mix(hash, key.code ? key.code->size() : 0u);
         hash = hash_mix(hash, key.code_hash);
         hash = hash_mix(hash, key.chain_code ? key.chain_code->size() : 0u);

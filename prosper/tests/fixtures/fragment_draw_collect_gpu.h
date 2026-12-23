@@ -109,6 +109,8 @@ public:
         VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         layout.setLayoutCount = uint32_t(result->descriptors_.size());
         layout.pSetLayouts = result->descriptors_.data();
+        layout.pushConstantRangeCount = 1;
+        layout.pPushConstantRanges = &kInvocationStridePush;
         ++stats.vk_object_create_calls;
         if (vkCreatePipelineLayout(context.dev, &layout, nullptr, &result->layout_) != VK_SUCCESS) {
             refusal = "fragment-draw-collector-pipeline-layout-failed";
@@ -319,6 +321,7 @@ inline void record_fragment_draw_collect(VkCommandBuffer command,
     const VkDescriptorSet sets[]{draw.dsets[0], collector_set};
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, program.layout(), 0, 2, sets,
                             0, nullptr);
+    push_invocation_stride(command, program.layout(), draw.invocation_stride);
     vkCmdSetViewport(command, 0, 1, &draw.viewport);
     vkCmdSetScissor(command, 0, 1, &draw.scissor);
     vkCmdSetDepthBias(command, draw.depth_bias_constant, draw.depth_bias_clamp,

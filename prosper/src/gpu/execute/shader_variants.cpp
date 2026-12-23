@@ -39,7 +39,7 @@
                                                             X(compute_packed_r11_storage)          \
                                                                 X(compute_choices)                 \
                                                                     X(vertex_lds_dwords)           \
-                                                                        X(vertices_per_instance)
+                                                                        X(numbers_invocations)
 #define PROSPER_SHADER_RESOURCE_KEY_FIELDS(X)                                                      \
     X(cls)                                                                                         \
     X(format)                                                                                      \
