@@ -8,9 +8,12 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <new>
+#include <utility>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -148,6 +151,20 @@ TEST(GraphicsUserData, AVertexChainIsOneProgram) {
         EXPECT_EQ(graphics_value_words({prolog, first, 1}, GraphicsValueStage::Vertex), 2u);
         EXPECT_EQ(graphics_value_words({prolog, second, 1}, GraphicsValueStage::Vertex), 4u);
     }
+}
+
+// A freed program can leave its address to another one, which has its own answer.
+TEST(GraphicsUserData, AChainAnswerBelongsToTheProgramAndNotToItsAddress) {
+    alignas(DecodedShader) std::byte storage[sizeof(DecodedShader)];
+    const auto prolog = decoded({0xBF800000u, 0xBE802000u});   // s_nop 0; s_setpc_b64 s[0:1]
+    const auto words = [&](Words code) {
+        const std::shared_ptr<DecodedShader> main(new (storage) DecodedShader(),
+                                                  [](DecodedShader* at) { std::destroy_at(at); });
+        main->code = std::move(code);
+        return graphics_value_words({prolog, main, 1}, GraphicsValueStage::Vertex);
+    };
+    EXPECT_EQ(words({kMovV0S9, kEnd}), 2u);
+    EXPECT_EQ(words({kMovV0S10, kEnd}), 4u);
 }
 
 // The module loads the words the draw supplies, so a draw that supplies fewer needs another one.

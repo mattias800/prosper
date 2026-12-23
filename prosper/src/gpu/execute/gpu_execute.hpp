@@ -641,7 +641,10 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps,
                   const CheckedGraphicsSource* checked_source = nullptr,
                   GraphicsReadSource* original_source = nullptr,
                   // #3135 P5: fold these linked prolog+main words under code_addr's header.
-                  std::span<const uint32_t> linked = {});
+                  std::span<const uint32_t> linked = {},
+                  // Receives the program's decoded code. The call works from this slot, so asking
+                  // for it adds no reference count (this runs for every stage of every draw).
+                  std::shared_ptr<const DecodedShader>* decoded = nullptr);
 
 // PROSPER_COMPUTELOG diagnostic: resolve every skipped DispatchDirect packet's compute shader and
 // AGC resource table from its retained register snapshot. PROSPER_COMPUTELOG_DIM=WxH restricts output
@@ -2360,20 +2363,20 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             return false;
         }
     }
-    GraphicsReadSource vertex_source, chain_source, pixel_source;
+    std::shared_ptr<const DecodedShader> vertex_code, chain_code, pixel_code;
     std::shared_ptr<ShaderResourceTable> vrt =
         owned_vertex ? nullptr
                      : build_stage_table(ds, vertex_chain ? rs.es_addr : vs_program_addr, false,
                                          vcount_hint, draw ? draw->command_order : 0,
                                          vertex_chain ? nullptr : raw_context, checked_vertex.get(),
-                                         &vertex_source);
-    if (checked_vertex) out.original_vs_source = vertex_source;
+                                         checked_vertex ? &out.original_vs_source : nullptr, {},
+                                         &vertex_code);
     std::shared_ptr<ShaderResourceTable> chain_vrt;
     if (vertex_chain) {
         const size_t prolog_resource_count = vrt ? vrt->resources.size() : 0;
         chain_vrt =
             build_stage_table(ds, chain_addr, false, vcount_hint, draw ? draw->command_order : 0,
-                              nullptr, nullptr, &chain_source);
+                              nullptr, nullptr, nullptr, {}, &chain_code);
         vrt = merge_vertex_chain_resource_tables(vrt, chain_vrt,
                                                   static_cast<uint32_t>(vertex_prolog.prefix_dwords));
         if (getenv("PROSPER_DBG")) {
@@ -2393,17 +2396,18 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         owned_fragment || scalar_bank || pixel_shader_unused
             ? nullptr
             : build_stage_table(ds, rs.ps_addr, true, vcount_hint, draw ? draw->command_order : 0,
-                                raw_context, checked_fragment.get(), &pixel_source);
-    if (checked_fragment) out.original_ps_source = pixel_source;
+                                raw_context, checked_fragment.get(),
+                                checked_fragment ? &out.original_ps_source : nullptr, {},
+                                &pixel_code);
     if (scalar_bank)
         out.original_ps_source = checked_graphics_source_observation(checked_fragment.get());
     const bool rect_list = rs.prim_type == 7u || rs.prim_type == 17u;
     const bool rect_list_synthesis = needs_rect_list_synthesis(
         rs.prim_type, draw && draw->indexed, vcount_hint, vrt.get());
-    attach_graphics_user_data(
-        vrt, ds, {vertex_source.decoded, chain_source.decoded, vertex_prolog.prefix_dwords},
-        GraphicsValueStage::Vertex);
-    attach_graphics_user_data(prt, ds, {pixel_source.decoded, nullptr, 0},
+    attach_graphics_user_data(vrt, ds,
+                              {vertex_code, chain_code, vertex_prolog.prefix_dwords},
+                              GraphicsValueStage::Vertex);
+    attach_graphics_user_data(prt, ds, {pixel_code, {}, 0},
                               rs.ps_wave32 ? GraphicsValueStage::PixelWave32
                                            : GraphicsValueStage::PixelWave64);
     // Keep this diagnostic narrow enough for a routed title run.  PROSPER_DBG/GFXLOG both perturb
