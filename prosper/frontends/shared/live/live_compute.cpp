@@ -7969,7 +7969,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         // shader declared a plain 2D view, a cube, or a multisampled image. Set once per binding
         // so all decline sites inherit it rather than each having to pass it.
         const SpirvDescriptorBinding* skip_decl = nullptr;
-        auto skip_image = [&](const prosper::gpu::ShaderResource* r, const char* why) {
+        auto skip_image = [&](const prosper::gpu::ShaderResource* r, const char* why,
+                              const char* detail = "") {
             prosper::gpu::set_compute_decline_reason(why);   // `why` is always a literal
             static std::vector<uint64_t> warned;
             const uint64_t key = r ? r->gpu_addr : 0;
@@ -7996,13 +7997,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 std::fprintf(stderr,
                              "[compute] program 0x%llx image 0x%llx %ux%ux%u dim=%u "
-                             "class=%u fmt=%u comps=%u tile=%u size=%u %s: %s -> "
+                             "class=%u fmt=%u comps=%u tile=%u size=%u %s: %s%s -> "
                              "dispatch skipped (#590)\n",
                              (unsigned long long)item.code_addr, (unsigned long long)key,
                              r ? r->width : 0, r ? r->height : 0, r ? r->depth : 0,
                              r ? r->img_dim : 0u, r ? static_cast<unsigned>(r->cls) : 0u,
                              r ? (unsigned)r->format : 0u, r ? r->num_components : 0u,
-                             r ? r->tile_mode : 0u, r ? r->size : 0u, decl, why);
+                             r ? r->tile_mode : 0u, r ? r->size : 0u, decl, why, detail);
             }
             images_ready = false;
         };
@@ -10213,12 +10214,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool source_f32x4 = source_layout == LiveTargetSourceLayout::Float32x4;
                     const bool source_f16x2 = source_layout == LiveTargetSourceLayout::Float16x2;
                     const bool source_f16x1 = source_layout == LiveTargetSourceLayout::Float16x1;
+                    // A layout the numeric conversions below cannot read: byte for byte or not.
+                    const bool source_exact_only = source_integer || source_f32 || source_f32x4 ||
+                                                   source_f16x2 || source_f16x1;
                     const bool exact_narrow_layout =
                         (source_r8 && (r8 || (sampled_uint8_native && sampled_components == 1))) ||
                         (source_rg8 &&
                          (sampled_unorm8x2 || (sampled_uint8_native && sampled_components == 2))) ||
-                        ((source_integer || source_f32 || source_f32x4 || source_f16x2 ||
-                          source_f16x1) &&
+                        (source_exact_only &&
                          sampled_rtt_snapshot_byte_compatible(r->format, sampled_components,
                                                               live_target.format));
                     // This is not redundant: the packed-view check above is written as
@@ -10231,7 +10234,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // guest's bits are gone.
                     if (!bi.unorm_rtt_value_reuse && !r11g11b10 && !exact_narrow_layout &&
                         (sampled_uint2_10_10_10 || (!source_unorm8 && !source_float16))) {
-                        skip_image(r, "renderer-owned RTT layout has no sampled conversion");
+                        char target[64];
+                        std::snprintf(
+                            target, sizeof target, " (target held as %s %ux%u)",
+                            prosper::frontend::live_target_pixel_format_name(live_target.format),
+                            live_target.width, live_target.height);
+                        skip_image(r, "renderer-owned RTT layout has no sampled conversion",
+                                   target);
                         break;
                     }
                     if (bi.unorm_rtt_value_reuse) {
@@ -10294,7 +10303,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             break;
                         }
                     } else if (sampled_float32_native || sampled_uint16_native ||
-                               sampled_uint32_native || source_integer) {
+                               sampled_uint32_native || source_exact_only) {
                         // A renderer-owned target is authoritative only when its cached texel is
                         // byte-identical to the UINT view.  Sonic aliases an RGBA16F render target
                         // as RGBA16_UINT for a compute resolve: those eight bytes must be

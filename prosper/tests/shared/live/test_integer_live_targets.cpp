@@ -5,10 +5,12 @@
 #include "gpu/capture/color_target_formats.hpp"
 #include "shared/live/live_target_format.hpp"
 #include <gtest/gtest.h>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -43,6 +45,13 @@ void own(const std::vector<uint8_t>& guest, LiveTargetPixelFormat format,
             return true;
         });
 }
+
+// The refusal line is printed once per image address, so each case below needs an address no other
+// test in this process has used: these are allocated before the first test and never freed.
+std::array<std::vector<uint8_t>, 3> refused_targets{
+    std::vector<uint8_t>(size_t{kWidth} * kHeight * 4),
+    std::vector<uint8_t>(size_t{kWidth} * kHeight * 4),
+    std::vector<uint8_t>(size_t{kWidth} * kHeight * 4)};
 }   // namespace
 
 TEST(IntegerLiveTargets, EveryIntegerAttachmentTheRendererKeepsHasAMapping) {
@@ -50,7 +59,8 @@ TEST(IntegerLiveTargets, EveryIntegerAttachmentTheRendererKeepsHasAMapping) {
     for (int raw = VK_FORMAT_R4G4_UNORM_PACK8; raw <= VK_FORMAT_R32G32B32A32_SFLOAT; ++raw) {
         const auto format = static_cast<VkFormat>(raw);
         if (prosper::test::backend_integer_color_format(format) != format) continue;
-        if (format == VK_FORMAT_A2B10G10R10_UINT_PACK32) continue;   // no guest view reads it
+        if (format == VK_FORMAT_A2B10G10R10_UINT_PACK32)
+            continue;   // no handed-over format holds it
         ++integers;
         LiveTargetPixelFormat live{};
         ASSERT_TRUE(fe::live_target_pixel_format_from_vk(format, live)) << "VkFormat " << raw;
@@ -192,6 +202,77 @@ TEST(IntegerLiveTargets, APackedTenBitViewReadsAWordAndNothingElse) {
     EXPECT_FALSE(sampled(LiveTargetPixelFormat::R8Uint, pattern(texels, 1), output));
     EXPECT_FALSE(sampled(LiveTargetPixelFormat::Rg32Uint, pattern(texels * 8, 1), output));
     EXPECT_FALSE(sampled(LiveTargetPixelFormat::R16Float, pattern(texels * 2, 1), output));
+}
+
+TEST(IntegerLiveTargets, AnUnsignedViewOfAFloatTargetReadsItsBits) {
+    const Hooks hooks;
+    // The Pathless reads a 128x128 two-channel float target as R16G16_UINT.
+    struct Case {
+        LiveTargetPixelFormat held;
+        DataFormat view;
+        uint32_t components;
+    };
+    for (const Case& c : {Case{LiveTargetPixelFormat::Rg16Float, DataFormat::Uint16, 2},
+                          Case{LiveTargetPixelFormat::R32Float, DataFormat::Uint16, 2},
+                          Case{LiveTargetPixelFormat::Rg16Float, DataFormat::Uint32, 1},
+                          Case{LiveTargetPixelFormat::Rg16Float, DataFormat::Uint8, 4},
+                          Case{LiveTargetPixelFormat::R16Float, DataFormat::Uint16, 1},
+                          Case{LiveTargetPixelFormat::R16Float, DataFormat::Uint8, 2},
+                          Case{LiveTargetPixelFormat::Rgba32Float, DataFormat::Uint32, 4},
+                          Case{LiveTargetPixelFormat::Rg16Float, DataFormat::Uint2_10_10_10, 4},
+                          Case{LiveTargetPixelFormat::R32Uint, DataFormat::Uint2_10_10_10, 4}}) {
+        const ColorTargetFormat* row = color_target_format(c.held);
+        ASSERT_NE(row, nullptr);
+        const std::string what = std::string(row->name) + " as " +
+                                 std::to_string(static_cast<int>(c.view)) + "x" +
+                                 std::to_string(c.components);
+        const size_t bytes = size_t{kWidth} * kHeight * row->bytes, line = bytes / kHeight;
+        // Every byte value, so the float bits include NaNs, infinities and negative numbers.
+        const auto held = pattern(bytes, 3);
+        std::vector<uint8_t> stale(bytes, 0), output(bytes, 0xee);
+        EXPECT_TRUE(fe::sampled_rtt_snapshot_byte_compatible(c.view, c.components, c.held)) << what;
+        own(stale, c.held, held);
+        ASSERT_TRUE(copy_row_zero(image(4, c.view, c.components, stale),
+                                  image(5, c.view, c.components, output)))
+            << what;
+        EXPECT_TRUE(std::equal(held.begin(), held.begin() + line, output.begin())) << what;
+    }
+    const auto compatible = [](DataFormat view, uint32_t components, LiveTargetPixelFormat held) {
+        return fe::sampled_rtt_snapshot_byte_compatible(view, components, held);
+    };
+    // Another texel size is another allocation, and a normalized view needs a conversion.
+    EXPECT_FALSE(compatible(DataFormat::Uint16, 2, LiveTargetPixelFormat::R16Float));
+    EXPECT_FALSE(compatible(DataFormat::Uint16, 1, LiveTargetPixelFormat::Rg16Float));
+    EXPECT_FALSE(compatible(DataFormat::Unorm16, 2, LiveTargetPixelFormat::Rg16Float));
+    // The renderer folds other guest formats into RGBA8, so those bytes are not the guest's.
+    EXPECT_FALSE(compatible(DataFormat::Uint16, 2, LiveTargetPixelFormat::Rgba8Unorm));
+    EXPECT_FALSE(compatible(DataFormat::Uint2_10_10_10, 4, LiveTargetPixelFormat::Rgba8Unorm));
+    EXPECT_FALSE(compatible(DataFormat::Uint2_10_10_10, 4, LiveTargetPixelFormat::R11G11B10Float));
+}
+
+TEST(IntegerLiveTargets, ARefusedViewNamesWhatTheTargetHolds) {
+    const Hooks hooks;
+    const size_t texels = size_t{kWidth} * kHeight;
+    struct Case {
+        LiveTargetPixelFormat held;
+        DataFormat view;
+        const char* name;
+    };
+    size_t next = 0;
+    for (const Case& c :
+         {Case{LiveTargetPixelFormat::Rg16Float, DataFormat::Unorm8, "rg16f"},
+          Case{LiveTargetPixelFormat::Rgba8Unorm, DataFormat::Uint2_10_10_10, "rgba8"},
+          Case{LiveTargetPixelFormat::Rgba16Float, DataFormat::Uint2_10_10_10, "rgba16f"}}) {
+        std::vector<uint8_t>& stale = refused_targets[next++];
+        std::vector<uint8_t> output(texels * 4, 0xee);
+        own(stale, c.held, pattern(texels * color_target_format(c.held)->bytes, 3));
+        testing::internal::CaptureStderr();
+        const bool ran = copy_row_zero(image(4, c.view, 4, stale), image(5, c.view, 4, output));
+        const std::string log = testing::internal::GetCapturedStderr();
+        EXPECT_FALSE(ran) << c.name;
+        EXPECT_NE(log.find(std::string("(target held as ") + c.name + " 256x2)"), std::string::npos)
+            << log;
+    }
 }
 
 TEST(IntegerLiveTargets, OnlyFourChannelTexelsArePackedAsR11G11B10) {

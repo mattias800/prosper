@@ -33,11 +33,23 @@ bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint3
                                           prosper::gpu::LiveTargetPixelFormat target_format) {
     using prosper::gpu::DataFormat;
     using prosper::gpu::LiveTargetPixelFormat;
+    const auto* held = prosper::gpu::color_target_format(target_format);
+    // The renderer keeps these float targets in the guest's own format, so an unsigned view of the
+    // same texel size reads the guest's own bits. R11G11B10 is left out: a view of another type
+    // reads guest memory instead (see the packed-view check in execute_item).
+    const bool keeps_float_bits =
+        held && (held->view == DataFormat::Float16 || held->view == DataFormat::Float32);
+    if (format == DataFormat::Uint2_10_10_10 && components == 4)
+        return held && held->bytes == 4 &&
+               (keeps_float_bits || prosper::gpu::color_target_is_integer(*held));
+    if (keeps_float_bits && components != 3 &&
+        (format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
+         format == DataFormat::Uint32) &&
+        prosper::gpu::data_format_bytes(format) * components == held->bytes)
+        return true;
     // A packed 10-bit texel is one word, which a four-byte integer target holds as it is.
-    if ((format == DataFormat::Unorm2_10_10_10 || format == DataFormat::Uint2_10_10_10) &&
-        components == 4) {
-        const auto* row = prosper::gpu::color_target_format(target_format);
-        return row && prosper::gpu::color_target_is_integer(*row) && row->bytes == 4;
+    if (format == DataFormat::Unorm2_10_10_10 && components == 4) {
+        return held && prosper::gpu::color_target_is_integer(*held) && held->bytes == 4;
     }
     if ((format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
          format == DataFormat::Uint32 || format == DataFormat::Float32) &&
