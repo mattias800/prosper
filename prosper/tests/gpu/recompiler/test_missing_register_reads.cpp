@@ -73,6 +73,9 @@ std::string explained(const Words& code, std::vector<MissingRegisterRead> reads)
     return text(explain_missing_register_reads(std::move(reads), ins, nullptr));
 }
 constexpr PlaceholderFile kScalar = PlaceholderFile::Scalar;
+constexpr uint32_t kAllocate = 0xbf900009u;   // s_sendmsg GS_ALLOC_REQ: a merged vertex stage
+constexpr uint32_t kPosition = 0xf80008cfu;   // exp pos0 done
+constexpr uint32_t kEnd = 0xbf810000u;
 }   // namespace
 
 TEST(MissingRegisterReads, NamesARegisterTheLaunchNeverLoads) {
@@ -190,4 +193,16 @@ TEST(MissingRegisterReads, LeavesOutPrimMaskBesideAnEarlyEnd) {
     // end; v_mov_b32 v0, s4; s_nop 0; s_endpgm
     const Words code{0xbefc0303u, 0xc8080000u, 0xbf880003u, 0x7e000204u, 0xbf800000u, 0xbf810000u};
     EXPECT_EQ(explained(code, {{0, kScalar, 3}, {3, kScalar, 4}}), "s4@3:launch-unknown");
+}
+
+// v_nop encodes source 0, which is s0. A merged vertex stage has a launch word there.
+TEST(MissingRegisterReads, ANopReadsNoRegister) {
+    const auto reads = [](uint32_t first) {
+        const Words code{first, kAllocate, 0x7e000280u, kPosition, 0u, kEnd};
+        const MissingRegisterReadCapture capture;
+        EXPECT_FALSE(recompile_vertex(code.data(), code.size()).empty());
+        return text(capture.reads());
+    };
+    EXPECT_EQ(reads(0x7e000000u), "");   // v_nop
+    EXPECT_EQ(reads(0x7e000208u), "s8@0:launch-unknown");   // v_mov_b32 v0, s8
 }
