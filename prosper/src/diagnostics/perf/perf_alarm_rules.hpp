@@ -273,6 +273,13 @@ constexpr uint32_t kRttColorlessPublicationSustainWindows = 1;
 // alarm has no sensitivity to scale: either the picture alternated for a second or it did not.
 constexpr uint64_t kFlickerSustainedFramesPerWindow = 1;
 
+// flat-picture: CORRECTNESS class. EVERY presented frame of the window is one flat colour
+// (kFlatPictureMaxRange), and that has lasted three windows (15 s). Fades, cuts and ordinary loading
+// screens are shorter or show an icon. Quiet while PROSPER_RENDER_EVERY skips draw submits: *Blasphemous
+// 2*'s snapshot route shows 190 s of black that way, and the game draws that stretch correctly.
+constexpr uint64_t kFlatPictureMinPresented = 5;
+constexpr uint32_t kFlatPictureSustainWindows = 3;
+
 // SUSTAIN: consecutive windows a rule's condition must hold before the engine reports it. A cost
 // that lasts one window is usually a load, and a steady-state alarm should not fire on it; a
 // correctness alarm fires on the first window.

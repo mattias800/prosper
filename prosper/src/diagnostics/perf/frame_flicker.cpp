@@ -15,6 +15,11 @@ double luma_grid_distance(const LumaGrid& a, const LumaGrid& b) {
     return sum / static_cast<double>(kFlickerCells);
 }
 
+bool luma_grid_is_flat(const LumaGrid& g) {
+    const auto [darkest, brightest] = std::minmax_element(g.cell.begin(), g.cell.end());
+    return static_cast<double>(*brightest) - static_cast<double>(*darkest) <= kFlatPictureMaxRange;
+}
+
 LumaGrid luma_grid_from_rgba(const uint8_t* rgba, uint32_t width, uint32_t height, size_t row_bytes,
                              uint32_t points_per_axis) {
     LumaGrid g;
@@ -235,6 +240,7 @@ struct ProcessFlicker {
     bool request_issued = false;
     FILE* trace = nullptr;
     uint64_t origin_ns = 0;
+    uint64_t flat_since_ns = 0;   // first frame of the current flat stretch; 0 = not flat
     bool have_source = false;
     FlickerSource source = FlickerSource::GpuSample;
 };
@@ -276,6 +282,16 @@ void observe_presented_frame(const uint8_t* rgba, uint32_t width, uint32_t heigh
     p.have_source = true;
     p.source = source;
     const FlickerFrameVerdict v = p.detector.push(grid, now);
+    if (luma_grid_is_flat(grid)) {
+        if (!p.flat_since_ns) p.flat_since_ns = now;
+        add(Counter::FlatPresentedFrames);
+        set(Gauge::FlatPictureLumaMilli,
+            static_cast<uint64_t>(std::llround(grid.cell[0] * 1000.0)));
+        set(Gauge::FlatPictureMs, (now - p.flat_since_ns) / 1'000'000ull);
+    } else {
+        p.flat_since_ns = 0;
+    }
+    // After the flat counter: a window that closes between the two must not see a flat frame missing.
     add(Counter::FlickerPresentedFrames);
     if (v.compared) add(Counter::FlickerComparedFrames);
     if (v.flicker) add(Counter::FlickerFrames);

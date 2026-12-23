@@ -427,6 +427,15 @@ this it read a hidden window as a stall), and it needs two windows. A skipped or
 on a VISIBLE window deliberately does not count: that is a broken present path, which is exactly
 what the rule is for.
 
+**A picture of one flat colour.** `flat-picture` fires when EVERY presented frame of three windows
+(15 s) has a grid within one luma level: a black, white or single-colour screen while the game keeps
+flipping. It uses `frame-flicker`'s signature, so it costs nothing extra, and it has no data in a
+frontend that presents nothing. A long black loading screen without an icon also fires; the line
+gives the brightness and the length, and a HUD or a logo anywhere keeps it quiet (a missing world
+behind a HUD is not this rule's case). It stays quiet in a window where `PROSPER_RENDER_EVERY` left
+draw submits undrawn (`sampled_out_draw_submits` in the JSON): such a picture is incomplete by request.
+The log says so once, `[render-cadence] SAMPLING`, and once more when every submit is drawn again.
+
 **A picture that alternates** (#5152). `frame-flicker` fires when the PRESENTED picture alternates:
 each frame looks like the one two back and not the one before (`d2 <= 0.5 * d1`, `d1 >= 3` luma
 levels, mean |difference| over a 32x18 grid of cell mean luma), in >= 6 of 8 consecutive distinct

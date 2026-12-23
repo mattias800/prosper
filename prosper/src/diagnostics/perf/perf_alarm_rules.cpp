@@ -133,6 +133,7 @@ const std::vector<const char*>& rule_names() {
         "unsupported-wave64-shaders",
         "unverified-fragment-f32-arithmetic",
         "frame-flicker",
+        "flat-picture",
     };
     return names;
 }
@@ -164,6 +165,8 @@ bool rule_has_data(const char* rule, const WindowSample& w) {
     if (r == "frame-flicker")
         return w.count(Counter::FlickerSustainedFrames) != 0 ||
                w.count(Counter::FlickerComparedFrames) >= kFlickerWindowFrames;
+    if (r == "flat-picture")
+        return w.count(Counter::FlickerPresentedFrames) >= kFlatPictureMinPresented;
     if (r == "present-cpu-overhead") return w.events(Cost::PresentCpu) != 0;
     if (r == "texture-reference-cost") return w.events(Cost::TextureRefSample) != 0;
     // Presents of either kind: a frontend without GPU present has no data for this rule.
@@ -207,6 +210,7 @@ uint32_t sustain_windows(const char* rule) {
         r == "diagnostic-path-active" || r == "unsupported-wave64-shaders" ||
         r == "unverified-fragment-f32-arithmetic" || r == "frame-flicker")
         return kCorrectnessSustainWindows;
+    if (r == "flat-picture") return kFlatPictureSustainWindows;
     if (r == "shader-compile") return kShaderCompileSustainWindows;
     if (r == "texture-reference-cost") return kTextureReferenceSustainWindows;
     return kSustainWindows;
@@ -1020,6 +1024,29 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
                  "(3D layer vs UI). next: a burst of consecutive frames -- Shift+F9, "
                  "PROSPER_SNAP_AT_FLIPS=<first>-<last>, or PROSPER_FLICKER_CAPTURE_DIR -- then an "
                  "F9 bundle on each parity; per-frame d1/d2: PROSPER_FLICKER_TRACE; cf. #5152";
+        out.push_back(std::move(a));
+    }
+
+    // flat-picture (CORRECTNESS: the screen shows one colour while the game keeps presenting).
+    if (const uint64_t presented = w.count(Counter::FlickerPresentedFrames);
+        presented >= kFlatPictureMinPresented &&
+        w.count(Counter::FlatPresentedFrames) >= presented &&
+        // A run that was asked to skip draw submits has an incomplete picture by request.
+        w.count(Counter::SampledOutDrawSubmits) == 0) {
+        AlarmFiring a;
+        a.rule = "flat-picture";
+        a.value = w.gauge(Gauge::FlatPictureMs) / 1000.0;
+        a.unit = "s-one-flat-colour";
+        a.threshold = kFlatPictureSustainWindows * w.seconds;
+        a.detail =
+            format("presented=%llu all-flat luma=%.1f (0-255; 0=black) guest-flips=%llu",
+                   (unsigned long long)presented, w.gauge(Gauge::FlatPictureLumaMilli) / 1000.0,
+                   (unsigned long long)w.flips);
+        a.hint = "every presented frame is one flat colour although the game keeps flipping: a "
+                 "film whose frames never reach the screen, a composite with a missing input, or "
+                 "a scene that is not drawn. A long black loading screen is possible. next: the "
+                 "[avp]/[video] lines and PROSPER_AVPLOG=1 if a film should be playing, then an F9 "
+                 "bundle in this stretch and gpu_replay --draw-steps to see which draw loses it";
         out.push_back(std::move(a));
     }
 

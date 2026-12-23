@@ -1192,9 +1192,14 @@ static uint64_t avp_add_source(uint64_t handle, const char* guest_path, uint32_t
         // EMPTY source and drive it to a graceful immediate EOF: fire AVP_READY (so the title starts it),
         // and the first IsActive/GetVideoData poll finds no backend and no synthetic frames (:506 / :760)
         // and fires AVP_STOP — the game skips the unplayable movie and proceeds.
-        if (avp_log()) fprintf(stderr, "[avp] source open failed guest='%s' host='%s' backend=%d -> "
-                               "graceful skip (empty source, immediate EOF)\n",
-                               guest_path, host_path.c_str(), selected_backend != nullptr);
+        // Always on, bounded: the film is missing from the game, and the title shows nothing of it.
+        static std::atomic<uint32_t> open_failures{0};
+        if (open_failures.fetch_add(1, std::memory_order_relaxed) < 16u)
+            fprintf(stderr,
+                    "[avp] source open failed guest='%s' backend=%d -> graceful skip (empty "
+                    "source, immediate EOF)\n",
+                    guest_path, selected_backend != nullptr);
+        if (avp_log()) fprintf(stderr, "[avp] ... its host path was '%s'\n", host_path.c_str());
         void* obj = nullptr; AvpEventCb cb = nullptr; bool play = false, player_missing = false;
         {
             std::lock_guard<std::mutex> lk(g_avp_mx);
