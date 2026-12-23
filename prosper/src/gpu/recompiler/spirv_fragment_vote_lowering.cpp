@@ -301,8 +301,8 @@ std::unordered_set<uint32_t> neutral_selection_votes(
 }
 
 // Instructions a lane selection may turn into per-lane control flow. Everything else refuses the
-// region: Input reads, writes, exits, derivatives, implicit-LOD samples, quad operations, and integer
-// division, whose BEHAVIOUR is undefined for a zero divisor. Buffer and image reads are classified by
+// region: writes, exits, derivatives, implicit-LOD samples, quad operations, and integer division, whose
+// BEHAVIOUR is undefined for a zero divisor. Buffer, image and Input reads are classified by
 // `per_lane_read`.
 bool per_lane_instruction(const std::vector<uint32_t>& words, const Instruction& in) {
     switch (in.op) {
@@ -340,7 +340,8 @@ bool per_lane_instruction(const std::vector<uint32_t>& words, const Instruction&
     }
 }
 
-// Reads of buffers and images that need no neighbouring pixel (ADR 0039). A module that writes memory
+// Reads of buffers, images and Inputs that need no neighbouring pixel (ADR 0039). An Input has its value
+// before the shader starts, so loading it needs no derivative. A module that writes memory
 // was refused before this runs. A volatile access must happen exactly as often as the guest's, and an
 // unlisted image operand is unknown, so neither qualifies.
 bool per_lane_read(const std::vector<uint32_t>& words, const Instruction& in,
@@ -352,9 +353,15 @@ bool per_lane_read(const std::vector<uint32_t>& words, const Instruction& in,
                                                   found->second == 9 || found->second == 12);
     };
     if (in.op == 65) return in.count >= 4 && from_resource();
-    if (in.op == 61) return in.count == 4 && from_resource();
+    if (in.op == 61) {
+        const auto found = pointer_classes.find(words[in.at + 3]);
+        const bool input = found != pointer_classes.end() && found->second == 1;
+        return in.count == 4 && (input || from_resource());
+    }
     // Image, ImageQuerySizeLod, ImageQuerySize: they read the descriptor. QueryLod needs derivatives.
     if (in.op == 100 || in.op == 103 || in.op == 104) return true;
+    // ImageFetch names its level; it may add ConstOffset, Offset or Sample.
+    if (in.op == 95) return in.count == 5 || (in.count > 5 && !(words[in.at + 5] & ~0x5au));
     // ImageSampleExplicitLod with Lod, Grad, ConstOffset or Offset.
     return in.op == 88 && in.count >= 7 && !(words[in.at + 5] & ~0x1eu);
 }
