@@ -373,6 +373,10 @@ struct VertexPrologInfo {
     bool valid = false;
     uint32_t setpc_pc = 0;
     size_t prefix_dwords = 0; // executable prolog words before s_setpc_b64
+    // Why the program is not such a prolog, null when it is (or when there was no code). A fixed
+    // name, so a lost draw can report it ("ngg-front-*"), and the instruction it stopped at.
+    const char* refusal = nullptr;
+    uint32_t refusal_pc = 0;
 };
 
 VertexPrologInfo rdna2_vertex_prolog_info(const uint32_t* code, size_t dwords);

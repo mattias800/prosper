@@ -1555,6 +1555,11 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/execute/test_ngg_draw_admission.cpp
     INCLUDES src tests
     LIBRARIES prosper_core)
+  # #3135: a lost NGG draw is tried by the subgroup path or names why not. Pure CPU.
+  prosper_add_gtest(test_ngg_draw_candidate
+    SOURCES tests/gpu/execute/test_ngg_draw_candidate.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
   # #3135 P6: an indexed merged-NGG draw's index decode and primitive restart. Pure CPU.
   prosper_add_gtest(test_ngg_draw_indices
     SOURCES tests/gpu/execute/test_ngg_draw_indices.cpp

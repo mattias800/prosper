@@ -25,10 +25,14 @@ RefusedShaderSource shader_analysis_refused_source(const SharedShaderAnalysis& a
 
 void note_refused_draw_shaders(const RefusedDrawShaders& shaders) {
     if (refused_shader_dump_full()) return;
-    for (auto [tag, address, failed, original] :
-         {std::tuple{"vs", shaders.vs_address, shaders.vs_failed, shaders.vs},
-          std::tuple{"vsmain", shaders.chain_address, shaders.vs_failed, RefusedShaderSource{}},
-          std::tuple{"ps", shaders.ps_address, shaders.ps_failed, shaders.ps}}) {
+    for (
+        auto [tag, address, failed, original] :
+        {std::tuple{"vs", shaders.vs_address, shaders.vs_failed, shaders.vs},
+         std::tuple{"vsmain", shaders.chain_address, shaders.vs_failed, RefusedShaderSource{}},
+         // A fused program compiled as its back half: the bound front half is a program of its own.
+         std::tuple{"vsfront", shaders.vs_address != shaders.es_address ? shaders.es_address : 0,
+                    shaders.vs_failed, RefusedShaderSource{}},
+         std::tuple{"ps", shaders.ps_address, shaders.ps_failed, shaders.ps}}) {
         if (!failed || !address) continue;
         // Pre-key guards have no compile-key owner. Observe their original readable program
         // through the same existing bounded analysis cache, not a guessed address generation.

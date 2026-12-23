@@ -807,6 +807,36 @@ TEST_F(NggIndexedRealize, ADrawTheSubgroupPathIsNotTriedForSaysWhy) {
     EXPECT_EQ(lost(), before + 1u);
 }
 
+// A merged draw whose halves are not linked is lost with the reason the link was refused for.
+TEST_F(NggIndexedRealize, AMergedDrawWhoseHalvesAreNotLinkedSaysWhy) {
+    alignas(4) static const uint16_t kIndices[3] = {1, 3, 2};
+    // s_setpc_b64 s[8:9]: not the reserved continuation pair s[6:7].
+    alignas(256) static const uint32_t kOtherPair[] = {0x7e000280u, 0xbe802008u, 0xbf810000u};
+    static ShaderBlob blob;
+    ASSERT_TRUE(register_blob(blob, kOtherPair, sizeof(kOtherPair), P::SPI_SHADER_PGM_LO_ES,
+                              P::SPI_SHADER_PGM_HI_ES, 4));
+    const auto lost = [](const void* program, const char* reason) {
+        uint64_t draws = 0;
+        for (const LostDrawProgram& row : lost_draw_programs().ranked())
+            if (row.stage == "es" && row.program == reinterpret_cast<uint64_t>(program) &&
+                row.reason == reason)
+                draws += row.draws;
+        return draws;
+    };
+    GpuState st = merged_state();
+    set_pgm(st, P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, kOtherPair);
+    uint64_t before = lost(kOtherPair, "ngg-front-transfer-register");
+    DrawItem item;
+    EXPECT_FALSE(realize(st, kIndices, 3, 1, item));
+    EXPECT_EQ(lost(kOtherPair, "ngg-front-transfer-register"), before + 1u);
+
+    // Without a back half there is nothing to link.
+    set_pgm(st, P::SPI_SHADER_PGM_LO_GS, P::SPI_SHADER_PGM_HI_GS, nullptr);
+    before = lost(kOtherPair, "ngg-no-back-half");
+    EXPECT_FALSE(realize(st, kIndices, 3, 1, item));
+    EXPECT_EQ(lost(kOtherPair, "ngg-no-back-half"), before + 1u);
+}
+
 // #3135 layered NGG depth: Kena's point-light shadow shape. A VS-only draw with CB_TARGET_MASK 0
 // whose layer addresses a six-slice depth array (DB_DEPTH_VIEW 0x0000a000, slices 0..5) is
 // admitted as six per-slice replays: replay k is the same plan, launch records and compiled stages
