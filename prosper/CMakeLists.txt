@@ -6870,6 +6870,12 @@ endif()
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan)
 
+      # The SCC that a counted loop leaves behind, executed.
+      prosper_add_gtest(test_counted_loop_exit_scc
+        SOURCES tests/gpu/recompiler/test_counted_loop_exit_scc.cpp
+        INCLUDES tests
+        LIBRARIES prosper_core Vulkan::Vulkan)
+
       # A counted SCC loop whose prelude holds a bottom-tested EXEC loop (Kena 0x5006fb0000): the
       # counted-loop route declines and the general route lowers both loops, executed per lane.
       prosper_add_gtest(test_counted_loop_prelude_exec_loop

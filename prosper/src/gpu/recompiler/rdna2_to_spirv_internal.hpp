@@ -823,7 +823,7 @@ inline void mark_loop_exit_slots(RegState& rs, const LoopCheckMarks& check,
 }
 // At the loop exit: a body-only register leaves as the (marked) header phi; a condition-region
 // register leaves with its check-block marks. An optional body snapshot supplies the direct-break
-// edge, captured before any exit register is published. SCC leaves as the header phi.
+// edge, captured before any exit register is published. The caller publishes SCC.
 inline void mark_loop_exit(RegState& rs, int r, bool written_in_condition,
                            const LoopCheckMarks& check, const LoopCheckMarks* body = nullptr) {
     const bool fabricated = !written_in_condition || check.fabricated.contains(r) ||
