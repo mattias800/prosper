@@ -17,8 +17,8 @@ and two report scripts. They are individually good. The tools here answer questi
 ## Check the clocks first
 
 A GPU timing means little until you know what speed the card ran at. prosper waits for many short pieces
-of GPU work, so a driver can take it for a light load and save power. On an RTX 4090 that made GPU
-work and transfers two to four times slower (#5642, instrument trap 294).
+of GPU work, so a driver can take it for a light load and save power. An RTX 4090 ran
+at 555 to 1380 MHz instead of 2535 for that reason (#5642, instrument trap 294).
 
 ```bash
 # NVIDIA, during the run
