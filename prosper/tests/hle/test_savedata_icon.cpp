@@ -13,6 +13,7 @@
 //                      file must leave the caller buffer untouched
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
+#include "fixtures/deferred_result_mapping.hpp"
 #include "fixtures/test_scratch.h"
 
 #include <gtest/gtest.h>
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -162,6 +164,38 @@ TEST(SaveDataIcon, RoundTrip) {
     EXPECT_TRUE(std::equal(small.begin(), small.end(), png.begin())) << "prefix matches";
     ASSERT_EQ(umount_save(api), 0u);
 }
+
+#ifdef __linux__
+// The buffer is memory a compute shader wrote and whose bytes still are on the GPU's side. The file
+// read goes straight from the kernel into it, and the kernel cannot open such a page.
+TEST(SaveDataIcon, LoadsIntoMemoryWhoseComputeResultIsStillKept) {
+    constexpr uint64_t kBytes = 64ull * 0x1000;
+    const prosper::test::DeferredResultMapping map(kBytes);
+    ASSERT_TRUE(map.ok());
+    const Api api = registered();
+    ASSERT_TRUE(api_ok(api));
+    use_scratch("savedata-icon-kept-result");
+    ASSERT_EQ(mount_save(api, "SLOT0"), 0u);
+    const MountPoint good = mount_point("/savedata0");
+    std::vector<uint8_t> png(kBytes);
+    for (size_t i = 0; i < png.size(); ++i) png[i] = static_cast<uint8_t>(i * 37 + i / 251);
+    Icon save{};
+    save.buf = ptr(png.data());
+    save.buf_size = save.data_size = png.size();
+    ASSERT_EQ(api.save_icon(ptr(&good), ptr(&save), 0, 0, 0, 0), 0u);
+
+    const auto result = std::make_shared<std::vector<uint8_t>>(kBytes, uint8_t{0x5a});
+    ASSERT_NE(
+        host::defer_guest_result({ptr(map.view(0)), kBytes, result->data(), result, kBytes, 1, 0}),
+        0u);
+    Icon load{};
+    load.buf = ptr(map.view(0));
+    load.buf_size = kBytes;
+    EXPECT_EQ(api.load_icon(ptr(&good), ptr(&load), 0, 0, 0, 0), 0u);
+    EXPECT_EQ(std::memcmp(map.view(1), png.data(), kBytes), 0);
+    EXPECT_EQ(umount_save(api), 0u);
+}
+#endif
 
 TEST(SaveDataIcon, Refusals) {
     const Api api = registered();

@@ -1125,6 +1125,7 @@ struct PersistentDecodedTexture {
     uint64_t source_addr = 0;
     size_t source_size = 0;
     size_t source_prefix_size = 0;
+    uint64_t content_version = 0;   // the kept compute result it was decoded from, 0 when none
     bool source_matches_pixels = false;
     DepthCubeSourceSnapshot depth_cube_source;
     std::vector<uint8_t> source_prefix;

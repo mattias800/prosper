@@ -3,6 +3,7 @@
 // host C library. Registered by NID so the loader binds imports directly to them.
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
+#include "host/memory/deferred_guest_result.hpp"
 #include "host/abi/guest_varargs.hpp"   // #3246: the guest's variadic list, re-expressed for the host
 #include "hle/libc/libc_variadic_capture.hpp"
 #include "hle/libc/reallocf.hpp"
@@ -648,7 +649,10 @@ HLE(h_malloc_stats_fast){ return 0; }
 // thread's errno. Guest threads ARE host pthreads, so the host's thread-local &errno is exactly
 // right, and it stays consistent with the errno our file/mem HLE thunks set. (A null stub here
 // would make the guest deref a null errno pointer.)
-HLE(h_errno_location)   { return (uint64_t)(uintptr_t)&errno; }
+HLE(h_errno_location) {
+    if (errno == EFAULT) host::note_host_call_refused_guest_memory("the guest reads errno");
+    return (uint64_t)(uintptr_t)&errno;
+}
 
 // --- math (float/double args + returns travel in XMM regs). The HLE stub tail-jumps preserving
 // every register, so a handler with the correct native signature reads/writes the right regs and

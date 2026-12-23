@@ -44,6 +44,7 @@
 #include "pad_overlay.hpp"              // keyboard pad 0 composed over the physical controller backend
 #include "keyboard_pad_map.hpp"         // which key is which pad control (#2234)
 #include "hle/input/ime_input.hpp"           // #1093: forward host keyboard keys to the guest IME path
+#include "shutdown_stages.hpp"   // names the stage a slow shutdown is in
 #include "present_mode.hpp"             // explicit swapchain latency/vsync policy, pure regression seam
 #include "hle/graphics/display_mode.hpp" // #3017: validate --display-mode against the one policy parser
 #include "present_policy.hpp"           // bounded-acquire present classification (#1182), pure seam
@@ -4641,6 +4642,7 @@ int main(int argc, char** argv) {
     perfCapture.cancel();     // never publish a short/incomplete .prperf on a graceful early exit
     prosper_request_stop();   // signal the guest run-loop to wind down at its next boundary
     fprintf(stderr, "[app] shutting down after %llu presented frame(s)\n", (unsigned long long)shown);
+    prosper::app::ShutdownStages shutdownStages("the snapshot capture");
     const int captureExit = g_snapshot_capture->finish();
     const int exitCode =
         captureExit ? captureExit
@@ -4670,6 +4672,7 @@ int main(int argc, char** argv) {
         // drain times out and we exit exactly as before. The real fix is the cooperative stop the
         // comment above names as unimplemented — observe the flag, stop at a submission boundary,
         // and JOIN.
+        shutdownStages.enter("the guest's last GPU submissions");
         prosper::gpu_submit_gate_begin_shutdown();
         constexpr int kGuestSubmitDrainMs = 2000;
         if (prosper::gpu_submit_gate_drain(kGuestSubmitDrainMs)) {
@@ -4686,6 +4689,7 @@ int main(int argc, char** argv) {
             // the device before the process dies. That is a deliberate trade of a bounded, visible
             // delay against the unbounded, invisible one this whole path exists to prevent; if it
             // ever becomes the bigger nuisance, deleting it is safe and loses only that guarantee.
+            shutdownStages.enter("the GPU's last work");
             if (vk.device) vkDeviceWaitIdle(vk.device);
         } else {
             fprintf(stderr,
@@ -4695,6 +4699,7 @@ int main(int argc, char** argv) {
         }
 
 #ifdef PROSPER_HAVE_LIVE_RENDERER
+        shutdownStages.enter("the pipeline caches");
         // _Exit skips RuntimeComputeTimingSelector's destructor. Publish its validity verdict here;
         // the report is idempotent so a future cooperative teardown cannot duplicate it.
         prosper::frontend::report_live_compute_timing_selector_summary();
@@ -4712,14 +4717,17 @@ int main(int argc, char** argv) {
         prosper::frontend::flush_live_graphics_pipeline_cache();
         prosper::frontend::flush_live_compute_pipeline_cache();
 #endif
+        shutdownStages.enter("the end-of-run reports");
         // The bounded dmem writer trace also has a destructor/atexit fallback, which _Exit skips.
         prosper::host::guest_dmem_write_trace_report();
         // Everything registered through diagnostics/exit_reports.hpp: std::_Exit skips atexit.
         prosper::diagnostics::flush_exit_reports();
         fflush(nullptr);
         prosper::frontend::finish_loadexec_replacement();
+        shutdownStages.enter(nullptr);
         std::_Exit(exitCode);
     }
+    shutdownStages.enter("the window and its Vulkan objects");
 
     // Before SDL_Quit, like the library view: this releases ImGui and Vulkan objects while the
     // device and the window still exist, and the destructor would do it too late. Note this runs

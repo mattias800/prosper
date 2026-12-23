@@ -4,6 +4,7 @@
 // game gets consistent values instead of uninitialized memory.
 // (Game-controller input — libScePad — moved to hle_pad.cpp with a real host backend.)
 #include "hle/dispatch/dispatch.hpp"
+#include "host/memory/deferred_guest_result.hpp"
 #include "hle/service/hle_addcontent.hpp"
 #include "hle/fs/save_paths.hpp"   // per-title save roots (#2734)
 #include "hle/fs/save_param.hpp"   // the save's parameter block (#2786)
@@ -408,6 +409,7 @@ void vdec_dump_au(const uint8_t* au, uint64_t bytes) {
     if (!d.au || !au || !bytes) return;
     std::lock_guard<std::mutex> lk(d.mx);
     if (d.aus >= d.limit) return;
+    const host::GuestBufferInKernel in_kernel(au, bytes);
     fwrite(au, 1, (size_t)bytes, d.au); fflush(d.au);
     ++d.aus;
 }

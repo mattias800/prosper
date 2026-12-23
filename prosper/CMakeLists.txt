@@ -1920,8 +1920,7 @@ if(TARGET prosper_core)
   # though the SDL_ShowMessageBox glue is display-only. Verifies the MsgDialog/ErrorDialog layouts.
   add_executable(test_dialog_helpers frontends/dialog_sdl3/test_dialog_helpers.cpp
                                      frontends/dialog_sdl3/dialog_helpers.cpp)
-                                     # Does not link prosper_core, so it does not inherit its PUBLIC `src`.
-                                     target_include_directories(test_dialog_helpers PRIVATE src)
+  target_link_libraries(test_dialog_helpers PRIVATE prosper_core)
   add_test(NAME dialog_helpers COMMAND test_dialog_helpers)
 
   # libSceImeDialog lifecycle + libSceSaveData memory API round-trip (#191): auto-completing dialog
@@ -2140,6 +2139,11 @@ if(TARGET prosper_core)
   # burst. Header-only and SDL-free, so it runs in the core suite on every host.
   prosper_add_gtest(test_burst_capture
     SOURCES tests/frontend/test_burst_capture.cpp
+    INCLUDES frontends/prosper-app)
+
+  # The lines about a slow shutdown: header-only and SDL-free.
+  prosper_add_gtest(test_shutdown_stages
+    SOURCES tests/frontend/test_shutdown_stages.cpp
     INCLUDES frontends/prosper-app)
 
   # Exit status + fault wording for a dead guest (#4140); no SDL/Vulkan.
@@ -3338,6 +3342,13 @@ if(TARGET prosper_core)
     INCLUDES src
     LIBRARIES prosper_core)
 
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    prosper_add_gtest(test_kept_result_host_calls
+      SOURCES tests/hle/memory/test_kept_result_host_calls.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core)
+  endif()
+
   # A refused fixed direct-memory map must preserve the allocation for a later retry.
   prosper_add_gtest(test_dmem_map_failure_rollback
     SOURCES tests/hle/memory/test_dmem_map_failure_rollback.cpp
@@ -3397,8 +3408,7 @@ if(TARGET prosper_core)
   # sample as an observed fence value. CPU-only: no command processor or Vulkan device.
   prosper_add_gtest(test_fence_build_journal
     SOURCES tests/gpu/diagnostics/test_fence_build_journal.cpp
-            src/gpu/diagnostics/fence_build_journal.cpp src/host/memory/guest_memory_copy.cpp
-    INCLUDES src)
+    LIBRARIES prosper_core)
 
   # Readback-reason policy: the verdict is expressed in terms of the reason, so a future edit
   # cannot change what is counted without changing what is decided.
@@ -5079,7 +5089,17 @@ endif()
                      PROSPER_WATCH_FORCE_ALIAS_SCAN=1
                      $<TARGET_FILE:test_guest_write_watch_index>)
   endif()
+  prosper_add_gtest(test_hidden_pages
+    SOURCES tests/host/platform/test_hidden_pages.cpp
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_deferred_guest_result
+    SOURCES tests/host/memory/test_deferred_guest_result.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    prosper_add_gtest(test_gpu_result_read_census
+      SOURCES tests/host/memory/test_gpu_result_read_census.cpp
+      LIBRARIES prosper_core)
     prosper_add_gtest(test_dmem_write_trace
       SOURCES tests/host/memory/test_dmem_write_trace.cpp
       LIBRARIES prosper_core)
@@ -6561,6 +6581,12 @@ endif()
         PROPERTIES TIMEOUT 120)
       # #4556: a DCC fast clear reaches the pass that renders to the cleared target, not only one
       # that samples it.
+      # #4652: which renderer-claimed volumes compute may copy as an image.
+      prosper_add_gtest(test_claimed_volume_image
+        SOURCES tests/shared/live/test_claimed_volume_image.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_dcc_clear_render_target
         SOURCES tests/shared/live/test_dcc_clear_render_target.cpp
         INCLUDES tests frontends
@@ -7220,6 +7246,13 @@ endif()
         SOURCES tests/shared/live/test_integer_live_targets.cpp
         INCLUDES tests frontends src
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
+      if(CMAKE_SYSTEM_NAME STREQUAL "Linux")   # needs page faults; other hosts write back at once
+        prosper_add_gtest(test_live_compute_deferred_result
+          SOURCES tests/shared/live/test_live_compute_deferred_result.cpp
+          INCLUDES tests frontends src
+          LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+      endif()
 
       # #4291: BGRA render targets reach compute in guest component order on every path.
       prosper_add_gtest(test_live_compute_bgra_target
@@ -8102,6 +8135,7 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
   set_tests_properties(gpu_retile_mixed_writeback_control PROPERTIES TIMEOUT 60)
   add_test(NAME gpu_retile_volume COMMAND test_gpu_retile --volume)
   add_test(NAME gpu_retile_volume_cpu COMMAND test_gpu_retile --volume-cpu)
+  add_test(NAME gpu_retile_volume_subword COMMAND test_gpu_retile --volume-subword)
   add_test(NAME gpu_retile_volume_allocation_fallback COMMAND test_gpu_retile --volume-alloc-oom)
   add_test(NAME gpu_retile_volume_mapping_loss COMMAND test_gpu_retile --volume-map-loss)
   foreach(pipes 1 2 4 8 16 32 64)

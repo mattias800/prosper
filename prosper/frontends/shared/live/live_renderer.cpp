@@ -30,6 +30,7 @@
 #include "shared/live/depth_cube_source_snapshot.hpp"
 #include "shared/live/depth_cube_quantize.hpp"
 #include "shared/live/decode_scratch.hpp"     // pooled full-surface decode intermediates
+#include "shared/live/claimed_volume_image.hpp"
 #include "shared/live/live_target_format.hpp"       // the one LiveTargetPixelFormat mapping (exhaustive)
 #include "shared/perf/performance_capture.hpp"      // bounded F8 post-trigger renderer timing
 #include "shared/perf/unchanged_publication_hook.hpp"   // F8-window census of unchanged publications
@@ -76,6 +77,7 @@
 #include "shared/diagnostics/diagnostic_window.hpp"        // census window by callback ordinal or by elapsed time
 #include "shared/diagnostics/persistent_readback_filter.hpp" // bounded retained-target readback
 #include "diagnostics/diag_ratelimit.hpp"   // ordinal + sparse tail for capped diagnostics
+#include "host/memory/gpu_result_read_census.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "fixtures/render_runner.h"              // offscreen Vulkan backend (render_draws_rgba) + dump_bmp
 #include "diagnostics/perf/perf_ledger.hpp"       // #3891: always-on alarm ledger
@@ -997,12 +999,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         if (bases.empty()) return VolumePublication::NothingToPublish;
         for (const uint64_t base : bases) {
             RttSurf& surface = g_rtt[base];
-            auto source = prosper::frontend::volume_publication_source(base, surface);
-            const auto [alias, alias_bytes] = prosper::frontend::volume_publication_alias(
-                g_rtt, base, surface.volume_guest_bytes,
-                [](const RttSurf& other) { return cpu_rtt_guest_write_bytes(other, nullptr); },
-                unpublished_volume_may_overlap);
-            source.overlapping_alias = alias != 0;
+            const auto [source, alias, alias_bytes] =
+                prosper::frontend::claimed_volume(g_rtt, base, surface);
             const VolumePublication result = prosper::gpu::publish_volume_to_guest(
                 source,
                 [&](std::vector<uint8_t>& linear) {
@@ -1102,7 +1100,11 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     // while guest GPU writes erase the cache entry before this callback runs (#780).
     // One dispatch can bind the same target through several descriptors, so pins are counted: the
     // compute backend releases once per successful import and the entry drops at zero.
-    struct PinnedImport { uint32_t width, height; VkFormat format; uint32_t count; };
+    struct PinnedImport {
+        uint32_t width, height;
+        VkFormat format;
+        uint32_t count, volume_depth;
+    };
     static std::unordered_map<uint64_t, PinnedImport> pinned_imports;
     // gpu_replay registers a renderer from more than one entry point, so this can run twice in a
     // process. Pins are taken and released within a single dispatch, so the map is empty between
@@ -1150,6 +1152,32 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
                     return true;
                 }
+            }
+            if (request.volume_depth) {
+                using Refusal = prosper::gpu::LiveTargetImageImport::Refusal;
+                if (!prosper::frontend::find_claimed_volume_image(g_rtt, addr, request, import))
+                    return false;
+                const PinnedImport wanted{import.width, import.height,
+                                          static_cast<VkFormat>(import.native_format), 1u,
+                                          request.volume_depth};
+                const auto held = pinned_imports.find(addr);
+                if (held != pinned_imports.end() &&
+                    (held->second.width != wanted.width || held->second.height != wanted.height ||
+                     held->second.format != wanted.format ||
+                     held->second.volume_depth != wanted.volume_depth)) {
+                    import.refusal = Refusal::PinKeyMismatch;
+                    return false;
+                }
+                if (!prosper::test::pin_persistent_color_target(
+                        addr, wanted.width, wanted.height, wanted.format, wanted.volume_depth)) {
+                    import.refusal = Refusal::PinRefused;
+                    return false;
+                }
+                if (held != pinned_imports.end())
+                    ++held->second.count;
+                else
+                    pinned_imports.emplace(addr, wanted);
+                return true;
             }
             auto it = g_rtt.find(addr);
             if (it == g_rtt.end()) { import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::NoRttEntry; return false; }
@@ -1201,13 +1229,13 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // The unpin key is {addr, w, h, format}. A repeat import that disagreed with the
             // recorded key would corrupt the outstanding pin's release, so decline instead.
             PinnedImport& pin = pinned_imports[addr];
-            if (pin.count &&
-                (pin.width != surface.w || pin.height != surface.h || pin.format != format)) {
+            if (pin.count && (pin.width != surface.w || pin.height != surface.h ||
+                              pin.format != format || pin.volume_depth)) {
                 prosper::test::unpin_persistent_color_target(addr, surface.w, surface.h, format);
                 import.refusal = prosper::gpu::LiveTargetImageImport::Refusal::PinKeyMismatch;
                 return false;
             }
-            pin = {surface.w, surface.h, format, pin.count + 1};
+            pin = {surface.w, surface.h, format, pin.count + 1, 0u};
             import.width = surface.w;
             import.height = surface.h;
             import.format = pixel_format;
@@ -1226,7 +1254,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             auto pinned = pinned_imports.find(addr);
             if (pinned == pinned_imports.end()) return;
             PinnedImport& pin = pinned->second;
-            prosper::test::unpin_persistent_color_target(addr, pin.width, pin.height, pin.format);
+            prosper::test::unpin_persistent_color_target(addr, pin.width, pin.height, pin.format,
+                                                         pin.volume_depth);
             if (--pin.count == 0) pinned_imports.erase(pinned);
         });
     prosper::gpu::set_live_target_image_destination_borrower(
@@ -1636,8 +1665,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     auto* const callback_state = &CallbackState::instance();
     prosper::gpu::set_submit_renderer(
         [frame_dir, dump_bmps, invalidate_ds, fragment_wave_policy,
-         callback_state](const std::vector<prosper::gpu::DrawItem>& items,
-                               uint32_t w, uint32_t h) -> prosper::gpu::RenderedFrame {
+         callback_state](const std::vector<prosper::gpu::DrawItem>& items, uint32_t w,
+                         uint32_t h) -> prosper::gpu::RenderedFrame {
+            const prosper::host::GpuResultReaderScope result_reader(
+                prosper::host::GpuResultReader::Graphics);
             const uint64_t callback_capture_generation =
                 prosper::perf::interactive_performance_capture().active_generation();
             const bool perf_capture_timing = callback_capture_generation != 0;
@@ -2189,20 +2220,30 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 render_single_framebuffer(single_framebuffer_ctx);
                 if (rtt_on && !selected_pixels->empty()) {
                     uint64_t tgt = 0;
-                    for (const auto& it : items) if (it.color0_base) { tgt = it.color0_base; break; }
+                    for (const auto& it : items)
+                        if (it.color0_base) {
+                            tgt = it.color0_base;
+                            break;
+                        }
                     if (tgt) {
                         RttSurf& s = g_rtt[tgt];
                         uint64_t physical_bytes = 0;
                         for (const auto& item : items) {
                             if (item.color0_base != tgt) continue;
                             const uint64_t bytes = raw_snapshot_color_footprint(item, 0);
-                            if (!bytes) { physical_bytes = 0; break; }
+                            if (!bytes) {
+                                physical_bytes = 0;
+                                break;
+                            }
                             physical_bytes = std::max(physical_bytes, bytes);
                         }
                         s.guest_origins.observe(tgt, physical_bytes);
-                        s.rgba = selected_pixels; s.w = w; s.h = h;
+                        s.rgba = selected_pixels;
+                        s.w = w;
+                        s.h = h;
                         s.volume_depth = 0;
-                        s.format = VK_FORMAT_R8G8B8A8_UNORM; s.gpu_valid = false;
+                        s.format = VK_FORMAT_R8G8B8A8_UNORM;
+                        s.gpu_valid = false;
                         s.guest_format = items.empty()
                             ? VK_FORMAT_R8G8B8A8_UNORM
                             : static_cast<VkFormat>(
@@ -2211,11 +2252,14 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                         s.dcc_metadata_dirty = false;
                         prosper::test::invalidate_persistent_color_target(tgt);
                     }
-                    if (rtt_log) { size_t nz=0;
+                    if (rtt_log) {
+                        size_t nz = 0;
                         for (uint8_t byte : *selected_pixels) nz += byte != 0;
                         fprintf(stderr, "[rtt] store target=0x%llx (%zu items, color0s:", (unsigned long long)tgt, items.size());
-                        for (const auto& it : items) fprintf(stderr, " 0x%llx", (unsigned long long)it.color0_base);
-                        fprintf(stderr, ") px_nonzero=%zu cache_size=%zu\n", nz, g_rtt.size()); }
+                        for (const auto& it : items)
+                            fprintf(stderr, " 0x%llx", (unsigned long long)it.color0_base);
+                        fprintf(stderr, ") px_nonzero=%zu cache_size=%zu\n", nz, g_rtt.size());
+                    }
                 }
                 auto selected = single_submit_frame->select(
                     phase.final_span, !items.empty(), {selected_pixels, selected_source_submit});

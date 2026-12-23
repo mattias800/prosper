@@ -15,6 +15,7 @@
 #endif
 #include <windows.h>
 #else
+#include "host/memory/deferred_guest_result.hpp"
 #include "host/platform/posix_shim.hpp"
 #include <sys/uio.h>
 #include <unistd.h>
@@ -79,6 +80,8 @@ bool guest_read_bytes(uint64_t address, void* destination, size_t size) {
 #else
     iovec local{destination, size};
     iovec remote{(void*)(uintptr_t)address, size};
+    prosper::host::bring_guest_bytes_home(address, size,
+                                          prosper::host::GuestResultReader::HostCall);
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)size;
 #endif
 }
@@ -92,6 +95,8 @@ bool guest_write_bytes(uint64_t address, const void* source, size_t size) {
 #else
     iovec local{const_cast<void*>(source), size};
     iovec remote{(void*)(uintptr_t)address, size};
+    prosper::host::bring_guest_bytes_home(address, size,
+                                          prosper::host::GuestResultReader::HostCall);
     return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)size;
 #endif
 }

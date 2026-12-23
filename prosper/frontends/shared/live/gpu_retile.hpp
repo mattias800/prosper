@@ -138,12 +138,17 @@ struct GpuRetileParameters {
         *this = {};
         std::array<uint32_t, 16> equation{};
         uint32_t bw = 0, bh = 0, bd = 0, bits = 0;
-        if (!width || !height || !depth ||
-            !prosper::gpu::tile_volume_word_equation(mode, bpe, equation, bw, bh, bd, bits))
+        const bool packed = bpe < 4;
+        if (!width || !height || !depth) return false;
+        if (packed
+                ? !prosper::gpu::tile_volume_packed_equation(mode, bpe, equation, bw, bh, bd,
+                                                             bits) ||
+                      width % (4 / bpe)
+                : !prosper::gpu::tile_volume_word_equation(mode, bpe, equation, bw, bh, bd, bits))
             return false;
         if (!std::has_single_bit(bw) || !std::has_single_bit(bh) || !std::has_single_bit(bd))
             return false;
-        const uint64_t row_words = uint64_t(width) * (bpe / 4);
+        const uint64_t row_words = uint64_t(width) * bpe / 4;
         const uint64_t bx = (uint64_t(width) + bw - 1) / bw;
         const uint64_t by = (uint64_t(height) + bh - 1) / bh;
         const uint64_t bz = (uint64_t(depth) + bd - 1) / bd;
@@ -154,20 +159,23 @@ struct GpuRetileParameters {
             bx * by > UINT32_MAX / block_bytes / bz) return false;
         linear_bytes = row_words * height * depth * 4;
         tiled_bytes = bx * by * bz * block_bytes;
-        const uint64_t gx = (bx * bw * (bpe / 4) + 127) / 128;
+        const uint64_t gx = (bx * bw * bpe / 4 + 127) / 128;
         const uint64_t gy = by * bh, gz = bz * bd;
         if (linear_bytes > limits.maxStorageBufferRange || tiled_bytes > limits.maxStorageBufferRange ||
             limits.maxComputeWorkGroupSize[0] < 128 || limits.maxComputeWorkGroupInvocations < 128 ||
             limits.maxPushConstantsSize < sizeof(words) || gx > limits.maxComputeWorkGroupCount[0] ||
             gy > limits.maxComputeWorkGroupCount[1] || gz > limits.maxComputeWorkGroupCount[2])
             return false;
-        words[0] = width; words[1] = height; words[2] = std::countr_zero(bpe / 4);
+        words[0] = width;
+        words[1] = height;
+        words[2] = std::countr_zero(packed ? 4 / bpe : bpe / 4);
         words[3] = std::countr_zero(bw); words[4] = std::countr_zero(bh); words[5] = uint32_t(bx);
         std::copy(equation.begin(), equation.end(), words.begin() + 6);
         words[22] = depth; words[23] = std::countr_zero(bd); words[24] = uint32_t(by);
         words[25] = bits - 2; // Word offset of a whole block.
         groups_x = uint32_t(gx); groups_y = uint32_t(gy); groups_z = uint32_t(gz);
-        kind = prosper::gpu::RetileShaderKind::Volume3D;
+        kind = packed ? prosper::gpu::RetileShaderKind::PackedVolume3D
+                      : prosper::gpu::RetileShaderKind::Volume3D;
         return true;
     }
 };

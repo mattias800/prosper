@@ -1,4 +1,5 @@
 #include "host/memory/guest_write_watch.hpp"
+#include "host/memory/gpu_result_read_census.hpp"
 #include "host/memory/guest_memory_map.hpp"   // #2393: the guest-page-protection generation invariant
 #include "diagnostics/env_cache.hpp"
 #include "diagnostics/env_numeric.hpp"        // #3267: a typo must not silently unbound this limit
@@ -503,6 +504,7 @@ void guest_write_watch_invalidate_all() {
 
 // Windows never arms pages (create() always refuses), so a host/kernel write can never EFAULT here.
 void guest_write_watch_notify_host_write(uint64_t, uint64_t) {}
+void guest_write_watch_notify_host_overwrite(uint64_t, uint64_t) {}
 void guest_write_watch_notify_host_write_done(uint64_t, uint64_t) {}
 void guest_write_watch_notify_gpu_write(uint64_t, uint64_t) {}
 void guest_write_watch_gpu_copy(uint64_t, void* destination, const void* source,
@@ -510,6 +512,20 @@ void guest_write_watch_gpu_copy(uint64_t, void* destination, const void* source,
     if (copy) copy(destination, source, bytes);
 }
 bool guest_write_watch_desynchronize_for_test(uint64_t) { return false; }
+bool guest_write_watch_collect_page_aliases(uint64_t, uint64_t,
+                                            std::vector<GuestDirectPageAlias>& out) {
+    out.clear();
+    return false;
+}
+bool guest_write_watch_set_page_key(uint64_t, uint32_t, int) {
+    return false;
+}
+struct GuestWriteWatchPublication::Held {};
+GuestWriteWatchPublication::GuestWriteWatchPublication(uint64_t, uint64_t) {}
+GuestWriteWatchPublication::~GuestWriteWatchPublication() = default;
+bool GuestWriteWatchPublication::page_read_only(uint64_t) const {
+    return false;
+}
 
 bool guest_write_watch_handle_fault(uint64_t addr) {
     (void)addr;
@@ -556,6 +572,9 @@ bool guest_write_watch_va_to_phys(uint64_t, uint64_t&, size_t* alias_count) {
 } // namespace prosper::host
 
 #else   // ---- Linux / macOS: real page-protection dirty-tracking (mprotect + SIGSEGV) --------------
+
+#include "host/memory/deferred_guest_result.hpp"
+#include "host/platform/hidden_pages.hpp"
 
 #include <sched.h>
 #include <sys/mman.h>
@@ -612,7 +631,11 @@ std::atomic<uint64_t> g_protect_bytes{0};
 int watch_mprotect(void* addr, size_t len, int prot) {
     g_protect_calls.fetch_add(1, std::memory_order_relaxed);
     g_protect_bytes.fetch_add(len, std::memory_order_relaxed);
-    const int rc = mprotect(addr, len, prot);
+    // A page that hides a compute result keeps refusing every access; the wish is remembered there.
+    int rc = 0;
+    if (!hidden_guest_pages_take_protection(reinterpret_cast<uintptr_t>(addr), len,
+                                            (prot & PROT_WRITE) == 0, prot, rc))
+        rc = mprotect(addr, len, prot);
     notify_guest_page_protection_changed();
     return rc;
 }
@@ -1453,6 +1476,52 @@ bool guest_write_watch_va_to_phys(uint64_t addr, uint64_t& phys, size_t* alias_c
     return false;
 }
 
+bool guest_write_watch_collect_page_aliases(uint64_t addr, uint64_t size,
+                                            std::vector<GuestDirectPageAlias>& out) {
+    out.clear();
+    if (!addr || !size || addr > UINT64_MAX - size - kPage) return false;
+    const uint64_t begin = addr & ~(kPage - 1);
+    const uint64_t end = (addr + size + kPage - 1) & ~(kPage - 1);
+    WatchState& w = state();
+    std::lock_guard lock(w.mutex);
+    struct Span {
+        uint64_t va, phys, size;
+    };
+    std::vector<Span> spans;
+    uint64_t covered = 0;
+    for (const AliasRange& a : w.aliases) {
+        const uint64_t lo = std::max(begin, a.addr), hi = std::min(end, a.addr + a.size);
+        if (lo >= hi) continue;
+        spans.push_back({lo, a.phys + (lo - a.addr), hi - lo});
+        covered += hi - lo;
+    }
+    if (covered != end - begin) return false;   // a gap (or a duplicate): not wholly direct memory
+    for (const Span& span : spans)
+        for (const AliasRange& a : w.aliases) {
+            const uint64_t lo = std::max(span.phys, a.phys);
+            const uint64_t hi = std::min(span.phys + span.size, a.phys + a.size);
+            for (uint64_t phys = lo; phys < hi; phys += kPage)
+                out.push_back(
+                    {span.va + (phys - span.phys), phys, a.addr + (phys - a.phys), a.prot});
+        }
+    return true;
+}
+
+bool guest_write_watch_set_page_key(uint64_t page_va, uint32_t guest_protection, int key) {
+    WatchState& w = state();
+    std::lock_guard lock(w.mutex);
+    int protection = host_prot(guest_protection);
+    if (const auto found = w.pages_by_addr.find(page_va); found != w.pages_by_addr.end()) {
+        for (const PageAlias& alias : found->second->aliases)
+            if ((alias.addr & ~(kPage - 1)) == page_va) protection = host_prot(alias.prot);
+        if (page_requires_read_only_locked(w, *found->second, found->second->armed))
+            protection &= ~PROT_WRITE;
+    }
+    const bool changed = protect_pages_with_key(page_va, kPage, protection, key);
+    notify_guest_page_protection_changed();
+    return changed;
+}
+
 GuestWriteWatch::~GuestWriteWatch() { reset(); }
 GuestWriteWatch::GuestWriteWatch(GuestWriteWatch&& other) noexcept
     : id_(std::exchange(other.id_, 0)) {}
@@ -2061,6 +2130,7 @@ void guest_write_watch_notify_direct_mapping_added(uint64_t addr, uint64_t size,
 
 void guest_write_watch_notify_direct_mapping_removed(uint64_t addr, uint64_t size) {
     if (!addr || !size) return;
+    deferred_guest_results_unmap(addr, size);
     WatchState& w = state();
     if (!w.fault_onstack.load(std::memory_order_acquire)) return;   // feature off -> nothing tracked
     std::lock_guard lock(w.mutex);
@@ -2086,6 +2156,7 @@ void guest_write_watch_notify_direct_mapping_removed(uint64_t addr, uint64_t siz
 void guest_write_watch_notify_direct_mapping_protection(uint64_t addr, uint64_t size,
                                                         uint32_t protection) {
     if (!addr || !size || addr > UINT64_MAX - size) return;
+    deferred_guest_results_reprotect(addr, size, host_prot(protection));
     WatchState& w = state();
     if (!w.fault_onstack.load(std::memory_order_acquire)) return;   // feature off -> nothing tracked
     std::lock_guard lock(w.mutex);
@@ -2288,6 +2359,7 @@ bool trace_rebase_locked(WatchState& w, uint64_t caller_begin, uint64_t caller_e
 }
 
 void guest_write_watch_notify_host_write(uint64_t addr, uint64_t size) {
+    gpu_result_read_census_note_host_write(addr, size);
     if (!addr || !size || addr > UINT64_MAX - size) return;
     // The watch spec is parsed ONCE. This function runs before every read()/pread() and once per
     // iovec element of readv()/preadv(), so an uncached getenv() here would be a production cost
@@ -2322,6 +2394,7 @@ void guest_write_watch_notify_host_write(uint64_t addr, uint64_t size) {
                     (unsigned long long)(overlap_lo - hww.lo), n + 1,
                     (unsigned long long)(total >> 10));
     }
+    bring_guest_bytes_home(addr, size, GuestResultReader::HostWrite);
     WatchState& w = state();
     // Hot path: the HLE calls this before EVERY read()/pread(), mostly into non-dmem heap buffers. When
     // the feature is off (the default) nothing is ever armed, so skip without even taking the lock.
@@ -2427,6 +2500,10 @@ void guest_write_watch_notify_host_write(uint64_t addr, uint64_t size) {
 // trace knows no bytes are in flight and a rebaseline may safely re-arm. Unpaired callers are safe --
 // its range simply stays recorded and rebaselining stops for THAT address, which is the direction
 // that cannot corrupt -- and, unlike the global counter this replaced, cannot disable the feature.
+void guest_write_watch_notify_host_overwrite(uint64_t addr, uint64_t size) {
+    drop_deferred_guest_bytes(addr, size);
+    guest_write_watch_notify_host_write(addr, size);
+}
 void guest_write_watch_notify_host_write_done(uint64_t addr, uint64_t size) {
     if (!addr || !size || addr > UINT64_MAX - size) return;
     WatchState& w = state();
@@ -2571,6 +2648,30 @@ void guest_write_watch_notify_gpu_write(uint64_t addr, uint64_t size) {
     guest_write_watch_notify_gpu_write_locked(w, addr, size);
 }
 
+struct GuestWriteWatchPublication::Held {
+    explicit Held(WatchState& watch) : w(watch), lock(watch.mutex) {}
+    WatchState& w;
+    std::lock_guard<std::mutex> lock;
+};
+GuestWriteWatchPublication::GuestWriteWatchPublication(uint64_t addr, uint64_t size) {
+    WatchState& w = state();
+    if (!addr || !size || addr > UINT64_MAX - size ||
+        !w.fault_onstack.load(std::memory_order_acquire))
+        return;
+    auto held = std::make_unique<Held>(w);
+    // The direct-memory write trace reads guest bytes under this lock; it needs them at home.
+    if (w.trace.status != GuestDmemWriteTraceStatus::Disabled) return;
+    guest_write_watch_notify_gpu_write_locked(w, addr, size);
+    held_ = std::move(held);
+}
+GuestWriteWatchPublication::~GuestWriteWatchPublication() = default;
+bool GuestWriteWatchPublication::page_read_only(uint64_t page) const {
+    if (held_->w.page_chunks.find(index_chunk_of(page)) == held_->w.page_chunks.end()) return false;
+    const auto found = held_->w.pages_by_addr.find(page);
+    return found != held_->w.pages_by_addr.end() && found->second &&
+           page_requires_read_only_locked(held_->w, *found->second, found->second->armed);
+}
+
 void guest_write_watch_gpu_copy(uint64_t addr, void* destination, const void* source,
                                 size_t bytes, GuestWriteWatchByteCopy copy) {
     if (!copy) return;
@@ -2579,6 +2680,7 @@ void guest_write_watch_gpu_copy(uint64_t addr, void* destination, const void* so
         copy(destination, source, bytes);
         return;
     }
+    drop_deferred_guest_bytes(addr, bytes);
     std::lock_guard lock(w.mutex);
     if (w.fault_onstack.load(std::memory_order_acquire))
         guest_write_watch_notify_gpu_write_locked(w, addr, bytes);
@@ -2595,6 +2697,7 @@ bool guest_write_watch_desynchronize_for_test(uint64_t addr) {
 }
 
 void guest_write_watch_invalidate_all() {
+    bring_all_guest_results_home();
     WatchState& w = state();
     std::lock_guard lock(w.mutex);
     std::vector<WatchedPage*> all;

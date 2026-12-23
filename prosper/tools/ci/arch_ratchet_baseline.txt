@@ -62,7 +62,7 @@ getenv|prosper/frontends/shared/device/pipeline_cache_file.hpp 6
 getenv|prosper/frontends/shared/live/cpu_rtt_snapshot_pool.hpp 1
 getenv|prosper/frontends/shared/live/decode_scratch.hpp 2
 getenv|prosper/frontends/shared/live/depth_cube_quantize.hpp 1
-getenv|prosper/frontends/shared/live/live_compute.cpp 105
+getenv|prosper/frontends/shared/live/live_compute.cpp 104
 getenv|prosper/frontends/shared/live/live_renderer.cpp 24
 getenv|prosper/frontends/shared/live/live_renderer_internal.hpp 7
 getenv|prosper/frontends/shared/live/submit_renderer/backend_draws.cpp 1
@@ -246,7 +246,8 @@ file-size|prosper/src/hle/memory/hle_kernel_mem.cpp 8458  # lowered: shared AMPR
 # plans to the existing renderer companion.
 # Logical64 current READFIRST/raw-load results complete before normal guest attachment publication.
 file-size|prosper/tests/fixtures/render_runner.h 15881  # #5519: +7, the barycentric extension is requested where the device enables the others; #4643: the segment helpers moved to render_pass_segments.h and the volume contract lives in render_volume_slots.h
-test-dep|prosper/frontends/shared/live/live_renderer.cpp 74  # +1 #4625: the volume publisher reads a claimed 3D target back (readback_persistent_color_target); a compute dispatch consumes the published bytes
+test-dep|prosper/frontends/shared/live/claimed_volume_image.hpp 6  # #4652: finds the claimed 3D target in the backend's persistent colour cache, which lives in prosper::test
+test-dep|prosper/frontends/shared/live/live_renderer.cpp 75  # +1 #4652: a compute dispatch pins the claimed 3D target it copies; +1 #4625: the volume publisher reads a claimed 3D target back (readback_persistent_color_target); a compute dispatch consumes the published bytes
 test-dep|prosper/frontends/shared/live/live_renderer_internal.hpp 22  # +2 #4625: a volume claim records the depth-write generation it was made at, and asks whether a newer depth target took its memory; both live in the persistent depth cache
 test-dep|prosper/frontends/shared/live/submit_renderer/backend_draws.cpp 9
 test-dep|prosper/frontends/shared/live/submit_renderer/backend_draws.hpp 2
@@ -281,7 +282,7 @@ platform-ifdef|prosper/src/gpu/capture/serialize/capture_codecs.hpp 2
 platform-ifdef|prosper/src/gpu/capture/serialize/capture_deserialize.cpp 2
 platform-ifdef|prosper/src/gpu/capture/serialize/capture_serialize.cpp 2
 platform-ifdef|prosper/src/gpu/capture/serialize/fragment_compile_case_codec.cpp 2
-platform-ifdef|prosper/src/gpu/execute/gpu_executor.cpp 6
+platform-ifdef|prosper/src/gpu/execute/gpu_executor.cpp 5
 platform-ifdef|prosper/src/gpu/execute/mb3_freelist.cpp 2
 platform-ifdef|prosper/src/gpu/execute/shader_cache_internal.hpp 2
 platform-ifdef|prosper/src/gpu/timeline/gpu_timeline.cpp 2

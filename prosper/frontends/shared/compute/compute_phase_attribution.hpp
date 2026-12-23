@@ -36,6 +36,19 @@ struct ComputePhaseMilliseconds {
     double cleanup = 0.0;
 };
 
+// Where each phase of one dispatch ended. A phase that was not reached stays empty.
+struct ComputePhaseMarks {
+    using Clock = std::chrono::steady_clock;
+    std::optional<Clock::time_point> setup, pipeline, dispatch, writeback;
+
+    void mark_setup() { setup = Clock::now(); }
+    void mark_pipeline() { pipeline = Clock::now(); }
+    Clock::time_point mark_dispatch() { return dispatch.emplace(Clock::now()); }
+    void mark_writeback() { writeback = Clock::now(); }
+    // The result was there already, so nothing was built or run after the setup.
+    void mark_nothing_dispatched() { pipeline = dispatch = setup; }
+};
+
 template <typename TimePoint>
 ComputePhaseMilliseconds attribute_compute_phases(TimePoint start,
                                                   const std::optional<TimePoint>& setup,
@@ -52,13 +65,14 @@ ComputePhaseMilliseconds attribute_compute_phases(TimePoint start,
     TimePoint previous = start;
     bool truncated = false;
     for (int phase = 0; phase < 4; ++phase) {
-        if (!ends[phase]->has_value()) {
+        const std::optional<TimePoint>& end = *ends[phase];
+        if (!end) {
             *slots[phase] = ms(previous, loop_exit);
             truncated = true;
             break;
         }
-        *slots[phase] = ms(previous, **ends[phase]);
-        previous = **ends[phase];
+        *slots[phase] = ms(previous, *end);
+        previous = *end;
     }
     out.cleanup = ms(truncated ? loop_exit : previous, cleanup);
     return out;

@@ -1383,11 +1383,9 @@ bool tile64_word_equation(uint32_t mode, uint32_t bpe,
     return true;
 }
 
-bool tile_volume_word_equation(uint32_t mode, uint32_t bpe,
-                               std::array<uint32_t, 16>& equation,
-                               uint32_t& bw, uint32_t& bh, uint32_t& bd, uint32_t& bits) {
+static bool volume_equation(uint32_t mode, uint32_t bpe, std::array<uint32_t, 16>& equation,
+                            uint32_t& bw, uint32_t& bh, uint32_t& bd, uint32_t& bits) {
     equation = {};
-    if (bpe != 4 && bpe != 8 && bpe != 16) return false;
     if (mode == uint32_t(TileMode::Sw64KbRX)) {
         // The same layout sw64kb_rx_volume_copy walks on the CPU: every z slice owns its own row
         // of 64 KiB blocks (block depth 1), and the in-block offset is the XOR of the 2D R_X
@@ -1417,6 +1415,27 @@ bool tile_volume_word_equation(uint32_t mode, uint32_t bpe,
         if ((uint32_t(p.x) | uint32_t(p.y) | uint32_t(p.z)) & ~255u) return false;
         equation[bit] = uint32_t(p.x) | (uint32_t(p.y) << 8) | (uint32_t(p.z) << 16);
     }
+    return true;
+}
+
+bool tile_volume_word_equation(uint32_t mode, uint32_t bpe, std::array<uint32_t, 16>& equation,
+                               uint32_t& bw, uint32_t& bh, uint32_t& bd, uint32_t& bits) {
+    return (bpe == 4 || bpe == 8 || bpe == 16) &&
+           volume_equation(mode, bpe, equation, bw, bh, bd, bits);
+}
+
+bool tile_volume_packed_equation(uint32_t mode, uint32_t bpe, std::array<uint32_t, 16>& equation,
+                                 uint32_t& bw, uint32_t& bh, uint32_t& bd, uint32_t& bits) {
+    if ((bpe != 1 && bpe != 2) || !volume_equation(mode, bpe, equation, bw, bh, bd, bits))
+        return false;
+    // The texels of one output word must be horizontal neighbours, and no higher address bit may
+    // tell them apart. Prove it for this equation, as tile64_packed_equation does for a plane.
+    const uint32_t element_bits = std::countr_zero(bpe);
+    const uint32_t packed_x_mask = 4 / bpe - 1;
+    for (uint32_t bit = 0; bit < 2; ++bit)
+        if (equation[bit] != (bit < element_bits ? 0u : 1u << (bit - element_bits))) return false;
+    for (uint32_t bit = 2; bit < bits; ++bit)
+        if (equation[bit] & packed_x_mask) return false;
     return true;
 }
 

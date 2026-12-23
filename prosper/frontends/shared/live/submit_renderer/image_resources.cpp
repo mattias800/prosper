@@ -1,6 +1,8 @@
 // build_draw_frame_resources -- see draw_resources.hpp. Moved verbatim out of live_renderer.cpp (#3892).
 #include "gpu/resources/linear_row_pitch.hpp"   // the one linear row-pitch rule (#4618)
+#include "host/memory/deferred_guest_result.hpp"
 #include "gpu/resources/volume_chain_upload.hpp"
+#include "shared/compute/kept_guest_inputs.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/native_bc_chain_audit.hpp"
@@ -2030,6 +2032,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   reused = decoded_textures.end();
                   ++g_texture_decode_scope.invalidations;
               }
+              // Names the source's contents while they are a compute result kept on the GPU side.
+              uint64_t persistent_content_version = 0;
               DecodedTexture persistent_reuse;
               const DecodedTexture* decoded_reuse = reused != decoded_textures.end()
                   ? &reused->second : nullptr;
@@ -2046,6 +2050,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   }
               }
               if (!decoded_reuse && persistent_cache_eligible) {
+                  if (!r.host_data && !persistent_dcc_fast_clear &&
+                      !retained_depth_cube_cache_eligible)
+                      persistent_content_version = prosper::frontend::kept_result_version(
+                          persistent_source_addr, persistent_source_size);
                   auto cached = persistent_decoded_textures.find(decode_key);
                   if (cached != persistent_decoded_textures.end() &&
                       cached->second.source_addr == persistent_source_addr &&
@@ -2178,12 +2186,20 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           } else if (submit_query == prosper::gpu::GuestGpuWriteQuery::Overlap)
                               pending_timing.persistent_submit_overlap++;
                       }
-                      const bool submit_unchanged = submit_reuse_enabled &&
-                          submit_query == prosper::gpu::GuestGpuWriteQuery::Unchanged;
+                      // Guest memory is still the kept compute result these pixels came from.
+                      const bool version_unchanged =
+                          persistent_content_version &&
+                          cached->second.content_version == persistent_content_version;
+                      // A named result decides alone: the journal and the watch know addresses, and
+                      // the same memory may have been written through another one.
+                      const bool submit_unchanged =
+                          version_unchanged ||
+                          (!persistent_content_version && submit_reuse_enabled &&
+                           submit_query == prosper::gpu::GuestGpuWriteQuery::Unchanged);
                       prosper::host::GuestWriteWatchQuery watch_query =
                           prosper::host::GuestWriteWatchQuery::Unknown;
-                      if (!submit_unchanged && cross_submit_watch_eligible &&
-                          !cached->second.source_watch_disabled) {
+                      if (!submit_unchanged && !persistent_content_version &&
+                          cross_submit_watch_eligible && !cached->second.source_watch_disabled) {
                           watch_query = cached->second.source_watch.query();
                           resource_texture_watch_query =
                               static_cast<int>(watch_query);
@@ -2281,6 +2297,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           cached->second.source_watch_stable_validations;
                       if (content_matches) {
                           cached->second.last_use = decode_generation;
+                          cached->second.content_version = persistent_content_version;
                           cached->second.validation_snapshot =
                               prosper::gpu::guest_gpu_write_snapshot();
                           static const bool keep_source_snapshots =
@@ -4556,6 +4573,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                               std::string dd = getenv("PROSPER_FRAME_DIR") ? getenv("PROSPER_FRAME_DIR") : ".";
                               char bn[512]; snprintf(bn, sizeof bn, "%s/narrowtile_%ux%u_b%u_%llx.bin",
                                                      dd.c_str(), tw, th, bpt, (unsigned long long)r.gpu_addr);
+                              const prosper::host::GuestBufferInKernel in_kernel(traw, tbytes);
                               if (FILE* bf = fopen(bn, "wb")) { fwrite(traw, 1, tbytes, bf); fclose(bf);
                                   fprintf(stderr, "[render] narrow raw tiled -> %s (%zu, bpt=%u)\n", bn, tbytes, bpt); fflush(stderr); }
                           }
@@ -4723,6 +4741,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           char bn[512];
                           if (small) snprintf(bn, sizeof bn, "%s/rawtile_%ux%u_%llx.bin", dd.c_str(), tw, th, (unsigned long long)r.gpu_addr);
                           else snprintf(bn, sizeof bn, "%s/tiled_f%04d_b%u_%ux%u.bin", dd.c_str(), (int)frame_no, r.binding, tw, th);
+                          const prosper::host::GuestBufferInKernel in_kernel(tiled, tiled_bytes);
                           if (FILE* bf = fopen(bn, "wb")) { fwrite(tiled, 1, tiled_bytes, bf); fclose(bf); }
                       }
                   }
@@ -5058,6 +5077,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       cached.source_addr = persistent_source_addr;
                       cached.source_size = persistent_source_size;
                       cached.source_prefix_size = source_prefix_size;
+                      cached.content_version = persistent_content_version;
                       cached.depth_cube_source = cube_source_snapshot;
                       cached.source_matches_pixels = persistent_source_matches_pixels;
                       if (!persistent_source_matches_pixels) {

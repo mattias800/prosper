@@ -4,6 +4,8 @@
 Library UI, settings, gamepad input and FPS overlays live alongside it; guest APIs and
 shared rendering implementations belong in their existing core/shared directories.
 Stop frontend workers and release SDL-dependent objects before calling SDL_Quit.
+`shutdown_stages.hpp` names the stage of a shutdown that takes more than 2 s: start a new stage
+there when you add a wait to the end of `main`.
 Keep performance displays explicit about guest flips, presentations and fresh render work.
 
 `snapshot_capture.{hpp,cpp}` implements explicit `--snapshot-capture` wall-clock PNG/JSONL

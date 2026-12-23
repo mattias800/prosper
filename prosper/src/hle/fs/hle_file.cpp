@@ -4,6 +4,8 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   // pthread_getattr_np (bound the PREADLOG/DEEPTRACE stack walk to the real stack)
 #endif
+#include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/kernel_guest_buffer.hpp"
 #include "hle/fs/guest_path_lexical_internal.hpp"
 #include "hle/fs/save_capacity.hpp"   // allocation record + usage for GetMountInfo (#3654)
 #include "hle/dispatch/dispatch.hpp"
@@ -28,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cerrno>
+#include <deque>
 #include <climits>
 #include <ctime>   // device_stat timestamps
 #include <cstdint>
@@ -1167,14 +1170,23 @@ HLE(f_fopen) {
 }
 HLE(f_fclose)  { return a0 ? (uint64_t)(int64_t)guest_sync_close_stream((FILE*)P(a0)) : 0; }
 HLE(f_fread)   { if (!a3) return 0;
-                  FILE* f = (FILE*)P(a3); size_t n = fread(P(a0), a1, a2, f);
-                  if (filelog()) fprintf(stderr,
-                      "[file] fread dst=%p size=%llu count=%llu stream=%p -> %llu eof=%d error=%d errno=%d\n",
-                      P(a0), (unsigned long long)a1, (unsigned long long)a2, (void*)f,
-                      (unsigned long long)n, feof(f), ferror(f), errno);
-                  return (uint64_t)n; }
+    // A large fread has the kernel store straight into the guest buffer.
+    const host::KernelWritesGuestBuffer in_kernel(P(a0), a1 && a2 <= SIZE_MAX / a1 ? a1 * a2 : 0);
+    FILE* f = (FILE*)P(a3);
+    size_t n = fread(P(a0), a1, a2, f);
+    if (filelog())
+        fprintf(
+            stderr,
+            "[file] fread dst=%p size=%llu count=%llu stream=%p -> %llu eof=%d error=%d errno=%d\n",
+            P(a0), (unsigned long long)a1, (unsigned long long)a2, (void*)f, (unsigned long long)n,
+            feof(f), ferror(f), errno);
+    return (uint64_t)n;
+}
 HLE(f_fwrite)  { if (!a3) return 0;
                   FILE* stream = (FILE*)P(a3);
+                  // A large fwrite hands the guest buffer straight to the kernel.
+                  const host::GuestBufferInKernel in_kernel(
+                      P(a0), a1 && a2 <= SIZE_MAX / a1 ? a1 * a2 : 0);
                   const size_t items = fwrite(P(a0), a1, a2, stream);
                   if (stream == stdout && items && a1 <= SIZE_MAX / items)
                       gpu::observe_guest_log_for_capture(
@@ -1331,6 +1343,7 @@ static int host_open_flags(uint64_t f) {
 // the values after ERANGE diverge on Linux (for example ELOOP and ENAMETOOLONG), so translate
 // host errors instead of copying their numbers into an SCE result.
 static uint32_t file_sce_error(int error) {
+    if (error == EFAULT) host::note_host_call_refused_guest_memory("a file call");
     // This used to be a 45-line if/else ladder mapping host errnos to FreeBSD numbers by hand — the
     // third independent copy of that mapping in the HLE, alongside fbsd_errno() in hle_kernel.cpp
     // and a scattering of `rc == ETIMEDOUT ? 60 : ...` special cases. #1612 folded all of them onto
@@ -1691,20 +1704,8 @@ static int64_t read_full(int fd, void* buf, size_t count, bool positioned, off_t
     // overlaps a read-only texture write-watch, the store would EFAULT; disarm the range first so the
     // read succeeds, and mark it Dirty since its bytes are changing (#1144 B5). No-op off Linux / when
     // nothing is armed.
-    host::guest_write_watch_notify_host_write(reinterpret_cast<uint64_t>(buf), count);
-    // Paired below on every exit from the loop: the write is in flight until the last byte lands, and
-    // nothing may re-arm a watch over `buf` before then (#3146 review B1).
-    struct HostWriteDone {
-        uint64_t addr; uint64_t size;
-        // errno is preserved across this: the guard runs on the way out of a function whose CALLER
-        // reads errno after a short/failed read, and a diagnostic completion must not be able to
-        // change what the guest is told went wrong.
-        ~HostWriteDone() {
-            const int saved = errno;
-            host::guest_write_watch_notify_host_write_done(addr, size);
-            errno = saved;
-        }
-    } host_write_done{reinterpret_cast<uint64_t>(buf), count};
+    // Until the last byte has landed nothing may re-arm a watch over `buf` (#3146 review B1).
+    const host::KernelWritesGuestBuffer in_kernel(buf, count);
     size_t done = 0;
     while (done < count) {
         ssize_t r = positioned ? ::pread(fd, (char*)buf + done, count - done, off + (off_t)done)
@@ -1720,6 +1721,7 @@ static int64_t read_full(int fd, void* buf, size_t count, bool positioned, off_t
 // verbatim would silently truncate a save; the guest, assuming the full contract, never re-issues the
 // remainder. Loop to the full-write contract. Returns bytes written (== count on success), or -1/errno.
 static int64_t write_full(int fd, const void* buf, size_t count, bool positioned, off_t off) {
+    const host::GuestBufferInKernel in_kernel(buf, count);
     size_t done = 0;
     while (done < count) {
         ssize_t w = positioned ? ::pwrite(fd, (const char*)buf + done, count - done, off + (off_t)done)
@@ -1739,7 +1741,7 @@ static size_t device_dest_prefix(uint64_t addr, size_t count) {
 // --- Served device nodes (guest_devices.hpp) ----------------------------------------------------
 // A read of a random device fills the guest buffer from the host CSPRNG; its descriptor's host
 // object is the null device, which is never read. The guest-memory contract is a file read's:
-// disarm write watches over the destination first (#1144 B5) and, on Windows, fill only the
+// open the destination first (#1144 B5) and, on Windows, fill only the
 // committed prefix.
 static int64_t device_fill_guest(void* buf, size_t count) {
     if (count == 0) return 0;
@@ -1753,9 +1755,11 @@ static int64_t device_fill_guest(void* buf, size_t count) {
         errno = EFAULT;
         return -1;
     }
-    host::guest_write_watch_notify_host_write(addr, count);
-    const bool filled = guest_device_fill(buf, count);
-    host::guest_write_watch_notify_host_write_done(addr, count);
+    bool filled = false;
+    {
+        const host::KernelWritesGuestBuffer in_kernel(buf, count);
+        filled = guest_device_fill(buf, count);
+    }
     if (!filled) {
         errno = EIO;
         return -1;
@@ -1930,26 +1934,41 @@ static void rearm_iovec_watches(const struct iovec* v, int n) {
             host::guest_write_watch_notify_host_write_done(
                 reinterpret_cast<uint64_t>(v[i].iov_base), v[i].iov_len);
 }
+// Every buffer a vectored call names, kept open while the kernel works on it. Reading v[i] here opens
+// the vector itself.
+static std::deque<host::GuestBufferInKernel> iovec_in_kernel(const struct iovec* v, int n) {
+    std::deque<host::GuestBufferInKernel> open;
+    for (int i = 0; v && i < n; ++i) open.emplace_back(v[i].iov_base, v[i].iov_len);
+    return open;
+}
 HLE(f_readv) {
     const struct iovec* v = (const struct iovec*)P(a1);
     int64_t device_result = 0;
     if (device_readv((int)a0, v, (int)a2, &device_result)) return (uint64_t)device_result;
+    const auto in_kernel = iovec_in_kernel(v, (int)a2);
     disarm_iovec_watches(v, (int)a2);
     const uint64_t r = (uint64_t)(int64_t)::readv((int)a0, v, (int)a2);
     rearm_iovec_watches(v, (int)a2);
     return r;
 }
-HLE(f_writev) { return (uint64_t)(int64_t)::writev((int)a0, (const struct iovec*)P(a1), (int)a2); }
+HLE(f_writev) {
+    const auto in_kernel = iovec_in_kernel((const struct iovec*)P(a1), (int)a2);
+    return (uint64_t)(int64_t)::writev((int)a0, (const struct iovec*)P(a1), (int)a2);
+}
 HLE(f_preadv) {
     const struct iovec* v = (const struct iovec*)P(a1);
     int64_t device_result = 0;
     if (device_readv((int)a0, v, (int)a2, &device_result)) return (uint64_t)device_result;
+    const auto in_kernel = iovec_in_kernel(v, (int)a2);
     disarm_iovec_watches(v, (int)a2);
     const uint64_t r = (uint64_t)(int64_t)::preadv((int)a0, v, (int)a2, (off_t)a3);
     rearm_iovec_watches(v, (int)a2);
     return r;
 }
-HLE(f_pwritev){ return (uint64_t)(int64_t)::pwritev((int)a0, (const struct iovec*)P(a1), (int)a2, (off_t)a3); }
+HLE(f_pwritev) {
+    const auto in_kernel = iovec_in_kernel((const struct iovec*)P(a1), (int)a2);
+    return (uint64_t)(int64_t)::pwritev((int)a0, (const struct iovec*)P(a1), (int)a2, (off_t)a3);
+}
 #else
 // Windows positioned/vectored IO. MinGW has no pread/pwrite/*v, and these previously returned -1
 // (error) — which broke Unity's async asset streamer (FileCacher/CachedReader does POSITIONED reads
@@ -3525,6 +3544,7 @@ std::string zw_mapping_of(uint64_t addr) {
 
 bool zw_read256(uint64_t addr, uint32_t* out) {
     struct iovec l { out, 256 }, r { (void*)(uintptr_t)addr, 256 };
+    host::bring_guest_bytes_home(addr, 256, host::GuestResultReader::HostCall);
     return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == 256;
 }
 
@@ -4008,22 +4028,7 @@ static bool apr_write_guest_dst(uint64_t dst, void* buf, uint64_t size) {
     // publishes its fallback staging pointer, and page-oriented guest consumers can observe only
     // a prefix of a multi-page read.  Notify before the first attempt both restores write access
     // and marks every overlapping cache registration dirty.
-    host::guest_write_watch_notify_host_write(dst, size);
-    // Paired on EVERY exit, not just the fast success. A notification without its completion leaves
-    // its range recorded as in flight forever, which stops rebaselining for that address -- exactly the
-    // regression this pairing was added to prevent, and one that only showed up by re-running the
-    // measurement rather than in any test.
-    struct HostWriteDone {
-        uint64_t addr; uint64_t size;
-        // errno is preserved across this: the guard runs on the way out of a function whose CALLER
-        // reads errno after a short/failed read, and a diagnostic completion must not be able to
-        // change what the guest is told went wrong.
-        ~HostWriteDone() {
-            const int saved = errno;
-            host::guest_write_watch_notify_host_write_done(addr, size);
-            errno = saved;
-        }
-    } host_write_done{dst, size};
+    const host::KernelWritesGuestBuffer in_kernel((void*)(uintptr_t)dst, size);
     struct iovec l { buf, (size_t)size }, r { (void*)(uintptr_t)dst, (size_t)size };
     if (process_vm_writev(getpid(), &l, 1, &r, 1, 0) == (ssize_t)size) {
         apr_verify_write(dst, buf, size);
@@ -4239,6 +4244,7 @@ extern "C" uint64_t f_apr_read_submit(uint64_t a0, uint64_t a1, uint64_t a2,
         auto apr_peek = [](uint64_t va, uint64_t* out) -> bool {
 #ifndef _WIN32
             struct iovec l { out, 8 }, r { (void*)(uintptr_t)va, 8 };
+            host::bring_guest_bytes_home(va, 8, host::GuestResultReader::HostCall);
             return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == 8;
 #else
             *out = *(uint64_t*)(uintptr_t)va; return true;   // Windows: guest memory is directly mapped
@@ -4398,6 +4404,7 @@ extern "C" uint64_t f_apr_read_submit(uint64_t a0, uint64_t a1, uint64_t a2,
     // Fault-safe guest-memory read (unmapped guest VA -> false, never SIGSEGV in the HLE).
     auto safe_read = [](uint64_t va, void* out, size_t n) -> bool {
         struct iovec l { out, n }, r { (void*)(uintptr_t)va, n };
+        host::bring_guest_bytes_home(va, n, host::GuestResultReader::HostCall);
         return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
     };
     auto hexdump = [](const char* tag, uint64_t va, const uint8_t* b, size_t n) {

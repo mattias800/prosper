@@ -3,6 +3,7 @@
 #include "diagnostics/diag_clock.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/texture/tile.hpp"
+#include "host/memory/deferred_guest_result.hpp"
 #include "gpu/resources/mip_chain_plan.hpp"
 #include "diagnostics/env_cache.hpp"   // cached PROSPER_* gates on per-draw/per-resource paths
 #include "diagnostics/env_submit.hpp"   // PROSPER_ENV_ON_PER_SUBMIT: re-sampled each submit
@@ -1302,6 +1303,8 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
                                          dd ? dd : ".", d.width, d.height, bpb, d.tile_mode, d.format,
                                          (unsigned long long)d.base);
                                 if (FILE* bf = fopen(fn, "wb")) {
+                                    const host::GuestBufferInKernel in_kernel(
+                                        (const void*)(uintptr_t)d.base, nb);
                                     fwrite((const void*)(uintptr_t)d.base, 1, nb, bf); fclose(bf);
                                     fprintf(stderr, "[tileraw] %s (%zu)\n", fn, nb);
                                 }

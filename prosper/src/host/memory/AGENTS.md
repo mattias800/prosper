@@ -30,6 +30,15 @@ whatever ended up mapped, without any opinion on why.
   new one and forgetting that is silent by nature, so `PROSPER_WATCH_QUERY_AUDIT=1` re-derives every
   fast answer from the walk it replaced and reports disagreement; `guest_write_watch_index` builds a
   desynchronized state by hand to prove the audit fires rather than trusting its zero.
+- **`deferred_guest_result.{hpp,cpp}`** - compute results whose bytes still are in the GPU's buffer
+  while their guest pages are hidden. Contract and lock order: `docs/gpu/DEFERRED_GUEST_RESULTS.md`.
+  Code that hands a guest buffer to a system call holds a `GuestBufferInKernel`; code that stores
+  into guest memory announces it to the write watch, which also settles kept results.
+- **`kernel_guest_buffer.hpp`** - `KernelWritesGuestBuffer` for a system call that stores into a guest
+  buffer: both owners of page protection at once.
+- **`guest_page_probe.{hpp,cpp}`** - whether the guest may read a page, asked of the operating system
+  without a fault, and the rule for a "no" while kept results open and close pages.
+- **`gpu_result_read_census.{hpp,cpp}`** - the diagnostic that measured who reads compute results.
 - **`guest_memory_copy.{hpp,cpp}`** — the one way to copy bytes between a guest address and a host
   buffer without faulting (#3734): an all-or-nothing form for marshalling structures and an exact
   readable-prefix form for best-effort consumers, with one NULL / wrap / zero-length / errno policy.

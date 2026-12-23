@@ -2573,6 +2573,9 @@ int main(int argc, char** argv) {
          "build_compute_retile_words");
     dump(dir, "builder_retile_volume_words", build_compute_retile_words(RetileShaderKind::Volume3D),
          "build_compute_retile_words");
+    dump(dir, "builder_retile_packed_volume",
+         build_compute_retile_words(RetileShaderKind::PackedVolume3D),
+         "build_compute_retile_words");
     for (auto source : {RetileImageSource::R32Uint, RetileImageSource::Rgba8Uint})
         for (bool arrayed : {false, true}) {
             const std::string name = std::string("builder_retile_image_") +

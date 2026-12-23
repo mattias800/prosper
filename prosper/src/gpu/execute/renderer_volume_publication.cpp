@@ -76,7 +76,9 @@ VolumePublication publish_volume_to_guest(const VolumePublicationSource& source,
         uint64_t address, bytes;
         ~PreparedHostWrite() { host::guest_write_watch_notify_host_write_done(address, bytes); }
     } const prepared{source.base, source.claimed_bytes};
-    host::guest_write_watch_notify_host_write(prepared.address, prepared.bytes);
+    // Every byte is replaced, padding included, so an older compute result kept for this range is
+    // forgotten instead of being copied to guest memory first.
+    host::guest_write_watch_notify_host_overwrite(prepared.address, prepared.bytes);
     if (!tile_volume(guest, static_cast<size_t>(source.claimed_bytes), linear.data(), layout.width,
                      layout.height, layout.depth, layout.tile_mode, layout.bytes_per_texel))
         return VolumePublication::UnknownLayout;

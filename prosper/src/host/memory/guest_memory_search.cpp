@@ -8,6 +8,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 // Darwin has no process_vm_readv; the shim supplies it (and is a no-op on Linux).
+#include "host/memory/deferred_guest_result.hpp"
 #include "host/platform/posix_shim.hpp"
 #endif
 
@@ -159,6 +160,7 @@ MemorySearchScope guest_memory_search(uint64_t lo, uint64_t hi,
     fclose(f);
     const MemoryFetch fetch = [](uint64_t addr, uint8_t* dst, size_t len) -> bool {
         struct iovec l { dst, len }, r { (void*)(uintptr_t)addr, len };
+        const GuestBufferInKernel in_kernel((const void*)(uintptr_t)addr, len);
         return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)len;
     };
     MemorySearchScope sc = memory_search_ranges(ranges, fetch, needle, prefix_len, needle_len,

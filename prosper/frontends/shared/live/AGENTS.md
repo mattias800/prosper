@@ -31,7 +31,8 @@ found Vulkan.
   block row per slice, z terms XORed into the offset), use a separate pipeline variant and check
   padded XYZ dispatch limits. A packed mode-24/27 variant groups four native byte texels or two
   native halfword texels into ordinary 32-bit stores across independent 2D planes/array layers.
-  Mode-24 bytes interleave rows and retain CPU conversion.
+  Mode-24 bytes interleave rows and retain CPU conversion. Volumes of one- and two-byte texels have
+  their own variant (`RetileShaderKind::PackedVolume3D`) under the same word-ownership proof.
   The selected equation must prove horizontal word ownership; no 8/16-bit storage feature is needed.
   Current multi-layer codegen exposes native Uint16; RG8/R16F arrays retain raw interchange storage
   and CPU conversion. Incomplete source words, ambiguous strides/mips and other sub-word layouts
@@ -69,6 +70,11 @@ found Vulkan.
   holds as canonical RGBA8: blit into a B8G8R8A8 scratch, copy its bytes raw, so compute reads
   guest order without a CPU snapshot (#4291's contract). `PROSPER_NO_BGRA_STANDALONE_SEED=1`
   restores the CPU path for A/B runs.
+- `claimed_volume_image.hpp`, `volume_seed.hpp` — a dispatch that writes a volume the renderer drew
+  last starts from a GPU copy of the renderer's image instead of a readback, CPU tiling and an upload
+  (#4652). The first file is the renderer's side (which volumes it may hand out, with the same proof
+  as a publication), the second the consumer's (only a writer of the whole volume, so that its own
+  writeback replaces every byte the renderer claims). `PROSPER_NO_VOLUME_SEED=1` is the control arm.
 - `live_compute_storage_codec.hpp` — live compute's storage texel codec: guest storage-image texels
   to and from the RGBA32 words a dispatch operates on, with the AVX2/F16C fast paths. Lifted out
   of `live_compute.cpp`'s anonymous namespace; only live compute includes it.

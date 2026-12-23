@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <vector>
 
 namespace prosper::host {
 
@@ -295,17 +297,51 @@ void guest_write_watch_invalidate_all();
 // guest_write_watch_set_fault_onstack.
 bool guest_write_watch_va_to_phys(uint64_t addr, uint64_t& phys, size_t* alias_count = nullptr);
 
+// Every guest page that maps the physical bytes under [addr, addr+size), aliases included. `page` is
+// the page of the requested range an entry belongs to. False when any byte of the range is not
+// direct memory; `out` is then empty or partial and must not be used.
+struct GuestDirectPageAlias {
+    uint64_t page = 0, phys = 0, alias = 0;
+    uint32_t protection = 0;
+};
+bool guest_write_watch_collect_page_aliases(uint64_t addr, uint64_t size,
+                                            std::vector<GuestDirectPageAlias>& out);
+// Give one guest page a memory protection key without changing the protection this file maintains
+// for it (Linux; false elsewhere). Safe on the SIGSEGV path: no allocation.
+bool guest_write_watch_set_page_key(uint64_t page, uint32_t guest_protection, int key);
+
 // Called by the HLE, by guest VA range, immediately BEFORE a host/kernel store into guest memory (e.g. a
 // read()/pread() that streams bytes straight into a guest dmem buffer). Restores write on any armed pages
 // the range overlaps and marks them Dirty. No-op on Windows/macOS (no pages are ever armed there).
 void guest_write_watch_notify_host_write(uint64_t addr, uint64_t size);
-// Paired completion for the call above. Optional: not calling it only disables rebaselining.
+// The same for a store that replaces every byte of the range: a compute result that is kept there on
+// the GPU side is forgotten instead of being copied home first.
+void guest_write_watch_notify_host_overwrite(uint64_t addr, uint64_t size);
+// Paired completion for the calls above. Optional: not calling it only disables rebaselining.
 void guest_write_watch_notify_host_write_done(uint64_t addr, uint64_t size);
 
 // Device/DMA writes carry an exact guest VA range. Mark registrations covering those bytes either
 // through that VA or through another VA mapping the same physical bytes. Unlike a CPU protection
 // fault, an adjacent write on the same host page need not create a false dirty result.
 void guest_write_watch_notify_gpu_write(uint64_t addr, uint64_t size);
+
+// Announces a device write like the call above and, while it lives, keeps the watch from changing any
+// page protection. For the one publisher that changes protections itself (deferred_guest_result.cpp).
+class GuestWriteWatchPublication {
+public:
+    GuestWriteWatchPublication(uint64_t addr, uint64_t size);
+    ~GuestWriteWatchPublication();
+    GuestWriteWatchPublication(const GuestWriteWatchPublication&) = delete;
+    GuestWriteWatchPublication& operator=(const GuestWriteWatchPublication&) = delete;
+    // False: no usable watch here, nothing was announced.
+    explicit operator bool() const { return static_cast<bool>(held_); }
+    // The watch holds this guest page read-only right now.
+    bool page_read_only(uint64_t page) const;
+
+private:
+    struct Held;
+    std::unique_ptr<Held> held_;
+};
 
 // Keep a device/DMA byte copy and its dirty announcement indivisible to query/rearm. The
 // callback must only copy the supplied host-staging bytes; it runs while the watch lock is held.
