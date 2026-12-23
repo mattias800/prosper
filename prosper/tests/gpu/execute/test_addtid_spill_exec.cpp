@@ -1,0 +1,86 @@
+// A pixel shader spills one register to its lane slot in every lane, then another to the same slot
+// in half of them. Hardware's slot keeps the first word in the lanes that skipped the second spill,
+// so the reload must too. Drawn on the GPU: the emitter used to hand every lane the second word.
+#include "fixtures/dispatcher_route.hpp"
+#include "fixtures/render_runner.h"
+#include "fixtures/spirv_triangle.h"
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <vector>
+
+namespace {
+using namespace prosper::gpu;
+using Words = std::vector<uint32_t>;
+constexpr uint32_t kWidth = 64, kHeight = 64;
+
+// Red is the reloaded word and green the one hardware reloads: 0 in lanes 0..31, 1.0 above.
+Words two_spills_one_slot(bool dispatcher) {
+    Words code{
+        0xd7650007u, 0x000100c1u,   // v_mbcnt_lo_u32_b32 v7, -1, 0
+        0xd7660007u, 0x00020ec1u,   // v_mbcnt_hi_u32_b32 v7, -1, v7: the lane number
+        0x7e000280u,   // v_mov_b32 v0, 0
+        0x7e0a02f2u,   // v_mov_b32 v5, 1.0
+        0x7e0c0280u,   // v_mov_b32 v6, 0
+        0xbefc0380u,   // s_mov_b32 m0, 0
+        0xdac00000u, 0x00000500u,   // ds_write_addtid_b32 v5
+        0xd4c1006au, 0x107u | (0xa0u << 9u),   // v_cmp_lt_u32 vcc, v7, 32
+        0xd5010003u, 0xf2u | (0x80u << 9u) | (106u << 18u),   // v3 = vcc ? 0 : 1.0
+        0xbea8246au,   // s_and_saveexec_b64 s[40:41], vcc
+        0xdac00000u, 0x00000600u,   // ds_write_addtid_b32 v6
+        0xbefe0428u,   // s_mov_b64 exec, s[40:41]
+        0xdac40000u, 0x01000000u,   // ds_read_addtid_b32 v1
+    };
+    if (dispatcher)   // a loop with two entries, which has no structured form
+        for (const uint32_t word : {0x7e100280u, 0x7e120280u, 0x7e140280u, 0x7c021308u, 0xbf860001u,
+                                    0x7e140281u, 0x7d841108u, 0xbf870001u, 0xbf82fffdu})
+            code.push_back(word);
+    code.insert(code.end(), {0xf800180fu, 0x05000301u, 0xbf810000u});   // exp mrt0 v1, v3, v0, v5
+    return code;
+}
+
+bool draws_fragment_wave64() {
+    const auto& ctx = prosper::test::render_vk_ctx();
+    return ctx.subgroup_size_control && ctx.min_subgroup_size <= 64 &&
+           ctx.max_subgroup_size >= 64 &&
+           (ctx.required_subgroup_size_stages & VK_SHADER_STAGE_FRAGMENT_BIT) &&
+           (ctx.subgroup_stages & VK_SHADER_STAGE_FRAGMENT_BIT) &&
+           (ctx.subgroup_operations & VK_SUBGROUP_FEATURE_VOTE_BIT);
+}
+
+class AddtidSpillGpu : public testing::TestWithParam<bool> {};
+}   // namespace
+
+TEST_P(AddtidSpillGpu, ALaneThatSkipsTheSecondSpillReloadsTheFirst) {
+    const auto code = two_spills_one_slot(GetParam());
+    constexpr uint64_t address = 0x7d2d000000ull;
+    const auto fragment =
+        recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX, nullptr, false,
+                           {RecompileDiagnosticStage::Fragment, address});
+    ASSERT_FALSE(fragment.empty()) << last_terminal_reject_reason(address);
+    EXPECT_EQ(prosper::test::uses_dispatcher(fragment), GetParam());
+    if (!draws_fragment_wave64()) GTEST_SKIP() << "no fragment subgroup of 64 lanes";
+    const Words vertex(std::begin(kTriVertSpv), std::end(kTriVertSpv));
+    const auto pixels = prosper::test::render_triangle_rgba(vertex, fragment, kWidth, kHeight);
+    ASSERT_EQ(pixels.size(), size_t{kWidth} * kHeight * 4);
+    // The clear colour is blue, so the same triangle drawn in green says which pixels to look at.
+    constexpr uint32_t green[] = {0x7e000280u, 0x7e0202f2u, 0xf800080fu, 0x01000100u, 0xbf810000u};
+    const auto covered = prosper::test::render_triangle_rgba(
+        vertex, recompile_fragment(green, std::size(green)), kWidth, kHeight);
+    ASSERT_EQ(covered.size(), pixels.size());
+    unsigned second = 0, first = 0, wrong = 0;
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+        if (covered[i + 1] != 255) continue;
+        ++(pixels[i + 1] == 0 ? second : first);
+        if (pixels[i] != pixels[i + 1] || pixels[i + 2] != 0) ++wrong;
+    }
+    EXPECT_GT(second, 64u);
+    EXPECT_GT(first, 64u);
+    EXPECT_EQ(wrong, 0u);
+}
+
+INSTANTIATE_TEST_SUITE_P(Forms, AddtidSpillGpu, testing::Values(false, true));

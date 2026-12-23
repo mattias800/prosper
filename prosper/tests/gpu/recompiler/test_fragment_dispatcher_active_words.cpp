@@ -272,7 +272,8 @@ TEST(FragmentDispatcherActiveWords, AReloadInTheLanesThatSpilledIsGenuine) {
 
 constexpr uint32_t kSpillV5 = 0x00000500u, kSpillV6 = 0x00000600u;   // second DS dword
 
-// Hardware keeps the first spill in the lanes the second one skipped; the emitter stores one word.
+// Hardware keeps the first spill in the lanes the second one skipped. The emitter does too, but only
+// within a case, which these facts do not follow: they refuse the reader in the next one.
 TEST(FragmentDispatcherActiveWords, ANarrowerSecondSpillEndsTheFirstOnesGuarantee) {
     constexpr uint32_t kOne = 0x7e0a02f2u;
     const Words narrow{0x7d840d06u, kSaveExec, 0xdac00000u, kSpillV6};
@@ -284,18 +285,31 @@ TEST(FragmentDispatcherActiveWords, ANarrowerSecondSpillEndsTheFirstOnesGuarante
     accepted(spilled(kOne, {}, {0xdac00000u, kSpillV6}));
 }
 
-// As spilled(), but nothing separates the reload from the comparison.
-Words same_case(const Words& respill) {
-    return cat({{0x7e040280u, 0x7e0c0280u, 0x7e0a02f2u, 0xbefc0380u, kWqm, 0xdac00000u, kSpillV5,
+// As spilled(), but the reload and the comparison are in one case with both spills.
+Words same_case(const Words& respill, uint32_t before_read = kRestore,
+                uint32_t define_v5 = 0x7e0a02f2u, const Words& end = tail()) {
+    return cat({{0x7e040280u, 0x7e0c0280u, define_v5, 0xbefc0380u, kWqm, 0xdac00000u, kSpillV5,
                  0x7d840d06u, kSaveExec},
                 respill,
-                {kRestore, 0xdac40000u, 0x01000000u, 0x7c080280u, 0x02040280u},
-                tail()});
+                {before_read, 0xdac40000u, 0x01000000u, 0x7c080280u, 0x02040280u},
+                end});
 }
 
-TEST(FragmentDispatcherActiveWords, ASecondSpillIsRefusedByAReaderInItsOwnCase) {
-    refused_at(compile(same_case({0xdac00000u, kSpillV6})), 14);
+// Within a case the emitter has the first word, so the slot holds one of the two in every lane.
+// AddtidSpillGpu draws the same two spills.
+TEST(FragmentDispatcherActiveWords, ASecondSpillInTheSameCaseKeepsTheFirstOutsideItsExec) {
+    const Words respill{0xdac00000u, kSpillV6};
     accepted(same_case({kNop, kNop}));
+    accepted(same_case(respill));
+    // The first word is missing: only the lanes of the second spill hold a genuine one.
+    refused_at(compile(same_case(respill, kRestore, kMissingCoordinate)), 14);
+    accepted(same_case(respill, kNop, kMissingCoordinate));
+    // Without the loop the marks of the slot decide alone.
+    const Words exported{0xf800180fu, 0x02020202u, 0xbf810000u};   // exp mrt0 v2; s_endpgm
+    const auto within = compile(same_case(respill, kNop, kMissingCoordinate, exported));
+    ASSERT_FALSE(within.module.empty()) << within.reason;
+    EXPECT_FALSE(prosper::test::uses_dispatcher(within.module));
+    refused_at(compile(same_case(respill, kRestore, kMissingCoordinate, exported)), 14);
 }
 
 TEST(FragmentDispatcherActiveWords, ASpillInEveryLaneOutlivesALaterExec) {
@@ -324,7 +338,7 @@ TEST(FragmentDispatcherActiveWords, AWave32SpillInEveryLaneIsGenuine) {
     EXPECT_TRUE(prosper::test::uses_dispatcher(full.module));
     refused_at(compile(program(kOne, kCmpx, {kNop}), 32, true), 14);
     refused_at(compile(program(kMissingCoordinate, kFullExecLo, {kNop}), 32, true), 14);
-    // A second spill in fewer lanes: the others keep the first word, which the emitter has lost.
+    // A second spill in fewer lanes: the others keep the first word, which these facts do not follow.
     refused_at(compile(program(kOne, kFullExecLo, {kCmpx, 0xdac00000u, kSpillV6}), 32, true), 16);
     EXPECT_TRUE(compile(program(kOne, kFullExecLo, {0xbefc0384u}), 32, true).module.empty());
 }

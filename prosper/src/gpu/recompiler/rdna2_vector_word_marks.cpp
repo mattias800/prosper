@@ -536,6 +536,30 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
     return marks;
 }
 
+namespace {
+// The marks of a slot spilled under a narrowed EXEC: `spilled` inside it, `held` outside.
+ScalarSourceMarks narrowed_spill_marks(const RegState& rs, const ScalarSourceMarks& spilled,
+                                       const ScalarSourceMarks* held) {
+    if (held) {
+        auto both = spilled;
+        union_marks(both, *held, &rs);
+        // The two proofs may cover domains that no single owner names. This EXEC's own lanes hold
+        // the new word whatever the slot held, so keep the proof that a reader in them needs.
+        if (vector_word_defined_in_exec(rs, both, rs.exec) ||
+            !vector_word_defined_in_exec(rs, spilled, rs.exec))
+            return both;
+    }
+    // CONFIDENCE: HIGH -- the lanes outside never spilled on this path; the model still hands them
+    // the spilled word, which is not what hardware's slot holds.
+    ScalarSourceMarks unwritten;
+    unwritten.placeholder = unwritten.hard = true;
+    unwritten.outside_exec = rs.exec;
+    auto marks = spilled;
+    union_marks(marks, unwritten, &rs);
+    return marks;
+}
+}   // namespace
+
 void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, uint32_t m0) {
     const uint64_t key = (static_cast<uint64_t>(m0) << 32) | write.literal;
     // CONFIDENCE: HIGH -- the address is M0 + offset + 4 * lane, so a slot less than one wave of
@@ -557,20 +581,24 @@ void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, 
     std::erase_if(rs.lds_addtid_marks, [&](const auto& slot) { return overlaps(slot.first); });
     auto marks = vector_word(rs, write.src[1].value);
     const auto value = rs.vreg.find(write.src[1].value);
-    rs.lds_addtid[key] = value != rs.vreg.end() ? value->second : b.uconst(0);
-    if (value == rs.vreg.end() || !value->second) {
+    uint32_t stored = value != rs.vreg.end() ? value->second : 0;
+    if (!stored) {
+        stored = b.uconst(0);
         marks.placeholder = marks.hard = true;   // the spill stores the absent word's zero
         marks.outside_exec = 0;
         marks.blanket_roots.clear();
     }
     if (rs.exec_narrowed) {
-        // CONFIDENCE: HIGH -- lanes outside this EXEC do not write their slot; the model still
-        // hands them the spilled word, which is not what hardware's slot holds.
-        ScalarSourceMarks unwritten;
-        unwritten.placeholder = unwritten.hard = true;
-        unwritten.outside_exec = rs.exec;
-        union_marks(marks, unwritten, &rs);
+        const auto held = rs.lds_addtid.find(key);
+        const auto held_marks = rs.lds_addtid_marks.find(key);
+        const bool holds =
+            held != rs.lds_addtid.end() && held->second && held_marks != rs.lds_addtid_marks.end();
+        // CONFIDENCE: HIGH -- a lane outside EXEC does not write its slot, so it keeps what this
+        // path spilled there before.
+        if (holds && held->second != stored) stored = b.sel(rs.exec, stored, held->second);
+        marks = narrowed_spill_marks(rs, marks, holds ? &held_marks->second : nullptr);
     }
+    rs.lds_addtid[key] = stored;
     // A stale slot is real LDS content, not an arbitrary value: the meet above made it hard.
     // A spill carries the canonical proof, not a VGPR generation view.
     marks.current_roots.reset();
