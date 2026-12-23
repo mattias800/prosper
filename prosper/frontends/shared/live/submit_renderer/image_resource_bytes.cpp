@@ -30,6 +30,7 @@ const uint8_t* direct_shader_resource_source(const prosper::gpu::ShaderResource&
                   return r.host_data + off;
               }
               if (addr < 0x1000 || addr > UINT64_MAX - n) return nullptr;
+              if (const uint8_t* const kept = kept_guest_source(addr, n)) return kept;
               return safe_span(addr, n) == n
                   ? reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(addr))
                   : nullptr;

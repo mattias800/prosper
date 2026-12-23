@@ -1,0 +1,128 @@
+// #4652: which claimed volumes the renderer hands to compute as an image. A wrong yes makes a
+// dispatch start from the wrong texels, or lets its writeback release a claim on bytes it never
+// wrote, so every condition has its own refusal here.
+#include "fixtures/filled_volume_image.hpp"
+#include "gpu/texture/tile.hpp"
+#include "hle/dispatch/dispatch.hpp"
+#include "shared/live/claimed_volume_image.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <vector>
+
+namespace {
+
+using prosper::frontend::find_claimed_volume_image;
+using prosper::frontend::RttCache;
+using prosper::frontend::RttSurf;
+using prosper::gpu::LiveTargetImageImport;
+using prosper::gpu::LiveTargetImageRequest;
+using Refusal = LiveTargetImageImport::Refusal;
+
+constexpr uint64_t kBase = 0x5013af0000ull;
+constexpr uint32_t kW = 64, kH = 64, kD = 8, kBpe = 8;
+constexpr uint32_t kMode = static_cast<uint32_t>(prosper::gpu::TileMode::Sw64KbRX);
+constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+
+class ClaimedVolumeImage : public ::testing::Test {
+protected:
+    void SetUp() override {
+        prosper::register_builtin_hle();
+        if (!image_.ok()) GTEST_SKIP() << "no render device";
+        bytes_ = prosper::gpu::tiled_volume_bytes(kW, kH, kD, kMode, kBpe);
+        ASSERT_NE(bytes_, 0u);
+        RttSurf& surface = cache_[kBase];
+        surface.w = kW;
+        surface.h = kH;
+        surface.volume_depth = kD;
+        surface.volume_guest_bytes = bytes_;
+        surface.volume_footprint_proven = true;
+        surface.volume_layout = {kW, kH, kD, kMode, kBpe};
+        surface.format = surface.guest_format = kFormat;
+        surface.gpu_valid = true;
+        auto& target = prosper::test::persistent_color_target_cache()[{kBase, kW, kH, kFormat, kD}];
+        target.image = image_.image();
+        target.layout = VK_IMAGE_LAYOUT_GENERAL;
+        target.valid = true;
+        target.valid_volume_slices.assign(kD, 1u);
+        request_ = {.width = kW, .height = kH};
+        request_.volume_depth = kD;
+        request_.volume_tile_mode = kMode;
+        request_.volume_texel_bytes = kBpe;
+        request_.volume_guest_bytes = bytes_;
+    }
+    void TearDown() override {
+        prosper::test::persistent_color_target_cache().erase({kBase, kW, kH, kFormat, kD});
+    }
+    Refusal refusal() {
+        LiveTargetImageImport import;
+        if (find_claimed_volume_image(cache_, kBase, request_, import)) return Refusal::None;
+        EXPECT_NE(import.refusal, Refusal::None);
+        return import.refusal;
+    }
+
+    prosper::test::FilledVolumeImage image_{kFormat, kW, kH, kD,
+                                            std::vector<uint8_t>(size_t{kW} * kH * kD * kBpe)};
+    RttCache cache_;
+    LiveTargetImageRequest request_;
+    uint64_t bytes_ = 0;
+};
+
+TEST_F(ClaimedVolumeImage, TheWholeVolumeInItsOwnLayoutIsHandedOut) {
+    LiveTargetImageImport import;
+    ASSERT_TRUE(find_claimed_volume_image(cache_, kBase, request_, import));
+    EXPECT_TRUE(import.valid());
+    EXPECT_EQ(import.image, static_cast<void*>(image_.image()));
+    EXPECT_EQ(import.native_format, static_cast<uint32_t>(kFormat));
+    EXPECT_TRUE(import.transfer_src);
+    EXPECT_EQ(cache_[kBase].volume_guest_bytes, bytes_)
+        << "the claim ends with the write, not here";
+}
+
+TEST_F(ClaimedVolumeImage, AnotherViewOfTheMemoryIsRefused) {
+    const LiveTargetImageRequest exact = request_;
+    request_.volume_depth = kD / 2;
+    EXPECT_EQ(refusal(), Refusal::ExtentMismatch);
+    request_ = exact;
+    request_.volume_tile_mode = static_cast<uint32_t>(prosper::gpu::TileMode::Sw64KbS);
+    EXPECT_EQ(refusal(), Refusal::ExtentMismatch);
+    request_ = exact;
+    request_.volume_texel_bytes = 4;
+    EXPECT_EQ(refusal(), Refusal::ExtentMismatch);
+    request_ = exact;
+    request_.volume_guest_bytes = bytes_ + 65536;
+    EXPECT_EQ(refusal(), Refusal::ExtentMismatch) << "the writeback would not cover the claim";
+}
+
+TEST_F(ClaimedVolumeImage, AVolumeTheRendererCannotProveIsRefused) {
+    const RttSurf exact = cache_[kBase];
+    cache_[kBase].gpu_valid = false;
+    EXPECT_EQ(refusal(), Refusal::NoAuthority);
+    cache_[kBase] = exact;
+    cache_[kBase].volume_footprint_proven = false;
+    EXPECT_EQ(refusal(), Refusal::NoAuthority);
+    cache_[kBase] = exact;
+    cache_[kBase].guest_format = VK_FORMAT_R16G16B16A16_UNORM;
+    EXPECT_EQ(refusal(), Refusal::NoAuthority) << "the image is a conversion of the guest's texels";
+    cache_[kBase] = exact;
+    RttSurf& beside = cache_[kBase + 65536];
+    beside.w = beside.h = 64;
+    beside.format = beside.guest_format = VK_FORMAT_R8G8B8A8_UNORM;
+    EXPECT_EQ(refusal(), Refusal::NoAuthority) << "another surface may hold newer texels";
+    cache_.erase(kBase + 65536);
+    EXPECT_EQ(refusal(), Refusal::None);
+}
+
+TEST_F(ClaimedVolumeImage, NoClaimOrNoImageIsRefused) {
+    auto& target = prosper::test::persistent_color_target_cache()[{kBase, kW, kH, kFormat, kD}];
+    target.valid = false;
+    EXPECT_EQ(refusal(), Refusal::NoPersistentImage);
+    target.valid = true;
+    cache_[kBase].volume_guest_bytes = 0;
+    EXPECT_EQ(refusal(), Refusal::NoRttEntry);
+    cache_.erase(kBase);
+    EXPECT_EQ(refusal(), Refusal::NoRttEntry);
+}
+
+}   // namespace

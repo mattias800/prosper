@@ -3081,9 +3081,9 @@ inline PersistentColorTargetImage* find_persistent_volume_target(
 // final callback materializes or presents it. Pins are explicit and short-lived; invalidation still
 // makes the pixels unusable, while eviction waits until every owner releases the allocation.
 inline bool pin_persistent_color_target(uint64_t id, uint32_t width, uint32_t height,
-                                        VkFormat format) {
+                                        VkFormat format, uint32_t volume_depth = 0) {
     PersistentColorTargetImage* target = find_persistent_color_target(
-        id, width, height, backend_color_format(format));
+        id, width, height, backend_color_format(format), true, volume_depth);
     if (!target || target->pin_count == UINT32_MAX) return false;
     ++target->pin_count;
     return true;
@@ -3104,9 +3104,9 @@ inline bool pin_persistent_color_target_for_overwrite(
 }
 
 inline bool unpin_persistent_color_target(uint64_t id, uint32_t width, uint32_t height,
-                                          VkFormat format) {
+                                          VkFormat format, uint32_t volume_depth = 0) {
     auto& cache = persistent_color_target_cache();
-    auto found = cache.find({id, width, height, backend_color_format(format)});
+    auto found = cache.find({id, width, height, backend_color_format(format), volume_depth});
     if (found == cache.end() || !found->second.pin_count) return false;
     --found->second.pin_count;
     return true;

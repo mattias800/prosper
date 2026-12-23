@@ -47,6 +47,10 @@ hands the guest random bytes. Use it rather than another per-file BCryptGenRando
 **`null_device.hpp`** opens the host null device read-only above stdio, for an HLE object that
 needs a real descriptor but answers its own reads (the guest's served `/dev/urandom`).
 
+**`hidden_pages.hpp`** is what a kept compute result needs from the host: change page protection,
+write and compare bytes through the backing file, and a lock that is safe inside a fault handler.
+`kCanHidePages` is false where the host cannot do it. The rules are in `src/host/memory`.
+
 **This folder is also where the host-platform seam grows**: one interface per OS service (virtual
 memory, futex, threads, fibers, fault install, clocks, files) with one backend file per OS, so
 `src/hle`, `src/loader`, `src/self` and `src/gpu` stop carrying `#ifdef _WIN32` arms. The design,

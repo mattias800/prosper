@@ -348,8 +348,10 @@ int main(int argc, char** argv) {
                 reset_probe(Mode::RevokeOnSecond, EPERM);
                 check(!prosper::gpu::guest_writable(start, 16),
                       "fallback rechecks ORIGINAL request: now-read-only prefix must refuse writable tail");
-                check(query_calls == 2 && query_successes == 1 && revoke_result == 0,
-                      "prefix revocation occurred only after first real query and before second-query error");
+                // The mapping moved during the question, so its "no" is asked again: a third query,
+                // which meets the read-only first page and ends there.
+                check(query_calls == 3 && query_successes == 1 && revoke_result == 0,
+                      "prefix revocation met the second query, and its no was asked again once");
             }
         }
     }

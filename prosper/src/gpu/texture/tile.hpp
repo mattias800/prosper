@@ -69,6 +69,13 @@ bool tile_volume_word_equation(uint32_t tile_mode, uint32_t bytes_per_texel,
                                uint32_t& block_width, uint32_t& block_height,
                                uint32_t& block_depth, uint32_t& block_bits);
 
+// The same volume layouts for 1- and 2-byte texels, for a writer that stores whole 32-bit words:
+// refused unless each output word holds horizontal neighbours only.
+bool tile_volume_packed_equation(uint32_t tile_mode, uint32_t bytes_per_texel,
+                                 std::array<uint32_t, 16>& equation, uint32_t& block_width,
+                                 uint32_t& block_height, uint32_t& block_depth,
+                                 uint32_t& block_bits);
+
 // libSceVideoOut's own two-value tiling enum, as passed to sceVideoOutSetBufferAttribute(2) and
 // recorded with each registered display buffer. It is NOT a GFX10 swizzle index: it only says
 // whether the scanout surface is stored in the hardware's render-target layout or row-major.

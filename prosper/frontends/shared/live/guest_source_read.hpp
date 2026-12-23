@@ -2,6 +2,7 @@
 
 #include "hle/memory/renderer_tracked_mapping.hpp"
 #include "gpu/resources/buffer_source_read.hpp"
+#include "host/memory/deferred_guest_result.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -11,6 +12,14 @@
 #include <utility>
 
 namespace prosper::frontend {
+
+// Where to read [address, address+bytes) when it is one compute result still kept on the GPU side:
+// reading it there copies nothing home. The pointer holds until this thread starts its next compute
+// dispatch, which is where finished results are destroyed and where every graphics span has ended.
+inline const uint8_t* kept_guest_source(uint64_t address, size_t bytes) {
+    host::GuestResultView view;
+    return host::find_deferred_guest_result(address, bytes, view) ? view.bytes : nullptr;
+}
 
 // The guest's descriptor length is not a mapping length. Check the exact tracked mapping
 // prefix before any host probe can materialize an uncommitted reservation as zero pages.
@@ -44,6 +53,10 @@ size_t guest_source_readable_prefix(uint64_t address, size_t bytes,
 template <typename HostReadable>
 size_t copy_guest_source(uint8_t* destination, uint64_t address, size_t bytes,
                          HostReadable&& host_readable) {
+    if (const uint8_t* const kept = kept_guest_source(address, bytes)) {
+        std::memcpy(destination, kept, bytes);
+        return bytes;
+    }
     return prosper::gpu::copy_buffer_source(
         destination, address, bytes, [&](uint64_t source, size_t requested) {
             return guest_source_readable_prefix(source, requested,
@@ -70,8 +83,12 @@ template <typename HostReadable>
 bool equal_guest_source_prefix(const uint8_t* expected, uint64_t address, size_t bytes,
                                size_t& compared, HostReadable&& host_readable,
                                GuestSourceComparisonObservation* observation = nullptr) {
-    const size_t readable = guest_source_readable_prefix(
-        address, bytes, std::forward<HostReadable>(host_readable));
+    const uint8_t* const kept = kept_guest_source(address, bytes);
+    const uint8_t* const source =
+        kept ? kept : reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(address));
+    const size_t readable = kept ? bytes
+                                 : guest_source_readable_prefix(
+                                       address, bytes, std::forward<HostReadable>(host_readable));
     compared = 0;
     if (observation) {
         *observation = {};
@@ -89,7 +106,7 @@ bool equal_guest_source_prefix(const uint8_t* expected, uint64_t address, size_t
             ++observation->memcmp_calls;
             observation->memcmp_extent_bytes += chunk;
         }
-        if (std::memcmp(expected + compared, reinterpret_cast<const void*>(current), chunk)) {
+        if (std::memcmp(expected + compared, source + compared, chunk) != 0) {
             if (observation) observation->outcome = GuestSourceComparisonOutcome::BytesDiffer;
             return false;
         }

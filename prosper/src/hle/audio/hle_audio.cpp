@@ -4,6 +4,7 @@
 // them to the installed backend. The inherited AudioIn core provides deterministic paced silence.
 // prosper_core stays dependency-free; a concrete output frontend (SDL3, ...) installs itself via
 // audio_set_sink() from outside the core.
+#include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/guest_memory_copy.hpp"   // the one guest<->host copy policy (#3734)
 #include "hle/dispatch/dispatch.hpp"
 #include "host/abi/sysv_ms_bridge.hpp"   // #3246: kLegacyForwardedArgs, the fixed prologue's capacity
@@ -232,6 +233,8 @@ void audio_observe_output(int handle, const void* pcm, int frames, const AudioPo
                     handle, path, info.fmt == AudioFmt::F32 ? "f32" : "s16",
                     info.channels, info.freq, info.grain);
         }
+        const host::GuestBufferInKernel in_kernel(
+            pcm, frames > 0 ? (size_t)frames * audio_frame_bytes(info) : 0);
         if (s.dump && pcm && frames > 0) fwrite(pcm, 1, (size_t)frames * audio_frame_bytes(info), s.dump);
     }
 }
@@ -390,6 +393,7 @@ void a2_dump(const char* tag, uint64_t p, size_t n) {
     if (!p) return;
     std::vector<uint8_t> buf(n);
     struct iovec l { buf.data(), n }, r { (void*)(uintptr_t)p, n };
+    const host::GuestBufferInKernel in_kernel((const void*)(uintptr_t)p, n);
     ssize_t got = process_vm_readv(getpid(), &l, 1, &r, 1, 0);
     if (got <= 0) { fprintf(stderr, "[audio2]   %s @0x%llx: <unreadable>\n", tag, (unsigned long long)p); return; }
     fprintf(stderr, "[audio2]   %s @0x%llx:", tag, (unsigned long long)p);
@@ -2640,6 +2644,7 @@ void ajm2_dump_decode(uint32_t instance, std::span<const uint8_t> input,
         const int n = std::snprintf(path, sizeof(path), "%s.inst%u.%s", base, instance, suffix);
         if (n <= 0 || static_cast<size_t>(n) >= sizeof(path)) return;
         if (FILE* f = std::fopen(path, "ab")) {
+            const host::GuestBufferInKernel in_kernel(data, size);
             std::fwrite(data, 1, size, f);
             std::fclose(f);
         }

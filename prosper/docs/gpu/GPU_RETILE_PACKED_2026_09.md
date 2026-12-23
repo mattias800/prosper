@@ -178,6 +178,12 @@ Run one arm at a time after establishing an idle machine; the helper refuses com
 and requires a clean committed checkout whose embedded app revision matches HEAD. Labels must name
 fresh directories. The archived helper's private dump paths must be adjusted on another machine.
 
+## Volumes
+
+Since 2026-12 volumes of one- and two-byte texels are packed the same way, slice by slice
+(`RetileShaderKind::PackedVolume3D`). `test_gpu_retile --volume-subword` compares every byte with
+the CPU tiler, padding included.
+
 ## Ruled out
 
 - Horizontal packing does not apply to every sub-word mode: mode-24 byte texels put y0 in address

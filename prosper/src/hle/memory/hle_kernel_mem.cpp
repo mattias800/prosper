@@ -19,8 +19,12 @@
 #include "hle/kernel/sce_errno.hpp"
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
 #include "hle/sync/sync_futex.hpp"   // shared futex wake + waiter registration (also used by the GPU's label wake)
+#include "host/memory/guest_memory_copy.hpp"
 #include "host/memory/guest_memory_map.hpp"
 #include "host/memory/committed_section.hpp"
+#include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/kernel_guest_buffer.hpp"
+#include "hle/memory/direct_views.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "gpu/texture/guest_texture_layout.hpp"   // retire a stated linear pitch on unmap
 #include "host/memory/host_address_layout.hpp"
@@ -192,10 +196,6 @@ std::atomic<uint64_t> g_apr_last_cb{0}, g_apr_last_cb_size{0};
 // ============================================================================================
 namespace prosper {
 
-// Diagnostic reads must not fault host HLE code.
-// Diagnostic-only (PROSPER_AMPRLOG): read two guest qwords, false if not safely readable.
-static bool apr_probe_guest_pair(uint64_t addr, uint64_t out[2]);
-
 namespace { bool amprlog() { static int v = getenv("PROSPER_AMPRLOG") ? 1 : 0; return v; } }
 
 static uint64_t ampr_arglog(const char* tag, uint64_t a0, uint64_t a1, uint64_t a2,
@@ -211,7 +211,7 @@ static uint64_t ampr_arglog(const char* tag, uint64_t a0, uint64_t a1, uint64_t 
             // this diagnostic is meant to observe. process_vm_readv returns EFAULT instead of faulting
             // (all-or-nothing per iovec, so a partially-mapped pair reports UNMAPPED — acceptable here).
             uint64_t v[2];
-            if (apr_probe_guest_pair(p, v))
+            if (host::guest_read_exact(p, v, sizeof v))
                 fprintf(stderr, "[amprlog]   [0x%llx] = 0x%016llx 0x%016llx\n", (unsigned long long)p,
                         (unsigned long long)v[0], (unsigned long long)v[1]);
             else
@@ -525,14 +525,6 @@ static uint64_t apr_submit_common(uint64_t a0, uint64_t a1, uint64_t a2, uint64_
 #include <vector>
 
 namespace prosper {
-
-// #2139 POSIX sibling: process_vm_readv reports EFAULT instead of faulting (all-or-nothing per
-// iovec, so a partially mapped pair reports unreadable -- acceptable for a diagnostic).
-static bool apr_probe_guest_pair(uint64_t addr, uint64_t out[2]) {
-    struct iovec l { out, sizeof(uint64_t) * 2 },
-                 r { (void*)(uintptr_t)addr, sizeof(uint64_t) * 2 };
-    return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)(sizeof(uint64_t) * 2);
-}
 
 
 #define HLE(name) static PROSPER_SYSV_ABI uint64_t name(uint64_t a0, uint64_t a1, uint64_t a2, \
@@ -1207,6 +1199,14 @@ namespace {
         }
         return any_direct;
     }
+    std::vector<DirectView> tracked_direct_views(uint64_t base, uint64_t len) {
+        std::lock_guard<std::mutex> lk(g_mx);
+        return direct_views_in(g_maps, base, len, kVirtualQueryDirect);
+    }
+    bool unmap_guest_memory(uint64_t base, uint64_t len) {
+        return unmap_guest_range(tracked_direct_views(base, len), base, len,
+                                 [&] { return munmap((void*)(uintptr_t)base, len) == 0; });
+    }
     // Smallest mapping base strictly greater than addr (0 if none) — for hole reporting.
     uint64_t next_base(uint64_t addr) {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -1367,6 +1367,7 @@ namespace {
         static int fd = [] {
             int f = prosper_memfd_create("prosper-dmem");
             if (f >= 0 && ftruncate(f, (off_t)(kDmemBase + kDmemTotal)) != 0) { close(f); f = -1; }
+            host::deferred_guest_results_set_backing(f, kDmemBase + kDmemTotal);
             return f;
         }();
         return fd;
@@ -1469,6 +1470,7 @@ namespace {
             fprintf(stderr, "[dmemzero] t=%llu phys=0x%llx size=0x%llx\n",
                     (unsigned long long)prosper::diagnostics::diag_now_us(),
                     (unsigned long long)phys, (unsigned long long)sz);
+        host::drop_deferred_guest_physical(phys, sz);
 #ifdef __linux__
         fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)phys, (off_t)sz);
 #else
@@ -1505,8 +1507,11 @@ namespace {
                 if (p != MAP_FAILED) return p;
             } else if (fixed && replace_direct && range_is_replaceable_direct(hint, len)) {
                 // MAP_FIXED replaces direct memory (see range_is_replaceable_direct).
+                const auto replaced = tracked_direct_views(hint, len);
+                host::deferred_guest_results_unmap(hint, len);
                 void* p = mmap((void*)hint, len, prot, MAP_SHARED | MAP_FIXED, fd, (off_t)phys);
                 if (p != MAP_FAILED) return p;
+                restore_kept_result_views(replaced);
                 return nullptr;
             } else if (fixed) {
                 // Same no-clobber discipline as map_at (#137): NOREPLACE first, MAP_FIXED replace
@@ -1533,6 +1538,10 @@ namespace {
                 }
             }
         }
+        // This mapping gets a direct-memory offset without the direct-memory bytes behind it, so the
+        // backing file no longer reaches everything a compute result may have to go home to.
+        if (fd >= 0 && phys < kDmemBase + kDmemTotal)
+            host::deferred_guest_results_set_backing(-1, 0);
         if (hint && fixed) return map_at(hint, len, prot);
         void* reserved = reserve_aligned(len, align ? align : 0x4000);
         if (!reserved) return nullptr;
@@ -1552,6 +1561,7 @@ namespace {
                       bool fixed = true, bool replace_direct = false) {
         void* p = map_phys_at_impl(hint, len, prot, phys, align, fixed, replace_direct);
         if (p) {
+            host::deferred_guest_results_map(reinterpret_cast<uintptr_t>(p), len, phys, prot);
             host::guest_write_watch_notify_direct_mapping_added(
                 static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)), len, phys,
                 static_cast<uint32_t>(prot));
@@ -1911,10 +1921,12 @@ HLE(k_pool_decommit) {
     for (const auto& part : committed_parts_in(base, len)) {
         // Retire any texture write-watch over this VA before the backing disappears, exactly as
         // k_munmap does -- the pages are about to stop being what the watch believes they are.
+        const auto views = tracked_direct_views(part.first, part.second);
         host::guest_write_watch_notify_direct_mapping_removed(part.first, part.second);
         void* p = mmap((void*)part.first, part.second, PROT_NONE,
                        MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) {
+            restore_direct_views(views);
             MLOG("pool_decommit [0x%llx,0x%llx) FAILED to re-reserve (errno=%d)\n",
                  (unsigned long long)part.first,
                  (unsigned long long)(part.first + part.second), errno);
@@ -2317,7 +2329,8 @@ HLE(k_wait_on_address) {
                            (unsigned long long)a1, pts ? (long long)(ts.tv_sec*1000000 + ts.tv_nsec/1000) : -1,
                            (unsigned long long)goff);
     WaitRegistration registration = futex_wait_enter(a0); // lets labels and GC wake this waiter
-    long r = prosper_futex_wait((uint32_t*)a0, (uint32_t)a1, pts);
+    long r = host::call_with_results_home(
+        a0, sizeof(uint32_t), [&] { return prosper_futex_wait((uint32_t*)a0, (uint32_t)a1, pts); });
     int e = errno;
     futex_wait_exit(registration);
     if (synclog()) fprintf(stderr, "[sync] T%ld WAIT.exit   addr=0x%llx r=%ld errno=%d\n",
@@ -2368,8 +2381,7 @@ HLE(k_munmap) {
     // Retire any texture write-watch over this VA BEFORE the pages disappear (#1144): invalidate the
     // watch (its next query reads Dirty) and drop the alias so a later create can't mprotect a stale
     // or reused mapping. Harmless for non-dmem ranges (no matching alias).
-    host::guest_write_watch_notify_direct_mapping_removed(a0, a1);
-    if (munmap((void*)a0, a1) != 0) return 0x80020016ull;
+    if (!unmap_guest_memory(a0, a1)) return 0x80020016ull;
     untrack(a0, a1);
     return 0;
 }
@@ -2422,6 +2434,8 @@ HLE(k_mprotect) {
     if (!normalize_guest_page_range(a0, a1, base, len)) return 0x80020016ull;
     if (!len) return 0;                       // an empty span is a no-op, not an error
     const int prot = host_prot(a2);
+    // No result may close these pages between the change and its bookkeeping.
+    const host::GuestBufferInKernel changing((const void*)base, len);
     if (mprotect((void*)base, len, prot) != 0) {
         const int failure = errno;
         static std::atomic<int> n{0};
@@ -2450,6 +2464,8 @@ HLE(k_mtypeprotect) {
     if (!normalize_guest_page_range(a0, a1, base, len)) return 0x80020016ull;
     if (!len) return 0;
     const int prot = host_prot(a3);
+    // No result may close these pages between the change and its bookkeeping.
+    const host::GuestBufferInKernel changing((const void*)base, len);
     if (mprotect((void*)base, len, prot) != 0) return sce_mprotect_error(errno);
     retrack_prot(base, len, prot, static_cast<uint32_t>(a3), "mtypeprotect");
     retrack_type(base, len, static_cast<int32_t>(a2));
@@ -2630,6 +2646,8 @@ HLE(k_ampr_write_address) {   // j0+3uJMxYJY (cb, address, value, flags)
     uint64_t value = a2;
     struct iovec local { &value, sizeof(value) };
     struct iovec remote { (void*)(uintptr_t)a1, sizeof(value) };
+    // The kernel does the store, so a page kept closed for prosper's own reasons must be open.
+    const host::KernelWritesGuestBuffer in_kernel((void*)(uintptr_t)a1, sizeof(value));
     bool ok = process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)sizeof(value);
     if (!ok) {
         // Commit any covering 64 KiB pages that are lazy-reserved-but-untouched, then retry once.
@@ -3347,9 +3365,7 @@ HLE(k_amm_cb_unmap) {
     void* reserved =
         mmap((void*)va, len, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (reserved == MAP_FAILED) {
-        for (const auto& part : parts)
-            host::guest_write_watch_notify_direct_mapping_added(part.base, part.size, part.offset,
-                                                                (uint32_t)part.prot);
+        restore_direct_views(direct_views_in(parts, va, len, kVirtualQueryDirect));
         amm_say(true, "REFUSED unmap: host could not restore the reservation", va, len, errno);
         return 0x8002000cull;
     }
@@ -3515,13 +3531,13 @@ HLE(k_batch_map) {
                 break;
             }
             case 1: if (start) {                                                             // UNMAP
-                        host::guest_write_watch_notify_direct_mapping_removed(start, len);    // #1144 B3/B4
-                        const int unmap_ret = munmap((void*)(uintptr_t)start, len);
-                        const int unmap_errno = unmap_ret ? errno : 0;
-                        MLOG("bm UNMAP va=0x%llx len=0x%llx host-ret=%d errno=%d\n",
-                             (unsigned long long)start, (unsigned long long)len,
-                             unmap_ret, unmap_errno);
+                    ok = unmap_guest_memory(start, len);
+                    MLOG("bm UNMAP va=0x%llx len=0x%llx ok=%d errno=%d\n",
+                         (unsigned long long)start, (unsigned long long)len, ok, ok ? 0 : errno);
+                    if (ok)
                         untrack(start, len);
+                    else
+                        ret = 0x80020016ull;   // still mapped, as sceKernelMunmap reports it
                     } break;
             case 2: case 4: {                                                            // PROTECT / TYPE_PROTECT
                 if (start) {
@@ -3533,6 +3549,8 @@ HLE(k_batch_map) {
                         break;
                     }
                     if (!protect_len) break;
+                    const host::GuestBufferInKernel changing((const void*)(uintptr_t)protect_start,
+                                                             protect_len);
                     if (mprotect((void*)(uintptr_t)protect_start, protect_len,
                                  host_prot(prot)) != 0) {
                         ok = false;
@@ -3558,8 +3576,8 @@ HLE(k_batch_map) {
             // the very allocation failure being diagnosed.
             //
             // `op` is the discriminator that matters. On THIS (POSIX) path only 0 = MAP_DIRECT and
-            // 3 = MAP_FLEXIBLE can reach here with `ret` still zero: UNMAP cannot fail and both
-            // PROTECT forms assign `ret` themselves. The Windows implementation of this call is a
+            // 3 = MAP_FLEXIBLE can reach here with `ret` still zero: UNMAP and both PROTECT
+            // forms assign `ret` themselves. The Windows implementation of this call is a
             // SEPARATE function (see the `#else` half of this file) where UNMAP and PROTECT can
             // also fail, so do not carry that two-op conclusion across platforms -- #2450 did, and
             // it excluded the two ops most likely to be responsible there.
@@ -3650,6 +3668,11 @@ bool guest_memory_gpu_write(uint64_t destination, const void* source, size_t byt
     if (fd < 0 || physical > static_cast<uint64_t>(INT64_MAX) ||
         bytes > static_cast<uint64_t>(INT64_MAX) - physical)
         return false;
+
+    // pwrite reads the source in the kernel and writes behind every guest mapping.
+    host::bring_guest_bytes_home(reinterpret_cast<uintptr_t>(source), bytes,
+                                 host::GuestResultReader::Submit);
+    host::bring_guest_physical_home(physical, bytes, host::GuestResultReader::Submit);
 
     size_t done = 0;
     uint64_t dirty_begin = UINT64_MAX;
@@ -3985,20 +4008,6 @@ int dmem_caller_scan_slots_for_test(const volatile uint64_t* frame, int want) {
 #include <vector>
 
 namespace prosper {
-
-// #2139 Windows sibling: prove the whole pair is committed and readable before touching it.
-static bool apr_probe_guest_pair(uint64_t addr, uint64_t out[2]) {
-    MEMORY_BASIC_INFORMATION mbi{};
-    constexpr DWORD kReadable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    if (!VirtualQuery(reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), &mbi, sizeof(mbi)) ||
-        mbi.State != MEM_COMMIT || !(mbi.Protect & kReadable) || (mbi.Protect & PAGE_GUARD) ||
-        static_cast<uintptr_t>(addr) + sizeof(uint64_t) * 2 >
-            reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize)
-        return false;
-    memcpy(out, reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), sizeof(uint64_t) * 2);
-    return true;
-}
 
 
 #define HLE(name) static PROSPER_SYSV_ABI uint64_t name(uint64_t a0, uint64_t a1, uint64_t a2, \

@@ -11,6 +11,8 @@
 #include "host/platform/immortal.hpp"   // #2613: registries a guest thread can reach after exit()
 #include "host/x86/sse4a.hpp"
 #include "host/x86/x86_read_decode.hpp"
+#include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/gpu_result_read_census.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "host/memory/guest_memory_map.hpp"   // #2393: the guest-page-protection generation invariant
 #include "host/fault/trap_arbitration.hpp"   // #1932: which instrument owns an incoming SIGTRAP
@@ -1333,6 +1335,30 @@ namespace {
         return handled;
     }
 
+    __attribute__((no_stack_protector)) bool
+    handle_gpu_result_read_fault(uint64_t addr, uint64_t rip, bool write, const void* context) {
+        const uint64_t saved_guest_fs = guest_fs_to_host_scoped();
+        const bool handled =
+            prosper::host::gpu_result_read_census_handle_fault(addr, rip, write, gin(rip), context);
+        guest_fs_restore_scoped(saved_guest_fs);
+        return handled;
+    }
+
+    __attribute__((no_stack_protector)) bool handle_deferred_guest_result_fault(uint64_t addr,
+                                                                                uint64_t rip) {
+        const uint64_t saved_guest_fs = guest_fs_to_host_scoped();
+        const bool handled = prosper::host::deferred_guest_result_handle_fault(addr, gin(rip));
+        guest_fs_restore_scoped(saved_guest_fs);
+        return handled;
+    }
+    __attribute__((no_stack_protector)) bool deferred_guest_result_fault_settled(uint64_t addr,
+                                                                                 bool write) {
+        const uint64_t saved_guest_fs = guest_fs_to_host_scoped();
+        const bool settled = prosper::host::deferred_guest_result_fault_settled(addr, write);
+        guest_fs_restore_scoped(saved_guest_fs);
+        return settled;
+    }
+
     __attribute__((no_stack_protector))
     prosper::host::GuestDmemWriteTraceStepAction complete_guest_dmem_write_trace_step(
             int64_t tid, uint64_t next_rip, prosper::host::GuestDmemWriteTraceEvent& event) {
@@ -1434,6 +1460,20 @@ namespace {
         // fall through untouched. Only ever true when this handler is on the sigaltstack (red-zone-safe).
         if (sig == SIGSEGV && si->si_addr) {
             auto* uc = (ucontext_t*)uctx;
+#ifdef __linux__
+            // A protection-key fault only comes from the result-read census (off by default). The
+            // error code cannot name it: a page this mapping has not touched yet reports not-present.
+            if (si->si_code == SEGV_PKUERR &&
+                handle_gpu_result_read_fault(reinterpret_cast<uint64_t>(si->si_addr),
+                                             static_cast<uint64_t>(PROSPER_GREGS(uc)[REG_RIP]),
+                                             (PROSPER_REG_ERR(uc) & 2) != 0, uctx))
+                return;
+#endif
+            // A page that hides a compute result until somebody looks: any access, any thread.
+            if (handle_deferred_guest_result_fault(
+                    reinterpret_cast<uint64_t>(si->si_addr),
+                    static_cast<uint64_t>(PROSPER_GREGS(uc)[REG_RIP])))
+                return;
             if (PROSPER_REG_ERR(uc) & 2) {
                 const auto action = handle_guest_write_watch_fault(
                     reinterpret_cast<uint64_t>(si->si_addr),
@@ -1443,6 +1483,9 @@ namespace {
                     PROSPER_GREGS(uc)[REG_EFL] |= 0x100ll;
                 if (action != prosper::host::GuestWriteWatchFaultAction::NotHandled) return;
             }
+            if (deferred_guest_result_fault_settled(reinterpret_cast<uint64_t>(si->si_addr),
+                                                    (PROSPER_REG_ERR(uc) & 2) != 0))
+                return;
         }
         // A SIGILL we did NOT emulate: log the faulting instruction bytes so the offending opcode can be
         // identified (another AMD-only ISA extension, or a decode miss in try_emulate_sse4a). #163-progress.

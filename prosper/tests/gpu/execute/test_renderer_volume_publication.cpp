@@ -3,11 +3,13 @@
 // publication plan and its tiling; the Vulkan case runs a real 3D storage dispatch through the live
 // compute backend (Kena's translucency-lighting clear binds four claimed 64^3 volumes this way).
 #include "gpu/execute/renderer_volume_publication.hpp"
+#include "fixtures/filled_volume_image.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/texture/tile.hpp"
 #include "hle/dispatch/dispatch.hpp"
+#include "fixtures/deferred_result_mapping.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/rtt/volume_publication_source.hpp"
 #include "shared/rtt/volume_superseded_ranges.hpp"
@@ -67,10 +69,72 @@ VolumePublicationSource claimed(const std::vector<uint8_t>& guest) {
     return source;
 }
 
+// Finite, normal halves: a conversion on the way would be free to change anything else.
+std::vector<uint8_t> half_pattern(uint32_t salt) {
+    std::vector<uint8_t> out(linear_bytes());
+    for (size_t i = 0; i < out.size() / 2; ++i) {
+        const auto v = static_cast<uint16_t>(0x3c00u | ((i * 37u + size_t{salt} * 211u) & 0x3ffu));
+        std::memcpy(out.data() + i * 2, &v, 2);
+    }
+    return out;
+}
+
+// A dispatch that copies texels (0..63, 0, 0) from one RGBA16F volume to another and writes no other.
+ComputeItem copy_first_row(std::vector<uint8_t>& from, std::vector<uint8_t>& to) {
+    static uint32_t constants[4]{};
+    ShaderResourceTable table;
+    for (uint32_t binding = 0; binding < 4; ++binding) {
+        ShaderResource buffer{};
+        buffer.cls = ResourceClass::ConstantBuffer;
+        buffer.binding = binding;
+        buffer.gpu_addr = reinterpret_cast<uint64_t>(constants);
+        buffer.size = sizeof constants;
+        table.resources.push_back(buffer);
+    }
+    for (uint32_t binding : {4u, 5u}) {
+        ShaderResource image{};
+        image.cls = ResourceClass::StorageImage;
+        image.img_dim = 2;
+        image.binding = binding;
+        image.sgpr_base = binding == 4 ? 0 : 8;
+        image.format = DataFormat::Float16;
+        image.num_components = 4;
+        image.width = kW;
+        image.height = kH;
+        image.depth = kD;
+        image.tile_mode = kMode;
+        image.gpu_addr = reinterpret_cast<uint64_t>(binding == 4 ? from.data() : to.data());
+        image.size = static_cast<uint32_t>(from.size());
+        table.resources.push_back(image);
+    }
+    static const uint32_t code[] = {
+        0x7E080300u,   // v_mov_b32 v4, v0
+        0x7E0A0280u, 0x7E0C0280u,   // v5 = v6 = 0
+        0xF0000F10u, 0x00000004u, 0xBF8C3F70u,   // image_load v[0:3], v[4:6], s[0:7]
+        0xF0200F10u, 0x00020004u, 0xBF810000u};   // image_store v[0:3], v[4:6], s[8:15]
+    ComputeShaderConfig config;
+    config.user_sgprs.resize(16);
+    config.local_x = 64;
+    config.local_y = config.local_z = 1;
+    config.native_storage_format_support =
+        native_storage_3d_format_support_bit(DataFormat::Float16, 4);
+    ComputeItem item;
+    item.resources = std::make_shared<ShaderResourceTable>(table);
+    item.spirv = recompile_compute(code, std::size(code), item.resources.get(), config);
+    item.user_sgprs = config.user_sgprs;
+    item.launch.threads_x = item.launch.local_x = 64;
+    item.launch.local_y = item.launch.local_z = 1;
+    item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+    item.code_addr = 0x4652000000ull;
+    return item;
+}
+
 struct HookReset {
     ~HookReset() {
         set_unpublished_volume_query({});
         set_renderer_volume_publisher({});
+        set_live_target_query({});
+        set_live_target_image_importer({}, {});
     }
 };
 
@@ -294,6 +358,40 @@ void watch_fault(int signal, siginfo_t* info, void* context) {
     _exit(86);
 }
 }   // namespace
+
+// Kena clears a volume in compute and draws into it next. The clear's result stays with the GPU; the
+// publication replaces all of it, so copying it to guest memory first would be wasted work, and the
+// old bytes must not come back afterwards.
+TEST(RendererVolumePublication, PublicationForgetsAnOlderKeptResult) {
+    using namespace prosper::host;
+    prosper::test::DeferredResultMapping memory((tiled_bytes() + 0xffffu) & ~uint64_t{0xffff});
+    ASSERT_TRUE(memory.ok());
+    if (!deferred_guest_results_enabled()) GTEST_SKIP() << "results are written back at once here";
+    const uint64_t address = reinterpret_cast<uint64_t>(memory.view(0));
+    const auto old = std::make_shared<std::vector<uint8_t>>(tiled_bytes(), uint8_t{0x5a});
+    ASSERT_NE(defer_guest_result({address, old->size(), old->data(), old, old->size()}), 0u);
+    const auto rendered = pattern(linear_bytes(), 313u, 7u);
+    VolumePublicationSource source;
+    source.base = address;
+    source.claimed_bytes = tiled_bytes();
+    source.footprint_proven = source.renderer_image_valid = source.exact_representation = true;
+    source.image_width = kW;
+    source.image_height = kH;
+    source.image_depth = kD;
+    source.layout = {kW, kH, kD, kMode, kBpe};
+    const auto read_volume = [&](std::vector<uint8_t>& linear) {
+        linear = rendered;
+        return true;
+    };
+    ASSERT_EQ(publish_volume_to_guest(source, read_volume, memory.view(0)),
+              VolumePublication::Published);
+    const DeferredGuestResultStats stats = deferred_guest_result_stats();
+    for (uint64_t copied : stats.home_bytes) EXPECT_EQ(copied, 0u);
+    std::vector<uint8_t> expected(tiled_bytes());
+    ASSERT_TRUE(
+        tile_volume(expected.data(), expected.size(), rendered.data(), kW, kH, kD, kMode, kBpe));
+    EXPECT_EQ(std::memcmp(memory.view(1), expected.data(), expected.size()), 0);
+}
 
 // A publication is a host store into guest memory: it must open write-watched pages before it
 // writes (no page fault per page), and the watch must still read Dirty afterwards.
@@ -583,4 +681,83 @@ TEST(RendererVolumePublication, AFullOverwriteOfAnUnpublishableVolumeRuns) {
         detile_volume(result.data(), volume.data(), volume.size(), kW, kH, kD, kMode, kBpe));
     EXPECT_EQ(result, std::vector<uint8_t>(linear_bytes(), 0));
     EXPECT_EQ(announced, volume.size()) << "the write that ends the renderer's claim";
+}
+
+// #4652: the dispatch writes one row of a volume that only the renderer holds, so every other texel
+// has to come from the renderer's image. The backend copies that image on the GPU. Nothing is read
+// back, tiled into guest memory or uploaded, and the dispatch's own writeback covers the footprint.
+TEST(RendererVolumePublication, WriterOfAClaimedVolumeStartsFromTheRenderersImage) {
+    prosper::register_builtin_hle();
+    HookReset reset;
+    const auto rendered = half_pattern(3);
+    const auto source_texels = half_pattern(5);
+    const prosper::test::FilledVolumeImage image(VK_FORMAT_R16G16B16A16_SFLOAT, kW, kH, kD,
+                                                 rendered);
+    if (!image.ok()) GTEST_SKIP() << "no shared render device";
+    const std::vector<uint8_t> stale(tiled_bytes(), 0x11);
+    std::vector<uint8_t> src(tiled_bytes()), volume = stale;
+    ASSERT_TRUE(tile_volume(src.data(), src.size(), source_texels.data(), kW, kH, kD, kMode, kBpe));
+    const uint64_t base = reinterpret_cast<uint64_t>(volume.data());
+    const ComputeItem item = copy_first_row(src, volume);
+    ASSERT_FALSE(item.spirv.empty());
+
+    bool claimed_now = true, same_device = true;
+    int imports = 0, releases = 0, publications = 0;
+    set_live_target_query([&](uint64_t addr) { return claimed_now && addr == base; });
+    set_unpublished_volume_query([&](uint64_t addr, uint64_t bytes) {
+        return claimed_now && addr < base + volume.size() && base < addr + bytes;
+    });
+    set_renderer_volume_publisher([&](uint64_t, uint64_t) {
+        ++publications;
+        claimed_now = false;
+        EXPECT_TRUE(
+            tile_volume(volume.data(), volume.size(), rendered.data(), kW, kH, kD, kMode, kBpe));
+        notify_guest_gpu_write(base, volume.size());
+        return VolumePublication::Published;
+    });
+    set_live_target_image_importer(
+        [&](uint64_t addr, const LiveTargetImageRequest& request, LiveTargetImageImport& out) {
+            if (addr != base || request.volume_depth != kD || request.volume_tile_mode != kMode ||
+                request.volume_texel_bytes != kBpe || request.volume_guest_bytes != volume.size())
+                return false;
+            ++imports;
+            out.width = kW;
+            out.height = kH;
+            out.format = LiveTargetPixelFormat::Rgba16Float;
+            out.native_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+            out.image = image.image();
+            out.device = same_device ? static_cast<void*>(image.device()) : &releases;
+            out.layout = VK_IMAGE_LAYOUT_GENERAL;
+            out.transfer_src = true;
+            return true;
+        },
+        [&](uint64_t addr) { releases += addr == base; });
+    auto expected = rendered;
+    std::copy_n(source_texels.begin(), size_t{kW} * kBpe, expected.begin());
+    const auto written = [&] {
+        std::vector<uint8_t> linear(linear_bytes());
+        EXPECT_TRUE(
+            detile_volume(linear.data(), volume.data(), volume.size(), kW, kH, kD, kMode, kBpe));
+        return linear;
+    };
+
+    // The renderer draws the volume again before each dispatch, so its guest bytes are stale again.
+    for (int round = 0; round < 2; ++round) {
+        volume = stale;
+        ASSERT_EQ(reinterpret_cast<uint64_t>(volume.data()), base);
+        if (!prosper::frontend::execute_live_compute_items({item}))
+            GTEST_SKIP() << "no live compute device";
+        EXPECT_EQ(written(), expected) << "texels outside the row must be the renderer's";
+        EXPECT_EQ(publications, 0) << "no CPU round trip";
+        EXPECT_EQ(imports, round + 1);
+        EXPECT_EQ(releases, imports) << "the renderer's image must not stay pinned";
+    }
+
+    // An image on another device cannot be copied: the publication stays the way in.
+    same_device = false;
+    volume = stale;
+    ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+    EXPECT_EQ(publications, 1);
+    EXPECT_EQ(releases, imports);
+    EXPECT_EQ(written(), expected);
 }

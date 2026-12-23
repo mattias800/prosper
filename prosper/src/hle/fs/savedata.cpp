@@ -3,6 +3,8 @@
 // output struct and report a sane "not signed in / no device" state and success, so the
 // game gets consistent values instead of uninitialized memory.
 // (Game-controller input — libScePad — moved to hle_pad.cpp with a real host backend.)
+#include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/kernel_guest_buffer.hpp"
 #include "hle/fs/save_capacity.hpp"   // GetMountInfo accounting (#3654)
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/service/hle_addcontent.hpp"
@@ -986,6 +988,7 @@ HLE(s_savedata_saveicon) {
     const std::filesystem::path temp_path = sys / "icon0.png.tmp";
     bool written = false;
     if (FILE* f = fopen(temp_path.string().c_str(), "wb")) {
+        const host::GuestBufferInKernel in_kernel(PW(buf), (size_t)data_size);
         written = fwrite(PW(buf), 1, (size_t)data_size, f) == (size_t)data_size;
         written = (fclose(f) == 0) && written;
     }
@@ -1035,7 +1038,10 @@ HLE(s_savedata_loadicon) {
     const size_t n = (size_t)(file_size < buf_size ? file_size : buf_size);
     bool ok = false;
     if (FILE* f = fopen(icon_path.string().c_str(), "rb")) {
-        ok = n == 0 || fread(PW(buf), 1, n, f) == n;
+        {
+            const host::KernelWritesGuestBuffer in_kernel(PW(buf), n);
+            ok = n == 0 || fread(PW(buf), 1, n, f) == n;
+        }
         ok = (fclose(f) == 0) && ok;
     }
     if (!ok) {

@@ -52,7 +52,10 @@
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"     // recompile_compute
 #include "gpu/capture/writer_provenance.hpp"
+#include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/gpu_result_read_census.hpp"
 #include "host/memory/guest_memory_map.hpp"
+#include "host/memory/guest_page_probe.hpp"
 #include "hle/memory/guest_memory_topology.hpp"
 #include "host/memory/guest_memory_query.hpp"
 #include "host/memory/guest_write_watch.hpp"
@@ -2469,57 +2472,23 @@ struct GuestReadableSubmitScope {
     ~GuestReadableSubmitScope() {
         g_guest_readable_cache.active = false;
     }
+    const host::GpuResultReaderScope result_reader{host::GpuResultReader::Submit};
 };
 
 } // namespace
 
-// Readability probe (guest memory is 1:1-mapped, but a mis-decoded address could be unmapped),
-// so guarded derefs on the render/submit thread don't risk a SIGSEGV. NOTE: /dev/null does NOT
-// work for this — the kernel's null_write returns count without ever touching the source buffer,
-// so the old probe reported EVERY address >= 0x1000 "readable" and all guards built on it were
-// no-ops (verified empirically on this project's WSL kernel). A pipe write actually imports the
-// user pages and returns EFAULT for unmapped memory. Readability is page-granular: probe one byte
-// in each page the range touches, draining after every write so the pipe can never fill. Windows
-// uses VirtualQuery for the same guard. Dynamic fetch resolution now runs in the native
-// live renderer too, so an always-true probe turns a guest null descriptor-table pointer into a
-// host access violation (#688).
+// Guarded derefs on the render/submit thread must not risk a SIGSEGV on a mis-decoded address (#688).
+// Page by page: host/memory/guest_page_probe.hpp; Windows asks VirtualQuery for the same.
 #ifndef _WIN32
-static int g_probe_pipe[2] = {-1, -1};
-// One-time pipe creation via a C++11 magic static (thread-safe). guest_readable is shared with
-// the multi-threaded HLE pointer probes: an unguarded `if (fd < 0) pipe2(...)` lazy init let two
-// first-callers each pipe2 into the array — a torn pair (write-end of pipe B, read-end of pipe A)
-// never drains, fills, and EAGAINs: VALID memory reported unreadable, silently. (PR #61 review.)
-static bool make_probe_pipe() {
-#ifdef __linux__
-    return pipe2(g_probe_pipe, O_CLOEXEC | O_NONBLOCK) == 0;
-#else   // Darwin/BSD: no pipe2 — pipe + fcntl (still inside the once-only magic static, so no race)
-    if (pipe(g_probe_pipe) != 0) return false;
-    for (int fd : g_probe_pipe) {
-        if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) return false;
-        if (fcntl(fd, F_SETFL, O_NONBLOCK) != 0) return false;
-    }
-    return true;
-#endif
-}
-static bool probe_pipe_ok() {
-    static const bool ok = make_probe_pipe();
-    return ok;
-}
-static bool probe_byte(uint64_t a) {
-    ssize_t w = write(g_probe_pipe[1], (const void*)(uintptr_t)a, 1);
-    if (w == 1) { char c; (void)!read(g_probe_pipe[0], &c, 1); return true; }
-    return false;   // EFAULT: unmapped (EAGAIN can't happen — we drain after every byte)
-}
 bool guest_readable(uint64_t a, uint32_t n) {
     if (a < 0x1000 || n == 0) return false;
     if (a + n < a) return false;   // wrap
     const uint64_t end = a + n;
     if (guest_range_cache_hit(a, end)) return true;
-    if (!probe_pipe_ok()) return false;
     uint64_t last_page = (a + n - 1) & ~0xfffull;
     for (uint64_t p = a & ~0xfffull; p <= last_page; p += 0x1000) {
         if (g_guest_readable_cache.active) ++g_guest_readable_cache.os_probes;
-        if (!probe_byte(p < a ? a : p)) return false;
+        if (!host::guest_page_readable(p < a ? a : p)) return false;
     }
     cache_guest_readable_range(a & ~0xfffull, last_page + 0x1000, a, end);
     return true;
@@ -2557,10 +2526,8 @@ bool guest_readable(uint64_t a, uint32_t n) {
 }
 #endif
 
-bool guest_writable(uint64_t a, uint32_t n) {
-    if (a < 0x1000 || n == 0 || a + n < a) return false;
-    const uint64_t end = a + n;
-    if (guest_writable_cache_hit(a, end)) return true;   // #2387
+// What the operating system says of [a, end).
+static bool host_writable(uint64_t a, uint64_t end) {
     // Widest span this call proves writable, so a later query anywhere inside the same
     // contiguous run of writable regions hits. Each arm below walks contiguous regions and
     // fails the moment one is missing or non-writable, so [span_lo, span_hi) is writable
@@ -2726,6 +2693,15 @@ bool guest_writable(uint64_t a, uint32_t n) {
     }
     return found;
 #endif
+}
+
+bool guest_writable(uint64_t a, uint32_t n) {
+    if (a < 0x1000 || n == 0 || a + n < a) return false;
+    const uint64_t end = a + n;
+    if (guest_writable_cache_hit(a, end)) return true;   // #2387
+    return host::settled_permission([&] {
+        return host::hidden_guest_range_allows(a, n, /*write=*/true) || host_writable(a, end);
+    });
 }
 
 // A null BVH marker is only safe when the static ray instruction is inside a real EXEC region. Prove
@@ -8411,6 +8387,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                            const GraphicsRawSnapshotContext* raw_context) {
     if (failures) failures->clear();
     if (st.dispatches.empty()) return {};
+    const host::GpuResultReaderScope result_reader(host::GpuResultReader::Compute);
     namespace P = prosper::agc::Pm4;
     auto rd = [](const RegisterFile& regs, uint32_t off) {
         auto it = regs.find(off);
@@ -10238,6 +10215,7 @@ void parallel_draw_worker_execute(void* opaque, size_t draw_index, size_t) {
     const GpuState& state = *context.state;
     const GpuState::Draw& draw = state.draws[draw_index];
     ParallelDrawSlot& slot = context.slots[draw_index];
+    const host::GpuResultReaderScope result_reader(host::GpuResultReader::Graphics);
     slot.realized = realize_draw_item(
         state.state_at_draw(draw_index), &draw, draw.index_count,
         context.max_shader_dwords, false, slot.item, nullptr,
@@ -10680,6 +10658,7 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
     if (!resolve_indirect_draw_arguments(st, st.draws[index], draw))
         return note(RealizationFailureReason::IndirectArguments);
     const bool log = getenv("PROSPER_GFXLOG") != nullptr || PROSPER_ENV_ON("PROSPER_EXECLOG");
+    const host::GpuResultReaderScope result_reader(host::GpuResultReader::Graphics);
     if (!realize_draw_item(draw_state, &draw, draw.index_count, 0x10000, log, item, failure, true,
                            nullptr, raw_context, std::move(scalar.point), std::move(scalar.bank))) {
         // realize_draw_item resets and fills the record, including pipeline/targets/extent, but has

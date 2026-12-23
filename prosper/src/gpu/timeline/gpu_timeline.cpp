@@ -1,3 +1,4 @@
+#include "host/memory/deferred_guest_result.hpp"
 #include "gpu/timeline/gpu_timeline.hpp"
 #include "gpu/timeline/menu_capture_runtime.hpp"
 
@@ -944,6 +945,8 @@ bool hash_guest_backing(uint64_t addr, uint64_t size, uint64_t& hash) {
     if (!addr || !size || size > kMaxHashBytes || size > UINT32_MAX) return false;
     std::vector<uint8_t> bytes(static_cast<size_t>(size));
 #ifdef __linux__
+    const host::GuestBufferInKernel in_kernel(
+        reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), size);
     size_t done = 0;
     while (done < bytes.size()) {
         iovec local{bytes.data() + done, bytes.size() - done};

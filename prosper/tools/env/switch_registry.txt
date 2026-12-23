@@ -381,6 +381,7 @@ PROSPER_GPU_REPLAY_LIVE_TARGETS  unclassified
 PROSPER_GPU_REPLAY_NO_SCANOUT_DRAW  unclassified
 PROSPER_GPU_REPLAY_RTT_SEEDS  unclassified
 PROSPER_GPU_REPLAY_SCANOUT_ADDR  unclassified
+PROSPER_GPU_RESULT_READ_CENSUS  diagnostic
 PROSPER_GPU_RETILE_CENSUS  unclassified
 PROSPER_GPU_TIMELINE  unclassified
 PROSPER_GPU_TIMELINE_CAPTURE  unclassified
@@ -576,9 +577,9 @@ PROSPER_NO_COMPACT_DEPTH_ARRAY_SNAPSHOT  unclassified
 PROSPER_NO_COMPARE_POOL_REUSE  unclassified
 PROSPER_NO_COMPUTE  unclassified
 PROSPER_NO_COMPUTE_ALIAS_WRITEBACK  unclassified
+PROSPER_NO_COMPUTE_BLOCK_SYNC  diagnostic  # A/B control: separate compare and full copy of a cached compute buffer; guest-visible result identical
 PROSPER_NO_COMPUTE_BUFFER_ARENA  diagnostic  # A/B control for ADR 0010: off = one private resident copy per window; guest-visible result identical
 PROSPER_NO_COMPUTE_DCC_FAST_CLEAR  unclassified
-PROSPER_NO_COMPUTE_BLOCK_SYNC  diagnostic  # A/B control: separate compare and full copy of a cached compute buffer; guest-visible result identical
 PROSPER_NO_COMPUTE_ITEMS_CENSUS  unclassified
 PROSPER_NO_COMPUTE_PROGRAM_FACTS_CACHE  unclassified
 PROSPER_NO_COMPUTE_RTT_DEST_CREATE  unclassified
@@ -600,6 +601,7 @@ PROSPER_NO_DCC_IMAGE_CACHE  unclassified
 PROSPER_NO_DCC_WATCH_BACKED_SNAPSHOT_SKIP  unclassified
 PROSPER_NO_DEAD_VARYING_ELIM  unclassified
 PROSPER_NO_DECODE_SOURCE_SNAPSHOT_REUSE  unclassified
+PROSPER_NO_DEFERRED_GUEST_RESULTS  diagnostic  # control arm: compute results are copied home at once; #5651 removes it
 PROSPER_NO_DEFERRED_TEXTURE_EVICTION  unclassified
 PROSPER_NO_DEPTH  unclassified
 PROSPER_NO_DEPTH_BIAS  unclassified
@@ -642,6 +644,7 @@ PROSPER_NO_GPU_TIME_COMPENSATION  unclassified
 PROSPER_NO_GUEST_DEPTH_LAYERS  unclassified
 PROSPER_NO_GUEST_FS  unclassified
 PROSPER_NO_GUEST_READ_CACHE  unclassified
+PROSPER_NO_GUEST_RESULT_CENSUS  diagnostic
 PROSPER_NO_GUEST_WRITABLE_QUERY  unclassified
 PROSPER_NO_GUEST_WRITE_CACHE  unclassified
 PROSPER_NO_HALF_QUANTIZATION  unclassified
@@ -731,6 +734,7 @@ PROSPER_NO_TRANSFER_PRESSURE  unclassified
 PROSPER_NO_UNNORMALIZED_COORD_NORMALIZE  unclassified
 PROSPER_NO_UNORM_RTT_VALUE_REUSE  unclassified
 PROSPER_NO_VOLUME_RTT_INDEX  unclassified
+PROSPER_NO_VOLUME_SEED  diagnostic  # control arm: a renderer-drawn volume goes through guest memory to compute; #5651 removes it
 PROSPER_NO_VRAM_BUDGET  unclassified
 PROSPER_NO_WAIT_TIMEOUT  unclassified
 PROSPER_NO_WORKER_SPAWN_CENSUS  unclassified
@@ -770,8 +774,8 @@ PROSPER_PERF_CAPTURE_AT_FRAME  unclassified
 PROSPER_PHYSLOG  unclassified
 PROSPER_PIPEKEY_LOG  unclassified
 PROSPER_PIPELINE_CACHE_ENTRIES  unclassified
-PROSPER_PIPELINE_OBSERVE  diagnostic  # ADR 0009 step 2: report what pipelining would allow; observes only, changes nothing
 PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES  unclassified
+PROSPER_PIPELINE_OBSERVE  diagnostic  # ADR 0009 step 2: report what pipelining would allow; observes only, changes nothing
 PROSPER_PIPELOG  unclassified
 PROSPER_PIPETRACE  unclassified
 PROSPER_PITCH  unclassified

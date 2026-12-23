@@ -12,6 +12,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include "host/memory/deferred_guest_result.hpp"
 #include "shared/live/compute_buffer_cache_key.hpp"
 #include "shared/compute/compute_buffer_timing.hpp"
 #include "shared/compute/compute_image_cache_key.hpp"
@@ -63,6 +64,10 @@ struct BoundImage {
     VkBuffer retile_output() const {
         return retile_device_output.buffer ? retile_device_output.buffer : retile_buffer;
     }
+    // Set when the guest result stayed in retile_buffer: this owns the buffer and its memory now.
+    std::shared_ptr<void> deferred_result;
+    uint64_t deferred_version = 0;   // its name, 0 when the result was written back at once
+    prosper::host::GuestResultView input;   // the kept result this image is filled from, if any
     VkDescriptorPool retile_pool = VK_NULL_HANDLE;
     VkDescriptorSet retile_set = VK_NULL_HANDLE;
     bool retile_binding_pending = false;
@@ -98,6 +103,9 @@ struct BoundImage {
     bool query_only_shape = false;
     // The guest image is one cleared value: recorded as a GPU clear, with no texel upload.
     std::optional<VkClearColorValue> uniform_clear;
+    const VkClearColorValue* cleared_value() const {
+        return uniform_clear ? &*uniform_clear : nullptr;
+    }
     bool stacked_cube = false;          // cube lowering addresses six faces as one w x 6h 2D image
     bool depth_view = false;             // reflected SPIR-V uses a true depth image/sampler contract
     VkImage image = VK_NULL_HANDLE;
@@ -115,6 +123,7 @@ struct BoundImage {
     // from it (#4713). The result goes back in that format, not in the one the view suggests: the
     // next pass loads the target only if the format is still its own.
     std::optional<prosper::gpu::LiveTargetPixelFormat> held_integer_target;
+    bool holds_integer_target() const { return held_integer_target.has_value(); }
     // Borrowed renderer-owned image bound in place (#1095). `image` is then owned by the live
     // renderer: it must not be destroyed here, its layout must be restored, and the pin taken at
     // import time must be released.

@@ -26,6 +26,9 @@ happens without being tracked is a mapping the rest of prosper cannot see.
   feature-level guard before any system header.
 * `hle/kernel/` owns the event queues an APR completion is posted to.
 
+`direct_views.hpp` holds the views of direct memory that an unmap or a replacement is about to
+remove, so that they can be entered again when the host refuses.
+
 ## What a newcomer gets wrong here
 
 **`hle_kernel_mem.cpp` contains two complete implementations of almost everything** — a POSIX arm

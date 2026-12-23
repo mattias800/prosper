@@ -1465,6 +1465,13 @@ struct LiveTargetImageRequest {
     // True only when reflection proves this descriptor is read exclusively through normalized
     // sample/gather operations. Integer image fetch/read must retain the exact declared extent.
     bool normalized_sampling = false;
+    // Set for the whole of a volume the renderer drew and still claims (renderer_volume_publication.hpp)
+    // instead of a plane. Served only when the claimed guest footprint is exactly these bytes in this
+    // layout, so a consumer that rewrites them all leaves nothing of the claim behind.
+    uint32_t volume_depth = 0;
+    uint32_t volume_tile_mode = 0;
+    uint32_t volume_texel_bytes = 0;
+    uint64_t volume_guest_bytes = 0;
 };
 // A destination borrow never authorizes reading the old image. It may pin an invalid persistent
 // color allocation for a complete, byte-exact compute overwrite, provided the actual image's

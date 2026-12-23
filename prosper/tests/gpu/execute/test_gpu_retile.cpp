@@ -48,21 +48,27 @@ static bool equation_covers_block(uint32_t mode, uint32_t bpe, uint32_t bx,
 static bool volume_equation_covers_block(uint32_t mode, uint32_t bpe, bool collapse = false) {
     std::array<uint32_t, 16> equation{};
     uint32_t bw = 0, bh = 0, bd = 0, bits = 0;
-    if (!tile_volume_word_equation(mode, bpe, equation, bw, bh, bd, bits)) return false;
+    if (!(bpe < 4 ? tile_volume_packed_equation(mode, bpe, equation, bw, bh, bd, bits)
+                  : tile_volume_word_equation(mode, bpe, equation, bw, bh, bd, bits)))
+        return false;
     if (collapse) equation[bits - 1] = 0;
     std::vector<bool> seen(size_t{1} << (bits - 2));
     size_t written = 0;
     for (uint32_t z = 0; z < bd; ++z) for (uint32_t y = 0; y < bh; ++y)
-    for (uint32_t x = 0; x < bw; ++x) for (uint32_t component = 0; component < bpe / 4; ++component) {
-        uint32_t offset = component * 4;
-        for (uint32_t bit = 2; bit < bits; ++bit) {
-            const auto e = equation[bit];
-            offset |= uint32_t(std::popcount((x & (e & 255)) ^
-                (y & ((e >> 8) & 255)) ^ (z & (e >> 16))) & 1) << bit;
-        }
-        if ((offset & 3) || offset / 4 >= seen.size() || seen[offset / 4]) return false;
-        seen[offset / 4] = true; ++written;
-    }
+            for (uint32_t x = 0; x < bw; x += bpe < 4 ? 4 / bpe : 1)
+                for (uint32_t component = 0; component < std::max(1u, bpe / 4); ++component) {
+                    uint32_t offset = component * 4;
+                    for (uint32_t bit = 2; bit < bits; ++bit) {
+                        const auto e = equation[bit];
+                        offset |= uint32_t(std::popcount((x & (e & 255)) ^ (y & ((e >> 8) & 255)) ^
+                                                         (z & (e >> 16))) &
+                                           1)
+                                  << bit;
+                    }
+                    if ((offset & 3) || offset / 4 >= seen.size() || seen[offset / 4]) return false;
+                    seen[offset / 4] = true;
+                    ++written;
+                }
     return written == seen.size();
 }
 
@@ -167,9 +173,11 @@ int run_case(int argc, char** argv) {
     // The CPU layout supports SW_64KB_R_X volumes only for the 16-pipe pattern
     // (PROSPER_RX_PIPES varies it below); the GPU equation must follow exactly that support.
     const bool rx_volume = tile_mode_supports_volume(27);
-    for (uint32_t mode : {5u, 9u, 27u}) for (uint32_t bpe : {4u, 8u, 16u})
-        check(volume_equation_covers_block(mode, bpe) == (mode != 27 || rx_volume),
-              "3D equation writes every physical word exactly once wherever the CPU layout exists");
+    for (uint32_t mode : {5u, 9u, 27u})
+        for (uint32_t bpe : {1u, 2u, 4u, 8u, 16u})
+            check(volume_equation_covers_block(mode, bpe) == (mode != 27 || rx_volume),
+                  "3D equation writes every physical word exactly once wherever the CPU layout "
+                  "exists");
     check(!volume_equation_covers_block(9, 8, true),
           "3D coverage guard rejects a collapsed coordinate bit");
     // Metadata-only predicate checks, not execution of a multi-mip/MSAA image.
@@ -270,10 +278,15 @@ int run_case(int argc, char** argv) {
               params.linear_bytes == 4194304 && params.tiled_bytes == 4194304 &&
               params.groups_z == 128, "representative 4 MiB standard 3D RGBA16F volume is admitted");
     check(!params.initialize_volume(UINT32_MAX, UINT32_MAX, UINT32_MAX, 16, 9, limits) &&
-          !params.initialize_volume(64, 64, 128, 2, 9, limits) &&
-          !params.initialize_volume(64, 64, 128, 2, 27, limits) &&
-          !params.initialize_volume(64, 64, 128, 8, 24, limits),
-          "overflow, sub-word texels and unsupported 3D layouts decline");
+              !params.initialize_volume(65, 64, 128, 2, 9, limits) &&
+              !params.initialize_volume(66, 64, 128, 1, 9, limits) &&
+              !params.initialize_volume(64, 64, 128, 3, 9, limits) &&
+              !params.initialize_volume(64, 64, 128, 8, 24, limits),
+          "overflow, rows that end inside a word and unsupported 3D layouts decline");
+    check(params.initialize_volume(128, 128, 128, 2, 9, limits) && params.linear_bytes == 4194304 &&
+              params.tiled_bytes == tiled_volume_bytes(128, 128, 128, 9, 2) &&
+              params.kind == RetileShaderKind::PackedVolume3D,
+          "a volume of two-byte texels is admitted at its exact tiled size");
     // SW_64KB_R_X volumes (UE's compute-written RGBA32F/RGBA16F volumes) are one 64 KiB block
     // row per slice: a 64x64x64 RGBA32F volume is 64 slices of one block, exactly
     // tiled_volume_bytes, so the guest-size equality in the live admission holds.
@@ -288,10 +301,14 @@ int run_case(int argc, char** argv) {
     auto depth_limits = limits; depth_limits.maxComputeWorkGroupCount[2] = 21;
     check(!params.initialize_volume(67, 19, 21, 8, 9, depth_limits),
           "3D workgroup limit applies to padded depth");
-    const std::vector<uint32_t> modes = (subword || array16) ? std::vector<uint32_t>{24, 27} : mixed ? std::vector<uint32_t>{9} : volume ? std::vector<uint32_t>{5, 9, 27}
-                                              : std::vector<uint32_t>{9, 24, 27};
+    const std::vector<uint32_t> modes = ((subword && !volume) || array16)
+                                            ? std::vector<uint32_t>{24, 27}
+                                        : mixed  ? std::vector<uint32_t>{9}
+                                        : volume ? std::vector<uint32_t>{5, 9, 27}
+                                                 : std::vector<uint32_t>{9, 24, 27};
     const std::vector<std::pair<uint32_t, uint32_t>> extents =
-        subword ? std::vector<std::pair<uint32_t, uint32_t>>{{260, 131}, {512, 512}, {259, 131}}
+        subword && !volume
+            ? std::vector<std::pair<uint32_t, uint32_t>>{{260, 131}, {512, 512}, {259, 131}}
         : array16
             ? (shape_refusal ? std::vector<std::pair<uint32_t, uint32_t>>{{257, 131}, {258, 131}}
                              : std::vector<std::pair<uint32_t, uint32_t>>{{258, 131}, {512, 512}})
@@ -310,8 +327,8 @@ int run_case(int argc, char** argv) {
         if (view == 3 && format.format != DataFormat::Float16 &&
             format.format != DataFormat::Uint32) continue;
         if (mixed && !array16 && format.format != DataFormat::Float16) continue;
-        // Word-width unsigned volumes now use device-gated typed storage; the sub-word volume
-        // layouts remain CPU conversion. This fixture's volume formats all have whole-word texels.
+        // Word-width unsigned volumes use device-gated typed storage. Volumes with one- and
+        // two-byte texels are packed on the GPU as well (--volume-subword).
         const bool native_volume = native_storage_3d_format_support_bit(
             format.format, format.components) != 0;
         // Multi-layer native float storage is not admitted by the existing recompiler.

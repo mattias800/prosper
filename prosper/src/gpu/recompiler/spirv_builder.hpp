@@ -75,7 +75,8 @@ std::vector<uint32_t> build_compute_indirect_dispatch_validate();
 // PackedSubwordArray uses word 2 as log2(texels/word), grouping four bytes or two
 // halfwords per horizontal word. Words 22..24 are layer count,
 // linear words/layer and tiled words/layer. Each layer is an ordinary 2D tile plane.
-enum class RetileShaderKind { Words2D, Volume3D, PackedSubwordArray };
+enum class RetileShaderKind { Words2D, Volume3D, PackedSubwordArray, PackedVolume3D };
+inline constexpr size_t kRetileShaderKinds = 4;
 enum class RetileImageSource { LinearBuffer, R32Uint, Rgba8Uint };
 // Image variants also publish exact row-major words for existing result baselines.
 // compare_result compares/adopts exact linear words at binding 3 and atomically sets
