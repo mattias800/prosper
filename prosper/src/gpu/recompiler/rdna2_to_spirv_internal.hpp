@@ -970,6 +970,13 @@ void for_each_scalar_write(const Rdna2Inst& in, Visitor&& visit,
                               vop3b_fresh_carry_output(in)) ? 1u : 2u);
 }
 
+// The VCC that for_each_scalar_write leaves out: these write it without naming it as an SGPR.
+inline bool writes_vcc_as_mask(const Rdna2Inst& in) {
+    const bool compare =
+        in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode) && in.dst.value == 106;
+    return compare || legacy_valu_writes_vcc(in);
+}
+
 // snapshot_saved_b64_masks() lives in rdna2_cfg_support.hpp (it reads scalar_source_marks()).
 
 inline bool wqm_has_numeric_destination(const Rdna2Inst& in) {
@@ -1400,10 +1407,7 @@ inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
             rs.sreg_ud_alias.erase(reg);
         }
     }, vopc_b32_write || vop3_b32_mask);
-    // for_each_scalar_write leaves out the VCC that these write without naming it as an SGPR.
-    const bool compares_into_vcc =
-        in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode) && in.dst.value == 106;
-    if (compares_into_vcc || legacy_valu_writes_vcc(in))
+    if (writes_vcc_as_mask(in))
         for (int word = 106; word <= (rs.sreg_bool_b32.contains(106) ? 106 : 107); ++word) {
             rs.sreg_written.insert(word);
             rs.sreg_input.erase(word);

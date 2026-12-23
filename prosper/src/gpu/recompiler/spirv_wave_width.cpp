@@ -237,12 +237,16 @@ bool spirv_op_is_constant(uint32_t op) {
 // Atomics, named rather than taken as the numeric window `227..242`: the float and flag forms sit
 // outside it. ONE predicate, because the observable check and the leaving-scan were two spellings of
 // this set and had already drifted apart once.
+}   // namespace
+
 bool spirv_op_is_atomic(uint32_t op) {
     return (op >= Op_AtomicLoad && op <= Op_AtomicXor) ||
            op == 318 /*OpAtomicFlagTestAndSet*/ || op == 319 /*OpAtomicFlagClear*/ ||
            op == 5614 /*OpAtomicFMinEXT*/ || op == 5615 /*OpAtomicFMaxEXT*/ ||
            op == 6035 /*OpAtomicFAddEXT*/;
 }
+
+namespace {
 
 // Every way one pointer is derived from another. Missing one splits a single slot into two, which
 // loses the dependence between a store through one id and a load through another.

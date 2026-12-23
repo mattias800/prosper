@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
 #include "gpu/recompiler/structured/loop_phis.hpp"
+#include "gpu/recompiler/structured/overwritten_numbers.hpp"
 #include "gpu/recompiler/structured/routes.hpp"
 
 #include <algorithm>
@@ -120,6 +121,9 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
     const uint32_t then_end = F.has_else ? F.sb_pc : F.target_pc;
     const uint32_t merge_pc = F.has_else ? F.merge_pc : F.target_pc;
     if_join_regs(ins, F, merge_pc, placement, written_v, written_s);
+    OverwrittenNumbers numbers(walk);
+    numbers.add_range(F.branch_pc + 1, then_end, written_s);
+    if (F.has_else) numbers.add_range(F.target_pc, merge_pc, written_s);
     const uint32_t then_label = b.id(), else_label = b.id(), merge_label = b.id();
     b.emit_selmerge(merge_label);
     b.emit_condbranch(condition, then_label, else_label);
@@ -142,6 +146,7 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
     for (int reg : written_s)
         if (entry_m0_live(rs, reg)) then_entry_m0.insert(reg);
     const MergeEdgeMarks then_marks = merge_edge_marks(rs, written_s);   // #4706
+    numbers.note_edge(rs, written_s);
     const uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
     const bool then_narrowed = rs.exec_narrowed;
     const auto then_bool = rs.sreg_bool;
@@ -154,6 +159,7 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
     b.emit_label(else_label);
     if (F.has_else && !walk.emit(F.target_pc, merge_pc)) return false;
     const uint32_t else_block = b.cur_block;
+    numbers.note_edge(rs, written_s);
     std::unordered_map<int, uint32_t> else_s;
     for (int reg : written_s) else_s[reg] = walk.sget(reg);
     b.emit_branch(merge_label);
@@ -186,6 +192,7 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
                      : b.emit_phi_2way(b.t_bool, then_vcc, then_block, rs.vcc, else_block);
     if (then_exec != rs.exec)
         rs.exec = b.emit_phi_2way(b.t_bool, then_exec, then_block, rs.exec, else_block);
+    numbers.leave_if(rs);
     join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, else_block), F.branch_pc);
     rs.exec_narrowed = then_narrowed || rs.exec_narrowed;
     rs.sreg_written.insert(then_written.begin(), then_written.end());
@@ -330,8 +337,11 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     // value is the condition-block value (which dominates the merge), NOT the phi (defect A). SCC/VCC
     // always get a phi so any cross-iteration carry is valid SSA (defect C); they're recomputed each
     // iteration in practice, so the phi is usually dead — harmless.
-    const LoopWrites writes(ins, L, placement);
+    LoopWrites writes(ins, L, placement);
     if (refuse_b32_masks(walk, L, writes.scalar_may)) return false;
+    OverwrittenNumbers numbers(walk);
+    numbers.add_range(L.header_pc, L.backedge_pc, writes.sgprs);
+    numbers.add_condition(L.header_pc, L.exit_branch_pc, writes.condition_sgprs);
     const uint32_t preheader = b.cur_block;
     // Whether each VCC half holds tracked scalar data before the loop; the header phis below
     // replace the entries, so this is the last point the entry state is visible (#4680).
@@ -339,10 +349,11 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
     // Loop-carried PHIs likewise seed a missing preheader SGPR with zero.
     rs.scalar_presence_has_no_placeholders = false;
+    LoopPhis phis(walk, preheader);
+    phis.take_lost_words(writes.sgprs);
     b.emit_branch(hdr);
     b.emit_label(hdr);
     if (refuse_loop_entry_m0(walk, L.header_pc, L.backedge_pc, writes.sgprs)) return false;
-    LoopPhis phis(walk, preheader);
     phis.open_vgprs(writes.vgprs);
     LoopBlanketCheck blanket_check(rs, writes.sgprs, L.header_pc);
     phis.open_sgprs(writes.sgprs);
@@ -374,6 +385,7 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
         return false;   // condition region left SCC poisoned: the exit test is unknowable
     // What the merge takes from this block, its only predecessor (defect A above).
     LoopCheckValues check(walk, writes.condition_vgprs, writes.condition_sgprs);
+    numbers.note_check(rs);
     lane_slots.record_check(rs);
     const bool check_exec_narrowed = rs.exec_narrowed;
     // Which VCC halves the check block still tracks as scalar data. A mask write there erases
@@ -403,6 +415,7 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     b.emit_label(merge);
     merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
     if (!leave_loop(walk, phis, check, lane_slots, check_vcc_halves)) return false;
+    numbers.leave_loop(rs, true);
     if (carry_vertex_exec) rs.exec_narrowed = check_exec_narrowed;
     return true;
 }

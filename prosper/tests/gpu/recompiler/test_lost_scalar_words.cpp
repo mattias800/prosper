@@ -1,6 +1,7 @@
 // What settle_lost_scalar_words finds: a marker that only dead values take becomes zero, and one
 // that reaches an effect refuses the program, along the edges the guest has.
 #include "fixtures/arbitrary_placeholder.hpp"
+#include "gpu/recompiler/bpermute_spirv_oracle.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_lost_scalar_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -36,8 +37,8 @@ public:
             {0, kActive, 0, std::vector<LostScalarWords::Case>(cases)});
     }
     // One case: the variable is loaded as `loads` (0: not), then `stores` goes into it (0: nothing).
-    void one_case(uint32_t number, std::vector<uint32_t> successors, uint32_t loads, uint32_t stores,
-                  bool ends = false) {
+    void one_case(uint32_t number, std::vector<uint32_t> successors, uint32_t loads,
+                  uint32_t stores, bool ends = false) {
         auto& one = b.lost_scalars.dispatchers.back().cases[number];
         one.begin = b.code.size();
         op(248, {200 + number});
@@ -234,4 +235,89 @@ TEST(LostScalarWords, ALoopThatNeedsADroppedWordIsRefusedByName) {
                       std::string::npos)
                 << "wave " << wave << (code == loop ? "" : ", dispatcher") << ": " << reason;
         }
+}
+
+namespace {
+// Why the program is refused, or "" when it compiles.
+std::string refusal(const std::vector<uint32_t>& code, uint64_t address, uint32_t native = 64,
+                    uint32_t wave = 64) {
+    namespace fixture = prosper::test::arbitrary_placeholder;
+    const auto table = fixture::table();
+    auto config = fixture::config();
+    config.wave_size = wave;
+    config.native_subgroup_size = native;
+    const auto spirv = recompile_compute(code.data(), code.size(), &table, config,
+                                         {RecompileDiagnosticStage::Compute, address});
+    return spirv.empty() ? last_terminal_reject_reason(address) : "";
+}
+}   // namespace
+
+// Lanes leave this loop one by one (v_cmpx, s_cbranch_execnz), so a ballot in it would miss those
+// that have left. VCC = s[14:15], a compare's mask; one arm in the loop puts a number in vcc_lo.
+TEST(LostScalarWords, ALoopThatLanesLeaveOneByOneTakesNoBallot) {
+    const std::string why = refusal(
+        {0x7e060280u, 0x7e020281u, 0xbe98047eu, 0xd4c4000eu, 0x00020085u, 0xbe940380u, 0xbeea040eu,
+         0xbf069014u, 0xbf850001u, 0x876a8514u, 0x34060684u, 0x3a06066au, 0x81149014u, 0x7da20014u,
+         0xbf89fff7u, 0xbefe0418u, 0xe0702000u, 0x80020300u, 0xbf810000u},
+        0x5587000200ull);
+    EXPECT_NE(why.find("lost-scalar-word s106"), std::string::npos) << why;
+}
+
+// s14 = s15 = 9; loop { read one of them; write s[14:15] as a lane mask }: the second trip does not
+// read 9. (Exact native subgroups keep both words of the compare; there the program compiles.)
+TEST(LostScalarWords, ALoopThatWritesAMaskOverANumberDoesNotKeepTheNumber) {
+    const std::string compared = refusal(
+        {0x7e060280u, 0xbe940380u, 0xbe8e0389u, 0xbe8f0389u, 0x3a06060eu, 0xd4c1000eu, 0x000200a8u,
+         0x81148114u, 0xbf0a8314u, 0xbf85fffau, 0xe0702000u, 0x80020300u, 0xbf810000u},
+        0x5587000300ull, 0);
+    EXPECT_NE(compared.find("lost-scalar-word s14"), std::string::npos) << compared;
+    const std::string inverted =
+        refusal({0x7e060280u, 0xbe940380u, 0xbe8e0389u, 0xbe8f0389u, 0x3a06060fu, 0xbe8e087eu,
+                 0x81148114u, 0xbf0a8314u, 0xbf85fffbu, 0xe0702000u, 0x80020300u, 0xbf810000u},
+                0x5587000301ull, 0);
+    EXPECT_NE(inverted.find("lost-scalar-word s15"), std::string::npos) << inverted;
+}
+
+// s[26:27] is written in a loop's body only, by s_and_b64 of two numbers. The loop tests at its
+// start, so its exit does not have the number, and v3 ^= s27 after it is refused.
+TEST(LostScalarWords, ANumberMadeInALoopBodyDoesNotReachTheExitOfItsTest) {
+    const std::string why = refusal(
+        {0x7e060280u, 0xbe940380u, 0xbe8e0389u, 0xbe8f0380u, 0xbf0a8314u, 0xbf840003u, 0x879ac10eu,
+         0x81148114u, 0xbf82fffbu, 0x3a06061bu, 0xe0702000u, 0x80020300u, 0xbf810000u},
+        0x5587000400ull);
+    EXPECT_FALSE(why.empty()) << "the module reads a number of another path";
+}
+
+// Two Wave32 waves. s_and_saveexec_b32 s42 (lanes 0..24), s_cbranch_execz, and an arm that ANDs s42
+// with lanes 0..8. No edge has the dword of s42; both have its mask, so exec = s42 takes that one.
+// The second wave skips the arm and restores every lane.
+TEST(LostScalarWords, AMaskThatBothEdgesOfAnIfHoldIsReadAsAMask) {
+    namespace fixture = prosper::test::arbitrary_placeholder;
+    const std::vector<uint32_t> code = {0x7e060280u, 0x7d880099u, 0xbeaa3c6au, 0xbf880002u,
+                                        0x7d880089u, 0x872a2a6au, 0xbefe032au, 0x7e060281u,
+                                        0xbefe03c1u, 0xe0702000u, 0x80020300u, 0xbf810000u};
+    const auto table = fixture::table();
+    auto config = fixture::config();
+    config.wave_size = 32;
+    const auto spirv = recompile_compute(code.data(), code.size(), &table, config,
+                                         {RecompileDiagnosticStage::Compute, 0x5587000500ull});
+    ASSERT_FALSE(spirv.empty()) << last_terminal_reject_reason(0x5587000500ull);
+    bpermute_oracle::Interpreter machine(spirv);
+    machine.supplied_push_constants = config.user_sgprs;
+    const auto got = machine.run(64, std::vector<uint32_t>(64, 0xdeadbeefu));
+    ASSERT_TRUE(machine.error.empty()) << machine.error;
+    for (uint32_t lane = 0; lane < 64; ++lane)
+        EXPECT_EQ(got[lane], lane < 9 || lane >= 32 ? 1u : 0u) << "lane " << lane;
+}
+
+// The same kind of join in a loop that lanes leave one by one: s_and_saveexec_b32 s42, -1 in its body
+// and again in an arm, and v3 = v3 * 16 ^ s42 behind the arm. The ballot of the mask there would miss
+// the lanes that have left.
+TEST(LostScalarWords, AJoinInALoopThatLanesLeaveKeepsTheLostNumber) {
+    const std::string why =
+        refusal({0x7e060280u, 0xbe940380u, 0xbe98037eu, 0xbeaa3cc1u, 0xbf069014u, 0xbf850001u,
+                 0xbeaa3cc1u, 0x34060684u, 0x3a06062au, 0x81148114u, 0x7da20014u, 0xbf89fff7u,
+                 0xbefe0318u, 0xe0702000u, 0x80020300u, 0xbf810000u},
+                0x5587000600ull, 32, 32);
+    EXPECT_NE(why.find("lost-scalar-word s42"), std::string::npos) << why;
 }

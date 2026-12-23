@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 #include "gpu/recompiler/rdna2_structured_saved_masks.hpp"
 #include "gpu/recompiler/diagnostics_enabled.hpp"
+#include "gpu/recompiler/structured/overwritten_numbers.hpp"
 #include "gpu/recompiler/structured/regions.hpp"
 
 #include <algorithm>
@@ -103,6 +104,8 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     std::set<int> ifv, ifs;
     if_join_regs(ins, F, F.target_pc, placement, ifv, ifs);
     walk.omit_promoted_scalar_phis(ifs);
+    OverwrittenNumbers numbers(walk);
+    numbers.add_range(F.branch_pc + 1, F.target_pc, ifs);
     std::unordered_map<int, uint32_t> pre_v, pre_s;
     for (int r : ifv) pre_v[r] = walk.vget(r);
     for (int r : ifs) pre_s[r] = walk.sget(r);
@@ -112,6 +115,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     for (int r : ifs)
         if (entry_m0_live(rs, r)) pre_entry_m0.insert(r);
     const auto pre_marks = merge_edge_marks(rs, ifs, F.on_exec && F.on_scc0);
+    numbers.note_edge(rs, ifs);
     uint32_t pre_scc = rs.scc, pre_vcc = rs.vcc, pre_exec = rs.exec;
     const bool pre_narrowed = rs.exec_narrowed;
     // The SKIPPED edge keeps the pre-branch bits, so it keeps the pre-branch copy
@@ -123,6 +127,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     b.emit_label(thenL);
     if (!emit(F.branch_pc + 1, F.target_pc, F.target_pc)) return false;
     const uint32_t thenEnd = b.cur_block;   // last block of the then-body (nested ifs move it)
+    numbers.note_edge(rs, ifs);
     const auto then_masks = structured_saved_mask_edge(b, rs);
     std::unordered_map<int, uint32_t> then_v, then_s;
     for (int r : ifv) then_v[r] = walk.vget(r);
@@ -170,6 +175,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     if (!join_structured_saved_masks(b, rs, pre_masks, then_masks, preblock, thenEnd, ins,
                                      F.branch_pc, F.target_pc))
         return false;
+    numbers.leave_if(rs);
     join_lane_slots(b, rs, pre_slots, LaneSlotEdge::of(rs, thenEnd), F.branch_pc);
     // A differing physical-word domain needs no validity phi when that word is
     // provably overwritten before every post-merge read. Drop its stale typed view
@@ -209,6 +215,9 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     std::set<int> wv, ws;   // regs written in EITHER arm
     if_join_regs(ins, F, else_hi, placement, wv, ws);
     walk.omit_promoted_scalar_phis(ws);
+    OverwrittenNumbers numbers(walk);
+    numbers.add_range(F.branch_pc + 1, F.sb_pc, ws);
+    numbers.add_range(F.target_pc, else_hi, ws);
     uint32_t thenL = b.id(), elseL = b.id(), mergeL = b.id();
     b.emit_selmerge(mergeL);
     b.emit_condbranch(exec_cond, thenL, elseL);
@@ -224,6 +233,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     for (int r : ws)
         if (entry_m0_live(rs, r)) then_entry_m0.insert(r);
     const MergeEdgeMarks then_marks = merge_edge_marks(rs, ws);   // #4706
+    numbers.note_edge(rs, ws);
     uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
     const bool then_narrowed = rs.exec_narrowed;
     const auto then_written = rs.sreg_written;
@@ -234,6 +244,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     b.emit_label(elseL);
     if (!emit(F.target_pc, else_hi, F.merge_pc)) return false;
     const uint32_t elseEnd = b.cur_block;
+    numbers.note_edge(rs, ws);
     const auto else_masks = structured_saved_mask_edge(b, rs);
     std::unordered_map<int, uint32_t> else_s;
     for (int r : ws) else_s[r] = walk.sget(r);   // its edge is the else arm's last block
@@ -273,6 +284,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     if (!join_structured_saved_masks(b, rs, then_masks, else_masks, thenEnd, elseEnd, ins,
                                      F.branch_pc, F.merge_pc))
         return false;
+    numbers.leave_if(rs);
     join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, elseEnd), F.branch_pc);
     resume = else_hi;   // continue after the merge (== hi for the escaping-cascade shape)
     return true;

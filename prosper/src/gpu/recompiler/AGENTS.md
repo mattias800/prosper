@@ -104,7 +104,8 @@ dispatcher edge or a read that asks for it gets a marker, not 0. Before the modu
 markers are followed through the generated code. One that reaches an effect becomes the ballot of
 the lane mask its edge held, or refuses the program (`lost-scalar-word`); the others become 0. No
 lowering takes part, so a new one that drops a dword is covered. Code that supplies a scalar the
-state does not hold asks `scalar_word_lost` first. VGPRs and SCC are not covered.
+state does not hold asks `scalar_word_lost` first. A ballot needs every lane of the wave in its
+block, so a loop that lanes leave one by one takes none. VGPRs and SCC are not covered.
 
 `rdna2_readfirst_route` says how each V_READFIRSTLANE_B32 of the returned module got its value: the
 first active lane's (`wave`), or this lane's own where the active lanes agree (`equal-lanes`, proved

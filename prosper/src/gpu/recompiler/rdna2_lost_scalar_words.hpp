@@ -47,6 +47,8 @@ struct LostScalarWords {
         size_t end = 0;   // where the code after the dispatcher starts
         std::vector<Case> cases;
     };
+    // Loops around the current block that lanes leave one by one. No edge in there has a ballot.
+    uint32_t loops_lanes_leave = 0;
     std::vector<Word> words;   // by marker
     std::vector<Dispatcher> dispatchers;
 };

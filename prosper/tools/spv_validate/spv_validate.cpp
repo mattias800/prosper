@@ -21,6 +21,7 @@
 // is a hard failure rather than a pass.
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "arbitrary_placeholder_witness.hpp"
+#include "lost_scalar_word_witness.hpp"
 #include "native_fragment_collective_witness.hpp"
 #include "fixtures/allocated_movrels.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -2876,6 +2877,9 @@ int main(int argc, char** argv) {
         ++fails;
       }
     }
+
+    for (const auto& [name, module] : prosper::spv_validation::lost_scalar_word_witnesses())
+        dump(dir, name.c_str(), module, "recompile_compute");
 
     fails += check_emitter_coverage(src_root);
 

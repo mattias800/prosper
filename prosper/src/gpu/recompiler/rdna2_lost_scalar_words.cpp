@@ -5,6 +5,7 @@
 #include "gpu/recompiler/spirv_operand_roles.hpp"
 
 #include <algorithm>
+#include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -39,6 +40,7 @@ bool has_no_result(uint32_t op) {
         case 254:   // OpReturnValue
         case 255:   // OpUnreachable
         case 317:   // OpNoLine
+        case 319:   // OpAtomicFlagClear
         case 4416:   // OpTerminateInvocation
         case 5380:   // OpDemoteToHelperInvocation
             return true;
@@ -47,7 +49,9 @@ bool has_no_result(uint32_t op) {
 }
 
 // An atomic or a call acts on its operands, whatever becomes of its result.
-bool acts(uint32_t op) { return (op >= 227 && op <= 242) || op == 57 || has_no_result(op); }
+bool acts(uint32_t op) {
+    return spirv_op_is_atomic(op) || op == 57 || has_no_result(op);
+}
 
 constexpr uint32_t kOutside = UINT32_MAX;
 
@@ -102,16 +106,24 @@ public:
             at_entry_.emplace_back(dispatcher.cases.size());
             at_exit_.emplace_back();
         }
+        met_.resize(lost.words.size());
+        std::iota(met_.begin(), met_.end(), 0);
         find_owners();
     }
 
-    // The marker that reaches an effect, or -1.
-    int reaches_effect() {
-        for (grew_ = true; grew_ && hit_ < 0;) {
+    struct Effect {
+        int marker;
+        size_t at;
+    };
+
+    // The effects that depend on a marker, each with one of its markers.
+    const std::vector<Effect>& run() {
+        for (grew_ = true; grew_;) {
             grew_ = false;
+            effects_.clear();
             CaseIndex::Entry here;
-            for (size_t at = 0; at < code_.size() && hit_ < 0; at += code_[at] >> 16) {
-                if (!(code_[at] >> 16)) return hit_;
+            for (size_t at = 0; at < code_.size(); at += code_[at] >> 16) {
+                if (!(code_[at] >> 16)) return effects_;
                 const auto now = cases_.at(at);
                 if (now.begin != here.begin || now.dispatcher != here.dispatcher) {
                     leave(here);
@@ -124,10 +136,15 @@ public:
             }
             leave(here);
         }
-        return hit_;
+        return effects_;
     }
 
-    size_t effect_at() const { return hit_at_; }
+    // Only the first marker of a value is followed. This names the ones it met: whoever settles a
+    // marker settles them with it, instead of finding them one run at a time.
+    int group(int marker) const {
+        while (met_[marker] != marker) marker = met_[marker];
+        return marker;
+    }
 
 private:
     using Variables = std::unordered_map<uint32_t, int>;   // a variable, and the marker it holds
@@ -152,7 +169,10 @@ private:
     }
 
     void join(Variables& into, uint32_t variable, int marker) {
-        if (marker >= 0) grew_ = into.emplace(variable, marker).second || grew_;
+        if (marker < 0) return;
+        const auto [known, added] = into.emplace(variable, marker);
+        grew_ |= added;
+        meet(known->second, marker);
     }
 
     void leave(const CaseIndex::Entry& here) {
@@ -169,6 +189,17 @@ private:
                     join(at_entry_[here.dispatcher][next], variable, marker);
     }
 
+    void meet(int one, int other) {
+        one = group(one);
+        other = group(other);
+        if (one != other) met_[std::max(one, other)] = std::min(one, other);
+    }
+    // The first of two markers, either of which may be missing.
+    int both(int one, int other) {
+        if (one >= 0 && other >= 0) meet(one, other);
+        return one >= 0 ? one : other;
+    }
+
     static int find(const Variables& words, uint32_t id) {
         const auto known = words.find(id);
         return known == words.end() ? -1 : known->second;
@@ -177,26 +208,26 @@ private:
         return is_marker(id) ? static_cast<int>(id - kFirstMarker) : find(reached_, id);
     }
 
-    int source(size_t at, uint32_t count, uint32_t op) const {
+    int source(size_t at, uint32_t count, uint32_t op) {
         const bool bare = has_no_result(op);
+        int marker = -1;
         for (uint32_t i = bare ? 1 : 3; i < count; ++i) {
             if (!bare && !spirv_is_id_operand(op, i)) continue;
-            if (const int marker = from(code_[at + i]); marker >= 0) return marker;
+            marker = both(marker, from(code_[at + i]));
         }
-        return -1;
+        return marker;
     }
 
     // The marker in the value that the store at `at` writes. The code after a case stores
     // select(chosen, result, the variable itself): the last operand is what the cases left there,
     // which their own edges carry, and no new word.
-    int stored(size_t at, const CaseIndex::Entry& here) const {
+    int stored(size_t at, const CaseIndex::Entry& here) {
         const uint32_t value = code_[at + 2];
         const auto select = here.dispatcher == kOutside ? selects_.find(value) : selects_.end();
         if (select == selects_.end()) return from(value);
         const auto kept = loads_.find(code_[select->second + 5]);
         if (kept == loads_.end() || kept->second != code_[at + 1]) return from(value);
-        const int chosen = from(code_[select->second + 3]);
-        return chosen >= 0 ? chosen : from(code_[select->second + 4]);
+        return both(from(code_[select->second + 3]), from(code_[select->second + 4]));
     }
 
     void store(size_t at, uint32_t variable, int marker, const CaseIndex::Entry& here) {
@@ -235,15 +266,14 @@ private:
             const uint32_t variable = code_[at + 3];
             marker =
                 find(here.dispatcher != kOutside ? in_case_ : seen_outside(at, variable), variable);
-            if (marker < 0) marker = find(stored_outside_, variable);
+            marker = both(marker, find(stored_outside_, variable));
         } else {
             marker = source(at, count, op);
         }
         if (marker < 0) return;
-        if (acts(op)) {
-            hit_ = marker;
-            hit_at_ = at;
-        } else
+        if (acts(op))
+            effects_.push_back({marker, at});
+        else
             join(reached_, code_[at + 2], marker);
     }
 
@@ -260,8 +290,8 @@ private:
     std::unordered_map<uint32_t, int> reached_;   // an id, and the marker its value comes from
     bool ends_ = false;   // the current case ends the wave on some path
     bool grew_ = false;
-    size_t hit_at_ = 0;
-    int hit_ = -1;
+    std::vector<int> met_;   // union-find over the markers
+    std::vector<Effect> effects_;
 };
 
 // The guest instruction whose code is at `at`; common code after a case has none of its own.
@@ -272,26 +302,38 @@ uint32_t guest_pc_at(const SpirvCompute& b, size_t at) {
     return pc;
 }
 
-void replace_marker(SpirvCompute& b, uint32_t marker, uint32_t id) {
-    std::ranges::replace(b.code, marker, id);
-}
-
-// Puts the ballot of the lane mask where the edge asked for the word.
-void take_from_mask(SpirvCompute& b, uint32_t marker) {
+// Puts the ballots of these words' lane masks where their edges asked for them.
+void take_from_masks(SpirvCompute& b, std::vector<uint32_t> markers) {
     auto& words = b.lost_scalars.words;
-    const LostScalarWords::Word word = words[marker];
-    std::vector<uint32_t> after(b.code.begin() +
-                                    static_cast<std::ptrdiff_t>(b.function_var_insert + word.at),
-                                b.code.end());
-    b.code.resize(b.function_var_insert + word.at);
-    const uint32_t value = b.native_wave_ballot_half(word.mask, word.reg == 107 ? 1 : 0);
-    const size_t added = b.code.size() - b.function_var_insert - word.at;
-    b.code.insert(b.code.end(), after.begin(), after.end());
-    replace_marker(b, kFirstMarker + marker, value);
-    const auto moved = [&](size_t& at) {
-        if (at >= word.at) at += added;
+    std::ranges::stable_sort(markers, {}, [&](uint32_t marker) { return words[marker].at; });
+    const std::vector<uint32_t> before(
+        b.code.begin() + static_cast<std::ptrdiff_t>(b.function_var_insert), b.code.end());
+    b.code.resize(b.function_var_insert);
+    std::unordered_map<uint32_t, uint32_t> values;
+    std::vector<std::pair<size_t, size_t>> moves;   // what is at `first` or later moves by `second`
+    size_t copied = 0;
+    const auto copy_to = [&](size_t end) {
+        b.code.insert(b.code.end(), before.begin() + static_cast<std::ptrdiff_t>(copied),
+                      before.begin() + static_cast<std::ptrdiff_t>(end));
+        copied = end;
     };
-    for (auto& other : words) moved(other.at);
+    for (const uint32_t marker : markers) {
+        const auto& word = words[marker];
+        copy_to(word.at);
+        values[kFirstMarker + marker] =
+            b.native_wave_ballot_half(word.mask, word.reg == 107 ? 1 : 0);
+        moves.emplace_back(word.at, b.code.size() - b.function_var_insert - copied);
+    }
+    copy_to(before.size());
+    for (uint32_t& word : b.code)
+        if (is_marker(word))
+            if (const auto value = values.find(word); value != values.end()) word = value->second;
+    const auto moved = [&](size_t& at) {
+        const auto next =
+            std::ranges::upper_bound(moves, at, {}, &std::pair<size_t, size_t>::first);
+        if (next != moves.begin()) at += std::prev(next)->second;
+    };
+    for (auto& word : words) moved(word.at);
     for (auto& mark : b.guest_pc_marks) moved(mark.first);
     for (auto& dispatcher : b.lost_scalars.dispatchers) {
         moved(dispatcher.end);
@@ -315,10 +357,11 @@ uint32_t new_marker(SpirvCompute& b, LostScalarWords::Word word) {
 
 // Whether the lane mask of VCC is the register's bits, all of them. The same terms as the direct
 // read of VCC as data (operand_bits), for the compute stage: every lane of the wave runs the
-// block, since structured compute branches on votes of the whole wave.
+// block, except in a loop that they leave one by one.
 bool vcc_mask_is_word(const SpirvCompute& b, const RegState& rs, int reg) {
-    return b.is_compute && rs.vcc && (reg == 106 || (reg == 107 && b.wave_size == 64)) &&
-           b.native_subgroup_size && b.native_subgroup_size == b.wave_size &&
+    return b.is_compute && !b.lost_scalars.loops_lanes_leave && rs.vcc &&
+           (reg == 106 || (reg == 107 && b.wave_size == 64)) && b.native_subgroup_size &&
+           b.native_subgroup_size == b.wave_size &&
            (b.wave_size != 64 || saved_mask_physical_launch_matches_original(b));
 }
 }   // namespace
@@ -338,20 +381,29 @@ uint32_t lost_scalar_edge_marker(SpirvCompute& b, const RegState& rs, int reg) {
 
 bool settle_lost_scalar_words(SpirvCompute& b) {
     auto& lost = b.lost_scalars;
+    if (lost.words.empty()) return true;
     for (;;) {
-        if (lost.words.empty()) return true;
         LostWordFlow flow(b.code, lost, b.function_var_insert);
-        const int marker = flow.reaches_effect();
-        if (marker < 0) break;
-        const auto& word = lost.words[static_cast<size_t>(marker)];
-        if (!word.mask) {
-            log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                     "reason=lost-scalar-word s%d was written, its dword was not "
-                                     "kept, and the effect at pc=%u depends on it",
-                                     word.reg, guest_pc_at(b, flow.effect_at()));
-            return false;
+        const auto& effects = flow.run();
+        if (effects.empty()) break;
+        std::unordered_set<int> needed;
+        for (const auto& [marker, at] : effects) {
+            const auto& word = lost.words[static_cast<size_t>(marker)];
+            if (!word.mask) {
+                log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
+                                         "reason=lost-scalar-word s%d was written, its dword was "
+                                         "not kept, and the effect at pc=%u depends on it",
+                                         word.reg, guest_pc_at(b, at));
+                return false;
+            }
+            needed.insert(flow.group(marker));
         }
-        take_from_mask(b, static_cast<uint32_t>(marker));
+        std::vector<uint32_t> markers;
+        for (uint32_t marker = 0; marker < lost.words.size(); ++marker)
+            if (lost.words[marker].mask && needed.contains(flow.group(static_cast<int>(marker))))
+                markers.push_back(marker);
+        take_from_masks(b, markers);
+        for (const uint32_t marker : markers) lost.words[marker].mask = 0;   // it is gone
     }
     const uint32_t zero = b.uconst(0);
     for (uint32_t& word : b.code)
