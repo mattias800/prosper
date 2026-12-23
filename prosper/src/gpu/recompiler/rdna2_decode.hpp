@@ -196,6 +196,7 @@ inline constexpr bool sop2_is_b32_logical(uint32_t opcode) {
 // boundary keeps dispatcher admission and ALU emission on one compile-time constant.
 inline constexpr uint32_t kVop1OpcodeFfbhU32 = 0x39;
 inline constexpr uint32_t kVop1OpcodeFfblB32 = 0x3a;
+inline constexpr uint32_t kVop1OpcodeFfbhI32 = 0x3b;
 inline constexpr uint32_t kVop1OpcodeMovreldB32 = 0x42;
 inline constexpr uint32_t kVop1OpcodeMovrelsB32 = 0x43;
 inline constexpr uint32_t kVop3OpcodeReadlaneB32 = 0x360;

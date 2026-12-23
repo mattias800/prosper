@@ -69,15 +69,29 @@ TEST(IrVectorIntegerUnaryExecution, HandWorkedIsaValuesPinScanDirectionAndZeroSe
         uint32_t op, input, want;
     };
     // 70648 12.8: FFBH counts leading zeroes; FFBL gives the LSB index. Empty is all ones.
+    // FFBH_I32 counts the bits that equal the sign bit, itself included.
     // 0x01234567 reverses bitwise into 0xe6a2c480 (not merely a byte reversal).
-    for (auto x :
-         {Example{0x01, 0x12345678, 0x12345678}, Example{0x37, 0, 0xffffffff},
-          Example{0x37, 0x80000000, 0x7fffffff}, Example{0x38, 1, 0x80000000},
-          Example{0x38, 0x01234567, 0xe6a2c480}, Example{kVop1OpcodeFfbhU32, 0, 0xffffffff},
-          Example{kVop1OpcodeFfbhU32, 1, 31}, Example{kVop1OpcodeFfbhU32, 0x800000ff, 0},
-          Example{kVop1OpcodeFfbhU32, 0x100000ff, 3}, Example{kVop1OpcodeFfblB32, 0, 0xffffffff},
-          Example{kVop1OpcodeFfblB32, 0xff000008, 3}, Example{kVop1OpcodeFfblB32, 0xffff0000, 16},
-          Example{kVop1OpcodeFfblB32, 0x80000000, 31}}) {
+    for (auto x : {Example{0x01, 0x12345678, 0x12345678},
+                   Example{0x37, 0, 0xffffffff},
+                   Example{0x37, 0x80000000, 0x7fffffff},
+                   Example{0x38, 1, 0x80000000},
+                   Example{0x38, 0x01234567, 0xe6a2c480},
+                   Example{kVop1OpcodeFfbhU32, 0, 0xffffffff},
+                   Example{kVop1OpcodeFfbhU32, 1, 31},
+                   Example{kVop1OpcodeFfbhU32, 0x800000ff, 0},
+                   Example{kVop1OpcodeFfbhU32, 0x100000ff, 3},
+                   Example{kVop1OpcodeFfblB32, 0, 0xffffffff},
+                   Example{kVop1OpcodeFfblB32, 0xff000008, 3},
+                   Example{kVop1OpcodeFfblB32, 0xffff0000, 16},
+                   Example{kVop1OpcodeFfblB32, 0x80000000, 31},
+                   Example{kVop1OpcodeFfbhI32, 0, 0xffffffff},
+                   Example{kVop1OpcodeFfbhI32, 0xffffffff, 0xffffffff},
+                   Example{kVop1OpcodeFfbhI32, 1, 31},
+                   Example{kVop1OpcodeFfbhI32, 0xfffffffe, 31},
+                   Example{kVop1OpcodeFfbhI32, 0x40000000, 1},
+                   Example{kVop1OpcodeFfbhI32, 0x80000000, 1},
+                   Example{kVop1OpcodeFfbhI32, 0xf0ffffff, 4},
+                   Example{kVop1OpcodeFfbhI32, 0x100000ff, 3}}) {
         const auto* def = find_vector_integer_unary_op(Rdna2Format::VOP1, x.op);
         ASSERT_NE(def, nullptr);
         EXPECT_EQ(eval_vector_op(*def, x.input, std::nullopt), Known(x.want));
