@@ -106,7 +106,24 @@ void WordFactCensus::seed(const std::array<WordFact, kWordIds>& words,
                           const WordFactOptions& options, uint32_t pc, bool launch) {
     launch_ = {words, options, pc};
     seeded_ = true;
-    if (launch) current_.clear();
+    if (launch)
+        current_.clear();
+    else
+        launch_.options.entry_exec_full |= phase_ended_full(pc);
+}
+
+// Whether the phase that ends where the one at `pc` begins left EXEC on in every lane. The state
+// the emitter hands over calls EXEC narrowed after any dispatcher.
+bool WordFactCensus::phase_ended_full(uint32_t pc) const {
+    for (const Context* context : current_ | std::views::reverse) {
+        if (!context->from_launch || context->launch.pc >= pc) continue;
+        const Rdna2Inst& last = context->ins.back();
+        // The end the emitter adds to a phase has the barrier's pc, and the next begins behind it.
+        if (last.pc >= pc || pc - last.pc > std::max(1u, last.len_dwords)) continue;
+        const auto inst = static_cast<uint32_t>(context->ins.size()) - 1;
+        return context->facts->exec_after(inst) == kAllLanes;
+    }
+    return false;
 }
 
 std::unique_ptr<WordFacts> WordFactCensus::build(const Context& context,
@@ -188,6 +205,24 @@ std::array<size_t, 3> WordFactCensus::branches(std::vector<WordCensusBranch>* un
     return counts;
 }
 
+WordCensusWriteCounts WordFactCensus::writes(std::vector<WordCensusWrite>* undefined) const {
+    WordCensusWriteCounts counts{};
+    std::set<const Context*> done;
+    for (const Context* context : current_) {
+        if (!context->from_launch || !done.insert(context).second) continue;
+        for (const MemoryWriteInput& input :
+             memory_write_inputs(context->cfg, context->ins, *context->facts)) {
+            if (innermost(input.pc) != context) continue;
+            ++counts[static_cast<size_t>(input.role)][static_cast<size_t>(input.validity)];
+            if (undefined && input.validity != Validity::Defined)
+                undefined->push_back(
+                    {input, fact_origin(*context->facts, context->cfg, context->ins, input.inst,
+                                        false, input.word, Validity::Defined)});
+        }
+    }
+    return counts;
+}
+
 Validity WordFactCensus::answer(const Context& context, const WordFacts& facts,
                                 const WordCensusCase& asked) const {
     const uint32_t inst = context.index_of_pc.at(asked.pc);
@@ -201,6 +236,7 @@ void WordFactCensus::explain(Context& context, WordCensusCase& asked) {
     asked.compare = WordCompare::Unexplained;
     for (int i = 0; i < static_cast<int>(kKnownLosses.size()); ++i) {
         const KnownLoss& loss = kKnownLosses[i];
+        if (loss.dispatcher_only && !context.dispatcher) continue;
         auto& facts = context.ablated[i];
         if (!facts) facts = build(context, loss.ablate);
         if (answer(context, *facts, asked) < asked.old_verdict) continue;

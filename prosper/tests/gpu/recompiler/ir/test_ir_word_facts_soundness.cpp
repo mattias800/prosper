@@ -55,8 +55,17 @@ struct Dword {
     // s_bfm_b64 that is no proved source, whatever EXEC is.
     bool scoped = false;
 
+    std::array<Validity, 2> bits{D,
+                                 D};   // of the low and high 16 bits, where they were written apart
+
     // What an instruction that wants plain data gets: prosper has no dword for half a mask.
-    Validity data() const { return half ? H : validity; }
+    Validity data() const { return join(data(0), data(1)); }
+    Validity data(size_t word) const { return half ? H : join(validity, bits[word]); }
+    void write_half(size_t word, Validity value) {
+        bits = {data(0), data(1)};
+        bits[word] = value;
+        validity = D;
+    }
     bool proved() const { return data() == D && !scoped; }
 };
 using Lanes = std::array<Dword, kLanes>;   // a VGPR
@@ -115,16 +124,31 @@ struct Op {
     std::function<bool(const Wave&, Rng&)> taken;
 };
 
-// A lane-wise write: the lanes in EXEC take `value`; if EXEC itself is not genuine, hardware may
-// have written other lanes, so each lane also takes EXEC's validity.
+// A lane-wise write: `store` replaces what the lanes in EXEC hold. Where EXEC is Hard, hardware may
+// have written any lanes. Where it is Arbitrary, prosper's lanes are ones hardware may have had: a
+// lane that is on has the new word, and one that is off keeps a word that depends on the choice.
+// `half`: the 16 bits written, or -1 for the dword.
+template <class Value>
+void store_lanes(const Wave& w, Lanes& cells, int half, Value value) {
+    Lanes next = cells;
+    for (int lane = 0; lane < kLanes; ++lane) {
+        const bool on = w.exec.lanes >> lane & 1u;
+        Dword& cell = next[lane];
+        if (half < 0) {
+            if (on) cell = {value(lane)};
+            if (!on || w.exec.validity == H) cell.validity = join(cell.validity, w.exec.validity);
+        } else {
+            const size_t word = static_cast<size_t>(half);
+            Validity now = on ? value(lane) : cell.data(word);
+            if (!on || w.exec.validity == H) now = join(now, w.exec.validity);
+            cell.write_half(word, now);
+        }
+    }
+    cells = next;
+}
 template <class Value>
 void write_lanes(Wave& w, int d, Value value) {
-    Lanes next = w.vgpr[d];
-    for (int lane = 0; lane < kLanes; ++lane) {
-        if (w.exec.lanes >> lane & 1u) next[lane] = {value(lane)};
-        next[lane].validity = join(next[lane].validity, w.exec.validity);
-    }
-    w.vgpr[d] = next;
+    store_lanes(w, w.vgpr[d], -1, value);
 }
 
 Mask compare(Wave& w, int a, int b, Rng& rng) {
@@ -195,6 +219,31 @@ Op random_vector_op(Rng& rng, int d, int a, int b) {
                 });
             };
     }
+    return op;
+}
+
+// A write of 16 bits, by SDWA with the rest preserved or by a 16-bit result.
+Op random_half_op(Rng& rng, int d, int a) {
+    const int half = static_cast<int>(rng() % 2);
+    const uint32_t destination = static_cast<uint32_t>(d);
+    Op op;
+    if (rng() % 2) {   // v_mov_b32_sdwa, of either half of the source
+        const uint32_t from = static_cast<uint32_t>(rng() % 2);
+        op.word = v_mov(destination, 249);
+        op.more = {static_cast<uint32_t>(a) | (4 + static_cast<uint32_t>(half)) << 8 | 2u << 11 |
+                   (4 + from) << 16};
+        op.run = [=](Wave& w, Rng&) {
+            const Lanes source = w.vgpr[a];
+            store_lanes(w, w.vgpr[d], half, [&](int lane) { return source[lane].data(from); });
+        };
+        return op;
+    }
+    op.word = 0xD58A0000u | static_cast<uint32_t>(half) << 14 | destination;   // v_cvt_f16_f32
+    op.more = {v(static_cast<uint32_t>(a))};
+    op.run = [=](Wave& w, Rng&) {
+        const Lanes source = w.vgpr[a];
+        store_lanes(w, w.vgpr[d], half, [&](int lane) { return source[lane].data(); });
+    };
     return op;
 }
 
@@ -288,7 +337,14 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
     const int s = static_cast<int>(rng() % kSaved);
     const uint32_t reg = static_cast<uint32_t>(2 * s);
     const auto combine = [](Validity x, Validity y) { return join(x, y); };
-    switch (rng() % 16) {
+    switch (rng() % 17) {
+        case 16:   // s_not_b64 exec, exec
+            op.word = sop1(0x08, kExec, kExec);
+            op.run = [=](Wave& w, Rng&) {
+                w.exec = make_mask(w, ~w.exec.lanes & kFull, w.exec.validity);
+                w.scc = w.exec.validity;
+            };
+            break;
         case 0:
             op.word = v_cmp(v(a), b);
             op.run = [=](Wave& w, Rng& r) { w.vcc = halves(compare(w, a, b, r)); };
@@ -446,11 +502,10 @@ Op random_lds_spill(Rng& rng) {
             op.more = {vgpr << 8};
             op.run = [=](Wave& w, Rng&) {
                 if (w.m0_validity != D) return w.lds.clear();   // any dword may have been hit
-                for (uint32_t l = 0; l < kLanes; ++l) {
-                    Dword& cell = w.lds[w.m0 + offset + 4 * l];
-                    if (w.exec.lanes >> l & 1u) cell = {w.vgpr[vgpr][l].data()};
-                    cell.validity = join(cell.validity, w.exec.validity);
-                }
+                Lanes cells;
+                for (uint32_t l = 0; l < kLanes; ++l) cells[l] = w.lds[w.m0 + offset + 4 * l];
+                store_lanes(w, cells, -1, [&](int lane) { return w.vgpr[vgpr][lane].data(); });
+                for (uint32_t l = 0; l < kLanes; ++l) w.lds[w.m0 + offset + 4 * l] = cells[l];
             };
             break;
         case 3:
@@ -499,12 +554,16 @@ Op random_op(Rng& rng, Spills spills) {
         case 6:
         case 7:
         case 8: return random_mask_op(rng, d, a, b);
+        case 9:   // a lane slot is a whole dword here, so its VGPRs are never written by halves
+            if (spills != Spills::Lanes) return random_half_op(rng, d, a);
+            [[fallthrough]];
         default: return random_vector_op(rng, d, a, b);
     }
 }
 
 struct Tally {
     size_t facts = 0, confined = 0, exact = 0, slots = 0, dwords = 0, pairs = 0, lds = 0, left = 0;
+    size_t halves = 0, chosen = 0;   // one half known alone; known only under an Arbitrary EXEC
 };
 
 struct Case {
@@ -613,6 +672,19 @@ void check(const Case& c, const Wave& w, uint32_t block, uint32_t inst, Tally& t
         const LaneSet set = fact.defined_in;
         if (set != kAllLanes && set != kNoLanes && set >= c.program->values.values.size())
             tally.left += lanes_of(c, w, set) != 0;
+        tally.chosen += w.exec.validity == A && w.exec.lanes && fact.defined_in != kAllLanes &&
+                        facts.lanes().validity(fact, facts.exec_before(inst)) == D;
+        for (int half = 0; half < 2; ++half) {
+            const WordId word = vgpr_half(vgpr_word(reg), half);
+            if (program.words.index(word) == kNoWord) continue;
+            Lanes truth;
+            for (size_t lane = 0; lane < kLanes; ++lane)
+                truth[lane] = {w.vgpr[reg][lane].data(static_cast<size_t>(half))};
+            const WordFact known = facts.fact(state, word);
+            ASSERT_TRUE(holds(c, w, known, truth))
+                << word_name(word) << " at " << inst << ": " << listing(c);
+            tally.halves += known.defined_in != kNoLanes && fact.defined_in == kNoLanes;
+        }
     }
     // Every scalar as its bits and as data, and every two of them as a lane mask.
     const auto readable = [&](const WordRead& read, Validity truth) {
@@ -716,7 +788,7 @@ Tally run_programs(uint32_t seed, int programs, Spills spills) {
 
 // The oracle only refutes; the counts show it had something to refute.
 TEST(IrWordFactsSoundness, EveryFactHoldsOnEveryExecutedPath) {
-    const Tally tally = run_programs(20260101, 20000, Spills::None);
+    const Tally tally = run_programs(20260101, 40000, Spills::None);
     EXPECT_GT(tally.facts, 500000u);
     EXPECT_GT(tally.confined, tally.facts / 50);
     EXPECT_GT(tally.exact, tally.facts / 20);
@@ -726,6 +798,8 @@ TEST(IrWordFactsSoundness, EveryFactHoldsOnEveryExecutedPath) {
     EXPECT_GT(tally.left, swept_seed() ? 400u : 1000u)
         << "words known in the lanes that left a loop";
     EXPECT_GT(tally.dwords, 100000u) << "one dword of a pair that also is a lane mask";
+    EXPECT_GT(tally.halves, 1000u) << "16 bits known where the dword is not";
+    EXPECT_GT(tally.chosen, 1000u) << "words known only under the EXEC of the moment";
 }
 
 TEST(IrWordFactsSoundness, ALaneSlotHoldsWhatWasSpilled) {

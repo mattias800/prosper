@@ -24,6 +24,10 @@ struct SourceFacts {
     bool mask = false;   // a source was half of a lane mask, or a pair prosper has as a Bool alone
     bool every_pair_has_bool = true;   // of the 64-bit sources (Domain::DataAndBool or a mask)
     bool loaded = false;
+    // The EXEC a vector instruction works under is Arbitrary; the lanes its other sources are
+    // Defined in.
+    bool exec_arbitrary = false;
+    LaneSet own_defined_in = kAllLanes;
 };
 void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& lanes,
                 const FactState& state, const WordRead& read);

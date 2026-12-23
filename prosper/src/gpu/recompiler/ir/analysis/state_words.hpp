@@ -30,9 +30,15 @@ inline constexpr WordId kNoWord = UINT16_MAX;
 // (ds_write_addtid), which holds a VGPR.
 inline constexpr WordId kLaneSlots = 1024;
 inline constexpr WordId kLaneSlotEnd = kLaneSlots + 256 * 64;
+// The two 16-bit halves of a VGPR some instruction writes one half of.
+inline constexpr WordId kVgprHalves = kLaneSlotEnd;
+inline constexpr WordId kVgprHalfEnd = kVgprHalves + 256 * 2;
 inline constexpr WordId kAddtidSlots = 0x8000;
 constexpr bool is_lane_slot(WordId word) {
     return word >= kLaneSlots && word < kLaneSlotEnd;
+}
+constexpr bool is_vgpr_half(WordId word) {
+    return word >= kVgprHalves && word < kVgprHalfEnd;
 }
 constexpr bool is_addtid_slot(WordId word) {
     return word >= kAddtidSlots && word != kNoWord;
@@ -52,6 +58,14 @@ constexpr WordId scalar_word(int number) {
 // The VGPR a lane slot is a lane of.
 constexpr WordId slot_vgpr(WordId slot) {
     return static_cast<WordId>(kVgprWords + (slot - kLaneSlots) / 64);
+}
+
+// `vgpr` by its own word.
+constexpr WordId vgpr_half(WordId vgpr, int half) {
+    return static_cast<WordId>(kVgprHalves + (vgpr - kVgprWords) * 2 + half);
+}
+constexpr WordId half_vgpr(WordId half) {
+    return static_cast<WordId>(kVgprWords + (half - kVgprHalves) / 2);
 }
 
 // Word ids to dense indices, ascending, over the words a program mentions.
@@ -76,7 +90,7 @@ public:
                    ? kNoWord
                    : static_cast<uint16_t>(found - words_.begin());
     }
-    // The slots a program reads, ascending. Known before the steps are built, so that a write can
+    // The slots a program reads and the halves it writes, ascending. Known before the steps are built, so that a write can
     // name every slot it changes.
     std::span<const WordId> slots() const { return slots_; }
 

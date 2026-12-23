@@ -1,4 +1,5 @@
 // LDS/GDS storage declarations, predicated stores and scratch-wave append.
+#include "gpu/recompiler/rdna2_loaded_arbitrary.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <cstdint>
 
@@ -20,12 +21,20 @@ void SpirvCompute::declare_internal_gds(uint32_t set, uint32_t binding) {
     put(deco, Op_Decorate, {v_internal_gds, Dec_Binding, binding});
 }
 
+void SpirvCompute::bound_lds_write(uint32_t idx, bool& predicated, uint32_t& pred) {
+    const uint32_t inside = lds_index_inside_if_noted(*this, idx);
+    if (!inside) return;
+    pred = predicated ? land(pred, inside) : inside;
+    predicated = true;
+}
+
 void SpirvCompute::lds_store(uint32_t idx, uint32_t value, bool predicated, uint32_t pred,
                              bool atomicize) {
     if (atomicize) {
         lds_atomic(Op_AtomicExchange, idx, value, predicated, pred);
         return;
     }
+    bound_lds_write(idx, predicated, pred);
     if (!predicated) {
         uint32_t p = id();
         putv(code, Op_AccessChain, {t_ptr_lds_u32, p, lds_var, idx});

@@ -135,6 +135,7 @@ void SpirvCompute::lds_atomic(uint32_t op, uint32_t idx, uint32_t value, bool pr
             uint32_t result = id();
             put(code, op, {t_u32, result, p, uconst(Scope_Workgroup), uconst(MemSem_WGAcqRel), value});
         };
+        bound_lds_write(idx, predicated, pred);
         if (!predicated) { emit(); return; }
         uint32_t then = id(), merge = id();
         put(code, Op_SelectionMerge, {merge, 0});
@@ -173,6 +174,7 @@ void SpirvCompute::lds_atomic_fminmax(uint32_t idx, uint32_t value, bool is_min,
             patch_phi(retry_patch, observed, again);
             put(code, Op_Label, {merge}); cur_block = merge;
         };
+        bound_lds_write(idx, predicated, pred);
         if (!predicated) { emit(); return; }
         const uint32_t then = id(), merge = id();
         put(code, Op_SelectionMerge, {merge, 0});
@@ -191,6 +193,7 @@ uint32_t SpirvCompute::lds_atomic_rtn(uint32_t op, uint32_t idx, uint32_t value,
             put(code, op, {t_u32, result, p, uconst(Scope_Workgroup), uconst(MemSem_WGAcqRel), value});
             return result;
         };
+        bound_lds_write(idx, predicated, pred);
         if (!predicated) return emit();
         const uint32_t entry = cur_block;
         uint32_t then = id(), merge = id();

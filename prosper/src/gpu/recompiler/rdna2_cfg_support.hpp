@@ -102,6 +102,9 @@ public:
     LoopExecSubset(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const DivLoop& loop,
                    const RegState& entry);
     bool admitted() const { return certified_ || checked_; }
+    // Whether any instruction of the loop writes EXEC. If none does, EXEC needs no phi, and a word
+    // known in the preheader's EXEC is still known in the same one behind the loop.
+    bool exec_written() const { return exec_written_; }
     // DATA ancestry alone cannot select a route or relax the strict loop-root checks.
     bool has_data_exec_bound() const { return admitted() || data_certified_; }
     void open(const RegState& preheader) {
@@ -115,6 +118,7 @@ private:
     bool certified_ = false;
     bool checked_ = false;
     bool data_certified_ = false;
+    bool exec_written_ = false;
     uint32_t preheader_exec_ = 0;
     bool preheader_full_ = false;
 };
@@ -125,8 +129,9 @@ uint32_t merge_exec_arm(SpirvCompute& b, RegState& rs, uint32_t skipped_exec,
 template <class PhiRecords>
 void open_narrowing_loop_exec_phi(SpirvCompute& b, RegState& rs, uint32_t preheader,
                                   PhiRecords& phis, LoopExecSubset& proof) {
-    std::size_t patch;
     proof.open(rs);
+    if (!proof.exec_written()) return;
+    std::size_t patch;
     const uint32_t phi =
         make_narrowing_loop_exec_phi(b, rs, preheader, patch, proof.has_data_exec_bound());
     phis.push_back({0, 4, phi, patch});

@@ -24,8 +24,9 @@ using ir::analysis::Validity;
 using ir::analysis::WordCompare;
 using ir::analysis::WordId;
 
-// What the analysis does not model yet, when that is where the disagreement starts. Kept apart so
-// that these do not hide the others.
+// What the analysis answers conservatively, when that is where the disagreement starts. Kept apart
+// so that these do not hide the others. SpillSlot: a lane chosen at run time, which may be any
+// slot of the VGPR. MaskHalf: one half of a lane mask read as a dword. Addtid: a ds_*_addtid_b32.
 enum class FactGap : uint8_t { None, SpillSlot, MaskHalf, Addtid };
 inline constexpr size_t kFactGaps = 4;
 const char* fact_gap_name(FactGap gap);

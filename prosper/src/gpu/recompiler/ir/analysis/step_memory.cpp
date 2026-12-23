@@ -6,6 +6,7 @@
 // Defined address.
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/ir/analysis/step_builder.hpp"
+#include "gpu/recompiler/ir/analysis/vgpr_halves.hpp"
 
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_loaded_arbitrary.hpp"
@@ -236,12 +237,16 @@ void StepBuilder::memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row
     int first = in.dst.value;
     if (in.fmt == Rdna2Format::FLAT && effects.access == Rdna2MemoryAccess::Atomic)
         first = static_cast<int>(in.words[1] >> 24);   // decoded dst is not VDST here
+    if (const int half = written_half(in); half >= 0 && !to_lds && !options_.whole_vgprs)
+        return write_half(first, half, /*loaded=*/true);
     if (!to_lds) {
         const size_t before = program_.writes.size();
         write_vgprs(first, width, rule, /*loaded=*/true);
-        if (options_.unruled_results && old_model_has_no_rule(in))
-            for (size_t i = before; i < program_.writes.size(); ++i)
-                program_.writes[i].all_or_nothing = true;
+        auto lost = WordWrite::Lost::No;
+        if (options_.unruled_results && old_model_has_no_rule(in)) lost = WordWrite::Lost::Narrowed;
+        if (options_.image_address_not_listed && in.fmt == Rdna2Format::MIMG)
+            lost = WordWrite::Lost::NarrowedFromAll;
+        for (size_t i = before; i < program_.writes.size(); ++i) program_.writes[i].lost = lost;
     }
     if (status >= 0) write_vgprs(status, 1, WriteRule::LaneComplete, true);
     if (in.fmt == Rdna2Format::MIMG && in.mimg_lwe && !in.mimg_tfe)

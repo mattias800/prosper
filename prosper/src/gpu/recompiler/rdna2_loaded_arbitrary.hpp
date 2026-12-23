@@ -37,13 +37,14 @@ bool dispatcher_arbitrary_read(const Rdna2Inst& in, const std::set<int>& scalar_
 bool mimg_result_may_be_arbitrary(const RegState& rs, const Rdna2Inst& in);
 // Emission hook, called once per instruction before its lowering with the instruction's input
 // marks (snapshot_saved_b64_masks), which its mark transfer then applies. Decides whether this LDS
-// read bounds its index, records the loop roots an address read relies on being defined
+// access bounds its index, records the loop roots an address read relies on being defined
 // (SpirvCompute::loop_blanket_roots_strong), and admits a relocated GLOBAL read -- bounded by its
 // relocation proof, which only the builder holds -- at an arbitrary address.
 void note_memory_address(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
                          ScalarSourceMarks& source);
-// The in-range predicate for one LDS dword index when the current read was noted as bounded, else
-// 0. SpirvCompute::lds_load selects index 0 and the result zero outside it.
+// The in-range predicate for one LDS dword index when the current access was noted as bounded, else
+// 0. SpirvCompute::lds_load selects index 0 and the result zero outside it; a store or atomic does
+// nothing there.
 uint32_t lds_index_inside_if_noted(SpirvCompute& b, uint32_t index);
 
 }   // namespace prosper::gpu

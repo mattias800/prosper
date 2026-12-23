@@ -31,6 +31,8 @@ struct WordRead {
     // `word` is a lane slot and this the VGPR it is a lane of. What holds in every lane of the
     // VGPR holds in the slot; the VGPR can know more, when a join united two arms' lanes.
     WordId whole = kNoWord;
+    // The half of the VGPR `word` that is all the instruction wants, where halves are tracked.
+    WordId half = kNoWord;
 };
 
 enum class WriteRule : uint8_t {
@@ -39,6 +41,8 @@ enum class WriteRule : uint8_t {
     LanePartial,   // every lane in EXEC receives a word that keeps part of the old one
     LaneMask,   // a compare or carry: one bit per lane in EXEC, zero elsewhere
     FirstLane,   // a scalar taken from one active lane
+    BothHalves,   // a VGPR one half of which was just written: it is as good as both halves are
+    OfWhole,   // a half of a VGPR just written with bits that can come from either old half
     MayWrite,   // the word may or may not be written, or one lane of it is, whatever EXEC is
     Copy,   // the step's first read, whatever it holds: half a lane mask stays one
     // The lane slot of a VGPR written lane by lane: whether EXEC enables that lane is not known.
@@ -69,8 +73,12 @@ struct WordWrite {
     Held held = Held::BySource;
     bool also_bool = false;   // where the dwords are kept, the Bool is too
     bool loaded = false;
-    // WordFactAblations::unruled_results: Defined in every lane, or Hard.
-    bool all_or_nothing = false;
+    // WordFactAblations: a result an older model has only where it is Defined in every lane.
+    enum class Lost : uint8_t {
+        No,
+        Narrowed,   // under any narrower EXEC
+        NarrowedFromAll,   // there too, but only when every source is Defined in every lane
+    } lost = Lost::No;
 };
 
 struct Step {
@@ -83,12 +91,17 @@ struct Step {
     // The first read is the EXEC that says which lanes the instruction works on. It is not one of
     // its sources; an EXEC a scalar instruction reads is.
     bool lanes_first = false;
+    // Where that EXEC is Arbitrary, what is written under it can be Defined to whoever reads it
+    // under the same EXEC (transfer.cpp).
+    bool any_exec_will_do = false;
 };
 
 struct StepOptions {
     uint32_t wave_size = 64;
     bool native_interpolation = false;   // VINTRP is lowered to native fragment inputs
-    bool unruled_results = false;   // WordFactAblations::unruled_results
+    // Of the same names in WordFactAblations.
+    bool unruled_results = false, whole_vgprs = false, as_good_as_exec = false;
+    bool image_address_not_listed = false;
     // Per instruction, the slot a graphics stage's ds_*_addtid_b32 names or kUnknownWord. Empty
     // where they are plain LDS accesses (compute).
     std::span<const WordId> addtid_slots = {};

@@ -19,12 +19,17 @@ namespace prosper::gpu::ir::analysis {
 
 class LaneSets {
 public:
-    // `entry_full`: EXEC at the region's entry enables every lane the region was entered with (it
-    // is not a phase or a suffix resumed under a narrowed mask). `recognize_full` off names an EXEC
-    // that enables every lane like any other (WordFactAblations).
+    struct Options {
+        uint32_t wave_size = 64;
+        // EXEC at the region's entry enables every lane the region was entered with (it is not a
+        // phase or a suffix resumed under a narrowed mask).
+        bool entry_full = true;
+        // WordFactAblations. Off: an EXEC that enables every lane is named like any other, and an
+        // inverted EXEC is no complement.
+        bool recognize_full = true, recognize_inverted = true;
+    };
     LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
-             const cfg::ExecValues& values, uint32_t wave_size, bool entry_full,
-             bool recognize_full = true);
+             const cfg::ExecValues& values, const Options& options);
 
     // The set an EXEC value enables. kNone (no value known) is none: nothing is proved in it.
     LaneSet of(uint32_t exec_value) const;
@@ -62,6 +67,8 @@ public:
 private:
     void find_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                    const cfg::ExecValues& values, uint32_t wave_size, bool entry_full);
+    void find_inverted(std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
+                       uint32_t wave_size);
     void number_dominators(const cfg::GuestCfg& cfg);
     void name_loop_left(const cfg::GuestCfg& cfg, const cfg::ExecValues& values);
 

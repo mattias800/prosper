@@ -524,6 +524,13 @@ struct WordFactsReport {
             std::printf("cfg-word-facts branch pc=%u word=%s validity=%s reason=\"%s\"\n",
                         branch.pc, word_name(branch.word).c_str(), validity_name(branch.validity),
                         branch.reason.c_str());
+        std::vector<WordCensusWrite> written;
+        const auto writes = census.writes(&written);
+        for (const auto& write : written)
+            std::printf("cfg-word-facts write pc=%u input=%s word=%s validity=%s reason=\"%s\"\n",
+                        write.input.pc, write_input_name(write.input.role),
+                        word_name(write.input.word).c_str(), validity_name(write.input.validity),
+                        write.reason.c_str());
         for (const auto& p : census.programs())
             std::printf("cfg-word-facts program route=%s instructions=%u blocks=%u facts-us=%.1f\n",
                         p.dispatcher ? "dispatcher" : "structured", p.instructions, p.blocks,
@@ -539,6 +546,10 @@ struct WordFactsReport {
                             census.count(WordSite(site), WordCompare(compare)));
         for (size_t i = 0; i < branches.size(); ++i)
             std::printf(" branch-%s=%zu", validity_name(Validity(i)), branches[i]);
+        for (size_t role = 0; role < writes.size(); ++role)
+            for (size_t i = 0; i < writes[role].size(); ++i)
+                std::printf(" write-%s-%s=%zu", write_input_name(WriteInput(role)),
+                            validity_name(Validity(i)), writes[role][i]);
         std::printf("\n");
         std::fflush(stdout);
     }

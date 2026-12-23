@@ -7,6 +7,7 @@
 // consult with the verdict it got. Nothing here is read by emission.
 #pragma once
 
+#include "gpu/recompiler/ir/analysis/memory_writes.hpp"
 #include "gpu/recompiler/ir/analysis/word_facts.hpp"
 #include "gpu/recompiler/ir/cfg/exec_value_census.hpp"
 
@@ -72,6 +73,13 @@ struct WordCensusBranch {
     std::string reason;   // where the fact went bad
 };
 
+// A word behind a memory write that hardware may hold otherwise than prosper.
+struct WordCensusWrite {
+    MemoryWriteInput input;
+    std::string reason;
+};
+using WordCensusWriteCounts = std::array<std::array<size_t, 3>, kWriteInputs>;   // role, validity
+
 class WordFactCensus final : public cfg::EmissionObserver {
 public:
     WordFactCensus();
@@ -92,6 +100,8 @@ public:
     // The conditional branches of the programs begun since the last launch, by validity, and those
     // that are not Defined. A branch counts once, in the innermost program that holds it.
     std::array<size_t, 3> branches(std::vector<WordCensusBranch>* undefined = nullptr) const;
+    // The same for the words behind each store and atomic.
+    WordCensusWriteCounts writes(std::vector<WordCensusWrite>* undefined = nullptr) const;
     // Time spent in this census, to subtract from a recompile's.
     double overhead_microseconds() const { return overhead_; }
 
@@ -129,6 +139,7 @@ private:
     }
 
     std::unique_ptr<WordFacts> build(const Context& context, const WordFactAblations& ablate) const;
+    bool phase_ended_full(uint32_t pc) const;
     Context* context_at(uint32_t pc);
     Context* innermost(uint32_t pc) const;   // of the programs entered from their launch state
     // The new model's answer to the question `asked` records.

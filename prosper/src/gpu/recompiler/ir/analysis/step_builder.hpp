@@ -54,6 +54,10 @@ private:
     void write(WordWrite write);
     // A scalar result of `words` dwords. A 64-bit one may be a lane mask.
     void write_scalar(int number, uint32_t words, WordWrite shape);
+    // One half of a VGPR (vgpr_halves.hpp), and what that makes of the whole.
+    void write_half(int vgpr, int half, bool loaded = false);
+    // A write of whole VGPRs reaches their halves.
+    void write_halves(WordId first, WordId last, WriteRule rule, bool loaded);
     void write_vgprs(int first, uint32_t count, WriteRule rule, bool loaded = false);
     bool wave64() const { return options_.wave_size != 32; }
 

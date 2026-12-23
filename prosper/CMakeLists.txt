@@ -4020,6 +4020,8 @@ if(TARGET prosper_core)
           ir_cfg_exec_values
           ir_cfg_exec_relation_consumer
           ir_word_facts
+          ir_memory_writes
+          ir_word_facts_partial
           ir_word_facts_soundness
           ir_word_facts_spill
           ir_word_facts_transfer
