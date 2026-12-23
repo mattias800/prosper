@@ -164,6 +164,13 @@ uint64_t ampr_cb_offset(uint64_t cb) {
 // a fact about the guest's object, not about the host mapping. It is deliberately NOT cleared by
 // ampr_cb_construct, for the same reason `capacity` is not -- several SDK flows refresh a live
 // object through a constructor-shaped call.
+//
+// It is also the guest STATING the size, so it replaces whatever capacity the constructor recorded.
+// The constructor only has a guess: UE4 (PPSA17942 eboot+0x22a1180) calls it with nothing but `cb`
+// and then attaches 0x4000 bytes, so ampr_cb_capacity_arg read leftover registers. When a5 happened
+// to hold 0x10 the new buffer looked full (`GetSize - GetCurrentOffset` < one read), the guest
+// submitted two EMPTY batches, and its two-in-flight ring never moved again (#5636).
+// CONFIDENCE: HIGH (guest disassembly plus the recorded state of a live hung process).
 void ampr_cb_set_buffer(uint64_t cb, uint64_t base, uint64_t size) {
     if (!cb) return;
     std::lock_guard<std::mutex> lock(g_ampr_cb_state_mx);
@@ -177,6 +184,7 @@ void ampr_cb_set_buffer(uint64_t cb, uint64_t base, uint64_t size) {
     auto& state = g_ampr_cb_state[cb];
     state.buffer_base = base;
     state.buffer_size = size;
+    if (size) state.capacity = size;
 }
 
 uint64_t ampr_cb_buffer_base(uint64_t cb) {

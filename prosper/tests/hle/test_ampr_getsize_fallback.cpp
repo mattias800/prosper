@@ -78,3 +78,48 @@ TEST(AmprGetsizeFallback, Contract) {
           "an unknown-capacity cb reports enough free space to clear the guest's 0xff append gate");
 
 }
+
+namespace {
+constexpr uint64_t kConstructedCb = 0x7f0000003000ull;
+constexpr uint64_t kAttachedSize = 0x4000;
+alignas(0x4000) uint8_t attached_storage[kAttachedSize];
+
+// The "use this existing buffer" shape of SetBuffer: a3 repeats the base, so no memory is mapped.
+uint64_t attach(uint64_t cb, uint64_t size) {
+    const auto base = reinterpret_cast<uint64_t>(attached_storage);
+    return Hle::lookup("N-FSPA4S3nI")(cb, base, size, base, 0x2001c10060ull, 3);
+}
+uint64_t construct_with_leftover(uint64_t cb, uint64_t a5) {
+    return Hle::lookup("8aI7R7WaOlc")(cb, 0, 0, 0, 0, a5);
+}
+uint64_t reported_size(uint64_t cb) {
+    return Hle::lookup("tZDDEo2tE5k")(cb, 0, 0, 0, 0, 0);
+}
+}   // namespace
+
+// #5636, Dragon Quest VII (PPSA17942): the guest passes the constructor only `cb`, so a5 is whatever
+// the last call left there. 0x10 and 0x11 are the two values recorded in a live hung process.
+TEST(AmprGetsizeFallback, TheAttachedBufferSizeReplacesAConstructorGuess) {
+    register_builtin_hle();
+    for (const uint64_t leftover : {0x10ull, 0x11ull, 0x100000ull}) {
+        construct_with_leftover(kConstructedCb, leftover);
+        ASSERT_EQ(attach(kConstructedCb, kAttachedSize), 0u);
+        EXPECT_EQ(reported_size(kConstructedCb), kAttachedSize) << "leftover a5 = " << leftover;
+    }
+}
+
+// The attached size is the only source when no constructor argument is legible at all.
+TEST(AmprGetsizeFallback, TheAttachedBufferSizeAnswersWithoutAConstructorGuess) {
+    register_builtin_hle();
+    construct_with_leftover(kConstructedCb + 0x100, 0);
+    ASSERT_EQ(attach(kConstructedCb + 0x100, kAttachedSize), 0u);
+    EXPECT_EQ(reported_size(kConstructedCb + 0x100), kAttachedSize);
+}
+
+// A call that states no size takes nothing away from a buffer whose size is known.
+TEST(AmprGetsizeFallback, AttachingNoSizeKeepsTheKnownCapacity) {
+    register_builtin_hle();
+    ASSERT_EQ(attach(kConstructedCb + 0x200, kAttachedSize), 0u);
+    ASSERT_EQ(attach(kConstructedCb + 0x200, 0), 0u);
+    EXPECT_EQ(reported_size(kConstructedCb + 0x200), kAttachedSize);
+}
