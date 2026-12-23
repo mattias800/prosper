@@ -48,8 +48,8 @@ inline Words program(Writer writer, bool provided = false, bool expanded = false
     return code;
 }
 inline Words with_reserved_nop(Words code) {
-    // Supply the NOP lowering's decoded s0 source. NOP itself writes no guest VGPR.
-    code.insert(code.begin(), {0xbe800380u, 0x7e000000u});
+    // NOP itself reads and writes no guest register.
+    code.insert(code.begin(), {0x7e000000u});
     return code;
 }
 inline uint32_t writer_pc(Writer writer, bool provided = false) {
