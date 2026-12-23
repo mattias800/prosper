@@ -25,6 +25,7 @@
 #include "shared/compute/sampled_float16_view.hpp"
 #include "shared/live/decode_scratch.hpp"  // pooled full-surface intermediates (#3309's mechanism)
 #include "shared/live/cpu_rtt_snapshot_pool.hpp"
+#include "shared/live/compute_image_decline.hpp"
 #include "shared/live/compute_view_swizzle.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/live/unorm10_snapshot.hpp"
@@ -8014,40 +8015,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         // shader declared a plain 2D view, a cube, or a multisampled image. Set once per binding
         // so all decline sites inherit it rather than each having to pass it.
         const SpirvDescriptorBinding* skip_decl = nullptr;
-        auto skip_image = [&](const prosper::gpu::ShaderResource* r, const char* why) {
+        auto skip_image = [&](const prosper::gpu::ShaderResource* r, const char* why,
+                              const char* detail = nullptr) {
             prosper::gpu::set_compute_decline_reason(why);   // `why` is always a literal
-            static std::vector<uint64_t> warned;
-            const uint64_t key = r ? r->gpu_addr : 0;
-            if (std::find(warned.begin(), warned.end(), key) == warned.end()) {
-                warned.push_back(key);
-                // image_dim defaults to UINT32_MAX for "no OpTypeImage reflected", which is a
-                // materially different state from any real Dim and must not print as 4294967295.
-                char decl[160];
-                if (!skip_decl) {
-                    std::snprintf(decl, sizeof decl, "shader{unreflected}");
-                } else {
-                    char dim[12];
-                    if (skip_decl->image_dim == UINT32_MAX)
-                        std::snprintf(dim, sizeof dim, "?");
-                    else
-                        std::snprintf(dim, sizeof dim, "%u", skip_decl->image_dim);
-                    std::snprintf(decl, sizeof decl,
-                                  "shader{dim=%s arrayed=%u ms=%u depth=%u storage=%u atomic=%u}",
-                                  dim, skip_decl->image_arrayed ? 1u : 0u,
-                                  skip_decl->image_multisampled ? 1u : 0u,
-                                  skip_decl->image_depth ? 1u : 0u,
-                                  skip_decl->kind == SpirvDescriptorKind::StorageImage ? 1u : 0u,
-                                  skip_decl->atomic_access ? 1u : 0u);
-                }
-                std::fprintf(stderr, "[compute] program 0x%llx image 0x%llx %ux%ux%u dim=%u "
-                                     "class=%u fmt=%u comps=%u tile=%u size=%u %s: %s -> "
-                                     "dispatch skipped (#590)\n",
-                             (unsigned long long)item.code_addr, (unsigned long long)key,
-                             r ? r->width : 0, r ? r->height : 0, r ? r->depth : 0,
-                             r ? r->img_dim : 0u, r ? static_cast<unsigned>(r->cls) : 0u,
-                             r ? (unsigned)r->format : 0u, r ? r->num_components : 0u,
-                             r ? r->tile_mode : 0u, r ? r->size : 0u, decl, why);
-            }
+            report_declined_compute_image(item.code_addr, r, skip_decl, why, detail);
             images_ready = false;
         };
         const bool image_timing =
@@ -8354,8 +8325,16 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (const char* why = compute_renderer_volume_refusal(
                     r->gpu_addr, resource_bytes,
                     dim_3d || dim_2d_array || r->depth > 1u || !renderer_owned)) {
-                skip_image(r, why);
-                break;
+                const auto& access = image_descriptors[i];
+                const bool write_only =
+                    bi.storage && access.writable && !access.readable && !access.atomic_access;
+                const char* gap =
+                    write_only ? prosper::gpu::compute_item_full_image_store_gap(item, r->binding)
+                               : "the program can read the image";
+                if (gap) {
+                    skip_image(r, why, gap);
+                    break;
+                }
             }
             // Exact write-only storage aliases already have a fully prepared canonical image.
             // Fold before requesting a second RTT snapshot: the owner supplies current inputs
