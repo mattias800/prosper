@@ -1,6 +1,7 @@
 // #4292: exercise default evidence at the real draw/dispatch refusal boundaries. The first-byte
 // and address stay unchanged on rewrites; deleting/moving the live producer call must lose evidence.
 // Project-owned ISA only, no device/guest boot. Byte oracles read actual dump files, not cache hashes.
+#include "diagnostics/perf/perf_ledger.hpp"
 #include "fixtures/test_scratch.h"
 #include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "gpu/execute/compute_program_facts.hpp"
@@ -248,6 +249,65 @@ TEST_F(RefusedShaderProducer, BackendDeclinedComputeKeepsTheProgramAndItsReason)
     lines = read_index();
     EXPECT_NE(lines.find("refusal=backend-declined:unrecorded"), std::string::npos) << lines;
     EXPECT_EQ(take_compute_decline_reason(), nullptr) << "the executor consumed the slot";
+}
+
+// An indirect dispatch is translated before its group counts are read. When that attempt is refused,
+// the executor reads the counts and decides. The refused attempt itself must report nothing.
+struct IndirectRefusal {
+    bool backend_called = false;
+    uint64_t skips = 0;
+    std::string log;
+};
+
+IndirectRefusal run_refused_indirect(const ComputeShaderBlob& blob, const uint32_t (&counts)[3]) {
+    namespace perf = prosper::diagnostics::perf;
+    const auto skips = [] {
+        const auto reason = static_cast<size_t>(perf::DispatchSkip::ShaderRecompile);
+        return perf::ledger().dispatch_skips[reason].load();
+    };
+    GpuState state = compute_state(blob.registers, 0);
+    state.dispatches[0].modifier = 0;
+    state.dispatches[0].indirect = true;
+    state.dispatches[0].indirect_args_addr = reinterpret_cast<uint64_t>(counts);
+    IndirectRefusal result;
+    set_submit_compute(
+        [&](const std::vector<ComputeItem>&) { return result.backend_called = true; });
+    set_submit_compute_indirect_dispatch(true);
+    const uint64_t before = skips();
+    testing::internal::CaptureStderr();
+    (void)execute_nonrender_submit_work(state, 4292);
+    result.log = testing::internal::GetCapturedStderr();
+    result.skips = skips() - before;
+    set_submit_compute({});
+    return result;
+}
+
+TEST_F(RefusedShaderProducer, RefusedIndirectDispatchIsLostOnlyWhenItsCountsAreNotZero) {
+    // A constant-buffer load through a table pointer in s12:13 that the launch leaves null:
+    // s_load_dwordx4 s[24:27], s[12:13], 0x50; s_buffer_load_dword s0, s[24:27], 0; s_endpgm.
+    alignas(256) static const uint32_t code[] = {0xf4080606u, 0xfa000050u, 0xf420000cu, 0xfa000000u,
+                                                 0xbf810000u};
+    static ComputeShaderBlob blob;
+    ASSERT_TRUE(register_compute(code, std::size(code), blob));
+
+    alignas(4) const uint32_t no_groups[3] = {0, 1, 1};
+    const IndirectRefusal nothing_lost = run_refused_indirect(blob, no_groups);
+    EXPECT_FALSE(nothing_lost.backend_called);
+    EXPECT_EQ(nothing_lost.skips, 0u) << "no group launches, so no dispatch was lost";
+    EXPECT_EQ(nothing_lost.log.find("skip unsupported program"), std::string::npos)
+        << nothing_lost.log;
+    EXPECT_TRUE(recorded_words().empty());
+
+    alignas(4) const uint32_t groups[3] = {5, 2, 1};
+    const IndirectRefusal lost = run_refused_indirect(blob, groups);
+    EXPECT_FALSE(lost.backend_called);
+    EXPECT_EQ(lost.skips, 1u) << "one dispatch lost, counted once";
+    EXPECT_NE(lost.log.find("skip unsupported program"), std::string::npos) << lost.log;
+    ASSERT_EQ(recorded_words().size(), 1u);
+    std::ifstream index(fs::path(refused_shader_dump_directory()) / "index.txt");
+    const std::string lines((std::istreambuf_iterator<char>(index)), {});
+    EXPECT_NE(lines.find("dispatch groups=5x2x1"), std::string::npos)
+        << "the report carries the counts the guest wrote: " << lines;
 }
 
 TEST_F(RefusedShaderProducer, BackendDeclinedDumpsAreBoundedAndNeverStarveRecompileRefusals) {
