@@ -67,10 +67,10 @@ bool emit_portable_compute_dpp_row_ror8_phase(
     uint32_t dpp_result = dpp_bounded;
     dpp_result = b.sel(
         b.ucmp(Op_IEqual, dpp_operation, b.uconst(static_cast<uint32_t>(DppRowRor8Op::MinF32))),
-        b.fext2(Glsl_NMin, dpp_bounded, dpp_src1), dpp_result);
+        b.guest_min(dpp_bounded, dpp_src1), dpp_result);
     dpp_result = b.sel(
         b.ucmp(Op_IEqual, dpp_operation, b.uconst(static_cast<uint32_t>(DppRowRor8Op::MaxF32))),
-        b.fext2(Glsl_NMax, dpp_bounded, dpp_src1), dpp_result);
+        b.guest_max(dpp_bounded, dpp_src1), dpp_result);
     if (floating_add)
         dpp_result = b.sel(
             b.ucmp(Op_IEqual, dpp_operation, b.uconst(static_cast<uint32_t>(DppRowRor8Op::AddF32))),

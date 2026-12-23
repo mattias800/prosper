@@ -4225,6 +4225,11 @@ if(TARGET prosper_core)
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       PROPERTIES TIMEOUT 120)
+    prosper_add_gtest(test_compute_float_specials_exec
+      SOURCES tests/gpu/execute/test_compute_float_specials_exec.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      PROPERTIES TIMEOUT 120)
     prosper_add_gtest(test_compute_f32_fma_rounding
       SOURCES tests/gpu/execute/test_compute_f32_fma_rounding.cpp
       INCLUDES tests
@@ -5202,6 +5207,10 @@ endif()
     LIBRARIES prosper_core)
   prosper_add_gtest(test_fp16_overflow_launch
     SOURCES tests/gpu/execute/test_fp16_overflow_launch.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_launch_float_specials
+    SOURCES tests/gpu/recompiler/test_launch_float_specials.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_graphics_float_inputs

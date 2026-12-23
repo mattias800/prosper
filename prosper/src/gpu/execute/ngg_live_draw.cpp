@@ -122,6 +122,7 @@ struct StageKeyHash {
         hash = mix(hash, key.float_mode.available);
         hash = mix(hash, key.float_mode.value);
         hash = mix(hash, key.float_mode.ieee_mode);
+        hash = mix(hash, key.float_mode.clamp_passes_nan);
         hash = mix(hash, key.float_mode.fp16_overflow.available);
         hash = mix(hash, key.float_mode.fp16_overflow.saturate);
         hash = mix(hash, key.float32_rte);

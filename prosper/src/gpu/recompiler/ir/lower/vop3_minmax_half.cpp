@@ -36,8 +36,8 @@ bool Vop3MinmaxHalfLowering::lower() {
         const uint32_t sel = (in.vop3p_opsel >> k) & 1u;
         uint32_t inline_dword;
         uint32_t value = inline_16bit_operand_dword(operand, inline_dword)
-                             ? b.unpack_half(b.uconst(inline_dword), sel)
-                             : b.unpack_half(raw, sel);
+                             ? b.unpack_half_extremum(b.uconst(inline_dword), sel)
+                             : b.unpack_half_extremum(raw, sel);
         value = emit_f32_source(b, value, in.src_abs[k], in.src_neg[k]);
         return value;
     };

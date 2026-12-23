@@ -126,7 +126,10 @@ std::vector<uint8_t> encode(const std::string& stage, const RefusedGraphicsInput
     o.bytes.insert(o.bytes.end(), std::begin(kMagic), std::end(kMagic));
     const bool has_overflow = g.vertex_float_mode.fp16_overflow != Fp16OverflowMode{} ||
                               g.shell.float_mode.fp16_overflow != Fp16OverflowMode{};
-    const uint32_t schema = has_overflow ? kRefusedGraphicsInputsSchema
+    const bool has_clamp =
+        g.vertex_float_mode.clamp_passes_nan || g.shell.float_mode.clamp_passes_nan;
+    const uint32_t schema = has_clamp      ? kRefusedGraphicsInputsSchema
+                            : has_overflow ? 6u
                             : g.vertex_float_mode != GraphicsFloatMode{} ||
                                     g.shell.float_mode != GraphicsFloatMode{} ||
                                     g.launch.rsrc1_available != 0
@@ -166,6 +169,9 @@ std::vector<uint8_t> encode(const std::string& stage, const RefusedGraphicsInput
             o.num<uint8_t>(mode.saturate);
         }
     }
+    if (schema >= 10)
+        for (const auto& mode : {g.vertex_float_mode, g.shell.float_mode})
+            o.num<uint8_t>(mode.clamp_passes_nan);
     require(o.bytes.size() <= kMaxFile - 8, "graphics-input file budget");
     o.num(hash(o.bytes));
     return std::move(o.bytes);
@@ -225,7 +231,7 @@ RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>& b
             "graphics-input checksum");
     In in{std::span(bytes).first(bytes.size() - 8), sizeof kMagic};
     const auto schema = in.num<uint32_t>();
-    require(schema == 2 || schema == 3 || schema == 5 || schema == kRefusedGraphicsInputsSchema,
+    require(is_refused_graphics_inputs_schema(schema),
             "graphics-input schema");
     RefusedShaderInputs result;
     result.stage = in.text();
@@ -265,6 +271,11 @@ RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>& b
             require(mode->canonical(), "graphics-input half overflow mode");
         }
     }
+    if (schema >= 10)
+        for (auto* mode : {&g->vertex_float_mode, &g->shell.float_mode}) {
+            mode->clamp_passes_nan = in.flag();
+            require(mode->canonical(), "graphics-input clamp mode");
+        }
     require(in.at == in.bytes.size() && !g->invocation.complete,
             "graphics-input trailing data or complete carrier");
     require(g->invocation.program_address == result.program_address &&
@@ -334,6 +345,7 @@ uint64_t refused_graphics_inputs_identity(const RefusedGraphicsInputs& g) {
         o.num<uint8_t>(mode.ieee_mode);
         o.num<uint8_t>(mode.fp16_overflow.available);
         o.num<uint8_t>(mode.fp16_overflow.saturate);
+        if (mode.clamp_passes_nan) o.text("clamp-passes-nan");   // absent: the older identity
     }
     // Code/chain and semantic choices participate. Buffer bytes and host pointer values do not.
     const auto& actual = g.invocation;

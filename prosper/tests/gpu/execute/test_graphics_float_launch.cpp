@@ -50,7 +50,8 @@ GpuState launch(GraphicsFloatMode mode, bool ngg) {
     state.cx[P::VGT_SHADER_STAGES_EN] = ngg ? 0x2000 : 0;
     if (mode.available)
         state.sh[ngg ? P::SPI_SHADER_PGM_RSRC1_GS : P::SPI_SHADER_PGM_RSRC1_VS] =
-            (uint32_t(mode.value) << 12) | (mode.ieee_mode ? 1u << 23 : 0);
+            (uint32_t(mode.value) << 12) | (mode.ieee_mode ? 1u << 23 : 0) |
+            (mode.clamp_passes_nan ? 0 : 1u << 21);
     return state;
 }
 size_t reader(uint64_t address, uint8_t* out, size_t count) {

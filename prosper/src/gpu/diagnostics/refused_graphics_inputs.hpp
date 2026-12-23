@@ -13,7 +13,12 @@
 namespace prosper::gpu {
 // Schema 5 adds explicit native/NGG graphics modes after the resource carrier. Schema 3 keeps
 // terminal text outside that bounded carrier. Both legacy graphics schemas remain readable.
-inline constexpr uint32_t kRefusedGraphicsInputsSchema = 6;
+// Schema 10 adds an observed DX10_CLAMP=0 of the two launches (4, 7, 8 and 9 are compute's).
+inline constexpr uint32_t kRefusedGraphicsInputsSchema = 10;
+constexpr bool is_refused_graphics_inputs_schema(uint32_t schema) {
+    return schema == 2 || schema == 3 || schema == 5 || schema == 6 ||
+           schema == kRefusedGraphicsInputsSchema;
+}
 inline constexpr size_t kRefusedGraphicsRejectMaxBytes = 512;
 struct GpuState;
 struct RefusedShaderInputs;

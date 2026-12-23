@@ -16,12 +16,15 @@ uint32_t Vop2Lowering::half_source(uint32_t raw, const Operand& operand, uint8_t
     // (float — exact even for 1/(2*pi)) or raw two's-complement bits (int:
     // inline 1 is the f16 denormal 0x0001, never 1.0). Register/scalar operands
     // carry packed halves and must be selected before abs/neg.
-    uint32_t v =
-        operand.kind == OperandKind::InlineFloat
-            ? b.unpack_half(b.uconst(inline_float_f16_bits(operand.value)), 0)
-        : operand.kind == OperandKind::InlineInt
-            ? b.unpack_half(b.uconst(static_cast<uint32_t>(operand.value)), sel == 5 ? 1 : 0)
-            : b.unpack_half(raw, sel == 5 ? 1 : 0);
+    uint32_t which = sel == 5 ? 1 : 0;
+    if (operand.kind == OperandKind::InlineFloat) {
+        raw = b.uconst(inline_float_f16_bits(operand.value));
+        which = 0;
+    } else if (operand.kind == OperandKind::InlineInt) {
+        raw = b.uconst(static_cast<uint32_t>(operand.value));
+    }
+    const bool extremum = in.opcode == 0x39 || in.opcode == 0x3a;   // v_max_f16, v_min_f16
+    uint32_t v = extremum ? b.unpack_half_extremum(raw, which) : b.unpack_half(raw, which);
     v = emit_f32_source(b, v, in.src_abs[k], in.src_neg[k]);
     return v;
 }

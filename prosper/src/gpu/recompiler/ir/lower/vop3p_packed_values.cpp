@@ -34,10 +34,9 @@ std::optional<bool> Vop3pPackedValuesLowering::lower() {
             // path used to replicate the float into both halves (#2119, kernel 32r14a).
             uint32_t inline_dword;
             if (inline_16bit_operand_dword(in.src[source], inline_dword)) {
-                v = b.unpack_half(b.uconst(inline_dword), sel);
-            } else {
-                v = b.unpack_half(v, sel);
+                v = b.uconst(inline_dword);
             }
+            v = in.opcode >= 0x11u ? b.unpack_half_extremum(v, sel) : b.unpack_half(v, sel);
             const bool negate =
                 high_result ? ((in.vop3p_neg_hi >> source) & 1u) != 0 : in.src_neg[source];
             return emit_f32_source(b, v, false, negate);

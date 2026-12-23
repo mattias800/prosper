@@ -37,7 +37,8 @@ records leave the association unavailable; the original seed payload layout stay
 `compute_vgpr_codec` owns the v80 complete private-allocation tail for successful and failed
 compute inputs. Old records retain unknown allocation even when their raw RSRC1 word is present.
 
-`pixel_parameter_codec` owns the v81 PS parameter-launch tail for draws and failed draws.
+`pixel_parameter_codec` owns the v81 PS parameter-launch tail for draws and failed draws, and
+`vertex_clamp_codec` the v82 tail of their vertex launches' DX10_CLAMP.
 PRFC schema 9 carries the same explicit compile input. Unknown profiles preserve the older
 wire version; old records never infer parameter authority from raw register observations.
 PRFC schema 10 adds the proved single-sample raster state (#5518); it is written only when proved, so

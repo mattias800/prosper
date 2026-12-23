@@ -75,12 +75,14 @@
     // (+-0, NaN, denormals) on every driver, unlike OpFNegate which lacks that guarantee without
     // SignedZeroInfNanPreserve. The unpacked-f16 paths run in the f32 domain, so this applies there too.
     uint32_t fneg(uint32_t a) { return ibin(Op_BitwiseXor, a, uconst(0x80000000u)); }
-    // CLAMP-modifier saturate to [0,1] with the hardware's DX10_CLAMP NaN rule: a NaN result clamps
-    // to 0 (graphics shaders run with MODE.DX10_CLAMP set). NMax(NaN, 0) = 0 then NMin(0, 1) = 0
-    // gives that for free; the previous FMin/FMax chain left a NaN result driver-defined.
-    uint32_t clamp01(uint32_t x) {
-        return fext2(Glsl_NMin, fext2(Glsl_NMax, x, bcu(fconstf(0.0f))), bcu(fconstf(1.0f)));
-    }
+    // The CLAMP modifier: saturate to [0,1]. The launch DX10_CLAMP says whether a NaN becomes zero
+    // or passes through. Defined, with the two below, in spirv/float_specials.cpp.
+    uint32_t clamp01(uint32_t x);
+    // V_MIN_F32/V_MAX_F32: a NaN loses to a number, but under IEEE_MODE a signaling NaN wins.
+    uint32_t guest_min(uint32_t a, uint32_t b);
+    uint32_t guest_max(uint32_t a, uint32_t b);
+    // unpack_half for an operand of a half min or max: a signaling NaN stays signaling.
+    uint32_t unpack_half_extremum(uint32_t dword, uint32_t which);
     uint32_t cvt_u2f(uint32_t u) { uint32_t rf = id(); put(code, Op_ConvertUToF, {t_f32, rf, u}); return bcu(rf); }   // uint -> float bits
     // v_cvt_u32_f32 SATURATES: NaN -> 0, negative -> 0, >= 2^32 -> 0xFFFFFFFF. A bare OpConvertFToU
     // has an undefined result out of range (#135), so clamp first. FMin/FMax are themselves

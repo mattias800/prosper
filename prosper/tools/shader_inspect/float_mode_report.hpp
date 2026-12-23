@@ -69,7 +69,7 @@ inline FloatModeCounts float_mode_counts(const std::vector<uint32_t>& words) {
 inline void print_float_mode(const gpu::RefusedShaderInputs& inputs,
                              const std::vector<uint32_t>& words) {
     bool available = false, flags = false, ieee = false;
-    int dx10 = -1;   // -1: this stage's compiler input does not keep it
+    int dx10 = -1;   // -1: not recorded as 0, and this record cannot say that it was 1
     uint32_t mode = 0;
     if (!inputs.graphics) {
         const uint32_t rsrc1 = inputs.compute.compute_pgm_rsrc1;
@@ -87,6 +87,7 @@ inline void print_float_mode(const gpu::RefusedShaderInputs& inputs,
                             ? g.shell.float_mode
                             : g.vertex_float_mode;
         available = flags = m.available, mode = m.value, ieee = m.ieee_mode;
+        if (m.clamp_passes_nan) dx10 = 0;
     }
     std::vector<uint32_t> program = words;
     if (inputs.graphics) {
@@ -102,7 +103,7 @@ inline void print_float_mode(const gpu::RefusedShaderInputs& inputs,
                 !flags ? "unknown"
                 : ieee ? "1"
                        : "0",
-                dx10 < 0 ? "not-kept"
+                dx10 < 0 ? "not-recorded-as-0"
                 : dx10   ? "1"
                          : "0",
                 c.f32_arithmetic, c.f16_arithmetic, c.f64_arithmetic, c.f32_minmax, c.f16_minmax,

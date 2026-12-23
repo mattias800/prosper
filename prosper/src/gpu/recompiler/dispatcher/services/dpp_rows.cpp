@@ -269,9 +269,9 @@ bool DppRowRor8Service::publish(DispatchEmission& e, RegState& state, const Rdna
         const uint32_t bounded = b.sel(valid_source, rotated, e.zero);
         uint32_t result = bounded;
         if (operation == DppRowRor8Op::MinF32)
-            result = b.fext2(Glsl_NMin, bounded, src1_value);
+            result = b.guest_min(bounded, src1_value);
         else if (operation == DppRowRor8Op::MaxF32)
-            result = b.fext2(Glsl_NMax, bounded, src1_value);
+            result = b.guest_max(bounded, src1_value);
         else if (operation == DppRowRor8Op::AddF32)
             result = b.fbin(Op_FAdd, bounded, src1_value);
         state.vreg[dst] = b.sel(state.exec, result, old_value);

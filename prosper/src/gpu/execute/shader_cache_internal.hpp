@@ -384,6 +384,7 @@ struct ShaderCompileKeyHash {
         hash = hash_mix(hash, key.vertex_float_mode.available);
         hash = hash_mix(hash, key.vertex_float_mode.value);
         hash = hash_mix(hash, key.vertex_float_mode.ieee_mode);
+        hash = hash_mix(hash, key.vertex_float_mode.clamp_passes_nan);
         hash = hash_mix(hash, key.vertex_float_mode.fp16_overflow.available);
         hash = hash_mix(hash, key.vertex_float_mode.fp16_overflow.saturate);
         hash = hash_mix(hash, static_cast<uint8_t>(key.float_transport.profile));
