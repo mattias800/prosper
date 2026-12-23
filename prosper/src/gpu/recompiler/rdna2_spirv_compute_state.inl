@@ -188,6 +188,9 @@
     // (rdna2_unresolved_operand.hpp).
     uint32_t unresolved_operand_pc = UINT32_MAX;
     std::string unresolved_operand_cause;
+    // Why the dispatcher last refused a region (reject_cfg), for the refusal of the branch that then
+    // has no region. Log text only.
+    mutable std::string dispatcher_refusal;
     // Private attempt result, never an admission fact: the original closed store loop may retry
     // its lost header DATA through a fresh exact dispatcher, keeping every dispatcher proof.
     bool compute_store_loop_data_retry = false;

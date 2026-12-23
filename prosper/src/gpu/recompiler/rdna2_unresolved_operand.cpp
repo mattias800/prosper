@@ -40,7 +40,8 @@ std::string unresolved_operand_text(const SpirvCompute& b, const RegState& state
     // the instruction lowering belongs to no region, so the control flow is what is unresolved.
     if (cause.empty() && in.fmt == Rdna2Format::SOPP && in.opcode >= 0x02 && in.opcode <= 0x09 &&
         in.opcode != 0x03)
-        cause = "branch outside every recognised region";
+        cause = "branch outside every recognised region" +
+                (b.dispatcher_refusal.empty() ? "" : "; dispatcher " + b.dispatcher_refusal);
     if (cause.empty()) {
         std::string absent;
         // Descriptors resolve through the resource table, not through tracked registers, and an
