@@ -798,6 +798,7 @@ PROSPER_PUNCH  unclassified
 PROSPER_READBACK_WHY  unclassified
 PROSPER_READBACK_WHY_MIN_SUBMIT  unclassified
 PROSPER_READBYTES  unclassified
+PROSPER_RECORD_COMPILES  diagnostic  # writes every program a run compiles (#5607)
 PROSPER_RECTLOG  unclassified
 PROSPER_REGBLOAT  unclassified
 PROSPER_REGWATCH  unclassified

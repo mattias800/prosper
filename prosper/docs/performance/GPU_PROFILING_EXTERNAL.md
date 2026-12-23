@@ -14,6 +14,22 @@ and two report scripts. They are individually good. The tools here answer questi
 — per-draw hardware timing, wavefront occupancy, and barrier/queue events — and they answer them on
 **any title, with no per-title work**.
 
+## Check the clocks first
+
+A GPU timing means little until you know what speed the card ran at. prosper waits for many short pieces
+of GPU work, so a driver can take it for a light load and save power. On an RTX 4090 that made GPU
+work and transfers two to four times slower (#5642, instrument trap 294).
+
+```bash
+# NVIDIA, during the run
+nvidia-smi --query-gpu=pstate,clocks.gr,clocks.mem,pcie.link.gen.current,utilization.gpu --format=csv -l 2
+# AMD on Linux, during the run: the active level is marked with *
+cat /sys/class/drm/card*/device/pp_dpm_sclk /sys/class/drm/card*/device/pp_dpm_mclk
+```
+
+`prosper-app` asks an NVIDIA driver for full clocks and says so: `[app] full GPU clocks: requested`.
+Nobody has checked whether AMD cards have the same problem.
+
 ## AMD Radeon GPU Profiler (RGP) — verified working
 
 RADV ships the capture side; nothing needs installing to *produce* a trace.
