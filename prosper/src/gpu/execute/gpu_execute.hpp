@@ -618,6 +618,9 @@ bool draw_requires_owned_nested_snapshot(const GpuState& state,
 // Code-free physical launch hint. It chooses ordered realization, not a completion wait or
 // resource admission. The real issuer separately authenticates the current original version.
 bool draw_requires_original_scalar_bank(const GpuState& state);
+// Can this draw be given an ordered scalar read point at all? Such a point depends on the draws queued
+// before it; false means issue_scalar refuses it whatever they are.
+bool draw_can_take_scalar_read_point(const GpuState& state);
 bool graphics_program_requires_owned_waves(uint64_t address, bool fragment_launch_wave64 = false);
 // The owned-wave refusal decided by register state alone (fragment launch, output and depth
 // extents), or null. No producer publication can change it, so prepare_draw_owned_waves asks it

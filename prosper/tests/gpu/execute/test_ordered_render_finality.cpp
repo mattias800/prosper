@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -488,4 +490,132 @@ TEST(SingleFramebufferSubmitFrame, RefusesMismatchedExtentSourceAndEmptyProducer
     frame.begin_span(true, 4280u, 2u, 1u);
     EXPECT_FALSE(frame.select(true, false, {pixels, 4280u}).pixels);
 }
+// A run of draws with no writer between them is realized on the worker pool (OrderedDrawRun). Each
+// draw here copies its index buffer when it is realized, so the copies show which bytes it saw.
+class OrderedDrawRuns : public OrderedRenderFinality {
+protected:
+    static constexpr size_t kRun = 12;   // above OrderedDrawRun::kMinimumDraws
+
+    void SetUp() override {
+        OrderedRenderFinality::SetUp();
+        write_indices({0, 1, 2});
+        set_submit_renderer([&](const std::vector<DrawItem>& items, uint32_t, uint32_t) {
+            for (const auto& item : items) {
+                order_.push_back(item.draw_index);
+                indices_.push_back(item.indices);
+            }
+            if (on_span_) std::exchange(on_span_, {})();
+            return RenderedFrame{};
+        });
+        realized_before_ = parallel_draw_realization_stats().semantic_draws;
+    }
+    void write_indices(std::array<uint16_t, 3> values) const {
+        std::memcpy(reinterpret_cast<void*>(index_buffer()), values.data(), sizeof(values));
+    }
+    uint64_t index_buffer() const { return guest_ + 0x2000u; }
+    uint64_t realized_on_pool() const {
+        return parallel_draw_realization_stats().semantic_draws - realized_before_;
+    }
+    GpuState flat_state() const {
+        GpuState state = two_draws();
+        state.draws.clear();
+        for (const auto& reg : flat_fragment_.registers) state.sh[reg.offset] = reg.value;
+        state.index_type = 0;
+        return state;
+    }
+    void add_run(GpuState& state, uint64_t first_order) const {
+        for (size_t i = 0; i < kRun; ++i) {
+            GpuState::Draw draw;
+            draw.index_count = 3;
+            draw.instance_count = 1;
+            draw.indexed = true;
+            draw.index_addr = index_buffer();
+            draw.command_order = first_order + i;
+            state.draws.push_back(draw);
+        }
+    }
+    static void add_dispatch(GpuState& state, uint64_t order) {
+        GpuState::Dispatch dispatch;
+        dispatch.threads_x = dispatch.threads_y = dispatch.threads_z = 1;
+        dispatch.command_order = order;
+        state.dispatches.push_back(dispatch);
+    }
+
+    std::vector<size_t> order_;
+    std::vector<std::vector<uint32_t>> indices_;
+    std::function<void()> on_span_;
+    uint64_t realized_before_ = 0;
+};
+
+TEST_F(OrderedDrawRuns, ADispatchThatWritesTheirInputSeparatesTwoRuns) {
+    auto state = flat_state();
+    add_run(state, 100);
+    add_dispatch(state, 200);
+    add_run(state, 300);
+    set_submit_compute([&](const std::vector<ComputeItem>&) {
+        write_indices({2, 1, 0});
+        return true;
+    });
+    execute_ordered_and_present(state, 1, 1, submit_, false);
+    ASSERT_EQ(indices_.size(), 2 * kRun);
+    for (size_t i = 0; i < indices_.size(); ++i) {
+        EXPECT_EQ(order_[i], i);
+        EXPECT_EQ(indices_[i],
+                  i < kRun ? (std::vector<uint32_t>{0, 1, 2}) : (std::vector<uint32_t>{2, 1, 0}))
+            << "draw " << i;
+    }
+    EXPECT_EQ(realized_on_pool(), 2 * kRun);
+}
+
+TEST_F(OrderedDrawRuns, ASnapshotDrawEndsTheRunBecauseItsFlushPublishesTheEarlierDraws) {
+    // An indirect draw is never part of a run, and its flush ends the run all the same.
+    for (const bool indirect : {false, true}) {
+        SCOPED_TRACE(indirect ? "indirect" : "direct");
+        write_indices({0, 1, 2});
+        order_.clear();
+        indices_.clear();
+        const uint64_t before = realized_on_pool();
+        auto state = flat_state();
+        add_run(state, 100);
+        GpuState::Draw nested;
+        nested.index_count = 3;
+        nested.instance_count = 1;
+        nested.command_order = 200;
+        nested.state = std::make_shared<GpuState>(two_draws());
+        nested.indirect = indirect;
+        nested.indirect_args_addr = guest_ + 0x3000u;
+        const std::array<uint32_t, 4> arguments{3, 1, 0, 0};
+        std::memcpy(reinterpret_cast<void*>(nested.indirect_args_addr), arguments.data(),
+                    sizeof(arguments));
+        ASSERT_TRUE(draw_requires_owned_nested_snapshot(*nested.state));
+        state.draws.push_back(nested);
+        add_run(state, 300);
+        on_span_ = [&] { write_indices({2, 1, 0}); };
+        execute_ordered_and_present(state, 1, 1, submit_, false);
+        ASSERT_EQ(indices_.size(), 2 * kRun + 1);
+        for (size_t i = 0; i < indices_.size(); ++i) {
+            EXPECT_EQ(order_[i], i);
+            if (i == kRun) continue;   // the snapshot draw itself has no index buffer
+            EXPECT_EQ(indices_[i], i < kRun ? (std::vector<uint32_t>{0, 1, 2})
+                                            : (std::vector<uint32_t>{2, 1, 0}))
+                << "draw " << i;
+        }
+        EXPECT_EQ(realized_on_pool() - before, 2 * kRun);
+    }
+}
+
+TEST_F(OrderedDrawRuns, ARefusedDrawInsideARunLeavesTheOthersInOrder) {
+    auto state = flat_state();
+    add_run(state, 100);
+    add_dispatch(state, 200);   // makes the submit take the ordered path
+    auto unregistered = std::make_shared<GpuState>(state);
+    unregistered->sh.erase(P::SPI_SHADER_PGM_LO_ES);
+    unregistered->sh.erase(P::SPI_SHADER_PGM_HI_ES);
+    state.draws[3].state = unregistered;
+    execute_ordered_and_present(state, 1, 1, submit_, false);
+    ASSERT_EQ(order_.size(), kRun - 1);
+    for (size_t i = 0; i < order_.size(); ++i) EXPECT_EQ(order_[i], i < 3 ? i : i + 1);
+    EXPECT_EQ(realized_on_pool(), kRun);
+}
+
 }   // namespace

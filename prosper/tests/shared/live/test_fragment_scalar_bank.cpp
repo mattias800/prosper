@@ -237,6 +237,16 @@ TEST_F(FragmentScalarBank, MissingEntryWordAndPartialOobNeverBorrowPaddedBacking
     ASSERT_EQ(observed.size(), 1u);
     ASSERT_TRUE(bank(observed[0])) << "matched genuine in-bounds positive is not optional";
 }
+TEST_F(FragmentScalarBank, DrawsThatTakeAReadPointAreNotRealizedAheadOfTheirTurn) {
+    // Each read point depends on the draws queued before it, so a long run of them gets no pool.
+    auto state = scene.state();
+    for (uint64_t order = 200; order < 210; ++order) add_draw(state, scene.state(), order);
+    const auto before = g::parallel_draw_realization_stats().semantic_draws;
+    run(state);
+    ASSERT_EQ(observed.size(), 11u);
+    for (const auto& draw : observed) EXPECT_TRUE(bank(draw));
+    EXPECT_EQ(g::parallel_draw_realization_stats().semantic_draws, before);
+}
 TEST_F(FragmentScalarBank, CurrentAndPriorFullAllocationAliasesRefuseEvenDisjointByteWindows) {
     auto alias = scene.state();
     alias.cx[p::CB_COLOR0_BASE] = uint32_t((scene.data.address + 0x1000) >> 8u);

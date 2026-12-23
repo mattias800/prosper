@@ -134,6 +134,10 @@ bool draw_requires_original_scalar_bank(const GpuState& state) {
            (!render.ps_raster_launch.ps_in_control_available || !render.ps_wave32);
 }
 
+bool draw_can_take_scalar_read_point(const GpuState& state) {
+    return ordinary_draw(state, extract_render_state(state));
+}
+
 void OrderedGraphicsReadPointIssuer::record_queued_draw(const GpuState& state, const DrawItem& draw,
                                                         uint64_t submit) {
     ++scalar_covered_draws_;

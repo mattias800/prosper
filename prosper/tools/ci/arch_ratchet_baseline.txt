@@ -105,8 +105,9 @@ getenv|prosper/src/gpu/diagnostics/link_list_census.cpp 7
 getenv|prosper/src/gpu/diagnostics/memory_placement_log.hpp 2
 getenv|prosper/src/gpu/diagnostics/shader_dump_filter.cpp 1
 getenv|prosper/src/gpu/execute/compute_program_facts.cpp 1
+getenv|prosper/src/gpu/execute/draw_realization_pool.cpp 4  # moved with the draw realization pool from gpu_executor.cpp, whose row drops by the same 4
 getenv|prosper/src/gpu/execute/gpu_execute.hpp 11
-getenv|prosper/src/gpu/execute/gpu_executor.cpp 85
+getenv|prosper/src/gpu/execute/gpu_executor.cpp 81
 # note: moved verbatim with diagnose_compute_dispatches from gpu_executor.cpp
 # (86 there, down from 89); tree total conserved, no new raw environment read.
 getenv|prosper/src/gpu/execute/gpu_executor_diagnostics.cpp 3
@@ -335,8 +336,8 @@ host-throw|prosper/src/gpu/capture/serialize/fold_capture_codec.cpp 2
 host-throw|prosper/src/gpu/capture/serialize/fragment_compile_case_codec.cpp 2
 host-throw|prosper/src/gpu/diagnostics/refused_graphics_inputs.cpp 1  # bounded parser; writer/replay catch all validation throws, offline decoding errors stay in shader_inspect (#4877)
 host-throw|prosper/src/gpu/diagnostics/refused_shader_inputs.cpp 1  # one require() helper; the live writer catches every throw inside write_refused_compute_inputs, and offline decode/replay errors are caught by shader_inspect (#4808)
-host-throw|prosper/src/gpu/execute/gpu_executor.cpp 1
 # #4877: the existing caught fragment capture throw moved with the compile boundary.
+host-throw|prosper/src/gpu/execute/draw_realization_pool.cpp 1  # moved from gpu_executor.cpp: rethrows a failed worker-thread start while the pool is constructed
 host-throw|prosper/src/gpu/execute/graphics_shader_compile.cpp 1
 host-throw|prosper/src/gpu/execute/nested_wide_data_admission.cpp 2
 host-throw|prosper/src/gpu/pm4/command_processor.hpp 2
