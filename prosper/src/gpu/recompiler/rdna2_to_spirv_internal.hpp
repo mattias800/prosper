@@ -1131,6 +1131,21 @@ inline uint32_t emitted_scalar_write_width(const RegState& rs, const Rdna2Inst& 
     return mask_destination && rs.sreg_bool_b32.contains(base) ? 1u : inventory_width;
 }
 
+// for_each_scalar_write leaves out a compare's VCC. It is a ballot like a compare's SGPR, so the
+// marks of the word it replaces end here. A word that still has a dword was not replaced: Wave32
+// writes one half, and VCC_HI may hold scalar data of its own.
+inline void retire_vcc_marks_of_compare(RegState& rs, const Rdna2Inst& in) {
+    if (in.fmt != Rdna2Format::VOPC || vopc_is_cmpx(in.opcode)) return;
+    if (in.dst.value != 106 && in.dst.value != 107) return;
+    const bool pair = rs.vector_wave_size != 32;
+    for (int word : {106, 107}) {
+        if ((!pair && word != in.dst.value) || rs.sreg.contains(word)) continue;
+        rs.sreg_merge_placeholder.erase(word);
+        rs.sreg_loop_blanket.erase(word);
+        rs.sreg_memory_pattern.erase(word);
+    }
+}
+
 // Apply one emitted instruction's input marks to what it wrote (#4706): every destination word, a
 // v_writelane spill slot, and SCC when a scalar instruction may have written it.
 inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
@@ -1192,6 +1207,7 @@ inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
                                      scalar_local_index_waterfall);
         }
     });
+    retire_vcc_marks_of_compare(rs, in);
     // SCC: a marked input marks an operation which may rewrite it. Only a compare from definite
     // inputs clears it here; other scalar writers retain the old mark conservatively.
     const bool scalar_alu = in.fmt == Rdna2Format::SOP1 || in.fmt == Rdna2Format::SOP2 ||

@@ -220,6 +220,76 @@ TEST(NativeCndmaskDemand, BoolPreservingLoopRetainsItsMustCondition) {
     EXPECT_FALSE(e.demanded());
 }
 
+constexpr uint32_t compare_vcc = 0x7d840080u;   // v_cmp_eq_u32 vcc, 0, v0
+
+// VCC held words prosper could not vouch for, as after an s_load through an unknown pointer.
+void mark_vcc(Emitter& e) {
+    for (int word : {106, 107}) {
+        e.rs.sreg[word] = e.b.uconst(0);
+        e.rs.sreg_merge_placeholder.insert(word);
+        e.rs.sreg_loop_blanket[word].insert(word);
+        e.rs.sreg_memory_pattern.insert(word);
+    }
+}
+
+bool marked(const Emitter& e, int word) {
+    return e.rs.sreg_merge_placeholder.contains(word) || e.rs.sreg_loop_blanket.contains(word) ||
+           e.rs.sreg_memory_pattern.contains(word);
+}
+
+TEST(NativeCndmaskDemand, ACompareReplacesTheWholeOldVcc) {
+    Emitter e;
+    mark_vcc(e);
+    const std::vector<uint32_t> code{compare_vcc, end};
+    e.prove(code);
+    ASSERT_TRUE(e.emit(decode(code)[0]));
+    EXPECT_FALSE(marked(e, 106));
+    EXPECT_FALSE(marked(e, 107));
+}
+
+constexpr uint32_t mov_vcc_s40 = 0xbeea0428u;   // s_mov_b64 vcc, s[40:41], which nothing wrote
+
+// Then s_nor_b64 s[20:21], vcc, s[2:3] and a data read of s20: the logical's words are demanded.
+std::vector<uint32_t> nor_of_vcc(std::vector<uint32_t> before) {
+    before.insert(before.end(), {logical(0x1b) | 106u, 0xbe9e0314u, end});
+    return before;
+}
+
+TEST(NativeCndmaskDemand, TheWordsOfACompareInVccAreReadableWhateverVccHeldBefore) {
+    const auto code = nor_of_vcc({mov_vcc_s40, compare_vcc});
+    EXPECT_FALSE(compile(code, 0xa4904201ull).empty())
+        << last_terminal_reject_reason(0xa4904201ull);
+}
+
+TEST(NativeCndmaskDemand, WithoutTheCompareTheOldVccIsStillRefused) {
+    const auto code = nor_of_vcc({mov_vcc_s40});
+    EXPECT_TRUE(compile(code, 0xa4904202ull).empty());
+    EXPECT_NE(last_terminal_reject_reason(0xa4904202ull).find("no-value vcc_lo"),
+              std::string::npos);
+}
+
+TEST(NativeCndmaskDemand, ACmpxLeavesVccAndItsMarks) {
+    Emitter e;
+    mark_vcc(e);
+    const std::vector<uint32_t> code{0x7daa0080u, end};   // v_cmpx_ne_u32 0, v0
+    e.prove(code);
+    ASSERT_TRUE(e.emit(decode(code)[0]));
+    EXPECT_TRUE(marked(e, 106));
+    EXPECT_TRUE(marked(e, 107));
+}
+
+TEST(NativeCndmaskDemand, AWave32CompareLeavesVccHighItsMarks) {
+    Emitter e;
+    e.rs.vector_wave_size = 32;
+    e.b.wave_size = 32;
+    mark_vcc(e);
+    const std::vector<uint32_t> code{compare_vcc, end};
+    e.prove(code);
+    ASSERT_TRUE(e.emit(decode(code)[0]));
+    EXPECT_FALSE(marked(e, 106));
+    EXPECT_TRUE(marked(e, 107));   // still the old dword
+}
+
 TEST(NativeCndmaskDemand, MissingConditionStillRejectsAtActualConsumer) {
     Emitter e;
     const auto code = program({}, 24);
