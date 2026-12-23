@@ -243,7 +243,7 @@ TEST(FragmentScalarVccPair, DispatcherCannotAuthenticateTheEntrySccPlaceholder) 
     rejected_at(missing, 14);
 }
 
-TEST(FragmentScalarVccPair, CountedLoopHeaderSccCannotBecomeAProducedExitValue) {
+TEST(FragmentScalarVccPair, ACountedLoopLeavesTheSccItsExitTested) {
     std::vector<uint32_t> code{
         0xbe840380u, 0xbe850382u,   // s4=0, s5=2, preserving the absent entry SCC
         0xbf0a0504u, 0xbf840002u,   // header compare; exit to pc6
@@ -258,8 +258,10 @@ TEST(FragmentScalarVccPair, CountedLoopHeaderSccCannotBecomeAProducedExitValue) 
     ASSERT_FALSE(prosper::test::uses_dispatcher(refreshed.module))
         << "this must exercise the structured emitter";
     code[6] = 0xbf800000u;
+    // Without it the program reads the SCC that the exit branch tested, which the compare made
+    // (test_counted_loop_exit_scc.cpp runs that value).
     const auto carried = compile(code, 0x27610017u);
-    rejected_at(carried, 8);
+    EXPECT_FALSE(carried.module.empty()) << carried.reason;
 }
 
 TEST(FragmentScalarVccPair, DivergentLoopCheckSccCannotBorrowTheBodyDefinition) {

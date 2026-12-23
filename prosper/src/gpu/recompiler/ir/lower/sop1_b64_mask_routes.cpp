@@ -302,7 +302,14 @@ std::optional<bool> Sop1Lowering::route_b64_mask_ops() {
             // S0 may be two scalar words nobody has read as a mask yet: `vcc = -exec`, computed word
             // by word to keep only the lowest active lane.
             if (!m) m = scalar_pair_lane_bit(b, rs, in.src[0]);
-            if (!m) { ok = false; return true; }
+            if (!m) {
+                if (!scalar_source_projectable(b, rs, in, 0)) {
+                    b.stage_reject_pc = in.pc;
+                    b.stage_reject_reason = "scalar-fabricated-lane-mask";
+                }
+                ok = false;
+                return true;
+            }
             rs.sreg_bool[in.dst.value] = old_exec;  // D = OLD_EXEC
             rs.sreg_bool_narrowed[in.dst.value] = old_exec_narrowed;
             if (in.dst.value == 106 || in.dst.value == 107) rs.vcc = old_exec;

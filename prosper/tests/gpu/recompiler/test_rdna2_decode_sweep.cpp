@@ -1177,14 +1177,18 @@ TEST(Rdna2DecodeSweep, VopcSdwaDestinationAndSelectRules) {
     EXPECT_FALSE(triv.has_modifier);
     EXPECT_TRUE(triv.src_neg[0]);
     EXPECT_TRUE(triv.src_abs[1]);
-    // An integer compare may select any byte/word (0xC1-0xC6 are v_cmp_*_u32), zero-extended only.
+    // An integer compare may select any byte/word (0xC1-0xC6 are v_cmp_*_u32), and sign-extend it.
     for (uint32_t sel = 0; sel <= 6; ++sel) {
         Sdwa s; s.s1sel = sel;
         EXPECT_FALSE(decode(vopc_w0, s.word()).has_modifier) << "src1_sel=" << sel;
         EXPECT_EQ(decode(vopc_w0, s.word()).sdwa_src1_sel, sel) << sel;
     }
     Sdwa sext; sext.s1sel = 0; sext.s1sext = 1;
-    EXPECT_TRUE(decode(vopc_w0, sext.word()).has_modifier) << "signed extension is not modelled";
+    EXPECT_FALSE(decode(vopc_w0, sext.word()).has_modifier);
+    EXPECT_FALSE(decode(vopc_w0, sext.word()).sdwa_src0_sext);
+    EXPECT_TRUE(decode(vopc_w0, sext.word()).sdwa_src1_sext);
+    sext.s1sel = 6;   // a whole dword has nothing to extend: not a form this decoder vouches for
+    EXPECT_TRUE(decode(vopc_w0, sext.word()).has_modifier);
     // A float compare (v_cmp_*_f32, op 0x01) with a byte select is not modelled.
     const uint32_t f32_w0 = 0x7C000000u | (0x01u << 17) | (3u << 9) | 0xF9u;
     Sdwa byte; byte.s0sel = 0;
