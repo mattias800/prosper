@@ -28,7 +28,7 @@
 #include "gpu/timeline/gpu_timeline.hpp"        // request_interactive_capture_bundle (F9 whole-frame grab)
 #include "snapshot_capture.hpp"
 #include "capture_schedule.hpp"        // exact host-frame screenshot calibration trigger
-#include "shared/present/gpu_clock_request.hpp"      // ask NVIDIA for full clocks while a game runs
+#include "shared/present/gpu_clock_request.hpp"   // ask NVIDIA for full clocks while a game runs
 #include "shared/present/present_blit.hpp"           // GPU scanout handoff: acquire/release the renderer's front image
 #include "shared/present/present_blit_policy.hpp"    // reject stale CPU/GPU representations of guest flips
 #include "shared/device/vulkan_runtime.hpp"

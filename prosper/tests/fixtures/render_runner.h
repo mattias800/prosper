@@ -1472,7 +1472,9 @@ inline const RenderVkCtx& render_vk_ctx() {
               }
 #endif
           }
-          if (r.present_swapchain_capable) prosper::frontend::add_gpu_clock_request_extensions(de, dev_exts); }
+          if (r.present_swapchain_capable)
+              prosper::frontend::add_gpu_clock_request_extensions(de, dev_exts);
+        }
         const auto reconvergence_enabled = reconvergence_device.prepare(r.phys, dci, dev_exts);
         dci.enabledExtensionCount = (uint32_t)dev_exts.size();
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();

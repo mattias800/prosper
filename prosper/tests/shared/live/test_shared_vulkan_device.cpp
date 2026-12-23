@@ -280,9 +280,10 @@ TEST(SharedVulkanDevice, Contract) {
         vkEnumerateDeviceExtensionProperties(ctx.phys, nullptr, &offered_count, offered.data());
         std::vector<const char*> wanted;
         prosper::frontend::add_gpu_clock_request_extensions(offered, wanted);
-        CHECK((vkGetDeviceProcAddr(ctx.dev, "vkSetLatencySleepModeNV") != nullptr) ==
-                  (ctx.present_swapchain_capable && !wanted.empty()),
-              "the clock request is available exactly on a presenting device whose driver offers it");
+        CHECK(
+            (vkGetDeviceProcAddr(ctx.dev, "vkSetLatencySleepModeNV") != nullptr) ==
+                (ctx.present_swapchain_capable && !wanted.empty()),
+            "the clock request is available exactly on a presenting device whose driver offers it");
     }
     // The present queue is a dedicated 2nd queue when the family exposes >=2, else it shares queue 0
     // (RADV STRIX_HALO is queueCount==1). Either way it must be a queue of the SAME family (no ownership

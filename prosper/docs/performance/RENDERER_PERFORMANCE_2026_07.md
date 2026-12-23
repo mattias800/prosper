@@ -2163,7 +2163,7 @@ RTX 4090, Windows, `prosper-app`, GPU present, `--present-mode immediate`, same 
 
 | Change | Before | After |
 |---|---|---|
-| Ask the driver for full GPU clocks (#5642), *Dragon Quest VII* | 9.3 / 8.8 fps | 9.9 fps (the second run hung at startup, #2448) |
+| Ask the driver for full GPU clocks (#5642), *Dragon Quest VII* | 9.3 / 8.8 fps | 9.9 fps (the second run hung at startup; that also happens with the request off) |
 | The same, *Blasphemous 2* | 21.9 / 20.7 fps | 24.8 / 26.9 fps |
 | Reserve the guest thread-pointer slot before `main` (#5643), *Dragon Quest VII* | 11.0 / 11.1 fps | 12.5 / 12.4 fps |
 
