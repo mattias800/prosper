@@ -19,9 +19,10 @@ struct GraphicsValueWordsMemo;
 std::shared_ptr<GraphicsValueWordsMemo> make_graphics_value_words_memo();
 
 // The programs of one stage: `main` is the second half of a vertex chain and null without one.
+// It lives for one call, and copies no owner: it is built for every stage of every draw.
 struct GraphicsStageProgram {
-    std::shared_ptr<const DecodedShader> code;
-    std::shared_ptr<const DecodedShader> main;
+    const std::shared_ptr<const DecodedShader>& code;
+    const std::shared_ptr<const DecodedShader>& main;
     size_t prolog_dwords = 0;   // the part of `code` that runs before `main`
 };
 

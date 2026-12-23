@@ -6955,8 +6955,11 @@ std::shared_ptr<ShaderResourceTable>
 build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t draw_vertex_count,
                   uint64_t draw_command_order, const GraphicsRawSnapshotContext* raw_context,
                   const CheckedGraphicsSource* checked_source, GraphicsReadSource* original_source,
-                  std::span<const uint32_t> linked) {
+                  std::span<const uint32_t> linked, std::shared_ptr<const DecodedShader>* decoded) {
     if (original_source) *original_source = {};
+    std::shared_ptr<const DecodedShader> unshared;
+    auto& source_slot = decoded ? *decoded : unshared;
+    source_slot.reset();
     if (!code_addr || (!linked.empty() && checked_source)) return nullptr;
     // A linked merged-NGG chain (#3135 P5) folds the prolog+main words under the prolog's header.
     const auto* code =
@@ -6981,8 +6984,9 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     const size_t shader_dwords = checked_source    ? checked_source->source().decoded->source_dwords
                                  : !linked.empty() ? linked.size()
                                                    : registered_shader_dwords(*hdr, code_addr);
-    const auto full_source = checked_source ? checked_source->source().decoded
-                                            : decode_shader_cached(code, shader_dwords);
+    source_slot = checked_source ? checked_source->source().decoded
+                                 : decode_shader_cached(code, shader_dwords);
+    const auto& full_source = source_slot;
     SkippableInstructionQuery skippable(full_source, full_source->code, code,
                                         shader_dwords);   // #4796
     if (original_source) {

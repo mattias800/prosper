@@ -71,6 +71,13 @@ void solve(std::span<const uint32_t> code, GraphicsValueWordsMemo& memo) {
     }
 }
 
+// Whether both name one program. A weak owner keeps its control block, so no later program can have
+// the same one, and no reference is counted.
+bool same_program(const std::weak_ptr<const DecodedShader>& known,
+                  const std::shared_ptr<const DecodedShader>& program) {
+    return !known.owner_before(program) && !program.owner_before(known);
+}
+
 // A chain's answer belongs to both programs. Draws are realized on few threads, and each keeps its
 // own copy, so that no draw takes a lock for it.
 uint32_t chain_value_words(const GraphicsStageProgram& program) {
@@ -83,8 +90,8 @@ uint32_t chain_value_words(const GraphicsStageProgram& program) {
     const std::pair key{program.code.get(), program.main.get()};
     const auto found = cache.find(key);
     // A program that was freed can leave its address to another one.
-    if (found != cache.end() && found->second.code.lock() == program.code &&
-        found->second.main.lock() == program.main)
+    if (found != cache.end() && same_program(found->second.code, program.code) &&
+        same_program(found->second.main, program.main))
         return found->second.words;
     const auto& prolog = program.code->code;
     const auto end =
@@ -159,10 +166,10 @@ void attach_graphics_user_data(std::shared_ptr<ShaderResourceTable>& table, cons
     namespace P = prosper::agc::Pm4;
     const bool pixel = stage != GraphicsValueStage::Vertex;
     if (table && table->resources.empty()) return;
+    const uint32_t read = graphics_value_words(program, stage);
+    if (!read) return;   // nearly every draw
     const uint32_t loaded = loaded_user_words(state.sh, pixel);
-    const uint32_t wanted =
-        graphics_value_words(program, stage) & (loaded == 32 ? ~0u : (1u << loaded) - 1u);
-    if (!wanted) return;
+    if (!(read & (loaded == 32 ? ~0u : (1u << loaded) - 1u))) return;
     uint32_t words[kUserSgprs];
     read_user_sgprs(state.sh, pixel ? P::SPI_SHADER_USER_DATA_PS_0 : P::SPI_SHADER_USER_DATA_GS_0,
                     words);
