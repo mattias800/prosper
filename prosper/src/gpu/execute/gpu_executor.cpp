@@ -1648,9 +1648,13 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
             const auto& relocation = resource.indirect_pointer_relocation;
             compiled.indirect_pointer_carrier_version = relocation.carrier_version;
             compiled.indirect_pointer_proof_schema = relocation.proof_schema;
-            compiled.indirect_pointer_binding_bytes = relocation.binding_bytes;
             compiled.indirect_pointer_record_count = relocation.record_count;
-            compiled.indirect_pointer_segment_count = relocation.segment_count;
+            // A version-2 module searches the carrier's intervals at run time, so their number and
+            // the carrier size that follows from it do not change the code.
+            if (relocation.carrier_version != kIndirectPointerStaticFootprintLayout.version) {
+                compiled.indirect_pointer_binding_bytes = relocation.binding_bytes;
+                compiled.indirect_pointer_segment_count = relocation.segment_count;
+            }
             compiled.indirect_pointer_segment_directory_byte_offset =
                 relocation.segment_directory_byte_offset;
             compiled.indirect_pointer_proof_fingerprint = relocation.proof_fingerprint;

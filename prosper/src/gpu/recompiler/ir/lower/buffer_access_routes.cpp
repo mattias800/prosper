@@ -95,19 +95,6 @@ bool BufferAccessRoutes::lower() {
     // typed, packed, and dynamically addressed component below consumes dwords through this
     // wrapper, so adding another format shape cannot accidentally drop GLC/DLC semantics.
     auto load_dword = [&](uint32_t dword_idx) {
-        if (indirect_pointer_descriptor_source) {
-            // The relocation carrier appends directories and packed segments after the
-            // original source table. The guest V# still ends at `source_bytes`; an OOB
-            // source-record fetch must return zero rather than accidentally reading the
-            // carrier metadata. Clamp the physical load first because OpSelect does not
-            // short-circuit it, then select the architectural OOB zero.
-            const uint32_t in_source =
-                b.ucmp(Op_ULessThan, dword_idx,
-                       b.uconst(b.indirect_pointer_source_bytes / sizeof(uint32_t)));
-            const uint32_t safe_idx = b.sel(in_source, dword_idx, b.uconst(0));
-            const uint32_t value = b.cbuf_load(safe_idx, binding, coherent_load);
-            return b.sel(in_source, value, b.uconst(0));
-        }
         if (gta5_selected_sbuffer_consumer) {
             const auto soff = rs.sreg.find(106);
             if (soff == rs.sreg.end()) {

@@ -4201,6 +4201,12 @@ if(TARGET prosper_core)
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       PROPERTIES TIMEOUT 120)
+    # Little Nightmares 2, cs 0x417e81f00: a load through a pointer a buffer record holds. One test
+    # executes on the device.
+    prosper_add_gtest(test_indirect_pointer_record_footprint
+      SOURCES tests/gpu/recompiler/test_indirect_pointer_record_footprint.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan)
     # #5325: the admitted V_CMP(X)_*_F64 modules on the executing device (shaderFloat64 +
     # DenormPreserve 64); skips with the reason on a device without them.
     prosper_add_gtest(test_compute_f64_compare
