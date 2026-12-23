@@ -162,8 +162,9 @@ inline bool shader_reads_scc(const std::vector<Rdna2Inst>& ins) {
 // lanes. Per-invocation the wave early-out is a pure optimization — running the block for a lane that will
 // be OpKill'd at export is harmless — so the branch is safe to LINEARIZE (drop it, run the block straight-
 // line) exactly like a forward s_cbranch_execz. Recognize it by the mask op IMMEDIATELY preceding the
-// branch (hints ignored). Returns the pc of each such branch. This is the shape of every Unity cutout /
-// text draw; rejecting the branch dropped all of them (The Messenger's missing cutscene text, #102).
+// branch (hints ignored) and by its target: nothing but the end of the program may stand there. A
+// branch to other code is a real one and takes the wave's vote. Returns the pc of each such branch.
+// This is the shape of every Unity cutout / text draw; rejecting the branch dropped all of them (The Messenger's missing cutscene text, #102).
 std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2Inst>& ins,
                                                          bool allow_b32_masks = false) {
     std::unordered_set<uint32_t> out;
@@ -297,14 +298,27 @@ std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2
         }
     }
 
+    // Code after the first s_endpgm, or the end itself or an export of nothing before it. Any other
+    // target is code that also runs when no lane survives, and may read what the block wrote.
+    auto leaves_the_program = [&](const Rdna2Inst& branch) {
+        const auto found = index_by_pc.find(static_cast<uint32_t>(branch_target_pc(branch)));
+        if (found == index_by_pc.end()) return true;
+        for (size_t i = found->second; i < active_count; ++i) {
+            const bool exports_nothing = ins[i].fmt == Rdna2Format::EXP && !ins[i].exp_en;
+            if (!sopp_is_noop(ins[i]) && !exports_nothing) return false;
+        }
+        return true;
+    };
+
     const Rdna2Inst* prev = nullptr;
     for (const auto& in : ins) {
         if (block_entries.contains(in.pc)) prev = nullptr;
         if (in.is_end) break;
         if (sopp_is_noop(in)) continue;                         // hints don't break the mask->branch pairing
-        if (in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04 || in.opcode == 0x05) && in.simm16 > 0) {
-            // scc0/scc1 FORWARD branch whose SCC was set by a 64-bit wave-mask op: SOP2 s_and_b64(0x0f) /
-            // s_or_b64(0x11) / s_xor_b64(0x13) / s_andn2_b64(0x15), or SOP1 s_and/or_saveexec_b64 (0x24/0x25),
+        if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x04 && in.simm16 > 0 &&
+            leaves_the_program(in)) {
+            // scc0 FORWARD branch out of the program whose SCC was set by a 64-bit wave-mask op: SOP2
+            // s_and_b64(0x0f) / s_or_b64(0x11) / s_xor_b64(0x13) / s_andn2_b64(0x15), or SOP1 s_and/or_saveexec_b64 (0x24/0x25),
             // writing a plain SGPR-pair kill mask. (A branch on a v_cmp/s_cmp SCC is a REAL uniform-if and is
             // NOT matched — prev would be a SOPC/ALU, not a mask op.)
             if (prev) {

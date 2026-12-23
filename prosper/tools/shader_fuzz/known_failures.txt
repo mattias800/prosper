@@ -161,23 +161,6 @@ s_cmp_lt_u32 s31, 2
 s_cbranch_scc1 L5
 v_xor_b32_e32 v3, 1, v3
 
-== scc-of-a-mask-after-a-join
-targets: pixel-native64=wrong
-# SCC of an s_or_b64 of a mask that is alive over a join; the branch goes the wrong way.
-v_mov_b32_e32 v3, 0
-s_mov_b32 s20, 0
-v_cmp_ne_u32_e32 vcc, 42, v0
-s_cmp_eq_u32 s20, 3
-s_cbranch_scc1 L1
-v_add_nc_u32_e32 v3, 2, v3
-L1:
-s_or_b64 vcc, 0, vcc
-s_cbranch_scc1 L6
-s_branch L7
-L6:
-v_add_nc_u32_e32 v3, 1, v3
-L7:
-
 == pair-copy-carried-over-a-lane-loop
 targets: pixel-native64=wrong
 # A copy of a pair whose words were numbers on the first pass and a compare on the next.
