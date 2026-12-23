@@ -567,6 +567,11 @@ inline void join_merge_placeholder(RegState& rs, int r, bool either_edge_fabrica
     if (other_edge_memory) rs.sreg_memory_pattern.insert(r);
 }
 
+// Whether half `r` of VCC holds mask bits, which only the lane view has, and no dword.
+inline bool vcc_half_is_mask(const RegState& rs, int r) {
+    return rs.vcc && (r == 106 || (r == 107 && rs.vector_wave_size != 32)) && !rs.sreg.contains(r);
+}
+
 // One structured-merge edge's marks, captured before the other edge is emitted.
 struct MergeEdgeMarks {
     std::set<int> fabricated;   // registers this edge may hold as a fabricated zero
@@ -574,6 +579,7 @@ struct MergeEdgeMarks {
     std::map<int, std::set<uint64_t>> blanket;
     std::set<int> memory;   // this edge's memory-pattern marks
     std::set<int> unavailable_saved_mask_words;
+    std::set<int> vcc_mask_halves;
     bool scc = false;   // this edge's SCC is marked or poisoned (merges as bfalse)
     std::set<uint64_t> scc_blanket;
     // This edge's v_writelane spill-slot marks. A merge keeps only one edge's slot map, so a slot
@@ -596,6 +602,8 @@ MergeEdgeMarks merge_edge_marks(const RegState& rs, const Registers& registers,
         }
     marks.memory = rs.sreg_memory_pattern;
     marks.unavailable_saved_mask_words = rs.unavailable_saved_mask_words;
+    for (int half : {106, 107})
+        if (vcc_half_is_mask(rs, half)) marks.vcc_mask_halves.insert(half);
     marks.scc = rs.scc_merge_placeholder || !rs.scc;
     marks.scc_blanket = rs.scc_loop_blanket;
     marks.slot_fabricated = rs.lane_slot_merge_placeholder;
@@ -614,8 +622,12 @@ inline void join_merge_edge(RegState& rs, int r, const MergeEdgeMarks& other) {
     std::set<uint64_t> roots;
     if (here && blanket_only) roots = rs.sreg_loop_blanket.at(r);
     if (there && blanket_only) roots.insert(other.blanket.at(r).begin(), other.blanket.at(r).end());
+    // A half of VCC that holds a number on one edge and mask bits on the other has no dword here: the
+    // scalar phi would give a number reader a zero for the mask bits.
+    const bool mask_edge = vcc_half_is_mask(rs, r) != other.vcc_mask_halves.contains(r);
     join_merge_placeholder(rs, r, here || there, other.memory.contains(r),
                            blanket_only ? &roots : nullptr);
+    if (mask_edge) rs.unavailable_saved_mask_words.insert(r);
 }
 // Join SCC and the spill slots at the same merge (a poisoned SCC edge merges as bfalse, which is
 // fabricated too; a slot marked on either edge is marked after it).
@@ -1146,6 +1158,7 @@ inline void retire_vcc_marks_of_compare(RegState& rs, const Rdna2Inst& in) {
         rs.sreg_merge_placeholder.erase(word);
         rs.sreg_loop_blanket.erase(word);
         rs.sreg_memory_pattern.erase(word);
+        rs.unavailable_saved_mask_words.erase(word);
     }
 }
 

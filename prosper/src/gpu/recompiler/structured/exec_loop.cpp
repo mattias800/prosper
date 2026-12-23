@@ -9,6 +9,7 @@
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_wave_scalar_route.hpp"
 #include "gpu/recompiler/structured/loop_phis.hpp"
+#include "gpu/recompiler/structured/loop_vcc_numbers.hpp"
 #include "gpu/recompiler/structured/regions.hpp"
 
 #include <algorithm>
@@ -268,11 +269,13 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     b.emit_branch(hdr);
     b.emit_label(hdr);
     if (refuse_loop_entry_m0(walk, L.header_pc, L.backedge_pc, writes.sgprs)) return false;
+    LoopVccNumbers vcc_numbers(rs, ins, L.header_pc, L.backedge_pc, writes.sgprs);
     LoopPhis phis(walk, preheader);
     phis.open_vgprs(writes.vgprs);
     LoopBlanketCheck blanket_check(rs, writes.sgprs, L.header_pc,
                                    retry_gate(b, ins, L, exec_proof));
     phis.open_sgprs(writes.sgprs);
+    vcc_numbers.opened(rs);
     LaneSlotLoopCarry lane_slots(rs,
                                  placement);   // V_WRITELANE spill slots, as in the counted loop
     mark_loop_carried(rs, writes.sgprs, ins, L.header_pc, L.backedge_pc, blanket_check);
@@ -311,6 +314,7 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     b.emit_label(cont);
     if (!phis.patch_backedge(cont, [&] { return vcc_carry.backedge_value(b, ins, L); }))
         return false;
+    if (!vcc_numbers.close(b, rs, writes.condition_sgprs, leaves_early(L), vcc_carry)) return false;
     if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs)) return false;
     b.emit_branch(hdr);
     b.emit_label(merge);

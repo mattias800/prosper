@@ -162,6 +162,18 @@ bool saved_mask_producer_has_full_participation(const SpirvCompute& b, const Rdn
     return same_original_instruction(in, original);
 }
 
+// CONFIDENCE: HIGH -- a lane leaves the host's control flow only when its EXEC bit is clear. So a
+// ballot is complete when every lane is still here (full participation, or a compute dispatcher
+// that every lane entered: its branches are votes of the whole wave. A pixel dispatcher can lose
+// lanes to OpKill), or when no absent lane can have its VCC bit set: a compare
+// or a carry writes EXEC & result, and until its block ends no lane leaves; a mask within the
+// current EXEC names only lanes that are still here.
+bool vcc_ballot_is_guest_word(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+    return saved_mask_producer_has_full_participation(b, in) || b.dispatcher_holds_whole_wave ||
+           (b.vcc_result == rs.vcc && b.vcc_result_block == b.cur_block) ||
+           exec_within(rs, rs.vcc, rs.exec);
+}
+
 bool validate_saved_mask_copy_words(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
     if (!uses_native_saved_mask_words(b) || in.dst.value <= 104 ||
         !b.saved_mask_word_roots.contains(in.dst.value) || in.src[0].kind != OperandKind::SGPR ||

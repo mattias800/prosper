@@ -27,8 +27,8 @@ bool lower(LoweringFixture& t, const Rdna2Inst& in) {
     return ir::lower_vop3_binary_integer(t.b, t.rs, in, t.ok, false);
 }
 }   // namespace
-TEST(IrLowerVop3BinaryInteger, ExactlyFifteenDataAliasesShareTheirOriginalBuilders) {
-    ASSERT_EQ(ir::vector_binary_integer_defs().size(), 15u);
+TEST(IrLowerVop3BinaryInteger, EveryDataAliasSharesItsOriginalBuilder) {
+    ASSERT_EQ(ir::vector_binary_integer_defs().size(), 16u);
     for (const auto& def : ir::vector_binary_integer_defs()) {
         const auto* old = ir::find_vector_op(Rdna2Format::VOP2, def.opcode - 0x100);
         ASSERT_NE(old, nullptr);
@@ -54,7 +54,7 @@ TEST(IrLowerVop3BinaryInteger, ExactlyFifteenDataAliasesShareTheirOriginalBuilde
             EXPECT_EQ(t.code_words(), before);
         }
     }
-    EXPECT_EQ(matched, 15u);
+    EXPECT_EQ(matched, 16u);
 }
 TEST(IrLowerVop3BinaryInteger, BothInputsAreMaterializedBeforeMathWithoutReadingUnusedSrc2) {
     for (const auto& def : ir::vector_binary_integer_defs()) {
@@ -164,7 +164,7 @@ TEST(IrLowerVop3BinaryInteger, DecoderUsesActualBinaryDataSourcesAndPreservesOth
     EXPECT_EQ(carry.sdst.kind, OperandKind::SGPR);
 }
 TEST(IrLowerVop3BinaryInteger, ForeignFormatsCarryAndUnimplementedMathRemainUnmatched) {
-    for (uint32_t op : {0x101u, 0x109u, 0x10au, 0x10cu, 0x128u, 0x30fu}) {
+    for (uint32_t op : {0x101u, 0x10au, 0x10cu, 0x128u, 0x30fu}) {
         LoweringFixture t;
         EXPECT_FALSE(lower(t, instruction(op)));
         EXPECT_TRUE(t.ok);

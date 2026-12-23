@@ -28,13 +28,13 @@ bool wave32_b32_masks(const SpirvCompute& b) {
 // and register the new lifetime in the B32 mask domain used by CFG joins. VCC_LO's lifetime is
 // also the architectural VCC, so the two are written together: the e64 readers that name vcc_lo
 // (v_cndmask_b32_e64, a VOP3B carry-in) prefer the lifetime, the e32 forms read `rs.vcc` (#5348).
-void write_b32_carry_word(RegState& rs, int reg, uint32_t carry_mask) {
+void write_b32_carry_word(SpirvCompute& b, RegState& rs, int reg, uint32_t carry_mask) {
     rs.sreg_bool[reg] = carry_mask;
     rs.sreg_bool_narrowed[reg] = true;
     rs.sreg_bool_b32.insert(reg);
     rs.sreg.erase(reg);
     rs.sreg_srt.erase(reg);
-    if (reg == 106) rs.vcc = carry_mask;
+    if (reg == 106) publish_vcc_result(b, rs, carry_mask);
 }
 
 }   // namespace
@@ -47,7 +47,7 @@ void write_vop2_carry_mask(SpirvCompute& b, RegState& rs, uint32_t carry) {
     // `sdst = vcc_lo`, so it gets the same word write. Setting `rs.vcc` alone left the VCC_LO B32
     // lifetime holding the previous mask (#5348). Wave64 replaces both retained DATA words.
     if (wave32_b32_masks(b))
-        write_b32_carry_word(rs, 106, carry_mask);
+        write_b32_carry_word(b, rs, 106, carry_mask);
     else {
         if (b.wave_size == 64) {
             mask_write_clobbers_pair(rs, 106);
@@ -57,7 +57,7 @@ void write_vop2_carry_mask(SpirvCompute& b, RegState& rs, uint32_t carry) {
             rs.unavailable_saved_mask_words.erase(106);
             rs.unavailable_saved_mask_words.erase(107);
         }
-        rs.vcc = carry_mask;
+        publish_vcc_result(b, rs, carry_mask);
     }
 }
 
@@ -67,9 +67,9 @@ void write_vop3b_carry_mask(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, 
     // EXEC-inactive lane's mask bit is written 0, never its raw carry.
     const uint32_t carry_mask = exec_masked_carry(b, rs, carry);
     if (in.sdst.kind == OperandKind::SGPR && wave32_b32_masks(b)) {
-        write_b32_carry_word(rs, in.sdst.value, carry_mask);
+        write_b32_carry_word(b, rs, in.sdst.value, carry_mask);
     } else if (in.sdst.value == 106 || in.sdst.value == 107) {
-        rs.vcc = carry_mask;
+        publish_vcc_result(b, rs, carry_mask);
     } else if (in.sdst.kind == OperandKind::SGPR) {
         rs.sreg_bool[in.sdst.value] = carry_mask;
         rs.sreg_bool_narrowed[in.sdst.value] = true;
@@ -85,9 +85,9 @@ void write_mad64_carry_mask(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, 
     const uint32_t carry_masked = exec_masked_carry(b, rs, carry);
     // `sdst = vcc_lo` in Wave32 is the same word write as the carry ops' (#5348).
     if (in.sdst.value == 106 && in.sdst.kind == OperandKind::SGPR && wave32_b32_masks(b))
-        write_b32_carry_word(rs, 106, carry_masked);
+        write_b32_carry_word(b, rs, 106, carry_masked);
     else if (in.sdst.value == 106 || in.sdst.value == 107)
-        rs.vcc = carry_masked;
+        publish_vcc_result(b, rs, carry_masked);
     else if (in.sdst.kind == OperandKind::SGPR) {
         rs.sreg_bool[in.sdst.value] = carry_masked;
         rs.sreg_bool_narrowed[in.sdst.value] = true;

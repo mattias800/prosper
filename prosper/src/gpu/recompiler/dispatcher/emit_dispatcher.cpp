@@ -230,7 +230,7 @@ bool emit_cfg_state_machine(
     shape.barrier_half_phase =
         barrier_halves && barrier_halves->begin_phase(b, ins, code, dwords, initial_active);
     initialize_saved_mask_word_proof(b, ins, code, dwords, initial_active, &initial);
-    const SavedMaskDispatcherScope saved_mask_dispatcher_scope(b);
+    const SavedMaskDispatcherScope saved_mask_dispatcher_scope(b, initial_active);
     shape.graphics = !b.has_workgroup_execution() && (b.is_fragment || b.is_vertex);
     if ((!b.has_workgroup_execution() && !shape.graphics) || ins.empty()) return false;
     ComputeDppQuadOrService quad_or;

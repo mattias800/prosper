@@ -70,6 +70,11 @@ number, and a mask reader is refused. An absent source, or one fabricated on som
 `scalar_word_source` answers the reverse question, one dword of a scalar source: the number, or the
 exact ballot half of a live mask (EXEC included) where the host subgroup is the guest wave.
 
+A half that holds mask bits has no dword, only the lane view. A reader that wants the number gets a
+ballot taken at the read, and only where that is the guest's word (`vcc_ballot_is_guest_word`): a lane
+that left a loop does not vote, but its bit stays set in the guest. After a join with a number on one
+path the half is unavailable; a number reader is refused there and a mask reader is not.
+
 `vop1_compute_readfirst` reads the first active lane where the host subgroup is the guest wave: a
 ballot over guest EXEC, not over the host's active lanes. It declines inside a waterfall whose back
 edge the structured emitters drop, because each lane then runs the body with its own index.

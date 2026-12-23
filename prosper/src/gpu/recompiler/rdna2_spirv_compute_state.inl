@@ -328,6 +328,8 @@
     std::vector<uint32_t> saved_mask_original_words;
     std::set<uint32_t> saved_mask_entry_prefix_pcs;
     std::set<uint32_t> saved_mask_reconverged_entry_pcs;
+    // The latest per-lane result (compare or carry) in VCC, and the SPIR-V block it was made in.
+    uint32_t vcc_result = 0, vcc_result_block = 0;
     // Separate routing-uniform/genuine-DATA proof for original complete native single-wave loops.
     std::set<uint32_t> native_participating_mask_pcs;
     // Current numeric MOV-to-VCC/EXEC sources are uniform on every original incoming path.
@@ -336,6 +338,8 @@
     std::vector<uint64_t> native_participation_entry_state;
     uint32_t native_mask_runtime_write_pc = UINT32_MAX;
     bool saved_mask_in_dispatcher = false;
+    // In a compute dispatcher that every lane of the wave entered; none leaves it before the others.
+    bool dispatcher_holds_whole_wave = false;
     std::set<int> saved_mask_word_roots;
     std::set<int> native_logical_word_roots;
     std::set<uint32_t> native_logical_data_demand_pcs;

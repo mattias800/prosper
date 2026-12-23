@@ -488,6 +488,8 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 b.native_subgroup_size == 64 && !saved_mask_physical_launch_matches_original(b))
                 return refuse_unavailable_saved_mask_word(b, in, ok);
             if (mask && b.native_subgroup_size && b.native_subgroup_size == b.wave_size) {
+                if (reads_vcc && !vcc_ballot_is_guest_word(b, rs, in))
+                    return refuse_unavailable_saved_mask_word(b, in, ok);
                 const uint32_t half =
                     b.native_wave_ballot_half(mask,
                         (o.value == 106 || o.value == 126) ? 0u : 1u);

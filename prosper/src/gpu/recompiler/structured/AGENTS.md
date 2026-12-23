@@ -14,6 +14,7 @@ same builder and `RegState`.
 | `regions` | nested ifs and the walk between them; the if and if/else joins |
 | `exec_loop` | one loop that leaves on EXEC, VCC or SCC |
 | `loop_phis` | what both loop emitters share: the registers a loop writes, their header phis, and the check block's values |
+| `loop_vcc_numbers` | a half of VCC that is a number on one edge of a loop header and a mask on another: its header phi has an invented zero, so the loop is refused if anything uses it (#2420) |
 | `range_emitter` | the branch-free instructions between branches, and the position all units share |
 
 **A route may only decline while it has emitted nothing.** `RouteResult::NotTaken` promises that. Once

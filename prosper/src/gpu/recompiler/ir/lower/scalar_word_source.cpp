@@ -10,6 +10,10 @@ std::optional<uint32_t> scalar_source_word(SpirvCompute& b, RegState& rs, const 
     Operand word = source;
     word.value += offset;
     const int reg = word.value;
+    if (rs.unavailable_saved_mask_words.contains(reg)) {
+        refuse_unavailable_saved_mask_word(b, in, &ok);
+        return std::nullopt;
+    }
     if (auto it = rs.sreg.find(reg); it != rs.sreg.end()) return it->second;
     if (auto it = rs.sreg_input.find(reg); it != rs.sreg_input.end()) return it->second;
     const auto pair_mask = [&](int root) {

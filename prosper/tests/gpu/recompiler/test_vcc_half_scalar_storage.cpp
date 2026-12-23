@@ -33,12 +33,12 @@ ShaderResourceTable output_buffer() {
     return result;
 }
 
-Words compile(const Words& code, uint64_t address, uint32_t native = 0) {
+Words compile(const Words& code, uint64_t address, uint32_t native = 0, uint32_t wave = kLanes) {
     const auto resources = output_buffer();
     ComputeShaderConfig config;
     config.native_subgroup_size = native;
-    config.wave_size = kLanes;
-    config.local_x = kLanes;
+    config.wave_size = wave;
+    config.local_x = wave;
     prosper::test::complete_compute_launch(config);
     return recompile_compute(code.data(), code.size(), &resources, config,
                              {RecompileDiagnosticStage::Compute, address});
@@ -63,29 +63,30 @@ Words loop(const Words& body) {
     return code;
 }
 
-void every_lane_is(const Words& code, const Words& expected, uint64_t address,
-                   uint32_t native = 0) {
-    const auto module = compile(code, address, native);
+void every_lane_is(const Words& code, const Words& expected, uint64_t address, uint32_t native = 0,
+                   uint32_t wave = kLanes) {
+    const auto module = compile(code, address, native, wave);
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = native;
-    const auto values = vm.run(kLanes, Words(kLanes, 0xdeadbeefu));
+    vm.partial_collectives = native != 0;   // a lane that left a loop is missing from its ballots
+    const auto values = vm.run(wave, Words(wave, 0xdeadbeefu));
     ASSERT_TRUE(vm.error.empty()) << vm.error;
     ASSERT_EQ(values.size(), expected.size());
     for (size_t lane = 0; lane < expected.size(); ++lane)
         EXPECT_EQ(values[lane], expected[lane]) << "lane=" << lane;
 }
 
-void refused(const Words& code, uint64_t address, uint32_t native = 0) {
-    EXPECT_TRUE(compile(code, address, native).empty());
+void refused(const Words& code, uint64_t address, uint32_t native = 0, uint32_t wave = kLanes) {
+    EXPECT_TRUE(compile(code, address, native, wave).empty());
     EXPECT_FALSE(last_terminal_reject_reason(address).empty());
 }
 
 constexpr uint32_t kBfeLo0 = 0x93eaff14u, kBfeHi0 = 0x93ebff14u, kBfe1 = 0x00010001u;
-constexpr uint32_t kAndLo = 0x876a8114u;       // s_and_b32 vcc_lo, s20, 1
-constexpr uint32_t kAndHi = 0x876b8114u;       // s_and_b32 vcc_hi, s20, 1
-constexpr uint32_t kAddLo = 0x4a06066au;       // v_add_nc_u32 v3, vcc_lo, v3
-constexpr uint32_t kAddHi = 0x4a06066bu;       // v_add_nc_u32 v3, vcc_hi, v3
+constexpr uint32_t kAndLo = 0x876a8114u;   // s_and_b32 vcc_lo, s20, 1
+constexpr uint32_t kAndHi = 0x876b8114u;   // s_and_b32 vcc_hi, s20, 1
+constexpr uint32_t kAddLo = 0x4a06066au;   // v_add_nc_u32 v3, vcc_lo, v3
+constexpr uint32_t kAddHi = 0x4a06066bu;   // v_add_nc_u32 v3, vcc_hi, v3
 constexpr uint32_t kSelectVcc = 0x02060280u;   // v_cndmask_b32 v3, 0, v1, vcc
 }   // namespace
 
@@ -128,8 +129,8 @@ Words highest_bit(const Words& mask, uint32_t scan) {
     return code;
 }
 constexpr uint32_t kCmpxBelow40 = 0x7da800a8u;   // v_cmpx_gt_u32 40, v0
-constexpr uint32_t kScanExec = 0xbeea167eu;      // s_flbit_i32_b64 vcc_lo, exec
-constexpr uint32_t kScanS14 = 0xbeea160eu;       // s_flbit_i32_b64 vcc_lo, s[14:15]
+constexpr uint32_t kScanExec = 0xbeea167eu;   // s_flbit_i32_b64 vcc_lo, exec
+constexpr uint32_t kScanS14 = 0xbeea160eu;   // s_flbit_i32_b64 vcc_lo, s[14:15]
 }   // namespace
 
 // 0x26000d7000 pc 10 and 0x264000b200 pc 97.
@@ -148,11 +149,11 @@ TEST(VccHalfScalarStorage, WithoutTheGuestWaveAsSubgroupTheScanIsRefused) {
 
 // 0x26000d7000 pc 11-40: `exec & -exec`, computed as two numbers, selects the first active lane.
 TEST(VccHalfScalarStorage, APairOfNumbersNarrowsExecAsAMask) {
-    Words code{0x7e060280u,               // v3 = 0
-               0x7da200a5u,               // v_cmpx_lt_u32 37, v0: lanes 38..63 stay
-               0x80907e80u, 0x82917f80u,  // s[16:17] = 0 - exec
-               0xbe902410u,               // s_and_saveexec_b64 s[16:17], s[16:17]
-               0x7e060287u,               // v3 = 7 on the selected lane only
+    Words code{0x7e060280u,   // v3 = 0
+               0x7da200a5u,   // v_cmpx_lt_u32 37, v0: lanes 38..63 stay
+               0x80907e80u, 0x82917f80u,   // s[16:17] = 0 - exec
+               0xbe902410u,   // s_and_saveexec_b64 s[16:17], s[16:17]
+               0x7e060287u,   // v3 = 7 on the selected lane only
                0xbefe04c1u};
     store_and_end(code);
     Words expected(kLanes, 0);
@@ -170,4 +171,149 @@ TEST(VccHalfScalarStorage, ASixtyFourBitCompareReadsBothWordsOfAMask) {
         store_and_end(code);
         every_lane_is(code, Words(kLanes, any), 0x2420000010ull + any, 64);
     }
+}
+
+namespace {
+// v3 = 0; s[24:25] = exec; before; s20 = 0; head: body; s20 += 16; the lanes with v0 <= s20 leave.
+Words leaving_loop(const Words& before, const Words& body) {
+    Words code{0x7e060280u, 0xbe98047eu};
+    append(code, before);
+    code.push_back(0xbe940380u);
+    append(code, body);
+    append(code, {0x81149014u, 0x7da20014u});   // s_add_i32 s20, s20, 16; v_cmpx_lt_u32 s20, v0
+    code.push_back(0xbf890000u | (0xffffu & static_cast<uint32_t>(-int(body.size()) - 3)));
+    code.push_back(0xbefe0418u);   // s_mov_b64 exec, s[24:25]
+    store_and_end(code);
+    return code;
+}
+constexpr uint32_t kCompareBelow5 = 0x7d880085u;   // v_cmp_gt_u32 vcc, 5, v0
+constexpr uint32_t kMovLo = 0x7e06026au;   // v_mov_b32 v3, vcc_lo
+Words is_zero() {   // v3 = (vcc == 0), 64 bits
+    return {0xbf12806au, 0x85168081u, 0x7e060216u};
+}
+}   // namespace
+
+// The five lanes that VCC names leave after the first lap. Their bits stay set in the guest's word,
+// but a ballot in a later lap does not have them: 0 instead of 31.
+TEST(VccHalfScalarStorage, AMaskFromBeforeTheLanesLeftIsNotCountedByTheOnesThatStay) {
+    refused(leaving_loop({kCompareBelow5}, {kMovLo}), 0x2420000020ull, 64);
+    refused(leaving_loop({kCompareBelow5}, is_zero()), 0x2420000021ull, 64);
+}
+
+// The same loop with the exit between the comparison and the read.
+TEST(VccHalfScalarStorage, ACompareIsStaleAsAWordAfterTheExitOfItsLap) {
+    refused({0x7e060280u, 0xbe98047eu, 0xbe940380u, kCompareBelow5, 0x7da20014u, 0xbf880005u,
+             0xbf12806au, 0x85168081u, 0x7e060216u, 0x81149014u, 0xbf82fff8u, 0xbefe0418u,
+             0xe0702000u, 0x80020300u, kEnd},
+            0x2420000022ull, 64);
+}
+
+// s_not_b64 vcc, exec sets the bits of the lanes that left, which nobody here can report.
+TEST(VccHalfScalarStorage, TheComplementOfExecNamesTheLanesThatLeft) {
+    refused(leaving_loop({}, {0xbeea087eu, 0xbf12806au, 0x85168081u, 0x7e060216u}), 0x2420000023ull,
+            64);
+}
+
+// Read where it is made, a comparison is complete: a lane that left has its EXEC bit clear.
+TEST(VccHalfScalarStorage, ACompareIsAWordInItsOwnBlockOfAnyLap) {
+    Words expected(kLanes, 0);
+    for (uint32_t lane = 0; lane <= 16; ++lane) expected[lane] = 31;   // lap 0: lanes 0-4
+    every_lane_is(leaving_loop({}, {kCompareBelow5, kMovLo}), expected, 0x2420000024ull, 64);
+}
+
+// The same two rules for a Wave32 program.
+TEST(VccHalfScalarStorage, AWave32CompareIsAWordOnlyWhereItIsMade) {
+    Words code{0x7e060280u, kCompareBelow5, kMovLo};
+    store_and_end(code);
+    every_lane_is(code, Words(32, 31), 0x2420000032ull, 32, 32);
+    // s_mov_b32 s24, exec_lo; ...; v_cmpx; s_cbranch_execnz; s_mov_b32 exec_lo, s24
+    Words left{0x7e060280u, 0xbe98037eu, kCompareBelow5, 0xbe940380u, kMovLo,
+               0x81149014u, 0x7da20014u, 0xbf89fffcu,    0xbefe0318u};
+    store_and_end(left);
+    refused(left, 0x2420000033ull, 32, 32);
+}
+
+// One path leaves a mask in the low half and the other a number: a number reader has no word for the
+// first path.
+TEST(VccHalfScalarStorage, AHalfThatIsAMaskOnOnePathIsNotANumberAfterTheJoin) {
+    // v_cmp vcc, 40, v0; if (s20 != 2) s_and_b32 vcc_lo, s20, 5; v_add v3, vcc_lo, v3
+    const Words body{0x7d8800a8u, 0xbf068214u, 0xbf850001u, 0x876a8514u, kAddLo};
+    refused(loop(body), 0x2420000025ull);
+    refused(loop(body), 0x2420000026ull, 64);
+    // The same half as the low word of a 64-bit compare.
+    Words pair{0x7d8800a8u, 0x876b8014u, 0xbf068214u, 0xbf850001u, 0x876a8514u};
+    append(pair, is_zero());
+    refused(loop(pair), 0x2420000034ull, 64);
+}
+
+// The number from before the loop, read at the top of each lap; the loop then only compares into VCC.
+// From the second lap on the low half is 32 mask bits, not the 5.
+TEST(VccHalfScalarStorage, ANumberFromBeforeTheLoopIsGoneAfterItsFirstCompare) {
+    Words code{0x7e060280u, 0xbeea0385u, 0xbe940380u};   // v3 = 0; s_mov_b32 vcc_lo, 5; s20 = 0
+    append(code, {kAddLo, 0x7d8800a8u, 0x81148114u, 0xbf0a8414u, 0xbf85fffbu});
+    store_and_end(code);
+    refused(code, 0x2420000028ull);
+    refused(code, 0x2420000029ull, 64);
+    // Written again after the compare, it is a number in every lap: 5, then s20 & 1 = 0, 1, 0.
+    every_lane_is({0x7e060280u, 0xbeea0385u, 0xbe940380u, kAddLo, 0x7d8800a8u, kAndLo, 0x81148114u,
+                   0xbf0a8414u, 0xbf85fffau, 0xe0702000u, 0x80020300u, kEnd},
+                  Words(kLanes, 6), 0x242000002aull);
+}
+
+// The lane view does cross the header while a half is a mask before the loop and a number after its
+// first lap: only the dword has no value there.
+TEST(VccHalfScalarStorage, AMaskReaderAtTheHeaderNeedsNoDword) {
+    // v3 = v3 << 1 | vcc[lane]; vcc_lo = s20 & 1
+    const Words body{0x02040280u, 0x34060681u, 0x38060503u, kAndLo};
+    Words code{0x7e060280u, 0x7e020281u, 0x7d8800a8u, 0xbe940380u};
+    append(code, body);
+    append(code, {0x81148114u, 0xbf0a8414u, 0xbf85fff9u});
+    store_and_end(code);
+    Words expected(kLanes, 0);
+    for (uint32_t lane = 0; lane < 40; ++lane) expected[lane] = lane < 32 ? 8 : 15;
+    expected[0] = 10;
+    every_lane_is(code, expected, 0x242000002bull);
+}
+
+// s14 is half of a mask in the first lap and a number afterwards. Without the guest wave as the host
+// subgroup its first word is unknown, so s14 & 7 is no lane mask.
+TEST(VccHalfScalarStorage, AnInventedWordMakesNoLaneMask) {
+    const Words code{0x7e060280u, 0x7e020281u, 0xd4c4000eu, 0x000200a8u, 0xbe940380u, 0x7d8800a8u,
+                     0x876a870eu, 0x34060681u, 0x02040280u, 0x4a060702u, 0x810e8114u, 0x81148114u,
+                     0xbf0a8414u, 0xbf85fff7u, 0xe0702000u, 0x80020300u, kEnd};
+    refused(code, 0x242000002cull);
+    Words expected(kLanes, 0);
+    expected[0] = 13, expected[1] = 11, expected[2] = 8;
+    for (uint32_t lane = 32; lane < 40; ++lane) expected[lane] = 15;
+    every_lane_is(code, expected, 0x242000002dull, 64);
+}
+
+// Crossing forward branches go through the dispatcher: one path writes a number over the mask.
+TEST(VccHalfScalarStorage, TheDispatcherKeepsTheWrittenHalfAsANumber) {
+    Words code{0x7e060280u, 0x7e020281u, 0xbe8c0380u, 0xbe8d0381u, 0xbe940383u, 0x7d8800a8u,
+               0xbf06800cu, 0xbf850002u, 0xbf06800du, 0xbf850003u, kAndLo,      0xbf06810du,
+               0xbf850002u, 0x4a0606ffu, 0x00000100u, kMovLo};
+    store_and_end(code);
+    every_lane_is(code, Words(kLanes, 1), 0x242000002eull);
+    every_lane_is(code, Words(kLanes, 1), 0x242000002full, 64);
+    code[15] = 0x7e06026bu;   // v_mov_b32 v3, vcc_hi: still 32 mask bits
+    refused(code, 0x2420000030ull);
+}
+
+// The leaving loop behind the dispatcher: a wave branches there as one, so no lane is ever absent.
+TEST(VccHalfScalarStorage, NoLaneLeavesTheDispatcherBeforeItsWave) {
+    every_lane_is({0x7e060280u,    0x7e020281u, 0xbe8c0380u, 0xbe8d0381u, 0xbe940383u, 0xbe98047eu,
+                   kCompareBelow5, 0xbf06800cu, 0xbf850002u, 0xbf06800du, 0xbf850002u, 0xbf06810du,
+                   0xbf850002u,    0x4a0606ffu, 0x00000100u, 0xbe940380u, kMovLo,      0x81149014u,
+                   0x7da20014u,    0xbf89fffcu, 0xbefe0418u, 0xe0702000u, 0x80020300u, kEnd},
+                  Words(kLanes, 31), 0x2420000031ull, 64);
+}
+
+// v_mul_i32_i24 v3, v0, v1 as VOP3: the same arithmetic as the VOP2 form.
+TEST(VccHalfScalarStorage, TheSignedMul24HasItsLongForm) {
+    Words code{0x7e0202ffu, 0x00ffffffu, 0xd5090003u, 0x00020300u};
+    store_and_end(code);
+    Words expected(kLanes);
+    for (uint32_t lane = 0; lane < kLanes; ++lane) expected[lane] = 0u - lane;
+    every_lane_is(code, expected, 0x2420000027ull);
 }

@@ -5,6 +5,14 @@
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
 
 namespace prosper::gpu::ir {
+namespace {
+// A held word that a join or a loop header gave its fabricated zero, and not only as a loop counter.
+bool invented_source(const RegState& rs, const Operand& source) {
+    return (source.kind == OperandKind::SGPR || source.kind == OperandKind::Special) &&
+           sreg_word_may_be_fabricated(rs, source.value) &&
+           !sreg_word_blanket_only(rs, source.value);
+}
+}   // namespace
 
 std::optional<bool> Sop2Lowering::route_exec_lo_logical_data() {
     if (b.is_compute && b.wave_size == 32 && in.dst.value == 126 &&
@@ -329,6 +337,11 @@ std::optional<bool> Sop2Lowering::route_vcc_half_b32_logical() {
                 // Cross-half bit movement needs another guest lane and remains unsupported.
                 if (source.value != in.dst.value) { ok = false; return b.bfalse(); }
                 return rs.vcc;
+            }
+            // An invented zero has no lane bits: the word is a mask on some path.
+            if (b.wave_size == 64 && invented_source(rs, source)) {
+                ok = false;
+                return b.bfalse();
             }
             const uint32_t raw = val(source);
             return b.ucmp(Op_INotEqual,

@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
 #include "gpu/recompiler/structured/loop_phis.hpp"
+#include "gpu/recompiler/structured/loop_vcc_numbers.hpp"
 #include "gpu/recompiler/structured/routes.hpp"
 
 #include <algorithm>
@@ -328,12 +329,13 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     // value is the condition-block value (which dominates the merge), NOT the phi (defect A). SCC/VCC
     // always get a phi so any cross-iteration carry is valid SSA (defect C); they're recomputed each
     // iteration in practice, so the phi is usually dead — harmless.
-    const LoopWrites writes(ins, L, placement);
+    LoopWrites writes(ins, L, placement);
     if (refuse_b32_masks(walk, L, writes.scalar_may)) return false;
     const uint32_t preheader = b.cur_block;
     // Whether each VCC half holds tracked scalar data before the loop; the header phis below
     // replace the entries, so this is the last point the entry state is visible (#4680).
     const bool vcc_half_tracked_at_entry[2] = {rs.sreg.contains(106), rs.sreg.contains(107)};
+    LoopVccNumbers vcc_numbers(rs, ins, L.header_pc, L.backedge_pc, writes.sgprs);
     const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
     // Loop-carried PHIs likewise seed a missing preheader SGPR with zero.
     rs.scalar_presence_has_no_placeholders = false;
@@ -344,6 +346,7 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     phis.open_vgprs(writes.vgprs);
     LoopBlanketCheck blanket_check(rs, writes.sgprs, L.header_pc);
     phis.open_sgprs(writes.sgprs);
+    vcc_numbers.opened(rs);
     LaneSlotLoopCarry lane_slots(rs,
                                  placement);   // notes the preheader marks, before the header's
     mark_loop_carried(rs, writes.sgprs, ins, L.header_pc, L.backedge_pc, blanket_check);
@@ -376,7 +379,7 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     const bool check_exec_narrowed = rs.exec_narrowed;
     // Which VCC halves the check block still tracks as scalar data. A mask write there erases
     // them, and the merge must then not hand on the body's scratch (#4526's finish_exit rule).
-    const LoopVccCarry check_vcc_halves(rs);
+    LoopVccCarry check_vcc_halves(rs);
     // s_cbranch_scc0 exits when SCC==0 (so the loop CONTINUES when SCC!=0); scc1 is the inverse.
     uint32_t loop_cond = L.exit_on_scc0 ? rs.scc : b.bsel(rs.scc, b.bfalse(), b.btrue());
     b.emit_condbranch(loop_cond, body, merge);
@@ -395,6 +398,7 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
                                                         vcc_half_tracked_at_entry);
         }))
         return false;
+    if (!vcc_numbers.close(b, rs, writes.condition_sgprs, false, check_vcc_halves)) return false;
     if (!lane_slots.patch_backedge(b, rs, cont)) return false;
     b.emit_branch(hdr);
     // 6. Merge (loop exit).

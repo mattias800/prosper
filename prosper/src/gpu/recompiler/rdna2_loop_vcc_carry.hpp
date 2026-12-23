@@ -39,6 +39,9 @@ struct LoopVccCarry {
     // Whether each VCC half was tracked as scalar data at the END OF THE CHECK BLOCK. The canonical
     // exit leaves through that block, so this is the state the merge has to reproduce.
     bool check_tracks_half[2] = {false, false};
+    // The half's header phi is no number on some edge (structured/loop_vcc_numbers.hpp), so neither
+    // is what the exit takes from it.
+    bool mixed_half[2] = {false, false};
     // The back-edge was closed with a placeholder: the body left VCC as scalar data.
     bool placeholder_backedge = false;
     // A direct break also carries the body's VCC to the merge, and the pair was proven dead at the
@@ -230,7 +233,7 @@ struct LoopVccCarry {
     // on the other has no scalar representation either, so it is dropped there too.
     void finish_exit(RegState& rs) const {
         for (int half : {106, 107}) {
-            if (check_tracks_half[half - 106]) continue;
+            if (check_tracks_half[half - 106] && !mixed_half[half - 106]) continue;
             rs.sreg.erase(half);
             rs.sreg_srt.erase(half);
         }
