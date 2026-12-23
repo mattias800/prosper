@@ -92,21 +92,6 @@ v_mov_b32_e32 v3, vcc_hi
 s_andn2_b64 exec, s[42:43], exec
 s_cbranch_execnz L0
 
-== mask-compared-in-a-lane-loop-and-used-after-it
-targets: compute-portable=wrong compute-native64=wrong
-# A lane that has left keeps the bit of its own last pass; the compare of a later pass wrote 0 there.
-v_mov_b32_e32 v3, 0
-v_mov_b32_e32 v1, 1
-s_mov_b64 s[40:41], exec
-s_mov_b32 s30, 0
-L1:
-s_add_i32 s30, s30, 23
-v_cmp_gt_u32_e64 vcc, s30, v0
-v_cmpx_lt_u32_e32 s30, v0
-s_cbranch_execnz L1
-s_mov_b64 exec, s[40:41]
-v_cndmask_b32_e32 v3, 0, v1, vcc
-
 == vcc-number-then-mask-in-a-lane-loop
 targets: compute-portable=wrong compute-native64=wrong pixel-native64=wrong
 # The highest bit of VCC in a loop that begins with a number in VCC and compares into it.

@@ -5133,6 +5133,10 @@ endif()
     SOURCES tests/gpu/recompiler/test_fragment_mask_branches.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_loop_vcc_live_out
+    SOURCES tests/gpu/recompiler/test_loop_vcc_live_out.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_whole_quad_masks
     SOURCES tests/gpu/recompiler/test_whole_quad_masks.cpp
     LIBRARIES prosper_shader_fuzz
