@@ -9853,6 +9853,19 @@ OrderedSubmitResult execute_ordered_items_impl(
 
 } // namespace
 
+// A copy that does not run leaves its destination as it was, and the guest reads that as the result.
+static void report_dropped_copy(const GpuState::DmaCopy& copy) {
+    prosper::diagnostics::perf::skip_dispatch(prosper::diagnostics::perf::DispatchSkip::CopySource);
+    static std::atomic<int> warned{0};
+    if (warned.fetch_add(1) < 24)
+        std::fprintf(
+            stderr,
+            "[agc] DMA_DATA dropped: the renderer owns the source and cannot write it back "
+            "src=0x%llx dst=0x%llx bytes=%u\n",
+            static_cast<unsigned long long>(copy.src), static_cast<unsigned long long>(copy.dst),
+            copy.bytes);
+}
+
 static OrderedSubmitResult execute_ordered_guest_items(
     const std::vector<SubmitOperation>& operations, const std::vector<DrawItem>& draws,
     const std::vector<ComputeItem>& computes, const std::vector<GpuState::DmaCopy>& dma_copies,
@@ -9865,11 +9878,7 @@ static OrderedSubmitResult execute_ordered_guest_items(
             const LiveTargetByteReadResult source_result = read_live_render_target_bytes(
                 copy.src, copy.bytes, current_source);
             if (source_result == LiveTargetByteReadResult::InvalidRange) {
-                static std::atomic<int> warned{0};
-                if (warned.fetch_add(1) < 24)
-                    std::fprintf(stderr,
-                                 "[agc] DMA_DATA live-target source range invalid: src=0x%llx bytes=%u\n",
-                                 static_cast<unsigned long long>(copy.src), copy.bytes);
+                report_dropped_copy(copy);
                 return;
             }
             execute_ordered_dma_copy(
@@ -12156,11 +12165,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 const LiveTargetByteReadResult source_result = read_live_render_target_bytes(
                     copy.src, copy.bytes, current_source);
                 if (source_result == LiveTargetByteReadResult::InvalidRange) {
-                    static std::atomic<int> warned{0};
-                    if (warned.fetch_add(1) < 24)
-                        std::fprintf(stderr,
-                                     "[agc] DMA_DATA live-target source range invalid: src=0x%llx bytes=%u\n",
-                                     static_cast<unsigned long long>(copy.src), copy.bytes);
+                    report_dropped_copy(copy);
                     producer_epoch_ok = false;
                     notify_compute_authority_unknown(
                         ComputeAuthorityBoundaryKind::Dma, submit_no,

@@ -256,6 +256,8 @@ prose: a deliberate backend decline (the `PROSPER_COMPUTE_SKIP_PROGRAM` selector
 `note_deliberate_dispatch_decline()`, which `BackendDispatchOutcome` checks), the parent-walk
 diagnostic, indirect-dependency skips after either in the same submit, and every dispatch of a
 process with no compute backend are not counted — each pinned by an arm in `test_gpu_execute`.
+Its reason `copy-source-unavailable` counts a GPU copy, not a dispatch: the renderer owns the source
+bytes and could not write them back, so the guest reads whatever the destination held.
 `gpu-memory-off-device` breaks down by renderer allocation class (`classes=depth-target:40`),
 names supplied by `gpu/diagnostics/memory_placement_log.hpp`; it fires on any GPU-only allocation
 placed off device-local memory on a device that has some, and `oom-fallbacks=` in its detail says

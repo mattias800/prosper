@@ -381,18 +381,19 @@ constexpr const char* kDropReasonNames[kDropReasonCount] = {
 // epoch carries through parser stalls, so the causes cannot be separated there), and every
 // dispatch of a process with no compute backend at all.
 enum class DispatchSkip : uint8_t {
-    MissingProgram = 0,     // no registered/readable shader at the program address
-    ShaderRecompile,        // the recompiler produced no SPIR-V
-    DescriptorContract,     // SPIR-V and the realized resource table disagree
+    MissingProgram = 0,   // no registered/readable shader at the program address
+    ShaderRecompile,   // the recompiler produced no SPIR-V
+    DescriptorContract,   // SPIR-V and the realized resource table disagree
     IndirectDependencies,   // an indirect dispatch's producer had not landed for this submit
-    IndirectArguments,      // indirect arguments null, misaligned or unreadable
-    BackendDeclined,        // realized, but the live compute backend refused it
+    IndirectArguments,   // indirect arguments null, misaligned or unreadable
+    BackendDeclined,   // realized, but the live compute backend refused it
+    CopySource,   // not a dispatch: a GPU copy whose source bytes only the renderer has
     Count
 };
 constexpr size_t kDispatchSkipCount = static_cast<size_t>(DispatchSkip::Count);
 constexpr const char* kDispatchSkipNames[kDispatchSkipCount] = {
-    "missing-program", "shader-recompile", "descriptor-contract",
-    "indirect-dependencies", "indirect-arguments", "backend-declined",
+    "missing-program",    "shader-recompile", "descriptor-contract",     "indirect-dependencies",
+    "indirect-arguments", "backend-declined", "copy-source-unavailable",
 };
 
 // Per-class breakdown of Counter::GpuMemoryOffDevice. The classes are the renderer's
