@@ -41,13 +41,14 @@ std::optional<bool> CfgScalarMergeRoutes::descriptors() {
         switch (in.fmt) {
             case Rdna2Format::MIMG:
                 // Image packets fully decode both scalar descriptor operands: the eight-dword T#/U#
-                // at src[1] and the four-dword S# at src[2]. Some opcodes do not consume the sampler,
-                // but accounting for both ranges is deliberately conservative and lets the proof scan
-                // through every MIMG without needing a second opcode inventory.
+                // at src[1] and the four-dword S# at src[2]. A load, store or atomic has no
+                // sampler: its SSAMP field is zero and decodes as s0, which it does not read.
                 if (in.src[1].kind != OperandKind::SGPR || in.src[2].kind != OperandKind::SGPR)
                     return false;
                 if (R >= in.src[1].value && R < in.src[1].value + 8) return false;
-                if (R >= in.src[2].value && R < in.src[2].value + 4) return false;
+                if (rdna2_mimg_reads_sampler(in) && R >= in.src[2].value &&
+                    R < in.src[2].value + 4)
+                    return false;
                 break;
             case Rdna2Format::MUBUF:
             case Rdna2Format::MTBUF:

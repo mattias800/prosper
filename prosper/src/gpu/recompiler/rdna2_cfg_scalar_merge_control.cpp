@@ -37,6 +37,7 @@ std::optional<bool> CfgScalarMergeRoutes::step() {
         case Rdna2Format::VOP1:
         case Rdna2Format::VOP2:
         case Rdna2Format::VOP3:
+        case Rdna2Format::VOP3P:
         case Rdna2Format::VOPC:
         case Rdna2Format::DS:
         case Rdna2Format::EXP: return alu();
@@ -52,8 +53,8 @@ std::optional<bool> CfgScalarMergeRoutes::step() {
 std::optional<bool> CfgScalarMergeRoutes::sopk() {
     do {
         switch (in.fmt) {
-            // Most SOPK instructions remain fail-closed: s_addk/s_mulk/s_cmovk/s_cmpk read or
-            // read-modify-write their encoded "dst" while decode exposes no source. MOVK_I32 is a
+            // s_addk/s_mulk/s_cmovk/s_cmpk read or read-modify-write their encoded "dst" while
+            // decode exposes no source; the other SOPK opcodes remain fail-closed. MOVK_I32 is a
             // pure one-word definition and WAITCNT_VSCNT is register-transparent; GTA's low-only
             // VCC lifetime crosses both before the actual pair replacement.
             case Rdna2Format::SOPK:
@@ -75,6 +76,11 @@ std::optional<bool> CfgScalarMergeRoutes::sopk() {
                 // read still fails the proof. Being wrong about the kill would be unsound; being
                 // silent about it only costs acceptances.
                 if (data_read_ok && in.dst.kind == OperandKind::SGPR) break;
+                // CONFIDENCE: HIGH -- AMD 70648 12.2: s_cmovk_i32, s_cmpk_*, s_addk_i32 and
+                // s_mulk_i32 name one dword, their encoded destination, and read no other SGPR.
+                if (in.opcode >= kSopkOpcodeCmovkI32 && in.opcode <= kSopkOpcodeMulkI32 &&
+                    in.dst.value != R)
+                    break;
                 return block(in, "unmodelled-sopk");
             default: break;
         }
