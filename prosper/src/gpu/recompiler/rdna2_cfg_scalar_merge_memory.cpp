@@ -46,8 +46,7 @@ std::optional<bool> CfgScalarMergeRoutes::descriptors() {
                 if (in.src[1].kind != OperandKind::SGPR || in.src[2].kind != OperandKind::SGPR)
                     return false;
                 if (R >= in.src[1].value && R < in.src[1].value + 8) return false;
-                if (rdna2_mimg_reads_sampler(in) && R >= in.src[2].value &&
-                    R < in.src[2].value + 4)
+                if (rdna2_mimg_reads_sampler(in) && R >= in.src[2].value && R < in.src[2].value + 4)
                     return false;
                 break;
             case Rdna2Format::MUBUF:
