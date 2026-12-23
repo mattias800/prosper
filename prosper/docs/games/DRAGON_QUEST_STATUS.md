@@ -814,18 +814,23 @@ route, settings and observed checkpoint; a run with opt-in `PROSPER_NULL_PAGE=1`
 by that setting. No new runtime result or rung change is claimed here.
 
 ## Ruled out — eliminated, do not re-run these
-- **Startup hang with no frame and no pad read (#2448): one cause is found, and these are not it.**
-  In a live hung process the main thread waits for shader preloads behind one 64 KiB read of
+- **Startup hang with no pad read (#2448): one cause is fixed by #5636, and these are not it.**
+  In a live hung process the main thread waited for shader preloads behind one 64 KiB read of
   `pakchunk0-ps5.pak`. The bytes had arrived; the read's batch was never submitted, because two empty
   batches held the ring's two in-flight places. The empty batches came from `GetSize` answering a
-  leftover register value for a new command buffer (#5636). Eliminated on the way, 2026-12-23:
+  leftover register value for a new command buffer. Same binary, ten starts per arm: 4 hung this way
+  without the fix and 0 with it, although 8 of the 10 fixed starts were handed such a value too.
+  Eliminated on the way, 2026-12-23:
   - *A lost condition-variable wake.* In the retained events of four stuck runs (41-42 waiting
     threads each) no signal came after a wait that did not wake.
   - *A lost host thread* (#5630). A build with that fix still hung. Our high-water mark for the ring
     equalled the guest's last completed token, so no completion had even been attempted.
-  - *Slow startup under load.* The same process stayed there until it was closed.
+  - *"It printed an fps line, so it started."* It can hang at two places: before the first frame, or
+    later at 59 fps with `picture not changing`. Judge a start by a non-zero `[pad-script]` `read=`.
   To tell this hang from another one, read the ring's batch list in the guest's listener context
   (`eboot+0x95aebd8`, ring stride 0x28, batches at `+0xa8`): submitted batches with token 0 are this one.
+  **A different, earlier hang remains open:** 2 of those 20 starts (both without the fix) stopped with
+  about 40 guest threads, before any such buffer existed.
 - **"A straight-line unloaded-vector comparison alone exercises the new PS entry service."**
   The first synthetic interpolation fixture passed the legacy strict route without a guarded
   retry, including with unknown parameter layout. It was not a red-without-fix witness. The
