@@ -3,7 +3,8 @@
 // On a discrete GPU every host-cached buffer is across a bus. Two of prosper's own writes are many
 // small operations, which a bus carries far slower than one bulk copy of the same bytes: the
 // retile shader's word stores in tiled order, and the result comparison's atomic on one changed
-// word. Those two go to device memory here, and so does the previous result the comparison reads.
+// word. Those two go to device memory here, and so does the previous result of a BUFFER that the
+// comparison reads; a storage image's previous result is its host staging buffer and stays there.
 // Unified memory keeps the single host buffer.
 #pragma once
 #include "gpu/execute/host_read_barrier.hpp"
@@ -67,7 +68,8 @@ inline bool host_memory_crosses_bus(bool discrete, const VkPhysicalDeviceMemoryP
 // result each time.
 //
 // A device without resizable BAR maps only a small window of its memory, which the driver needs
-// too. One buffer may take at most 1/64 of the heap: 4 MiB of a 256 MiB window.
+// too. One buffer may take at most 1/64 of the heap. That admits the flags everywhere, and a previous
+// result (8 MiB or more by default) only on a heap of at least 512 MiB.
 inline uint32_t compare_memory_type(bool discrete, const VkPhysicalDeviceMemoryProperties& props,
                                     const VkMemoryRequirements& requirements) {
     const uint32_t bits = requirements.memoryTypeBits;
