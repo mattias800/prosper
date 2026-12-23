@@ -9,6 +9,7 @@
 #include "build_revision.hpp"
 #include "gpu/capture/fold_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/draw_realization_pool.hpp"
 #include "gpu/execute/dma_span_authority.hpp"
 #include "gpu/execute/compute_program_facts.hpp"
 #include "gpu/execute/graphics_nested_wide_reader.hpp"
@@ -9980,202 +9981,6 @@ OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& op
 
 namespace {
 
-struct DrawRealizationBatch {
-    using Callback = void (*)(void*, size_t);
-    using DrawCallback = void (*)(void*, size_t, size_t);
-
-    void* context = nullptr;
-    Callback begin = nullptr;
-    DrawCallback draw = nullptr;
-    Callback end = nullptr;
-    size_t count = 0;
-    size_t worker_participants = 0;
-    std::atomic<size_t> next{0};
-    std::atomic<size_t> remaining{0};
-    std::mutex done_mutex;
-    std::condition_variable done_cv;
-    std::mutex error_mutex;
-    std::exception_ptr error;
-};
-
-// One process-lifetime worker set avoids creating dozens of host threads for every guest submit.
-// The pool deliberately supports one batch at a time; callers are serialized at run() even when
-// independent submit threads arrive concurrently. The submit thread participates as slot zero;
-// each persistent worker owns a stable measurement slot.
-class DrawRealizationPool {
-public:
-    explicit DrawRealizationPool(size_t workers) {
-        workers_.reserve(workers);
-        try {
-            for (size_t i = 0; i < workers; ++i)
-                workers_.emplace_back([this, i] { worker_main(i); });
-        } catch (...) {
-            {
-                std::lock_guard lock(mutex_);
-                stopping_ = true;
-                ++generation_;
-            }
-            work_cv_.notify_all();
-            for (auto& worker : workers_) if (worker.joinable()) worker.join();
-            throw;
-        }
-    }
-
-    ~DrawRealizationPool() {
-        std::lock_guard run_lock(run_mutex_);
-        {
-            std::lock_guard lock(mutex_);
-            stopping_ = true;
-            ++generation_;
-        }
-        work_cv_.notify_all();
-        for (auto& worker : workers_) if (worker.joinable()) worker.join();
-    }
-
-    size_t worker_count() const { return workers_.size(); }
-
-    void run(const std::shared_ptr<DrawRealizationBatch>& batch, size_t workers_to_use) {
-        std::lock_guard run_lock(run_mutex_);
-        workers_to_use = std::min(workers_to_use, workers_.size());
-        batch->worker_participants = workers_to_use;
-        batch->remaining.store(workers_to_use, std::memory_order_relaxed);
-        {
-            std::lock_guard lock(mutex_);
-            active_ = batch;
-            ++generation_;
-        }
-        work_cv_.notify_all();
-
-        run_participant(batch, 0);
-        if (workers_to_use) {
-            std::unique_lock lock(batch->done_mutex);
-            batch->done_cv.wait(lock, [&] {
-                return batch->remaining.load(std::memory_order_acquire) == 0;
-            });
-        }
-        // Do not retain the caller-owned context through the process-lifetime pool. A worker that
-        // woke for this generation but was not selected may still hold its own shared batch reference;
-        // clearing the pool reference is safe after every selected worker has completed.
-        {
-            std::lock_guard lock(mutex_);
-            if (active_ == batch) active_.reset();
-        }
-        if (batch->error) std::rethrow_exception(batch->error);
-    }
-
-private:
-    static void remember_error(const std::shared_ptr<DrawRealizationBatch>& batch) {
-        std::lock_guard lock(batch->error_mutex);
-        if (!batch->error) batch->error = std::current_exception();
-    }
-
-    static void run_participant(const std::shared_ptr<DrawRealizationBatch>& batch,
-                                size_t measurement_slot) {
-        bool began = false;
-        try {
-            if (batch->begin) batch->begin(batch->context, measurement_slot);
-            began = true;
-            constexpr size_t kGrain = 4;
-            for (;;) {
-                const size_t first = batch->next.fetch_add(kGrain, std::memory_order_relaxed);
-                if (first >= batch->count) break;
-                const size_t last = std::min(first + kGrain, batch->count);
-                for (size_t draw = first; draw < last; ++draw)
-                    batch->draw(batch->context, draw, measurement_slot);
-            }
-        } catch (...) {
-            remember_error(batch);
-        }
-        if (began && batch->end) {
-            try { batch->end(batch->context, measurement_slot); }
-            catch (...) { remember_error(batch); }
-        }
-    }
-
-    void worker_main(size_t worker_index) {
-        uint64_t seen_generation = 0;
-        for (;;) {
-            std::shared_ptr<DrawRealizationBatch> batch;
-            {
-                std::unique_lock lock(mutex_);
-                work_cv_.wait(lock, [&] {
-                    return stopping_ || generation_ != seen_generation;
-                });
-                if (stopping_) return;
-                seen_generation = generation_;
-                batch = active_;
-            }
-            if (!batch || worker_index >= batch->worker_participants) continue;
-            run_participant(batch, worker_index + 1);
-            if (batch->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                std::lock_guard lock(batch->done_mutex);
-                batch->done_cv.notify_one();
-            }
-        }
-    }
-
-    std::vector<std::thread> workers_;
-    std::mutex run_mutex_;
-    std::mutex mutex_;
-    std::condition_variable work_cv_;
-    std::shared_ptr<DrawRealizationBatch> active_;
-    uint64_t generation_ = 0;
-    bool stopping_ = false;
-};
-
-size_t configured_draw_realization_threads() {
-    static const size_t threads = [] {
-        const unsigned hardware = std::thread::hardware_concurrency();
-        size_t result = std::min<size_t>(hardware ? hardware : 4u, 8u);
-        if (const char* value = std::getenv("PROSPER_DRAW_REALIZE_THREADS")) {
-            char* end = nullptr;
-            const unsigned long parsed = std::strtoul(value, &end, 10);
-            if (end != value && *end == '\0') result = std::clamp<size_t>(parsed, 1u, 32u);
-        }
-        return std::max<size_t>(result, 1u);
-    }();
-    return threads;
-}
-
-size_t parallel_draw_minimum() {
-    static const size_t minimum = [] {
-        size_t result = 32;
-        if (const char* value = std::getenv("PROSPER_DRAW_REALIZE_MIN_DRAWS")) {
-            char* end = nullptr;
-            const unsigned long parsed = std::strtoul(value, &end, 10);
-            if (end != value && *end == '\0') result = std::clamp<size_t>(parsed, 2u, 4096u);
-        }
-        return result;
-    }();
-    return minimum;
-}
-
-bool parallel_draw_diagnostic_active(bool log) {
-    if (log || std::getenv("PROSPER_SERIAL_DRAW_REALIZE")) return true;
-    static constexpr const char* diagnostics[] = {
-        "PROSPER_RTLOG", "PROSPER_INTERPLOG", "PROSPER_RESDUMP",
-        "PROSPER_DYNTRACE_FAIL", "PROSPER_DRAWDIAG", "PROSPER_ONLY_ATLAS",
-        "PROSPER_CAPTION_DIAG", "PROSPER_VS_DUMP", "PROSPER_SHADER_DUMP",
-        "PROSPER_SHADER_DUMP_SUCCESS", "PROSPER_DRAWLOG", "PROSPER_DBG",
-        "PROSPER_STAGE_FOLD_PROFILE", "PROSPER_DESCRIPTOR_VALIDATE",
-        "PROSPER_NO_SHADER_CACHE",
-        // PROSPER_TEXCONTENT queries is_live_render_target(), and that callback is NOT a pure read:
-        // it begins with drain_guest_gpu_writes(), which steals the pending guest-write queue and
-        // mutates an unsynchronised map. Calling it from parallel realization workers is undefined
-        // behaviour AND perturbs the cache state the diagnostic exists to report. Serialising is the
-        // whole reason this list exists.
-        "PROSPER_TEXCONTENT",
-    };
-    for (const char* name : diagnostics)
-        if (std::getenv(name)) return true;
-    return false;
-}
-
-DrawRealizationPool& draw_realization_pool() {
-    static DrawRealizationPool pool(configured_draw_realization_threads() - 1);
-    return pool;
-}
-
 struct ParallelDrawSlot {
     DrawItem item;
     bool realized = false;
@@ -10209,6 +10014,10 @@ struct ParallelDrawContext {
     const char* descriptor_validate_mode = nullptr;
     std::vector<ParallelDrawSlot> slots;
     std::vector<ParallelWorkerMeasurement> measurements;
+    // Set by the ordered path only: which draws of the submit the slots stand for, and how to
+    // realize one (realize_retained_draw with the submit's render scale).
+    std::vector<size_t> ordered_draws;
+    std::function<bool(size_t, DrawItem&)> realize_ordered;
 };
 
 void parallel_draw_worker_begin(void* opaque, size_t worker_slot) {
@@ -10278,33 +10087,22 @@ ParallelDrawRealizationStats parallel_draw_realization_stats() {
     return state.totals;
 }
 
-std::vector<DrawItem> realize_gpustate_draws_parallel(
-        const GpuState& st, uint32_t max_shader_dwords, bool log,
-        bool retain_shared_shader_words, bool* attempted) {
-    if (attempted) *attempted = false;
-    const size_t thread_count = configured_draw_realization_threads();
-    if (thread_count < 2 || st.draws.size() < parallel_draw_minimum() ||
-        parallel_draw_diagnostic_active(log))
-        return {};
-    if (attempted) *attempted = true;
-
+namespace {
+// Realizes every slot of `context` on the pool, with the calling thread taking part, and folds the
+// workers' measurements into the caller's. Rethrows the first exception a slot raised.
+void run_parallel_draws(ParallelDrawContext& context, DrawRealizationBatch::DrawCallback execute,
+                        size_t most_workers) {
     DrawRealizationPool& pool = draw_realization_pool();
-    const size_t worker_count = std::min(pool.worker_count(), thread_count - 1);
-    ParallelDrawContext context;
-    context.state = &st;
-    context.max_shader_dwords = max_shader_dwords;
-    context.retain_shared_shader_words = retain_shared_shader_words;
+    const size_t worker_count = std::min(pool.worker_count(), most_workers);
     context.parent_readable_active = g_guest_readable_cache.active;
-    context.descriptor_validate_mode = getenv("PROSPER_DESCRIPTOR_VALIDATE");   // once, not per draw
-    context.slots.resize(st.draws.size());
     context.measurements.resize(worker_count + 1);
 
     auto batch = std::make_shared<DrawRealizationBatch>();
     batch->context = &context;
     batch->begin = parallel_draw_worker_begin;
-    batch->draw = parallel_draw_worker_execute;
+    batch->draw = execute;
     batch->end = parallel_draw_worker_end;
-    batch->count = st.draws.size();
+    batch->count = context.slots.size();
     const auto begin = std::chrono::steady_clock::now();
     pool.run(batch, worker_count);
     const auto end = std::chrono::steady_clock::now();
@@ -10331,11 +10129,40 @@ std::vector<DrawItem> realize_gpustate_draws_parallel(
         auto& stats = parallel_draw_stats_state();
         std::lock_guard lock(stats.mutex);
         ++stats.totals.batches;
-        stats.totals.semantic_draws += st.draws.size();
+        stats.totals.semantic_draws += context.slots.size();
         stats.totals.worker_threads += worker_count + 1;
         stats.totals.wall_ms +=
             std::chrono::duration<double, std::milli>(end - begin).count();
     }
+}
+
+void ordered_draw_worker_execute(void* opaque, size_t slot_index, size_t) {
+    auto& context = *static_cast<ParallelDrawContext*>(opaque);
+    ParallelDrawSlot& slot = context.slots[slot_index];
+    slot.realized = context.realize_ordered(context.ordered_draws[slot_index], slot.item);
+}
+}   // namespace
+
+std::vector<DrawItem> realize_gpustate_draws_parallel(const GpuState& st,
+                                                      uint32_t max_shader_dwords, bool log,
+                                                      bool retain_shared_shader_words,
+                                                      bool* attempted) {
+    if (attempted) *attempted = false;
+    const size_t thread_count = configured_draw_realization_threads();
+    if (thread_count < 2 || st.draws.size() < parallel_draw_minimum() ||
+        parallel_draw_diagnostic_active(log))
+        return {};
+    if (attempted) *attempted = true;
+
+    ParallelDrawContext context;
+    context.state = &st;
+    context.max_shader_dwords = max_shader_dwords;
+    context.retain_shared_shader_words = retain_shared_shader_words;
+    context.descriptor_validate_mode =
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing writes the environment here
+        getenv("PROSPER_DESCRIPTOR_VALIDATE");   // once, not per draw
+    context.slots.resize(st.draws.size());
+    run_parallel_draws(context, parallel_draw_worker_execute, thread_count - 1);
 
     std::vector<DrawItem> items;
     items.reserve(st.draws.size());
@@ -10688,6 +10515,46 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
         scale_resolved_render_area(item.ps, scale_x, scale_y);
     return true;
 }
+
+// Draws that follow each other in a submit with nothing between them that writes guest memory see the
+// same bytes whichever order they are realized in, so a run of them is realized on the worker pool
+// when its first draw is reached. The caller still walks the draws in submit order and takes each
+// result where it would have realized the draw itself; a draw outside the run is realized there.
+class OrderedDrawRun {
+public:
+    // Fewer draws than this cost more to hand out than to realize in place.
+    static constexpr size_t kMinimumDraws = 8;
+
+    // `draws` are submit indices in execution order.
+    void prepare(const GpuState& st, std::vector<size_t> draws, float scale_x, float scale_y) {
+        context_ = {};
+        next_ = 0;
+        if (draws.size() < kMinimumDraws) return;
+        context_.state = &st;
+        context_.slots.resize(draws.size());
+        context_.ordered_draws = std::move(draws);
+        context_.realize_ordered = [&st, scale_x, scale_y](size_t index, DrawItem& item) {
+            return realize_retained_draw(st, index, scale_x, scale_y, item);
+        };
+        run_parallel_draws(context_, ordered_draw_worker_execute, context_.slots.size() / 2);
+    }
+
+    // Moves the result for `index` out; nullopt when the run does not hold it. Indices are asked for
+    // in execution order, and one that was never asked for (its draw was dropped) is passed over.
+    std::optional<bool> take(size_t index, DrawItem& item) {
+        for (size_t slot = next_; slot < context_.slots.size(); ++slot) {
+            if (context_.ordered_draws[slot] != index) continue;
+            next_ = slot + 1;
+            if (context_.slots[slot].realized) item = std::move(context_.slots[slot].item);
+            return context_.slots[slot].realized;
+        }
+        return std::nullopt;
+    }
+
+private:
+    ParallelDrawContext context_;
+    size_t next_ = 0;
+};
 
 enum class RetainedComputeRealization : uint8_t { Realized, Failed };
 
@@ -11354,10 +11221,50 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
         }
     };
 
-    for (const auto& operation : executable) {
+    // A capture or a reason dump wants each failure's record, so those realize every draw in place.
+    // NOLINTBEGIN(concurrency-mt-unsafe): nothing writes the environment while a submit runs
+    const bool prepare_draw_runs =
+        render && !eager_draws && !capture_trace && !PROSPER_ENV_ON("PROSPER_PRESENT_WHY") &&
+        configured_draw_realization_threads() > 1 &&
+        !parallel_draw_diagnostic_active(PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") ||
+                                         PROSPER_ENV_ON("PROSPER_EXECLOG"));
+    // NOLINTEND(concurrency-mt-unsafe)
+    OrderedDrawRun draw_run;
+    size_t draw_run_end = 0;   // first operation the last look-ahead did not cover
+    size_t draws_end = 0;   // first operation after the draws that follow each other here
+    const auto prepare_draw_run = [&](size_t first) {
+        if (draws_end <= first)
+            for (draws_end = first; draws_end < executable.size() &&
+                                    executable[draws_end].kind == RetainedSubmitKind::Draw;)
+                ++draws_end;
+        size_t end = draws_end;
+        std::vector<size_t> draws;
+        // Too few to hand out: do not look at their programs a second time.
+        for (size_t at = first; end - first >= OrderedDrawRun::kMinimumDraws && at < end; ++at) {
+            const size_t index = executable[at].index;
+            const GpuState& state = use_per_draw_policy(st) ? st.state_at_draw(index) : st;
+            const auto needs = owned_snapshot_needs(state, nullptr, executable[at].command_order);
+            const bool flushes = needs.any() && !owned_snapshot_futile(state, needs);
+            if (flushes || (scalar_ordering && draw_can_take_scalar_read_point(state))) {
+                // Its span flush publishes the earlier draws' targets, and later draws may read them.
+                // With a scalar read point, which depends on the draws queued before it, whether it
+                // flushes is not known yet.
+                end = std::max(at, first + 1);
+                break;
+            }
+            // An indirect draw may be dropped for a producer that failed: it is realized at its turn.
+            if (!needs.any() && !st.draws[index].indirect) draws.push_back(index);
+        }
+        draw_run_end = end;
+        draw_run.prepare(st, std::move(draws), scale_x, scale_y);
+    };
+
+    for (size_t position = 0; position < executable.size(); ++position) {
+        const auto& operation = executable[position];
         read_points.advance();
         switch (operation.kind) {
             case RetainedSubmitKind::Draw: {
+                if (prepare_draw_runs && position >= draw_run_end) prepare_draw_run(position);
                 // PROSPER_DRAW_CENSUS=1 — the most basic number about a missing world, and nothing
                 // reported it: how many draws does prosper actually execute, and how many of them
                 // are indirect? An absent world with ten draws per frame and one with ten thousand
@@ -11658,13 +11565,18 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // PROSPER_PRESENT_WHY also asks for the reason. Without it the out-parameter is
                     // requested only by a capture, so a run where EVERY draw fails to realize --
                     // render_spans=0, an empty frame, nothing published -- has no reason recorded
-                    // anywhere, which is the state Uncharted was in (#3616). This is the serial
-                    // ordered path, so the reason costs a struct fill, not a throughput mode.
+                    // anywhere, which is the state Uncharted was in (#3616). Either one keeps
+                    // every draw of this submit out of a prepared run.
                     static const bool want_reason = PROSPER_ENV_ON("PROSPER_PRESENT_WHY");
                     const bool collect = capture_trace != nullptr || want_reason;
-                    realized = realize_retained_draw(
-                        st, operation.index, scale_x, scale_y, item, collect ? &failure : nullptr,
-                        nested_inputs ? &raw_context : nullptr, std::move(scalar_inputs));
+                    const std::optional<bool> prepared =
+                        nested_inputs ? std::nullopt : draw_run.take(operation.index, item);
+                    realized = prepared
+                                   ? *prepared
+                                   : realize_retained_draw(st, operation.index, scale_x, scale_y,
+                                                           item, collect ? &failure : nullptr,
+                                                           nested_inputs ? &raw_context : nullptr,
+                                                           std::move(scalar_inputs));
                     failure_known = collect;
                     if (!realized && want_reason) {
                         static std::atomic<uint64_t> n{0};

@@ -568,15 +568,15 @@ inline void sw64kb_dims(uint32_t elem_log2, uint32_t& bw, uint32_t& bh) {
 // re-pin via PROSPER_RX_PIPES=<n> A/B when a smooth authored mode-27 surface appears.
 // CONFIDENCE: MED (equation exact per addrlib; only this parameter is analogy-based).
 inline uint32_t sw64kb_rx_pipes_log2() {
-    static int cached = -1;
-    if (cached < 0) {
-        cached = 4;                                            // 16 pipes
+    static const int cached = [] {
         if (const char* e = std::getenv("PROSPER_RX_PIPES")) {
-            int n = atoi(e);
-            int lg = 0; while ((1 << lg) < n && lg < 6) lg++;
-            if (n >= 1 && (1 << lg) == n) cached = lg;
+            const long n = std::strtol(e, nullptr, 10);
+            int lg = 0;
+            while ((1L << lg) < n && lg < 6) lg++;
+            if (n >= 1 && (1L << lg) == n) return lg;
         }
-    }
+        return 4;   // 16 pipes
+    }();
     return (uint32_t)cached;
 }
 

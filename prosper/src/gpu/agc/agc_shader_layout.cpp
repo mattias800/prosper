@@ -7,6 +7,7 @@
 #include "gpu/resources/mip_chain_plan.hpp"
 #include "diagnostics/env_cache.hpp"   // cached PROSPER_* gates on per-draw/per-resource paths
 #include "diagnostics/env_submit.hpp"   // PROSPER_ENV_ON_PER_SUBMIT: re-sampled each submit
+#include <atomic>
 #include <algorithm>
 #include <climits>
 #include <cstdio>
@@ -1424,7 +1425,7 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
             // Skipping mirrors the degenerate-T# guard above: the sampling shader fails to recompile
             // and its draw is dropped, which is diagnosable — garbage pixels are not.
             Gen5ImageFormatInfo fi;
-            static bool warned[512] = {};                        // once per 9-bit format value
+            static std::atomic<bool> warned[512] = {};   // once per 9-bit format value
             if (!gen5_image_format(d.format, &fi)) {
                 // The normal per-target renderer can supply an unmapped image through RTT injection,
                 // so bind it as RGBA8. The legacy single-target diagnostic keeps the old skip policy;
@@ -1432,7 +1433,7 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
                 static const bool rtt_bind = getenv("PROSPER_RTT") != nullptr ||
                                              getenv("PROSPER_RTT_PERTARGET") != nullptr;
                 if (!rtt_bind) {
-                    if (!warned[d.format & 511u]) { warned[d.format & 511u] = true;
+                    if (!warned[d.format & 511u].exchange(true)) {
                         fprintf(stderr, "[t#] UNMAPPED Gen5 IMG_FMT %u (%ux%u T#) -> skipping texture binding "
                                         "(extend gen5_image_format)\n", d.format, d.width, d.height); }
                     tex_drop(slot, off, s.size(), "unmapped Gen5 IMG_FMT");
@@ -1447,7 +1448,7 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
             // signed samples; a remapped decode would be numerically wrong).
             const bool is_bcn = fi.block_width > 1;
             if (is_bcn && fi.snorm) {
-                if (!warned[d.format & 511u]) { warned[d.format & 511u] = true;
+                if (!warned[d.format & 511u].exchange(true)) {
                     fprintf(stderr, "[t#] Gen5 IMG_FMT %u is %s (%ux%u T#) -> decode not "
                                     "wired; skipping texture binding\n", d.format,
                             fi.format == DataFormat::Bc6 ? "BC6H SF16" : "SNORM BCn",

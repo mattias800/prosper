@@ -21,6 +21,9 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
 - `gpu_executor` — the executor: builds each stage's resource table, runs the scalar const-fold that
   recovers descriptors the shader header does not declare, and issues the work. Large; navigate it by
   symbol rather than by reading it.
+- `draw_realization_pool` — the worker threads that realize draws in parallel, and the switches that
+  turn them off. Which draws may be realized together is decided in `gpu_executor`: in an ordered
+  submit only draws with nothing between them that writes guest memory.
 - `graphics_shader_compile` — the cache's actual direct/chained vertex and fragment compiler calls,
   moved out of the oversized executor without changing their inputs.
 - `refused_graphics_compile` — cold producing-boundary observation for those calls and the NGG
