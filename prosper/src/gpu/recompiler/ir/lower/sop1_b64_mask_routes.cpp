@@ -299,6 +299,9 @@ std::optional<bool> Sop1Lowering::route_b64_mask_ops() {
             const uint32_t old_exec = rs.exec;
             const bool old_exec_narrowed = rs.exec_narrowed;
             uint32_t m = packet_and_saveexec_source_mask(b, rs, in, src_mask(in.src[0]));
+            // S0 may be two scalar words nobody has read as a mask yet: `vcc = -exec`, computed word
+            // by word to keep only the lowest active lane.
+            if (!m) m = scalar_pair_lane_bit(b, rs, in.src[0]);
             if (!m) { ok = false; return true; }
             rs.sreg_bool[in.dst.value] = old_exec;  // D = OLD_EXEC
             rs.sreg_bool_narrowed[in.dst.value] = old_exec_narrowed;

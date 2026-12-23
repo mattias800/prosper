@@ -62,9 +62,8 @@ struct ReadlaneRun {
     std::string error;
     bool shuffled = false;
 };
-ReadlaneRun run_readlane(Selector selector, uint32_t wave,
-                         const prosper::test::ir::LaneInputs& in) {
-    const LaneProgram lp = readlane_program(selector, wave, wave);
+ReadlaneRun run_native(const LaneProgram& lp, uint32_t wave,
+                       const prosper::test::ir::LaneInputs& in) {
     const uint64_t address = lane_harness_address();
     const auto module = recompile_compute(lp.code.data(), lp.code.size(), &lp.table, lp.config,
                                           {RecompileDiagnosticStage::Compute, address});
@@ -79,6 +78,10 @@ ReadlaneRun run_readlane(Selector selector, uint32_t wave,
     if (!vm.error.empty()) return {{}, vm.error};
     out.resize(wave);
     return {out, {}, has_shuffle(module)};
+}
+ReadlaneRun run_readlane(Selector selector, uint32_t wave,
+                         const prosper::test::ir::LaneInputs& in) {
+    return run_native(readlane_program(selector, wave, wave), wave, in);
 }
 
 std::vector<Selector> selectors(uint32_t wave) {
@@ -146,6 +149,28 @@ TEST(IrVectorCrossLaneExecution, AnInactiveSourceLaneIsStillRead) {
 // The synthetic witness corpus (HOW_TO_ADD_A_FAMILY.md, "Cross-lane operations"): every selector
 // form in both wave sizes, once with the exact native subgroup and once without it (whatever
 // route the recompiler then takes is gated too). Every program must replay.
+// The compiler's "one lane speaks for the wave": vcc = -EXEC, computed as two scalar words, then
+// s_and_saveexec keeps the lowest active lane. Nothing reads VCC as a mask before that.
+TEST(IrVectorCrossLaneExecution, SaveexecTakesAMaskComputedAsTwoScalarWords) {
+    const std::vector<uint32_t> op = {0x80ea7e80u,   // s_sub_u32 vcc_lo, 0, exec_lo
+                                      0x82eb7f80u,   // s_subb_u32 vcc_hi, 0, exec_hi
+                                      0xbe94246au,   // s_and_saveexec_b64 s[20:21], vcc
+                                      vop1(1, 1, 258)};   // v_mov_b32 v1, v2
+    for (uint32_t first : {0u, 5u, 31u, 32u, 47u, 63u}) {
+        SCOPED_TRACE(first);
+        LaneInputs in = lane_inputs(0x51a0u + first);
+        for (uint32_t lane = 0; lane < 64; ++lane)
+            in.active[lane] = lane == first || (lane > first && (lane & 1u) != 0);
+        LaneProgram program = lane_program(op, 64, 64);
+        program.config.native_subgroup_size = 64;
+        const auto run = run_native(program, 64, in);
+        ASSERT_EQ(run.error, "");
+        ASSERT_EQ(run.d.size(), 64u);
+        for (uint32_t lane = 0; lane < 64; ++lane)
+            EXPECT_EQ(run.d[lane], lane == first ? in.s0[lane] : in.old_d[lane]) << lane;
+    }
+}
+
 TEST(IrVectorCrossLaneExecution, ExportsReplayableWitnessPrograms) {
     namespace fs = std::filesystem;
     // NOLINTNEXTLINE(concurrency-mt-unsafe): this process never mutates its launch environment.
