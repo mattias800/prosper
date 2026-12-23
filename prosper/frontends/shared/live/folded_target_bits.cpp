@@ -3,8 +3,11 @@
 #include "shared/live/folded_target_bits.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/live/unorm10_snapshot.hpp"
+#include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -90,6 +93,33 @@ FoldedTarget restore_folded_target_bits(prosper::gpu::LiveTargetSnapshot& snapsh
     snapshot.pixels = std::move(texels);
     snapshot.format = layout.held_as;
     return FoldedTarget::Restored;
+}
+
+std::array<char, 96> lost_bits_detail(const prosper::gpu::LiveTargetSnapshot& held,
+                                      uint64_t program) {
+    std::array<char, 96> text{};
+    std::snprintf(text.data(), text.size(), " (guest VkFormat %u held as %s, code=0x%llx)",
+                  held.guest_format, live_target_pixel_format_name(held.format),
+                  static_cast<unsigned long long>(program));
+    return text;
+}
+
+void report_store_over_lost_bits(const prosper::gpu::ShaderResource& view,
+                                 const prosper::gpu::LiveTargetSnapshot& held, uint64_t program) {
+    static std::mutex mutex;
+    static std::set<std::pair<uint64_t, uint64_t>> seen;
+    {
+        const std::scoped_lock lock(mutex);
+        if (seen.size() >= 256u || !seen.emplace(program, view.gpu_addr).second) return;
+    }
+    std::fprintf(stderr,
+                 "[compute] program 0x%llx stores to image 0x%llx %ux%u fmt=%u x%u over a render "
+                 "target whose bits are gone (guest VkFormat %u held as %s): texels it does not "
+                 "write come from guest memory\n",
+                 static_cast<unsigned long long>(program),
+                 static_cast<unsigned long long>(view.gpu_addr), view.width, view.height,
+                 static_cast<unsigned>(view.format), view.num_components, held.guest_format,
+                 live_target_pixel_format_name(held.format));
 }
 
 }   // namespace prosper::frontend

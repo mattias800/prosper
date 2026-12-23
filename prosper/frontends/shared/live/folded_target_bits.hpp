@@ -4,6 +4,7 @@
 #pragma once
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include <array>
 #include <cstdint>
 #include <vulkan/vulkan_core.h>
 
@@ -20,9 +21,18 @@ enum class FoldedTarget : uint8_t {
     Lost               // the view is of this target and its bits cannot be made again
 };
 
-// Prepare a CPU snapshot for a sampled view of `view` x `components`. A restored channel has the
+// Prepare a CPU snapshot for a compute view of `view` x `components`. A restored channel has the
 // eight bits the renderer kept; it is the nearest value of the guest's format to it.
 FoldedTarget restore_folded_target_bits(prosper::gpu::LiveTargetSnapshot& snapshot,
                                         prosper::gpu::DataFormat view, uint32_t components);
+
+// The end of the line that refuses a view of such a target: what the guest rendered, and the holder.
+std::array<char, 96> lost_bits_detail(const prosper::gpu::LiveTargetSnapshot& held,
+                                      uint64_t program);
+
+// One line per program and address: the texels this store does not write come from guest memory,
+// because the renderer holds no form of them that has the guest's bits.
+void report_store_over_lost_bits(const prosper::gpu::ShaderResource& view,
+                                 const prosper::gpu::LiveTargetSnapshot& held, uint64_t program);
 
 }   // namespace prosper::frontend

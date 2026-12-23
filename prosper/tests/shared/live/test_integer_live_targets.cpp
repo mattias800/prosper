@@ -5,6 +5,7 @@
 #include "gpu/capture/color_target_formats.hpp"
 #include "shared/live/live_target_format.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -26,22 +27,28 @@ struct Hooks {
     Hooks& operator=(const Hooks&) = delete;
     ~Hooks() {
         set_live_target_image_destination_borrower({}, {});
+        set_live_target_image_written_notifier({});
         set_live_target_reader({});
         set_live_target_query({});
     }
 };
 
+struct Extent {
+    uint32_t width = kWidth, height = kHeight;
+};
+
 // The renderer owns `guest` and holds `pixels` there in `format`.
 void own(const std::vector<uint8_t>& guest, LiveTargetPixelFormat format,
-         const std::vector<uint8_t>& pixels, VkFormat guest_format = VK_FORMAT_UNDEFINED) {
+         const std::vector<uint8_t>& pixels, VkFormat guest_format = VK_FORMAT_UNDEFINED,
+         Extent extent = {}) {
     const uint64_t address = reinterpret_cast<uint64_t>(guest.data());
     set_live_target_query([address](uint64_t addr) { return addr == address; });
-    set_live_target_reader([address, format, guest_format,
+    set_live_target_reader([address, format, guest_format, extent,
                             held = std::make_shared<const std::vector<uint8_t>>(pixels)](
                                uint64_t addr, LiveTargetSnapshot& snapshot) {
         if (addr != address) return false;
-        snapshot.width = kWidth;
-        snapshot.height = kHeight;
+        snapshot.width = extent.width;
+        snapshot.height = extent.height;
         snapshot.format = format;
         snapshot.guest_format = static_cast<uint32_t>(guest_format);
         snapshot.pixels = held;
@@ -58,6 +65,7 @@ std::array<std::vector<uint8_t>, 3> refused_targets{
 std::array<std::vector<uint8_t>, 2> folded_targets{
     std::vector<uint8_t>(size_t{kWidth} * kHeight * 4),
     std::vector<uint8_t>(size_t{kWidth} * kHeight * 8)};
+std::vector<uint8_t> store_target(size_t{kWidth} * kHeight * 4, 0x5a);
 }   // namespace
 
 TEST(IntegerLiveTargets, EveryIntegerAttachmentTheRendererKeepsHasAMapping) {
@@ -323,6 +331,123 @@ TEST(IntegerLiveTargets, AnUnsignedViewOfAFoldedTargetReadsTheGuestsTexels) {
             ASSERT_EQ(got, c.word(&held[i * 4])) << "guest VkFormat " << c.guest << " texel " << i;
         }
     }
+}
+
+TEST(IntegerLiveTargets, AFoldedTargetOfAnotherTexelSizeIsRebuiltToo) {
+    const Hooks hooks;
+    const size_t texels = size_t{kWidth} * kHeight;
+    const auto held = pattern(texels * 4, 7);
+    for (const auto& [guest, components] :
+         {std::pair{VK_FORMAT_R16_UNORM, 1u}, std::pair{VK_FORMAT_R16G16B16A16_UNORM, 4u}}) {
+        SCOPED_TRACE(guest);
+        std::vector<uint8_t> stale(texels * components * 2, 0), output(stale.size(), 0xee);
+        own(stale, LiveTargetPixelFormat::Rgba8Unorm, held, guest);
+        ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Uint16, components, stale),
+                                  image(5, DataFormat::Uint16, components, output)));
+        for (size_t i = 0; i < kWidth; ++i)
+            for (size_t c = 0; c < components; ++c) {
+                uint16_t got = 0;
+                std::memcpy(&got, &output[(i * components + c) * 2], sizeof(got));
+                ASSERT_EQ(got, held[i * 4 + c] * 257u) << "texel " << i;
+            }
+    }
+}
+
+// A float view of one channel reads bits, not numbers.
+TEST(IntegerLiveTargets, AFloatViewOfAFoldedTargetReadsTheGuestsWord) {
+    const Hooks hooks;
+    const size_t bytes = size_t{kWidth} * kHeight * 4;
+    std::vector<uint8_t> held(bytes, 0), stale(bytes, 0), output(bytes, 0xee);
+    for (size_t i = 0; i < bytes; i += 4) held[i + 2] = 0x33;   // blue: exponent bits of the word
+    own(stale, LiveTargetPixelFormat::Rgba8Unorm, held, VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+    ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Float32, 1, stale),
+                              image(5, DataFormat::Float32, 1, output)));
+    uint32_t got = 0;
+    std::memcpy(&got, output.data(), sizeof(got));
+    EXPECT_EQ(got, 205u << 20);
+}
+
+// Memory reused for a view of another extent: the old target says nothing about this one.
+TEST(IntegerLiveTargets, AFoldedTargetOfAnotherExtentReadsGuestMemory) {
+    const Hooks hooks;
+    const size_t texels = size_t{kWidth} * kHeight;
+    struct Case {
+        VkFormat guest;
+        DataFormat view;
+        uint32_t components, bytes;
+    };
+    // The first can be rebuilt, the others cannot.
+    for (const Case& c : {Case{VK_FORMAT_R16G16_UNORM, DataFormat::Uint32, 1, 4},
+                          Case{VK_FORMAT_R16G16_SNORM, DataFormat::Uint32, 1, 4},
+                          Case{VK_FORMAT_R16G16B16A16_SNORM, DataFormat::Uint16, 4, 8},
+                          Case{VK_FORMAT_R32G32_SFLOAT, DataFormat::Uint32, 2, 8}}) {
+        SCOPED_TRACE(c.guest);
+        std::vector<uint8_t> guest = pattern(texels * c.bytes, 5);
+        std::vector<uint8_t> output(guest.size(), 0xee);
+        own(guest, LiveTargetPixelFormat::Rgba8Unorm, pattern(64 * 64 * 4, 9), c.guest, {64, 64});
+        ASSERT_TRUE(copy_row_zero(image(4, c.view, c.components, guest),
+                                  image(5, c.view, c.components, output)));
+        const size_t row = size_t{kWidth} * c.bytes;
+        EXPECT_EQ(std::vector<uint8_t>(output.begin(), output.begin() + row),
+                  std::vector<uint8_t>(guest.begin(), guest.begin() + row));
+    }
+}
+
+// The renderer keeps the target as the guest's words and must get words back: narrowed to eight
+// bits, the row the store did not write would lose its low bits for every later unsigned view.
+TEST(IntegerLiveTargets, APartialUnorm10StoreLeavesAnIntegerTargetInItsOwnFormat) {
+    const Hooks hooks;
+    const size_t bytes = size_t{kWidth} * kHeight * 4;
+    std::vector<uint8_t> source(bytes, 0x21), target(bytes, 0);
+    auto expected = pattern(bytes, 91);
+    own(target, LiveTargetPixelFormat::R32Uint, expected, VK_FORMAT_R32_UINT);
+    std::vector<LiveTargetImageWrite> writes;
+    set_live_target_image_written_notifier(
+        [&](const LiveTargetImageWrite& write) { writes.push_back(write); });
+    ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Unorm2_10_10_10, 4, source),
+                              image(5, DataFormat::Unorm2_10_10_10, 4, target)));
+    std::fill_n(expected.begin(), bytes / 2, uint8_t{0x21});
+    EXPECT_EQ(target, expected);
+    ASSERT_EQ(writes.size(), 1u);
+    EXPECT_EQ(writes[0].format, LiveTargetPixelFormat::R32Uint);
+    ASSERT_TRUE(writes[0].linear_pixels);
+    EXPECT_EQ(*writes[0].linear_pixels, expected);
+}
+
+// A store of bits over a folded target keeps the other texels in guest memory. The renderer is not
+// handed integers: the guest's target is a UNORM one, and it re-reads it from guest memory.
+TEST(IntegerLiveTargets, APartialStoreOverAFoldedTargetKeepsTheOtherTexels) {
+    const Hooks hooks;
+    const size_t bytes = size_t{kWidth} * kHeight * 4;
+    std::vector<uint8_t> source(bytes, 0x21), target(bytes, 0);
+    const auto held = pattern(bytes, 91);
+    own(target, LiveTargetPixelFormat::Rgba8Unorm, held, VK_FORMAT_R16G16_UNORM);
+    size_t writes = 0;
+    set_live_target_image_written_notifier([&](const LiveTargetImageWrite&) { ++writes; });
+    ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Uint16, 2, source),
+                              image(5, DataFormat::Uint16, 2, target)));
+    std::vector<uint8_t> expected(bytes, 0x21);
+    for (size_t i = bytes / 2; i < bytes; ++i) expected[i] = held[i / 4 * 4 + i % 4 / 2];
+    EXPECT_EQ(target, expected);
+    EXPECT_EQ(writes, 0u);
+}
+
+// A store may replace every texel, so lost bits do not stop it; the log says what it risks.
+TEST(IntegerLiveTargets, AStoreOverATargetWhoseBitsAreGoneRunsAndIsReported) {
+    const Hooks hooks;
+    std::vector<uint8_t>& target = store_target;
+    std::vector<uint8_t> source(target.size(), 0x21);
+    own(target, LiveTargetPixelFormat::Rgba8Unorm, pattern(target.size(), 3),
+        VK_FORMAT_R16G16_SNORM);
+    testing::internal::CaptureStderr();
+    const bool ran = copy_row_zero(image(4, DataFormat::Uint16, 2, source),
+                                   image(5, DataFormat::Uint16, 2, target));
+    const std::string log = testing::internal::GetCapturedStderr();
+    EXPECT_TRUE(ran);
+    EXPECT_NE(log.find("over a render target whose bits are gone"), std::string::npos) << log;
+    std::vector<uint8_t> expected(target.size(), 0x5a);
+    std::fill_n(expected.begin(), expected.size() / 2, uint8_t{0x21});
+    EXPECT_EQ(target, expected);
 }
 
 TEST(IntegerLiveTargets, AFoldedTargetWhoseBitsAreGoneIsRefusedByName) {

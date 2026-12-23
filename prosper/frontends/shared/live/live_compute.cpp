@@ -6447,7 +6447,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                  mirror.imported_width, mirror.imported_height);
             } else if (bi.storage && layout_source && r->width && r->height && r->depth == 1 &&
                        !r->in_mip_tail && !r->layer_mip_offset_bytes && !r->mip_chain_base_level) {
-                if (r->format == DataFormat::Unorm2_10_10_10 && r->num_components == 4) {
+                // An integer target keeps the guest's words; folding them would lose bits.
+                if (!bi.held_integer_target && r->format == DataFormat::Unorm2_10_10_10 &&
+                    r->num_components == 4) {
                     prosper::frontend::publish_unorm10_as_rgba8(
                         r->gpu_addr, r->width, r->height, layout_source, linear_bytes);
                 } else if (const auto target_format = bi.held_integer_target
@@ -8723,22 +8725,29 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     prosper::frontend::swap_rgba8_red_blue(*guest_order);
                     live_target.pixels = std::move(guest_order);
                 }
-                if (!bi.storage) {
+                // A target of another extent is no target of this view: the extent check below
+                // sends it to guest memory, whatever its format was.
+                bool restored_bits = false;
+                if ((live_target.width == r->width && live_target.height == r->height) ||
+                    prosper::frontend::rtt_scaled_extent_compatible(
+                        r->width, r->height, live_target.width, live_target.height, render_scale)) {
                     using prosper::frontend::FoldedTarget;
                     const auto folded = prosper::frontend::restore_folded_target_bits(
                         live_target, r->format, r->num_components);
-                    if (folded == FoldedTarget::Lost) {
-                        char target[96];
-                        std::snprintf(
-                            target, sizeof target, " (guest VkFormat %u held as %s, code=0x%llx)",
-                            live_target.guest_format,
-                            prosper::frontend::live_target_pixel_format_name(live_target.format),
-                            (unsigned long long)item.code_addr);
+                    if (folded == FoldedTarget::Lost && bi.storage) {
+                        // A store may replace every texel, so it runs; the log names the risk.
+                        prosper::frontend::report_store_over_lost_bits(*r, live_target,
+                                                                       item.code_addr);
+                        renderer_owned = false;
+                    } else if (folded == FoldedTarget::Lost) {
+                        const auto detail =
+                            prosper::frontend::lost_bits_detail(live_target, item.code_addr);
                         skip_image(r, "renderer-owned RTT no longer holds the guest's bits",
-                                   target);
+                                   detail.data());
                         break;
                     }
                     if (folded == FoldedTarget::OtherAllocation) renderer_owned = false;
+                    restored_bits = folded == FoldedTarget::Restored;
                 }
                 // A dimension mismatch is either (a) an exact PROSPER_RENDER_SCALE downscale (the renderer
                 // rendered this same target at 1/scale; a compute op sampling it at native res sees e.g.
@@ -8866,7 +8875,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          prosper::frontend::live_target_pixel_format_name(
                                              live_target.format),
                                          (unsigned)r->format, nc);
-                    } else if (prosper::gpu::color_target_is_integer(
+                    } else if (!restored_bits &&
+                               prosper::gpu::color_target_is_integer(
                                    *prosper::gpu::color_target_format(live_target.format))) {
                         bi.held_integer_target = live_target.format;
                     }
@@ -10254,9 +10264,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // guard and the `!bpp` decline above are what actually keep an unclassified
                     // layout out of the two-layout conversions below - where "not UNORM8" means
                     // "read eight bytes per texel" and a four-byte snapshot is read out of bounds.
-                    // A packed integer view is a copy of the guest's word or nothing.
                     if (!bi.unorm_rtt_value_reuse && !r11g11b10 && !exact_narrow_layout &&
-                        (sampled_uint2_10_10_10 || (!source_unorm8 && !source_float16))) {
+                        !source_unorm8 && !source_float16) {
                         char target[64];
                         std::snprintf(
                             target, sizeof target, " (target held as %s %ux%u)",
