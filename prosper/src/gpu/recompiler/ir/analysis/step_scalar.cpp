@@ -2,6 +2,7 @@
 #include "gpu/recompiler/ir/analysis/step_builder.hpp"
 
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -10,6 +11,7 @@ namespace prosper::gpu::ir::analysis {
 
 StepProgram build_steps(std::span<const Rdna2Inst> ins, const StepOptions& options) {
     StepBuilder builder(options);
+    builder.mention_slots(ins);
     for (; !ins.empty(); ins = ins.subspan(1)) builder.add(ins);
     return builder.finish();
 }
@@ -18,7 +20,9 @@ void StepBuilder::add(std::span<const Rdna2Inst> rest) {
     rest_ = rest;
     const Rdna2Inst& in = rest.front();
     program_.steps.push_back({static_cast<uint32_t>(program_.reads.size()), 0,
-                              static_cast<uint32_t>(program_.writes.size()), 0, false});
+                              static_cast<uint32_t>(program_.writes.size()), 0,
+                              // Three names a step: its result, VCC and EXEC. 1 is kEntryMask.
+                              static_cast<uint32_t>(4 * program_.steps.size() + 2), false});
     const Rdna2InstructionEffects& row = rdna2_instruction_effects(in);
     // CONFIDENCE: HIGH -- fail closed: no row, or a row that only names the instruction, says
     // nothing about what it writes.
@@ -35,6 +39,11 @@ void StepBuilder::add(std::span<const Rdna2Inst> rest) {
     Step& step = program_.steps.back();
     step.read_count = static_cast<uint32_t>(program_.reads.size()) - step.first_read;
     step.write_count = static_cast<uint32_t>(program_.writes.size()) - step.first_write;
+    const bool per_lane =
+        row.status == Rdna2EffectsStatus::Valu || row.status == Rdna2EffectsStatus::Memory;
+    step.lanes_first = per_lane && step.read_count &&
+                       program_.reads[step.first_read].word == kExecWord &&
+                       program_.reads[step.first_read].every_lane;
 }
 
 StepProgram StepBuilder::finish() {
@@ -45,6 +54,7 @@ StepProgram StepBuilder::finish() {
 WordRead& StepBuilder::read(WordRead read) {
     program_.words.mention(read.word);
     if (read.pair_hi != kNoWord) program_.words.mention(read.pair_hi);
+    if (read.whole != kNoWord) program_.words.mention(read.whole);
     program_.reads.push_back(read);
     return program_.reads.back();
 }
@@ -109,7 +119,9 @@ void StepBuilder::write_scalar(int number, uint32_t words, WordWrite shape) {
         const int target = number + static_cast<int>(i);
         if (target == kNullWord || target < 0 || target >= kSccWord) continue;
         shape.word = static_cast<WordId>(target);
-        shape.half = words != 2 || !wave64() ? Domain::Data : i ? Domain::MaskHi : Domain::MaskLo;
+        if (words == 2 && wave64()) shape.half = i ? Domain::MaskHi : Domain::MaskLo;
+        // EXEC is one Bool per lane whatever it was written from.
+        if (target >= kExecWord) shape.held = Held::Bool;
         write(shape);
     }
 }
@@ -117,7 +129,53 @@ void StepBuilder::write_scalar(int number, uint32_t words, WordWrite shape) {
 void StepBuilder::write_vgprs(int first, uint32_t count, WriteRule rule, bool loaded) {
     for (uint32_t i = 0; i < count; ++i) {
         const WordId word = vgpr_word(first + static_cast<int>(i));
-        if (word != kUnknownWord) write({.word = word, .rule = rule, .loaded = loaded});
+        if (word == kUnknownWord) continue;
+        write({.word = word, .rule = rule, .loaded = loaded});
+        write_lane_slots(word, word, rule, loaded);
+    }
+}
+
+// What prosper keeps of a scalar result; AGENTS.md has the list in words. `scalar_write_is_b64_mask`
+// is the lowering's own classification of the 64-bit results that are lane masks: each keeps the
+// Bool, and the three below may keep the dwords too. Of any other 64-bit result the dwords are kept.
+// CONFIDENCE: HIGH -- read from ir/lower/sop1_b64_mask_routes.cpp, sop2_b64_routes.cpp and
+// sop2_cselect_routes.cpp. Where a route keeps dwords only in some stages, the answer is the Bool.
+void StepBuilder::hold_result(const Rdna2Inst& in, const Rdna2InstructionEffects& row,
+                              WordWrite& result) const {
+    if (!wave64()) return;
+    const auto is_constant = [&](uint32_t k) { return in.src[k].kind == OperandKind::InlineInt; };
+    const auto is_literal = [&](uint32_t k) { return in.src[k].kind == OperandKind::Literal; };
+    const bool to_vcc = in.dst.value == kVccWord || in.dst.value == kVccWord + 1;
+    if (row.sdst_dwords == 1) {
+        // Sop2Lowering::route_vcc_half_b32_logical: the dword when both sources are proved, else
+        // the lanes of that half in the Bool.
+        const bool logical = in.fmt == Rdna2Format::SOP2 && in.opcode >= 0x0e &&
+                             in.opcode <= 0x1c && !(in.opcode & 1u);
+        if (!to_vcc || !logical) return;
+        result.half = in.dst.value == kVccWord ? Domain::MaskLo : Domain::MaskHi;
+        result.held = Held::DwordsIfDefined;
+        return;
+    }
+    if (!scalar_write_is_b64_mask(in, in.dst.value)) {
+        // route_bfe_u64 keeps VCC's dwords only when every source is proved.
+        if (to_vcc && in.fmt == Rdna2Format::SOP2 && in.opcode == kSop2OpcodeBfeU64)
+            result.held = Held::DwordsIfDefined;
+        return;
+    }
+    result.held = Held::Bool;
+    if (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64) {
+        result.held = is_literal(0) ? Held::BySource : Held::Copied;
+    } else if (in.fmt == Rdna2Format::SOP2 && in.opcode == 0x0b) {   // s_cselect_b64
+        result.held = is_literal(0) || is_literal(1) ? Held::BySource : Held::Selected;
+    } else if (in.fmt == Rdna2Format::SOP2 && in.opcode == kSop2OpcodeBfmB64 && !to_vcc) {
+        // record_s_bfm_b64_scalar_data
+        const auto has_dword = [&](uint32_t k) {
+            return is_constant(k) || is_literal(k) || in.src[k].kind == OperandKind::SGPR ||
+                   (in.src[k].kind == OperandKind::Special && in.src[k].value == kNullWord);
+        };
+        if (!has_dword(0) || !has_dword(1)) return;
+        result.held = Held::DwordsIfProved;
+        result.also_bool = true;
     }
 }
 
@@ -141,8 +199,11 @@ void StepBuilder::scalar(const Rdna2Inst& in, const Rdna2InstructionEffects& row
         row.m0_relative == Rdna2M0Relative::Destination || row.m0_relative == Rdna2M0Relative::Both;
     if (from_m0) read_word(kUnknownWord);
     if (to_m0) read_word(kM0Word);
-    // CONFIDENCE: MED -- s_getreg_b32 reads hardware state prosper does not keep.
-    if (in.fmt == Rdna2Format::SOPK && in.opcode == 0x12) read_word(kUnknownWord);
+    // CONFIDENCE: MED -- s_getreg_b32 reads hardware state prosper does not keep, and s_getpc_b64
+    // leaves neither dword (Sop1Lowering::route_getpc_b64): only a folded table load may use it.
+    if ((in.fmt == Rdna2Format::SOPK && in.opcode == 0x12) ||
+        (in.fmt == Rdna2Format::SOP1 && in.opcode == 0x1f))
+        read_word(kUnknownWord);
     if (!from_m0)
         for (uint32_t k = 0; k < in.n_src; ++k)
             if (in.fmt != Rdna2Format::SOPP)
@@ -152,7 +213,7 @@ void StepBuilder::scalar(const Rdna2Inst& in, const Rdna2InstructionEffects& row
 
     WordWrite result;
     result.first_read_only = row.exec == Rdna2ExecEffect::SaveExec;
-    result.always_mask = updates_exec;
+    hold_result(in, row, result);
     if (to_m0) {
         result.rule = WriteRule::MayWrite;
         result.word = scalar_word(in.dst.value);
@@ -163,7 +224,7 @@ void StepBuilder::scalar(const Rdna2Inst& in, const Rdna2InstructionEffects& row
         write_scalar(in.dst.value, row.sdst_dwords, result);
     }
     if (updates_exec) {
-        WordWrite exec{.always_mask = true};
+        WordWrite exec{.held = Held::Bool};
         write_scalar(kExecWord, row.sdst_dwords == 1 ? 1 : 2, exec);
     }
     if (row.implicit_writes & kRdna2ImplicitScc) write({.word = kSccWord});

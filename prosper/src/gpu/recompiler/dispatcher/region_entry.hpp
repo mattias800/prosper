@@ -29,12 +29,13 @@ struct RegionEntry {
     }
 };
 
-// `entry_exec` is the set the region's first EXEC enables (LaneSets::of the value before its first
-// instruction): a VGPR proved in the lanes of that EXEC alone is stated in it.
+// A VGPR proved in the lanes of the current EXEC alone is stated in kEntryLanes.
 // `direct_descriptors` are the SGPRs the resource table binds; RegState does not list them.
 RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
-                         const std::set<int>& direct_descriptors, ir::analysis::LaneSet entry_exec);
-// The options alone, which the caller needs to build the lane sets.
-ir::analysis::WordFactOptions region_options(const RegState& initial, uint32_t wave_size);
+                         const std::set<int>& direct_descriptors = {});
+
+// Tells the word census, if one is listening, what the code from `pc` on starts from. `launch`: a
+// program begins, and what was seeded before no longer counts; else a phase of the same program.
+void seed_word_census(const RegState& initial, uint32_t wave_size, uint32_t pc, bool launch);
 
 }   // namespace prosper::gpu::dispatcher

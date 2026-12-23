@@ -74,9 +74,10 @@ constexpr uint32_t s_cselect_64(uint32_t d, uint32_t a, uint32_t b) {
 constexpr uint32_t s_add32(uint32_t d, uint32_t a, uint32_t b) {
     return sop2(0x00, d, a, b);
 }
-// v_mov_b32 with DPP quad_perm:[1,2,3,0]: each lane reads the next lane of its quad.
-inline std::vector<uint32_t> v_mov_next_lane(uint32_t d, uint32_t vs) {
-    return {v_mov(d, 250), 0xFF003900u | vs};
+// v_mov_b32 with DPP quad_perm:[1,2,3,0]: each lane reads the next lane of its quad. When that lane
+// is off, the reader gets 0 with BOUND_CTRL and is not written without it.
+inline std::vector<uint32_t> v_mov_next_lane(uint32_t d, uint32_t vs, bool bound_ctrl = false) {
+    return {v_mov(d, 250), 0xFF003900u | (bound_ctrl ? 1u << 19 : 0u) | vs};
 }
 struct Program {
     std::vector<Rdna2Inst> ins;

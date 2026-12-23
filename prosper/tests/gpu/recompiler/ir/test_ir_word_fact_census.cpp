@@ -28,7 +28,7 @@ using Words = std::vector<uint32_t>;
 
 struct Total {
     std::array<size_t, kWordCompares> counts{};
-    size_t consulted = 0, misses = 0;
+    size_t consulted = 0, unseeded = 0, misses = 0;
     std::vector<std::string> worse, unexplained;
 };
 
@@ -44,6 +44,7 @@ void observe(Total& total, const std::string& where, const std::function<Words()
     WordFactCensus census;
     EXPECT_EQ(recompile(), plain) << where << ": the census changed the module";
     total.consulted += census.programs_consulted();
+    total.unseeded += census.unseeded();
     total.misses += census.misses();
     for (const WordCensusCase& c : census.cases()) {
         ++total.counts[static_cast<size_t>(c.compare)];
@@ -74,6 +75,7 @@ TEST(IrWordFactCensus, CommittedPrograms) {
     for (const auto& line : total.unexplained) ADD_FAILURE() << line;
     EXPECT_GT(total.consulted, 0u);
     EXPECT_GT(count(total, WordCompare::Equal), 0u);
+    EXPECT_EQ(total.unseeded, 0u);
     EXPECT_EQ(total.misses, 0u);
     RecordProperty("consulted", static_cast<int>(total.consulted));
     RecordProperty("equal", static_cast<int>(count(total, WordCompare::Equal)));
@@ -97,6 +99,32 @@ TEST(IrWordFactCensus, BothModelsAgreeOnAPartition) {
     EXPECT_GT(count(total, WordCompare::Equal), 0u);
 }
 
+// A phase after a guest barrier starts from what the phase before it left: v20 was written in every
+// lane, and v22 under a V_CMPX only.
+TEST(IrWordFactCensus, APhaseStartsFromWhatTheOneBeforeItLeft) {
+    const Total total =
+        observe_lanes({v_mov(20, v(2)), s_mov64(0, kExec), v_cmpx(v(2), 3), v_mov(22, v(2)),
+                       s_mov64(kExec, 0), 0xBF8A0000u, v_readfirstlane(8, 3),   // s_barrier
+                       v_cmp(v(20), 3), v_cmp(v(22), 3), v_mov(1, v(20))});
+    for (const auto& line : total.worse) ADD_FAILURE() << line;
+    for (const auto& line : total.unexplained) ADD_FAILURE() << line;
+    EXPECT_EQ(total.unseeded, 0u);
+    EXPECT_EQ(total.misses, 0u);
+    EXPECT_GT(count(total, WordCompare::Equal), 1u);
+}
+
+// A vertex program is seeded as compute and fragment programs are. The harness' buffer loads ask
+// about their address words; that this stage then refuses the harness' store is beside the point.
+TEST(IrWordFactCensus, AVertexProgramHasALaunchState) {
+    const auto p = prosper::test::ir::lane_program({v_mov(20, v(2)), v_mov(1, v(20))}, 64, 64);
+    Total total;
+    observe(total, "vertex",
+            [&] { return recompile_vertex(p.code.data(), p.code.size(), &p.table); });
+    for (const auto& line : total.worse) ADD_FAILURE() << line;
+    EXPECT_EQ(total.unseeded, 0u);
+    EXPECT_GT(total.consulted, 0u);
+}
+
 // v20 is written under a V_CMPX and read once EXEC is whole again: neither model may call the
 // compare's sources Defined. An analysis that ignored lanes would refine this without a reason.
 TEST(IrWordFactCensus, NeitherModelAdmitsAWordWrittenInFewerLanes) {
@@ -112,6 +140,45 @@ TEST(IrWordFactCensus, NeitherModelAdmitsAWordWrittenInFewerLanes) {
         EXPECT_NE(c.new_verdict, Validity::Defined) << describe("compare", c);
     }
     EXPECT_GT(seen, 0u) << "the old model admitted it, or was never asked";
+}
+
+// The reasons of the refined cases. Nothing may differ any other way.
+std::vector<std::string> refinements(const std::function<Words()>& recompile) {
+    WordFactCensus census;
+    (void)recompile();
+    std::vector<std::string> reasons;
+    for (const WordCensusCase& c : census.cases()) {
+        if (c.compare == WordCompare::Equal) continue;
+        EXPECT_EQ(c.compare, WordCompare::Refines) << describe("program", c);
+        reasons.push_back(c.reason);
+    }
+    return reasons;
+}
+
+// The reason names only the opcodes somebody checked a program for.
+TEST(IrWordFactCensus, AnAtomicResultIsNamedAsAMissingRule) {
+    const std::string reason = "result the old model has no rule for";
+    const auto program = [](uint32_t word0) {   // under the harness' V_CMPX
+        return prosper::test::ir::lane_program(
+            {word0, 20u << 24 | 3u << 8 | 2u, v_cmp(v(20), 3), v_mov(1, v(3))}, 64, 64);
+    };
+    const auto atomic = program(0xd8800000u);   // ds_add_rtn_u32 v20, v2, v3
+    const auto reasons = refinements([&] {
+        return recompile_compute(atomic.code.data(), atomic.code.size(), &atomic.table,
+                                 atomic.config);
+    });
+    ASSERT_FALSE(reasons.empty());
+    for (const auto& given : reasons) EXPECT_EQ(given, reason);
+    // ds_wrxchg_rtn_b32 is as unruled, but nobody has checked a program that needs it.
+    const auto p = program(0xd8b40000u);
+    WordFactCensus census;
+    (void)recompile_compute(p.code.data(), p.code.size(), &p.table, p.config);
+    size_t unexplained = 0;
+    for (const WordCensusCase& c : census.cases()) {
+        EXPECT_NE(c.reason, reason);
+        unexplained += c.compare == WordCompare::Unexplained;
+    }
+    EXPECT_GT(unexplained, 0u) << "the twin never reached the question";
 }
 
 }   // namespace

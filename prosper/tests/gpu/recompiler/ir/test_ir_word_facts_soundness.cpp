@@ -2,12 +2,19 @@
 // lane by lane; every lane of every word carries its true validity, computed here from the
 // instruction's own definition and never from the analysis' step tables. Before each executed
 // instruction, every fact the analysis states must hold of the lanes it names.
+//
+// The programs are the same on every run. WF_SEED=<n> draws others. After a change to the analysis or
+// to the oracle, sweep; a line is printed for each seed that fails:
+//   seq 200 | xargs -P8 -I{} sh -c \
+//     'WF_SEED={} ./test_ir_word_facts_soundness >wf_{}.log 2>&1 || echo seed {} fails'
+#include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/ir/word_facts_fixture.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <random>
@@ -34,15 +41,69 @@ constexpr Validity D = Validity::Defined, A = Validity::Arbitrary, H = Validity:
 struct Mask {
     uint32_t lanes = 0;
     Validity validity = H;
+    uint32_t id = 0;   // which mask it is: every write of one makes another, and 0 is two dwords
 };
 
+// 32 bits of storage as prosper has them: a dword, or the low (1) or high (2) half of a lane mask
+// that is one Bool per lane and no dword.
+struct Dword {
+    Validity validity = H;
+    int half = 0;
+    uint32_t id = 0, lanes = 0;   // of a half, the mask's; of data, the lanes it would enable
+    bool also_bool = false;   // a dword whose pair prosper has as a Bool too
+    // Read from the first active lane of a VGPR of which some lane is not Defined. To the lowering of
+    // s_bfm_b64 that is no proved source, whatever EXEC is.
+    bool scoped = false;
+
+    // What an instruction that wants plain data gets: prosper has no dword for half a mask.
+    Validity data() const { return half ? H : validity; }
+    bool proved() const { return data() == D && !scoped; }
+};
+using Lanes = std::array<Dword, kLanes>;   // a VGPR
+using Pair = std::array<Dword, 2>;
+
+Lanes data_lanes(Validity validity) {
+    Lanes out;
+    out.fill({validity});
+    return out;
+}
+
 struct Wave {
-    std::array<std::array<Validity, kLanes>, kVgprs> vgpr{};
-    Mask exec{kFull, D}, vcc;
-    std::array<Mask, kSaved> saved;
-    Validity scratch = H, scc = D;
+    std::array<Lanes, kVgprs> vgpr{};
+    Mask exec{kFull, D, 1};
+    Pair vcc;
+    std::array<Pair, kSaved> saved;
+    Dword scratch;
+    Validity scc = D;
+    std::map<uint32_t, Dword> lds;   // by address; a dword not in it was never written
+    uint32_t m0 = 0;
+    Validity m0_validity = H;
+    uint32_t masks = 1;   // ids handed out
     std::map<LaneSet, uint32_t> named;   // the lanes of the latest instance of each EXEC value
 };
+
+Mask make_mask(Wave& w, uint32_t lanes, Validity validity) {
+    return {lanes, validity, ++w.masks};
+}
+// A pair of dwords read as a lane mask: two data dwords, or the halves of one mask.
+Mask pair_mask(const Pair& pair) {
+    const bool one = (!pair[0].half && !pair[1].half) ||
+                     (pair[0].half == 1 && pair[1].half == 2 && pair[0].id == pair[1].id);
+    return {pair[0].lanes, one ? join(pair[0].validity, pair[1].validity) : H, pair[0].id};
+}
+Dword half_of(const Mask& mask, int half) {
+    return {mask.validity, mask.id ? half : 0, mask.id, mask.lanes};
+}
+Pair halves(const Mask& mask) {
+    return {half_of(mask, 1), half_of(mask, 2)};
+}
+// The lowerings that keep a pair's dwords keep its Bool beside them.
+Pair dwords(uint32_t lanes, Validity validity) {
+    return {Dword{validity, 0, 0, lanes, true}, Dword{validity, 0, 0, lanes, true}};
+}
+bool has_bool(const Pair& pair) {
+    return pair[0].half || pair[1].half || pair[0].also_bool;
+}
 
 using Rng = std::mt19937;
 
@@ -58,19 +119,19 @@ struct Op {
 // have written other lanes, so each lane also takes EXEC's validity.
 template <class Value>
 void write_lanes(Wave& w, int d, Value value) {
-    std::array<Validity, kLanes> next = w.vgpr[d];
+    Lanes next = w.vgpr[d];
     for (int lane = 0; lane < kLanes; ++lane) {
-        if (w.exec.lanes >> lane & 1u) next[lane] = value(lane);
-        next[lane] = join(next[lane], w.exec.validity);
+        if (w.exec.lanes >> lane & 1u) next[lane] = {value(lane)};
+        next[lane].validity = join(next[lane].validity, w.exec.validity);
     }
     w.vgpr[d] = next;
 }
 
-Mask compare(const Wave& w, int a, int b, Rng& rng) {
-    Mask out{w.exec.lanes & static_cast<uint32_t>(rng()), w.exec.validity};
+Mask compare(Wave& w, int a, int b, Rng& rng) {
+    Mask out = make_mask(w, w.exec.lanes & static_cast<uint32_t>(rng()), w.exec.validity);
     for (int lane = 0; lane < kLanes; ++lane)
         if (w.exec.lanes >> lane & 1u)
-            out.validity = join(out.validity, join(w.vgpr[a][lane], w.vgpr[b][lane]));
+            out.validity = join(out.validity, join(w.vgpr[a][lane].data(), w.vgpr[b][lane].data()));
     return out;
 }
 
@@ -90,29 +151,38 @@ Op random_vector_op(Rng& rng, int d, int a, int b) {
             break;
         case 1:
             op.word = v_mov(d, v(a));
-            op.run = [=](Wave& w, Rng&) { write_lanes(w, d, [&](int l) { return w.vgpr[a][l]; }); };
+            op.run = [=](Wave& w, Rng&) {
+                write_lanes(w, d, [&](int l) { return w.vgpr[a][l].data(); });
+            };
             break;
         case 2:
             op.word = v_add(d, v(a), b);
             op.run = [=](Wave& w, Rng&) {
-                write_lanes(w, d, [&](int l) { return join(w.vgpr[a][l], w.vgpr[b][l]); });
+                write_lanes(w, d,
+                            [&](int l) { return join(w.vgpr[a][l].data(), w.vgpr[b][l].data()); });
             };
             break;
         case 3:
             op.word = v_fmac(d, v(a), b);
             op.run = [=](Wave& w, Rng&) {
                 write_lanes(w, d, [&](int l) {
-                    return join(w.vgpr[d][l], join(w.vgpr[a][l], w.vgpr[b][l]));
+                    return join(w.vgpr[d][l].data(),
+                                join(w.vgpr[a][l].data(), w.vgpr[b][l].data()));
                 });
             };
             break;
         case 4: {
-            const auto words = v_mov_next_lane(d, a);
+            const bool bound_ctrl = rng() % 2 == 0;
+            const auto words = v_mov_next_lane(d, a, bound_ctrl);
             op.word = words[0];
             op.more = {words[1]};
             op.run = [=](Wave& w, Rng&) {
-                const auto old = w.vgpr[a];
-                write_lanes(w, d, [&](int l) { return old[(l + 1) % kLanes]; });
+                const auto source = w.vgpr[a], old = w.vgpr[d];
+                write_lanes(w, d, [&](int l) {
+                    const int next = (l + 1) % kLanes;
+                    if (w.exec.lanes >> next & 1u) return source[next].data();
+                    return bound_ctrl ? D : old[l].data();
+                });
             };
             break;
         }
@@ -120,8 +190,94 @@ Op random_vector_op(Rng& rng, int d, int a, int b) {
             op.word = v_cndmask(d, v(a), b);
             op.run = [=](Wave& w, Rng&) {
                 write_lanes(w, d, [&](int l) {
-                    return join(w.vcc.validity, join(w.vgpr[a][l], w.vgpr[b][l]));
+                    return join(pair_mask(w.vcc).validity,
+                                join(w.vgpr[a][l].data(), w.vgpr[b][l].data()));
                 });
+            };
+    }
+    return op;
+}
+
+// Pairs that prosper has as dwords, as a Bool or as both, and reads of one dword of them.
+Op random_pair_op(Rng& rng) {
+    Op op;
+    const size_t to = rng() % (kSaved + 1), from = rng() % (kSaved + 1), half = rng() % 2;
+    const auto pair_of = [](Wave& w, size_t at) -> Pair& {
+        return at < kSaved ? w.saved[at] : w.vcc;
+    };
+    const auto number = [](size_t at) {
+        return at < kSaved ? static_cast<uint32_t>(2 * at) : kVcc;
+    };
+    const uint32_t bits = rng() % 2 ? 193u : 128u;   // -1 or 0
+    const uint32_t lanes = bits == 193u ? kFull : 0u;
+    switch (rng() % 8) {
+        case 0:
+            op.word = s_mov64(number(to), bits);
+            op.run = [=](Wave& w, Rng&) { pair_of(w, to) = dwords(lanes, D); };
+            break;
+        case 1:
+            op.word = s_mov64(number(to), number(from));
+            op.run = [=](Wave& w, Rng&) {
+                const Pair source = pair_of(w, from);
+                const Mask mask = pair_mask(source);
+                pair_of(w, to) = source[0].half || source[1].half
+                                     ? halves(make_mask(w, mask.lanes, mask.validity))
+                                     : source;
+                if (to == kSaved) w.vcc[0].also_bool = true;
+            };
+            break;
+        case 2:   // s_bfm_b64: into VCC the Bool alone, elsewhere the dwords of a known width
+            op.word = sop2(0x25, number(to), kScratchSgpr, 128);
+            op.run = [=](Wave& w, Rng& r) {
+                const uint32_t enabled = static_cast<uint32_t>(r()) & kFull;
+                const Validity width = w.scratch.data();
+                pair_of(w, to) = to == kSaved || !w.scratch.proved()
+                                     ? halves(make_mask(w, enabled, width))
+                                     : dwords(enabled, width);
+            };
+            break;
+        case 3:
+        case 4: {   // two Bools select a Bool; a pair with none is selected dword by dword
+            op.word = s_cselect_64(number(to), number(from), bits);
+            op.run = [=](Wave& w, Rng& r) {
+                const Pair source = pair_of(w, from);
+                const Mask mask = pair_mask(source);
+                const uint32_t enabled = r() % 2 ? mask.lanes : lanes;
+                const Validity validity = join(w.scc, mask.validity);
+                pair_of(w, to) = has_bool(source) ? halves(make_mask(w, enabled, validity))
+                                                  : dwords(enabled, validity);
+                // Neither word: the high one can be spilled and reloaded as another pair's low one.
+                if (!has_bool(source) && to < kSaved)
+                    for (Dword& word : w.saved[to]) word.also_bool = false;
+            };
+            break;
+        }
+        case 5: {   // s_mov_b32 s8 from one dword: nothing to read in half a Bool
+            const bool exec = rng() % 3 == 0;
+            op.word = s_mov32(kScratchSgpr, (exec ? kExec : number(from)) + half);
+            op.run = [=](Wave& w, Rng&) {
+                const Dword& source = pair_of(w, from)[half];
+                w.scratch = {exec ? H : source.data()};
+                w.scratch.scoped = source.scoped;
+            };
+            break;
+        }
+        case 6:   // s_mov_b32 of a dword into half a pair: what Bool it had is gone
+            op.word = s_mov32(number(from) + half, kScratchSgpr);
+            op.run = [=](Wave& w, Rng& r) {
+                Pair& pair = pair_of(w, from);
+                pair[half] = {w.scratch.data(), 0, 0, static_cast<uint32_t>(r()) & kFull};
+                pair[half].scoped = w.scratch.scoped;
+                pair[0].also_bool = from == kSaved;
+            };
+            break;
+        default:   // s_and_b32 vcc_lo/hi, s8, -1: the dword only when its source is known
+            op.word = sop2(0x0e, kVcc + static_cast<uint32_t>(half), kScratchSgpr, 193);
+            op.run = [=](Wave& w, Rng& r) {
+                Dword& word = w.vcc[half];
+                word = {w.scratch.data(), 0, 0, static_cast<uint32_t>(r()) & kFull, true};
+                if (word.validity != D) word.half = static_cast<int>(half) + 1, word.id = ++w.masks;
+                w.scc = word.validity;
             };
     }
     return op;
@@ -132,10 +288,10 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
     const int s = static_cast<int>(rng() % kSaved);
     const uint32_t reg = static_cast<uint32_t>(2 * s);
     const auto combine = [](Validity x, Validity y) { return join(x, y); };
-    switch (rng() % 15) {
+    switch (rng() % 16) {
         case 0:
             op.word = v_cmp(v(a), b);
-            op.run = [=](Wave& w, Rng& r) { w.vcc = compare(w, a, b, r); };
+            op.run = [=](Wave& w, Rng& r) { w.vcc = halves(compare(w, a, b, r)); };
             break;
         case 1:
             op.word = v_cmpx(v(a), b);
@@ -145,8 +301,9 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
         case 3:
             op.word = s_and_saveexec(reg, kVcc);
             op.run = [=](Wave& w, Rng&) {
-                w.saved[s] = w.exec;
-                w.exec = {w.exec.lanes & w.vcc.lanes, combine(w.exec.validity, w.vcc.validity)};
+                w.saved[s] = halves(make_mask(w, w.exec.lanes, w.exec.validity));
+                w.exec = make_mask(w, w.exec.lanes & w.vcc[0].lanes,
+                                   combine(w.exec.validity, pair_mask(w.vcc).validity));
                 w.scc = w.exec.validity;
             };
             break;
@@ -154,44 +311,52 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
         case 5:
             op.word = s_andn2_64(kExec, reg, kExec);
             op.run = [=](Wave& w, Rng&) {
-                w.exec = {w.saved[s].lanes & ~w.exec.lanes,
-                          combine(w.exec.validity, w.saved[s].validity)};
+                const Mask saved = pair_mask(w.saved[s]);
+                w.exec = make_mask(w, saved.lanes & ~w.exec.lanes,
+                                   combine(w.exec.validity, saved.validity));
                 w.scc = w.exec.validity;
             };
             break;
         case 6:
             op.word = s_or_64(kExec, kExec, reg);
             op.run = [=](Wave& w, Rng&) {
-                w.exec = {w.saved[s].lanes | w.exec.lanes,
-                          combine(w.exec.validity, w.saved[s].validity)};
+                const Mask saved = pair_mask(w.saved[s]);
+                w.exec = make_mask(w, saved.lanes | w.exec.lanes,
+                                   combine(w.exec.validity, saved.validity));
                 w.scc = w.exec.validity;
             };
             break;
         case 7:
             op.word = s_mov64(kExec, reg);
-            op.run = [=](Wave& w, Rng&) { w.exec = w.saved[s]; };
+            op.run = [=](Wave& w, Rng&) {
+                const Mask saved = pair_mask(w.saved[s]);
+                w.exec = make_mask(w, saved.lanes, saved.validity);
+            };
             break;
         case 8:
             op.word = s_mov64(reg, kExec);
-            op.run = [=](Wave& w, Rng&) { w.saved[s] = w.exec; };
+            op.run = [=](Wave& w, Rng&) {
+                w.saved[s] = halves(make_mask(w, w.exec.lanes, w.exec.validity));
+            };
             break;
         case 11:
         case 12: {   // a mask narrowed or split while it is saved
             const bool keep = rng() % 2 == 0;
             op.word = keep ? s_and_64(reg, reg, kVcc) : s_andn2_64(reg, reg, kVcc);
             op.run = [=](Wave& w, Rng&) {
-                Mask& saved = w.saved[s];
-                saved.lanes &= keep ? w.vcc.lanes : ~w.vcc.lanes;
-                w.scc = saved.validity = combine(saved.validity, w.vcc.validity);
+                const Mask old = pair_mask(w.saved[s]);
+                w.scc = combine(old.validity, pair_mask(w.vcc).validity);
+                w.saved[s] = halves(
+                    make_mask(w, old.lanes & (keep ? w.vcc[0].lanes : ~w.vcc[0].lanes), w.scc));
             };
             break;
         }
         case 13:
             op.word = s_or_64(reg, reg, kVcc);
             op.run = [=](Wave& w, Rng&) {
-                Mask& saved = w.saved[s];
-                saved.lanes |= w.vcc.lanes;
-                w.scc = saved.validity = combine(saved.validity, w.vcc.validity);
+                const Mask old = pair_mask(w.saved[s]);
+                w.scc = combine(old.validity, pair_mask(w.vcc).validity);
+                w.saved[s] = halves(make_mask(w, old.lanes | w.vcc[0].lanes, w.scc));
             };
             break;
         case 9:
@@ -201,30 +366,133 @@ Op random_mask_op(Rng& rng, int d, int a, int b) {
             op.word = s_cselect_64(reg, x, y);
             op.run = [=](Wave& w, Rng& r) {
                 const bool scc = r() % 2 == 0;
-                w.saved[s] = {scc == exec_first ? w.exec.lanes : 0u,
-                              combine(w.scc, w.exec.validity)};
+                w.saved[s] = halves(make_mask(w, scc == exec_first ? w.exec.lanes : 0u,
+                                              combine(w.scc, w.exec.validity)));
             };
             break;
         }
+        case 14: return random_pair_op(rng);
         default:
             op.word = v_readfirstlane(kScratchSgpr, static_cast<uint32_t>(a));
             op.run = [=](Wave& w, Rng&) {
                 int lane = 0;
                 while (lane < kLanes && !(w.exec.lanes >> lane & 1u)) ++lane;
-                w.scratch = join(w.exec.validity, w.vgpr[a][lane == kLanes ? 0 : lane]);
+                w.scratch = {join(w.exec.validity, w.vgpr[a][lane == kLanes ? 0 : lane].data())};
+                for (const Dword& cell : w.vgpr[a]) w.scratch.scoped |= cell.data() != D;
             };
     }
     (void)d;
     return op;
 }
 
-Op random_op(Rng& rng) {
+// Few VGPRs, lanes and addresses, so that slots are reused, overwritten and reread.
+Op random_lane_spill(Rng& rng) {
+    Op op;
+    const uint32_t vgpr = 3 + rng() % 2, lane = rng() % 2;
+    const size_t s = rng() % kSaved, half = rng() % 2;
+    const uint32_t reg = static_cast<uint32_t>(2 * s + half);
+    const auto store = [&](uint32_t source, uint32_t selector, auto value) {
+        op.word = 0xD7610000u | vgpr;
+        op.more = {source | selector << 9};
+        op.run = [=](Wave& w, Rng&) { w.vgpr[vgpr][lane] = value(w); };
+    };
+    switch (rng() % 8) {
+        case 0:
+        case 1:
+        case 2: store(reg, 128 + lane, [=](const Wave& w) { return w.saved[s][half]; }); break;
+        case 3:
+            store(kExec + static_cast<uint32_t>(half), 128 + lane,
+                  [=](const Wave& w) { return half_of(w.exec, static_cast<int>(half) + 1); });
+            break;
+        case 4: {
+            const bool ones = rng() % 2 == 0;
+            store(ones ? 193u : 128u, 128 + lane,
+                  [=](const Wave&) { return Dword{D, 0, 0, ones ? kFull : 0u}; });
+            break;
+        }
+        case 5:   // the lane is chosen by s8: an unknown one may have hit any lane
+            op.word = 0xD7610000u | vgpr;
+            op.more = {reg | kScratchSgpr << 9};
+            op.run = [=](Wave& w, Rng& r) {
+                for (Dword& cell : w.vgpr[vgpr])
+                    cell.validity = join(cell.validity, w.scratch.data());
+                Dword& written = w.vgpr[vgpr][r() % kLanes];
+                written = w.saved[s][half];
+                written.validity = join(written.validity, w.scratch.data());
+            };
+            break;
+        case 6:
+            op.word = 0xD7600000u | kScratchSgpr;
+            op.more = {v(vgpr) | (128 + lane) << 9};
+            op.run = [=](Wave& w, Rng&) { w.scratch = w.vgpr[vgpr][lane]; };
+            break;
+        default:
+            op.word = 0xD7600000u | reg;
+            op.more = {v(vgpr) | (128 + lane) << 9};
+            op.run = [=](Wave& w, Rng&) { w.saved[s][half] = w.vgpr[vgpr][lane]; };
+    }
+    return op;
+}
+
+Op random_lds_spill(Rng& rng) {
+    static constexpr uint32_t kOffsets[] = {0, 4, 256};
+    Op op;
+    const uint32_t vgpr = rng() % kVgprs, offset = kOffsets[rng() % 3], base = rng() % 2 * 256;
+    switch (rng() % 8) {
+        case 0:
+        case 1:
+        case 2:   // ds_write_addtid_b32
+            op.word = 0xDAC00000u | offset;
+            op.more = {vgpr << 8};
+            op.run = [=](Wave& w, Rng&) {
+                if (w.m0_validity != D) return w.lds.clear();   // any dword may have been hit
+                for (uint32_t l = 0; l < kLanes; ++l) {
+                    Dword& cell = w.lds[w.m0 + offset + 4 * l];
+                    if (w.exec.lanes >> l & 1u) cell = {w.vgpr[vgpr][l].data()};
+                    cell.validity = join(cell.validity, w.exec.validity);
+                }
+            };
+            break;
+        case 3:
+        case 4:
+        case 5:   // ds_read_addtid_b32
+            op.word = 0xDAC40000u | offset;
+            op.more = {vgpr << 24};
+            op.run = [=](Wave& w, Rng&) {
+                write_lanes(w, static_cast<int>(vgpr), [&](int l) {
+                    const auto cell = w.lds.find(w.m0 + offset + 4 * static_cast<uint32_t>(l));
+                    return w.m0_validity != D || cell == w.lds.end() ? H : cell->second.validity;
+                });
+            };
+            break;
+        case 6:   // s_movk_i32 m0
+            op.word = 0xB0000000u | kM0 << 16 | base;
+            op.run = [=](Wave& w, Rng&) { w.m0 = base, w.m0_validity = D; };
+            break;
+        default:   // s_mov_b32 m0, s8, or ds_write_b32
+            if (rng() % 2) {
+                op.word = s_mov32(kM0, kScratchSgpr);
+                op.run = [=](Wave& w, Rng&) { w.m0 = base, w.m0_validity = w.scratch.data(); };
+            } else {
+                op.word = 0xD8340000u;
+                op.more = {vgpr << 8 | vgpr};
+                op.run = [](Wave& w, Rng&) { w.lds.clear(); };
+            }
+    }
+    return op;
+}
+
+enum class Spills { None, Lanes, Lds };
+
+Op random_op(Rng& rng, Spills spills) {
+    if (spills != Spills::None && rng() % 2)
+        return spills == Spills::Lanes ? random_lane_spill(rng) : random_lds_spill(rng);
     const int d = static_cast<int>(rng() % kVgprs), a = static_cast<int>(rng() % kVgprs),
               b = static_cast<int>(rng() % kVgprs);
     switch (rng() % 12) {
         case 0: return branch(kExecz, [](const Wave& w, Rng&) { return !w.exec.lanes; });
         case 1: return branch(kExecnz, [](const Wave& w, Rng&) { return w.exec.lanes != 0; });
-        case 2: return branch(kVccnz, [](const Wave& w, Rng&) { return w.vcc.lanes != 0; });
+        case 2: return branch(kVccnz, [](const Wave& w, Rng&) { return w.vcc[0].lanes != 0; });
         case 3: return branch(kScc0, [](const Wave&, Rng& r) { return r() % 2 == 0; });
         case 4: return branch(kBranch, [](const Wave&, Rng&) { return true; });
         case 5:
@@ -236,7 +504,7 @@ Op random_op(Rng& rng) {
 }
 
 struct Tally {
-    size_t facts = 0, confined = 0, exact = 0;
+    size_t facts = 0, confined = 0, exact = 0, slots = 0, dwords = 0, pairs = 0, lds = 0, left = 0;
 };
 
 struct Case {
@@ -246,9 +514,9 @@ struct Case {
     std::unique_ptr<Program> program;
 };
 
-Case random_case(Rng& rng, size_t length) {
+Case random_case(Rng& rng, size_t length, Spills spills) {
     Case out;
-    for (size_t i = 0; i < length; ++i) out.ops.push_back(random_op(rng));
+    for (size_t i = 0; i < length; ++i) out.ops.push_back(random_op(rng, spills));
     std::vector<int> pc{0};
     for (const Op& op : out.ops) pc.push_back(pc.back() + 1 + static_cast<int>(op.more.size()));
     for (size_t i = 0; i < length; ++i) {
@@ -270,7 +538,9 @@ Case random_case(Rng& rng, size_t length) {
     }
     entry[kVcc] = entry[kVcc + 1] = entry[kSccWord] =
         D;   // usable masks from the first instruction on
-    out.program = analyze(out.words, entry);
+    WordFactOptions options;
+    options.addtid_is_spill_slot = spills == Spills::Lds;
+    out.program = analyze(out.words, entry, options);
     return out;
 }
 
@@ -281,55 +551,112 @@ std::string listing(const Case& c) {
     return text.str();
 }
 
-uint32_t lanes_of(const Wave& w, LaneSet set) {
+uint32_t lanes_of(const Case& c, const Wave& w, LaneSet set) {
     if (set == kNoLanes) return 0;
     if (set == kAllLanes) return kFull;
+    if (set >= c.program->values.values.size()) {   // the lanes that left a loop
+        const LaneSets::Partition split = c.program->lanes().partition(set);
+        return lanes_of(c, w, split.whole) & ~lanes_of(c, w, split.part);
+    }
     const auto found = w.named.find(set);
     EXPECT_NE(found, w.named.end()) << "a fact names an EXEC value no instance of which has run";
     return found == w.named.end() ? 0 : found->second;
 }
 
-// Does the fact hold of `truth`, one validity per lane?
-bool holds(const Wave& w, const WordFact& fact, const std::array<Validity, kLanes>& truth) {
-    const uint32_t defined = lanes_of(w, fact.defined_in), no_hard = lanes_of(w, fact.no_hard_in);
-    for (int lane = 0; lane < kLanes; ++lane) {
-        if ((defined >> lane & 1u) && truth[lane] != D) return false;
-        if ((no_hard >> lane & 1u) && truth[lane] == H) return false;
+// Does the fact hold of a VGPR (or an LDS slot)? Its readers want data.
+bool holds(const Case& c, const Wave& w, const WordFact& fact, const Lanes& truth) {
+    const uint32_t defined = lanes_of(c, w, fact.defined_in),
+                   no_hard = lanes_of(c, w, fact.no_hard_in);
+    for (size_t lane = 0; lane < kLanes; ++lane) {
+        if ((defined >> lane & 1u) && truth[lane].data() != D) return false;
+        if ((no_hard >> lane & 1u) && truth[lane].data() == H) return false;
     }
     return true;
 }
 
 // A scalar has one validity; the fact speaks when its set is not empty.
-bool holds_scalar(const Wave& w, const WordFact& fact, Validity truth) {
-    return !(lanes_of(w, fact.defined_in) && truth != D) &&
-           !(lanes_of(w, fact.no_hard_in) && truth == H);
+bool holds_scalar(const Case& c, const Wave& w, const SourceFacts& fact, Validity truth) {
+    return !(lanes_of(c, w, fact.defined_in) && truth != D) &&
+           !(lanes_of(c, w, fact.no_hard_in) && truth == H);
+}
+
+struct Scalar {
+    WordId word;
+    Dword truth;
+};
+
+// The dwords that can hold half a lane mask: the SGPRs, EXEC and the lane slots.
+std::vector<Scalar> scalars(const Case& c, const Wave& w) {
+    std::vector<Scalar> out{
+        {kScratchSgpr, w.scratch}, {kExec, half_of(w.exec, 1)}, {kExec + 1, half_of(w.exec, 2)}};
+    for (WordId half = 0; half < 2; ++half)
+        out.push_back({static_cast<WordId>(kVcc + half), w.vcc[half]});
+    for (int s = 0; s < 2 * kSaved; ++s)
+        out.push_back({static_cast<WordId>(s), w.saved[static_cast<size_t>(s / 2)][s % 2]});
+    for (WordId slot : c.program->facts->program().words.slots())
+        if (is_lane_slot(slot))
+            out.push_back({slot, w.vgpr[slot_vgpr(slot) - kVgprWords][(slot - kLaneSlots) % 64]});
+    return out;
 }
 
 void check(const Case& c, const Wave& w, uint32_t block, uint32_t inst, Tally& tally) {
     const WordFacts& facts = *c.program->facts;
+    const StepProgram& program = facts.program();
     const FactState state = facts.facts_at(block, inst);
     for (int reg = 0; reg < kVgprs; ++reg) {
         const WordFact fact = facts.fact(state, vgpr_word(reg));
-        ASSERT_TRUE(holds(w, fact, w.vgpr[reg]))
+        ASSERT_TRUE(holds(c, w, fact, w.vgpr[reg]))
             << "v" << reg << " at " << inst << ": " << listing(c);
         ++tally.facts;
         tally.confined += fact.defined_in != kAllLanes && fact.defined_in != kNoLanes;
         tally.exact += fact.defined_in == kAllLanes;
+        const LaneSet set = fact.defined_in;
+        if (set != kAllLanes && set != kNoLanes && set >= c.program->values.values.size())
+            tally.left += lanes_of(c, w, set) != 0;
     }
-    const auto scalar = [&](uint32_t word, Validity truth) {
-        ASSERT_TRUE(holds_scalar(w, facts.fact(state, scalar_word(static_cast<int>(word))), truth))
-            << "s" << word << " at " << inst << ": " << listing(c);
+    // Every scalar as its bits and as data, and every two of them as a lane mask.
+    const auto readable = [&](const WordRead& read, Validity truth) {
+        if (program.words.index(read.word) == kNoWord ||
+            (read.pair_hi != kNoWord && program.words.index(read.pair_hi) == kNoWord))
+            return false;
+        SourceFacts source;
+        add_source(source, program, facts.lanes(), state, read);
+        EXPECT_TRUE(holds_scalar(c, w, source, truth))
+            << word_name(read.word) << (read.any_domain ? " bits" : "") << "/"
+            << word_name(read.pair_hi) << " at " << inst << " is " << validity_name(truth)
+            << ", said good in " << source.defined_in << "/" << source.no_hard_in << ": "
+            << listing(c);
+        return source.defined_in != kNoLanes;
     };
-    scalar(kVcc, w.vcc.validity);
-    scalar(kExec, w.exec.validity);
-    for (int s = 0; s < kSaved; ++s) scalar(static_cast<uint32_t>(2 * s), w.saved[s].validity);
-    scalar(kScratchSgpr, w.scratch);
+    const std::vector<Scalar> words = scalars(c, w);
+    for (const Scalar& low : words) {
+        const bool known = readable({.word = low.word, .any_domain = true}, low.truth.validity);
+        tally.slots += known && is_lane_slot(low.word);
+        tally.dwords += readable({.word = low.word}, low.truth.data()) && low.word < kM0;
+        for (const Scalar& high : words) {
+            if (low.word == high.word) continue;
+            const Mask pair = pair_mask({low.truth, high.truth});
+            const bool mask = readable({.word = low.word, .pair_hi = high.word}, pair.validity);
+            tally.pairs += mask && low.truth.half && is_lane_slot(low.word) && high.word < 4;
+        }
+    }
+    for (WordId slot : program.words.slots()) {
+        if (!is_addtid_slot(slot)) continue;
+        Lanes truth;
+        for (uint32_t l = 0; l < kLanes; ++l)
+            if (const auto cell = w.lds.find((slot - kAddtidSlots) * 4u + 4 * l);
+                cell != w.lds.end())
+                truth[l] = cell->second;
+        const WordFact fact = facts.fact(state, slot);
+        ASSERT_TRUE(holds(c, w, fact, truth)) << "slot " << slot << " at " << inst << listing(c);
+        tally.lds += fact.defined_in != kNoLanes;
+    }
 }
 
 uint32_t lanes_at(const Wave& w, int location) {
     return location == cfg::kExecLocation  ? w.exec.lanes
-           : location == cfg::kVccLocation ? w.vcc.lanes
-                                           : w.saved[static_cast<size_t>(location) / 2].lanes;
+           : location == cfg::kVccLocation ? w.vcc[0].lanes
+                                           : w.saved[static_cast<size_t>(location) / 2][0].lanes;
 }
 
 // Entering a block makes a new instance of each of its phis.
@@ -344,16 +671,17 @@ void enter_block(const Program& p, Wave& w, uint32_t block) {
 void execute(const Case& c, Rng& rng, Tally& tally) {
     const Program& p = *c.program;
     Wave w;
-    for (int reg = 0; reg < kVgprs; ++reg) w.vgpr[reg].fill(c.seeds[static_cast<size_t>(reg)]);
+    for (int reg = 0; reg < kVgprs; ++reg)
+        w.vgpr[reg] = data_lanes(c.seeds[static_cast<size_t>(reg)]);
     w.named[p.lanes().of(0)] = kFull;
-    w.vcc = {static_cast<uint32_t>(rng()) & kFull, D};
+    w.vcc = dwords(static_cast<uint32_t>(rng()) & kFull, D);
     int inst = 0;
     for (int steps = 0; steps < 60 && inst < static_cast<int>(c.ops.size()); ++steps) {
         const uint32_t at = static_cast<uint32_t>(inst);
         const uint32_t block = p.block_of(at);
         if (p.cfg.blocks[block].first == at) enter_block(p, w, block);
         check(c, w, block, at, tally);
-        if (testing::Test::HasFatalFailure()) return;
+        if (testing::Test::HasFailure()) return;
         const Op& op = c.ops[at];
         if (op.taken) {
             inst += 1 + (op.taken(w, rng) ? op.skip : 0);
@@ -367,23 +695,48 @@ void execute(const Case& c, Rng& rng, Tally& tally) {
     }
 }
 
-TEST(IrWordFactsSoundness, EveryFactHoldsOnEveryExecutedPath) {
+// WF_SEED, or null for the programs every run has.
+const char* swept_seed() {
+    return std::getenv("WF_SEED");   // NOLINT(concurrency-mt-unsafe): the test has one thread.
+}
+
+Tally run_programs(uint32_t seed, int programs, Spills spills) {
+    if (const char* sweep = swept_seed())
+        seed += 1000u * static_cast<uint32_t>(std::strtoul(sweep, nullptr, 10));
     // NOLINTNEXTLINE(bugprone-random-generator-seed): a failure must be reproducible.
-    Rng rng(20260101);
+    Rng rng(seed);
     Tally tally;
-    for (int program = 0; program < 20000; ++program) {
-        const Case c = random_case(rng, 6 + rng() % 18);
-        for (int run = 0; run < 6; ++run) {
-            execute(c, rng, tally);
-            if (HasFatalFailure()) return;
-        }
+    for (int program = 0; program < programs; ++program) {
+        const Case c = random_case(rng, 6 + rng() % 18, spills);
+        for (int run = 0; run < 6 && !testing::Test::HasFailure(); ++run) execute(c, rng, tally);
+        if (testing::Test::HasFailure()) break;
     }
-    // The oracle only refutes; these show it had something to refute.
+    return tally;
+}
+
+// The oracle only refutes; the counts show it had something to refute.
+TEST(IrWordFactsSoundness, EveryFactHoldsOnEveryExecutedPath) {
+    const Tally tally = run_programs(20260101, 20000, Spills::None);
     EXPECT_GT(tally.facts, 500000u);
     EXPECT_GT(tally.confined, tally.facts / 50);
     EXPECT_GT(tally.exact, tally.facts / 20);
-    RecordProperty("facts", std::to_string(tally.facts));
-    RecordProperty("confined", std::to_string(tally.confined));
+    RecordProperty("left", static_cast<int>(tally.left));
+    // Few random programs get there, so the count varies much with the seed. A sweep asks for less of
+    // each; it has 200 of them.
+    EXPECT_GT(tally.left, swept_seed() ? 400u : 1000u)
+        << "words known in the lanes that left a loop";
+    EXPECT_GT(tally.dwords, 100000u) << "one dword of a pair that also is a lane mask";
+}
+
+TEST(IrWordFactsSoundness, ALaneSlotHoldsWhatWasSpilled) {
+    const Tally tally = run_programs(20260102, 20000, Spills::Lanes);
+    EXPECT_GT(tally.slots, 100000u);
+    EXPECT_GT(tally.pairs, 1000u) << "halves reunited through a slot";
+}
+
+TEST(IrWordFactsSoundness, AnAddtidSlotHoldsWhatWasSpilled) {
+    const Tally tally = run_programs(20260103, 20000, Spills::Lds);
+    EXPECT_GT(tally.lds, 10000u);
 }
 
 }   // namespace

@@ -165,8 +165,155 @@ TEST(IrWordFactsTransfer, HalfALaneMaskIsNotADword) {
     // One dword written over half of it: the pair is neither a mask nor two dwords.
     EXPECT_EQ(run({save, s_mov32(0, 128), 0xBE881000u})[s8], H);
     EXPECT_EQ(run({save, s_mov32(0, 128), s_mov32(1, 128), 0xBE881000u})[s8], D);
+    // EXEC is a mask even when two dwords were written to it.
+    EXPECT_EQ(run({s_mov64(0, 18), s_mov32(8, 0)})[s8], D);
+    EXPECT_EQ(run({s_mov64(kExec, 18), s_mov32(8, kExec)})[s8], H);
     // v_mbcnt_lo v3, exec_lo, 0 counts exactly that half's bits.
     EXPECT_EQ(run({0xD7650003u, 0x0001007Eu})[v3], D);
+}
+
+constexpr WordId kVccHi = kVcc + 1;
+constexpr uint32_t kMinusOne = 193, kZero = 128, kLiteral = 255;
+constexpr uint32_t s_bfm64(uint32_t d, uint32_t width, uint32_t offset) {
+    return sop2(0x25, d, width, offset);
+}
+
+// The dwords prosper keeps of s[20:21] and VCC after `words`, from Defined sources.
+void expect_dword(const Words& words, WordId low, bool held) {
+    const Entry entry = inputs({{kVcc, D}, {kVccHi, D}});
+    for (WordId word : {low, static_cast<WordId>(low + 1)})
+        EXPECT_EQ(holds_dword(run(words, entry).fact(word).domain), held)
+            << word << " after " << std::hex << words.back();
+    // Either way the pair is a lane mask that can be read whole.
+    Words read = words;
+    read.push_back(s_mov64(kExec, low));
+    read.push_back(v_mov(3, 128));
+    EXPECT_EQ(run(read, entry)[v3], D) << low << " as a mask after " << std::hex << words.back();
+}
+
+// ir/lower/sop2_b64_routes.cpp, sop2_cselect_routes.cpp, sop1_b64_mask_routes.cpp.
+TEST(IrWordFactsTransfer, WhichSixtyFourBitResultsAreABoolAlone) {
+    for (uint32_t to : {uint32_t{s20}, kVcc}) {
+        const WordId low = static_cast<WordId>(to);
+        expect_dword({s_and_64(to, 8, 10)}, low, false);
+        expect_dword({sop1(0x08, to, 8)}, low, false);   // s_not_b64
+        expect_dword({sop1(0x0a, to, 8)}, low, false);   // s_wqm_b64
+        expect_dword({s_mov64(to, 8)}, low, true);
+        expect_dword({s_mov64(to, kMinusOne)}, low, true);
+        expect_dword({s_mov64(to, kExec)}, low, false);
+        expect_dword({sop2(0x1f, to, 8, 10)}, low, true);   // s_lshl_b64
+        expect_dword({sop2(0x29, to, 8, 10)}, low, true);   // s_bfe_u64
+        expect_dword({s_bfm64(to, 8, kZero)}, low, to == s20);
+        expect_dword({s_bfm64(to, kVcc, kZero)}, low, false);
+        expect_dword({s_cselect_64(to, 8, 10)}, low, true);
+        expect_dword({s_cselect_64(to, kExec, kZero)}, low, false);
+    }
+}
+
+TEST(IrWordFactsTransfer, ASelectOfTwoBoolsHasNoDwords) {
+    expect_dword({s_cselect_64(20, kMinusOne, kZero)}, s20, false);
+    expect_dword({s_cselect_64(20, kLiteral, kZero), 0x12345u}, s20, true);
+    expect_dword({s_cselect_64(20, 8, kZero)}, s20, true);
+    // s_mov_b64 of a constant keeps both, and so does a copy of it.
+    const uint32_t both = s_mov64(12, kMinusOne);
+    expect_dword({both, s_cselect_64(20, 12, kZero)}, s20, false);
+    expect_dword({both, s_mov64(14, 12), s_cselect_64(20, 14, kZero)}, s20, false);
+    expect_dword({both, s_mov64(12, 8), s_cselect_64(20, 12, kZero)}, s20, true);
+    expect_dword({s_bfm64(12, 8, kZero), s_cselect_64(20, 12, kZero)}, s20, false);
+    // VCC has its Bool from the launch on, whatever its dwords were written from.
+    expect_dword({s_mov64(kVcc, 8), s_cselect_64(20, kVcc, kZero)}, s20, false);
+    expect_dword({s_mov32(kVcc, 8), s_mov32(kVccHi, 8), s_cselect_64(20, kVcc, kZero)}, s20, false);
+}
+
+// vs_25080995's prologue: EXEC is a Bool per lane although only data was written to it, so what is
+// selected from it leaves no dword in the half a 32-bit write does not replace.
+TEST(IrWordFactsTransfer, ExecIsAMaskWhateverWasWrittenToIt) {
+    for (uint32_t write : {s_mov64(kExec, 8), s_bfm64(kExec, 8, kZero), sop2(0x1f, kExec, 8, 10)}) {
+        const auto r = run({write, s_cselect_64(kVcc, kExec, kZero), s_mov32(kVcc, 8),
+                            s_mov32(20, kVccHi), s_mov32(21, kVcc)});
+        EXPECT_EQ(r[s20], H) << std::hex << write;
+        EXPECT_EQ(r[21], D) << std::hex << write;
+        EXPECT_EQ(run({write, s_mov32(20, kExec)})[s20], H) << std::hex << write;
+    }
+}
+
+TEST(IrWordFactsTransfer, DwordsThatNeedAProvedSourceAreNotKeptWithoutOne) {
+    const Entry arbitrary = inputs({{s8, A}});
+    const uint32_t bfm = s_bfm64(20, 8, kZero), bfe = sop2(0x29, kVcc, 10, 8);
+    EXPECT_FALSE(holds_dword(run({bfm}, arbitrary).fact(s20).domain));
+    EXPECT_FALSE(holds_dword(run({bfe}, arbitrary).fact(kVcc).domain));
+    EXPECT_TRUE(holds_dword(run({sop2(0x29, 20, 10, 8)}, arbitrary).fact(s20).domain));
+    // s_and_b32 of one half of VCC: the lanes of that half in the Bool, or the dword.
+    const Words half = {sop2(0x0e, kVccHi, 8, 9)};
+    EXPECT_TRUE(holds_dword(run(half).fact(kVccHi).domain));
+    EXPECT_FALSE(holds_dword(run(half, arbitrary).fact(kVccHi).domain));
+    EXPECT_TRUE(holds_dword(run({sop2(0x0e, 20, 8, 9)}, arbitrary).fact(s20).domain));
+}
+
+// v3 is Defined in the lanes of the inner EXEC only, and s8 is read from the first of them: Defined
+// while one is active, but not in every lane.
+Words read_in_narrow_exec() {
+    return {s_and_saveexec(0, 10), v_mov(3, 128), v_readfirstlane(8, 3)};
+}
+
+TEST(IrWordFactsTransfer, ABitFieldMaskOfAScalarKnownInTheCurrentExecOnlyIsABool) {
+    const Entry arbitrary = inputs({{v3, A}});
+    const uint32_t bfm = s_bfm64(20, 8, kZero);
+    Words words = read_in_narrow_exec();
+    EXPECT_EQ(run(words, arbitrary)[s8], D);
+    EXPECT_NE(run(words, arbitrary).fact(s8).defined_in, kAllLanes);
+    words.push_back(bfm);
+    EXPECT_FALSE(holds_dword(run(words, arbitrary).fact(s20).domain));
+    const Words everywhere = {v_mov(3, 128), s_and_saveexec(0, 10), v_readfirstlane(8, 3), bfm};
+    EXPECT_TRUE(holds_dword(run(everywhere, arbitrary).fact(s20).domain));
+}
+
+// 4016 of cs_4ba6a3f1. Outside the lanes in which s8 is Defined prosper may have the Bool alone.
+TEST(IrWordFactsTransfer, AVccDwordIsClaimedInTheLanesOfItsSourceOnly) {
+    const Entry arbitrary = inputs({{v3, A}});
+    Words words = read_in_narrow_exec();
+    EXPECT_EQ(run(words, arbitrary).fact(s8).no_hard_in, kAllLanes);
+    words.push_back(sop2(0x0e, kVccHi, 8, kMinusOne));
+    const Result result = run(words, arbitrary);
+    EXPECT_TRUE(holds_dword(result.fact(kVccHi).domain));
+    EXPECT_EQ(result[kVccHi], D);
+    EXPECT_NE(result.fact(kVccHi).defined_in, kAllLanes);
+    EXPECT_EQ(result.fact(kVccHi).no_hard_in, result.fact(kVccHi).defined_in);
+}
+
+// The select of two pairs without a Bool leaves none in either word, so the high word, spilled and
+// reloaded as a low one, brings none: the second select picks dwords as well.
+TEST(IrWordFactsTransfer, ASelectOfDwordsLeavesNoBoolInEitherWord) {
+    const Words select = {s_cselect_64(20, 10, 12)};
+    Words words = select;
+    words.insert(words.end(), {0xD7610003u, 21u | kZero << 9});   // v3[0] = s21
+    words.insert(words.end(), {0xD7600014u, v(3) | kZero << 9});   // s20 = v3[0]
+    words.push_back(s_cselect_64(22, 20, kZero));
+    const Result result = run(words);
+    for (const WordId word : {WordId{20}, WordId{22}, WordId{23}}) {
+        EXPECT_EQ(result.fact(word).domain, Domain::Data) << word;
+        EXPECT_EQ(result[word], D) << word;
+    }
+}
+
+TEST(IrWordFactsTransfer, TheProgramCounterIsNotHeld) {
+    EXPECT_EQ(run({sop1(0x1f, 20, 0)})[s20], H);
+}
+
+TEST(IrWordFactsTransfer, AnInstructionsSourcesIncludeAnExecItReads) {
+    const auto sources = [](uint32_t word, const Entry& entry = inputs()) {
+        const auto r = run({s_cselect_64(kExec, 8, 10), word}, entry);
+        return r.program->facts->source_validity(0, 1);
+    };
+    const Entry bad_scc = inputs({{kSccWord, H}});   // so EXEC is Hard before the second
+    EXPECT_EQ(sources(s_and_64(20, kExec, 8)), D);
+    EXPECT_EQ(sources(s_and_64(20, kExec, 8), bad_scc), H);
+    EXPECT_EQ(sources(s_and_saveexec(20, 8), bad_scc), H);
+    EXPECT_EQ(sources(s_and_64(20, 8, kExec), inputs({{s8, H}})), H) << "the first read";
+    EXPECT_EQ(sources(sop2(0x0e, 20, 8, 9), inputs({{s8, H}})), H);
+    // v_writelane_b32 v5, s8, 0 does not read EXEC: its first read is a source.
+    const auto r = run({0xD7610005u, 8u | 128u << 9}, inputs({{s8, H}}));
+    EXPECT_EQ(r.program->facts->source_validity(0, 0), H);
 }
 
 TEST(IrWordFactsTransfer, TheSavedMaskIsTheOldExec) {
@@ -256,7 +403,6 @@ TEST(IrWordFactsTransfer, AccessesWithSideEffectsNeedADefinedAddress) {
 }
 
 TEST(IrWordFactsTransfer, UnmodelledMemoryFormsAreHard) {
-    EXPECT_EQ(run({0xDAC40000u, 0x03000000u})[v3], H);   // ds_read_addtid
     EXPECT_EQ(run({0xF0880108u, 0x00820301u})[v3], H);   // image_sample_d
     EXPECT_EQ(run({0xD8F80000u, 0x03000000u}, inputs({{scalar_word(kM0), A}}))[v3], H);   // append
 }
@@ -280,13 +426,14 @@ TEST(IrWordFactsTransfer, PackedAndDerivativeAddressesAreCounted) {
     Entry all = inputs();
     for (int reg = 1; reg <= 6; ++reg) all[vgpr_word(reg)] = D;
     EXPECT_EQ(run(sample, all)[vgpr_word(7)], D);
+    const Words coarse = {0xF1A00108u, 0x00820701u};   // image_sample_cd, the same operands
+    EXPECT_EQ(run(coarse, all)[vgpr_word(7)], D);
     for (int reg = 1; reg <= 6; ++reg) {
         Entry one_bad = all;
         one_bad[vgpr_word(reg)] = H;
         EXPECT_EQ(run(sample, one_bad)[vgpr_word(7)], H) << reg;
+        EXPECT_EQ(run(coarse, one_bad)[vgpr_word(7)], H) << reg;
     }
-    // The table does not describe the _cd forms.
-    EXPECT_EQ(run({0xF1A00108u, 0x00820701u}, all)[vgpr_word(7)], H);
 }
 
 TEST(IrWordFactsTransfer, AHalfLoadKeepsTheOtherHalfAndTfeWritesAStatusWord) {

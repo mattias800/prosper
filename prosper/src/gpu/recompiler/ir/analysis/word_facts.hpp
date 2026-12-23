@@ -23,22 +23,32 @@ namespace prosper::gpu::ir::analysis {
 // one of them is due to it. All off in the analysis itself.
 struct WordFactAblations {
     bool drop_owners_at_entries = false;   // keep only facts about every lane at a block entry
-    bool full_exec_has_owner = false;   // an EXEC that enables every lane is a set of its own
+    // An EXEC that enables every lane is a set of its own, and a join forgets it.
+    bool full_exec_owner_lost = false;
+    // The result of an instruction the ScalarSourceMarks have no rule for is
+    // Defined in every lane or Hard.
+    bool unruled_results = false;
     bool loop_written_hard = false;   // a word a loop writes is Hard at the loop's header
     bool no_exec_empty_edges = false;   // treat an EXEC-empty edge like any other
     bool one_sided = false;   // a fact cannot say "arbitrary outside the lanes it is defined in"
+    bool operator==(const WordFactAblations&) const = default;
 };
 
 struct WordFactOptions {
     uint32_t wave_size = 64;
     bool native_interpolation = false;
     bool entry_exec_full = true;   // LaneSets::entry_full
+    // ds_*_addtid_b32 spills a VGPR to storage only it names (a graphics stage), and is not an
+    // access to shared LDS.
+    bool addtid_is_spill_slot = false;
     WordFactAblations ablations;
+    bool operator==(const WordFactOptions&) const = default;
 };
 
 class WordFacts {
 public:
-    // The fact a word has when the region is entered. EXEC is Defined whatever it answers.
+    // The fact a word has when the region is entered. EXEC is Defined whatever it answers. A lane
+    // set in it is kNoLanes, kAllLanes or kEntryLanes.
     using EntryFact = std::function<WordFact(WordId)>;
 
     // `cfg` and `ins` must outlive this; `values` was built from them.
@@ -63,8 +73,8 @@ public:
     // The same immediately after it, for the lanes active then.
     Validity validity_after(uint32_t block, uint32_t inst, WordId word) const;
 
-    // The same for every source of an instruction that writes a lane mask (its first read is EXEC,
-    // which says which lanes read and is not a source).
+    // The same for every source of an instruction together; Hard for one nothing describes. The EXEC
+    // that says which lanes a vector instruction works on is not a source.
     Validity source_validity(uint32_t block, uint32_t inst) const;
 
     size_t transfers() const { return transfers_; }   // block transfers until the fixpoint
@@ -72,18 +82,22 @@ public:
 private:
     void solve();
     FactState join(uint32_t block) const;
+    void join_masks(uint32_t block, std::span<const IncomingEdge> edges, FactState& state) const;
     void run_block(uint32_t block, uint32_t end, FactState& state) const;
     void ablate_entry(uint32_t block, FactState& state) const;
     void find_loop_writes();
+    void find_rewritten();
 
     const cfg::GuestCfg& cfg_;
     const cfg::ExecValues& values_;
     WordFactOptions options_;
     LaneSets lanes_;
+    std::vector<WordId> addtid_slots_;   // StepOptions::addtid_slots
     StepProgram program_;
     EntryFact entry_fact_;
     FactState launch_;
     std::vector<FactState> entry_, exit_;   // per block; empty until it is reached
+    std::map<uint32_t, std::vector<bool>> rewritten_;   // JoinTarget::rewritten, by header
     std::vector<std::vector<bool>> loop_writes_;   // per block; ablation only
     size_t transfers_ = 0;
 };

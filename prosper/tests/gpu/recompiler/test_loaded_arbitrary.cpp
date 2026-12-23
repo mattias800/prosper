@@ -48,6 +48,13 @@ Words ds(uint32_t op, uint32_t vdst, uint32_t addr) {
     return {op, vdst << 24 | addr};
 }
 
+constexpr uint32_t mov8_0 = 0x7e100280u;   // v_mov_b32 v8, 0
+constexpr uint32_t cmpx_v0 = 0x7da40080u;  // v_cmpx_eq_u32 0, v0: a genuine narrower EXEC
+// image_load v6, v[addr:addr+1], s[16:23], dmask 1, 2D
+Words image_load(uint32_t addr) {
+    return {0xf0000108u, 0x00040600u | addr};
+}
+
 Words cat(std::initializer_list<Words> pieces) {
     Words code;
     for (const auto& piece : pieces) code.insert(code.end(), piece.begin(), piece.end());
@@ -89,6 +96,15 @@ Result compile_compute(const Words& body) {
     output.stride = 4;
     output.sgpr_base = 12;
     table.resources.push_back(output);
+    ShaderResource texture;
+    texture.cls = ResourceClass::Texture;
+    texture.binding = 4;
+    texture.img_dim = 1;
+    texture.width = texture.height = 8;
+    texture.format = DataFormat::Float32;
+    texture.num_components = 4;
+    texture.sgpr_base = 16;
+    table.resources.push_back(texture);
     const Words code = cat({body, {0x7e140281u, 0x02121480u, 0xe0702000u, 0x80030900u, end}});
     static uint64_t next_address = 0x5193000000ull;
     const uint64_t address = ++next_address;
@@ -174,6 +190,56 @@ TEST(LoadedArbitrary, AnLdsReadAtAnArbitraryAddressIsArbitrary) {
 TEST(LoadedArbitrary, AnLdsReadAtAHardAddressStaysHard) {
     // v7 = s8, which nothing wrote: a fabricated scalar, so every lane of the address is hard.
     refused(compile_compute(cat({{mov7_s8}, ds(ds_read_b32, 6, 7), {compare6}})));
+}
+
+// The four lanes sets an image result can be asked about: EXEC full or narrowed, and an old
+// destination that is missing or already defined. The address question is the same in all four, so
+// neither a full EXEC (#5064) nor a clean old word may hide a hard address.
+TEST(LoadedArbitrary, AnImageReadAnswersForItsAddressUnderEveryExecAndOldWord) {
+    for (const bool narrowed : {false, true}) {
+        for (const bool old_defined : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "narrowed " << narrowed << " old " << old_defined);
+            const Words before =
+                cat({old_defined ? Words{mov6_3} : Words{}, narrowed ? Words{cmpx_v0} : Words{}});
+            // v7 = 0, a defined address.
+            accepted(
+                compile_compute(cat({{0x7e0e0280u, mov8_0}, before, image_load(7), {compare6}})));
+            // v7 = s8, a fabricated scalar: every lane of the address is hard.
+            refused(compile_compute(cat({{mov7_s8, mov8_0}, before, image_load(7), {compare6}})));
+            // v7 never written: a value hardware could have held, so the bounded read is too.
+            accepted(compile_compute(cat({{mov8_0}, before, image_load(7), {compare6}})));
+        }
+    }
+}
+
+// The marks themselves: a program the marks refuse can still be admitted by its origins on a retry,
+// so the arm above does not tell an arbitrary result from a hard one.
+TEST(LoadedArbitrary, AnImageResultCarriesItsAddressMarks) {
+    const auto image = decode(image_load(7)).at(0);
+    const auto result = [&](int address, bool hard, bool genuine) {
+        Emitter e;
+        if (hard) {
+            const auto relay = decode({mov7_s8}).at(0);
+            e.rs.vreg[7] = e.b.uconst(0);
+            record_vector_word_marks(e.rs, relay, scalar_source_marks(e.rs, relay));
+        }
+        if (!genuine) e.rs.sreg_merge_placeholder.insert(17);
+        begin_mimg_source_proof(e.rs, image.pc);
+        record_mimg_source_word(e.rs, address);
+        e.rs.vreg[6] = e.b.uconst(0);
+        record_vector_word_marks(e.rs, image, scalar_source_marks(e.rs, image));
+        const auto found = e.rs.vreg_source_marks.find(6);
+        return found == e.rs.vreg_source_marks.end() ? ScalarSourceMarks{} : found->second;
+    };
+    EXPECT_FALSE(result(0, false, true).placeholder) << "v0 is a launch input";
+    const auto arbitrary = result(7, false, true);
+    EXPECT_TRUE(arbitrary.hard && arbitrary.arbitrary);
+    const auto hard = result(7, true, true);
+    EXPECT_TRUE(hard.hard);
+    EXPECT_FALSE(hard.arbitrary);
+    const auto descriptor = result(7, false, false);
+    EXPECT_TRUE(descriptor.hard);
+    EXPECT_FALSE(descriptor.arbitrary) << "a T# word merged from an edge that never wrote it";
 }
 
 TEST(LoadedArbitrary, AnAtomicOrStoreAtAnArbitraryAddressStaysHard) {

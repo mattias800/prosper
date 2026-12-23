@@ -27,11 +27,9 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
                                     .linearized = plan.shape.graphics ? &request.safe : nullptr});
     if (cfg.blocks.size() != plan.blocks.starts.size()) return;   // plan_blocks kept its own graph
     values = dispatcher_exec_values(cfg, ins);
-    options = region_options(initial, b.wave_size);
-    const LaneSets lanes(cfg, ins, values, options.wave_size, options.entry_exec_full);
     const RegionEntry from =
-        region_entry(initial, b.wave_size, plan.registers.direct_descriptor_sregs,
-                     lanes.of(values.exec_before[cfg.blocks.front().first]));
+        region_entry(initial, b.wave_size, plan.registers.direct_descriptor_sregs);
+    options = from.options;
     entry = from.fact();
     facts = solve({});
 }

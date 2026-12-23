@@ -1,4 +1,5 @@
 // step_vector.cpp -- the steps of VOP1, VOP2, VOPC, VOP3 and VOP3P.
+#include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/ir/analysis/step_builder.hpp"
 
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -47,7 +48,7 @@ void StepBuilder::vector_scalar_result(const Rdna2Inst& in, const Rdna2Instructi
     WordWrite shape;
     if (result.lane_mask) {
         shape.rule = WriteRule::LaneMask;
-        shape.always_mask = true;
+        shape.held = Held::Bool;
         return write_scalar(number, wave64() ? result.dwords : 1u, shape);
     }
     // v_readfirstlane picks a lane of EXEC; v_readlane an operand's, whatever EXEC is.
@@ -61,9 +62,10 @@ void StepBuilder::vector(const Rdna2Inst& in, const Rdna2InstructionEffects& row
     if (row.lane_flow == Rdna2LaneFlow::None && !row.vdst_dwords &&
         row.scalar_result.destination == Rdna2ScalarDestination::None)
         return;   // v_nop, v_pipeflush, v_clrexcp
-    const bool ignores_exec = row.lane_flow == Rdna2LaneFlow::WriteLane ||
-                              (row.lane_flow == Rdna2LaneFlow::ReadLane && !first_lane);
-    if (!ignores_exec) read_exec();
+    if (row.lane_flow == Rdna2LaneFlow::WriteLane) return write_lane(in, row);
+    if (const int lane = constant_lane(in, options_.wave_size); lane >= 0)
+        return read_lane_slot(in, lane);
+    if (row.lane_flow != Rdna2LaneFlow::ReadLane || first_lane) read_exec();
     const size_t first_source = program_.reads.size();
     vector_sources(in, row);
     if (first_lane)   // one active lane: the FirstLane rule states which facts reach it
@@ -79,17 +81,14 @@ void StepBuilder::vector(const Rdna2Inst& in, const Rdna2InstructionEffects& row
     if (rdna2_writes_m0_relative_vgpr(in)) {
         read_word(kM0Word);
         const bool swaps = row.writes_src0 && in.src[0].kind == OperandKind::VGPR;
-        return write(
-            {.word = vgpr_word(swaps ? std::min(in.dst.value, in.src[0].value) : in.dst.value),
-             .last = kVgprEnd - 1,
-             .rule = WriteRule::MayWrite});
+        const WordId first =
+            vgpr_word(swaps ? std::min(in.dst.value, in.src[0].value) : in.dst.value);
+        write({.word = first, .last = kVgprEnd - 1, .rule = WriteRule::MayWrite});
+        return write_lane_slots(first, kVgprEnd - 1, WriteRule::LanePartial, false);
     }
-    const WriteRule rule = row.lane_flow == Rdna2LaneFlow::WriteLane    ? WriteRule::MayWrite
-                           : vector_write_depends_on_old_word(in, true) ? WriteRule::LanePartial
-                                                                        : WriteRule::LaneComplete;
-    if (row.lane_flow == Rdna2LaneFlow::WriteLane)
-        return write({.word = vgpr_word(in.dst.value), .rule = rule});
-    write_vgprs(in.dst.value, row.vdst_dwords, rule);
+    write_vgprs(in.dst.value, row.vdst_dwords,
+                vector_write_depends_on_old_word(in, true) ? WriteRule::LanePartial
+                                                           : WriteRule::LaneComplete);
     if (row.writes_src0 && in.src[0].kind == OperandKind::VGPR) {
         // v_swap_b32: SRC0 receives the old VDST, so both words depend on both.
         read_word(vgpr_word(in.dst.value));

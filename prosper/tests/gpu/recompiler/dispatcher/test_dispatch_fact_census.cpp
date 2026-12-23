@@ -188,7 +188,7 @@ TEST(DispatchFactCensus, AResumedRegionStartsFromWhatTheLastOneHandedOn) {
     EXPECT_FALSE(census.regions()[0].resumed);
     EXPECT_TRUE(census.regions()[1].resumed);
     EXPECT_TRUE(census.regions()[1].compared);
-    const RegionEntry entry = region_entry(state, 64, {}, kNoLanes);
+    const RegionEntry entry = region_entry(state, 64);
     EXPECT_EQ(entry.words[vgpr_word(8)], uniform_fact(Validity::Defined));
     EXPECT_NE(entry.words[vgpr_word(9)].defined_in, kAllLanes);
     EXPECT_FALSE(entry.options.entry_exec_full);
@@ -197,11 +197,10 @@ TEST(DispatchFactCensus, AResumedRegionStartsFromWhatTheLastOneHandedOn) {
 }
 
 struct Entry : ::testing::Test {
-    static constexpr LaneSet kEntryExec = 7;   // any set but the two constants
     RegState rs;
     Entry() { rs.exec = 1; }
     WordFact at(WordId word, uint32_t wave = 64) const {
-        return region_entry(rs, wave, {40}, kEntryExec).words[word];
+        return region_entry(rs, wave, {40}).words[word];
     }
 };
 
@@ -228,8 +227,12 @@ TEST_F(Entry, AMaskDoesNotHideAFabricatedDword) {
     rs.sreg_bool = {{20, 9}};
     rs.sreg = {{20, 11}, {21, 11}};
     rs.sreg_merge_placeholder.insert(21);
-    EXPECT_EQ(at(scalar_word(20)), uniform_fact(Validity::Defined));
-    EXPECT_EQ(at(scalar_word(21)), uniform_fact(Validity::Hard));
+    WordFact both = uniform_fact(Validity::Defined, Domain::DataAndBool);
+    both.mask = kEntryMasks + 20;
+    EXPECT_EQ(at(scalar_word(20)), both);
+    EXPECT_EQ(at(scalar_word(20), 32), uniform_fact(Validity::Defined));
+    for (const uint32_t wave : {32u, 64u})
+        EXPECT_EQ(at(scalar_word(21), wave), uniform_fact(Validity::Hard));
 }
 
 // Every shell starts with a false SCC and VCC mask that no launch provides, and an id does not say
@@ -251,9 +254,14 @@ TEST_F(Entry, AMaskIsAPairInWave64AndAWordInWave32) {
     rs.sreg_bool = {{20, 9}, {22, 9}, {24, 9}};
     rs.sreg_bool_b32.insert(24);
     rs.sreg = {{21, 11}};
-    EXPECT_EQ(at(scalar_word(20)), uniform_fact(Validity::Defined, Domain::MaskLo));
-    EXPECT_EQ(at(scalar_word(21)), uniform_fact(Validity::Defined));   // held as data as well
-    EXPECT_EQ(at(scalar_word(23)), uniform_fact(Validity::Defined, Domain::MaskHi));
+    const auto half = [](Domain domain, uint32_t base) {
+        WordFact fact = uniform_fact(Validity::Defined, domain);
+        fact.mask = kEntryMasks + base;
+        return fact;
+    };
+    EXPECT_EQ(at(scalar_word(20)), half(Domain::MaskLo, 20));
+    EXPECT_EQ(at(scalar_word(21)), half(Domain::DataAndBool, 20));   // held as a dword as well
+    EXPECT_EQ(at(scalar_word(23)), half(Domain::MaskHi, 22));
     EXPECT_EQ(at(scalar_word(24)), uniform_fact(Validity::Hard));   // no Wave64 mask
     EXPECT_EQ(at(scalar_word(24), 32), uniform_fact(Validity::Defined));
     EXPECT_EQ(at(scalar_word(25), 32), uniform_fact(Validity::Hard));
@@ -270,8 +278,8 @@ TEST_F(Entry, AVectorMarkSaysWhichLanesAreMissing) {
     EXPECT_EQ(at(vgpr_word(1)), uniform_fact(Validity::Hard));
     EXPECT_EQ(at(vgpr_word(2)), uniform_fact(Validity::Hard));
     EXPECT_EQ(at(vgpr_word(3)), uniform_fact(Validity::Arbitrary));
-    EXPECT_EQ(at(vgpr_word(4)), (WordFact{.defined_in = kEntryExec, .no_hard_in = kEntryExec}));
-    EXPECT_EQ(at(vgpr_word(5)), (WordFact{.defined_in = kEntryExec, .no_hard_in = kAllLanes}));
+    EXPECT_EQ(at(vgpr_word(4)), (WordFact{.defined_in = kEntryLanes, .no_hard_in = kEntryLanes}));
+    EXPECT_EQ(at(vgpr_word(5)), (WordFact{.defined_in = kEntryLanes, .no_hard_in = kAllLanes}));
     EXPECT_EQ(at(vgpr_word(6)), uniform_fact(Validity::Hard));   // no value at all
     marks[4].outside_exec = rs.exec + 1;   // another EXEC
     EXPECT_EQ(at(vgpr_word(4)), uniform_fact(Validity::Hard));

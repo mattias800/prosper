@@ -1,4 +1,5 @@
 // rdna2_to_spirv.cpp — see rdna2_to_spirv.hpp. Internal SpirvCompute builder + the VALU translator.
+#include "gpu/recompiler/dispatcher/region_entry.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include <atomic>
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -897,6 +898,7 @@ static std::vector<uint32_t> recompile_vertex_impl(
                          in.pc, in.exp_target);
         return eok;
     };
+    if (!ins.empty()) dispatcher::seed_word_census(rs, b.wave_size, ins.front().pc, true);
     if (!emit_body(b, rs, ins, safe_branches, rt, /*allow_exec_update*/true,
                    /*allow_smem*/rt != nullptr, exp_fn, code, dwords)) {
         if (getenv("PROSPER_DBG"))

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace prosper::gpu::ir::analysis {
 
@@ -14,11 +15,15 @@ struct IncomingEdge {
     LaneSet exec = kNoLanes;   // what EXEC enables at the end of the predecessor
     // The edge is taken only with EXEC empty: s_cbranch_execz taken, s_cbranch_execnz not taken.
     bool exec_empty = false;
+    bool back = false;   // the block dominates the predecessor: another pass of its loop
 };
 
 struct JoinTarget {
     uint32_t block = 0;
     LaneSet exec = kNoLanes;   // what EXEC enables at the block's entry
+    // At a loop's header, by word index: every pass writes the word in all the lanes it has. One
+    // fact names one set of lanes, and for these it is the lanes that left the loop.
+    const std::vector<bool>* rewritten = nullptr;
 };
 
 // Joins one word. Three things a plain join of the facts would lose are kept:
@@ -26,6 +31,8 @@ struct JoinTarget {
 //    that holds in P holds in W (P is then all of W);
 //  - a fact that covers EXEC on every edge covers the block's own EXEC, whichever value it has
 //    there (the block's phi, whose name no predecessor's fact can use);
+//  - at a loop's header, a word every pass writes in all the lanes it had is known in the lanes
+//    that have left the loop (LaneSets::left_loop), whatever the word was before;
 //  - a name whose definition does not dominate the block is dropped (LaneSets::valid_at_entry).
 WordFact join_word(const LaneSets& lanes, std::span<const IncomingEdge> edges,
                    const JoinTarget& target, size_t index);
