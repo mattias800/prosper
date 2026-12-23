@@ -627,6 +627,7 @@ PROSPER_NO_FRAME_DUMPS  unclassified
 PROSPER_NO_FRONTEND_BUFFER_VIEW  unclassified
 PROSPER_NO_FUSED_RETILE_COMPARE  unclassified
 PROSPER_NO_GDS_SCAN_MEMO  unclassified
+PROSPER_NO_GPU_CLOCK_REQUEST  host-capability  # leaves an NVIDIA card's clocks to the driver (#5642)
 PROSPER_NO_GPU_DEPTH_ARRAY  unclassified
 PROSPER_NO_GPU_DEPTH_CUBE  unclassified
 PROSPER_NO_GPU_DETILE  unclassified

@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 #include "fixtures/render_runner.h"
 #include "shared/live/live_renderer.hpp"
+#include "shared/present/gpu_clock_request.hpp"
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -271,6 +272,18 @@ TEST(SharedVulkanDevice, Contract) {
           "published present_capable mirrors the surface+swapchain+queue the device was created with");
     CHECK(!ctx.present_swapchain_capable || ctx.present_surface_capable,
           "swapchain is never enabled without a surface-capable instance");
+    // #5642: a device that can present also carries what the clock request needs, if the driver has it.
+    {
+        uint32_t offered_count = 0;
+        vkEnumerateDeviceExtensionProperties(ctx.phys, nullptr, &offered_count, nullptr);
+        std::vector<VkExtensionProperties> offered(offered_count);
+        vkEnumerateDeviceExtensionProperties(ctx.phys, nullptr, &offered_count, offered.data());
+        std::vector<const char*> wanted;
+        prosper::frontend::add_gpu_clock_request_extensions(offered, wanted);
+        CHECK((vkGetDeviceProcAddr(ctx.dev, "vkSetLatencySleepModeNV") != nullptr) ==
+                  (ctx.present_swapchain_capable && !wanted.empty()),
+              "the clock request is available exactly on a presenting device whose driver offers it");
+    }
     // The present queue is a dedicated 2nd queue when the family exposes >=2, else it shares queue 0
     // (RADV STRIX_HALO is queueCount==1). Either way it must be a queue of the SAME family (no ownership
     // transfers on the front-buffer blit), and the shared flag must agree with the queue identity.

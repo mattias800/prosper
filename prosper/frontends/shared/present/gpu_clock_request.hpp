@@ -5,10 +5,11 @@
 // pieces, so the driver sees a light load and keeps it in a power-saving state: core, memory and the
 // PCIe link at a fraction of their speed, while the frame is waiting for exactly that hardware.
 //
-// VK_NV_low_latency2 is the only documented way to say so. Only its boost hint is used. Low-latency
+// VK_NV_low_latency2 is how a Vulkan application says so. Only its boost hint is used. Low-latency
 // mode stays off, so nothing here paces or delays a frame. Other vendors do not offer the extension.
 //
-// PROSPER_NO_GPU_CLOCK_REQUEST leaves the driver to choose, for an A/B or to save power.
+// PROSPER_NO_GPU_CLOCK_REQUEST leaves device and swapchain as they were without this file, for an A/B
+// or to save power.
 #include "diagnostics/env_cache.hpp"
 
 #include <cstring>
@@ -18,10 +19,16 @@
 
 namespace prosper::frontend {
 
-// Adds what the request needs to a device about to be created, or nothing: the extension depends on
-// VK_KHR_present_id, and a device must not enable one without the other.
+inline bool gpu_clock_request_disabled() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one cached read; nothing writes the environment.
+    return PROSPER_ENV_ON("PROSPER_NO_GPU_CLOCK_REQUEST");
+}
+
+// Adds what the request needs to a device about to be created, or nothing: VK_NV_low_latency2 may
+// only be enabled together with VK_KHR_present_id.
 inline void add_gpu_clock_request_extensions(std::span<const VkExtensionProperties> available,
                                              std::vector<const char*>& enabled) {
+    if (gpu_clock_request_disabled()) return;
     const auto offers = [&](const char* name) {
         for (const VkExtensionProperties& extension : available)
             if (!std::strcmp(extension.extensionName, name)) return true;
@@ -48,8 +55,6 @@ inline GpuClockRequest request_full_gpu_clocks(VkDevice device, VkSwapchainKHR s
 
 // The request belongs to the swapchain, so repeat it for every new one.
 inline GpuClockRequest request_full_gpu_clocks(VkDevice device, VkSwapchainKHR swapchain) {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe): one cached read; nothing writes the environment.
-    if (PROSPER_ENV_ON("PROSPER_NO_GPU_CLOCK_REQUEST")) return GpuClockRequest::Unavailable;
     return request_full_gpu_clocks(device, swapchain,
                                    reinterpret_cast<PFN_vkSetLatencySleepModeNV>(
                                        vkGetDeviceProcAddr(device, "vkSetLatencySleepModeNV")));
