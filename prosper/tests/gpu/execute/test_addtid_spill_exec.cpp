@@ -1,6 +1,7 @@
 // A pixel shader spills one register to its lane slot in every lane, then another to the same slot
 // in half of them. Hardware's slot keeps the first word in the lanes that skipped the second spill,
-// so the reload must too. Drawn on the GPU: the emitter used to hand every lane the second word.
+// so the reload must too. Drawn on the GPU: the emitter used to hand every lane the second word. In
+// the dispatcher the two spills and the reload may also be in different cases.
 #include "fixtures/dispatcher_route.hpp"
 #include "fixtures/render_runner.h"
 #include "fixtures/spirv_triangle.h"
@@ -18,8 +19,14 @@ using namespace prosper::gpu;
 using Words = std::vector<uint32_t>;
 constexpr uint32_t kWidth = 64, kHeight = 64;
 
+struct Form {
+    bool dispatcher = false;
+    bool splits_spills = false;   // a new case before the second spill
+    bool splits_reload = false;   // and before the reload
+};
+
 // Red is the reloaded word and green the one hardware reloads: 0 in lanes 0..31, 1.0 above.
-Words two_spills_one_slot(bool dispatcher) {
+Words two_spills_one_slot(const Form& form) {
     Words code{
         0xd7650007u, 0x000100c1u,   // v_mbcnt_lo_u32_b32 v7, -1, 0
         0xd7660007u, 0x00020ec1u,   // v_mbcnt_hi_u32_b32 v7, -1, v7: the lane number
@@ -31,11 +38,16 @@ Words two_spills_one_slot(bool dispatcher) {
         0xd4c1006au, 0x107u | (0xa0u << 9u),   // v_cmp_lt_u32 vcc, v7, 32
         0xd5010003u, 0xf2u | (0x80u << 9u) | (106u << 18u),   // v3 = vcc ? 0 : 1.0
         0xbea8246au,   // s_and_saveexec_b64 s[40:41], vcc
-        0xdac00000u, 0x00000600u,   // ds_write_addtid_b32 v6
-        0xbefe0428u,   // s_mov_b64 exec, s[40:41]
-        0xdac40000u, 0x01000000u,   // ds_read_addtid_b32 v1
     };
-    if (dispatcher)   // a loop with two entries, which has no structured form
+    const auto new_case = [&](bool wanted) {   // s_cmp_eq_u32 0, 0; s_cbranch_scc0 +0
+        if (wanted) code.insert(code.end(), {0xbf068080u, 0xbf840000u});
+    };
+    new_case(form.splits_spills);
+    code.insert(code.end(), {0xdac00000u, 0x00000600u});   // ds_write_addtid_b32 v6
+    new_case(form.splits_reload);
+    code.insert(code.end(), {0xbefe0428u,   // s_mov_b64 exec, s[40:41]
+                             0xdac40000u, 0x01000000u});   // ds_read_addtid_b32 v1
+    if (form.dispatcher)   // a loop with two entries, which has no structured form
         for (const uint32_t word : {0x7e100280u, 0x7e120280u, 0x7e140280u, 0x7c021308u, 0xbf860001u,
                                     0x7e140281u, 0x7d841108u, 0xbf870001u, 0xbf82fffdu})
             code.push_back(word);
@@ -52,7 +64,7 @@ bool draws_fragment_wave64() {
            (ctx.subgroup_operations & VK_SUBGROUP_FEATURE_VOTE_BIT);
 }
 
-class AddtidSpillGpu : public testing::TestWithParam<bool> {};
+class AddtidSpillGpu : public testing::TestWithParam<Form> {};
 }   // namespace
 
 TEST_P(AddtidSpillGpu, ALaneThatSkipsTheSecondSpillReloadsTheFirst) {
@@ -62,7 +74,7 @@ TEST_P(AddtidSpillGpu, ALaneThatSkipsTheSecondSpillReloadsTheFirst) {
         recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX, nullptr, false,
                            {RecompileDiagnosticStage::Fragment, address});
     ASSERT_FALSE(fragment.empty()) << last_terminal_reject_reason(address);
-    EXPECT_EQ(prosper::test::uses_dispatcher(fragment), GetParam());
+    EXPECT_EQ(prosper::test::uses_dispatcher(fragment), GetParam().dispatcher);
     if (!draws_fragment_wave64()) GTEST_SKIP() << "no fragment subgroup of 64 lanes";
     const Words vertex(std::begin(kTriVertSpv), std::end(kTriVertSpv));
     const auto pixels = prosper::test::render_triangle_rgba(vertex, fragment, kWidth, kHeight);
@@ -83,4 +95,6 @@ TEST_P(AddtidSpillGpu, ALaneThatSkipsTheSecondSpillReloadsTheFirst) {
     EXPECT_EQ(wrong, 0u);
 }
 
-INSTANTIATE_TEST_SUITE_P(Forms, AddtidSpillGpu, testing::Values(false, true));
+INSTANTIATE_TEST_SUITE_P(Forms, AddtidSpillGpu,
+                         testing::Values(Form{}, Form{true}, Form{true, true},
+                                         Form{true, false, true}, Form{true, true, true}));

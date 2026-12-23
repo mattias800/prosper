@@ -98,6 +98,7 @@ bool plan_state(SpirvCompute& b, const DispatchRequest& request, const RegState&
         plan_saved_mask_pair_events(b, request.ins, recognize, plan.validity.at_pc);
     plan.groups =
         plan_groups(b, request.ins, initial, recognize, services.quad_or, services.raw_masks, plan);
+    plan.addtid_slots = plan_addtid_slots(b, request.ins, plan);
     return plan_mask_storage(b, request.ins, initial, plan);
 }
 
@@ -124,8 +125,8 @@ void publish_terminal_state(DispatchEmission& e) {
                                                  *e.plan.validity.barrier_handoff,
                                                  e.plan.tags.at(terminal->second)->slot_domains);
     }
-    // sreg_srt and lds_addtid are path-sensitive SSA provenance without dispatcher function
-    // variables. Not reconstructing them across a phase is intentional and fail-closed: a later
+    // sreg_srt is path-sensitive SSA provenance without dispatcher function variables, and an ADDTID
+    // slot's variable (AddtidSlots) is read by the region's own cases only. Not reconstructing them across a phase is intentional and fail-closed: a later
     // descriptor/LDS consumer rejects instead of reviving provenance from an arbitrary path.
     if (shape.proven_wave32_masks) {
         const auto end_block = blocks.block_for_pc.find(shape.end_pc);

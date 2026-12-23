@@ -22,7 +22,7 @@ with unreachable groups keeps the switch, which alone compiles those.
 | part | files |
 | --- | --- |
 | entry: builds the plan, then emits the loop and hands back the terminal state | `emit_dispatcher.cpp` |
-| the plan (`DispatchPlan`), plain data | `dispatch_plan.hpp`, `dispatch_shape`, `service_plan`, `dispatch_registers`, `dispatch_blocks`, `dispatch_groups`, `mask_storage` |
+| the plan (`DispatchPlan`), plain data | `dispatch_plan.hpp`, `dispatch_shape`, `service_plan`, `dispatch_registers`, `dispatch_blocks`, `dispatch_groups`, `mask_storage`, `addtid_slots` |
 | where values are and whether they are genuine (`DispatchTags`, `DispatchValidity`, `EntryM0Tokens`) | `dispatch_facts`, `wave64_mask_facts`, `entry_m0_tokens` |
 | which instruction is a service | `service_recognizers` |
 | emission context: Function variables, constants, `load_state` / `save_state` | `dispatch_emission.hpp`, `register_variables`, `dispatch_state` |

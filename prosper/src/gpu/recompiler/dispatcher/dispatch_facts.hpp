@@ -48,6 +48,7 @@ struct BlockTags {
     // SCC or the false placeholder stored for an unrepresentable wave-mask result.
     bool scalar_scc = false;
     SpillSlotDomains slot_domains;
+    std::optional<uint32_t> addtid_m0;   // the constant in M0, which addresses every ADDTID slot
     bool operator==(const BlockTags&) const = default;
 };
 
@@ -78,7 +79,9 @@ struct EntryValidity {
     std::set<int> missing_scalars;   // SGPRs, and SCC as kRelayedScc
     std::set<int> missing_vectors;
     std::set<int> hard_vectors;   // of those: a missing lane may be one whose value hardware knows
-    std::set<int> exec_vectors;   // VGPRs that are genuine in every lane EXEC enables here
+    // VGPRs, and ADDTID slots (addtid_spill_word), that are genuine in every lane EXEC enables here.
+    std::set<int> exec_vectors;
+    std::set<int> full_addtid_slots;   // genuine in every lane
     std::set<std::pair<int, int>> defined_slots;   // (VGPR, lane)
     // Provenance: the value, or an operand of it, came from memory (#4787).
     std::set<int> loaded_vectors, loaded_scalars;
@@ -100,6 +103,8 @@ struct PcValidity {
     // B32 writes of one VCC word: both sources are scalar data; and the other VCC word is too.
     std::unordered_set<uint32_t> vcc_b32_result, vcc_b32_pair;
     std::unordered_set<uint32_t> vcc_pack_pair, vcc_bfe_u64_result;
+    // ADDTID reloads whose spill slot holds a genuine word in every lane EXEC enables.
+    std::unordered_set<uint32_t> addtid_reload;
 };
 
 // The one place emission, the services and the storage plan ask whether a value is genuine. It is

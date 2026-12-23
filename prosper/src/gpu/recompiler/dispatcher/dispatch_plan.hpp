@@ -175,6 +175,16 @@ struct MaskStorage {
     std::unordered_set<int> terminal_invalidated_vgpr_lane_slots;
 };
 
+// ADDTID spill slots of a Wave64 pixel shader that a case may reload after another case, or an
+// earlier run of the same one, spilled them. Named by the offset of the instruction: the facts keep a
+// slot only while M0 does not change. Every other slot lives in RegState within one case.
+struct AddtidSlots {
+    std::set<uint32_t> offsets;   // slots with a Function variable
+    std::vector<std::set<uint32_t>> used, spilled;   // by case
+    // Reloads that nothing earlier in their case spilled for and that PcValidity does not answer.
+    std::unordered_set<uint32_t> unproven_reloads;
+};
+
 struct DispatchPlan {
     DispatchShape shape;
     ServicePlan services;
@@ -187,6 +197,7 @@ struct DispatchPlan {
     SavedMaskPairEvents saved_mask_pairs;
     DispatchGroups groups;
     MaskStorage storage;
+    AddtidSlots addtid_slots;
 };
 
 // Logs the terminal diagnostic of a refused region. Always returns false.
@@ -228,5 +239,7 @@ DispatchGroups plan_groups(const SpirvCompute& b, const std::vector<Rdna2Inst>& 
                            const PacketRawMasks& packet_raw_masks, const DispatchPlan& plan);
 bool plan_mask_storage(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
                        const RegState& initial, DispatchPlan& plan);
+AddtidSlots plan_addtid_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
+                              const DispatchPlan& plan);
 
 }   // namespace prosper::gpu::dispatcher

@@ -2865,6 +2865,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_readfirst_route.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_addtid_spill_cases
+    SOURCES tests/gpu/recompiler/test_addtid_spill_cases.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_image_sampler_words
     SOURCES tests/gpu/recompiler/test_image_sampler_words.cpp
     INCLUDES tests

@@ -280,13 +280,16 @@ TEST(FragmentDispatcherActiveWords, AReloadInTheLanesThatSpilledIsGenuine) {
 
 constexpr uint32_t kSpillV5 = 0x00000500u, kSpillV6 = 0x00000600u;   // second DS dword
 
-// Hardware keeps the first spill in the lanes the second one skipped. The emitter does too, but only
-// within a case, which these facts do not follow: they refuse the reader in the next one.
-TEST(FragmentDispatcherActiveWords, ANarrowerSecondSpillEndsTheFirstOnesGuarantee) {
+// Hardware keeps the first spill in the lanes the second one skipped, and so does the emitter: a
+// spill completes the slot's word in its own lanes, as a partial write completes a VGPR's.
+TEST(FragmentDispatcherActiveWords, ANarrowerSecondSpillKeepsTheFirstOnesGuarantee) {
     constexpr uint32_t kOne = 0x7e0a02f2u;
     const Words narrow{0x7d840d06u, kSaveExec, 0xdac00000u, kSpillV6};
-    refused_at(compile(spilled(kOne, {}, cat({narrow, {kRestore}}))), 17);
-    refused_at(compile(spilled(kOne, {kFullExec}, cat({narrow, {kFullExec}}))), 18);
+    accepted(spilled(kOne, {}, cat({narrow, {kRestore}})));
+    accepted(spilled(kOne, {kFullExec}, cat({narrow, {kFullExec}})));
+    // Not when the second word may be missing: its lanes lose the guarantee.
+    const Words missing{0x7e0c023cu, 0x7d840502u, kSaveExec, 0xdac00000u, kSpillV6};   // v6 = s60
+    refused_at(compile(spilled(kOne, {}, cat({missing, {kRestore, 0x7e0c0280u}}))), 19);
     // Read back inside the narrower EXEC, only lanes the second spill wrote look at the slot.
     accepted(spilled(kOne, {}, narrow));
     // The same two spills in every lane leave one genuine word.

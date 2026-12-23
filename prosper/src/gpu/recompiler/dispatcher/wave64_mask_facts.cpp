@@ -587,7 +587,13 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             halves.active_vectors, in, scalar_writes, vector_writes, mask_write,
             relay_sources.active_defined || native_interpolation_publishes(b, in),
             active_vector_write_completes(b, in));
-        if (record_compare) plan.validity.exec_vectors_after[in.pc] = halves.active_vectors.current;
+        const auto& active = halves.active_vectors;
+        if (record_compare) plan.validity.exec_vectors_after[in.pc] = active.current;
+        // The reload leaves the slot, so the facts after it answer for the read.
+        if (const int slot = addtid_spill_word(in);
+            record_compare && slot >= 0 && in.opcode == kDsOpcodeReadAddtidB32 &&
+            (active.current.contains(slot) || active.full_slots.contains(slot)))
+            proofs.addtid_reload.insert(in.pc);
     }
     if (track_spilled_halves)
         advance_spilled_mask_halves(halves, in, masks, registers.static_mask_keys, scalar_writes,

@@ -1,5 +1,6 @@
 // dispatch_state.cpp -- moves the guest register file between Function variables and one case.
 #include "gpu/recompiler/dispatcher/dispatch_emission.hpp"
+#include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -32,6 +33,7 @@ private:
     void join_mask_halves();
     void load_lane_slots();
     void load_flags();
+    void load_addtid_slots();
     void withdraw_mask_placeholders();
     void withdraw_absent_scalars();
     void mark_all_scalars_unproven();
@@ -293,6 +295,25 @@ void CaseReload::enter_wave32_masks() {
     }
 }
 
+// CONFIDENCE: HIGH -- the variable holds what this invocation last spilled at the offset. That is
+// the slot's word only while M0 is what it was, and only in lanes whose spills are proven: the facts
+// answer both, so every lane they do not name is marked missing.
+void CaseReload::load_addtid_slots() {
+    if (dispatch_ == kTerminalState || !tags_ || !known_ || e.vars.addtid_words.empty()) return;
+    const auto m0 = state.sreg.find(124);
+    if (m0 == state.sreg.end()) return;
+    // A case that writes the same constant to M0 again still addresses the same slots.
+    if (tags_->addtid_m0) m0->second = b.uconst(*tags_->addtid_m0);
+    for (const uint32_t offset : e.plan.addtid_slots.used[dispatch_]) {
+        const uint64_t key = addtid_slot_key(m0->second, offset);
+        state.lds_addtid[key] = b.load_function(b.t_u32, e.vars.addtid_words.at(offset));
+        auto& marks = state.lds_addtid_marks[key];
+        marks.memory = true;
+        marks.placeholder = marks.hard =
+            !known_->full_addtid_slots.contains(addtid_spill_word(offset));
+    }
+}
+
 void CaseReload::restore_active_vectors() {
     if (e.plan.validity.tracks_exec_vectors && dispatch_ != kTerminalState && known_)
         restore_active_vector_words(known_->exec_vectors, state);
@@ -338,6 +359,7 @@ RegState CaseReload::run() {
     }
     if (!filters_wave64_ && tags_) enter_wave32_masks();
     state.exec_narrowed = true;   // state-machine joins may carry a narrowed EXEC edge
+    load_addtid_slots();
     restore_active_vectors();
     if (b.ngg_workgroup_shell)
         restore_ngg_row_source_state(b, state, b.ngg_ordinary_row_sources, e.plan.blocks.starts,
@@ -430,6 +452,11 @@ void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch) {
         }
         b.store_function(kv.second, value);
     }
+    if (const auto m0 = state.sreg.find(124); !vars.addtid_words.empty() && m0 != state.sreg.end())
+        for (const uint32_t offset : e.plan.addtid_slots.spilled[dispatch])
+            if (const auto slot = state.lds_addtid.find(addtid_slot_key(m0->second, offset));
+                slot != state.lds_addtid.end())
+                b.store_function(vars.addtid_words.at(offset), slot->second);
     // A poisoned (0) SCC degrades to bfalse at the block boundary: the same-block consumers
     // reject on the sentinel; cross-block staleness matches the pre-poison model.
     b.store_function(vars.scc, state.scc ? state.scc : b.bfalse());

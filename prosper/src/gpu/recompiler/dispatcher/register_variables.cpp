@@ -19,6 +19,7 @@ void RegisterVariables::declare(DispatchEmission& e) {
     for (int r : storage.mask_half_alias_keys) mask_halves[r] = e.bool_var();
     for (const auto& slot : storage.lane_slots) lane_words[slot] = e.word_var();
     for (const auto& slot : storage.mask_lane_slots) lane_masks[slot] = e.bool_var();
+    for (const uint32_t offset : e.plan.addtid_slots.offsets) addtid_words[offset] = e.word_var();
     scc = e.bool_var();
     vcc = e.bool_var();
     exec = e.bool_var();
@@ -61,6 +62,7 @@ bool RegisterVariables::initialize(DispatchEmission& e) {
         }
         b.store_function(kv.second, value);
     }
+    for (const auto& kv : addtid_words) b.store_function(kv.second, e.zero);
     b.store_function(scc, initial.scc ? initial.scc : e.no);
     // The dispatcher has no runtime type tag for a physical VCC word recycled as scalar data.
     // Wave32's compile-time mask-domain analysis proves whether each implicit VCC consumer

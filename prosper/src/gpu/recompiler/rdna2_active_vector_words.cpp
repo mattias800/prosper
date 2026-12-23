@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iterator>
 #include <optional>
 #include <utility>
@@ -116,10 +117,17 @@ void advance_addtid_spill_words(ActiveVectorWords& state, const Rdna2Inst& in,
             break;
         }
     const int slot = addtid_spill_word(in);
-    if (slot < 0 || in.opcode != 0xb0) return;
-    retire_words(state, [&](int word) { return word == slot; });
+    if (slot < 0 || in.opcode != kDsOpcodeWriteAddtidB32) return;
+    // CONFIDENCE: HIGH -- the address is M0 + offset + 4 * lane, so a slot less than one wave of
+    // dwords away shares memory with this one. The widest wave covers both.
+    constexpr int kWaveBytes = 4 * 64;
+    retire_words(state, [&](int word) {
+        return word >= kAddtidSpillWordBase && std::abs(word - slot) < kWaveBytes &&
+               (word != slot || !genuine_active_sources);
+    });
     if (!genuine_active_sources) return;
-    // Only the lanes of the current EXEC were written, exactly as for a completed VGPR write.
+    // The lanes of the current EXEC were written, exactly as for a completed VGPR write; the others
+    // keep their word.
     state.current.insert(slot);
     if (state.current_is_entry) {
         state.entry_words.insert(slot);
@@ -130,7 +138,11 @@ void advance_addtid_spill_words(ActiveVectorWords& state, const Rdna2Inst& in,
 int addtid_spill_word(const Rdna2Inst& in) {
     if (in.fmt != Rdna2Format::DS || in.ds_gds || (in.opcode != 0xb0 && in.opcode != 0xb1))
         return -1;
-    return kAddtidSpillWordBase + static_cast<int>(in.literal & 0xffffu);
+    return addtid_spill_word(in.literal);
+}
+
+int addtid_spill_word(uint32_t offset) {
+    return kAddtidSpillWordBase + static_cast<int>(offset & 0xffffu);
 }
 
 bool tracks_active_vector_words(const SpirvCompute& b, bool barrier_half_phase) {
@@ -202,6 +214,12 @@ void restore_active_vector_words(const std::set<int>& current, RegState& state) 
             continue;
         if (mark->second.placeholder && mark->second.hard) mark->second.outside_exec = state.exec;
     }
+    const auto m0 = state.sreg.find(kM0);
+    if (m0 == state.sreg.end()) return;
+    for (auto& [key, mark] : state.lds_addtid_marks)
+        if (key >> 32 == m0->second && mark.placeholder && mark.hard &&
+            current.contains(addtid_spill_word(static_cast<uint32_t>(key))))
+            mark.outside_exec = state.exec;
 }
 
 void restore_active_vector_instruction(const std::map<uint32_t, std::set<int>>& after,

@@ -245,6 +245,8 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     auto& b = e.b;
     const auto& validity = e.plan.validity;
     const auto& request = e.request;
+    if (e.plan.addtid_slots.unproven_reloads.contains(in.pc))
+        return reject_cfg(b, in.pc, "addtid-reload-without-a-proven-spill");
     bool ok = true;
     // CMPX may narrow EXEC while emitting this instruction. A reached-lane trace
     // records the post-instruction VGPR under the entry EXEC, not the new mask.

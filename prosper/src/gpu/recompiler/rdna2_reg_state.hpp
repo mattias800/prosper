@@ -263,7 +263,7 @@ struct RegState {
     // `ds_read_addtid_b32` reloads it. Per-invocation the slot is one value, keyed by the M0 SSA id
     // + the instruction offset (uconst is interned, so equal constant M0s share one id). A read of a
     // never-written slot rejects (fail-visible).
-    std::unordered_map<uint64_t, uint32_t> lds_addtid;
+    std::unordered_map<uint64_t, uint32_t> lds_addtid;   // by addtid_slot_key
     // The provenance of each slot's spilled word (addtid_spill_marks), so the reload carries the
     // spilled word's missing lanes instead of looking genuine (#5183).
     std::unordered_map<uint64_t, ScalarSourceMarks> lds_addtid_marks;
@@ -279,6 +279,9 @@ bool has_wave64_mask_half_pair(const RegState& rs, int base);
 void expire_wave64_mask_half(RegState& rs, int reg, int preserved_pair = -1);
 bool sreg_word_absent_unmasked(const RegState& rs, int r);
 bool sreg_word_may_be_fabricated(const RegState& rs, int r);
+inline uint64_t addtid_slot_key(uint32_t m0, uint32_t offset) {
+    return (static_cast<uint64_t>(m0) << 32) | offset;
+}
 bool b32_source_word_defined(const RegState& rs, const Operand& source);
 bool b32_sources_defined(const RegState& rs, const Rdna2Inst& in);
 }   // namespace prosper::gpu
