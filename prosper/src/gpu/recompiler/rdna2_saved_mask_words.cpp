@@ -55,15 +55,15 @@ bool has_prior_partial_control(const SpirvCompute& b) {
 
 bool numeric_pair_source(const Rdna2Inst& in) {
     // MOV/NOT/WQM/save-EXEC and mask reductions can consume a Bool without reading two DATA
-    // dwords. Numeric CSELECT, arithmetic, compares and vector operands cannot assume that domain.
+    // dwords. Numeric CSELECT, arithmetic, compares and vector operands cannot assume that domain,
+    // and the highest set bit (S_FLBIT_I32_B64) has no per-lane reduction: it scans the words.
     if (in.fmt == Rdna2Format::SOP1)
         return in.opcode != kSop1OpcodeMovB64 && in.opcode != 0x08 && in.opcode != 0x0a &&
                !(in.opcode >= kSop1OpcodeAndSaveexecB64 &&
                  in.opcode <= kSop1OpcodeXnorSaveexecB64) &&
                in.opcode != kSop1OpcodeAndn1SaveexecB64 &&
                in.opcode != kSop1OpcodeOrn1SaveexecB64 && in.opcode != kSop1OpcodeBcnt1I32B64 &&
-               in.opcode != kSop1OpcodeFf1I32B64 && in.opcode != kSop1OpcodeFlbitI32B64 &&
-               in.opcode != kSop1OpcodeQuadmaskB64;
+               in.opcode != kSop1OpcodeFf1I32B64 && in.opcode != kSop1OpcodeQuadmaskB64;
     return in.fmt != Rdna2Format::SOP2 || in.opcode < 0x0f || in.opcode > 0x1d ||
            (in.opcode & 1u) == 0;
 }

@@ -117,6 +117,28 @@ TEST(IrVectorMad24Execution, HandWorkedIsaTruncationFullAccumulatorAndOverflow) 
             EXPECT_EQ(run.d[lane], in.active[lane] ? x.want : in.old_d[lane]);
     }
 }
+// V_MAD_I32_I24: bit 23 is the sign of a multiplicand; the addend keeps all 32 bits.
+TEST(IrVectorMad24Execution, SignedMultiplicandsHaveHandWorkedValues) {
+    struct Example {
+        uint32_t a, b, c, want;
+    };
+    const auto* def = find_vector_mad24_op(Rdna2Format::VOP3, 0x142);
+    ASSERT_NE(def, nullptr);
+    for (const auto& x : {Example{0x00ffffffu, 5, 7, 2}, Example{0x7f000003u, 5, 1, 16},
+                          Example{0x00800000u, 1, 0, 0xff800000u},
+                          Example{0xffffffffu, 0xffffffffu, 0xffffffffu, 0},
+                          Example{0, 9, 0x89abcdefu, 0x89abcdefu}}) {
+        EXPECT_EQ(eval_ternary_integer_op(*def, {x.a, x.b, x.c}), Known(x.want));
+        auto in = ternary_inputs(17);
+        std::fill(in.s0.begin(), in.s0.end(), x.a);
+        std::fill(in.s1.begin(), in.s1.end(), x.b);
+        std::fill(in.s2.begin(), in.s2.end(), x.c);
+        const auto run = run_vector_op_per_lane(words(0x142), in);
+        ASSERT_TRUE(run.error.empty()) << run.error;
+        for (size_t lane = 0; lane < in.lanes(); ++lane)
+            EXPECT_EQ(run.d[lane], in.active[lane] ? x.want : in.old_d[lane]);
+    }
+}
 TEST(IrVectorMad24Execution, ExistingClampRefusalRemains) {
     const auto in = ternary_inputs(151);
     for (const auto& def : vector_mad24_defs()) {
@@ -149,7 +171,7 @@ TEST(IrVectorMad24Execution, EffectsAndSourceSlotsAgreeWithTheDefinitionDomain) 
     }
     for (auto op : {Opcode::And, Opcode::IMul, Opcode::IAdd}) EXPECT_TRUE(seen.contains(op));
     EXPECT_EQ(find_vector_mad24_op(Rdna2Format::VOP2, 0x143), nullptr);
-    EXPECT_EQ(find_vector_mad24_op(Rdna2Format::VOP3, 0x142), nullptr);
+    EXPECT_EQ(find_vector_mad24_op(Rdna2Format::VOP3, 0x141), nullptr);
 }
 TEST(IrVectorMad24Execution, UnknownSourceWordsRemainUnknown) {
     for (const auto& def : vector_mad24_defs())

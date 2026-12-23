@@ -2951,6 +2951,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_narrowing_loop_exec.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_vcc_half_scalar_storage
+    SOURCES tests/gpu/recompiler/test_vcc_half_scalar_storage.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_partial_vcc_word
     SOURCES tests/gpu/recompiler/test_partial_vcc_word.cpp
     INCLUDES tests

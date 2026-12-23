@@ -17,6 +17,10 @@ Value build_integer_unary_bfrev_b32(Builder& ir, const VectorOpIn& x) {
 Value build_integer_unary_ffbh_u32(Builder& ir, const VectorOpIn& x) {
     return ir.ffbh_u32(x.s0);
 }
+// 12.8 V_FFBH_I32: how many bits from the MSB equal the sign bit; all ones for 0 and -1.
+Value build_integer_unary_ffbh_i32(Builder& ir, const VectorOpIn& x) {
+    return ir.ffbh_u32(ir.xor_(x.s0, ir.ashr(x.s0, ir.c32(31))));
+}
 Value build_integer_unary_ffbl_b32(Builder& ir, const VectorOpIn& x) {
     return ir.ffbh_u32(ir.bitreverse(x.s0));
 }
@@ -28,6 +32,7 @@ constexpr VectorOpDef kDefs[] = {
     {F::VOP1, 0x37, build_integer_unary_not_b32},
     {F::VOP1, 0x38, build_integer_unary_bfrev_b32},
     {F::VOP1, kVop1OpcodeFfbhU32, build_integer_unary_ffbh_u32},
+    {F::VOP1, kVop1OpcodeFfbhI32, build_integer_unary_ffbh_i32},
     {F::VOP1, kVop1OpcodeFfblB32, build_integer_unary_ffbl_b32},
 };
 }   // namespace

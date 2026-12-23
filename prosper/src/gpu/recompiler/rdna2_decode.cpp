@@ -547,9 +547,14 @@ void decode_operands(Rdna2Inst& i) {
                 else if (vop1_is_f16_unary((w >> 9) & 0xFFu)) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u;
-                    if ((dsel == 4u || dsel == 5u) && dun == 2u &&
-                        (s0sel >= 4u && s0sel <= 6u) && !((sd >> 19) & 0x9u) &&
-                        !i.clamp && !i.omod && !i.src_neg[0] && !i.src_abs[0]) {
+                    // A DWORD destination with UNUSED_PAD zero-fills [31:16]; only a real word
+                    // select is taken here (0x7e0aaaf9 0x00050607 -> `v_sqrt_f16_sdwa v5, v7
+                    // dst_sel:DWORD src0_sel:WORD_1`).
+                    const bool preserve_word = (dsel == 4u || dsel == 5u) && dun == 2u;
+                    const bool padded_dword = dsel == 6u && dun == 0u && s0sel != 6u;
+                    if ((preserve_word || padded_dword) && (s0sel >= 4u && s0sel <= 6u) &&
+                        !((sd >> 19) & 0x9u) && !i.clamp && !i.omod && !i.src_neg[0] &&
+                        !i.src_abs[0]) {
                         i.sdwa_dst_sel = static_cast<uint8_t>(dsel);
                         i.sdwa_dst_unused = static_cast<uint8_t>(dun);
                         i.sdwa_src0_sel = static_cast<uint8_t>(s0sel);
@@ -598,9 +603,8 @@ void decode_operands(Rdna2Inst& i) {
                 else {
                     const uint32_t op = (w >> 25) & 0x3Fu;
                     const bool integer_op =
-                        op == 0x0Bu || (op >= 0x11u && op <= 0x14u) ||
-                        op == 0x16u || op == 0x18u || (op >= 0x1Au && op <= 0x1Eu) ||
-                        (op >= 0x25u && op <= 0x2Au);
+                        op == 0x09u || op == 0x0Bu || (op >= 0x11u && op <= 0x14u) || op == 0x16u ||
+                        op == 0x18u || (op >= 0x1Au && op <= 0x1Eu) || (op >= 0x25u && op <= 0x2Au);
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u, s1sel = (sd >> 24) & 7u;
                     const bool s0_sext = ((sd >> 19) & 1u) != 0, s1_sext = ((sd >> 27) & 1u) != 0;

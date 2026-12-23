@@ -112,8 +112,8 @@ TEST(IrLowerVop3Mad24, CommonExecVccAndPredicationRemainCallerOwned) {
     EXPECT_EQ(t.rs.vcc, vcc);
     for (const auto& [id, op] : results(t, begin)) EXPECT_NE(op.opcode, Op_Select);
 }
-TEST(IrLowerVop3Mad24, UnsupportedSignedAndReservedFormsFallBackWithoutSideEffects) {
-    for (auto in : {instruction(0x142), instruction(kVop3OpcodeAddCoU32), instruction(0x02)}) {
+TEST(IrLowerVop3Mad24, UnsupportedFormsFallBackWithoutSideEffects) {
+    for (auto in : {instruction(0x141), instruction(kVop3OpcodeAddCoU32), instruction(0x02)}) {
         LoweringFixture t;
         const auto begin = t.code_words();
         EXPECT_FALSE(ir::lower_vop3_mad24(t.b, t.rs, in, t.ok, false));

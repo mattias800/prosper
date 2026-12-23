@@ -76,6 +76,11 @@ TEST(IrVectorIntegerUnaryExecution, HandWorkedIsaValuesPinScanDirectionAndZeroSe
           Example{0x38, 0x01234567, 0xe6a2c480}, Example{kVop1OpcodeFfbhU32, 0, 0xffffffff},
           Example{kVop1OpcodeFfbhU32, 1, 31}, Example{kVop1OpcodeFfbhU32, 0x800000ff, 0},
           Example{kVop1OpcodeFfbhU32, 0x100000ff, 3}, Example{kVop1OpcodeFfblB32, 0, 0xffffffff},
+          // V_FFBH_I32, the manual's own examples: equal bits from the MSB; none differ: -1.
+          Example{kVop1OpcodeFfbhI32, 0, 0xffffffff}, Example{kVop1OpcodeFfbhI32, 0x40000000, 1},
+          Example{kVop1OpcodeFfbhI32, 0x80000000, 1}, Example{kVop1OpcodeFfbhI32, 0x0fffffff, 4},
+          Example{kVop1OpcodeFfbhI32, 0xffff0000, 16}, Example{kVop1OpcodeFfbhI32, 0xfffffffe, 31},
+          Example{kVop1OpcodeFfbhI32, 0xffffffff, 0xffffffff},
           Example{kVop1OpcodeFfblB32, 0xff000008, 3}, Example{kVop1OpcodeFfblB32, 0xffff0000, 16},
           Example{kVop1OpcodeFfblB32, 0x80000000, 31}}) {
         const auto* def = find_vector_integer_unary_op(Rdna2Format::VOP1, x.op);

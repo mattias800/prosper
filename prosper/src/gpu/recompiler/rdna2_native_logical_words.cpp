@@ -406,8 +406,7 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                       in.opcode == kSop1OpcodeQuadmaskB64 || saveexec(in)));
         const bool mask_reduction =
             in.fmt == Rdna2Format::SOP1 && source_mask &&
-            (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64 ||
-             in.opcode == kSop1OpcodeFlbitI32B64);
+            (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64);
         if (relays[i] || mask_reduction) continue;
         // Canonical MBCNT halves consume the saved Bool view, just like the emitter's
         // mbcnt_source_bit route. Its accumulator remains numeric DATA. A mismatched half
