@@ -22,6 +22,7 @@
 #include "gpu/execute/mb3_freelist.hpp"   // #1226: per-submit POOLSHIFT window probe
 #include "hle/graphics/render_cadence.hpp"  // #2837: is a requested render cadence actually sparse?
 #include "diagnostics/env_numeric.hpp"   // #2847: a mistyped cadence must not become 0
+#include "diagnostics/perf/perf_ledger.hpp"   // SampledOutDrawSubmits
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -2299,6 +2300,30 @@ static void report_render_cadence(unsigned requested_cadence, bool cadence_wante
                 prosper::render_cadence_override_percent(snapshot));
 }
 
+// A run that skips draw submits shows incomplete pictures: a film or a menu can be black although
+// every draw of it is right. Say so once when the first submit is skipped, and once when every
+// submit is drawn again, so nobody reads such a screenshot as a rendering defect.
+static void announce_render_sampling(unsigned cadence, bool skipped, uint64_t sampling_ms) {
+    static std::atomic<int> stage{0};   // 0 nothing skipped yet, 1 skipping announced, 2 ended
+    int expected = 0;
+    if (skipped) {
+        prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::SampledOutDrawSubmits);
+        if (stage.load(std::memory_order_relaxed) == 0 &&
+            stage.compare_exchange_strong(expected, 1))
+            fprintf(
+                stderr,
+                "[render-cadence] SAMPLING: PROSPER_RENDER_EVERY draws 1 of every %u draw "
+                "submits%s; pictures taken in this phase are INCOMPLETE and are not evidence of "
+                "a rendering defect.\n",
+                cadence, sampling_ms ? " (for PROSPER_RENDER_EVERY_FOR_MS)" : " for the whole run");
+        return;
+    }
+    expected = 1;
+    if (cadence <= 1 && stage.load(std::memory_order_relaxed) == 1 &&
+        stage.compare_exchange_strong(expected, 2))
+        fprintf(stderr, "[render-cadence] sampling ended: every draw submit is drawn from here.\n");
+}
+
 static bool execute_submit_work(gpu::GpuState& st, uint64_t submit_no, unsigned& draw_submits) {
     // Native-speed semantic capture happens before renderer sampling. PROSPER_RENDER_EVERY and
     // warmup may skip Vulkan work, but must not erase submit/present history from the timeline.
@@ -2353,6 +2378,7 @@ static bool execute_submit_work(gpu::GpuState& st, uint64_t submit_no, unsigned&
         // run's, and every other line still says "every=N". Report the cadence actually in effect so
         // an accelerated route can PROVE it was accelerated instead of assuming it (#2837).
         report_render_cadence(cadence, cadence_wanted_skip, cadence_overridden);
+        announce_render_sampling(cadence, !render, render_every_for_ms);
     }
     if (!render) {
         if (!st.dispatches.empty() || !st.dma_copies.empty()) {

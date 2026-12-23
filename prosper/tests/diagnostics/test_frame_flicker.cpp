@@ -9,6 +9,9 @@
 #include "diagnostics/perf/perf_alarm_rules.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
 
+#include <thread>
+#include <cstddef>
+#include <chrono>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -481,4 +484,87 @@ TEST(FrameFlickerRule, QuietWithoutASustainedFrameAndNoDataWithoutAFullVote) {
     // The threshold-scale knob does not make it more sensitive: it has none.
     EXPECT_FALSE(fired(evaluate_rules(flicker_window(298, 290, 0), RuleThresholds::scaled(1)),
                        "frame-flicker"));
+}
+
+// ---- flat-picture --------------------------------------------------------------------------------
+
+namespace {
+LumaGrid even_grid(float luma) {
+    LumaGrid g;
+    g.cell.fill(luma);
+    return g;
+}
+WindowSample flat_window(uint64_t presented, uint64_t flat) {
+    WindowSample w;
+    w.seconds = 5.0;
+    w.flips = 300;
+    w.counters[static_cast<size_t>(Counter::FlickerPresentedFrames)] = presented;
+    w.counters[static_cast<size_t>(Counter::FlatPresentedFrames)] = flat;
+    w.gauges[static_cast<size_t>(Gauge::FlatPictureMs)] = 23000;
+    return w;
+}
+}   // namespace
+
+TEST(FlatPicture, AGridIsFlatOnlyWithoutAnyDifferentCell) {
+    EXPECT_TRUE(luma_grid_is_flat(even_grid(0.0f)));
+    EXPECT_TRUE(luma_grid_is_flat(even_grid(255.0f)));
+    LumaGrid icon = even_grid(0.0f);
+    icon.cell[kFlickerCells - 1] = 0.9f;   // dither
+    EXPECT_TRUE(luma_grid_is_flat(icon));
+    icon.cell[kFlickerCells - 1] = 1.1f;   // a loading icon that covers part of one cell
+    EXPECT_FALSE(luma_grid_is_flat(icon));
+    LumaGrid hole = even_grid(200.0f);
+    hole.cell[0] = 190.0f;
+    EXPECT_FALSE(luma_grid_is_flat(hole));
+}
+
+TEST(FlatPicture, FiresWhenEveryPresentedFrameOfTheWindowIsFlat) {
+    const auto out = evaluate_rules(flat_window(250, 250), RuleThresholds{});
+    ASSERT_TRUE(fired(out, "flat-picture"));
+    for (const auto& a : out) {
+        if (std::strcmp(a.rule, "flat-picture") != 0) continue;
+        EXPECT_EQ(a.value, 23.0);
+        EXPECT_NE(a.detail.find("luma=0.0"), std::string::npos) << a.detail;
+    }
+    EXPECT_FALSE(fired(evaluate_rules(flat_window(250, 249), RuleThresholds{}), "flat-picture"));
+    EXPECT_FALSE(fired(evaluate_rules(flat_window(4, 4), RuleThresholds{}), "flat-picture"));
+    EXPECT_FALSE(rule_has_data("flat-picture", flat_window(4, 4)));
+    EXPECT_TRUE(rule_has_data("flat-picture", flat_window(5, 0)));
+    EXPECT_EQ(sustain_windows("flat-picture"), 3u);
+    // PROSPER_RENDER_EVERY left submits undrawn: a flat picture is then no finding.
+    WindowSample sampled = flat_window(250, 250);
+    sampled.counters[static_cast<size_t>(Counter::SampledOutDrawSubmits)] = 1;
+    EXPECT_FALSE(fired(evaluate_rules(sampled, RuleThresholds{}), "flat-picture"));
+}
+
+TEST(FlatPicture, TheFeedCountsFlatFramesAndAPictureRestartsTheLength) {
+    const uint32_t w = 64, h = 36;
+    const size_t row = static_cast<size_t>(w) * 4;
+    const std::vector<uint8_t> black(row * h, 0);
+    std::vector<uint8_t> picture = black;
+    std::fill(picture.begin(), picture.begin() + static_cast<std::ptrdiff_t>(row * h / 2), 200);
+    const auto count = [] {
+        return ledger().counters[static_cast<size_t>(Counter::FlatPresentedFrames)].load(
+            std::memory_order_relaxed);
+    };
+    const auto length_ms = [] {
+        return ledger().gauges[static_cast<size_t>(Gauge::FlatPictureMs)].load(
+            std::memory_order_relaxed);
+    };
+    const auto show = [&](const std::vector<uint8_t>& pixels) {
+        observe_presented_frame(pixels.data(), w, h, row, 1, FlickerSource::CpuFrame);
+    };
+    ASSERT_TRUE(enabled()) << "PROSPER_NO_PERF_ALARMS must be unset for this test";
+    show(picture);
+    const uint64_t before = count();
+    show(black);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    show(black);
+    EXPECT_EQ(count() - before, 2u);
+    EXPECT_GE(length_ms(), 60u);
+    show(picture);
+    EXPECT_EQ(count() - before, 2u);
+    show(black);
+    EXPECT_EQ(count() - before, 3u);
+    EXPECT_LT(length_ms(), 60u);
 }

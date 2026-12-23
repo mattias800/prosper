@@ -543,9 +543,11 @@ std::vector<AlarmFiring> AlarmEngine::close_window(const WindowSample& w, double
         // frame-flicker (#5152): presented frames signed, compared, voting flicker, sustained.
         std::fprintf(jsonl_,
                      ",\"flicker_presented\":%llu,\"flicker_compared\":%llu,"
-                     "\"flicker_frames\":%llu,\"flicker_sustained\":%llu",
+                     "\"flicker_frames\":%llu,\"flicker_sustained\":%llu,\"flat_frames\":%llu,"
+                     "\"sampled_out_draw_submits\":%llu",
                      n(Counter::FlickerPresentedFrames), n(Counter::FlickerComparedFrames),
-                     n(Counter::FlickerFrames), n(Counter::FlickerSustainedFrames));
+                     n(Counter::FlickerFrames), n(Counter::FlickerSustainedFrames),
+                     n(Counter::FlatPresentedFrames), n(Counter::SampledOutDrawSubmits));
         {
             uint64_t counts[kWaitRegMemDirectCounterCount];
             for (size_t i = 0; i < kWaitRegMemDirectCounterCount; ++i)

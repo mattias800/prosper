@@ -88,6 +88,12 @@ constexpr uint64_t kFlickerMaxStillNs = 250'000'000ull;
 // At 60 Hz, 10 fps content has five repeats per distinct frame. Longer repeated runs clear the
 // vote even before max_still_ns: a 2 Hz UI blink holds each parity for fourteen repeats (~233 ms).
 constexpr uint32_t kFlickerMaxRepeatFrames = 5;
+
+// flat-picture: a presented frame is FLAT when the brightest and the darkest cell of its grid are
+// within this many luma levels: an all-black, all-white or single-colour screen. A HUD, a logo or a
+// loading icon that covers a sample point makes the frame not flat. Two colours of equal luma also
+// read as flat; no such picture has been seen.
+constexpr double kFlatPictureMaxRange = 1.0;
 // Two fresh flicker frames must confirm onset after the time and comparison floors. One new
 // frame after a short presenter pause cannot turn a transient flash into a sustained alarm.
 constexpr uint32_t kFlickerOnsetConfirmFrames = 2;
@@ -121,6 +127,8 @@ struct LumaGrid {
 
 // Mean |a - b| over the cells.
 double luma_grid_distance(const LumaGrid& a, const LumaGrid& b);
+// One flat colour: see kFlatPictureMaxRange.
+bool luma_grid_is_flat(const LumaGrid& g);
 
 // The signature of an RGBA8 image (`row_bytes` per row, R first). Each cell's mean is taken over at
 // most `points_per_axis` x `points_per_axis` evenly spaced pixels of the cell's rectangle (all of
