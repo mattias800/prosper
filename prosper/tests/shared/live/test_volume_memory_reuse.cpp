@@ -149,3 +149,22 @@ TEST_F(VolumeMemoryReuse, OnlyANewerDepthTargetAnswers) {
     depth.depth_valid = false;
     EXPECT_TRUE(blocks(kReused, kReusedBytes, same)) << "the renderer no longer holds the depth";
 }
+
+// The drop line says what the renderer holds at the texture's address.
+TEST_F(VolumeMemoryReuse, TheDropLineNamesTheRenderersImages) {
+    EXPECT_EQ(describe_renderer_images_at(cache_, kReused, 5), " renderer-image=none");
+    prosper::test::PersistentDsKey key{};
+    key.dw = kReused;
+    key.w = 32;
+    key.h = 16;
+    auto& depth = prosper::test::persistent_ds_cache()[key];
+    depth.depth_valid = true;
+    depth.last_depth_write = 6;
+    EXPECT_EQ(describe_renderer_images_at(cache_, kReused, 5), " depth-target=32x16");
+    EXPECT_EQ(describe_renderer_images_at(cache_, kReused, 6),
+              " depth-target=32x16/older-than-volume");
+    depth.depth_valid = false;
+    EXPECT_EQ(describe_renderer_images_at(cache_, kReused, 5), " depth-target=32x16/stale");
+    EXPECT_NE(describe_renderer_images_at(cache_, kVolume, 5).find(" color-target=64x64/format"),
+              std::string::npos);
+}
