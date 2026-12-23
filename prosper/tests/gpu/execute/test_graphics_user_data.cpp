@@ -1,10 +1,12 @@
 // test_graphics_user_data -- which draws get the resource with their user SGPR words, and what it
 // looks like (gpu/execute/graphics_user_data.hpp, #5608).
 #include "fixtures/fragment_dispatch_bool_copy.hpp"
+#include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
+#include "hle/dispatch/dispatch.hpp"
 
 #include <gtest/gtest.h>
 
@@ -141,6 +143,95 @@ TEST(GraphicsUserData, AVertexCountOfZeroIsTheDeclaredRange) {
     EXPECT_EQ(words(0, 2, 6, false), 0u) << "a range that does not start at s8";
     EXPECT_EQ(words(0, 0, 33, false), 0u) << "no launch loads 33 words";
     EXPECT_EQ(words(0, 0, 6, true), 0u);
+}
+
+// A shader blob as the SDK lays it out: sceAgcCreateShader turns the header's self-relative offsets
+// into pointers and registers the header for its code address.
+struct ShaderBlob {
+    AgcShaderHeader header{};
+    AgcShaderSpecials specials{};
+    struct {
+        uint32_t offset, value;
+    } registers[2]{};
+
+    bool create(uint8_t type, const uint32_t* code, size_t bytes, uint32_t pgm_lo, uint32_t pgm_hi,
+                uint16_t user_data_end) {
+        const auto from = [](const void* field, const void* target) {
+            return reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(target) -
+                                                 reinterpret_cast<uintptr_t>(field));
+        };
+        header.file_header = 0x34333231u;
+        header.version = 0x18;
+        header.type = type;
+        header.shader_size = static_cast<uint32_t>(bytes);
+        registers[0].offset = pgm_lo;
+        registers[1].offset = pgm_hi;
+        header.num_sh_registers = 2;
+        header.sh_registers = from(&header.sh_registers, registers);
+        specials.user_data_range_end = user_data_end;
+        header.specials = static_cast<const AgcShaderSpecials*>(from(&header.specials, &specials));
+        const auto create_shader = prosper::Hle::lookup("f3dg2CSgRKY");
+        const AgcShaderHeader* out = nullptr;
+        return create_shader &&
+               create_shader(reinterpret_cast<uint64_t>(&out), reinterpret_cast<uint64_t>(&header),
+                             reinterpret_cast<uint64_t>(code), 0, 0, 0) == 0 &&
+               out == &header && header.specials == &specials;
+    }
+};
+
+// Two halves of a GS that sceAgcFuseShaderHalves joins, and a pixel program.
+struct FusedHalves {
+    // s_endpgm: this front half cannot be linked, so the draw runs the back half alone.
+    alignas(256) uint32_t front_code[2] = {kEnd, kEnd};
+    // v_mov_b32 v0, s9; exp pos0 v0, v0, v0, v0 done; s_endpgm
+    alignas(256) uint32_t back_code[4] = {kMovV0S9, 0xF80008CFu, 0x00000000u, kEnd};
+    // v_mov_b32 v0, 1.0; exp mrt0 v0, v0, v0, v0 done vm; s_endpgm
+    alignas(256) uint32_t pixel_code[4] = {0x7E0002F2u, 0xF800180Fu, 0x00000000u, kEnd};
+    ShaderBlob front, back;
+    AgcShaderHeader fused{};
+};
+
+// The user words of a draw whose RSRC2_GS count is zero, for the two halves' declared ranges.
+uint32_t fused_draw_words(uint16_t front_end, uint16_t back_end) {
+    static std::vector<std::unique_ptr<FusedHalves>> live;   // AGC keeps their addresses
+    FusedHalves& halves = *live.emplace_back(std::make_unique<FusedHalves>());
+    prosper::register_agc_hle();
+    const auto address = [](const void* at) { return reinterpret_cast<uint64_t>(at); };
+    if (!halves.front.create(4, halves.front_code, sizeof halves.front_code,
+                             P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, front_end) ||
+        !halves.back.create(6, halves.back_code, sizeof halves.back_code, P::SPI_SHADER_PGM_LO_ES,
+                            P::SPI_SHADER_PGM_HI_ES, back_end)) {
+        ADD_FAILURE() << "the halves do not register";
+        return 0;
+    }
+    const auto fuse = prosper::Hle::lookup("nApJjpKNBl4");
+    if (!fuse || fuse(address(&halves.fused), address(&halves.front.header),
+                      address(&halves.back.header), 0, 0, 0) != 0) {
+        ADD_FAILURE() << "the halves do not fuse";
+        return 0;
+    }
+    GpuState state = draw(0, false);
+    const auto program = [&](uint32_t lo, uint32_t hi, const void* code) {
+        state.sh[lo] = static_cast<uint32_t>(address(code) >> 8);
+        state.sh[hi] = static_cast<uint32_t>(address(code) >> 40) & 0xFFu;
+    };
+    program(P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, halves.front_code);
+    program(P::SPI_SHADER_PGM_LO_PS, P::SPI_SHADER_PGM_HI_PS, halves.pixel_code);
+    state.uc[P::VGT_PRIMITIVE_TYPE] = 4;
+    state.cx[P::CB_TARGET_MASK] = 0xF;
+    GpuState::Draw command;
+    command.index_count = 3;
+    command.instance_count = 1;
+    state.draws.push_back(command);
+    DrawItem item;
+    EXPECT_TRUE(realize_draw_item(state, &state.draws[0], 3, 0x10000u, false, item));
+    return graphics_user_words(item.vrt.get());
+}
+
+// A fused draw runs the back half, so a count of zero means the back half's declared range.
+TEST(GraphicsUserData, AFusedDrawHasTheRangeOfItsBackHalf) {
+    EXPECT_EQ(fused_draw_words(1, 4), 4u) << "s9 is past the front half's range, not the back's";
+    EXPECT_EQ(fused_draw_words(4, 1), 0u) << "s9 is past the back half's range";
 }
 
 TEST(GraphicsUserData, KeepsTheOtherBindings) {

@@ -2404,9 +2404,11 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const bool rect_list = rs.prim_type == 7u || rs.prim_type == 17u;
     const bool rect_list_synthesis = needs_rect_list_synthesis(
         rs.prim_type, draw && draw->indexed, vcount_hint, vrt.get());
-    attach_graphics_user_data(vrt, ds,
-                              {vertex_code, chain_code, vertex_prolog.prefix_dwords, vertex_header},
-                              GraphicsValueStage::Vertex);
+    // A fused draw whose halves are not linked runs the back half, and its RSRC2_GS is the back
+    // half's too, so the declared range must be that half's.
+    attach_graphics_user_data(
+        vrt, ds, {vertex_code, chain_code, vertex_prolog.prefix_dwords, producer_header},
+        GraphicsValueStage::Vertex);
     attach_graphics_user_data(prt, ds, {pixel_code, {}, 0, nullptr},
                               rs.ps_wave32 ? GraphicsValueStage::PixelWave32
                                            : GraphicsValueStage::PixelWave64);
