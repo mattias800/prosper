@@ -138,6 +138,9 @@ TEST(NggDrawAdmission, KenaDecodes) {
     EXPECT_EQ(admit_ngg_draw(r, wide, radv()).user_sgprs, 12u) << "the hardware's count";
     r.spi_shader_pgm_rsrc2_gs = ngg::kKenaRsrc2Gs;
     EXPECT_EQ(admit_ngg_draw(r, wide, radv()).user_sgprs, 24u) << "zero: the AGC range";
+    wide.user_data_range_start = 4;
+    EXPECT_STREQ(refusal(r, wide), "admitted");
+    EXPECT_EQ(admit_ngg_draw(r, wide, radv()).user_sgprs, 24u) << "the range is absolute";
     // The whole 32-word push budget is usable: s0:s1's two words are reserved only for a program
     // that reads them, and the live producer checks that (#4735 review).
     r.spi_shader_pgm_rsrc2_gs = ngg::kKenaRsrc2Gs | (1u << 27);   // USER_SGPR_MSB: 32
@@ -207,7 +210,6 @@ TEST(NggDrawAdmission, EveryRefusalIsNamed) {
         {"ngg-strip-order-visible", [](auto&, auto& f, auto&) { f.flat_input_mask = 1; }},
         {"ngg-strip-order-visible", [](auto&, auto& f, auto&) { f.raw_vertex_input_mask = 2; }},
         {"ngg-user-data-range", [](auto&, auto& f, auto&) { f.user_data_range_known = false; }},
-        {"ngg-user-data-range", [](auto&, auto& f, auto&) { f.user_data_range_start = 1; }},
         {"ngg-user-data-range", [](auto&, auto& f, auto&) { f.user_data_range_end = 33; }},
         {"ngg-user-sgpr-count",
          [](auto& r, auto&, auto&) { r.spi_shader_pgm_rsrc2_gs |= (1u << 27) | (1u << 1); }},

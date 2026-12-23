@@ -7112,26 +7112,10 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     if (is_ps) { bases[0] = P::SPI_SHADER_USER_DATA_PS_0; bases[1] = P::SPI_SHADER_USER_DATA_GS_0; bases[2] = P::SPI_SHADER_USER_DATA_VS_0; }
     else       { bases[0] = P::SPI_SHADER_USER_DATA_GS_0; bases[1] = P::SPI_SHADER_USER_DATA_VS_0; bases[2] = P::SPI_SHADER_USER_DATA_PS_0; }
 
-    // Per-shader user-data RANGE: the shader blob's "specials" block declares which DWORD range of
-    // the stage's USER_DATA register block holds this shader's SGPR-visible user data
-    // (user_data_range_start/end — the range SetSource programs; e.g. DOLL's UE4 Slate VS declares
-    // [0,8) matching its 8-dword {V#, ptr, ptr} block). Header sharp/direct offsets are relative to
-    // range_start, so seed the SGPR block from USER_DATA_<stage>_<range_start>. Every shader
-    // observed live (DOLL + Messenger) declares start=0, so this is currently behavior-identical —
-    // LATENT support for a start!=0 shader, guarded back to 0 on insane metadata.
-    // CONFIDENCE: LOW on start!=0 semantics (no live example yet); zero risk for start==0.
-    uint32_t range_start = 0;
-    if (hdr->specials && guest_readable((uint64_t)(uintptr_t)hdr->specials, sizeof(AgcShaderSpecials))) {
-        const uint32_t s = hdr->specials->user_data_range_start;
-        const uint32_t e = hdr->specials->user_data_range_end;
-        if (s < kUserSgprs && e > s && e <= 2 * kUserSgprs) range_start = s;
-        if (log && range_start) {   // once per shader: non-zero ranges are the rare/interesting case
-            static std::set<uint64_t> logged;
-            if (logged.insert(code_addr).second)
-                fprintf(stderr, "[agc] %s 0x%llx user_data_range=[%u,%u) -> seeding from USER_DATA_%u\n",
-                        is_ps ? "PS" : "VS", (unsigned long long)code_addr, s, e, range_start);
-        }
-    }
+    // The header's user-data range ([start, end) in user_data_range_start/end) is absolute, like its
+    // sharp and direct offsets: The Blood of Dawnwalker's programs with range [4, 30) name their
+    // extended user data at register 28, and those with [0, 30) name it there too. So the block
+    // always starts at USER_DATA_<stage>_0 and the start adds nothing. A compute program is the same.
 
     // PROSPER_UD_TAIL_ALIGN (#305 A/B) — FALSIFIED, retained as a documented negative result.
     //
@@ -7150,6 +7134,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     //
     // Keep the switch so the measurement is reproducible; it must stay off. CONFIDENCE: HIGH that
     // tail alignment is wrong.
+    uint32_t tail_prefix = 0;
     static const char* const tail_mode = std::getenv("PROSPER_UD_TAIL_ALIGN");
     if (tail_mode) {
         const uint32_t e = (hdr->specials &&
@@ -7182,7 +7167,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                         hdr->num_input_semantics, (int)rsrc2_prefix, sem_prefix,
                         use_sem ? "sem" : "rsrc2");
         }
-        if (e && prefix != UINT32_MAX && prefix + e <= kUserSgprs) range_start = prefix;
+        if (e && prefix != UINT32_MAX && prefix + e <= kUserSgprs) tail_prefix = prefix;
     }
 
     // PROSPER_RESDUMP: raw dump of the user-data struct + SGPR block per base, so the EUD layout
@@ -7196,7 +7181,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         const AgcShaderUserData* ud = hdr->user_data;
         fprintf(stderr, "[resdump] %s code=0x%llx type=%u ud=%p range_start=%u (end=%u)\n",
                 is_ps ? "PS" : "VS", (unsigned long long)code_addr, hdr->type, (const void*)ud,
-                range_start, hdr->specials ? (uint32_t)hdr->specials->user_data_range_end : 0u);
+                tail_prefix, hdr->specials ? (uint32_t)hdr->specials->user_data_range_end : 0u);
         if (ud) {
             fprintf(stderr, "[resdump]   eud_size_dw=%u srt_size_dw=%u direct_count=%u sharp_counts={%u,%u,%u,%u}\n",
                     ud->eud_size_dw, ud->srt_size_dw, ud->direct_resource_count,
@@ -7260,7 +7245,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             return false;
         };
         if (const AgcShaderUserData* ud = hdr->user_data) {
-            uint32_t sgprs[kUserSgprs]; read_user_sgprs(st.sh, bases[0] + range_start, sgprs);
+            uint32_t sgprs[kUserSgprs];
+            read_user_sgprs(st.sh, bases[0] + tail_prefix, sgprs);
             fprintf(stderr, "[udmap] %s code=0x%llx declared direct:",
                     is_ps ? "PS" : "VS", (unsigned long long)code_addr);
             for (uint16_t t = 0; t < ud->direct_resource_count && t < 16; t++) {
@@ -7297,8 +7283,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             }
             const uint32_t raw_start = hdr->specials ? hdr->specials->user_data_range_start : 0u;
             const uint32_t raw_end = hdr->specials ? hdr->specials->user_data_range_end : 0u;
-            fprintf(stderr, " | specials raw=[%u,%u) seeded=%u implied=",
-                    raw_start, raw_end, range_start);
+            fprintf(stderr, " | specials raw=[%u,%u) seeded=%u implied=", raw_start, raw_end,
+                    tail_prefix);
             if (implied == UINT32_MAX) fprintf(stderr, "none");
             else fprintf(stderr, "%u", implied);
             fprintf(stderr, "\n");
@@ -7313,7 +7299,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             const void* cands[16] = {};
             const size_t total =
                 prosper_agc_shader_headers_for_code(code_addr, cands, std::size(cands));
-            uint32_t sgprs[kUserSgprs]; read_user_sgprs(st.sh, bases[0] + range_start, sgprs);
+            uint32_t sgprs[kUserSgprs];
+            read_user_sgprs(st.sh, bases[0] + tail_prefix, sgprs);
             fprintf(stderr, "[udcand] %s code=0x%llx registrations=%zu\n",
                     is_ps ? "PS" : "VS", (unsigned long long)code_addr, total);
             for (size_t ci = 0; ci < total && ci < std::size(cands); ci++) {
@@ -7509,7 +7496,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     // direct selector resource. The fold then follows the same selected arm as recompilation.
     const uint32_t user_sgpr_base = is_ps ? 0u : 8u;
     uint32_t primary_sgprs[kUserSgprs];
-    read_user_sgprs(st.sh, bases[0] + range_start, primary_sgprs);
+    read_user_sgprs(st.sh, bases[0] + tail_prefix, primary_sgprs);
     ShaderResourceTable primary_resources =
         build_shader_resources(*hdr, primary_sgprs, kUserSgprs, user_sgpr_base);
     PcrelDispatchSelection dispatch_selection;
@@ -7584,7 +7571,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             t = std::move(primary_resources);
         } else {
             uint32_t sgprs[kUserSgprs];
-            read_user_sgprs(st.sh, base + range_start, sgprs);
+            read_user_sgprs(st.sh, base + tail_prefix, sgprs);
             t = build_shader_resources(*hdr, sgprs, kUserSgprs, user_sgpr_base);
         }
         set_owned_raw_snapshot_requirements(t, code, shader_dwords, full_source);
@@ -7664,7 +7651,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             // their decoded output happens to equal this normalized resource (#1853).
             if (kv.direct_user_data_index <= kUserSgprs - 4u) {
                 r.direct_vsharp_sh_register_base =
-                    bases[0] + range_start + kv.direct_user_data_index;
+                    bases[0] + tail_prefix + kv.direct_user_data_index;
             } else {
                 r.direct_vsharp_sh_register_base =
                     ShaderResource::kDirectVSharpOriginAmbiguous;
@@ -8092,8 +8079,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     ShaderResource::kDirectVSharpOriginAmbiguous;
                 continue;
             }
-            resource.direct_vsharp_sh_register_base = base + range_start +
-                (resource.sgpr_base - user_sgpr_base);
+            resource.direct_vsharp_sh_register_base =
+                base + tail_prefix + (resource.sgpr_base - user_sgpr_base);
         }
         if (nested_reader) nested_reader->publish(t);
         if (t.resources.empty() && !nested_reader) continue;

@@ -110,6 +110,7 @@ static Program* register_program(bool vertex, const std::vector<uint32_t>& code)
     std::copy(code.begin(), code.end(), p.code.begin());
     p.registers[0].offset = vertex ? P::SPI_SHADER_PGM_LO_ES : P::SPI_SHADER_PGM_LO_PS;
     p.registers[1].offset = vertex ? P::SPI_SHADER_PGM_HI_ES : P::SPI_SHADER_PGM_HI_PS;
+    p.specials.user_data_range_start = 1u;   // the range is absolute: its start moves nothing
     p.specials.user_data_range_end = 2u;   // observed loaded PS0 / merged-VS8 pointer pair
     p.header.file_header = 0x34333231u;
     p.header.version = 0x18u;

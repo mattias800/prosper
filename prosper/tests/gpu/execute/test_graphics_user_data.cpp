@@ -140,7 +140,7 @@ TEST(GraphicsUserData, AVertexCountOfZeroIsTheDeclaredRange) {
     EXPECT_EQ(words(4, 0, 6, false), 4u) << "the hardware's count comes first";
     EXPECT_EQ(words(0, 0, 0, false), 0u);
     EXPECT_EQ(words(0, 0, 1, false), 0u) << "s9 is past the range";
-    EXPECT_EQ(words(0, 2, 6, false), 0u) << "a range that does not start at s8";
+    EXPECT_EQ(words(0, 2, 6, false), 6u) << "the range is absolute, so its end is the count";
     EXPECT_EQ(words(0, 0, 33, false), 0u) << "no launch loads 33 words";
     EXPECT_EQ(words(0, 0, 6, true), 0u);
 }
