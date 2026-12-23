@@ -6612,6 +6612,12 @@ endif()
         INCLUDES src tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 240)
+      # #3135: a merged ES+GS draw of the volume-slice shape, front half linked by its swappc.
+      prosper_add_gtest(test_ngg_volume_slice_gs
+        SOURCES tests/gpu/execute/test_ngg_volume_slice_gs.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
       add_executable(test_ngg_workgroup_contract
                      tests/gpu/execute/test_ngg_workgroup_contract.cpp)
       target_include_directories(test_ngg_workgroup_contract PRIVATE tests)
