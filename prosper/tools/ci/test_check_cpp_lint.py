@@ -130,6 +130,20 @@ class ToolOutcomes(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "clang-tidy failed"):
                         gate(code, text)
 
+    def test_a_file_the_build_knows_by_another_path_is_not_skipped(self):
+        # A hard link: two paths of one file that resolve() keeps apart, as under a bind mount.
+        self.target.parent.mkdir(parents=True)
+        self.target.write_text("int probe;\n", encoding="utf-8")
+        other = self.root / "mount" / "probe.cpp"
+        other.parent.mkdir()
+        with mock.patch.object(lint, "compile_db_files", return_value={str(other)}):
+            other.write_text("int another;\n", encoding="utf-8")
+            self.assertEqual(len(self.tidy(0, "")[2]), 1, "a namesake is only not built here")
+            other.unlink()
+            os.link(self.target, other)
+            with self.assertRaisesRegex(RuntimeError, "reached through another path"):
+                self.tidy(0, "")
+
     def test_success_check_error_warning_and_compile_skip_remain_distinct(self):
         self.assertEqual(self.tidy(0, ""), ([], [], []))
         self.assertEqual(self.database_probe(0, ""), 0)

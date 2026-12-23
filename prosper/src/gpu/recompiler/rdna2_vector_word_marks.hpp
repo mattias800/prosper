@@ -91,9 +91,9 @@ void seed_vector_word_definedness(RegState& rs, const std::vector<Rdna2Inst>& in
                                   uint32_t allocated_vgprs = 0);
 ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in);
 // A graphics ds_write_addtid_b32 spill (rdna2_emit_alu.cpp's per-lane spill model): the slot keyed
-// by (M0 value, offset) takes the spilled word, and lds_addtid_marks takes its marks -- the word's
-// own and, under a narrowed EXEC, missing outside it, since that write fills only EXEC lanes'
-// slots. The matching ds_read_addtid_b32 reload carries them (#5183).
+// by (M0 value, offset) takes the spilled word in the lanes EXEC holds and keeps what this path
+// spilled there before in the others. lds_addtid_marks takes the marks of both, and says the other
+// lanes are missing when nothing was. The matching ds_read_addtid_b32 reload carries them (#5183).
 void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, uint32_t m0);
 ScalarSourceMarks vector_relative_source_marks(const SpirvCompute& b, const RegState& rs,
                                                const Rdna2Inst& in);
