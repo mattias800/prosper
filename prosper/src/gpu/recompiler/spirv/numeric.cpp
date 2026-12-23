@@ -227,6 +227,7 @@ uint32_t SpirvCompute::u64_bit(uint32_t v64, uint32_t bit) {
     }
 
 uint32_t SpirvCompute::pack_half2x16(uint32_t a, uint32_t b) {
+        uses_half_floats = rounds_through_pack = true;
         uint32_t vec = id(); put(code, Op_CompositeConstruct, {t_v2f(), vec, bcf(a), bcf(b)});
         uint32_t r = id(); putv(code, Op_ExtInst, {t_u32, r, glsl, Glsl_PackHalf2x16, vec}); return r;
     }
@@ -244,6 +245,7 @@ uint32_t SpirvCompute::unpack_norm(uint32_t dword, uint32_t bit_off, uint32_t bi
     }
 
 uint32_t SpirvCompute::unpack_half(uint32_t dword, uint32_t which) {
+        uses_half_floats = true;
         uint32_t vec = id(); putv(code, Op_ExtInst, {t_v2f(), vec, glsl, Glsl_UnpackHalf2x16, dword});
         uint32_t f = id(); put(code, Op_CompositeExtract, {t_f32, f, vec, which}); return bcu(f);
     }

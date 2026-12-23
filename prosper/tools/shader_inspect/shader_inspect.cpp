@@ -8,6 +8,7 @@
 #include "gpu/execute/skippable_instruction.hpp"
 #include "gpu/recompiler/float64_support.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/ir/cfg/dispatch_blocks.hpp"
@@ -566,6 +567,7 @@ int main(int argc, char** argv) {
     prosper::gpu::publish_float64_support(true, true, true);
     // The same offline target promises independent RTE32; this does not measure a device.
     prosper::gpu::publish_float32_rte_support(true, true, true);
+    prosper::gpu::publish_float_mode_support(prosper::gpu::kFloatModeSupportAll);
     // Flags are parsed rather than positionally matched, so a mode can be added without the arity
     // of the previous one becoming load-bearing. `--mimg-sites` is exclusive: it replaces the
     // listing with a machine-readable census (see below), and combining it with a stage recompile

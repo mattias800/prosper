@@ -34,7 +34,6 @@
 #include "gpu/diagnostics/compile_recording.hpp"
 #include "gpu/diagnostics/shader_dump_filter.hpp"  // PROSPER_SHADER_DUMP_PROGRAM address filter
 #include "gpu/diagnostics/dropped_image_descriptor.hpp"   // [t8-dropped] (#4700)
-#include "gpu/diagnostics/fragment_arithmetic.hpp"
 #include "gpu/diagnostics/compute_tree_watch.hpp"
 #include "gpu/present/videoout_present.hpp"   // present_write_frame
 #include "gpu/timeline/menu_capture_runtime.hpp"
@@ -58,6 +57,7 @@
 #include "host/memory/guest_write_watch.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/execute/graphics_shader_compile.hpp"
 #include <chrono>
 #include <cerrno>
@@ -1176,6 +1176,10 @@ ShaderCompileKey make_shader_compile_key(
     key.float32_rte = compute_config ? compute_config->choices.get(CompilerChoice::Float32Rte)
                                                .value_or(float32_rte_admitted()) == 1
                                      : float32_rte_admitted();
+    key.float_mode_support = published_float_mode_support();
+    if (compute_config)
+        if (const auto bits = compute_config->choices.get(CompilerChoice::FloatModeSupport))
+            key.float_mode_support = static_cast<uint32_t>(*bits);
     key.has_compute_config = stage == ShaderProgramStage::Compute && compute_config;
     if (key.has_compute_config) populate_compute_shader_key(key, *compute_config);
     // Reuse only the draw-local byte version; ordinary cold callers authenticate their range.
@@ -1386,12 +1390,9 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
     if (PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_SHADER_CACHE")) {
         auto& cache = shader_cache();
         cache.bypasses.fetch_add(1, std::memory_order_relaxed);
-        FragmentArithmeticObservation arithmetic_observation;
         std::shared_ptr<const FragmentCompileCase> producer;
         auto spirv = std::make_shared<const std::vector<uint32_t>>(
-            compile_graphics_shader(stage, key, resources, program_address, &arithmetic_observation, &producer));
-        if (stage == ShaderProgramStage::Fragment)
-            observe_fragment_arithmetic(arithmetic_observation, program_address, !spirv->empty());
+            compile_graphics_shader(stage, key, resources, program_address, &producer));
         if (stage == ShaderProgramStage::Fragment) maybe_dump_fragment_compile_case(producer, program_address, *spirv);
         maybe_dump_successful_shader(stage, key, *spirv, program_address, chain_address);
         return spirv;
@@ -1406,9 +1407,6 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
             found->second.last_use.store(cache.use_counter.fetch_add(1, std::memory_order_relaxed),
                                          std::memory_order_relaxed);
             if (cache_identity) *cache_identity = found->second.identity;
-            if (stage == ShaderProgramStage::Fragment)
-                observe_fragment_arithmetic(found->second.fragment_arithmetic,
-                                            program_address, !found->second.spirv->empty());
             if (stage == ShaderProgramStage::Fragment)
                 maybe_dump_fragment_compile_case(found->second.fragment_case, program_address, *found->second.spirv);
             maybe_dump_successful_shader(stage, key, *found->second.spirv, program_address,
@@ -1425,9 +1423,6 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
                                             std::memory_order_relaxed);
         if (cache_identity) *cache_identity = double_check->second.identity;
         if (stage == ShaderProgramStage::Fragment)
-            observe_fragment_arithmetic(double_check->second.fragment_arithmetic,
-                                        program_address, !double_check->second.spirv->empty());
-        if (stage == ShaderProgramStage::Fragment)
             maybe_dump_fragment_compile_case(double_check->second.fragment_case, program_address, *double_check->second.spirv);
         maybe_dump_successful_shader(stage, key, *double_check->second.spirv, program_address,
                                     chain_address);
@@ -1435,12 +1430,9 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
     }
 
     const auto start = std::chrono::steady_clock::now();
-    FragmentArithmeticObservation arithmetic_observation;
     std::shared_ptr<const FragmentCompileCase> producer;
     auto spirv = std::make_shared<const std::vector<uint32_t>>(
-        compile_graphics_shader(stage, key, resources, program_address, &arithmetic_observation, &producer));
-    if (stage == ShaderProgramStage::Fragment)
-        observe_fragment_arithmetic(arithmetic_observation, program_address, !spirv->empty());
+        compile_graphics_shader(stage, key, resources, program_address, &producer));
     if (stage == ShaderProgramStage::Fragment) maybe_dump_fragment_compile_case(producer, program_address, *spirv);
     maybe_dump_successful_shader(stage, key, *spirv, program_address, chain_address);
     const auto end = std::chrono::steady_clock::now();
@@ -1472,7 +1464,6 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
     if (bytes <= limit && max_entries != 0) {
         CachedShader value;
         value.spirv = spirv;
-        value.fragment_arithmetic = arithmetic_observation;
         value.fragment_case = std::move(producer);
         value.identity = cache.next_identity++;
         value.last_use.store(cache.use_counter.fetch_add(1, std::memory_order_relaxed),
@@ -1850,8 +1841,6 @@ SharedShaderWords recompile_graphics_shader_cached_shared(
     if (!fragment_float_mode.canonical() || !float_transport.canonical() ||
         !fragment_float_flags.canonical() || !fragment_launch_rsrc1.canonical() ||
         !fragment_export_formats.canonical() || !vertex_float_mode.canonical()) {
-        if (stage == ShaderProgramStage::Fragment)
-            observe_fragment_arithmetic({}, reinterpret_cast<uintptr_t>(code), false);
         return {};
     }
     ShaderCompileKey key = make_shader_compile_key(
@@ -2020,9 +2009,10 @@ std::vector<uint32_t> recompile_compute_shader_cached(
     auto compile = [&] {
         const uint32_t* owned_code = !key.code || key.code->empty() ? nullptr : key.code->data();
         const size_t owned_dwords = key.code ? key.code->size() : 0u;
-        CompilerChoiceSet rte32;
-        rte32.set(CompilerChoice::Float32Rte, key.float32_rte);
-        CompilerChoiceScope supplied_rte32(rte32);
+        CompilerChoiceSet device_floats;
+        device_floats.set(CompilerChoice::Float32Rte, key.float32_rte);
+        device_floats.set(CompilerChoice::FloatModeSupport, key.float_mode_support);
+        CompilerChoiceScope supplied_device_floats(device_floats);
         auto spirv = recompile_compute(owned_code, owned_dwords, resources, config, diagnostic);
         record_compute_compile(diagnostic.program_address, {owned_code, owned_dwords}, resources,
                                config, !spirv.empty());
@@ -8896,6 +8886,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // caller, not inside the recompiler.
         config.choices = compiler_choices_from_environment();
         config.choices.set(CompilerChoice::Float32Rte, float32_rte_admitted());
+        config.choices.set(CompilerChoice::FloatModeSupport, published_float_mode_support());
         // Keep the stored capture module portable by compiling capture-bound dispatches through
         // device-independent storage paths (raw uvec4 or exact packed R32ui), so optional format
         // support never becomes an artifact ABI. Capture v39 also retains the raw shader and

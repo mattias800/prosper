@@ -11503,6 +11503,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      "lacks enabled explicit-nonfinite32 witness (#4066)\n");
                 break;
             }
+            // A module from another device's capture may declare a FLOAT_MODE this one lacks.
+            std::vector<uint32_t> admitted(spirv.begin(), spirv.end());
+            if (prosper::gpu::strip_unsupported_float_modes(
+                    admitted, prosper::gpu::published_float_mode_support())) {
+                smci.pCode = admitted.data();
+                smci.codeSize = admitted.size() * sizeof(uint32_t);
+            }
             if (!vk_ok(vkCreateShaderModule(ctx.device, &smci, nullptr, &shader), "shader-module"))
                 break;
             // #3578: the guest compute program's own address is the identity every other diagnostic

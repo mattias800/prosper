@@ -5,7 +5,6 @@
 #include <atomic>
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/diagnostics/diagnostic_selectors.hpp"
-#include "gpu/diagnostics/fragment_arithmetic.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
@@ -380,8 +379,8 @@ std::vector<uint32_t> recompile_fragment_impl(
     const PixelSystemInputMapping* system_inputs, uint32_t pcrel_dispatch_target,
     const FragmentInterpolationLayout* interpolation, uint32_t wave_size,
     RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
-    FragmentArithmeticObservation* arithmetic_observation, FloatTransportConfig float_transport,
-    FragmentFloatFlags float_flags, FragmentExportFormats export_formats) {
+    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
+    FragmentExportFormats export_formats) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
         !float_transport.canonical() || !float_flags.canonical() || !export_formats.canonical() ||
         (system_inputs && !system_inputs->parameter_launch.canonical()))
@@ -494,10 +493,6 @@ std::vector<uint32_t> recompile_fragment_impl(
     b.fragment_float_flags = float_flags;
     b.float_transport = float_transport;
     b.fragment_program_hash = shader_program_hash(code, program_dwords);
-    b.fragment_arithmetic_observation = arithmetic_observation;
-    arithmetic_observation->producing_program = diagnostic.program_address;
-    arithmetic_observation->source_fingerprint = b.fragment_program_hash;
-    arithmetic_observation->float_mode = float_mode;
     b.wave_size = effective_wave_size;
     for (uint32_t mrt = 0; mrt < kFragmentColorOutputs; ++mrt)
         b.color_output_class[mrt] = export_formats.output_class(mrt);
@@ -738,19 +733,13 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    const PixelSystemInputMapping* system_inputs, uint32_t pcrel_dispatch_target,
                    const FragmentInterpolationLayout* interpolation, bool wave32,
                    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
-                   FragmentArithmeticObservation* arithmetic_observation,
                    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                    FragmentExportFormats export_formats) {
-    FragmentArithmeticObservation observation;
-    auto result = recompile_with_arbitrary_placeholders(diagnostic, [&] {
-        observation = {};
+    return recompile_with_arbitrary_placeholders(diagnostic, [&] {
         return recompile_fragment_impl(code, dwords, rt, system_inputs, pcrel_dispatch_target,
                                        interpolation, wave32 ? 32u : 64u, diagnostic, float_mode,
-                                       &observation, float_transport, float_flags, export_formats);
+                                       float_transport, float_flags, export_formats);
     });
-    if (arithmetic_observation) *arithmetic_observation = observation;
-    else observe_fragment_arithmetic(observation, diagnostic.program_address, !result.empty());
-    return result;
 }
 
 std::vector<uint32_t> recompile_fragment_wave32_for_test(

@@ -101,8 +101,7 @@ static FragmentCompileCase produce(std::vector<uint32_t> code, bool wave32 = fal
     { CompilerChoiceScope choices(c.choices); TerminalRejectCapture rejection;
         source = recompile_fragment(c.code.data(), c.code.size(), table, nullptr, UINT32_MAX,
                                     &c.interpolation, wave32,
-                                    {RecompileDiagnosticStage::Fragment, c.program_address}, mode,
-                                    nullptr, transport, flags, exports);
+                                    {RecompileDiagnosticStage::Fragment, c.program_address}, mode, transport, flags, exports);
         const auto rejects = rejection.take();
         c.expected_reject =
             rejects.empty() ? std::string{} : rejects.back().first + " " + rejects.back().second;
@@ -1030,11 +1029,7 @@ static void raw_launch_tests() {
         {}, {}, {}, {},{false,1}) && rejected==0);
     env("PROSPER_FRAGMENT_COMPILE_CASE_DIR",nullptr); clear_shader_recompile_cache();
 }
-static std::vector<uint32_t> arithmetic_accounting_tests() {
-    namespace perf = prosper::diagnostics::perf;
-    const auto count = [](perf::Counter counter) { return perf::ledger().counters[size_t(counter)].load(); };
-    const auto requests = [&] { return count(perf::Counter::FragmentArithmeticRequests); };
-    const auto additions = [&] { return count(perf::Counter::FragmentArithmeticAddRequests); };
+static std::vector<uint32_t> addition_module_tests() {
     const auto color = std::vector<uint32_t>{0x40400000u, 0, 0, 0x3f800000u};
     const auto decode = rdna2_decode_one(add_probe.data() + 4, 1);
     CHECK(decode.fmt == Rdna2Format::VOP2 && decode.opcode == 3 && decode.dst.value == 0);
@@ -1046,33 +1041,22 @@ static std::vector<uint32_t> arithmetic_accounting_tests() {
         return recompile_graphics_shader_cached_shared(ShaderProgramStage::Fragment,
             input.data(), input.size(), nullptr, nullptr, nullptr, nullptr, false, 0, false, {}, {true, 0x31});
     };
-    const auto before = requests(), add_before = additions();
     SharedShaderWords cold, warm, bypass;
-    const auto cold_log = capture_stderr([&] { cold = compile(code); });
+    cold = compile(code);
     CHECK(cold && !cold->empty() && constant_color(*cold, color));
     if (!cold || cold->empty()) { env("PROSPER_FRAGMENT_COMPILE_CASE_DIR", nullptr); return {}; }
-    CHECK(requests() == before + 1 && additions() == add_before + 1); // owned auto baseline adds zero
-    CHECK(cold_log.find("family=F32-ADD") != std::string::npos && cold_log.find("pc=4 ") != std::string::npos);
     const auto recorded = files(directory);
     CHECK(recorded.size() == 1);
     if (recorded.empty()) { env("PROSPER_FRAGMENT_COMPILE_CASE_DIR", nullptr); return {}; }
     const auto saved = read_fragment_compile_case(recorded.front());
     CHECK(saved.complete && saved.source == *cold && saved.float_mode == FragmentFloatMode({true, 0x31}));
-    const auto warm_log = capture_stderr([&] { warm = compile(alias); });
-    CHECK(warm == cold && requests() == before + 2 && additions() == add_before + 2);
-    const auto address = [](const void* pointer) {
-        char text[32]; std::snprintf(text, sizeof text, "0x%llx", (unsigned long long)reinterpret_cast<uintptr_t>(pointer));
-        return std::string(text);
-    };
-    CHECK(warm_log.find("program=" + address(alias.data()) + " ") != std::string::npos &&
-          warm_log.find("producing-program=" + address(code.data()) + " ") != std::string::npos &&
-          warm_log.find("family=F32-ADD") != std::string::npos);
+    warm = compile(alias);
+    CHECK(warm == cold);
     env("PROSPER_NO_SHADER_CACHE", "1");
-    capture_stderr([&] { bypass = compile(alias); });
+    bypass = compile(alias);
     env("PROSPER_NO_SHADER_CACHE", nullptr);
-    CHECK(bypass && *bypass == *cold && requests() == before + 3 && additions() == add_before + 3);
-    capture_stderr([&] { CHECK(replay_fragment_compile_case(saved, true) == *cold); });
-    CHECK(requests() == before + 4 && additions() == add_before + 4); // explicit replay remains visible
+    CHECK(bypass && *bypass == *cold);
+    CHECK(replay_fragment_compile_case(saved, true) == *cold);
     std::array<std::vector<uint32_t>, 8> aliases;
     for (auto& input : aliases) input = code;
     std::atomic<bool> same{true}; std::vector<std::thread> threads;
@@ -1082,7 +1066,7 @@ static std::vector<uint32_t> arithmetic_accounting_tests() {
         });
         for (auto& thread : threads) thread.join();
     });
-    CHECK(same.load() && requests() == before + 12 && additions() == add_before + 12);
+    CHECK(same.load());
     const auto exported = files(directory);
     for (const auto& input : aliases) {
         char prefix[32]; std::snprintf(prefix, sizeof prefix, "f_%016llx_",
@@ -1216,7 +1200,7 @@ int main(int argc, char** argv) {
             auto c = produce(green); CHECK(c.complete);
             codec_tests(c); resource_tests(c); owned_marker_tests(); nested_marker_tests(); cache_tests(); atomic_tests(c); mode_tests(); transport_tests(); float_flags_tests(); raw_launch_tests();
             export_format_tests();
-            const auto add = arithmetic_accounting_tests();
+            const auto add = addition_module_tests();
             auto wave32 = produce(green, true); CHECK(wave32.complete && solid_green(wave32.source));
             CHECK(wave32.wave32 && !c.wave32); // width need not alter a wave-insensitive program
             auto unknown = c; unknown.float_mode = {false, 1};

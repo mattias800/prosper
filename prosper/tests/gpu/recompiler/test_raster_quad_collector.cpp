@@ -39,7 +39,7 @@ static RasterQuadInputs inputs() {
     in.float_transport = {FloatTransportProfile::ExplicitNonFinite32};
     in.interpolation = fragment_interpolation_layout(raw.data(), raw.size(), &in.system_inputs);
     in.source_fs = std::make_shared<const std::vector<uint32_t>>(recompile_fragment(raw.data(), raw.size(),
-        nullptr, &in.system_inputs, UINT32_MAX, &in.interpolation, false, {}, {}, nullptr, in.float_transport));
+        nullptr, &in.system_inputs, UINT32_MAX, &in.interpolation, false, {}, {}, in.float_transport));
     return in;
 }
 static bool quad_operand_types_ok(const std::vector<uint32_t>& words) {
@@ -304,7 +304,7 @@ int main(int argc, char** argv) {
     parameter.interpolation = layout; parameter.generated_interpolation_geometry = true;
     parameter.launch.input_ena = parameter.launch.input_addr = 2;
     parameter.source_fs = std::make_shared<const std::vector<uint32_t>>(recompile_fragment(
-        parameter_raw,std::size(parameter_raw),nullptr,&center,UINT32_MAX,&layout,false,{}, {},nullptr,in.float_transport));
+        parameter_raw,std::size(parameter_raw),nullptr,&center,UINT32_MAX,&layout,false,{}, {},in.float_transport));
     RasterQuadCollector parameter_contract;
     const auto parameter_collector = build_raster_quad_collector(parameter,2,parameter_contract);
     check(!parameter_collector.empty() && parameter_contract.rejection.empty() && !parameter_contract.fields.empty(),

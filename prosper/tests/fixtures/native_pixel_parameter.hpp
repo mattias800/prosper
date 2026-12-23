@@ -47,7 +47,7 @@ compile(const Words& code, const gpu::PixelSystemInputMapping& inputs, bool wave
     const auto address = next.fetch_add(0x100);
     auto module = gpu::recompile_fragment(
         code.data(), code.size(), resources, &inputs, UINT32_MAX, nullptr, wave32,
-        {gpu::RecompileDiagnosticStage::Fragment, address}, {}, nullptr, transport);
+        {gpu::RecompileDiagnosticStage::Fragment, address}, {}, transport);
     return {std::move(module), gpu::last_terminal_reject_reason(address)};
 }
 } // namespace prosper::test::native_pixel_parameter

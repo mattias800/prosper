@@ -27,6 +27,11 @@ names registers and pcs; after 64 programs only the exit summary and the counter
 `readfirst_own_lane` does the same for compiled programs in which `v_readfirstlane_b32` gives each
 lane its own value and nothing proves that the lanes agree (`readfirstlane-own-lane`).
 
+`unrealized_float_mode` does the same for compiled programs with float arithmetic whose launch
+FLOAT_MODE the module cannot declare (`float-mode-unrealized`, #4059). The line for a program names
+the device property, the FLOAT_MODE field without a SPIR-V mode, or the missing launch mode. A
+program whose mode is declared is quiet; the rule does not say that a result is wrong.
+
 `rtt-colorless-publication` observes only slot-0 CPU pass-readback publications in the per-target
 loop. It counts an actual publication without a colour writer; legitimate extent aliases and
 prevented depth-only candidates are quiet. No evaluated candidates or violations means NO DATA.
@@ -52,18 +57,6 @@ Unplumbed vertex guest wave width is deliberately not inferred from the translat
 default; its failures remain covered by `dropped-draws`. The known-width scope does not mean all
 Wave64 gaps have been implemented or detected. Capture re-realization suppression applies to
 both observations and refusals; deliberate compute selectors decline before the backend hook.
-
-`unverified-fragment-f32-arithmetic` (#4062) announces the source-confirmed remaining #4059
-lowering gap, not a measured GPU failure. It counts direct/cached fragment compiler requests
-that actually reached ordinary guest F32 ADD/MUL emission, including a later refusal. Cold
-requests transfer immutable bounded site/mode provenance to the cache; warm requests replay it
-with their current lookup address. It is not a draw or execution counter, complete arithmetic
-inventory, unique-shader census or permission to infer unknown launch mode as mode0. Fixed site
-prefix truncation and announcement-inventory saturation are explicit; repeated request accounting
-continues. No observed requests means NO DATA; requests without emitted ADD/MUL are quiet within
-this limited inventory. F9 re-realization suppression applies; ordinary offline direct compiles
-still announce before flip windows. Shader words, compile keys and numeric/admission policy do not
-depend on these observations. Completing #4059 is separate from announcing it.
 
 `texture-direct-validation` is an observer without a new alarm threshold. Its seven counters cover
 only actual retained-pixel/complete-encoded-prefix comparison invocations at the live image site;

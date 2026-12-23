@@ -64,8 +64,7 @@ gpu::ResolvedPipelineState kena_writer_pipeline() {
 
 std::vector<uint32_t> expected_module(const gpu::FragmentExportFormats& formats) {
     return gpu::recompile_fragment(kWriter, std::size(kWriter), nullptr, nullptr, UINT32_MAX,
-                                   nullptr, false, {gpu::RecompileDiagnosticStage::Fragment, 0}, {},
-                                   nullptr, {}, {}, formats);
+                                   nullptr, false, {gpu::RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, formats);
 }
 
 std::vector<uint32_t> read_words(const std::filesystem::path& path) {
@@ -180,7 +179,7 @@ TEST_F(ReplayExportFormats, RetryFailedStageUsesCapturedFormats) {
     const auto interpolation = gpu::fragment_interpolation_layout(kWriter, std::size(kWriter));
     const auto expected = gpu::recompile_fragment(
         kWriter, std::size(kWriter), nullptr, nullptr, UINT32_MAX, &interpolation, false,
-        {gpu::RecompileDiagnosticStage::Fragment, 0x7000u}, {}, nullptr, {}, {},
+        {gpu::RecompileDiagnosticStage::Fragment, 0x7000u}, {}, {}, {},
         gpu::fragment_export_formats(kena_writer_pipeline()));
     EXPECT_EQ(words, expected) << "--retry-failed-stage built the module without the formats";
     EXPECT_NE(words, legacy);

@@ -438,18 +438,6 @@ std::vector<AlarmFiring> AlarmEngine::close_window(const WindowSample& w, double
             std::fputs(",\"wave64_routes\":", jsonl_);
             json_counts(jsonl_, ranked(routes, kWave64RouteNames, kWave64RouteCount));
         }
-        std::fprintf(jsonl_, ",\"fragment_arithmetic_requests\":%llu,"
-            "\"fragment_arithmetic_known_mode_requests\":%llu,"
-            "\"fragment_arithmetic_unknown_mode_requests\":%llu,"
-            "\"fragment_arithmetic_add_requests\":%llu,\"fragment_arithmetic_mul_requests\":%llu,"
-            "\"fragment_arithmetic_refused_requests\":%llu,"
-            "\"fragment_arithmetic_truncated_requests\":%llu,"
-            "\"fragment_arithmetic_announcement_overflow_requests\":%llu",
-            n(Counter::FragmentArithmeticRequests), n(Counter::FragmentArithmeticKnownMode),
-            n(Counter::FragmentArithmeticUnknownMode), n(Counter::FragmentArithmeticAddRequests),
-            n(Counter::FragmentArithmeticMulRequests), n(Counter::FragmentArithmeticRefusedRequests),
-            n(Counter::FragmentArithmeticTruncatedRequests),
-            n(Counter::FragmentArithmeticInventoryOverflowRequests));
         {
             const char* names[kGpuMemoryClassSlots];
             for (size_t i = 0; i < kGpuMemoryClassSlots; ++i)
@@ -540,6 +528,11 @@ std::vector<AlarmFiring> AlarmEngine::close_window(const WindowSample& w, double
         std::fprintf(jsonl_,
                      ",\"own_lane_readfirst_programs\":%llu,\"own_lane_readfirst_sites\":%llu",
                      n(Counter::OwnLaneReadfirstPrograms), n(Counter::OwnLaneReadfirstSites));
+        std::fprintf(jsonl_,
+                     ",\"unrealized_float_mode_programs\":%llu,"
+                     "\"unrealized_float_mode_unknown\":%llu",
+                     n(Counter::UnrealizedFloatModePrograms),
+                     n(Counter::UnrealizedFloatModeUnknown));
         // frame-flicker (#5152): presented frames signed, compared, voting flicker, sustained.
         std::fprintf(jsonl_,
                      ",\"flicker_presented\":%llu,\"flicker_compared\":%llu,"

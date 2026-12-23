@@ -43,3 +43,5 @@ wire version; old records never infer parameter authority from raw register obse
 PRFC schema 10 adds the proved single-sample raster state (#5518); it is written only when proved, so
 other cases keep their bytes. A capture has no field for it: `capture_deserialize` derives it from the
 draw's recorded `PA_SC_AA_CONFIG`.
+PRFC schema 11 adds `float_mode_support`, the FLOAT_MODE declarations the producing device took
+(#4059); it is written only when nonzero, and an older case replays with none.

@@ -1,5 +1,6 @@
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/ir/analysis/steps.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -191,6 +192,7 @@ struct MissingRegisterReadSelection::Retained {
     std::vector<MissingRegisterRead> reads;
     std::vector<ReadfirstSite> readfirst;
     uint32_t wave_size = 0;
+    FloatModeVerdict float_mode;
 };
 
 MissingRegisterReadSelection::MissingRegisterReadSelection()
@@ -203,13 +205,18 @@ MissingRegisterReadSelection::~MissingRegisterReadSelection() {
 void retain_missing_register_reads(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
                                    std::span<const uint32_t> module) {
     if (module.empty() || !selection) return;
-    if (b.missing_register_reads.empty() && b.readfirst_sites.empty()) return;
+    const bool float_mode_missing = !b.float_mode_verdict.missing.empty();
+    if (b.missing_register_reads.empty() && b.readfirst_sites.empty() && !float_mode_missing)
+        return;
     auto reads = explain_missing_register_reads(b.missing_register_reads, ins,
                                                 b.placeholder_origin_program.get());
     auto readfirst = explain_readfirst_sites(b.readfirst_sites, ins, b.wave_size, b.is_compute);
-    if (!reads.empty() || !readfirst.empty())
-        selection->retained_.push_back(
-            {{module.begin(), module.end()}, std::move(reads), std::move(readfirst), b.wave_size});
+    if (!reads.empty() || !readfirst.empty() || float_mode_missing)
+        selection->retained_.push_back({{module.begin(), module.end()},
+                                        std::move(reads),
+                                        std::move(readfirst),
+                                        b.wave_size,
+                                        b.float_mode_verdict});
 }
 
 MissingRegisterReadCapture::MissingRegisterReadCapture()
@@ -230,6 +237,8 @@ void MissingRegisterReadSelection::selected(const RecompileDiagnosticContext& di
             report_readfirst_sites(attempt.readfirst);
             observe_readfirst_sites(stage_name(diagnostic.stage), diagnostic.program_address,
                                     attempt.wave_size, attempt.readfirst);
+            observe_float_mode(stage_name(diagnostic.stage), diagnostic.program_address,
+                               attempt.float_mode);
             observe_missing_register_reads(stage_name(diagnostic.stage), diagnostic.program_address,
                                            attempt.reads);
             return;

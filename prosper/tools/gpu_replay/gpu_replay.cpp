@@ -3369,8 +3369,7 @@ int main(int argc, char** argv) {
                     fs = prosper::gpu::recompile_fragment(
                         raw.words.data(), raw.words.size(), it.prt.get(), system_inputs, UINT32_MAX,
                         &interpolation, fragment_wave.wave32(),
-                        {prosper::gpu::RecompileDiagnosticStage::Fragment, 0}, it.ps_float_mode,
-                        nullptr, it.float_transport, it.ps_float_flags,
+                        {prosper::gpu::RecompileDiagnosticStage::Fragment, 0}, it.ps_float_mode, it.float_transport, it.ps_float_flags,
                         // #4703: the captured col_format and target classes, exactly as live.
                         prosper::gpu::fragment_export_formats(it.ps));
                     if (interpolation.requires_geometry && it.ps.topology >= 3u &&
@@ -3583,7 +3582,7 @@ int main(int argc, char** argv) {
                     raw.words.data(), raw.words.size(), it.prt.get(),
                     it.has_system_inputs ? &it.system_inputs : nullptr, UINT32_MAX, &interpolation,
                     fragment_wave.wave32(), {prosper::gpu::RecompileDiagnosticStage::Fragment, 0},
-                    it.ps_float_mode, nullptr, it.float_transport, it.ps_float_flags,
+                    it.ps_float_mode, it.float_transport, it.ps_float_flags,
                     prosper::gpu::fragment_export_formats(it.ps));
                 if (!fs.empty()) {
                     it.set_fs(std::move(fs));
@@ -4140,7 +4139,7 @@ int main(int argc, char** argv) {
                     failure.fragment_retry_config_available ? &interpolation : nullptr,
                     failure.fragment_retry_config_available && failure.ps_wave32,
                     {prosper::gpu::RecompileDiagnosticStage::Fragment, stage.program_addr},
-                    failure.ps_float_mode, nullptr, failure.float_transport, failure.ps_float_flags,
+                    failure.ps_float_mode, failure.float_transport, failure.ps_float_flags,
                     // #4703: a failure record without its pipeline cannot name the targets, so
                     // it retries with the historical f16/float module and says so.
                     failure.pipeline_present
