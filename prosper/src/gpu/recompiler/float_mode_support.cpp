@@ -74,8 +74,13 @@ public:
         if (request.uses16 || request.converts_formats) add16(other);
     }
     void miss(const std::string& why) {
+        if (plan_.missing.find(why) != std::string::npos) return;
         if (!plan_.missing.empty()) plan_.missing += ',';
         plan_.missing += why;
+    }
+    bool declares(uint32_t mode, uint32_t width) const {
+        return std::ranges::find(plan_.declarations, FloatModeDeclaration{mode, width}) !=
+               plan_.declarations.end();
     }
     FloatModePlan take() { return std::move(plan_); }
 
@@ -167,13 +172,18 @@ FloatModePlan plan_float_mode(const FloatModeRequest& request, uint32_t support)
     if (!request.available)
         return {{}, request.converts_to_half && (support & kFloatSpecials16), "launch-FLOAT_MODE"};
     Planner planner(support);
-    const uint32_t denorm16 = (request.mode >> 6) & 3;
-    // Without 16-bit arithmetic only the format conversions read this mode.
-    planner.add(request, denorm_control((request.mode >> 4) & 3),
-                denorm_control(request.uses16 ? denorm16 : 3));
-    if (request.uses16 && request.converts_formats && denorm16 == 0)
+    const uint32_t denorm32 = (request.mode >> 4) & 3, round32 = request.mode & 3;
+    // A width that nothing uses follows the 32-bit field, so that a device whose widths depend on
+    // each other can still declare it. Format conversions alone keep their denormals.
+    uint32_t denorm16 = denorm32, round16 = round32;
+    if (request.uses16 || request.converts_formats) {
+        denorm16 = request.uses16 ? (request.mode >> 6) & 3 : 3;
+        round16 = (request.mode >> 2) & 3;
+    }
+    planner.add(request, denorm_control(denorm32), denorm_control(denorm16));
+    planner.add(request, round_control(round32), round_control(round16));
+    if (request.uses16 && request.converts_formats && planner.declares(kModeDenormFlushToZero, 16))
         planner.miss("format-conversion-under-FP_DENORM16-flush");
-    planner.add(request, round_control(request.mode & 3), round_control((request.mode >> 2) & 3));
     // Without it an overflow to infinity, a NaN and a negative zero are the driver's to choose.
     if (request.converts_to_half && !(support & kFloatSpecials16))
         planner.miss("shaderSignedZeroInfNanPreserveFloat16");
