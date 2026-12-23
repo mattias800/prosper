@@ -307,3 +307,46 @@ TEST(LoopExecSubset, TheSameMaskFormedTwiceIsOneMask) {
         compile(body(0xbf800000u /* s_nop: the live mask keeps every lane */), 0x50390011u);
     EXPECT_TRUE(wider.module.empty());
 }
+
+// The loop's counter is assumed at the header like every carried word. Adding it to a word that is
+// known in this EXEC only adds the assumption; the word stays known in this EXEC.
+TEST(LoopExecSubset, ALoopCounterAddedToAWordKeepsTheLanesItIsKnownIn) {
+    const auto body = [](uint32_t accumulate) {
+        return around_scalar_loop({
+            0x806a816au,   // s_add_u32 vcc_lo, vcc_lo, 1
+            0xbf0a836au,   // s_cmp_lt_u32 vcc_lo, 3
+            accumulate,
+            0xbf85fffcu,   // s_cbranch_scc1 -> s_add_u32
+        });
+    };
+    const auto counter = compile(body(0x4a10106au /* v8 += vcc_lo */), 0x50390012u);
+    EXPECT_FALSE(counter.module.empty()) << testing::PrintToString(counter.rejects);
+    const auto undefined = compile(body(0x4a101005u /* v8 += s5 */), 0x50390013u);
+    EXPECT_TRUE(undefined.module.empty());
+    EXPECT_TRUE(rejected_with(undefined, "fabricated-fresh-mask-source"))
+        << testing::PrintToString(undefined.rejects);
+}
+
+// v9 is defined everywhere, so the loop assumes it everywhere; the lanes that take the narrower write
+// have a proof of their own. A reader in the wider EXEC is served by the assumption, not by that one.
+TEST(LoopExecSubset, ANarrowWriteDoesNotHideTheLoopWideProof) {
+    const auto body = [](uint32_t restore, uint32_t narrow_write) {
+        return around_scalar_loop({
+            0xbed8047eu,   // s_mov_b64 s[88:89], exec
+            0x806a816au,   // header: s_add_u32 vcc_lo, vcc_lo, 1
+            0x7dac0e80u,   // v_cmpx_ge_u32 0, v7
+            narrow_write,
+            restore,
+            0x4a101109u,   // v_add_nc_u32 v8, v9, v8
+            0xbf0a836au,   // s_cmp_lt_u32 vcc_lo, 3
+            0xbf85fff9u,   // s_cbranch_scc1 -> header
+        });
+    };
+    constexpr uint32_t restore = 0xbefe0458u;   // s_mov_b64 exec, s[88:89]
+    const auto defined = compile(body(restore, 0x4a121281u /* v9 += 1 */), 0x50390014u);
+    EXPECT_FALSE(defined.module.empty()) << testing::PrintToString(defined.rejects);
+    const auto undefined = compile(body(restore, 0x4a121e81u /* v9 = v15 + 1 */), 0x50390015u);
+    EXPECT_TRUE(undefined.module.empty());
+    EXPECT_TRUE(rejected_with(undefined, "fabricated-fresh-mask-source"))
+        << testing::PrintToString(undefined.rejects);
+}

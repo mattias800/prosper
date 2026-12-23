@@ -305,3 +305,29 @@ TEST(AllocatedMovrels, APixelIndexStaysUnboundedWithoutTheLaunchWord) {
         compile_pixel(array_loop(0x81, 0x83), {.available = true, .value = 2}, 0x50d0760013ull)
             .empty());
 }
+
+// The index is supplied on the first lap only: the loop counts in s21 and reloads s20 from a register
+// nobody wrote. The read assumed s20 at the header, so the back edge has to refuse.
+TEST(AllocatedMovrels, APixelIndexLostAtTheBackEdgeIsRefused) {
+    const auto loop = [](uint32_t next_index) {
+        auto code = array_loop(0x81, 0x83);
+        code.insert(code.begin() + 9, 0xbe950380u);   // s21 = 0
+        code[15] = next_index;
+        code[16] = 0xbf0a8315u;   // scc = s21 < 3
+        code[17] = 0xbf85fff7u;   // s_cbranch_scc1 loop
+        code.insert(code.begin() + 16, 0x80158115u);   // s21 += 1
+        return code;
+    };
+    const auto kept = compile_pixel(loop(0xbe940381u /* s20 = 1 */), kSixteenVgprs, 0x50d0760014ull);
+    ASSERT_FALSE(kept.empty()) << last_terminal_reject_reason(0x50d0760014ull);
+    EXPECT_FLOAT_EQ(pixel_value(kept), 1.0f);   // v8 is skipped, then v9 twice
+    EXPECT_TRUE(
+        compile_pixel(loop(0xbe94031eu /* s20 = s30 */), kSixteenVgprs, 0x50d0760015ull).empty());
+}
+
+TEST(AllocatedMovrels, APixelProgramThatAlsoWritesThroughM0HasNoBound) {
+    auto code = array_loop(0x81, 0x83);
+    code.insert(code.begin() + 10, 0x7e1c850cu);   // v_movreld_b32 v14, v12
+    code[17] = 0xbf85fff7u;   // s_cbranch_scc1 loop
+    EXPECT_TRUE(compile_pixel(code, kSixteenVgprs, 0x50d0760016ull).empty());
+}
