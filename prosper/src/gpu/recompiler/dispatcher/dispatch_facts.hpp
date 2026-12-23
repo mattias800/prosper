@@ -109,6 +109,8 @@ struct PcValidity {
     std::unordered_set<uint32_t> vcc_pack_pair, vcc_bfe_u64_result;
     // ADDTID reloads whose spill slot holds a genuine word in every lane EXEC enables.
     std::unordered_set<uint32_t> addtid_reload;
+    // An s_cselect_b32 that never selects the source that is missing on some path.
+    std::unordered_set<uint32_t> selected_word;
 };
 
 // The one place emission, the services and the storage plan ask whether a value is genuine. It is

@@ -10,6 +10,7 @@
 // overwrite and reject on their first read.
 #include "gpu/recompiler/dispatcher/wave64_mask_facts.hpp"
 
+#include "gpu/recompiler/dispatcher/guarded_words.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 #include "gpu/recompiler/ir/ops/vector_carry.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -89,7 +90,12 @@ private:
     bool advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool record_compare);
     bool advance_block(Wave64BlockFacts& state, uint32_t block, bool record_compare);
     bool join(Wave64BlockFacts& into, const Wave64BlockFacts& state,
-              const SpilledMaskHalves& edge_halves) const;
+              const SpilledMaskHalves& edge_halves, const GuardedWords& edge_guards) const;
+    static void join_guarded_words(Wave64BlockFacts& joined, const Wave64BlockFacts& into,
+                                   const Wave64BlockFacts& state,
+                                   const SpilledMaskHalves& edge_halves,
+                                   const GuardedWords& edge_guards);
+    const Rdna2Inst* terminator(uint32_t block) const;
 
     const GuestWordValidity* const guest;   // null: the relay marks answer
     const SpirvCompute& b;
@@ -128,6 +134,9 @@ void Wave64MaskFlow::seed() {
     else if (guest)   // for spill_m0 alone, which is a tag
         facts.in.front().halves.active_vectors.addtid_is_spill_slot = !b.is_compute;
     facts.in.front().tags.scalar_scc = initial.scc != 0;
+    const auto& entry_words = facts.in.front().tags.scalar_words;
+    facts.in.front().vcc_unwritten = b.is_compute && initial.vcc && initial.vcc == b.bconst_false &&
+                                     !entry_words.contains(106) && !entry_words.contains(107);
     for (int reg : plan.entry_m0.inherited)
         if (reg <= 105) facts.in.front().m0_tokens.insert(reg);
     facts.reachable.front() = true;
@@ -166,6 +175,10 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     const auto definite_word = [&](int word) {
         return scalar_words.contains(word) && genuine(word);
     };
+    const GuardWordFacts guard_facts{[&](int word) { return scalar_words.contains(word); },
+                                     definite_word, definite_scc};
+    const GuardStep guard_step =
+        guest ? GuardStep{} : plan_guard_step(state.guards, in, guard_facts);
     auto source_is_scalar_word = [&](const Operand& source) {
         switch (source.kind) {
             case OperandKind::InlineInt:
@@ -566,6 +579,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     if (services.b64_mask_scc_vote_pcs.contains(in.pc) ||
         services.native_b32_mask_scc_vote_pcs.contains(in.pc) || writes_exact_wave_scc)
         scalar_scc = true;
+    if (mask_write == 106 || !masks.contains(106)) state.vcc_unwritten = false;
     for (const auto& [base, width] : scalar_writes)
         for (uint32_t word = 0; word < width; ++word) {
             m0_tokens.erase(base + static_cast<int>(word));
@@ -628,6 +642,14 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     }
     refine_portable_mask_dispatch(b, in, writes_exact_wave_scc, relay_sources, halves,
                                   slot_domains);
+    if (!guest) {
+        if (guard_step.selects_defined && scalar_words.contains(in.dst.value)) {
+            halves.relayed_words.erase(in.dst.value);
+            if (record_compare) proofs.selected_word.insert(in.pc);
+        }
+        if (mask_write == 106) scalar_writes.emplace_back(106, 2);
+        apply_guard_step(state.guards, in, guard_step, scalar_writes, guard_facts);
+    }
     if (record_compare && in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04 || in.opcode == 0x05) &&
         definite_scc)
         proofs.scc_branch.insert(in.pc);
@@ -650,9 +672,53 @@ std::set<int> intersection(const std::set<int>& x, const std::set<int>& y) {
     return out;
 }
 
+// Holds on some path a mask that something wrote.
+bool holds_vcc_mask(const BlockTags& tags) {
+    return tags.mask_pairs.contains(106) || tags.ambiguous_pairs.contains(106);
+}
+
+// A word that only one path wrote stays loaded when its guard survives, because a select may read
+// what that path wrote. It carries the mark of a word that is missing on the other path.
+void Wave64MaskFlow::join_guarded_words(Wave64BlockFacts& joined, const Wave64BlockFacts& into,
+                                        const Wave64BlockFacts& state,
+                                        const SpilledMaskHalves& edge_halves,
+                                        const GuardedWords& edge_guards) {
+    const auto side = [](const BlockTags& tags, const SpilledMaskHalves& halves,
+                         const GuardedWords& guards) {
+        const auto stored = [&tags](int word) { return tags.scalar_words.contains(word); };
+        return GuardJoinSide{guards, stored, [&tags, &halves](int word) {
+                                 return tags.scalar_words.contains(word) &&
+                                        !halves.relayed_words.contains(word);
+                             }};
+    };
+    const auto& met = joined.tags;
+    const auto admissible = [&](int word) {
+        for (int base : {word, word - 1})
+            if (met.mask_pairs.contains(base) || met.ambiguous_pairs.contains(base)) return false;
+        for (const auto* one : {&into, &state})
+            if (one->readlane_words.contains(word) || one->m0_tokens.contains(word)) return false;
+        return true;
+    };
+    std::set<int> keep;
+    joined.guards = join_guards(side(into.tags, into.halves, into.guards),
+                                side(state.tags, edge_halves, edge_guards), admissible, keep);
+    joined.tags.scalar_words.insert(keep.begin(), keep.end());
+    joined.halves.relayed_words.insert(keep.begin(), keep.end());
+}
+
+const Rdna2Inst* Wave64MaskFlow::terminator(uint32_t block) const {
+    const uint32_t lo = blocks.starts[block];
+    const uint32_t hi = block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
+    const Rdna2Inst* last = nullptr;
+    for (const auto& in : ins)
+        if (in.pc >= lo && in.pc < hi && !in.is_end) last = &in;
+    return last;
+}
+
 // Meets `state` into `into`; returns whether `into` changed.
 bool Wave64MaskFlow::join(Wave64BlockFacts& into, const Wave64BlockFacts& state,
-                          const SpilledMaskHalves& edge_halves) const {
+                          const SpilledMaskHalves& edge_halves,
+                          const GuardedWords& edge_guards) const {
     Wave64BlockFacts joined;
     const BlockTags &ours = into.tags, &theirs = state.tags;
     BlockTags& met = joined.tags;
@@ -663,13 +729,19 @@ bool Wave64MaskFlow::join(Wave64BlockFacts& into, const Wave64BlockFacts& state,
     for (int base : theirs.mask_pairs)
         if (!ours.mask_pairs.contains(base)) met.ambiguous_pairs.insert(base);
     met.ambiguous_pairs.insert(theirs.ambiguous_pairs.begin(), theirs.ambiguous_pairs.end());
-    for (int base : met.ambiguous_pairs) met.mask_pairs.erase(base);
     met.scalar_words = intersection(ours.scalar_words, theirs.scalar_words);
+    joined.vcc_unwritten = into.vcc_unwritten && state.vcc_unwritten;
+    const bool drops_unwritten_vcc =
+        (into.vcc_unwritten && !holds_vcc_mask(theirs)) ||
+        (state.vcc_unwritten && !holds_vcc_mask(ours));
+    if (drops_unwritten_vcc) met.ambiguous_pairs.erase(106);
+    for (int base : met.ambiguous_pairs) met.mask_pairs.erase(base);
     joined.m0_tokens = intersection(into.m0_tokens, state.m0_tokens);
     joined.readlane_words = into.readlane_words;
     joined.readlane_words.insert(state.readlane_words.begin(), state.readlane_words.end());
     joined.halves = into.halves;
     meet_spilled_mask_halves(joined.halves, edge_halves);
+    if (!guest) join_guarded_words(joined, into, state, edge_halves, edge_guards);
     met.slot_domains = ours.slot_domains;
     meet_spill_slot_domains(met.slot_domains, theirs.slot_domains);
     met.scalar_scc = ours.scalar_scc && theirs.scalar_scc;
@@ -694,12 +766,15 @@ bool Wave64MaskFlow::run() {
                 guest ? state.halves
                       : active_vector_edge_state(state.halves, ins, lo, hi,
                                                  blocks.starts[successor], registers.vregs);
+            const GuardedWords edge_guards =
+                guards_on_edge(state.guards, terminator(block), blocks.starts[successor]);
             if (!facts.reachable[successor]) {
                 facts.reachable[successor] = true;
                 facts.in[successor] = state;
                 facts.in[successor].halves = edge_halves;
+                facts.in[successor].guards = edge_guards;
                 pending.push_back(successor);
-            } else if (join(facts.in[successor], state, edge_halves)) {
+            } else if (join(facts.in[successor], state, edge_halves, edge_guards)) {
                 pending.push_back(successor);
             }
         }

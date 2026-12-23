@@ -267,6 +267,10 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
                                        request.allow_smem, request.rt, /*allow_wave*/ false);
     if (handled && ok)
         record_scalar_write(state, in, allows_compute_scalar_vcc_bridge(b), saved_masks);
+    if (handled && ok && validity.at_pc.selected_word.contains(in.pc)) {
+        state.sreg_merge_placeholder.erase(in.dst.value);
+        state.sreg_loop_blanket.erase(in.dst.value);
+    }
     if (handled && ok) retain_saved_mask_words(b, state, in);
     if (handled && ok && validity.tracks_exec_vectors)
         restore_active_vector_instruction(validity.exec_vectors_after, in, state);

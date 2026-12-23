@@ -3,6 +3,7 @@
 #pragma once
 
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
+#include "gpu/recompiler/dispatcher/guarded_words.hpp"
 
 #include <set>
 #include <vector>
@@ -30,6 +31,12 @@ struct Wave64BlockFacts {
     // with an exact native Wave64 subgroup, where that move also materializes the ballot words.
     // It also carries the relay marks, which are the validity half of this solver.
     SpilledMaskHalves halves;
+    // Nothing has written VCC on any path here: `mask_pairs` holds 106 only because the shell starts
+    // with a false VCC. Hardware loads nothing into VCC, so its two words are arbitrary, and a join
+    // with a path that wrote data there is data with arbitrary words, not a mask/data conflict.
+    bool vcc_unwritten = false;
+    // Not computed with a `guest`, which answers for whole values.
+    GuardedWords guards;
     bool operator==(const Wave64BlockFacts&) const = default;
 };
 

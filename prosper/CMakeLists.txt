@@ -4332,6 +4332,11 @@ if(TARGET prosper_core)
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       PROPERTIES TIMEOUT 60)
+    prosper_add_gtest(test_guarded_words_exec
+      SOURCES tests/gpu/execute/test_guarded_words_exec.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      PROPERTIES TIMEOUT 60)
     prosper_add_gtest(test_dispatch_forms
       SOURCES tests/gpu/execute/test_dispatch_forms.cpp
       INCLUDES tests
