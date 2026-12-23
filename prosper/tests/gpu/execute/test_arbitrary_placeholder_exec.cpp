@@ -310,6 +310,12 @@ TEST(ArbitraryPlaceholderGpu, LanesASecondArmTakesReadWhatWasWrittenBeforeTheFir
     execute_two_arms(prosper::test::two_arm_reads::program(), 0, 0x5497b05000ull);
 }
 
+TEST(ArbitraryPlaceholderGpu, WhatTheyReadMayComeFromAWordTheLoopCarries) {
+    namespace two_arms = prosper::test::two_arm_reads;
+    execute_two_arms(two_arms::vcc_dword_carried(), 10, 0x5497b05200ull);
+    execute_two_arms(two_arms::bit_mask_carried(), 0x1ff8, 0x5497b05300ull);
+}
+
 TEST(ArbitraryPlaceholderGpu, WhatTheyReadMayComeFromTheFirstActiveLane) {
     execute_two_arms(prosper::test::two_arm_reads::first_lane_added(), 5, 0x5497b05100ull);
 }

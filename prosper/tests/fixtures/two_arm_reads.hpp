@@ -105,6 +105,18 @@ inline Words vcc_dword_carried() {
         0x81148114u, 0x811a811au, 0xbf04821au, 0xbf85ffe6u, 0xbf810000u};
 }
 
+// The same with `s_bfm_b64 s[22:23], s20, 3 ; s_nop 0` in place of the s_bfe_u64 and s22 of VCC_LO.
+inline Words bit_mask_carried() {
+    Words code = vcc_dword_carried();
+    for (auto& word : code) {
+        if (word == 0x94eaff14u) word = 0x92968314u;
+        if (word == 0x00040000u) word = 0xbf800000u;
+        if (word == 0xbeea0383u) word = 0xbe960383u;
+        if (word == 0x4a2c2c6au) word = 0x4a2c2c16u;
+    }
+    return code;
+}
+
 inline auto resources(uint64_t input_address = 0, uint64_t output_address = 0) {
     auto result = arbitrary_placeholder::table(output_address);
     auto input = result.resources.front();
