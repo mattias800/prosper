@@ -137,6 +137,19 @@ TEST(ThreadPointerLoad, AMappedImageReadsEachThreadsPointerWithoutAFault) {
     EXPECT_EQ(g_access_violations.load(), 0);
 }
 
+// #5643: the slot is taken before main, so libraries that load later cannot leave none for the guest.
+TEST(ThreadPointerLoad, KeepsItsSlotWhenOtherLibrariesTakeAllTheRest) {
+    std::vector<DWORD> taken;
+    while (true) {
+        const DWORD index = TlsAlloc();
+        ASSERT_NE(index, TLS_OUT_OF_INDEXES);
+        taken.push_back(index);
+        if (index >= TLS_MINIMUM_AVAILABLE) break;   // none left in the TEB
+    }
+    EXPECT_NE(prosper::guest_tls_gs_displacement(), 0u);
+    for (const DWORD index : taken) TlsFree(index);
+}
+
 #endif
 
 }   // namespace

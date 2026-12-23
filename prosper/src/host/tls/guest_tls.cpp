@@ -349,7 +349,7 @@ namespace {
     // The Win32 TLS slot that holds each thread's guest thread pointer, or TLS_OUT_OF_INDEXES. Only
     // the first 64 slots sit in the TEB itself, at the documented TlsSlots offset; a later one would
     // need a second load, which the rewritten instruction has no room for.
-    DWORD thread_pointer_slot() {
+    DWORD thread_pointer_slot() noexcept {
         static const DWORD slot = [] {
             if (!guest_fs_allowed()) return TLS_OUT_OF_INDEXES;
             const DWORD index = TlsAlloc();
@@ -361,6 +361,10 @@ namespace {
         }();
         return slot;
     }
+    // Reserved before main, so PROSPER_NO_GUEST_FS counts only if it is set by then. When the first
+    // image is mapped, the Vulkan driver, its layers, audio, input and any overlay have loaded, and
+    // between them they can hold every slot in the TEB (#5643).
+    [[maybe_unused]] const DWORD g_thread_pointer_slot_reserved = thread_pointer_slot();
     void publish_thread_pointer(uint64_t tp) {
         const DWORD slot = thread_pointer_slot();
         if (slot != TLS_OUT_OF_INDEXES) TlsSetValue(slot, reinterpret_cast<void*>(tp));
