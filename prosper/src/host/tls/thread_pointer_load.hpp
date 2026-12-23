@@ -53,4 +53,8 @@ inline size_t rewrite_thread_pointer_loads(uint8_t* code, size_t size, uint32_t 
     return rewritten;
 }
 
+// The %gs displacement at which every activated guest thread finds its thread pointer, or 0 when
+// there is none. Defined on Windows only (guest_tls.cpp).
+uint32_t guest_tls_gs_displacement();
+
 }   // namespace prosper

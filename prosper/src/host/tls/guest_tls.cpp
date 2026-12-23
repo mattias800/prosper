@@ -321,6 +321,7 @@ uint64_t guest_tls_total_below() { return g_total_below; }
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include "hle/dispatch/dispatch.hpp"
+#include "host/tls/thread_pointer_load.hpp"
 #include "loader/tls_layout.hpp"
 #include <windows.h>
 #include <cstdint>
