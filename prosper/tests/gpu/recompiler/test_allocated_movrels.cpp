@@ -3,12 +3,14 @@
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/allocated_movrels.hpp"
 #include "fixtures/arbitrary_placeholder.hpp"
+#include "fixtures/inactive_old_word_values.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include <gtest/gtest.h>
+#include <bit>
 #include <cstdint>
 #include <cstddef>
 #include <memory>
@@ -224,7 +226,7 @@ TEST(AllocatedMovrels, APlaceholderIndexCannotNarrowDiagnosticRoots) {
     ASSERT_EQ(rdna2_walk(words.data(), words.size(), p->instructions), words.size());
     SpirvCompute b;
     b.begin(16, nullptr, 64, 1, 1, 64, 0);
-    b.compute_allocated_vgprs = 24;
+    b.allocated_vgprs = 24;
     RegState rs;
     rs.exec = b.btrue();
     rs.placeholder_origin_program = p;
@@ -238,4 +240,95 @@ TEST(AllocatedMovrels, APlaceholderIndexCannotNarrowDiagnosticRoots) {
     note_placeholder_resources(b, rs, p->instructions.front());
     EXPECT_EQ(p->observations->relative_words.at(0), std::set<int>{4});
     EXPECT_TRUE(p->observations->unbounded_relative.empty());
+}
+
+// Hi-Fi Rush keeps an array of colours in v70 and up and reads it with the loop counter. The launch
+// says how many VGPRs the program has, so the index reaches the array, the program's other registers
+// or, past the allocation, v0; each of them is judged as a source of its own.
+namespace {
+std::vector<uint32_t> array_loop(uint32_t step, uint32_t limit) {
+    return {
+        0x7e0002ffu,
+        0x3e000000u,   // v0 = 0.125
+        0x7e1002ffu,
+        0x3e800000u,   // v8 = 0.25
+        0x7e1202f0u,   // v9 = 0.5
+        0x7e1402ffu,
+        0x3f400000u,   // v10 = 0.75
+        0x7e180280u,   // v12 = 0
+        0xbe940380u,   // s20 = 0
+        0xbefc0314u,   // loop: m0 = s20
+        0x7e1a8708u,   // v13 = v[8 + m0]
+        0x7c1a110du,   // vcc = v13 != v8
+        0x021e1a80u,   // v15 = vcc ? v13 : 0
+        0x06181f0cu,   // v12 += v15
+        0x80140014u | step << 8,   // s20 += step
+        0xbf0a0014u | limit << 8,   // scc = s20 < limit
+        0xbf85fff8u,   // s_cbranch_scc1 loop
+        0xf800180fu,
+        0x0c0c0c0cu,   // export v12
+        0xbf810000u,
+    };
+}
+std::vector<uint32_t> compile_pixel(const std::vector<uint32_t>& code, FragmentLaunchRsrc1 launch,
+                                    uint64_t address) {
+    PixelSystemInputMapping inputs;   // the launch supplies v0 and no other register
+    inputs.ena = inputs.addr = 1u << 8;
+    return recompile_fragment(code.data(), code.size(), nullptr, &inputs, UINT32_MAX, nullptr,
+                              false, {RecompileDiagnosticStage::Fragment, address}, {}, {}, {}, {},
+                              launch);
+}
+constexpr FragmentLaunchRsrc1 kSixteenVgprs{.available = true, .value = 3};
+float pixel_value(const std::vector<uint32_t>& module) {
+    const std::vector<float> zero(64);
+    return std::bit_cast<float>(
+        prosper::test::inactive_old_word::values(module, zero, zero, false).at(37)[0]);
+}
+}   // namespace
+
+TEST(AllocatedMovrels, APixelProgramReadsItsArrayWithALoopCounter) {
+    const auto module = compile_pixel(array_loop(0x81, 0x83), kSixteenVgprs, 0x50d0760010ull);
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x50d0760010ull);
+    EXPECT_FLOAT_EQ(pixel_value(module), 1.25f);
+}
+
+TEST(AllocatedMovrels, APixelIndexPastTheAllocationReadsVgprZero) {
+    const auto module = compile_pixel(array_loop(0x88, 0x89), kSixteenVgprs, 0x50d0760011ull);
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x50d0760011ull);
+    EXPECT_FLOAT_EQ(pixel_value(module), 0.125f);
+}
+
+TEST(AllocatedMovrels, APixelIndexStaysUnboundedWithoutTheLaunchWord) {
+    EXPECT_TRUE(compile_pixel(array_loop(0x81, 0x83), {}, 0x50d0760012ull).empty());
+    // Too few for v15: the word does not describe this program.
+    EXPECT_TRUE(
+        compile_pixel(array_loop(0x81, 0x83), {.available = true, .value = 2}, 0x50d0760013ull)
+            .empty());
+}
+
+// The index is supplied on the first lap only: the loop counts in s21 and reloads s20 from a register
+// nobody wrote. The read assumed s20 at the header, so the back edge has to refuse.
+TEST(AllocatedMovrels, APixelIndexLostAtTheBackEdgeIsRefused) {
+    const auto loop = [](uint32_t next_index) {
+        auto code = array_loop(0x81, 0x83);
+        code.insert(code.begin() + 9, 0xbe950380u);   // s21 = 0
+        code[15] = next_index;
+        code[16] = 0xbf0a8315u;   // scc = s21 < 3
+        code[17] = 0xbf85fff7u;   // s_cbranch_scc1 loop
+        code.insert(code.begin() + 16, 0x80158115u);   // s21 += 1
+        return code;
+    };
+    const auto kept =
+        compile_pixel(loop(0xbe940381u /* s20 = 1 */), kSixteenVgprs, 0x50d0760014ull);
+    ASSERT_FALSE(kept.empty()) << last_terminal_reject_reason(0x50d0760014ull);
+    EXPECT_FLOAT_EQ(pixel_value(kept), 1.0f);   // v8 is skipped, then v9 twice
+    EXPECT_TRUE(
+        compile_pixel(loop(0xbe94031eu /* s20 = s30 */), kSixteenVgprs, 0x50d0760015ull).empty());
+}
+
+TEST(AllocatedMovrels, APixelProgramThatAlsoWritesThroughM0HasNoBound) {
+    auto code = array_loop(0x81, 0x83);
+    code.insert(code.begin() + 10, 0x7e1c850cu);   // v_movreld_b32 v14, v12
+    code[17] = 0xbf85fff7u;   // s_cbranch_scc1 loop
+    EXPECT_TRUE(compile_pixel(code, kSixteenVgprs, 0x50d0760016ull).empty());
 }

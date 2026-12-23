@@ -107,6 +107,8 @@ TEST(IrVectorUnaryIntegerE64Execution, HandWorkedIsaResultsPinDirectionAndZeroSe
         {0x1b9, 0x0000ffff, 16},         {0x1ba, 0, 0xffffffff},
         {0x1ba, 0xff000001, 0},          {0x1ba, 0xff000008, 3},
         {0x1ba, 0xffff0000, 16},         {0x1ba, 0x80000000, 31},
+        {0x1bb, 0, 0xffffffff},          {0x1bb, 0xffffffff, 0xffffffff},
+        {0x1bb, 0xfffffffe, 31},         {0x1bb, 0x0000ffff, 16},
     };
     for (const auto& x : examples) {
         const auto* def = find_vector_unary_integer_e64_op(Rdna2Format::VOP3, x.op);
@@ -224,7 +226,7 @@ TEST(IrVectorUnaryIntegerE64Execution, UnsupportedSpecialWordsAndSignedScanStayR
         ASSERT_TRUE(run_vector_op_per_lane(words(def.opcode), lane_inputs(7)).error.empty());
         ASSERT_FALSE(eval_vector_op(def, std::nullopt, 0xffffffff));
     }
-    ASSERT_FALSE(run_vector_op_per_lane(words(0x1bb), lane_inputs(7)).error.empty());
+    ASSERT_FALSE(run_vector_op_per_lane(words(0x1bc), lane_inputs(7)).error.empty());
 }
 TEST(IrVectorUnaryIntegerE64Execution, EncodingsMatchIndependentLlvmGfx1030Checks) {
     EXPECT_EQ(words(0x1b7), (std::vector<uint32_t>{0xd5b70001, 0x00000102}));
@@ -277,5 +279,5 @@ TEST(IrVectorUnaryIntegerE64Execution, ExportsEveryCanonicalFormAndOldEncodingCo
             }
     manifest.close();
     ASSERT_TRUE(manifest.good());
-    EXPECT_EQ(count, 84u);
+    EXPECT_EQ(count, 102u);
 }

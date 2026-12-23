@@ -1,4 +1,5 @@
 // `shader_inspect --trace-words` answers "where did this register stop being defined?".
+#include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
@@ -63,4 +64,35 @@ TEST(VectorWordTrace, OneLineNamesTheSourceTheOldWordAndTheResult) {
 
 TEST(VectorWordTrace, NothingIsPrintedUnlessTheToolAsks) {
     EXPECT_EQ(traced(missing(), {}, false), "");
+}
+
+// What `s_add_u32 s4, s5, vcc_hi` prints when s5 is a loop's counter and VCC is a compare's mask,
+// and what a join with a path that never had s4 prints after it.
+TEST(ScalarWordTrace, NamesTheScalarSourcesTheResultAndAWorseJoin) {
+    const std::unique_ptr<std::FILE, Close> out(std::tmpfile());
+    ASSERT_NE(out, nullptr);
+    RegState rs;
+    rs.vector_wave_size = 64;
+    rs.track_scc_definition = true;
+    rs.vcc = 9;
+    rs.sreg[4] = 10;
+    rs.sreg[5] = 11;
+    rs.sreg_merge_placeholder.insert(5);
+    rs.sreg_loop_blanket[5] = {blanket_root(7, 5)};
+    rs.scc = 12;
+    const uint32_t add = 0x80046b05u;
+    auto in = rdna2_decode_one(&add, 1);
+    in.pc = 42;
+    const auto before = snapshot_saved_b64_masks(rs, in);
+    set_vector_word_trace(out.get());
+    record_scalar_write(rs, in, false, before);
+    join_merge_placeholder(rs, 4, true, false);
+    join_merge_placeholder(rs, 4, true, false);   // no worse than before: no line
+    set_vector_word_trace(nullptr);
+    ASSERT_EQ(std::fseek(out.get(), 0, SEEK_SET), 0);
+    std::string text;
+    std::array<char, 256> buffer{};
+    while (std::fgets(buffer.data(), buffer.size(), out.get())) text += buffer.data();
+    EXPECT_EQ(text, "word pc=42 scalar src s5=loop src s107=mask -> s4=loop scc=loop\n"
+                    "word join s4=loop -> s4=missing\n");
 }

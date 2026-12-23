@@ -265,6 +265,7 @@ def capabilities(inspect: str) -> dict:
         "inputs": "--inputs" in usage,
         "assume_front_face": "[--assume-front-face]" in usage,
         "assume_single_sample": "[--assume-single-sample]" in usage,
+        "assume_barycentrics": "[--assume-barycentrics]" in usage,
         "inputs_spirv": bool(re.search(r"--inputs <[^>]*>\s*\[--spirv-out", usage)),
     }
 
@@ -306,7 +307,8 @@ def opcode_name(words_text: str | None, fmt: str | None, op: str | None, code: b
 
 def classify(reject: str, code: bytes | None = None) -> dict:
     """{reason, pc, opcode} for one reject text. The reason is the reject kind plus its `mode=` and
-    `reason=` fields; a wrapper's `inner=` reject supplies the PC and opcode it names. A build that
+    `reason=` fields; a wrapper's `inner=` reject supplies the PC and opcode it names. What stands in
+    brackets belongs to another refusal (the dispatcher's, a retry's) or to one input. A build that
     names the input it could not resolve adds `unresolved`."""
     text = strip_reject(reject) if reject else ""
     if not text:
@@ -315,8 +317,11 @@ def classify(reject: str, code: bytes | None = None) -> dict:
     outer, detail = inner[0], (inner[1] if len(inner) == 2 else inner[0])
     kind = outer.split()[0]
     parts = [kind]
+    own, nested = outer, None
+    while nested != own:
+        nested, own = own, re.sub(r"\[[^\[\]]*\]", "", own)
     for field in ("mode", "reason"):
-        m = re.search(rf"\b{field}=(\S+)", outer)
+        m = re.search(rf"\b{field}=(\S+)", own)
         if m:
             parts.append(f"{field}={m.group(1)}")
     if len(parts) == 1:  # free text: keep its words, drop its numbers
@@ -371,6 +376,9 @@ def replay_answer(inspect, caps, blob: Path, sidecar: Path, env, timeout, code) 
         if caps.get("assume_single_sample"):
             # The same for a record that does not carry the draw's sample count (#5518).
             cmd += ["--assume-single-sample"]
+        if caps.get("assume_barycentrics"):
+            # A record from before #5519, or from a device without BaryCoordKHR.
+            cmd += ["--assume-barycentrics"]
         done = _run(cmd, env, timeout)
         if done is None:
             return {"verdict": "error", "detail": "timeout"}

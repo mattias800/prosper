@@ -1228,6 +1228,11 @@ int main() {
     native_cfg17d.local_y = 8;
     native_cfg17d.wave_size = 64;
     native_cfg17d.native_subgroup_size = 64;
+    // The same with a local id in v1 as well as in v0: a branch on the SCC of a mask that compares
+    // the two is only defined with both.
+    ComputeShaderConfig launched_cfg17d = native_cfg17d;
+    launched_cfg17d.tidig_comp_cnt = 1;
+    prosper::test::complete_compute_launch(launched_cfg17d);
     const std::vector<uint32_t> native_spv17d = recompile_compute(
         code17d, std::size(code17d), nullptr, native_cfg17d);
     CHECK(!native_spv17d.empty() && count_spirv_opcode(native_spv17d, 335) >= 2,
@@ -1370,21 +1375,17 @@ int main() {
     // v10, then replaces the complete VCC pair before any implicit mask consumer. Keep the exact
     // pc106..153 loop suffix to exercise its scalar semantics and high-half liveness proof.
     const uint32_t code17d1_vcc_low[] = {
-        0xbe820380u, 0xbe8c0380u, 0xbf0a1202u, 0xbf840020u,
-        0xbefc0302u, 0x81028102u, 0xbf8c3f70u, 0x7e148701u,
-        0x4c121480u, 0xbeea287eu, 0x02281480u, 0x4a2828fau,
-        0xff011114u, 0x4a2828fau, 0xff011214u, 0x4a2828fau,
-        0xff011414u, 0x4a2828fau, 0xff011814u, 0xd7781013u,
-        0x03058314u, 0x4a2826fau, 0xaf00e414u, 0x92fea0a0u,
-        0xd7600000u, 0x00013f14u, 0x4a282800u, 0xbefe046au,
-        0xd76d0009u, 0x0426280cu, 0xd760006au, 0x00017f14u,
-        0x7e140314u, 0x7e028509u, 0x810c6a0cu, 0xbf82ffdeu,
-        0x8801ff09u, 0x00080000u, 0xbe800308u, 0xbe82030du,
-        0xbe8303ffu, 0x00016204u, 0xbefe0481u, 0x7e26020fu,
-        0xbf08800fu, 0x7e12020cu,
-        0x856a8281u,              // exact pc152: s_cselect_b32 vcc_lo,1,2
-        0x7e14026au,              // exact pc153: v_mov_b32 v10,vcc_lo
-        0x7d840100u,              // complete VOPC replacement makes old VCC_HI dead
+        0xbe920381u,   // s_mov_b32 s18, 1 (the loop bound, user data in the capture)
+        0xbe820380u, 0xbe8c0380u, 0xbf0a1202u, 0xbf840020u, 0xbefc0302u, 0x81028102u, 0xbf8c3f70u,
+        0x7e148701u, 0x4c121480u, 0xbeea287eu, 0x02281480u, 0x4a2828fau, 0xff011114u, 0x4a2828fau,
+        0xff011214u, 0x4a2828fau, 0xff011414u, 0x4a2828fau, 0xff011814u, 0xd7781013u, 0x03058314u,
+        0x4a2826fau, 0xaf00e414u, 0x92fea0a0u, 0xd7600000u, 0x00013f14u, 0x4a282800u, 0xbefe046au,
+        0xd76d0009u, 0x0426280cu, 0xd760006au, 0x00017f14u, 0x7e140314u, 0x7e028509u, 0x810c6a0cu,
+        0xbf82ffdeu, 0x8801ff09u, 0x00080000u, 0xbe800308u, 0xbe82030du, 0xbe8303ffu, 0x00016204u,
+        0xbefe0481u, 0x7e26020fu, 0xbf08800fu, 0x7e12020cu,
+        0x856a8281u,   // exact pc152: s_cselect_b32 vcc_lo,1,2
+        0x7e14026au,   // exact pc153: v_mov_b32 v10,vcc_lo
+        0x7d840100u,   // complete VOPC replacement makes old VCC_HI dead
         0xbf810000u,
     };
     const std::vector<uint32_t> spv17d1_vcc_low = recompile_valu(
@@ -2476,15 +2477,15 @@ int main() {
     // the final B32 AND. Keep the irreducible dispatcher tail from kernel 17d and prove that this
     // exact native path adds one (and only one) subgroup vote for the live final intersection.
     std::vector<uint32_t> code17d1s = {
-        0xbe9b037eu,              // s_mov_b32 s27, exec_lo
-        0x7d8a0a15u,              // v_cmp_* vcc, s21, v5
-        0x7d8a0af9u, 0x0686eb19u, // v_cmp_* s107, s25, v5
-        0x7d8a0af9u, 0x06869c1au, // v_cmp_* s28, s26, v5
-        0x876a6a1bu,              // s_and_b32 vcc_lo, s27, vcc_lo
-        0x876a6b6au,              // s_and_b32 vcc_lo, vcc_lo, vcc_hi
-        0x876a1c6au,              // s_and_b32 vcc_lo, vcc_lo, s28
-        0xbf840001u,              // s_cbranch_scc0 +1
-        0xbf800000u,              // fallthrough work
+        0xbe9b037eu,   // s_mov_b32 s27, exec_lo
+        0x7d8a0015u,   // v_cmp_* vcc, s21, v0: the launch supplies v0
+        0x7d8a00f9u, 0x0686eb19u,   // v_cmp_* s107, s25, v0
+        0x7d8a00f9u, 0x06869c1au,   // v_cmp_* s28, s26, v0
+        0x876a6a1bu,   // s_and_b32 vcc_lo, s27, vcc_lo
+        0x876a6b6au,   // s_and_b32 vcc_lo, vcc_lo, vcc_hi
+        0x876a1c6au,   // s_and_b32 vcc_lo, vcc_lo, s28
+        0xbf840001u,   // s_cbranch_scc0 +1
+        0xbf800000u,   // fallthrough work
     };
     code17d1s.insert(code17d1s.end(), std::begin(code17d), std::end(code17d));
     const std::vector<uint32_t> native_spv17d32 = recompile_compute(
@@ -3028,10 +3029,19 @@ int main() {
         std::begin(code17d1b_structured_saved), std::end(code17d1b_structured_saved));
     code17d1b_structured_scalar_vcc[1] =
         0xbeea0481u;              // same producer PC writes scalar data into VCC before the copy
-    CHECK(recompile_compute(code17d1b_structured_scalar_vcc.data(),
-                            code17d1b_structured_scalar_vcc.size(), &rt17d1,
-                            native_cfg17d1b).empty(),
-          "a scalar VCC producer cannot certify the unchanged S_MOV/S_FF1 saved-mask chain");
+    // The structured emitter cannot tell the number from the mask; the dispatcher can.
+    const auto first_bit_is_zero = [&](const std::vector<uint32_t>& code) {
+        const std::vector<uint32_t> spv =
+            recompile_compute(code.data(), code.size(), &rt17d1, native_cfg17d1b);
+        if (spv.empty()) return false;
+        if (!can_execute17d1b) return true;
+        std::vector<uint32_t> got;
+        prosper::test::run_compute(spv, std::vector<float>(64, 0.0f), 64, 64, {},
+                                   std::vector<uint32_t>(64, 0xdeadbeefu), &got);
+        return got.size() == 64 && std::ranges::all_of(got, [](uint32_t v) { return v == 0; });
+    };
+    CHECK(first_bit_is_zero(code17d1b_structured_scalar_vcc),
+          "S_FF1 of a saved VCC that holds the number 1 returns bit 0");
     if (can_execute17d1b && !spv17d1b_structured_saved.empty()) {
         std::vector<uint32_t> got17d1b_structured_saved;
         prosper::test::run_compute(
@@ -3092,10 +3102,8 @@ int main() {
         std::end(code17d1b_structured_saveexec));
     code17d1b_saveexec_producer_mutated[2] =
         0xbeea04c1u;              // producer site becomes s_mov_b64 vcc,-1, not OLD_EXEC capture
-    CHECK(recompile_compute(code17d1b_saveexec_producer_mutated.data(),
-                            code17d1b_saveexec_producer_mutated.size(), &rt17d1,
-                            native_cfg17d1b).empty(),
-          "same producer-site mutation cannot inherit SAVEEXEC-old-EXEC proof");
+    CHECK(first_bit_is_zero(code17d1b_saveexec_producer_mutated),
+          "S_FF1 of a saved all-ones VCC returns bit 0");
     std::vector<uint32_t> code17d1b_saveexec_path_overwrite(
         std::begin(code17d1b_structured_saveexec),
         std::end(code17d1b_structured_saveexec));
@@ -3486,8 +3494,8 @@ int main() {
     CHECK(got17d2v.size() == N && bad17d2v == 0,
           "portable VCC-vs-zero vote sees the sole set guest lane 63");
 
-    const std::vector<uint32_t> native_spv17d2v = recompile_compute(
-        code17d2v, std::size(code17d2v), nullptr, native_cfg17d);
+    const std::vector<uint32_t> native_spv17d2v =
+        recompile_compute(code17d2v, std::size(code17d2v), nullptr, launched_cfg17d);
     CHECK(!native_spv17d2v.empty() &&
               count_spirv_opcode(native_spv17d2v, 335) ==
                   count_spirv_opcode(native_spv17d, 335) + 1 &&
@@ -3676,10 +3684,10 @@ int main() {
                                 native_cfg17d).empty(),
           "EXEC-vs-s16 rejects a mask/scalar lifetime join on portable and native paths");
 
-    const std::vector<uint32_t> native_spv17d2x_lg = recompile_compute(
-        code17d2x_lg, std::size(code17d2x_lg), nullptr, native_cfg17d);
-    const std::vector<uint32_t> native_spv17d2x_eq = recompile_compute(
-        code17d2x_eq.data(), code17d2x_eq.size(), nullptr, native_cfg17d);
+    const std::vector<uint32_t> native_spv17d2x_lg =
+        recompile_compute(code17d2x_lg, std::size(code17d2x_lg), nullptr, launched_cfg17d);
+    const std::vector<uint32_t> native_spv17d2x_eq =
+        recompile_compute(code17d2x_eq.data(), code17d2x_eq.size(), nullptr, launched_cfg17d);
     const size_t native_cfg_votes = count_spirv_opcode(native_spv17d, 335);
     CHECK(!native_spv17d2x_lg.empty() && !native_spv17d2x_eq.empty() &&
               count_spirv_opcode(native_spv17d2x_lg, 335) == native_cfg_votes + 1 &&
@@ -5952,7 +5960,8 @@ int main() {
         0xd8480000u, 0x00000900u, 0x7f800000u);
     const auto lane0_exec = std::find(
         skipped_ds_fmin_lane0.begin(), skipped_ds_fmin_lane0.end(), 0xbefe0481u);
-    skipped_ds_fmin_lane0.insert(lane0_exec, 0xbf840001u); // branch over EXEC=1 only
+    // s_cmp_eq_u32 0, 0, because a launch leaves SCC unknown; then a branch over EXEC=1 only.
+    skipped_ds_fmin_lane0.insert(lane0_exec, {0xbf068080u, 0xbf840001u});
     const std::vector<uint32_t> skipped_ds_fmin_lane0_spv = recompile_valu(
         skipped_ds_fmin_lane0.data(), skipped_ds_fmin_lane0.size(), 2, 10);
     CHECK(!skipped_ds_fmin_lane0_spv.empty() &&
@@ -13395,8 +13404,8 @@ int main() {
         // branch makes the guest barriers non-top-level in the whole stream, but peeling the guard
         // leaves independent barrier-free phases. Keep the native policy and phase splitter in sync.
         std::vector<uint32_t> guardedBarrierReduction = {
-            0xBF060000u, // s_cmp_eq_u32 s0, s0 (workgroup-uniform, always true)
-            0u,          // s_cbranch_scc0 -> terminal s_endpgm (filled below)
+            0xBF068080u,   // s_cmp_eq_u32 0, 0 (workgroup-uniform, always true)
+            0u,   // s_cbranch_scc0 -> terminal s_endpgm (filled below)
         };
         guardedBarrierReduction.insert(
             guardedBarrierReduction.end(), std::begin(barrier_reduction_cs),
@@ -13538,6 +13547,8 @@ int main() {
             const int32_t delta = static_cast<int32_t>(target) -
                 static_cast<int32_t>(pc + 1);
             code[pc] = opcode | static_cast<uint16_t>(delta);
+            // An SCC branch needs an SCC: s_cmp_eq_u32 0, 0 in the slot before it.
+            if (opcode == 0xBF840000u || opcode == 0xBF850000u) code[pc - 1] = 0xBF068080u;
         }
         code[end_pc] = 0xBF810000u;
         return code;

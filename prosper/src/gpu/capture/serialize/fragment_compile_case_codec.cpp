@@ -209,7 +209,8 @@ uint64_t compile_case_resource_metadata_identity(const ShaderResourceTable* tabl
 std::vector<uint8_t> encode_fragment_compile_case(const FragmentCompileCase& c) {
     validate_fragment_compile_case(c);
     Writer w; const uint8_t magic[8] = {'P','R','F','C','A','S','E',0};
-    const uint32_t schema = c.float_mode_support                                         ? 11u
+    const uint32_t schema = c.system_inputs.barycentrics != PixelBarycentrics{}          ? 12u
+                            : c.float_mode_support                                       ? 11u
                             : c.system_inputs.single_sample                              ? 10u
                             : c.system_inputs.parameter_launch != PixelParameterLaunch{} ? 9u
                             : c.float_flags.fp16_overflow == Fp16OverflowMode{}          ? 7u
@@ -242,6 +243,8 @@ std::vector<uint8_t> encode_fragment_compile_case(const FragmentCompileCase& c) 
     if (schema >= 10) w(c.system_inputs.single_sample);
     // Schema 11 records which FLOAT_MODE declarations the producing device took (#4059).
     if (schema >= 11) w(c.float_mode_support);
+    // Schema 12 records which I/J words the producing device offered this draw (#5519).
+    if (schema >= 12) w(c.system_inputs.barycentrics);
     w.value(checksum(w.bytes)); return std::move(w.bytes);
 }
 FragmentCompileCase decode_fragment_compile_case(std::span<const uint8_t> bytes) {
@@ -251,7 +254,7 @@ FragmentCompileCase decode_fragment_compile_case(std::span<const uint8_t> bytes)
     Reader r{bytes.first(bytes.size() - 8)}; uint8_t magic[8]{}; uint32_t schema{}; r(magic, schema);
     const uint8_t wanted[8] = {'P','R','F','C','A','S','E',0};
     check(std::equal(std::begin(magic), std::end(magic), std::begin(wanted)) &&
-              (schema >= 1 && schema <= 11),
+              (schema >= 1 && schema <= 12),
           "compile-case schema");
     FragmentCompileCase c; capsule(r, c);
     if (schema >= 2) {
@@ -278,6 +281,7 @@ FragmentCompileCase decode_fragment_compile_case(std::span<const uint8_t> bytes)
         r(c.system_inputs.parameter_launch.available, c.system_inputs.parameter_launch.value);
     if (schema >= 10) r(c.system_inputs.single_sample);
     if (schema >= 11) r(c.float_mode_support);
+    if (schema >= 12) r(c.system_inputs.barycentrics);
     check(r.position == r.bytes.size(), "compile-case trailing data");
     for (size_t k = 0; k < c.blobs.size(); ++k) if (c.blobs[k].alias_of != UINT32_MAX) {
         check(c.blobs[k].alias_of < k, "compile-case alias index");

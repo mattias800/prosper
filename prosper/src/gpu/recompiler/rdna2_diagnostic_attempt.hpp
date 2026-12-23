@@ -32,6 +32,9 @@ public:
     void discard();
     // Select a directly nested attempt, discarding this attempt's earlier records.
     void replace_with(RecompileDiagnosticAttempt& selected);
+    // Before the discard of a failed retry: its last refusal goes on this attempt's last one, as
+    // ` retry=<name>[<reason>]`. The retry can be the route that a good program takes.
+    void note_failed_retry(const char* name, const RecompileDiagnosticAttempt& retry);
 
 private:
     std::vector<DeferredRecompileDiagnostic> records_;

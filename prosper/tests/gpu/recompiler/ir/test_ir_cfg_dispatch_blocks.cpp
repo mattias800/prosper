@@ -156,20 +156,24 @@ TEST(IrDispatchBlocks, TheDifferenceNamesTheFirstSuccessorMismatch) {
 
 // The same shape through the real dispatcher: an irreducible loop (block 2 is entered from the
 // entry as well as from its header) sends the program to the CFG dispatcher, and the VCCZ branch
-// targets pc 6, the literal of the s_mov at pc 5. The dispatcher starts a case there; the graph
+// targets pc 7, the literal of the s_mov at pc 6. The dispatcher starts a case there; the graph
 // cannot, so the guard keeps the dispatcher's own blocks and the recompile is unchanged.
 TEST(IrDispatchBlocks, TheDispatcherKeepsItsOwnBlocksForATargetInsideALiteral) {
-    const std::vector<uint32_t> words{sopp(kScc1, 1), kSMovS0Zero,    kSMovS0Zero, sopp(kScc0, -3),
-                                      sopp(kVccz, 1), kSMovS0Literal, 7u,          kEndpgm};
+    // A never written SCC is refused, so a comparison makes it.
+    constexpr uint32_t kSCmpEqZeroZero = 0xbf068080u;
+    const std::vector<uint32_t> words{kSCmpEqZeroZero, sopp(kScc1, 1), kSMovS0Zero,    kSMovS0Zero,
+                                      sopp(kScc0, -3), sopp(kVccz, 1), kSMovS0Literal, 7u,
+                                      kEndpgm};
     DispatchBlocksCapture capture;
-    const auto spirv =
-        recompile_compute(words.data(), words.size(), nullptr, ComputeShaderConfig{});
-    EXPECT_FALSE(spirv.empty());
+    constexpr uint64_t address = 0x5cc1000000ull;
+    const auto spirv = recompile_compute(words.data(), words.size(), nullptr, ComputeShaderConfig{},
+                                         {RecompileDiagnosticStage::Compute, address});
+    EXPECT_FALSE(spirv.empty()) << last_terminal_reject_reason(address);
     ASSERT_EQ(capture.records().size(), 1u);
     EXPECT_FALSE(capture.records()[0].adopted);
     EXPECT_EQ(capture.records()[0].blocks, 7u);
     EXPECT_EQ(capture.records()[0].cfg_blocks, 6u);
-    EXPECT_EQ(capture.records()[0].difference, "block 5 starts at pc 6, guest cfg pc 7");
+    EXPECT_EQ(capture.records()[0].difference, "block 5 starts at pc 7, guest cfg pc 8");
 }
 
 // Every committed fixture, recompiled the way shader_inspect --stage does. Each CFG dispatcher

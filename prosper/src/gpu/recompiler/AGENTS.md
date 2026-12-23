@@ -109,6 +109,17 @@ from the draw's own constant buffer (`resources/graphics_user_data.hpp`), and on
 A fragment's words carry the memory mark: they are no ballot of the wave, so they cannot be a lane
 mask.
 
+`rdna2_lost_scalar_words` handles the other kind of missing word: one an instruction has written and
+no lowering kept (a wave mask held as a Bool, a result without a proof). A merge, a loop, a
+dispatcher edge or a read that asks for it gets a marker, not 0. Before the module is finished the
+markers are followed through the generated code. One that reaches an effect becomes the ballot of
+the lane mask its edge held, or refuses the program (`lost-scalar-word`); the others become 0. No
+lowering takes part, so a new one that drops a dword is covered. Code that supplies a scalar the
+state does not hold asks `scalar_word_lost` first. A ballot needs every lane of the wave in its
+block, so a loop that lanes leave one by one takes none. SCC has the same markers: a mask
+operation leaves `rs.scc == 0`, a reader in the same block refuses that, and an if, a loop or a
+dispatcher edge puts `lost_scc_marker` in its phi or variable, never false. VGPRs are not covered.
+
 `rdna2_readfirst_route` says how each V_READFIRSTLANE_B32 of the returned module got its value: the
 first active lane's (`wave`), or this lane's own where the active lanes agree (`equal-lanes`, proved
 by `rdna2_lane_agreement`), where an index waterfall runs once per lane (`waterfall`), or with
@@ -344,6 +355,12 @@ roots and MEMORY; no EXEC ancestry or global scalar authority is added.
   shells retain their existing supplied/partial bindings and seeding; `shader_inspect
   --inputs` prints the same inventory. A new system-value binding changes this file and its shell
   together.
+- `fragment_barycentrics` — which I/J words of that inventory come from BaryCoordKHR (#5519): only
+  those the program can read other than through VINTRP (`InterpolationWordUse`), and only when the
+  device published the extension and the guest primitive is a list or a strip. Without them the words
+  stay unsupplied and the program is refused where it needs one. `rdna2_launch_word_lanes` decides
+  whether a lane can still hold such a word when it is read; a program refused without a word that it
+  only keeps is compiled once more with it (`recompile_fragment`).
 - `rdna2_active_vector_words` — the Wave64 CFG MUST set, for a compute module (owned fragment packets
   included) or a native fragment wave, of vector words genuine in every lane of
   the CURRENT EXEC. The dispatcher re-anchors those words to the reloaded EXEC at every case entry, so this,

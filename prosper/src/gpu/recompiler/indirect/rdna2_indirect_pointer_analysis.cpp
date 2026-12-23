@@ -234,6 +234,15 @@ uint64_t proof_fingerprint(const IndirectPointerRelocationProof& proof) {
 
 } // namespace
 
+void seal_static_pointer_footprint(IndirectPointerRelocationProof& candidate) {
+    candidate.fingerprint = proof_fingerprint(candidate);
+    const uint32_t low = static_cast<uint32_t>(candidate.fingerprint);
+    const uint32_t high = static_cast<uint32_t>(candidate.fingerprint >> 32u);
+    candidate.witness_words = {candidate.schema_version, low, high,
+                               kIndirectPointerStaticFootprintTag ^ candidate.schema_version ^ low ^
+                                   high};
+}
+
 bool analyze_rdna2_static_pointer_footprint(
         const uint32_t* code, size_t dwords,
         const ComputeShaderConfig& config,
@@ -425,16 +434,7 @@ bool analyze_rdna2_static_pointer_footprint(
             pointer ? candidate.selector_footprint_bytes[selector] : 0u,
         });
     }
-    candidate.fingerprint = proof_fingerprint(candidate);
-    const uint32_t fingerprint_low = static_cast<uint32_t>(candidate.fingerprint);
-    const uint32_t fingerprint_high = static_cast<uint32_t>(candidate.fingerprint >> 32u);
-    candidate.witness_words = {
-        candidate.schema_version,
-        fingerprint_low,
-        fingerprint_high,
-        kIndirectPointerStaticFootprintTag ^ candidate.schema_version ^
-            fingerprint_low ^ fingerprint_high,
-    };
+    seal_static_pointer_footprint(candidate);
     proof = std::move(candidate);
     return true;
 }

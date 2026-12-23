@@ -80,6 +80,7 @@ bool PacketRawMasks::stage(SpirvCompute& b, const RegState& state, const Rdna2In
     b.store_function(event_var,
                      b.uconst(static_cast<uint32_t>(std::distance(sites.begin(), site)) + 1));
     b.store_function(dst_var, b.uconst(static_cast<uint32_t>(site->second)));
+    staged_root = site->second;
     return true;
 }
 void PacketRawMasks::expire(RegState& state, const Rdna2Inst& in) const {

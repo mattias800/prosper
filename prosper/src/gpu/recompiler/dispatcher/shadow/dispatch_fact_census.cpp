@@ -82,7 +82,7 @@ void DispatchFactCensus::region(const SpirvCompute& b, const DispatchRequest& re
     record.refused = !solved;
     if (!solved || !plan_tracks_words(b)) return;
     const auto start = std::chrono::steady_clock::now();
-    const RegionFacts facts(b, request, initial, plan);
+    const RegionFacts facts(b, request, initial, plan, /*guest_words*/ false);
     record.microseconds =
         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
     if (!facts.facts) return;

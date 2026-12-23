@@ -19,14 +19,23 @@ void LoopPhis::open_vgprs(const std::set<int>& regs) {
     for (int reg : regs) walk_.rs.vreg[reg] = open(kPhiVgpr, reg, walk_.b.t_u32, walk_.vget(reg));
 }
 
+void LoopPhis::take_lost_words(const std::set<int>& sgprs) {
+    for (int reg : sgprs)
+        if (scalar_word_lost(walk_.rs, reg)) lost_words_[reg] = walk_.sget(reg);
+}
+
 void LoopPhis::open_sgprs(const std::set<int>& regs) {
-    for (int reg : regs) walk_.rs.sreg[reg] = open(kPhiSgpr, reg, walk_.b.t_u32, walk_.sget(reg));
+    for (int reg : regs) {
+        const auto lost = lost_words_.find(reg);
+        const uint32_t seed = lost != lost_words_.end() ? lost->second : walk_.sget(reg);
+        walk_.rs.sreg[reg] = open(kPhiSgpr, reg, walk_.b.t_u32, seed);
+    }
 }
 
 void LoopPhis::open_scc() {
     auto& b = walk_.b;
     auto& scc = walk_.rs.scc;
-    scc = open(kPhiScc, 0, b.t_bool, scc ? scc : b.bfalse());
+    scc = open(kPhiScc, 0, b.t_bool, scc ? scc : lost_scc_marker(b));
 }
 
 void LoopPhis::open_vcc() {
@@ -39,13 +48,20 @@ void LoopPhis::open_exec() {
     exec = open(kPhiExec, 0, walk_.b.t_bool, exec);
 }
 
-std::vector<int> LoopPhis::open_masks() {
+std::vector<int> LoopPhis::open_masks(const std::function<bool(int)>& only_clears,
+                                      const std::function<bool(int)>& may_write) {
     auto& masks = walk_.rs.sreg_bool;
     std::vector<int> keys;
     keys.reserve(masks.size());
     for (const auto& mask : masks) keys.push_back(mask.first);
     std::ranges::sort(keys);   // deterministic emission order
-    for (int key : keys) masks[key] = open(kPhiMask, key, walk_.b.t_bool, masks[key]);
+    for (int key : keys) {
+        if (may_write && !may_write(key)) continue;
+        const uint32_t entry = masks[key];
+        const uint32_t phi = masks[key] = open(kPhiMask, key, walk_.b.t_bool, entry);
+        if (entry && only_clears && !walk_.rs.sreg_bool_b32.contains(key) && only_clears(key))
+            walk_.rs.exec_subset_of[phi] = entry;
+    }
     return keys;
 }
 
@@ -71,8 +87,7 @@ bool LoopPhis::patch_backedge(uint32_t cont, const std::function<uint32_t()>& vc
             value = vcc_backedge();
             if (!value) return false;
         }
-        // A poisoned SCC: false, which is dead in practice.
-        if (!value && phi.dom == kPhiScc) value = b.bfalse();
+        if (!value && phi.dom == kPhiScc) value = lost_scc_marker(b);
         b.patch_phi(phi.patch, value, cont);
     }
     return true;
@@ -81,7 +96,8 @@ bool LoopPhis::patch_backedge(uint32_t cont, const std::function<uint32_t()>& vc
 LoopCheckValues::LoopCheckValues(const RangeEmitter& walk, const std::set<int>& condv,
                                  const std::set<int>& conds)
     : marks(loop_check_marks(walk.rs)), exec(walk.rs.exec), vcc(walk.rs.vcc), scc(walk.rs.scc),
-      masks(walk.rs.sreg_bool) {
+      masks(walk.rs.sreg_bool), exec_narrowed(walk.rs.exec_narrowed),
+      narrowed(walk.rs.sreg_bool_narrowed) {
     for (int reg : condv) vgprs[reg] = walk.vget(reg);
     for (int reg : conds) sgprs[reg] = walk.sget(reg);
 }
@@ -108,6 +124,28 @@ bool refuse_loop_entry_m0(RangeEmitter& walk, uint32_t header_pc, uint32_t backe
             return true;
         }
     return false;
+}
+
+bool refuse_loop_b32_masks(const RangeEmitter& walk, uint32_t header_pc, uint32_t backedge_pc,
+                           const std::set<int>& scalar_may_writes) {
+    const auto& rs = walk.rs;
+    const auto& diagnostic = walk.b.diagnostic;
+    for (int reg : rs.sreg_bool_b32)
+        if (scalar_may_writes.contains(reg)) {
+            log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                                     "loop body scalar-writes s%d while it holds a live B32 lane "
+                                     "mask (header pc=%u)",
+                                     reg, header_pc);
+            return true;
+        }
+    if (!walk.b.allow_b32_masks ||
+        !has_unpersisted_b32_mask_lifetime(walk.q.ins, header_pc, backedge_pc, rs))
+        return false;
+    log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                             "loop B32 mask lifetime is not persisted across the loop "
+                             "(header pc=%u)",
+                             header_pc);
+    return true;
 }
 
 }   // namespace prosper::gpu::structured

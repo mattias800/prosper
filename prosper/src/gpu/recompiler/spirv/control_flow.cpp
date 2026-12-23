@@ -90,6 +90,7 @@ uint32_t SpirvCompute::lor(uint32_t a, uint32_t b_) {
 
 std::vector<uint32_t> SpirvCompute::finish() {
         if (invalid_cbuf_array_access) return {};
+        if (!settle_lost_scalar_words(*this)) return {};
         if (invocation_guard_merge) {
             emit_branch(invocation_guard_merge);
             emit_label(invocation_guard_merge);

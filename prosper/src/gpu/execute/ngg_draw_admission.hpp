@@ -161,6 +161,9 @@ struct NggDrawFacts {
     // raw per-vertex values (explicit interpolation).
     uint32_t flat_input_mask = 0;
     uint32_t raw_vertex_input_mask = 0;
+    // The pixel module reads its I/J words from BaryCoordKHR (spirv_reads_barycentrics): they weigh
+    // the corners in the order the raster commit emits them.
+    bool barycentrics_bound = false;
     // The pixel stage needs the interpolation geometry stage anyway.
     bool interpolation_geometry_required = false;
 };
@@ -236,6 +239,9 @@ struct NggDrawAdmission {
 //                                 depend on input order is not statically decidable here, so it is
 //                                 not refused; admitted strips are counted (strip_draws, and
 //                                 "input=strip" on the [ngg-live] line) for P6 to audit.
+//   ngg-barycentric-provoking-last / ngg-barycentric-line-output / ngg-barycentric-primitive
+//                                 the pixel module reads BaryCoordKHR and the raster commit's
+//                                 corners are not the guest's (ngg_barycentric_refusal)
 //   ngg-user-data-range           no AGC user-data range, a range not starting at 0, or more than
 //                                 the shell's push-constant budget
 //   ngg-user-sgpr-count           the user-SGPR count (RSRC2_GS.USER_SGPR, or the range when that
@@ -248,6 +254,13 @@ struct NggDrawAdmission {
 // Without GS_EN the same table applies to the VS alone (vs_only): GS_MAX_VERT_OUT then plays no
 // part in the partition, and VGT_GS_OUT_PRIM_TYPE does NOT name the exported primitive: the
 // draw exports its input triangles (#3135 P7).
+// Why a pixel module of this NGG draw may not take its I/J words from BaryCoordKHR, or null. The
+// words weigh the guest's second and third vertex; the raster commit rotates the corners for
+// PROVOKING_VTX_LAST, the order of a strip's odd triangles is open question 3, and lines have other
+// weights. The producer asks this before it compiles the pixel program for a draw that only this
+// path can take, so such a program is compiled without the offer; admission refuses what remains.
+const char* ngg_barycentric_refusal(const NggDrawRegisters& registers);
+
 NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDrawFacts& facts,
                                 const NggHostCapabilities& host);
 

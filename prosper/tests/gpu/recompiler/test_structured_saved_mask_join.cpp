@@ -70,8 +70,10 @@ struct Emitter {
         std::vector<Rdna2Inst> ins;
         rdna2_walk(code.data(), code.size(), ins);
         return emit_body(
-            b, rs, ins, {}, nullptr, true, false, [](RegState&, const Rdna2Inst&) { return true; },
-            code.data(), code.size());
+                   b, rs, ins, {}, nullptr, true, false,
+                   [](RegState&, const Rdna2Inst&) { return true; }, code.data(), code.size()) &&
+               // As a finished module: an SCC that a mask operation left without a value is a marker.
+               settle_lost_scalar_words(b);
     }
     void refused(const std::vector<uint32_t>& code, uint32_t branch_pc = 1) {
         EXPECT_FALSE(run(code));

@@ -3,6 +3,7 @@
 // These routes still emit SPIR-V directly; they are the mask-domain and proof-carrying shapes the
 // IR does not model yet. Each returns nullopt when the instruction is not its shape.
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
+#include "gpu/recompiler/ir/lower/scalar_word_source.hpp"
 #include "gpu/recompiler/ir/ops/scalar_bit_write.hpp"
 #include "gpu/recompiler/ir/ops/scalar_integer64_values.hpp"
 
@@ -109,21 +110,21 @@ std::optional<bool> Sop1Lowering::route_flbit() {
         // The signed forms 0x17/0x18 (s_flbit_i32 / _i32_i64, which count leading SIGN
         // bits) are a different operation and keep rejecting until a title exercises them.
         if (in.dst.value == 126 || in.dst.value == 127) { ok = false; return true; }
-        auto scalar_word = [&](int reg, uint32_t& value) {
-            auto current = rs.sreg.find(reg);
-            if (current != rs.sreg.end()) { value = current->second; return true; }
-            auto input = rs.sreg_input.find(reg);
-            if (input != rs.sreg_input.end()) { value = input->second; return true; }
-            return false;
-        };
         const bool wide = in.opcode == 0x16;
         uint32_t low = 0, high = b.uconst(0);
         const Operand& source = in.src[0];
+        // S0 may be a live mask, EXEC included: Blood of Dawnwalker finds the last active lane.
         if (source.kind == OperandKind::SGPR ||
             (source.kind == OperandKind::Special &&
-             source.value >= 106 && source.value < 124)) {
-            if (!scalar_word(source.value, low)) { ok = false; return true; }
-            if (wide && !scalar_word(source.value + 1, high)) { ok = false; return true; }
+             ((source.value >= 106 && source.value < 124) || source.value == 126))) {
+            const auto first = scalar_source_word(b, rs, in, source, 0, ok);
+            const auto second = wide ? scalar_source_word(b, rs, in, source, 1, ok) : high;
+            if (!first || !second) {
+                ok = false;
+                return true;
+            }
+            low = *first;
+            high = *second;
         } else if (source.kind == OperandKind::InlineInt) {
             low = b.uconst(static_cast<uint32_t>(source.value));
             if (wide) high = b.uconst(source.value < 0 ? UINT32_MAX : 0u);

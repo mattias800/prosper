@@ -256,20 +256,53 @@ TEST(IrVectorCompareI32U32Execution, EmptyExecWritesNoMaskBitsAndCmpxKeepsEveryO
                 check_integer_run(def, form, wave, in, compare_program(def.opcode, form));
 }
 
-TEST(IrVectorCompareI32U32Execution, SdwaSignExtensionStillRefusesBesideZeroExtendedSuccess) {
-    for (const uint32_t opcode : {0x81u, 0xc1u}) {
-        const auto* def = find_vector_compare(opcode);
-        ASSERT_NE(def, nullptr);
-        const auto good = sdwa_program(opcode, Form::VopcVcc, 4, 6);
-        check_sdwa_run(*def, Form::VopcVcc, 64, 4, 6);
-        auto bad = good;
-        bad[1] |=
-            1u << 19; // the existing decoder rejects unsupported SEXT, before relation lowering
-        ASSERT_TRUE(rdna2_decode_one(bad.data(), bad.size()).has_modifier);
-        const auto lp = lane_program(bad, 64, 64);
-        EXPECT_TRUE(
-            recompile_compute(lp.code.data(), lp.code.size(), &lp.table, lp.config).empty());
-    }
+// Dawnwalker cs 0x29800a4000: v_cmp_gt_i32_sdwa vcc, 0, sext(v5) src1_sel:BYTE_0. The selected byte or
+// word is sign-extended before the relation; without SEXT the same byte is never negative.
+TEST(IrVectorCompareI32U32Execution, SdwaSignExtensionPrecedesTheRelation) {
+    const auto extended = [](uint32_t bits, uint32_t select) {
+        const uint32_t field = selected_bits(bits, select);
+        return select < 4 ? static_cast<uint32_t>(static_cast<int8_t>(field))
+                          : static_cast<uint32_t>(static_cast<int16_t>(field));
+    };
+    for (const auto& def : vector_compare_i32_u32_defs())
+        for (const Form form : kSdwaForms)
+            for (const uint32_t wave : {64u, 32u})
+                for (uint32_t select = 0; select < 6; ++select)
+                    for (const bool second : {false, true}) {
+                        const auto in = integer_inputs(def.opcode + 0x5330);
+                        auto words = second ? sdwa_program(def.opcode, form, 6, select)
+                                            : sdwa_program(def.opcode, form, select, 6);
+                        words[1] |= 1u << (second ? 27 : 19);
+                        ASSERT_FALSE(rdna2_decode_one(words.data(), words.size()).has_modifier);
+                        const auto run = run_vector_op_per_lane(words, in, wave);
+                        ASSERT_TRUE(run.error.empty()) << run.error;
+                        ASSERT_EQ(run.d.size(), in.lanes());
+                        for (size_t lane = 0; lane < in.lanes(); ++lane) {
+                            const uint32_t left =
+                                second ? in.s0[lane] : extended(in.s0[lane], select);
+                            const uint32_t right =
+                                second ? extended(in.s1[lane], select) : in.s1[lane];
+                            const auto truth = eval_vector_compare(def, left, right);
+                            ASSERT_TRUE(truth.has_value());
+                            ASSERT_EQ(run.d[lane],
+                                      expected_mask_read(form, in.active[lane],
+                                                         truth.value_or(0) != 0, in.old_d[lane]))
+                                << "op " << def.opcode << " select " << select << " lane " << lane;
+                        }
+                    }
+}
+
+TEST(IrVectorCompareI32U32Execution, SdwaDwordSignExtensionAndIntegerModifiersStillRefuse) {
+    for (const uint32_t opcode : {0x81u, 0xc1u})
+        for (const uint32_t bits : {1u << 19, 1u << 20, 1u << 21, 1u << 27, 1u << 28, 1u << 29}) {
+            auto bad = sdwa_program(opcode, Form::VopcVcc, 6, 4);
+            if (bits == 1u << 27) bad = sdwa_program(opcode, Form::VopcVcc, 4, 6);
+            bad[1] |= bits;
+            EXPECT_TRUE(rdna2_decode_one(bad.data(), bad.size()).has_modifier) << bits;
+            const auto lp = lane_program(bad, 64, 64);
+            EXPECT_TRUE(
+                recompile_compute(lp.code.data(), lp.code.size(), &lp.table, lp.config).empty());
+        }
 }
 
 TEST(IrVectorCompareI32U32Execution, DefinitionsAgreeWithEffectsAndUseAllIntegerRelations) {

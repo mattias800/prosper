@@ -41,6 +41,8 @@ inline uint64_t address() {
 inline std::vector<uint32_t> compile(const std::vector<uint32_t>& code, uint64_t diagnostic,
                                      uint32_t native_width = 0) {
     prosper::gpu::ComputeShaderConfig config;
+    config.dispatcher_retry =
+        false;   // What the structured emitter refuses, not what its retry compiles.
     config.wave_size = 64;
     config.local_x = 64;
     config.native_subgroup_size = native_width;

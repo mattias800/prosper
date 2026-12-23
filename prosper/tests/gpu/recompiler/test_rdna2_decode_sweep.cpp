@@ -1118,7 +1118,7 @@ TEST(Rdna2DecodeSweep, Vop2SdwaIntegerFamilyBoundaries) {
     // The integer VOP2 ops with a sub-dword SDWA lowering: 0x0B, 0x11-0x14, 0x16, 0x18, 0x1A-0x1E,
     // 0x25-0x2A. A byte select on a neighbour outside that set stays rejected.
     const auto integer_op = [](uint32_t op) {
-        return op == 0x0B || (op >= 0x11 && op <= 0x14) || op == 0x16 || op == 0x18 ||
+        return op == 0x09 || op == 0x0B || (op >= 0x11 && op <= 0x14) || op == 0x16 || op == 0x18 ||
                (op >= 0x1A && op <= 0x1E) || (op >= 0x25 && op <= 0x2A);
     };
     Sdwa byte0; byte0.s0sel = 0;
@@ -1177,14 +1177,18 @@ TEST(Rdna2DecodeSweep, VopcSdwaDestinationAndSelectRules) {
     EXPECT_FALSE(triv.has_modifier);
     EXPECT_TRUE(triv.src_neg[0]);
     EXPECT_TRUE(triv.src_abs[1]);
-    // An integer compare may select any byte/word (0xC1-0xC6 are v_cmp_*_u32), zero-extended only.
+    // An integer compare may select any byte/word (0xC1-0xC6 are v_cmp_*_u32), and sign-extend it.
     for (uint32_t sel = 0; sel <= 6; ++sel) {
         Sdwa s; s.s1sel = sel;
         EXPECT_FALSE(decode(vopc_w0, s.word()).has_modifier) << "src1_sel=" << sel;
         EXPECT_EQ(decode(vopc_w0, s.word()).sdwa_src1_sel, sel) << sel;
     }
     Sdwa sext; sext.s1sel = 0; sext.s1sext = 1;
-    EXPECT_TRUE(decode(vopc_w0, sext.word()).has_modifier) << "signed extension is not modelled";
+    EXPECT_FALSE(decode(vopc_w0, sext.word()).has_modifier);
+    EXPECT_FALSE(decode(vopc_w0, sext.word()).sdwa_src0_sext);
+    EXPECT_TRUE(decode(vopc_w0, sext.word()).sdwa_src1_sext);
+    sext.s1sel = 6;   // a whole dword has nothing to extend: not a form this decoder vouches for
+    EXPECT_TRUE(decode(vopc_w0, sext.word()).has_modifier);
     // A float compare (v_cmp_*_f32, op 0x01) with a byte select is not modelled.
     const uint32_t f32_w0 = 0x7C000000u | (0x01u << 17) | (3u << 9) | 0xF9u;
     Sdwa byte; byte.s0sel = 0;
@@ -1397,7 +1401,12 @@ constexpr bool vop3p_is_dot(uint32_t op) {
 }
 }  // namespace
 
-TEST(Rdna2DecodeSweep, Vop3pDecodesOpcodeDestinationAndThreeSources) {
+// ISA 70648 12.10: shifts, add, sub, mul, min and max. Everything else has a third source.
+constexpr bool vop3p_has_two_sources(uint32_t op) {
+    return (op >= 0x01 && op <= 0x08) || (op >= 0x0A && op <= 0x0D) || (op >= 0x0F && op <= 0x12);
+}
+
+TEST(Rdna2DecodeSweep, Vop3pDecodesOpcodeDestinationAndItsSources) {
     for (uint32_t op = 0; op < 0x80; ++op) {
         Vop3p v; v.op = op; v.vdst = 9; v.s0 = 256u + 1u; v.s1 = 6u; v.s2 = 0xF2u;
         const Rdna2Inst in = v.decoded();
@@ -1405,12 +1414,13 @@ TEST(Rdna2DecodeSweep, Vop3pDecodesOpcodeDestinationAndThreeSources) {
         EXPECT_EQ(in.opcode, op);
         EXPECT_EQ(in.len_dwords, 2u);
         EXPECT_EQ(in.dst.value, 9);
-        ASSERT_EQ(in.n_src, 3);
+        ASSERT_EQ(in.n_src, vop3p_has_two_sources(op) ? 2u : 3u) << "op=" << op;
         EXPECT_EQ(in.src[0].kind, OperandKind::VGPR);
         EXPECT_EQ(in.src[0].value, 1);
         EXPECT_EQ(in.src[1].kind, OperandKind::SGPR);
         EXPECT_EQ(in.src[1].value, 6);
-        EXPECT_EQ(in.src[2].kind, OperandKind::InlineFloat);
+        EXPECT_EQ(in.src[2].kind,
+                  vop3p_has_two_sources(op) ? OperandKind::None : OperandKind::InlineFloat);
     }
 }
 

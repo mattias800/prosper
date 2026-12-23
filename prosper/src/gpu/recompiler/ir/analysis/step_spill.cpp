@@ -14,6 +14,7 @@
 namespace prosper::gpu::ir::analysis {
 
 void StepBuilder::mention_slots(std::span<const Rdna2Inst> ins) {
+    for (const WordId slot : options_.followed_slots) program_.words.mention(slot);
     for (size_t i = 0; i < ins.size(); ++i) {
         const Rdna2Inst& in = ins[i];
         if (const WordId vgpr = vgpr_word(in.dst.value);

@@ -35,6 +35,28 @@ TEST(IrVectorAluExecution, EveryDefinitionEvaluatesWhatEachLaneComputes) {
     }
 }
 
+// 70648 12.7 V_MUL_I32_I24: bits [31:24] of a source are ignored, bit 23 is the sign.
+TEST(IrVectorAluExecution, SignedTwentyFourBitProductHasHandWorkedValues) {
+    struct Example {
+        uint32_t a, b, want;
+    };
+    const auto* def = find_vector_op(Rdna2Format::VOP2, 0x09);
+    ASSERT_NE(def, nullptr);
+    for (const auto& x :
+         {Example{0x00ffffffu, 5, 0xfffffffbu}, Example{0x7f000003u, 5, 15},
+          Example{0x00800000u, 1, 0xff800000u}, Example{0xffffffffu, 0xffffffffu, 1},
+          Example{0x007fffffu, 0x007fffffu, 0xff000001u}}) {
+        EXPECT_EQ(eval_vector_op(*def, x.a, x.b), Known(x.want));
+        auto in = lane_inputs(9);
+        for (auto& source : in.s0) source = x.a;
+        for (auto& source : in.s1) source = x.b;
+        const LaneRun run = run_vector_op_per_lane({vop2(0x09)}, in);
+        ASSERT_TRUE(run.error.empty()) << run.error;
+        for (size_t lane = 0; lane < in.lanes(); ++lane)
+            EXPECT_EQ(run.d[lane], in.active[lane] ? x.want : in.old_d[lane]);
+    }
+}
+
 // The harness itself must be able to fail: a lane-independent op would pass a harness that fed
 // every lane the same operands, and a harness that ignored EXEC would still match active lanes.
 TEST(IrVectorAluExecution, HarnessSeesPerLaneOperandsAndExec) {

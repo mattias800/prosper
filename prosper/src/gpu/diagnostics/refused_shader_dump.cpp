@@ -27,8 +27,8 @@ struct RefusedShaderInputCount {
 };
 namespace {
 
-// One bit per stage tag (vs, ps, cs, vsmain) under an epoch that advances in steps of 16.
-constexpr uint64_t kStageBits = 15u;
+// One bit per stage tag (vs, ps, cs, vsmain, vsfront) under an epoch that advances in steps of 32.
+constexpr uint64_t kStageBits = 31u;
 
 // What a refused program and the longer one another route linked it into have in common.
 struct ProgramStart {
@@ -82,12 +82,13 @@ uint64_t hash_code(const uint32_t* code, size_t dwords) {
 }
 
 uint64_t stage_bit(const char* stage) {
-    return !stage                          ? 0u
-           : !std::strcmp(stage, "vs")     ? 1u
-           : !std::strcmp(stage, "ps")     ? 2u
-           : !std::strcmp(stage, "cs")     ? 4u
-           : !std::strcmp(stage, "vsmain") ? 8u   // a chained vertex program's main (#3135 P0)
-                                           : 0u;
+    return !stage                           ? 0u
+           : !std::strcmp(stage, "vs")      ? 1u
+           : !std::strcmp(stage, "ps")      ? 2u
+           : !std::strcmp(stage, "cs")      ? 4u
+           : !std::strcmp(stage, "vsmain")  ? 8u   // a chained vertex program's main (#3135 P0)
+           : !std::strcmp(stage, "vsfront") ? 16u   // a fused program's front half (#3135)
+                                            : 0u;
 }
 
 std::string make_directory(DumpState& s) {

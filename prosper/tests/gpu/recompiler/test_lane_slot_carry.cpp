@@ -178,6 +178,11 @@ std::vector<uint32_t> compile(const uint32_t (&code)[N]) {
     return prosper::gpu::recompile_valu(code, N, /*num_inputs*/ 1, /*out_vgpr*/ 3);
 }
 
+std::vector<uint32_t> compile(const std::vector<uint32_t>& code) {
+    return prosper::gpu::recompile_valu(code.data(), code.size(), /*num_inputs*/ 1,
+                                        /*out_vgpr*/ 3);
+}
+
 std::vector<float> lane_indices() {
     std::vector<float> input(kLanes);
     for (uint32_t lane = 0; lane < kLanes; ++lane) input[lane] = static_cast<float>(lane);
@@ -217,6 +222,56 @@ TEST(LaneSlotCarry, StructuredLoopCarriesItsSpilledCounterAroundAnInnerLoop) {
 
 // A slot written in both the condition region and the body leaves the loop with the condition
 // region's value. The body's would also be an SSA id that does not dominate the merge.
+// A header reads the slot, or SCC, as the preheader left it, and the back edge is checked afterwards.
+// A number the program never made (s40 has no writer) must refuse there.
+TEST(LaneSlotCarry, ABackEdgeWithoutANumberRefusesTheHeaderRead) {
+    std::vector<uint32_t> slot(std::begin(kCounterInSlot), std::end(kCounterInSlot));
+    ASSERT_EQ(slot[26], 0x00015006u);   // the latch re-spills s6
+    EXPECT_FALSE(compile(slot).empty()) << "control: the latch spills the new counter";
+    slot[26] = 0x00015028u;   // ... or s40
+    EXPECT_TRUE(compile(slot).empty());
+
+    // for (s4 = 0; ++s4 < 3; SCC = (s4 == 0)) s5 = SCC;  VCC = (s5 == lane)
+    std::vector<uint32_t> scc = {0xBF068080u, 0xBE840380u, 0x85058081u, 0x80048104u,
+                                 0xBF0A8304u, 0xBF840002u, 0xBF068004u, 0xBF82FFFAu,
+                                 0x7D840005u, 0x02020080u, 0x7E060D01u, 0xBF810000u};
+    EXPECT_FALSE(compile(scc).empty()) << "control: the back edge compares s4";
+    scc[6] = 0xBF068028u;   // SCC = (s40 == 0)
+    EXPECT_TRUE(compile(scc).empty());
+}
+
+// Outer loop { inner loop { read W; W = f(s5) }; s5 = s60 }: W is right on the inner back edge only as
+// far as s5 is on the outer one, and s60 has no writer. W is SCC, a scalar register and a slot.
+TEST(LaneSlotCarry, AnInnerLoopKeepsWhatItOwesTheOuterOne) {
+    const auto pixel = [](std::vector<uint32_t> code, size_t s5_write, uint32_t value) {
+        code[s5_write] = value;
+        return prosper::gpu::recompile_fragment(code.data(), code.size());
+    };
+    const std::vector<uint32_t> scc = {
+        0xbe88047eu, 0x7e0c0280u, 0x7e020280u, 0xbe850380u, 0x7da80c83u, 0xbf88000au, 0x4a0c0c81u,
+        0xbf068080u, 0x85168081u, 0xbf068016u, 0xbf850003u, 0x4a020281u, 0xbf068705u, 0xbf82fffau,
+        0u,          0xbf82fff4u, 0xbefe0408u, 0x7e000d01u, 0xf800180fu, 0x00000000u, 0xbf810000u};
+    auto scalar = scc;
+    scalar[7] = 0xbe960381u;   // s22 = 1
+    scalar[8] = 0xbf800000u;
+    scalar[12] = 0xbe960305u;   // s22 = s5
+    const std::vector<uint32_t> slot = {
+        0xbe88047eu, 0x7e0c0280u, 0x7e020280u, 0xbe850380u, 0x7da80c83u, 0xbf88000eu, 0x4a0c0c81u,
+        0xbe860381u, 0xd7610014u, 0x00010606u, 0xd7600016u, 0x00010714u, 0xbf068016u, 0xbf850004u,
+        0x4a020281u, 0xd7610014u, 0x00010605u, 0xbf82fff8u, 0u,          0xbf82fff0u, 0xbefe0408u,
+        0x7e000d01u, 0xf800180fu, 0x00000000u, 0xbf810000u};
+    const struct {
+        const char* what;
+        const std::vector<uint32_t>& code;
+        size_t s5_write;
+    } forms[] = {{"SCC", scc, 14}, {"scalar register", scalar, 14}, {"spill slot", slot, 18}};
+    for (const auto& form : forms) {
+        EXPECT_FALSE(pixel(form.code, form.s5_write, 0xbe850387u).empty())   // s5 = 7
+            << "control: " << form.what;
+        EXPECT_TRUE(pixel(form.code, form.s5_write, 0xbe85033cu).empty()) << form.what;   // s60
+    }
+}
+
 TEST(LaneSlotCarry, LoopExitTakesTheConditionRegionValue) {
     if (!have_device()) GTEST_SKIP() << "no Vulkan compute device";
     expect_lanes(kExitTakesTheCheckValue, 1003, "slot rewritten by the check and the body");

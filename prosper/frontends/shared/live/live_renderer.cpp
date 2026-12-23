@@ -980,7 +980,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     prosper::gpu::set_unpublished_volume_query([invalidate_ds](uint64_t addr, uint64_t bytes) {
         drain_guest_gpu_writes(g_rtt, invalidate_ds);
         return any_volume_target(g_rtt, [&](uint64_t base, const RttSurf& surface) {
-            return unpublished_volume_may_overlap(base, surface.volume_guest_bytes, addr, bytes);
+            return unpublished_volume_blocks_read(base, surface, addr, bytes);
         });
     });
     // #4625: a consumer that needs guest bytes asks for the claimed volumes it overlaps to be
@@ -991,8 +991,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         drain_guest_gpu_writes(g_rtt, invalidate_ds);
         std::vector<uint64_t> bases;
         any_volume_target(g_rtt, [&](uint64_t base, const RttSurf& surface) {
-            if (unpublished_volume_may_overlap(base, surface.volume_guest_bytes, addr, bytes))
-                bases.push_back(base);
+            if (unpublished_volume_blocks_read(base, surface, addr, bytes)) bases.push_back(base);
             return false;
         });
         if (bases.empty()) return VolumePublication::NothingToPublish;
@@ -1094,6 +1093,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             snapshot.pixels = surface.rgba;
             snapshot.component_order_bgra =
                 prosper::frontend::live_target_component_order_bgra(surface.guest_format, format);
+            snapshot.guest_format = static_cast<uint32_t>(surface.guest_format);
             return true;
         });
     // Phase 2 of #1091 (#1095): with one shared device the compute backend can sample the renderer's
@@ -1219,6 +1219,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             import.transfer_src = true;
             import.component_order_bgra =
                 prosper::frontend::live_target_component_order_bgra(surface.guest_format, format);
+            import.guest_format = static_cast<uint32_t>(surface.guest_format);
             return true;
         },
         [](uint64_t addr) {
@@ -1394,7 +1395,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 published.h = write.height;
                 published.volume_depth = 0;
                 published.format = format;
-                published.guest_format = format;
+                published.guest_format =
+                    write.guest_format ? static_cast<VkFormat>(write.guest_format) : format;
                 published.gpu_valid = false;
                 if (trace_write)
                     std::fprintf(stderr,
@@ -1425,7 +1427,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             published.h = write.height;
             published.volume_depth = 0;
             published.format = format;
-            published.guest_format = format;
+            published.guest_format =
+                write.guest_format ? static_cast<VkFormat>(write.guest_format) : format;
             published.gpu_valid = true;
             if (trace_write)
                 std::fprintf(stderr,

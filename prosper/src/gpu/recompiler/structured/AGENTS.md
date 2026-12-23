@@ -14,6 +14,7 @@ same builder and `RegState`.
 | `regions` | nested ifs and the walk between them; the if and if/else joins |
 | `exec_loop` | one loop that leaves on EXEC, VCC or SCC |
 | `loop_phis` | what both loop emitters share: the registers a loop writes, their header phis, and the check block's values |
+| `overwritten_numbers` | the registers whose number a region replaces with a lane mask only: they get a join too, and leave the region without the old number |
 | `range_emitter` | the branch-free instructions between branches, and the position all units share |
 
 **A route may only decline while it has emitted nothing.** `RouteResult::NotTaken` promises that. Once

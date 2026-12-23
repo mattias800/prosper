@@ -83,8 +83,14 @@ bool native_mask_half_readlane_has_physical_launch(const SpirvCompute& b, const 
     return !in.synthetic_terminator && in == original;
 }
 
-bool native_uniform_mov_entry_sources(const RegState* initial, const Rdna2Inst& in) {
-    if (!initial || initial->scc_merge_placeholder) return false;
+bool native_uniform_mov_entry_sources(const RegState* initial, const Rdna2Inst& in,
+                                      bool scc_written) {
+    if (!initial) return false;
+    // SCC holds nothing at launch, so only a read ahead of the first write is a read of that.
+    if (!scc_written && (!initial->scc || initial->scc_merge_placeholder) &&
+        (scalar_reads_scc(in) ||
+         (in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04 || in.opcode == 0x05))))
+        return false;
     // Memory/descriptor footprints need a separate proof. This route covers original launch
     // scalar ALU/control only; it does not infer all-path DATA from a textual prior writer.
     if (in.fmt == Rdna2Format::SMEM || in.fmt == Rdna2Format::MUBUF ||

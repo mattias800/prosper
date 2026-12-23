@@ -78,7 +78,9 @@ bool narrowing_loop_exec_admission(const std::vector<Rdna2Inst>& ins, const DivL
 // VCC or M0 word (a mask pair counts, as scalar data), or kLoopLiveScc. -1 when there is none.
 // The narrowing certificate requires -1; rdna2_loop_wave_scalar_route.cpp routes the others.
 constexpr int kLoopLiveScc = 253;
-int loop_live_wave_scalar(const std::vector<Rdna2Inst>& ins, const DivLoop& loop);
+// `wave64`: a compare into an SGPR pair replaces both of its words.
+int loop_live_wave_scalar(const std::vector<Rdna2Inst>& ins, const DivLoop& loop,
+                          bool wave64 = false);
 // The launch and stream a fresh exact-dispatcher attempt of this program would compile: an
 // authentic native Wave64 compute entry whose original words are `code`.
 bool native_exact_retry_authentic(const SpirvCompute& b, const uint32_t* code, size_t dwords);
@@ -119,13 +121,17 @@ private:
     bool checked_ = false;
     bool data_certified_ = false;
     bool exec_written_ = false;
+    uint32_t header_pc_ = 0, backedge_pc_ = 0;
     uint32_t preheader_exec_ = 0;
     bool preheader_full_ = false;
 };
-// The EXEC phi at a one-armed structured if's merge. When the taken arm only narrowed the skipped
-// edge's EXEC, the merge is a subset of it too (rdna2_loop_exec_subset.cpp).
+// The EXEC phi at a structured if's merge, one-armed or not, with what holds it (record_exec_join).
 uint32_t merge_exec_arm(SpirvCompute& b, RegState& rs, uint32_t skipped_exec,
                         uint32_t skipped_block, uint32_t taken_exec, uint32_t taken_block);
+// Whether the loop only ever clears lanes of the mask in s[reg:reg+1]: each of its writes there is an
+// AND with, or an ANDN2 from, the pair itself. The mask is then within its preheader value in every
+// lap, whatever path a lap takes.
+bool loop_only_clears_mask(const std::vector<Rdna2Inst>& ins, const DivLoop& loop, int reg);
 template <class PhiRecords>
 void open_narrowing_loop_exec_phi(SpirvCompute& b, RegState& rs, uint32_t preheader,
                                   PhiRecords& phis, LoopExecSubset& proof) {

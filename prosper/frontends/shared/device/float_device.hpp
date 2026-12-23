@@ -5,6 +5,7 @@
 #include "shared/device/float_transport.hpp"
 #include "gpu/execute/float_controls_probe.hpp"
 #include "gpu/recompiler/float_mode_support.hpp"
+#include "gpu/recompiler/fragment_barycentrics.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +71,14 @@ public:
         const std::span words(info_.pCode, info_.codeSize / sizeof(uint32_t));
         const char* missing =
             gpu::missing_float_feature(words, gpu::published_float_mode_support());
+        if (!missing && gpu::spirv_reads_barycentrics(words) &&
+            gpu::published_pixel_barycentrics() == gpu::PixelBarycentrics::Unavailable) {
+            std::fprintf(stderr,
+                         "[vk] %s REFUSED module: it reads BaryCoordKHR and the executing device "
+                         "does not enable it (#5519)\n",
+                         owner);
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
         if (!missing) return vkCreateShaderModule(device, &info_, nullptr, out);
         std::fprintf(stderr,
                      "[float-mode] %s REFUSED module: it computes half floats and the executing "

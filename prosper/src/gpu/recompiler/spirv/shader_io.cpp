@@ -206,6 +206,37 @@ uint32_t SpirvCompute::system_interpolation_component(uint32_t field, uint32_t c
         return bcu(element);
     }
 
+    uint32_t SpirvCompute::barycentric_component(uint32_t field, uint32_t component) {
+        if (!is_fragment || field == 3 || field >= 7 || component >= 2) return 0;
+        auto [it, fresh] = barycentric_inputs.try_emplace(field, 0u);
+        if (fresh) {
+            if (barycentric_inputs.size() == 1) {
+                put(caps, Op_Capability, {Cap_FragmentBarycentricKHR});
+                std::vector<uint32_t> extension;
+                pstr(extension, "SPV_KHR_fragment_shader_barycentric");
+                putv(exts, Op_Extension, extension);
+            }
+            const uint32_t pointer = id(), variable = id();
+            put(types, Op_TypePointer, {pointer, SC_Input, t_v3f()});
+            put(types, Op_Variable, {pointer, variable, SC_Input});
+            put(deco, Op_Decorate,
+                {variable, Dec_BuiltIn, field >= 4 ? BI_BaryCoordNoPerspKHR : BI_BaryCoordKHR});
+            if (field == 0 || field == 4) {
+                put(caps, Op_Capability, {Cap_SampleRateShading});
+                put(deco, Op_Decorate, {variable, Dec_Sample});
+            }
+            if (field == 2 || field == 6) put(deco, Op_Decorate, {variable, Dec_Centroid});
+            iface.push_back(variable);
+            it->second = variable;
+        }
+        const uint32_t weights = id(), element = id();
+        put(code, Op_Load, {t_v3f(), weights, it->second});
+        decorate_float_transport(weights);
+        // .x is the first vertex's weight, the one the guest derives as 1 - I - J.
+        put(code, Op_CompositeExtract, {t_f32, element, weights, component + 1});
+        return bcu(element);
+    }
+
 uint32_t SpirvCompute::fragcoord_var() {
         if (v_fragcoord) return v_fragcoord;
         if (!t_ptr_in_v4f) { t_ptr_in_v4f = id(); put(types, Op_TypePointer, {t_ptr_in_v4f, SC_Input, t_v4f}); }

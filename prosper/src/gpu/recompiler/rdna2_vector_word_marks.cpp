@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
@@ -147,6 +148,20 @@ bool exec_within(const RegState& rs, uint32_t reader, uint32_t owner) {
     return ir::cfg::guarded_exec_within(reader, owner, within);
 }
 
+void record_exec_join(RegState& rs, uint32_t merged, uint32_t left, uint32_t right) {
+    if (!merged || merged == left || merged == right) return;
+    // CONFIDENCE: HIGH -- each lane of the phi takes one of the two values, so a mask that holds
+    // both holds the phi. The walk starts at `left`, so the first hit is the narrowest on its chain.
+    for (uint32_t owner = left, hop = 0; owner && hop < 64; ++hop) {
+        if (exec_within(rs, right, owner)) {
+            rs.exec_subset_of[merged] = owner;
+            return;
+        }
+        const auto parent = rs.exec_subset_of.find(owner);
+        owner = parent == rs.exec_subset_of.end() ? 0u : parent->second;
+    }
+}
+
 namespace {
 
 ir::cfg::ExecPartition exec_partition(const RegState& rs, uint32_t value) {
@@ -175,6 +190,16 @@ bool meet_arbitrary(const ScalarSourceMarks& a, const ScalarSourceMarks& b) {
         return !m.placeholder || arbitrary(m) || (!m.hard && !m.blanket_roots.empty());
     };
     return (arbitrary(a) || arbitrary(b)) && no_hard_lane(a) && no_hard_lane(b);
+}
+
+// The lanes that have spilled on either path into a meet.
+uint32_t meet_spilled_exec(const RegState* current, uint32_t a, uint32_t b) {
+    if (a == b || !b) return a;
+    if (!a) return b;
+    constexpr uint32_t none = ScalarSourceMarks::kNoSpilledExec;
+    if (a == none || b == none || !current) return none;
+    if (exec_within(*current, a, b)) return a;
+    return exec_within(*current, b, a) ? b : none;
 }
 
 void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
@@ -222,12 +247,18 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
         // obligation of that domain. Without this, a complete load or relay confined under a
         // narrowed EXEC lost its owner the first time it met an ordinary loop-carried word. A
         // soft mark without roots proves nothing and still vetoes the owner.
-        if (!owner && explicit_sources) {
-            if (!other.hard && !other.blanket_roots.empty() && into_side) {
+        // The soft side may have a proof of its own in a narrower EXEC beside that global one. When
+        // the reader is outside that EXEC, the global one is the proof that serves it.
+        const auto serves_reader = [&](uint32_t side) {
+            return side && (!owner || (current && !exec_within(*current, current->exec, owner) &&
+                                       exec_within(*current, current->exec, side)));
+        };
+        if (explicit_sources) {
+            if (!other.hard && !other.blanket_roots.empty() && serves_reader(into_side)) {
                 owner = into_side;
                 scoped = into.scoped_complete_word ? into.scoped_blanket_roots : into.blanket_roots;
                 scoped.insert(other.blanket_roots.begin(), other.blanket_roots.end());
-            } else if (!into.hard && !into.blanket_roots.empty() && other_side) {
+            } else if (!into.hard && !into.blanket_roots.empty() && serves_reader(other_side)) {
                 owner = other_side;
                 scoped =
                     other.scoped_complete_word ? other.scoped_blanket_roots : other.blanket_roots;
@@ -243,6 +274,7 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
     into.placeholder = into.placeholder || other.placeholder;
     into.memory = into.memory || other.memory;
     into.hard = into.hard || other.hard;
+    into.spilled_exec = meet_spilled_exec(current, into.spilled_exec, other.spilled_exec);
     // CONFIDENCE: MED -- an unconfined hard result has no defined domain to owe a loop proof,
     // except an arbitrary one: each of its lanes is arbitrary or defined, and a defined lane still
     // owes the roots it was defined under. It keeps them, so a read through it stays checked at
@@ -324,6 +356,22 @@ bool vector_read_completes_active_word(const Rdna2Inst& in) {
     return memory_read_completes_active_word(in);
 }
 
+void record_exec_select_subset(RegState& rs, uint32_t result, const Operand& first,
+                               uint32_t first_mask, const Operand& second, uint32_t second_mask) {
+    // CONFIDENCE: HIGH -- the result is one of the two masks, so it lies within a mask that contains
+    // both. `s_cselect_b64 sX, exec, 0` (a loop's uniform exit test) is the usual form: the empty
+    // mask is within any other.
+    const auto empty = [](const Operand& o) {
+        return o.kind == OperandKind::InlineInt && o.value == 0;
+    };
+    uint32_t parent = 0;
+    if (empty(second) || exec_within(rs, second_mask, first_mask))
+        parent = first_mask;
+    else if (empty(first) || exec_within(rs, first_mask, second_mask))
+        parent = second_mask;
+    if (parent && result && result != parent) rs.exec_subset_of.try_emplace(result, parent);
+}
+
 void record_exec_mask_subset(RegState& rs, uint32_t result, uint32_t left, uint32_t right,
                              uint32_t opcode, uint32_t previous_exec) {
     // CONFIDENCE: HIGH -- A&B is a subset of each operand; A&~B is a subset of A.
@@ -358,20 +406,12 @@ void seed_vector_word_definedness(RegState& rs, const std::vector<Rdna2Inst>& in
                                  allocated_vgprs ? static_cast<int>(allocated_vgprs - 1) : -1);
     rs.vector_wave_size = wave_size;
     seed_placeholder_origins(rs, instructions, launch, native_interpolation);
-    const bool scc_offset =
-        std::any_of(instructions.begin(), instructions.end(), [](const auto& in) {
-            return (in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) &&
-                   in.n_src >= 3 && in.src[2].kind == OperandKind::Special &&
-                   in.src[2].value == 253;
-        });
-    const bool track_scc = scc_offset || arbitrary_placeholder_retry_active();
-    if (track_scc) rs.track_scc_definition = true;
-    if (wave_size == 32 || track_scc) {
-        // These producing entries supply no architectural SCC input; bfalse is storage only.
-        // Numeric offsets and admission retries require its actual producer in Wave64 too.
-        rs.scc_merge_placeholder = true;
-        rs.scc_loop_blanket.clear();
-    }
+    // Entry supplies no architectural SCC; bfalse is storage only. Every later writer is recorded
+    // with what its own inputs were known to be (record_scalar_condition), so a condition computed
+    // from a loop counter is as good as the counter.
+    rs.track_scc_definition = true;
+    rs.scc_merge_placeholder = true;
+    rs.scc_loop_blanket.clear();
     rs.vector_full_exec = rs.exec && !rs.exec_narrowed;
     rs.vector_native_interpolation = native_interpolation;
     // CONFIDENCE: HIGH -- RDNA2 ISA 70648 loads only the PS input fields SPI_PS_INPUT_ENA enables
@@ -398,6 +438,12 @@ void union_source_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other)
     // EXEC confinement survives a join only when every placeholder side shares it. A clean side
     // contributes no placeholder lanes; a soft placeholder may sit in any lane.
     union_marks(into, other);
+}
+
+void union_operand_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other) {
+    // Operands of one instruction: a soft one (a loop assumption) adds its roots and leaves the
+    // other's EXEC confinement alone, as for two vector operands (union_marks).
+    union_marks(into, other, nullptr, true);
 }
 
 ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
@@ -509,6 +555,7 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
                 const auto slot = rs.lds_addtid_marks.find(
                     (static_cast<uint64_t>(m0->second) << 32) | in.literal);
                 if (slot != rs.lds_addtid_marks.end()) union_marks(marks, slot->second);
+                marks.spilled_exec = 0;   // the lowering answered it
             }
         }
         if (in.fmt != Rdna2Format::DS) return marks;
@@ -548,6 +595,16 @@ ScalarSourceMarks narrowed_spill_marks(const RegState& rs, const ScalarSourceMar
         if (vector_word_defined_in_exec(rs, both, rs.exec) ||
             !vector_word_defined_in_exec(rs, spilled, rs.exec))
             return both;
+        // CONFIDENCE: HIGH -- the second arm of a partition, as for a VGPR write: EXEC = whole &
+        // ~part, `held` misses no lane of part, and this spill completes the rest of whole. A loop
+        // obligation on either side keeps the narrower answer below.
+        const auto partition = exec_partition(rs, rs.exec);
+        if (partition && held->hard && held->outside_exec &&
+            exec_within(rs, partition->second, held->outside_exec) &&
+            spilled.blanket_roots.empty() && held->blanket_roots.empty()) {
+            both.outside_exec = partition->first;
+            return both;
+        }
     }
     // CONFIDENCE: HIGH -- the lanes outside never spilled on this path; the model still hands them
     // the spilled word, which is not what hardware's slot holds.
@@ -557,6 +614,15 @@ ScalarSourceMarks narrowed_spill_marks(const RegState& rs, const ScalarSourceMar
     auto marks = spilled;
     union_marks(marks, unwritten, &rs);
     return marks;
+}
+
+// The lanes that have spilled once those of the current EXEC have, too: `held` had before.
+uint32_t widened_spilled_exec(const RegState& rs, uint32_t held) {
+    if (!held || held == ScalarSourceMarks::kNoSpilledExec) return held ? rs.exec : 0;
+    if (exec_within(rs, rs.exec, held)) return held;
+    // The second arm of a partition: EXEC = whole & ~part.
+    const auto partition = exec_partition(rs, rs.exec);
+    return partition && exec_within(rs, partition->second, held) ? partition->first : rs.exec;
 }
 }   // namespace
 
@@ -597,12 +663,23 @@ void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, 
         // path spilled there before.
         if (holds && held->second != stored) stored = b.sel(rs.exec, stored, held->second);
         marks = narrowed_spill_marks(rs, marks, holds ? &held_marks->second : nullptr);
+        marks.spilled_exec = widened_spilled_exec(rs, holds ? held_marks->second.spilled_exec
+                                                            : ScalarSourceMarks::kNoSpilledExec);
     }
     rs.lds_addtid[key] = stored;
     // A stale slot is real LDS content, not an arbitrary value: the meet above made it hard.
     // A spill carries the canonical proof, not a VGPR generation view.
     marks.current_roots.reset();
     rs.lds_addtid_marks[key] = std::move(marks);
+}
+
+bool addtid_reload_is_spilled(const RegState& rs, uint32_t pc, uint64_t key) {
+    const auto marks = rs.lds_addtid_marks.find(key);
+    if (marks == rs.lds_addtid_marks.end() || !marks->second.spilled_exec) return true;
+    const uint32_t spilled = marks->second.spilled_exec;
+    return rs.proven_addtid_reload == pc ||
+           (spilled != ScalarSourceMarks::kNoSpilledExec && exec_within(rs, rs.exec, spilled)) ||
+           vector_word_defined_in_exec(rs, marks->second, rs.exec);   // a defined word was spilled
 }
 
 std::optional<RelativeBankSourceProof>
@@ -615,10 +692,18 @@ ScalarSourceMarks vector_relative_source_marks(const SpirvCompute& b, const RegS
     ScalarSourceMarks missing;
     missing.placeholder = missing.hard = true;
     const auto m0 = rs.sreg.find(124);
-    if (b.compute_allocated_vgprs && m0 != rs.sreg.end() && !sreg_word_may_be_fabricated(rs, 124)) {
+    // A loop that counts in M0 (or copies its counter there) assumes the counter is supplied. That
+    // assumption is an obligation of the result, like any other operand's.
+    const bool assumed = sreg_word_blanket_only(rs, 124);
+    if (b.allocated_vgprs && m0 != rs.sreg.end() &&
+        (assumed || !sreg_word_may_be_fabricated(rs, 124))) {
         const auto sources = relative_vgpr_sources(b, rs, in);
         if (!sources) return missing;
         ScalarSourceMarks marks;
+        if (assumed && sreg_word_may_be_fabricated(rs, 124)) {
+            marks.placeholder = true;
+            marks.blanket_roots = rs.sreg_loop_blanket.at(124);
+        }
         for (int reg : *sources) {
             if (rs.vgpr_lane_slots.contains(reg) || rs.vgpr_lane_mask_slots.contains(reg))
                 return missing;
@@ -644,12 +729,7 @@ ScalarSourceMarks vector_lane_read_marks(const RegState& rs, const Rdna2Inst& in
     const int reg = in.src[0].value;
     if (in.src[1].kind == OperandKind::InlineInt &&
         (rs.vgpr_lane_slots.contains(reg) || rs.vgpr_lane_mask_slots.contains(reg))) {
-        const std::pair<int, int> slot{reg, in.src[1].value};
-        ScalarSourceMarks marks;
-        marks.placeholder = rs.lane_slot_merge_placeholder.contains(slot);
-        marks.hard = marks.placeholder;
-        marks.memory = rs.lane_slot_memory_pattern.contains(slot);
-        return marks;
+        return lane_slot_marks(rs, {reg, in.src[1].value});
     }
     // Ordinary constant AND dynamic lane reads have the same possible source words. A clean
     // overwritten constant spill slot above remains separate from other lanes' marks.
@@ -718,6 +798,36 @@ bool fresh_mask_sources_defined(SpirvCompute& b, const RegState& rs, const Rdna2
     return true;
 }
 
+std::string describe_exec_chain(const RegState& rs, uint32_t mask) {
+    std::string text;
+    for (int hop = 0; mask && hop < 64; ++hop) {
+        text += (hop ? " < %" : " %") + std::to_string(mask);
+        const auto parent = rs.exec_subset_of.find(mask);
+        mask = parent == rs.exec_subset_of.end() ? 0u : parent->second;
+    }
+    return text;
+}
+
+std::string describe_undefined_mask_sources(const RegState& rs, const Rdna2Inst& in) {
+    std::string text;
+    for (uint32_t source = 0; source < in.n_src; ++source) {
+        if (in.src[source].kind != OperandKind::VGPR) continue;
+        for (uint32_t word = 0; word < vector_provenance_source_span(in, source); ++word) {
+            const int reg = in.src[source].value + static_cast<int>(word);
+            const auto marks = vector_word(rs, reg);
+            if (!marks.placeholder || (!marks.hard && !marks.blanket_roots.empty())) continue;
+            text += " v" + std::to_string(reg);
+            if (!marks.outside_exec) {
+                text += "=undefined in some lane, no EXEC known to hold it;";
+                continue;
+            }
+            text += "=known in EXEC %" + std::to_string(marks.outside_exec) + ", read under" +
+                    describe_exec_chain(rs, rs.exec) + (rs.exec_narrowed ? ";" : " (whole wave);");
+        }
+    }
+    return text;
+}
+
 bool native_interpolation_publishes(const SpirvCompute& b, const Rdna2Inst& in) {
     // CONFIDENCE: HIGH -- only the existing native fragment lowering publishes this Input
     // word. P1 remains its no-op, and owned packets still need the architectural P1/old-P2/M0
@@ -777,6 +887,37 @@ ScalarSourceMarks with_image_address(const RegState& rs, const Rdna2Inst& in,
 }
 }   // namespace
 
+namespace {
+// CONFIDENCE: HIGH -- V_MOVRELD_B32 (ISA 70648 12.8) writes VGPR[D + M0] in the lanes of EXEC. So in
+// every lane a register of the range holds the source or its old word. With a defined index and a
+// source defined in EXEC it misses exactly the lanes it missed before. The loop obligations of both
+// come back here to be owed by the register; nullopt when either is not defined.
+std::optional<std::set<uint64_t>> indexed_write_roots(const RegState& rs,
+                                                      const ScalarSourceMarks& source) {
+    if (!rs.sreg.contains(124) || !vector_word_defined_in_exec(rs, source, rs.exec))
+        return std::nullopt;
+    auto roots = source_roots_in_exec(rs, source, rs.exec);
+    std::erase_if(roots, arbitrary_outside_root);
+    if (sreg_word_may_be_fabricated(rs, 124)) {
+        if (!sreg_word_blanket_only(rs, 124)) return std::nullopt;
+        const auto& index = rs.sreg_loop_blanket.at(124);
+        roots.insert(index.begin(), index.end());
+    }
+    return roots;
+}
+
+ScalarSourceMarks with_loop_roots(ScalarSourceMarks marks, const std::set<uint64_t>& roots) {
+    marks.current_roots.reset();
+    if (roots.empty()) return marks;
+    marks.placeholder = true;   // soft when the register was defined
+    // Hard without a known owner and not arbitrary: no lane is claimed, so none owes anything.
+    if (!marks.hard || marks.outside_exec || marks.arbitrary)
+        marks.blanket_roots.insert(roots.begin(), roots.end());
+    if (marks.scoped_complete_word) marks.scoped_blanket_roots.insert(roots.begin(), roots.end());
+    return marks;
+}
+}   // namespace
+
 void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                               const ScalarSourceMarks& instruction_source) {
     const ScalarSourceMarks source = with_image_address(rs, in, instruction_source);
@@ -807,8 +948,13 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
     const bool complete = published_interpolation || native_image || quad_perm ||
                           complete_full_word_write(in) || memory_read_completes_active_word(in);
     const int end = relative ? rs.max_vgpr + 1 : in.dst.value + static_cast<int>(width);
+    const auto indexed_roots = relative ? indexed_write_roots(rs, source) : std::nullopt;
     for (int reg = in.dst.value; reg < end; ++reg) {
         const auto old = vector_word(rs, reg);
+        if (indexed_roots) {
+            set_word(rs.vreg_source_marks, reg, with_loop_roots(old, *indexed_roots));
+            continue;
+        }
         ScalarSourceMarks result = source;
         result.current_roots.reset();
         // CONFIDENCE: HIGH -- RDNA2 70648's ordinary VALU writes retain inactive lanes; WRITELANE
@@ -1146,7 +1292,9 @@ void mark_vector_loop_carried(RegState& rs, const std::vector<Rdna2Inst>& ins, u
 }
 
 ScalarSourceMarks carried_word_marks(const RegState& rs, int word) {
-    if (word >= kVectorBlanketBase) return vector_word(rs, word - kVectorBlanketBase);
+    if (word == kSccBlanketWord) return scc_marks(rs);
+    if (slot_blanket_word(word)) return lane_slot_marks(rs, slot_of_blanket_word(word));
+    if (vector_blanket_word(word)) return vector_word(rs, word - kVectorBlanketBase);
     ScalarSourceMarks marks;
     marks.placeholder = merge_edge_word_fabricated(rs, word);
     const auto blanket = rs.sreg_loop_blanket.find(word);

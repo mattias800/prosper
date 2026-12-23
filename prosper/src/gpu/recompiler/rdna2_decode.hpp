@@ -196,6 +196,7 @@ inline constexpr bool sop2_is_b32_logical(uint32_t opcode) {
 // boundary keeps dispatcher admission and ALU emission on one compile-time constant.
 inline constexpr uint32_t kVop1OpcodeFfbhU32 = 0x39;
 inline constexpr uint32_t kVop1OpcodeFfblB32 = 0x3a;
+inline constexpr uint32_t kVop1OpcodeFfbhI32 = 0x3b;
 inline constexpr uint32_t kVop1OpcodeMovreldB32 = 0x42;
 inline constexpr uint32_t kVop1OpcodeMovrelsB32 = 0x43;
 inline constexpr uint32_t kVop3OpcodeReadlaneB32 = 0x360;
@@ -226,6 +227,8 @@ inline constexpr uint32_t kVop3OpcodeBfmB32 = 0x363;
 // GFX10.3 DS cross-lane/float-atomic opcodes shared by decode-side write accounting, control-flow
 // admission, and emission. These inline constants compile to the same immediate comparisons as raw
 // literals.
+inline constexpr uint32_t kDsOpcodeWriteAddtidB32 = 0xb0;
+inline constexpr uint32_t kDsOpcodeReadAddtidB32 = 0xb1;
 inline constexpr uint32_t kDsOpcodeBpermuteB32 = 0xb3;
 inline constexpr uint32_t kDsOpcodeMinF32 = 0x12;
 inline constexpr uint32_t kDsOpcodeMaxF32 = 0x13;
@@ -260,6 +263,7 @@ inline constexpr uint32_t kMubufOpcodeAtomicXor         = 0x3b;
 inline constexpr uint32_t kMubufOpcodeAtomicInc         = 0x3c;
 inline constexpr uint32_t kMubufOpcodeAtomicDec         = 0x3d;
 inline constexpr uint32_t kMubufOpcodeAtomicFmin        = 0x3f;
+inline constexpr uint32_t kMimgOpcodeGather4L = 0x44;
 inline constexpr uint32_t kMubufOpcodeAtomicFmax        = 0x40;
 inline constexpr uint32_t kMubufOpcodeAtomicSwapX2      = 0x50;
 inline constexpr uint32_t kMubufOpcodeAtomicOrX2        = 0x5a;

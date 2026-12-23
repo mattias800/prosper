@@ -20,8 +20,7 @@ uint32_t texel_bytes(DataFormat format, uint32_t num_components) {
     const uint32_t bytes = data_format_bytes(format) * components;
     if (bytes) return bytes;
     // Packed formats report no per-component width but occupy one dword.
-    if (format == DataFormat::Float10_11_11 || format == DataFormat::Unorm2_10_10_10) return 4u;
-    return 0u;
+    return packed_image_texel_bytes(format);
 }
 
 // The exact span of this shape's metadata plane, or 0 when no exact footprint is derivable.

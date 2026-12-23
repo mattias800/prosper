@@ -59,7 +59,7 @@ bool numeric_vcc_move_has_lane_context(const SpirvCompute& b);
 uint32_t s_mov_b64_numeric_mask_bit(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in);
 void retire_data_only_b64_mask(RegState& rs, int destination);
 void retire_scalar_data_word_mask(RegState& rs, int destination);
-bool copy_s_mov_b64_scalar_pair(RegState& rs, int source, int destination, bool source_mask);
+bool copy_s_mov_b64_scalar_pair(SpirvCompute&, RegState&, const Rdna2Inst&, bool source_mask);
 uint32_t packet_and_saveexec_source_mask(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
                                          uint32_t fallback);
 const char* packet_b64_mask_move_source_gap(const SpirvCompute& b, const Rdna2Inst& in,
@@ -429,6 +429,7 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 if (ok) *ok = false;
             } else if (!b.is_fragment_packet()) {
                 note_missing_register_read(b, in, PlaceholderFile::Scalar, o.value);
+                if (scalar_word_lost(rs, o.value)) return lost_scalar_marker(b, o.value);
             }
             if (b.is_fragment_packet() && ok) *ok = false;
             return b.uconst(0);
@@ -488,6 +489,8 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                 b.native_subgroup_size == 64 && !saved_mask_physical_launch_matches_original(b))
                 return refuse_unavailable_saved_mask_word(b, in, ok);
             if (mask && b.native_subgroup_size && b.native_subgroup_size == b.wave_size) {
+                if (reads_vcc && !vcc_ballot_is_guest_word(b, rs, in))
+                    return refuse_unavailable_saved_mask_word(b, in, ok);
                 const uint32_t half =
                     b.native_wave_ballot_half(mask,
                         (o.value == 106 || o.value == 126) ? 0u : 1u);
@@ -535,9 +538,8 @@ inline bool scalar_words_projectable(const SpirvCompute& b, const RegState& rs, 
     return true;
 }
 
-// s_and_saveexec_b64 saves into an SGPR pair but also writes EXEC from its source. It is the only
-// saveexec form with an emitter: s_or/xor/andn2/orn2/nand/nor/xnor_saveexec_b64 refuse as
-// unresolved-operand today (ScalarPairMask tests), and each needs the guard if it gains one.
+// s_and_saveexec_b64 saves into an SGPR pair but also writes EXEC from its source. The other
+// saveexec forms take a scalar pair through scalar_pair_lane_bit, which has this guard of its own.
 inline bool is_and_saveexec(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeAndSaveexecB64;
 }
@@ -556,7 +558,7 @@ inline bool writes_lane_mask_register(const Rdna2Inst& in) {
 inline bool scalar_source_projectable(const SpirvCompute& b, const RegState& rs,
                                       const Rdna2Inst& in, uint32_t k) {
     const Operand& o = in.src[k];
-    if (b.wave_size == 32 && o.kind == OperandKind::Special && o.value == 253)
+    if (o.kind == OperandKind::Special && o.value == 253)
         return scalar_condition_source_defined(b, rs, in.pc);
     const bool special_data = o.kind == OperandKind::Special && o.value >= 106 && o.value < 124;
     // EXEC is the live lane mask, never data. Admitting it is sound because rs.exec cannot hold a
@@ -580,8 +582,7 @@ inline bool scalar_data_sources_projectable_into_mask(const SpirvCompute& b, con
                                                       const Rdna2Inst& in) {
     if (!(b.is_compute || b.is_fragment) || (b.wave_size != 64 && b.wave_size != 32)) return true;
     if (!writes_lane_mask_register(in)) return true;
-    if (b.wave_size == 32 && scalar_reads_scc(in) && !scalar_condition_source_defined(b, rs, in.pc))
-        return false;
+    if (scalar_reads_scc(in) && !scalar_condition_source_defined(b, rs, in.pc)) return false;
     for (uint32_t k = 0; k < 4; ++k)
         if (!scalar_source_projectable(b, rs, in, k)) return false;
     return true;
@@ -651,6 +652,9 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
             b.stage_reject_reason = "fabricated-fresh-mask-source";
             log_recompile_diagnostic(b.diagnostic, "fabricated-fresh-mask-source", "alu",
                                      "pc=%u a fresh predicate requires defined inputs", in.pc);
+            // On its own line: SSA ids differ between builds, and the reason above is an identity.
+            log_recompile_diagnostic(b.diagnostic, "undefined-mask-source", "consequent", "pc=%u%s",
+                                     in.pc, describe_undefined_mask_sources(rs, in).c_str());
             ok = false;
             return true;
         }
@@ -686,6 +690,26 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
     return true;
 }
 
+// b32_source_word_defined for every operand, where a word that only a loop header marked
+// (sreg_loop_blanket) counts as defined: the read is recorded, and the loop's back edge refuses the
+// program if the value it hands back was not defined. A counter's low bits held in VCC_LO
+// (`s_and_b32 vcc_lo, counter, 1`) are data in every lap, not a lane mask.
+inline bool scalar_words_defined_in_loop(const SpirvCompute& b, const RegState& rs,
+                                         std::initializer_list<Operand> operands) {
+    std::set<uint64_t> roots;
+    for (const Operand& operand : operands) {
+        if (b32_source_word_defined(rs, operand)) continue;
+        const bool is_word =
+            operand.kind == OperandKind::SGPR ||
+            (operand.kind == OperandKind::Special && operand.value >= 106 && operand.value <= 124);
+        if (!is_word || !sreg_word_blanket_only(rs, operand.value)) return false;
+        const auto& assumed = rs.sreg_loop_blanket.at(operand.value);
+        roots.insert(assumed.begin(), assumed.end());
+    }
+    b.loop_blanket_roots_read.insert(roots.begin(), roots.end());
+    return true;
+}
+
 // A structured merge can leave placeholders in unrelated words without invalidating fresh SCC
 // or VCC data. Reconstruct the complete mask only from two definite scalar words; map membership
 // alone is not enough after a merge. CONFIDENCE: HIGH -- RDNA2 ISA 70648 sections 5.2 and 12.1:
@@ -693,12 +717,11 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
 inline bool vcc_b32_scalar_pair_defined(const SpirvCompute& b, const RegState& rs,
                                         const Rdna2Inst& in) {
     if (b.vcc_b32_scalar_pair_pcs.contains(in.pc)) return true;
-    if ((!b.is_compute && !b.is_fragment) || b.wave_size != 64 || !b32_sources_defined(rs, in))
-        return false;
+    if ((!b.is_compute && !b.is_fragment) || b.wave_size != 64) return false;
     Operand sibling;
     sibling.kind = OperandKind::Special;
     sibling.value = in.dst.value == 106 ? 107 : 106;
-    return b32_source_word_defined(rs, sibling);
+    return scalar_words_defined_in_loop(b, rs, {in.src[0], in.src[1], sibling});
 }
 
 inline bool vcc_b32_scalar_write_proven(const SpirvCompute& b, const RegState& rs,
@@ -706,8 +729,9 @@ inline bool vcc_b32_scalar_write_proven(const SpirvCompute& b, const RegState& r
     return !b.is_compute || b.wave_size != 64 || rs.scalar_presence_has_no_placeholders ||
            b.vcc_b32_scalar_result_pcs.contains(in.pc) ||
            b.vcc_local_scalar_write_pcs.contains(in.pc) ||
-           (b32_sources_defined(rs, in) &&
-            (b.vcc_b32_low_only_pcs.contains(in.pc) || vcc_b32_scalar_pair_defined(b, rs, in)));
+           (b.vcc_b32_low_only_pcs.contains(in.pc) &&
+            scalar_words_defined_in_loop(b, rs, {in.src[0], in.src[1]})) ||
+           vcc_b32_scalar_pair_defined(b, rs, in);
 }
 
 // The VCC sibling word of a B32 write is combined into the lane bit: when it is not projectable the

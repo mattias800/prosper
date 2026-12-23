@@ -151,23 +151,45 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
         rs.scc = 0;   // poison: hardware SCC=(result!=0) is unrepresentable per-lane
         const uint32_t n0 = b.logical_not(m0), n1 = b.logical_not(m1);
         const uint32_t x = b.bsel(m0, n1, m1);               // xor = m0 ? !m1 : m1
-        uint32_t r = in.opcode == 0x0f ? b.land(m0, m1)      // and
-                   : in.opcode == 0x11 ? b.lor(m0, m1)       // or
-                   : in.opcode == 0x13 ? x                    // xor
-                   : in.opcode == 0x15 ? b.land(m0, n1)      // andn2
-                   : in.opcode == 0x17 ? b.lor(m0, n1)       // orn2
-                   : in.opcode == 0x19 ? b.lor(n0, n1)       // nand
-                   : in.opcode == 0x1b ? b.land(n0, n1)      // nor
-                   : b.logical_not(x);                        // xnor
+        const auto same_and = [&] {
+            const auto& last = rs.last_mask_and;
+            if (b.cur_block && last.block == b.cur_block && last.left == m0 && last.right == m1)
+                return last.result;
+            const uint32_t both = b.land(m0, m1);
+            rs.last_mask_and = {b.cur_block, m0, m1, both};
+            return both;
+        };
+        uint32_t r = in.opcode == 0x0f   ? same_and()   // and
+                     : in.opcode == 0x11 ? b.lor(m0, m1)   // or
+                     : in.opcode == 0x13 ? x   // xor
+                     : in.opcode == 0x15 ? b.land(m0, n1)   // andn2
+                     : in.opcode == 0x17 ? b.lor(m0, n1)   // orn2
+                     : in.opcode == 0x19 ? b.lor(n0, n1)   // nand
+                     : in.opcode == 0x1b ? b.land(n0, n1)   // nor
+                                         : b.logical_not(x);   // xnor
         const auto words = native_logical_result_words(b, rs, in, r);
         if (native_logical_data_demanded(b, in) && (!words[0] || !words[1])) {
             b.stage_reject_pc = in.pc;
             b.stage_reject_reason = "native-logical-data-words-unavailable";
+            if (const auto reader = b.native_logical_data_readers.find(in.pc);
+                reader != b.native_logical_data_readers.end())
+                std::fprintf(stderr,
+                             "[logical-data-demand] program=0x%llx pc=%u: this mask's 64 bits are "
+                             "read as plain data at pc %u\n",
+                             static_cast<unsigned long long>(b.diagnostic.program_address), in.pc,
+                             reader->second);
             ok = false;
             return true;
         }
+        // Which of its operands an AND keeps to matters most for the one it overwrites: a loop's
+        // `s_and_b64 live, live, m` is within the lanes that were still live.
+        const auto replaced = rs.sreg_bool.find(in.dst.value);
+        record_exec_mask_subset(rs, r, m0, m1, in.opcode,
+                                is_exec(in.dst)                  ? rs.exec
+                                : in.dst.value == 106            ? rs.vcc
+                                : replaced != rs.sreg_bool.end() ? replaced->second
+                                                                 : 0u);
         if (is_exec(in.dst)) {
-            record_exec_mask_subset(rs, r, m0, m1, in.opcode, rs.exec);
             rs.exec = r;
             rs.exec_narrowed = true;
         } else if (in.dst.value == 106 || in.dst.value == 107) {
@@ -321,6 +343,8 @@ std::optional<bool> Sop2Lowering::route_bfe_u64() {
                 auto input = rs.sreg_input.find(source.value + 1);
                 if (input != rs.sreg_input.end()) return input->second;
                 note_missing_register_read(b, in, PlaceholderFile::Scalar, source.value + 1);
+                if (scalar_word_lost(rs, source.value + 1))
+                    return lost_scalar_marker(b, source.value + 1);
                 return b.uconst(0);
             }
             if (source.kind == OperandKind::Special &&
@@ -364,9 +388,21 @@ std::optional<bool> Sop2Lowering::route_bfe_u64() {
             return has_scalar_word(operand.value) &&
                 (!wide || has_scalar_word(operand.value + 1));
         };
+        // CONFIDENCE: HIGH -- the result is ordinary arithmetic on the source dwords. A source whose
+        // only mark is a loop header's is data like any other (its back edge answers for it), and
+        // the result takes over the mark.
+        const auto is_data = [&](const Operand& operand, bool wide) {
+            if (operand.kind == OperandKind::InlineInt || operand.kind == OperandKind::Literal)
+                return true;
+            for (int word = operand.value; word <= operand.value + (wide ? 1 : 0); ++word)
+                if (sreg_word_may_be_fabricated(rs, word) && !sreg_word_blanket_only(rs, word))
+                    return false;
+            return true;
+        };
         const bool retain_vcc_scalar = writes_vcc && has_scalar_source(in.src[0], true) &&
                                        has_scalar_source(in.src[1], false) &&
                                        (rs.scalar_presence_has_no_placeholders ||
+                                        (is_data(in.src[0], true) && is_data(in.src[1], false)) ||
                                         b.vcc_bfe_u64_scalar_result_pcs.contains(in.pc) ||
                                         b.vcc_local_scalar_write_pcs.contains(in.pc));
         if (writes_exec || writes_vcc) {

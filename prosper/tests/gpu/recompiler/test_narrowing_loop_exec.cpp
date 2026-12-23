@@ -48,6 +48,8 @@ Result compile(const std::vector<uint32_t>& code, uint32_t native_width = 64,
     ComputeShaderConfig config;
     config.local_x = 64;
     config.wave_size = wave_size;
+    config.dispatcher_retry =
+        false;   // What the structured emitter refuses, not what its retry compiles.
     config.native_subgroup_size = native_width;
     config.user_sgprs.assign(1, 0);
     config.tgid_x_en = true; // genuine s1 for matched scalar predecessor controls

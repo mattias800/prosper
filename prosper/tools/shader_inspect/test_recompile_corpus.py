@@ -284,6 +284,17 @@ def test_classify_keeps_mode_and_reason_and_reads_a_wrappers_inner_reject():
     }
 
 
+def test_classify_does_not_take_the_reason_of_a_nested_refusal():
+    structured = "recompile-reject sh=1/2 mode=unresolved-operand pc=29 words=bf86000a fmt=4 op=0x6"
+    nested = (
+        " unresolved=[branch outside every recognised region; dispatcher pc=874 reason=a]"
+        " retry=mask-halves-as-bool[cfg-recompile-reject mode=x pc=776 unresolved=[y] reason=b]"
+    )
+    got, plain = sc.classify(structured + nested), sc.classify(structured)
+    assert (got["reason"], got["pc"]) == (plain["reason"], 29)
+    assert got["unresolved"].endswith("dispatcher pc=874 reason=a")
+
+
 def test_classify_falls_back_to_the_program_then_to_format_and_opcode():
     cfg = sc.classify(
         "compute-cfg-reject pc=1 reason=wave64-ambiguous-mask-read",
@@ -504,7 +515,11 @@ def test_replay_passes_assumptions_the_build_offers_and_keeps_what_it_assumed(
 ):
     blob = tmp_path / "ps_a.bin"
     blob.write_bytes(b"\1\0\0\0")
-    flags = "[--assume-front-face] [--assume-single-sample]" if supported else ""
+    flags = (
+        "[--assume-front-face] [--assume-single-sample] [--assume-barycentrics]"
+        if supported
+        else ""
+    )
     calls = []
 
     def run(cmd, **_kw):
@@ -521,6 +536,7 @@ def test_replay_passes_assumptions_the_build_offers_and_keeps_what_it_assumed(
     answer = sc.replay_answer("i", sc.capabilities("i"), blob, blob, {}, 9, b"\1\0\0\0")
     assert ("--assume-single-sample" in calls[-1]) is supported
     assert ("--assume-front-face" in calls[-1]) is supported
+    assert ("--assume-barycentrics" in calls[-1]) is supported
     assert answer["assumed"] == "samples=1 settings=recorded-by-name"
 
 

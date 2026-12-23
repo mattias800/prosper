@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include <string>
 #include <vector>
@@ -78,13 +79,8 @@ PlaceholderRoots loop_placeholder_roots(const RegState& rs, uint32_t header,
     const auto* program =
         rs.placeholder_origin_program ? rs.placeholder_origin_program.get() : fallback;
     std::vector<PlaceholderWord> words;
-    for (auto reg : carried) {
-        if (reg >= kVectorBlanketBase)
-            words.push_back({PlaceholderFile::Vector,
-                             (reg - kVectorBlanketBase) % kArbitraryOutsideRootOffset});
-        else
-            words.push_back({PlaceholderFile::Scalar, reg});
-    }
+    words.reserve(carried.size());
+    for (const auto word : carried) words.push_back(blanket_word_origin(word));
     if (program) {
         const detail::PlaceholderOriginTrace trace(*program);
         PlaceholderRoots roots;

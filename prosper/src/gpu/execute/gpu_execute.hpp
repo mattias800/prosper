@@ -32,6 +32,7 @@
 #include "gpu/pm4/vgt_shader_stages.hpp"   // NGG shape in the refused-shader index
 #include <cstring>                 // memcpy: aliasing-safe index-buffer fingerprint loads
 #include "diagnostics/perf/perf_ledger.hpp"   // #3951: shader-recompile draw drops
+#include "gpu/recompiler/fragment_barycentrics.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"      // recompile_vertex / recompile_fragment
 #include "gpu/recompiler/raster_quad_collector.hpp"
 #include "gpu/execute/fragment_packet_preparation.hpp"   // FragmentPacketPreparation: complete type for executor users
@@ -40,6 +41,7 @@
 #include "gpu/execute/graphics_nested_wide_reader.hpp"
 #include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"   // merged-NGG draw description (#3135 P4)
+#include "gpu/execute/ngg_draw_candidate.hpp"
 #include "gpu/execute/ngg_live_draw.hpp"   // its live producer (#3135 P5)
 #include "gpu/execute/ngg_draw_indices.hpp"   // an indexed draw's index fetch (#3135 P6)
 #include <span>
@@ -1325,9 +1327,10 @@ enum class LiveTargetPixelFormat : uint8_t {
     R32Sint,
     Rg32Sint,
     Rgba32Sint,
+    Rgb10a2Uint,   // one word: red in bits 0..9, alpha in bits 30..31
 };
 inline constexpr size_t kLiveTargetPixelFormatCount =
-    static_cast<size_t>(LiveTargetPixelFormat::Rgba32Sint) + 1;
+    static_cast<size_t>(LiveTargetPixelFormat::Rgb10a2Uint) + 1;
 struct LiveTargetSnapshot {
     uint32_t width = 0, height = 0;
     LiveTargetPixelFormat format = LiveTargetPixelFormat::Rgba8Unorm;
@@ -1336,6 +1339,9 @@ struct LiveTargetSnapshot {
     // that decodes the bytes as GUEST memory (live compute) must swap R and B; one that shows the
     // rendered picture (replay dumps, hashes) must not.
     bool component_order_bgra = false;
+    // The format the guest wrote the target in (a VkFormat), or 0 when nobody recorded it. The
+    // renderer folds several guest formats into RGBA8, and `pixels` are then not the guest's bits.
+    uint32_t guest_format = 0;
 };
 using LiveTargetReaderFn = std::function<bool(uint64_t gpu_addr, LiveTargetSnapshot& snapshot)>;
 void set_live_target_reader(LiveTargetReaderFn fn);
@@ -1413,6 +1419,7 @@ struct LiveTargetImageImport {
     // RGBA8, so the guest's X and Z components are the host image's B and R (#4291). A sampled
     // view composes the swap into its selector; a raw copy or seed cannot and must decline.
     bool component_order_bgra = false;
+    uint32_t guest_format = 0;   // see LiveTargetSnapshot::guest_format; 0 for a depth import
     bool valid() const { return image && device && width && height; }
 };
 
@@ -1489,6 +1496,8 @@ struct LiveTargetImageWrite {
     // Successful full overwrite of an image initially in UNDEFINED. The exact-image check in the
     // renderer still applies before it grants the newly initialized image read authority.
     bool fresh_uninitialized = false;
+    // The guest format the result has in memory when `format` folds it (a VkFormat), or 0.
+    uint32_t guest_format = 0;
     bool valid() const { return gpu_addr && width && height; }
 };
 using LiveTargetImageWrittenFn = std::function<void(const LiveTargetImageWrite& write)>;
@@ -2392,6 +2401,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                         vertex_lds_dwords);
             }
     }
+    if (vrt) vrt->instances = draw ? draw->instance_count : ds.num_instances;
     std::shared_ptr<ShaderResourceTable> prt =
         owned_fragment || scalar_bank || pixel_shader_unused
             ? nullptr
@@ -2510,6 +2520,10 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                                              rs.ps_raster_launch.baryc_cntl);
     system_inputs.retain_sample_count(rs.ps_raster_launch.sc_aa_config_available,
                                       rs.ps_raster_launch.sc_aa_config);
+    const char* const primitive_barycentrics = primitive_barycentric_refusal(rs.prim_type);
+    system_inputs.retain_barycentrics(primitive_barycentrics ? PixelBarycentrics::Unavailable
+                                                             : published_pixel_barycentrics());
+    BarycentricWithheldScope barycentrics_withheld(primitive_barycentrics);
     const PixelSystemInputMapping* system_input_ptr =
         (system_inputs.ena || system_inputs.addr || system_inputs.parameter_launch.available)
             ? &system_inputs
@@ -2540,6 +2554,18 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const FragmentExportFormats fragment_exports = fragment_export_formats(resolved_pipeline);
     SharedShaderWords vs_shared, fs_shared;
     std::vector<uint32_t> vs, fs;
+    // A draw whose vertex program was just refused can only take the NGG subgroup path, and that path
+    // may order the corners differently from the guest.
+    const auto withhold_reordered_barycentrics = [&](bool vertex_refused) {
+        if (!vertex_refused || owned_vertex ||
+            system_inputs.barycentrics == PixelBarycentrics::Unavailable)
+            return;
+        const char* rule = ngg_barycentric_refusal(read_ngg_draw_registers(ds, rs.prim_type));
+        if (!rule) return;
+        system_inputs.barycentrics = PixelBarycentrics::Unavailable;
+        if (failure) failure->system_inputs.barycentrics = PixelBarycentrics::Unavailable;
+        barycentrics_withheld.set(rule);
+    };
     if (retain_shared_shader_words || checked_vertex) {
         if (owned_vertex) {
         }   // typed deferred stage; no native placeholder or module-cache admission
@@ -2557,6 +2583,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                 vertex_lds_dwords, capture_vertex_position, {}, {}, float_transport, {}, {},
                 &vs_original, checked_vertex.get(), &out.native_vs_source, {},
                 rs.vertex_float_mode);
+        withhold_reordered_barycentrics(!vs_shared || vs_shared->empty());
         if (!owned_fragment && !scalar_bank)
             fs_shared = recompile_graphics_shader_cached_shared(
                 ShaderProgramStage::Fragment, (const uint32_t*)(uintptr_t)rs.ps_addr,
@@ -2582,6 +2609,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                 vertex_lds_dwords, capture_vertex_position, {}, {}, float_transport, {}, {},
                 &vs_original, {}, rs.vertex_float_mode);
         }
+        withhold_reordered_barycentrics(vs.empty());
         if (!owned_fragment && !scalar_bank)
             fs = recompile_graphics_shader_cached(
                 ShaderProgramStage::Fragment, (const uint32_t*)(uintptr_t)rs.ps_addr,
@@ -2688,23 +2716,25 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const char* ngg_refusal = nullptr;
     uint32_t ngg_vertex_range = vcount_hint;   // an indexed NGG draw: max index + 1 (#3135 P6)
     // #3135 P7: an NGG VS without a GS (the VS is the primitive shader) runs through the same shell,
-    // as its own program (no fetch prolog) or linked like a merged chain. A fused back half is
-    // neither and stays on the per-vertex path.
-    const bool ngg_vs_alone = std::strcmp(refused_ngg_class, "ngg-vs") == 0 &&
-                              (vertex_chain || vs_program_addr == rs.es_addr);
-    const bool ngg_candidate =
-        vs_words.empty() && !owned_vertex &&
-        ((vertex_chain && std::strcmp(refused_ngg_class, "merged-gs") == 0) || ngg_vs_alone);
-    // A candidate the subgroup path is not tried for says why: [lost-draws] prints it instead of a
-    // bare "recompile" (#4808: 4,552 rectangle draws were lost here without a reason).
-    const char* const ngg_not_tried = !ngg_candidate     ? nullptr
-                                      : owned_fragment   ? "ngg-owned-fragment"
-                                      : scalar_bank      ? "ngg-scalar-bank"
-                                      : fs_words.empty() ? "ngg-fragment-refused"
-                                      : dcc_decompress   ? "ngg-dcc-decompress"
-                                                         : nullptr;
-    ngg_refusal = ngg_not_tried;
-    if (ngg_candidate && !ngg_not_tried) {
+    // as its own program (no fetch prolog) or linked like a merged chain. A candidate the path is not
+    // tried for says why: [lost-draws] prints it instead of a bare "recompile" (#4808).
+    NggCandidateFacts candidate_facts;
+    candidate_facts.ngg_class = refused_ngg_class;
+    candidate_facts.vertex_failed = vs_words.empty() && !owned_vertex;
+    candidate_facts.chained = vertex_chain;
+    candidate_facts.fused = vs_program_addr != rs.es_addr;
+    candidate_facts.names_back_half = chain_addr != 0;
+    candidate_facts.link_refusal = !vertex_dwords         ? "ngg-front-no-source"
+                                   : !vertex_prolog.valid ? vertex_prolog.refusal
+                                   : !chain_dwords        ? "ngg-main-no-source"
+                                                          : nullptr;
+    candidate_facts.owned_fragment = owned_fragment;
+    candidate_facts.scalar_bank = scalar_bank != nullptr;
+    candidate_facts.fragment_refused = fs_words.empty();
+    candidate_facts.dcc_decompress = dcc_decompress;
+    const NggCandidate ngg_candidate = classify_ngg_candidate(candidate_facts);
+    const bool ngg_vs_alone = ngg_candidate.vs_alone;
+    if (ngg_candidate.of_class) {
         NggLiveDrawInput ngg;
         ngg.registers = read_ngg_draw_registers(ds, rs.prim_type);
         ngg.facts.vertex_count = vcount_hint;
@@ -2713,7 +2743,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         // #3135 P6: an indexed draw's indices feed the subgroup plan, read from the place and at
         // the size the ordinary path would bind them (resolve_draw_index_source). The vertex RANGE
         // they address, not the index count, sizes the linked fold's vertex fetches below.
-        if (ngg.facts.indexed) {
+        if (ngg.facts.indexed && ngg_candidate.tried()) {
             const NggDrawIndexFetch fetched =
                 fetch_ngg_draw_indices(ds, *draw, vertex_buffer_records_unclamped(vrt.get()));
             ngg.facts.indices = fetched.indices;
@@ -2786,14 +2816,15 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         ngg.facts.raw_vertex_input_mask =
             interpolation.passthrough_mask | (interpolation.requires_geometry ? 1u : 0u);
         ngg.facts.interpolation_geometry_required = interpolation.requires_geometry;
+        ngg.facts.barycentrics_bound = spirv_reads_barycentrics(fs_words);
         // The register table first (cheap): a draw it refuses never pays for the linked fold.
         const NggHostCapabilities ngg_host = published_ngg_host_capabilities();
         const NggDrawAdmission ngg_admission = admit_ngg_draw(ngg.registers, ngg.facts, ngg_host);
         NggLiveDrawResult result;
         result.applies = ngg_admission.applies;
-        result.refusal = ngg_admission.refusal;
+        result.refusal = ngg_candidate.tried() ? ngg_admission.refusal : ngg_candidate.not_tried;
         std::shared_ptr<ShaderResourceTable> ngg_vrt;
-        if (ngg_admission.ok()) {
+        if (ngg_candidate.tried() && ngg_admission.ok()) {
             ngg.user_data_complete =
                 read_ngg_user_data(ds, ngg_admission.user_sgprs, &ngg.user_data);
             // The whole AGC user-data range too, for a program that reads past the RSRC2 count
@@ -2887,45 +2918,43 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         // rule). The refused-shader index names the rule but not the shape, and the widening work
         // each rule waits on (#3135 P6: indexed, indirect, vertex offset, ...) is gated on exactly
         // that evidence. A PROSPER_DBG run desyncs the pad route that reaches these draws.
-        if (ngg_refusal) {
-            static std::mutex ngg_shape_mutex;
-            static std::set<std::pair<uint64_t, std::string>> ngg_shape_logged;
-            const std::lock_guard lock(ngg_shape_mutex);
-            if (ngg_shape_logged.size() < 32 &&
-                ngg_shape_logged.emplace(rs.es_addr, ngg_refusal).second)
-                std::fprintf(
-                    stderr,
-                    "[ngg-refused] es=0x%llx chain=0x%llx ps=0x%llx reason=%s "
-                    "order=%llu prim=%u vertices=%u instances=%u indexed=%d "
-                    "index-count=%u index-type=%u indirect=%d vertex-offset=%d "
-                    "gs-out-prim=%08x stages=%08x target=0x%llx slices=%u "
-                    "rsrc2-user-sgprs=%u user-data-range=%u..%u%s vs-out-cntl=%08x "
-                    "onchip=%08x ge-cntl=%08x max-out=%08x max-vert-out=%08x itemsize=%08x "
-                    "missing=%s cb-target-mask=%08x db-depth-view=%08x%s depth-bound=%d "
-                    "z=%d/%d stencil=%d\n",
-                    static_cast<unsigned long long>(rs.es_addr),
-                    static_cast<unsigned long long>(chain_addr),
-                    static_cast<unsigned long long>(rs.ps_addr), ngg_refusal,
-                    static_cast<unsigned long long>(draw ? draw->command_order : 0), rs.prim_type,
-                    ngg.facts.vertex_count, ngg.facts.instance_count, ngg.facts.indexed ? 1 : 0,
-                    draw ? draw->index_count : 0u, ds.index_type, ngg.facts.indirect ? 1 : 0,
-                    ngg.facts.vertex_offset ? 1 : 0, ngg.registers.vgt_gs_out_prim_type,
-                    ngg.registers.vgt_shader_stages_en,
-                    static_cast<unsigned long long>(rs.color0_base), ngg.facts.target_slices,
-                    ngg_rsrc2_gs_user_sgprs(ngg.registers.spi_shader_pgm_rsrc2_gs),
-                    ngg.facts.user_data_range_start, ngg.facts.user_data_range_end,
-                    ngg.facts.user_data_range_known ? "" : "(unknown)",
-                    ngg.registers.pa_cl_vs_out_cntl, ngg.registers.vgt_gs_onchip_cntl,
-                    ngg.registers.ge_cntl, ngg.registers.ge_max_output_per_subgroup,
-                    ngg.registers.vgt_gs_max_vert_out, ngg.registers.vgt_esgs_ring_itemsize,
-                    ngg.registers.missing ? ngg.registers.missing : "none", rs.cb_target_mask,
-                    rs.db_depth_view,
-                    ds.cx.count(prosper::agc::Pm4::DB_DEPTH_VIEW) ? "" : "(absent)",
-                    (rs.depth_read_base || rs.depth_write_base || rs.stencil_read_base ||
-                     rs.stencil_write_base)
-                        ? 1
-                        : 0,
-                    rs.z_enable ? 1 : 0, rs.z_write_enable ? 1 : 0, rs.stencil_enable ? 1 : 0);
+        if (ngg_refusal && first_ngg_refusal_report(rs.es_addr, ngg_refusal)) {
+            std::fprintf(
+                stderr,
+                "[ngg-refused] es=0x%llx chain=0x%llx ps=0x%llx reason=%s "
+                "order=%llu prim=%u vertices=%u instances=%u indexed=%d "
+                "index-count=%u index-type=%u indirect=%d vertex-offset=%d "
+                "gs-out-prim=%08x stages=%08x target=0x%llx slices=%u "
+                "rsrc2-user-sgprs=%u user-data-range=%u..%u%s vs-out-cntl=%08x "
+                "onchip=%08x ge-cntl=%08x max-out=%08x max-vert-out=%08x itemsize=%08x "
+                "missing=%s cb-target-mask=%08x db-depth-view=%08x%s depth-bound=%d "
+                "z=%d/%d stencil=%d link=%s back=0x%llx front-stop-pc=%u gs-instances=%08x\n",
+                static_cast<unsigned long long>(rs.es_addr),
+                static_cast<unsigned long long>(chain_addr),
+                static_cast<unsigned long long>(rs.ps_addr), ngg_refusal,
+                static_cast<unsigned long long>(draw ? draw->command_order : 0), rs.prim_type,
+                ngg.facts.vertex_count, ngg.facts.instance_count, ngg.facts.indexed ? 1 : 0,
+                draw ? draw->index_count : 0u, ds.index_type, ngg.facts.indirect ? 1 : 0,
+                ngg.facts.vertex_offset ? 1 : 0, ngg.registers.vgt_gs_out_prim_type,
+                ngg.registers.vgt_shader_stages_en, static_cast<unsigned long long>(rs.color0_base),
+                ngg.facts.target_slices,
+                ngg_rsrc2_gs_user_sgprs(ngg.registers.spi_shader_pgm_rsrc2_gs),
+                ngg.facts.user_data_range_start, ngg.facts.user_data_range_end,
+                ngg.facts.user_data_range_known ? "" : "(unknown)", ngg.registers.pa_cl_vs_out_cntl,
+                ngg.registers.vgt_gs_onchip_cntl, ngg.registers.ge_cntl,
+                ngg.registers.ge_max_output_per_subgroup, ngg.registers.vgt_gs_max_vert_out,
+                ngg.registers.vgt_esgs_ring_itemsize,
+                ngg.registers.missing ? ngg.registers.missing : "none", rs.cb_target_mask,
+                rs.db_depth_view, ds.cx.count(prosper::agc::Pm4::DB_DEPTH_VIEW) ? "" : "(absent)",
+                (rs.depth_read_base || rs.depth_write_base || rs.stencil_read_base ||
+                 rs.stencil_write_base)
+                    ? 1
+                    : 0,
+                rs.z_enable ? 1 : 0, rs.z_write_enable ? 1 : 0, rs.stencil_enable ? 1 : 0,
+                refused_link,
+                static_cast<unsigned long long>(vertex_chain ? chain_addr : vs_program_addr),
+                vertex_prolog.valid ? vertex_prolog.setpc_pc : vertex_prolog.refusal_pc,
+                ngg.registers.vgt_gs_instance_cnt);
         }
         // Per submit, not process-lifetime: tests arm PROSPER_DBG at runtime.
         // NOLINTNEXTLINE(concurrency-mt-unsafe): one read per submit

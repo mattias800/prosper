@@ -83,6 +83,8 @@ NggHostCapabilities radv() {
     return h;
 }
 
+constexpr uint32_t kVsOnlyStages = 0x00002000u;   // PRIMGEN_EN without GS_EN
+
 const char* refusal(const NggDrawRegisters& r, const NggDrawFacts& f,
                     const NggHostCapabilities& h = radv()) {
     const NggDrawAdmission a = admit_ngg_draw(r, f, h);
@@ -138,6 +140,9 @@ TEST(NggDrawAdmission, KenaDecodes) {
     EXPECT_EQ(admit_ngg_draw(r, wide, radv()).user_sgprs, 12u) << "the hardware's count";
     r.spi_shader_pgm_rsrc2_gs = ngg::kKenaRsrc2Gs;
     EXPECT_EQ(admit_ngg_draw(r, wide, radv()).user_sgprs, 24u) << "zero: the AGC range";
+    wide.user_data_range_start = 4;
+    EXPECT_STREQ(refusal(r, wide), "admitted");
+    EXPECT_EQ(admit_ngg_draw(r, wide, radv()).user_sgprs, 24u) << "the range is absolute";
     // The whole 32-word push budget is usable: s0:s1's two words are reserved only for a program
     // that reads them, and the live producer checks that (#4735 review).
     r.spi_shader_pgm_rsrc2_gs = ngg::kKenaRsrc2Gs | (1u << 27);   // USER_SGPR_MSB: 32
@@ -206,8 +211,27 @@ TEST(NggDrawAdmission, EveryRefusalIsNamed) {
          [](auto& r, auto&, auto&) { r.spi_ps_input_ena |= kPsInputFrontFace; }},
         {"ngg-strip-order-visible", [](auto&, auto& f, auto&) { f.flat_input_mask = 1; }},
         {"ngg-strip-order-visible", [](auto&, auto& f, auto&) { f.raw_vertex_input_mask = 2; }},
+        {"ngg-strip-order-visible", [](auto&, auto& f, auto&) { f.barycentrics_bound = true; }},
+        {"ngg-barycentric-provoking-last",
+         [](auto& r, auto& f, auto&) {
+             f.barycentrics_bound = true;
+             r.primitive_type = 4u;
+             r.pa_su_sc_mode_cntl |= 1u << 19;
+         }},
+        {"ngg-barycentric-line-output",
+         [](auto& r, auto& f, auto&) {
+             f.barycentrics_bound = true;
+             r.primitive_type = 4u;
+             r.vgt_gs_out_prim_type = 1u;
+         }},
+        {"ngg-barycentric-primitive",
+         [](auto& r, auto& f, auto&) {
+             f.barycentrics_bound = true;
+             r.vgt_shader_stages_en = kVsOnlyStages;
+             r.pa_cl_vs_out_cntl &= ~kVsOutUseVtxRenderTargetIndx;
+             r.primitive_type = 17u;
+         }},
         {"ngg-user-data-range", [](auto&, auto& f, auto&) { f.user_data_range_known = false; }},
-        {"ngg-user-data-range", [](auto&, auto& f, auto&) { f.user_data_range_start = 1; }},
         {"ngg-user-data-range", [](auto&, auto& f, auto&) { f.user_data_range_end = 33; }},
         {"ngg-user-sgpr-count",
          [](auto& r, auto&, auto&) { r.spi_shader_pgm_rsrc2_gs |= (1u << 27) | (1u << 1); }},
@@ -249,6 +273,11 @@ TEST(NggDrawAdmission, AdmittedTwins) {
     r.spi_ps_input_ena |= kPsInputFrontFace;
     auto f = kena_facts();
     f.flat_input_mask = f.raw_vertex_input_mask = 1;
+    f.barycentrics_bound = true;   // its corners are the guest's
+    EXPECT_STREQ(refusal(r, f), "admitted");
+    // Without a GS the output type register is not the exported primitive's.
+    r.vgt_shader_stages_en = kVsOnlyStages;
+    r.vgt_gs_out_prim_type = 1u;
     EXPECT_STREQ(refusal(r, f), "admitted");
     r = kena_registers();
     r.pa_cl_vs_out_cntl &= ~kVsOutUseVtxRenderTargetIndx;   // no layer: a 2D target is fine
@@ -769,7 +798,7 @@ TEST_F(NggLiveDraw, DeviceRefusals) {
 // 64, an indexed triangle list into a 2D target, 25 user SGPRs.
 NggDrawRegisters kena_vs_only_registers() {
     NggDrawRegisters r = kena_registers();
-    r.vgt_shader_stages_en = 0x00002000u;
+    r.vgt_shader_stages_en = kVsOnlyStages;
     r.vgt_gs_out_prim_type = 0u;
     r.vgt_gs_max_vert_out = 0u;
     r.ge_max_output_per_subgroup = 0x40u;

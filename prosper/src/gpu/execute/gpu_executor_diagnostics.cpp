@@ -59,14 +59,6 @@ void diagnose_compute_dispatches(const GpuState& st, uint64_t submit_no) {
         const auto* hdr =
             static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code(code_addr));
 
-        uint32_t range_start = 0;
-        if (hdr && hdr->specials &&
-            guest_readable((uint64_t)(uintptr_t)hdr->specials, sizeof(AgcShaderSpecials))) {
-            uint32_t s = hdr->specials->user_data_range_start;
-            uint32_t e = hdr->specials->user_data_range_end;
-            if (s < kUserSgprs && e > s && e <= 2 * kUserSgprs) range_start = s;
-        }
-
         ShaderResourceTable table;
         uint32_t sgprs[kUserSgprs] = {};
         // `user_data` can be NON-NULL yet point at unmapped guest memory -- build_shader_resources
@@ -77,7 +69,7 @@ void diagnose_compute_dispatches(const GpuState& st, uint64_t submit_no) {
         const AgcShaderUserData* ud = hdr ? hdr->user_data : nullptr;
         const bool ud_ok = ud && guest_readable((uint64_t)(uintptr_t)ud, sizeof(AgcShaderUserData));
         if (hdr) {
-            read_user_sgprs(ds.sh, P::COMPUTE_USER_DATA_0 + range_start, sgprs);
+            read_user_sgprs(ds.sh, P::COMPUTE_USER_DATA_0, sgprs);
             table = build_shader_resources(*hdr, sgprs, kUserSgprs, 0);
             assign_convention_bindings(table, 2);
 

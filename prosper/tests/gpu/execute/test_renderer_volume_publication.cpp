@@ -10,6 +10,7 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/rtt/volume_publication_source.hpp"
+#include "shared/rtt/volume_superseded_ranges.hpp"
 #include "shared/live/live_compute.hpp"
 
 #include <gtest/gtest.h>
@@ -212,6 +213,7 @@ struct FakeSurface {
     VolumeGuestLayout volume_layout;
     int format = 0, guest_format = 0;
     bool gpu_valid = false;
+    prosper::frontend::VolumeSupersededRanges volume_superseded;
 };
 
 TEST(RendererVolumePublication, RendererClaimBecomesThePublicationSource) {
@@ -486,4 +488,99 @@ TEST(RendererVolumePublication, ClaimedVolumeIsPublishedThenTheDispatchReadsIt) 
         << "the row must come from the renderer's volume, not the stale guest bytes";
     EXPECT_FALSE(std::equal(result.begin(), result.begin() + row, stale.begin()));
     EXPECT_EQ(result, expected) << "every voxel outside the copied row is preserved";
+}
+
+// A volume clear binds a volume whose guest bytes are out of date and that the renderer cannot
+// publish. It overwrites every texel, so it runs, and its write is announced, which ends the claim.
+// With one group column fewer some old bytes would stay, so that dispatch is still refused.
+TEST(RendererVolumePublication, AFullOverwriteOfAnUnpublishableVolumeRuns) {
+    HookReset reset;
+    // v[4:6] = group id * 4 + local id; v[0:3] = 0; image_store DIM=3D v[0:3], v[4:6], s[0:7].
+    static const uint32_t clear_3d[] = {
+        0xd7460004u, 0x0401040au, 0xd7460005u, 0x0405040bu, 0xd7460006u, 0x0409040cu, 0x7e000280u,
+        0x7e020280u, 0x7e040280u, 0x7e060280u, 0xf0200f10u, 0x00000004u, 0xbf810000u,
+    };
+    const auto initial = pattern(linear_bytes(), 197u, 17u);
+    std::vector<uint8_t> volume(tiled_bytes());
+    ASSERT_TRUE(tile_volume(volume.data(), volume.size(), initial.data(), kW, kH, kD, kMode, kBpe));
+    ShaderResourceTable table;
+    ShaderResource image{};
+    image.cls = ResourceClass::StorageImage;
+    image.img_dim = 2;
+    image.binding = 4;
+    image.sgpr_base = 0;
+    image.format = DataFormat::Unorm16;
+    image.num_components = 4;
+    image.width = kW, image.height = kH, image.depth = kD;
+    image.tile_mode = kMode;
+    image.gpu_addr = reinterpret_cast<uint64_t>(volume.data());
+    image.size = static_cast<uint32_t>(volume.size());
+    table.resources.push_back(image);
+
+    const auto dispatch = [&](uint32_t groups_x) {
+        ComputeShaderConfig config;
+        config.user_sgprs.assign(10, 0);
+        config.local_x = config.local_y = config.local_z = 4;
+        config.threads_x = groups_x * 4, config.threads_y = kH, config.threads_z = kD;
+        config.tidig_comp_cnt = 2;
+        config.tgid_x_en = config.tgid_y_en = config.tgid_z_en = true;
+        config.dispatch_launch.known = ComputeDispatchLaunchState::kAll;
+        config.dispatch_launch.initiator = 1;
+        config.dispatch_launch.num_thread = {4, 4, 4};
+        config.dispatch_launch.dimensions = {groups_x, kH / 4, kD / 4};
+        ComputeItem item;
+        item.spirv = recompile_compute(clear_3d, std::size(clear_3d), &table, config);
+        item.user_sgprs = config.user_sgprs;
+        item.resources = std::make_shared<ShaderResourceTable>(table);
+        item.launch = {config.threads_x,
+                       config.threads_y,
+                       config.threads_z,
+                       4,
+                       4,
+                       4,
+                       groups_x,
+                       kH / 4,
+                       kD / 4};
+        item.code_addr = reinterpret_cast<uint64_t>(clear_3d);
+        item.code_dwords = static_cast<uint32_t>(std::size(clear_3d));
+        item.recompile_config = config;
+        item.recompile_config_available = true;
+        return item;
+    };
+    ASSERT_FALSE(dispatch(kW / 4).spirv.empty());
+    ASSERT_EQ(compute_item_full_image_store_gap(dispatch(kW / 4), 4), nullptr);
+    ComputeItem unrecorded = dispatch(kW / 4);
+    unrecorded.indirect_args_addr = 0x1000;
+    EXPECT_STREQ(compute_item_full_image_store_gap(unrecorded, 4),
+                 "the group counts come from guest memory");
+    unrecorded.recompile_config_available = false;
+    EXPECT_STREQ(compute_item_full_image_store_gap(unrecorded, 4),
+                 "the dispatch's program was not recorded");
+
+    if (!prosper::frontend::execute_live_compute_items({dispatch(kW / 4)}))
+        GTEST_SKIP() << "no live compute device";
+    ASSERT_TRUE(tile_volume(volume.data(), volume.size(), initial.data(), kW, kH, kD, kMode, kBpe));
+    notify_guest_gpu_write(image.gpu_addr, volume.size());
+
+    set_unpublished_volume_query([&](uint64_t addr, uint64_t bytes) {
+        return addr < image.gpu_addr + volume.size() && image.gpu_addr < addr + bytes;
+    });
+    set_renderer_volume_publisher(
+        [](uint64_t, uint64_t) { return VolumePublication::NoRendererImage; });
+    uint64_t announced = 0;
+    set_guest_gpu_write_observer([&](uint64_t addr, uint64_t bytes, const char*) {
+        if (addr == image.gpu_addr) announced = std::max(announced, bytes);
+    });
+    const auto before = volume;
+    EXPECT_FALSE(prosper::frontend::execute_live_compute_items({dispatch(kW / 4 - 1)}));
+    EXPECT_EQ(volume, before) << "a clear that leaves a column must stay refused";
+    EXPECT_EQ(announced, 0u);
+
+    EXPECT_TRUE(prosper::frontend::execute_live_compute_items({dispatch(kW / 4)}));
+    set_guest_gpu_write_observer({});
+    std::vector<uint8_t> result(linear_bytes());
+    ASSERT_TRUE(
+        detile_volume(result.data(), volume.data(), volume.size(), kW, kH, kD, kMode, kBpe));
+    EXPECT_EQ(result, std::vector<uint8_t>(linear_bytes(), 0));
+    EXPECT_EQ(announced, volume.size()) << "the write that ends the renderer's claim";
 }

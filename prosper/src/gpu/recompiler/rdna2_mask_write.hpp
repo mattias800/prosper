@@ -14,6 +14,14 @@ inline void mask_write_clobbers_pair(RegState& rs, int dst) {
     rs.sreg_srt.erase(dst + 1);
 }
 
+// A compare's or carry's per-lane result in VCC, already cleared outside EXEC. Remembers where it was
+// made: until that block ends its ballot is the guest's word (vcc_ballot_is_guest_word).
+inline void publish_vcc_result(SpirvCompute& b, RegState& rs, uint32_t result) {
+    rs.vcc = result;
+    b.vcc_result = result;
+    b.vcc_result_block = b.cur_block;
+}
+
 inline void saveexec_write_clobbers_pair(RegState& rs, int dst) {
     mask_write_clobbers_pair(rs, dst);
     // CONFIDENCE: HIGH — every B64 SAVEEXEC unconditionally writes D=OLD_EXEC to both

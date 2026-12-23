@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include <cstdint>
 #include <set>
 #include <unordered_map>
@@ -78,8 +79,9 @@ bool join_structured_saved_masks(SpirvCompute& b, RegState& current,
             continue;
         }
         if (left->second != right->second) {
-            current.sreg_bool[key] =
+            const uint32_t merged = current.sreg_bool[key] =
                 b.emit_phi_2way(b.t_bool, left->second, other_block, right->second, current_block);
+            record_exec_join(current, merged, left->second, right->second);
             current.sreg_bool_narrowed[key] = true;
         }
     }

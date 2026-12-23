@@ -5,6 +5,9 @@
 decides admission; this observer receives the selected module's read counts and changes no value.
 `perf/missing_register_read` reports reads of registers without a value (`missing-register-read`).
 `perf/readfirst_own_lane` reports `v_readfirstlane_b32` results that may differ between lanes.
+`shader-variants` (`src/gpu/execute/shader_variants`) names a guest program that compiled 16, 64, 256
+or 1024 times and counts which key field changed each time: a field that follows the draw instead of
+the program is a compile storm.
 `perf/unrealized_float_mode` reports programs whose launch FLOAT_MODE the host may not follow.
 
 This folder holds the **observer-only** layer for prosper's boot: the seven `BootPhase`
@@ -436,6 +439,16 @@ gives the brightness and the length, and a HUD or a logo anywhere keeps it quiet
 behind a HUD is not this rule's case). It stays quiet in a window where `PROSPER_RENDER_EVERY` left
 draw submits undrawn (`sampled_out_draw_submits` in the JSON): such a picture is incomplete by request.
 The log says so once, `[render-cadence] SAMPLING`, and once more when every submit is drawn again.
+
+**The GPU was lost.** `gpu-lost` (`perf/gpu_loss`) prints once, at the first `VK_ERROR_DEVICE_LOST`.
+Vulkan reports a loss at the next call, not at the work that caused it, and after a ring reset the
+kernel completes the fence of the work it killed. So the line names the newest of the last 16 fence
+waits that took a second or more as `likely-cause`, with its program, submit and dispatch, and the
+call that reported the loss as `reported-by`. A fence that failed sooner is the cause only when no
+wait was long; otherwise `failed-fence` names it as well. `likely-cause=unknown` means that every
+wait was short and succeeded: use `PROSPER_GPU_BREADCRUMBS=1`. A call refused at shutdown is not a loss.
+`summary rule=gpu-lost SUSPECTED` appears at exit when the run ended before anything reported the
+loss and the newest fence wait looks like a reset.
 
 **A picture that alternates** (#5152). `frame-flicker` fires when the PRESENTED picture alternates:
 each frame looks like the one two back and not the one before (`d2 <= 0.5 * d1`, `d1 >= 3` luma

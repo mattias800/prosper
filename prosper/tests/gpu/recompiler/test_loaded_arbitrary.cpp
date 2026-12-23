@@ -110,6 +110,8 @@ Result compile_compute(const Words& body) {
     const Words code = cat({body, {0x7e140281u, 0x02121480u, 0xe0702000u, 0x80030900u, end}});
     static uint64_t next_address = 0x5193000000ull;
     const uint64_t address = ++next_address;
+    config.dispatcher_retry =
+        false;   // What the structured emitter refuses, not what its retry compiles.
     auto module = recompile_compute(code.data(), code.size(), &table, config,
                                     {RecompileDiagnosticStage::Compute, address});
     return {std::move(module), last_terminal_reject_reason(address)};

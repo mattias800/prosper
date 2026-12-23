@@ -106,6 +106,8 @@ struct RegState {
     };
     std::map<int, ScalarExecScope> sreg_exec_scopes;
     std::set<std::pair<int, int>> lane_slot_merge_placeholder;
+    // sreg_loop_blanket for the spill slots (rdna2_loop_blanket_words.hpp).
+    std::map<std::pair<int, int>, std::set<uint64_t>> lane_slot_loop_blanket;
     // Whether a DATA read of an ordinary SGPR that holds nothing (absent from `sreg` and
     // `sreg_input`, no mask covering it) is the fabricated zero `operand_bits` reads it as. True in
     // every emitting shell: compute seeds its whole launch state, so absence is "never written";
@@ -123,9 +125,23 @@ struct RegState {
     // s_cselect/s_cmov/s_addc/s_subb carries the mark into its destination even with clean
     // explicit sources.
     bool scc_merge_placeholder = false;
-    // Scoped Wave64 fragment scalar-VCC admission needs an actual SCC producer, just as Wave32
-    // does. Other Wave64 paths retain their established entry/condition policy.
+    // EntryValidity::lost_scalars of the dispatcher case being emitted, and the lane slots that are
+    // genuine and of which nothing says in which of two variables.
+    std::set<int> lost_scalars;
+    std::set<std::pair<int, int>> lost_slots;
+    // The values a dispatcher phase handed on that the validity analysis proved genuine at its end.
+    // The ids: a later value in the same place has no such proof, nor has the false every shell
+    // starts with. Bools only; a dword has marks of its own.
+    struct PhaseEndProof {
+        uint32_t scc = 0;
+        std::map<std::pair<int, int>, uint32_t> mask_slots;   // vgpr_lane_mask_slots
+    } phase_end_proof;
+    // Whether SCC carries marks of what its writers were computed from. On for every compute and
+    // fragment program (seed_vector_word_definedness); a state without it answers with `scc != 0`.
     bool track_scc_definition = false;
+    // The SCC value that a compare voted from two lane masks. A mask that survives a join is
+    // genuine, whatever is known of the numbers stored beside it, so this value needs no marks.
+    uint32_t scc_from_lane_masks = 0;
     std::set<uint64_t> scc_loop_blanket;
     int max_vgpr = 0;   // highest statically referenced VGPR in this shader
     // Immutable raw user-data words for DIRECT descriptors. They stay absent from `sreg` so
@@ -239,6 +255,14 @@ struct RegState {
     // whole & ~part and part was already proved a subset of whole, so part | child == whole. An
     // if/else lowering's second arm runs under such a child of the saved outer mask.
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> exec_complement_in;
+    // The last AND of two masks and the block that computed it. Compilers form one mask twice, once
+    // for EXEC and once for the pair that EXEC is reloaded from (`s_and_b64 s[34:35], s[34:35], vcc`,
+    // `s_and_b64 exec, exec, vcc`). One SSA value for both keeps what is proved under the first EXEC
+    // true under the reloaded one.
+    struct MaskAnd {
+        uint32_t block = 0, left = 0, right = 0, result = 0;
+    };
+    MaskAnd last_mask_and;
     // PC-relative EMBEDDED TABLES (#273): load pc -> the table's dwords, resolved by
     // detect_pcrel_tables (an s_getpc_b64-derived V# whose num_records is a known constant). The
     // shader BLOB carries the table; the recompiler folds it into a compile-time constant lookup.
@@ -263,10 +287,12 @@ struct RegState {
     // `ds_read_addtid_b32` reloads it. Per-invocation the slot is one value, keyed by the M0 SSA id
     // + the instruction offset (uconst is interned, so equal constant M0s share one id). A read of a
     // never-written slot rejects (fail-visible).
-    std::unordered_map<uint64_t, uint32_t> lds_addtid;
+    std::unordered_map<uint64_t, uint32_t> lds_addtid;   // by addtid_slot_key
     // The provenance of each slot's spilled word (addtid_spill_marks), so the reload carries the
     // spilled word's missing lanes instead of looking genuine (#5183).
     std::unordered_map<uint64_t, ScalarSourceMarks> lds_addtid_marks;
+    // The pc of an ADDTID reload whose lanes the dispatcher's facts prove spilled.
+    uint32_t proven_addtid_reload = UINT32_MAX;
     // One successful native sample result, consumed by its own word-mark transfer.
     NativeImageResultPublication native_image_result_publication;
 };
@@ -279,6 +305,9 @@ bool has_wave64_mask_half_pair(const RegState& rs, int base);
 void expire_wave64_mask_half(RegState& rs, int reg, int preserved_pair = -1);
 bool sreg_word_absent_unmasked(const RegState& rs, int r);
 bool sreg_word_may_be_fabricated(const RegState& rs, int r);
+inline uint64_t addtid_slot_key(uint32_t m0, uint32_t offset) {
+    return (static_cast<uint64_t>(m0) << 32) | offset;
+}
 bool b32_source_word_defined(const RegState& rs, const Operand& source);
 bool b32_sources_defined(const RegState& rs, const Rdna2Inst& in);
 }   // namespace prosper::gpu

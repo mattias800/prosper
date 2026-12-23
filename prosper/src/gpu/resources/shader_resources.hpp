@@ -13,9 +13,11 @@
 // front-half fills. See docs/gpu/RESOURCE_BINDING.md for the model, the descriptor-provenance mechanism,
 // and the staged implementation plan.
 #pragma once
+#include <cmath>
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -103,6 +105,15 @@ void rdna2_buffer_format(uint32_t fmt, DataFormat* out_fmt, uint32_t* out_compon
 // How many bytes one component of `format` occupies (0 for Unknown and block-compressed formats).
 uint32_t data_format_bytes(DataFormat f);
 
+// The texel size of an image format that packs its channels into one word, or 0 for any other
+// format. data_format_bytes() answers 0 for these, because no channel has a byte size of its own.
+constexpr uint32_t packed_image_texel_bytes(DataFormat format) {
+    return format == DataFormat::Float10_11_11 || format == DataFormat::Unorm2_10_10_10 ||
+                   format == DataFormat::Uint2_10_10_10
+               ? 4u
+               : 0u;
+}
+
 // Formats whose storage-image conversion can be delegated exactly to a native Vulkan float image.
 // Loads return float32 components (with Vulkan's standard missing-channel defaults) and stores accept
 // float32 components, matching the PS5 image instruction's VGPR contract; the backing texels remain
@@ -135,10 +146,10 @@ constexpr bool native_float_storage_image_supported(DataFormat format, uint32_t 
 // implied.
 constexpr bool native_uint_storage_image(DataFormat format, uint32_t components, bool srgb) {
     return !srgb &&
-           ((components == 1 &&
-             (format == DataFormat::Uint32 || format == DataFormat::Uint16 ||
-              format == DataFormat::Uint8)) ||
-            (components == 4 && format == DataFormat::Uint8));
+           ((components == 1 && (format == DataFormat::Uint32 || format == DataFormat::Uint16 ||
+                                 format == DataFormat::Uint8)) ||
+            (components == 4 &&
+             (format == DataFormat::Uint8 || format == DataFormat::Uint2_10_10_10)));
 }
 
 constexpr bool native_uint_storage_image_supported(DataFormat format, uint32_t components,
@@ -166,6 +177,8 @@ constexpr uint32_t native_storage_format_support_bit(DataFormat format, uint32_t
     if (format == DataFormat::Uint16 && components == 1) return 1u << 22;
     if (format == DataFormat::Uint8 && components == 4) return 1u << 23;
     if (format == DataFormat::Unorm2_10_10_10 && components == 4) return 1u << 24;
+    // Bits 25..28 are the 3D mirrors of bits 20..23.
+    if (format == DataFormat::Uint2_10_10_10 && components == 4) return 1u << 29;
     return 0;
 }
 
@@ -182,7 +195,7 @@ constexpr uint32_t native_storage_3d_format_support_bit(DataFormat format,
     return (format_bit & (0xfu << 20)) ? format_bit << 5 : 0u;
 }
 
-constexpr uint32_t kNativeStorageFormatSupportMask = (1u << 29) - 1u;
+constexpr uint32_t kNativeStorageFormatSupportMask = (1u << 30) - 1u;
 
 // IEEE-754 binary16 -> binary32 (handles subnormals, +/-inf, NaN). Used by the texture upload path to
 // convert a sampled Float16 surface to the RGBA8 the backend uploads (#290). Pure + testable.
@@ -611,7 +624,9 @@ inline bool valid_raw_offset_scalar_snapshot_resource(const ShaderResource& reso
 inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sampler[4]) {
     resource.mag_filter  = ((sampler[2] >> 20) & 0x3u) ? 1u : 0u;
     resource.min_filter  = ((sampler[2] >> 22) & 0x3u) ? 1u : 0u;
-    resource.mip_filter  = ((sampler[2] >> 26) & 0x3u) ? 1u : 0u;
+    // MIP_FILTER: 0 disables mipmapping, 1 POINT, 2 LINEAR (AMD RDNA2 ISA 70648, table 46).
+    const uint32_t mip_mode = (sampler[2] >> 26) & 0x3u;
+    resource.mip_filter = mip_mode >= 2u ? 1u : 0u;
     resource.addr_uvw[0] = (sampler[0] >> 0) & 0x7u;
     resource.addr_uvw[1] = (sampler[0] >> 3) & 0x7u;
     resource.addr_uvw[2] = (sampler[0] >> 6) & 0x7u;
@@ -620,10 +635,38 @@ inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sa
     resource.unnormalized       = (sampler[0] >> 15) & 0x1u;
     resource.min_lod            = static_cast<float>(sampler[1] & 0xFFFu) / 256.0f;
     resource.max_lod            = static_cast<float>((sampler[1] >> 12) & 0xFFFu) / 256.0f;
+    if (!mip_mode) {
+        // The base level only. 0.25 rather than 0 keeps the minify/magnify choice, which Vulkan
+        // makes on the clamped LOD, and still rounds to level zero.
+        resource.min_lod = 0.0f;
+        resource.max_lod = std::min(resource.max_lod, 0.25f);
+    }
     int32_t bias14              = static_cast<int32_t>(sampler[2] & 0x3FFFu);
     if (bias14 & 0x2000) bias14 -= 0x4000;
-    resource.lod_bias           = static_cast<float>(bias14) / 256.0f;
+    // S# LOD_BIAS reaches +/-32, more than Vulkan devices allow (15 or 16). An image has at most 15
+    // levels, so 15 already moves any level to an end of the chain. Clamped here, the sampler and
+    // the gather that subtracts the bias (gather_lod_terms) agree on its value.
+    resource.lod_bias = std::clamp(static_cast<float>(bias14) / 256.0f, -15.0f, 15.0f);
     resource.border_color_type  = (sampler[3] >> 30) & 0x3u;
+}
+
+// The sampler LOD terms IMAGE_GATHER4_L folds into its module, and so into the compile key.
+// `max_lod` is infinite when it cannot clamp a level the descriptor declares. `blends_levels`: a
+// linear mip filter and a limit between two levels. The gather reads one whole level, but the
+// sampler would clamp that level to the limit and blend its two neighbours.
+struct GatherLodTerms {
+    float bias = 0.0f, min_lod = 0.0f, max_lod = std::numeric_limits<float>::infinity();
+    bool blends_levels = false;
+    bool operator==(const GatherLodTerms&) const = default;
+};
+inline GatherLodTerms gather_lod_terms(const ShaderResource& resource) {
+    GatherLodTerms terms{resource.lod_bias, resource.min_lod};
+    if (resource.max_lod + 1.0f < static_cast<float>(resource.declared_mip_levels))
+        terms.max_lod = resource.max_lod;
+    const auto between = [](float lod) { return std::isfinite(lod) && lod != std::floor(lod); };
+    terms.blends_levels = resource.declared_mip_levels > 1 && resource.mip_filter &&
+                          (between(terms.min_lod) || between(terms.max_lod));
+    return terms;
 }
 
 // Attach one exact MIMG use to an otherwise identical metadata resource. The use may carry a live
@@ -915,6 +958,11 @@ struct ShaderResourceTable {
     // vertex/instance invocations into guest waves; flattening InstanceIndex therefore needs the
     // submitted number of vertices per instance. Zero keeps standalone shader fixtures compatible.
     uint32_t vertices_per_instance = 0;
+    uint32_t instances = 0;   // the draw's instance count; 0 when unknown
+    // The count a vertex program needs to number its invocations: with one instance the vertex
+    // index is that number, so the count is no part of the module (Hi-Fi Rush draws one program
+    // with hundreds of counts, and each was a compile and a pipeline).
+    uint32_t invocation_stride() const { return instances == 1 ? 0u : vertices_per_instance; }
     // Live code-derived capture obligations. Never serialized or trusted by replay: replay's
     // emitter derives the required PC/width independently from the restored exact shader bytes.
     std::vector<std::pair<uint32_t, uint32_t>> owned_raw_snapshot_requirements;
@@ -1046,6 +1094,7 @@ enum class StorageBufferTailSemantic : uint32_t {
 // recompiler, reflection, live backend, and their contract tests cannot drift through magic values.
 constexpr uint32_t kSpirvImageFormatR32ui = 33;
 constexpr uint32_t kSpirvImageFormatRgba8ui = 32;
+constexpr uint32_t kSpirvImageFormatRgb10a2ui = 34;
 constexpr uint32_t kSpirvImageFormatR16ui = 38;
 constexpr uint32_t kSpirvImageFormatR8ui = 39;
 

@@ -101,7 +101,9 @@ void check_values(uint32_t opcode, bool dispatcher = false) {
 
 void refuses(const std::vector<uint32_t>& program, uint64_t address,
              const char* cause = "reason=fabricated-fresh-mask-source pc=6") {
-    const auto c = config();
+    auto c = config();
+    c.dispatcher_retry =
+        false;   // What the structured emitter refuses, not what its retry compiles.
     const auto table = resources();
     EXPECT_TRUE(recompile_compute(program.data(), program.size(), &table, c,
                                   {RecompileDiagnosticStage::Compute, address})

@@ -264,7 +264,7 @@ TEST(EntryVccDead, Contract) {
         entry_vcc_never_retired, std::size(entry_vcc_never_retired), 0x49880001ull, missing_s4);
     CHECK(missing_branch_input.empty(),
           "an absent scalar branch input cannot borrow allocated zero");
-    CHECK(has(last_terminal_reject_reason(0x49880001ull), "pc=6 reason=poisoned-scc"),
+    CHECK(has(last_terminal_reject_reason(0x49880001ull), "pc=2 reason=poisoned-scc"),
           "missing s4 refuses at the original branch before the entry-VCC check");
 
     CHECK(!arm.empty(),

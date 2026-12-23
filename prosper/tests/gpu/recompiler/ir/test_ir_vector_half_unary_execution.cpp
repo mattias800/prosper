@@ -44,16 +44,20 @@ uint32_t source_half(uint32_t word, bool high) {
 }
 struct Mode {
     bool sdwa, src_high, dst_high;
-    bool src_dword = false;
+    bool src_dword = false, dst_dword = false;
 };
-constexpr std::array kModes{Mode{false, false, false},    Mode{true, false, false},
-                            Mode{true, false, true},      Mode{true, true, false},
-                            Mode{true, true, true},       Mode{true, false, false, true},
-                            Mode{true, false, true, true}};
+constexpr std::array kModes{
+    Mode{false, false, false}, Mode{true, false, false}, Mode{true, false, true},
+    Mode{true, true, false}, Mode{true, true, true}, Mode{true, false, false, true},
+    Mode{true, false, true, true},
+                            // DWORD destination, UNUSED_PAD: the high half becomes zero.
+    Mode{true, false, false, false, true}, Mode{true, true, false, false, true},
+    Mode{true, false, false, true, true}};
 std::vector<uint32_t> words(uint32_t opcode, Mode m) {
     if (!m.sdwa) return {vop1(opcode)};
     // VOP1 SDWA: WORD/DWORD source, WORD destination + UNUSED_PRESERVE, v2 as SRC0.
     const uint32_t src_select = m.src_dword ? 6u : m.src_high ? 5u : 4u;
+    if (m.dst_dword) return {vop1(opcode, kVdst, 249), (src_select << 16) | 0x600u | kVsrc0};
     return {vop1(opcode, kVdst, 249),
             (src_select << 16) | ((0x10u | (m.dst_high ? 5u : 4u)) << 8) | kVsrc0};
 }
@@ -80,7 +84,8 @@ TEST(IrVectorHalfUnaryExecution, AllDefinitionsMatchEachLaneInPlainAndWordSdwaFo
                             ADD_FAILURE() << "unknown lane " << lane;
                             continue;
                         }
-                        const uint32_t placed = mode.dst_high
+                        const uint32_t placed = mode.dst_dword ? *want
+                                                : mode.dst_high
                                                     ? (in.old_d[lane] & 0xffffu) | (*want << 16)
                                                     : (in.old_d[lane] & 0xffff0000u) | *want;
                         EXPECT_EQ(run.d[lane], placed) << "lane " << lane << " wave " << wave;
@@ -200,5 +205,5 @@ TEST(IrVectorHalfUnaryExecution, ExportsAllEncodingFormsForTheCorpusGate) {
                 EXPECT_TRUE(replay.incomplete.empty()) << replay.incomplete;
                 ++count;
             }
-    EXPECT_EQ(count, 12u * 7u * 2u);
+    EXPECT_EQ(count, 12u * kModes.size() * 2u);
 }

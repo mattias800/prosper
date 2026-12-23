@@ -262,7 +262,7 @@ TEST(Wave32WordProvenance, ExplicitB32MaskEncodingHasOneCurrentWord) {
     EXPECT_EQ(decoded[1].src[1].value, 40);
 }
 TEST(Wave32WordProvenance, AbsentHighVccWordIsNotTheCurrentLowPredicate) {
-    refused({0x7e0c026bu, 0x7e580506u});
+    refused({0x7e0c026bu, 0x7e580506u}, "saved-mask-physical-word-unavailable");
 }
 TEST(Wave32WordProvenance, GenuineHighVccWordRemainsCurrentData) {
     values({0xbeeb0380u, 0x7e0c026bu, 0xbf880000u, 0x7e580506u}, 0);

@@ -84,7 +84,7 @@ compile_graphics_shader_actual(ShaderProgramStage stage, const ShaderCompileKey&
                 key.has_pcrel_dispatch ? key.pcrel_dispatch_target : UINT32_MAX, &interpolation,
                 key.fragment_wave32, {RecompileDiagnosticStage::Fragment, program_address},
                 key.fragment_float_mode, key.float_transport, key.fragment_float_flags,
-                key.fragment_export_formats);
+                key.fragment_export_formats, key.fragment_launch_rsrc1);
         };
         std::vector<uint32_t> result;
         if (record) {

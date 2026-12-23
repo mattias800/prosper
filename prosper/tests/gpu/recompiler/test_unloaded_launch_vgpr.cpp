@@ -124,10 +124,9 @@ struct Result {
 void accepted(const Result& result) {
     EXPECT_FALSE(result.module.empty()) << result.reason;
 }
-void refused(const Result& result) {
+void refused(const Result& result, const char* reason = "fabricated-fresh-mask-source") {
     EXPECT_TRUE(result.module.empty());
-    EXPECT_NE(result.reason.find("fabricated-fresh-mask-source"), std::string::npos)
-        << result.reason;
+    EXPECT_NE(result.reason.find(reason), std::string::npos) << result.reason;
 }
 
 // A compute program with a genuine output store, TIDIG_COMP_CNT = 0 (v0 loaded, nothing else).
@@ -634,7 +633,8 @@ TEST(UnloadedLaunchVgpr, PublicFragmentAddtidReloadCarriesTheSpilledWord) {
                                   spill_v6,
                                   {restore_exec},
                                   reload_v8}),
-                             8, &kBaryPosX));
+                             8, &kBaryPosX),
+            "addtid-reload-without-a-proven-spill");
 }
 
 TEST(UnloadedLaunchVgpr, PublicFragmentAddtidReloadMeetsBothBranchPredecessors) {

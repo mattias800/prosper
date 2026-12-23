@@ -233,7 +233,9 @@ constexpr char kMagic[8] = {'P','R','G','P','C','A','P','\0'};
 // v79 appends retained RTT DCC descriptor facts; older seeds keep the association unavailable.
 // v80 appends explicit complete private VGPR allocations; earlier records remain unknown.
 // v81 retains the actual PS parameter-launch compiler input; old raw observations cannot supply it.
-constexpr uint32_t kVersion = 81;
+// v82 retains the BaryCoordKHR service each draw was compiled with; older compilers had none.
+constexpr uint32_t kVersion = 82;
+constexpr uint32_t kVersionWithPixelBarycentrics = 82;
 constexpr uint32_t kVersionWithPixelParameterLaunch = 81;
 constexpr uint32_t kVersionWithComputeVgprAllocation = 80;
 constexpr uint32_t kVersionWithRttDccMetadata = 79;
@@ -257,6 +259,12 @@ inline bool gpu_capture_has_unavailable_source(const GpuCaptureFile& c) {
 }
 // The lowest version whose tails can hold everything this capture carries.
 inline uint32_t gpu_capture_version_for(const GpuCaptureFile& c) {
+    for (const auto& draw : c.draws)
+        if (draw.system_inputs.barycentrics != PixelBarycentrics::Unavailable)
+            return kVersionWithPixelBarycentrics;
+    for (const auto& diagnostic : c.failure_diagnostics)
+        if (diagnostic.system_inputs.barycentrics != PixelBarycentrics::Unavailable)
+            return kVersionWithPixelBarycentrics;
     for (const auto& draw : c.draws)
         if (draw.system_inputs.parameter_launch != PixelParameterLaunch{})
             return kVersionWithPixelParameterLaunch;
@@ -520,9 +528,7 @@ inline uint64_t dcc_metadata_footprint(const ShaderResource& r) {
         return gfx10_htile_msaa_metadata_bytes(
             r.width, r.height, r.tile_mode, r.sample_count, r.meta_pipe_aligned);
     uint32_t bytes_per_texel = data_format_bytes(r.format) * (r.num_components ? r.num_components : 1u);
-    if (!bytes_per_texel &&
-        (r.format == DataFormat::Float10_11_11 || r.format == DataFormat::Unorm2_10_10_10))
-        bytes_per_texel = 4;
+    if (!bytes_per_texel) bytes_per_texel = packed_image_texel_bytes(r.format);
     const uint32_t layers = r.img_dim == 3u ? 6u : (r.img_dim == 2u ? std::max(r.depth, 1u) : 1u);
     return gfx10_dcc_metadata_bytes(r.width, r.height, layers, r.tile_mode,
                                     bytes_per_texel, r.meta_pipe_aligned);

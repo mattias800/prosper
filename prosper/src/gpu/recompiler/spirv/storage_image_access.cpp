@@ -18,7 +18,7 @@ void SpirvCompute::declare_storage_image(uint32_t binding, uint32_t dim, bool ar
         declared_msarray = true;
     }
     if ((image_format == ImgFmt_R8ui || image_format == ImgFmt_R16ui ||
-         image_format == ImgFmt_Rgba8ui) &&
+         image_format == ImgFmt_Rgba8ui || image_format == kSpirvImageFormatRgb10a2ui) &&
         !declared_storage_extended) {
         put(caps, Op_Capability, {Cap_StorageImageExtendedFormats});
         declared_storage_extended = true;
@@ -101,17 +101,19 @@ void SpirvCompute::image_write(uint32_t binding, uint32_t dim, bool arrayed, uin
     else {
         // Vulkan's narrow integer storage conversion may saturate a u32 value that does not fit
         // the target, while the guest image-store contract discards the high bits. Make that
-        // conversion explicit so typed R8ui/R16ui stay identical to the raw CPU pack fallback
+        // conversion explicit so typed narrow stores stay identical to the raw CPU pack fallback
         // for arbitrary shader values, not only values loaded from another narrow surface.
-        const uint32_t width_mask =
-            (stg_img_format[binding] == ImgFmt_R8ui || stg_img_format[binding] == ImgFmt_Rgba8ui)
-                ? 0xffu
-            : stg_img_format[binding] == ImgFmt_R16ui ? 0xffffu
-                                                      : 0u;
+        const uint32_t format = stg_img_format[binding];
+        const bool packed_10 = format == kSpirvImageFormatRgb10a2ui;
+        const uint32_t width_mask = (format == ImgFmt_R8ui || format == ImgFmt_Rgba8ui) ? 0xffu
+                                    : format == ImgFmt_R16ui                            ? 0xffffu
+                                    : packed_10                                         ? 0x3ffu
+                                                                                        : 0u;
         uint32_t narrowed[4] = {vals[0], vals[1], vals[2], vals[3]};
         if (width_mask)
             for (uint32_t c = 0; c < 4; ++c)
-                narrowed[c] = ibin(Op_BitwiseAnd, vals[c], uconst(width_mask));
+                narrowed[c] =
+                    ibin(Op_BitwiseAnd, vals[c], uconst(packed_10 && c == 3 ? 3u : width_mask));
         put(code, Op_CompositeConstruct,
             {t_v4u(), texel, narrowed[0], narrowed[1], narrowed[2], narrowed[3]});
     }

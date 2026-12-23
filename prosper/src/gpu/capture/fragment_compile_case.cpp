@@ -223,8 +223,9 @@ void validate_fragment_compile_case(const FragmentCompileCase& c) {
     require(c.system_inputs.canonical() &&
                 (c.has_system_inputs ||
                  (c.system_inputs.front_face_encoding == FragmentFrontFaceEncoding::Unavailable &&
-                  !c.system_inputs.single_sample)),
-            "compile-case invalid front-face encoding or sample count");
+                  !c.system_inputs.single_sample &&
+                  c.system_inputs.barycentrics == PixelBarycentrics::Unavailable)),
+            "compile-case invalid front-face encoding, sample count or barycentrics");
     require(c.float_mode.canonical(), "compile-case noncanonical float mode");
     require(c.float_transport.canonical(), "compile-case noncanonical float transport");
     require(c.float_flags.canonical(), "compile-case noncanonical float flags");
@@ -312,7 +313,7 @@ std::vector<uint32_t> replay_fragment_compile_case(const FragmentCompileCase& c,
         c.code.data(), c.code.size(), c.has_resources ? &owned.resources : nullptr,
         c.has_system_inputs ? &c.system_inputs : nullptr, c.pcrel_target, &c.interpolation,
         c.wave32, {RecompileDiagnosticStage::Fragment, c.program_address}, c.float_mode,
-        c.float_transport, c.float_flags, c.export_formats);
+        c.float_transport, c.float_flags, c.export_formats, c.launch_rsrc1);
     choices.finish_replay();
     if (baseline) require(result == c.source, "baseline SOURCE differs (full word comparison)");
     const auto reject_records = rejection.take();

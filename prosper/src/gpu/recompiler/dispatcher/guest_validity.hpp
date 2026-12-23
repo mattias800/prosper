@@ -11,7 +11,9 @@
 #include <bitset>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
+#include <unordered_set>
 #include <vector>
 
 namespace prosper::gpu::dispatcher {
@@ -33,6 +35,12 @@ private:
                         const DispatchRegisters& registers) const;
     void keep_unnamed(const RegState& initial, const DispatchRegisters& registers);
     void find_nonempty();
+    void name_addtid_slots();
+    int slot_word(ir::analysis::WordId slot) const;
+    // The number EntryValidity::exec_vectors has for a VGPR or an ADDTID slot, or -1.
+    int vector_number(ir::analysis::WordId word) const;
+    void add_slots(const ir::analysis::FactState& state, uint32_t block, const BlockTags& tags,
+                   EntryValidity& result) const;
     bool scalar_defined(const ir::analysis::WordFact& fact, uint32_t block) const;
     void update_scalars(uint32_t block, const ir::analysis::FactState& state, Scalars& known) const;
 
@@ -43,6 +51,9 @@ private:
     std::vector<std::vector<ir::analysis::LaneSet>> nonempty_;
     std::vector<Scalars> before_;   // per instruction
     std::map<uint32_t, std::set<int>> exec_vectors_after_;
+    // The one constant M0 of every ADDTID access. Without one, no slot is named.
+    std::optional<uint32_t> addtid_m0_;
+    std::unordered_set<uint32_t> addtid_reloads_;   // PcValidity::addtid_reload
 };
 
 }   // namespace prosper::gpu::dispatcher

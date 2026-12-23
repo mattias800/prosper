@@ -1,7 +1,9 @@
 // renderer_volume_publication.cpp -- see renderer_volume_publication.hpp (#4625).
 #include "gpu/execute/renderer_volume_publication.hpp"
 
+#include "gpu/execute/compute_program_facts.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/recompiler/compute_full_image_store.hpp"
 #include "gpu/texture/tile.hpp"
 #include "host/memory/guest_write_watch.hpp"
 
@@ -128,6 +130,19 @@ const char* compute_renderer_volume_refusal(uint64_t gpu_addr, uint64_t bytes,
             return "renderer volume has no complete guest publication (readback failed)";
         default: return "renderer volume has no complete guest publication (claim not released)";
     }
+}
+
+const char* compute_item_full_image_store_gap(const ComputeItem& item, uint32_t binding) {
+    if (!item.resources || !item.recompile_config_available || !item.code_addr || !item.code_dwords)
+        return "the dispatch's program was not recorded";
+    // The backend reads these group counts from guest memory when it runs, so the recorded ones may
+    // be older.
+    if (item.indirect_args_addr) return "the group counts come from guest memory";
+    const auto facts = compute_program_facts_peek(
+        reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(item.code_addr)), item.code_dwords,
+        item.code_addr);
+    return compute_full_image_store_gap(facts->decoded, item.recompile_config, *item.resources,
+                                        binding);
 }
 
 }   // namespace prosper::gpu

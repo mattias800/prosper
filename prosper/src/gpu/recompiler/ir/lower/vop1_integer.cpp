@@ -38,6 +38,7 @@ bool lower_vop1_integer(SpirvCompute& b, const Rdna2Inst& in, uint32_t a, uint32
             d = emit_vector_op(b, *def, a, 0);
             break;
         }
+        case kVop1OpcodeFfbhI32:   // v_ffbh_i32 (plain e32); same admission as its siblings
         case kVop1OpcodeFfblB32: {   // v_ffbl_b32 (plain e32)
             // GTA V's Wave32 terrain dispatcher reaches the exact 0x7e047515 packet at
             // pc106. Like FFBH above this integer scan has no valid SDWA/DPP admission:

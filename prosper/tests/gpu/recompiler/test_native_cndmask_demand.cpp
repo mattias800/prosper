@@ -29,6 +29,15 @@ std::vector<uint32_t> program(const std::vector<uint32_t>& middle = {}, uint32_t
     code.push_back(end);
     return code;
 }
+// s[20:21] = s[0:1] & s[2:3]; <middle>; v0 = left (op) 1, carry-in from s[carry:carry+1], carry-out VCC.
+std::vector<uint32_t> carry_program(uint32_t opcode, uint32_t carry = 20, uint32_t left = 137,
+                                    const std::vector<uint32_t>& middle = {}) {
+    std::vector<uint32_t> code{logical()};
+    code.insert(code.end(), middle.begin(), middle.end());
+    code.insert(code.end(),
+                {0xd4006a00u | (opcode << 16), left | (129u << 9) | (carry << 18), end});
+    return code;
+}
 std::vector<Rdna2Inst> decode(const std::vector<uint32_t>& code) {
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code.data(), code.size(), ins);
@@ -145,6 +154,82 @@ TEST(NativeCndmaskDemand, MarkedPeerKeepsBoolSelectAndActualSelectedValues) {
     expected.reserve(64);
     for (uint32_t lane = 0; lane < 64; ++lane) expected.push_back(((a & c) >> lane) & 1u ? 9u : 1u);
     EXPECT_EQ(actual, expected);
+}
+
+// Dawnwalker cs 0x2700035a00 at pc 210: the AND of two saved compares is only the carry-in of an
+// addition. The emitter takes that operand as one Bool per lane, like V_CNDMASK's condition.
+TEST(NativeCarryInDemand, SavedMaskAsCarryInDoesNotDemandPhysicalWords) {
+    for (const uint32_t opcode : {0x128u, 0x129u, 0x12au}) {
+        SCOPED_TRACE(opcode);
+        Emitter e;
+        e.rs.sreg_merge_placeholder.insert(1);
+        const auto code = carry_program(opcode);
+        ASSERT_TRUE(e.producer(code));
+        ASSERT_TRUE(e.emit(decode(code)[1]));
+        EXPECT_FALSE(e.demanded());
+        EXPECT_EQ(ballots(e.b), 0u);
+        e.b.store_output_word(e.rs.vreg.at(0), 1, 0);
+        bpermute_oracle::Interpreter vm(e.b.finish());
+        const auto actual = vm.run_buffers(64, {{1, std::vector<uint32_t>(64, 0xdeadbeef)}}, 1);
+        ASSERT_TRUE(vm.error.empty()) << vm.error;
+        std::vector<uint32_t> expected;
+        expected.reserve(64);
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+            const uint32_t carry = ((a & c) >> lane) & 1u;   // sources are the constants 9 and 1
+            expected.push_back(opcode == 0x128u   ? 10u + carry
+                               : opcode == 0x129u ? 8u - carry
+                                                  : 0u - 8u - carry);
+        }
+        EXPECT_EQ(actual, expected);
+    }
+}
+
+TEST(NativeCarryInDemand, TheSameMaskAsAnAddendStillDemandsWords) {
+    Emitter e;
+    e.rs.sreg_merge_placeholder.insert(1);
+    EXPECT_FALSE(e.producer(carry_program(0x128, 2, 20)));
+    EXPECT_TRUE(e.demanded());
+    EXPECT_EQ(e.b.stage_reject_reason, "native-logical-data-words-unavailable");
+    EXPECT_EQ(e.b.native_logical_data_readers.at(0), 1u);
+}
+
+TEST(NativeCarryInDemand, AHalfOverwrittenMaskAsCarryInStillDemandsTheOtherHalf) {
+    Emitter e;
+    e.rs.sreg_merge_placeholder.insert(1);
+    EXPECT_FALSE(e.producer(carry_program(0x128, 20, 137, {0xbe940381u})));
+    EXPECT_TRUE(e.demanded());
+}
+
+// Dawnwalker cs 0x29800a4000: s_nor_b64 forms EXEC (pc 33-34) and pc 923 negates EXEC as a 64-bit
+// number to isolate the lowest active lane. That read ballots EXEC where it stands.
+TEST(NativeExecDataDemand, ANumericReadOfExecDoesNotDemandTheWordsOfItsProducer) {
+    Emitter e;
+    e.rs.sreg_merge_placeholder.insert(1);
+    const std::vector<uint32_t> code{logical(),   // s[20:21] = s[0:1] & s[2:3]
+                                     0x87fe7e14u,   // s_and_b64 exec, s[20:21], exec
+                                     0x80ea7e80u,   // s_sub_u32 vcc_lo, 0, exec_lo
+                                     0x82eb7f80u,   // s_subb_u32 vcc_hi, 0, exec_hi
+                                     0xbe98246au,   // s_and_saveexec_b64 s[24:25], vcc
+                                     0x7e000289u,   // v_mov_b32 v0, 9
+                                     end};
+    ASSERT_TRUE(e.producer(code));
+    EXPECT_FALSE(e.demanded());
+}
+
+TEST(NativeExecDataDemand, ANumericReadOfTheSavedMaskItselfStillDemands) {
+    Emitter e;
+    e.rs.sreg_merge_placeholder.insert(1);
+    // The same shape, but the subtraction reads s20 instead of EXEC.
+    EXPECT_FALSE(e.producer({logical(), 0x87fe7e14u, 0x80ea1480u, end}));
+    EXPECT_TRUE(e.demanded());
+}
+
+TEST(NativeCarryInDemand, TheReaderIsFoundThroughAMaskCopy) {
+    Emitter e;
+    e.rs.sreg_merge_placeholder.insert(1);
+    // s[30:31] = s[20:21] (a mask copy), then s_mov_b32 s40, s30 reads a word of the copy.
+    EXPECT_FALSE(e.producer({logical(), 0xbe9e0414u, 0xbea8031eu, end}));
+    EXPECT_EQ(e.b.native_logical_data_readers.at(0), 2u);
 }
 
 TEST(NativeCndmaskDemand, NumericDataSourceZeroStillDemandsWords) {
@@ -264,8 +349,8 @@ TEST(NativeCndmaskDemand, TheWordsOfACompareInVccAreReadableWhateverVccHeldBefor
 TEST(NativeCndmaskDemand, WithoutTheCompareTheOldVccIsStillRefused) {
     const auto code = nor_of_vcc({mov_vcc_s40});
     EXPECT_TRUE(compile(code, 0xa4904202ull).empty());
-    EXPECT_NE(last_terminal_reject_reason(0xa4904202ull).find("no-value vcc_lo"),
-              std::string::npos);
+    EXPECT_NE(last_terminal_reject_reason(0xa4904202ull).find("src=106"), std::string::npos)
+        << last_terminal_reject_reason(0xa4904202ull);
 }
 
 TEST(NativeCndmaskDemand, ACmpxLeavesVccAndItsMarks) {

@@ -11,9 +11,10 @@
 namespace prosper::gpu::dispatcher {
 
 struct RegionFacts {
-    // Needs the shape, the services, the blocks and the registers of `plan`.
+    // Needs the shape, the services, the blocks and the registers of `plan`. `guest_words` as in
+    // WordFactOptions.
     RegionFacts(const SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
-                const DispatchPlan& plan);
+                const DispatchPlan& plan, bool guest_words);
     std::unique_ptr<ir::analysis::WordFacts>
     solve(const ir::analysis::WordFactAblations& ablate) const;
 

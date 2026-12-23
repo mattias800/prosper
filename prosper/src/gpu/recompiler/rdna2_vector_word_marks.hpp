@@ -45,6 +45,12 @@ struct ScalarSourceMarks {
     // input that can reach a result lane is hard, and every transfer that cannot prove that
     // clears it (memory results, relative and scalar sources, loop headers, dropped obligations).
     bool arbitrary = false;
+    // An ADDTID spill slot only: the EXEC value whose lanes have all spilled to it on this path,
+    // 0 for every lane and kNoSpilledExec when none is known. The slot's value is not what the memory
+    // of the other lanes holds. Whether the spilled word was itself missing is `placeholder`'s
+    // question. A register reloaded from the slot does not keep this.
+    static constexpr uint32_t kNoSpilledExec = UINT32_MAX;
+    uint32_t spilled_exec = 0;
     // An immutable refinement of this complete word's read dependencies in a narrower EXEC.
     // The legacy coverage and root planes above remain authoritative outside that view.
     std::shared_ptr<const CurrentWordRoots> current_roots;
@@ -78,9 +84,13 @@ bool vector_write_completes_active_word(const Rdna2Inst& in);
 // The ordinary LDS and typed-buffer FORMAT reads, which complete each EXEC lane's result words.
 bool vector_read_completes_active_word(const Rdna2Inst& in);
 void union_source_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other);
+void union_operand_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other);
 // Called only after a genuine Bool-domain logical producer has emitted its result.
 void record_exec_mask_subset(RegState& rs, uint32_t result, uint32_t left, uint32_t right,
                              uint32_t opcode, uint32_t previous_exec);
+// The same for a select between two masks (S_CSELECT_B32/B64 in the mask domain).
+void record_exec_select_subset(RegState& rs, uint32_t result, const Operand& first,
+                               uint32_t first_mask, const Operand& second, uint32_t second_mask);
 // Call only at a producing stage entry, after its actual input VGPRs have been published.
 // `launch` is the stage's explicit launch-VGPR inventory (rdna2_launch_vgprs). Only with it is an
 // absent word one hardware does not load (ScalarSourceMarks::arbitrary); without it, as for an
@@ -95,15 +105,24 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in);
 // spilled there before in the others. lds_addtid_marks takes the marks of both, and says the other
 // lanes are missing when nothing was. The matching ds_read_addtid_b32 reload carries them (#5183).
 void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, uint32_t m0);
+// Whether every lane EXEC enables has spilled to the slot (addtid_slot_key) the reload at `pc` names.
+// A lane that has not reads memory this model does not have.
+bool addtid_reload_is_spilled(const RegState& rs, uint32_t pc, uint64_t key);
 ScalarSourceMarks vector_relative_source_marks(const SpirvCompute& b, const RegState& rs,
                                                const Rdna2Inst& in);
 ScalarSourceMarks vector_lane_read_marks(const RegState& rs, const Rdna2Inst& in);
 // A fresh comparison/carry predicate cannot authenticate fabricated input storage. Genuine memory
 // data and checked loop-header assumptions remain separate from unavailable-source placeholders.
 bool fresh_mask_sources_defined(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in);
+// Why it is false, one clause per undefined source word: which register, and the EXEC values (SPIR-V
+// ids) the word is known in and is read under, with the chain of supersets the reader is proved in.
+std::string describe_exec_chain(const RegState& rs, uint32_t mask);
+std::string describe_undefined_mask_sources(const RegState& rs, const Rdna2Inst& in);
 // True when the EXEC value named by reader is the owner value or a subset of it, by the derivation
 // facts in RegState::exec_subset_of. A placeholder confined outside owner is then also outside reader.
 bool exec_within(const RegState& rs, uint32_t reader, uint32_t owner);
+// `merged` is a phi of two lane masks: it is within the narrowest mask that both are proved within.
+void record_exec_join(RegState& rs, uint32_t merged, uint32_t left, uint32_t right);
 // A VOPC result as the architecture writes it: EXEC & comparison (ISA 70648 3.9). Under a narrowed
 // EXEC the result is a fresh value, recorded as a subset of that EXEC (rdna2_loop_exec_subset.cpp).
 uint32_t exec_masked_predicate(SpirvCompute& b, RegState& rs, uint32_t cmp);
@@ -136,15 +155,7 @@ void mark_vector_loop_carried(RegState& rs, const std::vector<Rdna2Inst>& ins, u
                               uint32_t hi, std::map<int, std::set<uint64_t>>& carried,
                               std::map<int, uint32_t>& confined, std::set<int>* arbitrary = nullptr,
                               const std::set<int>& no_arbitrary = {});
-// Loop roots use physical scalar numbers 0..253 and disjoint vector numbers 256..511.
-inline constexpr int kVectorBlanketBase = 256;
-// A confined arbitrary header word owes two things: its owner's lanes are defined (its ordinary
-// root) and every other lane is arbitrary. The second is a separate root, word + this offset, so a
-// read inside the owner, which sees none of those lanes, does not owe it (#5193).
-inline constexpr int kArbitraryOutsideRootOffset = 1024;
-inline bool arbitrary_outside_root(uint64_t root) {
-    return static_cast<int>(root & 0xffffu) >= kVectorBlanketBase + kArbitraryOutsideRootOffset;
-}
+// What a carried word (rdna2_loop_blanket_words.hpp) holds in `rs`.
 ScalarSourceMarks carried_word_marks(const RegState& rs, int word);
 
 }   // namespace prosper::gpu

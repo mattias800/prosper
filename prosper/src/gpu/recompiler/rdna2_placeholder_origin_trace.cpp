@@ -47,7 +47,7 @@ PlaceholderOriginTrace::PlaceholderOriginTrace(const PlaceholderOriginProgram& p
 
 PlaceholderRoots PlaceholderOriginTrace::before(uint32_t pc,
                                                 const std::vector<PlaceholderWord>& words,
-                                                uint32_t work_limit) const {
+                                                uint32_t work_limit, Lanes lanes) const {
     const auto& ins = program.instructions;
     const auto at = std::find_if(ins.begin(), ins.end(), [&](const auto& x) { return x.pc == pc; });
     PlaceholderRoots roots;
@@ -102,7 +102,7 @@ PlaceholderRoots PlaceholderOriginTrace::before(uint32_t pc,
             roots.insert({PlaceholderOrigin::UnmodelledTransfer, word, in.pc});
         for (auto input : inputs) enqueue_before(index, input);
         if (word.file == PlaceholderFile::Vector &&
-            vector_write_depends_on_old_word(in, full_exec[index]))
+            vector_write_depends_on_old_word(in, lanes == Lanes::Active || full_exec[index]))
             enqueue_before(index, word);
         if (word.file == PlaceholderFile::Spill &&
             (word.lane < 0 || in.src[1].kind != OperandKind::InlineInt))

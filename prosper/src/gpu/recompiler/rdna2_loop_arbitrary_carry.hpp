@@ -34,7 +34,8 @@ struct LoopRootVerdicts {
 LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, uint32_t header_pc,
                                     const std::map<int, std::set<uint64_t>>& carried,
                                     const std::map<int, uint32_t>& confined,
-                                    const std::set<int>& arbitrary, bool weak_allowed);
+                                    const std::set<int>& arbitrary, bool weak_allowed,
+                                    const std::map<int, ScalarSourceMarks>& backedge = {});
 // A violated arbitrary-outside root (kArbitraryOutsideRootOffset) costs a mark its arbitrary
 // property, not its owner's proof: drop it before retire_vector_word_roots sees the rest.
 void strip_arbitrary_outside_roots(ScalarSourceMarks& marks, const std::set<uint64_t>& violated);

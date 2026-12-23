@@ -1041,8 +1041,13 @@ TEST(AgcShader, Contract) {
     CHECK(unbound && unbound->cls == prosper::gpu::ResourceClass::Texture &&
               unbound->gpu_addr == 0 && unbound->size == 0 && unbound->srt_offset == UINT32_MAX,
           "#4775: a stale T# read only by a skippable sample binds an exact-PC null image");
-    CHECK(skippable_stale && !prosper::gpu::recompile_fragment(skippable_sample_shader,
-                                                               std::size(skippable_sample_shader),
+    // This test hands the compiler no user data, so s0 has no value there: branch on EXEC instead.
+    uint32_t compiled_sample_shader[std::size(skippable_sample_shader)];
+    std::copy(std::begin(skippable_sample_shader), std::end(skippable_sample_shader),
+              compiled_sample_shader);
+    compiled_sample_shader[4] = 0xBF12807Eu;   // s_cmp_eq_u64 exec, 0
+    CHECK(skippable_stale && !prosper::gpu::recompile_fragment(compiled_sample_shader,
+                                                               std::size(compiled_sample_shader),
                                                                skippable_stale.get())
                                   .empty(),
           "#4775: ...and the program it would have refused now recompiles");
@@ -1298,6 +1303,19 @@ TEST(AgcShader, Contract) {
     CHECK(direct_seed_buffer &&
           direct_seed_buffer->direct_vsharp_sh_register_base == kPsUser + 8,
           "front-half direct seed carries its exact absolute SH origin into the runtime table");
+
+    // The declared user-data range is absolute: [4, 12) moves neither the registers nor the offsets.
+    ShaderSpecialRegs window{};
+    window.user_data_range_start = 4;
+    window.user_data_range_end = 12;
+    direct_seed.specials = &window;
+    const auto window_table = prosper::gpu::build_stage_table(
+        direct_seed_state, reinterpret_cast<uint64_t>(direct_seed_fetch), true, 4);
+    direct_seed.specials = nullptr;
+    const auto* window_buffer = window_table ? window_table->by_fetch_pc(0) : nullptr;
+    ASSERT_TRUE(window_buffer);
+    EXPECT_EQ(window_buffer->direct_vsharp_sh_register_base, kPsUser + 8);
+    EXPECT_EQ(window_buffer->gpu_addr, 0x00020000u);
 
     // A nonzero MUBUF instruction offset is a legal address transform after the raw V# seed.  The
     // normalized resource base is shifted, so treating the unchanged seed as byte-identical raw

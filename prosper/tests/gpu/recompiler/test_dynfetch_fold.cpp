@@ -1747,9 +1747,10 @@ int main() {
     // Every exit from this loop still reaches the stack initializer, so it cannot bypass the proof.
     // The synthetic terminal at PC2667 is the proven empty-stack target.
     std::vector<uint32_t> wave64_null_exit_shader(2668, 0xBF800000u);
-    wave64_null_exit_shader[0] = 0xBF850002u; // s_cbranch_scc1 pc3
-    wave64_null_exit_shader[1] = 0xBF840001u; // s_cbranch_scc0 pc3
-    wave64_null_exit_shader[2] = 0xBF82FFFDu; // s_branch pc0 (multi-exit back-edge)
+    wave64_null_exit_shader[0] = 0xBF068000u;   // s_cmp_eq_u32 s0, 0: a launch leaves SCC unknown
+    wave64_null_exit_shader[1] = 0xBF850002u;   // s_cbranch_scc1 pc4
+    wave64_null_exit_shader[2] = 0xBF840001u;   // s_cbranch_scc0 pc4
+    wave64_null_exit_shader[3] = 0xBF82FFFDu;   // s_branch pc1 (multi-exit back-edge)
     for (const Rdna2Inst& instruction : wave64_loop) {
         if (instruction.pc >= 2667) continue;
         for (uint32_t word = 0; word < instruction.len_dwords; ++word)
@@ -1760,6 +1761,7 @@ int main() {
     ComputeShaderConfig wave64_null_exit_config;
     wave64_null_exit_config.local_x = 1;
     wave64_null_exit_config.wave_size = 64;
+    wave64_null_exit_config.user_sgprs = {0};
     CHECK(!recompile_compute(wave64_null_exit_shader.data(),
                              wave64_null_exit_shader.size(),
                              &wave64_translation_resources,
@@ -6665,11 +6667,11 @@ int main() {
         static_cast<uint32_t>(raw_x2_vector_ptr),
         static_cast<uint32_t>(raw_x2_vector_ptr >> 32)};
     const uint32_t raw_x2_vector[] = {
-        smem(1, 20, 0), 0xfa000010u, // pc0: s_load_dwordx2 s[20:21], s[0:1], 0x10
-        0x0a0e0e15u,                // pc2: v_subrev_f32 v7, s21, v7
-        0x10200c14u,                // pc3: v_mul_f32 v16, s20, v6
-        0xbf840001u,                // pc4: forward conditional branch to end
-        0xbf800000u,                // pc5: s_nop
+        smem(1, 20, 0), 0xfa000010u,   // pc0: s_load_dwordx2 s[20:21], s[0:1], 0x10
+        0x0a0e0e15u,   // pc2: v_subrev_f32 v7, s21, v7
+        0x10200c14u,   // pc3: v_mul_f32 v16, s20, v6
+        0xbf880001u,   // pc4: s_cbranch_execz to end
+        0xbf800000u,   // pc5: s_nop
         0xbf810000u,
     };
     std::vector<Rdna2Inst> raw_x2_vector_decoded;

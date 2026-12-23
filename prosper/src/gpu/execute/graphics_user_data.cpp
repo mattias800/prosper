@@ -105,12 +105,12 @@ uint32_t chain_value_words(const GraphicsStageProgram& program) {
     return memo.vertex;
 }
 
-// Zero for a range that does not start at the first user SGPR.
+// The range is absolute: its end counts from the first user SGPR whatever its start is.
 uint32_t declared_user_words(const AgcShaderHeader* header) {
     if (!header || !header->specials ||
         !guest_readable(reinterpret_cast<uintptr_t>(header->specials), sizeof(AgcShaderSpecials)))
         return 0;
-    return header->specials->user_data_range_start ? 0 : header->specials->user_data_range_end;
+    return header->specials->user_data_range_end;
 }
 
 // How many user SGPRs the launch loads; zero when the draw does not say.

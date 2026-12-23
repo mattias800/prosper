@@ -97,8 +97,8 @@ void report_fragment_float_flags(const char* mode, prosper::gpu::FragmentFloatFl
                      mode, capture_retains_fragment_float_flags(format_version) ? "captured" : "legacy-unknown",
                      record, static_cast<unsigned long long>(index));
     if (raw.available)
-        std::fprintf(stderr, "[%s] fragment-rsrc1-ps=0x%08x source=captured %s=%llu evidence-only\n",
-                     mode, raw.value, record, static_cast<unsigned long long>(index));
+        std::fprintf(stderr, "[%s] fragment-rsrc1-ps=0x%08x source=captured %s=%llu \n", mode,
+                     raw.value, record, static_cast<unsigned long long>(index));
     else
         std::fprintf(stderr, "[%s] fragment-rsrc1-ps=unavailable source=%s %s=%llu\n",
                      mode, capture_retains_fragment_float_flags(format_version) ? "captured" : "legacy-unknown",
@@ -971,7 +971,7 @@ void inspect_frame(const prosper::gpu::GpuReplayFrame& replay, uint32_t format_v
                     prosper::gpu::float_transport_profile_name(d.float_transport),
                     capture_retains_float_transport(format_version) ? "captured" : "legacy-unknown");
         if (d.ps_launch_rsrc1.available)
-            std::printf("  ps-rsrc1=0x%08x source=captured evidence-only\n",d.ps_launch_rsrc1.value);
+            std::printf("  ps-rsrc1=0x%08x source=captured \n", d.ps_launch_rsrc1.value);
         else
             std::printf("  ps-rsrc1 unavailable source=%s\n",
                         capture_retains_fragment_float_flags(format_version) ? "captured" : "legacy-unknown");
@@ -1131,7 +1131,7 @@ void inspect_frame(const prosper::gpu::GpuReplayFrame& replay, uint32_t format_v
                     capture_retains_float_transport(format_version) ? "captured" : "legacy-unknown");
         if (failure.kind == prosper::gpu::SubmitOperationKind::Draw) {
             if (failure.ps_launch_rsrc1.available)
-                std::printf("  ps-rsrc1=0x%08x source=captured evidence-only\n",failure.ps_launch_rsrc1.value);
+                std::printf("  ps-rsrc1=0x%08x source=captured \n", failure.ps_launch_rsrc1.value);
             else
                 std::printf("  ps-rsrc1 unavailable source=%s\n",
                             capture_retains_fragment_float_flags(format_version) ? "captured" : "legacy-unknown");
@@ -3377,7 +3377,7 @@ int main(int argc, char** argv) {
                         {prosper::gpu::RecompileDiagnosticStage::Fragment, 0}, it.ps_float_mode,
                         it.float_transport, it.ps_float_flags,
                         // #4703: the captured col_format and target classes, exactly as live.
-                        prosper::gpu::fragment_export_formats(it.ps));
+                        prosper::gpu::fragment_export_formats(it.ps), it.ps_launch_rsrc1);
                     if (interpolation.requires_geometry && it.ps.topology >= 3u &&
                         it.ps.topology <= 5u)
                         gs = prosper::gpu::recompile_interpolation_geometry(
@@ -3589,7 +3589,7 @@ int main(int argc, char** argv) {
                     it.has_system_inputs ? &it.system_inputs : nullptr, UINT32_MAX, &interpolation,
                     fragment_wave.wave32(), {prosper::gpu::RecompileDiagnosticStage::Fragment, 0},
                     it.ps_float_mode, it.float_transport, it.ps_float_flags,
-                    prosper::gpu::fragment_export_formats(it.ps));
+                    prosper::gpu::fragment_export_formats(it.ps), it.ps_launch_rsrc1);
                 if (!fs.empty()) {
                     it.set_fs(std::move(fs));
                     std::fprintf(stderr,
@@ -3940,6 +3940,7 @@ int main(int argc, char** argv) {
         // live chain compile. The captured table serializes descriptors only; reconstruct this
         // non-descriptor compile argument from the failed draw's own packet count.
         table.vertices_per_instance = failure.vertex_count;
+        table.instances = failure.instance_count;
         const auto& prolog = replay.raw_shader_versions[prolog_stage.raw_shader_index];
         const auto& main = replay.raw_shader_versions[main_stage.raw_shader_index];
         const prosper::gpu::ShaderResourceTable* resources =
@@ -4150,7 +4151,8 @@ int main(int argc, char** argv) {
                     // it retries with the historical f16/float module and says so.
                     failure.pipeline_present
                         ? prosper::gpu::fragment_export_formats(failure.pipeline)
-                        : prosper::gpu::FragmentExportFormats{});
+                        : prosper::gpu::FragmentExportFormats{},
+                    failure.ps_launch_rsrc1);
                 if (!failure.pipeline_present)
                     std::fprintf(stderr, "[retry-failed-stage] fragment-export-formats=unavailable "
                                          "(no captured pipeline; f16 decode, float outputs)\n");

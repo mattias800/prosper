@@ -164,19 +164,27 @@ TEST(IrVectorCompareI16U16Execution, SdwaWordSelectionPrecedesTheSixteenBitRelat
                 }
 }
 
-TEST(IrVectorCompareI16U16Execution, ExistingSdwaSextRefusalRemainsVisible) {
+TEST(IrVectorCompareI16U16Execution, SdwaByteSignExtensionPrecedesTheSixteenBitRelation) {
     const auto in = compare_inputs(19);
-    for (const auto& def : vector_compare_i16_u16_defs()) {
-        auto words = sdwa_program(def.opcode, Form::VopcVcc, 5, 4);
-        ASSERT_FALSE(rdna2_decode_one(words.data(), words.size()).has_modifier);
-        const auto positive = run_vector_op_per_lane(words, in, 64);
-        ASSERT_TRUE(positive.error.empty()) << positive.error;
-        words[1] |= 1u << 19; // existing no-SEXT admission, not a new guard
-        ASSERT_TRUE(rdna2_decode_one(words.data(), words.size()).has_modifier);
-        const auto refused = run_vector_op_per_lane(words, in, 64);
-        EXPECT_TRUE(refused.d.empty());
-        EXPECT_FALSE(refused.error.empty());
-    }
+    for (const auto& def : vector_compare_i16_u16_defs())
+        for (const bool sext : {false, true}) {
+            auto words = sdwa_program(def.opcode, Form::VopcVcc, 1, 4);
+            if (sext) words[1] |= 1u << 19;
+            ASSERT_FALSE(rdna2_decode_one(words.data(), words.size()).has_modifier);
+            const auto run = run_vector_op_per_lane(words, in, 64);
+            ASSERT_TRUE(run.error.empty()) << run.error;
+            ASSERT_EQ(run.d.size(), in.lanes());
+            for (size_t lane = 0; lane < in.lanes(); ++lane) {
+                const uint32_t byte = (in.s0[lane] >> 8) & 0xffu;
+                const uint32_t left =
+                    sext ? static_cast<uint32_t>(static_cast<int8_t>(byte)) : byte;
+                const Known test = eval_vector_compare(def, left, in.s1[lane] & 0xffffu);
+                ASSERT_TRUE(test.has_value());
+                EXPECT_EQ(run.d[lane], expected_mask_read(Form::VopcVcc, in.active[lane],
+                                                          test.value_or(0) != 0, in.old_d[lane]))
+                    << "op " << def.opcode << " sext " << sext << " lane " << lane;
+            }
+        }
 }
 
 TEST(IrVectorCompareI16U16Execution, MissingNumericInputsNeverBecomeAComparisonAnswer) {

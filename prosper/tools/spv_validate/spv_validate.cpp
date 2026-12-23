@@ -22,6 +22,7 @@
 #include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "arbitrary_placeholder_witness.hpp"
+#include "lost_scalar_word_witness.hpp"
 #include "native_fragment_collective_witness.hpp"
 #include "fixtures/allocated_movrels.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -36,6 +37,7 @@
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/recompiler/spirv_builder.hpp"
 #include "../../tests/fixtures/ds_address_ir.hpp"
+#include "../../tests/fixtures/pixel_barycentrics.hpp"
 #include "../../tests/fixtures/smem_index_ir.hpp"
 #include "../../tests/fixtures/flat_window_ir.hpp"
 #include "../../tests/fixtures/integer_float_rte_ir.hpp"
@@ -1838,6 +1840,15 @@ int main(int argc, char** argv) {
         dump(dir, "storage_uint_d16_array",
              fixture::compile(fixture::program({.dim = 5, .dynamic_layer = true}), array));
     }
+    // A store of wide values to a packed 10/10/10/2 unsigned image, natively typed and raw.
+    for (const bool native : {true, false}) {
+        namespace fixture = prosper::test::uint_d16_store;
+        ShaderResourceTable rt = fixture::table(DataFormat::Uint2_10_10_10, 4);
+        const uint32_t support =
+            native ? native_storage_format_support_bit(DataFormat::Uint2_10_10_10, 4) : 0u;
+        dump(dir, native ? "storage_rgb10a2ui" : "storage_rgb10a2ui_raw",
+             fixture::compile(fixture::program({.d16 = false}), rt, support));
+    }
     // Dimension-specific native unsigned volumes retain the exact typed storage contract.
     for (const auto& format : prosper::test::native_uint_3d::formats) {
         namespace fixture = prosper::test::native_uint_3d;
@@ -2795,6 +2806,24 @@ int main(int argc, char** argv) {
                               resources, fixture::address()),
              "recompile_compute");
     }
+    // #5519: I/J launch words from BaryCoordKHR, one module per interpolation the fields can name.
+    {
+        namespace fixture = prosper::test::pixel_barycentrics;
+        // v0 keeps its launch word outside EXEC; v2 is the second pair's I when one is loaded.
+        const auto code =
+            fixture::exported({fixture::kNarrow, fixture::kZeroV0, fixture::kFullExec}, 0, 2);
+        for (const auto& [name, field] :
+             {std::pair{"fragment_barycentric_persp", fixture::kPerspCenter},
+              std::pair{"fragment_barycentric_persp_centroid", fixture::kPerspCentroid},
+              std::pair{"fragment_barycentric_persp_sample", fixture::kPerspSample},
+              std::pair{"fragment_barycentric_linear", fixture::kLinearCenter},
+              std::pair{"fragment_barycentric_both",
+                        fixture::kPerspCenter | fixture::kLinearCenter}}) {
+            const auto inputs = fixture::mapping(field, PixelBarycentrics::PerPixelAndSample);
+            dump(dir, name, recompile_fragment(code.data(), code.size(), nullptr, &inputs),
+                 "recompile_fragment");
+        }
+    }
     // Generated interpolation geometry stage: AMD's explicit-parameter form publishes P0/P10/P20
     // plus perspective-center I/J from a synthesised Geometry entry point.
     { const uint32_t ps[] = {0xc80e0000u,0xc8120001u,0xc8160002u,
@@ -2880,6 +2909,9 @@ int main(int argc, char** argv) {
         ++fails;
       }
     }
+
+    for (const auto& [name, module] : prosper::spv_validation::lost_scalar_word_witnesses())
+        dump(dir, name.c_str(), module, "recompile_compute");
 
     fails += check_emitter_coverage(src_root);
 

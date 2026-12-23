@@ -9,9 +9,10 @@
 //
 // This prints one `[t8-dropped]` line per (program, pc, reason): the raw eight words plus the
 // fields the gates read. Always on and bounded (kDroppedImageDescriptorMaxReports distinct sites
-// per process); after the cap a call costs one relaxed atomic load. A diagnostic: it changes
-// nothing the guest sees. A line does NOT mean the draw was lost -- the metadata table may still
-// resolve the same instruction by its SRSRC register.
+// per process). After the cap the reason still goes to descriptor_decline.hpp, so that a refusal
+// late in a run can name it. A diagnostic: it changes nothing the guest sees. A line does NOT mean
+// the draw was lost -- the metadata table may still resolve the same instruction by its SRSRC
+// register.
 //
 // Coverage, so an absence can be read: every image-use decline in resolve_dynamic_fetch_fold's T#
 // admission (fold_t8_decline_reason below), every `continue` in build_stage_table's texture

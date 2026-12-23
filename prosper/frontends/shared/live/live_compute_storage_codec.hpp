@@ -238,6 +238,7 @@ T storage_pack_snorm(uint32_t float_bits, int32_t positive_max) {
 //     host move is a width-aware zero/sign extend on upload and a low-bit truncation on writeback.
 //   Unorm2_10_10_10 -> per-field float(bits/max) bits <- clamp(bitcast float,0,1)*max rounded, packed
 //     high-to-low A2/B10/G10/R10 (GFX10 IMG_FMT 50 layout, matching unorm2_10_10_10_to_rgba8).
+//   Uint2_10_10_10 -> the same four fields as raw integers <- the low 10/10/10/2 bits (IMG_FMT 54).
 // UE4's post-process color-grading writes its 3D LUT / exposure volumes as these formats (DOLL: a
 // 32x32x32 Uint8/Unorm2_10_10_10 LUT + 1x1x1 exposure + a 16x16x16 Uint16 volume); skipping the
 // dispatch left the tonemap sampling an unproduced volume -> a near-zero grade -> black title (#590).
@@ -246,18 +247,31 @@ T storage_pack_snorm(uint32_t float_bits, int32_t positive_max) {
 inline bool storage_unpack_supported(prosper::gpu::DataFormat f) {
     using DF = prosper::gpu::DataFormat;
     return f == DF::Unorm8 || f == DF::Unorm16 || f == DF::Snorm8 || f == DF::Snorm16 ||
-           f == DF::Float16 || f == DF::Float32 || f == DF::Uint32 ||
-           f == DF::Sint32 || f == DF::Float10_11_11 ||
-           f == DF::Uint8 || f == DF::Sint8 || f == DF::Uint16 || f == DF::Sint16 ||
-           f == DF::Unorm2_10_10_10;
+           f == DF::Float16 || f == DF::Float32 || f == DF::Uint32 || f == DF::Sint32 ||
+           f == DF::Float10_11_11 || f == DF::Uint8 || f == DF::Sint8 || f == DF::Uint16 ||
+           f == DF::Sint16 || f == DF::Unorm2_10_10_10 || f == DF::Uint2_10_10_10;
 }
 inline bool storage_pack_supported(prosper::gpu::DataFormat f) {
     using DF = prosper::gpu::DataFormat;
     return f == DF::Unorm8 || f == DF::Unorm16 || f == DF::Snorm8 || f == DF::Snorm16 ||
-           f == DF::Float16 || f == DF::Float32 ||
-           f == DF::Uint32 || f == DF::Sint32 || f == DF::Float10_11_11 ||
-           f == DF::Uint8 || f == DF::Sint8 || f == DF::Uint16 || f == DF::Sint16 ||
-           f == DF::Unorm2_10_10_10;
+           f == DF::Float16 || f == DF::Float32 || f == DF::Uint32 || f == DF::Sint32 ||
+           f == DF::Float10_11_11 || f == DF::Uint8 || f == DF::Sint8 || f == DF::Uint16 ||
+           f == DF::Sint16 || f == DF::Unorm2_10_10_10 || f == DF::Uint2_10_10_10;
+}
+// One 2_10_10_10_UINT word and its four integer channels. A store keeps the low bits of each value,
+// as every other integer store here does.
+inline void unpack_uint2_10_10_10(const uint8_t* src, uint32_t out[4]) {
+    uint32_t packed = 0;
+    std::memcpy(&packed, src, sizeof(packed));
+    out[0] = packed & 0x3ffu;
+    out[1] = (packed >> 10) & 0x3ffu;
+    out[2] = (packed >> 20) & 0x3ffu;
+    out[3] = packed >> 30;
+}
+inline void pack_uint2_10_10_10(const uint32_t in[4], uint8_t* dst) {
+    const uint32_t packed =
+        (in[0] & 0x3ffu) | ((in[1] & 0x3ffu) << 10) | ((in[2] & 0x3ffu) << 20) | (in[3] << 30);
+    std::memcpy(dst, &packed, sizeof(packed));
 }
 inline void storage_unpack_texel(const uint8_t* src, prosper::gpu::DataFormat f, uint32_t ncomp, uint32_t out[4]) {
     using DF = prosper::gpu::DataFormat;
@@ -273,6 +287,10 @@ inline void storage_unpack_texel(const uint8_t* src, prosper::gpu::DataFormat f,
                                   prosper::gpu::f11_to_float(static_cast<uint16_t>(packed >> 11)),
                                   prosper::gpu::f10_to_float(static_cast<uint16_t>(packed >> 22)) };
         for (uint32_t c = 0; c < 3; ++c) std::memcpy(&out[c], &values[c], sizeof(values[c]));
+        return;
+    }
+    if (f == DF::Uint2_10_10_10) {
+        unpack_uint2_10_10_10(src, out);
         return;
     }
     if (f == DF::Unorm2_10_10_10) {
@@ -402,6 +420,13 @@ inline void storage_unpack_range(const uint8_t* src, size_t src_stride, prosper:
                         for (uint32_t c = 0; c < 3; ++c) std::memcpy(&o[c], &values[c], sizeof(values[c]));
                         o[3] = one_f32;
                     }
+                });
+            return;
+        case DF::Uint2_10_10_10:
+            parallel_compute_texels(
+                count, count * (src_stride + sizeof(uint32_t) * 4), [&](size_t begin, size_t end) {
+                    for (size_t t = begin; t < end; ++t)
+                        unpack_uint2_10_10_10(src + t * src_stride, out + t * 4);
                 });
             return;
         case DF::Unorm2_10_10_10:
@@ -573,6 +598,13 @@ inline void storage_pack_range(const uint32_t* channels, prosper::gpu::DataForma
                     }
                 });
             return;
+        case DF::Uint2_10_10_10:
+            parallel_compute_texels(
+                count, count * (sizeof(uint32_t) * 4 + dst_stride), [&](size_t begin, size_t end) {
+                    for (size_t t = begin; t < end; ++t)
+                        pack_uint2_10_10_10(channels + t * 4, dst + t * dst_stride);
+                });
+            return;
         case DF::Unorm2_10_10_10:
             parallel_compute_texels(count, count * (sizeof(uint32_t) * 4 + dst_stride),
                 [&](size_t begin, size_t end) {
@@ -639,6 +671,10 @@ inline void storage_pack_texel(const uint32_t in[4], prosper::gpu::DataFormat f,
                                 (static_cast<uint32_t>(prosper::gpu::float_to_f11(values[1])) << 11) |
                                 (static_cast<uint32_t>(prosper::gpu::float_to_f10(values[2])) << 22);
         std::memcpy(dst, &packed, sizeof(packed));
+        return;
+    }
+    if (f == DF::Uint2_10_10_10) {
+        pack_uint2_10_10_10(in, dst);
         return;
     }
     if (f == DF::Unorm2_10_10_10) {

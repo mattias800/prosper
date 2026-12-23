@@ -60,7 +60,7 @@ bool uniform_counter_loop_data_boundary(const SpirvCompute& b, const std::vector
     if (loop.condition != DivLoop::Condition::Exec || loop.bottom_tested || !loop.continue_on_set ||
         loop.direct_exec_breaks || loop.direct_wave_breaks || !loop.break_pcs.empty() ||
         loop.header_pc >= loop.exit_branch_pc || loop.exit_branch_pc >= loop.backedge_pc ||
-        loop_live_wave_scalar(ins, loop) >= 0)
+        loop_live_wave_scalar(ins, loop, b.wave_size == 64) >= 0)
         return false;
     const Rdna2Inst* compare = nullptr;
     for (const auto& in : ins)

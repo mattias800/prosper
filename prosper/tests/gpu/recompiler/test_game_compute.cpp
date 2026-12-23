@@ -7941,6 +7941,11 @@ int main() {
                                   diagnostic.find("result=VK_ERROR_DEVICE_LOST(-4)") + 1) ==
                       std::string::npos,
               "device loss is unconditional and identifies the first observed guest dispatch");
+        CHECK(
+            capturing && diagnostic.find("rule=gpu-lost") != std::string::npos &&
+                diagnostic.find("reported-by=[dispatch program=0x401aec200 submit=11 dispatch=7") !=
+                    std::string::npos,
+            "device loss raises the gpu-lost alarm");
     }
 
     // #3531: the device THIS suite actually ran on must have acquired image robustness. Every

@@ -122,16 +122,15 @@ bool prepare_draw_owned_waves(const GpuState& state, const GpuState::Draw* draw,
             isolated.output_allocations.emplace_back(target.base,
                                                      color_target_physical_bytes(target));
     // Reuse only the established PS0 / merged-VS8 ABI with a known loaded USER_SGPR prefix.
-    // Physical USER_DATA presence alone is not a launched entry value. Nonzero range starts,
-    // missing launch metadata, and unobserved required words remain explicit refusals.
+    // Physical USER_DATA presence alone is not a launched entry value. Missing
+    // launch metadata and unobserved required words remain explicit refusals.
     const auto entry = [&](uint64_t address, bool pixel, std::vector<uint32_t>& original,
                            std::vector<std::pair<uint32_t, uint32_t>>& scalars) {
         const auto* header =
             static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code(address));
         if (!header) return false;
         if (!header->specials ||
-            !guest_readable(uint64_t(uintptr_t(header->specials)), sizeof(AgcShaderSpecials)) ||
-            header->specials->user_data_range_start)
+            !guest_readable(uint64_t(uintptr_t(header->specials)), sizeof(AgcShaderSpecials)))
             return false;
         const auto rsrc2 =
             state.sh.find(pixel ? P::SPI_SHADER_PGM_RSRC2_PS : P::SPI_SHADER_PGM_RSRC2_GS);

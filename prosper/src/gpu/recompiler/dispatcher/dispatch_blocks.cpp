@@ -43,7 +43,7 @@ DispatchBlocks plan_blocks(const SpirvCompute& b, const DispatchRequest& request
         bool reads_dynamic_vector_range = false;
         for (const auto& in : ins) {
             if (in.pc < lo || in.pc >= hi) continue;
-            add_allocated_relative_write(in, b.compute_allocated_vgprs, blocks.vector_writes[block],
+            add_allocated_relative_write(in, b.allocated_vgprs, blocks.vector_writes[block],
                                          blocks.vector_reads[block]);
             for (uint32_t source = 0; source < in.n_src; ++source) {
                 const uint32_t words = rdna2_vgpr_source_span(in, source);

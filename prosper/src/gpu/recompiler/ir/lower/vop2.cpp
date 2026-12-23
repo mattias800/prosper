@@ -18,11 +18,10 @@ bool Vop2Lowering::lower() {
     // Packed-f16 ops apply these after selecting/unpacking the half below.
     packed_f16 = in.opcode == 0x32 || in.opcode == 0x33 || in.opcode == 0x35 ||
                  in.opcode == 0x39 || in.opcode == 0x3A;
-    integer_sdwa = in.has_sdwa &&
-        (in.opcode == 0x0B || (in.opcode >= 0x11 && in.opcode <= 0x14) ||
-         in.opcode == 0x16 || in.opcode == 0x18 ||
-         (in.opcode >= 0x1A && in.opcode <= 0x1E) ||
-         (in.opcode >= 0x25 && in.opcode <= 0x2A));
+    integer_sdwa = in.has_sdwa && (in.opcode == 0x09 || in.opcode == 0x0B ||
+                                   (in.opcode >= 0x11 && in.opcode <= 0x14) || in.opcode == 0x16 ||
+                                   in.opcode == 0x18 || (in.opcode >= 0x1A && in.opcode <= 0x1E) ||
+                                   (in.opcode >= 0x25 && in.opcode <= 0x2A));
     if (auto routed = stage_source_modifiers()) return *routed;
     uint32_t& d = vreg[in.dst.value];
     if (auto computed = compute(d)) return *computed;

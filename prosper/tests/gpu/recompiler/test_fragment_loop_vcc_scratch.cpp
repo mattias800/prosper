@@ -561,14 +561,14 @@ TEST(FragmentLoopVccScratch, CountedLoopWithAVccHiCounterRunsExactlyFourIteratio
 
 TEST(FragmentLoopVccScratch, CountedLoopReadingAMaskHalfAsDataStillRejects) {
     // vcc_hi is NOT scalar data before the loop: it is the high dword of the compare's mask. The
-    // header reads it as data, and its phi would be seeded with an invented zero.
+    // header reads it as data, and its phi would be seeded with an invented zero, so the exit test
+    // has no condition.
     uint32_t untracked[std::size(kCountedVccHiLoop)];
     std::copy(std::begin(kCountedVccHiLoop), std::end(kCountedVccHiLoop), untracked);
     untracked[5] = 0xBE850380u;   // s_mov_b32 s5, 0 -- vcc_hi keeps the mask's dword
     const Compiled loop = compile(untracked, 0x4680A004ull);
     EXPECT_TRUE(loop.spirv.empty()) << "the entry value of vcc_hi is a mask dword, not data";
-    EXPECT_NE(loop.reason.find("s107 is read from header pc=7"), std::string::npos) << loop.reason;
-    EXPECT_NE(loop.reason.find("tracked-at-entry=0"), std::string::npos) << loop.reason;
+    EXPECT_NE(loop.reason.find("pc=8 reason=poisoned-scc"), std::string::npos) << loop.reason;
 }
 
 TEST(FragmentLoopVccScratch, CountedLoopWithAMaskReadAfterTheExitStillRejects) {

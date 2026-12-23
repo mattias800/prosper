@@ -16,6 +16,7 @@
 // driver can keep later VGPR numbers stable; ENA alone says what hardware loads.
 // Compute stage (COMPUTE_PGM_RSRC2.TIDIG_COMP_CNT): v0 = thread id X, v1 = Y when the count is
 // at least 1, v2 = Z when it is at least 2. GFX10 loads each component into its own VGPR.
+#include "gpu/recompiler/rdna2_launch_word_use.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <cstdint>
 #include <vector>
@@ -39,6 +40,9 @@ struct LaunchVgpr {
     uint32_t field = 0;   // PS input field 0..15, or compute thread-id component 0..2
     uint32_t component = 0;   // word within a multi-word PS field
     LaunchVgprState state = LaunchVgprState::Reserved;
+    // An I/J word that the program reads other than through VINTRP, in a module without the
+    // geometry stage. Not asked for any other word.
+    bool demanded = false;
 };
 
 inline constexpr uint32_t kPixelLaunchFields = 16;
@@ -46,13 +50,15 @@ inline constexpr uint32_t kPixelLaunchFields = 16;
 inline constexpr uint8_t kPixelLaunchFieldWidths[kPixelLaunchFields] = {2, 2, 2, 3, 2, 2, 2, 1,
                                                                         1, 1, 1, 1, 1, 1, 1, 1};
 
-// `interpolation_geometry` is FragmentInterpolationLayout::requires_geometry: only the generated
+// `interpolation_geometry` is FragmentInterpolationLayout::requires_geometry: the generated
 // geometry stage publishes barycentric planes (fields 0..6). Without it, native VINTRP lowering
-// reads the attribute directly and never needs the barycentric words, so they are Unsupplied.
-// `program`, when given, settles whether the partly bound ANCILLARY word is complete for it.
-std::vector<LaunchVgpr> pixel_launch_vgprs(const PixelSystemInputMapping& inputs,
-                                           bool interpolation_geometry,
-                                           const std::vector<Rdna2Inst>* program = nullptr);
+// reads the attribute directly, so the I/J words are Supplied only where `program` reads them
+// otherwise and `inputs.barycentrics` offers them (fragment_barycentrics.hpp).
+// `program`, when given, also settles whether the partly bound ANCILLARY word is complete for it.
+std::vector<LaunchVgpr>
+pixel_launch_vgprs(const PixelSystemInputMapping& inputs, bool interpolation_geometry,
+                   const std::vector<Rdna2Inst>* program = nullptr,
+                   InterpolationWordUse::Lanes barycentric_lanes = InterpolationWordUse::Observed);
 // The ANCILLARY bits the fragment shell binds to the value hardware loads. Layer is a real input.
 // The sample number is the zero the shell leaves there, which is the hardware value exactly when
 // the raster state is proved to have one sample.

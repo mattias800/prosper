@@ -261,7 +261,8 @@ std::string printable(std::string text) {
 int replay_recorded_inputs(const std::string& code_path, const std::string& inputs_path,
                            const std::vector<uint32_t>& words, const std::string& spirv_out,
                            bool assume_front_face, bool assume_one_sample, bool assume_float_mode,
-                           bool missing_reads, bool analysis_validity, bool supply_user_data) {
+                           bool assume_barycentrics, bool missing_reads, bool analysis_validity,
+                           bool supply_user_data) {
     RefusedShaderInputs inputs;
     try {
         inputs = read_refused_shader_inputs(inputs_path);
@@ -274,6 +275,8 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
         std::printf("inputs-assumed front_face=signed-float\n");
     if (assume_one_sample && assume_single_sample(inputs))
         std::printf("inputs-assumed samples=1\n");
+    if (assume_barycentrics && assume_pixel_barycentrics(inputs))
+        std::printf("inputs-assumed barycentrics=device\n");
     if (assume_float_mode && assume_usual_float_mode(inputs))
         std::printf("inputs-assumed float-mode=c0 ieee=0\n");
     const bool supplied_user_data =
@@ -337,12 +340,15 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
         rdna2_walk(invocation.code.data(), invocation.code.size(), program);
         std::printf(
             "inputs-launch stage=%s ps_input_ena=0x%x ps_input_addr=0x%x "
-            "interpolation_geometry=%d front_face=%s samples=%s vgprs=%s\n",
+            "interpolation_geometry=%d front_face=%s samples=%s barycentrics=%s vgprs=%s\n",
             inputs.stage.c_str(), system.ena, system.addr, geometry ? 1 : 0,
             system.front_face_encoding == FragmentFrontFaceEncoding::SignedFloat ? "signed-float"
             : system.front_face_encoding == FragmentFrontFaceEncoding::AllBits   ? "all-bits"
                                                                                  : "unavailable",
             system.single_sample ? "1" : "unproved",
+            system.barycentrics == PixelBarycentrics::Unavailable ? "unavailable"
+            : system.barycentrics == PixelBarycentrics::PerPixel  ? "pixel"
+                                                                  : "pixel+sample",
             launch_vgprs(pixel_launch_vgprs(system, geometry, &program), true).c_str());
     } else if (!inputs.graphics && inputs.stage == "cs") {
         std::printf(
@@ -602,6 +608,7 @@ int main(int argc, char** argv) {
     bool cfg_services = false;
     std::string inputs_path;
     bool assume_front_face = false, assume_one_sample = false, assume_float_mode = false;
+    bool assume_barycentrics = false;
     std::string spirv_out;
     bool bad_usage = false;
     for (int i = 1; i < argc && !bad_usage; ++i) {
@@ -660,6 +667,8 @@ int main(int argc, char** argv) {
             assume_one_sample = true;
         } else if (arg == "--assume-float-mode") {
             assume_float_mode = true;
+        } else if (arg == "--assume-barycentrics") {
+            assume_barycentrics = true;
         } else if (arg == "--spirv-out") {
             if (i + 1 >= argc)
                 bad_usage = true;
@@ -683,8 +692,8 @@ int main(int argc, char** argv) {
         (!inputs_path.empty() &&
          ((!stage.empty() && stage != "compute") || mimg_sites || skippable_mimg || wave_reasons ||
           raw_wide_proof || synthetic_table)) ||
-        ((assume_front_face || assume_one_sample || assume_float_mode || missing_reads ||
-          analysis_validity || float_mode || supply_user_data) &&
+        ((assume_front_face || assume_one_sample || assume_float_mode || assume_barycentrics ||
+          missing_reads || analysis_validity || float_mode || supply_user_data) &&
          inputs_path.empty()) ||
         (cfg_regions && (stage.empty() || mimg_sites || skippable_mimg || wave_reasons ||
                          raw_wide_proof || synthetic_table || !inputs_path.empty())) ||
@@ -706,7 +715,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "       %s <stage_*.bin> --inputs <stage_*.inputs> [--spirv-out FILE] "
                      "[--assume-front-face] [--assume-single-sample] [--assume-float-mode] "
-                     "[--supply-user-data]\n",
+                     "[--assume-barycentrics] [--supply-user-data]\n",
                      argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --mimg-sites\n", argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --skippable-mimg\n", argv[0]);
@@ -802,6 +811,9 @@ int main(int argc, char** argv) {
             "defined, loop (a loop proof must hold), or missing/arbitrary with the EXEC value\n"
             "outside which it is so. Read it backwards from a hard-placeholder-read refusal to\n"
             "the write that first lost the value. Each recompile attempt prints its own lines.\n"
+            "`word pc= scalar` lines do the same for SGPRs and SCC (also `mask`: one bit per "
+            "lane,\n"
+            "no number; `absent`), and `word join` names an SGPR a meeting of two paths lost.\n"
             "\n"
             "--cfg-exec-values adds, after a --stage or --inputs recompile, the step-7a census:\n"
             "each exec_within answer and complement read compared with the static EXEC\n"
@@ -850,6 +862,9 @@ int main(int argc, char** argv) {
             "how many samples the draw had (#5518) as having one.\n"
             "--assume-float-mode replays a graphics record from before the launch FLOAT_MODE was\n"
             "kept (#5315) with 0xC0 and IEEE_MODE clear.\n"
+            "--assume-barycentrics replays a pixel record that was offered no BaryCoordKHR "
+            "(#5519)\n"
+            "as a device that has it would.\n"
             "\n"
             "Exit: 0 ok, 1 genuine defect, 2 usage/IO error, 3 undetermined (no resource "
             "table), 4 synthetic-table compile passed, 5 synthetic-table compile refused,\n"
@@ -910,8 +925,8 @@ int main(int argc, char** argv) {
     }
     if (!inputs_path.empty())
         return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
-                                      assume_one_sample, assume_float_mode, missing_reads,
-                                      analysis_validity, supply_user_data);
+                                      assume_one_sample, assume_float_mode, assume_barycentrics,
+                                      missing_reads, analysis_validity, supply_user_data);
     std::vector<Rdna2Inst> instructions;
     const size_t consumed = rdna2_walk(words.data(), words.size(), instructions);
     if (cfg_regions) return print_cfg_regions(instructions, stage, words);

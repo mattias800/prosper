@@ -98,7 +98,25 @@ bool plan_state(SpirvCompute& b, const DispatchRequest& request, const RegState&
         plan_saved_mask_pair_events(b, request.ins, recognize, plan.validity.at_pc);
     plan.groups =
         plan_groups(b, request.ins, initial, recognize, services.quad_or, services.raw_masks, plan);
+    plan.addtid_slots = plan_addtid_slots(b, request.ins, plan);
     return plan_mask_storage(b, request.ins, initial, plan);
+}
+
+void prove_phase_end(const DispatchEmission& e, RegState& state) {
+    state.phase_end_proof = {};
+    const auto end = e.plan.blocks.block_for_pc.find(e.plan.shape.end_pc);
+    if (!e.plan.validity.from_analysis || end == e.plan.blocks.block_for_pc.end()) return;
+    const EntryValidity* known = e.plan.validity.at(end->second);
+    if (!known) return;
+    if (!known->missing_scalars.contains(kRelayedScc)) state.phase_end_proof.scc = state.scc;
+    for (const auto& slot : known->defined_slots) {
+        // With a dword variable beside it, an untyped slot may have its value there.
+        if (known->untyped_slots.contains(slot) && e.vars.lane_words.contains(slot)) continue;
+        const auto lanes = state.vgpr_lane_mask_slots.find(slot.first);
+        if (lanes == state.vgpr_lane_mask_slots.end()) continue;
+        if (const auto value = lanes->second.find(slot.second); value != lanes->second.end())
+            state.phase_end_proof.mask_slots.emplace(slot, value->second);
+    }
 }
 
 // Hands the caller the final emulated state. Graphics exports are emitted in their exact cases,
@@ -116,6 +134,7 @@ void publish_terminal_state(DispatchEmission& e) {
         initial.sreg_written = groups.scalar_may_write_in[terminal->second];
         for (int reg : initial.sreg_written) initial.sreg_input.erase(reg);
     }
+    prove_phase_end(e, initial);
     initial.invalidated_vgpr_lane_slots = storage.terminal_invalidated_vgpr_lane_slots;
     if (shape.barrier_half_phase) {
         const auto terminal = blocks.block_for_pc.find(shape.end_pc);
@@ -124,8 +143,8 @@ void publish_terminal_state(DispatchEmission& e) {
                                                  *e.plan.validity.barrier_handoff,
                                                  e.plan.tags.at(terminal->second)->slot_domains);
     }
-    // sreg_srt and lds_addtid are path-sensitive SSA provenance without dispatcher function
-    // variables. Not reconstructing them across a phase is intentional and fail-closed: a later
+    // sreg_srt is path-sensitive SSA provenance without dispatcher function variables, and an ADDTID
+    // slot's variable (AddtidSlots) is read by the region's own cases only. Not reconstructing them across a phase is intentional and fail-closed: a later
     // descriptor/LDS consumer rejects instead of reviving provenance from an arbitrary path.
     if (shape.proven_wave32_masks) {
         const auto end_block = blocks.block_for_pc.find(shape.end_pc);
@@ -144,6 +163,9 @@ bool emit_loop(DispatchEmission& e, CrossLaneServices& services, const TripBound
                ir::cfg::ServiceObservation& observation) {
     auto& b = e.b;
     b.dispatcher_region_emitted = true;
+    b.lost_scalars.dispatchers.push_back(
+        {e.plan.groups.dispatch_for_block.front(), e.vars.active, 0,
+         std::vector<LostScalarWords::Case>(e.plan.groups.blocks.size())});
     if (const auto groups = plan_structured_groups(e, trip_bound);
         record_region_form(groups.form), groups.form.structured())
         return emit_structured_groups(e, services, observation, groups);
@@ -206,6 +228,7 @@ bool emit_cfg_state_machine(
     const std::function<int(RegState&, const Rdna2Inst&)>& packet_instruction,
     PacketVgprDefinedness* packet_definedness, const FragmentPacketMaskRequirements* packet_masks,
     NativeBarrierHalfProof* barrier_halves) {
+    b.dispatcher_entered = true;
     ir::cfg::ExecRelationScope exec_relations(b);
     const LinearizedWaterfalls none(b);
     prepare_ngg_row_source_proof(b, initial, ins);
@@ -230,7 +253,7 @@ bool emit_cfg_state_machine(
     shape.barrier_half_phase =
         barrier_halves && barrier_halves->begin_phase(b, ins, code, dwords, initial_active);
     initialize_saved_mask_word_proof(b, ins, code, dwords, initial_active, &initial);
-    const SavedMaskDispatcherScope saved_mask_dispatcher_scope(b);
+    const SavedMaskDispatcherScope saved_mask_dispatcher_scope(b, initial_active);
     shape.graphics = !b.has_workgroup_execution() && (b.is_fragment || b.is_vertex);
     if ((!b.has_workgroup_execution() && !shape.graphics) || ins.empty()) return false;
     ComputeDppQuadOrService quad_or;
@@ -282,6 +305,7 @@ bool emit_cfg_state_machine(
     if (!e.vars.initialize(e)) return false;
     services.initialize(e);
     if (!dispatcher::emit_loop(e, services, trip_bound, observation)) return false;
+    b.lost_scalars.dispatchers.back().end = b.code.size() - b.function_var_insert;
     dispatcher::publish_terminal_state(e);
     return true;
 }

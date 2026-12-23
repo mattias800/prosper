@@ -256,8 +256,7 @@ std::optional<bool> Sop1Lowering::route_b64_mask_ops() {
                 bool data_copied = false;
                 if (in.src[0].kind == OperandKind::SGPR ||
                     (in.src[0].kind == OperandKind::Special && in.src[0].value >= 106 && in.src[0].value <= 123)) {
-                    data_copied = copy_s_mov_b64_scalar_pair(rs, in.src[0].value,
-                                                             in.dst.value, m != 0);
+                    data_copied = copy_s_mov_b64_scalar_pair(b, rs, in, m != 0);
                 } else if (in.src[0].kind == OperandKind::InlineInt) {   // 64-bit sign-extended constant
                     rs.sreg[in.dst.value]     = b.uconst((uint32_t)in.src[0].value);
                     rs.sreg[in.dst.value + 1] = b.uconst(in.src[0].value < 0 ? 0xFFFFFFFFu : 0u);
@@ -299,7 +298,17 @@ std::optional<bool> Sop1Lowering::route_b64_mask_ops() {
             const uint32_t old_exec = rs.exec;
             const bool old_exec_narrowed = rs.exec_narrowed;
             uint32_t m = packet_and_saveexec_source_mask(b, rs, in, src_mask(in.src[0]));
-            if (!m) { ok = false; return true; }
+            // S0 may be two scalar words nobody has read as a mask yet: `vcc = -exec`, computed word
+            // by word to keep only the lowest active lane.
+            if (!m) m = scalar_pair_lane_bit(b, rs, in.src[0]);
+            if (!m) {
+                if (!scalar_source_projectable(b, rs, in, 0)) {
+                    b.stage_reject_pc = in.pc;
+                    b.stage_reject_reason = "scalar-fabricated-lane-mask";
+                }
+                ok = false;
+                return true;
+            }
             rs.sreg_bool[in.dst.value] = old_exec;  // D = OLD_EXEC
             rs.sreg_bool_narrowed[in.dst.value] = old_exec_narrowed;
             if (in.dst.value == 106 || in.dst.value == 107) rs.vcc = old_exec;

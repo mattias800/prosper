@@ -42,10 +42,11 @@ struct ActiveVectorWords {
     // Outside compute, DS_READ_ADDTID_B32 reloads a tracked spill slot rather than LDS, so its
     // result is only as genuine as the word spilled there. Each slot is followed as one more vector
     // word (addtid_spill_word) in `current`, `entry_words`, `masks` and `instances` (#5560). Every
-    // spill first retires the slot: the emitter stores one value for all lanes, so a second spill
-    // under a narrower EXEC loses the word the other lanes still hold in hardware. A spill of a
-    // genuine word then publishes it for the lanes of its own EXEC. The saved-EXEC equality and
-    // complement proofs name VGPRs only and never publish a slot.
+    // spill of a genuine word publishes the slot for the lanes of its own EXEC; the other lanes keep
+    // what they had, as with a VGPR (record_addtid_spill, and dispatcher/addtid_slots.cpp between
+    // cases). A spill of a word that may be missing retires it, and so does a spill to a slot that
+    // shares memory with it. The saved-EXEC equality and complement proofs name VGPRs only and never
+    // publish a slot.
     bool addtid_is_spill_slot = false;
     // Slots last spilled, with a genuine word, while EXEC enabled every lane. They stay genuine
     // under any later EXEC, as a fully written VGPR leaves the relay facts.
@@ -62,6 +63,7 @@ struct ActiveVectorWords {
 // The word id of the slot a non-GDS ds_write_addtid_b32 / ds_read_addtid_b32 names, above every
 // VGPR number; -1 for any other instruction.
 int addtid_spill_word(const Rdna2Inst& in);
+int addtid_spill_word(uint32_t offset);
 
 // The slot lifetimes of one instruction: an M0 write or a spill retires, and a spill of a genuine
 // word publishes. advance_active_vector_words calls it; a dispatcher that does not follow active
@@ -79,6 +81,7 @@ bool active_vector_write_completes(const SpirvCompute& b, const Rdna2Inst& in);
 void meet_active_vector_words(ActiveVectorWords& into, const ActiveVectorWords& incoming);
 // Re-anchor only an existing hard vector mark to the newly loaded actual EXEC; other provenance
 // (scalar relays, spill slots, memory patterns and loop roots) retains its own obligations.
+// Also the ADDTID slots `current` names.
 void restore_active_vector_words(const std::set<int>& current, RegState& state);
 void restore_active_vector_instruction(const std::map<uint32_t, std::set<int>>& after,
                                        const Rdna2Inst& in, RegState& state);

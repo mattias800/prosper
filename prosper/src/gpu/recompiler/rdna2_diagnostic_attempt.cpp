@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <algorithm>
 #include <utility>
 #include <optional>
 #include <vector>
@@ -50,6 +51,18 @@ void RecompileDiagnosticAttempt::replace_with(RecompileDiagnosticAttempt& select
     records_.clear();
     selected.commit();
     commit();
+}
+
+void RecompileDiagnosticAttempt::note_failed_retry(const char* name,
+                                                   const RecompileDiagnosticAttempt& retry) {
+    // The records that log_recompile_diagnostic keeps as the reason of a refusal.
+    const auto is_reason = [](const DeferredRecompileDiagnostic& record) {
+        return record.terminal_only || (record.role && *record.role != "consequent");
+    };
+    const auto why = std::find_if(retry.records_.rbegin(), retry.records_.rend(), is_reason);
+    const auto ours = std::find_if(records_.rbegin(), records_.rend(), is_reason);
+    if (why == retry.records_.rend() || ours == records_.rend()) return;
+    ours->payload += std::string(" retry=") + name + "[" + why->tag + " " + why->payload + "]";
 }
 
 bool defer_recompile_diagnostic(const RecompileDiagnosticContext& context, const char* tag,

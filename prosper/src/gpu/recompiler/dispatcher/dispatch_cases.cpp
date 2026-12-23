@@ -6,6 +6,8 @@
 #include "gpu/recompiler/rdna2_dpp_quad_or.hpp"
 #include "gpu/recompiler/rdna2_packet_raw_masks.hpp"
 
+#include <utility>
+
 namespace prosper::gpu::dispatcher {
 namespace {
 
@@ -57,11 +59,37 @@ bool publish_service(DispatchEmission& e, CrossLaneServices& cross_lane, RegStat
     return false;
 }
 
+// Notes where the code of one case is, for settle_lost_scalar_words.
+class CaseExtent {
+public:
+    CaseExtent(DispatchEmission& e, uint32_t dispatch) : e_(e), dispatch_(dispatch) {
+        begin_ = position();
+    }
+    ~CaseExtent() {
+        const auto& groups = e_.plan.groups;
+        auto& one = e_.b.lost_scalars.dispatchers.back().cases[dispatch_];
+        one.begin = begin_;
+        one.end = position();
+        for (uint32_t next : e_.plan.blocks.successors[groups.blocks[dispatch_].back()])
+            one.successors.push_back(groups.dispatch_for_block[next]);
+    }
+    CaseExtent(const CaseExtent&) = delete;
+    CaseExtent& operator=(const CaseExtent&) = delete;
+
+private:
+    size_t position() const { return e_.b.code.size() - e_.b.function_var_insert; }
+
+    DispatchEmission& e_;
+    uint32_t dispatch_;
+    size_t begin_ = 0;
+};
+
 bool emit_group(DispatchEmission& e, CrossLaneServices& cross_lane,
                 ir::cfg::ServiceObservation& observation, uint32_t dispatch, BlockEnd& end) {
     const auto& blocks = e.plan.blocks;
     const auto& groups = e.plan.groups;
     const uint32_t entry_block = groups.blocks[dispatch].front();
+    const CaseExtent extent(e, dispatch);
     RegState state = load_state(e, dispatch);
     state.sreg_written = groups.scalar_may_write_in[entry_block];
     for (int reg : state.sreg_written) state.sreg_input.erase(reg);
@@ -81,7 +109,16 @@ bool emit_group(DispatchEmission& e, CrossLaneServices& cross_lane,
     }
     observation.group(dispatch, selected(end));
     if (!publish_service(e, cross_lane, state, end)) return false;
-    save_state(e, state, dispatch);
+    std::set<int> service_words;
+    if (const int root = std::exchange(cross_lane.raw_masks.staged_root, -1); root >= 0)
+        service_words = {root, root + 1};
+    if (end.service && scalar_instruction_writes_scc(*end.service)) service_words.insert(kLostScc);
+    if (end.service)
+        for_each_scalar_write(*end.service, [&](int base, uint32_t width) {
+            for (uint32_t word = 0; word < width; ++word)
+                service_words.insert(base + static_cast<int>(word));
+        });
+    save_state(e, state, dispatch, service_words);
     return emit_case_exit(e, cross_lane, state, dispatch, end);
 }
 

@@ -2,6 +2,7 @@
 // gpu/recompiler/rdna2_to_spirv_internal.hpp. outline_methods.py checked each body byte for byte.
 
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include <cmath>
 
 namespace prosper::gpu {
 
@@ -166,6 +167,56 @@ void SpirvCompute::image_gather_2d(uint32_t binding, uint32_t u_bits, uint32_t v
         uint32_t coord = tex_coord_uv(binding, u_bits, v_bits, layer_bits);
         uint32_t res   = id(); put(code, Op_ImageGather, {texture_vec4(binding), res, si, coord, uconst(comp)});
         unpack_texture_result(binding, res, out);
+    }
+
+    void SpirvCompute::image_gather_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
+                                           uint32_t lod_bits, const GatherLodTerms& terms,
+                                           uint32_t comp, uint32_t out[4]) {
+        if (!declared_image_query) {
+            put(caps, Op_Capability, {Cap_ImageQuery});
+            declared_image_query = true;
+        }
+        const auto real = [&](float value) { return bcu(fconstf(value)); };
+        const uint32_t simg = id();
+        put(code, Op_Load, {tex_binding_simg[binding], simg, tex_var[binding]});
+        const uint32_t img = id();
+        put(code, Op_Image, {tex_binding_img[binding], img, simg});
+        const uint32_t levels = id();
+        put(code, Op_ImageQueryLevels, {t_i32, levels, img});
+
+        uint32_t lod = lod_bits;
+        if (terms.bias != 0.0f) lod = fbin(Op_FAdd, lod, real(terms.bias));
+        lod = fext2(Glsl_NMax, lod, real(terms.min_lod));   // a NaN level reads the lowest one
+        if (std::isfinite(terms.max_lod)) lod = fext2(Glsl_NMin, lod, real(terms.max_lod));
+        const uint32_t last = fbin(Op_FSub, cvt_i2f(i2u(levels)), real(1.0f));
+        const uint32_t level =
+            fext2(Glsl_NMin, fext1(Glsl_Floor, fbin(Op_FAdd, lod, real(0.5f))), last);
+        // The sampler adds its bias to an explicit level as well.
+        const uint32_t sampled =
+            terms.bias != 0.0f ? fbin(Op_FSub, level, real(terms.bias)) : level;
+
+        const uint32_t size = id();
+        put(code, Op_ImageQuerySizeLod,
+            {tex_is_arrayed(binding) ? t_v3i() : t_v2i(), size, img, cvt_f2i(level)});
+        const auto axis = [&](uint32_t component, uint32_t coordinate, uint32_t (&centers)[2]) {
+            const uint32_t extent = id();
+            put(code, Op_CompositeExtract, {t_i32, extent, size, component});
+            const uint32_t texels = cvt_i2f(i2u(extent));
+            const uint32_t first =
+                fext1(Glsl_Floor, fbin(Op_FSub, fbin(Op_FMul, coordinate, texels), real(0.5f)));
+            for (uint32_t i = 0; i < 2; ++i)
+                centers[i] =
+                    fbin(Op_FDiv, fbin(Op_FAdd, first, real(static_cast<float>(i) + 0.5f)), texels);
+        };
+        uint32_t x[2], y[2];
+        axis(0, u_bits, x);
+        axis(1, v_bits, y);
+        constexpr uint32_t order[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+        for (uint32_t i = 0; i < 4; ++i) {
+            uint32_t texel[4];
+            image_sample_lod_2d(binding, x[order[i][0]], y[order[i][1]], sampled, texel);
+            out[i] = texel[comp];
+        }
     }
 
 void SpirvCompute::image_gather_offset_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t comp,

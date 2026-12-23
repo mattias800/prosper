@@ -901,15 +901,15 @@ int main() {
     const std::array<uint32_t, 10> branched_x16_pair = {
         0xf4100300u, 0xfa000000u,   // pc0: x16 s[12:27]
         0xf0800f08u, 0x01630000u,   // pc2: first T#
-        0xbf840001u,                 // pc4: conditional skip of the no-op at pc5
-        0xbf800000u,                 // pc5: s_nop
-        0xf0800f08u, 0x01850000u,   // pc6: second T#
+        0xbf068080u,   // pc4: s_cmp_eq_u32 0, 0
+        0xbf840001u,   // pc5: conditional skip of the no-op at pc6
+        0xbf800000u,   // pc6: s_nop
+        0xf0800f08u, 0x01850000u,   // pc7: second T#
         0xbf810000u,
-        0xbf800000u,
     };
     ShaderResourceTable branched_x16_rt;
     branched_x16_rt.resources.push_back(x16_texture(4, 2));
-    branched_x16_rt.resources.push_back(x16_texture(5, 6));
+    branched_x16_rt.resources.push_back(x16_texture(5, 7));
     const auto branched_x16_spv = recompile_valu(
         branched_x16_pair.data(), branched_x16_pair.size(), 2, 0, &branched_x16_rt);
     ShaderResourceTable branched_x16_validation_rt = branched_x16_rt;
@@ -988,13 +988,12 @@ int main() {
                             x16_wave64_config).empty(),
           "Wave64 path bypassing the mask write cannot read a stale descriptor high word");
     const std::array<uint32_t, 11> bypassed_x16_pair = {
-        0xbf060000u,                 // pc0: independent SCC
-        0xbf850002u,                 // pc1: skip the x16 producer, join at first image
+        0xbf068080u,   // pc0: independent SCC, s_cmp_eq_u32 0, 0
+        0xbf850002u,   // pc1: skip the x16 producer, join at first image
         0xf4100300u, 0xfa000000u,   // pc2: x16 s[12:27]
         0xf0800f08u, 0x01630000u,   // pc4: first T#
         0xf0800f08u, 0x01850000u,   // pc6: second T#
-        0xbf810000u,
-        0xbf800000u, 0xbf800000u,
+        0xbf810000u, 0xbf800000u, 0xbf800000u,
     };
     ShaderResourceTable bypassed_x16_rt;
     bypassed_x16_rt.resources.push_back(x16_texture(4, 4));
@@ -1003,17 +1002,17 @@ int main() {
                          2, 0, &bypassed_x16_rt).empty(),
           "x16 exact-PC images reject an entry path that bypasses their scalar producer");
     const std::array<uint32_t, 12> x16_after_buffer_store = {
-        0xe0700000u, 0x80020100u, // pc0: buffer_store_dword through s[8:11]
-        0xf4100300u, 0xfa000000u, // pc2: x16 s[12:27] from the entry pointer
-        0xf0800f08u, 0x01630000u, // pc4: first exact-PC image
-        0xbf840001u,               // pc6: branch across the no-op
-        0xbf800000u,
-        0xf0800f08u, 0x01850000u, // pc8: second exact-PC image
-        0xbf810000u, 0xbf800000u,
+        0xe0700000u, 0x80020100u,   // pc0: buffer_store_dword through s[8:11]
+        0xf4100300u, 0xfa000000u,   // pc2: x16 s[12:27] from the entry pointer
+        0xf0800f08u, 0x01630000u,   // pc4: first exact-PC image
+        0xbf068080u,   // pc6: s_cmp_eq_u32 0, 0
+        0xbf840001u,   // pc7: branch across the no-op
+        0xbf800000u, 0xf0800f08u, 0x01850000u,   // pc9: second exact-PC image
+        0xbf810000u,
     };
     ShaderResourceTable x16_after_buffer_store_rt;
     x16_after_buffer_store_rt.resources.push_back(x16_texture(4, 4));
-    x16_after_buffer_store_rt.resources.push_back(x16_texture(5, 8));
+    x16_after_buffer_store_rt.resources.push_back(x16_texture(5, 9));
     ShaderResource x16_prefix_buffer{};
     x16_prefix_buffer.cls = ResourceClass::ConstantBuffer;
     x16_prefix_buffer.format = DataFormat::Uint32;
@@ -1034,7 +1033,7 @@ int main() {
           "x16 snapshot refuses a possible pre-load aliasing store but admits a read-only prefix");
     auto x16_linear_after_store = x16_after_buffer_store;
     auto x16_linear_after_read = x16_after_buffer_read;
-    x16_linear_after_store[6] = x16_linear_after_read[6] = 0xbf800000u;
+    x16_linear_after_store[7] = x16_linear_after_read[7] = 0xbf800000u;
     CHECK(recompile_valu(x16_linear_after_store.data(),
                          x16_linear_after_store.size(), 2, 0,
                          &x16_after_buffer_store_rt).empty() &&
@@ -1048,13 +1047,11 @@ int main() {
                          2, 0, &branched_x16_missing_rt).empty(),
           "branched x16 cannot infer a second image without its exact-PC resource");
     const std::array<uint32_t, 11> branched_x16_data = {
-        0xf4100300u, 0xfa000000u,
-        0xf0800f08u, 0x01630000u,
-        0xf0800f08u, 0x01850000u,
-        0xbf840001u,                 // branch may skip the later ordinary read
-        0x7e040214u,                 // v_mov_b32 v2, s20 (high half still live)
-        0xbf810000u,
-        0xbf800000u, 0xbf800000u,
+        0xf4100300u, 0xfa000000u, 0xf0800f08u, 0x01630000u, 0xf0800f08u, 0x01850000u,
+        0xbf068080u,   // s_cmp_eq_u32 0, 0
+        0xbf840001u,   // branch may skip the later ordinary read
+        0x7e040214u,   // v_mov_b32 v2, s20 (high half still live)
+        0xbf810000u, 0xbf800000u,
     };
     ShaderResourceTable branched_x16_data_rt;
     branched_x16_data_rt.resources.push_back(x16_texture(4, 2));
@@ -3087,9 +3084,8 @@ int main() {
                          sizeof(compute_vcc_loop_barrier)/sizeof(compute_vcc_loop_barrier[0]), 0, 0).empty(),
           "a uniform VCCZ-exit loop containing s_barrier still rejects in the compute shell");
 
-    // The narrow loop structurizers likewise do not carry the validity bit for a one-word Wave32
-    // mask alias. This loop creates an SGPR-pair mask with VOPC and copies its low word before the
-    // back-edge; reject until that extra loop state has an explicit phi.
+    // The structured loop does not carry the validity bit of a one-word Wave32 mask alias made
+    // inside it (s4). The dispatcher does.
     const uint32_t compute_vcc_loop_created_b32[] = {
         0xBE800380u, 0x7E000280u, 0x7E020284u, 0x7D020200u, 0xBF860007u,
         0x060000FFu, 0x3E800000u, 0x81008100u,
@@ -3097,10 +3093,10 @@ int main() {
         0xBE840302u,              // s_mov_b32 s4, s2
         0xBF82FFF7u, 0xBF810000u,
     };
-    CHECK(recompile_compute(compute_vcc_loop_created_b32,
-                            std::size(compute_vcc_loop_created_b32), nullptr,
-                            wave32_dispatch_config).empty(),
-          "a structured loop rejects B32 aliases of mask pairs produced in-loop");
+    CHECK(!recompile_compute(compute_vcc_loop_created_b32, std::size(compute_vcc_loop_created_b32),
+                             nullptr, wave32_dispatch_config)
+               .empty(),
+          "the dispatcher holds a B32 alias of a mask pair produced in a loop");
 
     // A FORWARD vccz if with the same proven-uniform compare also structurizes in compute (#590 —
     // DOLL's blocked lighting/fill kernels are forward vccz if/else trees, not loops). Same shape as

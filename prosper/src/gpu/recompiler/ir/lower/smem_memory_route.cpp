@@ -1,5 +1,6 @@
 // Pure textual relocation: tools/refactor/extract_case_routes.py.
 #include "gpu/recompiler/ir/lower/smem_case_routes.hpp"
+#include "gpu/resources/descriptor_decline.hpp"
 #include "gpu/recompiler/ir/lower/smem_index_lowering.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/recompiler/rdna2_unresolved_operand.hpp"
@@ -336,10 +337,11 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                         "src0=s%d dyn=%d\n",
                         in.pc, in.opcode, in.src[0].value, (int)soff_dyn);
             const bool loaded = sreg_range_written(rs, in.src[0].value, 4);
-            name_unresolved_operand(b, in.pc,
-                                    std::string("no buffer for ") +
-                                        (loaded ? "computed" : "launch") + " base s" +
-                                        std::to_string(in.src[0].value));
+            name_unresolved_operand(
+                b, in.pc,
+                std::string("no buffer for ") + (loaded ? "computed" : "launch") + " base s" +
+                    std::to_string(in.src[0].value) +
+                    descriptor_decline_text(b.diagnostic.program_address, in.pc));
             ok = false;
             return true;
         }

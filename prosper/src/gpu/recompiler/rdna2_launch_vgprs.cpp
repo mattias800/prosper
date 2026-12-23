@@ -1,5 +1,6 @@
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 
+#include "gpu/recompiler/fragment_barycentrics.hpp"
 #include "gpu/recompiler/rdna2_launch_word_use.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <algorithm>
@@ -18,7 +19,8 @@ namespace {
 // code that binds it in recompile_fragment; anything else stays a placeholder.
 bool pixel_field_supplied(const PixelSystemInputMapping& inputs, uint32_t field,
                           bool interpolation_geometry) {
-    if (field <= 6) return interpolation_geometry;   // system_interpolation_component
+    if (field <= 6)
+        return interpolation_geometry;   // system_interpolation_component; and see below
     if (field >= 8 && field <= 11) return true;      // guest_pixel_position_component
     if (field == 12)                                 // fragment_front_face_word
         return inputs.front_face_encoding == FragmentFrontFaceEncoding::SignedFloat ||
@@ -61,10 +63,16 @@ bool announce_unbound_ancillary_bits(uint64_t program_address, uint32_t bits) {
 
 std::vector<LaunchVgpr> pixel_launch_vgprs(const PixelSystemInputMapping& inputs,
                                            bool interpolation_geometry,
-                                           const std::vector<Rdna2Inst>* program) {
+                                           const std::vector<Rdna2Inst>* program,
+                                           InterpolationWordUse::Lanes barycentric_lanes) {
     std::vector<LaunchVgpr> out;
     out.reserve(32);   // the sixteen fields total 24 words
     uint32_t vgpr = 0;
+    // Without the geometry stage the I/J words come from BaryCoordKHR, and only where the program
+    // reads them: barycentric_component.
+    const auto barycentric = program && !interpolation_geometry
+                                 ? barycentric_words(inputs, *program, barycentric_lanes)
+                                 : BarycentricWords{};
     for (uint32_t field = 0; field < kPixelLaunchFields; ++field) {
         const uint32_t bit = 1u << field;
         if (!(inputs.addr & bit)) continue;
@@ -76,8 +84,14 @@ std::vector<LaunchVgpr> pixel_launch_vgprs(const PixelSystemInputMapping& inputs
             (!program ||
              (launch_word_bits_read(*program, vgpr, 64) & ~ancillary_bound_bits(inputs))))
             state = LaunchVgprState::Partial;
-        for (uint32_t component = 0; component < kPixelLaunchFieldWidths[field]; ++component)
-            out.push_back({vgpr + component, field, component, state});
+        for (uint32_t component = 0; component < kPixelLaunchFieldWidths[field]; ++component) {
+            LaunchVgpr word{vgpr + component, field, component, state};
+            if (component < 2 && (barycentric.demanded[component] & bit)) {
+                word.demanded = true;
+                if (barycentric.bound[component] & bit) word.state = LaunchVgprState::Supplied;
+            }
+            out.push_back(word);
+        }
         vgpr += kPixelLaunchFieldWidths[field];
     }
     return out;

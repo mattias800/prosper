@@ -143,6 +143,10 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                 rdna2_raw_wave_wide_data_loads(decoded, /*wave64*/ true);
         result->fragment_compiles_wave64 =
             rdna2_fragment_compiles_wave64(result->code.data(), result->code.size());
+        result->gathers_at_lod =
+            std::any_of(decoded.begin(), decoded.end(), [](const Rdna2Inst& in) {
+                return in.fmt == Rdna2Format::MIMG && in.opcode == kMimgOpcodeGather4L;
+            });
         result->raw_x2_data_load_pcs = rdna2_proven_raw_x2_data_loads(decoded);
         result->raw_immediate_wide_data_load_pcs =
             rdna2_proven_raw_immediate_wide_data_loads(decoded);

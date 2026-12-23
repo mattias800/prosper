@@ -231,6 +231,10 @@
     // P0-only path remains the ordinary Flat attribute at Location=attr and needs no extra stage.
     uint32_t interp_parameter(uint32_t attr, uint32_t chan, uint32_t selector);
     uint32_t system_interpolation_component(uint32_t field, uint32_t component);
+    // I (component 0) or J (1) of SPI_PS_INPUT_ENA field 0..6 from BaryCoordKHR, without a geometry
+    // stage. barycentric_words() (fragment_barycentrics.hpp) names the fields one module may ask for.
+    std::unordered_map<uint32_t, uint32_t> barycentric_inputs;   // by field
+    uint32_t barycentric_component(uint32_t field, uint32_t component);
     // FS: gl_FragCoord (BuiltIn 15), lazily declared — used by the DPP quad_perm lowering.
     uint32_t v_fragcoord = 0;
     uint32_t fragcoord_var();
