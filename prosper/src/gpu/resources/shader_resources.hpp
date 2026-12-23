@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -611,7 +612,9 @@ inline bool valid_raw_offset_scalar_snapshot_resource(const ShaderResource& reso
 inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sampler[4]) {
     resource.mag_filter  = ((sampler[2] >> 20) & 0x3u) ? 1u : 0u;
     resource.min_filter  = ((sampler[2] >> 22) & 0x3u) ? 1u : 0u;
-    resource.mip_filter  = ((sampler[2] >> 26) & 0x3u) ? 1u : 0u;
+    // MIP_FILTER: 0 disables mipmapping, 1 POINT, 2 LINEAR (AMD RDNA2 ISA 70648, table 46).
+    const uint32_t mip_mode = (sampler[2] >> 26) & 0x3u;
+    resource.mip_filter = mip_mode >= 2u ? 1u : 0u;
     resource.addr_uvw[0] = (sampler[0] >> 0) & 0x7u;
     resource.addr_uvw[1] = (sampler[0] >> 3) & 0x7u;
     resource.addr_uvw[2] = (sampler[0] >> 6) & 0x7u;
@@ -620,10 +623,29 @@ inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sa
     resource.unnormalized       = (sampler[0] >> 15) & 0x1u;
     resource.min_lod            = static_cast<float>(sampler[1] & 0xFFFu) / 256.0f;
     resource.max_lod            = static_cast<float>((sampler[1] >> 12) & 0xFFFu) / 256.0f;
+    if (!mip_mode) {
+        // The base level only. 0.25 rather than 0 keeps the minify/magnify choice, which Vulkan
+        // makes on the clamped LOD, and still rounds to level zero.
+        resource.min_lod = 0.0f;
+        resource.max_lod = std::min(resource.max_lod, 0.25f);
+    }
     int32_t bias14              = static_cast<int32_t>(sampler[2] & 0x3FFFu);
     if (bias14 & 0x2000) bias14 -= 0x4000;
     resource.lod_bias           = static_cast<float>(bias14) / 256.0f;
     resource.border_color_type  = (sampler[3] >> 30) & 0x3u;
+}
+
+// The sampler LOD terms IMAGE_GATHER4_L folds into its module, and so into the compile key.
+// `max_lod` is infinite when it cannot clamp a level the descriptor declares.
+struct GatherLodTerms {
+    float bias = 0.0f, min_lod = 0.0f, max_lod = std::numeric_limits<float>::infinity();
+    bool operator==(const GatherLodTerms&) const = default;
+};
+inline GatherLodTerms gather_lod_terms(const ShaderResource& resource) {
+    GatherLodTerms terms{resource.lod_bias, resource.min_lod};
+    if (resource.max_lod + 1.0f < static_cast<float>(resource.declared_mip_levels))
+        terms.max_lod = resource.max_lod;
+    return terms;
 }
 
 // Attach one exact MIMG use to an otherwise identical metadata resource. The use may carry a live

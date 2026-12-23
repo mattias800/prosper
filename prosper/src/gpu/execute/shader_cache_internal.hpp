@@ -58,6 +58,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <bitset>
 #include <condition_variable>
 #include <filesystem>
@@ -161,6 +162,7 @@ struct ShaderResourceCompileKey {
     uint32_t addr_u = 0;
     uint32_t addr_v = 0;
     uint32_t border_color_type = 0;
+    GatherLodTerms gather_lod;   // only for a program that issues IMAGE_GATHER4_L
     bool normalize_unnormalized_coordinates = false;
     // Packed T#/V# DST_SEL (3 bits per channel) for resources whose emission reads it: storage
     // image stores route VDATA through it and MUBUF format loads route returned channels. 0 for
@@ -509,6 +511,9 @@ struct ShaderCompileKeyHash {
             hash = hash_mix(hash, resource.addr_u);
             hash = hash_mix(hash, resource.addr_v);
             hash = hash_mix(hash, resource.border_color_type);
+            hash = hash_mix(hash, std::bit_cast<uint32_t>(resource.gather_lod.bias));
+            hash = hash_mix(hash, std::bit_cast<uint32_t>(resource.gather_lod.min_lod));
+            hash = hash_mix(hash, std::bit_cast<uint32_t>(resource.gather_lod.max_lod));
             hash = hash_mix(hash, resource.normalize_unnormalized_coordinates);
             hash = hash_mix(hash, resource.emitted_dst_sel);
         }
@@ -649,6 +654,7 @@ struct DecodedShader {
     std::bitset<256> scalar_spill_written_vgprs;
     size_t source_dwords = 0;
     bool shader_constant_specialized = false;
+    bool gathers_at_lod = false;   // issues IMAGE_GATHER4_L
     bool terminated = false;
     uint64_t bytes = 0;
 };

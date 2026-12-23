@@ -11,6 +11,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -80,6 +83,85 @@ TEST(IrImageMipClampExecution, PerLaneUnsignedSelectorsAndPartialExec) {
                 for (uint32_t lane = 0; lane < cases::kLanes; ++lane)
                     EXPECT_EQ(out[lane], cases::expected(in, lane, levels)) << "lane " << lane;
             }
+}
+
+// Explicit-level sampling in compute. Every texel of the 64x64 Float32 chain names its own place, so
+// a result says which level and which texel it read. Seven levels, 64 texels wide down to one.
+struct LevelSample {
+    float u, v, lod;
+};
+constexpr LevelSample kLevelSamples[] = {
+    {0.5f, 0.5f, 0.0f},  {0.3f, 0.7f, 1.0f},  {0.3f, 0.7f, 1.4f},   {0.3f, 0.7f, 1.6f},
+    {0.0f, 1.0f, 2.0f},  {1.0f, 0.0f, 3.0f},  {0.9f, 0.1f, 4.0f},   {0.5f, 0.5f, 6.0f},
+    {0.5f, 0.5f, 40.0f}, {0.5f, 0.5f, -3.0f}, {0.26f, 0.76f, 5.0f}, {1.3f, -0.2f, 2.0f},
+};
+cases::Geometry level_geometry(uint32_t opcode, uint32_t result) {
+    cases::Geometry g = cases::kAllTail64R32;
+    g.format = DataFormat::Float32;
+    g.coordinates = true;
+    // v[1..] = op [v2, v3, v5], T# s[16:23], S# s[24:27], DMASK=R; then v1 = v[1 + result].
+    g.op = {0xf000010au | opcode << 18, 0x00c40102u, 0x00000503u, vop1(1u, 1u, 257u + result)};
+    return g;
+}
+LaneInputs level_inputs() {
+    LaneInputs in = lane_inputs(0x1a730001u);
+    in.s2.resize(cases::kLanes);
+    for (uint32_t lane = 0; lane < cases::kLanes; ++lane) {
+        const LevelSample& s = kLevelSamples[lane % std::size(kLevelSamples)];
+        in.s0[lane] = std::bit_cast<uint32_t>(s.u);
+        in.s1[lane] = std::bit_cast<uint32_t>(s.v);
+        in.s2[lane] = std::bit_cast<uint32_t>(s.lod);
+        in.active[lane] = true;
+    }
+    return in;
+}
+// The hardware's rule, worked on the host: the nearest level after bias and clamp, then the 2x2
+// footprint around the coordinate, each texel put through the address mode on its own.
+float gathered(const LevelSample& s, const cases::Geometry& g, uint32_t result) {
+    const float lod = std::min(std::max(s.lod + g.lod_bias, g.min_lod), g.max_lod);
+    const int level = static_cast<int>(std::min(std::floor(lod + 0.5f), 6.0f));
+    const int width = 64 >> level;
+    constexpr int dx[] = {0, 1, 1, 0}, dy[] = {1, 1, 0, 0};
+    const auto place = [&](float at, int step) {
+        const int texel =
+            static_cast<int>(std::floor(at * static_cast<float>(width) - 0.5f)) + step;
+        return g.address_mode == 0 ? ((texel % width) + width) % width
+                                   : std::clamp(texel, 0, width - 1);
+    };
+    return static_cast<float>(place(s.u, dx[result]) + 64 * place(s.v, dy[result]) + 4096 * level);
+}
+
+TEST(IrImageMipClampExecution, GatherAtALevelReadsThatLevelsFourTexels) {
+    const LaneInputs in = level_inputs();
+    for (uint32_t variant = 0; variant < 4; ++variant)
+        for (uint32_t result = 0; result < 4; ++result) {
+            SCOPED_TRACE(testing::Message() << "variant " << variant << " result " << result);
+            cases::Geometry g = level_geometry(0x44, result);
+            if (variant == 1) g.address_mode = 0;
+            if (variant == 2) g.lod_bias = 1.0f;
+            if (variant == 3) g.min_lod = 1.0f, g.max_lod = 3.0f;
+            const auto out = run(true, 7, 64, in, g);
+            ASSERT_EQ(out.size(), cases::kLanes);
+            for (uint32_t lane = 0; lane < std::size(kLevelSamples); ++lane)
+                EXPECT_EQ(std::bit_cast<float>(out[lane]), gathered(kLevelSamples[lane], g, result))
+                    << "sample " << lane;
+        }
+}
+
+// IMAGE_SAMPLE_L reached the same view with a sampler whose LOD clamp was left at zero, so every
+// level read the base one.
+TEST(IrImageMipClampExecution, SampleAtALevelReadsThatLevel) {
+    LaneInputs in = level_inputs();
+    for (uint32_t lane = 0; lane < cases::kLanes; ++lane) {
+        in.s0[lane] = in.s1[lane] = std::bit_cast<uint32_t>(0.0f);   // texel (0,0) of every level
+        in.s2[lane] = std::bit_cast<uint32_t>(static_cast<float>(lane % 8));
+    }
+    const auto out = run(true, 7, 64, in, level_geometry(0x24, 0));
+    ASSERT_EQ(out.size(), cases::kLanes);
+    for (uint32_t lane = 0; lane < cases::kLanes; ++lane)
+        EXPECT_EQ(std::bit_cast<float>(out[lane]),
+                  static_cast<float>(4096 * std::min(lane % 8, 6u)))
+            << "lane " << lane;
 }
 
 // Independent geometry control: the same selectors, bytes per texel and expectations, with a

@@ -207,6 +207,10 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
         b.image_gather_offset_2d(res->binding, coord(vread(cvg(1)), res->width),
                                  coord(vread(cvg(2)), res->height), comp, vread(cvg(0)), out,
                                  layer);
+    else if (is_gather_l)   // vaddr order: [u, v, lod]
+        b.image_gather_lod_2d(res->binding, coord(vread(cvg(0)), res->width),
+                              coord(vread(cvg(1)), res->height), vread(cvg(2)),
+                              gather_lod_terms(*res), comp, out);
     else
         b.image_gather_2d(res->binding, coord(vread(cvg(0)), res->width),
                           coord(vread(cvg(1)), res->height), comp, out, layer);

@@ -1662,6 +1662,15 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.addr_u = manual_compare ? resource.addr_uvw[0] : 0u;
         compiled.addr_v = manual_compare ? resource.addr_uvw[1] : 0u;
         compiled.border_color_type = manual_compare ? resource.border_color_type : 0u;
+        if (stage == ShaderProgramStage::Compute && texture && code && !code->empty()) {
+            const GatherLodTerms terms = gather_lod_terms(resource);
+            if (terms != GatherLodTerms{}) {
+                if (!scalar_source_proof)
+                    scalar_source_proof = decode_shader_cached(code->data(), code->size());
+                if (scalar_source_proof && scalar_source_proof->gathers_at_lod)
+                    compiled.gather_lod = terms;
+            }
+        }
         compiled.normalize_unnormalized_coordinates = normalize_unnormalized;
         compiled.emitted_dst_sel = compile_key_dst_sel(resource);
         out.push_back(compiled);
