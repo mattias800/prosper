@@ -690,7 +690,12 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     // dispatch before their first draw -- without this the compute device would be created first and
     // the two would never share. Only reached when the live renderer is registered, so headless
     // compute-only use (tests/gpu/recompiler/test_game_compute.cpp) still creates its own device.
-    (void)prosper::test::render_vk_ctx();
+    const auto& renderer_device = prosper::test::render_vk_ctx();
+    static const uint32_t unrenderable_formats =
+        renderer_device.phys
+            ? prosper::frontend::report_unrenderable_target_formats(renderer_device.phys)
+            : 0u;
+    (void)unrenderable_formats;
     static RttCache& g_rtt = graphics_raw_source_rtt();   // same process-lifetime RTT owner (#167)
     prosper::gpu::set_graphics_producer_status_query(live_graphics_producer_status);
     prosper::gpu::set_graphics_raw_source_authority(live_graphics_raw_source_current);

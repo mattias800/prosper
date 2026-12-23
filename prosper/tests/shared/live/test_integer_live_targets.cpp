@@ -357,6 +357,65 @@ TEST(IntegerLiveTargets, AFoldedTargetOfAnotherTexelSizeIsRebuiltToo) {
     }
 }
 
+// A 16-bit UNORM target is held as the guest's own texels: every view of the same size reads them.
+TEST(IntegerLiveTargets, AViewOfA16BitUnormTargetReadsTheGuestsTexels) {
+    const Hooks hooks;
+    using F = LiveTargetPixelFormat;
+    struct Case {
+        F held;
+        VkFormat guest;
+        DataFormat view;
+        uint32_t components, bytes;
+    };
+    for (const Case& c :
+         {Case{F::R16Unorm, VK_FORMAT_R16_UNORM, DataFormat::Uint16, 1, 2},
+          Case{F::R16Unorm, VK_FORMAT_R16_UNORM, DataFormat::Unorm16, 1, 2},
+          Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Unorm16, 2, 4},
+          Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Uint16, 2, 4},
+          Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Uint32, 1, 4},
+          Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Uint2_10_10_10, 4, 4},
+          Case{F::Rgba16Unorm, VK_FORMAT_R16G16B16A16_UNORM, DataFormat::Unorm16, 4, 8},
+          Case{F::Rgba16Unorm, VK_FORMAT_R16G16B16A16_UNORM, DataFormat::Uint32, 2, 8}}) {
+        SCOPED_TRACE(testing::Message() << "target " << c.guest << " view "
+                                        << static_cast<int>(c.view) << " x" << c.components);
+        const size_t bytes = size_t{kWidth} * kHeight * c.bytes, row = size_t{kWidth} * c.bytes;
+        const auto held = pattern(bytes, 13);
+        std::vector<uint8_t> stale(bytes, 0), output(bytes, 0xee);
+        own(stale, c.held, held, c.guest);
+        EXPECT_TRUE(copy_row_zero(image(4, c.view, c.components, stale),
+                                  image(5, c.view, c.components, output)));
+        EXPECT_TRUE(std::equal(output.begin(), output.begin() + row, held.begin()));
+    }
+}
+
+TEST(IntegerLiveTargets, APartialStoreOverA16BitUnormTargetKeepsTheOtherTexels) {
+    const Hooks hooks;
+    using F = LiveTargetPixelFormat;
+    struct Case {
+        F held;
+        VkFormat guest;
+        DataFormat view;
+        uint32_t components, bytes;
+    };
+    for (const Case& c :
+         {Case{F::R16Unorm, VK_FORMAT_R16_UNORM, DataFormat::Unorm16, 1, 2},
+          Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Unorm16, 2, 4},
+          Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Uint16, 2, 4},
+          Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Uint32, 1, 4},
+          Case{F::Rgba16Unorm, VK_FORMAT_R16G16B16A16_UNORM, DataFormat::Unorm16, 4, 8}}) {
+        SCOPED_TRACE(testing::Message() << "target " << c.guest << " view "
+                                        << static_cast<int>(c.view) << " x" << c.components);
+        const size_t bytes = size_t{kWidth} * kHeight * c.bytes, row = size_t{kWidth} * c.bytes;
+        std::vector<uint8_t> source(bytes, 0x21), target(bytes, 0);
+        auto expected = pattern(bytes, 91);
+        own(target, c.held, expected, c.guest);
+        EXPECT_TRUE(copy_row_zero(image(4, c.view, c.components, source),
+                                  image(5, c.view, c.components, target)));
+        std::fill_n(expected.begin(), row, uint8_t{0x21});
+        EXPECT_EQ(target, expected);
+    }
+}
+
 // A float view of one channel reads bits, not numbers.
 TEST(IntegerLiveTargets, AFloatViewOfAFoldedTargetReadsTheGuestsWord) {
     const Hooks hooks;
@@ -421,6 +480,70 @@ TEST(IntegerLiveTargets, APartialUnorm10StoreLeavesAnIntegerTargetInItsOwnFormat
 
 // A store of bits over a folded target keeps the other texels in guest memory. The renderer is not
 // handed integers: the guest's target is a UNORM one, and it re-reads it from guest memory.
+// A view with a renderer format of its own is read back in that format. An integer view has none: the
+// target keeps the bytes for the next pass that draws into it, and says that memory has them too.
+TEST(IntegerLiveTargets, AStoreOverA16BitUnormTargetIsPublishedForItsNextReader) {
+    const Hooks hooks;
+    using F = LiveTargetPixelFormat;
+    const size_t bytes = size_t{kWidth} * kHeight * 4;
+    const auto published = [&](DataFormat view, uint32_t components) {
+        std::vector<uint8_t> source(bytes, 0x21), target(bytes, 0);
+        own(target, F::Rg16Unorm, pattern(bytes, 91), VK_FORMAT_R16G16_UNORM);
+        std::vector<std::pair<F, bool>> writes;
+        set_live_target_image_written_notifier([&](const LiveTargetImageWrite& write) {
+            writes.emplace_back(write.format, write.guest_memory_current);
+        });
+        EXPECT_TRUE(
+            copy_row_zero(image(4, view, components, source), image(5, view, components, target)));
+        return writes;
+    };
+    using Writes = std::vector<std::pair<F, bool>>;
+    EXPECT_EQ(published(DataFormat::Unorm16, 2), (Writes{{F::Rg16Unorm, true}}));
+    EXPECT_EQ(published(DataFormat::Uint32, 1), (Writes{{F::Rg16Unorm, true}}));
+    EXPECT_EQ(published(DataFormat::Unorm8, 4), (Writes{{F::Rgba8Unorm, false}}));
+}
+
+TEST(IntegerLiveTargets, AViewOfA16BitUnormTargetReadsItsTexelsOrGuestMemory) {
+    const Hooks hooks;
+    using F = LiveTargetPixelFormat;
+    struct Case {
+        F held;
+        DataFormat view;
+        uint32_t components, bytes;
+        bool same_texel;
+    };
+    for (const Case& c : {Case{F::Rg16Unorm, DataFormat::Unorm8, 4, 4, true},
+                          Case{F::Rg16Unorm, DataFormat::Float16, 2, 4, true},
+                          Case{F::Rg16Unorm, DataFormat::Float10_11_11, 3, 4, true},
+                          Case{F::Rg16Unorm, DataFormat::Unorm2_10_10_10, 4, 4, true},
+                          Case{F::R16Unorm, DataFormat::Unorm8, 2, 2, true},
+                          Case{F::R16Unorm, DataFormat::Float16, 1, 2, true},
+                          Case{F::R16Unorm, DataFormat::Unorm8, 4, 4, false},
+                          Case{F::R16Unorm, DataFormat::Unorm16, 2, 4, false},
+                          Case{F::Rg16Unorm, DataFormat::Unorm16, 1, 2, false},
+                          Case{F::Rgba16Unorm, DataFormat::Unorm8, 4, 4, false}}) {
+        const auto* row = color_target_format(c.held);
+        ASSERT_NE(row, nullptr);
+        SCOPED_TRACE(testing::Message()
+                     << row->name << " as " << static_cast<int>(c.view) << " x" << c.components);
+        const size_t texels = size_t{kWidth} * kHeight, line = size_t{kWidth} * c.bytes;
+        // Finite, normal numbers in every one of these float formats.
+        const auto fill = [](size_t bytes, uint8_t first) {
+            std::vector<uint8_t> out(bytes);
+            for (size_t i = 0; i < bytes; ++i) out[i] = static_cast<uint8_t>(first + i % 5);
+            return out;
+        };
+        const auto held = fill(texels * row->bytes, 0x35);
+        const auto memory = fill(texels * c.bytes, 0x32);
+        std::vector<uint8_t> guest = memory, output(texels * c.bytes, 0xee);
+        own(guest, c.held, held);
+        ASSERT_TRUE(copy_row_zero(image(4, c.view, c.components, guest),
+                                  image(5, c.view, c.components, output)));
+        EXPECT_TRUE(std::equal(output.begin(), output.begin() + static_cast<ptrdiff_t>(line),
+                               (c.same_texel ? held : memory).begin()));
+    }
+}
+
 TEST(IntegerLiveTargets, APartialStoreOverAFoldedTargetKeepsTheOtherTexels) {
     const Hooks hooks;
     const size_t bytes = size_t{kWidth} * kHeight * 4;

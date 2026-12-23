@@ -2,6 +2,7 @@
 
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/resources/descriptor_decline.hpp"
 
 #include <map>
 #include <mutex>
@@ -141,7 +142,7 @@ bool live_mapped_run(uint64_t base, uint64_t window_bytes, uint64_t cap, uint64_
     return ok;
 }
 
-size_t resolve_marked(std::vector<SrtUse>& uses, size_t first,
+size_t resolve_marked(std::vector<SrtUse>& uses, size_t first, uint64_t program,
                       const std::function<bool(const uint32_t*, uint32_t&)>& clamp) {
     size_t clamped_count = 0;
     size_t write = first;
@@ -149,7 +150,10 @@ size_t resolve_marked(std::vector<SrtUse>& uses, size_t first,
         SrtUse& use = uses[read];
         if (use.oversize_window) {
             uint32_t records = 0;
-            if (!clamp(use.v4.data(), records)) continue;   // refused: dropped, as before the mark
+            if (!clamp(use.v4.data(), records)) {   // refused: dropped, as before the mark
+                note_descriptor_decline(program, use.use_pc, use.v4, "buffer-larger-than-256MiB");
+                continue;
+            }
             use.v4[2] = records;
             use.oversize_window = false;
             ++clamped_count;
@@ -173,8 +177,8 @@ bool clamp_oversized_buffer_window_live(uint64_t base, uint64_t window_bytes, ui
     return true;
 }
 
-size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first) {
-    return resolve_marked(uses, first, [](const uint32_t* v, uint32_t& records) {
+size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program) {
+    return resolve_marked(uses, first, program, [](const uint32_t* v, uint32_t& records) {
         return clamp_descriptor_with(
             v,
             [](uint64_t base, uint64_t window, uint64_t& run) {
@@ -184,9 +188,9 @@ size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first)
     });
 }
 
-size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first,
+size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program,
                                         const MappedMemoryProbe& probe) {
-    return resolve_marked(uses, first, [&probe](const uint32_t* v, uint32_t& records) {
+    return resolve_marked(uses, first, program, [&probe](const uint32_t* v, uint32_t& records) {
         return clamp_oversized_buffer_descriptor(v, kRawBufferCap, probe, records);
     });
 }

@@ -86,11 +86,29 @@ inline VkFormat backend_color_format(VkFormat format) {
     if (format == VK_FORMAT_R16_SFLOAT || format == VK_FORMAT_R16G16_SFLOAT ||
         format == VK_FORMAT_R16G16B16A16_SFLOAT || format == VK_FORMAT_B10G11R11_UFLOAT_PACK32)
         return format;
+    // Kept at the guest's precision: UE4 renders its motion vectors into R16G16_UNORM.
+    if (format == VK_FORMAT_R16_UNORM || format == VK_FORMAT_R16G16_UNORM ||
+        format == VK_FORMAT_R16G16B16A16_UNORM)
+        return format;
     if (format == VK_FORMAT_R8_UNORM) return VK_FORMAT_R8_UNORM;
     if (format == VK_FORMAT_R8G8_UNORM) return VK_FORMAT_R8G8_UNORM;
     if (format == VK_FORMAT_R32G32B32A32_SFLOAT) return VK_FORMAT_R32G32B32A32_SFLOAT;
     if (format == VK_FORMAT_R32_SFLOAT) return VK_FORMAT_R32_SFLOAT;
     return VK_FORMAT_R8G8B8A8_UNORM;
+}
+
+// May the renderer build the lower levels of a sampled target of this format by blitting?
+inline bool backend_generates_mips_in(VkPhysicalDevice device, VkFormat format) {
+    if (format == VK_FORMAT_R8G8B8A8_UNORM) return true;
+    if (format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && format != VK_FORMAT_R16_UNORM &&
+        format != VK_FORMAT_R16G16_UNORM && format != VK_FORMAT_R16G16B16A16_UNORM)
+        return false;
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(device, format, &properties);
+    constexpr VkFormatFeatureFlags required = VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                              VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (properties.optimalTilingFeatures & required) == required;
 }
 
 // Bytes per TEXEL. A block-compressed format has no per-texel size, so it answers 0: every caller
@@ -104,11 +122,13 @@ inline uint32_t backend_color_bytes_per_pixel(VkFormat format) {
         case VK_FORMAT_R32G32B32A32_SINT:
         case VK_FORMAT_R32G32B32A32_SFLOAT: return 16u;
         case VK_FORMAT_R16G16B16A16_SFLOAT:
+        case VK_FORMAT_R16G16B16A16_UNORM:
         case VK_FORMAT_R16G16B16A16_UINT:
         case VK_FORMAT_R16G16B16A16_SINT:
         case VK_FORMAT_R32G32_UINT:
         case VK_FORMAT_R32G32_SINT: return 8u;
         case VK_FORMAT_R16_SFLOAT:
+        case VK_FORMAT_R16_UNORM:
         case VK_FORMAT_R16_UINT:
         case VK_FORMAT_R16_SINT:
         case VK_FORMAT_R8G8_UNORM:
@@ -181,6 +201,9 @@ inline prosper::gpu::SpirvImageNumericClass backend_image_numeric_class(VkFormat
         case VK_FORMAT_R8_UNORM:
         case VK_FORMAT_R8G8_UNORM:
         case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_R16_UNORM:
+        case VK_FORMAT_R16G16_UNORM:
+        case VK_FORMAT_R16G16B16A16_UNORM:
         case VK_FORMAT_R16_SFLOAT:
         case VK_FORMAT_R16G16_SFLOAT:
         case VK_FORMAT_R16G16B16A16_SFLOAT:

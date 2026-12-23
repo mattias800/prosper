@@ -79,6 +79,12 @@ inline constexpr std::array kColorTargetFormats = std::to_array<ColorTargetForma
      16, "rgba32i"},
     {LiveTargetPixelFormat::Rgb10a2Uint, GpuCaptureColorFormat::Rgb10a2Uint,
      DataFormat::Uint2_10_10_10, 4, 4, "rgb10a2ui"},
+    {LiveTargetPixelFormat::R16Unorm, GpuCaptureColorFormat::R16Unorm, DataFormat::Unorm16, 1, 2,
+     "r16"},
+    {LiveTargetPixelFormat::Rg16Unorm, GpuCaptureColorFormat::Rg16Unorm, DataFormat::Unorm16, 2, 4,
+     "rg16"},
+    {LiveTargetPixelFormat::Rgba16Unorm, GpuCaptureColorFormat::Rgba16Unorm, DataFormat::Unorm16, 4,
+     8, "rgba16"},
 });
 
 // The row of a format, or null for a value outside the enum.
@@ -101,6 +107,11 @@ constexpr bool color_target_is_sint(const ColorTargetFormat& f) {
 }
 constexpr bool color_target_is_integer(const ColorTargetFormat& f) {
     return color_target_is_uint(f) || color_target_is_sint(f);
+}
+
+// The renderer holds the guest's own texel bytes, for a view of any format of the same size.
+constexpr bool color_target_keeps_bytes(const ColorTargetFormat& f) {
+    return color_target_is_integer(f) || f.view == DataFormat::Unorm16;
 }
 
 // One channel of an integer target's texel, zero-extended, with its width in bits.

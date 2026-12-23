@@ -205,9 +205,7 @@ void materialize_dirty_dcc_clears(DccClearContext& ctx) {
         if (!prosper::gpu::gfx10_dcc_fast_clear_rgba8(
                 clear_rgba, 1, metadata.data(), metadata.size(), num_components, alpha_is_on_msb))
             return;
-        if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R16G16B16A16_SFLOAT &&
-            format != VK_FORMAT_B10G11R11_UFLOAT_PACK32)
-            return;
+        if (!prosper::frontend::uniform_clear_texel(format, {}).size) return;
         found->second.rgba.reset();
         found->second.has_uniform_color = true;
         found->second.guest_memory_current = false;

@@ -467,6 +467,8 @@ TEST(LiveTargetFormat, AnIntegerTargetKeepsItsFormatAndPixelsAcrossAComputeWrite
           Case{GpuCaptureColorFormat::Rgba16Uint, DataFormat::Uint32, 2, 8},
           Case{GpuCaptureColorFormat::Rgba8Uint, DataFormat::Unorm8, 4, 4},
           Case{GpuCaptureColorFormat::Rgb10a2Uint, DataFormat::Uint2_10_10_10, 4, 4},
+          Case{GpuCaptureColorFormat::Rg16Unorm, DataFormat::Unorm16, 2, 4},
+          Case{GpuCaptureColorFormat::Rgba16Unorm, DataFormat::Uint16, 4, 8},
           Case{GpuCaptureColorFormat::R32Uint, DataFormat::Uint32, 1, 4}}) {
         const size_t bytes = size_t{kWidth} * kHeight * c.bytes, line = bytes / kHeight;
         std::vector<uint8_t> source = pattern(bytes, 5), target(bytes, 0);

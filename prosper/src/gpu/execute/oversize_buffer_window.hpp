@@ -77,9 +77,10 @@ bool clamp_oversized_buffer_window_live(uint64_t base, uint64_t window_bytes, ui
 
 // Resolve the uses the fold marked `oversize_window` in uses[first..]: each is re-published with
 // NUM_RECORDS clamped to its mapped run under `probe` (the live mapping table when omitted), or
-// removed. Order of the surviving uses is preserved. Returns the number of uses clamped.
-size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first);
-size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first,
+// removed; the refusal of `program` then names buffer-larger-than-256MiB (descriptor_decline.hpp). Order
+// of the surviving uses is preserved. Returns the number of uses clamped.
+size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program);
+size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program,
                                         const MappedMemoryProbe& probe);
 
 }   // namespace prosper::gpu

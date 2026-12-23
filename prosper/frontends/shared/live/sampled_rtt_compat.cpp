@@ -51,20 +51,27 @@ bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint3
         (format == DataFormat::Uint10_11_11 && components == 3))
         return held && held->bytes == 4 &&
                (keeps_float_bits || held->view == format_of_the_same_word(format) ||
-                held->view == DataFormat::Unorm8 || prosper::gpu::color_target_is_integer(*held));
+                held->view == DataFormat::Unorm8 || prosper::gpu::color_target_keeps_bytes(*held));
     if (keeps_float_bits && components != 3 &&
         (format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
          format == DataFormat::Uint32) &&
         prosper::gpu::data_format_bytes(format) * components == held->bytes)
         return true;
-    // A packed 10-bit texel is one word, which a four-byte integer target holds as it is.
+    // A packed 10-bit texel is one word, which such a four-byte target holds as it is.
     if (format == DataFormat::Unorm2_10_10_10 && components == 4) {
-        return held && prosper::gpu::color_target_is_integer(*held) && held->bytes == 4;
+        return held && prosper::gpu::color_target_keeps_bytes(*held) && held->bytes == 4;
     }
-    if ((format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
-         format == DataFormat::Uint32 || format == DataFormat::Float32) &&
-        components != 3 &&
-        prosper::frontend::integer_target_bytes_match(target_format, format, components))
+    // The formats that compute uploads in the guest's own texel layout. One-channel UNORM8 and
+    // four-channel FLOAT16 are left out: those are widened or narrowed to RGBA8 on the way.
+    const bool uploaded_as_it_is = format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
+                                   format == DataFormat::Uint32 || format == DataFormat::Float32 ||
+                                   format == DataFormat::Unorm16 ||
+                                   (format == DataFormat::Unorm8 && components != 1) ||
+                                   (format == DataFormat::Float16 && components != 4);
+    if (format == DataFormat::Float10_11_11 && components == 3)
+        return prosper::frontend::target_bytes_match(target_format, format, components);
+    if (uploaded_as_it_is && components != 3 &&
+        prosper::frontend::target_bytes_match(target_format, format, components))
         return true;
     return (components == 1 && (format == DataFormat::Float32 || format == DataFormat::Uint32) &&
             target_format == LiveTargetPixelFormat::R32Float) ||

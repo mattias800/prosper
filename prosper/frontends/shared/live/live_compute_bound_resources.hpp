@@ -119,11 +119,11 @@ struct BoundImage {
     size_t dcc_metadata_bytes = 0;
     const uint8_t* sampled_metadata = nullptr; // input dependency, never a reset obligation
     size_t sampled_metadata_bytes = 0;
-    // The integer format the renderer holds this storage image's target in, when the image was seeded
+    // The byte-keeping format the renderer holds this storage image's target in, when it was seeded
     // from it (#4713). The result goes back in that format, not in the one the view suggests: the
     // next pass loads the target only if the format is still its own.
-    std::optional<prosper::gpu::LiveTargetPixelFormat> held_integer_target;
-    bool holds_integer_target() const { return held_integer_target.has_value(); }
+    std::optional<prosper::gpu::LiveTargetPixelFormat> held_bytes_target;
+    bool holds_target_bytes() const { return held_bytes_target.has_value(); }
     // Borrowed renderer-owned image bound in place (#1095). `image` is then owned by the live
     // renderer: it must not be destroyed here, its layout must be restored, and the pin taken at
     // import time must be released.
@@ -193,6 +193,7 @@ struct BoundImage {
     prosper::gpu::LiveTargetImageImport standalone_seed{};
     bool standalone_seed_swap_rb = false;   // BGRA source: seeded through BgraSeedScratch
     const char* standalone_seed_decision = "not-requested";
+    const char* sampled_import_decision = "view-ineligible";
     // Separate write-only pin. It may refer to an invalid renderer image, so it must never seed a
     // compute input; only a completed full staging result may replace that allocation's pixels.
     prosper::gpu::LiveTargetImageImport mirror_destination{};

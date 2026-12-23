@@ -193,6 +193,59 @@ TEST_F(DccClearRenderTarget, TheColourIsTheOneTheCodeNames) {
     EXPECT_EQ(surface().uniform_color, (std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f}));
 }
 
+// Every format the renderer keeps takes the clear, and a CPU reader gets the same colour's texels.
+TEST_F(DccClearRenderTarget, EveryKeptFormatTakesTheClearAndHoldsItsTexels) {
+    struct Case {
+        VkFormat format;
+        std::vector<uint8_t> clear, white;   // the texel after 0001 and after 1111
+    };
+    const std::vector<uint8_t> f1{0, 0, 0x80, 0x3f};
+    const auto times = [](const std::vector<uint8_t>& channel, size_t count) {
+        std::vector<uint8_t> texel;
+        for (size_t c = 0; c < count; ++c)
+            texel.insert(texel.end(), channel.begin(), channel.end());
+        return texel;
+    };
+    const auto opaque = [&](const std::vector<uint8_t>& channel) {
+        std::vector<uint8_t> texel(channel.size() * 3, 0);
+        texel.insert(texel.end(), channel.begin(), channel.end());
+        return texel;
+    };
+    const std::vector<uint8_t> u8{0xff}, u16{0xff, 0xff}, half{0x00, 0x3c};
+    for (const Case& c :
+         {Case{VK_FORMAT_R8_UNORM, {0}, u8}, Case{VK_FORMAT_R8G8_UNORM, {0, 0}, times(u8, 2)},
+          Case{VK_FORMAT_R8G8B8A8_UNORM, opaque(u8), times(u8, 4)},
+          Case{VK_FORMAT_R16_UNORM, {0, 0}, u16},
+          Case{VK_FORMAT_R16G16_UNORM, {0, 0, 0, 0}, times(u16, 2)},
+          Case{VK_FORMAT_R16G16B16A16_UNORM, opaque(u16), times(u16, 4)},
+          Case{VK_FORMAT_R16_SFLOAT, {0, 0}, half},
+          Case{VK_FORMAT_R16G16_SFLOAT, {0, 0, 0, 0}, times(half, 2)},
+          Case{VK_FORMAT_R16G16B16A16_SFLOAT, opaque(half), times(half, 4)},
+          Case{VK_FORMAT_R32_SFLOAT, {0, 0, 0, 0}, f1},
+          Case{VK_FORMAT_R32G32B32A32_SFLOAT, opaque(f1), times(f1, 4)},
+          Case{VK_FORMAT_B10G11R11_UFLOAT_PACK32, {0, 0, 0, 0}, {0xc0, 0x03, 0x1e, 0x78}}}) {
+        SCOPED_TRACE(c.format);
+        cache_.at(kTarget).format = c.format;
+        for (const auto& [code, texel] :
+             {std::pair{kClear0001, c.clear}, std::pair{kClear1111, c.white}}) {
+            fast_clear(code);
+            ASSERT_EQ(span(draw_to(kTarget, 0xf)), 1u);
+            EXPECT_TRUE(surface().has_uniform_color);
+            RttSurf read = surface();
+            ASSERT_TRUE(prosper::frontend::materialize_uniform_rtt(read));
+            EXPECT_EQ(*read.rgba, times(texel, size_t{kWidth} * kHeight));
+        }
+    }
+}
+
+// A clear code names a normalized or float colour, so an integer target is left to its own path.
+TEST_F(DccClearRenderTarget, AnIntegerTargetDoesNotTakeAClearColour) {
+    cache_.at(kTarget).format = VK_FORMAT_R8G8B8A8_UINT;
+    fast_clear(kClear1111);
+    EXPECT_EQ(span(draw_to(kTarget, 0xf)), 0u);
+    EXPECT_FALSE(surface().has_uniform_color);
+}
+
 // The case that already worked, through the same decode: a span that samples the target.
 TEST_F(DccClearRenderTarget, ASpanThatSamplesAClearedTargetStillStartsFromItsClearColour) {
     fast_clear(kClear0001);

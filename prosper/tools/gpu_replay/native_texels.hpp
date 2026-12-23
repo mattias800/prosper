@@ -67,6 +67,18 @@ inline std::string native_texel_line(prosper::gpu::LiveTargetPixelFormat format,
                 decoded += native_float_text(static_cast<float>(p[c]) / 255.0f);
                 break;
             }
+            case F::R16Unorm:
+            case F::Rg16Unorm:
+            case F::Rgba16Unorm: {
+                uint16_t u = 0;
+                std::memcpy(&u, p + size_t{c} * 2, sizeof u);
+                std::snprintf(piece, sizeof piece, "%04x", u);
+                raw += (c ? "," : "");
+                raw += piece;
+                decoded += (c ? "," : "");
+                decoded += native_float_text(static_cast<float>(u) / 65535.0f);
+                break;
+            }
             case F::Rgba16Float: case F::Rg16Float: case F::R16Float: {
                 uint16_t h = 0; std::memcpy(&h, p + c * 2, sizeof h);
                 std::snprintf(piece, sizeof piece, "%04x", h);

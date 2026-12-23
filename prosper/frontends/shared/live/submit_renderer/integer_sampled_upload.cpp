@@ -133,6 +133,14 @@ void clear_integer_sampled_texels(const ShaderResource& r, uint8_t code, uint32_
         std::fill_n(texels.begin() + static_cast<std::ptrdiff_t>(t + at), channel, alpha);
 }
 
+bool draw_reads_guest_memory_instead(VkFormat held, bool guest_memory_current,
+                                     const prosper::gpu::SpirvDescriptorBinding& binding) {
+    prosper::gpu::LiveTargetPixelFormat format{};
+    return guest_memory_current && binding.image_numeric_class == NumericClass::Uint &&
+           prosper::frontend::live_target_pixel_format_from_vk(held, format) &&
+           prosper::frontend::live_target_is_unorm16(format);
+}
+
 bool report_sampled_class_mismatch(const ShaderResource& r,
                                    const prosper::gpu::SpirvDescriptorBinding& binding,
                                    VkFormat bound, VkImageAspectFlags depth_stencil_plane,
