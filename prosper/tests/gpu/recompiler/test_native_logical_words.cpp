@@ -47,6 +47,7 @@ struct Emitter {
         b.begin(4, nullptr, 64, 1, 1, 64, 0, true, true);
         b.native_subgroup_size = 64;
         ComputeShaderConfig launch;
+        launch.mask_words_retry = false;
         launch.local_x = launch.wave_size = launch.native_subgroup_size = 64;
         prosper::test::complete_compute_launch(launch);
         prosper::test::bind_checked_compute_launch(b, launch);
@@ -525,6 +526,7 @@ std::vector<uint32_t> ordinary_conditional_program(uint32_t replacement = 0) {
 }
 std::vector<uint32_t> ordinary_compute(const std::vector<uint32_t>& code, bool partial = false) {
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.local_x = 64;
     config.wave_size = config.native_subgroup_size = 64;
     config.user_sgprs.resize(16);

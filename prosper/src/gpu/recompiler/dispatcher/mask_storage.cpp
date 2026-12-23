@@ -40,7 +40,7 @@ void classify_lane_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& in
             // A write the slot-domain analysis proves stores a Bool is a mask slot, including a
             // re-spill of a reloaded mask whose SGPR is not otherwise a mask key (#4600).
             const bool is_mask =
-                !fragment_physical_mask_word && !proven_data_spill &&
+                !fragment_physical_mask_word && !proven_data_spill && !mask_gives_words(b) &&
                 (plan.tags.mask_writelane_pcs.contains(in.pc) || in.src[0].value == 106 ||
                  in.src[0].value == 107 || in.src[0].value == 126 || in.src[0].value == 127 ||
                  (in.src[0].kind == OperandKind::SGPR &&

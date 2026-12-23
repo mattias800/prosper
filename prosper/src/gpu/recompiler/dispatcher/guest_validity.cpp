@@ -4,6 +4,7 @@
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
+#include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -46,7 +47,8 @@ void hand_over(const EntryValidity& end, SpilledMaskHalves& marks) {
 GuestValidity::GuestValidity(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const DispatchPlan& plan)
     : ins_(request.ins),
-      region_(b, request, initial, plan, /*guest_words*/ true) {   // DispatchTags says what is held
+      region_(b, request, initial, plan, /*guest_words*/ true),   // DispatchTags says what is held
+      mask_words_(mask_gives_words(b)) {
     if (!solved()) return;
     keep_unnamed(initial, plan.registers);
     before_.resize(ins_.size());
@@ -203,8 +205,10 @@ EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
         return tags.scalar_words.contains(reg) || tags.mask_words.contains(reg) ||
                tags.mask_pairs.contains(reg) || tags.mask_pairs.contains(reg - 1);
     };
+    // Only the ballots of a mask (mask_gives_words) read a VCC word that no path is known to hold.
+    const int last = mask_words_ ? 107 : 105;
     for (int reg : registers.sregs)
-        if (reg <= 105 && !held(reg) && scalar_defined(facts.fact(state, scalar_word(reg)), block))
+        if (reg <= last && !held(reg) && scalar_defined(facts.fact(state, scalar_word(reg)), block))
             result.lost_scalars.insert(reg);
     if (tags.scalar_scc && !scalar_defined(facts.fact(state, kSccWord), block))
         result.missing_scalars.insert(kRelayedScc);

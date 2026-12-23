@@ -33,6 +33,7 @@ std::string_view name(Target target) {
     switch (target) {
         case Target::Compute0: return "compute-portable";
         case Target::Compute64: return "compute-native64";
+        case Target::Ballot64: return "compute-ballot64";
         default: return "pixel-native64";
     }
 }

@@ -5151,6 +5151,11 @@ endif()
     SOURCES tests/gpu/recompiler/test_counted_loop_prelude_votes.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_mask_words_by_ballot
+    SOURCES tests/gpu/recompiler/dispatcher/test_mask_words_by_ballot.cpp
+    INCLUDES tests
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_loop_vcc_live_out
     SOURCES tests/gpu/recompiler/test_loop_vcc_live_out.cpp
     LIBRARIES prosper_shader_fuzz

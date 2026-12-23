@@ -891,6 +891,11 @@ struct ComputeShaderConfig {
     // A program the structured emitter refused gets one try in the dispatcher. Off only to ask what
     // the structured emitter itself refuses, so it is not serialized either.
     bool dispatcher_retry = true;
+    // Tests and shader_fuzz: compile only through the last retry, in which a wave mask gives its
+    // dwords by ballot (mask_gives_words), whatever the other attempts would say.
+    bool only_mask_words_by_ballot = false;
+    // False leaves that retry out: tests that hold the other attempts to a refusal.
+    bool mask_words_retry = true;
     // Per-format VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT support published by the device-owning
     // frontend. Offline callers default to the portable raw path; live execution supplies the exact
     // physical-device mask so unsupported typed formats compile to the raw uvec4 fallback.

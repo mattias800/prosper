@@ -118,6 +118,7 @@ std::vector<uint32_t> production_program(uint32_t left = 129, uint32_t right = 1
 }
 std::vector<uint32_t> compile(const std::vector<uint32_t>& code, uint64_t address) {
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.wave_size = config.native_subgroup_size = 64;
     config.local_x = 128;
     prosper::test::complete_compute_launch(config);

@@ -18,6 +18,7 @@ inline Words with_missing_spill_root(const Words& original, uint32_t scalar) {
 }
 inline gpu::ComputeShaderConfig config() {
     gpu::ComputeShaderConfig result;
+    result.mask_words_retry = false;
     result.local_x = result.wave_size = result.native_subgroup_size = 64;
     result.user_sgprs.resize(12);
     complete_compute_launch(result);

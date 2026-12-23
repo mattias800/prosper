@@ -64,8 +64,8 @@ constexpr uint32_t kTerminalState = UINT32_MAX;
 // state after the loop.
 RegState load_state(DispatchEmission& e, uint32_t dispatch = kTerminalState);
 // Stores what the case wrote. `service_words`: the scalar words its service writes later, kLostScc
-// for SCC.
-void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch,
+// for SCC. False: refused.
+bool save_state(DispatchEmission& e, RegState& state, uint32_t dispatch,
                 const std::set<int>& service_words);
 
 }   // namespace prosper::gpu::dispatcher

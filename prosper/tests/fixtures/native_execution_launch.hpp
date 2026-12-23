@@ -7,6 +7,7 @@
 namespace prosper::test {
 inline gpu::ComputeShaderConfig native_execution_launch() {
     gpu::ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.local_x = config.wave_size = config.native_subgroup_size = 64;
     complete_compute_launch(config);
     return config;

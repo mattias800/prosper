@@ -407,7 +407,93 @@ RegState load_state(DispatchEmission& e, uint32_t dispatch) {
     return CaseReload(e, dispatch).run();
 }
 
-void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch,
+namespace {
+// Whether the variable of a scalar word already holds what this case leaves in the state: save_state
+// stored it, or the case loaded it and wrote nothing of it. A read may put the other form of a pair
+// into the state (take_mask_words), which no variable has.
+struct StoredForms {
+    const std::unordered_set<int>& writes;
+    const BlockTags* entry;
+
+    bool mask(int base) const {
+        if (base == 106) return true;   // VCC is stored by every case
+        if (writes.contains(base)) return true;
+        return entry && entry->mask_pairs.contains(base) && !writes.contains(base + 1);
+    }
+    bool word(int word) const {
+        if (writes.contains(word)) return true;
+        // A compare may write VCC without naming it.
+        return came_in(word) && word != 106 && word != 107;
+    }
+    bool came_in(int word) const { return entry && entry->scalar_words.contains(word); }
+};
+
+// The next block has each pair as a mask or as two dwords (Wave64MaskFlow::join_words). Stores the
+// form it wants where this case leaves the other one: the bit of this lane, or the ballot.
+bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
+                      const std::set<int>& service_words) {
+    auto& b = e.b;
+    if (!mask_gives_words(b)) return true;
+    const uint32_t last = e.plan.groups.blocks[dispatch].back();
+    const uint32_t first = e.plan.groups.blocks[dispatch].front();
+    const StoredForms stored{e.plan.groups.scalar_writes[dispatch], e.plan.tags.at(first)};
+    std::set<int> masks, words;
+    for (const uint32_t next : e.plan.blocks.successors[last])
+        if (const BlockTags* tags = e.plan.tags.at(next)) {
+            masks.insert(tags->mask_pairs.begin(), tags->mask_pairs.end());
+            words.insert(tags->scalar_words.begin(), tags->scalar_words.end());
+        }
+    const auto refuse = [&](const char* reason) {
+        return reject_cfg(b, e.plan.blocks.starts[last], reason);
+    };
+    // A launch value stays outside `sreg` until something is written there.
+    const auto dword = [&](int word) -> std::optional<uint32_t> {
+        if (const auto held = state.sreg.find(word); held != state.sreg.end()) return held->second;
+        const auto launch = state.sreg_input.find(word);
+        if (launch == state.sreg_input.end() || stored.writes.contains(word)) return std::nullopt;
+        return launch->second;
+    };
+    // A pair or word without a variable is named nowhere in the region.
+    for (const int base : masks) {
+        if (base != 106 && !e.vars.masks.contains(base)) continue;
+        const uint32_t variable = base == 106 ? e.vars.vcc : e.vars.masks.at(base);
+        const auto held = state.sreg_bool.find(base);
+        uint32_t own = base == 106 ? state.vcc : held == state.sreg_bool.end() ? 0 : held->second;
+        if (own && stored.mask(base)) continue;
+        if (service_words.contains(base) || service_words.contains(base + 1)) {
+            // The common phase stores a mask that a service gives.
+            if (own || (!state.sreg.contains(base) && !state.sreg.contains(base + 1))) continue;
+            return refuse("mask-form-after-service");
+        }
+        if (!own) {
+            const auto lo = dword(base), hi = dword(base + 1);
+            if (!lo || !hi) return refuse("mask-form-unavailable");
+            // Whether the two dwords have a value is judged where they are read (EntryValidity).
+            own = lane_bit_of_words(b, *lo, *hi);
+        }
+        b.store_function(variable, own);
+    }
+    for (const int word : words) {
+        if (!e.vars.sgprs.contains(word)) continue;
+        const bool held =
+            state.sreg.contains(word) && !state.unavailable_saved_mask_words.contains(word);
+        if (held && stored.word(word)) continue;
+        const uint32_t value = held ? state.sreg.at(word) : mask_word_by_ballot(b, state, word);
+        if (service_words.contains(word)) {
+            if (held || !value) continue;   // the common phase stores it
+            return refuse("mask-form-after-service");
+        }
+        if (value) b.store_function(e.vars.sgprs.at(word), value);
+        // save_state marked a word whose value is lost, and nothing changed one the case never had.
+        else if (!stored.came_in(word) && !stored.writes.contains(word) &&
+                 !scalar_word_lost(state, word))
+            return refuse("mask-form-unavailable");
+    }
+    return true;
+}
+}   // namespace
+
+bool save_state(DispatchEmission& e, RegState& state, uint32_t dispatch,
                 const std::set<int>& service_words) {
     auto& b = e.b;
     const auto& vars = e.vars;
@@ -477,6 +563,7 @@ void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch,
     b.store_function(vars.scc, scc);
     b.store_function(vars.vcc, state.vcc ? state.vcc : e.no);
     if (!request.packet_masks || state.exec) b.store_function(vars.exec, state.exec);
+    return store_other_form(e, state, dispatch, service_words);
 }
 
 }   // namespace prosper::gpu::dispatcher

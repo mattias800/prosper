@@ -204,7 +204,16 @@ private:
         scc_known_ = true;
     }
 
+    // Both halves of a pair as dwords. A path that keeps the mask often meets this one, and either
+    // form may be read before that.
+    void words_write() {
+        const auto to = pair();
+        add({Op::SMov32, to, word_or_constant()});
+        add({Op::SMov32, static_cast<uint16_t>(to + 1), word_or_constant()});
+    }
+
     void half_write() {
+        if (chance(3)) return words_write();
         const auto to = half();
         switch (below(4)) {
             case 0: return add({Op::SMov32, to, word_or_constant()});

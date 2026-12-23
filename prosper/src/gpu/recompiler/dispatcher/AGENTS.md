@@ -45,6 +45,15 @@ one place `load_state`, the services and the storage plan ask. A consumer that n
 both. The solvers mix the two while they run (`Wave64BlockFacts`, `Wave32DispatchWords`), and
 `plan_facts` publishes them apart, so a consumer never sees a solver's state.
 
+**One form per mask at a block entry.** A Wave64 mask pair is a Bool per lane or two dwords, and
+`Wave64MaskFlow` refuses a read of a pair whose paths disagree. A compute program refused by every
+other attempt gets one more, `mask_gives_words`: the wave holds all its lanes in every case, so a
+ballot of the Bool is the guest's word at any point. There a pair that every path holds in either form
+is a mask at the join (`join_words`), a case that leaves with the other form converts it
+(`store_other_form`), and `take_mask_words` puts a half into its register just before an instruction
+reads or overwrites it. A half that one path never wrote is an unwritten register, not a conflict.
+`shader_fuzz --target compute-ballot64` runs random programs through that attempt alone.
+
 **What the validity analysis answers** (`ir/analysis`, plan step 9). The question behind each part,
 asked of `WordFacts` for the region's own blocks (`region_facts`) from `region_entry`:
 

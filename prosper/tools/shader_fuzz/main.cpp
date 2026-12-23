@@ -224,7 +224,7 @@ int run(const std::vector<std::string>& args) {
             return kCouldNotEvaluate;
         }
         harness.execute = execute_on_gpu;
-        chosen.targets = {Target::Compute64};
+        if (chosen.targets != std::vector{Target::Ballot64}) chosen.targets = {Target::Compute64};
 #else
         std::fprintf(stderr, "shader_fuzz: built without the live renderer, so without --gpu\n");
         return kCouldNotEvaluate;

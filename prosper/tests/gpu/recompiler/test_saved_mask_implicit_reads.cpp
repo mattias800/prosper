@@ -20,6 +20,7 @@ using Words = std::vector<uint32_t>;
 
 ComputeShaderConfig config() {
     ComputeShaderConfig result;
+    result.mask_words_retry = false;
     result.local_x = 64;
     result.wave_size = result.native_subgroup_size = 64;
     prosper::test::complete_compute_launch(result);

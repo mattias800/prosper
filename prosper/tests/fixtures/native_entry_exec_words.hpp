@@ -43,6 +43,7 @@ inline Words pc0_program(bool overwrite) {
 }
 inline gpu::ComputeShaderConfig config(bool partial) {
     gpu::ComputeShaderConfig c;
+    c.mask_words_retry = false;
     c.local_x = c.wave_size = c.native_subgroup_size = 64;
     c.user_sgprs.resize(12);
     c.tgid_x_en = true;

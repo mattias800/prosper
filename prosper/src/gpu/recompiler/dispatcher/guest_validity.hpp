@@ -46,6 +46,7 @@ private:
 
     const std::vector<Rdna2Inst>& ins_;
     RegionFacts region_;
+    bool mask_words_;   // mask_gives_words
     EntryValidity unnamed_;   // what is known of the registers the region does not name
     // Per block: the lane sets that a branch above it proved not empty.
     std::vector<std::vector<ir::analysis::LaneSet>> nonempty_;

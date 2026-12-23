@@ -648,6 +648,16 @@ bool compute_extent_is_partial(const ComputeShaderConfig& config) {
                                           (config.local_y && config.threads_y % config.local_y) ||
                                           (config.local_z && config.threads_z % config.local_z));
 }
+// What one attempt does differently.
+struct ComputeAttempt {
+    bool fold_constants = true;
+    bool spilled_mask_bool_halves = false;
+    bool portable_wave32_readfirstlane = false;
+    bool through_dispatcher = false;
+    bool mask_words_by_ballot = false;
+};
+constexpr ComputeAttempt kMaskWordsByBallot{
+    .fold_constants = false, .through_dispatcher = true, .mask_words_by_ballot = true};
 struct ComputeConstantFoldAttempt {
     bool changed = false;
     bool missing_mask_words = false;
@@ -658,11 +668,9 @@ struct ComputeConstantFoldAttempt {
 std::vector<uint32_t>
 recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
                        const ComputeShaderConfig& config, RecompileDiagnosticContext diagnostic,
-                       const PortableEntryExecRoot& entry, bool fold_constants = true,
+                       const PortableEntryExecRoot& entry, const ComputeAttempt& attempt,
                        ComputeConstantFoldAttempt* fold_attempt = nullptr,
-                       std::vector<uint32_t>* store_loop_data_retry = nullptr,
-                       bool spilled_mask_bool_halves = false,
-                       bool portable_wave32_readfirstlane = false, bool through_dispatcher = false);
+                       std::vector<uint32_t>* store_loop_data_retry = nullptr);
 std::vector<uint32_t> recompile_compute_original_routes(
     const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
     const ComputeShaderConfig& config, const RecompileDiagnosticContext& diagnostic,
@@ -684,6 +692,9 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
     // caller left unset still fall through to their live read until the other stages migrate too.
     CompilerChoiceScope request_choices(config.choices);
     const PortableEntryExecRoot entry(code, dwords, config);
+    if (config.only_mask_words_by_ballot)
+        return recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
+                                      kMaskWordsByBallot);
     ComputeConstantFoldAttempt fold_attempt;
     RecompileDiagnosticAttempt refusal;
     std::vector<uint32_t> module = recompile_compute_original_routes(
@@ -693,14 +704,29 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
     if (module.empty() && config.dispatcher_retry && fold_attempt.dispatcher_untried &&
         !config.force_exchange_dispatcher) {
         RecompileDiagnosticAttempt retry;
-        module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry, true, nullptr,
-                                        nullptr, false, false, /*through_dispatcher=*/true);
+        module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
+                                        {.through_dispatcher = true});
         if (module.empty()) refusal.note_failed_retry("dispatcher", retry);
         retry.discard();
         if (!module.empty()) {
             refusal.discard();
             log_recompile_diagnostic(diagnostic, "compute-cfg", nullptr,
                                      "the dispatcher holds what the structured emitter refused");
+        }
+    }
+    // Last: every word a mask is asked for costs a ballot. Same rule, only for a refused program.
+    if (module.empty() && config.dispatcher_retry && config.mask_words_retry &&
+        config.wave_size == 64 && config.native_subgroup_size == 64 &&
+        !config.force_exchange_dispatcher) {
+        RecompileDiagnosticAttempt retry;
+        module =
+            recompile_compute_once(code, dwords, rt, config, diagnostic, entry, kMaskWordsByBallot);
+        if (module.empty()) refusal.note_failed_retry("mask-words-by-ballot", retry);
+        retry.discard();
+        if (!module.empty()) {
+            refusal.discard();
+            log_recompile_diagnostic(diagnostic, "compute-cfg", nullptr,
+                                     "the dispatcher takes the dwords of its masks by ballot");
         }
     }
     refusal.commit();
@@ -716,7 +742,7 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
     ComputeShaderConfig retry = config;
     retry.force_exchange_dispatcher = true;
     std::vector<uint32_t> exchanged =
-        recompile_compute_once(code, dwords, rt, retry, diagnostic, entry);
+        recompile_compute_once(code, dwords, rt, retry, diagnostic, entry, {});
     // The retry must be a pure exchange: a native subgroup operation (which can be emitted without
     // raising the minimum-subgroup marker) would make its exactness depend on the host's width.
     if (!exchanged.empty() && compute_spirv_min_subgroup_size(exchanged) <= width &&
@@ -734,15 +760,15 @@ std::vector<uint32_t> recompile_compute_original_routes(
     RecompileDiagnosticAttempt attempt_diagnostics;
     std::vector<uint32_t> store_loop_data_retry;
     std::vector<uint32_t> module = recompile_compute_once(
-        code, dwords, rt, config, diagnostic, entry, true, &fold_attempt, &store_loop_data_retry);
+        code, dwords, rt, config, diagnostic, entry, {}, &fold_attempt, &store_loop_data_retry);
     if (module.empty() && fold_attempt.missing_scalar_publication &&
         arbitrary_placeholder_retry_active() && config.wave_size == 32 &&
         !config.native_subgroup_size) {
         // Preserve every successful original route. A failed scalar publication can instead
         // execute the real wave gather, through a fresh builder with all ordinary input guards.
         RecompileDiagnosticAttempt broadcast_diagnostics;
-        module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry, true, nullptr,
-                                        nullptr, false, true);
+        module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
+                                        {.portable_wave32_readfirstlane = true});
         attempt_diagnostics.replace_with(broadcast_diagnostics);
         return module;
     }
@@ -760,7 +786,7 @@ std::vector<uint32_t> recompile_compute_original_routes(
         exact.force_exchange_dispatcher = true;
         auto retried =
             recompile_compute_once(store_loop_data_retry.data(), store_loop_data_retry.size(), rt,
-                                   exact, diagnostic, entry, false);
+                                   exact, diagnostic, entry, {.fold_constants = false});
         exact_diagnostics.discard();
         if (!retried.empty()) {
             attempt_diagnostics.discard();
@@ -787,8 +813,8 @@ std::vector<uint32_t> recompile_compute_original_routes(
     if (module.empty() && !fold_retry && !config.force_exchange_dispatcher &&
         config.wave_size == 64 && config.native_subgroup_size == 64) {
         RecompileDiagnosticAttempt bool_half_diagnostics;
-        bool_half_module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry, true,
-                                                  nullptr, nullptr, true);
+        bool_half_module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
+                                                  {.spilled_mask_bool_halves = true});
         if (bool_half_module.empty())
             attempt_diagnostics.note_failed_retry("mask-halves-as-bool", bool_half_diagnostics);
         bool_half_diagnostics.discard();
@@ -796,14 +822,16 @@ std::vector<uint32_t> recompile_compute_original_routes(
     if (fold_retry) {
         attempt_diagnostics.discard();
         RecompileDiagnosticAttempt original_diagnostics;
-        module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry, false);
+        module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
+                                        {.fold_constants = false});
         if (module.empty() && !config.force_exchange_dispatcher) {
             // Recovering original physical words can expose an independent word-less saved-mask
             // spill. Compose the Bool-half retry with that original stream; folding it again would
             // lose the physical-word proof just restored. A failed retry keeps the original cause.
             RecompileDiagnosticAttempt bool_half_diagnostics;
-            bool_half_module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
-                                                      false, nullptr, nullptr, true);
+            bool_half_module =
+                recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
+                                       {.fold_constants = false, .spilled_mask_bool_halves = true});
             if (bool_half_module.empty())
                 original_diagnostics.note_failed_retry("mask-halves-as-bool",
                                                        bool_half_diagnostics);
@@ -826,10 +854,9 @@ std::vector<uint32_t> recompile_compute_original_routes(
 std::vector<uint32_t>
 recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
                        const ComputeShaderConfig& config, RecompileDiagnosticContext diagnostic,
-                       const PortableEntryExecRoot& entry, bool fold_constants,
+                       const PortableEntryExecRoot& entry, const ComputeAttempt& attempt,
                        ComputeConstantFoldAttempt* fold_attempt,
-                       std::vector<uint32_t>* store_loop_data_retry, bool spilled_mask_bool_halves,
-                       bool portable_wave32_readfirstlane, bool through_dispatcher) {
+                       std::vector<uint32_t>* store_loop_data_retry) {
     if (!config.float_transport.canonical()) return {};
     const bool has_null_guarded_raw_store = rt &&
         std::any_of(rt->resources.begin(), rt->resources.end(),
@@ -903,7 +930,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     // receives a distinct module.
     (void)rdna2_specialize_proven_null_bvh_paths(ins, rt, config.wave_size);
     (void)rdna2_specialize_zero_record_execz_paths(ins, rt, config.wave_size);
-    if (fold_constants) {
+    if (attempt.fold_constants) {
         const auto changed = rdna2_specialize_shader_constant_branches(ins);
         if (fold_attempt) fold_attempt->changed = changed != 0;
     }
@@ -917,7 +944,8 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         return {};
     const StaticScratchLayout scratch = analyze_static_scratch(ins);
     SpirvCompute b;
-    b.spilled_mask_bool_halves = spilled_mask_bool_halves;
+    b.spilled_mask_bool_halves = attempt.spilled_mask_bool_halves;
+    b.mask_words_by_ballot = attempt.mask_words_by_ballot;
     b.atomicized_lds_store_pcs = lds_fminmax_synchronization.atomicized_store_pcs;
     b.diagnostic = diagnostic;
     b.float_transport = config.float_transport;
@@ -1003,7 +1031,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     b.native_subgroup_size = config.native_subgroup_size == wave_size &&
         local_count <= UINT32_MAX && local_count % wave_size == 0 ? wave_size : 0u;
     const bool portable_readfirst_width =
-        wave_size == 64 || (wave_size == 32 && portable_wave32_readfirstlane);
+        wave_size == 64 || (wave_size == 32 && attempt.portable_wave32_readfirstlane);
     const bool has_portable_readfirstlane =
         portable_readfirst_width && !b.native_subgroup_size && !original_has_waterfall &&
         std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
@@ -1211,7 +1239,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                 b.stage_reject_reason == "saved-mask-copy-words-unavailable";
         }
     };
-    b.whole_body_dispatcher = through_dispatcher;
+    b.whole_body_dispatcher = attempt.through_dispatcher;
     if (config.force_exchange_dispatcher) {
         // ADR 0028 route 3 retry: every invocation of the workgroup runs the same persistent
         // dispatcher, so each cross-lane service (readlane, readfirstlane, mask reductions,

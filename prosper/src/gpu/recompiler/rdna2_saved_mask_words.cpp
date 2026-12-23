@@ -175,7 +175,7 @@ bool vcc_ballot_is_guest_word(const SpirvCompute& b, const RegState& rs, const R
 }
 
 bool validate_saved_mask_copy_words(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
-    if (!uses_native_saved_mask_words(b) || in.dst.value <= 104 ||
+    if (!uses_native_saved_mask_words(b) || mask_gives_words(b) || in.dst.value <= 104 ||
         !b.saved_mask_word_roots.contains(in.dst.value) || in.src[0].kind != OperandKind::SGPR ||
         !rs.sreg_bool.contains(in.src[0].value))
         return true;
@@ -440,6 +440,61 @@ void prepare_saved_mask_word_write(SpirvCompute& b, RegState& rs, const Rdna2Ins
     }
 }
 
+namespace {
+// The other way round: `in` reads as a mask a pair that two dwords were written to.
+void take_mask_of_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
+    const Rdna2InstructionEffects& effects = rdna2_instruction_effects(in);
+    const auto take = [&](int root) {
+        const bool has_mask = root == 106 ? rs.vcc != 0 : rs.sreg_bool.contains(root);
+        if (has_mask || !definite_word(rs, root) || !definite_word(rs, root + 1)) return;
+        const uint32_t bit = lane_bit_of_words(b, rs.sreg.at(root), rs.sreg.at(root + 1));
+        if (root == 106) rs.vcc = bit;
+        rs.sreg_bool[root] = bit;
+        rs.sreg_bool_narrowed[root] = true;
+    };
+    if (effects.lane_mask_src2 && in.src[2].kind != OperandKind::VGPR && in.src[2].value <= 106)
+        take(in.src[2].value);
+    if ((effects.implicit_reads & kRdna2ImplicitVcc) ||
+        (in.fmt == Rdna2Format::SOPP && (in.opcode == 0x06 || in.opcode == 0x07)))
+        take(106);
+}
+}   // namespace
+
+void take_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
+    if (!mask_gives_words(b)) return;
+    take_mask_of_words(b, rs, in);
+    std::set<int> wanted, written;
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Operand& source = in.src[k];
+        if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special) continue;
+        const uint32_t words = scalar_alu_source_words(in, k);
+        // s_cmp_*_u64 compares two dwords; shifts and bit fields move them.
+        const bool wide_data =
+            in.fmt == Rdna2Format::SOPC ||
+            (in.fmt == Rdna2Format::SOP2 && (in.opcode == 0x1f || in.opcode == 0x21 ||
+                                             in.opcode == 0x23 || in.opcode == kSop2OpcodeBfeU64));
+        if (words == 1 || wide_data)
+            for (uint32_t w = 0; w < words; ++w) wanted.insert(source.value + static_cast<int>(w));
+    }
+    for_each_scalar_write(in, [&](int base, uint32_t width) {
+        for (uint32_t w = 0; w < width; ++w) written.insert(base + static_cast<int>(w));
+    });
+    const auto broken = [&](int root) {
+        if (written.contains(root) != written.contains(root + 1)) wanted.insert({root, root + 1});
+    };
+    for (const auto& [root, mask] : rs.sreg_bool) broken(root);
+    if (rs.vcc) broken(106);
+    for (const int word : wanted) {
+        if (definite_word(rs, word)) continue;
+        const uint32_t value = mask_word_by_ballot(b, rs, word);
+        if (!value) continue;
+        rs.sreg[word] = value;
+        rs.sreg_memory_pattern.erase(word);
+    }
+    // A half that is still missing was never written: like any such register, not a lost dword.
+    rs.unavailable_saved_mask_words.clear();
+}
+
 void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     note_placeholder_scalar_load(b, rs, in);
     if (!uses_native_saved_mask_words(b)) return;
@@ -477,6 +532,27 @@ void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in)
             rs.unavailable_saved_mask_words.erase(word);
         }
     });
+}
+
+bool mask_gives_words(const SpirvCompute& b) {
+    return b.mask_words_by_ballot && b.is_compute && b.dispatcher_holds_whole_wave &&
+           uses_native_saved_mask_words(b) && saved_mask_physical_launch_matches_original(b);
+}
+
+uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word) {
+    // A word nobody wrote has no value in a mask either. One without a variable is the case here.
+    if (!mask_gives_words(b) || rs.sreg_merge_placeholder.contains(word)) return 0;
+    for (const int half : {0, 1}) {
+        const int root = word - half;
+        uint32_t mask = root == 106 ? rs.vcc : 0;
+        if (const auto saved = rs.sreg_bool.find(root);
+            root != 106 && saved != rs.sreg_bool.end() && !rs.sreg_bool_b32.contains(root))
+            mask = saved->second;
+        if (!mask) continue;
+        b.mark_subgroup_min64();
+        return b.native_wave_ballot_half(mask, static_cast<uint32_t>(half));
+    }
+    return 0;
 }
 
 uint32_t refuse_unavailable_saved_mask_word(SpirvCompute& b, const Rdna2Inst& in, bool* ok) {

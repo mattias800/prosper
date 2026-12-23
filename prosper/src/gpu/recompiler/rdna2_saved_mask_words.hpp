@@ -42,6 +42,18 @@ void retire_saved_mask_facts(const SpirvCompute& b, std::set<int>& masks, std::s
                              int base, uint32_t width);
 void prepare_saved_mask_word_write(SpirvCompute& b, RegState& rs, const Rdna2Inst& in);
 void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in);
+// In this attempt, inside a dispatcher that every lane of the wave entered: a mask has its two dwords
+// too, taken by a ballot of its Bool when they are wanted.
+// CONFIDENCE: HIGH -- each lane of the wave has its invocation in one subgroup and runs every case,
+// with EXEC deciding only what it writes. So the Bool of a mask is current in all of them, and a
+// ballot of it is the guest's word at any point of a case (Vulkan: a ballot observes the
+// participating invocations).
+bool mask_gives_words(const SpirvCompute& b);
+// 0: `word` is no half of a mask, or the attempt has no such ballots.
+uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word);
+// Before an instruction: puts the halves of a mask that it reads as dwords, or of which it overwrites
+// one, into their registers.
+void take_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in);
 uint32_t refuse_unavailable_saved_mask_word(SpirvCompute& b, const Rdna2Inst& in, bool* ok);
 
 } // namespace prosper::gpu
