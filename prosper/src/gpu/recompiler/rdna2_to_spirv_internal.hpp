@@ -37,6 +37,7 @@
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_buffer_shadow.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <algorithm>
 #include <bit>

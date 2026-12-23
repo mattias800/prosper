@@ -481,6 +481,7 @@ std::vector<uint32_t> recompile_valu(const uint32_t* code, size_t dwords,
             : 0;
     seed_vector_word_definedness(rs, ins, false, b.wave_size);
     b.placeholder_origin_program = rs.placeholder_origin_program;
+    b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size, {static_cast<int>(out_vgpr)});
     const bool emitted = force_cfg_for_test
         ? emit_cfg_state_machine(
               b, rs, ins, safe_branches, rt, /*allow_exec_update*/true,
@@ -1180,6 +1181,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                                  config.allocated_vgprs);
     configure_compute_placeholder_origins(rs, config);
     b.placeholder_origin_program = rs.placeholder_origin_program;
+    b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
 
     auto safe_branches = safe_execz_branches(ins);
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);

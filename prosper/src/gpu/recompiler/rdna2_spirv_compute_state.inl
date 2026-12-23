@@ -104,6 +104,7 @@
     uint32_t fcmp64(uint32_t cmpop, uint32_t a64, uint32_t b64);   // U64 words -> Bool
     std::unordered_map<uint32_t, uint32_t> fconst_cache, uconst_cache;
     std::shared_ptr<const PlaceholderOriginProgram> placeholder_origin_program;
+    std::set<int> whole_lane_vgprs;   // find_whole_lane_vgprs; set by the compute and fragment shells
     // Observation only (rdna2_missing_register_reads.hpp).
     std::vector<MissingRegisterRead> missing_register_reads;
     std::vector<ReadfirstSite> readfirst_sites;   // rdna2_readfirst_route.hpp

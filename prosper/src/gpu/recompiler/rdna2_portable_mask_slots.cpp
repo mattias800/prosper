@@ -417,7 +417,10 @@ PortableMaskHalfInstruction::PortableMaskHalfInstruction(SpirvCompute& b, RegSta
                 return;
             }
             const int vgpr = in.dst.value, lane = in.src[1].value;
-            rs.vreg.erase(vgpr);
+            if (!keep_whole_lane_word(b, rs, in, ok)) {
+                handled_ = true;
+                return;
+            }
             rs.invalidated_vgpr_lane_slots.erase(vgpr);
             rs.vgpr_lane_mask_slots[vgpr][lane] = predicate;
             if (auto data = rs.vgpr_lane_slots.find(vgpr); data != rs.vgpr_lane_slots.end()) {

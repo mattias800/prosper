@@ -333,8 +333,9 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
     switch (o.kind) {
         case OperandKind::VGPR: {
             // A scalar-spill vgpr (v_writelane slots) has no per-lane data value — reject, don't read 0.
-            if (rs.vgpr_lane_slots.count(o.value) || rs.vgpr_lane_mask_slots.count(o.value)) {
-                if (ok) *ok = false; return b.uconst(0);
+            if (vgpr_is_only_lane_slots(b, rs, o.value)) {
+                if (ok) refuse_lane_slot_vector_read(b, in, *ok);
+                return b.uconst(0);
             }
             auto it = rs.vreg.find(o.value);
             if (it != rs.vreg.end()) {

@@ -10,6 +10,7 @@
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_native_launch.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -108,7 +109,7 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
             auto saved = rs.sreg_bool.find(in.src[0].value);
             if (saved != rs.sreg_bool.end()) { mask_value = saved->second; mask_source = true; }
         }
-        rs.vreg.erase(in.dst.value);                            // spill-array lifetime
+        if (!keep_whole_lane_word(b, rs, in, ok)) return true;
         if (mask_source) {
             rs.vgpr_lane_mask_slots[in.dst.value][lane] = mask_value;
             auto data = rs.vgpr_lane_slots.find(in.dst.value);
@@ -129,6 +130,18 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
     return std::nullopt;
 }
 
+// A lane no spill wrote, of a register that kept its value per lane.
+bool Vop3CrossLaneLowering::reads_whole_word() const {
+    const int reg = in.src[0].value;
+    if (!b.whole_lane_vgprs.contains(reg) || !rs.vreg.contains(reg)) return false;
+    if (in.src[1].kind != OperandKind::InlineInt) return true;
+    const auto holds = [&](const auto& slots) {
+        const auto lanes = slots.find(reg);
+        return lanes != slots.end() && lanes->second.contains(in.src[1].value);
+    };
+    return !holds(rs.vgpr_lane_slots) && !holds(rs.vgpr_lane_mask_slots);
+}
+
 std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
     if (in.opcode == 0x360) {                                 // v_readlane_b32 sDST, vSRC, lane
         if (refuse_arbitrary_placeholder_lane_read(b, rs, in, ok)) return true;
@@ -144,8 +157,8 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
         auto vit = rs.vgpr_lane_slots.find(in.src[0].value);
         auto mit = rs.vgpr_lane_mask_slots.find(in.src[0].value);
         const bool vertex_shell = !b.is_compute && !b.is_fragment;
-        if (!vertex_shell && vit == rs.vgpr_lane_slots.end() &&
-            mit == rs.vgpr_lane_mask_slots.end()) {
+        if (!vertex_shell && (reads_whole_word() || (vit == rs.vgpr_lane_slots.end() &&
+                                                     mit == rs.vgpr_lane_mask_slots.end()))) {
             auto source = rs.vreg.find(in.src[0].value);
             if (source == rs.vreg.end()) { ok = false; return true; }
             const uint32_t selector = val(in.src[1]);
