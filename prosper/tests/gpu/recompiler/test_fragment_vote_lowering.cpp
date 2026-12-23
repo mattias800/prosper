@@ -85,7 +85,12 @@ TEST(FragmentVoteLowering, ATransportedValueMayBeStoredDirectly) {
     namespace f = prosper::test::fragment_votes;
     const auto stored = lower_fragment_votes(f::stored_transport(false), true, true);
     EXPECT_EQ(stored.refusal, FragmentVoteRefusal::None);
-    EXPECT_FALSE(stored.words.empty());
+    EXPECT_EQ(stored.uniform_votes, 1u);
+    bool kept = false;
+    for (size_t at = 5; at < stored.words.size(); at += stored.words[at] >> 16)
+        kept |= stored.words[at] == ((3u << 16) | 62u) && stored.words[at + 1] == 111 &&
+                stored.words[at + 2] == 102;
+    EXPECT_TRUE(kept) << "the depth export is gone";
     const auto negated = lower_fragment_votes(f::stored_transport(true), true, true);
     EXPECT_EQ(negated.refusal, FragmentVoteRefusal::UnsupportedWaveOperation);
     EXPECT_TRUE(negated.words.empty());
