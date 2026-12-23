@@ -667,6 +667,7 @@ int run_case(int argc, char** argv) {
         } else if (support == 0) {
             check(samples == 0, "unsupported queue retains functional retile without timestamps");
         }
+        file.close(); // Windows refuses to remove an open file
         std::filesystem::remove(outcome.path);
     }
     // Expected placement read off the device itself, not off the production rule.
