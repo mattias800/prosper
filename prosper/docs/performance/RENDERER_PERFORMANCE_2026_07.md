@@ -2155,3 +2155,27 @@ were mixed and did not establish an enclosing `execute_item` gain. The candidate
 This rejects that implementation on the measured workload, not all worker-pool designs or the
 possibility that thread creation costs matter. Retained commands, source identities and measurements
 are in #3407; no game speedup is claimed from this experiment.
+
+## Windows and NVIDIA pass (2026-12-23)
+
+RTX 4090, Windows, `prosper-app`, GPU present, `--present-mode immediate`, same binary in both arms.
+*Dragon Quest VII* is the title screen, *Blasphemous 2* the scripted route to the first room.
+
+| Change | Before | After |
+|---|---|---|
+| Ask the driver for full GPU clocks (#5642), *Dragon Quest VII* | 9.3 / 8.8 fps | 9.9 fps (the second run hung at startup, #2448) |
+| The same, *Blasphemous 2* | 21.9 / 20.7 fps | 24.8 / 26.9 fps |
+| Reserve the guest thread-pointer slot before `main` (#5643), *Dragon Quest VII* | 11.0 / 11.1 fps | 12.5 / 12.4 fps |
+
+Other work ran on the machine, so compare only within a row.
+
+### Ruled out
+
+- **A bulk copy to device memory before the GPU compares a compute result with the previous one
+  (#5641) is a clear win.** It is a small one. At low clocks it gains nothing, because the PCIe link is
+  the limit. At full clocks the comparison takes about 3.8 ms of GPU time per *Dragon Quest VII* frame
+  instead of 5.0, and the frame rate stays at 10.8 in both arms. Not merged.
+- **Waking only the matching waiters of a guest event flag saves CPU.** A counting build in *Blasphemous 2*
+  showed that about 99% of the wakeups release a waiter (#5623).
+- **An NVIDIA GPU time measured before #5642 describes the code.** It may describe the card's power state;
+  see instrument trap 294.
