@@ -118,6 +118,7 @@ constexpr LiveTargetSourceLayout live_target_source_layout(
         case prosper::gpu::LiveTargetPixelFormat::R32Sint:
         case prosper::gpu::LiveTargetPixelFormat::Rg32Sint:
         case prosper::gpu::LiveTargetPixelFormat::Rgba32Sint:
+        case prosper::gpu::LiveTargetPixelFormat::Rgb10a2Uint:
             return LiveTargetSourceLayout::Integer;
         case prosper::gpu::LiveTargetPixelFormat::R32Float:
             return LiveTargetSourceLayout::Float32x1;
@@ -175,6 +176,8 @@ constexpr VkFormat live_target_pixel_format_vk(prosper::gpu::LiveTargetPixelForm
         case prosper::gpu::LiveTargetPixelFormat::R32Sint: return VK_FORMAT_R32_SINT;
         case prosper::gpu::LiveTargetPixelFormat::Rg32Sint: return VK_FORMAT_R32G32_SINT;
         case prosper::gpu::LiveTargetPixelFormat::Rgba32Sint: return VK_FORMAT_R32G32B32A32_SINT;
+        case prosper::gpu::LiveTargetPixelFormat::Rgb10a2Uint:
+            return VK_FORMAT_A2B10G10R10_UINT_PACK32;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -211,18 +214,26 @@ constexpr bool live_target_pixel_format_from_vk(VkFormat vk_format,
 // bytes are not the guest's, and only the UNORM form of that swap is undone for compute (#4291).
 constexpr bool live_target_readable_format(VkFormat guest_format, VkFormat host_format,
                                            prosper::gpu::LiveTargetPixelFormat& format) {
-    if (guest_format_is_bgra_integer(guest_format)) return false;
+    if (guest_format_is_bgra_integer(guest_format) ||
+        guest_format == VK_FORMAT_A2R10G10B10_UINT_PACK32)
+        return false;
     return live_target_pixel_format_from_vk(host_format, format);
+}
+
+// Bytes per texel of a guest view, packed or not; zero when the format has no known size.
+inline uint32_t guest_view_texel_bytes(prosper::gpu::DataFormat view, uint32_t components) {
+    const uint32_t packed = prosper::gpu::packed_image_texel_bytes(view);
+    return packed ? packed : prosper::gpu::data_format_bytes(view) * (components ? components : 1u);
 }
 
 // The guest view covers exactly the bytes of one texel of an integer target. The renderer keeps
 // such a target as the guest's own texel bytes, so any view of the same size reads them as they
-// are. Packed views report no component size and never match.
+// are.
 inline bool integer_target_bytes_match(prosper::gpu::LiveTargetPixelFormat target,
                                        prosper::gpu::DataFormat view, uint32_t components) {
     const auto* row = prosper::gpu::color_target_format(target);
     return row && prosper::gpu::color_target_is_integer(*row) &&
-           prosper::gpu::data_format_bytes(view) * components == row->bytes;
+           guest_view_texel_bytes(view, components) == row->bytes;
 }
 
 // Bytes per texel of a renderer-owned target's Vulkan format, or zero when the format is not one the

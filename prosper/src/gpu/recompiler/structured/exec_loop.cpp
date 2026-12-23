@@ -8,7 +8,9 @@
 #include "gpu/recompiler/rdna2_loop_exec_widening.hpp"
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_wave_scalar_route.hpp"
+#include "gpu/recompiler/structured/loop_full_masks.hpp"
 #include "gpu/recompiler/structured/loop_phis.hpp"
+#include "gpu/recompiler/structured/overwritten_numbers.hpp"
 #include "gpu/recompiler/structured/regions.hpp"
 
 #include <algorithm>
@@ -72,15 +74,36 @@ uint32_t continue_predicate(RangeEmitter& walk, const DivLoop& L) {
 // An unconditional back-edge can re-enable EXEC at the header. When an interior EXECZ
 // targets the loop exit, send the inactive invocation straight to the loop merge; the
 // ordinary path still reaches the continue block and patches the loop-carried phis.
+// Not in a fragment: there `wave_continue` holds the vote at that branch. The wave leaves when no
+// lane is on, and until then a lane that is off stays, for the scalars and masks of later turns.
 void end_loop_body(RangeEmitter& walk, const DivLoop& L, uint32_t wave_continue, uint32_t cont,
                    uint32_t merge) {
     auto& b = walk.b;
-    if (L.direct_exec_breaks) wave_continue = b.land(wave_continue, walk.rs.exec);
+    if (L.direct_exec_breaks && !b.is_fragment) wave_continue = b.land(wave_continue, walk.rs.exec);
     if (leaves_early(L))
         b.emit_condbranch(wave_continue, cont, merge);
     else
         b.emit_branch(cont);
 }
+
+// A compute loop on EXEC or VCC runs as long as this lane does (continue_predicate), and so does one
+// on SCC with an EXECZ break (end_loop_body): a ballot in it misses the lanes that have left.
+class LanesLeave {
+public:
+    LanesLeave(SpirvCompute& b, const DivLoop& L)
+        : loops_(b.lost_scalars.loops_lanes_leave),
+          counts_(b.is_compute &&
+                  (L.condition != DivLoop::Condition::Scc || L.direct_exec_breaks)) {
+        loops_ += counts_;
+    }
+    ~LanesLeave() { loops_ -= counts_; }
+    LanesLeave(const LanesLeave&) = delete;
+    LanesLeave& operator=(const LanesLeave&) = delete;
+
+private:
+    uint32_t& loops_;
+    const uint32_t counts_;
+};
 
 // The merge of one loop: the check block's edge, joined with the body's when the body breaks out.
 struct LoopExit {
@@ -107,7 +130,7 @@ uint32_t LoopExit::check_value(const LoopPhi& phi) const {
     switch (phi.dom) {
         case kPhiVgpr: return check.vgpr(phi);
         case kPhiSgpr: return check.sgpr(phi);
-        case kPhiScc: return check.scc ? check.scc : walk.b.bfalse();
+        case kPhiScc: return check.scc ? check.scc : lost_scc_marker(walk.b);
         case kPhiExec: return check.exec;
         default: return check.mask(phi);
     }
@@ -117,8 +140,10 @@ uint32_t LoopExit::body_value(const LoopPhi& phi) const {
     auto& b = walk.b;
     switch (phi.dom) {
         case kPhiVgpr: return body.vreg.contains(phi.reg) ? body.vreg.at(phi.reg) : b.uconst(0);
-        case kPhiSgpr: return sreg_seed(b, body, phi.reg);
-        case kPhiScc: return body.scc ? body.scc : b.bfalse();
+        case kPhiSgpr:
+            return scalar_word_lost(body, phi.reg) ? lost_scalar_marker(b, phi.reg)
+                                                   : sreg_seed(b, body, phi.reg);
+        case kPhiScc: return body.scc ? body.scc : lost_scc_marker(b);
         case kPhiExec: return body.exec;
         default: return body.sreg_bool.contains(phi.reg) ? body.sreg_bool.at(phi.reg) : phi.phi;
     }
@@ -132,6 +157,8 @@ void LoopExit::publish(const LoopPhi& phi) {
                                 ? b.emit_phi_2way(phi.dom <= kPhiSgpr ? b.t_u32 : b.t_bool,
                                                   at_check, check_end, at_body, body_end)
                                 : at_check;
+    // An early leave meets the ordinary exit here. Both masks can lie within an older one.
+    if (phi.dom == kPhiExec || phi.dom == kPhiMask) record_exec_join(rs, merged, at_check, at_body);
     switch (phi.dom) {
         case kPhiVgpr: rs.vreg[phi.reg] = merged; break;
         case kPhiSgpr:
@@ -140,7 +167,7 @@ void LoopExit::publish(const LoopPhi& phi) {
             rs.sreg[phi.reg] = merged;
             break;
         case kPhiScc:
-            rs.scc = merged;
+            rs.scc = check.scc || (leaves_early(L) && body.scc) ? merged : 0;
             publish_scc_marks();
             break;
         case kPhiExec: rs.exec = merged; break;
@@ -187,16 +214,6 @@ void drop_masks_not_carried(RegState& rs, const std::vector<int>& carried) {
     }
 }
 
-// A B32 mask the loop overwrites as a scalar, or whose lifetime its header cannot carry.
-bool b32_mask_is_not_carried(const RangeEmitter& walk, const DivLoop& L,
-                             const std::set<int>& scalar_may_writes) {
-    const auto& rs = walk.rs;
-    for (int reg : rs.sreg_bool_b32)
-        if (scalar_may_writes.contains(reg)) return true;
-    return walk.b.allow_b32_masks &&
-           has_unpersisted_b32_mask_lifetime(walk.q.ins, L.header_pc, L.backedge_pc, rs);
-}
-
 }   // namespace
 
 bool RegionEmitter::emit_loop_condition(const DivLoop& L, uint32_t loop_entry_exec) {
@@ -228,6 +245,8 @@ bool RegionEmitter::emit_loop_condition(const DivLoop& L, uint32_t loop_entry_ex
 bool RegionEmitter::emit_loop_body(const DivLoop& L, uint32_t& wave_continue) {
     const DivLoop* prior_loop = active_direct_wave_loop_;
     uint32_t* prior_continue = active_direct_wave_continue_;
+    backedge_words_.clear();
+    backedge_masks_.reset();
     active_direct_wave_loop_ = &L;
     active_direct_wave_continue_ = &wave_continue;
     const bool emitted =
@@ -256,19 +275,23 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     // A loop-carried SGPR absent at the preheader receives a zero PHI input, so compact map
     // presence inside or after the loop cannot stand in for a scalar-lifetime MUST proof.
     rs.scalar_presence_has_no_placeholders = false;
-    const bool entry_exec_narrowed = rs.exec_narrowed;
     const uint32_t loop_entry_exec = rs.exec;
     LoopExecSubset exec_proof(b, ins, L, rs);
     LoopWrites writes(ins, L, placement);
     walk.omit_promoted_scalar_phis(writes.sgprs);
     walk.omit_promoted_scalar_phis(writes.condition_sgprs);
-    if (b32_mask_is_not_carried(walk, L, writes.scalar_may)) return false;
+    if (refuse_loop_b32_masks(walk, L.header_pc, L.backedge_pc, writes.scalar_may)) return false;
+    OverwrittenNumbers numbers(walk);
+    numbers.add_range(L.header_pc, L.backedge_pc, writes.sgprs);
+    numbers.add_condition(L.header_pc, L.exit_branch_pc, writes.condition_sgprs);
     const uint32_t preheader = b.cur_block;
     const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
+    LoopPhis phis(walk, preheader);
+    phis.take_lost_words(writes.sgprs);
     b.emit_branch(hdr);
     b.emit_label(hdr);
     if (refuse_loop_entry_m0(walk, L.header_pc, L.backedge_pc, writes.sgprs)) return false;
-    LoopPhis phis(walk, preheader);
+    const LanesLeave lanes_leave(b, L);
     phis.open_vgprs(writes.vgprs);
     LoopBlanketCheck blanket_check(rs, writes.sgprs, L.header_pc,
                                    retry_gate(b, ins, L, exec_proof));
@@ -280,7 +303,11 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     phis.open_scc();
     phis.open_vcc();
     open_narrowing_loop_exec_phi(b, rs, preheader, phis.records(), exec_proof);
-    const std::vector<int> mask_keys = phis.open_masks();
+    // Fragment loops only, as for the checked EXEC proof: every lane stays until the wave leaves.
+    const std::vector<int> mask_keys = phis.open_masks(
+        [&](int reg) { return b.is_fragment && loop_only_clears_mask(ins, L, reg); },
+        [&](int reg) { return loop_may_write_mask(b, ins, L, reg); });
+    const LoopNarrowing narrowing(b, rs, ins, L);
     lane_slots.open(b, rs, ins, L.header_pc, L.backedge_pc, preheader);
     invalidate_loop_descriptor_provenance(rs, writes.scalar_may);
     // See the sibling loop above: the zero-trip path carries these aliases, not the body's.
@@ -291,6 +318,7 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     if (!emit_loop_condition(L, loop_entry_exec)) return false;
     // The exit path flows THROUGH this block, so its values dominate the merge.
     LoopCheckValues check(walk, writes.condition_vgprs, writes.condition_sgprs);
+    numbers.note_check(rs);
     lane_slots.record_check(rs);
     LoopVccCarry vcc_carry(rs);   // #4508: a body may recycle VCC as scalar scratch
     const uint32_t loop_cond = continue_predicate(walk, L);
@@ -301,8 +329,10 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     b.emit_label(body);
     // Body (recursive: nested if regions + breaks); ends just before the back-edge.
     uint32_t direct_wave_continue = b.btrue();
-    if (!emit_loop_body(L, direct_wave_continue) || !blanket_check.holds(b, rs, check.marks))
-        return false;
+    if (!emit_loop_body(L, direct_wave_continue)) return false;
+    const auto backedge_words = std::exchange(backedge_words_, {});
+    const auto backedge_masks = std::exchange(backedge_masks_, {});
+    if (!blanket_check.holds(b, rs, check.marks, backedge_words)) return false;
     if (refuse_per_invocation_loop(b, ins, L, exec_proof, q.code, q.dwords)) return false;
     const bool body_exec_narrowed = rs.exec_narrowed;
     walk.skip_branch(L.backedge_pc);
@@ -311,23 +341,30 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     b.emit_label(cont);
     if (!phis.patch_backedge(cont, [&] { return vcc_carry.backedge_value(b, ins, L); }))
         return false;
-    if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs)) return false;
+    if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs) ||
+        !narrowing.holds(b, rs, backedge_masks))
+        return false;
     b.emit_branch(hdr);
     b.emit_label(merge);
     LoopExit exit{walk, L, check, chk_end, rs, loop_check_marks(rs), body_end};
     merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
     if (!exit.publish(phis.records(), vcc_carry)) return false;
+    numbers.leave_loop(rs, !leaves_early(L));
     LoopVccCarry::exit_without_phi(rs, phis.records(), check.vcc, leaves_early(L));
     if (!lane_slots.finish_exit(b, rs, leaves_early(L), chk_end, body_end)) return false;
     vcc_carry.finish_exit(rs);
     mark_loop_exit_slots(rs, check.marks, &exit.body_marks);   // #4706
     if (!leaves_early(L)) lane_slots.refine_exit_marks(rs);
     drop_masks_not_carried(rs, mask_keys);
-    // An execz exit leaves this lane inactive until the compiled restore. A vccz exit leaves
-    // EXEC unchanged; preserve any narrowing that existed on entry or occurred in the body.
-    rs.exec_narrowed = L.condition == DivLoop::Condition::Exec
-                           ? true
-                           : (entry_exec_narrowed || body_exec_narrowed);
+    // An execz exit leaves this lane inactive until the compiled restore. Every other exit takes
+    // EXEC and the masks from the check block, and from the end of the body when that leaves too.
+    rs.exec_narrowed = L.condition == DivLoop::Condition::Exec || check.exec_narrowed ||
+                       (leaves_early(L) && body_exec_narrowed);
+    for (auto& [mask, narrowed] : rs.sreg_bool_narrowed) {
+        const auto at_check = check.narrowed.find(mask);
+        narrowed =
+            at_check == check.narrowed.end() || at_check->second || (leaves_early(L) && narrowed);
+    }
     return true;
 }
 

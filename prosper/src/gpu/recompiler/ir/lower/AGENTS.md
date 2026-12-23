@@ -63,6 +63,18 @@ diagnostic selection and refusal order remain together, while descriptor lookup 
 Wave32 writes one word and preserves an independent VCC high word; Wave64 implicit writes retire
 both old numeric words before publishing the new VCC lifetime. Arithmetic stays in `ops/vector_carry`.
 
+Each half of VCC is also an ordinary 32-bit register (#2420). A B32 logical write whose sources hold
+numbers leaves a number in its half, with no proof about later readers (`route_vcc_half_b32_logical`).
+While the other half is neither a number nor a mask, VCC has no lane view: scalar readers take the
+number, and a mask reader is refused. An absent source, or one fabricated on some path, is no number.
+`scalar_word_source` answers the reverse question, one dword of a scalar source: the number, or the
+exact ballot half of a live mask (EXEC included) where the host subgroup is the guest wave.
+
+A half that holds mask bits has no dword, only the lane view. A reader that wants the number gets a
+ballot taken at the read, and only where that is the guest's word (`vcc_ballot_is_guest_word`): a lane
+that left a loop does not vote, but its bit stays set in the guest. After a join with a number on one
+path the half is unavailable; a number reader is refused there and a mask reader is not.
+
 `vop1_compute_readfirst` reads the first active lane where the host subgroup is the guest wave: a
 ballot over guest EXEC, not over the host's active lanes. It declines inside a waterfall whose back
 edge the structured emitters drop, because each lane then runs the body with its own index.

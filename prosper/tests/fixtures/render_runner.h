@@ -30,6 +30,7 @@
 #include "gpu/diagnostics/draw_disposition.hpp"  // why a draw did not reach the GPU
 #include "diagnostics/readback_reason_census.hpp"  // why a colour target is copied back
 #include "diagnostics/readback_refusal.hpp"        // selected early refusals, without changing authority
+#include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"         // #3891: always-on alarm ledger
 #include "diagnostics/perf/wave64_refusal.hpp"
 #include "render_reconvergence_device.hpp"
@@ -54,6 +55,7 @@
 #include "shared/rtt/rtt_scale.hpp"
 #include "shared/device/device_identity.hpp"     // which device a capture manifest reports
 #include "shared/device/vulkan_device_select.hpp"
+#include "shared/device/barycentric_device.hpp"
 #include "shared/device/float_device.hpp"
 #include "shared/device/pipeline_cache_file.hpp"
 #include "shared/device/image_robustness.hpp"  // #3531: the recompiler's OOB image-read contract
@@ -175,6 +177,7 @@ inline BackendColorTargetStats backend_color_target_stats() {
 // When `tex` is non-null, its RGBA8 texels are uploaded to a sampled VkImage and bound as a combined
 // image sampler at tex->binding — how a recompiled pixel shader's image_sample reaches a real texture.
 #include "fixtures/backend_draw.h"   // IWYU pragma: export
+#include "fixtures/backend_batch_work.h"   // IWYU pragma: export
 
 struct BackendTextureUploadStats {
     size_t references = 0;
@@ -1196,6 +1199,8 @@ inline const RenderVkCtx& render_vk_ctx() {
         // lack explicit vertex-parameter fragment extensions. Core geometryShader is available on
         // the Linux llvmpipe headless target and the desktop Vulkan drivers we support.
         feats.geometryShader = supported.geometryShader;
+        // A pixel program that reads its PERSP_SAMPLE or LINEAR_SAMPLE launch words (#5519).
+        feats.sampleRateShading = supported.sampleRateShading;
         r.geometry_shader_enabled = supported.geometryShader;
         // Storage-image shaders declare the format-free read/write capabilities. Enable every
         // corresponding core feature advertised by the device; fragment/vertex stores additionally
@@ -1215,6 +1220,7 @@ inline const RenderVkCtx& render_vk_ctx() {
         // Only features not promoted to core still require extension names below.
         std::vector<const char*> dev_exts;
         RenderReconvergenceDevice reconvergence_device;
+        prosper::frontend::BarycentricDevice barycentric_device;
         VkPhysicalDeviceImageRobustnessFeatures irf{};
         VkPhysicalDeviceRobustness2FeaturesEXT robust2_features{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
@@ -1342,6 +1348,7 @@ inline const RenderVkCtx& render_vk_ctx() {
           vkEnumerateDeviceExtensionProperties(r.phys, nullptr, &ne, de.data());
           for (uint32_t i = 0; i < ne; i++) {
               reconvergence_device.note_extension(de[i].extensionName);
+              barycentric_device.note_extension(de[i].extensionName);
               if (prosper::gpu::breadcrumbs_requested()) {
                   if (const char* name = breadcrumb_support.note_extension(de[i].extensionName))
                       dev_exts.push_back(name);
@@ -1476,6 +1483,7 @@ inline const RenderVkCtx& render_vk_ctx() {
               prosper::frontend::add_gpu_clock_request_extensions(de, dev_exts);
         }
         const auto reconvergence_enabled = reconvergence_device.prepare(r.phys, dci, dev_exts);
+        barycentric_device.request(r.phys, dci, dev_exts);
         dci.enabledExtensionCount = (uint32_t)dev_exts.size();
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
         if (vkCreateDevice(r.phys, &dci, nullptr, &r.dev) != VK_SUCCESS || !r.dev) return r;
@@ -1532,6 +1540,7 @@ inline const RenderVkCtx& render_vk_ctx() {
         // exactly the mistake image_robustness.hpp's comment records.
         float_features.publish("render", r.phys, prosper::frontend::kVulkanRuntimeVersion,
                                feats.shaderFloat64 == VK_TRUE);
+        barycentric_device.publish(feats.sampleRateShading == VK_TRUE);
         VkPipelineCacheCreateInfo cache_info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         std::vector<uint8_t> initial_cache;
         try {
@@ -1668,6 +1677,8 @@ inline const RenderVkCtx& render_vk_ctx() {
             add_native_storage_format(
                 prosper::gpu::DataFormat::Unorm2_10_10_10, 4,
                 VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+            add_native_storage_format(prosper::gpu::DataFormat::Uint2_10_10_10, 4,
+                                      VK_FORMAT_A2B10G10R10_UINT_PACK32);
             // Present unification (#1270): advertise present adoption only when the instance is
             // surface-capable AND the device enabled VK_KHR_swapchain AND a present queue was resolved.
             shared.present_capable = r.present_surface_capable && r.present_swapchain_capable &&
@@ -2004,7 +2015,6 @@ inline void backend_pass_timing_report(bool completed, double envelope_ms = -1.0
     records.clear();
 }
 
-
 // A successful queue submit followed by failed fence and queue-idle waits is not an ordinary
 // failure: Vulkan still owns every referenced resource, so those objects must be retained.
 enum class BackendSubmissionState { NotSubmitted, Complete, Pending };
@@ -2196,6 +2206,7 @@ public:
         commands_.push_back(command);
     }
 
+    void note_draws(std::span<const BackendDraw> draws) { work_.add(draws); }
     void begin_gpu_timestamp(VkDevice dev, VkCommandBuffer command,
                              double period_ns, uint32_t valid_bits) {
         if (pending_resources_abandoned_ || !commands_.empty() || gpu_timestamp_.pool ||
@@ -2375,17 +2386,14 @@ private:
 
     void wait_and_finish(VkDevice dev, VkQueue queue, bool backend_trace,
                          BackendSubmissionBatchResult& result, VkFence fence) {
+        const BackendBatchWork work = std::exchange(work_, {});
         if (result.submit_result == VK_SUCCESS) {
-            const uint64_t wait_start_ns = prosper::diagnostics::perf::enabled()
-                ? prosper::diagnostics::perf::now_ns() : 0;
+            const uint64_t wait_start_ns = prosper::diagnostics::perf::now_ns();
             result.wait_result = vkWaitForFences(
                 dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000);
             result.fence_wait_result = result.wait_result;
             result.fence_waits = 1;
-            if (wait_start_ns)   // #3948 stage 0
-                prosper::diagnostics::perf::add_cost(
-                    prosper::diagnostics::perf::Cost::GpuWaitGraphics,
-                    prosper::diagnostics::perf::now_ns() - wait_start_ns);
+            work.waited(prosper::diagnostics::perf::now_ns() - wait_start_ns, result.wait_result);
             // Preserve lifetime safety even if the bounded diagnostic wait expires.
             if (result.wait_result != VK_SUCCESS)
                 result.wait_result = render_locked_queue_wait_idle(queue, &result.idle_origin);
@@ -2416,6 +2424,7 @@ private:
         if (result.submit_result == VK_ERROR_DEVICE_LOST || result.wait_result == VK_ERROR_DEVICE_LOST) {
             static std::atomic<bool> breadcrumb_reported{false};
             if (!breadcrumb_reported.exchange(true)) {
+                work.lost(result);
                 const std::string report = prosper::gpu::breadcrumb_emitter().report_device_loss(dev, queue);
                 std::fputs(report.c_str(), stderr);
                 std::fflush(stderr);
@@ -2489,6 +2498,7 @@ public:
     void clear_commands() {
         if (commands_.empty()) return;
         commands_.clear();
+        work_ = {};
         backend_pending_submission_batches().fetch_sub(1, std::memory_order_acq_rel);
     }
 
@@ -2541,6 +2551,7 @@ private:
     }
 
     std::vector<VkCommandBuffer> commands_;
+    BackendBatchWork work_;
     GpuTimestamp gpu_timestamp_;
     std::vector<std::function<void()>> cleanups_;
     std::vector<std::function<void()>> failure_cleanups_;
@@ -14757,6 +14768,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         queue_color_producer_write(active_submission, *retained, ticket, lineage_proven,
                                    source_submit);
     }
+    active_submission.note_draws(draws);
     BackendSubmissionBatchResult batch_result;
     if (flush_now)
         batch_result = active_submission.submit_and_wait(dev, queue, backend_trace);

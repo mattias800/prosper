@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <utility>
 
 namespace prosper::gpu::dispatcher {
@@ -23,6 +24,7 @@ struct RegisterVariables {
     std::map<int, uint32_t> masks;   // saved wave masks, by low SGPR
     std::map<int, uint32_t> mask_halves;   // reloaded Wave64 mask halves
     std::map<std::pair<int, int>, uint32_t> lane_words, lane_masks;   // (VGPR, lane) spill slots
+    std::map<uint32_t, uint32_t> addtid_words;   // ADDTID spill slots, by offset
     uint32_t scc = 0, vcc = 0, exec = 0;
     uint32_t pc = 0;   // the next switch case, NOT a guest pc
     uint32_t active = 0;   // false once this invocation's wave has ended
@@ -61,7 +63,9 @@ constexpr uint32_t kTerminalState = UINT32_MAX;
 // the plan's facts decide which reloaded words and masks the case may use. kTerminalState reads the
 // state after the loop.
 RegState load_state(DispatchEmission& e, uint32_t dispatch = kTerminalState);
-// Stores what the case wrote.
-void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch);
+// Stores what the case wrote. `service_words`: the scalar words its service writes later, kLostScc
+// for SCC.
+void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch,
+                const std::set<int>& service_words);
 
 }   // namespace prosper::gpu::dispatcher

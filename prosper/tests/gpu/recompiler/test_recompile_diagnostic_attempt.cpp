@@ -1,8 +1,11 @@
 // #4969: a discarded optimized attempt must not enter the final refusal/capture history.
 // Paired commits prove absence is transaction selection, rather than a broken recorder.
+#include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
+#include "gpu/recompiler/rdna2_reg_state.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/rdna2_unresolved_operand.hpp"
 
 #include <gtest/gtest.h>
 #include <barrier>
@@ -161,4 +164,37 @@ TEST(RecompileDiagnosticAttempt, ConcurrentThreadsDoNotSharePendingAttemptRecord
     EXPECT_TRUE(last_terminal_reject_reason(base + 6).empty());
     EXPECT_EQ(committed_records, (Records{{"attempt-test", "committed thread"}}));
     EXPECT_EQ(last_terminal_reject_reason(base + 7), "attempt-test committed thread");
+}
+
+// The retry is the route that a good program can take, so its reason is the one to read.
+TEST(RecompileDiagnosticAttempt, AFailedRetryLeavesItsReasonOnTheRefusal) {
+    const uint64_t address = base + 0x40;
+    RecompileDiagnosticAttempt first;
+    diagnostic(address, "terminal", "no route");
+    {
+        RecompileDiagnosticAttempt retry;
+        diagnostic(address, "terminal", "early");
+        diagnostic(address, "terminal", "missing word");
+        diagnostic(address, "consequent", "empty result");
+        first.note_failed_retry("other-form", retry);
+        retry.discard();
+    }
+    diagnostic(address, "consequent", "empty result");
+    first.commit();
+    EXPECT_EQ(last_terminal_reject_reason(address),
+              "attempt-test no route retry=other-form[attempt-test missing word]");
+}
+
+TEST(RecompileDiagnosticAttempt, ABranchWithoutARegionSaysWhyTheDispatcherRefused) {
+    SpirvCompute b;
+    const RegState state;
+    Rdna2Inst branch;
+    branch.fmt = Rdna2Format::SOPP;
+    branch.opcode = 0x06;   // s_cbranch_vccz
+    EXPECT_EQ(unresolved_operand_text(b, state, branch),
+              " unresolved=[branch outside every recognised region]");
+    EXPECT_FALSE(dispatcher::reject_cfg(b, 7, "some-reason"));
+    EXPECT_EQ(unresolved_operand_text(b, state, branch),
+              " unresolved=[branch outside every recognised region; dispatcher pc=7 "
+              "reason=some-reason]");
 }

@@ -1155,7 +1155,7 @@ void test_engine() {
     const std::string quiet = slurp(logp);
     check("...saying no rule fired", quiet.find("no rule fired in 1 windows") != std::string::npos);
     check("...and listing the rules that had no data as NOT quiet",
-          quiet.find("15 of 31 rules had data") != std::string::npos &&
+          quiet.find("16 of 32 rules had data") != std::string::npos &&
               quiet.find("NO DATA (not measured in any window, so not quiet): "
                          "texture-reference-cost,present-cpu-overhead,present-path-fallback,"
                          "present-slot-trouble,color-target-count-ceiling,gpu-sync-wait,"
@@ -2176,7 +2176,7 @@ TEST(PerfAlarms, Contract) {
           "unsupported-wave64-shaders (#3992) and frame-flicker (#5152) and "
           "arbitrary-placeholder-admitted (#5497) and "
           "missing-register-read (#3867), readfirstlane-own-lane, "
-          "float-mode-unrealized (#4059) and flat-picture",
-          rule_names().size() == 31);
+          "float-mode-unrealized (#4059), flat-picture and gpu-lost",
+          rule_names().size() == 32);
     EXPECT_EQ(g_failures, 0);
 }

@@ -701,7 +701,10 @@ public:
             !d.vrt->owned_nested_snapshot_requirements.empty()) {
             error = "owned nested replay requires a direct vertex stage"; return false;
         }
-        if (d.vrt) d.vrt->vertices_per_instance = d.vertex_count;
+        if (d.vrt) {
+            d.vrt->vertices_per_instance = d.vertex_count;
+            d.vrt->instances = d.instance_count;
+        }
         // A stored native module or a historical format cannot replace the full logical-wave
         // observation required by this original program. Re-derive the obligation from code.
         const auto needs_wave_owner = [&](uint32_t raw_index, bool vertex, uint32_t& pc) {
@@ -1202,7 +1205,10 @@ bool materialize_gpu_capture_observation(const GpuCaptureFile& c,
     for (const auto& captured : c.draws) {
         DrawItem draw;
         if (!normalizer.normalize_draw(captured, draw)) return false;
-        if (draw.vrt) draw.vrt->vertices_per_instance = draw.vertex_count;
+        if (draw.vrt) {
+            draw.vrt->vertices_per_instance = draw.vertex_count;
+            draw.vrt->instances = draw.instance_count;
+        }
         out.items.push_back(std::move(draw));
         observation.pending_stages_.push_back(
             {captured.owned_waves && captured.owned_waves->vertex_pending,

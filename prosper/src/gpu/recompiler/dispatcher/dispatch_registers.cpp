@@ -66,14 +66,14 @@ void plan_registers(const SpirvCompute& b, const DispatchRequest& request, const
               in.src[0].value < 124)))
             registers.sregs.insert(in.src[0].value + 1);
     }
-    add_allocated_vgprs(registers.vregs, b.compute_allocated_vgprs);
+    add_allocated_vgprs(registers.vregs, b.allocated_vgprs);
     for (const auto& kv : initial.vreg) registers.vregs.insert(kv.first);
     for (const auto& kv : initial.sreg) registers.sregs.insert(kv.first);
     // Most vector destinations are one static consecutive range. V_MOVRELD is different: M0 can
     // select any observable VGPR at or above VDST, exactly the range emit_alu updates. Analyses that
     // protect v_writelane spill lifetimes must invalidate that full range as well, or a dynamic
     // ordinary write can leave a stale mask-half proof attached to an erased slot.
-    registers.max_observable_vgpr = allocated_vgpr_max(ins, b.compute_allocated_vgprs);
+    registers.max_observable_vgpr = allocated_vgpr_max(ins, b.allocated_vgprs);
     registers.direct_descriptor_sregs = cfg_direct_descriptor_sregs(request.rt);
 }
 

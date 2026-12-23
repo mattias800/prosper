@@ -6,10 +6,16 @@
 namespace prosper::gpu {
 struct SavedMaskDispatcherScope {
     SpirvCompute& builder;
-    bool previous;
-    explicit SavedMaskDispatcherScope(SpirvCompute& b)
-        : builder(b), previous(std::exchange(b.saved_mask_in_dispatcher, true)) {}
-    ~SavedMaskDispatcherScope() { builder.saved_mask_in_dispatcher = previous; }
+    bool previous, previous_whole;
+    // `initial_active` nonzero: only the lanes it names run the cases (a partial thread extent).
+    SavedMaskDispatcherScope(SpirvCompute& b, uint32_t initial_active)
+        : builder(b), previous(std::exchange(b.saved_mask_in_dispatcher, true)),
+          previous_whole(
+              std::exchange(b.dispatcher_holds_whole_wave, b.is_compute && initial_active == 0)) {}
+    ~SavedMaskDispatcherScope() {
+        builder.saved_mask_in_dispatcher = previous;
+        builder.dispatcher_holds_whole_wave = previous_whole;
+    }
     SavedMaskDispatcherScope(const SavedMaskDispatcherScope&) = delete;
     SavedMaskDispatcherScope& operator=(const SavedMaskDispatcherScope&) = delete;
 };
@@ -20,6 +26,9 @@ void initialize_saved_mask_word_proof(SpirvCompute& b, const std::vector<Rdna2In
                                       const uint32_t* code, size_t dwords, uint32_t initial_active,
                                       const RegState* initial = nullptr);
 bool saved_mask_producer_has_full_participation(const SpirvCompute& b, const Rdna2Inst& in);
+// Whether a ballot of the VCC lane view, taken at this read, is the guest's word. Not when lanes that
+// VCC may name can have left the host's control flow since the write: their bits would be missing.
+bool vcc_ballot_is_guest_word(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in);
 bool saved_mask_spill_uses_data(const RegState& rs, int word);
 bool validate_saved_mask_copy_words(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in);
 bool saved_mask_write_retains_words(const SpirvCompute& b, const Rdna2Inst& in, int root);

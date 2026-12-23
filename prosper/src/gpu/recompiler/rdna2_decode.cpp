@@ -547,9 +547,14 @@ void decode_operands(Rdna2Inst& i) {
                 else if (vop1_is_f16_unary((w >> 9) & 0xFFu)) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u;
-                    if ((dsel == 4u || dsel == 5u) && dun == 2u &&
-                        (s0sel >= 4u && s0sel <= 6u) && !((sd >> 19) & 0x9u) &&
-                        !i.clamp && !i.omod && !i.src_neg[0] && !i.src_abs[0]) {
+                    // A DWORD destination with UNUSED_PAD zero-fills [31:16]; only a real word
+                    // select is taken here (0x7e0aaaf9 0x00050607 -> `v_sqrt_f16_sdwa v5, v7
+                    // dst_sel:DWORD src0_sel:WORD_1`).
+                    const bool preserve_word = (dsel == 4u || dsel == 5u) && dun == 2u;
+                    const bool padded_dword = dsel == 6u && dun == 0u && s0sel != 6u;
+                    if ((preserve_word || padded_dword) && (s0sel >= 4u && s0sel <= 6u) &&
+                        !((sd >> 19) & 0x9u) && !i.clamp && !i.omod && !i.src_neg[0] &&
+                        !i.src_abs[0]) {
                         i.sdwa_dst_sel = static_cast<uint8_t>(dsel);
                         i.sdwa_dst_unused = static_cast<uint8_t>(dun);
                         i.sdwa_src0_sel = static_cast<uint8_t>(s0sel);
@@ -598,9 +603,8 @@ void decode_operands(Rdna2Inst& i) {
                 else {
                     const uint32_t op = (w >> 25) & 0x3Fu;
                     const bool integer_op =
-                        op == 0x0Bu || (op >= 0x11u && op <= 0x14u) ||
-                        op == 0x16u || op == 0x18u || (op >= 0x1Au && op <= 0x1Eu) ||
-                        (op >= 0x25u && op <= 0x2Au);
+                        op == 0x09u || op == 0x0Bu || (op >= 0x11u && op <= 0x14u) || op == 0x16u ||
+                        op == 0x18u || (op >= 0x1Au && op <= 0x1Eu) || (op >= 0x25u && op <= 0x2Au);
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u, s1sel = (sd >> 24) & 7u;
                     const bool s0_sext = ((sd >> 19) & 1u) != 0, s1_sext = ((sd >> 27) & 1u) != 0;
@@ -711,8 +715,10 @@ void decode_operands(Rdna2Inst& i) {
                     }
                     // Integer VOPC SDWA may compare a selected byte/word after zero extension.
                     // Astro Bot uses `v_cmp_ne_u32 1, v63 src1_sel:BYTE_0` in its visibility
-                    // kernel. Admit the exact no-SEXT/no-neg/abs subset; signed extension and
-                    // integer source modifiers remain fail-visible until modeled.
+                    // kernel. SEXT (19/27) sign-extends the selected byte/word instead: Dawnwalker's
+                    // `v_cmp_gt_i32_sdwa vcc, 0, sext(v5) src1_sel:BYTE_0` (7d080af9,08860080). It is
+                    // admitted for a sub-dword select only, as for V_ADD_NC_U32 above; integer
+                    // neg/abs remain fail-visible until modeled.
                     // The 32-bit windows (i32 0x80-0x87, u32 0xc0-0xc7) and the 16-bit ones
                     // (i16 0x88-0x8f, u16 0xa8-0xaf) — VERIFIED(round-trip llvm-mc gfx1030:
                     // `7d5700f9,86060003` = `v_cmp_le_u16_sdwa vcc_lo, v3, 0`, opcode 0xab, #2013).
@@ -721,8 +727,12 @@ void decode_operands(Rdna2Inst& i) {
                         (eff >= 0x89u && eff <= 0x8Eu) ||
                         (eff >= 0xA9u && eff <= 0xAEu) ||
                         (eff >= 0xC1u && eff <= 0xC6u);
+                    const bool s0_sext = ((sd >> 19) & 1u) != 0, s1_sext = ((sd >> 27) & 1u) != 0;
                     if (integer_compare && s0sel <= 6u && s1sel <= 6u &&
-                        !((sd >> 19) & 0xFu) && !((sd >> 27) & 0xFu)) {
+                        !(s0_sext && s0sel == 6u) && !(s1_sext && s1sel == 6u) &&
+                        !((sd >> 20) & 0x7u) && !((sd >> 28) & 0x7u)) {
+                        i.sdwa_src0_sext = s0_sext;
+                        i.sdwa_src1_sext = s1_sext;
                         i.sdwa_src0_sel = static_cast<uint8_t>(s0sel);
                         i.sdwa_src1_sel = static_cast<uint8_t>(s1sel);
                         i.has_modifier = false;
@@ -814,7 +824,10 @@ void decode_operands(Rdna2Inst& i) {
             i.opcode = (w >> 16) & 0x7Fu; i.dst = vgpr(w);
             i.src[0] = decode_src_field(d1 & 0x1FFu);
             i.src[1] = decode_src_field((d1 >> 9) & 0x1FFu);
-            i.src[2] = decode_src_field((d1 >> 18) & 0x1FFu); i.n_src = 3;
+            i.src[2] = decode_src_field((d1 >> 18) & 0x1FFu);
+            // As for VOP3: a two-source operation leaves SRC2 at zero, which would decode as s0.
+            i.n_src = rdna2_valu_source_count(i.fmt, i.opcode);
+            for (uint32_t source = i.n_src; source < 3; ++source) i.src[source] = {};
             // Packed f16 fma/add/mul/min/max (0x0e-0x12), the packed 16-bit integer family
             // (0x00-0x0d) and v_fma_mix_f32/mixlo/mixhi (0x20-0x22): every modifier bit is MODELED
             // (#273/#2013). The integer dot family (0x14-0x19) models only the source selectors

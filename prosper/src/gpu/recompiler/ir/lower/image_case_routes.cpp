@@ -5,8 +5,10 @@
 #include "gpu/recompiler/ir/lower/descriptor_provenance.hpp"
 #include "gpu/recompiler/ir/lower/image_d16_lowering.hpp"
 #include "gpu/recompiler/ir/lower/image_resolution_routes.hpp"
+#include "gpu/recompiler/ir/lower/image_sampler_words.hpp"
 #include "gpu/recompiler/ir/lower/image_storage_routes.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_unresolved_operand.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -118,6 +120,7 @@ bool ImageCaseRoutes::lower() {
     // records, repeated. State the precedence change, which is real and provable from the
     // diff; do not attach a reachability story to it that has not been traced. #3126/#1634.
     res = rt->image_by_fetch_pc(in.pc, image_requirement);
+    const bool resolved_for_this_pc = res != nullptr;
     if (!res) {
         uint32_t srt_tag = 0;
         if (sreg_srt_range_tag(rs, in.src[1].value, 8, srt_tag))
@@ -140,8 +143,37 @@ bool ImageCaseRoutes::lower() {
         ok = false;
         return true;
     }
+    // An entry found by its registers describes the sampler they held at launch, or the one a load
+    // brought in whole. Only an entry for this pc speaks for words the program put there itself.
+    // A pixel program that computes a word from the launch keeps its table sampler (#5616).
+    uint32_t sampler_tag = 0;
+    int sampler_origin = 0;
+    if (!b.is_fragment && !resolved_for_this_pc &&
+        rdna2_instruction_effects(in).memory.image_sampler &&
+        sreg_range_written(rs, in.src[2].value, 4) &&
+        !sreg_srt_range_tag(rs, in.src[2].value, 4, sampler_tag) &&
+        !sreg_range_ud_alias(rs, in.src[2].value, 4, sampler_origin)) {
+        name_unresolved_operand(b, in.pc, "replaced-sampler-word");
+        ok = false;
+        return true;
+    }
+    if (ir::samples_with_an_undefined_word(b, rs, in)) {
+        name_unresolved_operand(b, in.pc, "missing-sampler-word");
+        ok = false;
+        return true;
+    }
     uint_texture = res->format == DataFormat::Uint8 || res->format == DataFormat::Uint16 ||
-                   res->format == DataFormat::Uint32;
+                   res->format == DataFormat::Uint32 || res->format == DataFormat::Uint2_10_10_10;
+    // The renderer uploads a pixel or vertex shader's texture as RGBA8 UNORM, which would return
+    // converted numbers to a shader that declares integers. Refuse by name until it can upload this
+    // format as it is; live compute can.
+    if (res->format == DataFormat::Uint2_10_10_10 && res->cls == ResourceClass::Texture &&
+        (!b.is_compute || b.ngg_workgroup_shell || b.ngg_one_lane)) {
+        b.stage_reject_pc = in.pc;
+        b.stage_reject_reason = "graphics-packed-uint-texture";
+        ok = false;
+        return true;
+    }
     // D16 packs two floating-point result components into each VDATA dword. The image
     // helpers expose normalized/float resources as ordinary f32 bits, so the back-half
     // must explicitly convert and pack those values rather than writing one f32 per VGPR.

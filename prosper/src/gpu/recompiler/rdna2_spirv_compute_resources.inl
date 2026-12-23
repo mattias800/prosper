@@ -137,6 +137,12 @@
     // the four gathered values as raw bits.
     void image_gather_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t comp,
                          uint32_t out[4], uint32_t layer_bits = 0);
+    // image_gather4_l 2D: the same footprint at the mip level `lod_bits` names. OpImageGather reads
+    // the base level only, so each texel is one explicit-LOD sample at its own center, where a
+    // linear filter has weight one and the sampler still applies its address modes. The level is
+    // the nearest one after the sampler's bias and clamp, limited to the levels the view has.
+    void image_gather_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t lod_bits,
+                             const GatherLodTerms& terms, uint32_t comp, uint32_t out[4]);
     // image_gather4_lz_o 2D: gather with the MIMG _o per-pixel OFFSET operand. The offset VGPR packs
     // signed 6-bit TEXEL offsets (x = bits[5:0], y = bits[13:8] — AMD RDNA2 ISA "offset" packing, the
     // same fields image_sample_*_o uses). SPIR-V's dynamic Offset image operand requires the
@@ -311,7 +317,10 @@
     uint32_t cbuf_element_ptr(uint32_t buf, uint32_t binding, uint32_t idx,
                               uint32_t* array_valid = nullptr);
     uint32_t cbuf_load_impl(uint32_t idx, uint32_t binding, bool coherent_access);
+    // A guest load. In the relocation carrier's binding it ends where the guest's records end.
     uint32_t cbuf_load(uint32_t idx, uint32_t binding = 2, bool coherent_access = false);
+    // A load of the carrier's own directories and copied bytes, at any index in its binding.
+    uint32_t relocation_carrier_load(uint32_t idx);
     struct U64PairAdd {
         uint32_t lo = 0;
         uint32_t hi = 0;
@@ -326,12 +335,19 @@
             bool predicated, uint32_t predicate);
     uint32_t relocated_indirect_carrier_dword(uint32_t selected_byte,
                                                uint32_t valid);
-    // Relocate one proven guest GLOBAL dword through the version-2 carrier. Segment byte_count is
-    // the exact guest interval; carrier_bytes includes only the physical zero padding needed for a
-    // safe unaligned dword join. An invalid, ambiguous, overflowing, or padding-only address first
-    // selects carrier byte zero for memory safety and then returns architectural zero.
-    uint32_t relocated_indirect_load_dword(uint32_t address_lo, uint32_t address_hi,
-                                            uint32_t immediate_byte_offset);
+    // The carrier interval that holds a guest address, searched at run time. The module is the same
+    // for every number of intervals.
+    struct RelocatedInterval {
+        uint32_t found = 0, guest_lo = 0, guest_hi = 0, byte_count = 0, packed_byte = 0;
+    };
+    RelocatedInterval find_relocated_interval(uint32_t address_lo, uint32_t address_hi);
+    // Relocate one proven guest GLOBAL load of 1..4 dwords through the version-2 carrier. A
+    // segment's byte_count is the exact guest interval; carrier_bytes adds only the zero padding
+    // that a safe unaligned dword join needs. An address outside every interval selects carrier
+    // byte zero for memory safety and then returns zero.
+    std::array<uint32_t, 4> relocated_indirect_load(uint32_t address_lo, uint32_t address_hi,
+                                                    uint32_t immediate_byte_offset,
+                                                    uint32_t components);
     // DescriptorRange differs from StaticFootprint in one essential way: adjacent source records
     // may describe adjacent or overlapping guest intervals, but an address derived from record A
     // must never borrow record B's authority. Match the captured producer identity against one

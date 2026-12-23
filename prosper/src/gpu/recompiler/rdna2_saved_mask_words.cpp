@@ -55,15 +55,15 @@ bool has_prior_partial_control(const SpirvCompute& b) {
 
 bool numeric_pair_source(const Rdna2Inst& in) {
     // MOV/NOT/WQM/save-EXEC and mask reductions can consume a Bool without reading two DATA
-    // dwords. Numeric CSELECT, arithmetic, compares and vector operands cannot assume that domain.
+    // dwords. Numeric CSELECT, arithmetic, compares and vector operands cannot assume that domain,
+    // and the highest set bit (S_FLBIT_I32_B64) has no per-lane reduction: it scans the words.
     if (in.fmt == Rdna2Format::SOP1)
         return in.opcode != kSop1OpcodeMovB64 && in.opcode != 0x08 && in.opcode != 0x0a &&
                !(in.opcode >= kSop1OpcodeAndSaveexecB64 &&
                  in.opcode <= kSop1OpcodeXnorSaveexecB64) &&
                in.opcode != kSop1OpcodeAndn1SaveexecB64 &&
                in.opcode != kSop1OpcodeOrn1SaveexecB64 && in.opcode != kSop1OpcodeBcnt1I32B64 &&
-               in.opcode != kSop1OpcodeFf1I32B64 && in.opcode != kSop1OpcodeFlbitI32B64 &&
-               in.opcode != kSop1OpcodeQuadmaskB64;
+               in.opcode != kSop1OpcodeFf1I32B64 && in.opcode != kSop1OpcodeQuadmaskB64;
     return in.fmt != Rdna2Format::SOP2 || in.opcode < 0x0f || in.opcode > 0x1d ||
            (in.opcode & 1u) == 0;
 }
@@ -160,6 +160,18 @@ bool saved_mask_producer_has_full_participation(const SpirvCompute& b, const Rdn
                                      b.saved_mask_original_words.size() - in.pc);
     original.pc = in.pc;
     return same_original_instruction(in, original);
+}
+
+// CONFIDENCE: HIGH -- a lane leaves the host's control flow only when its EXEC bit is clear. So a
+// ballot is complete when every lane is still here (full participation, or a compute dispatcher
+// that every lane entered: its branches are votes of the whole wave. A pixel dispatcher can lose
+// lanes to OpKill), or when no absent lane can have its VCC bit set: a compare
+// or a carry writes EXEC & result, and until its block ends no lane leaves; a mask within the
+// current EXEC names only lanes that are still here.
+bool vcc_ballot_is_guest_word(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+    return saved_mask_producer_has_full_participation(b, in) || b.dispatcher_holds_whole_wave ||
+           (b.vcc_result == rs.vcc && b.vcc_result_block == b.cur_block) ||
+           exec_within(rs, rs.vcc, rs.exec);
 }
 
 bool validate_saved_mask_copy_words(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {

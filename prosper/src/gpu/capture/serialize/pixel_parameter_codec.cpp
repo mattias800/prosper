@@ -65,4 +65,42 @@ bool read_pixel_parameter_launches(Reader& r, GpuCaptureFile& c, std::string& er
         }
     return true;
 }
+
+namespace {
+bool barycentrics_valid(const PixelSystemInputMapping& inputs, bool has_system_inputs) {
+    return inputs.canonical() &&
+           (has_system_inputs || inputs.barycentrics == PixelBarycentrics::Unavailable);
+}
+}   // namespace
+
+bool write_pixel_barycentrics(Writer& w, const GpuCaptureFile& c, std::string& error) {
+    const auto write = [&](const auto& records) {
+        w.u32(static_cast<uint32_t>(records.size()));
+        for (const auto& record : records) {
+            if (!barycentrics_valid(record.system_inputs, record.has_system_inputs)) return false;
+            w.u8(static_cast<uint8_t>(record.system_inputs.barycentrics));
+        }
+        return true;
+    };
+    if (write(c.draws) && write(c.failure_diagnostics)) return true;
+    error = "invalid pixel barycentrics input";
+    return false;
+}
+
+bool read_pixel_barycentrics(Reader& r, GpuCaptureFile& c, std::string& error) {
+    const auto read = [&](auto& records) {
+        uint32_t count = 0;
+        if (!r.u32(count) || count != records.size()) return false;
+        for (auto& record : records) {
+            uint8_t value = 0;
+            if (!r.u8(value)) return false;
+            record.system_inputs.barycentrics = static_cast<PixelBarycentrics>(value);
+            if (!barycentrics_valid(record.system_inputs, record.has_system_inputs)) return false;
+        }
+        return true;
+    };
+    if (read(c.draws) && read(c.failure_diagnostics)) return true;
+    error = "invalid pixel barycentrics input";
+    return false;
+}
 } // namespace prosper::gpu

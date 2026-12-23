@@ -10,15 +10,14 @@
 namespace prosper::gpu {
 // Both answers come from the instruction-effects table. An instruction it cannot classify (a
 // reserved scalar encoding, an undecodable word) is neither a writer nor a preserver, which
-// record_wave32_scalar_condition below treats as "may add a dependency, cannot refresh one".
+// record_scalar_condition below treats as "may add a dependency, cannot refresh one".
 bool scalar_instruction_writes_scc(const Rdna2Inst& in) {
     return rdna2_writes_scc(in.fmt, in.opcode) == Rdna2Answer::Yes;
 }
 bool scalar_instruction_preserves_scc(const Rdna2Inst& in) {
     return rdna2_writes_scc(in.fmt, in.opcode) == Rdna2Answer::No;
 }
-void record_wave32_scalar_condition(RegState& rs, const Rdna2Inst& in,
-                                    const ScalarSourceMarks& source) {
+void record_scalar_condition(RegState& rs, const Rdna2Inst& in, const ScalarSourceMarks& source) {
     if (scalar_instruction_preserves_scc(in)) return;
     if (!scalar_instruction_writes_scc(in)) {
         // Unknown effects may add a missing dependency, but cannot refresh an older one.
@@ -57,10 +56,10 @@ bool scalar_condition_source_defined(const SpirvCompute& b, const RegState& rs, 
 }
 bool scalar_condition_defined(SpirvCompute& b, const RegState& rs, uint32_t pc) {
     if (scalar_condition_source_defined(b, rs, pc)) return true;
-    if (b.wave_size == 32) {
-        b.stage_reject_pc = pc;
-        b.stage_reject_reason = "poisoned-scc";
-    }
+    b.stage_reject_pc = pc;
+    b.stage_reject_reason = "poisoned-scc";
+    log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                             "pc=%u reason=poisoned-scc", pc);
     return false;
 }
 } // namespace prosper::gpu

@@ -11,12 +11,13 @@ bool refuse_per_invocation_loop(SpirvCompute& b, const std::vector<Rdna2Inst>& i
                                 const DivLoop& loop, const LoopExecSubset& proof,
                                 const uint32_t* code, size_t dwords) {
     // Fragment loops keep every invocation until the wave leaves (fragment_wave_any); VCC and SCC
-    // compute loops are admitted only with a wave-uniform exit. The certificate already requires
-    // every written wave scalar dead at the exit and every EXEC write a plain CMPX.
-    if (!b.is_compute || b.is_fragment || loop.condition != DivLoop::Condition::Exec ||
-        proof.admitted())
-        return false;
-    const int word = loop_live_wave_scalar(ins, loop);
+    // compute loops are admitted only with a wave-uniform exit, but a lane that is off leaves at
+    // their EXECZ break alone. The certificate already requires every written wave scalar dead at
+    // the exit and every EXEC write a plain CMPX.
+    const bool lanes_leave_alone =
+        loop.condition == DivLoop::Condition::Exec || loop.direct_exec_breaks;
+    if (!b.is_compute || b.is_fragment || !lanes_leave_alone || proof.admitted()) return false;
+    const int word = loop_live_wave_scalar(ins, loop, b.wave_size == 64);
     const int widening = word < 0 ? loop_widening_exec_pc(ins, loop) : -1;
     if (word < 0 && widening < 0) return false;
     // CONFIDENCE: HIGH -- per-invocation trip counts cannot reproduce the wave's final scalar

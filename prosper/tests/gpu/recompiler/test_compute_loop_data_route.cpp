@@ -73,8 +73,10 @@ struct Result {
     std::vector<uint32_t> module;
     std::string reason;
 };
-Result compile(const Program& p, const ComputeShaderConfig& c = config(),
+Result compile(const Program& p, ComputeShaderConfig c = config(),
                const ShaderResourceTable& t = table()) {
+    c.dispatcher_retry =
+        false;   // What the structured emitter refuses, not what its retry compiles.
     static uint64_t next = 0x5140001000ull;
     const uint64_t address = next++;
     auto m = recompile_compute(p.words.data(), p.words.size(), &t, c,

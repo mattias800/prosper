@@ -33,6 +33,7 @@
 #include "gpu/diagnostics/compute_parent_walk.hpp"
 #include "gpu/diagnostics/compile_recording.hpp"
 #include "gpu/diagnostics/shader_dump_filter.hpp"  // PROSPER_SHADER_DUMP_PROGRAM address filter
+#include "gpu/resources/descriptor_decline.hpp"
 #include "gpu/diagnostics/dropped_image_descriptor.hpp"   // [t8-dropped] (#4700)
 #include "gpu/diagnostics/compute_tree_watch.hpp"
 #include "gpu/present/videoout_present.hpp"   // present_write_frame
@@ -56,6 +57,7 @@
 #include "host/memory/guest_memory_query.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
+#include "gpu/execute/shader_variants.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
 #include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/execute/graphics_shader_compile.hpp"
@@ -687,6 +689,7 @@ struct InterpolationCacheKeyHash {
             hash = hash_mix(hash, key.system_inputs.parameter_launch.available);
             hash = hash_mix(hash, key.system_inputs.parameter_launch.value);
             hash = hash_mix(hash, key.system_inputs.single_sample);
+            hash = hash_mix(hash, static_cast<uint8_t>(key.system_inputs.barycentrics));
         }
         hash = hash_mix(hash, key.passthrough_mask);
         hash = hash_mix(hash, key.flat_mask);
@@ -1149,8 +1152,8 @@ ShaderCompileKey make_shader_compile_key(
     key.stage = stage;
     key.vertex_lds_dwords = stage == ShaderProgramStage::Vertex
         ? std::min(vertex_lds_dwords, 16384u) : 0u;
-    key.vertices_per_instance = stage == ShaderProgramStage::Vertex && resources
-        ? resources->vertices_per_instance : 0u;
+    key.vertices_per_instance =
+        stage == ShaderProgramStage::Vertex && resources ? resources->invocation_stride() : 0u;
     key.has_resource_table = resources != nullptr;
     // #2395: also once, not per key. make_shader_compile_key is 4.52% of total CPU in Blue
     // Prince gameplay and runs per draw per stage.
@@ -1436,6 +1439,8 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
     if (stage == ShaderProgramStage::Fragment) maybe_dump_fragment_compile_case(producer, program_address, *spirv);
     maybe_dump_successful_shader(stage, key, *spirv, program_address, chain_address);
     const auto end = std::chrono::steady_clock::now();
+    note_shader_variant(program_address, key,
+                        std::chrono::duration<double, std::milli>(end - start).count());
     ++cache.stats.misses;
     cache.stats.compile_ms += std::chrono::duration<double, std::milli>(end - start).count();
     // #3891 shader-compile: the same span, into the always-on ledger (the clock reads above
@@ -1640,9 +1645,13 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
             const auto& relocation = resource.indirect_pointer_relocation;
             compiled.indirect_pointer_carrier_version = relocation.carrier_version;
             compiled.indirect_pointer_proof_schema = relocation.proof_schema;
-            compiled.indirect_pointer_binding_bytes = relocation.binding_bytes;
             compiled.indirect_pointer_record_count = relocation.record_count;
-            compiled.indirect_pointer_segment_count = relocation.segment_count;
+            // A version-2 module searches the carrier's intervals at run time, so their number and
+            // the carrier size that follows from it do not change the code.
+            if (relocation.carrier_version != kIndirectPointerStaticFootprintLayout.version) {
+                compiled.indirect_pointer_binding_bytes = relocation.binding_bytes;
+                compiled.indirect_pointer_segment_count = relocation.segment_count;
+            }
             compiled.indirect_pointer_segment_directory_byte_offset =
                 relocation.segment_directory_byte_offset;
             compiled.indirect_pointer_proof_fingerprint = relocation.proof_fingerprint;
@@ -1654,6 +1663,15 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.addr_u = manual_compare ? resource.addr_uvw[0] : 0u;
         compiled.addr_v = manual_compare ? resource.addr_uvw[1] : 0u;
         compiled.border_color_type = manual_compare ? resource.border_color_type : 0u;
+        if (stage == ShaderProgramStage::Compute && texture && code && !code->empty()) {
+            const GatherLodTerms terms = gather_lod_terms(resource);
+            if (terms != GatherLodTerms{}) {
+                if (!scalar_source_proof)
+                    scalar_source_proof = decode_shader_cached(code->data(), code->size());
+                if (scalar_source_proof && scalar_source_proof->gathers_at_lod)
+                    compiled.gather_lod = terms;
+            }
+        }
         compiled.normalize_unnormalized_coordinates = normalize_unnormalized;
         compiled.emitted_dst_sel = compile_key_dst_sel(resource);
         out.push_back(compiled);
@@ -2078,6 +2096,8 @@ std::vector<uint32_t> recompile_compute_shader_cached(
     maybe_dump_successful_shader(ShaderProgramStage::Compute, key, *spirv,
                                  diagnostic.program_address, 0);
     const auto end = std::chrono::steady_clock::now();
+    note_shader_variant(diagnostic.program_address, key,
+                        std::chrono::duration<double, std::milli>(end - start).count());
     ++cache.stats.misses;
     cache.stats.compile_ms += std::chrono::duration<double, std::milli>(end - start).count();
     // #3891 shader-compile: the same span, into the always-on ledger (the clock reads above
@@ -3187,6 +3207,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     // fails for a different reason than one a modeled instruction gave up on.
     std::array<uint32_t, kFoldSgprs> forget_pc{}; forget_pc.fill(0xffffffffu);
     std::array<uint32_t, kFoldSgprs> forget_w0{}, forget_w1{};
+    LostLoadCauses lost_words;
     const int watch_sgpr = [] {
         const char* w = PROSPER_ENV_VALUE("PROSPER_DYNTRACE_SGPR");
         return w ? (int)strtol(w, nullptr, 0) : -1;
@@ -3214,6 +3235,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
         if (valid_reg(r)) {
             val[(size_t)r] = v;
             val_known.set((size_t)r);
+            lost_words.clear(r);
             table_source_known.reset((size_t)r);
             val_srt_key_known.reset((size_t)r);
             val_seed_origin_known.reset((size_t)r);
@@ -3255,6 +3277,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
             forget_pc[(size_t)r] = watch_pc;
             forget_w0[(size_t)r] = watch_w0;
             forget_w1[(size_t)r] = watch_w1;
+            lost_words.clear(r);
         }
     };
     for (uint32_t i = 0; system_sgprs && i < nsystem_sgprs && i < kFoldSgprs; ++i)
@@ -4308,6 +4331,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         pending_srt_use.v4 = descr[(size_t)sbase];
                         pending_srt_use.use_pc = in.pc;
                         have_pending_srt_use = true;
+                    } else {
+                        note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                lost_words.reason(sbase, 4));
                     }
                 }
                 // The zero-record decision below must be based on the four words live at this
@@ -4455,10 +4481,12 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     // or gets folded to zero.
                     if (have_pending_srt_use && n != 0 && base_ok && !soff_ok)
                         srt_uses->push_back(pending_srt_use);
+                    const char* cause = lost_words.load_cause(sbase, base_ok, soff_ok, base);
                     for (uint32_t k = 0; k < n; k++) {
                         forget(sdst + (int)k);
                         mark_null_origin(sdst + (int)k, null_base_origin);
                     }
+                    lost_words.lost(sdst, n, cause);
                     // #2481: the offset is unknown, but the OUTER V# is fully known and bounded, so
                     // this x4 load names one entry of a declared descriptor table. Record that
                     // provenance for the destination quad; a MUBUF consumer republishes it as a
@@ -4601,6 +4629,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                               mark_null_origin(sdst + (int)k, null_base_origin);
                                           }
                                       }
+                                      lost_words.lost(
+                                          sdst, n, lost_words.load_cause(sbase, true, true, base));
                                       break; }
                 // Current-byte Route A: the complete stream proves a scalar-data offset chain.
                 // Bind only the effective 16/32 bytes, rather than uploading a potentially large
@@ -5160,8 +5190,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                          plausible_seed || exact_null_seed});
                     const std::array<uint32_t, 8>* t8 = t8_decline ? nullptr : &live_t8;
                     if (t8_decline)
-                        note_dropped_image_descriptor(uint64_t(uintptr_t(code)), in.pc, tbase,
-                                                      live_t8, t8_decline);
+                        note_dropped_image_descriptor(
+                            uint64_t(uintptr_t(code)), in.pc, tbase, live_t8,
+                            live_t8_known ? t8_decline : lost_words.reason(tbase, 8));
                     uint32_t tkey = 0xFFFFFFFFu;
                     if (t8 && have_key) {
                         uint32_t common_key = 0;
@@ -5303,6 +5334,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                 unk_valid ? forget_w0[(size_t)unk_reg] : 0u,
                                 unk_valid ? forget_w1[(size_t)unk_reg] : 0u);
                     }
+                    if (!current_known)
+                        note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                lost_words.reason(srsrc, 4));
                     // #2481: the SRSRC words are NOT known, but the fold proved they were produced
                     // by an x4 scalar load of one element of a bounded descriptor table. Publish the
                     // table itself; the emitter resolves the element at run time. Restricted to the
@@ -5483,23 +5517,33 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                              (int)optional_null_raw_load,
                                              (int)proven_null_guarded_raw_store);
                             srt_uses->push_back(u);
-                        } else if (trc) {
+                        } else {
+                            // A format load is published by the DynFetch path below, not here.
+                            const char* reason = !stride_supported   ? "buffer-stride-zero"
+                                                 : !format_supported ? "buffer-format-unsupported"
+                                                                     : buffer_decline_reason(d);
+                            if (!format_load_use)
+                                note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, u.v4,
+                                                        reason ? reason
+                                                               : "buffer-shape-not-admitted");
                             // Fail-visible: say WHY a raw buffer use was not published. Without this
                             // the site simply vanishes from the trace, which reads as "the fold never
                             // walked it" and sends the reader upstream to control flow. Three separate
                             // static derivations of why GTA V 0x413ce6000's pc70 is missing were wrong
                             // before this line existed (#2481).
-                            fprintf(stderr,
-                                    "[dyntrace] MUBUF pc=%u NOT-PUBLISHED s%d v4=%08x:%08x:%08x:%08x "
-                                    "base=0x%llx stride=%u records=%u size=%u "
-                                    "fmt-load=%d raw=%d base>64k=%d size!=0=%d size<=256M=%d "
-                                    "stride-ok=%d format-ok=%d\n",
-                                    in.pc, srsrc, u.v4[0], u.v4[1], u.v4[2], u.v4[3],
-                                    (unsigned long long)d.base, d.stride, d.num_records, d.size_bytes,
-                                    (int)format_load_use, (int)raw_buffer_use,
-                                    (int)(d.base > 0x10000), (int)(d.size_bytes != 0),
-                                    (int)(d.size_bytes <= 0x10000000u),
-                                    (int)stride_supported, (int)format_supported);
+                            if (trc)
+                                fprintf(stderr,
+                                        "[dyntrace] MUBUF pc=%u NOT-PUBLISHED s%d "
+                                        "v4=%08x:%08x:%08x:%08x "
+                                        "base=0x%llx stride=%u records=%u size=%u "
+                                        "fmt-load=%d raw=%d base>64k=%d size!=0=%d size<=256M=%d "
+                                        "stride-ok=%d format-ok=%d\n",
+                                        in.pc, srsrc, u.v4[0], u.v4[1], u.v4[2], u.v4[3],
+                                        (unsigned long long)d.base, d.stride, d.num_records,
+                                        d.size_bytes, (int)format_load_use, (int)raw_buffer_use,
+                                        (int)(d.base > 0x10000), (int)(d.size_bytes != 0),
+                                        (int)(d.size_bytes <= 0x10000000u), (int)stride_supported,
+                                        (int)format_supported);
                         }
                     }
                 }
@@ -5550,6 +5594,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             if (trc) fprintf(stderr,
                                 "[dyntrace]   MTBUF pc=%u unbound V# v3=0x%x -> unresolved\n",
                                 in.pc, desc_v3);
+                            note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                    "buffer-unbound");
                             return;
                         }
                         // decode_buffer_descriptor deliberately rejects packed formats whose selector
@@ -5559,6 +5605,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             if (trc) fprintf(stderr,
                                 "[dyntrace]   MUBUF pc=%u packed V# v3=0x%x unsupported -> unresolved\n",
                                 in.pc, desc_v3);
+                            note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                    "buffer-format-unsupported");
                             return;
                         }
                         DynFetch fetch{ in.pc, srsrc, with_off(d), desc_v3 };
@@ -5592,6 +5640,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     // UNRESOLVED (a loud recompile-coverage miss) rather than fabricating offset 0 (#398).
                     if (!soff_known) {
                         if (trc) fprintf(stderr, "[dyntrace]   MUBUF pc=%u SOFFSET untracked -> fetch left unresolved (not folded to 0)\n", in.pc);
+                        note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                "soffset-unknown");
                         break;
                     }
                     // Per-fetch: record THIS fetch's live V# (the SRSRC SGPR is reloaded with a different V#
@@ -6100,8 +6150,12 @@ std::vector<SrtUse> add_compute_buffer_resources(
         const uint32_t resource_size = d.size_bytes;
         if (d.base <= 0x10000 || resource_size == 0 || resource_size > 0x10000000u ||
             format == DataFormat::Unknown || !components ||
-            (fetch.instruction_format == UINT32_MAX && d.forbid_unknown_fallback))
+            (fetch.instruction_format == UINT32_MAX && d.forbid_unknown_fallback)) {
+            const char* reason = buffer_decline_reason(d);
+            note_descriptor_decline(uint64_t(uintptr_t(code)), fetch.fetch_pc, {},
+                                    reason ? reason : "buffer-format-unsupported");
             continue;
+        }
         bool mapped = false;
         for (auto& r0 : table.resources) {
             if (r0.cls != ResourceClass::ConstantBuffer || r0.gpu_addr != d.base ||
@@ -6560,6 +6614,8 @@ std::vector<SrtUse> add_compute_buffer_resources(
                 if (r0.srt_offset == u.key) { clash = true; break; }
 
         const DecodedBufferDescriptor d = decode_buffer_descriptor(u.v4.data());
+        note_descriptor_decline(uint64_t(uintptr_t(code)), u.use_pc, u.v4,
+                                buffer_decline_reason(d));
         if (u.proven_null_nullable_raw_buffer) {
             // Repeat the complete program/launch/witness proof before preserving a source-table
             // range whose only semantic effect is to authorize exact zero-load/drop-store emission.
@@ -7062,26 +7118,10 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     if (is_ps) { bases[0] = P::SPI_SHADER_USER_DATA_PS_0; bases[1] = P::SPI_SHADER_USER_DATA_GS_0; bases[2] = P::SPI_SHADER_USER_DATA_VS_0; }
     else       { bases[0] = P::SPI_SHADER_USER_DATA_GS_0; bases[1] = P::SPI_SHADER_USER_DATA_VS_0; bases[2] = P::SPI_SHADER_USER_DATA_PS_0; }
 
-    // Per-shader user-data RANGE: the shader blob's "specials" block declares which DWORD range of
-    // the stage's USER_DATA register block holds this shader's SGPR-visible user data
-    // (user_data_range_start/end — the range SetSource programs; e.g. DOLL's UE4 Slate VS declares
-    // [0,8) matching its 8-dword {V#, ptr, ptr} block). Header sharp/direct offsets are relative to
-    // range_start, so seed the SGPR block from USER_DATA_<stage>_<range_start>. Every shader
-    // observed live (DOLL + Messenger) declares start=0, so this is currently behavior-identical —
-    // LATENT support for a start!=0 shader, guarded back to 0 on insane metadata.
-    // CONFIDENCE: LOW on start!=0 semantics (no live example yet); zero risk for start==0.
-    uint32_t range_start = 0;
-    if (hdr->specials && guest_readable((uint64_t)(uintptr_t)hdr->specials, sizeof(AgcShaderSpecials))) {
-        const uint32_t s = hdr->specials->user_data_range_start;
-        const uint32_t e = hdr->specials->user_data_range_end;
-        if (s < kUserSgprs && e > s && e <= 2 * kUserSgprs) range_start = s;
-        if (log && range_start) {   // once per shader: non-zero ranges are the rare/interesting case
-            static std::set<uint64_t> logged;
-            if (logged.insert(code_addr).second)
-                fprintf(stderr, "[agc] %s 0x%llx user_data_range=[%u,%u) -> seeding from USER_DATA_%u\n",
-                        is_ps ? "PS" : "VS", (unsigned long long)code_addr, s, e, range_start);
-        }
-    }
+    // The header's user-data range ([start, end) in user_data_range_start/end) is absolute, like its
+    // sharp and direct offsets: The Blood of Dawnwalker's programs with range [4, 30) name their
+    // extended user data at register 28, and those with [0, 30) name it there too. So the block
+    // always starts at USER_DATA_<stage>_0 and the start adds nothing. A compute program is the same.
 
     // PROSPER_UD_TAIL_ALIGN (#305 A/B) — FALSIFIED, retained as a documented negative result.
     //
@@ -7100,6 +7140,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     //
     // Keep the switch so the measurement is reproducible; it must stay off. CONFIDENCE: HIGH that
     // tail alignment is wrong.
+    uint32_t tail_prefix = 0;
     static const char* const tail_mode = std::getenv("PROSPER_UD_TAIL_ALIGN");
     if (tail_mode) {
         const uint32_t e = (hdr->specials &&
@@ -7132,7 +7173,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                         hdr->num_input_semantics, (int)rsrc2_prefix, sem_prefix,
                         use_sem ? "sem" : "rsrc2");
         }
-        if (e && prefix != UINT32_MAX && prefix + e <= kUserSgprs) range_start = prefix;
+        if (e && prefix != UINT32_MAX && prefix + e <= kUserSgprs) tail_prefix = prefix;
     }
 
     // PROSPER_RESDUMP: raw dump of the user-data struct + SGPR block per base, so the EUD layout
@@ -7146,7 +7187,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         const AgcShaderUserData* ud = hdr->user_data;
         fprintf(stderr, "[resdump] %s code=0x%llx type=%u ud=%p range_start=%u (end=%u)\n",
                 is_ps ? "PS" : "VS", (unsigned long long)code_addr, hdr->type, (const void*)ud,
-                range_start, hdr->specials ? (uint32_t)hdr->specials->user_data_range_end : 0u);
+                tail_prefix, hdr->specials ? (uint32_t)hdr->specials->user_data_range_end : 0u);
         if (ud) {
             fprintf(stderr, "[resdump]   eud_size_dw=%u srt_size_dw=%u direct_count=%u sharp_counts={%u,%u,%u,%u}\n",
                     ud->eud_size_dw, ud->srt_size_dw, ud->direct_resource_count,
@@ -7210,7 +7251,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             return false;
         };
         if (const AgcShaderUserData* ud = hdr->user_data) {
-            uint32_t sgprs[kUserSgprs]; read_user_sgprs(st.sh, bases[0] + range_start, sgprs);
+            uint32_t sgprs[kUserSgprs];
+            read_user_sgprs(st.sh, bases[0] + tail_prefix, sgprs);
             fprintf(stderr, "[udmap] %s code=0x%llx declared direct:",
                     is_ps ? "PS" : "VS", (unsigned long long)code_addr);
             for (uint16_t t = 0; t < ud->direct_resource_count && t < 16; t++) {
@@ -7247,8 +7289,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             }
             const uint32_t raw_start = hdr->specials ? hdr->specials->user_data_range_start : 0u;
             const uint32_t raw_end = hdr->specials ? hdr->specials->user_data_range_end : 0u;
-            fprintf(stderr, " | specials raw=[%u,%u) seeded=%u implied=",
-                    raw_start, raw_end, range_start);
+            fprintf(stderr, " | specials raw=[%u,%u) seeded=%u implied=", raw_start, raw_end,
+                    tail_prefix);
             if (implied == UINT32_MAX) fprintf(stderr, "none");
             else fprintf(stderr, "%u", implied);
             fprintf(stderr, "\n");
@@ -7263,7 +7305,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             const void* cands[16] = {};
             const size_t total =
                 prosper_agc_shader_headers_for_code(code_addr, cands, std::size(cands));
-            uint32_t sgprs[kUserSgprs]; read_user_sgprs(st.sh, bases[0] + range_start, sgprs);
+            uint32_t sgprs[kUserSgprs];
+            read_user_sgprs(st.sh, bases[0] + tail_prefix, sgprs);
             fprintf(stderr, "[udcand] %s code=0x%llx registrations=%zu\n",
                     is_ps ? "PS" : "VS", (unsigned long long)code_addr, total);
             for (size_t ci = 0; ci < total && ci < std::size(cands); ci++) {
@@ -7459,7 +7502,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     // direct selector resource. The fold then follows the same selected arm as recompilation.
     const uint32_t user_sgpr_base = is_ps ? 0u : 8u;
     uint32_t primary_sgprs[kUserSgprs];
-    read_user_sgprs(st.sh, bases[0] + range_start, primary_sgprs);
+    read_user_sgprs(st.sh, bases[0] + tail_prefix, primary_sgprs);
     ShaderResourceTable primary_resources =
         build_shader_resources(*hdr, primary_sgprs, kUserSgprs, user_sgpr_base);
     PcrelDispatchSelection dispatch_selection;
@@ -7534,7 +7577,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             t = std::move(primary_resources);
         } else {
             uint32_t sgprs[kUserSgprs];
-            read_user_sgprs(st.sh, base + range_start, sgprs);
+            read_user_sgprs(st.sh, base + tail_prefix, sgprs);
             t = build_shader_resources(*hdr, sgprs, kUserSgprs, user_sgpr_base);
         }
         set_owned_raw_snapshot_requirements(t, code, shader_dwords, full_source);
@@ -7614,7 +7657,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             // their decoded output happens to equal this normalized resource (#1853).
             if (kv.direct_user_data_index <= kUserSgprs - 4u) {
                 r.direct_vsharp_sh_register_base =
-                    bases[0] + range_start + kv.direct_user_data_index;
+                    bases[0] + tail_prefix + kv.direct_user_data_index;
             } else {
                 r.direct_vsharp_sh_register_base =
                     ShaderResource::kDirectVSharpOriginAmbiguous;
@@ -7683,6 +7726,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     if (u.instruction_format != UINT32_MAX &&
                         ((u.v4[3] >> 12) & 0x7Fu) == 0)
                         continue;
+                    note_descriptor_decline(code_addr, u.use_pc, u.v4, buffer_decline_reason(d));
                     if (d.base <= 0x10000) continue;
                     const uint32_t scalar_buffer_dwords =
                         validated_scalar_buffer_dword_count(u, d, code, shader_dwords);
@@ -8041,8 +8085,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     ShaderResource::kDirectVSharpOriginAmbiguous;
                 continue;
             }
-            resource.direct_vsharp_sh_register_base = base + range_start +
-                (resource.sgpr_base - user_sgpr_base);
+            resource.direct_vsharp_sh_register_base =
+                base + tail_prefix + (resource.sgpr_base - user_sgpr_base);
         }
         if (nested_reader) nested_reader->publish(t);
         if (t.resources.empty() && !nested_reader) continue;
@@ -8384,6 +8428,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         bool program_uses_guest_gds_for_item = false;
         const auto& dispatch = st.dispatches[dispatch_index];
         if (direct_compute_dispatch_is_noop(dispatch)) continue;
+        // The group counts are still unread, and the caller realizes this dispatch again once it has
+        // read them. Only that attempt can report lost work: the counts may be zero.
+        const bool provisional =
+            dispatch.indirect && prosper::diagnostics::perf::thread_dispatch_skip_suppression();
         const GpuState& ds = dispatch.state ? *dispatch.state : st;
         const uint64_t code_addr = compute_dispatch_code_addr(st, dispatch);
         OperationRealizationFailure failure;
@@ -8447,15 +8495,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             *mapping_lease = std::make_unique<GuestMappingLease>();
         std::unique_ptr<GraphicsNestedWideReader> raw_x2_reader;
 
-        uint32_t range_start = 0;
-        if (header->specials && guest_readable((uint64_t)(uintptr_t)header->specials,
-                                               sizeof(AgcShaderSpecials))) {
-            const uint32_t start = header->specials->user_data_range_start;
-            const uint32_t end = header->specials->user_data_range_end;
-            if (start < kUserSgprs && end > start && end <= 2 * kUserSgprs) range_start = start;
-        }
+        // COMPUTE_USER_DATA_n is s[n] in the program, and the header's offsets count from s0 too. A
+        // header whose user-data range starts at 4 only says that other code sets s0..s3.
         uint32_t sgprs[kUserSgprs] = {};
-        read_user_sgprs(ds.sh, P::COMPUTE_USER_DATA_0 + range_start, sgprs);
+        read_user_sgprs(ds.sh, P::COMPUTE_USER_DATA_0, sgprs);
         const uint32_t rsrc2 = rd(ds.sh, P::COMPUTE_PGM_RSRC2);
         auto field = [&](uint32_t shift, uint32_t mask) { return (rsrc2 >> shift) & mask; };
         const uint32_t user_count = field(P::COMPUTE_PGM_RSRC2_USER_SGPR_SHIFT,
@@ -9292,6 +9335,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     }
                 }
             }
+            if (provisional) continue;
             note_refused_compute_program(facts, code_addr, launch.groups_x, launch.groups_y,
                                          launch.groups_z, item.resources.get(), &config);
             if (report_compute_recompile_skip_once(recompile_diagnostic)) {
@@ -9416,8 +9460,9 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                                          resource.fetch_pc);
                 }
             }
-            note_compute_program_outcome(code_addr, false, launch.groups_x, launch.groups_y,
-                                        launch.groups_z, launch.local_x, launch.local_y);
+            if (!provisional)
+                note_compute_program_outcome(code_addr, false, launch.groups_x, launch.groups_y,
+                                             launch.groups_z, launch.local_x, launch.local_y);
             prosper::diagnostics::perf::skip_dispatch(
                 prosper::diagnostics::perf::DispatchSkip::DescriptorContract);
             report_compute_binding_watch(code_addr, item.resources.get(), ComputeBindOutcome::SkippedDescriptors);
@@ -10527,7 +10572,11 @@ DispatchArgumentResolution resolve_indirect_dispatch_arguments(
         !guest_readable(source.indirect_args_addr, kArgumentBytes)) {
         static std::atomic<int> warned{0};
         if (warned.fetch_add(1) < 24)
-            std::fprintf(stderr, "[agc] indirect dispatch skipped: unreadable arguments at 0x%llx\n",
+            std::fprintf(stderr,
+                         "[agc] indirect dispatch of program 0x%llx skipped: unreadable arguments "
+                         "at 0x%llx\n",
+                         static_cast<unsigned long long>(
+                             source.state ? compute_dispatch_code_addr(*source.state, source) : 0),
                          static_cast<unsigned long long>(source.indirect_args_addr));
         census.unreadable.fetch_add(1, std::memory_order_relaxed);
         return DispatchArgumentResolution::Invalid;
@@ -11764,6 +11813,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                             env_gpu_capture_requires_portable_compute() ||
                             interactive_gpu_capture_armed() ||
                             interactive_capture_bundle_active())) {
+                    // A refusal here loses nothing: the path below reads the counts and decides.
+                    const prosper::diagnostics::perf::SuppressDispatchSkipCounting provisional;
                     realization = realize_retained_compute(
                         st, operation.index, st.dispatches[operation.index], submit_no, item,
                         nullptr, defer_graphics_wait ? nullptr : &mapping_lease, &raw_context);

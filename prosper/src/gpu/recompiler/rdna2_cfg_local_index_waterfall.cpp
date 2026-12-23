@@ -40,27 +40,34 @@ bool writes_word(const Rdna2Inst& in, int reg) {
 
 // Both mask pairs must still be copies of the same EXEC cohort. A branch into the
 // middle of these definitions, an unknown effect or an EXEC change invalidates it.
+// A second waterfall over the same lanes copies nothing out of EXEC: the first one's end puts EXEC
+// back from `saved`, which makes the two equal again, and `remain` is then copied from `saved`.
 bool saved_cohort_prefix(const std::vector<Rdna2Inst>& ins, size_t read, int remain, int saved,
                          size_t& first) {
     size_t remain_at = ins.size(), saved_at = ins.size();
     for (size_t at = read; at-- > 0;) {
         const auto& in = ins[at];
         if (remain_at == ins.size() && (writes_word(in, remain) || writes_word(in, remain + 1))) {
-            if (!move(in, remain, 126, true)) return false;
+            if (!move(in, remain, 126, true) && !move(in, remain, saved, true)) return false;
             remain_at = at;
         }
         if (saved_at == ins.size() && (writes_word(in, saved) || writes_word(in, saved + 1))) {
             if (!move(in, saved, 126, true)) return false;
             saved_at = at;
+        } else if (saved_at == ins.size() && move(in, 126, saved, true)) {
+            saved_at = at;
         }
         if (remain_at != ins.size() && saved_at != ins.size()) break;
     }
     if (remain_at == ins.size() || saved_at == ins.size()) return false;
+    // A copy of `saved` from before `saved` took this EXEC holds other lanes.
+    if (remain_at < saved_at && move(ins[remain_at], remain, saved, true)) return false;
     first = std::min(remain_at, saved_at);
     for (size_t at = first; at < read; ++at) {
         const auto& in = ins[at];
+        const bool restores_cohort = at == saved_at && at == first;
         if (in.is_end || rdna2_escapes_decoded_effects(in) ||
-            rdna2_instruction_may_change_exec(in) ||
+            (rdna2_instruction_may_change_exec(in) && !restores_cohort) ||
             (in.fmt == Rdna2Format::SOPP && !sopp_is_noop(in)))
             return false;
     }

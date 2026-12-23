@@ -449,6 +449,10 @@ capture/replay without requiring an importable system Python module.
 - **`shader_histo/`** — histogram RDNA2 opcodes across a title's shaders.
 - **`shader_cost/`** — what the local driver compiles a module to (instructions, code size, registers,
   spills), and the difference between two builds over the recorded corpus. See its `README.md`.
+- **`shader_fuzz/`** — random RDNA2 programs through the recompiler, compared word for word with an
+  independent model of a 64-lane wave. It finds shaders that compile, validate and compute the wrong
+  value, and prints the smallest such program with its seed. Run a few thousand seeds after a change to
+  the recompiler's control flow, masks or registers; the ctest runs 160. See `shader_fuzz/AGENTS.md`.
 - **`shader_inspect/`** — decode one raw `PROSPER_SHADER_DUMP` binary offline. It prints bounded
   instruction PCs, operands, raw words, signed branch immediates, and resolved branch targets so a
   failed shader's CFG can be mapped without hand-counting variable-length instructions.

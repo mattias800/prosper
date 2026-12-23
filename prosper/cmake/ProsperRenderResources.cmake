@@ -72,10 +72,12 @@ if(TARGET Vulkan::Vulkan)
     test_native_bc_upload
     test_native_mask_participation_exec
     test_ngg_subgroup_backend
+    test_ngg_volume_slice_gs
     test_ordered_graphics_read_point
     test_owned_graphics_wave_live
     test_persistent_readback_refusal
     test_pipeline_render
+    test_pixel_barycentrics_render
     test_present_blit
     test_ps_pull_model_exec
     test_raster_quad_collection

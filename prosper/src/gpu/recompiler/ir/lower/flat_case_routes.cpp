@@ -9,6 +9,7 @@
 #include "gpu/recompiler/indirect/rdna2_indirect_buffer_shadow.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include <array>
 #include <cstdint>
 #include <optional>
 
@@ -19,8 +20,7 @@ std::optional<bool> FlatCaseRoutes::relocated() {
                                  : nullptr;
     if (relocated_access) {
         const bool static_footprint =
-            b.indirect_pointer_proof->bound_kind == IndirectPointerBoundKind::StaticFootprint &&
-            b.indirect_pointer_proof->guard_kind == IndirectPointerGuardKind::Full64NonZero;
+            b.indirect_pointer_proof->bound_kind == IndirectPointerBoundKind::StaticFootprint;
         const bool descriptor_range =
             b.indirect_pointer_proof->bound_kind == IndirectPointerBoundKind::DescriptorRange &&
             b.indirect_pointer_proof->guard_kind == IndirectPointerGuardKind::None;
@@ -32,15 +32,16 @@ std::optional<bool> FlatCaseRoutes::relocated() {
             static_cast<uint64_t>(b.indirect_pointer_record_directory_byte_offset) +
             static_cast<uint64_t>(b.indirect_pointer_record_count) *
                 kIndirectBufferRelocationRecordBytes;
-        if (!access.valid || access.store || access.bits != 32u || access.components != 1u ||
-            in.flat_segment != 2u || in.flat_lds || in.flat_glc || in.flat_slc || in.flat_dlc ||
-            in.dst.kind != OperandKind::VGPR || in.dst.value < 0 ||
-            in.src[0].kind != OperandKind::VGPR || in.src[0].value < 0 ||
+        if (!access.valid || access.store || access.bits != 32u ||
+            access.components != relocated_access->components || access.components > 4u ||
+            (descriptor_range && access.components != 1u) || in.flat_segment != 2u || in.flat_lds ||
+            in.flat_glc || in.flat_slc || in.flat_dlc || in.dst.kind != OperandKind::VGPR ||
+            in.dst.value < 0 || in.src[0].kind != OperandKind::VGPR || in.src[0].value < 0 ||
             static_cast<uint32_t>(in.src[0].value) != relocated_access->address_vgpr ||
             relocated_access->address_vgpr >= 255u || in.src[1].kind != OperandKind::Special ||
             in.src[1].value != 125 || in.literal != relocated_access->immediate_byte_offset ||
             relocated_access->component_bytes != sizeof(uint32_t) ||
-            relocated_access->components != 1u || b.indirect_pointer_proof->schema_version != 1u ||
+            b.indirect_pointer_proof->schema_version != 1u ||
             (!static_footprint && !descriptor_range) || b.indirect_pointer_binding == UINT32_MAX ||
             b.indirect_pointer_segment_directory_byte_offset % sizeof(uint32_t) != 0u ||
             b.indirect_pointer_payload_byte_offset % sizeof(uint32_t) != 0u ||
@@ -67,15 +68,19 @@ std::optional<bool> FlatCaseRoutes::relocated() {
         const uint32_t address_lo = read_vector_for_arbitrary_retry(b, rs, in, address_vgpr, ok);
         const uint32_t address_hi =
             read_vector_for_arbitrary_retry(b, rs, in, address_vgpr + 1, ok);
-        const uint32_t value =
-            descriptor_range ? b.relocated_indirect_descriptor_load_dword(
-                                   address_lo, address_hi, relocated_access->immediate_byte_offset)
-                             : b.relocated_indirect_load_dword(
-                                   address_lo, address_hi, relocated_access->immediate_byte_offset);
-        const int reg = in.dst.value;
-        const uint32_t old_value = vreg_old(b, rs, reg);
-        rs.vreg[reg] = value;
-        predicate_write(b, rs, reg, old_value);
+        std::array<uint32_t, 4> values{};
+        if (descriptor_range)
+            values[0] = b.relocated_indirect_descriptor_load_dword(
+                address_lo, address_hi, relocated_access->immediate_byte_offset);
+        else
+            values = b.relocated_indirect_load(
+                address_lo, address_hi, relocated_access->immediate_byte_offset, access.components);
+        for (uint32_t component = 0; component < access.components; ++component) {
+            const int reg = in.dst.value + static_cast<int>(component);
+            const uint32_t old_value = vreg_old(b, rs, reg);
+            rs.vreg[reg] = values[component];
+            predicate_write(b, rs, reg, old_value);
+        }
         return true;
     }
     return std::nullopt;

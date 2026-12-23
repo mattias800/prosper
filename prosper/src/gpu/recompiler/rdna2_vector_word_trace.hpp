@@ -30,4 +30,24 @@ private:
     const Rdna2Inst& in;
     std::string line;   // empty while the trace is off
 };
+
+// The same for the SGPR words and SCC. A word is also `mask` (held as one Bool per lane, with no
+// number to read) or `absent`.
+class ScalarWordTrace {
+public:
+    ScalarWordTrace(const RegState& rs, const Rdna2Inst& in);
+    ~ScalarWordTrace();
+    ScalarWordTrace(const ScalarWordTrace&) = delete;
+    ScalarWordTrace& operator=(const ScalarWordTrace&) = delete;
+
+private:
+    const RegState& rs;
+    const Rdna2Inst& in;
+    std::string line;   // empty while the trace is off
+};
+
+// One line where two paths meet and SGPR `reg` is known less well than before. `before` is what
+// scalar_word_state answered then; it is empty while the trace is off, and nothing is printed.
+std::string scalar_word_state(const RegState& rs, int reg);
+void trace_scalar_word_join(const RegState& rs, int reg, const std::string& before);
 }   // namespace prosper::gpu

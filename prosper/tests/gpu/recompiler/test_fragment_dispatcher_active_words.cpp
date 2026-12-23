@@ -128,12 +128,17 @@ void accepted(const Words& code) {
         << "the reload this test is about never happened";
 }
 
-void refused_at(const Result& result, uint32_t pc) {
+void refused_at(const Result& result, uint32_t pc,
+                const std::string& reason = "fabricated-fresh-mask-source") {
     EXPECT_TRUE(result.module.empty());
-    EXPECT_NE(result.reason.find("reason=fabricated-fresh-mask-source"), std::string::npos)
-        << result.reason;
+    EXPECT_NE(result.reason.find("reason=" + reason), std::string::npos) << result.reason;
     EXPECT_NE(result.reason.find(" pc=" + std::to_string(pc) + " "), std::string::npos)
         << "refused at another reader: " << result.reason;
+}
+
+// Refused at the reload itself: a lane it reads for never spilled, whoever reads the register later.
+void refused_reload_at(const Result& result, uint32_t pc) {
+    refused_at(result, pc, "addtid-reload-without-a-proven-spill");
 }
 
 Rdna2Inst decode(uint32_t word) {
@@ -163,12 +168,20 @@ TEST(FragmentDispatcherActiveWords, WideningExecAfterTheSampleStillRefuses) {
     refused_at(compile(sampled({kNop}, kFullExec)), 12);
 }
 
+// The sample itself is refused (test_image_sampler_words), so no word depends on it.
+void refused_at_the_sample(const Result& result, uint32_t pc) {
+    EXPECT_TRUE(result.module.empty());
+    EXPECT_NE(result.reason.find("missing-sampler-word"), std::string::npos) << result.reason;
+    EXPECT_NE(result.reason.find(" pc=" + std::to_string(pc) + " "), std::string::npos)
+        << result.reason;
+}
+
 TEST(FragmentDispatcherActiveWords, AnOverwrittenSamplerWordIsNoLongerLaunchData) {
-    refused_at(compile(sampled({kMissingSamplerWord})), 12);
+    refused_at_the_sample(compile(sampled({kMissingSamplerWord})), 6);
 }
 
 TEST(FragmentDispatcherActiveWords, ASamplerOverwrittenOnOnePathIsNotLaunchDataAfterTheJoin) {
-    refused_at(compile(sampled({kGenuineScc, 0xbf850001u, kMissingSamplerWord})), 14);
+    refused_at_the_sample(compile(sampled({kGenuineScc, 0xbf850001u, kMissingSamplerWord})), 8);
 }
 
 TEST(FragmentDispatcherActiveWords, SamplerWordsPastTheUserDataAreNotLaunchData) {
@@ -248,15 +261,17 @@ TEST(FragmentDispatcherActiveWords, AReloadedSpillIsNoMoreGenuineThanTheSpilledW
     refused_at(compile(spilled(kMissingCoordinate)), 12);
     // Spilled under a narrowed EXEC and reloaded after its restore: the other lanes read a slot
     // they never wrote, although v5 itself is genuine everywhere.
-    refused_at(compile(spilled(0x7e0a02f2u, {0x7d840d06u, kSaveExec}, {kRestore})), 15);
+    refused_reload_at(compile(spilled(0x7e0a02f2u, {0x7d840d06u, kSaveExec}, {kRestore})), 10);
 }
 
 // #5560: the relay facts did not follow the slot, so a reload counted as clean in every lane.
 TEST(FragmentDispatcherActiveWords, AReloadInALaneThatNeverSpilledIsRefused) {
     constexpr uint32_t kOne = 0x7e0a02f2u;   // v5 = 1.0
     // The spill runs under an EXEC v_cmpx may have narrowed; the reload runs in every lane.
-    refused_at(compile(spilled(kOne, {0x7da40d06u}, {kFullExec})), 14);   // v_cmpx_eq_u32 v6, v6
-    refused_at(compile(spilled(kOne, {0x7daa0d06u}, {kFullExec})), 14);   // v_cmpx_ne_u32 v6, v6
+    refused_reload_at(compile(spilled(kOne, {0x7da40d06u}, {kFullExec})),
+                      9);   // v_cmpx_eq_u32 v6, v6
+    refused_reload_at(compile(spilled(kOne, {0x7daa0d06u}, {kFullExec})),
+                      9);   // v_cmpx_ne_u32 v6, v6
     // An M0 write between them may name another slot.
     EXPECT_TRUE(compile(spilled(kOne, {}, {0xbefc0384u})).module.empty());   // m0 = 4
 }
@@ -272,13 +287,16 @@ TEST(FragmentDispatcherActiveWords, AReloadInTheLanesThatSpilledIsGenuine) {
 
 constexpr uint32_t kSpillV5 = 0x00000500u, kSpillV6 = 0x00000600u;   // second DS dword
 
-// Hardware keeps the first spill in the lanes the second one skipped. The emitter does too, but only
-// within a case, which these facts do not follow: they refuse the reader in the next one.
-TEST(FragmentDispatcherActiveWords, ANarrowerSecondSpillEndsTheFirstOnesGuarantee) {
+// Hardware keeps the first spill in the lanes the second one skipped, and so does the emitter: a
+// spill completes the slot's word in its own lanes, as a partial write completes a VGPR's.
+TEST(FragmentDispatcherActiveWords, ANarrowerSecondSpillKeepsTheFirstOnesGuarantee) {
     constexpr uint32_t kOne = 0x7e0a02f2u;
     const Words narrow{0x7d840d06u, kSaveExec, 0xdac00000u, kSpillV6};
-    refused_at(compile(spilled(kOne, {}, cat({narrow, {kRestore}}))), 17);
-    refused_at(compile(spilled(kOne, {kFullExec}, cat({narrow, {kFullExec}}))), 18);
+    accepted(spilled(kOne, {}, cat({narrow, {kRestore}})));
+    accepted(spilled(kOne, {kFullExec}, cat({narrow, {kFullExec}})));
+    // Not when the second word may be missing: its lanes lose the guarantee.
+    const Words missing{0x7e0c023cu, 0x7d840502u, kSaveExec, 0xdac00000u, kSpillV6};   // v6 = s60
+    refused_at(compile(spilled(kOne, {}, cat({missing, {kRestore, 0x7e0c0280u}}))), 19);
     // Read back inside the narrower EXEC, only lanes the second spill wrote look at the slot.
     accepted(spilled(kOne, {}, narrow));
     // The same two spills in every lane leave one genuine word.
@@ -317,7 +335,7 @@ TEST(FragmentDispatcherActiveWords, ASpillInEveryLaneOutlivesALaterExec) {
     accepted(spilled(kOne, {kFullExec}, {0x7d840d06u, kSaveExec, kFullExec}));
     refused_at(compile(spilled(kMissingCoordinate, {kFullExec}, {kNop, kNop, kFullExec})), 16);
     // Without the full EXEC before the spill the same reload covers lanes that never spilled.
-    refused_at(compile(spilled(kOne, {0x7da40d06u}, {kNop, kNop, kFullExec})), 16);
+    refused_reload_at(compile(spilled(kOne, {0x7da40d06u}, {kNop, kNop, kFullExec})), 11);
 }
 
 // A Wave32 fragment dispatcher follows no active words, but a spill in every lane needs none.
@@ -336,7 +354,7 @@ TEST(FragmentDispatcherActiveWords, AWave32SpillInEveryLaneIsGenuine) {
     const auto full = compile(program(kOne, kFullExecLo, {kNop}), 32, true);
     ASSERT_FALSE(full.module.empty()) << full.reason;
     EXPECT_TRUE(prosper::test::uses_dispatcher(full.module));
-    refused_at(compile(program(kOne, kCmpx, {kNop}), 32, true), 14);
+    refused_reload_at(compile(program(kOne, kCmpx, {kNop}), 32, true), 9);
     refused_at(compile(program(kMissingCoordinate, kFullExecLo, {kNop}), 32, true), 14);
     // A second spill in fewer lanes: the others keep the first word, which these facts do not follow.
     refused_at(compile(program(kOne, kFullExecLo, {kCmpx, 0xdac00000u, kSpillV6}), 32, true), 16);

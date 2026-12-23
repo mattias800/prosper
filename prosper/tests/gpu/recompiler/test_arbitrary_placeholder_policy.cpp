@@ -195,8 +195,11 @@ TEST(ArbitraryPlaceholderPolicy, AnUnboundedLoopReadRetainsItsStrongObligation) 
     words.insert(words.begin() + 2, {0xd8d80000u, 0x08000006u}); // unbounded LDS address v6
     words[8] = 0xbf85fff9u; // back edge to the LDS read at header2
     const auto resources = fixture::table();
+    auto launch = fixture::config();
+    launch.dispatcher_retry =
+        false;   // What the structured emitter refuses, not what its retry compiles.
     constexpr uint64_t address = 0x5497b00700ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, fixture::config(),
+    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
                                           {RecompileDiagnosticStage::Compute, address});
     EXPECT_TRUE(module.empty());
     const auto reason = last_terminal_reject_reason(address);
@@ -286,8 +289,11 @@ TEST(ArbitraryPlaceholderPolicy, AWaterfallThatRunsOncePerLanePublishesNothing) 
     };
     fixture::append_output(words);
     const auto resources = fixture::table();
+    auto launch = fixture::config();
+    launch.dispatcher_retry =
+        false;   // What the structured emitter refuses, not what its retry compiles.
     constexpr uint64_t address = 0x5497b01b00ull;
-    EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, fixture::config(),
+    EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, launch,
                                   {RecompileDiagnosticStage::Compute, address})
                     .empty());
     EXPECT_NE(last_terminal_reject_reason(address).find(

@@ -1,17 +1,27 @@
 // buffer_resolution_routes.cpp — which V# a MUBUF/MTBUF names (buffer_case_routes.hpp).
 #include "gpu/recompiler/ir/lower/buffer_case_routes.hpp"
 
+#include "gpu/resources/descriptor_decline.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_cf9200_contract.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_compute_contracts.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_buffer_shadow.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
 #include "gpu/recompiler/ir/lower/descriptor_provenance.hpp"
+#include "gpu/recompiler/rdna2_unresolved_operand.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 namespace prosper::gpu::ir {
+namespace {
+std::string no_buffer_text(const SpirvCompute& b, const Rdna2Inst& in, bool computed) {
+    return std::string("no buffer for ") + (computed ? "computed" : "launch") + " descriptor s" +
+           std::to_string(in.src[1].value) +
+           descriptor_decline_text(b.diagnostic.program_address, in.pc);
+}
+}   // namespace
 
 const ShaderResource* BufferCaseRoutes::find_format_resource(bool srsrc_rewritten) {
     const ShaderResource* res = nullptr;
@@ -119,6 +129,7 @@ std::optional<bool> BufferCaseRoutes::resolve_format() {
                     !rt ? "no-table" : (pc_res ? "yes" : "null"), (int)srsrc_rewritten,
                     rt ? rt->resources.size() : 0u);
         }
+        name_unresolved_operand(b, in.pc, no_buffer_text(b, in, srsrc_rewritten));
         buf_op.how = "reject-unresolved";
         ok = false;
         return true;
@@ -198,6 +209,8 @@ std::optional<bool> BufferCaseRoutes::resolve_raw() {
                     has_srt_tag && rt->by_srt_offset(srt_tag) ? "yes" : "null", pp ? "yes" : "null",
                     sreg_range_written(rs, in.src[1].value, 4), rt->resources.size());
         }
+        name_unresolved_operand(b, in.pc,
+                                no_buffer_text(b, in, sreg_range_written(rs, in.src[1].value, 4)));
         buf_op.how = "reject-raw-unresolved";
         ok = false;
         return true;   // unresolvable V# -> reject; NEVER default to binding 2

@@ -48,7 +48,7 @@ struct IndirectPointerRelocationProof {
     IndirectPointerGuardKind guard_kind = IndirectPointerGuardKind::None;
 
     uint32_t source_fetch_pc = UINT32_MAX;
-    std::array<uint32_t, 2> source_words{};
+    std::array<uint32_t, 2> source_words{};   // unset by the packet-exact footprint proof
     uint32_t source_result_vgpr = UINT32_MAX;
     uint32_t source_stride = 0;
     uint32_t pointer_byte_offset = 0;
@@ -103,6 +103,17 @@ bool analyze_rdna2_static_pointer_footprint(
     const ComputeShaderConfig& config,
     const ShaderResourceTable& resources,
     IndirectPointerRelocationProof& proof);
+
+// Prove that every GLOBAL access of a program is a load through one pointer that each record of a
+// structured buffer holds, at constant offsets (rdna2_indirect_pointer_record_footprint.cpp). No
+// packet of the program is fixed.
+bool analyze_rdna2_record_pointer_footprint(const uint32_t* code, size_t dwords,
+                                            const ComputeShaderConfig& config,
+                                            const ShaderResourceTable& resources,
+                                            IndirectPointerRelocationProof& proof);
+
+// Fingerprints a finished static-footprint candidate and derives its witness words.
+void seal_static_pointer_footprint(IndirectPointerRelocationProof& candidate);
 
 // Prove the bounded start/count -> main-record -> stride-16 V# producer shared by the retained
 // Wave32 siblings. The complete V# supplies the range; every GLOBAL consumer remains authorized by

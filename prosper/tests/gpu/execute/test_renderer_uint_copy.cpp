@@ -32,6 +32,7 @@ TEST(RendererUintCopy, Contract) {
 
     unsigned reads = 0, imports = 0, releases = 0;
     bool transfer_source = true, matching_extent = true;
+    uint32_t guest_format = VK_FORMAT_UNDEFINED;
     set_live_target_query([&](uint64_t addr) { return addr == address; });
     set_live_target_reader([&](uint64_t addr, LiveTargetSnapshot& snapshot) {
         if (addr != address) return false;
@@ -39,6 +40,7 @@ TEST(RendererUintCopy, Contract) {
         snapshot.width = width; snapshot.height = 1;
         snapshot.format = LiveTargetPixelFormat::Rgba8Unorm;
         snapshot.pixels = expected;
+        snapshot.guest_format = guest_format;
         return true;
     });
     set_live_target_image_importer(
@@ -56,6 +58,7 @@ TEST(RendererUintCopy, Contract) {
             result.image = image->image; result.device = ctx.dev;
             result.layout = image->layout;
             result.transfer_src = transfer_source;
+            result.guest_format = guest_format;
             return true;
         },
         [&](uint64_t addr) {
@@ -122,6 +125,16 @@ TEST(RendererUintCopy, Contract) {
         CHECK(round < 2 ? reads == reads_before : reads == reads_before + 1,
               "eligible copies avoid CPU readback; incompatible imports use the snapshot fallback");
     }
+    // The RGBA8 image is not the guest's bits when the guest rendered R16G16_UNORM: no GPU copy.
+    transfer_source = matching_extent = true;
+    guest_format = VK_FORMAT_R16G16_UNORM;
+    CHECK(prosper::frontend::execute_live_compute_items({item}),
+          "a view of a folded target executes");
+    for (uint32_t i = 0; i < width * 4; ++i)
+        CHECK(output[i] == (*expected)[i / 4 * 4 + i % 4 / 2],
+              "both bytes of a 16-bit channel hold the renderer's eight bits");
+    CHECK(imports == releases, "the refused copy releases its pin");
+    guest_format = VK_FORMAT_UNDEFINED;
     // Two descriptors can pin the same renderer image. Check folded UINT aliases, then each
     // ordering of a direct UNORM borrow beside the UINT copy. The latter must preserve GENERAL
     // while the direct borrower owns it, then restore the renderer's original layout on release.

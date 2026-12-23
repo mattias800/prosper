@@ -53,6 +53,7 @@ struct FragmentCompileCase {
     // Schema 9 appends system_inputs.parameter_launch. Older records keep it unavailable;
     // diagnostic physical-register observations never become a past compiler argument.
     // Schema 10 appends system_inputs.single_sample; an older record leaves it unproved.
+    // Schema 12 appends system_inputs.barycentrics; an older compiler had none to offer.
     FragmentInterpolationLayout interpolation{};
     bool wave32 = false;
     FragmentFloatMode float_mode{}; // actual producing key authority; unavailable is never inferred
@@ -63,7 +64,7 @@ struct FragmentCompileCase {
     // inputs from FLOAT_MODE, SOURCE, width or a host device and stays inspectable INCOMPLETE.
     FragmentFloatFlags float_flags{};
     // Schema 8 appends float_flags.fp16_overflow independently; older cases keep it unknown.
-    FragmentLaunchRsrc1 launch_rsrc1{}; // schema 4 evidence; not an unused compiler argument
+    FragmentLaunchRsrc1 launch_rsrc1{};   // schema 4
     // Schema 6 (#4703). Older schemas predate the input, and their compiler built exactly what
     // the all-zero value builds, so they replay with {} and stay complete.
     FragmentExportFormats export_formats{};

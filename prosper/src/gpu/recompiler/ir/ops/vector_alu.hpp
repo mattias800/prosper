@@ -34,6 +34,7 @@ struct VectorOpDef {
 
 // One arithmetic definition shared by the e32 and e64 data encodings.
 Value build_vector_mul_u32_u24(Builder& ir, const VectorOpIn& in);
+Value build_vector_mul_i32_i24(Builder& ir, const VectorOpIn& in);
 Value build_vector_min_i32(Builder& ir, const VectorOpIn& in);
 Value build_vector_max_i32(Builder& ir, const VectorOpIn& in);
 Value build_vector_min_u32(Builder& ir, const VectorOpIn& in);

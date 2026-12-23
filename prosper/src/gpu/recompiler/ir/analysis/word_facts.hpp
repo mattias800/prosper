@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <span>
 #include <vector>
 
@@ -49,6 +50,13 @@ struct WordFactOptions {
     // ds_*_addtid_b32 spills a VGPR to storage only it names (a graphics stage), and is not an
     // access to shared LDS.
     bool addtid_is_spill_slot = false;
+    // Only ask whether a word is genuine: every scalar counts as a dword, also half of a lane mask.
+    // For a reader that knows from elsewhere which of the two prosper holds (Domain).
+    bool guest_words = false;
+    // Lane slots to follow beside those the region reads: code after it may read them.
+    std::set<WordId> followed_slots;
+    std::set<WordId>
+        entry_slots;   // lane slots that hold a genuine scalar when the region is entered
     WordFactAblations ablations;
     bool operator==(const WordFactOptions&) const = default;
 };

@@ -1,3 +1,4 @@
+#include "gpu/recompiler/fragment_barycentrics.hpp"
 #include "gpu/recompiler/graphics_user_data_entry.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
@@ -41,6 +42,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_copy_continuation.hpp"
 #include "gpu/recompiler/rdna2_recompile_shared.hpp"
+#include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 
 namespace prosper::gpu {
 
@@ -376,6 +378,16 @@ bool rdna2_fragment_compiles_wave64(const uint32_t* code, size_t program_dwords)
                                         shader_program_hash(code, program_dwords)) == 64;
 }
 
+// Whether Kept binds a barycentric word that Observed leaves out.
+static bool keeps_unobserved_barycentrics(const uint32_t* code, size_t dwords,
+                                          const PixelSystemInputMapping* inputs) {
+    if (!inputs || inputs->barycentrics == PixelBarycentrics::Unavailable) return false;
+    std::vector<Rdna2Inst> program;
+    rdna2_walk(code, dwords, program);
+    return barycentric_words(*inputs, program, InterpolationWordUse::Kept).bound !=
+           barycentric_words(*inputs, program, InterpolationWordUse::Observed).bound;
+}
+
 std::vector<uint32_t>
 recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
                         const PixelSystemInputMapping* system_inputs,
@@ -383,10 +395,11 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                         const FragmentInterpolationLayout* interpolation, uint32_t wave_size,
                         const RecompileDiagnosticContext& diagnostic, FragmentFloatMode float_mode,
                         FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
-                        FragmentExportFormats export_formats) {
+                        FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch,
+                        InterpolationWordUse::Lanes barycentric_lanes) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
         !float_transport.canonical() || !float_flags.canonical() || !export_formats.canonical() ||
-        (system_inputs && !system_inputs->parameter_launch.canonical()))
+        !launch.canonical() || (system_inputs && !system_inputs->parameter_launch.canonical()))
         return {};
     std::vector<Rdna2Inst> ins;
     const size_t program_dwords = rdna2_walk(code, dwords, ins);
@@ -497,6 +510,15 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     b.float_transport = float_transport;
     b.fragment_program_hash = shader_program_hash(code, program_dwords);
     b.wave_size = effective_wave_size;
+    const char* unbounded = nullptr;
+    b.allocated_vgprs =
+        fragment_relative_read_allocation(ins, launch, effective_wave_size, &unbounded);
+    if (unbounded)
+        std::fprintf(stderr,
+                     "[relative-read-unbounded] program=0x%llx reason=%s rsrc1=0x%x: a computed "
+                     "VGPR index is judged as reaching any register\n",
+                     static_cast<unsigned long long>(diagnostic.program_address), unbounded,
+                     launch.value);
     for (uint32_t mrt = 0; mrt < kFragmentColorOutputs; ++mrt)
         b.color_output_class[mrt] = export_formats.output_class(mrt);
     b.begin_fragment(rt, color_mask);
@@ -536,19 +558,9 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     if (b.wave_size == 64) {
         auto scalar_only = proven_wave64_vcc_b32_low_only_pcs(ins, /*include_logical*/ true,
                                                               /*include_high_cselect*/ true);
-        rs.track_scc_definition = std::any_of(ins.begin(), ins.end(), [&](const auto& in) {
-            return (is_wave64_vcc_lo_scalar_cselect(in) ||
-                    is_wave64_vcc_lo_cselect_reading_vcc_hi(in)) &&
-                   !scalar_only.contains(in.pc);
-        });
         // Proven scalar-only selects retain generic lowering and its entry/width contract.
         b.vcc_b32_low_only_pcs = std::move(scalar_only);
         b.vcc_b32_low_only_analysis_done = true;
-        if (rs.track_scc_definition) {
-            // Initial bfalse is storage, not an architectural SCC. Only the new live scalar-VCC
-            // path opts into definition tracking; reuse the existing per-writer/merge proof.
-            rs.scc_merge_placeholder = true;
-        }
     }
     // Which S_LOAD_DWORDX2 loads are descriptor-table POINTERS rather than data. Seeded here, not
     // only in the CFG dispatcher: a shader emitted straight-line otherwise carries an empty set and
@@ -580,8 +592,17 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     // the launch profile is unknown and no absent word may be called unloaded (#5174).
     std::vector<LaunchVgpr> launch_inventory;
     if (system_inputs)
-        launch_inventory =
-            pixel_launch_vgprs(*system_inputs, derived_interpolation.requires_geometry, &ins);
+        launch_inventory = pixel_launch_vgprs(
+            *system_inputs, derived_interpolation.requires_geometry, &ins, barycentric_lanes);
+    if (system_inputs && !derived_interpolation.requires_geometry)
+        announce_altered_interpolation(diagnostic.program_address, ins);
+    uint32_t unbound_barycentrics = 0;
+    for (const auto& word : launch_inventory)
+        if (word.demanded && word.state == LaunchVgprState::Unsupplied)
+            unbound_barycentrics |= 1u << word.field;
+    if (unbound_barycentrics)
+        announce_unbound_barycentrics(diagnostic.program_address, system_inputs->barycentrics,
+                                      unbound_barycentrics);
     if (system_inputs) {
         // Retain supplied and partial launch bindings (rdna2_launch_vgprs). Reserved,
         // and loaded-but-unsupplied, words stay absent so seeding marks them placeholders. Vulkan
@@ -593,7 +614,9 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                 continue;
             uint32_t value = 0;
             if (launch.field <= 6) {
-                value = b.system_interpolation_component(launch.field, launch.component);
+                value = derived_interpolation.requires_geometry
+                            ? b.system_interpolation_component(launch.field, launch.component)
+                            : b.barycentric_component(launch.field, launch.component);
                 if (!value) {
                     log_recompile_diagnostic(
                         diagnostic, "recompile-reject", "terminal",
@@ -696,7 +719,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     // resource table. Loops (if any) are reconstructed by emit_body.
     seed_vector_word_definedness(
         rs, ins, /*native_interpolation=*/true, b.wave_size,
-        system_inputs && pixel_launch_profile_known(*system_inputs) ? &launch_inventory : nullptr);
+        system_inputs && pixel_launch_profile_known(*system_inputs) ? &launch_inventory : nullptr,
+        b.allocated_vgprs);
     configure_pixel_placeholder_origins(rs, launch_inventory,
                                         system_inputs && pixel_launch_profile_known(*system_inputs),
                                         system_inputs ? &system_inputs->parameter_launch : nullptr);
@@ -742,11 +766,30 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    const FragmentInterpolationLayout* interpolation, bool wave32,
                    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
                    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
-                   FragmentExportFormats export_formats) {
-    return recompile_with_arbitrary_placeholders(diagnostic, [&] {
+                   FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch) {
+    const auto compile = [&](InterpolationWordUse::Lanes barycentric_lanes) {
         return recompile_fragment_impl(code, dwords, rt, system_inputs, pcrel_dispatch_target,
                                        interpolation, wave32 ? 32u : 64u, diagnostic, float_mode,
-                                       float_transport, float_flags, export_formats);
+                                       float_transport, float_flags, export_formats, launch,
+                                       barycentric_lanes);
+    };
+    return recompile_with_arbitrary_placeholders(diagnostic, [&] {
+        // A refused program is compiled again with the I/J words it merely keeps: the emitter
+        // selects between a new and an old value per lane, and the old one then has a value.
+        RecompileDiagnosticAttempt observed;
+        auto module = compile(InterpolationWordUse::Observed);
+        if (module.empty() && keeps_unobserved_barycentrics(code, dwords, system_inputs)) {
+            RecompileDiagnosticAttempt kept;
+            module = compile(InterpolationWordUse::Kept);
+            if (!module.empty()) {
+                observed.replace_with(kept);
+                return module;
+            }
+            observed.note_failed_retry("kept-barycentrics", kept);
+            kept.discard();
+        }
+        observed.commit();
+        return module;
     });
 }
 

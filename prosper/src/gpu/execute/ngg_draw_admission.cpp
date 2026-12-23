@@ -40,6 +40,18 @@ NggHostCapabilities published_ngg_host_capabilities() {
     return host_slot();
 }
 
+const char* ngg_barycentric_refusal(const NggDrawRegisters& registers) {
+    const VgtShaderStages stages{registers.vgt_shader_stages_en};
+    if (!stages.primgen_enabled()) return nullptr;
+    if (registers.primitive_type == kPrimTriangleStrip) return "ngg-strip-order-visible";
+    if (registers.primitive_type != kPrimTriangleList) return "ngg-barycentric-primitive";
+    if ((registers.pa_su_sc_mode_cntl >> 19) & 1u) return "ngg-barycentric-provoking-last";
+    if (stages.gs_enabled() &&
+        ngg_output_topology(registers.vgt_gs_out_prim_type) != NggOutputTopology::TriangleList)
+        return "ngg-barycentric-line-output";
+    return nullptr;
+}
+
 NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDrawFacts& facts,
                                 const NggHostCapabilities& host) {
     NggDrawAdmission admission;
@@ -159,9 +171,11 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
             facts.raw_vertex_input_mask)
             return refuse("ngg-strip-order-visible");
     }
+    if (facts.barycentrics_bound)
+        if (const char* rule = ngg_barycentric_refusal(registers)) return refuse(rule);
 
-    if (!facts.user_data_range_known || facts.user_data_range_start != 0 ||
-        facts.user_data_range_end > kNggShellMaxPushWords)
+    // The range is absolute, so its start says only which words the program does not read.
+    if (!facts.user_data_range_known || facts.user_data_range_end > kNggShellMaxPushWords)
         return refuse("ngg-user-data-range");
     // Whether two more push words are needed for s0:s1 depends on the program, so the live producer
     // checks that room (ngg_live_draw.cpp).

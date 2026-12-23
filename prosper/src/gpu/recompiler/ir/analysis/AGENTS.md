@@ -68,6 +68,11 @@ list anywhere else. A row the table does not describe makes every word Hard.
   EXEC prosper runs is one hardware may have had. Which lanes hold the new word depends on that
   choice, so a union of two arms, or any wider EXEC, is Arbitrary. A scalar cannot say this (its
   fact is about the whole word), so a lane mask computed under such an EXEC stays Arbitrary.
+- **`WordFactOptions::guest_words` leaves `Domain` out.** Every result is then a dword, and a fact
+  only says whether the guest's word has a value. The dispatcher asks that, and has its own tags for
+  what is held; the census and the lowerings' questions need the domain.
+- **A lane slot that a region only writes, or only carries, is followed on request**
+  (`followed_slots`, `entry_slots`): the code after the region may read it.
 - **`Domain` is what prosper holds, not what the guest wrote.** The hardware has 64 bits; prosper has
   two dwords, or one Bool per lane, or both. A read of one dword needs the dword. The builders take
   the answer from the lowerings (`StepBuilder::hold_result`), and where a lowering keeps the dwords

@@ -1,0 +1,170 @@
+// A renderer-owned volume whose memory the guest hands to another texture.
+//
+// Unreal places short-lived targets on one shared block of memory. A 64^3 lighting volume the
+// renderer produced claimed its 4 MiB of guest bytes for the rest of the run, so every draw that
+// sampled a depth buffer, colour target or compute result placed there later was dropped: 6,665 of
+// 34,700 draws in one Sonic Racing: CrossWorlds run. The claim now ends where a later write begins.
+#include "shared/live/live_renderer_internal.hpp"
+
+#include <cstdint>
+#include <gtest/gtest.h>
+
+namespace {
+using namespace prosper::frontend;
+
+constexpr uint64_t kVolume = 0x601de50000ull, kVolumeBytes = 4ull << 20;
+constexpr uint64_t kReused = kVolume + 0x100000, kReusedBytes = 0x80000;
+
+class VolumeMemoryReuse : public ::testing::Test {
+protected:
+    void SetUp() override {
+        prosper::test::persistent_ds_cache().clear();
+        g_ever_volume_target = true;
+        claim();
+    }
+    void TearDown() override {
+        prosper::test::persistent_ds_cache().clear();
+        g_volume_targets.clear();
+        g_ever_volume_target = false;
+    }
+    // The renderer writes a version of the volume.
+    void claim() {
+        RttSurf& volume = cache_[kVolume];
+        volume.w = volume.h = volume.volume_depth = 64;
+        volume.gpu_valid = true;
+        settle_volume_guest_footprint(kVolume, volume, true, kVolumeBytes, true);
+    }
+    bool blocks(uint64_t address, uint64_t bytes, const RendererImageReader& reader = {}) {
+        return unpublished_volume_blocks_read(kVolume, cache_.at(kVolume), address, bytes, reader);
+    }
+    // The renderer handles a volume pass at `base`: `held` says whether it now holds the result.
+    void later_volume(uint64_t base, uint64_t bytes, bool held, bool proven = true) {
+        RttSurf& volume = cache_[base];
+        volume.w = volume.h = volume.volume_depth = 32;
+        volume.gpu_valid = held;
+        settle_volume_guest_footprint(base, volume, held, bytes, proven);
+        note_volume_over_older_volumes(cache_, base, volume);
+    }
+    RttCache cache_;
+};
+}   // namespace
+
+TEST_F(VolumeMemoryReuse, AVolumeKeepsReadersOffItsBytes) {
+    EXPECT_TRUE(blocks(kReused, kReusedBytes));
+    EXPECT_TRUE(blocks(kVolume, kVolumeBytes));
+}
+
+TEST_F(VolumeMemoryReuse, AGuestWriteTakesItsRangeAndNoMore) {
+    invalidate_cpu_rtt_guest_write(cache_, kReused, kReusedBytes);
+    ASSERT_TRUE(cache_.contains(kVolume));
+    EXPECT_FALSE(blocks(kReused, kReusedBytes));
+    EXPECT_TRUE(blocks(kReused - 1, kReusedBytes));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes + 1));
+    EXPECT_TRUE(blocks(kVolume, kVolumeBytes)) << "the volume itself is still incomplete in memory";
+}
+
+TEST_F(VolumeMemoryReuse, ANewVolumeVersionTakesTheBytesBack) {
+    invalidate_cpu_rtt_guest_write(cache_, kReused, kReusedBytes);
+    note_2d_target_over_volumes(cache_, kReused, 0);
+    claim();
+    EXPECT_TRUE(blocks(kReused, kReusedBytes));
+}
+
+TEST_F(VolumeMemoryReuse, AColourTargetTakesItsFootprint) {
+    note_2d_target_over_volumes(cache_, kReused, kReusedBytes);
+    EXPECT_FALSE(blocks(kReused, kReusedBytes));
+    EXPECT_FALSE(blocks(kReused + 0x1000, 0x1000)) << "a level or slice inside the target";
+    EXPECT_TRUE(blocks(kReused + kReusedBytes, 0x1000));
+}
+
+TEST_F(VolumeMemoryReuse, AColourTargetOfUnknownSizeAnswersForAViewItsImageServes) {
+    note_2d_target_over_volumes(cache_, kReused, 0);
+    EXPECT_FALSE(blocks(kReused, kReusedBytes, {.color_image_serves = true}));
+    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000, {.color_image_serves = true}));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "a reader of the bytes themselves";
+}
+
+TEST_F(VolumeMemoryReuse, ATextureLargerThanTheTargetStillNeedsTheVolumesBytes) {
+    note_2d_target_over_volumes(cache_, kReused, 0x10000);
+    EXPECT_FALSE(blocks(kReused, 0x10000));
+    EXPECT_TRUE(blocks(kReused, 0x100000));
+}
+
+TEST_F(VolumeMemoryReuse, ALaterVolumeTakesItsFootprint) {
+    later_volume(kReused, kReusedBytes, true);
+    EXPECT_FALSE(blocks(kReused, kReusedBytes));
+    EXPECT_FALSE(blocks(kReused + 0x1000, 0x1000));
+    EXPECT_TRUE(blocks(kReused - 1, kReusedBytes))
+        << "the bytes before it are still the older one's";
+    EXPECT_TRUE(blocks(kReused, kReusedBytes + 1));
+    const RttSurf& later = cache_.at(kReused);
+    EXPECT_TRUE(unpublished_volume_blocks_read(kReused, later, kReused, kReusedBytes))
+        << "its own bytes are not in guest memory either";
+    claim();
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "the older address was written again";
+}
+
+TEST_F(VolumeMemoryReuse, AVolumeTheRendererDoesNotHoldTakesNothing) {
+    later_volume(kReused, kReusedBytes, false);
+    EXPECT_TRUE(blocks(kReused, kReusedBytes));
+    // Its image is gone but its claim is kept: a partial guest write leaves a volume like this.
+    later_volume(kReused, kReusedBytes, true);
+    claim();
+    cache_.at(kReused).gpu_valid = false;
+    note_volume_over_older_volumes(cache_, kReused, cache_.at(kReused));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes));
+}
+
+TEST_F(VolumeMemoryReuse, ALaterVolumeOfUnprovenSizeAnswersForAViewItsImageServes) {
+    later_volume(kReused, kReusedBytes, true, /*proven=*/false);
+    EXPECT_FALSE(blocks(kReused, kReusedBytes, {.color_image_serves = true}));
+    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000, {.color_image_serves = true}));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "a reader of the bytes themselves";
+}
+
+TEST_F(VolumeMemoryReuse, LaterVolumesAndGuestWritesTogetherReleaseTheWholeVolume) {
+    later_volume(kVolume, kVolumeBytes, true);
+    EXPECT_TRUE(blocks(kVolume, kVolumeBytes)) << "a volume does not take its own bytes";
+    later_volume(kVolume - 0x100000, 0x200000, true);
+    invalidate_cpu_rtt_guest_write(cache_, kVolume + 0x100000, 0x40000);
+    later_volume(kVolume + 0x140000, kVolumeBytes, true);
+    ASSERT_TRUE(cache_.contains(kVolume));
+    EXPECT_FALSE(blocks(kVolume, kVolumeBytes));
+}
+
+TEST_F(VolumeMemoryReuse, OnlyANewerDepthTargetAnswers) {
+    prosper::test::PersistentDsKey key;
+    key.dr = key.dw = kReused, key.w = 1920, key.h = 1080;
+    auto& depth = prosper::test::persistent_ds_cache()[key];
+    depth.depth_valid = true;
+    depth.last_depth_write = ++prosper::test::persistent_ds_write_generation();
+    const RendererImageReader same{.w = 1920, .h = 1080}, larger{.w = 3840, .h = 2160};
+    EXPECT_FALSE(blocks(kReused, kReusedBytes, same));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes, larger));
+    EXPECT_TRUE(blocks(kReused, kReusedBytes)) << "a reader of the bytes themselves";
+    EXPECT_TRUE(blocks(kReused + 0x1000, 0x1000, same));
+    claim();
+    EXPECT_TRUE(blocks(kReused, kReusedBytes, same)) << "the volume was written after this depth";
+    depth.last_depth_write = ++prosper::test::persistent_ds_write_generation();
+    depth.depth_valid = false;
+    EXPECT_TRUE(blocks(kReused, kReusedBytes, same)) << "the renderer no longer holds the depth";
+}
+
+// The drop line says what the renderer holds at the texture's address.
+TEST_F(VolumeMemoryReuse, TheDropLineNamesTheRenderersImages) {
+    EXPECT_EQ(describe_renderer_images_at(cache_, kReused, 5), " renderer-image=none");
+    prosper::test::PersistentDsKey key{};
+    key.dw = kReused;
+    key.w = 32;
+    key.h = 16;
+    auto& depth = prosper::test::persistent_ds_cache()[key];
+    depth.depth_valid = true;
+    depth.last_depth_write = 6;
+    EXPECT_EQ(describe_renderer_images_at(cache_, kReused, 5), " depth-target=32x16");
+    EXPECT_EQ(describe_renderer_images_at(cache_, kReused, 6),
+              " depth-target=32x16/older-than-volume");
+    depth.depth_valid = false;
+    EXPECT_EQ(describe_renderer_images_at(cache_, kReused, 5), " depth-target=32x16/stale");
+    EXPECT_NE(describe_renderer_images_at(cache_, kVolume, 5).find(" color-target=64x64/format"),
+              std::string::npos);
+}

@@ -271,14 +271,17 @@ TEST(ScalarPairMask, AFabricatedVccHiSiblingIsNotAMask) {
         << reason;
 }
 
-TEST(ScalarPairMask, OtherSaveexecFormsHaveNoEmitterYet) {
-    // Only s_and_saveexec_b64 has an emitter (and the guard). s_or_saveexec_b64 refuses as an
-    // unresolved operand even for a fully defined pair, so a new emitter must bring the guard.
-    for (Stage stage : {Stage::Compute, Stage::Fragment}) {
-        EXPECT_TRUE(compile(stage, program(kDefined, {0xbe8a2504u})).empty()) << name(stage);
-        EXPECT_NE(last_terminal_reject_reason(kAddress).find("mode=unresolved-operand"),
-                  std::string::npos);
-    }
+TEST(ScalarPairMask, OtherSaveexecFormsBringTheGuardWhereTheyTakeAScalarPair) {
+    constexpr uint32_t kOrSaveexec = 0xbe8a2504u;   // s_or_saveexec_b64 s[10:11], s[4:5]
+    EXPECT_FALSE(compile(Stage::Fragment, program(kDefined, {kOrSaveexec})).empty());
+    // One path never wrote s[4:5]: no lane bits may come of it.
+    EXPECT_TRUE(compile(Stage::Fragment, program(kOnePath, {kOrSaveexec})).empty());
+    EXPECT_NE(last_terminal_reject_reason(kAddress).find(kReason), std::string::npos)
+        << last_terminal_reject_reason(kAddress);
+    // Compute does not take the pair for this form yet, and says so.
+    EXPECT_TRUE(compile(Stage::Compute, program(kDefined, {kOrSaveexec})).empty());
+    EXPECT_NE(last_terminal_reject_reason(kAddress).find("mode=unresolved-operand"),
+              std::string::npos);
 }
 
 namespace {

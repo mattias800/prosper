@@ -88,8 +88,12 @@ TEST(BuildShaderResources, Contract) {
         CHECK(!gen5_image_format(0, &fi) && fi.format == DataFormat::Unknown, "IMG_FMT 0 (INVALID) unmapped");
         CHECK(!gen5_image_format(9, &fi), "IMG_FMT 9 (16_USCALED) unmapped -> false");
         CHECK(!gen5_image_format(44, &fi), "IMG_FMT 44 (10_10_10_2) unmapped -> false");
-        CHECK(!gen5_image_format(51, &fi) && !gen5_image_format(54, &fi) && !gen5_image_format(55, &fi),
-              "packed SNORM/UINT/SINT buffer formats remain fail-closed for image upload");
+        CHECK(gen5_image_format(54, &fi) && fi.format == DataFormat::Uint2_10_10_10 &&
+                  fi.num_components == 4 && fi.bytes_per_block == 4 && fi.block_width == 1 &&
+                  !fi.srgb && !fi.snorm,
+              "IMG_FMT 54 -> R10G10B10A2 UINT packed, 4 B/texel");
+        CHECK(!gen5_image_format(51, &fi) && !gen5_image_format(55, &fi),
+              "packed SNORM/SINT buffer formats remain fail-closed for image upload");
         CHECK(!gen5_image_format(157, &fi), "IMG_FMT 157 (FMASK) unmapped -> false");
         CHECK(!gen5_image_format(511, &fi), "IMG_FMT 511 out-of-table -> false");
         CHECK(image_type_to_dim(8) == 0 && image_type_to_dim(9) == 1 &&

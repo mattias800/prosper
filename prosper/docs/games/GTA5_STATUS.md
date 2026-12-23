@@ -5417,6 +5417,11 @@ One line per falsified hypothesis, the evidence that killed it, and where. **Rea
 a new one** — and note which entries are *solid* versus *void*, because a void result is not a
 falsification.
 
+- **"The missing player character in the bank interior is a lost draw"**: falsified 2026-12-23 on one
+  recorded frame of the default route, replayed submit by submit. His rifle and hat are drawn at the left
+  edge and no draw of his is dropped or refused; the camera stands further right than expected, and how
+  far varies between runs. Compare camera positions, not draws (comment on #1873).
+
 - **#5497's `ps_405a9fc400` PC 153 refusal is an untouched launch s3 poisoned by a CFG
   join** — falsified by instruction-order mark tracing: PC 152 overwrites s3 with
   READFIRSTLANE of v34, defined inside current EXEC but hard outside it. That transfer loses

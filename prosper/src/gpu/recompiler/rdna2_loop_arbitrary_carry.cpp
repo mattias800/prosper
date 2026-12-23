@@ -1,4 +1,5 @@
 // See rdna2_loop_arbitrary_carry.hpp.
+#include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_loop_arbitrary_carry.hpp"
 
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -8,6 +9,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
+#include <set>
+#include <vector>
 
 namespace prosper::gpu {
 namespace {
@@ -17,15 +21,64 @@ bool any_in(const std::set<uint64_t>& roots, const std::set<uint64_t>& set) {
                        [&](uint64_t root) { return set.contains(root); });
 }
 
+using OwedRoots = std::map<uint64_t, std::set<uint64_t>>;
+
+// Reading a word reads what its assumption owes.
+void add_owed_roots(std::set<uint64_t>& roots, const OwedRoots& owed) {
+    std::vector<uint64_t> open(roots.begin(), roots.end());
+    while (!open.empty()) {
+        const auto owes = owed.find(open.back());
+        open.pop_back();
+        if (owes == owed.end()) continue;
+        for (const uint64_t root : owes->second)
+            if (roots.insert(root).second) open.push_back(root);
+    }
+}
+
+// The assumptions of the loops inside this one follow what they owe: one that owes a broken
+// assumption is broken, one that owes a weak one is weak, or broken where it holds a scalar or a
+// strong read needed the definedness.
+bool settle_inner_roots(LoopRootVerdicts& verdict, const SpirvCompute& b, uint32_t header_pc) {
+    bool grew = false;
+    for (const auto& [root, owes] : b.loop_blanket_roots_owed) {
+        if (root >> 16u == header_pc || verdict.violated.contains(root)) continue;
+        const bool weak = any_in(owes, verdict.weak);
+        if (any_in(owes, verdict.violated) ||
+            (weak && (!vector_blanket_word(static_cast<int>(root & 0xffffu)) ||
+                      b.loop_blanket_roots_strong.contains(root)))) {
+            verdict.weak.erase(root);
+            grew = verdict.violated.insert(root).second || grew;
+        } else if (weak) {
+            grew = verdict.weak.insert(root).second || grew;
+        }
+    }
+    return grew;
+}
+
 }   // namespace
 
 LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, uint32_t header_pc,
                                     const std::map<int, std::set<uint64_t>>& carried,
                                     const std::map<int, uint32_t>& confined,
-                                    const std::set<int>& arbitrary, bool weak_allowed) {
+                                    const std::set<int>& arbitrary, bool weak_allowed,
+                                    const std::map<int, ScalarSourceMarks>& backedge) {
     LoopRootVerdicts verdict;
+    add_owed_roots(b.loop_blanket_roots_read, b.loop_blanket_roots_owed);
+    add_owed_roots(b.loop_blanket_roots_strong, b.loop_blanket_roots_owed);
+    for (const auto& entry : carried) {
+        const int word = entry.first;
+        const uint64_t root = blanket_root(header_pc, word);
+        const auto known = backedge.find(word);
+        const int held = arbitrary_outside_root(root) ? word - kArbitraryOutsideRootOffset : word;
+        const auto back = known != backedge.end() ? known->second : carried_word_marks(rs, held);
+        auto& owed = b.loop_blanket_roots_owed[root];
+        owed.insert(back.blanket_roots.begin(), back.blanket_roots.end());
+        owed.insert(back.scoped_blanket_roots.begin(), back.scoped_blanket_roots.end());
+        owed.erase(root);
+        if (owed.empty()) b.loop_blanket_roots_owed.erase(root);
+    }
     for (bool grew = true; grew;) {
-        grew = false;
+        grew = settle_inner_roots(verdict, b, header_pc);
         for (const auto& entry : carried) {
             const int word = entry.first;
             const uint64_t root = blanket_root(header_pc, word);
@@ -39,13 +92,15 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
                     grew = verdict.violated.insert(root).second || grew;
                 continue;
             }
-            const auto back = carried_word_marks(rs, word);
+            const auto known = backedge.find(word);
+            const auto back =
+                known != backedge.end() ? known->second : carried_word_marks(rs, word);
             if (!back.placeholder) continue;
             const auto owner = confined.find(word);
             const bool defined =
                 !back.hard ||
                 (owner != confined.end() && vector_word_defined_in_exec(rs, back, owner->second));
-            const bool arbitrary_back = word >= kVectorBlanketBase && back.hard && back.arbitrary;
+            const bool arbitrary_back = vector_blanket_word(word) && back.hard && back.arbitrary;
             bool violated = any_in(back.blanket_roots, verdict.violated);
             bool weak = false;
             if (!violated && arbitrary.contains(word)) {
@@ -60,7 +115,7 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
                 violated = !defined && !arbitrary_back;
                 // A scalar word holds no arbitrary value, and a strong read (an unbounded or
                 // writing address, a vector value read into a scalar) needed the definedness.
-                if (weak && (word < kVectorBlanketBase || !weak_allowed ||
+                if (weak && (!vector_blanket_word(word) || !weak_allowed ||
                              b.loop_blanket_roots_strong.contains(root))) {
                     weak = false;
                     violated = true;

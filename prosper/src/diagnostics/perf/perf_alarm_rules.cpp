@@ -1,6 +1,7 @@
 #include "diagnostics/perf/perf_alarm_rules.hpp"
 #include "diagnostics/perf/arbitrary_placeholder.hpp"
 #include "diagnostics/perf/frame_flicker.hpp"
+#include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/missing_register_read.hpp"
 #include "diagnostics/perf/readfirst_own_lane.hpp"
 #include "diagnostics/perf/unrealized_float_mode.hpp"
@@ -135,6 +136,7 @@ const std::vector<const char*>& rule_names() {
         "unsupported-wave64-shaders",
         "frame-flicker",
         "flat-picture",
+        "gpu-lost",
     };
     return names;
 }
@@ -202,7 +204,7 @@ bool rule_has_data(const char* rule, const WindowSample& w) {
 uint32_t sustain_windows(const char* rule) {
     const std::string r = rule ? rule : "";
     if (r == "arbitrary-placeholder-admitted" || r == "missing-register-read" ||
-        r == "readfirstlane-own-lane" || r == "float-mode-unrealized")
+        r == "readfirstlane-own-lane" || r == "float-mode-unrealized" || r == "gpu-lost")
         return kCorrectnessSustainWindows;
     if (r == "rtt-colorless-publication") return kRttColorlessPublicationSustainWindows;
     if (r == "dropped-draws" || r == "skipped-dispatches" || r == "gpu-memory-off-device" ||
@@ -288,6 +290,7 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
     append_missing_read_alarm(out, w);
     append_own_lane_readfirst_alarm(out, w);
     append_unrealized_float_alarm(out, w);
+    append_gpu_loss_alarm(out, w);
     const double budget = w.budget_ms();
 
     // texture-cache-thrash (RATE + STATE). The refusal count is the signal; evictions and fill are

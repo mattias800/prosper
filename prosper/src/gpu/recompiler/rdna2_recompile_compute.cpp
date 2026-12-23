@@ -644,6 +644,8 @@ struct ComputeConstantFoldAttempt {
     bool changed = false;
     bool missing_mask_words = false;
     bool missing_scalar_publication = false;
+    // The structured emitter refused a program with branches that nothing offered to the dispatcher.
+    bool dispatcher_untried = false;
 };
 std::vector<uint32_t>
 recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
@@ -652,7 +654,11 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                        ComputeConstantFoldAttempt* fold_attempt = nullptr,
                        std::vector<uint32_t>* store_loop_data_retry = nullptr,
                        bool spilled_mask_bool_halves = false,
-                       bool portable_wave32_readfirstlane = false);
+                       bool portable_wave32_readfirstlane = false, bool through_dispatcher = false);
+std::vector<uint32_t> recompile_compute_original_routes(
+    const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
+    const ComputeShaderConfig& config, const RecompileDiagnosticContext& diagnostic,
+    const PortableEntryExecRoot& entry, ComputeConstantFoldAttempt& fold_attempt);
 }   // namespace
 
 std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
@@ -670,8 +676,54 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
     // caller left unset still fall through to their live read until the other stages migrate too.
     CompilerChoiceScope request_choices(config.choices);
     const PortableEntryExecRoot entry(code, dwords, config);
-    RecompileDiagnosticAttempt attempt_diagnostics;
     ComputeConstantFoldAttempt fold_attempt;
+    RecompileDiagnosticAttempt refusal;
+    std::vector<uint32_t> module = recompile_compute_original_routes(
+        code, dwords, rt, config, diagnostic, entry, fold_attempt);
+    // The dispatcher proves every input, mask and vote on its own and holds state the structured
+    // emitter cannot join. Only a refused program gets here, so no accepted module changes.
+    if (module.empty() && config.dispatcher_retry && fold_attempt.dispatcher_untried &&
+        !config.force_exchange_dispatcher) {
+        RecompileDiagnosticAttempt retry;
+        module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry, true, nullptr,
+                                        nullptr, false, false, /*through_dispatcher=*/true);
+        if (module.empty()) refusal.note_failed_retry("dispatcher", retry);
+        retry.discard();
+        if (!module.empty()) {
+            refusal.discard();
+            log_recompile_diagnostic(diagnostic, "compute-cfg", nullptr,
+                                     "the dispatcher holds what the structured emitter refused");
+        }
+    }
+    refusal.commit();
+    // ADR 0028 route 3, default OFF: a module that needs a subgroup wider than the host's gets one
+    // second chance through the exact exchange dispatcher. It replaces the original only when it
+    // compiles and no longer needs the wider subgroup, so a refusal is never turned into a
+    // different (silently approximate) program.
+    const uint32_t width = config.wave64_exchange_width;
+    if (!width || module.empty() || config.force_exchange_dispatcher ||
+        config.native_subgroup_size || config.wave_size != 64 ||
+        compute_extent_is_partial(config) || compute_spirv_min_subgroup_size(module) <= width)
+        return module;
+    ComputeShaderConfig retry = config;
+    retry.force_exchange_dispatcher = true;
+    std::vector<uint32_t> exchanged =
+        recompile_compute_once(code, dwords, rt, retry, diagnostic, entry);
+    // The retry must be a pure exchange: a native subgroup operation (which can be emitted without
+    // raising the minimum-subgroup marker) would make its exactness depend on the host's width.
+    if (!exchanged.empty() && compute_spirv_min_subgroup_size(exchanged) <= width &&
+        !compute_spirv_uses_group_non_uniform(exchanged))
+        return exchanged;
+    return module;
+}
+
+namespace {
+// The routes that choose their own emitter, with their retries.
+std::vector<uint32_t> recompile_compute_original_routes(
+    const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
+    const ComputeShaderConfig& config, const RecompileDiagnosticContext& diagnostic,
+    const PortableEntryExecRoot& entry, ComputeConstantFoldAttempt& fold_attempt) {
+    RecompileDiagnosticAttempt attempt_diagnostics;
     std::vector<uint32_t> store_loop_data_retry;
     std::vector<uint32_t> module = recompile_compute_once(
         code, dwords, rt, config, diagnostic, entry, true, &fold_attempt, &store_loop_data_retry);
@@ -729,6 +781,8 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
         RecompileDiagnosticAttempt bool_half_diagnostics;
         bool_half_module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry, true,
                                                   nullptr, nullptr, true);
+        if (bool_half_module.empty())
+            attempt_diagnostics.note_failed_retry("mask-halves-as-bool", bool_half_diagnostics);
         bool_half_diagnostics.discard();
     }
     if (fold_retry) {
@@ -742,6 +796,9 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
             RecompileDiagnosticAttempt bool_half_diagnostics;
             bool_half_module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
                                                       false, nullptr, nullptr, true);
+            if (bool_half_module.empty())
+                original_diagnostics.note_failed_retry("mask-halves-as-bool",
+                                                       bool_half_diagnostics);
             bool_half_diagnostics.discard();
             if (!bool_half_module.empty()) {
                 original_diagnostics.discard();
@@ -755,35 +812,16 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
     } else {
         attempt_diagnostics.commit();
     }
-    // ADR 0028 route 3, default OFF: a module that needs a subgroup wider than the host's gets one
-    // second chance through the exact exchange dispatcher. It replaces the original only when it
-    // compiles and no longer needs the wider subgroup, so a refusal is never turned into a
-    // different (silently approximate) program.
-    const uint32_t width = config.wave64_exchange_width;
-    if (!width || module.empty() || config.force_exchange_dispatcher ||
-        config.native_subgroup_size || config.wave_size != 64 ||
-        compute_extent_is_partial(config) || compute_spirv_min_subgroup_size(module) <= width)
-        return module;
-    ComputeShaderConfig retry = config;
-    retry.force_exchange_dispatcher = true;
-    std::vector<uint32_t> exchanged =
-        recompile_compute_once(code, dwords, rt, retry, diagnostic, entry);
-    // The retry must be a pure exchange: a native subgroup operation (which can be emitted without
-    // raising the minimum-subgroup marker) would make its exactness depend on the host's width.
-    if (!exchanged.empty() && compute_spirv_min_subgroup_size(exchanged) <= width &&
-        !compute_spirv_uses_group_non_uniform(exchanged))
-        return exchanged;
     return module;
 }
 
-namespace {
 std::vector<uint32_t>
 recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
                        const ComputeShaderConfig& config, RecompileDiagnosticContext diagnostic,
                        const PortableEntryExecRoot& entry, bool fold_constants,
                        ComputeConstantFoldAttempt* fold_attempt,
                        std::vector<uint32_t>* store_loop_data_retry, bool spilled_mask_bool_halves,
-                       bool portable_wave32_readfirstlane) {
+                       bool portable_wave32_readfirstlane, bool through_dispatcher) {
     if (!config.float_transport.canonical()) return {};
     const bool has_null_guarded_raw_store = rt &&
         std::any_of(rt->resources.begin(), rt->resources.end(),
@@ -1058,7 +1096,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     b.storage_buffer_int64_atomics = config.storage_buffer_int64_atomics;
     b.packed_r11_storage = config.packed_r11_storage;
     b.compute_pgm_rsrc1 = config.compute_pgm_rsrc1;
-    b.compute_allocated_vgprs = config.allocated_vgprs;
+    b.allocated_vgprs = config.allocated_vgprs;
     b.compute_fp16_overflow = config.fp16_overflow;
     b.begin(1, rt, local_x, local_y, local_z, wave_size,
             static_cast<uint32_t>(config.user_sgprs.size()));
@@ -1146,6 +1184,16 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         if (store_loop_data_retry && b.compute_store_loop_data_retry)
             *store_loop_data_retry = b.saved_mask_original_words;
         if (fold_attempt) {
+            fold_attempt->dispatcher_untried =
+                !b.dispatcher_entered && !config.force_exchange_dispatcher &&
+                std::ranges::any_of(ins,
+                                    [](const Rdna2Inst& in) {
+                                        return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x04 &&
+                                               in.opcode <= 0x09;
+                                    }) &&
+                std::ranges::none_of(ins, [](const Rdna2Inst& in) {
+                    return in.fmt == Rdna2Format::SOPP && in.opcode == 0x0a;   // s_barrier
+                });
             fold_attempt->missing_scalar_publication =
                 b.stage_reject_reason == "unmodelled-scalar-publication";
             fold_attempt->missing_mask_words =
@@ -1153,6 +1201,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                 b.stage_reject_reason == "saved-mask-copy-words-unavailable";
         }
     };
+    b.whole_body_dispatcher = through_dispatcher;
     if (config.force_exchange_dispatcher) {
         // ADR 0028 route 3 retry: every invocation of the workgroup runs the same persistent
         // dispatcher, so each cross-lane service (readlane, readfirstlane, mask reductions,
@@ -1163,6 +1212,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         // module. A partial thread extent is refused by the caller BEFORE this runs.
         if (!b.has_workgroup_execution() || wave_size != 64) return {};
         b.wave64_exchange_dispatcher = true;
+        prepare_body_proofs(b, rs, ins, rt, code, dwords);
         if (!emit_cfg_state_machine(
                 b, rs, ins, safe_branches, rt, /*allow_exec_update*/ true, /*allow_smem*/ true,
                 [](RegState&, const Rdna2Inst&) { return false; }, code, dwords,
@@ -1354,6 +1404,7 @@ RecompileCoverage recompile_coverage(const uint32_t* code, size_t dwords,
                     if (i.opcode == 0x22u) return i.mimg_dim == 1u || i.mimg_dim == 5u;
                     if (i.opcode == 0x2fu)
                         return i.mimg_dim == 1u || i.mimg_dim == 3u || i.mimg_dim == 5u;
+                    if (i.opcode == kMimgOpcodeGather4L) return i.mimg_dim == 1u;
                     if (i.opcode == 0x24u || i.opcode == 0x25u || i.opcode == 0x40u ||
                         i.opcode == 0x47u || i.opcode == 0x57u)
                         return i.mimg_dim == 1u || i.mimg_dim == 5u;

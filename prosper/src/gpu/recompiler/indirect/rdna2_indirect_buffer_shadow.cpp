@@ -329,7 +329,8 @@ bool parse_indirect_buffer_relocation(
         return false;
     const size_t header = source_bytes;
     const uint32_t record_count = load_u32(bytes, header + 16u);
-    const uint32_t segment_count = load_u32(bytes, header + 20u);
+    const uint32_t segment_count =
+        load_u32(bytes, header + kIndirectBufferRelocationSegmentCountOffset);
     const uint32_t witness_count = load_u32(bytes, header + 24u);
     const uint32_t payload_offset = load_u32(bytes, header + 28u);
     const uint32_t payload_bytes = load_u32(bytes, header + 32u);
@@ -593,7 +594,8 @@ bool build_indirect_buffer_relocation(
     store_u32(owner->data(), header + 8u, layout.tag);
     store_u32(owner->data(), header + 12u, static_cast<uint32_t>(source.size));
     store_u32(owner->data(), header + 16u, static_cast<uint32_t>(records.size()));
-    store_u32(owner->data(), header + 20u, static_cast<uint32_t>(merged.size()));
+    store_u32(owner->data(), header + kIndirectBufferRelocationSegmentCountOffset,
+              static_cast<uint32_t>(merged.size()));
     store_u32(owner->data(), header + 24u, static_cast<uint32_t>(witness_words.size()));
     store_u32(owner->data(), header + 28u, payload_offset);
     store_u32(owner->data(), header + 32u, payload_bytes);

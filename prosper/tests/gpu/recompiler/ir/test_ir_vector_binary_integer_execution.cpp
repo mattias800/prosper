@@ -106,6 +106,8 @@ TEST(IrVectorBinaryIntegerExecution, HandWorkedIsaCasesCheckEvalAndExecutionInde
     };
     // U24 masks each source; (2^24-1)^2 mod 2^32 = 0xfe000001. Shifts mask to five bits.
     const Example examples[] = {
+        {0x109, 0xff000003, 0xffffffff, 0xfffffffd},   // I24 sign-extends bit 23: 3 * -1
+        {0x109, 0x00800000, 2, 0xff000000},
         {0x10b, 0xff000003, 0xff000005, 15},
         {0x10b, 0xffffffff, 0xffffffff, 0xfe000001},
         {0x111, 0x80000000, 0x7fffffff, 0x80000000},
@@ -243,7 +245,7 @@ TEST(IrVectorBinaryIntegerExecution, IntegerModifiersAndNoncanonicalFieldsRemain
     }
 }
 TEST(IrVectorBinaryIntegerExecution, UnimplementedMathAndUnsupportedSpecialWordsStayRefused) {
-    for (uint32_t op : {0x109u, 0x10au, 0x10cu})
+    for (uint32_t op : {0x10au, 0x10cu})
         EXPECT_FALSE(run_vector_op_per_lane(words(op), lane_inputs(7)).error.empty());
     Form invalid;
     invalid.s0 = 251;   // No numeric service exists for this special operand.
@@ -303,5 +305,5 @@ TEST(IrVectorBinaryIntegerExecution, ExportsEveryCanonicalFormAndOldEncodingCont
             }
     manifest.close();
     ASSERT_TRUE(manifest.good());
-    EXPECT_EQ(count, 480u);
+    EXPECT_EQ(count, 512u);
 }

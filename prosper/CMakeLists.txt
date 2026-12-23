@@ -1003,6 +1003,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_dropped_image_descriptor
     SOURCES tests/gpu/diagnostics/test_dropped_image_descriptor.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_descriptor_decline
+    SOURCES tests/gpu/resources/test_descriptor_decline.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_fragment_entry_prefix
     SOURCES tests/gpu/execute/test_fragment_entry_prefix.cpp
     INCLUDES tests LIBRARIES prosper_core)
@@ -1101,6 +1104,10 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_compute_dispatch_launch
     SOURCES tests/gpu/execute/test_compute_dispatch_launch.cpp
     INCLUDES tests
+    LIBRARIES prosper_core)
+  # Which compute dispatches overwrite a whole 3D image, so its old bytes do not matter.
+  prosper_add_gtest(test_compute_full_image_store
+    SOURCES tests/gpu/recompiler/test_compute_full_image_store.cpp
     LIBRARIES prosper_core)
   prosper_add_gtest(test_compute_vgpr_allocation
     SOURCES tests/gpu/capture/test_compute_vgpr_allocation.cpp
@@ -1553,6 +1560,11 @@ if(TARGET prosper_core)
   # cached live producer. Pure CPU; the Kena arms compile the captured chain from tests/data.
   prosper_add_gtest(test_ngg_draw_admission
     SOURCES tests/gpu/execute/test_ngg_draw_admission.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
+  # #3135: a lost NGG draw is tried by the subgroup path or names why not. Pure CPU.
+  prosper_add_gtest(test_ngg_draw_candidate
+    SOURCES tests/gpu/execute/test_ngg_draw_candidate.cpp
     INCLUDES src tests
     LIBRARIES prosper_core)
   # #3135 P6: an indexed merged-NGG draw's index decode and primitive restart. Pure CPU.
@@ -2322,6 +2334,10 @@ if(TARGET prosper_core)
     SOURCES frontends/shared/tests/test_rtt_injection.cpp
     INCLUDES frontends)
 
+  prosper_add_gtest(test_volume_superseded_ranges
+    SOURCES frontends/shared/tests/test_volume_superseded_ranges.cpp
+    INCLUDES frontends)
+
   prosper_add_gtest(test_volume_target_index
     SOURCES frontends/shared/tests/test_volume_target_index.cpp
     INCLUDES frontends)
@@ -2785,6 +2801,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_missing_register_read_alarm
     SOURCES tests/diagnostics/test_missing_register_read_alarm.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_gpu_loss_alarm
+    SOURCES tests/diagnostics/test_gpu_loss_alarm.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_readfirst_own_lane_alarm
     SOURCES tests/diagnostics/test_readfirst_own_lane_alarm.cpp
     LIBRARIES prosper_core)
@@ -2849,6 +2868,11 @@ if(TARGET prosper_core)
             tests/gpu/recompiler/test_launch_word_use.cpp
             tests/gpu/recompiler/test_vector_word_trace.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_pixel_barycentrics
+    SOURCES tests/gpu/recompiler/test_pixel_barycentrics.cpp
+            tests/gpu/capture/test_barycentric_compile_inputs.cpp
+    INCLUDES src tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_fragment_scalar_vcc_pair
     SOURCES tests/gpu/recompiler/test_fragment_scalar_vcc_pair.cpp
     INCLUDES src tests
@@ -2873,6 +2897,14 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_readfirst_route.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_addtid_spill_cases
+    SOURCES tests/gpu/recompiler/test_addtid_spill_cases.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_image_sampler_words
+    SOURCES tests/gpu/recompiler/test_image_sampler_words.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_missing_register_reads
     SOURCES tests/gpu/recompiler/test_missing_register_reads.cpp
     INCLUDES tests
@@ -2883,6 +2915,14 @@ if(TARGET prosper_core)
             tests/gpu/recompiler/test_arbitrary_placeholder_relative.cpp
             tests/gpu/recompiler/test_arbitrary_placeholder_scalar_words.cpp
     INCLUDES tests tests/gpu/recompiler src
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_lost_scalar_words
+    SOURCES tests/gpu/recompiler/test_lost_scalar_words.cpp
+    INCLUDES tests src
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_lost_scc_at_joins
+    SOURCES tests/gpu/recompiler/test_lost_scc_at_joins.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_placeholder_origins
     SOURCES tests/gpu/recompiler/test_placeholder_origins.cpp
@@ -2901,6 +2941,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_dispatcher_arbitrary_relay.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_scalar_condition_marks
+    SOURCES tests/gpu/recompiler/test_scalar_condition_marks.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_loop_exec_subset
     SOURCES tests/gpu/recompiler/test_loop_exec_subset.cpp
     LIBRARIES prosper_core)
@@ -2910,6 +2954,10 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
   prosper_add_gtest(test_dispatcher_entry_active_words
     SOURCES tests/gpu/recompiler/test_dispatcher_entry_active_words.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_scalar_liveness_readers
+    SOURCES tests/gpu/recompiler/test_scalar_liveness_readers.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_vintrp_scalar_liveness
@@ -2954,6 +3002,10 @@ if(TARGET prosper_core)
 
   prosper_add_gtest(test_narrowing_loop_exec
     SOURCES tests/gpu/recompiler/test_narrowing_loop_exec.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_vcc_half_scalar_storage
+    SOURCES tests/gpu/recompiler/test_vcc_half_scalar_storage.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_partial_vcc_word
@@ -3987,7 +4039,7 @@ if(TARGET prosper_core)
           ir_lower_vop3_mad64
           ir_vector_cndmask_execution
           ir_core_cross_lane
-          ir_vector_cross_lane_execution
+          ir_loop_vcc_scratch_execution ir_vector_cross_lane_execution
           ir_vector_permlane_values
           ir_lower_vop3_permlane
           ir_vector_permlane_execution
@@ -4148,6 +4200,25 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/dispatcher/test_dispatch_validity_source.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  # Suites that hold whoever answers DispatchValidity. One ctest entry: their cases already have
+  # their names in ctest, from their own binaries.
+  add_executable(test_suites_under_analysis
+    tests/gpu/recompiler/dispatcher/analysis_answers.cpp
+    tests/gpu/recompiler/test_fragment_packet_definedness.cpp
+    tests/gpu/recompiler/test_fragment_packet_exports.cpp
+    tests/gpu/recompiler/test_fragment_packet_mask_entry.cpp
+    tests/gpu/recompiler/test_fragment_packet_raw_masks.cpp
+    tests/gpu/recompiler/test_fragment_packet_waitcnt.cpp
+    tests/gpu/recompiler/test_native_barrier_mask_halves.cpp
+    tests/gpu/recompiler/test_native_execution_launch.cpp
+    tests/gpu/recompiler/test_portable_mask_common.cpp
+    tests/gpu/recompiler/test_portable_mask_dispatch.cpp
+    tests/gpu/recompiler/test_portable_mask_slots.cpp)
+  target_include_directories(test_suites_under_analysis PRIVATE tests tests/gpu/recompiler)
+  target_link_libraries(test_suites_under_analysis PRIVATE prosper_core GTest::gtest
+    GTest::gmock GTest::gtest_main)
+  add_test(NAME dispatcher_suites_under_analysis COMMAND test_suites_under_analysis)
+  set_tests_properties(dispatcher_suites_under_analysis PROPERTIES LABELS unit TIMEOUT 300)
   prosper_add_gtest(test_compute_request_choices
     SOURCES tests/gpu/recompiler/test_compute_request_choices.cpp
     INCLUDES tests
@@ -4215,6 +4286,12 @@ if(TARGET prosper_core)
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       PROPERTIES TIMEOUT 120)
+    # Little Nightmares 2, cs 0x417e81f00: a load through a pointer a buffer record holds. One test
+    # executes on the device.
+    prosper_add_gtest(test_indirect_pointer_record_footprint
+      SOURCES tests/gpu/recompiler/test_indirect_pointer_record_footprint.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan)
     # #5325: the admitted V_CMP(X)_*_F64 modules on the executing device (shaderFloat64 +
     # DenormPreserve 64); skips with the reason on a device without them.
     prosper_add_gtest(test_compute_f64_compare
@@ -4496,6 +4573,14 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_native_loop_exec_data
     SOURCES tests/gpu/recompiler/test_native_loop_exec_data.cpp
     INCLUDES tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_dispatcher_retry
+    SOURCES tests/gpu/recompiler/test_dispatcher_retry.cpp
+    INCLUDES tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_shader_variants
+    SOURCES tests/gpu/execute/test_shader_variants.cpp
+    INCLUDES tests
     LIBRARIES prosper_core)
   prosper_add_gtest(test_uniform_cmpx_loop_data
     SOURCES tests/gpu/recompiler/test_uniform_cmpx_loop_data.cpp
@@ -5042,6 +5127,36 @@ endif()
   add_executable(shader_histo tools/shader_histo/shader_histo.cpp)
   target_link_libraries(shader_histo PRIVATE prosper_core)
 
+  # shader_fuzz: random RDNA2 programs, the recompiler, and an independent model of a 64-lane wave.
+  # The ctest runs a fixed seed range against the known failures; the tool runs any range.
+  add_library(prosper_shader_fuzz STATIC
+    tools/shader_fuzz/alu.cpp tools/shader_fuzz/generate.cpp tools/shader_fuzz/interpret.cpp
+    tools/shader_fuzz/known.cpp tools/shader_fuzz/model.cpp tools/shader_fuzz/program.cpp
+    tools/shader_fuzz/shrink.cpp tools/shader_fuzz/target.cpp)
+  target_include_directories(prosper_shader_fuzz PUBLIC tools tests)
+  target_link_libraries(prosper_shader_fuzz PUBLIC prosper_core)
+  add_executable(shader_fuzz tools/shader_fuzz/main.cpp)
+  target_link_libraries(shader_fuzz PRIVATE prosper_shader_fuzz)
+
+  prosper_add_gtest(test_shader_fuzz_model
+    SOURCES tests/tools/test_shader_fuzz_model.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_counted_loop_prelude_votes
+    SOURCES tests/gpu/recompiler/test_counted_loop_prelude_votes.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_loop_vcc_live_out
+    SOURCES tests/gpu/recompiler/test_loop_vcc_live_out.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_shader_fuzz
+    SOURCES tests/tools/test_shader_fuzz.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 120)
+  target_compile_definitions(test_shader_fuzz PRIVATE
+    PROSPER_SHADER_FUZZ_KNOWN="${CMAKE_CURRENT_SOURCE_DIR}/tools/shader_fuzz/known_failures.txt")
+
   # shader_inspect: bounded offline decode/CFG listing for raw PROSPER_SHADER_DUMP binaries.
   add_executable(shader_inspect tools/shader_inspect/shader_inspect.cpp)
   target_link_libraries(shader_inspect PRIVATE prosper_core)
@@ -5103,6 +5218,7 @@ endif()
   # headers and fail when a new emitter is added without a module here.
   add_executable(spv_validate tools/spv_validate/spv_validate.cpp
     tools/spv_validate/arbitrary_placeholder_witness.cpp
+    tools/spv_validate/lost_scalar_word_witness.cpp
     tools/spv_validate/native_fragment_collective_witness.cpp)
   target_include_directories(spv_validate PRIVATE tests)
   target_link_libraries(spv_validate PRIVATE prosper_core)
@@ -5696,6 +5812,8 @@ endif()
                                                frontends/shared/live/live_compute.cpp
                                                frontends/shared/live/output_write_notify.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp
+                                               frontends/shared/live/sampled_rtt_compat.cpp
+                                               frontends/shared/live/folded_target_bits.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
@@ -6118,6 +6236,8 @@ endif()
                                                frontends/shared/live/live_compute.cpp
                                                frontends/shared/live/output_write_notify.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp
+                                               frontends/shared/live/sampled_rtt_compat.cpp
+                                               frontends/shared/live/folded_target_bits.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
@@ -6445,6 +6565,10 @@ endif()
         SOURCES tests/shared/live/test_dcc_clear_render_target.cpp
         INCLUDES tests frontends
         LIBRARIES prosper_live_renderer)
+      prosper_add_gtest(test_volume_memory_reuse
+        SOURCES tests/shared/live/test_volume_memory_reuse.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_live_renderer)
       if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         prosper_add_gtest(test_replay_dcc_metadata
           SOURCES tests/shared/live/test_replay_dcc_metadata.cpp
@@ -6607,6 +6731,12 @@ endif()
         INCLUDES src tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 240)
+      # #3135: a merged ES+GS draw of the volume-slice shape, front half linked by its swappc.
+      prosper_add_gtest(test_ngg_volume_slice_gs
+        SOURCES tests/gpu/execute/test_ngg_volume_slice_gs.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
       add_executable(test_ngg_workgroup_contract
                      tests/gpu/execute/test_ngg_workgroup_contract.cpp)
       target_include_directories(test_ngg_workgroup_contract PRIVATE tests)
@@ -6823,6 +6953,12 @@ endif()
 
       prosper_add_gtest(test_lane_slot_carry
         SOURCES tests/gpu/recompiler/test_lane_slot_carry.cpp
+        INCLUDES tests
+        LIBRARIES prosper_core Vulkan::Vulkan)
+
+      # The SCC that a counted loop leaves behind, executed.
+      prosper_add_gtest(test_counted_loop_exit_scc
+        SOURCES tests/gpu/recompiler/test_counted_loop_exit_scc.cpp
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan)
 
@@ -7599,6 +7735,10 @@ if(TARGET prosper_core AND TARGET Vulkan::Vulkan)
   # Reaches `shared/...` through render_runner.h, which resolves from `frontends`.
   prosper_add_gtest(test_interp_render
     SOURCES tests/gpu/recompiler/test_interp_render.cpp
+    INCLUDES tests frontends
+    LIBRARIES prosper_core Vulkan::Vulkan)
+  prosper_add_gtest(test_pixel_barycentrics_render
+    SOURCES tests/gpu/recompiler/test_pixel_barycentrics_render.cpp
     INCLUDES tests frontends
     LIBRARIES prosper_core Vulkan::Vulkan)
 
@@ -8808,6 +8948,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_packed_uint_image_exec
+    SOURCES tests/gpu/execute/test_packed_uint_image_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_readlane_barrier_exec
     SOURCES tests/gpu/execute/test_readlane_barrier.cpp
     INCLUDES frontends tests
@@ -8815,6 +8960,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_arbitrary_placeholder_exec
     SOURCES tests/gpu/execute/test_arbitrary_placeholder_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_lost_scalar_words_exec
+    SOURCES tests/gpu/execute/test_lost_scalar_words_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)
@@ -8828,8 +8978,19 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)
+  if(TARGET shader_fuzz)
+    target_sources(shader_fuzz PRIVATE tools/shader_fuzz/gpu.cpp)
+    target_include_directories(shader_fuzz PRIVATE frontends)
+    target_link_libraries(shader_fuzz PRIVATE prosper_live_renderer Vulkan::Vulkan)
+    target_compile_definitions(shader_fuzz PRIVATE PROSPER_SHADER_FUZZ_GPU=1)
+  endif()
   prosper_add_gtest(test_addtid_spill_exec
     SOURCES tests/gpu/execute/test_addtid_spill_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_structured_loop_masks_exec
+    SOURCES tests/gpu/execute/test_structured_loop_masks_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)

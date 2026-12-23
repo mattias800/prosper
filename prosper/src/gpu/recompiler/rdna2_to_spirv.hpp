@@ -367,12 +367,17 @@ struct PcrelDispatchInfo {
 // A compiler-generated vertex-fetch prolog can be installed as the hardware entry point while the
 // main vertex/NGG program remains a separate allocation. The prolog loads attributes into VGPRs and
 // tail-transfers through s_setpc_b64. This descriptor is returned only for the bounded terminal
-// `s_setpc_b64 s[6:7]` ABI shape with no export or program end in the prefix; arbitrary indirect
+// `s_setpc_b64 s[6:7]` ABI shape (or its equal, `s_swappc_b64 null, s[6:7]`, whose return address is
+// discarded) with no export or program end in the prefix; arbitrary indirect
 // control flow remains unsupported.
 struct VertexPrologInfo {
     bool valid = false;
-    uint32_t setpc_pc = 0;
-    size_t prefix_dwords = 0; // executable prolog words before s_setpc_b64
+    uint32_t setpc_pc = 0;   // the transfer, whichever spelling
+    size_t prefix_dwords = 0;   // executable prolog words before the transfer
+    // Why the program is not such a prolog, null when it is (or when there was no code). A fixed
+    // name, so a lost draw can report it ("ngg-front-*"), and the instruction it stopped at.
+    const char* refusal = nullptr;
+    uint32_t refusal_pc = 0;
 };
 
 VertexPrologInfo rdna2_vertex_prolog_info(const uint32_t* code, size_t dwords);
@@ -552,6 +557,10 @@ inline PixelInputMapping resolve_pixel_input_mapping(
 // observed SPI_BARYC_CNTL encoding; ADDR alone never supplies an enabled value.
 enum class FragmentFrontFaceEncoding : uint8_t { Unavailable, SignedFloat, AllBits };
 
+// Which I/J launch words a module may take from BaryCoordKHR (fragment_barycentrics.hpp). The
+// SAMPLE fields also need the sampleRateShading feature.
+enum class PixelBarycentrics : uint8_t { Unavailable, PerPixel, PerPixelAndSample };
+
 struct PixelSystemInputMapping {
     uint32_t ena = 0;
     uint32_t addr = 0;
@@ -560,7 +569,14 @@ struct PixelSystemInputMapping {
     // The producing raster state has one sample per pixel, so the ANCILLARY sample number is 0.
     // Recorded only for a program that loads ANCILLARY; false says unproved, not multisampled.
     bool single_sample = false;
+    // What the executing device offers this draw. Unavailable for a rect list too: the triangles
+    // that stand for one are not the guest's primitive, so their weights are not its I and J.
+    PixelBarycentrics barycentrics = PixelBarycentrics::Unavailable;
+    static constexpr uint32_t kBarycentricFields = 0x77;   // all but PERSP_PULL_MODEL
 
+    void retain_barycentrics(PixelBarycentrics offered) {
+        barycentrics = ena & addr & kBarycentricFields ? offered : PixelBarycentrics::Unavailable;
+    }
     void retain_sample_count(bool available, uint32_t aa_config) {
         // PA_SC_AA_CONFIG.MSAA_NUM_SAMPLES (2:0) is the log2 sample count.
         single_sample = available && (ena & addr & (1u << 13)) && (aa_config & 7u) == 0;
@@ -578,7 +594,10 @@ struct PixelSystemInputMapping {
                    static_cast<uint8_t>(FragmentFrontFaceEncoding::AllBits) &&
                (front_face_encoding == FragmentFrontFaceEncoding::Unavailable ||
                 (ena & addr & (1u << 12))) &&
-               (!single_sample || (ena & addr & (1u << 13)));
+               (!single_sample || (ena & addr & (1u << 13))) &&
+               barycentrics <= PixelBarycentrics::PerPixelAndSample &&
+               (barycentrics == PixelBarycentrics::Unavailable ||
+                (ena & addr & kBarycentricFields));
     }
     uint64_t layout_words() const { return uint64_t(ena) | (uint64_t(addr) << 32); }
     bool operator==(const PixelSystemInputMapping&) const = default;
@@ -869,6 +888,9 @@ struct ComputeShaderConfig {
     uint32_t wave64_exchange_width = 0;
     // Internal to the retry above: compile through the exact guest-wave dispatcher.
     bool force_exchange_dispatcher = false;
+    // A program the structured emitter refused gets one try in the dispatcher. Off only to ask what
+    // the structured emitter itself refuses, so it is not serialized either.
+    bool dispatcher_retry = true;
     // Per-format VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT support published by the device-owning
     // frontend. Offline callers default to the portable raw path; live execution supplies the exact
     // physical-device mask so unsupported typed formats compile to the raw uvec4 fallback.
@@ -927,7 +949,8 @@ bool compute_spirv_uses_group_non_uniform(const std::vector<uint32_t>& spirv);
 // Recompile a pixel/fragment shader to a fragment SPIR-V module: run the VALU, and on EXP to MRT0/1
 // write vec4(src0..3) to the matching color output. `export_formats` (#4703) selects how a
 // compressed export is unpacked and which outputs are uvec4/ivec4; {} is the historical
-// f16-unpack, all-float-output module. NULL-only shaders retain discard/EXEC effects and
+// f16-unpack, all-float-output module. `launch` bounds V_MOVRELS to the VGPRs that the launch gave the
+// program; {} leaves a computed index unbounded. NULL-only shaders retain discard/EXEC effects and
 // intentionally expose no color output. Returns {} if unsupported / no implemented export.
 // An optional ShaderResourceTable enables memory ops (SMEM/MUBUF/MTBUF) with resolved bindings.
 std::vector<uint32_t>
@@ -936,9 +959,9 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    uint32_t pcrel_dispatch_target = UINT32_MAX,
                    const FragmentInterpolationLayout* interpolation = nullptr, bool wave32 = false,
                    RecompileDiagnosticContext diagnostic = {RecompileDiagnosticStage::Fragment, 0},
-                   FragmentFloatMode float_mode = {},
-                   FloatTransportConfig float_transport = {}, FragmentFloatFlags float_flags = {},
-                   FragmentExportFormats export_formats = {});
+                   FragmentFloatMode float_mode = {}, FloatTransportConfig float_transport = {},
+                   FragmentFloatFlags float_flags = {}, FragmentExportFormats export_formats = {},
+                   FragmentLaunchRsrc1 launch = {});
 
 // Test hook for the low-half EXEC/VCC mask path. Production fragment compilation supplies the same
 // mode from SPI_PS_IN_CONTROL.PS_W32_EN.

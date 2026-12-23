@@ -205,6 +205,8 @@ bool native_loop_data_exec_bound(const SpirvCompute& b, const std::vector<Rdna2I
         !native_exact_retry_authentic(b, b.saved_mask_original_words.data(),
                                       b.saved_mask_original_words.size()))
         return false;
+    // Lanes leave such a loop one by one (end_loop_body), and masks within the entry EXEC name them.
+    if (loop.condition == DivLoop::Condition::Scc && loop.direct_exec_breaks) return false;
     // EXEC exits need their own uniform-counter and scalar-live-out boundary; no new route.
     if (loop.condition != DivLoop::Condition::Scc &&
         !uniform_counter_loop_data_boundary(b, ins, loop, entry))

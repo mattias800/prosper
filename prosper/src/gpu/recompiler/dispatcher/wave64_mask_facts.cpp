@@ -125,6 +125,8 @@ void Wave64MaskFlow::seed() {
     if (tracks_active)
         seed_active_vector_words(b, facts.in.front().halves.active_vectors, initial,
                                  facts.in.front().halves.relayed_vectors);
+    else if (guest)   // for spill_m0 alone, which is a tag
+        facts.in.front().halves.active_vectors.addtid_is_spill_slot = !b.is_compute;
     facts.in.front().tags.scalar_scc = initial.scc != 0;
     for (int reg : plan.entry_m0.inherited)
         if (reg <= 105) facts.in.front().m0_tokens.insert(reg);
@@ -160,11 +162,6 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         guest ? SpilledVectorSourceMarks{}
               : spilled_vector_source_marks(halves, in, masks, scalar_words, definite_scc, 64,
                                             b.indirect_pointer_proof);
-    if (guest && record_compare &&
-        scalar_read_not_kept(in,
-                             {.scalar_words = scalar_words, .pair_masks = masks, .scc = scalar_scc},
-                             *guest, 64) >= 0)
-        return reject_cfg(b, in.pc, "defined-word-not-kept");
     // Storage presence excludes neither a missing spill arm nor its scalar relays.
     const auto definite_word = [&](int word) {
         return scalar_words.contains(word) && genuine(word);
@@ -587,7 +584,15 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             halves.active_vectors, in, scalar_writes, vector_writes, mask_write,
             relay_sources.active_defined || native_interpolation_publishes(b, in),
             active_vector_write_completes(b, in));
-        if (record_compare) plan.validity.exec_vectors_after[in.pc] = halves.active_vectors.current;
+        const auto& active = halves.active_vectors;
+        if (record_compare) plan.validity.exec_vectors_after[in.pc] = active.current;
+        // The reload leaves the slot, so the facts after it answer for the read.
+        if (const int slot = addtid_spill_word(in);
+            record_compare && slot >= 0 && in.opcode == kDsOpcodeReadAddtidB32 &&
+            (active.current.contains(slot) || active.full_slots.contains(slot)))
+            proofs.addtid_reload.insert(in.pc);
+    } else if (guest) {
+        advance_addtid_spill_words(halves.active_vectors, in, scalar_writes, false);
     }
     if (track_spilled_halves)
         advance_spilled_mask_halves(halves, in, masks, registers.static_mask_keys, scalar_writes,

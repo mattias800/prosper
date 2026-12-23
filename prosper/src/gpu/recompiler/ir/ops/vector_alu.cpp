@@ -17,6 +17,12 @@ Value build_vector_mul_u32_u24(Builder& ir, const VectorOpIn& x) {
     return ir.imul(ir.and_(x.s0, mask), ir.and_(x.s1, mask));
 }
 
+Value build_vector_mul_i32_i24(Builder& ir, const VectorOpIn& x) {
+    const auto i24 = [&](Value word) { return ir.ashr(ir.shl(word, ir.c32(8)), ir.c32(8)); };
+    const Value first = i24(x.s0), second = i24(x.s1);
+    return ir.imul(first, second);
+}
+
 Value build_vector_min_i32(Builder& ir, const VectorOpIn& x) {
     return ir.smin(x.s0, x.s1);
 }
@@ -82,6 +88,8 @@ using F = Rdna2Format;
 using In = VectorOpIn;
 
 constexpr VectorOpDef kDefs[] = {
+    // v_mul_i32_i24: each source is a signed 24-bit integer; D is the low dword of the product.
+    {F::VOP2, 0x09, build_vector_mul_i32_i24},
     // v_mul_u32_u24: only the low 24 bits of each source; D is the low dword of the product.
     {F::VOP2, 0x0b, build_vector_mul_u32_u24},
     {F::VOP2, 0x11, build_vector_min_i32},   // v_min_i32

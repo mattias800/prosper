@@ -85,6 +85,9 @@ RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>&);
 bool assume_front_face_encoding(RefusedShaderInputs&, FragmentFrontFaceEncoding encoding);
 // The same for a record that loads ANCILLARY and does not say the raster state is single-sample.
 bool assume_single_sample(RefusedShaderInputs&);
+// Replays a graphics record that was offered no BaryCoordKHR as if the device had it (#5519). False
+// when the program loads no I/J word or the record already names the service.
+bool assume_pixel_barycentrics(RefusedShaderInputs&);
 // And for a record from before the launch FLOAT_MODE was kept (#4059): 0xC0 with IEEE_MODE clear,
 // which every program recorded with its mode so far has. False when the record has its own.
 bool assume_usual_float_mode(RefusedShaderInputs&);

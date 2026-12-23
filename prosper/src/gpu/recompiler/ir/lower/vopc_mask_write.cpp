@@ -60,7 +60,7 @@ void write_vopc_mask(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, uint32_
             // Wave64 still replaces both physical words. Retain the low-word mask marker
             // so a following s_mov_b32 save sees the fresh predicate rather than stale
             // dispatcher-loaded scalar data.
-            rs.vcc = masked;
+            publish_vcc_result(b, rs, masked);
             rs.vcc_wave_uniform = compare_wave_uniform ? masked : 0;
             if (b.wave_size == 32) {
                 rs.sreg.erase(106);

@@ -56,6 +56,7 @@ void release_volume_claim(Surface& surface) {
     surface.volume_guest_bytes = 0;
     surface.volume_footprint_proven = false;
     surface.volume_layout = {};
+    surface.volume_superseded.clear();
 }
 
 }   // namespace prosper::frontend

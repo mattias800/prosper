@@ -623,6 +623,7 @@ PROSPER_NO_F16C_STORAGE_UNPACK  unclassified
 PROSPER_NO_FOLDED_COMPUTE_RTT_READ_ALIAS  unclassified
 PROSPER_NO_FOLD_CONTROL_CACHE  unclassified
 PROSPER_NO_FRAGMENT_ANALYSIS_REUSE  unclassified
+PROSPER_NO_FRAGMENT_BARYCENTRIC  host-capability  # runs as a device without VK_KHR_fragment_shader_barycentric; the off arm of #5519
 PROSPER_NO_FRAME_DUMPS  unclassified
 PROSPER_NO_FRONTEND_BUFFER_VIEW  unclassified
 PROSPER_NO_FUSED_RETILE_COMPARE  unclassified

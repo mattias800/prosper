@@ -9,14 +9,14 @@ namespace prosper::gpu::ir {
 namespace {
 using F = Rdna2Format;
 constexpr VectorOpDef kDefs[] = {
-    {F::VOP3, 0x10b, build_vector_mul_u32_u24},   {F::VOP3, 0x111, build_vector_min_i32},
-    {F::VOP3, 0x112, build_vector_max_i32},       {F::VOP3, 0x113, build_vector_min_u32},
-    {F::VOP3, 0x114, build_vector_max_u32},       {F::VOP3, 0x116, build_vector_lshrrev_b32},
-    {F::VOP3, 0x118, build_vector_ashrrev_i32},   {F::VOP3, 0x11a, build_vector_lshlrev_b32},
-    {F::VOP3, 0x11b, build_vector_and_b32},       {F::VOP3, 0x11c, build_vector_or_b32},
-    {F::VOP3, 0x11d, build_vector_xor_b32},       {F::VOP3, 0x11e, build_vector_xnor_b32},
-    {F::VOP3, 0x125, build_vector_add_nc_u32},    {F::VOP3, 0x126, build_vector_sub_nc_u32},
-    {F::VOP3, 0x127, build_vector_subrev_nc_u32},
+    {F::VOP3, 0x109, build_vector_mul_i32_i24}, {F::VOP3, 0x10b, build_vector_mul_u32_u24},
+    {F::VOP3, 0x111, build_vector_min_i32},     {F::VOP3, 0x112, build_vector_max_i32},
+    {F::VOP3, 0x113, build_vector_min_u32},     {F::VOP3, 0x114, build_vector_max_u32},
+    {F::VOP3, 0x116, build_vector_lshrrev_b32}, {F::VOP3, 0x118, build_vector_ashrrev_i32},
+    {F::VOP3, 0x11a, build_vector_lshlrev_b32}, {F::VOP3, 0x11b, build_vector_and_b32},
+    {F::VOP3, 0x11c, build_vector_or_b32},      {F::VOP3, 0x11d, build_vector_xor_b32},
+    {F::VOP3, 0x11e, build_vector_xnor_b32},    {F::VOP3, 0x125, build_vector_add_nc_u32},
+    {F::VOP3, 0x126, build_vector_sub_nc_u32},  {F::VOP3, 0x127, build_vector_subrev_nc_u32},
 };
 } // namespace
 std::span<const VectorOpDef> vector_binary_integer_defs() {

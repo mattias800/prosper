@@ -1813,6 +1813,7 @@ int main() {
         {m0_save_in_if_else_control, std::size(m0_save_in_if_else_control), "an if/else arm"},
         {m0_save_in_loop_control,    std::size(m0_save_in_loop_control),    "a loop body"},
     };
+    m0_config.user_sgprs.resize(5);   // s4, which the compares of the ifs read
     for (const auto& arm : m0_merge_arms)
         if (!recompile_compute(arm.code, arm.n, nullptr, m0_config).empty()) {
             printf("  [FAIL] #3133: an entry-M0 save in %s reached arithmetic past the merge\n",
@@ -3614,8 +3615,8 @@ int main() {
     printf("  [ok]   Wave64 EXECZ readlane uses the portable CFG common phase\n");
 
     // The acceptance above must not become a blanket escape hatch for operations whose lowering
-    // contains a workgroup/subgroup synchronization phase. Those remain fail-visible inside a
-    // per-wave arm until a common-phase transformation proves every invocation participates.
+    // contains a workgroup/subgroup synchronization phase. Those need the dispatcher's common phase, where
+    // every invocation takes part (executed in test_dispatcher_retry); a guest barrier rejects.
     const uint32_t wave64_compute_vcc_barrier[] = {
         0xBE800380u,   // explicit s0=0; encoded VOPC reads s0,v0
         0x7d840000u,
@@ -3637,19 +3638,21 @@ int main() {
         0xd8d4020fu, 0x00000000u,   // ds_swizzle_b32 v0,v0 offset:0x020f
         0xbf810000u,
     };
-    if (!recompile_compute(wave64_compute_vcc_barrier,
-                           std::size(wave64_compute_vcc_barrier), nullptr,
-                           portable_wave64_compute_config).empty() ||
-        !recompile_compute(wave64_compute_vcc_mbcnt,
-                           std::size(wave64_compute_vcc_mbcnt), nullptr,
-                           portable_wave64_compute_config).empty() ||
-        !recompile_compute(wave64_compute_vcc_swizzle,
-                           std::size(wave64_compute_vcc_swizzle), nullptr,
-                           portable_wave64_compute_config).empty()) {
+    const auto in_common_phase = [&](const auto& code) {
+        const auto spv =
+            recompile_compute(code, std::size(code), nullptr, portable_wave64_compute_config);
+        return !spv.empty() && prosper::test::uses_dispatcher(spv) &&
+               has_opcode(spv, 224);   // OpControlBarrier
+    };
+    if (!recompile_compute(wave64_compute_vcc_barrier, std::size(wave64_compute_vcc_barrier),
+                           nullptr, portable_wave64_compute_config)
+             .empty() ||
+        !in_common_phase(wave64_compute_vcc_mbcnt) ||
+        !in_common_phase(wave64_compute_vcc_swizzle)) {
         printf("  [FAIL] synchronized operation escaped through a Wave64 VCC branch\n");
         return 1;
     }
-    printf("  [ok]   Wave64 VCC branches still reject synchronized in-arm operations\n");
+    printf("  [ok]   Wave64 VCC arms synchronize in the dispatcher's common phase or reject\n");
 
     // #1554: The Plucky Squire's chapter-one kernel guards a barrier-separated tail with a VCC
     // branch whose mask is built ONLY from launch data over a full EXEC:

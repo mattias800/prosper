@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_relative_bank_source.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 // Existing scalar input-mark propagation and saved-mask snapshots.
@@ -18,23 +19,59 @@ namespace prosper::gpu {
 namespace {
 void scalar_source_word_marks(const RegState& rs, ScalarSourceMarks& marks, int& r) {
     if (const auto* scope = current_scalar_exec_scope(rs, r)) {
-        union_source_marks(marks, *scope);
+        union_operand_marks(marks, *scope);
         return;
     }
-    const bool fabricated = sreg_word_may_be_fabricated(rs, r);
-    marks.placeholder = marks.placeholder || fabricated;
-    // A scalar word is unconfined: it may be absent in every lane, so no EXEC confinement survives it.
-    // Nor is it a never-loaded VGPR: scalar data stays hard under #5174 and #5185. A loop
-    // assumption's word is not hard: like a soft vector word it adds only its roots, which an
-    // arbitrary result keeps as obligations (#5193 companion rule).
-    const auto blanket = rs.sreg_loop_blanket.find(r);
-    if (fabricated) marks.outside_exec = 0;
-    if (fabricated && blanket == rs.sreg_loop_blanket.end()) marks.arbitrary = false;
-    if (fabricated && blanket == rs.sreg_loop_blanket.end())
-        marks.hard = true;
-    else if (fabricated)
-        marks.blanket_roots.insert(blanket->second.begin(), blanket->second.end());
+    if (sreg_word_blanket_only(rs, r) && sreg_word_may_be_fabricated(rs, r)) {
+        // CONFIDENCE: HIGH -- a loop assumption covers the whole word, so it restricts no EXEC
+        // confinement of the other operands: like a soft vector word it only adds its roots, which
+        // the back edge checks (#5193 companion rule). A counter added to a word that is defined in
+        // this EXEC is defined in this EXEC.
+        ScalarSourceMarks assumed;
+        assumed.placeholder = true;
+        assumed.memory = rs.sreg_memory_pattern.contains(r);
+        assumed.blanket_roots = rs.sreg_loop_blanket.at(r);
+        union_operand_marks(marks, assumed);
+        return;
+    }
+    if (sreg_word_may_be_fabricated(rs, r)) {
+        // A scalar word is unconfined: it may be absent in every lane, so no EXEC confinement
+        // survives it. Nor is it a never-loaded VGPR: scalar data stays hard under #5174 and #5185.
+        marks.placeholder = marks.hard = true;
+        marks.outside_exec = 0;
+        marks.arbitrary = false;
+    }
     marks.memory = marks.memory || rs.sreg_memory_pattern.contains(r);
+}
+
+// A register operand that is held as a whole lane mask, with no number beside it. A Wave64 mask
+// operation or mask compare consumes one such Bool per lane (route_b64_mask_compare), so its SCC
+// needs the mask, not the halves nobody can read.
+bool whole_lane_mask_operand(const RegState& rs, const Rdna2Inst& in, uint32_t k) {
+    const Operand& o = in.src[k];
+    if (rs.vector_wave_size != 64 || scalar_source_mark_words(in, k, 64) != 2) return false;
+    if (rs.sreg.contains(o.value) || rs.sreg.contains(o.value + 1)) return false;
+    if (rs.sreg_merge_placeholder.contains(o.value) ||
+        rs.sreg_merge_placeholder.contains(o.value + 1))
+        return false;
+    if (o.kind == OperandKind::Special) return o.value == 106 && rs.vcc;
+    const auto mask = rs.sreg_bool.find(o.value);
+    return o.kind == OperandKind::SGPR && mask != rs.sreg_bool.end() && mask->second != 0 &&
+           !rs.sreg_bool_b32.contains(o.value);
+}
+
+// What an SCC written by `in` depends on.
+ScalarSourceMarks scalar_condition_source_marks(const RegState& rs, const Rdna2Inst& in) {
+    if (in.fmt != Rdna2Format::SOP1 && in.fmt != Rdna2Format::SOP2 && in.fmt != Rdna2Format::SOPC)
+        return scalar_source_marks(rs, in);
+    // An operand that reads no register has no marks to add.
+    Rdna2Inst numbers = in;
+    for (uint32_t k = 0; k < in.n_src && k < 3; ++k)
+        if (whole_lane_mask_operand(rs, in, k)) {
+            numbers.src[k].kind = OperandKind::InlineInt;
+            numbers.src[k].value = 0;
+        }
+    return scalar_source_marks(rs, numbers);
 }
 }   // namespace
 
@@ -57,7 +94,7 @@ ScalarSourceMarks scalar_source_marks(const RegState& rs, const Rdna2Inst& in) {
         condition.placeholder = true;
         condition.hard = !rs.scc || rs.scc_loop_blanket.empty();
         condition.blanket_roots = rs.scc_loop_blanket;
-        union_source_marks(marks, condition);
+        union_operand_marks(marks, condition);
     }
     if (in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x360 || in.opcode == 0x361)) {
         // A dynamic selector is a numeric input too. Its storage value does not prove which
@@ -109,6 +146,7 @@ ScalarSourceMarks scalar_source_marks(const RegState& rs, const Rdna2Inst& in) {
 SavedB64MaskSnapshot snapshot_saved_b64_masks(const RegState& rs, const Rdna2Inst& in) {
     SavedB64MaskSnapshot snapshot;
     snapshot.source_marks = scalar_source_marks(rs, in);
+    snapshot.condition_marks = scalar_condition_source_marks(rs, in);
     // The widest write form is deliberate: this set only FILTERS what record_scalar_write may
     // expire, and that function applies its own exact `effective_width`, so an extra candidate root
     // here can never widen the erase set.
@@ -148,7 +186,7 @@ SavedB64MaskSnapshot snapshot_saved_b64_masks(SpirvCompute& b, const RegState& r
         b.loop_blanket_roots_read.insert(roots.begin(), roots.end());
         // Scalar roots cannot hold weakly; retire their address-only dependencies as before.
         std::erase_if(roots, [](uint64_t root) {
-            return static_cast<int>(root & 0xffffu) < kVectorBlanketBase;
+            return !vector_blanket_word(static_cast<int>(root & 0xffffu));
         });
         if (!roots.empty()) snapshot.source_marks.placeholder = true;
     }

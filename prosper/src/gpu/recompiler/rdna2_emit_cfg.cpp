@@ -38,10 +38,11 @@ bool has_guest_barrier(const std::vector<Rdna2Inst>& ins) {
     });
 }
 
-// Whole-body analyses that emit_alu reads from the builder and the register state.
+}   // namespace
+
 void prepare_body_proofs(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                          const ShaderResourceTable* rt, const uint32_t* code, size_t dwords) {
-    rs.max_vgpr = std::max(rs.max_vgpr, allocated_vgpr_max(ins, b.compute_allocated_vgprs));
+    rs.max_vgpr = std::max(rs.max_vgpr, allocated_vgpr_max(ins, b.allocated_vgprs));
     if (!b.cselect_b64_low_only_analysis_done) {
         b.cselect_b64_low_only_pcs = proven_cselect_b64_low_only_pcs(ins);
         b.cselect_b64_low_only_analysis_done = true;
@@ -76,8 +77,6 @@ void prepare_body_proofs(SpirvCompute& b, RegState& rs, const std::vector<Rdna2I
     }
 }
 
-}   // namespace
-
 // Emits one instruction body for every stage. The routes are tried in order: programs only the
 // dispatcher can hold, barrier phases, one counted loop, then the general choice in
 // structured/body_route.cpp. A loop-free stream is walked straight through. `exp_fn` handles an EXP
@@ -98,8 +97,7 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
     SavedMaskCopyBodyScope copy_scope(b, rs, ins, code, dwords, initial_dispatch_active);
     PortableMaskHalfBodyScope half_scope(b, rs, ins);
     prepare_body_proofs(b, rs, ins, rt, code, dwords);
-    if (b.is_compute && b.compute_allocated_vgprs &&
-        allocated_relative_write_needs_dispatcher(ins)) {
+    if (b.is_compute && b.allocated_vgprs && allocated_relative_write_needs_dispatcher(ins)) {
         // Relative reads observe padding words outside the static structured-join inventory.
         // Retain normal body proofs above; the dispatcher carries the full declared bank.
         if (!allow_cfg_dispatcher) return false;
@@ -129,6 +127,8 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                                           initial_dispatch_active,
                                           force_barrier_phases,
                                           force_lds_fminmax_dispatcher};
+    if (std::exchange(b.whole_body_dispatcher, false))
+        return structured::dispatch_body(b, rs, request, force_lds_fminmax_dispatcher);
     const auto services = structured::find_dispatcher_services(b, ins);
     if (b.is_compute) {
         const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);

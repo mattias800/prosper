@@ -78,11 +78,36 @@ bool allocated_relative_write_needs_dispatcher(const std::vector<Rdna2Inst>& ins
     });
 }
 
+// RSRC1.VGPRS, AMDGPU ABI, every stage: four VGPRs per Wave64 block, eight per Wave32.
+static uint32_t rsrc1_vgprs(uint32_t rsrc1, uint32_t wave_size) {
+    return ((rsrc1 & 63u) + 1u) * (wave_size == 64 ? 4u : 8u);
+}
+
 bool compute_vgpr_allocation_is_canonical(uint32_t words, uint32_t rsrc1, uint32_t wave_size) {
     if (!words) return true;
     if (rsrc1 == UINT32_MAX || (wave_size != 32 && wave_size != 64) || words > 256) return false;
-    // COMPUTE_PGM_RSRC1 encoding, AMDGPU ABI: four VGPRs per Wave64 block, eight per Wave32.
-    return words == ((rsrc1 & 63u) + 1u) * (wave_size == 64 ? 4u : 8u);
+    return words == rsrc1_vgprs(rsrc1, wave_size);
+}
+
+uint32_t fragment_relative_read_allocation(const std::vector<Rdna2Inst>& instructions,
+                                           const FragmentLaunchRsrc1& launch, uint32_t wave_size,
+                                           const char** unbounded) {
+    const auto uses = [&](uint32_t opcode) {
+        return std::any_of(instructions.begin(), instructions.end(), [&](const auto& in) {
+            return in.fmt == Rdna2Format::VOP1 && in.opcode == opcode;
+        });
+    };
+    if (!uses(kVop1OpcodeMovrelsB32)) return 0;
+    const uint32_t words = launch.available ? rsrc1_vgprs(launch.value, wave_size) : 0;
+    const char* why = !words        ? "launch-word-unknown"
+                      : words > 256 ? "allocation-over-256"
+                      // It needs the dispatcher to carry the whole bank; pixel programs have none.
+                      : uses(kVop1OpcodeMovreldB32) ? "relative-write"
+                      : !allocated_vgpr_inventory_fits(instructions, words)
+                          ? "register-past-allocation"
+                          : nullptr;
+    if (unbounded) *unbounded = why;
+    return why ? 0 : words;
 }
 
 std::optional<std::set<int>> relative_vgpr_sources(const SpirvCompute& b, const RegState& rs,
@@ -93,7 +118,7 @@ std::optional<std::set<int>> relative_vgpr_sources(const SpirvCompute& b, const 
     const auto m0 = rs.sreg.find(124);
     if (m0 == rs.sreg.end()) return std::nullopt;
     const auto offsets = relative_index_values(b, rs, m0->second, rs.exec);
-    const uint32_t limit = b.compute_allocated_vgprs;
+    const uint32_t limit = b.allocated_vgprs;
     std::set<int> result;
     if (offsets && !offsets->empty()) {
         for (uint32_t offset : *offsets) {
@@ -116,7 +141,7 @@ std::optional<std::set<int>> relative_vgpr_sources(const SpirvCompute& b, const 
 
 bool lower_allocated_movrels(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, uint32_t& result,
                              bool& ok) {
-    const uint32_t limit = b.compute_allocated_vgprs;
+    const uint32_t limit = b.allocated_vgprs;
     if (!limit) return false;
     const auto m0 = rs.sreg.find(124);
     if (m0 == rs.sreg.end()) return false;

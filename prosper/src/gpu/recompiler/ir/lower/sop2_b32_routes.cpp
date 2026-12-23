@@ -5,6 +5,14 @@
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
 
 namespace prosper::gpu::ir {
+namespace {
+// A held word that a join or a loop header gave its fabricated zero, and not only as a loop counter.
+bool invented_source(const RegState& rs, const Operand& source) {
+    return (source.kind == OperandKind::SGPR || source.kind == OperandKind::Special) &&
+           sreg_word_may_be_fabricated(rs, source.value) &&
+           !sreg_word_blanket_only(rs, source.value);
+}
+}   // namespace
 
 std::optional<bool> Sop2Lowering::route_exec_lo_logical_data() {
     if (b.is_compute && b.wave_size == 32 && in.dst.value == 126 &&
@@ -194,11 +202,15 @@ std::optional<bool> Sop2Lowering::route_vcc_half_b32_logical() {
         const bool current_data_sources = b32_sources_defined(rs, in) &&
                                           !unavailable(in.src[0]) &&
                                           !unavailable(in.src[1]);
-        const bool has_proven_scalar_sources = has_scalar_data(in.src[0]) &&
-                                               has_scalar_data(in.src[1]) &&
-                                               vcc_b32_scalar_write_proven(b, rs, in);
+        // Numbers in, a number out: the half holds the dword even where no proof says how VCC is
+        // read later (#2420). A loop counter counts; that read is recorded, and the back edge
+        // checks it. A source that is absent, or fabricated on some path, is no number.
+        const bool held_numbers = !unavailable(in.src[0]) && !unavailable(in.src[1]) &&
+                                  scalar_words_defined_in_loop(b, rs, {in.src[0], in.src[1]});
+        const bool number_sources = has_scalar_data(in.src[0]) && has_scalar_data(in.src[1]) &&
+                                    (held_numbers || vcc_b32_scalar_write_proven(b, rs, in));
         if ((!b.is_fragment && !b.is_compute) || gtav_wave32_vcchi_scalar_packet ||
-            has_proven_scalar_sources) {
+            number_sources) {
             // The vertex shell is a complete one-lane virtual wave, so its scalar VCC
             // dwords are representable: LO starts as {bit0=vcc}, HI as zero, and later B32
             // operations may use either as ordinary scratch. In Wave32 compute, VCC_HI is
@@ -289,9 +301,14 @@ std::optional<bool> Sop2Lowering::route_vcc_half_b32_logical() {
                 rs.sreg_bool.erase(106);
                 rs.sreg_bool_narrowed.erase(106);
                 rs.sreg_bool_b32.erase(106);
-            } else {
-                if (!rs.vcc) { ok = false; return true; }
+            } else if (rs.vcc) {
                 rs.vcc = b.bsel(in_written_half, result_bit, rs.vcc);
+            } else {
+                // The other half is neither a mask nor a defined number: VCC has no lane view
+                // until a write completes it. Readers of the written dword do not need one.
+                if (!held_numbers) ok = false;
+                drop_vcc_mask_view(rs);
+                return true;
             }
             if (!scalar_low_only) {
                 rs.sreg_bool[in.dst.value] = rs.vcc;
@@ -314,6 +331,11 @@ std::optional<bool> Sop2Lowering::route_vcc_half_b32_logical() {
                 // Cross-half bit movement needs another guest lane and remains unsupported.
                 if (source.value != in.dst.value) { ok = false; return b.bfalse(); }
                 return rs.vcc;
+            }
+            // An invented zero has no lane bits: the word is a mask on some path.
+            if (b.wave_size == 64 && invented_source(rs, source)) {
+                ok = false;
+                return b.bfalse();
             }
             const uint32_t raw = val(source);
             return b.ucmp(Op_INotEqual,

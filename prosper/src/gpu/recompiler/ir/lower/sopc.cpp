@@ -1,5 +1,6 @@
 // sopc.cpp — SOPC lowering: the wave-mask compare routes, then scalar-data compares.
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
+#include "gpu/recompiler/ir/lower/scalar_word_source.hpp"
 #include "gpu/recompiler/ir/ops/scalar_integer64_values.hpp"
 
 namespace prosper::gpu::ir {
@@ -35,11 +36,11 @@ bool SopcLowering::lower_compare_u64(uint32_t a, uint32_t c) {
     // s[2:3] against inline zero while rebuilding a wave mask.
     auto high = [&](const Operand& o) -> uint32_t {
         if (o.kind == OperandKind::SGPR ||
-            (o.kind == OperandKind::Special && o.value >= 106 && o.value < 124)) {
-            auto it = rs.sreg.find(o.value + 1);
-            if (it != rs.sreg.end()) return it->second;
-            ok = false;
-            return b.uconst(0);
+            (o.kind == OperandKind::Special &&
+             ((o.value >= 106 && o.value < 124) || o.value == 126))) {
+            const auto word = scalar_source_word(b, rs, in, o, 1, ok);
+            if (!word) ok = false;
+            return word.value_or(b.uconst(0));
         }
         if (o.kind == OperandKind::InlineInt)
             return b.uconst(o.value < 0 ? UINT32_MAX : 0);
@@ -47,7 +48,10 @@ bool SopcLowering::lower_compare_u64(uint32_t a, uint32_t c) {
         // (significant bits in the HIGH dword — e.g. 1.0 -> 0x3FF00000_00000000,
         // 1/(2*pi) -> 0x3fc45f30_6dc9c882), which val() cannot model (it returned
         // the f32 pattern as the LOW dword). Never observed live — reject.
-        if (o.kind == OperandKind::InlineFloat) { ok = false; return b.uconst(0); }
+        if (o.kind == OperandKind::InlineFloat) {
+            ok = false;
+            return b.uconst(0);
+        }
         if (o.kind == OperandKind::Literal ||
             (o.kind == OperandKind::Special && o.value == 125))
             return b.uconst(0);

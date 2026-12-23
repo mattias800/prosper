@@ -221,6 +221,12 @@ TEST_F(Entry, ABoundDescriptorIsTheLaunchsUntilItIsWritten) {
     EXPECT_EQ(at(scalar_word(40)), uniform_fact(Validity::Hard));
 }
 
+TEST_F(Entry, ALaneSlotHoldsAScalarUnlessItIsAPlaceholder) {
+    rs.vgpr_lane_slots[3] = {{0, 11}, {1, 11}};
+    rs.lane_slot_merge_placeholder.insert({3, 1});
+    EXPECT_EQ(region_entry(rs, 64).options.entry_slots, std::set<WordId>{lane_slot(3, 0)});
+}
+
 // The Bool of s[20:21] is good and so is the dword in s20, but the one in s21 may be a zero from a
 // merge. A mask fact would let the next block read that zero as data.
 TEST_F(Entry, AMaskDoesNotHideAFabricatedDword) {

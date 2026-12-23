@@ -86,6 +86,8 @@ struct LaneProgram {
 // Opt in only for Hard-input controls. Ordinary lane programs keep their original guest PCs.
 inline void seed_lane_hard_scalar(LaneProgram& program, uint32_t user_words) {
     program.config.user_sgprs.resize(user_words);
+    // What the structured emitter refuses, not what its retry compiles.
+    program.config.dispatcher_retry = false;
     const auto& c = program.config;
     const uint32_t scratch = user_words + c.tgid_x_en + c.tgid_y_en + c.tgid_z_en + c.tg_size_en;
     const auto cmpx = std::find(program.code.begin(), program.code.end(), 0x7daa0880u);

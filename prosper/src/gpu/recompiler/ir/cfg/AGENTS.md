@@ -306,7 +306,8 @@ is where the emitter phis EXEC.
 | `write_vopc_mask` (V_CMPX) | EXEC' within EXEC | - |
 | `exec_masked_predicate` (any other compare) | the mask within EXEC | also when EXEC is not narrowed (the emitter returns the compare unmasked then) |
 | `record_exec_mask_subset` from `s_and/s_or/s_andn2_b64 exec` and `s_and/s_or/s_andn2/s_andn1_saveexec_b64` | AND within the operand that was the previous EXEC (else the left one), ANDN2 within its left operand, OR within the wider operand when one is within the other; ANDN2 is the left operand's complement of the right one when the right one is within it | - |
-| `merge_exec_arm` | the phi within an incoming value every other incoming value is within | at every join, not only one-armed if merges |
+| `record_exec_join` (`merge_exec_arm`, the two-armed if, a loop's exit, a joined saved mask) | the phi within the nearest value every incoming value is within | at every join |
+| `LoopPhis::open_masks` with `loop_only_clears_mask` | in a fragment loop, a header phi of a mask pair the loop only clears lanes from, within the mask it entered with | not derived |
 | `make_narrowing_loop_exec_phi` / `LoopExecSubset` | the header phi within its forward value, assumed and then checked at the back edges; a failed check refuses that header | at every loop, not only the admitted ones (see `CONFIDENCE` in `exec_values.cpp`) |
 
 The 32-bit forms record nothing in the emitter and nothing here. `within` follows `same_as` and

@@ -305,6 +305,18 @@ bool assume_single_sample(RefusedShaderInputs& inputs) {
     return true;
 }
 
+bool assume_pixel_barycentrics(RefusedShaderInputs& inputs) {
+    if (!inputs.graphics || !inputs.graphics->invocation.has_system_inputs ||
+        inputs.graphics->invocation.system_inputs.barycentrics != PixelBarycentrics::Unavailable)
+        return false;
+    auto assumed = std::make_shared<RefusedGraphicsInputs>(*inputs.graphics);
+    auto& system = assumed->invocation.system_inputs;
+    system.retain_barycentrics(PixelBarycentrics::PerPixelAndSample);
+    if (system.barycentrics == PixelBarycentrics::Unavailable) return false;
+    inputs.graphics = std::move(assumed);
+    return true;
+}
+
 bool assume_usual_float_mode(RefusedShaderInputs& inputs) {
     if (!inputs.graphics) return false;
     auto assumed = std::make_shared<RefusedGraphicsInputs>(*inputs.graphics);
@@ -479,7 +491,7 @@ RefusedShaderReplay replay_graphics(const std::vector<uint32_t>& raw,
                     c.code.data(), c.code.size(), table,
                     use_inputs && c.has_system_inputs ? &c.system_inputs : nullptr, c.pcrel_target,
                     use_inputs ? &c.interpolation : nullptr, c.wave32, diagnostic, c.float_mode,
-                    c.float_transport, c.float_flags, c.export_formats);
+                    c.float_transport, c.float_flags, c.export_formats, c.launch_rsrc1);
                 break;
             case RefusedGraphicsCompiler::NggSubgroup:
                 module = recompile_ngg_subgroup(c.code.data(), c.code.size(), table, g.shell,

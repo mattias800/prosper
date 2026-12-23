@@ -6,6 +6,8 @@
 #include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
 #include <bitset>
 #include <deque>
+#include <map>
+#include <optional>
 
 namespace prosper::gpu {
 namespace {
@@ -209,6 +211,8 @@ struct LogicalDataDemand {
     std::set<uint32_t> logical_data, native_copies, fragment_copies, fragment_survivors;
     // Logical results whose DATA something other than a mask-half spill reads.
     std::set<uint32_t> logical_data_beyond_mask_spills;
+    // One instruction that reads the DATA of each logical in logical_data, for the refusal message.
+    std::map<uint32_t, uint32_t> data_reader;
     std::set<uint32_t> fragment_saved_masks, ngg_copies;
 };
 
@@ -406,8 +410,7 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                       in.opcode == kSop1OpcodeQuadmaskB64 || saveexec(in)));
         const bool mask_reduction =
             in.fmt == Rdna2Format::SOP1 && source_mask &&
-            (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64 ||
-             in.opcode == kSop1OpcodeFlbitI32B64);
+            (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64);
         if (relays[i] || mask_reduction) continue;
         // Canonical MBCNT halves consume the saved Bool view, just like the emitter's
         // mbcnt_source_bit route. Its accumulator remains numeric DATA. A mismatched half
@@ -431,6 +434,16 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
               condition.value <= 105) ||
              ((condition.kind == OperandKind::SGPR || condition.kind == OperandKind::Special) &&
               condition.value == 106));
+        // CONFIDENCE: HIGH -- the carry-in of V_{ADD,SUB,SUBREV}_CO_CI e64 is the same kind of
+        // operand: route_carry_in_out() takes source2 as a Bool and refuses an untracked one, so
+        // no physical word of the pair is observed.
+        const bool carry_mask =
+            in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x128 && in.opcode <= 0x12a &&
+            in.n_src == 3 && mask_source(masks_before[i], condition, in) &&
+            ((condition.kind == OperandKind::SGPR && condition.value >= 0 &&
+              condition.value <= 104) ||
+             ((condition.kind == OperandKind::SGPR || condition.kind == OperandKind::Special) &&
+              condition.value == 106));
         // A constant-lane V_WRITELANE of either dword of a MUST saved-mask pair, in exact native
         // Wave64 compute. When its producer cannot supply physical words, emit_alu spills the pair's
         // Bool instead (MaskLo/MaskHi slots) and a reload proven to be that half publishes its own
@@ -447,7 +460,8 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
               masks_before[i].test(in.src[0].value - 1)));
         if (mask_half_spill) spill_read[i] = in.src[0].value;
         for (uint32_t source = 0; source < in.n_src; ++source) {
-            if ((source == 0 && mbcnt_mask) || (source == 2 && cndmask_mask)) continue;
+            if ((source == 0 && mbcnt_mask) || (source == 2 && (cndmask_mask || carry_mask)))
+                continue;
             const auto& operand = in.src[source];
             if (operand.kind != OperandKind::SGPR &&
                 !(operand.kind == OperandKind::Special && operand.value >= 106 &&
@@ -468,6 +482,14 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
         }
         mark(reads[i], in.dst.value, scalar_implicit_destination_read_width(in));
     }
+    // CONFIDENCE: HIGH -- EXEC never has stored words in native Wave64 compute. operand_bits()
+    // ballots the CURRENT EXEC Bool where EXEC_LO/HI is read, and a relay does the same for its
+    // source. So a numeric read of EXEC demands nothing from the instructions that formed it.
+    // Dawnwalker isolates the lowest active lane this way (vcc = -exec; exec &= vcc), far below
+    // the logicals that built EXEC.
+    const bool exec_is_read_in_place = b.is_compute && !b.is_fragment && !b.is_fragment_packet() &&
+                                       !b.ngg_workgroup_shell && !b.ngg_one_lane &&
+                                       b.wave_size == 64 && b.native_subgroup_size == 64;
     const auto liveness = [&](const std::vector<Words>& reads, std::vector<Words>& before,
                               std::vector<Words>& after) {
         std::deque<size_t> pending;
@@ -479,6 +501,10 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
             queued[i] = false;
             Words out;
             for (size_t next : successors[i]) out |= before[next];
+            if (exec_is_read_in_place) {
+                out.reset(126);
+                out.reset(127);
+            }
             after[i] = out;
             Words value = (out & ~kills[i]) | reads[i];
             const auto& in = original[i];
@@ -517,6 +543,39 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
         liveness(spill_free_reads, spill_free_before, spill_free_after);
     else
         spill_free_after = after;
+    // Follow the words a logical writes forward, through mask relays, to the nearest real reader.
+    const auto find_reader = [&](size_t producer) -> std::optional<uint32_t> {
+        std::vector<Words> seen(count);
+        std::deque<std::pair<size_t, Words>> walk;
+        const auto push = [&](size_t from, const Words& words) {
+            for (size_t next : successors[from])
+                if (const Words fresh = words & ~seen[next]; fresh.any()) {
+                    seen[next] |= fresh;
+                    walk.emplace_back(next, fresh);
+                }
+        };
+        push(producer, after[producer] & kills[producer]);
+        while (!walk.empty()) {
+            const auto [i, words] = walk.front();
+            walk.pop_front();
+            if ((words & reads[i]).any()) return original[i].pc;
+            Words next = words & ~kills[i];
+            if (relays[i]) {
+                Words sources;
+                if (saveexec(original[i]))
+                    mark(sources, 126, 2);
+                else
+                    for (uint32_t source = 0; source < original[i].n_src; ++source)
+                        if (const auto& operand = original[i].src[source];
+                            operand.kind == OperandKind::SGPR ||
+                            operand.kind == OperandKind::Special)
+                            mark(sources, operand.value, 2);
+                if ((sources & words).any()) next |= after[i] & kills[i];
+            }
+            push(i, next);
+        }
+        return std::nullopt;
+    };
     for (size_t i = 0; i < count; ++i) {
         // CONFIDENCE: HIGH -- this reuses the same original CFG's backward MAY DATA liveness
         // and instruction-order MUST mask domains. It withholds representation only; it grants
@@ -539,6 +598,7 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
              native_entry_exec_word_move(b, original[i])) &&
             (after[i] & kills[i]).any()) {
             result.logical_data.insert(original[i].pc);
+            if (const auto reader = find_reader(i)) result.data_reader[original[i].pc] = *reader;
             if ((spill_free_after[i] & kills[i]).any())
                 result.logical_data_beyond_mask_spills.insert(original[i].pc);
         } else if (native_vcc_copy(b, original[i]) && relays[i] && !(after[i] & kills[i]).any())
@@ -567,6 +627,7 @@ void initialize_native_logical_data_demand(SpirvCompute& b, const std::vector<Rd
     b.native_logical_data_beyond_mask_spill_pcs.insert(
         result.logical_data_beyond_mask_spills.begin(),
         result.logical_data_beyond_mask_spills.end());
+    b.native_logical_data_readers = result.data_reader;
     b.native_bool_only_vcc_copy_pcs = result.native_copies;
     b.fragment_bool_only_vcc_copy_pcs = result.fragment_copies;
     b.fragment_bool_only_saved_mask_pcs = result.fragment_saved_masks;
@@ -615,6 +676,7 @@ void initialize_native_logical_uniform_entry_proof(SpirvCompute& b,
         if (target <= in.pc) reentry = std::min(reentry, static_cast<uint32_t>(target));
     }
     bool genuine_mov_entry = b.local_count == 64 && initial && !initial->exec_narrowed;
+    bool scc_written = false;
     for (const auto& in : original) {
         if (in.pc >= reentry || in.is_end || in.fmt == Rdna2Format::EXP ||
             (rdna2_instruction_may_change_exec(in) && !exec_write_sets_full_mask(in)))
@@ -632,7 +694,8 @@ void initialize_native_logical_uniform_entry_proof(SpirvCompute& b,
                 break;
         }
         if (in.fmt == Rdna2Format::SOPK && in.opcode == kSopkOpcodeSetregB32) break;
-        genuine_mov_entry &= native_uniform_mov_entry_sources(initial, in);
+        genuine_mov_entry &= native_uniform_mov_entry_sources(initial, in, scc_written);
+        scc_written |= scalar_instruction_writes_scc(in);
         // Every preceding host case/selection is reached by either the entire launch workgroup
         // or none of it: each guest branch condition is proved launch-uniform by the shared
         // closed provenance walk. No initial partial/outer gate, reentry or EXEC mutation can

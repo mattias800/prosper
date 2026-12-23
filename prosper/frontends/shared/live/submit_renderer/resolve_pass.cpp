@@ -132,6 +132,12 @@ void resolve_pass(ResolvePassContext& ctx) {
             ? old_destination->second.volume_guest_bytes : 0u;
         resolved.volume_footprint_proven = old_destination != g_rtt.end() &&
             old_destination->second.volume_footprint_proven;
+        resolved.volume_superseded = old_destination != g_rtt.end()
+                                         ? old_destination->second.volume_superseded
+                                         : prosper::frontend::VolumeSupersededRanges{};
+        resolved.volume_claim_depth_generation =
+            old_destination != g_rtt.end() ? old_destination->second.volume_claim_depth_generation
+                                           : 0u;
         // The resolve destination has its own descriptor/DCC allocation. Do not
         // transfer the source surface's metadata identity to an unrelated base.
         resolved.dcc_metadata_addr = 0;
@@ -245,6 +251,7 @@ void resolve_pass(ResolvePassContext& ctx) {
         g_rtt[rdst] = std::move(resolved);    // dest inherits src content/extent/format
         // The one whole-entry copy into the cache: it may carry a footprint.
         if (g_rtt[rdst].volume_guest_bytes) g_volume_targets.note(rdst);
+        if (producer_attempt.accepted) note_2d_target_over_volumes(g_rtt, rdst, destination_bytes);
         if (batched_copy_recorded) {
             const VkFormat resolved_format = g_rtt[rdst].format;
             backend_submission.add_failure_cleanup(

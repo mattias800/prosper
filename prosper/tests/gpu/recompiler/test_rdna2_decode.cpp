@@ -233,6 +233,29 @@ TEST(Rdna2Decode, OperandDecodeWithTwoSourceVop3Arity) {
            "GTA V v_cvt_rpi_i32_f32 decodes exact plain VOP1 operands");
 }
 
+// A packed operation of two sources leaves the SRC2 field at zero, which is the number of s0.
+TEST(Rdna2Decode, PackedOperationsReadOnlyTheirOwnSources) {
+    const auto decode = [](uint32_t w0, uint32_t w1) {
+        const std::array<uint32_t, 2> code{w0, w1};
+        return rdna2_decode_one(code.data(), code.size());
+    };
+    for (uint32_t opcode : {0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u, 0x08u, 0x0au, 0x0bu,
+                            0x0cu, 0x0du, 0x0fu, 0x10u, 0x11u, 0x12u}) {
+        SCOPED_TRACE(opcode);
+        const auto in = decode(0xcc004006u | opcode << 16, 0x18020702u);   // v6, v2, v3
+        EXPECT_EQ(in.n_src, 2u);
+        EXPECT_TRUE(isV(in.src[0], 2) && isV(in.src[1], 3));
+        EXPECT_EQ(in.src[2].kind, OperandKind::None);
+        EXPECT_FALSE(in.has_modifier);
+    }
+    for (uint32_t opcode : {0x00u, 0x09u, 0x0eu, 0x14u, 0x17u, 0x20u, 0x21u, 0x22u}) {
+        SCOPED_TRACE(opcode);
+        const auto in = decode(0xcc004006u | opcode << 16, 0x1c120702u);   // v6, v2, v3, v4
+        EXPECT_EQ(in.n_src, 3u);
+        EXPECT_TRUE(isV(in.src[2], 4));
+    }
+}
+
 TEST(Rdna2Decode, MemoryFormatsDecodeOperandsAndFlags) {
     // inst7: s_load_dwordx4 s[0:3], s[4:5], 0x0 (SMEM) -> op 0x2, SDATA s0, SBASE s4 (pair), offset 0
     const std::vector<Rdna2Inst> ins = walker_stream();

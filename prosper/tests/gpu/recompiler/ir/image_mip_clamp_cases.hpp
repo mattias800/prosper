@@ -48,14 +48,20 @@ struct Geometry {
     uint32_t texel_bytes = 4;
     prosper::gpu::DataFormat format = prosper::gpu::DataFormat::Uint32;
     uint32_t max_mip = kMaxMip;   // the allocation's final level
+    // Float32 only: a texel holds `x + 64 y + 4096 level` instead of the level's integer.
+    bool coordinates = false;
+    std::vector<uint32_t> op = {};   // replaces the IMAGE_LOAD_MIP under test
+    uint32_t address_mode = 2;   // S# CLAMP on both axes: clamp to the last texel
+    float lod_bias = 0.0f, min_lod = 0.0f, max_lod = 15.0f;
+    bool mip_linear = false;
 };
 // The #5429 shape: level zero of a 64x64 R32 Sw64KbRX chain already sits in the shared tail.
-inline constexpr Geometry kAllTail64R32{};
+inline const Geometry kAllTail64R32{};
 // The same tail rule with a different element size and a different extent and chain length.
-inline constexpr Geometry kAllTail64R16{64, 2, prosper::gpu::DataFormat::Uint16, kMaxMip};
-inline constexpr Geometry kAllTail32R32{32, 4, prosper::gpu::DataFormat::Uint32, 5};
+inline const Geometry kAllTail64R16{64, 2, prosper::gpu::DataFormat::Uint16, kMaxMip};
+inline const Geometry kAllTail32R32{32, 4, prosper::gpu::DataFormat::Uint32, 5};
 // Level zero outside the tail: the control that always passed.
-inline constexpr Geometry kNonTail256R32{256, 4, prosper::gpu::DataFormat::Uint32, kMaxMip};
+inline const Geometry kNonTail256R32{256, 4, prosper::gpu::DataFormat::Uint32, kMaxMip};
 
 inline std::vector<uint8_t> image_bytes(const Geometry& g = kAllTail64R32) {
     using namespace prosper::gpu;
@@ -67,7 +73,12 @@ inline std::vector<uint8_t> image_bytes(const Geometry& g = kAllTail64R32) {
         const size_t texels = size_t{level_width} * level_width;
         std::vector<uint8_t> pixels(texels * bpe, 0);
         const uint32_t value = 0x7100u + level;
-        for (size_t t = 0; t < texels; ++t) std::memcpy(pixels.data() + t * bpe, &value, bpe);
+        for (size_t t = 0; t < texels; ++t) {
+            const size_t x = t % level_width, y = t / level_width;
+            const auto place = static_cast<float>(x + y * 64 + size_t{level} * 4096);
+            std::memcpy(pixels.data() + t * bpe,
+                        g.coordinates ? static_cast<const void*>(&place) : &value, bpe);
+        }
         if (layout.in_tail)
             tile_surface_level(bytes.data(), bytes.size(), pixels.data(), level_width, level_width,
                                kTile, bpe, layout.tail_x, layout.tail_y);
@@ -121,6 +132,11 @@ inline prosper::gpu::ShaderResource texture(uint32_t levels, uint64_t image,
     t.mip_tail_y = view.mip_tail_y;
     t.mip_tail_bytes = view.mip_tail_bytes;
     for (uint32_t c = 0; c < 4; ++c) t.swizzle[c] = 4u + c;
+    t.addr_uvw[0] = t.addr_uvw[1] = g.address_mode;
+    t.lod_bias = g.lod_bias;
+    t.mip_filter = g.mip_linear;
+    t.min_lod = g.min_lod;
+    t.max_lod = g.max_lod;
     return t;
 }
 
@@ -128,8 +144,9 @@ inline LaneProgram program(bool nsa, uint32_t levels, uint32_t wave, uint64_t bu
                            uint64_t image = 0, const Geometry& g = kAllTail64R32) {
     // Consecutive v[2:4] copies the independent mip from v5 after EXEC has read v4.
     const std::vector<uint32_t> op =
-        nsa ? std::vector<uint32_t>{0xf004010au, 0x00040102u, 0x00000503u}
-            : std::vector<uint32_t>{vop1(1u, 4u, 261u), 0xf0040108u, 0x00040102u};
+        g.op.size() ? g.op
+        : nsa       ? std::vector<uint32_t>{0xf004010au, 0x00040102u, 0x00000503u}
+                    : std::vector<uint32_t>{vop1(1u, 4u, 261u), 0xf0040108u, 0x00040102u};
     LaneProgram p = lane_program(op, kLanes, wave, true);
     p.table.resources[0].gpu_addr = buffer;
     p.table.resources.push_back(texture(levels, image, g));

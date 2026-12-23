@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 #include "gpu/recompiler/rdna2_structured_saved_masks.hpp"
 #include "gpu/recompiler/diagnostics_enabled.hpp"
+#include "gpu/recompiler/structured/overwritten_numbers.hpp"
 #include "gpu/recompiler/structured/regions.hpp"
 
 #include <algorithm>
@@ -65,6 +66,19 @@ bool RegionEmitter::take_branch(const ForwardIf& F) {
     return true;
 }
 
+namespace {
+
+// Whether `F` is a break that all lanes of the wave take together, by the vote on its mask. In the
+// other stages an EXECZ break is taken by each lane at the end of the body (end_loop_body).
+bool breaks_for_the_wave(const SpirvCompute& b, const DivLoop& loop, const ForwardIf& F) {
+    if (!(loop.direct_wave_breaks && F.on_vcc) &&
+        !(loop.direct_exec_breaks && F.on_exec && b.is_fragment))
+        return false;
+    return std::ranges::find(loop.break_pcs, F.branch_pc) != loop.break_pcs.end();
+}
+
+}   // namespace
+
 uint32_t RegionEmitter::branch_condition(const ForwardIf& F) {
     const auto& ins = walk.q.ins;
     auto& b = walk.b;
@@ -80,17 +94,45 @@ uint32_t RegionEmitter::branch_condition(const ForwardIf& F) {
     // ADR 0028 route 2: tell lower_fragment_votes that the GUEST region this execz skips
     // holds no scalar, memory, wave-level or exit effect -- facts the SPIR-V cannot
     // carry. Only the forward execz one-arm form; the vote just taken is its sole user.
-    if (b.is_fragment && F.on_exec && F.on_scc0 && !F.has_else && cond_reg != rs.exec &&
+    // A loop break is a second user: the whole wave leaves by it.
+    const bool breaks = active_direct_wave_loop_ && active_direct_wave_continue_ &&
+                        breaks_for_the_wave(b, *active_direct_wave_loop_, F);
+    if (b.is_fragment && F.on_exec && F.on_scc0 && !F.has_else && !breaks && cond_reg != rs.exec &&
         classify_exec_skip_region(ins, F.branch_pc, F.target_pc).clean())
         b.fragment_exec_skip_votes.push_back(cond_reg);
     const uint32_t exec_cond = F.on_scc0 ? cond_reg : b.bsel(cond_reg, b.bfalse(), b.btrue());
-    if (active_direct_wave_loop_ && active_direct_wave_continue_ &&
-        active_direct_wave_loop_->direct_wave_breaks && F.on_vcc &&
-        std::find(active_direct_wave_loop_->break_pcs.begin(),
-                  active_direct_wave_loop_->break_pcs.end(),
-                  F.branch_pc) != active_direct_wave_loop_->break_pcs.end())
-        *active_direct_wave_continue_ = b.land(*active_direct_wave_continue_, exec_cond);
+    if (breaks) *active_direct_wave_continue_ = b.land(*active_direct_wave_continue_, exec_cond);
     return exec_cond;
+}
+
+bool RegionEmitter::leaves_active_loop(const ForwardIf& F) const {
+    const DivLoop* L = active_direct_wave_loop_;
+    // end_loop_body sends exactly these skipped edges to the loop merge: an execz one with its
+    // empty EXEC, a vccz one with its own vote. An execnz back edge has neither flag.
+    if (!L || F.has_else || F.target_pc != L->backedge_pc) return false;
+    if (!(F.on_exec && F.on_scc0 && L->direct_exec_breaks) &&
+        !(F.on_vcc && F.on_scc0 && L->direct_wave_breaks))
+        return false;
+    return std::find(L->break_pcs.begin(), L->break_pcs.end(), F.branch_pc) != L->break_pcs.end();
+}
+
+void RegionEmitter::record_backedge_words(BackedgeWords& words, const RegState& rs,
+                                          const std::set<int>& registers) {
+    // A break inside this arm ends where the arm does and recorded the same edge first, before its
+    // own join; that record stands.
+    for (int r : registers) words.try_emplace(r, carried_word_marks(rs, r));
+}
+
+uint32_t RegionEmitter::loop_continue() const {
+    return active_direct_wave_continue_ ? *active_direct_wave_continue_ : 0;
+}
+
+// A break inside an arm is known in that arm only.
+void RegionEmitter::join_loop_continue(uint32_t left, uint32_t left_block, uint32_t right,
+                                       uint32_t right_block) {
+    if (left == right) return;
+    auto& b = walk.b;
+    *active_direct_wave_continue_ = b.emit_phi_2way(b.t_bool, left, left_block, right, right_block);
 }
 
 bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
@@ -103,26 +145,47 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     std::set<int> ifv, ifs;
     if_join_regs(ins, F, F.target_pc, placement, ifv, ifs);
     walk.omit_promoted_scalar_phis(ifs);
+    OverwrittenNumbers numbers(walk);
+    numbers.add_range(F.branch_pc + 1, F.target_pc, ifs);
     std::unordered_map<int, uint32_t> pre_v, pre_s;
     for (int r : ifv) pre_v[r] = walk.vget(r);
-    for (int r : ifs) pre_s[r] = walk.sget(r);
+    // The lanes on an edge that leaves the loop run no further lap: a word they lost matters to the
+    // code after the loop and not to the header.
+    const auto lost_on_leaving = [&](int r) {
+        return leaves_active_loop(F) && scalar_word_lost(rs, r) &&
+               sgpr_dead_at_merge(ins, active_direct_wave_loop_->exit_pc, r);
+    };
+    for (int r : ifs) pre_s[r] = lost_on_leaving(r) ? b.uconst(0) : walk.sget(r);
     // #3133: the SKIPPED edge's entry-M0 tokens. `sget` rendered each as uconst(0)
     // just now, which is exactly the fabrication the meet below refuses to phi.
     std::set<int> pre_entry_m0;
     for (int r : ifs)
         if (entry_m0_live(rs, r)) pre_entry_m0.insert(r);
     const auto pre_marks = merge_edge_marks(rs, ifs, F.on_exec && F.on_scc0);
+    numbers.note_edge(rs, ifs);
     uint32_t pre_scc = rs.scc, pre_vcc = rs.vcc, pre_exec = rs.exec;
     const bool pre_narrowed = rs.exec_narrowed;
     // The SKIPPED edge keeps the pre-branch bits, so it keeps the pre-branch copy
     // aliases. Anything the arm establishes is true on one edge only (#1773).
     const auto pre_ud_alias = rs.sreg_ud_alias;
+    const uint32_t pre_continue = loop_continue();
     uint32_t thenL = b.id(), mergeL = b.id();
     b.emit_selmerge(mergeL);
     b.emit_condbranch(exec_cond, thenL, mergeL);
     b.emit_label(thenL);
     if (!emit(F.branch_pc + 1, F.target_pc, F.target_pc)) return false;
     const uint32_t thenEnd = b.cur_block;   // last block of the then-body (nested ifs move it)
+    numbers.note_edge(rs, ifs);
+    // Any other skipped edge can reach the back edge too, so what an inner break knew no longer
+    // holds there.
+    if (leaves_active_loop(F)) {
+        record_backedge_words(backedge_words_, rs, ifs);
+        if (!backedge_masks_)
+            backedge_masks_ = BackedgeMasks{rs.exec_narrowed, rs.sreg_bool_narrowed};
+    } else {
+        backedge_words_.clear();
+        backedge_masks_.reset();
+    }
     const auto then_masks = structured_saved_mask_edge(b, rs);
     std::unordered_map<int, uint32_t> then_v, then_s;
     for (int r : ifv) then_v[r] = walk.vget(r);
@@ -149,6 +212,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     }
     b.emit_branch(mergeL);
     b.emit_label(mergeL);
+    join_loop_continue(pre_continue, preblock, loop_continue(), thenEnd);
     for (int r : ifv) rs.vreg[r] = b.emit_phi_2way(b.t_u32, pre_v[r], preblock, then_v[r], thenEnd);
     for (int r : ifs) {   // `rs` is the taken arm; the skipped edge is `pre_*`
         join_merge_edge(rs, r, pre_marks);
@@ -156,9 +220,9 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
         rs.sreg[r] = b.emit_phi_2way(b.t_u32, pre_s[r], preblock, then_s[r], thenEnd);
     }
     join_merge_scc_and_slots(rs, pre_marks);   // #4706
-    if (then_scc != pre_scc)   // poisoned (0) inputs degrade to bfalse across the merge
-        rs.scc = b.emit_phi_2way(b.t_bool, pre_scc ? pre_scc : b.bfalse(), preblock,
-                                 then_scc ? then_scc : b.bfalse(), thenEnd);
+    if (then_scc != pre_scc)
+        rs.scc = b.emit_phi_2way(b.t_bool, pre_scc ? pre_scc : lost_scc_marker(b), preblock,
+                                 then_scc ? then_scc : lost_scc_marker(b), thenEnd);
     if (then_vcc != pre_vcc)
         rs.vcc = !pre_vcc || !then_vcc
                      ? 0u
@@ -170,6 +234,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     if (!join_structured_saved_masks(b, rs, pre_masks, then_masks, preblock, thenEnd, ins,
                                      F.branch_pc, F.target_pc))
         return false;
+    numbers.leave_if(rs);
     join_lane_slots(b, rs, pre_slots, LaneSlotEdge::of(rs, thenEnd), F.branch_pc);
     // A differing physical-word domain needs no validity phi when that word is
     // provably overwritten before every post-merge read. Drop its stale typed view
@@ -209,6 +274,10 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     std::set<int> wv, ws;   // regs written in EITHER arm
     if_join_regs(ins, F, else_hi, placement, wv, ws);
     walk.omit_promoted_scalar_phis(ws);
+    const uint32_t pre_continue = loop_continue();
+    OverwrittenNumbers numbers(walk);
+    numbers.add_range(F.branch_pc + 1, F.sb_pc, ws);
+    numbers.add_range(F.target_pc, else_hi, ws);
     uint32_t thenL = b.id(), elseL = b.id(), mergeL = b.id();
     b.emit_selmerge(mergeL);
     b.emit_condbranch(exec_cond, thenL, elseL);
@@ -224,40 +293,48 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     for (int r : ws)
         if (entry_m0_live(rs, r)) then_entry_m0.insert(r);
     const MergeEdgeMarks then_marks = merge_edge_marks(rs, ws);   // #4706
+    numbers.note_edge(rs, ws);
     uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
     const bool then_narrowed = rs.exec_narrowed;
     const auto then_written = rs.sreg_written;
     const auto then_ud_alias = rs.sreg_ud_alias;   // the then edge's alias claims
     const LaneSlotEdge then_slots = LaneSlotEdge::of(rs, thenEnd);
+    const uint32_t then_continue = loop_continue();
     b.emit_branch(mergeL);
     rs = pre;   // else-arm starts from the pre-branch state
+    if (then_continue) *active_direct_wave_continue_ = pre_continue;
     b.emit_label(elseL);
     if (!emit(F.target_pc, else_hi, F.merge_pc)) return false;
     const uint32_t elseEnd = b.cur_block;
+    numbers.note_edge(rs, ws);
     const auto else_masks = structured_saved_mask_edge(b, rs);
+    backedge_words_.clear();   // both arms may reach the back edge
+    backedge_masks_.reset();
+    std::unordered_map<int, uint32_t> else_s;
+    for (int r : ws) else_s[r] = walk.sget(r);   // its edge is the else arm's last block
     b.emit_branch(mergeL);
     b.emit_label(mergeL);
+    join_loop_continue(then_continue, thenEnd, loop_continue(), elseEnd);
     for (int r : wv) {
         uint32_t ev = walk.vget(r);
         if (then_v[r] != ev) rs.vreg[r] = b.emit_phi_2way(b.t_u32, then_v[r], thenEnd, ev, elseEnd);
     }
     for (int r : ws) {
-        uint32_t es = walk.sget(r);
+        const uint32_t es = else_s[r];
         join_merge_edge(rs, r, then_marks);
         // `rs` is the else edge here (the then arm's state was rolled back).
         if (!join_entry_m0(rs, r, then_entry_m0.count(r) != 0)) continue;   // #3133
         if (then_s[r] != es) rs.sreg[r] = b.emit_phi_2way(b.t_u32, then_s[r], thenEnd, es, elseEnd);
     }
     join_merge_scc_and_slots(rs, then_marks);   // #4706
-    if (then_scc != rs.scc)   // poisoned (0) inputs degrade to bfalse across the merge
-        rs.scc = b.emit_phi_2way(b.t_bool, then_scc ? then_scc : b.bfalse(), thenEnd,
-                                 rs.scc ? rs.scc : b.bfalse(), elseEnd);
+    if (then_scc != rs.scc)
+        rs.scc = b.emit_phi_2way(b.t_bool, then_scc ? then_scc : lost_scc_marker(b), thenEnd,
+                                 rs.scc ? rs.scc : lost_scc_marker(b), elseEnd);
     if (then_vcc != rs.vcc)
         rs.vcc = !then_vcc || !rs.vcc
                      ? 0u
                      : b.emit_phi_2way(b.t_bool, then_vcc, thenEnd, rs.vcc, elseEnd);
-    if (then_exec != rs.exec)
-        rs.exec = b.emit_phi_2way(b.t_bool, then_exec, thenEnd, rs.exec, elseEnd);
+    if (then_exec != rs.exec) rs.exec = merge_exec_arm(b, rs, then_exec, thenEnd, rs.exec, elseEnd);
     rs.exec_narrowed = then_narrowed || rs.exec_narrowed;
     rs.sreg_written.insert(then_written.begin(), then_written.end());
     for (int reg : then_written) rs.sreg_input.erase(reg);
@@ -271,6 +348,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     if (!join_structured_saved_masks(b, rs, then_masks, else_masks, thenEnd, elseEnd, ins,
                                      F.branch_pc, F.merge_pc))
         return false;
+    numbers.leave_if(rs);
     join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, elseEnd), F.branch_pc);
     resume = else_hi;   // continue after the merge (== hi for the escaping-cascade shape)
     return true;

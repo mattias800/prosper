@@ -1487,6 +1487,9 @@ bool serialize_gpu_capture(const GpuCaptureFile& c, std::vector<uint8_t>& bytes,
     if (gpu_capture_version_for(c) >= kVersionWithPixelParameterLaunch &&
         !write_pixel_parameter_launches(w, c, error))
         return false;
+    if (gpu_capture_version_for(c) >= kVersionWithPixelBarycentrics &&
+        !write_pixel_barycentrics(w, c, error))
+        return false;
     // Re-check the ceiling AFTER the final tail. The bound above was enforced before this tail
     // existed, so a capture sitting just under the maximum could serialize successfully into a file
     // that read_gpu_capture then rejects as oversized -- a write that reports success and produces

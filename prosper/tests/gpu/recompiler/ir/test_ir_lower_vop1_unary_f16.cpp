@@ -41,13 +41,30 @@ TEST(IrLowerVop1UnaryF16, SdwaWordOneRetainsTheLowHalfMask) {
     EXPECT_TRUE(t.constant_cached(0x0000ffff));
     EXPECT_TRUE(t.constant_cached(16));
 }
-TEST(IrLowerVop1UnaryF16, UnsupportedDwordSdwaAndPlainModifiersFallBack) {
+TEST(IrLowerVop1UnaryF16, DwordSdwaZeroFillsAndRefusesUnusedSignExtension) {
+    for (uint32_t unused : {0u, 1u}) {   // UNUSED_PAD, UNUSED_SEXT
+        LoweringFixture t;
+        auto in = instruction();
+        in.has_sdwa = true;
+        in.words[1] = unused << 11;
+        const auto old = t.b.uconst(0xabcd1234);
+        t.rs.vreg[1] = old;
+        auto& d = t.rs.vreg[1];
+        const auto routed =
+            ir::lower_vop1_unary_f16(t.b, t.rs, in, t.b.uconst(0x4000), d, old, t.ok);
+        EXPECT_EQ(routed.has_value(), unused == 0);
+        EXPECT_EQ(d == old, unused != 0);
+        EXPECT_FALSE(t.constant_cached(0xffff0000)) << "nothing of the old word is kept";
+    }
+}
+TEST(IrLowerVop1UnaryF16, SdwaAndPlainModifiersFallBack) {
     for (bool sdwa : {false, true}) {
         SCOPED_TRACE(sdwa);
         LoweringFixture t;
         auto in = instruction();
         in.has_sdwa = sdwa;
         in.clamp = !sdwa;
+        in.src_neg[0] = sdwa;
         const auto old = t.b.uconst(7);
         t.rs.vreg[1] = old;
         auto& d = t.rs.vreg[1];

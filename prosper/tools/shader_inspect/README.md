@@ -674,6 +674,16 @@ EXEC value outside which it is so. Start at the register a `fabricated-fresh-mas
 `hard-placeholder-read` refusal names and read backwards to the write that first lost it. Every
 recompile attempt prints its own lines.
 
+SGPRs and SCC have lines of their own. A word can also be `mask` (one bit per lane, with no number to
+read) or `absent`, and a `join` line names an SGPR that is known less well where two paths meet:
+
+```
+word pc=207 scalar src s107=loop src s10=defined -> s106=missing s107=loop
+word join s107=loop -> s107=missing
+```
+
+Start there for a refusal whose root is an SGPR (`placeholder-roots=[origin=lost-definition word=s107`).
+
 ## Corpus gate: which real game shaders a recompiler change flips (#5146)
 
 Run this before merging a recompiler change. It replays every refused program that live runs on
@@ -719,7 +729,8 @@ How each program is answered:
   its own. The runner passes `--assume-front-face` when the build has it: both builds then replay
   the record as signed-float, and the answer carries `assumed` (#5159). That is a valid comparison
   of two compilers, not evidence of what the live draw compiled. `--assume-single-sample` does the same
-  for a record that loads ANCILLARY without its draw's sample count (#5518). The runner does not pass
+  for a record that loads ANCILLARY without its draw's sample count (#5518), and `--assume-barycentrics`
+  for a pixel record whose device offered no BaryCoordKHR (#5519). The runner does not pass
   `--assume-float-mode`, which gives a graphics record from before #5315 the launch FLOAT_MODE 0xC0.
   Without it such a record is refused at the first OMOD or CEIL/FLOOR, which no live draw is.
 - **Otherwise without inputs**: `--stage compute`, or the `--synthetic-table` probe for vertex and

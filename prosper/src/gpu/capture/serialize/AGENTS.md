@@ -37,11 +37,13 @@ records leave the association unavailable; the original seed payload layout stay
 `compute_vgpr_codec` owns the v80 complete private-allocation tail for successful and failed
 compute inputs. Old records retain unknown allocation even when their raw RSRC1 word is present.
 
-`pixel_parameter_codec` owns the v81 PS parameter-launch tail for draws and failed draws.
+`pixel_parameter_codec` owns the v81 PS parameter-launch tail and the v82 barycentrics tail, each
+for draws and failed draws.
 PRFC schema 9 carries the same explicit compile input. Unknown profiles preserve the older
 wire version; old records never infer parameter authority from raw register observations.
 PRFC schema 10 adds the proved single-sample raster state (#5518); it is written only when proved, so
 other cases keep their bytes. A capture has no field for it: `capture_deserialize` derives it from the
 draw's recorded `PA_SC_AA_CONFIG`.
+PRFC schema 12 adds the BaryCoordKHR service (#5519), written only when the draw was offered one.
 PRFC schema 11 adds `float_mode_support`, the FLOAT_MODE declarations the producing device took
 (#4059); it is written only when nonzero, and an older case replays with none.

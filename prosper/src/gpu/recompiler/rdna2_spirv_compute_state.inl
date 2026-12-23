@@ -106,6 +106,7 @@
     std::shared_ptr<const PlaceholderOriginProgram> placeholder_origin_program;
     // Observation only (rdna2_missing_register_reads.hpp).
     std::vector<MissingRegisterRead> missing_register_reads;
+    LostScalarWords lost_scalars;   // whose markers `code` may hold
     std::vector<ReadfirstSite> readfirst_sites;   // rdna2_readfirst_route.hpp
     std::unordered_set<uint32_t> linearized_waterfall_reads;   // LinearizedWaterfalls, same file
     std::unordered_set<uint32_t> zero_seeded_values;   // loads of a never-written variable
@@ -189,6 +190,13 @@
     // (rdna2_unresolved_operand.hpp).
     uint32_t unresolved_operand_pc = UINT32_MAX;
     std::string unresolved_operand_cause;
+    // Why the dispatcher last refused a region (reject_cfg), for the refusal of the branch that then
+    // has no region. Log text only.
+    mutable std::string dispatcher_refusal;
+    // The next emit_body hands its whole region to the dispatcher (recompile_compute's last retry).
+    bool whole_body_dispatcher = false;
+    // Whether this module was offered to the dispatcher at all.
+    bool dispatcher_entered = false;
     // Private attempt result, never an admission fact: the original closed store loop may retry
     // its lost header DATA through a fresh exact dispatcher, keeping every dispatcher proof.
     bool compute_store_loop_data_retry = false;
@@ -196,6 +204,9 @@
     // word whose only mark was a header's blanket mark (sreg_loop_blanket). Each loop checks its own
     // at its back edge (LoopBlanketCheck). Mutable: the admitting predicate takes the builder const.
     mutable std::set<uint64_t> loop_blanket_roots_read;
+    // Per assumption, the assumptions its own back edge relied on: an inner loop that hands on what
+    // the outer header assumed keeps its promise only as long as the outer one does.
+    mutable std::map<uint64_t, std::set<uint64_t>> loop_blanket_roots_owed;
     // The subset of those roots some read needed DEFINED, not merely free of hard lanes: an
     // unbounded or writing memory address (rdna2_loaded_arbitrary.cpp). Such a root cannot be held
     // weakly by an arbitrary back edge (rdna2_loop_arbitrary_carry.cpp, #5193).
@@ -328,6 +339,8 @@
     std::vector<uint32_t> saved_mask_original_words;
     std::set<uint32_t> saved_mask_entry_prefix_pcs;
     std::set<uint32_t> saved_mask_reconverged_entry_pcs;
+    // The latest per-lane result (compare or carry) in VCC, and the SPIR-V block it was made in.
+    uint32_t vcc_result = 0, vcc_result_block = 0;
     // Separate routing-uniform/genuine-DATA proof for original complete native single-wave loops.
     std::set<uint32_t> native_participating_mask_pcs;
     // Current numeric MOV-to-VCC/EXEC sources are uniform on every original incoming path.
@@ -336,12 +349,16 @@
     std::vector<uint64_t> native_participation_entry_state;
     uint32_t native_mask_runtime_write_pc = UINT32_MAX;
     bool saved_mask_in_dispatcher = false;
+    // In a compute dispatcher that every lane of the wave entered; none leaves it before the others.
+    bool dispatcher_holds_whole_wave = false;
     std::set<int> saved_mask_word_roots;
     std::set<int> native_logical_word_roots;
     std::set<uint32_t> native_logical_data_demand_pcs;
     // The subset of native_logical_data_demand_pcs whose DATA is read by something other than a
     // spill of a saved-mask half (native_logical_data_demanded).
     std::set<uint32_t> native_logical_data_beyond_mask_spill_pcs;
+    // For each of those logicals, one instruction that reads its DATA. Named when it is refused.
+    std::map<uint32_t, uint32_t> native_logical_data_readers;
     // Original native MOV-to-VCC generations whose proved Bool has no physical DATA live-out.
     std::set<uint32_t> native_bool_only_vcc_copy_pcs;
     // Invocation-domain fragment copies retain only their existing predicate, never DATA words.
@@ -400,7 +417,7 @@
     bool storage_buffer_int64_atomics=false;
     bool packed_r11_storage=true;
     uint32_t compute_pgm_rsrc1=kDefaultComputePgmRsrc1;
-    uint32_t compute_allocated_vgprs=0;
+    uint32_t allocated_vgprs = 0;   // what the launch gave the program; 0 = not known
     Fp16OverflowMode compute_fp16_overflow{};
     uint32_t compute_min_subgroup_size=0;             // non-semantic backend contract (4/16/32/64)
     // ADR 0028: this module was compiled through the exact exchange dispatcher (a second chance

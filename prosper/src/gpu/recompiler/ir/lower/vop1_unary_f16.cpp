@@ -19,7 +19,12 @@ std::optional<bool> lower_vop1_unary_f16(SpirvCompute& b, RegState& rs, const Rd
     // whole VOP1 f16 unary family (see vector_half_unary_defs), matching the plain e32 lowering
     // below; the decoder gates the operand shape (WORD dst + UNUSED_PRESERVE, WORD/DWORD
     // source, no sext/neg/abs/clamp/omod).
-    if (vop1_is_f16_unary(in.opcode) && in.sdwa_dst_sel != 6) {
+    // A DWORD destination with UNUSED_PAD (`v_sqrt_f16_sdwa v3, v7 dst_sel:DWORD`) zero-fills
+    // [31:16]. Its modifiers belong to the f16 domain and are not modelled, so any refuses.
+    const bool padded_dword = in.has_sdwa && in.sdwa_dst_sel == 6 &&
+                              ((in.words[1] >> 11) & 3u) == 0 && in.sdwa_src0_sel >= 4 &&
+                              !in.src_neg[0] && !in.src_abs[0] && !in.clamp && !in.omod;
+    if (vop1_is_f16_unary(in.opcode) && (in.sdwa_dst_sel != 6 || padded_dword)) {
         uint32_t raw = a;   // inline constants: f16-width encoding, not the f32 pattern
         if (in.src[0].kind == OperandKind::InlineFloat)
             raw = b.uconst(inline_float_f16_bits(in.src[0].value)
@@ -32,7 +37,7 @@ std::optional<bool> lower_vop1_unary_f16(SpirvCompute& b, RegState& rs, const Rd
             ok = false;
             return true;
         }
-        d = emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
+        d = padded_dword ? r16 : emit_place_half(b, old_d, r16, in.sdwa_dst_sel == 5);
         predicate_write(b, rs, in.dst.value, old_d);
         return true;
     }

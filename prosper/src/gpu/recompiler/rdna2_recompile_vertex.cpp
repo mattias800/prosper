@@ -187,6 +187,12 @@ VertexPrologInfo rdna2_vertex_prolog_info(const uint32_t* code, size_t dwords) {
         fprintf(stderr, "[prologlog] hash=%016llx dwords=%zu %s pc=%u fmt=%d\n",
                 (unsigned long long)phash, dwords, what, at ? at->pc : 0u, at ? (int)at->fmt : -1);
     };
+    const auto refuse = [](const char* reason, uint32_t pc) {
+        VertexPrologInfo refused;
+        refused.refusal = reason;
+        refused.refusal_pc = pc;
+        return refused;
+    };
     // Only the prefix before the transfer can belong to a fetch prolog. Track its branch-target
     // bounds while decoding, so neither the prefix nor the unused shader tail needs a vector.
     int64_t min_branch_target = 0;
@@ -199,21 +205,33 @@ VertexPrologInfo rdna2_vertex_prolog_info(const uint32_t* code, size_t dwords) {
         if (instruction.is_end || instruction.fmt == Rdna2Format::EXP ||
             instruction.fmt == Rdna2Format::Unknown) {
             prolog_note("BAIL", &instruction);
-            return {};
+            return refuse(instruction.is_end                    ? "ngg-front-ends"
+                          : instruction.fmt == Rdna2Format::EXP ? "ngg-front-exports"
+                                                                : "ngg-front-undecoded",
+                          instruction.pc);
         }
-        if (instruction.fmt == Rdna2Format::SOP1 && instruction.opcode == 0x20) {
+        // Two spellings of one transfer: s_setpc_b64 s[6:7], and s_swappc_b64 null, s[6:7], which
+        // jumps the same way and writes its return address to NULL, so nothing can come back.
+        // Unreal 5's volume-slice front halves end in the second (Beast of Reincarnation, Blood of
+        // Dawnwalker). A swappc that keeps the return address is a call, not a link.
+        const bool swappc =
+            instruction.fmt == Rdna2Format::SOP1 && instruction.opcode == kSop1OpcodeSwappcB64;
+        if (swappc && instruction.dst.value != 125)
+            return refuse("ngg-front-transfer-returns", instruction.pc);
+        if (swappc ||
+            (instruction.fmt == Rdna2Format::SOP1 && instruction.opcode == kSop1OpcodeSetpcB64)) {
             // GFX9+ merged-stage fetch prologs receive the continuation PC in reserved s[6:7].
             // Keep this exact pair: an arbitrary indirect jump must not become host fallthrough.
             if (instruction.n_src != 1 || instruction.src[0].kind != OperandKind::SGPR ||
                 instruction.src[0].value != 6 || instruction.len_dwords != 1)
-                return {};
+                return refuse("ngg-front-transfer-register", instruction.pc);
             prolog_note("TRANSFER", &instruction);
             // Every direct branch must remain inside the retained prefix or land exactly on the
             // transfer (main pc0 after linking), never in discarded padding/data. The linked body
             // recompiler performs the remaining structured-CFG validation.
             if (instruction.pc == 0 || min_branch_target < 0 ||
                 max_branch_target > instruction.pc)
-                return {};
+                return refuse("ngg-front-branch-range", instruction.pc);
             result.valid = true;
             result.setpc_pc = instruction.pc;
             result.prefix_dwords = instruction.pc;
@@ -230,7 +248,7 @@ VertexPrologInfo rdna2_vertex_prolog_info(const uint32_t* code, size_t dwords) {
         if (instruction.len_dwords == 0) break;
         pc += instruction.len_dwords;
     }
-    return {};
+    return refuse("ngg-front-no-transfer", static_cast<uint32_t>(dwords));
 }
 
 namespace {
@@ -503,7 +521,7 @@ static std::vector<uint32_t> recompile_vertex_impl(
     b.vertex_float_mode = float_mode;
     b.capture_position = capture_position;   // geometry-probe: mark gl_Position for xfb capture (gated)
     b.vertex_lds_dwords = std::min(virtual_lds_dwords, 16384u);
-    b.vertices_per_instance = rt ? rt->vertices_per_instance : 0u;
+    b.vertices_per_instance = rt ? rt->invocation_stride() : 0u;
     // Shader I/O value tap (PROSPER_SHADER_TAP=pc): redirect the position export to the intermediate VGPR
     // produced at that PC. Applies to the vertex stage only; captured via the geometry probe.
     b.tap_pc = static_cast<uint32_t>(compiler_choice(CompilerChoice::VertexTapPc, [] {

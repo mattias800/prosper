@@ -2,6 +2,7 @@
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/rdna2_guest_word_validity.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
@@ -152,11 +153,7 @@ bool analyze_wave32_dispatch_words(
                                                        .pair_masks = b64_masks,
                                                        .scc = scalar_scc},
                                                       *guest, 32) >= 0) {
-                        log_recompile_diagnostic(
-                            b.diagnostic,
-                            b.is_compute ? "compute-cfg-reject" : "graphics-cfg-reject", "terminal",
-                            "pc=%u reason=defined-word-not-kept", in.pc);
-                        return false;
+                        return dispatcher::reject_cfg(b, in.pc, "defined-word-not-kept");
                     }
                     if (!guest)
                         source =
@@ -202,10 +199,7 @@ bool analyze_wave32_dispatch_words(
                 const int implicit_vcc = implicit_vcc_mask_source(in);
                 if (implicit_vcc >= 0 &&
                     (!masks.contains(implicit_vcc) || ambiguous.contains(implicit_vcc))) {
-                    log_recompile_diagnostic(
-                        b.diagnostic, b.is_compute ? "compute-cfg-reject" : "graphics-cfg-reject",
-                        "terminal", "pc=%u reason=missing-wave32-vcc-mask", in.pc);
-                    return false;
+                    return dispatcher::reject_cfg(b, in.pc, "missing-wave32-vcc-mask");
                 }
 
                 bool reads_ambiguous = false;
@@ -222,10 +216,7 @@ bool analyze_wave32_dispatch_words(
                     ambiguous.contains(106))
                     reads_ambiguous = true;
                 if (reads_ambiguous) {
-                    log_recompile_diagnostic(
-                        b.diagnostic, b.is_compute ? "compute-cfg-reject" : "graphics-cfg-reject",
-                        "terminal", "pc=%u reason=wave32-ambiguous-mask-read", in.pc);
-                    return false;
+                    return dispatcher::reject_cfg(b, in.pc, "wave32-ambiguous-mask-read");
                 }
 
                 bool writes_b32_mask = false;
