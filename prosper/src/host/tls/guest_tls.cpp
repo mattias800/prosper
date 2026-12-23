@@ -312,12 +312,16 @@ uint64_t guest_tls_total_below() { return g_total_below; }
 //       the VEH (exec_image_win.cpp) re-applies it and retries whenever a guest %fs access faults
 //       because the base drifted (guest_fs_reapply). One fault per kernel-transition boundary, not
 //       per access. See docs/platforms/PORTING.md "The Windows frontier: guest %fs TLS".
+//   (3) Those faults were not rare: a thread that sleeps or yields takes one at its next access. So
+//       the image mapper rewrites the usual access, `mov %fs:0, %reg`, to read the thread pointer
+//       from a Win32 TLS slot in the TEB (thread_pointer_load.hpp). (2) remains for any other form.
 // Because host-%fs aliasing (the Linux default fallback) cannot work here, guest-fs is enabled
 // whenever templates are configured (opt out with PROSPER_NO_GUEST_FS for bisection).
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include "hle/dispatch/dispatch.hpp"
+#include "host/tls/thread_pointer_load.hpp"
 #include "loader/tls_layout.hpp"
 #include <windows.h>
 #include <cstdint>
@@ -337,14 +341,45 @@ namespace {
 
     inline uint64_t rd_fsbase() { uint64_t v; __asm__ volatile("rdfsbase %0" : "=r"(v)); return v; }
     inline void     wr_fsbase(uint64_t v) { __asm__ volatile("wrfsbase %0" : : "r"(v)); }
+
+    bool guest_fs_allowed() {
+        return getenv("PROSPER_NO_GUEST_FS") == nullptr;
+    }
+
+    // The Win32 TLS slot that holds each thread's guest thread pointer, or TLS_OUT_OF_INDEXES. Only
+    // the first 64 slots sit in the TEB itself, at the documented TlsSlots offset; a later one would
+    // need a second load, which the rewritten instruction has no room for.
+    DWORD thread_pointer_slot() {
+        static const DWORD slot = [] {
+            if (!guest_fs_allowed()) return TLS_OUT_OF_INDEXES;
+            const DWORD index = TlsAlloc();
+            if (index < TLS_MINIMUM_AVAILABLE) return index;
+            if (index != TLS_OUT_OF_INDEXES) TlsFree(index);
+            fprintf(stderr,
+                    "[tls] no free TEB slot: guest thread-pointer loads will fault (slow)\n");
+            return TLS_OUT_OF_INDEXES;
+        }();
+        return slot;
+    }
+    void publish_thread_pointer(uint64_t tp) {
+        const DWORD slot = thread_pointer_slot();
+        if (slot != TLS_OUT_OF_INDEXES) TlsSetValue(slot, reinterpret_cast<void*>(tp));
+    }
 }
 
 static constexpr uint64_t TCB_SIZE  = 0x200;
 static constexpr uint64_t MAGIC_OFF = 0x108;
 static constexpr uint32_t TCB_MAGIC = 0x50524F53u;   // "PROS"
+static constexpr uint32_t kTebTlsSlots = 0x1480;   // TEB64.TlsSlots, %gs-relative
+
+uint32_t guest_tls_gs_displacement() {
+    const DWORD slot = thread_pointer_slot();
+    if (slot == TLS_OUT_OF_INDEXES) return 0;
+    return kTebTlsSlots + slot * static_cast<uint32_t>(sizeof(void*));
+}
 
 void guest_tls_set_templates(const TlsModuleDesc* descs, size_t count) {
-    g_enabled = getenv("PROSPER_NO_GUEST_FS") == nullptr;
+    g_enabled = guest_fs_allowed();
     g_mods.assign(descs, descs + count);
     // x86-64 Variant II static-TLS layout (same math as the Linux path): each module's block sits
     // BELOW the thread pointer at a distance rounded to its PT_TLS p_align, so a symbol at byte X
@@ -378,6 +413,7 @@ uint64_t guest_tls_activate_thread() {
     // is no host canary to mirror here — unlike the Linux path).
     *(uint64_t*)(tp + 0x28) = 0x00000aff0c2b1d5eull;
     t_guest_tp = tp;
+    publish_thread_pointer(tp);
     wr_fsbase(tp);   // MUST be last — an intervening syscall (e.g. VirtualAlloc) resets the FS base
     return tp;
 }

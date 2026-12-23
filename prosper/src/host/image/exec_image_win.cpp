@@ -29,6 +29,7 @@
 #include "host/fault/win_recovery.hpp"
 #include "host/platform/immortal.hpp"   // #2613: registries a guest thread can reach after exit()
 #include "host/memory/guest_write_watch.hpp"
+#include "host/tls/thread_pointer_load.hpp"
 #include "host/x86/sse4a.hpp"
 #include "host/x86/x86_read_decode.hpp"
 #include "hle/dispatch/nid.hpp"
@@ -860,6 +861,25 @@ namespace {
         return 0;
     }
 
+    // Runs before any of the image's own code can, for a preloaded and a runtime-loaded module.
+    void redirect_thread_pointer_loads(const LoadedImage& img) {
+        const uint32_t displacement = guest_tls_gs_displacement();
+        if (!displacement) return;
+        size_t rewritten = 0;
+        for (const LoadedImage::Prot& protection : img.prot) {
+            if (!protection.x || protection.vaddr < img.min_vaddr) continue;
+            const uint64_t end = executable_end_for(img, protection.vaddr);
+            if (!end) continue;
+            auto* code =
+                reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(img.base + protection.vaddr));
+            rewritten += rewrite_thread_pointer_loads(
+                code, static_cast<size_t>(end - protection.vaddr), displacement);
+        }
+        if (rewritten)
+            fprintf(stderr, "[tls] %zu thread-pointer loads at 0x%llx read a TLS slot\n", rewritten,
+                    static_cast<unsigned long long>(img.base));
+    }
+
     // Windows constructs an exception-dispatch frame below the interrupted RSP. PS5 code follows
     // the SysV ABI and may keep live values in the 128-byte red zone there, so discovering SSE4a
     // through a live #UD can corrupt guest locals before VEH is entered. Translate only instruction
@@ -1013,7 +1033,8 @@ namespace {
             }
         }
         if (code == EXCEPTION_ILLEGAL_INSTRUCTION) {
-            // Only exact, independently verified load-time manifests may rewrite executable bytes.
+            // Only exact, independently verified load-time manifests may rewrite an EXTRQ. (The
+            // thread-pointer rewrite above matches bytes, but it replaces a load with a load.)
             // An unmanifested EXTRQ remains a one-shot CONTEXT emulation on every execution; never
             // turn an arbitrary #UD address into a permanent detour based on bytes alone.
             if (try_emulate_sse4a(c)) return EXCEPTION_CONTINUE_EXECUTION;
@@ -1169,6 +1190,7 @@ bool map_image(const LoadedImage& img, std::string* err) {
     void* got = VirtualAlloc(want, sz, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     if (!got || got != want) return fail("VirtualAlloc image at guest base failed");
     memcpy(got, img.mem.data(), sz);
+    redirect_thread_pointer_loads(img);
     if (!g_base) {
         g_base = img.base;
         g_image_end = img.base + img.max_vaddr;   // guest module extent, for host-vs-guest fault attribution

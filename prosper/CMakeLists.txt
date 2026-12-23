@@ -1404,6 +1404,16 @@ if(TARGET prosper_core)
   # Does not link prosper_core, so it does not inherit its PUBLIC `src`.
   prosper_add_gtest(test_fs_emu SOURCES tests/host/tls/test_fs_emu.cpp INCLUDES src)
 
+  # The guest's thread-pointer loads and the %gs form Windows maps them to. The matcher is
+  # header-only; the Windows case maps an image and runs it, which needs the loader.
+  if(WIN32)
+    prosper_add_gtest(test_thread_pointer_load SOURCES tests/host/tls/test_thread_pointer_load.cpp
+      LIBRARIES prosper_core)
+  else()
+    prosper_add_gtest(test_thread_pointer_load SOURCES tests/host/tls/test_thread_pointer_load.cpp
+      INCLUDES src)
+  endif()
+
   # Signal-handler-safe raw syscalls (src/host/platform/raw_syscall.hpp): the fault_handler's
   # PROSPER_NULL_PAGE backing must not touch errno/TLS on guest-%fs threads (issue #1071).
   if(UNIX AND NOT APPLE)
