@@ -38,7 +38,9 @@ bool RegisterVariables::initialize(DispatchEmission& e) {
         auto it = initial.vreg.find(kv.first);
         b.store_function(kv.second, it == initial.vreg.end() ? e.zero : it->second);
     }
-    for (const auto& kv : sgprs) b.store_function(kv.second, sreg_seed(b, initial, kv.first));
+    for (const auto& [reg, variable] : sgprs)
+        b.store_function(variable, scalar_word_lost(initial, reg) ? lost_scalar_marker(b, reg)
+                                                                  : sreg_seed(b, initial, reg));
     for (const auto& kv : masks) {
         auto it = initial.sreg_bool.find(kv.first);
         b.store_function(kv.second, it == initial.sreg_bool.end() ? e.no : it->second);

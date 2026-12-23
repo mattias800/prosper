@@ -106,6 +106,7 @@
     std::shared_ptr<const PlaceholderOriginProgram> placeholder_origin_program;
     // Observation only (rdna2_missing_register_reads.hpp).
     std::vector<MissingRegisterRead> missing_register_reads;
+    LostScalarWords lost_scalars;   // whose markers `code` may hold
     std::vector<ReadfirstSite> readfirst_sites;   // rdna2_readfirst_route.hpp
     std::unordered_set<uint32_t> linearized_waterfall_reads;   // LinearizedWaterfalls, same file
     std::unordered_set<uint32_t> zero_seeded_values;   // loads of a never-written variable

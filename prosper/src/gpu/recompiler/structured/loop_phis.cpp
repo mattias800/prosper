@@ -19,8 +19,17 @@ void LoopPhis::open_vgprs(const std::set<int>& regs) {
     for (int reg : regs) walk_.rs.vreg[reg] = open(kPhiVgpr, reg, walk_.b.t_u32, walk_.vget(reg));
 }
 
+void LoopPhis::take_lost_words(const std::set<int>& sgprs) {
+    for (int reg : sgprs)
+        if (scalar_word_lost(walk_.rs, reg)) lost_words_[reg] = walk_.sget(reg);
+}
+
 void LoopPhis::open_sgprs(const std::set<int>& regs) {
-    for (int reg : regs) walk_.rs.sreg[reg] = open(kPhiSgpr, reg, walk_.b.t_u32, walk_.sget(reg));
+    for (int reg : regs) {
+        const auto lost = lost_words_.find(reg);
+        const uint32_t seed = lost != lost_words_.end() ? lost->second : walk_.sget(reg);
+        walk_.rs.sreg[reg] = open(kPhiSgpr, reg, walk_.b.t_u32, seed);
+    }
 }
 
 void LoopPhis::open_scc() {

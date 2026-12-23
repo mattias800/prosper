@@ -163,6 +163,9 @@ bool emit_loop(DispatchEmission& e, CrossLaneServices& services, const TripBound
                ir::cfg::ServiceObservation& observation) {
     auto& b = e.b;
     b.dispatcher_region_emitted = true;
+    b.lost_scalars.dispatchers.push_back(
+        {e.plan.groups.dispatch_for_block.front(), e.vars.active, 0,
+         std::vector<LostScalarWords::Case>(e.plan.groups.blocks.size())});
     if (const auto groups = plan_structured_groups(e, trip_bound);
         record_region_form(groups.form), groups.form.structured())
         return emit_structured_groups(e, services, observation, groups);
@@ -301,6 +304,7 @@ bool emit_cfg_state_machine(
     if (!e.vars.initialize(e)) return false;
     services.initialize(e);
     if (!dispatcher::emit_loop(e, services, trip_bound, observation)) return false;
+    b.lost_scalars.dispatchers.back().end = b.code.size() - b.function_var_insert;
     dispatcher::publish_terminal_state(e);
     return true;
 }

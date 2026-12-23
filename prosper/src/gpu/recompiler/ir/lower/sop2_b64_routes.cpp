@@ -343,6 +343,8 @@ std::optional<bool> Sop2Lowering::route_bfe_u64() {
                 auto input = rs.sreg_input.find(source.value + 1);
                 if (input != rs.sreg_input.end()) return input->second;
                 note_missing_register_read(b, in, PlaceholderFile::Scalar, source.value + 1);
+                if (scalar_word_lost(rs, source.value + 1))
+                    return lost_scalar_marker(b, source.value + 1);
                 return b.uconst(0);
             }
             if (source.kind == OperandKind::Special &&
@@ -386,9 +388,21 @@ std::optional<bool> Sop2Lowering::route_bfe_u64() {
             return has_scalar_word(operand.value) &&
                 (!wide || has_scalar_word(operand.value + 1));
         };
+        // CONFIDENCE: HIGH -- the result is ordinary arithmetic on the source dwords. A source whose
+        // only mark is a loop header's is data like any other (its back edge answers for it), and
+        // the result takes over the mark.
+        const auto is_data = [&](const Operand& operand, bool wide) {
+            if (operand.kind == OperandKind::InlineInt || operand.kind == OperandKind::Literal)
+                return true;
+            for (int word = operand.value; word <= operand.value + (wide ? 1 : 0); ++word)
+                if (sreg_word_may_be_fabricated(rs, word) && !sreg_word_blanket_only(rs, word))
+                    return false;
+            return true;
+        };
         const bool retain_vcc_scalar = writes_vcc && has_scalar_source(in.src[0], true) &&
                                        has_scalar_source(in.src[1], false) &&
                                        (rs.scalar_presence_has_no_placeholders ||
+                                        (is_data(in.src[0], true) && is_data(in.src[1], false)) ||
                                         b.vcc_bfe_u64_scalar_result_pcs.contains(in.pc) ||
                                         b.vcc_local_scalar_write_pcs.contains(in.pc));
         if (writes_exec || writes_vcc) {

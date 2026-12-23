@@ -16,7 +16,6 @@
 
 namespace prosper::gpu::dispatcher {
 namespace {
-
 // Builds the register file one case starts from. The steps run in one fixed order: the loads are the
 // byte contract, and later steps withdraw what earlier ones loaded.
 class CaseReload {
@@ -407,7 +406,8 @@ RegState load_state(DispatchEmission& e, uint32_t dispatch) {
     return CaseReload(e, dispatch).run();
 }
 
-void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch) {
+void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch,
+                const std::set<int>& service_words) {
     auto& b = e.b;
     const auto& vars = e.vars;
     const auto& request = e.request;
@@ -425,10 +425,18 @@ void save_state(DispatchEmission& e, const RegState& state, uint32_t dispatch) {
         auto it = state.vreg.find(kv.first);
         b.store_function(kv.second, it == state.vreg.end() ? e.zero : it->second);
     }
+    auto& dropped = b.lost_scalars.dispatchers.back().cases[dispatch].dropped;
     for (const auto& kv : vars.sgprs) {
-        if (!groups.scalar_writes[dispatch].contains(kv.first)) continue;
+        if (!groups.scalar_writes[dispatch].contains(kv.first)) {
+            if (scalar_word_lost(state, kv.first) && !service_words.contains(kv.first))
+                dropped.emplace_back(kv.second, lost_scalar_marker(b, kv.first));
+            continue;
+        }
         auto it = state.sreg.find(kv.first);
-        b.store_function(kv.second, it == state.sreg.end() ? e.zero : it->second);
+        // The common phase after the switch stores what a service writes.
+        const bool lost = scalar_word_lost(state, kv.first) && !service_words.contains(kv.first);
+        const uint32_t missing = lost ? lost_scalar_marker(b, kv.first) : e.zero;
+        b.store_function(kv.second, it == state.sreg.end() ? missing : it->second);
     }
     for (const auto& kv : vars.masks) {
         if (!groups.scalar_writes[dispatch].contains(kv.first)) continue;

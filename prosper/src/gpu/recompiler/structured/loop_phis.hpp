@@ -34,6 +34,12 @@ class LoopPhis {
 public:
     LoopPhis(RangeEmitter& walk, uint32_t preheader) : walk_(walk), preheader_(preheader) {}
 
+    // Ahead of the branch to the header. The ballot that may stand in for a lost word belongs in the
+    // preheader: nothing but phis may come before the header's phis.
+    void take_lost_words(const std::set<int>& sgprs);
+    // Whether the phi of `sgpr` starts from such a word: from the entry mask's dword, or the program
+    // is refused.
+    bool starts_from_lost_word(int sgpr) const { return lost_words_.contains(sgpr); }
     // Each opens a phi on the register's current value and makes the phi that value.
     void open_vgprs(const std::set<int>& regs);
     void open_sgprs(const std::set<int>& regs);
@@ -60,6 +66,7 @@ private:
     RangeEmitter& walk_;
     uint32_t preheader_;
     std::vector<LoopPhi> phis_;
+    std::unordered_map<int, uint32_t> lost_words_;
 };
 
 // What the check block leaves behind. A canonical exit flows through that block, so these values

@@ -10,6 +10,7 @@
 #include "gpu/recompiler/rdna2_loop_wave_scalar_route.hpp"
 #include "gpu/recompiler/structured/loop_full_masks.hpp"
 #include "gpu/recompiler/structured/loop_phis.hpp"
+#include "gpu/recompiler/structured/overwritten_numbers.hpp"
 #include "gpu/recompiler/structured/regions.hpp"
 
 #include <algorithm>
@@ -86,6 +87,24 @@ void end_loop_body(RangeEmitter& walk, const DivLoop& L, uint32_t wave_continue,
         b.emit_branch(cont);
 }
 
+// A compute loop on EXEC or VCC runs as long as this lane does (continue_predicate), so a ballot in
+// it misses the lanes that have left.
+class LanesLeave {
+public:
+    LanesLeave(SpirvCompute& b, const DivLoop& L)
+        : loops_(b.lost_scalars.loops_lanes_leave),
+          counts_(b.is_compute && L.condition != DivLoop::Condition::Scc) {
+        loops_ += counts_;
+    }
+    ~LanesLeave() { loops_ -= counts_; }
+    LanesLeave(const LanesLeave&) = delete;
+    LanesLeave& operator=(const LanesLeave&) = delete;
+
+private:
+    uint32_t& loops_;
+    const uint32_t counts_;
+};
+
 // The merge of one loop: the check block's edge, joined with the body's when the body breaks out.
 struct LoopExit {
     RangeEmitter& walk;
@@ -121,7 +140,9 @@ uint32_t LoopExit::body_value(const LoopPhi& phi) const {
     auto& b = walk.b;
     switch (phi.dom) {
         case kPhiVgpr: return body.vreg.contains(phi.reg) ? body.vreg.at(phi.reg) : b.uconst(0);
-        case kPhiSgpr: return sreg_seed(b, body, phi.reg);
+        case kPhiSgpr:
+            return scalar_word_lost(body, phi.reg) ? lost_scalar_marker(b, phi.reg)
+                                                   : sreg_seed(b, body, phi.reg);
         case kPhiScc: return body.scc ? body.scc : b.bfalse();
         case kPhiExec: return body.exec;
         default: return body.sreg_bool.contains(phi.reg) ? body.sreg_bool.at(phi.reg) : phi.phi;
@@ -270,12 +291,17 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     walk.omit_promoted_scalar_phis(writes.sgprs);
     walk.omit_promoted_scalar_phis(writes.condition_sgprs);
     if (b32_mask_is_not_carried(walk, L, writes.scalar_may)) return false;
+    OverwrittenNumbers numbers(walk);
+    numbers.add_range(L.header_pc, L.backedge_pc, writes.sgprs);
+    numbers.add_condition(L.header_pc, L.exit_branch_pc, writes.condition_sgprs);
     const uint32_t preheader = b.cur_block;
     const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
+    LoopPhis phis(walk, preheader);
+    phis.take_lost_words(writes.sgprs);
     b.emit_branch(hdr);
     b.emit_label(hdr);
     if (refuse_loop_entry_m0(walk, L.header_pc, L.backedge_pc, writes.sgprs)) return false;
-    LoopPhis phis(walk, preheader);
+    const LanesLeave lanes_leave(b, L);
     phis.open_vgprs(writes.vgprs);
     LoopBlanketCheck blanket_check(rs, writes.sgprs, L.header_pc,
                                    retry_gate(b, ins, L, exec_proof));
@@ -302,6 +328,7 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     if (!emit_loop_condition(L, loop_entry_exec)) return false;
     // The exit path flows THROUGH this block, so its values dominate the merge.
     LoopCheckValues check(walk, writes.condition_vgprs, writes.condition_sgprs);
+    numbers.note_check(rs);
     lane_slots.record_check(rs);
     LoopVccCarry vcc_carry(rs);   // #4508: a body may recycle VCC as scalar scratch
     const uint32_t loop_cond = continue_predicate(walk, L);
@@ -332,6 +359,7 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     LoopExit exit{walk, L, check, chk_end, rs, loop_check_marks(rs), body_end};
     merge_ud_alias(rs, loop_entry_ud_alias);   // body-established aliases die here (#1773)
     if (!exit.publish(phis.records(), vcc_carry)) return false;
+    numbers.leave_loop(rs, !leaves_early(L));
     LoopVccCarry::exit_without_phi(rs, phis.records(), check.vcc, leaves_early(L));
     if (!lane_slots.finish_exit(b, rs, leaves_early(L), chk_end, body_end)) return false;
     vcc_carry.finish_exit(rs);

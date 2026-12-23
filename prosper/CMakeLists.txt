@@ -2911,6 +2911,10 @@ if(TARGET prosper_core)
             tests/gpu/recompiler/test_arbitrary_placeholder_scalar_words.cpp
     INCLUDES tests tests/gpu/recompiler src
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_lost_scalar_words
+    SOURCES tests/gpu/recompiler/test_lost_scalar_words.cpp
+    INCLUDES tests src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_placeholder_origins
     SOURCES tests/gpu/recompiler/test_placeholder_origins.cpp
             tests/gpu/recompiler/test_placeholder_origin_diagnostics.cpp
@@ -5163,6 +5167,7 @@ endif()
   # headers and fail when a new emitter is added without a module here.
   add_executable(spv_validate tools/spv_validate/spv_validate.cpp
     tools/spv_validate/arbitrary_placeholder_witness.cpp
+    tools/spv_validate/lost_scalar_word_witness.cpp
     tools/spv_validate/native_fragment_collective_witness.cpp)
   target_include_directories(spv_validate PRIVATE tests)
   target_link_libraries(spv_validate PRIVATE prosper_core)
@@ -8900,6 +8905,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_arbitrary_placeholder_exec
     SOURCES tests/gpu/execute/test_arbitrary_placeholder_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_lost_scalar_words_exec
+    SOURCES tests/gpu/execute/test_lost_scalar_words_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)

@@ -1,4 +1,6 @@
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
+#include "gpu/recompiler/rdna2_legacy_vcc_writes.hpp"
+#include "gpu/recompiler/rdna2_lost_scalar_words.hpp"
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
@@ -514,7 +516,9 @@ inline uint32_t vreg_seed(SpirvCompute& b, RegState& rs, int r) {
     marks.blanket_roots.clear();
     return b.uconst(0);
 }
+// A word an instruction has written and no lowering kept is not zero: the seed says it is lost.
 inline uint32_t scalar_merge_seed(SpirvCompute& b, RegState& rs, int r) {
+    if (scalar_word_lost(rs, r)) return lost_scalar_edge_marker(b, rs, r);
     const uint32_t value = sreg_seed(b, rs, r);
     // Equal incoming SSA IDs need no phi. Retain their genuine value before the merge retires
     // sreg_input for any word written on the other edge (including an s_mov sN,sN).
@@ -975,6 +979,13 @@ void for_each_scalar_write(const Rdna2Inst& in, Visitor&& visit,
                               vop3b_fresh_carry_output(in)) ? 1u : 2u);
 }
 
+// The VCC that for_each_scalar_write leaves out: these write it without naming it as an SGPR.
+inline bool writes_vcc_as_mask(const Rdna2Inst& in) {
+    const bool compare =
+        in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode) && in.dst.value == 106;
+    return compare || legacy_valu_writes_vcc(in);
+}
+
 // snapshot_saved_b64_masks() lives in rdna2_cfg_support.hpp (it reads scalar_source_marks()).
 
 inline bool wqm_has_numeric_destination(const Rdna2Inst& in) {
@@ -1408,6 +1419,11 @@ inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
             rs.sreg_ud_alias.erase(reg);
         }
     }, vopc_b32_write || vop3_b32_mask);
+    if (writes_vcc_as_mask(in))
+        for (int word = 106; word <= (rs.sreg_bool_b32.contains(106) ? 106 : 107); ++word) {
+            rs.sreg_written.insert(word);
+            rs.sreg_input.erase(word);
+        }
 
     if (ud_alias_dst >= 0) rs.sreg_ud_alias[ud_alias_dst] = ud_alias_origin;
 }

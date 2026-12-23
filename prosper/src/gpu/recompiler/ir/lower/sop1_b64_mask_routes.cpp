@@ -256,8 +256,7 @@ std::optional<bool> Sop1Lowering::route_b64_mask_ops() {
                 bool data_copied = false;
                 if (in.src[0].kind == OperandKind::SGPR ||
                     (in.src[0].kind == OperandKind::Special && in.src[0].value >= 106 && in.src[0].value <= 123)) {
-                    data_copied = copy_s_mov_b64_scalar_pair(rs, in.src[0].value,
-                                                             in.dst.value, m != 0);
+                    data_copied = copy_s_mov_b64_scalar_pair(b, rs, in, m != 0);
                 } else if (in.src[0].kind == OperandKind::InlineInt) {   // 64-bit sign-extended constant
                     rs.sreg[in.dst.value]     = b.uconst((uint32_t)in.src[0].value);
                     rs.sreg[in.dst.value + 1] = b.uconst(in.src[0].value < 0 ? 0xFFFFFFFFu : 0u);
