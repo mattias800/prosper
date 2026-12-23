@@ -814,6 +814,18 @@ route, settings and observed checkpoint; a run with opt-in `PROSPER_NULL_PAGE=1`
 by that setting. No new runtime result or rung change is claimed here.
 
 ## Ruled out — eliminated, do not re-run these
+- **Startup hang with no frame and no pad read (#2448): one cause is found, and these are not it.**
+  In a live hung process the main thread waits for shader preloads behind one 64 KiB read of
+  `pakchunk0-ps5.pak`. The bytes had arrived; the read's batch was never submitted, because two empty
+  batches held the ring's two in-flight places. The empty batches came from `GetSize` answering a
+  leftover register value for a new command buffer (#5636). Eliminated on the way, 2026-12-23:
+  - *A lost condition-variable wake.* Six dumps of stuck runs hold 42-65 waiting threads each and
+    not one signal that a waiter missed.
+  - *A lost host thread* (#5630). A build with that fix still hung. Our high-water mark for the ring
+    equalled the guest's last completed token, so no completion had even been attempted.
+  - *Slow startup under load.* The same process stayed there until it was closed.
+  To tell this hang from another one, read the ring's batch list in the guest's listener context
+  (`eboot+0x95aebd8`, ring stride 0x28, batches at `+0xa8`): submitted batches with token 0 are this one.
 - **"A straight-line unloaded-vector comparison alone exercises the new PS entry service."**
   The first synthetic interpolation fixture passed the legacy strict route without a guarded
   retry, including with unknown parameter layout. It was not a red-without-fix witness. The

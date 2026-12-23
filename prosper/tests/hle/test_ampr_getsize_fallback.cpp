@@ -82,7 +82,7 @@ TEST(AmprGetsizeFallback, Contract) {
 namespace {
 constexpr uint64_t kConstructedCb = 0x7f0000003000ull;
 constexpr uint64_t kAttachedSize = 0x4000;
-alignas(0x4000) uint8_t attached_storage[kAttachedSize];
+uint8_t attached_storage[kAttachedSize];
 
 // The "use this existing buffer" shape of SetBuffer: a3 repeats the base, so no memory is mapped.
 uint64_t attach(uint64_t cb, uint64_t size) {
