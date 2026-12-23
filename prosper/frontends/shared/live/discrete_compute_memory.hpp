@@ -88,6 +88,19 @@ VkDeviceMemory allocate_compare_flags(Context& ctx, bool discrete,
     return ctx.allocate_memory(requirements.size, host, true);
 }
 
+// Device memory no mapping can reach, or UINT32_MAX. Released memory is pooled by type, and an upload
+// first reads what its mapped allocation held before; nothing makes this shader's writes visible to
+// the host, so the two must never share a type.
+inline uint32_t retile_output_memory_type(const VkPhysicalDeviceMemoryProperties& props,
+                                          uint32_t bits) {
+    const uint32_t type =
+        prosper::gpu::find_memory_type(props, bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (type == UINT32_MAX ||
+        (props.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0)
+        return UINT32_MAX;
+    return type;
+}
+
 // Optional device-memory target of one retile. Absent, the shader writes the host buffer itself.
 struct RetileDeviceOutput {
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -111,8 +124,7 @@ struct RetileDeviceOutput {
         }
         VkMemoryRequirements requirements{};
         vkGetBufferMemoryRequirements(ctx.device, buffer, &requirements);
-        const uint32_t type = prosper::gpu::find_memory_type(
-            ctx.memory, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const uint32_t type = retile_output_memory_type(ctx.memory, requirements.memoryTypeBits);
         if (type != UINT32_MAX && !gpu_retile_device_output_failure_for_test().load())
             memory = ctx.allocate_memory(requirements.size, type);
         if (!memory || vkBindBufferMemory(ctx.device, buffer, memory, 0) != VK_SUCCESS) {

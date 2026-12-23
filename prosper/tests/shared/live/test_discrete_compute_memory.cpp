@@ -16,6 +16,7 @@ using prosper::frontend::compare_flag_memory_type;
 using prosper::frontend::DeviceMemoryBackoff;
 using prosper::frontend::host_memory_crosses_bus;
 using prosper::frontend::host_read_memory_type;
+using prosper::frontend::retile_output_memory_type;
 
 constexpr VkMemoryPropertyFlags kNear = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 constexpr VkMemoryPropertyFlags kHost =
@@ -45,6 +46,12 @@ TEST(DiscreteComputeMemory, DiscreteGpuWithoutMappableDeviceMemoryStaysOnTheHost
     // Type 4 is excluded by the buffer's own mask, as on a card that exposes no such type.
     EXPECT_TRUE(host_memory_crosses_bus(true, kNvidia, 0b01111));
     EXPECT_EQ(compare_flag_memory_type(true, kNvidia, 0b01111), 3u);
+}
+
+TEST(DiscreteComputeMemory, RetileOutputNeverSharesATypeWithMappedUploads) {
+    EXPECT_EQ(retile_output_memory_type(kNvidia, kAnyType), 1u);
+    EXPECT_EQ(retile_output_memory_type(kNvidia, 0b11101), UINT32_MAX);  // only type 4 is near
+    EXPECT_EQ(retile_output_memory_type(kNvidia, 0b01100), UINT32_MAX);   // no device memory at all
 }
 
 TEST(DiscreteComputeMemory, IntegratedGpuKeepsOneHostBuffer) {
