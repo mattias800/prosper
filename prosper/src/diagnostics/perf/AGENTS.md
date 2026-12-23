@@ -24,6 +24,9 @@ counts read sites by cause: `never-loaded` (hardware does not load it either),
 `lost-write` (the program wrote it and a join dropped the value). The first line for a program
 names registers and pcs; after 64 programs only the exit summary and the counters go on.
 
+`readfirst_own_lane` does the same for compiled programs in which `v_readfirstlane_b32` gives each
+lane its own value and nothing proves that the lanes agree (`readfirstlane-own-lane`).
+
 `rtt-colorless-publication` observes only slot-0 CPU pass-readback publications in the per-target
 loop. It counts an actual publication without a colour writer; legitimate extent aliases and
 prevented depth-only candidates are quiet. No evaluated candidates or violations means NO DATA.

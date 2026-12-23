@@ -50,9 +50,9 @@ struct RegState {
     uint32_t vcc_wave_uniform = 0;
     // SSA values that are NOT wave-uniform despite living in a scalar register (#3596).
     //
-    // prosper models one guest lane per invocation and has no cross-lane reduction, so
-    // `v_readfirstlane_b32` is lowered as THIS lane's source value -- it is annotated
-    // SPECULATIVE(confidence: med) at that site for exactly this reason. The result lands in
+    // Where the emitter has no guest wave to ask, `v_readfirstlane_b32` is lowered as THIS lane's
+    // source value (rdna2_readfirst_route.hpp names those sites); a real broadcast is not entered
+    // here. The result lands in
     // `sreg`, and every uniformity predicate downstream treats "it is in a scalar register" as
     // "it broadcasts one value to the whole wave". For a readfirstlane result that is false.
     //

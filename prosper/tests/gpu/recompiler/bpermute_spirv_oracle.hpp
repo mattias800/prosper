@@ -82,6 +82,9 @@ struct Interpreter {
     std::string error;
   // An explicit fixture contract, never inferred from a declared native builtin or vote.
     uint32_t native_subgroup_width = 0;
+    // Opt-in: a native collective covers the lanes that wait at the first of the waiting sites, as in
+    // a loop some lanes have left. A shuffle from a lane that is not there still fails.
+    bool partial_collectives = false;
     // Data-only QUADMASK witnesses may discard an undefined Bool projection. Existing fixtures
     // retain immediate shift rejection; this opt-in tracks U32 logical-shift poison to live sinks.
     bool defer_dead_u32_shifts = false;
@@ -1306,7 +1309,15 @@ struct Interpreter {
               bool all_done = true;
               for (const auto& l : lanes) all_done &= l.done;
               if (all_done) return shared.at(storage).words;
-              const size_t site = lanes.front().pc;
+              size_t site = lanes.front().pc;
+              if (partial_collectives) {
+                  site = SIZE_MAX;
+                  for (const auto& l : lanes)
+                      if (!l.done) site = std::min(site, l.pc);
+              }
+              const auto absent = [&](const Lane& l) {
+                  return partial_collectives && (l.done || l.pc != site);
+              };
               const auto& collective = ins.at(site);
               if (collective.op ==
                   345) {   // OpGroupNonUniformShuffle: explicit exact-native profile
@@ -1316,6 +1327,10 @@ struct Interpreter {
                       fail("unproved native shuffle");
                   std::vector<Value> inputs, results;
                   for (auto& l : lanes) {
+                      if (absent(l)) {
+                          inputs.emplace_back();
+                          continue;
+                      }
                       if (l.done || l.pc != site || word(l, a[2]) != 3)
                           fail("nonuniform native shuffle");
                       auto input = value(l, a[3]);
@@ -1323,12 +1338,18 @@ struct Interpreter {
                       inputs.push_back(std::move(input));
                   }
                   for (auto& l : lanes) {
+                      if (absent(l)) {
+                          results.emplace_back();
+                          continue;
+                      }
                       if (!uint_type(value(l, a[4]).type)) fail("shuffle index type mismatch");
                       const auto index = word(l, a[4]);
                       if (index >= count) fail("shuffle index outside supplied subgroup");
+                      if (absent(lanes[index])) fail("shuffle from an absent lane");
                       results.push_back(inputs[index]);
                   }
                   for (uint32_t lane = 0; lane < count; ++lane) {
+                      if (absent(lanes[lane])) continue;
                       const auto& result = results[lane];
                       set(lanes[lane], a[1], a[0], result.words, result.defined);
                       ++lanes[lane].pc;
@@ -1344,6 +1365,7 @@ struct Interpreter {
                   if (collective.op == 334) result[0] = 1;
                   for (uint32_t lane = 0; lane < count; ++lane) {
                       auto& l = lanes[lane];
+                      if (absent(l)) continue;
                       if (l.done || l.pc != site || word(l, a[2]) != 3)
                           fail("nonuniform native collective");
                       const bool predicate = boolean(l, a[3]);
@@ -1355,6 +1377,7 @@ struct Interpreter {
                           result[0] |= predicate;
                   }
                   for (auto& l : lanes) {
+                      if (absent(l)) continue;
                       set(l, a[1], a[0], result);
                       ++l.pc;
                   }

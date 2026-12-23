@@ -731,7 +731,9 @@ executed lane reads. Failed retries publish their actual refusal and no admissio
   scalar. With the guard removed, the interpreter and an actual exact64 GPU both store
   `7 + lane` instead of the hardware's whole-wave scalar `7`. The legacy lowering returns
   each lane's value instead of broadcasting the first active lane. This is a real missing
-  scalar publication, named `unmodelled-scalar-publication`, and stays Hard. Refs [#3596](https://github.com/mattias800/prosper/issues/3596), [#5497](https://github.com/mattias800/prosper/issues/5497).
+  scalar publication, named `unmodelled-scalar-publication`, and stays Hard.
+  Compute on a host subgroup of the guest wave's size now broadcasts, so these programs compile
+  there and store 7; the refusal remains for the routes without that broadcast. Refs [#3596](https://github.com/mattias800/prosper/issues/3596), [#5497](https://github.com/mattias800/prosper/issues/5497).
 
 **Measurement before acceptance.**
 

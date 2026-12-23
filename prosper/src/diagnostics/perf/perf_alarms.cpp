@@ -537,6 +537,9 @@ std::vector<AlarmFiring> AlarmEngine::close_window(const WindowSample& w, double
                      n(Counter::MissingReadPrograms), n(Counter::MissingReadsNeverLoaded),
                      n(Counter::MissingReadsLaunchUnsupplied),
                      n(Counter::MissingReadsLaunchUnknown), n(Counter::MissingReadsLostWrite));
+        std::fprintf(jsonl_,
+                     ",\"own_lane_readfirst_programs\":%llu,\"own_lane_readfirst_sites\":%llu",
+                     n(Counter::OwnLaneReadfirstPrograms), n(Counter::OwnLaneReadfirstSites));
         // frame-flicker (#5152): presented frames signed, compared, voting flicker, sustained.
         std::fprintf(jsonl_,
                      ",\"flicker_presented\":%llu,\"flicker_compared\":%llu,"

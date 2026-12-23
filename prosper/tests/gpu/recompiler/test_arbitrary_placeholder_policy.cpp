@@ -203,59 +203,97 @@ TEST(ArbitraryPlaceholderPolicy, AnUnboundedLoopReadRetainsItsStrongObligation) 
     EXPECT_NE(reason.find("origin=unproved-strong-read word=v6 at=2"), std::string::npos) << reason;
 }
 
-TEST(ArbitraryPlaceholderPolicy, AReadfirstLoopCannotInventTheMissingScalarPublication) {
+namespace {
+// An exact host subgroup supplies the whole-wave value, so the retry may publish it.
+void publishes(const std::vector<uint32_t>& words, uint64_t address,
+               const std::vector<uint32_t>& expected) {
     namespace fixture = prosper::test::arbitrary_placeholder;
-    const auto words = fixture::readfirst_loop_relay();
     const auto resources = fixture::table();
-    constexpr uint64_t address = 0x5497b00900ull;
     const auto module = recompile_compute(words.data(), words.size(), &resources, fixture::config(),
                                           {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    const auto reason = last_terminal_reject_reason(address);
-    EXPECT_NE(reason.find("origin=unloaded word=s60"), std::string::npos) << reason;
-    EXPECT_NE(reason.find("origin=unmodelled-scalar-publication word=s20 at=2"), std::string::npos)
-        << reason;
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
+    bpermute_oracle::Interpreter vm(module);
+    vm.native_subgroup_width = 64;
+    vm.supplied_push_constants = fixture::config().user_sgprs;
+    const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    EXPECT_EQ(actual, expected);
+}
+}   // namespace
+
+TEST(ArbitraryPlaceholderPolicy, AReadfirstLoopPublishesTheFirstLanesValue) {
+    namespace fixture = prosper::test::arbitrary_placeholder;
+    // Each lane's own value would store 7 + lane.
+    publishes(fixture::readfirst_loop_relay(), 0x5497b00900ull, fixture::Words(64, 7));
 }
 
-TEST(ArbitraryPlaceholderPolicy, AStraightReadfirstCannotInventTheMissingScalarPublication) {
+TEST(ArbitraryPlaceholderPolicy, AStraightReadfirstPublishesTheFirstLanesValue) {
     namespace fixture = prosper::test::arbitrary_placeholder;
-    const auto words = fixture::readfirst_straight_relay();
-    const auto resources = fixture::table();
-    constexpr uint64_t address = 0x5497b00a00ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, fixture::config(),
-                                          {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    if (!module.empty()) {
-        // Mutation witness: a missing safeguard produces all11, while a real broadcast
-        // makes only lane0 equal to its original vector value.
-        bpermute_oracle::Interpreter vm(module);
-        vm.native_subgroup_width = 64;
-        vm.supplied_push_constants = fixture::config().user_sgprs;
-        const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
-        ASSERT_TRUE(vm.error.empty()) << vm.error;
-        EXPECT_EQ(actual, fixture::cmpx_expected());
-    }
-    const auto reason = last_terminal_reject_reason(address);
-    EXPECT_NE(reason.find("origin=unloaded word=s60"), std::string::npos) << reason;
-    EXPECT_NE(reason.find("origin=unmodelled-scalar-publication word=s20 at=3"), std::string::npos)
-        << reason;
+    // Only lane 0 equals the value it published; each lane's own value would store 11 everywhere.
+    publishes(fixture::readfirst_straight_relay(), 0x5497b00a00ull, fixture::cmpx_expected());
 }
 
-TEST(ArbitraryPlaceholderPolicy, AnIndependentPublicationIsHardBeforeAndAfterAdmission) {
+TEST(ArbitraryPlaceholderPolicy, AnIndependentPublicationIsTheWavesBeforeAndAfterAdmission) {
     namespace fixture = prosper::test::arbitrary_placeholder;
-    for (bool after : {false, true}) {
-        const auto words = fixture::readfirst_independent_relay(after);
+    for (bool after : {false, true})
+        publishes(fixture::readfirst_independent_relay(after), 0x5497b00b00ull + after,
+                  fixture::Words(64, 7));
+}
+
+// A broadcast makes the value the wave's, not a defined one. A spill the guest may have lost is no
+// arbitrary word, and v_readfirstlane_b32 may not turn it into one.
+TEST(ArbitraryPlaceholderPolicy, ABroadcastKeepsAHardMissingValueHard) {
+    namespace fixture = prosper::test::arbitrary_placeholder;
+    const auto compile = [](std::vector<uint32_t> words, bool lost, uint64_t address) {
+        words.insert(words.end(), {0x7e280506u, 0x7d840014u});   // s20 = first(v6); vcc = s20 == v0
+        fixture::append_output(words);
+        if (lost)
+            words = fixture::with_missing_spill_root(words, 60);
+        else
+            words.insert(words.begin(), 0xbebc0380u);   // s60 = 0
         const auto resources = fixture::table();
-        const uint64_t address = 0x5497b00b00ull + after;
-        const auto module =
-            recompile_compute(words.data(), words.size(), &resources, fixture::config(),
-                              {RecompileDiagnosticStage::Compute, address});
-        EXPECT_TRUE(module.empty());
-        const auto reason = last_terminal_reject_reason(address);
-        const auto expected =
-            "origin=unmodelled-scalar-publication word=s20 at=" + std::to_string(after ? 3 : 1);
-        EXPECT_NE(reason.find(expected), std::string::npos) << reason;
+        return recompile_compute(words.data(), words.size(), &resources, fixture::config(),
+                                 {RecompileDiagnosticStage::Compute, address});
+    };
+    const std::vector<uint32_t> everywhere{0x7e0c023cu};   // v6 = s60
+    // v6 = 7 in the lanes from 32 on: lane 0, the first behind it, still has the lost word.
+    const std::vector<uint32_t> partly{
+        0x7e0c023cu, 0xbe94047eu, 0xd4c6006au, 0x100u | (0xa0u << 9u),
+        0xbe96246au, 0x7e0c0287u, 0xbefe0414u};
+    uint64_t address = 0x5497b01a00ull;
+    for (const auto& words : {everywhere, partly}) {
+        EXPECT_FALSE(compile(words, false, ++address).empty())
+            << last_terminal_reject_reason(address);
+        EXPECT_TRUE(compile(words, true, ++address).empty());
+        EXPECT_NE(last_terminal_reject_reason(address).find("origin=spill"), std::string::npos)
+            << last_terminal_reject_reason(address);
     }
+}
+
+// The structured emitters run each lane through an index waterfall once with its own value, so
+// there is no broadcast to publish, and the refusal stands.
+TEST(ArbitraryPlaceholderPolicy, AWaterfallThatRunsOncePerLanePublishesNothing) {
+    namespace fixture = prosper::test::arbitrary_placeholder;
+    std::vector<uint32_t> words{
+        0x7e0c023cu, 0x7d840d06u,   // v6 = unloaded s60; vcc = (v6 == v6)
+        0xbe94047eu, 0xbe96047eu,   // s[20:21] = remaining lanes = s[22:23] = exec
+        0x7e300506u,   // s24 = readfirstlane(v6)
+        0x7da40c18u,   // v_cmpx_eq_u32 s24, v6
+        0x7e020218u,   // v1 = s24
+        0x8a947e14u, 0xbefe0414u,   // remaining &= ~exec; exec = remaining
+        0xbf85fffau,   // s_cbranch_scc1 to the read
+        0xbefe0416u,
+    };
+    fixture::append_output(words);
+    const auto resources = fixture::table();
+    constexpr uint64_t address = 0x5497b01b00ull;
+    EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, fixture::config(),
+                                  {RecompileDiagnosticStage::Compute, address})
+                    .empty());
+    EXPECT_NE(last_terminal_reject_reason(address).find(
+                  "origin=unmodelled-scalar-publication word=s24 at=4"),
+              std::string::npos)
+        << last_terminal_reject_reason(address);
 }
 
 TEST(ArbitraryPlaceholderPolicy, AnUnrelatedUnknownLaunchReadStaysHardBeforeAndAfterThePredicate) {

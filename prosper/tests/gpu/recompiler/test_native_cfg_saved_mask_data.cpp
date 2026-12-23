@@ -1008,10 +1008,8 @@ void delayed_vector_body_root_values(unsigned variant, uint32_t expected) {
 }   // namespace
 TEST(NativeCfgSavedMaskData, DelayedVectorBodyRootCannotBorrowACleanCheckWordAtLoopExit) {
     const auto p = delayed_vector_body_root_loop(0);
-    // The exact route's auxiliary refusal retains the missing broadcast. Its final
-    // Wave64 summary currently drops the named cause (#5529), so inspect the full capture.
-    routed_loop_refuses(p, 6, "exec-loop-widens",
-                        "origin=unmodelled-scalar-publication word=s17 at=22");
+    // The never-written s60 is a value no guest can rely on: every lane reads the same zero.
+    delayed_vector_body_root_values(0, 0);
     routed_loop_refuses(prosper::test::arbitrary_placeholder::with_missing_spill_root(p, 60), 6,
                         "exec-loop-widens", "fabricated-fresh-mask-sourcepc=29");
 }

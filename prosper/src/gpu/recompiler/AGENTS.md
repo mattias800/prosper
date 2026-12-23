@@ -98,6 +98,13 @@ that falls back to 0 for a missing SOURCE calls `note_missing_register_read` (a 
 destination is not a read). Two values that something else replaces are left out: PRIM_MASK in M0
 while only V_INTERP reads it, and the s_getpc_b64 base while only resolved loads read it.
 
+`rdna2_readfirst_route` says how each V_READFIRSTLANE_B32 of the returned module got its value: the
+first active lane's (`wave`), or this lane's own where the active lanes agree (`equal-lanes`, proved
+by `rdna2_lane_agreement`), where an index waterfall runs once per lane (`waterfall`), or with
+neither (`own-lane`, which can be wrong and raises the `readfirstlane-own-lane` alarm). A lowering
+of that instruction calls `note_readfirst`. The reports observe only. `LinearizedWaterfalls` in the
+same file does not: it tells the lowering which reads must stay each lane's own.
+
 `rdna2_arbitrary_placeholder` implements the owner-approved ADR 0038 admission boundary.
 The original compiler routes run first; only a refused program with an unloaded-only read retries.
 Every admitted read must still have a nonempty, entirely unloaded typed root set. No value,
@@ -590,9 +597,10 @@ slice. An unloaded address does not authorize an atomic, cross-lane result or un
 `unproved-memory-result` stays Hard. Read contracts observe the existing bounded/actual-address
 lowering and conjoin observations across attempts.
 `rdna2_arbitrary_placeholder_loop` retains existing strong address-read obligations: an unloaded
-back edge cannot authorize an unbounded or writing address. The legacy lane-local scalar
-publication also remains Hard as `unmodelled-scalar-publication`: a real whole-wave value
-is required, and no broadcast is invented by the origin inventory.
+back edge cannot authorize an unbounded or writing address. The lane-local READFIRST fallback
+also remains Hard as `unmodelled-scalar-publication`: a real whole-wave value is required, and no
+broadcast is invented by the origin inventory. Compute on a host subgroup of the guest wave's size
+has that value (`ir/lower/vop1_compute_readfirst`), except inside a linearized waterfall.
 Those dependencies report `unproved-strong-read` and stay Hard.
 
 `rdna2_cfg_descriptor_sregs` inventories direct entry descriptors separately from scalar SSA
