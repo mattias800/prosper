@@ -1094,6 +1094,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             snapshot.pixels = surface.rgba;
             snapshot.component_order_bgra =
                 prosper::frontend::live_target_component_order_bgra(surface.guest_format, format);
+            snapshot.guest_format = static_cast<uint32_t>(surface.guest_format);
             return true;
         });
     // Phase 2 of #1091 (#1095): with one shared device the compute backend can sample the renderer's
@@ -1219,6 +1220,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             import.transfer_src = true;
             import.component_order_bgra =
                 prosper::frontend::live_target_component_order_bgra(surface.guest_format, format);
+            import.guest_format = static_cast<uint32_t>(surface.guest_format);
             return true;
         },
         [](uint64_t addr) {
@@ -1394,7 +1396,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 published.h = write.height;
                 published.volume_depth = 0;
                 published.format = format;
-                published.guest_format = format;
+                published.guest_format =
+                    write.guest_format ? static_cast<VkFormat>(write.guest_format) : format;
                 published.gpu_valid = false;
                 if (trace_write)
                     std::fprintf(stderr,
@@ -1425,7 +1428,8 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             published.h = write.height;
             published.volume_depth = 0;
             published.format = format;
-            published.guest_format = format;
+            published.guest_format =
+                write.guest_format ? static_cast<VkFormat>(write.guest_format) : format;
             published.gpu_valid = true;
             if (trace_write)
                 std::fprintf(stderr,

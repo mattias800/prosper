@@ -72,6 +72,8 @@ found Vulkan.
 - `live_compute_storage_codec.hpp` — live compute's storage texel codec: guest storage-image texels
   to and from the RGBA32 words a dispatch operates on, with the AVX2/F16C fast paths. Lifted out
   of `live_compute.cpp`'s anonymous namespace; only live compute includes it.
+- `folded_target_bits.{hpp,cpp}` — the guest's texels of a target the renderer folded into RGBA8, for
+  a compute view that reads bits.
 - `live_target_format.hpp` — the guest↔Vulkan pixel-format mapping. Compiled with `-Werror=switch`
   on purpose: a silent RGBA8 fallback has cost two titles a whole render layer.
 - `decode_scratch.hpp` — the pooled full-surface intermediates that both the texture decode branches

@@ -26,6 +26,7 @@
 #include "shared/live/decode_scratch.hpp"  // pooled full-surface intermediates (#3309's mechanism)
 #include "shared/live/cpu_rtt_snapshot_pool.hpp"
 #include "shared/live/compute_view_swizzle.hpp"
+#include "shared/live/folded_target_bits.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/live/unorm10_snapshot.hpp"
 #include "shared/live/unorm10_mirror.hpp"
@@ -6799,11 +6800,15 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                               image.dcc_metadata + image.dcc_metadata_bytes,
                               [](uint8_t value) { return value == 0xff; })))
                 continue;
-            notify_live_render_target_image_written({
-                r.gpu_addr, image.mirror_destination.width,
-                image.mirror_destination.height, image.mirror_destination.format, {},
-                image.mirror_destination.image,
-                image.mirror_destination.fresh_uninitialized});
+            notify_live_render_target_image_written(
+                {r.gpu_addr,
+                 image.mirror_destination.width,
+                 image.mirror_destination.height,
+                 image.mirror_destination.format,
+                 {},
+                 image.mirror_destination.image,
+                 image.mirror_destination.fresh_uninitialized,
+                 image.mirror_unorm10_convert ? prosper::frontend::kUnorm10GuestFormat : 0u});
             rtt_destination_census().published.add();
             if (trace)
                 std::fprintf(stderr,
@@ -8458,11 +8463,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         import.device == static_cast<void*>(ctx.device);
                     // #4291: a raw copy keeps the renderer's canonical RGBA order, so a BGRA
                     // target is usable here only through the swizzled in-place sampled view below.
-                    const bool color_bits_copy = !import.component_order_bgra && ordinary_2d_view && !depth_import &&
-                        compatible_device && import.transfer_src &&
-                        import.width == r->width && import.height == r->height &&
+                    const bool color_bits_copy =
+                        !import.component_order_bgra && ordinary_2d_view && !depth_import &&
+                        compatible_device && import.transfer_src && import.width == r->width &&
+                        import.height == r->height &&
                         import.format == LiveTargetPixelFormat::Rgba8Unorm &&
                         r->format == DataFormat::Uint8 && r->num_components == 4 &&
+                        prosper::frontend::live_target_holds_guest_bits(
+                            static_cast<VkFormat>(import.guest_format), VK_FORMAT_R8G8B8A8_UNORM) &&
                         image_descriptors[i].image_numeric_class == SpirvImageNumericClass::Uint;
                     const bool direct_extent =
                         prosper::frontend::rtt_direct_import_compatible(
@@ -8715,6 +8723,23 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     prosper::frontend::swap_rgba8_red_blue(*guest_order);
                     live_target.pixels = std::move(guest_order);
                 }
+                if (!bi.storage) {
+                    using prosper::frontend::FoldedTarget;
+                    const auto folded = prosper::frontend::restore_folded_target_bits(
+                        live_target, r->format, r->num_components);
+                    if (folded == FoldedTarget::Lost) {
+                        char target[96];
+                        std::snprintf(
+                            target, sizeof target, " (guest VkFormat %u held as %s, code=0x%llx)",
+                            live_target.guest_format,
+                            prosper::frontend::live_target_pixel_format_name(live_target.format),
+                            (unsigned long long)item.code_addr);
+                        skip_image(r, "renderer-owned RTT no longer holds the guest's bits",
+                                   target);
+                        break;
+                    }
+                    if (folded == FoldedTarget::OtherAllocation) renderer_owned = false;
+                }
                 // A dimension mismatch is either (a) an exact PROSPER_RENDER_SCALE downscale (the renderer
                 // rendered this same target at 1/scale; a compute op sampling it at native res sees e.g.
                 // 480x270 cached for a 1920x1080 request), or (b) a genuine view ALIAS at a reused base
@@ -8802,12 +8827,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 if (renderer_owned && !bi.storage &&
                     (r->format == DataFormat::Float32 || r->format == DataFormat::Uint16 ||
-                     r->format == DataFormat::Uint32)) {
+                     r->format == DataFormat::Uint32 || r->format == DataFormat::Uint2_10_10_10)) {
                     const uint64_t cached_bpp =
                         prosper::frontend::live_target_pixel_format_bytes(live_target.format);
                     const uint64_t requested_bpp =
-                        static_cast<uint64_t>(data_format_bytes(r->format)) *
-                        (r->num_components ? r->num_components : 1u);
+                        prosper::frontend::guest_view_texel_bytes(r->format, r->num_components);
                     if (cached_bpp != requested_bpp) {
                         // A typed view is a bit reinterpretation of the target allocation. When the
                         // cached and requested texel widths differ, the renderer snapshot is a
@@ -10221,7 +10245,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         (source_r8 && (r8 || (sampled_uint8_native && sampled_components == 1))) ||
                         (source_rg8 &&
                          (sampled_unorm8x2 || (sampled_uint8_native && sampled_components == 2))) ||
-                        (source_exact_only &&
+                        ((source_exact_only || sampled_uint2_10_10_10) &&
                          sampled_rtt_snapshot_byte_compatible(r->format, sampled_components,
                                                               live_target.format));
                     // This is not redundant: the packed-view check above is written as
@@ -10230,8 +10254,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // guard and the `!bpp` decline above are what actually keep an unclassified
                     // layout out of the two-layout conversions below - where "not UNORM8" means
                     // "read eight bytes per texel" and a four-byte snapshot is read out of bounds.
-                    // A packed integer view cannot be made from RGBA8 or FP16 numbers either: the
-                    // guest's bits are gone.
+                    // A packed integer view is a copy of the guest's word or nothing.
                     if (!bi.unorm_rtt_value_reuse && !r11g11b10 && !exact_narrow_layout &&
                         (sampled_uint2_10_10_10 || (!source_unorm8 && !source_float16))) {
                         char target[64];
@@ -10303,7 +10326,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             break;
                         }
                     } else if (sampled_float32_native || sampled_uint16_native ||
-                               sampled_uint32_native || source_exact_only) {
+                               sampled_uint32_native || sampled_uint2_10_10_10 ||
+                               source_exact_only) {
                         // A renderer-owned target is authoritative only when its cached texel is
                         // byte-identical to the UINT view.  Sonic aliases an RGBA16F render target
                         // as RGBA16_UINT for a compute resolve: those eight bytes must be

@@ -41,7 +41,8 @@ bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint3
         held && (held->view == DataFormat::Float16 || held->view == DataFormat::Float32);
     if (format == DataFormat::Uint2_10_10_10 && components == 4)
         return held && held->bytes == 4 &&
-               (keeps_float_bits || prosper::gpu::color_target_is_integer(*held));
+               (keeps_float_bits || held->view == DataFormat::Unorm8 ||
+                prosper::gpu::color_target_is_integer(*held));
     if (keeps_float_bits && components != 3 &&
         (format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
          format == DataFormat::Uint32) &&
