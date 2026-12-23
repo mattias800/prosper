@@ -10,6 +10,7 @@ apart, so there is exactly one implementation of each and both callers reach for
 | file | what it is for |
 | --- | --- |
 | `sync_futex.*` | guest-address futex wait/wake, and the **interruptible** pthread condition/mutex wrappers. On POSIX these are thin; on Windows they are a `WaitOnAddress` implementation, because a guest thread parked in a native wait has to be woken for cooperative guest-exception delivery. |
+| `cond_clock.*` | a timed condition wait on the clock the condvar's attribute selected. An absolute guest deadline is measured on the **guest's** clocks, never the host's (#5611). |
 | `sync_retire.*` | quarantine-then-reclaim for a destroyed guest sync object. A guest may destroy a mutex/cond/semaphore with a thread parked inside it, so the storage is retired rather than freed (#2042, #2176). |
 | `pthread_slot.hpp` | the guest handle scheme: a guest "mutex" is a POINTER CELL the init handler writes a host object into, plus FreeBSD's static-initialiser sentinels. Read this before touching anything that takes a guest handle. |
 | `hle_fiber.cpp`, `hle_ult.cpp` | Sony's cooperative fiber and ULT libraries — separate schedulers, not part of the pthread family above. |

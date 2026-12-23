@@ -862,3 +862,16 @@ TEST(PreciseSleep, Contract) {
 
     EXPECT_EQ(fails, 0);
 }
+
+TEST(PreciseSleep, TheTimeLeftUntilADeadlineIsExactAndNeverWraps) {
+    using host::ns_until_deadline;
+    EXPECT_EQ(ns_until_deadline({100, 0}, {100, 1}), 1u);
+    EXPECT_EQ(ns_until_deadline({100, 999'999'999}, {101, 0}), 1u) << "across a second boundary";
+    EXPECT_EQ(ns_until_deadline({100, 500'000'000}, {102, 250'000'000}), 1'750'000'000u);
+    EXPECT_EQ(ns_until_deadline({100, 5}, {100, 5}), 0u) << "a deadline of now is reached";
+    EXPECT_EQ(ns_until_deadline({100, 5}, {100, 4}), 0u);
+    EXPECT_EQ(ns_until_deadline({100, 0}, {0, 0}), 0u);
+    EXPECT_EQ(ns_until_deadline({0, 0}, {INT64_MAX, 0}), host::kMaxWaitNs);
+    EXPECT_EQ(ns_until_deadline({INT64_MIN, 0}, {INT64_MAX, 0}), host::kMaxWaitNs);
+    EXPECT_LT(host::kMaxWaitNs, UINT64_MAX / 2) << "leaves room to add it to a clock reading";
+}

@@ -298,7 +298,7 @@ platform-ifdef|prosper/src/hle/graphics/hle_agc.cpp 5
 platform-ifdef|prosper/src/hle/input/ime.cpp 8
 platform-ifdef|prosper/src/hle/kernel/guest_thread_handle.cpp 1
 platform-ifdef|prosper/src/hle/kernel/guest_thread_handle.hpp 1
-platform-ifdef|prosper/src/hle/kernel/hle_kernel.cpp 54
+platform-ifdef|prosper/src/hle/kernel/hle_kernel.cpp 52
 # note: original pre-include Windows feature guard moved to the shared private interface; net zero.
 platform-ifdef|prosper/src/hle/kernel/kernel_tls_internal.hpp 1
 platform-ifdef|prosper/src/hle/kernel/hle_kernel_time.cpp 9

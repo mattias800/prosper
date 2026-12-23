@@ -14,6 +14,7 @@
 #include "host/image/exec_image.hpp"      // describe_code_address (host frame naming)
 #include "host/platform/immortal.hpp"        // #2613: registries a guest thread can reach after exit()
 #include "hle/sync/pthread_slot.hpp"   // #2596: the two guest-slot resolvers are defined here
+#include "hle/sync/cond_clock.hpp"   // timed condition waits on the condvar's own clock
 #include "hle/sync/host_tcb_scope.hpp"   // #3623: %fs correction for ownership-sensitive calls
 #include "hle/kernel/timedwait_census.hpp"   // PROSPER_TIMEDWAIT_CENSUS (#3013)
 #include "host/platform/precise_sleep.hpp"   // guest sem timedwait must not inherit the tick (#3013)
@@ -1008,115 +1009,12 @@ SCE_PTHREAD_ALIAS(k_sce_mutexattr_settype, k_mutexattr_settype)
 
 // --- condition variables ---
 namespace {
-    constexpr int32_t kSonyClockRealtime = 0;
-    constexpr int32_t kSonyClockVirtual = 1;
-    constexpr int32_t kSonyClockProf = 2;
-    constexpr int32_t kSonyClockMonotonic = 4;
-    constexpr int64_t kCondClockSliceNs = 50'000'000;
-
-    bool valid_cond_clock(int32_t clock_id) {
-        return clock_id == kSonyClockRealtime || clock_id == kSonyClockVirtual ||
-               clock_id == kSonyClockProf || clock_id == kSonyClockMonotonic;
-    }
-    GuestCondAttr* guest_condattr(uint64_t slot_addr) {
-        if (!slot_addr) return nullptr;
-        void* attr = *(void**)(uintptr_t)slot_addr;
-        return pt_static_sentinel(attr) ? nullptr : (GuestCondAttr*)attr;
-    }
-
-#ifdef _WIN32
-    uint64_t filetime_ticks(const FILETIME& value) {
-        ULARGE_INTEGER ticks{};
-        ticks.LowPart = value.dwLowDateTime;
-        ticks.HighPart = value.dwHighDateTime;
-        return ticks.QuadPart;
-    }
-#endif
-
-    // Sony's Virtual clock is process user CPU time; Prof adds kernel CPU time. Neither is a
-    // portable pthread condattr clock, so collect them explicitly on every bounded wait slice.
-    int guest_cond_clock_now(int32_t clock_id, timespec& result) {
-        if (clock_id == kSonyClockRealtime || clock_id == kSonyClockMonotonic) {
-            const clockid_t host_clock = clock_id == kSonyClockRealtime ? CLOCK_REALTIME : CLOCK_MONOTONIC;
-            return clock_gettime(host_clock, &result) == 0 ? 0 : (errno ? errno : EINVAL);
-        }
-#ifdef _WIN32
-        FILETIME created{}, exited{}, kernel{}, user{};
-        if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return EINVAL;
-        uint64_t ticks = filetime_ticks(user);
-        if (clock_id == kSonyClockProf) ticks += filetime_ticks(kernel);
-        result.tv_sec = (time_t)(ticks / 10'000'000ull);
-        result.tv_nsec = (long)((ticks % 10'000'000ull) * 100ull);
-        return 0;
-#else
-        rusage usage{};
-        // HOST errno on purpose: this helper's result flows up to k_cond_timedwait, which applies
-        // fbsd_errno() itself. Translating here would translate twice — and the second pass reads a
-        // FreeBSD number as a host one, so ETIMEDOUT (60) would come back out as EINVAL. Its sibling
-        // return paths are host errnos for the same reason.
-        if (getrusage(RUSAGE_SELF, &usage) != 0) return errno ? errno : EINVAL;
-        int64_t sec = usage.ru_utime.tv_sec;
-        int64_t usec = usage.ru_utime.tv_usec;
-        if (clock_id == kSonyClockProf) {
-            sec += usage.ru_stime.tv_sec;
-            usec += usage.ru_stime.tv_usec;
-        }
-        sec += usec / 1'000'000;
-        usec %= 1'000'000;
-        result.tv_sec = (time_t)sec;
-        result.tv_nsec = (long)(usec * 1000);
-        return 0;
-#endif
-    }
-
-    bool timespec_reached(const timespec& now, const timespec& deadline) {
-        return now.tv_sec > deadline.tv_sec ||
-               (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec);
-    }
-
-    timespec stable_slice_duration(const timespec& selected_now,
-                                   const timespec& selected_deadline) {
-        int64_t wait_ns = kCondClockSliceNs;
-        if (selected_deadline.tv_sec == selected_now.tv_sec) {
-            wait_ns = selected_deadline.tv_nsec - selected_now.tv_nsec;
-        } else if (selected_deadline.tv_sec == selected_now.tv_sec + 1) {
-            const int64_t remainder = 1'000'000'000ll - selected_now.tv_nsec +
-                                      selected_deadline.tv_nsec;
-            if (remainder < wait_ns) wait_ns = remainder;
-        }
-        return timespec{(time_t)(wait_ns / 1'000'000'000ll),
-                        (long)(wait_ns % 1'000'000'000ll)};
-    }
-
-    int interruptible_cond_clock_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
-                                           const timespec& deadline, int32_t clock_id,
-                                           CondWaitMutexState* mutex_state,
-                                           const CondWaitMutexBookkeeping* bookkeeping) {
-        if (mutex_state) *mutex_state = {};
-        if (clock_id == kSonyClockRealtime)
-            return interruptible_cond_timedwait(cond, mutex, &deadline,
-                                                GuestWaitKind::ConditionSequence, 0,
-                                                mutex_state, bookkeeping);
-        if (!valid_cond_clock(clock_id)) return EINVAL;
-
-        const uint64_t initial_generation = guest_cond_snapshot(cond).generation;
-        for (;;) {
-            timespec selected_now{};
-            int result = guest_cond_clock_now(clock_id, selected_now);
-            if (result != 0) return result;
-            if (timespec_reached(selected_now, deadline)) return ETIMEDOUT;
-
-            const timespec slice = stable_slice_duration(selected_now, deadline);
-            result = interruptible_cond_timedwait_relative(
-                cond, mutex, &slice, GuestWaitKind::ConditionSequence, 0, mutex_state,
-                bookkeeping);
-            if (result != ETIMEDOUT) return result;
-            // A signal can land between two host timed waits. Treat a generation change as a
-            // permitted spurious wake instead of losing the signal during clock conversion.
-            if (guest_cond_snapshot(cond).generation != initial_generation) return 0;
-        }
-    }
+GuestCondAttr* guest_condattr(uint64_t slot_addr) {
+    if (!slot_addr) return nullptr;
+    void* attr = *(void**)(uintptr_t)slot_addr;
+    return pt_static_sentinel(attr) ? nullptr : (GuestCondAttr*)attr;
 }
+}   // namespace
 
 HLE(k_condattr_init) {
     if (!a0) return 0x16;
@@ -1215,8 +1113,8 @@ HLE(k_cond_destroy) { return guest_cond_destroy_slot(a0, SyncObjectKind::Cond); 
 // #2168 makes this body fallible, so the Sony spelling needs the encoding split -- previously it
 // was registered straight onto k_cond_destroy with the comment "always 0", which was true until now.
 SCE_PTHREAD_ALIAS(k_sce_cond_destroy, k_cond_destroy)
-// `guest_cond_advance` is the missed-wakeup guard: `interruptible_cond_clock_timedwait` converts a
-// non-realtime deadline by waiting in slices, and a signal that lands between two slices is
+// `guest_cond_advance` is the missed-wakeup guard: `interruptible_cond_clock_timedwait` waits for a
+// CPU-time deadline (Virtual, Prof) in slices, and a signal that lands between two slices is
 // recovered ONLY by observing the generation change. The C11 `_Cnd_signal`/`_Cnd_broadcast` did not
 // bump it (#2623), so a guest signalling through the C11 spelling and waiting through the Sony one
 // — possible on the SAME object since #2596 made both resolve the same slot — could lose the wakeup
@@ -1229,7 +1127,7 @@ void guest_cond_broadcast_slot(uint64_t slot_addr) {
 }
 HLE(k_cond_signal)    { if (sclog_condition()) fprintf(stderr, "[sync2] T%" PRIu64 " COND.signal    cond=0x%llx\n", sctid(), a0 ? (unsigned long long)*(void**)a0 : 0); guest_cond_signal_slot(a0); return 0; }
 HLE(k_cond_broadcast) { if (sclog_condition()) fprintf(stderr, "[sync2] T%" PRIu64 " COND.broadcast cond=0x%llx\n", sctid(), a0 ? (unsigned long long)*(void**)a0 : 0); guest_cond_broadcast_slot(a0); return 0; }
-uint64_t guest_cond_generation_for_test(pthread_cond_t* cond) {
+uint64_t guest_cond_generation(pthread_cond_t* cond) {
     return guest_cond_snapshot(cond).generation;
 }
 // The two guest-slot resolvers, published for the C11 `_Mtx_*` / `_Cnd_*` handlers in
@@ -1342,7 +1240,11 @@ HLE(k_cond_timedwait) {
     if (gts[0] < 0 || gts[1] < 0 || gts[1] >= 1'000'000'000ll) return 22;
     struct timespec dl { (time_t)gts[0], (long)gts[1] };
     const int32_t clock_id = guest_cond_snapshot(c).clock_id;
-    hle::WaitCensusScope census(hle::WaitKind::CondTimedwait, 0);
+    // The CPU-time clocks have no wall-clock interval to report, so they stay "requested=?".
+    hle::WaitCensusScope census(hle::WaitKind::CondTimedwait,
+                                steady_cond_clock(clock_id) && hle::timedwait_census()
+                                    ? guest_deadline_remaining_ns(clock_id, dl)
+                                    : 0);
     int rc = interruptible_cond_clock_timedwait(
         c, m, dl, clock_id, nullptr, kGuestMutexCondWaitBookkeeping);
     return fbsd_errno(rc);   // host ETIMEDOUT (Linux 110) -> FreeBSD 60
@@ -3198,10 +3100,6 @@ uint64_t guest_cond_timedwait_slot(uint64_t cond_slot, uint64_t mutex_slot, uint
     // times out far too early. For SCE_KERNEL_CLOCK_MONOTONIC it removes a wall-clock-jump exposure
     // the interval never had on hardware.
     //
-    // For the DEFAULT realtime clock this is the identical path it always took:
-    // interruptible_cond_clock_timedwait forwards a realtime deadline straight to
-    // interruptible_cond_timedwait. So nothing changes for a title that never sets a condattr clock
-    // -- including the Blasphemous 2 census #3056 was filed from.
     const int32_t clock_id = guest_cond_snapshot(c).clock_id;
     timespec now{};
     if (const int clock_rc = guest_cond_clock_now(clock_id, now))
@@ -3265,6 +3163,15 @@ HLE(k_rwlock_timedwrlock) {
 //   * pthread_rwlock_reltimedrd/wrlock_np take a RELATIVE timespec*
 // Aliasing the first two is the same defect the k_cond_timedwait note above records.
 namespace {
+// An ABSOLUTE guest realtime deadline, restated on the host clock the timed rwlock waits on. An
+// out-of-range field is passed through for the host call to refuse.
+timespec host_realtime_deadline(const timespec& guest_deadline) {
+    if (guest_deadline.tv_sec < 0 || guest_deadline.tv_nsec < 0 ||
+        guest_deadline.tv_nsec >= 1'000'000'000l)
+        return guest_deadline;
+    return abs_deadline_us((guest_deadline_remaining_ns(kSonyClockRealtime, guest_deadline) + 999) /
+                           1000);
+}
     // Read a guest timespec; FreeBSD and Linux agree on {time_t tv_sec; long tv_nsec} for x86-64.
     bool read_guest_timespec(uint64_t addr, timespec& out) {
         if (!addr) return false;
@@ -3293,6 +3200,7 @@ namespace {
 HLE(k_posix_rwlock_timedrdlock) {
     auto* g = ensure_rwlock(a0); if (!g) return 0x16;
     timespec dl{}; if (!read_guest_timespec(a1, dl)) return 0x16;
+    dl = host_realtime_deadline(dl);
     const int rc = pthread_rwlock_timedrdlock(&g->rw, &dl);
     if (rc == 0) rw_acquired(g, false);
     return fbsd_errno(rc);
@@ -3301,6 +3209,7 @@ HLE(k_posix_rwlock_timedwrlock) {
     HostTcbScope host_tcb;                      // #3623
     auto* g = ensure_rwlock(a0); if (!g) return 0x16;
     timespec dl{}; if (!read_guest_timespec(a1, dl)) return 0x16;
+    dl = host_realtime_deadline(dl);
     const int rc = pthread_rwlock_timedwrlock(&g->rw, &dl);
     if (rc == 0) rw_acquired(g, true);
     return fbsd_errno(rc);

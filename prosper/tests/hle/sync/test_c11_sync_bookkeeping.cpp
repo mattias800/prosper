@@ -381,21 +381,21 @@ int main() {
         CHECK(slot != nullptr, "control: the static cnd_t slot self-initialised (#2596)");
         auto* cond = (pthread_cond_t*)slot;
 
-        const uint64_t g0 = guest_cond_generation_for_test(cond);
+        const uint64_t g0 = guest_cond_generation(cond);
         call1(cnd_signal, &slot);
-        CHECK(guest_cond_generation_for_test(cond) == g0 + 1,
-              "_Cnd_signal ADVANCES the generation -- a guest signalling through the C11 spelling and "
+        CHECK(guest_cond_generation(cond) == g0 + 1,
+              "_Cnd_signal ADVANCES the generation -- a guest signalling through the C11 spelling "
+              "and "
               "waiting through the Sony one saw a stale generation and could lose the wakeup");
-        const uint64_t g1 = guest_cond_generation_for_test(cond);
+        const uint64_t g1 = guest_cond_generation(cond);
         call1(cnd_broadcast, &slot);
-        CHECK(guest_cond_generation_for_test(cond) == g1 + 1,
-              "_Cnd_broadcast advances it too");
+        CHECK(guest_cond_generation(cond) == g1 + 1, "_Cnd_broadcast advances it too");
         // The parity arm, and the reason M3 and M4 are separable: it asserts the answer does not
         // depend on which spelling asked (#1873). It passes under M4 and fails under M3.
-        const uint64_t g2 = guest_cond_generation_for_test(cond);
+        const uint64_t g2 = guest_cond_generation(cond);
         call1(sce_cnd_signal, &slot);
-        CHECK(guest_cond_generation_for_test(cond) == g2 + 1,
-              "...and scePthreadCondSignal advances it by exactly the same amount on the same object");
+        CHECK(guest_cond_generation(cond) == g2 + 1, "...and scePthreadCondSignal advances it by "
+                                                     "exactly the same amount on the same object");
     }
 
     // ===== 4. a thread parked in _Cnd_wait blocks EVERY spelling of cond destroy (#2623 div. 2) ==

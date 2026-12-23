@@ -501,6 +501,7 @@ int interruptible_cond_timedwait_relative(pthread_cond_t* cond, pthread_mutex_t*
     if (!duration || duration->tv_sec < 0 || duration->tv_nsec < 0 ||
         duration->tv_nsec >= 1000000000L) return EINVAL;
 #ifdef _WIN32
+    const auto called = std::chrono::steady_clock::now();
     if (const int injected = consume_cond_wait_failure(
             CondWaitFailurePointForTest::BeforeUnlock)) return injected;
     CondSlot* slot = cond_slot_for(cond);
@@ -519,9 +520,13 @@ int interruptible_cond_timedwait_relative(pthread_cond_t* cond, pthread_mutex_t*
     if (mutex_state) mutex_state->unlocked = true;
     dispatch_pending_guest_exception();
 
-    const uint64_t milliseconds = (uint64_t)duration->tv_sec * 1000ull +
-                                  ((uint64_t)duration->tv_nsec + 999999ull) / 1000000ull;
-    const DWORD timeout = milliseconds >= (uint64_t)INFINITE ? INFINITE - 1 : (DWORD)milliseconds;
+    // The interval runs from the call: a guest exception handler run just above spends part of it.
+    const int64_t spent_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now() - called)
+                                 .count();
+    const DWORD timeout = (DWORD)host::wait_timeout_ms_ceil(
+        {0, spent_ns}, {(int64_t)duration->tv_sec, (int64_t)duration->tv_nsec},
+        (uint64_t)(INFINITE - 1));
     const bool signaled = WaitOnAddress((volatile void*)&slot->sequence, &expected,
                                         sizeof(expected), timeout) != FALSE;
     dispatch_pending_guest_exception();
