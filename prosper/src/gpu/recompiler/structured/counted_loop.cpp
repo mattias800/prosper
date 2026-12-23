@@ -343,14 +343,17 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     numbers.add_range(L.header_pc, L.backedge_pc, writes.sgprs);
     numbers.add_condition(L.header_pc, L.exit_branch_pc, writes.condition_sgprs);
     const uint32_t preheader = b.cur_block;
-    // Whether each VCC half holds tracked scalar data before the loop; the header phis below
-    // replace the entries, so this is the last point the entry state is visible (#4680).
-    const bool vcc_half_tracked_at_entry[2] = {rs.sreg.contains(106), rs.sreg.contains(107)};
     const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
     // Loop-carried PHIs likewise seed a missing preheader SGPR with zero.
     rs.scalar_presence_has_no_placeholders = false;
     LoopPhis phis(walk, preheader);
     phis.take_lost_words(writes.sgprs);
+    // Whether each VCC half has a scalar word before the loop; the header phis below replace the
+    // entries, so this is the last point the entry state is visible (#4680).
+    const auto has_word_at_entry = [&](int half) {
+        return rs.sreg.contains(half) || phis.starts_from_lost_word(half);
+    };
+    const bool vcc_half_tracked_at_entry[2] = {has_word_at_entry(106), has_word_at_entry(107)};
     b.emit_branch(hdr);
     b.emit_label(hdr);
     if (refuse_loop_entry_m0(walk, L.header_pc, L.backedge_pc, writes.sgprs)) return false;
