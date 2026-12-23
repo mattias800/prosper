@@ -7,6 +7,6 @@ struct ShaderCompileKey;
 struct FragmentCompileCase;
 std::vector<uint32_t>
 compile_graphics_shader(ShaderProgramStage, const ShaderCompileKey&, const ShaderResourceTable*,
-                        uint64_t program_address, FragmentArithmeticObservation*,
+                        uint64_t program_address,
                         std::shared_ptr<const FragmentCompileCase>* producer = nullptr);
 } // namespace prosper::gpu

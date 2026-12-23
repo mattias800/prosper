@@ -34,6 +34,8 @@ Turns descriptors into resolved, bindable resources, and answers questions about
   the per-layer detile steps `slice_bytes` per layer. Asking with the logical extent under-bounds
   rather than failing, which is why the split is named here instead of living as a local expression.
 - `gpu_resources` — the resolved resource layer over guest memory.
+- `graphics_user_data` — the constant buffer with a graphics draw's user SGPR words, and how to
+  recognise it. It has host bytes and no guest address, and no guest instruction resolves to it.
 - `compressed_source_authority` — who is authoritative for a compressed surface's bytes.
 - `metadata_kind_correlation` — correlating a surface's metadata kind with how it is used.
 

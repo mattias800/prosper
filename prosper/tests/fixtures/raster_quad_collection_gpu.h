@@ -340,7 +340,7 @@ inline void collect_backend_raster_quads(const RenderVkCtx& ctx, const BackendDr
     const auto stage = [&](const std::vector<uint32_t>& words, VkShaderStageFlagBits type) {
         VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         info.codeSize = words.size() * 4; info.pCode = words.data(); VkShaderModule module = VK_NULL_HANDLE;
-        if (vkCreateShaderModule(ctx.dev, &info, nullptr, &module) != VK_SUCCESS) return false;
+        if (create_render_shader_module_checked(ctx.dev, info, &module) != VK_SUCCESS) return false;
         owner->modules.push_back(module);
         VkPipelineShaderStageCreateInfo shader{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         shader.stage = type; shader.module = module; shader.pName = "main"; stages.push_back(shader); return true;

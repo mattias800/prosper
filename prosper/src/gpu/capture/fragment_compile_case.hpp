@@ -67,6 +67,9 @@ struct FragmentCompileCase {
     // Schema 6 (#4703). Older schemas predate the input, and their compiler built exactly what
     // the all-zero value builds, so they replay with {} and stay complete.
     FragmentExportFormats export_formats{};
+    // Schema 11: the float_mode_support.hpp bits of the producing request. An older compiler
+    // declared no FLOAT_MODE, which is what 0 builds.
+    uint32_t float_mode_support = 0;
     uint32_t pcrel_target = UINT32_MAX;
     ComputeTripBoundSettings trip{};
     ShaderResourceTable resources;

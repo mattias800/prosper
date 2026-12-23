@@ -239,6 +239,31 @@ others are each lane's own: `equal-lanes` when the active lanes provably hold on
 in an index waterfall that runs once per lane, and `own-lane` when neither holds and the result can
 be wrong. `own-lane` is what the `readfirstlane-own-lane` alarm counts.
 
+## `--float-mode`: the launch FLOAT_MODE and what it governs
+
+```
+./build-linux/shader_inspect ps_<key>.bin --inputs ps_<key>.inputs --float-mode
+float-mode stage=fragment mode=0xc0 ieee=0 dx10-clamp=1 f32=41 f16=0 f64=0 minmax32=2 ...
+```
+
+Compiles nothing. `mode` is FLOAT_MODE (`unknown` in recordings that predate it), and the counts are
+static instructions: float arithmetic per width, min/max, compares, `omod`, `clamp`, and
+literals that are subnormal as F32.
+
+## User SGPRs that a graphics program reads as values
+
+```
+inputs-user-data values=s0,s1,s2,s3 words=4 source=recorded-table
+```
+
+`--inputs` prints this line when a vertex or fragment program reads user SGPRs as values. The live
+draw supplies them in one constant buffer of the table (`src/gpu/resources/graphics_user_data.hpp`).
+`source=none` is a recording without that buffer, for example one made before it existed: the
+replay compiles, and its module reads the words as 0. `--supply-user-data` then builds the buffer
+from the launch registers of the recording (`source=recorded-registers`). A recorded count of zero
+supplies nothing and prints `inputs-user-data-not-supplied`: a live vertex stage then uses the range
+that its header declares, which a recording does not hold.
+
 ## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
 
 ```bash
@@ -694,7 +719,9 @@ How each program is answered:
   its own. The runner passes `--assume-front-face` when the build has it: both builds then replay
   the record as signed-float, and the answer carries `assumed` (#5159). That is a valid comparison
   of two compilers, not evidence of what the live draw compiled. `--assume-single-sample` does the same
-  for a record that loads ANCILLARY without its draw's sample count (#5518).
+  for a record that loads ANCILLARY without its draw's sample count (#5518). The runner does not pass
+  `--assume-float-mode`, which gives a graphics record from before #5315 the launch FLOAT_MODE 0xC0.
+  Without it such a record is refused at the first OMOD or CEIL/FLOOR, which no live draw is.
 - **Otherwise without inputs**: `--stage compute`, or the `--synthetic-table` probe for vertex and
   fragment. Every build can do this, but with no descriptor table both builds usually stop at the
   first image, buffer or scalar load. A later guard is then visible only as `refused-earlier`.

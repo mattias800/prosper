@@ -22,6 +22,8 @@
 
 namespace prosper::gpu::ir {
 bool Vop1CaseRoutes::lower() {
+    // v_nop has no operands: its source field is 0, which decodes as s0 and is not a read of it.
+    if (in.opcode == 0x00) return true;
     if (b.compute_allocated_vgprs && in.opcode == kVop1OpcodeMovreldB32 &&
         in.dst.value >= static_cast<int>(b.compute_allocated_vgprs))
         return true; // A proved out-of-bank destination consumes no data operand.
@@ -127,10 +129,6 @@ std::optional<bool> Vop1CaseRoutes::residual_routes(uint32_t& d, const bool& int
                                                     const bool& float_handled,
                                                     const bool& conversion_handled) {
     switch (in.opcode) {
-        case 0x00:
-            return true;   // v_nop — no-op (writes nothing; common
-            // scheduling/hazard filler in real shaders)
-
         case 0x43: {   // v_movrels_b32: dst = VGPR[src0# + M0] (relative-indexed VGPR read)
             if (refuse_arbitrary_placeholder_relative_source(b, rs, in, ok)) return true;
             if (lower_allocated_movrels(b, rs, in, d, ok)) break;

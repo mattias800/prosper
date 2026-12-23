@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/rdna2_accumulator_cohort.hpp"

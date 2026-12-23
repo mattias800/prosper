@@ -90,7 +90,6 @@ tests/gpu/pm4/test_command_provenance.cpp
 tests/gpu/pm4/test_pending_drain_gate.cpp
 tests/gpu/recompiler/test_dynfetch_fold.cpp
 tests/gpu/recompiler/test_folded_stride_zero.cpp
-tests/gpu/recompiler/test_fragment_arithmetic_diagnostics.cpp
 tests/gpu/recompiler/test_fragment_float_mode.cpp
 tests/gpu/recompiler/test_fragment_float_transport.cpp
 tests/gpu/recompiler/test_fragment_loop_mask.cpp

@@ -54,7 +54,7 @@
 #include "shared/rtt/rtt_scale.hpp"
 #include "shared/device/device_identity.hpp"     // which device a capture manifest reports
 #include "shared/device/vulkan_device_select.hpp"
-#include "shared/device/float_transport.hpp"
+#include "shared/device/float_device.hpp"
 #include "shared/device/pipeline_cache_file.hpp"
 #include "shared/device/image_robustness.hpp"  // #3531: the recompiler's OOB image-read contract
 #include "shared/perf/performance_timing_gate.hpp"
@@ -1242,9 +1242,9 @@ inline const RenderVkCtx& render_vk_ctx() {
         r.storage_image_features = prosper::frontend::acquire_storage_image_device_features(
             "vk", r.phys, feats.shaderStorageImageReadWithoutFormat == VK_TRUE,
             feats.shaderStorageImageWriteWithoutFormat == VK_TRUE, irf, dci);
-        VkPhysicalDeviceShaderFloatControls2Features transport_features{};
-        r.float_transport = prosper::frontend::acquire_float_transport_device_features(
-            "render", r.phys, prosper::frontend::kVulkanRuntimeVersion, transport_features, dci);
+        prosper::frontend::FloatDeviceFeatures float_features;
+        r.float_transport =
+            float_features.request("render", r.phys, prosper::frontend::kVulkanRuntimeVersion, dci);
 
         // Runtime-selected storage buffers use bounded fixed arrays. Request only the one
         // descriptor-indexing feature their non-uniform access chains require.
@@ -1530,14 +1530,8 @@ inline const RenderVkCtx& render_vk_ctx() {
         // core from Vulkan 1.2 and kVulkanRuntimeVersion is 1.4, so the -08742 half is satisfied by
         // version, and asking for a promoted extension name a 1.4 device need not still advertise is
         // exactly the mistake image_robustness.hpp's comment records.
-        prosper::gpu::publish_device_float_controls(
-            "render", r.phys, prosper::frontend::kVulkanRuntimeVersion,
-            /*float_controls_extension_enabled=*/false);
-        prosper::gpu::publish_device_float64(
-            "render", r.phys, prosper::frontend::kVulkanRuntimeVersion,
-            feats.shaderFloat64 == VK_TRUE, transport_features.shaderFloatControls2 == VK_TRUE,
-            /*float_controls_extension_enabled=*/false);
-        prosper::gpu::publish_float_transport_config(r.float_transport);
+        float_features.publish("render", r.phys, prosper::frontend::kVulkanRuntimeVersion,
+                               feats.shaderFloat64 == VK_TRUE);
         VkPipelineCacheCreateInfo cache_info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         std::vector<uint8_t> initial_cache;
         try {
@@ -5079,10 +5073,11 @@ inline VkResult create_render_shader_module_checked(VkDevice dev,
                              "enabled explicit-nonfinite32 transport witness (#4066)\n");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    const VkResult result = consume_render_vk_object_create_failure(
-                                RenderVkObjectCreateSite::ShaderModule)
-        ? VK_ERROR_OUT_OF_DEVICE_MEMORY
-        : vkCreateShaderModule(dev, &ci, nullptr, out_module);
+    const prosper::frontend::FloatModeAdmittedModule admitted(ci);
+    const VkResult result =
+        consume_render_vk_object_create_failure(RenderVkObjectCreateSite::ShaderModule)
+            ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+            : admitted.create("render", dev, out_module);
     if (result == VK_SUCCESS && *out_module) return VK_SUCCESS;
     *out_module = VK_NULL_HANDLE;
     if (render_vk_object_create_failure_should_log())

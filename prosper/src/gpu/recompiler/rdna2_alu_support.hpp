@@ -750,7 +750,9 @@ inline bool vcc_sibling_unavailable(const SpirvCompute& b, RegState& rs, int sib
 //      is not a ballot of this wave: unless it is all-0 or all-1, it would select different pixels
 //      than on PS5, because the host's pixel-to-lane assignment is not the PS5's. Such a word
 //      refuses.
-// Fragment user-data words, which `sreg_input` never holds, count as never-written, so they refuse.
+// A fragment's user-data word is the same number in every lane and no ballot of this wave either, so
+// it carries the memory mark from launch (graphics_user_data_entry.cpp) and refuses under rule 3. One
+// that the draw does not supply counts as never-written and refuses too.
 // In a CFG-dispatcher case, SGPR words are proven by load_state's Wave64 MUST filter, and every
 // reloaded spill slot is marked (slots carry no definite-write fact across a case edge), so a
 // projection of a fabricated slot refuses there. Ordinary VGPR relays retain their provenance

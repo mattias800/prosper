@@ -40,7 +40,7 @@
 #include "shared/rtt/depth_plane_view.hpp"
 #include "shared/device/pipeline_cache_file.hpp"  // #3425: one checked envelope for both stages
 #include "shared/device/vulkan_device_select.hpp"
-#include "shared/device/float_transport.hpp"
+#include "shared/device/float_device.hpp"
 #include "shared/device/image_robustness.hpp"  // #3531: the recompiler's OOB image-read contract
 #include "shared/texture/write_watch_census.hpp"
 #include "shared/texture/write_watch_policy.hpp"
@@ -3461,9 +3461,8 @@ struct VulkanComputeContext {
         storage_image_device_adopted = false;
         image_support = storage_image_features.storage_image_capable();
         mutable_storage_image_device() = {storage_image_features, false, true};
-        VkPhysicalDeviceShaderFloatControls2Features transport_features{};
-        float_transport = acquire_float_transport_device_features(
-            "compute", physical, kVulkanRuntimeVersion, transport_features, dci);
+        FloatDeviceFeatures float_features;
+        float_transport = float_features.request("compute", physical, kVulkanRuntimeVersion, dci);
         record_compare_memory_topology(physical);
 #ifdef __APPLE__
         // Spec-mandated on MoltenVK: enable VK_KHR_portability_subset when advertised (always is).
@@ -3513,13 +3512,8 @@ struct VulkanComputeContext {
         // here through a shared helper (#3531): this device executes the SAME recompiled modules,
         // and a module declaring a capability only one of the two devices can take is invalid on
         // the other. Publishers are ANDed, so whichever device is weaker decides (#3479).
-        prosper::gpu::publish_device_float_controls(
-            "compute", physical, kVulkanRuntimeVersion,
-            /*float_controls_extension_enabled=*/false);
-        prosper::gpu::publish_device_float64(
-            "compute", physical, kVulkanRuntimeVersion, enabled.shaderFloat64 == VK_TRUE,
-            transport_features.shaderFloatControls2 == VK_TRUE, false);
-        prosper::gpu::publish_float_transport_config(float_transport);
+        float_features.publish("compute", physical, kVulkanRuntimeVersion,
+                               enabled.shaderFloat64 == VK_TRUE);
         vkGetDeviceQueue(device, queue_family, 0, &queue);
         if (!create_pipeline_cache())
             return false;
@@ -11503,8 +11497,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      "lacks enabled explicit-nonfinite32 witness (#4066)\n");
                 break;
             }
-            if (!vk_ok(vkCreateShaderModule(ctx.device, &smci, nullptr, &shader), "shader-module"))
-                break;
+            const FloatModeAdmittedModule admitted(smci);
+            if (!vk_ok(admitted.create("compute", ctx.device, &shader), "shader-module")) break;
             // #3578: the guest compute program's own address is the identity every other diagnostic
             // in this file already prints (`[compute] ... code_addr=`), so a capture and a log now
             // use the same word for the same object. No-op without VK_EXT_debug_utils.

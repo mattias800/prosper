@@ -105,6 +105,8 @@ public:
             std::vector<uint32_t> bindings;
             bool resources = true;
             const auto inspect = [&](const FrameBufferResource& value, bool texture) {
+                // The packet has the user SGPRs, and the replay module reads none.
+                if (value.set == 1 && value.is_graphics_user_data) return;
                 resources &=
                     !texture && value.set == 0 && !value.is_internal_gds &&
                     value.table_entries.empty() && !value.fragment_draw_buffer &&
@@ -131,7 +133,7 @@ public:
                 for (const auto& value : draw.R)
                     if (value.binding == binding) source = &value;
                 for (const auto& value : draw.B)
-                    if (value.binding == binding) source = &value;
+                    if (value.set == 0 && value.binding == binding) source = &value;
                 if (!source || required > uint64_t(source->buffer_word_count()) * 4)
                     resources = false;
             }

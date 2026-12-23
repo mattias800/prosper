@@ -18,7 +18,7 @@ ImageStorageValue build_image_storage_word(ImageStorageWordKind kind, uint32_t h
     } else {
         if (half > 1) std::abort();
         if (kind == ImageStorageWordKind::FloatHalf) {
-            out.value = ir.unpack_half(word, half);
+            out.value = ir.format_unpack_half(word, half);
         } else {
             // Keep the old shift then mask, including its constant allocation order.
             const Value shifted = ir.lshr(word, ir.c32(half * 16u));

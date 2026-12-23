@@ -15,7 +15,7 @@ Value input(BufferStoreBlock& out, Builder& ir, uint32_t what) {
 Value field(Builder& ir, BufferStoreKind kind, uint32_t width, const std::function<Value()>& read) {
     // Keep integer's nested read/constant evaluation order; normalized and half helpers read first.
     if (kind == BufferStoreKind::Integer) return ir.and_(read(), ir.c32((1u << width) - 1));
-    if (kind == BufferStoreKind::Half) return ir.pack_half_lo(read());
+    if (kind == BufferStoreKind::Half) return ir.image_pack_half_lo(read());
     if (kind == BufferStoreKind::Ufloat) return ir.pack_unsigned_float(read(), width - 5);
     return ir.pack_normalized_field(read(), width, kind == BufferStoreKind::Snorm);
 }

@@ -33,6 +33,9 @@ struct GpuCaptureBundle {
     std::vector<std::vector<uint8_t>> chunks;
     std::vector<GpuCaptureBundleResource> resources;
     std::vector<GpuCaptureBundleSubmit> submits;
+    // Non-empty: nothing proves that the bundle holds the submit which made its screenshot, and why.
+    // Written as an optional field behind the submits; absent for a proven bundle.
+    std::string producer_note;
     // Runtime append indexes. They are rebuilt on read and are not serialized.
     std::unordered_map<uint64_t, std::vector<uint32_t>> chunk_indices_by_hash;
     std::unordered_map<uint64_t, std::vector<uint32_t>> resource_indices_by_hash;

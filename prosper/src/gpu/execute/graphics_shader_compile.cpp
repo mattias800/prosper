@@ -14,11 +14,11 @@ namespace prosper::gpu {
 static std::vector<uint32_t>
 compile_graphics_shader_actual(ShaderProgramStage stage, const ShaderCompileKey& key,
                                const ShaderResourceTable* resources, uint64_t program_address,
-                               FragmentArithmeticObservation* arithmetic_observation,
                                std::shared_ptr<const FragmentCompileCase>* producer) {
-    CompilerChoiceSet rte32;
-    rte32.set(CompilerChoice::Float32Rte, key.float32_rte);
-    CompilerChoiceScope supplied_rte32(rte32);
+    CompilerChoiceSet device_floats;
+    device_floats.set(CompilerChoice::Float32Rte, key.float32_rte);
+    device_floats.set(CompilerChoice::FloatModeSupport, key.float_mode_support);
+    CompilerChoiceScope supplied_device_floats(device_floats);
     const uint32_t* code = !key.code || key.code->empty() ? nullptr : key.code->data();
     const size_t code_size = key.code ? key.code->size() : 0u;
     if (stage == ShaderProgramStage::Vertex)
@@ -56,6 +56,7 @@ compile_graphics_shader_actual(ShaderProgramStage stage, const ShaderCompileKey&
             record->wave32 = key.fragment_wave32;
             record->float_mode = key.fragment_float_mode;
             record->float_transport = key.float_transport;
+            record->float_mode_support = key.float_mode_support;
             record->float_flags = key.fragment_float_flags;
             record->launch_rsrc1 = key.fragment_launch_rsrc1;
             record->export_formats = key.fragment_export_formats;
@@ -82,8 +83,8 @@ compile_graphics_shader_actual(ShaderProgramStage stage, const ShaderCompileKey&
                 code, code_size, resources, key.has_system_inputs ? &key.system_inputs : nullptr,
                 key.has_pcrel_dispatch ? key.pcrel_dispatch_target : UINT32_MAX, &interpolation,
                 key.fragment_wave32, {RecompileDiagnosticStage::Fragment, program_address},
-                key.fragment_float_mode, arithmetic_observation, key.float_transport,
-                key.fragment_float_flags, key.fragment_export_formats);
+                key.fragment_float_mode, key.float_transport, key.fragment_float_flags,
+                key.fragment_export_formats);
         };
         std::vector<uint32_t> result;
         if (record) {
@@ -113,20 +114,18 @@ compile_graphics_shader_actual(ShaderProgramStage stage, const ShaderCompileKey&
 std::vector<uint32_t>
 compile_graphics_shader(ShaderProgramStage stage, const ShaderCompileKey& key,
                         const ShaderResourceTable* resources, uint64_t address,
-                        FragmentArithmeticObservation* arithmetic,
                         std::shared_ptr<const FragmentCompileCase>* producer) {
     struct Context {
         ShaderProgramStage stage;
         const ShaderCompileKey* key;
         const ShaderResourceTable* resources;
         uint64_t address;
-        FragmentArithmeticObservation* arithmetic;
         std::shared_ptr<const FragmentCompileCase>* producer;
     };
-    const Context context{stage, &key, resources, address, arithmetic, producer};
+    const Context context{stage, &key, resources, address, producer};
     return observe_graphics_shader_attempt(key, resources, address, [p = &context] {
         return compile_graphics_shader_actual(p->stage, *p->key, p->resources, p->address,
-                                              p->arithmetic, p->producer);
+                                              p->producer);
     });
 }
 

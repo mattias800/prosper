@@ -16,3 +16,7 @@ must answer the same question the same way. `image_robustness.hpp` is that for t
 out-of-bounds image-read contract, and `storage_image_contract.hpp` holds the Vulkan-free decision so
 the refusing branch is testable without a driver -- no device here lacks the feature, so a test drawn
 from a real device can only exercise the accepting one.
+
+`float_device.hpp` is the same rule for floats: `FloatDeviceFeatures` asks for every float feature a
+guest module may need before device creation, and publishes what the device answered after it. It also
+drops FLOAT_MODE declarations this device lacks from a module another device recorded.

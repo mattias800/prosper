@@ -40,14 +40,20 @@ void note_zero_seeded_read(SpirvCompute&, const Rdna2Inst&, PlaceholderFile, int
                            uint32_t value);
 
 // Sorted, without duplicates, and each with its cause. A null `launch` knows no inventory. Leaves
-// out the two reads whose value prosper replaces: a move of PRIM_MASK into M0 for interpolation,
-// and the constant a s_getpc_b64 base is moved by on its way to resolved loads.
+// out a scalar whose value reaches no use (ir/analysis/value_uses.hpp): prosper takes a descriptor
+// and a base pointer from the resource table, and interpolates without PRIM_MASK in M0.
 std::vector<MissingRegisterRead>
 explain_missing_register_reads(std::vector<MissingRegisterRead>, const std::vector<Rdna2Inst>&,
                                const PlaceholderOriginProgram* launch);
 // Keeps the reads of a finished module until the compiler has chosen between its attempts.
 void retain_missing_register_reads(const SpirvCompute&, const std::vector<Rdna2Inst>&,
                                    std::span<const uint32_t> module);
+
+// Whether a finished graphics module computes with one of the `count` SGPRs from `first`, which
+// hardware loads with system state (PRIM_MASK, the merged stage's words) and prosper has no value
+// for. Names it as the reason to refuse the program. A write that prosper lost is another defect.
+bool refuse_launch_system_read(const SpirvCompute&, const std::vector<Rdna2Inst>&, uint32_t first,
+                               uint32_t count);
 
 // One outermost compiler request.
 class MissingRegisterReadSelection {

@@ -1548,6 +1548,11 @@ int replay_bundle(const std::string& path, const char* output_path, bool zero_bo
     if (!prosper::gpu::read_gpu_capture_bundle(path, bundle, error)) {
         std::fprintf(stderr, "gpu_replay: cannot read bundle: %s\n", error.c_str()); return 2;
     }
+    if (!bundle.producer_note.empty())
+        std::fprintf(
+            stderr,
+            "gpu_replay: WARNING: this recording may not make the picture saved with it: %s\n",
+            bundle.producer_note.c_str());
     if (through_submit_no) {
         const auto selected = std::find_if(bundle.submits.begin(), bundle.submits.end(),
                                            [&](const auto& submit) {
@@ -3370,7 +3375,7 @@ int main(int argc, char** argv) {
                         raw.words.data(), raw.words.size(), it.prt.get(), system_inputs, UINT32_MAX,
                         &interpolation, fragment_wave.wave32(),
                         {prosper::gpu::RecompileDiagnosticStage::Fragment, 0}, it.ps_float_mode,
-                        nullptr, it.float_transport, it.ps_float_flags,
+                        it.float_transport, it.ps_float_flags,
                         // #4703: the captured col_format and target classes, exactly as live.
                         prosper::gpu::fragment_export_formats(it.ps));
                     if (interpolation.requires_geometry && it.ps.topology >= 3u &&
@@ -3583,7 +3588,7 @@ int main(int argc, char** argv) {
                     raw.words.data(), raw.words.size(), it.prt.get(),
                     it.has_system_inputs ? &it.system_inputs : nullptr, UINT32_MAX, &interpolation,
                     fragment_wave.wave32(), {prosper::gpu::RecompileDiagnosticStage::Fragment, 0},
-                    it.ps_float_mode, nullptr, it.float_transport, it.ps_float_flags,
+                    it.ps_float_mode, it.float_transport, it.ps_float_flags,
                     prosper::gpu::fragment_export_formats(it.ps));
                 if (!fs.empty()) {
                     it.set_fs(std::move(fs));
@@ -4140,7 +4145,7 @@ int main(int argc, char** argv) {
                     failure.fragment_retry_config_available ? &interpolation : nullptr,
                     failure.fragment_retry_config_available && failure.ps_wave32,
                     {prosper::gpu::RecompileDiagnosticStage::Fragment, stage.program_addr},
-                    failure.ps_float_mode, nullptr, failure.float_transport, failure.ps_float_flags,
+                    failure.ps_float_mode, failure.float_transport, failure.ps_float_flags,
                     // #4703: a failure record without its pipeline cannot name the targets, so
                     // it retries with the historical f16/float module and says so.
                     failure.pipeline_present

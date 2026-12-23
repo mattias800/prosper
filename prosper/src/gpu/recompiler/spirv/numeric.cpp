@@ -2,7 +2,6 @@
 // gpu/recompiler/rdna2_to_spirv_internal.hpp. outline_methods.py checked each body byte for byte.
 
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
-#include "gpu/recompiler/ir/ops/vector_half.hpp"
 
 namespace prosper::gpu {
 
@@ -227,12 +226,16 @@ uint32_t SpirvCompute::u64_bit(uint32_t v64, uint32_t bit) {
     }
 
 uint32_t SpirvCompute::pack_half2x16(uint32_t a, uint32_t b) {
-        uint32_t vec = id(); put(code, Op_CompositeConstruct, {t_v2f(), vec, bcf(a), bcf(b)});
-        uint32_t r = id(); putv(code, Op_ExtInst, {t_u32, r, glsl, Glsl_PackHalf2x16, vec}); return r;
-    }
+    converts_half_formats = true;
+    return pack_half_words(a, b);
+}
 
-uint32_t SpirvCompute::pack_half2x16_rtz(uint32_t a, uint32_t b) {
-    return ir::emit_half_rtz(*this, a, b);
+uint32_t SpirvCompute::pack_half_words(uint32_t a, uint32_t b) {
+    uint32_t vec = id();
+    put(code, Op_CompositeConstruct, {t_v2f(), vec, bcf(a), bcf(b)});
+    uint32_t r = id();
+    putv(code, Op_ExtInst, {t_u32, r, glsl, Glsl_PackHalf2x16, vec});
+    return r;
 }
 
 uint32_t SpirvCompute::unpack_norm(uint32_t dword, uint32_t bit_off, uint32_t bits, bool is_signed, float norm) {
@@ -244,14 +247,27 @@ uint32_t SpirvCompute::unpack_norm(uint32_t dword, uint32_t bit_off, uint32_t bi
     }
 
 uint32_t SpirvCompute::unpack_half(uint32_t dword, uint32_t which) {
-        uint32_t vec = id(); putv(code, Op_ExtInst, {t_v2f(), vec, glsl, Glsl_UnpackHalf2x16, dword});
-        uint32_t f = id(); put(code, Op_CompositeExtract, {t_f32, f, vec, which}); return bcu(f);
-    }
+    uses_half_floats = true;
+    return unpack_half_word(dword, which);
+}
+
+uint32_t SpirvCompute::unpack_format_half(uint32_t dword, uint32_t which) {
+    converts_half_formats = true;
+    return unpack_half_word(dword, which);
+}
+
+uint32_t SpirvCompute::unpack_half_word(uint32_t dword, uint32_t which) {
+    uint32_t vec = id();
+    putv(code, Op_ExtInst, {t_v2f(), vec, glsl, Glsl_UnpackHalf2x16, dword});
+    uint32_t f = id();
+    put(code, Op_CompositeExtract, {t_f32, f, vec, which});
+    return bcu(f);
+}
 
 uint32_t SpirvCompute::unpack_ufloat(uint32_t dword, uint32_t bit_off, uint32_t bits) {
         uint32_t raw = bfe_u(dword, uconst(bit_off), uconst(bits));
         uint32_t half = ibin(Op_ShiftLeftLogical, raw, uconst(bits == 11 ? 4u : 5u));
-        return unpack_half(half, 0);
+        return unpack_format_half(half, 0);
     }
 
 uint32_t SpirvCompute::round_shift_even_u32(uint32_t value, uint32_t shift) {

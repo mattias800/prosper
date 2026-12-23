@@ -93,10 +93,21 @@ limit relative banks; without a bound it visits the complete bank rather than on
 legacy loop liveness scan and diagnostic roots; it consumes no new effects-table fields.
 
 `rdna2_missing_register_reads` records each read of a register the emitter holds no value for,
-which emits 0, and reports those of the module the compiler returns. It observes only. An emitter
+which emits 0, and reports those of the module the compiler returns. An emitter
 that falls back to 0 for a missing SOURCE calls `note_missing_register_read` (a missing old
-destination is not a read). Two values that something else replaces are left out: PRIM_MASK in M0
-while only V_INTERP reads it, and the s_getpc_b64 base while only resolved loads read it.
+destination is not a read). A word that never becomes a number is left out: one that only names
+resolved descriptors or base pointers, and PRIM_MASK in M0 while only V_INTERP reads it.
+`ir/analysis/value_uses` answers that. It walks backwards from the real uses, and a scalar ALU
+instruction is one only when its result is.
+A graphics program that computes with a launch SYSTEM word is refused by name instead
+(`refuse_launch_system_read`, #5543): PRIM_MASK, the first word after the pixel user SGPRs, and
+s0-s7 of a merged vertex stage, of which the shell supplies s3 alone. The exception is s2, the
+subgroup's counts, which still reads zero with the alarm.
+
+`graphics_user_data_entry` loads the user SGPRs that a vertex or fragment program reads as values
+from the draw's own constant buffer (`resources/graphics_user_data.hpp`), and only those (#5608).
+A fragment's words carry the memory mark: they are no ballot of the wave, so they cannot be a lane
+mask.
 
 `rdna2_readfirst_route` says how each V_READFIRSTLANE_B32 of the returned module got its value: the
 first active lane's (`wave`), or this lane's own where the active lanes agree (`equal-lanes`, proved
@@ -104,6 +115,23 @@ by `rdna2_lane_agreement`), where an index waterfall runs once per lane (`waterf
 neither (`own-lane`, which can be wrong and raises the `readfirstlane-own-lane` alarm). A lowering
 of that instruction calls `note_readfirst`. The reports observe only. `LinearizedWaterfalls` in the
 same file does not: it tells the lowering which reads must stay each lane's own.
+
+`float_mode_support` owns the guest's launch FLOAT_MODE (#4059): what each device promises about
+denormals and rounding, and which SPIR-V execution modes realize one mode there. `finish()`
+declares them for the widths the module computes in (`spirv/float_mode.cpp`), in every stage. Nothing
+is refused for a mode that cannot be declared; the program runs with the host's behaviour and raises
+`float-mode-unrealized`. FP_DENORM 1 and 2 (inputs and outputs treated differently) and FP_ROUND 1
+and 2 (toward an infinity) have no execution mode. Vulkan lets a device keep a subnormal OPERAND
+under DenormFlushToZero and only requires flushed results; RADV flushes both.
+A half RESULT (`pack_half_lo`: V_CVT_F16_F32 and the f16 arithmetic) is an OpFConvert, which obeys
+these modes, where `shaderFloat16` is enabled. GLSL PackHalf2x16 rounds as the driver likes, and RADV
+truncates; it remains for devices without the feature (the alarm says `shaderFloat16`) and for format
+conversions (`pack_half_lo_unspecified`, `pack_half2x16`, `unpack_format_half`), which FLOAT_MODE does
+not govern. V_CVT_PKRTZ_F16_F32 is integer code. An execution mode covers the whole module, so a
+program with half arithmetic under FP_DENORM16 = 0 may also flush its format conversions; the alarm
+names that. Without half arithmetic the module keeps 16-bit denormals whatever the mode says.
+A stored module replayed on another device loses the modes that device lacks and is refused by name
+when it needs `shaderFloat16` (`missing_float_feature`).
 
 `rdna2_arbitrary_placeholder` implements the owner-approved ADR 0038 admission boundary.
 The original compiler routes run first; only a refused program with an unloaded-only read retries.

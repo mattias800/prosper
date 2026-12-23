@@ -45,6 +45,9 @@ struct FrameBufferResource {
     // Backend-owned PS5 GDS storage. Unlike guest/capture buffers this is one persistent,
     // zero-initialized 64 KiB allocation shared across ordered render calls.
     bool is_internal_gds = false;
+    // The user SGPR words of the stage (gpu/resources/graphics_user_data.hpp). Only the stage's own
+    // module reads them, so a draw that replaces that module does not need the buffer.
+    bool is_graphics_user_data = false;
     // Per-entry payloads for a RUNTIME-SELECTED descriptor array (#2412 stage 5). Empty -- the only
     // state any producer creates today -- means an ordinary single descriptor and every path below
     // behaves exactly as before.

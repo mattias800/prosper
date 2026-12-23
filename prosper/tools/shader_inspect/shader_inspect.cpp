@@ -8,6 +8,7 @@
 #include "gpu/execute/skippable_instruction.hpp"
 #include "gpu/recompiler/float64_support.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/ir/cfg/dispatch_blocks.hpp"
@@ -21,9 +22,11 @@
 #include "cfg_services_report.hpp"
 #include "dispatch_facts_report.hpp"
 #include "dispatch_form_report.hpp"
+#include "float_mode_report.hpp"
 #include "dispatch_validity_report.hpp"
 #include "missing_reads_report.hpp"
 #include "readfirst_report.hpp"
+#include "user_data_report.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -257,8 +260,8 @@ std::string printable(std::string text) {
 // thing the sidecar fixed, and one between the first two as a replay gap to investigate.
 int replay_recorded_inputs(const std::string& code_path, const std::string& inputs_path,
                            const std::vector<uint32_t>& words, const std::string& spirv_out,
-                           bool assume_front_face, bool assume_one_sample, bool missing_reads,
-                           bool analysis_validity) {
+                           bool assume_front_face, bool assume_one_sample, bool assume_float_mode,
+                           bool missing_reads, bool analysis_validity, bool supply_user_data) {
     RefusedShaderInputs inputs;
     try {
         inputs = read_refused_shader_inputs(inputs_path);
@@ -271,6 +274,10 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
         std::printf("inputs-assumed front_face=signed-float\n");
     if (assume_one_sample && assume_single_sample(inputs))
         std::printf("inputs-assumed samples=1\n");
+    if (assume_float_mode && assume_usual_float_mode(inputs))
+        std::printf("inputs-assumed float-mode=c0 ieee=0\n");
+    const bool supplied_user_data =
+        supply_user_data && prosper::tools::supply_recorded_user_data(inputs);
     std::string sets = "unrecorded";
     {
         std::filesystem::path counter = inputs_path;
@@ -342,6 +349,7 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
             "inputs-launch stage=cs tidig_comp_cnt=%u vgprs=%s\n", inputs.compute.tidig_comp_cnt,
             launch_vgprs(compute_launch_vgprs(inputs.compute.tidig_comp_cnt), false).c_str());
     }
+    prosper::tools::print_user_data(inputs, supplied_user_data);
     const auto line = [](const char* label, const RefusedShaderReplay& r) {
         const char* status = !r.incomplete.empty() ? "incomplete" : r.produced ? "ok" : "rejected";
         std::printf("%s status=%s reject=\"%s\"%s%s spirv_dwords=%zu\n", label, status,
@@ -565,6 +573,7 @@ int main(int argc, char** argv) {
     prosper::gpu::publish_float64_support(true, true, true);
     // The same offline target promises independent RTE32; this does not measure a device.
     prosper::gpu::publish_float32_rte_support(true, true, true);
+    prosper::gpu::publish_float_mode_support(prosper::gpu::kFloatModeSupportAll);
     // Flags are parsed rather than positionally matched, so a mode can be added without the arity
     // of the previous one becoming load-bearing. `--mimg-sites` is exclusive: it replaces the
     // listing with a machine-readable census (see below), and combining it with a stage recompile
@@ -584,13 +593,15 @@ int main(int argc, char** argv) {
     bool cfg_word_facts = false;
     bool cfg_dispatch_facts = false;
     bool missing_reads = false;
+    bool supply_user_data = false;
     bool analysis_validity = false;
     bool dispatch_form = false;
     bool readfirst = false;
+    bool float_mode = false;
     bool trace_words = false;
     bool cfg_services = false;
     std::string inputs_path;
-    bool assume_front_face = false, assume_one_sample = false;
+    bool assume_front_face = false, assume_one_sample = false, assume_float_mode = false;
     std::string spirv_out;
     bool bad_usage = false;
     for (int i = 1; i < argc && !bad_usage; ++i) {
@@ -626,8 +637,12 @@ int main(int argc, char** argv) {
             dispatch_form = true;
         } else if (arg == "--readfirst") {
             readfirst = true;
+        } else if (arg == "--float-mode") {
+            float_mode = true;
         } else if (arg == "--missing-reads") {
             missing_reads = true;
+        } else if (arg == "--supply-user-data") {
+            supply_user_data = true;
         } else if (arg == "--dispatch-validity=analysis") {
             analysis_validity = true;
         } else if (arg == "--trace-words") {
@@ -643,6 +658,8 @@ int main(int argc, char** argv) {
             assume_front_face = true;
         } else if (arg == "--assume-single-sample") {
             assume_one_sample = true;
+        } else if (arg == "--assume-float-mode") {
+            assume_float_mode = true;
         } else if (arg == "--spirv-out") {
             if (i + 1 >= argc)
                 bad_usage = true;
@@ -666,7 +683,8 @@ int main(int argc, char** argv) {
         (!inputs_path.empty() &&
          ((!stage.empty() && stage != "compute") || mimg_sites || skippable_mimg || wave_reasons ||
           raw_wide_proof || synthetic_table)) ||
-        ((assume_front_face || assume_one_sample || missing_reads || analysis_validity) &&
+        ((assume_front_face || assume_one_sample || assume_float_mode || missing_reads ||
+          analysis_validity || float_mode || supply_user_data) &&
          inputs_path.empty()) ||
         (cfg_regions && (stage.empty() || mimg_sites || skippable_mimg || wave_reasons ||
                          raw_wide_proof || synthetic_table || !inputs_path.empty())) ||
@@ -687,7 +705,8 @@ int main(int argc, char** argv) {
                      argv[0]);
         std::fprintf(stderr,
                      "       %s <stage_*.bin> --inputs <stage_*.inputs> [--spirv-out FILE] "
-                     "[--assume-front-face] [--assume-single-sample]\n",
+                     "[--assume-front-face] [--assume-single-sample] [--assume-float-mode] "
+                     "[--supply-user-data]\n",
                      argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --mimg-sites\n", argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --skippable-mimg\n", argv[0]);
@@ -704,6 +723,8 @@ int main(int argc, char** argv) {
                      "       add --cfg-dispatch-blocks to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --dispatch-form to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --readfirst to a --stage or --inputs recompile\n");
+        std::fprintf(stderr, "       %s <stage_*.bin> --inputs <stage_*.inputs> --float-mode\n",
+                     argv[0]);
         std::fprintf(stderr, "       add --missing-reads to an --inputs recompile\n");
         std::fprintf(stderr, "       add --dispatch-validity=analysis to an --inputs recompile\n");
         std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
@@ -797,6 +818,9 @@ int main(int argc, char** argv) {
             "and a `cfg-dispatch-facts-end` summary (IR_CONTROL_FLOW_PLAN step 9).\n"
             "--dispatch-form says, for each CFG dispatcher region the recompile built, whether it\n"
             "became structured control flow or a loop around a switch, and why (the same modes).\n"
+            "--float-mode prints ONLY one `float-mode` line: the launch FLOAT_MODE, IEEE_MODE and\n"
+            "DX10_CLAMP the recording kept, and how many instructions each can change. It\n"
+            "recompiles nothing.\n"
             "--readfirst says how each v_readfirstlane_b32 got its value: the first active\n"
             "lane's (wave), or each lane's own where the lanes agree (equal-lanes), in an index\n"
             "waterfall, or with no proof (own-lane, which can be wrong).\n"
@@ -824,6 +848,8 @@ int main(int argc, char** argv) {
             "--assume-single-sample likewise replays a record that loads ANCILLARY but does not "
             "say\n"
             "how many samples the draw had (#5518) as having one.\n"
+            "--assume-float-mode replays a graphics record from before the launch FLOAT_MODE was\n"
+            "kept (#5315) with 0xC0 and IEEE_MODE clear.\n"
             "\n"
             "Exit: 0 ok, 1 genuine defect, 2 usage/IO error, 3 undetermined (no resource "
             "table), 4 synthetic-table compile passed, 5 synthetic-table compile refused,\n"
@@ -873,9 +899,19 @@ int main(int argc, char** argv) {
     if (dispatch_form) dispatch_form_report.emplace();
     std::optional<prosper::tools::ReadfirstReport> readfirst_report;
     if (readfirst) readfirst_report.emplace();
+    if (float_mode) {
+        try {
+            prosper::tools::print_float_mode(read_refused_shader_inputs(inputs_path), words);
+            return 0;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "shader_inspect: %s: %s\n", inputs_path.c_str(), e.what());
+            return 2;
+        }
+    }
     if (!inputs_path.empty())
         return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
-                                      assume_one_sample, missing_reads, analysis_validity);
+                                      assume_one_sample, assume_float_mode, missing_reads,
+                                      analysis_validity, supply_user_data);
     std::vector<Rdna2Inst> instructions;
     const size_t consumed = rdna2_walk(words.data(), words.size(), instructions);
     if (cfg_regions) return print_cfg_regions(instructions, stage, words);

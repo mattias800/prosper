@@ -26,6 +26,7 @@ constexpr uint32_t kVersion = 2;
 constexpr uint32_t kEndian = 0x01020304u;
 constexpr uint32_t kMaxChunks = 1u << 20;
 constexpr uint32_t kMaxSubmits = 4096;
+constexpr size_t kMaxProducerNote = 4096;
 constexpr uint64_t kMaxFileBytes = 4ull << 30;
 
 // The chunk store already owns the payload. Serialize directly to the temporary file;
@@ -754,6 +755,10 @@ bool write_gpu_capture_bundle(const std::string& path, const GpuCaptureBundle& b
             return false;
         }
     }
+    if (!bundle.producer_note.empty()) {
+        const auto& note = bundle.producer_note;
+        writer.bytes({note.begin(), note.begin() + std::min(note.size(), kMaxProducerNote)});
+    }
     writer.finish();
     return writer.good() && temporary.install(error);
 }
@@ -894,6 +899,14 @@ bool read_gpu_capture_bundle(const std::string& path, GpuCaptureBundle& bundle,
         prior_submit = submit.submit_index;
         if (logical_total > UINT64_MAX - submit.logical_bytes) { error = "bundle logical size overflow"; return false; }
         logical_total += submit.logical_bytes;
+    }
+    if (reader.left) {
+        std::vector<uint8_t> note;
+        if (!reader.bytes(note) || note.empty() || note.size() > kMaxProducerNote) {
+            error = "invalid bundle producer note";
+            return false;
+        }
+        bundle.producer_note.assign(note.begin(), note.end());
     }
     if (reader.left || logical_total != bundle.logical_bytes) {
         error = "bundle manifest size mismatch"; return false;

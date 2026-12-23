@@ -15,9 +15,16 @@
 
 namespace prosper::tools {
 
+// The user SGPRs a graphics stage loads; the PS and GS registers have the same layout.
+inline uint32_t recorded_user_sgprs(uint32_t rsrc2) {
+    namespace P = agc::Pm4;
+    return (rsrc2 >> P::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_SHIFT &
+            P::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_MASK) |
+           (rsrc2 >> P::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_MSB_SHIFT & 1u) << 5;
+}
+
 // What the recorded registers say about SGPR `reg` at launch.
 inline std::string recorded_launch_sgpr(const gpu::RefusedShaderInputs& inputs, int reg) {
-    namespace P = agc::Pm4;
     if (!inputs.graphics) {
         const auto& config = inputs.compute;
         const int users = static_cast<int>(config.user_sgprs.size());
@@ -32,10 +39,7 @@ inline std::string recorded_launch_sgpr(const gpu::RefusedShaderInputs& inputs, 
     const int base = pixel ? 0 : 8;
     if (!launch.observed || !(launch.rsrc2_available >> bank & 1u)) return "unrecorded";
     const uint32_t rsrc2 = launch.rsrc2[bank];
-    const int users =
-        static_cast<int>((rsrc2 >> P::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_SHIFT &
-                          P::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_MASK) |
-                         (rsrc2 >> P::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_MSB_SHIFT & 1u) << 5);
+    const int users = static_cast<int>(recorded_user_sgprs(rsrc2));
     if (reg < base) return "system";
     if (reg >= base + users) return "past-user-data";
     const int word = reg - base;

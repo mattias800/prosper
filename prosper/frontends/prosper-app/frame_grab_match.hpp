@@ -118,6 +118,8 @@ struct FrameGrabBundleEvidence {
     std::vector<uint64_t> closed_source_flips;
     std::vector<uint64_t> closed_submit_counts; // captured prefix at closure (may follow guest flip)
     std::vector<uint64_t> captured_submits; // exact membership, not first..last approximation
+    std::string
+        producer_note;   // why the match with the screenshot is unproven; empty when it is not
 };
 
 enum class FrameGrabMatch {
@@ -270,6 +272,8 @@ inline std::string frame_grab_bundle_event(const FrameGrabBundleEvidence& bundle
     frame_grab_append_u64_array(line, bundle.closed_submit_counts);
     line += ",\"captured_submits\":";
     frame_grab_append_u64_array(line, bundle.captured_submits);
+    // The notes are prosper's own fixed sentences: nothing in them needs JSON escaping.
+    if (!bundle.producer_note.empty()) line += ",\"producer_note\":\"" + bundle.producer_note + '"';
     line += '}';
     return line;
 }

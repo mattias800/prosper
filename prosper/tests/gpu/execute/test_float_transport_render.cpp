@@ -222,8 +222,9 @@ int main(int argc,char** argv) {
     check(flat_layout.valid && !flat_layout.requires_geometry,"flat P0 route has no interpolation arithmetic or geometry stage");
     for(bool use_input:{false,true}) {
         const auto& program=use_input?input:raw;
-        const auto fs=recompile_fragment(program.data(),program.size(),use_input?nullptr:&table,nullptr,
-            UINT32_MAX,use_input?&flat_layout:nullptr,true,{}, {true,16},nullptr,device.float_transport);
+        const auto fs = recompile_fragment(
+            program.data(), program.size(), use_input ? nullptr : &table, nullptr, UINT32_MAX,
+            use_input ? &flat_layout : nullptr, true, {}, {true, 16}, device.float_transport);
         const auto facts=inventory(fs);
         check(!fs.empty() && facts.cap && facts.none && facts.bitcasts &&
               (use_input?(facts.inputs && facts.flat):!facts.inputs),"actual SOURCE typed transport has None and correct flat/raw route");

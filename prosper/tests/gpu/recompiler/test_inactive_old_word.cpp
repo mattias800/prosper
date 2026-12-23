@@ -69,19 +69,11 @@ TEST(InactiveOldWord, GenuineOldWordsKeepTheirValueAcrossEitherReaderScope) {
             for (bool expanded : {false, true}) witness(writer, width, true, expanded);
 }
 
-TEST(InactiveOldWord, AReservedNopDestinationCannotBecomeAnInactiveSsaOperand) {
+// v_nop's unused destination field decodes as v0 here. It writes no register, so v0 stays unsupplied
+// and the program is the one without the nop.
+TEST(InactiveOldWord, ANopNamesNoDestination) {
     for (Writer writer : {Writer::Interpolate, Writer::Multiply})
-        for (bool wave32 : {false, true}) {
-            const auto result = input::compile(fixture::with_reserved_nop(fixture::program(writer)),
-                                               fixture::mapping(), wave32);
-            EXPECT_TRUE(result.module.empty()) << "a reserved ID zero is not an SSA operand";
-            if (result.module.empty()) {
-                EXPECT_NE(result.reason.find("hard-placeholder-read"), std::string::npos)
-                    << result.reason;
-                EXPECT_NE(result.reason.find("origin=launch-input word=v0"), std::string::npos)
-                    << result.reason;
-            }
-        }
+        for (uint32_t width : {32u, 64u}) witness(writer, width, false, false, true);
 }
 
 TEST(InactiveOldWord, ARealDefinitionAfterNopStillRetainsItsValue) {

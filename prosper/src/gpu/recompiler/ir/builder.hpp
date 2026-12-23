@@ -104,6 +104,9 @@ public:
     Value bfe_s(Value base, Value offset, Value count) {
         return block_.append({Opcode::BfeS, Type::U32, 0, {base, offset, count}});
     }
+    Value format_unpack_half(Value a, uint32_t component) {
+        return block_.append({Opcode::FormatUnpackHalf, Type::U32, component, {a}});
+    }
     Value unpack_half(Value a, uint32_t component) {
         return block_.append({Opcode::UnpackHalf, Type::U32, component, {a}});
     }
