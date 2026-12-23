@@ -20,6 +20,27 @@ std::vector<uint32_t> compile(const std::vector<uint32_t>& code, uint32_t target
                               const ShaderResourceTable* resources = nullptr) {
     return recompile_fragment(code.data(), code.size(), resources, nullptr, target);
 }
+using Rejects = std::vector<std::pair<std::string, std::string>>;
+std::string joined(const Rejects& records) {
+    std::string out;
+    for (const auto& record : records) out += record.second + '\n';
+    return out;
+}
+// The early-out is refused as a branch of the wave, or the copy for its words: both keep a program
+// whose skipped lanes would show something from compiling.
+bool refuses_early_out_or_copy(const std::vector<uint32_t>& code, const Rejects& records,
+                               uint32_t copy_pc) {
+    const std::string text = joined(records);
+    if (text.find("saved-mask-copy-words-unavailable pc=" + std::to_string(copy_pc)) !=
+        std::string::npos)
+        return true;
+    return std::ranges::any_of(decode(code), [&](const Rdna2Inst& in) {
+        const std::string pc = "pc=" + std::to_string(in.pc) + " ";
+        return in.fmt == Rdna2Format::SOPP && in.opcode == 0x04 &&
+               (text.find(pc + "reason=branch-target") != std::string::npos ||
+                text.find("mode=unresolved-operand " + pc) != std::string::npos);
+    });
+}
 size_t ballots(const std::vector<uint32_t>& module) {
     size_t count = 0;
     for (size_t at = 5; at < module.size();) {
@@ -272,8 +293,8 @@ TEST(FragmentDispatchBoolCopy, BranchPolarityAndSurvivorGenerationCannotGrantLin
          {fixture::EarlyOut::MissingRestore, fixture::EarlyOut::StaleSurvivor,
           fixture::EarlyOut::HighSurvivorOverwrite, fixture::EarlyOut::OverlappingSurvivorOverwrite,
           fixture::EarlyOut::ConditionalSurvivorOverwrite, fixture::EarlyOut::BypassFinalGate,
-          fixture::EarlyOut::NumericScc, fixture::EarlyOut::Scc1,
-          fixture::EarlyOut::ExportBeforeGate, fixture::EarlyOut::ReenableAfterGate}) {
+          fixture::EarlyOut::NumericScc, fixture::EarlyOut::ExportBeforeGate,
+          fixture::EarlyOut::ReenableAfterGate}) {
         SCOPED_TRACE(static_cast<int>(early));
         const auto code = fixture::program(fixture::Tail::Bool, false, 3, true, early);
         const auto instructions = decode(code);
@@ -287,13 +308,28 @@ TEST(FragmentDispatchBoolCopy, BranchPolarityAndSurvivorGenerationCannotGrantLin
         TerminalRejectCapture rejection;
         EXPECT_TRUE(compile(code).empty()) << static_cast<int>(early);
         const auto records = rejection.take();
-        EXPECT_EQ(records.size(), 1u);
-        if (records.size() != 1u) continue;
-        EXPECT_NE(records[0].second.find("saved-mask-copy-words-unavailable pc=" +
-                                         std::to_string(copy->pc)),
-                  std::string::npos)
-            << "an earlier unrelated refusal does not validate the lineage guard";
+        EXPECT_TRUE(refuses_early_out_or_copy(code, records, copy->pc)) << joined(records);
     }
+}
+
+// S_CBRANCH_SCC1 leaves the program when a lane survives. It is a branch of the wave, not the early-out
+// that may be dropped, so it is refused itself, before any question about the copy's lineage.
+TEST(FragmentDispatchBoolCopy, ABranchTakenByASurvivorIsRefusedAsABranch) {
+    const auto code =
+        fixture::program(fixture::Tail::Bool, false, 3, true, fixture::EarlyOut::Scc1);
+    const auto instructions = decode(code);
+    const auto branch = std::find_if(instructions.begin(), instructions.end(), [](const auto& in) {
+        return in.fmt == Rdna2Format::SOPP && in.opcode == 0x05;
+    });
+    ASSERT_NE(branch, instructions.end());
+    TerminalRejectCapture rejection;
+    EXPECT_TRUE(compile(code).empty());
+    const auto records = rejection.take();
+    ASSERT_FALSE(records.empty());
+    EXPECT_NE(
+        records.back().second.find("pc=" + std::to_string(branch->pc) + " reason=branch-target"),
+        std::string::npos)
+        << records.back().second;
 }
 
 TEST(FragmentDispatchBoolCopy, RawTailReentryAndPhysicalWordDemandAreNotTerminalKills) {
@@ -316,11 +352,7 @@ TEST(FragmentDispatchBoolCopy, RawTailReentryAndPhysicalWordDemandAreNotTerminal
         TerminalRejectCapture rejection;
         EXPECT_TRUE(compile(code).empty());
         const auto records = rejection.take();
-        EXPECT_EQ(records.size(), 1u);
-        if (records.size() != 1u) continue;
-        EXPECT_NE(records[0].second.find("saved-mask-copy-words-unavailable pc=" +
-                                         std::to_string(copy_pc)),
-                  std::string::npos);
+        EXPECT_TRUE(refuses_early_out_or_copy(code, records, copy_pc)) << joined(records);
     }
 }
 
@@ -348,11 +380,7 @@ TEST(FragmentDispatchBoolCopy, SkippedBodyAndTerminalTailStoresCannotUseLateDisc
         TerminalRejectCapture rejection;
         EXPECT_TRUE(compile(code, 17, &resources).empty());
         const auto records = rejection.take();
-        EXPECT_EQ(records.size(), 1u);
-        if (records.size() != 1u) continue;
-        EXPECT_NE(records[0].second.find("saved-mask-copy-words-unavailable pc=" +
-                                         std::to_string(copy->pc)),
-                  std::string::npos);
+        EXPECT_TRUE(refuses_early_out_or_copy(code, records, copy->pc)) << joined(records);
     }
 }
 

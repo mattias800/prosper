@@ -12175,11 +12175,16 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;   // 2,3,4,5: clamp-ish
                         }
                     };
-                    const VkFilter mag_filter = upload.borrowed_ds ? VK_FILTER_NEAREST : vkflt(r.mag_filter);
-                    const VkFilter min_filter = upload.borrowed_ds ? VK_FILTER_NEAREST : vkflt(r.min_filter);
-                    const VkSamplerMipmapMode mipmap_mode = upload.borrowed_ds
-                        ? VK_SAMPLER_MIPMAP_MODE_NEAREST
-                        : (r.mip_filter ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST);
+                    const bool integer_view =
+                        backend_color_format_is_integer(view_format);   // no linear filter
+                    const bool nearest_only = upload.borrowed_ds || integer_view;
+                    const VkFilter mag_filter =
+                        nearest_only ? VK_FILTER_NEAREST : vkflt(r.mag_filter);
+                    const VkFilter min_filter =
+                        nearest_only ? VK_FILTER_NEAREST : vkflt(r.min_filter);
+                    const VkSamplerMipmapMode mipmap_mode = !nearest_only && r.mip_filter
+                                                                ? VK_SAMPLER_MIPMAP_MODE_LINEAR
+                                                                : VK_SAMPLER_MIPMAP_MODE_NEAREST;
                     const VkSamplerAddressMode addr_u = vkaddr(r.addr_uvw[0]);
                     const VkSamplerAddressMode addr_v = vkaddr(r.addr_uvw[1]);
                     const VkSamplerAddressMode addr_w = vkaddr(r.addr_uvw[2]);
@@ -12191,13 +12196,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         const float want = static_cast<float>(1u << r.max_aniso_ratio);
                         max_aniso = want < max_aniso_limit ? want : max_aniso_limit;
                     }
-                    VkBorderColor border_color;
-                    switch (r.border_color_type) {
-                        case 1:  border_color = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK; break;
-                        case 2:  border_color = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE; break;
-                        case 3:  border_color = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK; break;   // custom unsupported
-                        default: border_color = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK; break;
-                    }
+                    const VkBorderColor border_color =
+                        backend_border_color(r.border_color_type, integer_view);
                     TextureBindingKey binding_key;
                     binding_key.words = {
                         handle_bits(upload.image), static_cast<uint64_t>(view_type),

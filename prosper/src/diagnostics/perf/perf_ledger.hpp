@@ -271,6 +271,7 @@ enum class DropReason : uint8_t {
     ArrayCompressedNoDepth,    // compressed Float32 array with no retained depth
     ArrayCompressedGuest,      // compressed Float32 array would decode guest backing
     ArrayShortBacking,         // Float32 array guest backing shorter than its slices
+    IntegerViewOfFloatImage,   // the shader reads integers, the renderer holds a UNORM or float image
     // realize_draw_item (src/gpu/execute/gpu_execute.hpp): a stage produced no SPIR-V, so the draw
     // never reaches the renderer's pass loop at all. Without these a recompiler refusal was the one
     // way to lose nearly every draw with the alarm silent (#3951: GTA V 1.27M -> 4.3k draws/run).
@@ -333,6 +334,7 @@ constexpr const char* kDropReasonNames[kDropReasonCount] = {
     "render-array-reject/compressed-no-depth",
     "render-array-reject/compressed-guest",
     "render-array-reject/short-backing",
+    "integer-view-of-float-image",
     "shader-recompile/vertex",
     "shader-recompile/fragment",
     "shader-recompile/geometry",

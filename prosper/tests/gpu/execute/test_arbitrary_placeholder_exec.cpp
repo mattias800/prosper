@@ -135,17 +135,9 @@ TEST(ArbitraryPlaceholderGpu, ARelativeBankCannotHideALostProvidedCandidate) {
     launch.user_sgprs[0] = 13;
     launch.user_sgprs[4] = 1;
     constexpr uint64_t address = 0x5497b03300ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
-                                          {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    if (module.empty()) {
-        EXPECT_NE(last_terminal_reject_reason(address).find("origin=lost-definition word=v6"),
-                  std::string::npos);
-    } else {
-        auto expected = fixture::Words(64, 7);
-        expected[0] = 13;
-        execute(words, expected, address, launch);
-    }
+    auto expected = fixture::Words(64, 7);
+    expected[0] = 13;
+    execute(words, expected, address, launch);
 }
 
 TEST(ArbitraryPlaceholderGpu, AProvidedRelativeBankRetainsTheRuntimeSelectedValue) {
@@ -169,18 +161,10 @@ TEST(ArbitraryPlaceholderGpu, AnEarlyAddtidStoreCannotReplaceAWritelaneValueWith
     launch.user_sgprs[0] = 13;
     launch.lds_bytes = 256;
     constexpr uint64_t address = 0x5497b02300ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
-                                          {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    if (module.empty()) {
-        EXPECT_NE(last_terminal_reject_reason(address).find("origin=lost-definition word=v6"),
-                  std::string::npos);
-    } else {
-        // An unsafe guard-removal mutation must be detected by an actual exact64 dispatch.
-        fixture::Words expected(64, 7);
-        expected[0] = 13;
-        execute(words, expected, address, launch);
-    }
+    // WRITELANE leaves the other 63 lanes alone; test_arbitrary_placeholder_policy covers the loss.
+    fixture::Words expected(64, 7);
+    expected[0] = 13;
+    execute(words, expected, address, launch);
 }
 
 TEST(ArbitraryPlaceholderGpu, APartialWriteKeepsTheProvidedInactiveLanes) {
@@ -194,15 +178,7 @@ TEST(ArbitraryPlaceholderGpu, APartialWriteCannotInventTheLostInactiveDestinatio
     auto launch = fixture::config();
     launch.user_sgprs[0] = 13;
     constexpr uint64_t address = 0x5497b02600ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
-                                          {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    if (module.empty()) {
-        EXPECT_NE(last_terminal_reject_reason(address).find("origin=lost-definition word=v6"),
-                  std::string::npos);
-    } else {
-        execute(words, fixture::partial_old_expected(), address, launch);
-    }
+    execute(words, fixture::partial_old_expected(), address, launch);
 }
 
 TEST(ArbitraryPlaceholderGpu, AnAliasedBankDestinationCannotInventItsLostSource) {
@@ -212,17 +188,9 @@ TEST(ArbitraryPlaceholderGpu, AnAliasedBankDestinationCannotInventItsLostSource)
     launch.user_sgprs[0] = 13;
     launch.user_sgprs[4] = 1;
     constexpr uint64_t address = 0x5497b03700ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
-                                          {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    if (module.empty()) {
-        EXPECT_NE(last_terminal_reject_reason(address).find("origin=lost-definition word=v6"),
-                  std::string::npos);
-    } else {
-        auto expected = fixture::Words(64, 7);
-        expected[0] = 13;
-        execute(words, expected, address, launch);
-    }
+    auto expected = fixture::Words(64, 7);
+    expected[0] = 13;
+    execute(words, expected, address, launch);
 }
 
 TEST(ArbitraryPlaceholderGpu, AnAliasedProvidedBankWordRetainsItsValue) {

@@ -163,6 +163,13 @@ struct RttSurf {
     // Raw guest CB_COLOR format before backend_color_format() canonicalizes the Vulkan attachment.
     // Consumers need this to compose their T# DST_SEL with the host image's component order.
     VkFormat guest_format = VK_FORMAT_UNDEFINED;
+    // Guest memory holds the exact texels of a target that is folded here: compute wrote it last.
+    // Every write to the target goes through written_as(), so that a draw ends this.
+    bool guest_memory_current = false;
+    void written_as(VkFormat guest, bool memory_current = false) {
+        guest_format = guest;
+        guest_memory_current = memory_current;
+    }
     bool gpu_valid = false;
     // A color target can be cleared by a compute write to its DCC metadata rather than by a
     // color-plane write. Remember the sampled descriptor's metadata range so that write can

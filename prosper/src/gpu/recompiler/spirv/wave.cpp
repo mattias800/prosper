@@ -47,10 +47,14 @@ uint32_t SpirvCompute::portable_ds_bpermute_b32(
 
 std::pair<uint32_t, uint32_t> SpirvCompute::packet_wqm_b64(
     uint32_t source, uint32_t pending, uint32_t event, uint32_t result_slot) {
-    if (!is_fragment_packet() ||
-        packet_quad_topology != FragmentPacketQuadTopology::ConsecutiveLogicalQuads ||
-        wave_size != 64 || local_count != 64 || native_subgroup_size ||
-        !cfg_scratch || result_slot < local_count || result_slot >= cfg_scratch_dwords)
+    const uint32_t waves = local_count / 64;
+    const bool owns_lanes =
+        is_fragment_packet()
+            ? packet_quad_topology == FragmentPacketQuadTopology::ConsecutiveLogicalQuads &&
+                  waves == 1
+            : is_compute && has_workgroup_execution();   // lanes are consecutive local ids
+    if (!owns_lanes || wave_size != 64 || !waves || local_count % 64 || native_subgroup_size ||
+        !cfg_scratch || result_slot < local_count || result_slot + waves > cfg_scratch_dwords)
         return {0, 0};
     // CONFIDENCE: HIGH for the published mask operation, not for raster packet construction.
     // AMD RDNA2 70648 section 12.3: each result nibble is all ones iff any source bit in
@@ -72,18 +76,26 @@ std::pair<uint32_t, uint32_t> SpirvCompute::packet_wqm_b64(
     for (uint32_t neighbor = 0; neighbor < 4; ++neighbor)
         widened = lor(widened, source_bit(ibin(Op_IAdd, quad_base, uconst(neighbor))));
     // SCC must be whole64, not this invocation's nibble or a native32 subgroup reduction.
+    const uint32_t wave_base =
+        waves == 1 ? zero : ibin(Op_BitwiseAnd, linear_localid, uconst(~63u));
+    const uint32_t result_index = waves == 1
+                                      ? uconst(result_slot)
+                                      : ibin(Op_IAdd, uconst(result_slot),
+                                             ibin(Op_ShiftRightLogical, linear_localid, uconst(6)));
     const uint32_t leader = id(), assembled = id();
-    const uint32_t is_leader = land(pending, ucmp(Op_IEqual, linear_localid, zero));
+    const uint32_t is_leader = land(pending, ucmp(Op_IEqual, linear_localid, wave_base));
     emit_selmerge(assembled);
     emit_condbranch(is_leader, leader, assembled);
     emit_label(leader);
     uint32_t any = no;
-    for (uint32_t lane = 0; lane < 64; ++lane) any = lor(any, source_bit(uconst(lane)));
-    cfg_scratch_store(uconst(result_slot), sel(any, uconst(1), zero));
+    for (uint32_t lane = 0; lane < 64; ++lane)
+        any = lor(any,
+                  source_bit(waves == 1 ? uconst(lane) : ibin(Op_IAdd, wave_base, uconst(lane))));
+    cfg_scratch_store(result_index, sel(any, uconst(1), zero));
     emit_branch(assembled);
     emit_label(assembled);
     barrier();
-    const uint32_t scc = ucmp(Op_INotEqual, cfg_scratch_load(uconst(result_slot)), zero);
+    const uint32_t scc = ucmp(Op_INotEqual, cfg_scratch_load(result_index), zero);
     // Complete every shared source/result read before another service reuses either plane.
     barrier();
     return {widened, scc};

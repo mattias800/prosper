@@ -77,11 +77,10 @@ size_t count(const Words& module, uint32_t opcode) {
     return found;
 }
 
-// `on(x, y)`: whether the guest's EXEC holds that pixel. `reads_off`: a lane that is off is read as
-// it is instead of as zero.
+// `on(x, y)`: whether the guest's EXEC holds that pixel.
 template <class On>
-void render(uint32_t control, const Words& narrow, On on, bool reads_off = false,
-            bool bound_control = true, bool vop2 = false) {
+void render(uint32_t control, const Words& narrow, On on, bool bound_control = true,
+            bool vop2 = false) {
     const auto& context = prosper::test::render_vk_ctx();
     if (!context.ok || !(context.subgroup_stages & VK_SHADER_STAGE_FRAGMENT_BIT) ||
         !(context.subgroup_operations & VK_SUBGROUP_FEATURE_QUAD_BIT))
@@ -95,9 +94,7 @@ void render(uint32_t control, const Words& narrow, On on, bool reads_off = false
             const uint32_t lane = (x & 1) + 2 * (y & 1);
             const uint32_t from = (control >> (2 * lane)) & 3;
             const uint32_t sx = (x & ~1u) + (from & 1), sy = (y & ~1u) + (from >> 1);
-            const uint32_t value = on(sx, sy) || reads_off ? source(sx, sy)
-                                   : bound_control         ? 0
-                                                           : kUntouched;
+            const uint32_t value = on(sx, sy) ? source(sx, sy) : bound_control ? 0 : kUntouched;
             EXPECT_EQ(pixels[(size_t{y} * kSize + x) * 4], on(x, y) ? value : kUntouched)
                 << "control=" << control << " pixel " << x << "," << y;
         }
@@ -120,17 +117,16 @@ TEST(FragmentQuadPerm, BoundControlSuppliesZeroForALaneThatIsOff) {
 TEST(FragmentQuadPerm, WithoutBoundControlALaneThatIsOffKeepsTheOldWord) {
     for (const bool vop2 : {false, true})
         for (const uint32_t control : controls) {
-            render(control, {}, [](uint32_t, uint32_t) { return true; }, false, false, vop2);
-            render(control, odd_lanes(), odd, false, false, vop2);
+            render(control, {}, [](uint32_t, uint32_t) { return true; }, false, vop2);
+            render(control, odd_lanes(), odd, false, vop2);
             render(
                 control, left_column(), [](uint32_t x, uint32_t) { return (x & 1) == 0; }, false,
-                false, vop2);
+                vop2);
         }
-    render(0xe4, odd_lanes(), odd, false, false);   // every lane reads itself
-    // After a whole-quad mask that was not widened, the lane counts as on, as with BOUND_CTRL.
-    Words narrowed = odd_lanes();
-    narrowed.push_back(wqm);
-    render(0xb1, narrowed, odd, /*reads_off=*/true, false);
+    render(0xe4, odd_lanes(), odd, false);   // every lane reads itself
+    Words widened = odd_lanes();
+    widened.push_back(wqm);
+    render(0xb1, widened, [](uint32_t, uint32_t) { return true; }, false);
 }
 
 TEST(FragmentQuadPerm, AFullMaskNeedsNoOldWordWithoutBoundControl) {
@@ -139,13 +135,15 @@ TEST(FragmentQuadPerm, AFullMaskNeedsNoOldWordWithoutBoundControl) {
     ASSERT_FALSE(compile(code).empty());
 }
 
-TEST(FragmentQuadPerm, AWholeQuadMaskThatWasNotWidenedDoesNotZeroALane) {
-    // Hardware turns every lane of the quad back on here. prosper leaves this mask narrow, so it
-    // cannot tell which lanes hardware has off, and a zero would be invented.
-    Words narrowed = odd_lanes();
-    narrowed.push_back(wqm);
-    render(0xb1, narrowed, odd, /*reads_off=*/true);
-    // Before the mask narrows it is exact, and the later zero stands.
+TEST(FragmentQuadPerm, AWholeQuadMaskTurnsTheLanesOnAgain) {
+    for (const uint32_t control : controls) {
+        Words widened = odd_lanes();   // two lanes of every quad
+        widened.push_back(wqm);
+        render(control, widened, [](uint32_t, uint32_t) { return true; });
+        // A quad without a lane stays off: s_wqm of v_cmpx_gt_u32 4, x (v2).
+        render(control, {0x7da80484, wqm}, [](uint32_t x, uint32_t) { return x < 4; });
+    }
+    // Before the mask narrows there is nothing to turn on.
     Words early{wqm};
     early.push_back(odd_lanes().front());
     render(0xb1, early, odd);
@@ -211,7 +209,8 @@ TEST(FragmentQuadPerm, ACarryMaskReplacesASavedFullMask) {
 
 TEST(FragmentQuadPerm, AWholeQuadMaskLaterInTheLoopReachesTheNextTrip) {
     // v9 counts trips and v10 = parity + 1 is how many a pixel makes. The s_wqm at the bottom turns
-    // the whole quad on for the second trip, so the read at the top may not call a lane off.
+    // the whole quad on for the second trip. Lanes leave a loop one by one, so the module asks for
+    // the quad operation that leaves absent lanes out.
     const auto loop = [](uint32_t mask_op) {
         Words code = program(0x00, {});
         const size_t read = 13;   // the quad_perm: every block before it is straight-line set-up
@@ -229,5 +228,8 @@ TEST(FragmentQuadPerm, AWholeQuadMaskLaterInTheLoopReachesTheNextTrip) {
     ASSERT_FALSE(widened.empty());
     // One read is the word; the second asks whether the lane is on.
     EXPECT_EQ(count(exact, kOpGroupNonUniformQuadBroadcast), 2u);
-    EXPECT_EQ(count(widened, kOpGroupNonUniformQuadBroadcast), 1u);
+    EXPECT_EQ(count(widened, kOpGroupNonUniformQuadBroadcast), 2u);
+    constexpr uint32_t kOpGroupNonUniformQuadAnyKHR = 5111;
+    EXPECT_EQ(count(exact, kOpGroupNonUniformQuadAnyKHR), 0u);
+    EXPECT_EQ(count(widened, kOpGroupNonUniformQuadAnyKHR), 1u);
 }

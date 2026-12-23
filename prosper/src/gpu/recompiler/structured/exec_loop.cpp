@@ -145,7 +145,7 @@ uint32_t LoopExit::body_value(const LoopPhi& phi) const {
                                                    : sreg_seed(b, body, phi.reg);
         case kPhiScc: return body.scc ? body.scc : lost_scc_marker(b);
         case kPhiExec: return body.exec;
-        default: return body.sreg_bool.contains(phi.reg) ? body.sreg_bool.at(phi.reg) : phi.phi;
+        default: return body.sreg_bool.contains(phi.reg) ? body.sreg_bool.at(phi.reg) : 0;
     }
 }
 
@@ -153,6 +153,13 @@ void LoopExit::publish(const LoopPhi& phi) {
     auto& b = walk.b;
     auto& rs = walk.rs;
     const uint32_t at_check = check_value(phi), at_body = body_value(phi);
+    if (phi.dom == kPhiMask && (!at_check || (leaves_early(L) && !at_body))) {
+        // Not a mask on every way out, so there is none after the loop.
+        rs.sreg_bool.erase(phi.reg);
+        rs.sreg_bool_narrowed.erase(phi.reg);
+        rs.sreg_bool_b32.erase(phi.reg);
+        return;
+    }
     const uint32_t merged = leaves_early(L) && at_check != at_body
                                 ? b.emit_phi_2way(phi.dom <= kPhiSgpr ? b.t_u32 : b.t_bool,
                                                   at_check, check_end, at_body, body_end)
@@ -283,10 +290,11 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     if (refuse_loop_b32_masks(walk, L.header_pc, L.backedge_pc, writes.scalar_may)) return false;
     OverwrittenNumbers numbers(walk);
     numbers.add_range(L.header_pc, L.backedge_pc, writes.sgprs);
+    numbers.prefer_masks(L.header_pc, L.backedge_pc, rs, writes.sgprs);
     numbers.add_condition(L.header_pc, L.exit_branch_pc, writes.condition_sgprs);
     const uint32_t preheader = b.cur_block;
     const uint32_t hdr = b.id(), chk = b.id(), body = b.id(), cont = b.id(), merge = b.id();
-    LoopPhis phis(walk, preheader);
+    LoopPhis phis(walk, preheader, L.header_pc);
     phis.take_lost_words(writes.sgprs);
     b.emit_branch(hdr);
     b.emit_label(hdr);

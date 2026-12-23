@@ -200,7 +200,7 @@ struct AppendService {
     void emit_phase(DispatchEmission& e, const WavePosition& at) const;
 };
 
-// S_WQM_B64 in a fragment packet, where a quad's lanes are separate workers.
+// S_WQM_B64 where a quad's lanes are separate workers: a fragment packet, and portable compute.
 struct PacketWqmService {
     bool present = false;
     uint32_t pending_var = 0;

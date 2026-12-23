@@ -6337,9 +6337,8 @@ int main() {
                 single_level.height = 256;
                 single_level.img_dim = 1;
                 single_level.declared_mip_levels = 1;
-                CHECK(prosper::frontend::compute_binding_mip_chain_materializable(single_level, false) &&
-                      prosper::frontend::compute_binding_mip_chain_materializable(single_level, true),
-                      "single-level compute image binding is viable regardless of render target ownership");
+                CHECK(prosper::frontend::compute_binding_mip_chain_materializable(single_level),
+                      "single-level compute image binding is viable");
 
                 constexpr uint32_t kWidth = 256, kHeight = 256, kBytesPerBlock = 4;
                 constexpr uint32_t kTile = static_cast<uint32_t>(prosper::gpu::TileMode::Sw64KbRX);
@@ -6366,12 +6365,8 @@ int main() {
 
                 CHECK(prosper::gpu::shader_resource_compute_mip_chain_levels(chain) == kMaxMip + 1,
                       "tiled 2D chain declares nine levels");
-                CHECK(prosper::frontend::compute_binding_mip_chain_materializable(chain, false),
-                      "valid non-renderer-owned tiled 2D chain is materializable");
-                // Live render target with multi-level chain cannot be materialized by compute backend (#3290)
-                CHECK(!prosper::frontend::compute_binding_mip_chain_materializable(chain, true),
-                      "multi-level compute image binding is declined when aliasing a live render target");
-
+                CHECK(prosper::frontend::compute_binding_mip_chain_materializable(chain),
+                      "valid tiled 2D chain is materializable");
                 // #2818: Sonic Frontiers' three scene-width Cyber Space kernels load their mip chain
                 // from a 2D_ARRAY descriptor (`img_dim=5`) with a SINGLE layer. That is byte-identical
                 // to the 2D case at every level -- the plan, the staging offsets and the copy regions
@@ -6383,7 +6378,7 @@ int main() {
                 array_chain.depth = 1;
                 CHECK(prosper::gpu::shader_resource_compute_mip_chain_levels(array_chain) == kMaxMip + 1,
                       "one-layer 2D_ARRAY chain plans the same nine levels as its 2D twin");
-                CHECK(prosper::frontend::compute_binding_mip_chain_materializable(array_chain, false),
+                CHECK(prosper::frontend::compute_binding_mip_chain_materializable(array_chain),
                       "one-layer 2D_ARRAY tiled chain is materializable (#2818)");
 
                 // The bound of that widening, stated as arms rather than as prose -- and the

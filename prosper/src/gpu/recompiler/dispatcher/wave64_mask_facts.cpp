@@ -220,21 +220,25 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     // Packet WQM consumes an architectural full mask OR two MUST-defined scalar words.
     // Check the live domain before generic physical-word ambiguity handling. A destroyed
     // saved-mask pair is neither its old mask nor the caller's initial scalar words.
-    const bool packet_wqm = recognize.packet_wqm_candidate(in);
+    // Portable compute takes the same operation; there an unproved source leaves it to emit_alu.
+    const bool wqm_candidate =
+        recognize.packet_wqm_candidate(in) || recognize.portable_wqm_candidate(in);
     const auto& wqm_source = in.src[0];
     const bool packet_wqm_mask_source =
-        packet_wqm &&
+        wqm_candidate &&
         (wqm_source.kind == OperandKind::SGPR || wqm_source.kind == OperandKind::Special) &&
         (wqm_source.value == 126 || masks.contains(wqm_source.value)) &&
         !ambiguous.contains(wqm_source.value);
-    const bool packet_wqm_scalar_source = packet_wqm && wqm_source.kind == OperandKind::SGPR &&
+    const bool packet_wqm_scalar_source = wqm_candidate && wqm_source.kind == OperandKind::SGPR &&
                                           definite_word(wqm_source.value) &&
                                           definite_word(wqm_source.value + 1);
-    const bool packet_wqm_constant_source = packet_wqm &&
+    const bool packet_wqm_constant_source = wqm_candidate &&
                                             wqm_source.kind == OperandKind::InlineInt &&
                                             (wqm_source.value == 0 || wqm_source.value == -1);
-    if (packet_wqm && !packet_wqm_mask_source && !packet_wqm_scalar_source &&
-        !packet_wqm_constant_source)
+    const bool packet_wqm =
+        packet_wqm_mask_source || packet_wqm_scalar_source || packet_wqm_constant_source;
+    if (record_compare && packet_wqm) proofs.portable_wqm.insert(in.pc);
+    if (!packet_wqm && recognize.packet_wqm_candidate(in))
         return reject_cfg(b, in.pc, "packet-wqm-source-state-unavailable");
     if (const char* gap = packet_b64_mask_move_source_gap(b, in, masks, scalar_words, ambiguous))
         return reject_cfg(b, in.pc, gap);

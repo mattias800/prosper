@@ -141,7 +141,8 @@ inline void publish_unorm10_as_rgba8(uint64_t addr, uint32_t width, uint32_t hei
          .height = height,
          .format = prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm,
          .linear_pixels = std::move(snapshot.pixels),
-         .guest_format = kUnorm10GuestFormat});
+         .guest_format = kUnorm10GuestFormat,
+         .guest_memory_current = true});
 }
 
 } // namespace prosper::frontend

@@ -49,6 +49,12 @@ bool ExecValues::within(uint32_t reader, uint32_t owner, std::vector<uint32_t>* 
     for (int hop = 0; hop < 256; ++hop) {
         if (path) path->push_back(current);
         if (current == target) return true;
+        if (current < whole_quads_of.size())
+            for (uint32_t quads : whole_quads_of[current])
+                if (representative(quads) == target) {
+                    if (path) path->push_back(target);
+                    return true;
+                }
         const uint32_t parent = current < subset_of.size() ? subset_of[current] : kNone;
         if (parent == kNone) return false;
         current = representative(parent);
@@ -87,13 +93,14 @@ bool sop1_saveexec(const Rdna2Inst& in) {
            (sop1_opcode_is_saveexec_b64(in.opcode) || sop1_opcode_is_saveexec_b32(in.opcode));
 }
 
-// s_mov_b64 and s_wqm_b64: the emitter moves the mask's SPIR-V id. CONFIDENCE: MED for s_wqm_b64:
-// architecturally it widens the mask to whole quads, and it is a copy only in the emitter's
-// per-invocation model, where helper lanes are implicit (sop1_b64_mask_routes.cpp). This pass
-// states the emitter's model, which is what the relations it replaces are about.
+bool sop1_wqm(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeWqmB64;
+}
+
+// s_mov_b64, and s_wqm_b64 of a mask whose quads are whole (Builder::whole_quads): the emitter moves
+// the mask's SPIR-V id.
 bool sop1_mask_copy(const Rdna2Inst& in) {
-    return in.fmt == Rdna2Format::SOP1 &&
-           (in.opcode == kSop1OpcodeMovB64 || in.opcode == kSop1OpcodeWqmB64);
+    return in.fmt == Rdna2Format::SOP1 && (in.opcode == kSop1OpcodeMovB64 || sop1_wqm(in));
 }
 
 // A write to [base, base + width) ends every mask held in an overlapping pair. EXEC is not
@@ -147,6 +154,8 @@ private:
     void relate_phi(uint32_t block);
     void relate_mask_phi(uint32_t block, int location, uint32_t phi);
     std::vector<uint32_t> mask_incoming(uint32_t block, int location, bool forward) const;
+    bool whole_quads(uint32_t value) const;
+    void relate_whole_quads(uint32_t result, uint32_t source);
     void relate_inst(uint32_t inst);
     bool relate_pass();
 
@@ -194,6 +203,20 @@ void Builder::set_same_as(uint32_t value, uint32_t source) {
     if (out_.values[value].same_as == source) return;
     out_.values[value].same_as = source;
     changed_ = true;
+}
+
+// Whether every quad of the mask is all on or all off. CONFIDENCE: MED for the entry value: a pixel
+// program starts without its helper lanes, but the emitter's per-invocation model has them on
+// (rdna2_whole_quad_masks.hpp), and this pass states that model.
+bool Builder::whole_quads(uint32_t value) const {
+    value = rep(value);
+    const ExecValue& at = out_.values[value];
+    if (value == entry_) return true;
+    if (at.kind != Kind::Write) return false;
+    const Rdna2Inst& in = ins_[at.inst];
+    if (sop1_wqm(in)) return true;
+    return sop1_mask_copy(in) && in.src[0].kind == OperandKind::InlineInt &&
+           (in.src[0].value == 0 || in.src[0].value == -1);
 }
 
 std::vector<uint32_t> Builder::exec_incoming(uint32_t block, bool forward_only) const {
@@ -312,13 +335,17 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
     } else if (sop1_mask_copy(in) && dst >= 0) {
         const uint32_t source = value_of(in.src[0]);
         const int from = exec_mask_location(in.src[0]);
-        if (dst == kExecLocation) {
+        if (sop1_wqm(in) && source != kNone && !whole_quads(source)) {
+            operands.left = source;
+            set_same_as(define(dst), kNone);
+        } else if (dst == kExecLocation) {
             const uint32_t value = define(kExecLocation);
             set_same_as(value, source);
             // CONFIDENCE: HIGH -- S_MOV_B64 copies the pair (ISA 70648 12.3), so after it EXEC and
             // the source pair hold the same lanes. A source holding no known mask names this
             // value from now on (the emitter's id for both is the source's).
-            if (source == kNone && from >= 0 && from != kExecLocation) state[from] = value;
+            if (source == kNone && from >= 0 && from != kExecLocation && !sop1_wqm(in))
+                state[from] = value;
         } else {
             clobber(state, dst, 2);
             if (source != kNone) state[dst] = source;
@@ -472,10 +499,27 @@ void Builder::relate_select(uint32_t inst, uint32_t result) {
     subset(result, common_ancestor(values, result));
 }
 
+// `source` is within `result`, and `result` within every mask of whole quads that holds `source`: a
+// quad that `result` turns on has a lane there, so all of it is there.
+void Builder::relate_whole_quads(uint32_t result, uint32_t source) {
+    out_.whole_quads_of[rep(source)].push_back(result);
+    for (uint32_t holder = rep(source), hop = 0; hop < 256; ++hop) {
+        if (whole_quads(holder)) return subset(result, holder);
+        holder = out_.subset_of[holder];
+        if (holder == kNone) return;
+        holder = rep(holder);
+    }
+}
+
 void Builder::relate_inst(uint32_t inst) {
     const Rdna2Inst& in = ins_[inst];
     const uint32_t before = out_.exec_before[inst];
     const Operands& ops = operands_[inst];
+    if (sop1_wqm(in)) {
+        if (ops.left != kNone && !out_.defined[inst].empty())
+            relate_whole_quads(out_.defined[inst].front().second, ops.left);
+        return;
+    }
     if (in.fmt == Rdna2Format::VOPC) {
         // CONFIDENCE: HIGH -- V_CMPX: EXEC' = EXEC & cmp. Any other compare writes EXEC & cmp
         // (ISA 70648 3.9), whether or not EXEC is narrowed; the emitter records it only when it is.
@@ -513,6 +557,7 @@ void Builder::relate_inst(uint32_t inst) {
 
 bool Builder::relate_pass() {
     std::fill(out_.subset_of.begin(), out_.subset_of.end(), kNone);
+    out_.whole_quads_of.assign(out_.values.size(), {});
     std::fill(out_.complement_in.begin(), out_.complement_in.end(), ExecComplement{});
     assumed_.clear();
     assumed_masks_.clear();

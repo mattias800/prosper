@@ -27,6 +27,7 @@
 #include <gtest/gtest.h>
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "shader_fuzz/target.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -53,6 +54,32 @@ static uint32_t count_opcode(const std::vector<uint32_t>& spv, uint32_t opcode) 
 }
 
 constexpr uint32_t kOpGroupNonUniformAny = 335;
+constexpr uint32_t kOpGroupNonUniformBallot = 339, kOpGroupNonUniformShuffle = 345;
+
+// The same chain (readfirstlane, scalar copy, compare, VCC branch) against the model of a 64-lane wave.
+// The lanes disagree about the word that is read, and with 8 about what the comparison says of it.
+static bool first_lane_copy_decides_the_branch() {
+    using namespace prosper::shader_fuzz;
+    for (const char* compared : {"0", "8", "64"}) {
+        const std::string text = std::string("v_readfirstlane_b32 s22, v0\n"
+                                             "s_mov_b32 s23, s22\n"
+                                             "v_mov_b32_e32 v3, 1\n"
+                                             "s_mov_b32 s24, ") +
+                                 compared +
+                                 "\n"
+                                 "v_cmp_lt_u32_e64 vcc, s23, s24\n"
+                                 "s_cbranch_vccz L0\n"
+                                 "v_add_nc_u32_e32 v3, s23, v0\n"
+                                 "L0:\n";
+        std::string error;
+        const auto body = parse(text, error);
+        EXPECT_TRUE(body) << error;
+        const Outcome out = Harness{}.run(body.value_or(Program{}), Target::Pixel64);
+        EXPECT_EQ(name(out.verdict), name(Verdict::Pass)) << out.detail;
+        if (out.verdict != Verdict::Pass) return false;
+    }
+    return true;
+}
 
 static std::vector<uint32_t> compile_fixture(const uint32_t* code, size_t dwords,
                                              bool scalar = true, bool position = true,
@@ -162,9 +189,14 @@ TEST(ReadfirstlaneUniformity, Contract) {
         const std::vector<uint32_t> spv_copy = compile_fixture(via_copy.data(), via_copy.size());
         CHECK(!spv_copy.empty() && prosper::test::uses_dispatcher(spv_copy),
               "CONTROL: the laundered variant also recompiles and reaches the dispatcher");
-        CHECK(count_opcode(spv_copy, kOpGroupNonUniformAny) >= 1,
-              "#3596: laundering the lane-local value through an s_mov_b32 does not clean it -- the "
-              "taint is on the SSA value, and a scalar move copies that value");
+        // The taint is on a value one lane computed. This read takes the first active lane's word, which
+        // is one value for the wave, so the copy is uniform and the branch is right without a vote.
+        // An own-lane read here would need the vote, so one of the two has to be there.
+        CHECK(count_opcode(spv_copy, kOpGroupNonUniformShuffle) >= 1 &&
+                  count_opcode(spv_copy, kOpGroupNonUniformBallot) >= 1,
+              "the read is the first active lane's, not this lane's own");
+        CHECK(first_lane_copy_decides_the_branch(),
+              "the branch on the copied word goes the first active lane's way in every lane");
     }
 
     // Two controls for the laundering arm, because "it voted" is not by itself evidence that the
@@ -288,4 +320,26 @@ TEST(ReadfirstlaneUniformity, Contract) {
     }
 
     EXPECT_EQ(fails, 0);
+}
+
+// A read under a mask that may be empty takes lane 0, which may be a helper lane whose word nothing
+// defined. The value is then no number to make a mask from. Under the entry mask there is always a lane.
+TEST(ReadfirstlaneUniformity, AReadThatMayFindNoLaneIsNotADefinedNumber) {
+    using namespace prosper::shader_fuzz;
+    const auto run = [](const std::string& narrow) {
+        std::string error;
+        const auto body = parse("s_mov_b64 s[18:19], exec\n" + narrow +
+                                    "v_readfirstlane_b32 s22, v0\n"
+                                    "s_mov_b64 exec, s[18:19]\n"
+                                    "v_cmp_lt_u32_e64 vcc, s22, 8\n"
+                                    "v_cndmask_b32_e32 v3, 1, v0, vcc\n",
+                                error);
+        EXPECT_TRUE(body) << error;
+        return Harness{}.run(body.value_or(Program{}), Target::Pixel64);
+    };
+    EXPECT_EQ(name(run("").verdict), name(Verdict::Pass));
+    const Outcome out = run("v_cmp_lt_u32_e64 s[16:17], 7, v0\n"
+                            "s_and_b64 exec, s[18:19], s[16:17]\n");
+    EXPECT_EQ(name(out.verdict), name(Verdict::Refused)) << out.detail;
+    EXPECT_NE(out.detail.find("fabricated-fresh-mask-source"), std::string::npos) << out.detail;
 }

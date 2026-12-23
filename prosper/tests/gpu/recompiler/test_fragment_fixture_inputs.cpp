@@ -15,7 +15,8 @@
 using namespace prosper::gpu;
 namespace {
 constexpr uint32_t null_tail[] = {
-    0x7d840080u, 0x8aea6a7eu, 0xbf840004u, 0xbefe046au, 0xf8001890u, 0x00000000u, 0xbf810000u,
+    0x7d840080u, 0x8aea6a7eu, 0xbf840004u, 0xbefe046au, 0xf8001890u, 0x00000000u,
+    0xbf810000u, 0xbefe0480u, 0xf8001890u, 0x00000000u, 0xbf810000u,   // no lane survives
 };
 // Save and spill both EXEC words, cross the non-lexical VCC branch region, then restore
 // the same pair. The two coordinate inputs are consumed at PCs 9, 11 and 15.

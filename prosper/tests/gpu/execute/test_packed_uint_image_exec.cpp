@@ -213,23 +213,19 @@ TEST(PackedUintCodec, RangeAndTexelAgreeWithTheBitLayout) {
     EXPECT_EQ(packed, guest);
 }
 
-// A pixel shader's texture is uploaded as RGBA8 UNORM, so a module that declares integers would
-// read garbage. Until the renderer can upload the format, the shader is refused by name.
-TEST(PackedUintGraphics, APixelShaderTextureIsRefusedByName) {
+// A pixel shader declares the texture unsigned, as compute does; the renderer uploads it as such
+// (test_graphics_uint_textures reads the texels back).
+TEST(PackedUintGraphics, APixelShaderDeclaresTheTextureUnsigned) {
     // v[4:5] = 0; image_load rgba from s[0:7]; exp mrt0 v[0:3] done vm.
     const uint32_t code[] = {0x7e080280u, 0x7e0a0280u, 0xf0000f08u, 0x00000004u,
                              0xf800180fu, 0x03020100u, 0xbf810000u};
     std::vector<uint8_t> guest(size_t{kWidth} * kHeight * 4);
-    constexpr uint64_t program = 0x5400000100ull;
-    for (const DataFormat format : {DataFormat::Unorm2_10_10_10, kPacked}) {
-        ShaderResourceTable table;
-        table.resources = {image(4, format, 4, guest)};
-        const auto module =
-            recompile_fragment(code, std::size(code), &table, nullptr, UINT32_MAX, nullptr, false,
-                               {RecompileDiagnosticStage::Fragment, program});
-        EXPECT_EQ(module.empty(), format == kPacked);
-    }
-    EXPECT_NE(last_terminal_reject_reason(program).find("graphics-packed-uint-texture"),
-              std::string::npos)
-        << last_terminal_reject_reason(program);
+    ShaderResourceTable table;
+    table.resources = {image(4, kPacked, 4, guest)};
+    const auto module = recompile_fragment(code, std::size(code), &table);
+    ASSERT_FALSE(module.empty());
+    const auto report =
+        validate_spirv_descriptor_interface(module, &table, 0, SpirvShaderStage::Fragment, false);
+    ASSERT_EQ(report.descriptors.size(), 1u);
+    EXPECT_EQ(report.descriptors[0].image_numeric_class, SpirvImageNumericClass::Uint);
 }

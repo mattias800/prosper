@@ -21,6 +21,7 @@ private:
     std::optional<bool> route_writelane();
     std::optional<bool> route_readlane();
     std::optional<bool> route_permlane16();
+    bool reads_whole_word() const;
 
     decltype(RegState::vreg)& vreg;
 };

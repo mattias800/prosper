@@ -1,6 +1,9 @@
 // Rebuilds the guest's texels of a colour target the renderer folded into RGBA8 UNORM. Declared in
 // folded_target_bits.hpp.
 #include "shared/live/folded_target_bits.hpp"
+#include "diagnostics/exit_reports.hpp"
+#include "shared/compute/compute_buffer_bytes.hpp"
+#include "shared/live/cpu_rtt_snapshot_pool.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/live/unorm10_snapshot.hpp"
 #include <cstdio>
@@ -42,26 +45,53 @@ GuestLayout guest_layout(VkFormat format) {
     }
 }
 
-void restore_texel(VkFormat format, uint32_t bytes, const uint8_t* rgba8, uint8_t* out) {
-    if (format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
-        format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
-        // The first format has red in the low bits, the second has blue there.
-        const bool red_low = format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-        const uint32_t word =
-            requantize(rgba8[red_low ? 0 : 2], 1023) | (requantize(rgba8[1], 1023) << 10) |
-            (requantize(rgba8[red_low ? 2 : 0], 1023) << 20) | (requantize(rgba8[3], 3) << 30);
-        std::memcpy(out, &word, sizeof(word));
-        return;
+// Red is in the low bits of the first format and blue in those of the second.
+void restore_unorm10(bool red_low, const uint8_t* rgba8, size_t texels, uint8_t* out) {
+    const size_t low = red_low ? 0 : 2;
+    for (size_t t = 0; t < texels; ++t) {
+        const uint8_t* texel = rgba8 + t * 4;
+        const uint32_t word = requantize(texel[low], 1023) | (requantize(texel[1], 1023) << 10) |
+                              (requantize(texel[2 - low], 1023) << 20) |
+                              (requantize(texel[3], 3) << 30);
+        std::memcpy(out + t * 4, &word, sizeof(word));
     }
-    for (uint32_t c = 0; c < bytes / 2; ++c) {
-        const auto channel = static_cast<uint16_t>(rgba8[c] * 257u);
-        std::memcpy(out + size_t{c} * 2, &channel, sizeof(channel));
+}
+
+template <size_t Channels>
+void restore_unorm16(const uint8_t* rgba8, size_t texels, uint8_t* out) {
+    for (size_t t = 0; t < texels; ++t)
+        for (size_t c = 0; c < Channels; ++c) {
+            const auto channel = static_cast<uint16_t>(rgba8[t * 4 + c] * 257u);
+            std::memcpy(out + (t * Channels + c) * 2, &channel, sizeof(channel));
+        }
+}
+
+void restore_texels(VkFormat format, const uint8_t* rgba8, size_t texels, uint8_t* out) {
+    switch (format) {
+        case VK_FORMAT_R16_UNORM: return restore_unorm16<1>(rgba8, texels, out);
+        case VK_FORMAT_R16G16_UNORM: return restore_unorm16<2>(rgba8, texels, out);
+        case VK_FORMAT_R16G16B16A16_UNORM: return restore_unorm16<4>(rgba8, texels, out);
+        default:
+            return restore_unorm10(format == VK_FORMAT_A2B10G10R10_UNORM_PACK32, rgba8, texels,
+                                   out);
     }
+}
+
+CpuRttSnapshotPoolStats& pool_stats() {
+    static CpuRttSnapshotPoolStats stats;
+    static const bool once = [] {
+        prosper::diagnostics::register_exit_report(
+            [] { print_cpu_rtt_snapshot_pool_stats("rtt-pool-restored", pool_stats()); });
+        return true;
+    }();
+    (void)once;
+    return stats;
 }
 
 bool reads_bits(DataFormat view) {
     return view == DataFormat::Uint8 || view == DataFormat::Uint16 || view == DataFormat::Uint32 ||
-           view == DataFormat::Uint2_10_10_10 || view == DataFormat::Float32;
+           view == DataFormat::Uint2_10_10_10 || view == DataFormat::Uint10_11_11 ||
+           view == DataFormat::Float32;
 }
 
 }   // namespace
@@ -74,22 +104,34 @@ bool live_target_holds_guest_bits(VkFormat guest_format, VkFormat host_format) {
 }
 
 FoldedTarget restore_folded_target_bits(prosper::gpu::LiveTargetSnapshot& snapshot, DataFormat view,
-                                        uint32_t components) {
+                                        uint32_t components, bool storage) {
     const auto guest = static_cast<VkFormat>(snapshot.guest_format);
-    if (!reads_bits(view) ||
+    const bool wants_bits =
+        reads_bits(view) || (storage && snapshot.format == LiveTargetPixelFormat::Rgba8Unorm);
+    if (!wants_bits ||
         live_target_holds_guest_bits(guest, live_target_pixel_format_vk(snapshot.format)))
         return FoldedTarget::Unfolded;
+    if (snapshot.guest_memory_current) return FoldedTarget::GuestMemory;
     const GuestLayout layout = guest_layout(guest);
     if (layout.bytes && layout.bytes != guest_view_texel_bytes(view, components))
-        return FoldedTarget::OtherAllocation;
+        return FoldedTarget::GuestMemory;
     if (!layout.restorable || snapshot.format != LiveTargetPixelFormat::Rgba8Unorm ||
         !snapshot.pixels)
         return FoldedTarget::Lost;
-    const std::vector<uint8_t>& rgba8 = *snapshot.pixels;
-    auto texels = std::make_shared<std::vector<uint8_t>>(rgba8.size() / 4 * layout.bytes);
-    for (size_t i = 0; i < rgba8.size() / 4; ++i)
-        restore_texel(guest, layout.bytes, &rgba8[i * 4], &(*texels)[i * layout.bytes]);
-    snapshot.pixels = std::move(texels);
+    // Pooled: the buffer is as large as the target, and a target is often restored every frame.
+    static CpuRttSnapshotPool pool(size_t{128} * 1024 * 1024, 4, &pool_stats());
+    const uint8_t* rgba8 = snapshot.pixels->data();
+    const size_t texels = snapshot.pixels->size() / 4;
+    snapshot.pixels =
+        pool.build(texels * layout.bytes,
+                   [&](uint8_t* out) {
+                       parallel_compute_texels(
+                           texels, texels * (4 + layout.bytes), [&](size_t begin, size_t end) {
+                               restore_texels(guest, rgba8 + begin * 4, end - begin,
+                                              out + begin * layout.bytes);
+                           });
+                   })
+            .pixels;
     snapshot.format = layout.held_as;
     return FoldedTarget::Restored;
 }

@@ -41,6 +41,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_recompile_shared.hpp"
 #include "gpu/recompiler/rdna2_entry_exec_constants.hpp"
+#include "gpu/recompiler/rdna2_whole_quad_masks.hpp"
 
 namespace prosper::gpu {
 
@@ -481,6 +482,7 @@ std::vector<uint32_t> recompile_valu(const uint32_t* code, size_t dwords,
             : 0;
     seed_vector_word_definedness(rs, ins, false, b.wave_size);
     b.placeholder_origin_program = rs.placeholder_origin_program;
+    b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size, {static_cast<int>(out_vgpr)});
     const bool emitted = force_cfg_for_test
         ? emit_cfg_state_machine(
               b, rs, ins, safe_branches, rt, /*allow_exec_update*/true,
@@ -488,7 +490,13 @@ std::vector<uint32_t> recompile_valu(const uint32_t* code, size_t dwords,
         : emit_body(b, rs, ins, safe_branches, rt, /*allow_exec_update*/true,
                     /*allow_smem*/true, no_export, code, dwords,
                     nullptr, true, 0, false, lds_fminmax_synchronization.needs_dispatcher);
-    if (!emitted) return {};
+    if (!emitted) {
+        // Only the dispatcher's common phase knows the lanes of the whole wave.
+        if (!force_cfg_for_test && b.stage_reject_reason == kWqmNeedsTheOtherLanes)
+            return recompile_valu(code, dwords, num_inputs, out_vgpr, rt, lds_bytes,
+                                  compute_pgm_rsrc1, true, local_x_for_test, threads_x_for_test);
+        return {};
+    }
     auto it = rs.vreg.find((int)out_vgpr);
     uint32_t outbits = it == rs.vreg.end() ? b.uconst(0) : it->second;
     // If EXEC is still narrowed (a v_cmpx with no restore), masked-off lanes keep the output slot's prior
@@ -1177,6 +1185,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                                  config.allocated_vgprs);
     configure_compute_placeholder_origins(rs, config);
     b.placeholder_origin_program = rs.placeholder_origin_program;
+    b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
 
     auto safe_branches = safe_execz_branches(ins);
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);
@@ -1186,11 +1195,12 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         if (fold_attempt) {
             fold_attempt->dispatcher_untried =
                 !b.dispatcher_entered && !config.force_exchange_dispatcher &&
-                std::ranges::any_of(ins,
-                                    [](const Rdna2Inst& in) {
-                                        return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x04 &&
-                                               in.opcode <= 0x09;
-                                    }) &&
+                (b.stage_reject_reason == kWqmNeedsTheOtherLanes ||
+                 std::ranges::any_of(ins,
+                                     [](const Rdna2Inst& in) {
+                                         return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x04 &&
+                                                in.opcode <= 0x09;
+                                     })) &&
                 std::ranges::none_of(ins, [](const Rdna2Inst& in) {
                     return in.fmt == Rdna2Format::SOPP && in.opcode == 0x0a;   // s_barrier
                 });

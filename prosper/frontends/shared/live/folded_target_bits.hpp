@@ -17,14 +17,16 @@ bool live_target_holds_guest_bits(VkFormat guest_format, VkFormat host_format);
 enum class FoldedTarget : uint8_t {
     Unfolded,   // nothing to do: the texels are the guest's, or the view reads numbers
     Restored,   // the snapshot now holds the guest's texels, as an integer format
-    OtherAllocation,   // the guest's texel has another size: a stale occupant of reused memory
+    GuestMemory,   // read guest memory: it is current, or the target is a stale occupant of it
     Lost   // the view is of this target and its bits cannot be made again
 };
 
 // Prepare a CPU snapshot for a compute view of `view` x `components`. A restored channel has the
-// eight bits the renderer kept; it is the nearest value of the guest's format to it.
+// eight bits the renderer kept; it is the nearest value of the guest's format to it. A store keeps
+// the texels it does not write, so a storage view needs the guest's bits whatever its format is.
 FoldedTarget restore_folded_target_bits(prosper::gpu::LiveTargetSnapshot& snapshot,
-                                        prosper::gpu::DataFormat view, uint32_t components);
+                                        prosper::gpu::DataFormat view, uint32_t components,
+                                        bool storage);
 
 // The end of the line that refuses a view of such a target: what the guest rendered, and the holder.
 std::array<char, 96> lost_bits_detail(const prosper::gpu::LiveTargetSnapshot& held,

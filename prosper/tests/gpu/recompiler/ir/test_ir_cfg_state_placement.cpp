@@ -156,7 +156,7 @@ StatePlacement stage_placement(const std::vector<Rdna2Inst>& ins, ShadowStage st
     safe = safe_execz_branches(ins);
     for (uint32_t pc : waterfall_branches(ins)) safe.insert(pc);
     if (stage == ShadowStage::Fragment)
-        for (uint32_t pc : fragment_mask_test_branches(ins, false)) safe.insert(pc);
+        for (uint32_t pc : fragment_mask_test_branches(ins, words, false)) safe.insert(pc);
     const bool compute = stage == ShadowStage::Compute;
     RegionPolicy policy;
     policy.allow_vcc = !compute;

@@ -85,6 +85,19 @@ ScalarSourceMarks scalar_source_marks(const RegState& rs, const Rdna2Inst& in) {
         marks.memory = true;
         return marks;
     }
+    // CONFIDENCE: HIGH -- V_READFIRSTLANE takes a lane that EXEC has on, if there is one (ISA 70648
+    // 12.8). A word defined in all of those is then a defined number, whatever the other lanes hold.
+    // With no lane on it reads lane 0, so this asks for a value of EXEC that is never empty.
+    if (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02 && marks.hard && rs.populated_exec &&
+        exec_within(rs, rs.populated_exec, rs.exec) &&
+        vector_word_defined_in_exec(rs, marks, rs.exec)) {
+        ScalarSourceMarks defined;
+        defined.blanket_roots = source_roots_in_exec(rs, marks, rs.exec);
+        std::erase_if(defined.blanket_roots, arbitrary_outside_root);
+        defined.placeholder = !defined.blanket_roots.empty();
+        defined.memory = marks.memory;
+        marks = std::move(defined);
+    }
     const bool lane_read = in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360;
     if (lane_read) marks = vector_lane_read_marks(rs, in);
     // Numeric SCC copies must retain the current condition's missing-input mark, including

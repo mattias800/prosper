@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/ir/lower/ds_case_lowering.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
@@ -414,6 +415,37 @@ TEST(ArbitraryPlaceholderPolicy, ACarriedOrdinaryValueCannotHideAnUntrackedSpill
     }
 }
 
+namespace {
+// A constant-lane WRITELANE keeps the other lanes' words. `lost` compiles as if it did not, as the
+// vertex shell does: the guards must then refuse the reader instead of handing it a zero.
+void expect_lost_word_refused(const std::vector<uint32_t>& words,
+                              const prosper::gpu::ShaderResourceTable& resources,
+                              const prosper::gpu::ComputeShaderConfig& launch, uint64_t address,
+                              const char* reader) {
+    const WholeLaneWithholdForTest lost;
+    EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, launch,
+                                  {RecompileDiagnosticStage::Compute, address})
+                    .empty());
+    const auto reason = last_terminal_reject_reason(address);
+    EXPECT_NE(reason.find(reader), std::string::npos) << reason;
+}
+
+void expect_values(const std::vector<uint32_t>& words,
+                   const prosper::gpu::ShaderResourceTable& resources,
+                   const prosper::gpu::ComputeShaderConfig& launch, uint64_t address,
+                   const std::vector<uint32_t>& expected) {
+    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
+                                          {RecompileDiagnosticStage::Compute, address});
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
+    bpermute_oracle::Interpreter vm(module);
+    vm.native_subgroup_width = 64;
+    vm.supplied_push_constants = launch.user_sgprs;
+    const auto actual = vm.run(64, std::vector<uint32_t>(64, 0xdeadbeefu));
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    EXPECT_EQ(actual, expected);
+}
+}   // namespace
+
 TEST(ArbitraryPlaceholderPolicy, AnEarlyAddtidStoreCannotReplaceARetainedWritelaneValueWithZero) {
     namespace fixture = prosper::test::arbitrary_placeholder;
     const auto words = fixture::addtid_after_writelane();
@@ -421,47 +453,41 @@ TEST(ArbitraryPlaceholderPolicy, AnEarlyAddtidStoreCannotReplaceARetainedWritela
     auto launch = fixture::config();
     launch.user_sgprs[0] = 13;
     launch.lds_bytes = 256;
-    constexpr uint64_t address = 0x5497b02000ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
-                                          {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    if (module.empty()) {
-        const auto reason = last_terminal_reject_reason(address);
-        EXPECT_NE(reason.find("hard-placeholder-read pc=4"), std::string::npos) << reason;
-        EXPECT_NE(reason.find("origin=lost-definition word=v6"), std::string::npos) << reason;
-    } else {
-        // Removing the actual early-reader guard must expose the wrong LDS value, not just
-        // make a diagnostic disappear. WRITELANE preserves the other 63 initialized lanes.
-        bpermute_oracle::Interpreter vm(module);
-        vm.native_subgroup_width = 64;
-        vm.supplied_push_constants = launch.user_sgprs;
-        const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
-        ASSERT_TRUE(vm.error.empty()) << vm.error;
-        fixture::Words expected(64, 7);
-        expected[0] = 13;
-        EXPECT_EQ(actual, expected);
-    }
+    // WRITELANE preserves the other 63 initialized lanes.
+    fixture::Words expected(64, 7);
+    expected[0] = 13;
+    expect_values(words, resources, launch, 0x5497b02000ull, expected);
+    expect_lost_word_refused(words, resources, launch, 0x5497b02001ull, "pc=4 ");
 }
 
 TEST(ArbitraryPlaceholderPolicy, EarlyDsShuffleAndGdsReadersCannotPublishALostOrdinaryWord) {
     namespace fixture = prosper::test::arbitrary_placeholder;
-    for (uint32_t operation : {0xdacc0000u, 0xd8d4801fu, 0xd8da0000u}) {
+    constexpr uint32_t kBpermute = 0xdacc0000u, kQuadPermute = 0xd8d4801fu, kGdsRead = 0xd8da0000u;
+    for (uint32_t operation : {kBpermute, kQuadPermute, kGdsRead}) {
         SCOPED_TRACE(operation);
         auto words = fixture::addtid_after_writelane();
         words[4] = operation;
-        words[5] = operation == 0xdacc0000u ? 0x01000600u : 0x01000006u;
+        words[5] = operation == kBpermute ? 0x01000600u : 0x01000006u;
         words[7] = words[8] = 0xbf800000u; // use the direct result, without the ADDTID reload
         const auto resources = fixture::table();
         auto launch = fixture::config();
         launch.user_sgprs[0] = 13;
         launch.lds_bytes = 256;
         const uint64_t address = 0x5497b02100ull + operation;
-        const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
-                                              {RecompileDiagnosticStage::Compute, address});
-        EXPECT_TRUE(module.empty()) << operation;
-        const auto reason = last_terminal_reject_reason(address);
-        EXPECT_NE(reason.find("hard-placeholder-read pc=4"), std::string::npos) << reason;
-        EXPECT_NE(reason.find("origin=lost-definition word=v6"), std::string::npos) << reason;
+        expect_lost_word_refused(words, resources, launch, address, "pc=4 ");
+        // v6 is 13 in lane 0 and 7 elsewhere.
+        fixture::Words expected(64, 7);
+        if (operation == kBpermute)   // lane i reads lane v0[i] / 4, and v0 is the lane number
+            std::fill_n(expected.begin(), 4, 13u);
+        else
+            expected[3] = 13;   // the lanes of a quad read its lanes 3, 3, 1 and 0
+        if (operation != kGdsRead)
+            expect_values(words, resources, launch, address + 1, expected);
+        else
+            // Nothing here says what GDS holds: the address is a real word, so the read compiles.
+            EXPECT_FALSE(recompile_compute(words.data(), words.size(), &resources, launch,
+                                           {RecompileDiagnosticStage::Compute, address + 1})
+                             .empty());
     }
 }
 
@@ -504,20 +530,6 @@ TEST(ArbitraryPlaceholderPolicy, APartialWriteCannotInventTheLostInactiveDestina
     const auto resources = fixture::table();
     auto launch = fixture::config();
     launch.user_sgprs[0] = 13;
-    constexpr uint64_t address = 0x5497b02400ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
-                                          {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    if (module.empty()) {
-        const auto reason = last_terminal_reject_reason(address);
-        EXPECT_NE(reason.find("hard-placeholder-read pc=4"), std::string::npos) << reason;
-        EXPECT_NE(reason.find("origin=lost-definition word=v6"), std::string::npos) << reason;
-    } else {
-        bpermute_oracle::Interpreter vm(module);
-        vm.native_subgroup_width = 64;
-        vm.supplied_push_constants = launch.user_sgprs;
-        const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
-        ASSERT_TRUE(vm.error.empty()) << vm.error;
-        EXPECT_EQ(actual, fixture::partial_old_expected());
-    }
+    expect_values(words, resources, launch, 0x5497b02400ull, fixture::partial_old_expected());
+    expect_lost_word_refused(words, resources, launch, 0x5497b02401ull, "pc=4 ");
 }

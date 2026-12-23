@@ -98,6 +98,7 @@ struct PcValidity {
     // The mask operand is a live mask.
     std::unordered_set<uint32_t> mask_zero_compare, exec_saved_compare, saved_mask_pair_compare;
     std::unordered_set<uint32_t> mask_reduction;
+    std::unordered_set<uint32_t> portable_wqm;   // or it is a constant or two genuine words
     std::unordered_map<uint32_t, int> mbcnt_mask_root;   // the value is the pair's root
     // Branches whose SCC is a genuine architectural SCC on every path.
     std::unordered_set<uint32_t> scc_branch;

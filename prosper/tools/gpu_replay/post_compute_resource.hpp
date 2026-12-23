@@ -59,6 +59,7 @@ inline uint32_t post_compute_bytes_per_texel(const gpu::ShaderResource& resource
         case DataFormat::Unorm2_10_10_10:
         case DataFormat::Snorm2_10_10_10:
         case DataFormat::Uint2_10_10_10:
+        case DataFormat::Uint10_11_11:
         case DataFormat::Sint2_10_10_10:
             return 4;
         default:

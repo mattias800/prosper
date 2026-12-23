@@ -2928,6 +2928,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_lost_scc_at_joins.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_loop_exec_flags
+    SOURCES tests/gpu/recompiler/test_loop_exec_flags.cpp
+    INCLUDES tests src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_placeholder_origins
     SOURCES tests/gpu/recompiler/test_placeholder_origins.cpp
             tests/gpu/recompiler/test_placeholder_origin_diagnostics.cpp
@@ -4788,7 +4792,7 @@ endif()
   prosper_add_gtest(test_readfirstlane_uniformity
     SOURCES tests/gpu/recompiler/test_readfirstlane_uniformity.cpp
     INCLUDES tests
-    LIBRARIES prosper_core)
+    LIBRARIES prosper_core prosper_shader_fuzz)
 
   add_executable(test_portable_bpermute tests/gpu/recompiler/test_portable_bpermute.cpp)
   target_include_directories(test_portable_bpermute PRIVATE tests)
@@ -5168,6 +5172,22 @@ endif()
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_loop_vcc_live_out
     SOURCES tests/gpu/recompiler/test_loop_vcc_live_out.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_fragment_wave_readfirst
+    SOURCES tests/gpu/recompiler/test_fragment_wave_readfirst.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_fragment_mask_branches
+    SOURCES tests/gpu/recompiler/test_fragment_mask_branches.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_whole_quad_masks
+    SOURCES tests/gpu/recompiler/test_whole_quad_masks.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_whole_lane_vgprs
+    SOURCES tests/gpu/recompiler/test_whole_lane_vgprs.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_shader_fuzz
@@ -5813,6 +5833,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resources.cpp
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
+                                               frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
                                                frontends/shared/live/submit_renderer/synthetic_texture.cpp
@@ -5834,6 +5855,7 @@ endif()
                                                frontends/shared/live/live_target_r11g11b10.cpp
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
+                                               frontends/shared/live/chain_level_sources.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
@@ -6237,6 +6259,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resources.cpp
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
+                                               frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
                                                frontends/shared/live/submit_renderer/synthetic_texture.cpp
@@ -6258,6 +6281,7 @@ endif()
                                                frontends/shared/live/live_target_r11g11b10.cpp
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
+                                               frontends/shared/live/chain_level_sources.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
@@ -6930,6 +6954,13 @@ endif()
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 180)
 
+      # Half-float mip chains in compute, and chains whose levels the renderer holds.
+      prosper_add_gtest(test_compute_mip_chain_sources
+        SOURCES tests/gpu/execute/test_compute_mip_chain_sources.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 180)
+
       prosper_add_gtest(test_ir_image_operand_coordinates_execution
         SOURCES tests/gpu/recompiler/ir/test_ir_image_operand_coordinates_execution.cpp
         INCLUDES frontends src tests
@@ -6981,6 +7012,12 @@ endif()
         SOURCES tests/gpu/recompiler/test_lane_slot_carry.cpp
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan)
+
+      # Lane masks in SGPR pairs that a counted loop writes.
+      prosper_add_gtest(test_counted_loop_masks
+        SOURCES tests/gpu/recompiler/test_counted_loop_masks.cpp
+        INCLUDES tests
+        LIBRARIES prosper_core)
 
       # The SCC that a counted loop leaves behind, executed.
       prosper_add_gtest(test_counted_loop_exit_scc
@@ -7277,6 +7314,12 @@ endif()
       # A sampled image whose DCC plane says "cleared" reads as its clear value, not its base bytes.
       prosper_add_gtest(test_cleared_sampled_images
         SOURCES tests/shared/live/test_cleared_sampled_images.cpp
+        INCLUDES tests frontends src
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
+      # A pixel shader's unsigned integer texture returns the guest's integers.
+      prosper_add_gtest(test_graphics_uint_textures
+        SOURCES tests/shared/live/test_graphics_uint_textures.cpp
         INCLUDES tests frontends src
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
@@ -8984,6 +9027,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_packed_uint_image_exec
     SOURCES tests/gpu/execute/test_packed_uint_image_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_uint10_11_11_image_exec
+    SOURCES tests/gpu/execute/test_uint10_11_11_image_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)

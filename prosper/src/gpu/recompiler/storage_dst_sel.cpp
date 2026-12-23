@@ -19,7 +19,8 @@ void report_refusal(const char* direction, const uint32_t (&swizzle)[4], uint32_
 bool data_format_is_integer(DataFormat f) {
     return f == DataFormat::Uint8 || f == DataFormat::Uint16 || f == DataFormat::Uint32 ||
            f == DataFormat::Sint8 || f == DataFormat::Sint16 || f == DataFormat::Sint32 ||
-           f == DataFormat::Uint2_10_10_10 || f == DataFormat::Sint2_10_10_10;
+           f == DataFormat::Uint2_10_10_10 || f == DataFormat::Sint2_10_10_10 ||
+           f == DataFormat::Uint10_11_11;
 }
 
 bool storage_store_sources(const uint32_t (&swizzle)[4], uint32_t components, int (&source)[4]) {

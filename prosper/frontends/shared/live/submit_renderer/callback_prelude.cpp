@@ -210,6 +210,7 @@ void materialize_dirty_dcc_clears(DccClearContext& ctx) {
             return;
         found->second.rgba.reset();
         found->second.has_uniform_color = true;
+        found->second.guest_memory_current = false;
         for (uint32_t channel = 0; channel < 4; ++channel)
             found->second.uniform_color[channel] = clear_rgba[channel] ? 1.0f : 0.0f;
         // PROSPER_DCCLOG=1 -- diagnostic only, no behaviour change. A surface

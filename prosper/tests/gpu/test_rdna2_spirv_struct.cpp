@@ -3886,13 +3886,14 @@ int main() {
     // conditional. The fall-through arm refines it with an explicit VOPC mask and immediately votes
     // through SCC. Provenance on that arm is valid even though the EXECZ target bypasses the block.
     const uint32_t wave32_mask_through_execz_fallthrough[] = {
-        0xbec0037eu,                         // pc0: s_mov_b32 s64, exec_lo
-        0x7c220b31u,                         // pc1: v_cmpx_lt_f32 vcc, v49, v5
-        0xbf880004u,                         // pc2: s_cbranch_execz -> merge at PC7
-        0x7c0862f9u, 0x0686eb25u,            // pc3: v_cmp_lt_f32_sdwa vcc_hi, s37, v49
-        0x8a406b40u,                         // pc5: s_andn2_b32 s64, s64, vcc_hi
-        0xbf840001u,                         // pc6: s_cbranch_scc0 -> terminal tail
-        0xbf810000u,                         // pc7: merge
+        0xbec0037eu,   // pc0: s_mov_b32 s64, exec_lo
+        0x7c220b31u,   // pc1: v_cmpx_lt_f32 vcc, v49, v5
+        0xbf880004u,   // pc2: s_cbranch_execz -> merge at PC7
+        0x7c0862f9u, 0x0686eb25u,   // pc3: v_cmp_lt_f32_sdwa vcc_hi, s37, v49
+        0x8a406b40u,   // pc5: s_andn2_b32 s64, s64, vcc_hi
+        0xbf840001u,   // pc6: s_cbranch_scc0 -> terminal tail
+        0xbf810000u,   // pc7: merge
+        0xbf810000u,   // pc8: terminal tail
     };
     bool found_fallthrough_vote = false;
     for (uint32_t pc : mask_test_branches_for_test(
@@ -5332,17 +5333,17 @@ int main() {
     // rejecting the s_cbranch_scc0, which dropped every alpha-tested text/sprite draw. Bytes assembled with
     // llvm-mc gfx1010 (round-trip verified).
     const uint32_t altest_kill_branch[] = {
-        0xbe82047eu,               // s_mov_b64  s[2:3], exec
-        0x7c020300u,               // v_cmp_lt_f32_e32 vcc_lo, v0, v1      (alpha < ref -> vcc)
-        0x8a826a02u,               // s_andn2_b64 s[2:3], s[2:3], vcc      (survivors; SCC = any-survivor)
-        0xbf840003u,               // s_cbranch_scc0 +3                    (skip shading if none survive)
-        0xbefe0a02u,               // s_wqm_b64  exec, s[2:3]              (narrow EXEC to survivors)
-        0x7e040300u,               // v_mov_b32  v2, v0
-        0x7e060301u,               // v_mov_b32  v3, v1
-        0x7e0802f2u,               // v_mov_b32  v4, 1.0
-        0x7e0a02f2u,               // v_mov_b32  v5, 1.0
-        0xf800180fu, 0x05040302u,  // exp mrt0 v2, v3, v4, v5 done vm
-        0xbf810000u,               // s_endpgm
+        0xbe82047eu,   // s_mov_b64  s[2:3], exec
+        0x7c020300u,   // v_cmp_lt_f32_e32 vcc_lo, v0, v1      (alpha < ref -> vcc)
+        0x8a826a02u,   // s_andn2_b64 s[2:3], s[2:3], vcc      (survivors; SCC = any-survivor)
+        0xbf840007u,   // s_cbranch_scc0 to s_endpgm           (skip shading if none survive)
+        0xbefe0a02u,   // s_wqm_b64  exec, s[2:3]              (narrow EXEC to survivors)
+        0x7e040300u,   // v_mov_b32  v2, v0
+        0x7e060301u,   // v_mov_b32  v3, v1
+        0x7e0802f2u,   // v_mov_b32  v4, 1.0
+        0x7e0a02f2u,   // v_mov_b32  v5, 1.0
+        0xf800180fu, 0x05040302u,   // exp mrt0 v2, v3, v4, v5 done vm
+        0xbf810000u,   // s_endpgm
     };
     auto altest_spv = prosper::test::compile_fragment_control_flow_fixture(altest_kill_branch);
     if (altest_spv.empty()) {

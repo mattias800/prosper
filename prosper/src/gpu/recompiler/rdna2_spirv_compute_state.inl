@@ -104,11 +104,13 @@
     uint32_t fcmp64(uint32_t cmpop, uint32_t a64, uint32_t b64);   // U64 words -> Bool
     std::unordered_map<uint32_t, uint32_t> fconst_cache, uconst_cache;
     std::shared_ptr<const PlaceholderOriginProgram> placeholder_origin_program;
+    std::set<int> whole_lane_vgprs;   // find_whole_lane_vgprs; set by the compute and fragment shells
     // Observation only (rdna2_missing_register_reads.hpp).
     std::vector<MissingRegisterRead> missing_register_reads;
     LostScalarWords lost_scalars;   // whose markers `code` may hold
     std::vector<ReadfirstSite> readfirst_sites;   // rdna2_readfirst_route.hpp
     std::unordered_set<uint32_t> linearized_waterfall_reads;   // LinearizedWaterfalls, same file
+    std::unordered_set<uint32_t> own_lane_readfirst;   // exact_own_lane_readfirst, same file
     std::unordered_set<uint32_t> zero_seeded_values;   // loads of a never-written variable
     uint32_t next_id = 1;
     uint32_t stride = 1;
@@ -407,9 +409,10 @@
     bool spilled_mask_bool_halves = false;
     bool     declared_subgroup=0, declared_subgroup_vote=0, declared_subgroup_arithmetic=0;
     bool declared_subgroup_quad = false;
-    // An s_wqm left a narrowed mask as it was (fragment_collective_wqm is off), so EXEC may be
-    // narrower than hardware's. Set when that s_wqm is emitted, or up front when it is in a loop.
-    bool inexact_wqm = false;
+    // An s_wqm stands in a loop of a pixel module whose lanes leave it one by one: there a quad
+    // operation would read lanes that are gone (rdna2_whole_quad_masks).
+    bool loop_widens_quads = false;
+    std::unordered_set<uint32_t> whole_quad_masks;   // masks whose quads are each all on or all off
     // When non-zero, the backend promises to create this compute pipeline with an exact required
     // subgroup size equal to the PS5 wave. Native votes/scans are then architecture-exact.
     uint32_t native_subgroup_size=0;

@@ -163,17 +163,8 @@ bool ImageCaseRoutes::lower() {
         return true;
     }
     uint_texture = res->format == DataFormat::Uint8 || res->format == DataFormat::Uint16 ||
-                   res->format == DataFormat::Uint32 || res->format == DataFormat::Uint2_10_10_10;
-    // The renderer uploads a pixel or vertex shader's texture as RGBA8 UNORM, which would return
-    // converted numbers to a shader that declares integers. Refuse by name until it can upload this
-    // format as it is; live compute can.
-    if (res->format == DataFormat::Uint2_10_10_10 && res->cls == ResourceClass::Texture &&
-        (!b.is_compute || b.ngg_workgroup_shell || b.ngg_one_lane)) {
-        b.stage_reject_pc = in.pc;
-        b.stage_reject_reason = "graphics-packed-uint-texture";
-        ok = false;
-        return true;
-    }
+                   res->format == DataFormat::Uint32 || res->format == DataFormat::Uint2_10_10_10 ||
+                   res->format == DataFormat::Uint10_11_11;
     // D16 packs two floating-point result components into each VDATA dword. The image
     // helpers expose normalized/float resources as ordinary f32 bits, so the back-half
     // must explicitly convert and pack those values rather than writing one f32 per VGPR.

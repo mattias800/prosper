@@ -234,6 +234,7 @@ uint32_t read_vector_for_arbitrary_retry(SpirvCompute& b, RegState& rs, const Rd
                                          int reg, bool& ok) {
     if (refuse_arbitrary_placeholder_operand(b, rs, in, {OperandKind::VGPR, reg}, &ok))
         return b.uconst(0);
+    if (vgpr_is_only_lane_slots(b, rs, reg)) refuse_lane_slot_vector_read(b, in, ok);
     note_vector_source(b, rs, in, reg);
     return vreg_old(b, rs, reg);
 }
@@ -242,6 +243,7 @@ uint32_t read_mimg_source_for_arbitrary_retry(SpirvCompute& b, RegState& rs, con
                                               int reg, bool& ok) {
     if (refuse_arbitrary_placeholder_operand(b, rs, in, {OperandKind::VGPR, reg}, &ok))
         return b.uconst(0);
+    if (vgpr_is_only_lane_slots(b, rs, reg)) refuse_lane_slot_vector_read(b, in, ok);
     note_vector_source(b, rs, in, reg);
     return read_mimg_source_word(b, rs, reg);
 }

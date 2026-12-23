@@ -3,6 +3,7 @@
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include <cstdint>
 #include <gtest/gtest.h>
 
@@ -33,22 +34,25 @@ TEST(ArbitraryPlaceholderRelative, ALostProvidedCandidateIsHardBesideUnloadedAlt
     launch.user_sgprs[0] = 13;
     launch.user_sgprs[4] = 1;
     constexpr uint64_t address = 0x5497b03000ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
-                                          {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    if (module.empty()) {
+    {
+        const WholeLaneWithholdForTest lost;   // as if WRITELANE dropped the other lanes' words
+        EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, launch,
+                                      {RecompileDiagnosticStage::Compute, address})
+                        .empty());
         EXPECT_NE(last_terminal_reject_reason(address).find("origin=lost-definition word=v6"),
                   std::string::npos);
-    } else {
-        bpermute_oracle::Interpreter vm(module);
-        vm.native_subgroup_width = 64;
-        vm.supplied_push_constants = launch.user_sgprs;
-        auto expected = fixture::Words(64, 7);
-        expected[0] = 13;
-        const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
-        ASSERT_TRUE(vm.error.empty()) << vm.error;
-        EXPECT_EQ(actual, expected);
     }
+    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
+                                          {RecompileDiagnosticStage::Compute, address + 1});
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address + 1);
+    bpermute_oracle::Interpreter vm(module);
+    vm.native_subgroup_width = 64;
+    vm.supplied_push_constants = launch.user_sgprs;
+    auto expected = fixture::Words(64, 7);
+    expected[0] = 13;
+    const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    EXPECT_EQ(actual, expected);
 }
 
 TEST(ArbitraryPlaceholderRelative, AProvidedRuntimeSelectedWordKeepsItsValue) {
@@ -66,22 +70,25 @@ TEST(ArbitraryPlaceholderRelative, ALostSelectedWordStaysHardWhenTheDestinationA
     launch.user_sgprs[0] = 13;
     launch.user_sgprs[4] = 1;
     constexpr uint64_t address = 0x5497b03600ull;
-    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
-                                          {RecompileDiagnosticStage::Compute, address});
-    EXPECT_TRUE(module.empty());
-    if (module.empty()) {
+    {
+        const WholeLaneWithholdForTest lost;   // as if WRITELANE dropped the other lanes' words
+        EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, launch,
+                                      {RecompileDiagnosticStage::Compute, address})
+                        .empty());
         EXPECT_NE(last_terminal_reject_reason(address).find("origin=lost-definition word=v6"),
                   std::string::npos);
-    } else {
-        bpermute_oracle::Interpreter vm(module);
-        vm.native_subgroup_width = 64;
-        vm.supplied_push_constants = launch.user_sgprs;
-        auto expected = fixture::Words(64, 7);
-        expected[0] = 13;
-        const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
-        ASSERT_TRUE(vm.error.empty()) << vm.error;
-        EXPECT_EQ(actual, expected);
     }
+    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
+                                          {RecompileDiagnosticStage::Compute, address + 1});
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address + 1);
+    bpermute_oracle::Interpreter vm(module);
+    vm.native_subgroup_width = 64;
+    vm.supplied_push_constants = launch.user_sgprs;
+    auto expected = fixture::Words(64, 7);
+    expected[0] = 13;
+    const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    EXPECT_EQ(actual, expected);
 }
 
 TEST(ArbitraryPlaceholderRelative, AnAliasedProvidedWordKeepsItsRuntimeValue) {

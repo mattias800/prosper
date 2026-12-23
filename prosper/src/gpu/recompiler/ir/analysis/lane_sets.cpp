@@ -26,6 +26,7 @@ LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
     const size_t count = values.values.size();
     set_of_.resize(count);
     parent_.assign(count, kNoLanes);
+    whole_quads_.resize(count);
     partition_.resize(count);
     block_.resize(count);
     find_full(cfg, ins, values, options.wave_size, options.entry_full);
@@ -39,6 +40,8 @@ LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
         block_[id] = value.kind == ExecValue::Kind::Entry ? kNone : value.block;
         const uint32_t parent = id < values.subset_of.size() ? values.subset_of[id] : kNone;
         if (parent != kNone) parent_[id] = of(parent);
+        if (id < values.whole_quads_of.size())
+            for (uint32_t quads : values.whole_quads_of[id]) whole_quads_[id].push_back(of(quads));
         if (const auto complement = values.complement(id); complement.present())
             partition_[id] = {of(complement.whole), of(complement.part)};
     }
@@ -177,6 +180,9 @@ bool LaneSets::within(LaneSet inner, LaneSet outer) const {
     if (outer == kNoLanes || inner == kAllLanes) return false;
     // The relation is acyclic by construction; the bound only keeps a defect from hanging.
     for (size_t hop = 0; hop < parent_.size() && inner < parent_.size(); ++hop) {
+        if (inner < whole_quads_.size() &&
+            std::ranges::find(whole_quads_[inner], outer) != whole_quads_[inner].end())
+            return true;
         inner = parent_[inner];
         if (inner == outer) return true;
     }

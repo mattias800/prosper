@@ -75,6 +75,7 @@ private:
     std::vector<LaneSet> set_of_;   // per ExecValue id
     std::vector<bool> full_;   // per ExecValue id: it enables every lane
     std::vector<LaneSet> parent_;   // per ExecValue id: the set it is within
+    std::vector<std::vector<LaneSet>> whole_quads_;   // per ExecValue id: what s_wqm made of it
     std::vector<Partition> partition_;
     std::vector<uint32_t> block_;   // per ExecValue id: the defining block
     std::map<uint32_t, LoopLeft> left_loop_;   // by header; the sets are named past the values

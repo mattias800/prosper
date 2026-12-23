@@ -64,6 +64,20 @@ inline VkFormat backend_integer_color_format(VkFormat format) {
     }
 }
 
+// S# BORDER_COLOR_TYPE. A custom colour (3) is not supported and reads opaque black.
+inline VkBorderColor backend_border_color(uint32_t type, bool integer) {
+    switch (type) {
+        case 1:
+        case 3:
+            return integer ? VK_BORDER_COLOR_INT_OPAQUE_BLACK : VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+        case 2:
+            return integer ? VK_BORDER_COLOR_INT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+        default:
+            return integer ? VK_BORDER_COLOR_INT_TRANSPARENT_BLACK
+                           : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    }
+}
+
 inline VkFormat backend_color_format(VkFormat format) {
     if (backend_block_compressed_bytes(format) != 0u) return format;
     if (const VkFormat integer = backend_integer_color_format(format);

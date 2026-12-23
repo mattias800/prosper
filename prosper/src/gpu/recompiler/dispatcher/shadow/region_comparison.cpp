@@ -220,7 +220,8 @@ void RegionComparison::pc_proofs() {
                       one_word(scalar_word(in.src[0].value)));
             if (proofs.mask_zero_compare.contains(in.pc) ||
                 proofs.exec_saved_compare.contains(in.pc) ||
-                proofs.mask_reduction.contains(in.pc) || proofs.mbcnt_mask_root.contains(in.pc) ||
+                proofs.mask_reduction.contains(in.pc) || proofs.portable_wqm.contains(in.pc) ||
+                proofs.mbcnt_mask_root.contains(in.pc) ||
                 proofs.saved_mask_pair_compare.contains(in.pc))
                 proof(FactField::MaskRead, inst, true, kNoWord, all_reads);
         }

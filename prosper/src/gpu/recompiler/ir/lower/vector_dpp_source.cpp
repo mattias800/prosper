@@ -29,11 +29,10 @@ DppSourceIds emit_dpp_fragment_row_shr_source(SpirvCompute& b, uint32_t source, 
     const Value word = ir.input(Type::U32), exec = ir.input(Type::Bool);
     return emitted(b, block, dpp_fragment_row_shr_source(ir, word, exec, shift), source, active);
 }
-uint32_t dpp_quad_source_mask(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
-    // After an inexact WQM this EXEC may call a lane off that hardware has on, so every lane then
-    // counts as on. A lane that reads itself is on whenever it is written.
+uint32_t dpp_quad_source_mask(const RegState& rs, const Rdna2Inst& in) {
+    // A lane that reads itself is on whenever it is written.
     const bool reads_itself = in.dpp_ctrl == kDppQuadPermIdentity && !in.dpp_bound_ctrl;
-    return rs.exec_narrowed && !b.inexact_wqm && !reads_itself ? rs.exec : 0u;
+    return rs.exec_narrowed && !reads_itself ? rs.exec : 0u;
 }
 DppSourceIds emit_dpp_quad_source(SpirvCompute& b, uint32_t source, uint32_t active,
                                   uint32_t control, bool bound_control) {

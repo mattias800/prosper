@@ -1701,6 +1701,10 @@ static int run_destination_mirror_regression() {
               "completed R10G10B10A2 mirror leaves a readable RGBA8 renderer image");
         CHECK(p10_import.guest_format == prosper::frontend::kUnorm10GuestFormat,
               "the mirrored image is recorded as a folded 2_10_10_10 target");
+        LiveTargetSnapshot p10_snapshot;
+        CHECK(read_live_render_target(p10_address, p10_snapshot) &&
+                  p10_snapshot.guest_memory_current,
+              "after the store guest memory holds the exact words");
         release_live_render_target_image(p10_address);
         std::vector<uint8_t> p10_pixels;
         std::string p10_error;
@@ -1723,6 +1727,10 @@ static int run_destination_mirror_regression() {
                          p10_words.size());
         CHECK(read && !mismatches[0] && !mismatches[1] && !mismatches[2] && !mismatches[3],
               "R10G10B10A2 renderer image equals the CPU path's conversion byte for byte");
+        CHECK(!render_submit_items({p10_producer}, PW, PH).empty() &&
+                  read_live_render_target(p10_address, p10_snapshot) &&
+                  !p10_snapshot.guest_memory_current,
+              "a draw over the target ends that");
         // A packed-10 sampled binding is never a raw import of the RGBA8 renderer image, so the
         // raw-copy seed and result mirror (seed_from_imported) can never reach this format.
         CHECK(!prosper::frontend::direct_sampled_rtt_compatible(

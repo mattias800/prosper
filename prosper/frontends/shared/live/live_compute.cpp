@@ -32,7 +32,9 @@
 #include "shared/live/compute_image_decline.hpp"
 #include "shared/live/compute_view_swizzle.hpp"
 #include "shared/live/folded_target_bits.hpp"
+#include "shared/live/chain_level_sources.hpp"
 #include "shared/live/live_target_format.hpp"
+#include "shared/live/uint10_11_11_upload.hpp"
 #include "shared/live/unorm10_snapshot.hpp"
 #include "shared/live/unorm10_mirror.hpp"
 #include "shared/live/staging_mirror_copy.hpp"
@@ -5271,31 +5273,6 @@ void parent_scan_dump_pair(uint64_t addr, const uint8_t* after, size_t count,
     }
 }
 
-// Detile levels 1..N-1 of a guest mip chain straight into the staging buffer (#3048). Level zero is
-// written by the ordinary single-level path and is deliberately not touched here, so a resource that
-// gains a chain keeps producing byte-identical level-zero texels.
-//
-// `allocation_base` is the FIRST byte of the guest allocation, which sits below the resource's own
-// `gpu_addr` whenever the selected level is not the allocation's first stored byte -- tiled GFX10
-// chains store the shared mip-tail block first and then the remaining levels smallest-to-largest.
-void upload_guest_mip_chain_levels(const prosper::gpu::MipChainPlan& plan,
-                                   const std::vector<VkDeviceSize>& staging_offsets,
-                                   const uint8_t* allocation_base, uint32_t tile_mode,
-                                   uint32_t texel_bytes, uint8_t* upload) {
-    for (uint32_t level = 1; level < plan.level_count; ++level) {
-        const prosper::gpu::MipChainLevel& source = plan.levels[level];
-        uint8_t* destination = upload + staging_offsets[level];
-        const uint8_t* bytes = allocation_base + source.byte_offset;
-        if (source.in_tail)
-            prosper::gpu::detile_surface_level(destination, bytes, source.byte_size,
-                                               source.width, source.height, tile_mode,
-                                               texel_bytes, source.tail_x, source.tail_y);
-        else
-            prosper::gpu::detile_surface(destination, bytes, source.width, source.height,
-                                         tile_mode, 0, texel_bytes);
-    }
-}
-
 // Raw SNORM conversions collapse distinct guest encodings. A real store
 // must canonicalize its result, whereas an untouched texel must retain its original guest bits.
 // An explicit GPU write mask distinguishes those cases without relying on poison or value equality.
@@ -6820,7 +6797,8 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                  {},
                  image.mirror_destination.image,
                  image.mirror_destination.fresh_uninitialized,
-                 image.mirror_unorm10_convert ? prosper::frontend::kUnorm10GuestFormat : 0u});
+                 image.mirror_unorm10_convert ? prosper::frontend::kUnorm10GuestFormat : 0u,
+                 image.mirror_unorm10_convert});
             rtt_destination_census().published.add();
             if (trace)
                 std::fprintf(stderr,
@@ -7213,20 +7191,18 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         } else {
             const uint32_t declared_chain_levels =
                 prosper::gpu::shader_resource_compute_mip_chain_levels(*r);
-            if (declared_chain_levels > 1u) {
-                const bool renderer_owned = !r->in_mip_tail && is_live_render_target(r->gpu_addr);
-                if (!compute_binding_mip_chain_materializable(*r, renderer_owned)) {
+            if (declared_chain_levels > 1u && descriptor.mip_fetch) {
+                if (!compute_binding_mip_chain_materializable(*r)) {
                     static std::atomic<uint64_t> chain_shape_declines{0};
                     const uint64_t occurrence =
                         chain_shape_declines.fetch_add(1, std::memory_order_relaxed) + 1u;
                     if ((occurrence & (occurrence - 1u)) == 0u) {
                         std::fprintf(stderr,
                                      "[compute-mip-chain] declined binding=%u addr=0x%llx "
-                                     "levels=%u imported=0 rtt=%u (occurrence %llu; this "
-                                     "dispatch is dropped every frame)\n",
+                                     "levels=%u (occurrence %llu; this dispatch is dropped "
+                                     "every frame)\n",
                                      descriptor.binding, (unsigned long long)r->gpu_addr,
-                                     declared_chain_levels, renderer_owned ? 1u : 0u,
-                                     (unsigned long long)occurrence);
+                                     declared_chain_levels, (unsigned long long)occurrence);
                     }
                     return decline("declared mip chain not materializable for this binding shape");
                 }
@@ -7448,6 +7424,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         buffers[i].timing.enabled = buffer_timing;
     }
     std::vector<BoundImage> images(image_descriptors.size());
+    const auto chain_needs = prosper::frontend::chain_needs(image_descriptors, resources.get());
     prosper::frontend::KeptGuestInputs kept_inputs;
     // #3157: this dispatch's guest seed sources and writeback targets, collected only when the
     // alias census is armed so a default run pays nothing.
@@ -8398,8 +8375,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (renderer_owned && !bi.storage && r->compression_enabled && r->metadata_addr)
                 if (const uint64_t plane = prosper::gpu::gpu_capture_dcc_metadata_footprint(*r))
                     prosper::gpu::register_live_rtt_dcc_plane(r->gpu_addr, r->metadata_addr, plane);
+            // The renderer's image has one level. A module that fetches another one gets an image of
+            // the whole chain instead, with level zero copied from the renderer.
+            const auto chain_need = chain_needs[i];
+            const bool fetches_chain = chain_need == prosper::frontend::ChainNeed::Fetched &&
+                                       shader_resource_compute_mip_chain_levels(*r) > 1u;
             if (!bi.storage && (renderer_owned || depth_import_eligible) &&
-                !dim_1d && !dim_3d && !dim_2d_array &&
+                !(renderer_owned && fetches_chain) && !dim_1d && !dim_3d && !dim_2d_array &&
                 r->depth == 1 && !r->depth_compare) {
                 LiveTargetImageImport import;
                 const bool scalable_normalized_sampling =
@@ -8475,7 +8457,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     bool packed10_copy = !import.component_order_bgra &&
                         ordinary_2d_view && !depth_import &&
                         compatible_device && import.transfer_src &&
-                        shader_resource_compute_mip_chain_levels(*r) == 1 &&
                         import.width == r->width && import.height == r->height &&
                         import.format == LiveTargetPixelFormat::Rgba8Unorm &&
                         r->format == DataFormat::Unorm2_10_10_10 && r->num_components == 4 &&
@@ -8715,28 +8696,26 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     prosper::frontend::swap_rgba8_red_blue(*guest_order);
                     live_target.pixels = std::move(guest_order);
                 }
-                // A target of another extent is no target of this view: the extent check below
-                // sends it to guest memory, whatever its format was.
+                // A target of another extent is not this view's: the check below skips it.
                 bool restored_bits = false;
                 if ((live_target.width == r->width && live_target.height == r->height) ||
                     prosper::frontend::rtt_scaled_extent_compatible(
                         r->width, r->height, live_target.width, live_target.height, render_scale)) {
                     using prosper::frontend::FoldedTarget;
                     const auto folded = prosper::frontend::restore_folded_target_bits(
-                        live_target, r->format, r->num_components);
+                        live_target, r->format, r->num_components, bi.storage);
                     if (folded == FoldedTarget::Lost && bi.storage) {
                         // A store may replace every texel, so it runs; the log names the risk.
                         prosper::frontend::report_store_over_lost_bits(*r, live_target,
                                                                        item.code_addr);
                         renderer_owned = false;
                     } else if (folded == FoldedTarget::Lost) {
-                        const auto detail =
-                            prosper::frontend::lost_bits_detail(live_target, item.code_addr);
                         skip_image(r, "renderer-owned RTT no longer holds the guest's bits",
-                                   detail.data());
+                                   prosper::frontend::lost_bits_detail(live_target, item.code_addr)
+                                       .data());
                         break;
                     }
-                    if (folded == FoldedTarget::OtherAllocation) renderer_owned = false;
+                    if (folded == FoldedTarget::GuestMemory) renderer_owned = false;
                     restored_bits = folded == FoldedTarget::Restored;
                 }
                 // A dimension mismatch is either (a) an exact PROSPER_RENDER_SCALE downscale (the renderer
@@ -8808,9 +8787,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         skip_image(r, "renderer-owned RTT snapshot byte count mismatch"); break;
                     }
                 }
-                if (renderer_owned &&
-                    live_target.format == LiveTargetPixelFormat::R11G11B10Float &&
-                    (r->format != DataFormat::Float10_11_11 ||
+                if (renderer_owned && live_target.format == LiveTargetPixelFormat::R11G11B10Float &&
+                    ((r->format != DataFormat::Float10_11_11 &&
+                      (bi.storage || r->format != DataFormat::Uint10_11_11)) ||
                      (r->num_components ? r->num_components : 1u) != 3u)) {
                     // Keep native packed targets exact. Supporting a different typed view requires
                     // an explicit byte-compatible alias contract; interpreting these four bytes as
@@ -8826,7 +8805,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 if (renderer_owned && !bi.storage &&
                     (r->format == DataFormat::Float32 || r->format == DataFormat::Uint16 ||
-                     r->format == DataFormat::Uint32 || r->format == DataFormat::Uint2_10_10_10)) {
+                     r->format == DataFormat::Uint32 || r->format == DataFormat::Uint2_10_10_10 ||
+                     r->format == DataFormat::Uint10_11_11)) {
                     const uint64_t cached_bpp =
                         prosper::frontend::live_target_pixel_format_bytes(live_target.format);
                     const uint64_t requested_bpp =
@@ -8850,8 +8830,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const uint32_t nc = r->num_components ? r->num_components : 1;  // used by the trace below
                     // #3204: the compatibility rule lives in live_target_format.hpp, over the one table
                     // of handed-over formats.
-                    const bool compatible = prosper::frontend::live_target_format_matches_declaration(
-                        live_target.format, r->format, r->num_components);
+                    const bool compatible =
+                        prosper::frontend::live_target_format_matches_declaration(
+                            live_target.format, r->format, r->num_components);
                     if (!compatible) {
                         // The same allocation can carry another target view before this compute
                         // operation (Astro Bot uses R8G8 and RGBA16F views at one base). A snapshot
@@ -8957,10 +8938,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 (live_target.format == LiveTargetPixelFormat::R16Float &&
                  sampled_components == 1) ||
                 (live_target.format == LiveTargetPixelFormat::Rg16Float && sampled_components == 2);
-            const bool sampled_float16_native = !bi.storage && r->format == DataFormat::Float16 &&
-                                                prosper::frontend::sample_float16_natively(
-                                                    {sampled_components, renderer_owned,
-                                                     renderer_narrow_float16, bi.imported, dim_3d});
+            const bool float16_chain =
+                !bi.storage && shader_resource_compute_mip_chain_levels(*r) > 1u &&
+                (!renderer_owned || live_target.format == LiveTargetPixelFormat::Rgba16Float);
+            const bool sampled_float16_native =
+                !bi.storage && r->format == DataFormat::Float16 &&
+                prosper::frontend::sample_float16_natively({sampled_components, renderer_owned,
+                                                            renderer_narrow_float16, bi.imported,
+                                                            dim_3d, float16_chain});
             const bool sampled_unorm8x2 = !bi.storage && r->format == DataFormat::Unorm8 &&
                                           sampled_components == 2;
             const bool sampled_unorm16_native = !bi.storage && r->format == DataFormat::Unorm16 &&
@@ -8989,19 +8974,23 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const uint32_t imported_color_bytes = bi.imported && !bi.imported_depth
                 ? prosper::frontend::live_target_pixel_format_bytes(bi.imported_pixel_format)
                 : 0u;
-            const uint32_t texel_bytes = imported_color_bytes ? imported_color_bytes
+            const bool sampled_uint10_11_11 =
+                !bi.storage && r->format == DataFormat::Uint10_11_11 && sampled_components == 3;
+            const uint32_t texel_bytes = imported_color_bytes       ? imported_color_bytes
                                          : bi.unorm_rtt_value_reuse ? 4u
                                          : bi.exact_storage_bytes() ? native_storage_bytes
-                                         : bi.storage ? 16u
-                                         : sampled_float32_native ? sampled_components * 4u
-                                         : sampled_float32 ? 16u
-                                         : sampled_depth ? data_format_bytes(r->format)
-                                         : sampled_float16_native ? sampled_components * 2u
-                                         : sampled_uint32_native ? sampled_components * 4u
-                                         : sampled_uint16_native ? sampled_components * 2u
-                                         : sampled_unorm16_native ? sampled_components * 2u
-                                         : sampled_uint8_native ? sampled_components
-                                         : sampled_unorm8x2 ? 2u : 4u;
+                                         : bi.storage               ? 16u
+                                         : sampled_float32_native   ? sampled_components * 4u
+                                         : sampled_float32          ? 16u
+                                         : sampled_depth            ? data_format_bytes(r->format)
+                                         : sampled_float16_native   ? sampled_components * 2u
+                                         : sampled_uint10_11_11     ? 8u
+                                         : sampled_uint32_native    ? sampled_components * 4u
+                                         : sampled_uint16_native    ? sampled_components * 2u
+                                         : sampled_unorm16_native   ? sampled_components * 2u
+                                         : sampled_uint8_native     ? sampled_components
+                                         : sampled_unorm8x2         ? 2u
+                                                                    : 4u;
             const bool sampled_r11g11b10 = !bi.storage &&
                 r->format == DataFormat::Float10_11_11 && sampled_components == 3;
             // Fidelity GTA V feeds a full-resolution packed R10G10B10A2 scene surface into a
@@ -9055,6 +9044,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 : sampled_r11g11b10     ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
                 : sampled_unorm2_10_10_10 ? VK_FORMAT_A2B10G10R10_UNORM_PACK32
                 : sampled_uint2_10_10_10  ? VK_FORMAT_A2B10G10R10_UINT_PACK32
+                : sampled_uint10_11_11    ? VK_FORMAT_R16G16B16A16_UINT
                 : sampled_unorm8x2        ? VK_FORMAT_R8G8_UNORM
                 : sampled_unorm16_native
                     ? (sampled_components == 1   ? VK_FORMAT_R16_UNORM
@@ -9072,10 +9062,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // #3048: the T#-declared mip chain. `shader_resource_compute_mip_chain_levels` is the
             // ONE derivation the recompiler also reads before it lowers IMAGE_LOAD_MIP with an
             // explicit LOD, so this backend must materialize exactly what that function reports.
-            // A binding shape that cannot carry the chain is declined fail-visibly rather than
-            // quietly creating fewer levels than the compiled module addresses.
+            // A module that fetches another level is declined when its binding cannot carry the
+            // chain; one that does not is served by a single level.
             const uint32_t declared_chain_levels =
                 prosper::gpu::shader_resource_compute_mip_chain_levels(*r);
+            uint32_t chain_levels = 1u;
             prosper::gpu::MipChainPlan mip_chain;
             VkDeviceSize mip_chain_extra_bytes = 0;
             if (declared_chain_levels > 1u) {
@@ -9100,21 +9091,20 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                  : texel_bytes == r->mip_chain_bytes_per_block;
                 const bool chain_binding_shape =
                     mip_chain.valid && mip_chain.level_count == declared_chain_levels &&
-                    !bi.storage && !bi.imported && !renderer_owned && !bi.depth_bits_source &&
+                    !bi.storage && !bi.imported && !bi.depth_bits_source && !bi.color_bits_source &&
+                    !bi.packed10_source && (!renderer_owned || fetches_chain) &&
                     !bi.unorm_rtt_value_reuse && !bi.depth_view && !dim_1d &&
                     (!dim_3d || volume_chain) && !dim_cube_stacked && !cube_face_as_2d &&
                     sampled_layers == 1u && bi.array_layers == 1u && !bi.stacked_cube &&
-                    volume_texels == chain_texels && chain_width_agrees;
-                if (!chain_binding_shape) {
-                    // BLAST RADIUS, stated plainly: this decline is NOT conditional on the module
-                    // actually issuing IMAGE_LOAD_MIP. A module that only samples this resource
-                    // behaves identically at one level or N, so declining it is pure loss -- but
-                    // the backend cannot see which ops the compiled module contains, and the
-                    // alternative (build one level while the module may address N) is SPIR-V
-                    // undefined behaviour. The reachable case is a guest texture that declares a
-                    // placeable chain AND aliases a live render target, which the imported/
-                    // renderer-owned terms above exclude.
-                    //
+                    volume_texels == chain_texels && chain_width_agrees &&
+                    (r->format != DataFormat::Float16 || sampled_float16_native);
+                // A volume always gets its chain: that a base level alone is laid out right was not
+                // tested for every volume layout.
+                const bool other_levels =
+                    volume_chain || chain_need != prosper::frontend::ChainNeed::BaseLevel;
+                if ((chain_binding_shape && other_levels) || fetches_chain)
+                    chain_levels = declared_chain_levels;
+                if (!chain_binding_shape && chain_levels > 1u) {
                     // `skip_image` warns once per address for the whole process while this drops
                     // the dispatch EVERY frame, so a lane reading a black frame would find one
                     // line from an hour ago and nothing since. Count it and re-report on a
@@ -9134,40 +9124,48 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     skip_image(r, "declared mip chain not materializable for this binding shape");
                     break;
                 }
-                // Vulkan requires each region's bufferOffset to be a multiple of four AND of the
-                // texel block size; every width here is a power of two, so one alignment covers both.
-                const VkDeviceSize alignment = texel_bytes < 4u ? 4u : texel_bytes;
-                const VkDeviceSize level_zero_bytes = volume_texels * texel_bytes;
-                bi.mip_staging_offsets.assign(mip_chain.level_count, 0);
-                VkDeviceSize offset = (level_zero_bytes + alignment - 1u) / alignment * alignment;
-                if (volume_chain) {
-                    // Single derivation with the uploader below: volume_chain_upload
-                    // computes the same offsets the upload fills.
-                    const prosper::gpu::VolumeChainStaging staging =
-                        prosper::gpu::volume_chain_staging_layout(mip_chain, texel_bytes,
-                                                                  alignment);
-                    if (staging.offsets.size() != mip_chain.level_count ||
-                        staging.total_bytes < level_zero_bytes || staging.total_bytes > SIZE_MAX) {
-                        skip_image(r, "volume chain staging layout disagrees with creation");
-                        break;
+                if (chain_levels > 1u) {
+                    // Vulkan requires each region's bufferOffset to be a multiple of four AND of the
+                    // texel block size; every width here is a power of two, so one alignment covers both.
+                    const VkDeviceSize alignment = texel_bytes < 4u ? 4u : texel_bytes;
+                    const VkDeviceSize level_zero_bytes = volume_texels * texel_bytes;
+                    bi.mip_staging_offsets.assign(mip_chain.level_count, 0);
+                    VkDeviceSize offset =
+                        (level_zero_bytes + alignment - 1u) / alignment * alignment;
+                    if (volume_chain) {
+                        // Single derivation with the uploader below: volume_chain_upload
+                        // computes the same offsets the upload fills.
+                        const prosper::gpu::VolumeChainStaging staging =
+                            prosper::gpu::volume_chain_staging_layout(mip_chain, texel_bytes,
+                                                                      alignment);
+                        if (staging.offsets.size() != mip_chain.level_count ||
+                            staging.total_bytes < level_zero_bytes ||
+                            staging.total_bytes > SIZE_MAX) {
+                            skip_image(r, "volume chain staging layout disagrees with creation");
+                            break;
+                        }
+                        for (uint32_t level = 1; level < mip_chain.level_count; ++level)
+                            bi.mip_staging_offsets[level] =
+                                static_cast<VkDeviceSize>(staging.offsets[level]);
+                        mip_chain_extra_bytes =
+                            static_cast<VkDeviceSize>(staging.total_bytes) - level_zero_bytes;
+                    } else {
+                        for (uint32_t level = 1; level < mip_chain.level_count; ++level) {
+                            bi.mip_staging_offsets[level] = offset;
+                            const VkDeviceSize level_bytes =
+                                static_cast<VkDeviceSize>(mip_chain.levels[level].width) *
+                                mip_chain.levels[level].height * texel_bytes;
+                            offset =
+                                (offset + level_bytes + alignment - 1u) / alignment * alignment;
+                        }
+                        mip_chain_extra_bytes = offset - level_zero_bytes;
                     }
-                    for (uint32_t level = 1; level < mip_chain.level_count; ++level)
-                        bi.mip_staging_offsets[level] =
-                            static_cast<VkDeviceSize>(staging.offsets[level]);
-                    mip_chain_extra_bytes =
-                        static_cast<VkDeviceSize>(staging.total_bytes) - level_zero_bytes;
-                } else {
-                    for (uint32_t level = 1; level < mip_chain.level_count; ++level) {
-                        bi.mip_staging_offsets[level] = offset;
-                        const VkDeviceSize level_bytes =
-                            static_cast<VkDeviceSize>(mip_chain.levels[level].width) *
-                            mip_chain.levels[level].height * texel_bytes;
-                        offset = (offset + level_bytes + alignment - 1u) / alignment * alignment;
-                    }
-                    mip_chain_extra_bytes = offset - level_zero_bytes;
+                    bi.mip_levels = mip_chain.level_count;
                 }
-                bi.mip_levels = mip_chain.level_count;
             }
+            if (chain_levels == 1u && chain_need == prosper::frontend::ChainNeed::Sampled)
+                prosper::frontend::announce_base_level_only(*r, item.code_addr,
+                                                            renderer_owned || bi.imported);
             const VkDeviceSize sbytes = volume_texels * texel_bytes + mip_chain_extra_bytes;
             if (!sbytes || sbytes > kMaxComputeImageBytes) {
                 skip_image(r, "expanded image exceeds the 512 MiB backend bound"); break;
@@ -9239,12 +9237,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 } else if (sampled_rgba8 || sampled_uint8 || sampled_r8 || sampled_f16 ||
                            sampled_f32 || sampled_r11g11b10 || sampled_unorm8x2 ||
                            sampled_unorm2_10_10_10 || sampled_uint2_10_10_10 ||
-                           sampled_unorm16_native || sampled_uint8_native ||
+                           sampled_uint10_11_11 || sampled_unorm16_native || sampled_uint8_native ||
                            sampled_uint16_native || sampled_uint32_native || sampled_depth) {
-                    const uint32_t bpt =
-                        (sampled_r11g11b10 || sampled_unorm2_10_10_10 || sampled_uint2_10_10_10)
-                            ? 4u
-                            : sampled_cb * sampled_nc;
+                    const uint32_t bpt = (sampled_r11g11b10 || sampled_unorm2_10_10_10 ||
+                                          sampled_uint2_10_10_10 || sampled_uint10_11_11)
+                                             ? 4u
+                                             : sampled_cb * sampled_nc;
                     if (cube_face_as_2d && r->layer_stride_bytes) {
                         const size_t selected_slice = r->in_mip_tail
                             ? r->mip_tail_bytes
@@ -9377,15 +9375,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // guest-backed one by `guest_readable` over the same range. The host arm is
                     // the SAME predicate the level count used, not a second copy of it.
                     if (bi.mip_levels > 1u) {
-                        const uint64_t level_zero_offset = mip_chain.levels[0].byte_offset;
-                        const bool readable_chain = r->host_data
-                            ? prosper::gpu::shader_resource_host_data_covers_mip_chain(
-                                  *r, mip_chain)
-                            : (level_zero_offset <= r->gpu_addr &&
-                               mip_chain.allocation_bytes <= UINT32_MAX &&
-                               guest_readable(r->gpu_addr - level_zero_offset,
-                                              static_cast<uint32_t>(mip_chain.allocation_bytes)));
-                        if (!readable_chain) {
+                        if (!prosper::frontend::chain_allocation(*r, mip_chain)) {
                             skip_image(r, "declared mip chain allocation unreadable");
                             break;
                         }
@@ -9466,6 +9456,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 const auto cache_span = compute_sampled_cache_span(
                     *r, bi.mip_levels, sampled_guest_need, mip_chain);
                 if (!cache_span.eligible) bi.cache_candidate = false;
+                if (bi.mip_levels > 1u &&
+                    prosper::frontend::renderer_holds_chain_level(*r, mip_chain))
+                    bi.cache_candidate = false;   // guest memory does not say when they change
                 const VkFormat transfer_native_format =
                     compute_transfer_storage_vk_format(r->format, sampled_components);
                 const bool float32_uint32_transfer_alias =
@@ -10174,8 +10167,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (renderer_owned) {
                     const std::vector<uint8_t>& pixels = *live_target.pixels;
                     auto copy_snapshot_exact = [&]() {
-                        if (pixels.size() != upload_size) return false;
-                        std::memcpy(upload, pixels.data(), upload_size);
+                        const VkDeviceSize level_zero_bytes = volume_texels * texel_bytes;
+                        if (pixels.size() != level_zero_bytes) return false;
+                        std::memcpy(upload, pixels.data(), pixels.size());
                         return true;
                     };
                     // Classify the snapshot's texel layout once. The common conversion branches
@@ -10202,7 +10196,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         (source_r8 && (r8 || (sampled_uint8_native && sampled_components == 1))) ||
                         (source_rg8 &&
                          (sampled_unorm8x2 || (sampled_uint8_native && sampled_components == 2))) ||
-                        ((source_exact_only || sampled_uint2_10_10_10) &&
+                        ((source_exact_only || sampled_uint2_10_10_10 || sampled_uint10_11_11) &&
                          sampled_rtt_snapshot_byte_compatible(r->format, sampled_components,
                                                               live_target.format));
                     // This is not redundant: the packed-view check above is written as
@@ -10222,13 +10216,18 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                    target);
                         break;
                     }
-                    if (bi.unorm_rtt_value_reuse) {
+                    if (sampled_uint10_11_11) {
+                        // The byte count was checked against the target's extent above.
+                        prosper::frontend::widen_uint10_11_11(
+                            pixels.data(), static_cast<size_t>(volume_texels), upload);
+                    } else if (bi.unorm_rtt_value_reuse) {
                         if (!copy_snapshot_exact()) {
                             skip_image(r, "renderer RTT direct copy byte count mismatch");
                             break;
                         }
                     } else if (r11g11b10) {
-                        if (!pack_live_target_r11g11b10(live_target, upload, upload_size)) {
+                        if (!pack_live_target_r11g11b10(live_target, upload,
+                                                        volume_texels * texel_bytes)) {
                             skip_image(r, "renderer RTT R11G11B10 reconstruction failed");
                             break;
                         }
@@ -10275,7 +10274,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         }
                             });
                     } else if (sampled_float16_native &&
-                               ((source_f16x2 && sampled_components == 2) ||
+                               ((source_float16 && sampled_components == 4) ||
+                                (source_f16x2 && sampled_components == 2) ||
                                 (source_f16x1 && sampled_components == 1))) {
                         if (!copy_snapshot_exact()) {
                             skip_image(r, "renderer RTT narrow FP16 byte count mismatch");
@@ -10446,6 +10446,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         }
                             });
                     }
+                    if (bi.mip_levels > 1u)
+                        if (const char* reason = prosper::frontend::fill_chain_levels(
+                                *r, mip_chain, bi.mip_staging_offsets, chain_need, upload)) {
+                            skip_image(r, reason);
+                            break;
+                        }
                     if (trace) {
                         const uint64_t snapshot_hash = fnv1a(live_target.pixels->data(),
                                                              live_target.pixels->size());
@@ -10547,7 +10553,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         if (!images_ready) break;
                     } else if (needs_sampled_upload) {
                         const uint32_t bpt =
-                            (r11g11b10 || unorm2_10_10_10 || sampled_uint2_10_10_10) ? 4u : cb * nc;
+                            prosper::gpu::packed_image_texel_bytes(r->format) ? 4u : cb * nc;
                         const size_t linear_bytes = static_cast<size_t>(volume_texels) * bpt;
                         prosper::frontend::ScratchBuffer linear;
                         const uint8_t* sampled_source = src;
@@ -10671,13 +10677,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                             bi.mip_staging_offsets.data(),
                                             bi.mip_staging_offsets.size());
                                 } else {
-                                    upload_guest_mip_chain_levels(
-                                        mip_chain, bi.mip_staging_offsets,
-                                        src - mip_chain.levels[0].byte_offset, r->tile_mode, bpt,
-                                        upload);
+                                    if (const char* reason = prosper::frontend::fill_chain_levels(
+                                            *r, mip_chain, bi.mip_staging_offsets, chain_need,
+                                            upload)) {
+                                        skip_image(r, reason);
+                                        break;
+                                    }
                                     mip_chain_levels_written = true;
                                 }
                             }
+                        } else if (sampled_uint10_11_11) {
+                            prosper::frontend::widen_uint10_11_11(sampled_source, texels, upload);
                         } else if (f32) {   // Native float channels + default fill
                             parallel_compute_texels(texels, linear_bytes + texels * 16u,
                                 [&](size_t begin, size_t end) {
@@ -10878,7 +10888,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // volume is consumed by image_load (texel fetch), so the sampler is unused there;
                 // nearest also preserves integer semantics if a shader samples such a descriptor.
                 const bool sampled_uint_native = sampled_uint8_native || sampled_uint16_native ||
-                                                 sampled_uint32_native || sampled_uint2_10_10_10;
+                                                 sampled_uint32_native || sampled_uint2_10_10_10 ||
+                                                 sampled_uint10_11_11;
                 smci.magFilter = sampled_uint_native ? VK_FILTER_NEAREST
                                                : (r->mag_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
                 smci.minFilter = sampled_uint_native ? VK_FILTER_NEAREST
@@ -13339,12 +13350,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
 
 } // namespace
 
-bool compute_binding_mip_chain_materializable(const prosper::gpu::ShaderResource& r,
-                                              bool renderer_owned) {
+bool compute_binding_mip_chain_materializable(const prosper::gpu::ShaderResource& r) {
     const uint32_t declared_chain_levels =
         prosper::gpu::shader_resource_compute_mip_chain_levels(r);
     if (declared_chain_levels <= 1u) return true;
-    if (renderer_owned) return false;
     const auto mip_chain = prosper::gpu::shader_resource_mip_chain_plan(r);
     if (!mip_chain.valid || mip_chain.level_count != declared_chain_levels) return false;
     // A ONE-LAYER 2D_ARRAY is admitted alongside plain 2D (#2818). It is not a widening of what the
@@ -13377,7 +13386,7 @@ bool compute_binding_mip_chain_materializable(const prosper::gpu::ShaderResource
     // `declared_chain_levels <= 1` early return above, and never reaches this branch.
     // Do not remove the plan's `depth != 1` check believing this guard covers it; it does not.
     // `chain_binding_shape` IS a genuine independent second gate -- for its other terms
-    // (`!bi.storage`, `!bi.imported`, `!renderer_owned`, `!bi.depth_view`, the dim exclusions, and
+    // (`!bi.storage`, `!bi.imported`, `!bi.depth_view`, the dim exclusions, and
     // `texel_bytes == mip_chain_bytes_per_block`), which come from reflected descriptor and realized
     // binding state. Just not for layers.
     //

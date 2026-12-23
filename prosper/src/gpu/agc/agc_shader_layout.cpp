@@ -295,6 +295,16 @@ bool gen5_image_format(uint32_t fmt, Gen5ImageFormatInfo* out) {
         if (out) *out = fi;
         return true;
     }
+    if (fmt == 34) {
+        // GFX10_FORMAT_10_11_11_UINT: the word of format 36 as three raw integers. The Pathless
+        // samples a 256x256 image of this format in compute. CONFIDENCE: HIGH (the same database,
+        // and a live T# whose DST_SEL is X/Y/Z/1).
+        fi.format = DataFormat::Uint10_11_11;
+        fi.num_components = 3;
+        fi.bytes_per_block = 4;
+        if (out) *out = fi;
+        return true;
+    }
     if (fmt == 36) {
         // GFX10_FORMAT_10_11_11_FLOAT — packed 32-bit R11G11B10F (R=bits[10:0], G=[21:11],
         // B=[31:22], unsigned small floats, no alpha). UE4's scene-color render-target format;

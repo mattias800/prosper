@@ -260,10 +260,12 @@ void validate_fragment_compile_case(const FragmentCompileCase& c) {
     for (size_t k = 0; k < c.backing.size(); ++k) {
         const auto& r = c.resources.resources[k]; const auto& refs = c.backing[k];
         require(uint32_t(r.cls) <= uint32_t(ResourceClass::StorageImage) &&
-                uint32_t(r.format) <= uint32_t(DataFormat::Sscaled16) &&
-                uint32_t(r.table_selector_mode) <= uint32_t(BufferTableSelectorMode::DynamicSbufferByteOffset) &&
-                uint32_t(r.fetch_index_mode) <= uint32_t(VertexFetchIndexMode::Instance), "compile-case resource enum");
-    if (c.complete) require(!unsupported_carrier(r), "compile-case unsupported carrier");
+                    uint32_t(r.format) <= uint32_t(DataFormat::Last) &&
+                    uint32_t(r.table_selector_mode) <=
+                        uint32_t(BufferTableSelectorMode::DynamicSbufferByteOffset) &&
+                    uint32_t(r.fetch_index_mode) <= uint32_t(VertexFetchIndexMode::Instance),
+                "compile-case resource enum");
+        if (c.complete) require(!unsupported_carrier(r), "compile-case unsupported carrier");
         require(r.table_entries.size() <= kCompileCaseMaxEntries && refs.entries.size() == r.table_entries.size(),
                 "compile-case table entries");
         require(r.table_entries.size() <= kCompileCaseMaxEntries - entries, "compile-case aggregate entries");

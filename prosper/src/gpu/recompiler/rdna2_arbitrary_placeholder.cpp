@@ -46,7 +46,7 @@ recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnost
     Scope scope;
     const MissingRegisterReadSelection missing_reads;
     RecompileDiagnosticAttempt original;
-    auto module = compile();
+    auto module = recompile_native_fragment_collectives(compile);
     if (!module.empty() || !scope.state.eligible) {
         original.commit();
         missing_reads.selected(diagnostic, module);

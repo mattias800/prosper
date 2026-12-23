@@ -291,8 +291,10 @@ module.
 at each instruction that writes EXEC (`rdna2_instruction_may_change_exec` or a scalar write
 covering s126/s127, through `for_each_scalar_write`); a `Phi` at a block whose predecessors carry
 different values; and, with `dispatch_reloads` on a service-split graph, a `DispatchReload` at every
-block entry whose `same_as` is the value reaching that case. A copy into EXEC (`s_mov_b64`,
-`s_wqm_b64`) is a `Write` whose `same_as` is the copied value. Lane masks in VCC and SGPR pairs are
+block entry whose `same_as` is the value reaching that case. A copy into EXEC (`s_mov_b64`, and
+`s_wqm_b64` of a mask whose quads are whole) is a `Write` whose `same_as` is the copied value. Any
+other `s_wqm_b64` makes a superset of its source (`whole_quads_of`), which lies within every mask of
+whole quads that holds the source. Lane masks in VCC and SGPR pairs are
 values too (a compare's result, a 64-bit mask operation's), because they become EXEC through a copy;
 a SAVEEXEC's destination holds the old EXEC value itself. The step-6 placement keeps EXEC out of
 its sets (the emitter phis it from `RegState`), so the phis here come from the same rule over the
@@ -341,7 +343,7 @@ invalidate that id for the program. Unmapped or foreign-builder observations gra
 `exec_within` and both complement reads take a static answer only when it equals the id-based
 answer. A complement must name the same two SPIR-V endpoints, not just report a relation present.
 Every disagreement retains the existing answer, so this stage cannot extend loop induction beyond
-admitted loops or strengthen the MED-confidence WQM-as-copy model. Chain relations retain their
+admitted loops or strengthen the MED-confidence claim that a pixel program starts with whole quads. Chain relations retain their
 existing behavior. `ExecRelationCapture` observes equal/differing/unmapped answers; its withhold
 and corrupt modes exercise the fallback through real recompiles without an environment switch.
 

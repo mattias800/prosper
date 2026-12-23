@@ -31,16 +31,31 @@ namespace prosper::gpu {
 // so float32 format loads reduce to raw dword loads. The rest require real conversion.
 enum class DataFormat : uint32_t {
     Unknown = 0,
-    Float32, Uint32, Sint32,
-    Float16, Unorm16, Snorm16, Uint16, Sint16,
-    Unorm8,  Snorm8,  Uint8,  Sint8,
+    Float32,
+    Uint32,
+    Sint32,
+    Float16,
+    Unorm16,
+    Snorm16,
+    Uint16,
+    Sint16,
+    Unorm8,
+    Snorm8,
+    Uint8,
+    Sint8,
     // Block-compressed texture formats (4x4-texel blocks). A plain 2D sampled BC texture uploads
     // natively where the device samples BC (#3873); other shapes decode to RGBA8 on upload
     // (bc_decode, #121/#290). BC6H SF16 and the SNORM BC4/5 variants are recognized but still
     // skipped (gen5_image_format flags them). data_format_bytes() returns 0 for these (a
     // per-COMPONENT byte size is meaningless for a block format; use
     // Gen5ImageFormatInfo::bytes_per_block).
-    Bc1, Bc2, Bc3, Bc4, Bc5, Bc6, Bc7,
+    Bc1,
+    Bc2,
+    Bc3,
+    Bc4,
+    Bc5,
+    Bc6,
+    Bc7,
     // Packed 32-bit R11G11B10 unsigned-float (GFX10 IMG_FMT 36 "10_11_11_FLOAT", DX
     // R11G11B10_FLOAT, VK B10G11R11_UFLOAT_PACK32): R = bits[10:0] (5e6m), G = bits[21:11]
     // (5e6m), B = bits[31:22] (5e5m), no sign bits, no alpha. UE4's scene-color render-target
@@ -62,7 +77,15 @@ enum class DataFormat : uint32_t {
     // buffer formats are valid vertex/typed-buffer inputs (for example 8_8_USCALED format 16), but
     // are not sampled-image formats in Prosper's current upload contract. Keep these at the end so
     // existing capture enum values remain stable.
-    Uscaled8, Sscaled8, Uscaled16, Sscaled16,
+    Uscaled8,
+    Sscaled8,
+    Uscaled16,
+    Sscaled16,
+    // The word of Float10_11_11 read as three raw unsigned fields of 11, 11 and 10 bits (GFX10
+    // IMG_FMT 34). Vulkan has no such format: a sampled image is widened to RGBA16_UINT, a storage
+    // image goes through the raw RGBA32_UINT form.
+    Uint10_11_11,
+    Last = Uint10_11_11,   // captures reject a larger value
 };
 
 // Address source for a const-fold-resolved graphics buffer fetch. Automatic preserves the legacy
@@ -109,7 +132,7 @@ uint32_t data_format_bytes(DataFormat f);
 // format. data_format_bytes() answers 0 for these, because no channel has a byte size of its own.
 constexpr uint32_t packed_image_texel_bytes(DataFormat format) {
     return format == DataFormat::Float10_11_11 || format == DataFormat::Unorm2_10_10_10 ||
-                   format == DataFormat::Uint2_10_10_10
+                   format == DataFormat::Uint2_10_10_10 || format == DataFormat::Uint10_11_11
                ? 4u
                : 0u;
 }
@@ -1195,6 +1218,9 @@ struct SpirvDescriptorBinding {
     // supply the guest mip chain before selecting a base-only cache or retained image.
     // This is demand, not proof that the resource can be materialized.
     bool mip_fetch = false;
+    // The same for an explicit-level or explicit-gradient sample. The view clamps such a level, so
+    // an image with fewer levels gives a defined but wrong texel.
+    bool mip_sample = false;
     // Any OpImageFetch, including literal Lod zero. Missing-channel substitution on an
     // out-of-bounds fetch can depend on the image format, so sampling-equivalent compact
     // formats are not necessarily fetch-equivalent. An unresolved fetch origin conservatively

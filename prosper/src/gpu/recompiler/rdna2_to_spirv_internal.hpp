@@ -39,6 +39,7 @@
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_buffer_shadow.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <algorithm>
 #include <bit>
@@ -679,6 +680,8 @@ struct LoopBlanketCheck {
     // Hard vector words whose missing lanes lie outside this preheader EXEC domain. Their header
     // reads remain conditional on each back edge defining the same domain, not just the same ID.
     std::map<int, uint32_t> confined;
+    // The phi EXEC enters the header as, where the loop changes EXEC.
+    uint32_t exec_phi = 0;
     // Vector words whose header keeps the arbitrary property, and whether this loop may hold a
     // defined-preheader word weakly (rdna2_loop_arbitrary_carry.hpp, #5193).
     std::set<int> arbitrary;
@@ -700,6 +703,17 @@ struct LoopBlanketCheck {
         }
         assume_carried_slots_and_scc(rs, carried);
     }
+    // Call once the header's marks are set and EXEC, `entry` in the preheader, is `phi`. A word
+    // defined in every lane of `entry` is defined in every lane of `phi` if the back edge brings it
+    // defined in every lane of the EXEC it brings: that is what holds() then asks.
+    void follow_exec(RegState& rs, uint32_t entry, uint32_t phi) {
+        exec_phi = phi;
+        for (auto& [word, owner] : confined) {
+            const auto marks = rs.vreg_source_marks.find(word - kVectorBlanketBase);
+            if (marks == rs.vreg_source_marks.end() || !exec_within(rs, entry, owner)) continue;
+            owner = marks->second.outside_exec = phi;
+        }
+    }
     // At the back edge (`rs` is the body's end state): false, with a terminal reject line, when a
     // lane-bit read relied on a carried word whose back-edge value is hard-marked. A violated word
     // that nothing read through only stops the exits from handing its assumption on.
@@ -712,7 +726,10 @@ struct LoopBlanketCheck {
         // A carried word is violated when its back-edge value is hard-marked, or blanket-marked on
         // an assumption of this header that is itself violated (s10 = s11 carries s11's fate). An
         // arbitrary back edge holds a defined-preheader vector word weakly (#5193).
-        const LoopRootVerdicts verdict = loop_root_verdicts(b, rs, header_pc, carried, confined,
+        auto owners = confined;
+        for (auto& owner : owners)
+            if (exec_phi && owner.second == exec_phi) owner.second = rs.exec;
+        const LoopRootVerdicts verdict = loop_root_verdicts(b, rs, header_pc, carried, owners,
                                                             arbitrary, weak_allowed, backedge);
         const std::set<uint64_t>& violated = verdict.violated;
         std::vector<int> diagnostic_words;

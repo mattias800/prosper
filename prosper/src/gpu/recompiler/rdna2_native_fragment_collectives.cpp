@@ -7,7 +7,7 @@
 namespace prosper::gpu {
 namespace {
 struct Attempt {
-    bool requested = false, repair = false;
+    bool requested = false, required = false, repair = false;
 };
 thread_local Attempt* current = nullptr;
 struct Scope {
@@ -22,13 +22,16 @@ bool native_fragment_collective_retry_active() {
 void request_native_fragment_collective_retry() {
     if (current) current->requested = true;
 }
+void require_native_fragment_collectives() {
+    if (current) current->required = true;
+}
 std::vector<uint32_t>
 recompile_native_fragment_collectives(const std::function<std::vector<uint32_t>()>& compile) {
     if (current) return compile();
     Scope scope;
     RecompileDiagnosticAttempt original;
     auto module = compile();
-    if (!module.empty() || !scope.state.requested) {
+    if (!scope.state.required && (!module.empty() || !scope.state.requested)) {
         original.commit();
         return module;
     }

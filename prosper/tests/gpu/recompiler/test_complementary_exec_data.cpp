@@ -325,7 +325,8 @@ TEST(ComplementaryExecData, SelectedLaneWriterCannotReplaceTheMissingComplement)
     code[5] = 0xbf880002u;
     code[6] = 0xd7610002u;
     code.insert(code.begin() + 7, 0x00010200u);   // write lane 1, while B's missing lane is 0
-    missing(compile(code), 9);
+    // Lane 0 keeps the word v2 had. With an unknown one there the read has no answer.
+    missing(compile(hard_old_v2(code)), 10);
 }
 
 namespace {
@@ -339,8 +340,8 @@ std::vector<uint32_t> peer_overwrite_arm(bool poison) {
         0xbf060000u,
         0xbf840003u,
         poison ? 0xd7610002u : 0xbf800000u,
-        poison ? 0x00010209u
-               : 0xbf800000u,   // absent s9 overwrites active A's lane 1, ignoring EXEC B
+        poison ? 0x00010201u
+               : 0xbf800000u,   // unknown s1 overwrites active A's lane 1, ignoring EXEC B
         0xbf820001u,
         0xbf800000u,
         0xbf880001u,

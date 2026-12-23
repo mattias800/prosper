@@ -6,6 +6,7 @@
 #include "shared/live/live_target_format.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -40,15 +41,16 @@ struct Extent {
 // The renderer owns `guest` and holds `pixels` there in `format`.
 void own(const std::vector<uint8_t>& guest, LiveTargetPixelFormat format,
          const std::vector<uint8_t>& pixels, VkFormat guest_format = VK_FORMAT_UNDEFINED,
-         Extent extent = {}) {
+         Extent extent = {}, bool guest_memory_current = false) {
     const uint64_t address = reinterpret_cast<uint64_t>(guest.data());
     set_live_target_query([address](uint64_t addr) { return addr == address; });
-    set_live_target_reader([address, format, guest_format, extent,
+    set_live_target_reader([address, format, guest_format, extent, guest_memory_current,
                             held = std::make_shared<const std::vector<uint8_t>>(pixels)](
                                uint64_t addr, LiveTargetSnapshot& snapshot) {
         if (addr != address) return false;
         snapshot.width = extent.width;
         snapshot.height = extent.height;
+        snapshot.guest_memory_current = guest_memory_current;
         snapshot.format = format;
         snapshot.guest_format = static_cast<uint32_t>(guest_format);
         snapshot.pixels = held;
@@ -433,6 +435,80 @@ TEST(IntegerLiveTargets, APartialStoreOverAFoldedTargetKeepsTheOtherTexels) {
     for (size_t i = bytes / 2; i < bytes; ++i) expected[i] = held[i / 4 * 4 + i % 4 / 2];
     EXPECT_EQ(target, expected);
     EXPECT_EQ(writes, 0u);
+}
+
+// The same through the target's own format, which is the usual way to write to it.
+TEST(IntegerLiveTargets, APartialStoreInTheTargetsOwnFormatKeepsTheDrawnTexels) {
+    const Hooks hooks;
+    const size_t texels = size_t{kWidth} * kHeight;
+    auto held = pattern(texels * 4, 91);
+    for (size_t i = 3; i < held.size(); i += 4) held[i] = static_cast<uint8_t>(held[i] / 64 * 85);
+    struct Case {
+        VkFormat guest;
+        DataFormat view;
+        uint32_t components, bytes;
+    };
+    for (const Case& c :
+         {Case{VK_FORMAT_A2B10G10R10_UNORM_PACK32, DataFormat::Unorm2_10_10_10, 4, 4},
+          Case{VK_FORMAT_R16G16_UNORM, DataFormat::Unorm16, 2, 4},
+          Case{VK_FORMAT_R16G16B16A16_UNORM, DataFormat::Unorm16, 4, 8}}) {
+        SCOPED_TRACE(c.guest);
+        std::vector<uint8_t> source(texels * c.bytes, 0x21), target(source.size(), 0);
+        own(target, LiveTargetPixelFormat::Rgba8Unorm, held, c.guest);
+        std::vector<LiveTargetImageWrite> writes;
+        set_live_target_image_written_notifier(
+            [&](const LiveTargetImageWrite& write) { writes.push_back(write); });
+        ASSERT_TRUE(copy_row_zero(image(4, c.view, c.components, source),
+                                  image(5, c.view, c.components, target)));
+        std::vector<uint8_t> expected(target.size(), 0x21);
+        for (size_t t = kWidth; t < texels; ++t) {
+            const uint8_t* rgba = &held[t * 4];
+            if (c.view == DataFormat::Unorm16) {
+                for (uint32_t b = 0; b < c.bytes; ++b) expected[t * c.bytes + b] = rgba[b / 2];
+                continue;
+            }
+            uint32_t word = rgba[3] / 85u << 30;
+            for (uint32_t channel = 0; channel < 3; ++channel)
+                word |= static_cast<uint32_t>(std::lround(rgba[channel] * 1023.0 / 255.0))
+                        << (10 * channel);
+            std::memcpy(&expected[t * 4], &word, sizeof(word));
+        }
+        EXPECT_EQ(target, expected);
+        if (c.view != DataFormat::Unorm2_10_10_10) continue;
+        ASSERT_EQ(writes.size(), 1u);
+        ASSERT_TRUE(writes[0].linear_pixels);
+        EXPECT_TRUE(std::equal(held.begin() + ptrdiff_t{kWidth} * 4, held.end(),
+                               writes[0].linear_pixels->begin() + ptrdiff_t{kWidth} * 4));
+    }
+}
+
+// After a store by compute the guest's memory is exact, while the renderer's copy is narrowed.
+TEST(IntegerLiveTargets, AfterAComputeStoreGuestMemoryIsTheSourceOfTheBits) {
+    const Hooks hooks;
+    const size_t bytes = size_t{kWidth} * kHeight * 4;
+    const auto first = pattern(bytes, 33);
+    std::vector<uint8_t> source = first, target = pattern(bytes, 91), output(bytes, 0);
+    auto expected = target;
+    set_live_target_image_written_notifier([&](const LiveTargetImageWrite& write) {
+        ASSERT_TRUE(write.linear_pixels);
+        own(target, write.format, *write.linear_pixels, static_cast<VkFormat>(write.guest_format),
+            {}, write.guest_memory_current);
+    });
+    ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Unorm2_10_10_10, 4, source),
+                              image(5, DataFormat::Unorm2_10_10_10, 4, target)));
+    std::copy_n(first.begin(), bytes / 2, expected.begin());
+    ASSERT_EQ(target, expected);
+    ASSERT_TRUE(is_live_render_target(reinterpret_cast<uint64_t>(target.data())));
+
+    ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Uint32, 1, target),
+                              image(5, DataFormat::Uint32, 1, output)));
+    EXPECT_TRUE(std::equal(first.begin(), first.begin() + bytes / 2, output.begin()));
+
+    std::vector<uint8_t> second(bytes, 0x43);
+    ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Uint32, 1, second),
+                              image(5, DataFormat::Uint32, 1, target)));
+    std::fill_n(expected.begin(), bytes / 2, uint8_t{0x43});
+    EXPECT_EQ(target, expected);
 }
 
 // A store may replace every texel, so lost bits do not stop it; the log says what it risks.

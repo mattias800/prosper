@@ -11,6 +11,7 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
+#include "shared/live/live_target_format.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -21,22 +22,6 @@
 #include <optional>
 
 namespace prosper::frontend {
-
-inline std::optional<prosper::gpu::LiveTargetPixelFormat>
-storage_target_format(const prosper::gpu::ShaderResource& r) {
-    const uint32_t components = r.num_components ? r.num_components : 1;
-    if (r.format == prosper::gpu::DataFormat::Unorm8 && components == 4)
-        return prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm;
-    if (r.format == prosper::gpu::DataFormat::Float16 && components == 4)
-        return prosper::gpu::LiveTargetPixelFormat::Rgba16Float;
-    if (r.format == prosper::gpu::DataFormat::Float32 && components == 4)
-        return prosper::gpu::LiveTargetPixelFormat::Rgba32Float;
-    if (r.format == prosper::gpu::DataFormat::Float10_11_11 && (components == 3 || components == 4))
-        return prosper::gpu::LiveTargetPixelFormat::R11G11B10Float;
-    if (r.format == prosper::gpu::DataFormat::Unorm8 && components == 1)
-        return prosper::gpu::LiveTargetPixelFormat::R8Unorm;
-    return std::nullopt;
-}
 
 // The format `bi`'s result is handed to the renderer in as a CPU snapshot. False: it has none.
 inline bool snapshot_result_format(const BoundImage& bi, const prosper::gpu::ShaderResource& r,

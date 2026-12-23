@@ -5,6 +5,7 @@
 #include "shared/compute/kept_guest_inputs.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
+#include "shared/live/submit_renderer/integer_sampled_upload.hpp"
 #include "shared/live/submit_renderer/native_bc_chain_audit.hpp"
 #include "shared/live/submit_renderer/synthetic_texture.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
@@ -1583,18 +1584,24 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   reflected_binding->image_numeric_class ==
                       prosper::gpu::SpirvImageNumericClass::Sint)
                   fr.storage_image_contract_valid = false;
-              const VkFormat decoded_texture_format = float32_array
-                  ? VK_FORMAT_R32G32B32A32_SFLOAT : has_cpu_live_rtt
-                  ? live_rtt->second.format
-                  : (portable_raw_uvec4_storage
-                         ? VK_FORMAT_R32G32B32A32_UINT
-                     : (native_r32ui_storage ? VK_FORMAT_R32_UINT
-                     : (native_r8_sampled ? VK_FORMAT_R8_UNORM
-                     : (native_rg8_sampled ? VK_FORMAT_R8G8_UNORM
-                     : (native_r11_sampled ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
-                     : (native_bc_sampled ? native_bc_format
-                     : (sampled_source_f32 ? VK_FORMAT_R16G16B16A16_SFLOAT
-                                           : VK_FORMAT_R8G8B8A8_UNORM)))))));
+              // An unsigned texture keeps the guest's texels. Decoded to RGBA8 UNORM the shader's
+              // integers would be the bits of floats.
+              const VkFormat uint_sampled_format =
+                  has_live_rtt || has_ds_live ? VK_FORMAT_UNDEFINED
+                                              : integer_sampled_format(r, *reflected_binding);
+              const bool native_uint_sampled = uint_sampled_format != VK_FORMAT_UNDEFINED;
+              const VkFormat decoded_texture_format =
+                  float32_array                ? VK_FORMAT_R32G32B32A32_SFLOAT
+                  : has_cpu_live_rtt           ? live_rtt->second.format
+                  : portable_raw_uvec4_storage ? VK_FORMAT_R32G32B32A32_UINT
+                  : native_uint_sampled        ? uint_sampled_format
+                  : native_r32ui_storage       ? VK_FORMAT_R32_UINT
+                  : native_r8_sampled          ? VK_FORMAT_R8_UNORM
+                  : native_rg8_sampled         ? VK_FORMAT_R8G8_UNORM
+                  : native_r11_sampled         ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
+                  : native_bc_sampled          ? native_bc_format
+                  : sampled_source_f32         ? VK_FORMAT_R16G16B16A16_SFLOAT
+                                               : VK_FORMAT_R8G8B8A8_UNORM;
               // A LINEAR, unpadded native BC surface is uploaded byte-for-byte as the guest
               // stores it, so the cached pixels are themselves the validation source.
               const bool native_bc_linear_copy = native_bc_sampled &&
@@ -1702,7 +1709,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   std::all_of(sampled_dcc_metadata.begin(), sampled_dcc_metadata.end(),
                               [](uint8_t code) { return code == 0xff; });
               uint8_t persistent_dcc_clear_pixel[4]{};
-              const bool dcc_admitted = dcc_fast_clear_admitted(r, decoded_texture_format);
+              const bool dcc_admitted = dcc_fast_clear_admitted(
+                  r, native_uint_sampled ? kDecodedRgba8Format : decoded_texture_format);
               const bool persistent_dcc_fast_clear =
                   r.compression_enabled && dcc_admitted &&
                   sampled_dcc_metadata_got == sampled_dcc_metadata.size() &&
@@ -3439,6 +3447,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                            metadata.size(), r.num_components, r.alpha_is_on_msb, &clear_code) ||
                        cleared_from_base())) {
                       dcc_fast_clear_done = true;
+                      if (native_uint_sampled)
+                          clear_integer_sampled_texels(r, clear_code, output_bpp, texture_pixels);
                       static std::set<std::pair<uint64_t, uint64_t>> decoded_dcc_images;
                       if (decoded_dcc_images.emplace(r.gpu_addr, r.metadata_addr).second)
                           fprintf(stderr,
@@ -4282,6 +4292,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       fr.storage_image_contract_valid = false;
                       std::fill(texture_pixels.begin(), texture_pixels.end(), 0);
                   }
+              } else if (native_uint_sampled) {
+                  read_integer_sampled_texels(r, sampled_source_addr, output_bpp,
+                                              no_direct_texture_source, texture_pixels);
+                  narrow_decode_done = true;   // detiled at its own element size; keeps the swizzle
               } else if (bcb && native_bc_mip_chain) {
                   // Every guest level, block-detiled at its own placement and packed level
                   // 0 first -- the layout backend_texture_chain_bytes describes. Levels in
@@ -5399,6 +5413,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               else { for (int k=0;k<4;k++) fr.swizzle[k] = r.swizzle[k]; }
               if (resource_rtt_hit && live_rtt != g_rtt.end())
                   fr.render_target_guest_format = live_rtt->second.guest_format;
+              if (report_sampled_class_mismatch(r, *reflected_binding, fr.texture_format,
+                                                has_ds_live ? sampled_ds.aspect : 0u,
+                                                shader_identity))
+                  return {ImageDisposition::Reject, DropReason::IntegerViewOfFloatImage};
               // PROSPER_ALPHA1: force the sampled alpha to constant 1 (opaque). Diagnostic for a
               // black scene whose textures decode to real RGB but composite to nothing — if the
               // level appears with this, the alpha channel (decode or DST_SEL swizzle) is the bug (#300).

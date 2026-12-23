@@ -3,7 +3,7 @@
 // These routes still emit SPIR-V directly; they are the mask-domain and proof-carrying shapes the
 // IR does not model yet. Each returns nullopt when the instruction is not its shape.
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
-#include "gpu/recompiler/spirv/fragment_reconvergence.hpp"
+#include "gpu/recompiler/rdna2_whole_quad_masks.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -193,10 +193,9 @@ std::optional<bool> Sop1Lowering::route_saveexec_b32() {
 std::optional<bool> Sop1Lowering::route_wqm_b32() {
     if (b.allow_b32_masks && in.opcode == 0x09) {   // s_wqm_b32
         // Wave32 uses the low half of EXEC for the same whole-quad-mode idiom as
-        // s_wqm_b64. The legacy path keeps its implicit-helper identity; the isolated
-        // native collective retry below performs actual quad widening.  Keep this in the mask domain and
-        // reject either high half; treating EXEC_LO as scalar data drops Astro's material
-        // fragments before their first sample.
+        // s_wqm_b64 (rdna2_whole_quad_masks). Keep this in the mask domain and reject either high
+        // half; treating EXEC_LO as scalar data drops Astro's material fragments before their
+        // first sample.
         const auto data_value_present = [&](int reg) {
             return rs.sreg.contains(reg) || rs.sreg_input.contains(reg);
         };
@@ -220,17 +219,16 @@ std::optional<bool> Sop1Lowering::route_wqm_b32() {
             return true;
         }
 
-        const auto widened = fragment_collective_wqm(b, mask);
-        if (widened) {
-            mask = widened;
-        } else if (wqm_leaves_quads_partial(rs, in.src[0])) {
-            b.inexact_wqm = true;
+        mask = whole_quad_mask(b, rs, in, mask);
+        if (!mask) {
+            ok = false;
+            return true;
         }
         // The separate SCC publication retains its existing refusal.
         rs.scc = 0;
         if (in.dst.value == 126) {
             if (src_exec_lo) {
-                if (widened) rs.exec = mask;
+                rs.exec = mask;
             } else if (in.src[0].kind == OperandKind::InlineInt && in.src[0].value == -1) {
                 rs.exec = b.btrue();
                 rs.exec_narrowed = false;

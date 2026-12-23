@@ -351,9 +351,8 @@ LiveComputeStorageImageDevice live_compute_storage_image_device();
 bool compute_native_2d_transfer_format_compatible(prosper::gpu::DataFormat format,
                                                   uint32_t components);
 // True only when an image resource declaring a compute mip chain can be materialized
-// by the compute backend (excluding live renderer targets and unsupported dimensions).
-bool compute_binding_mip_chain_materializable(const prosper::gpu::ShaderResource& r,
-                                              bool renderer_owned);
+// by the compute backend (excluding unsupported dimensions).
+bool compute_binding_mip_chain_materializable(const prosper::gpu::ShaderResource& r);
 struct ComputeSampledCacheSpan {
     uint64_t gpu_addr = 0;
     uint32_t guest_bytes = 0;

@@ -1342,6 +1342,9 @@ struct LiveTargetSnapshot {
     // The format the guest wrote the target in (a VkFormat), or 0 when nobody recorded it. The
     // renderer folds several guest formats into RGBA8, and `pixels` are then not the guest's bits.
     uint32_t guest_format = 0;
+    // Compute wrote the target last and guest memory holds its exact result, while `pixels` may
+    // hold fewer bits of it.
+    bool guest_memory_current = false;
 };
 using LiveTargetReaderFn = std::function<bool(uint64_t gpu_addr, LiveTargetSnapshot& snapshot)>;
 void set_live_target_reader(LiveTargetReaderFn fn);
@@ -1505,6 +1508,8 @@ struct LiveTargetImageWrite {
     bool fresh_uninitialized = false;
     // The guest format the result has in memory when `format` folds it (a VkFormat), or 0.
     uint32_t guest_format = 0;
+    // For a folded result: the same dispatch wrote its exact texels to guest memory.
+    bool guest_memory_current = false;
     bool valid() const { return gpu_addr && width && height; }
 };
 using LiveTargetImageWrittenFn = std::function<void(const LiveTargetImageWrite& write)>;

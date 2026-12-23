@@ -1092,6 +1092,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             snapshot.component_order_bgra =
                 prosper::frontend::live_target_component_order_bgra(surface.guest_format, format);
             snapshot.guest_format = static_cast<uint32_t>(surface.guest_format);
+            snapshot.guest_memory_current = surface.guest_memory_current;
             return true;
         });
     // Phase 2 of #1091 (#1095): with one shared device the compute backend can sample the renderer's
@@ -1424,8 +1425,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 published.h = write.height;
                 published.volume_depth = 0;
                 published.format = format;
-                published.guest_format =
-                    write.guest_format ? static_cast<VkFormat>(write.guest_format) : format;
+                published.written_as(write.guest_format ? static_cast<VkFormat>(write.guest_format)
+                                                        : format,
+                                     write.guest_memory_current);
                 published.gpu_valid = false;
                 if (trace_write)
                     std::fprintf(stderr,
@@ -1456,8 +1458,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             published.h = write.height;
             published.volume_depth = 0;
             published.format = format;
-            published.guest_format =
-                write.guest_format ? static_cast<VkFormat>(write.guest_format) : format;
+            published.written_as(write.guest_format ? static_cast<VkFormat>(write.guest_format)
+                                                    : format,
+                                 write.guest_memory_current);
             published.gpu_valid = true;
             if (trace_write)
                 std::fprintf(stderr,
@@ -1554,7 +1557,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             surface.format = format;
             // Capture seeds contain canonical backend pixels. Older capture versions do not carry
             // the producing CB_COLOR order, so retain the exact format they do name.
-            surface.guest_format = format;
+            surface.written_as(format);
             surface.rgba = std::make_shared<const std::vector<uint8_t>>(seed.rgba);
             surface.has_uniform_color = false;
             surface.gpu_valid = false;
@@ -2244,10 +2247,10 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                         s.volume_depth = 0;
                         s.format = VK_FORMAT_R8G8B8A8_UNORM;
                         s.gpu_valid = false;
-                        s.guest_format = items.empty()
-                            ? VK_FORMAT_R8G8B8A8_UNORM
-                            : static_cast<VkFormat>(
-                                  prosper::frontend::mrt_raw_format(items.front(), 0));
+                        s.written_as(items.empty()
+                                         ? VK_FORMAT_R8G8B8A8_UNORM
+                                         : static_cast<VkFormat>(prosper::frontend::mrt_raw_format(
+                                               items.front(), 0)));
                         s.has_uniform_color = false;
                         s.dcc_metadata_dirty = false;
                         prosper::test::invalidate_persistent_color_target(tgt);

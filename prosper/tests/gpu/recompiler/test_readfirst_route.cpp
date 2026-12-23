@@ -88,6 +88,22 @@ TEST(LaneAgreement, AJoinNeedsBothSides) {
     EXPECT_FALSE(agrees({v_mov(6, 12), 0xbf840001u, v_mov(6, v(1))}));
 }
 
+TEST(LaneAgreement, AJoinOfTwoExecValuesAgreesWhereEachSideDoes) {
+    constexpr uint32_t kSkip1 = 0xbf840001u, kSkip2 = 0xbf840002u;   // s_cbranch_scc0
+    // One arm turns every lane on. It must then write them all, or the lanes that were off keep theirs.
+    EXPECT_TRUE(agrees({v_mov(6, kSeven), kSkip2, kAllOn, v_mov(6, 12)}, false));
+    EXPECT_FALSE(agrees({v_mov(6, kSeven), kSkip2, v_mov(6, 12), kAllOn}, false));
+    EXPECT_FALSE(agrees({v_mov(6, kSeven), kSkip1, kAllOn}, false));
+    // The same around the back edge (s_cbranch_scc1), read at the top of the loop.
+    const auto in_loop = [](uint32_t first, uint32_t second) {
+        const auto ins =
+            decode({v_mov(6, kSeven), v_mov(7, v(6)), first, second, 0xbf85fffcu, kEnd});
+        return LaneAgreement(ins, 64, false).active_lanes_agree(ins[1].pc, 6);
+    };
+    EXPECT_TRUE(in_loop(kAllOn, v_mov(6, 12)));
+    EXPECT_FALSE(in_loop(v_mov(6, 12), kAllOn));
+}
+
 TEST(LaneAgreement, OnlyLoadsThatEveryLaneMakesAlike) {
     const auto ds = [](uint32_t op, uint32_t addr) { return Words{op, 0x06000000u | addr}; };
     const auto after = [](Words load) {
