@@ -30,6 +30,7 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
     const RegionEntry from =
         region_entry(initial, b.wave_size, plan.registers.direct_descriptor_sregs);
     options = from.options;
+    options.addtid_is_spill_slot = !b.is_compute;   // as the lowering has it
     entry = from.fact();
     facts = solve({});
 }

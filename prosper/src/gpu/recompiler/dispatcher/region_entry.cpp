@@ -92,6 +92,10 @@ RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
     entry.words[kSccWord] = uniform_fact(Validity::Hard);
     for (int reg = 0; reg < kVgprEnd - kVgprWords; ++reg)
         entry.words[vgpr_word(reg)] = vector_entry(initial, reg);
+    for (const auto& [vgpr, lanes] : initial.vgpr_lane_slots)
+        for (const auto& [lane, value] : lanes)
+            if (value && !initial.lane_slot_merge_placeholder.contains({vgpr, lane}))
+                entry.slots.insert(lane_slot(vgpr, lane));
     return entry;
 }
 

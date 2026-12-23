@@ -3,6 +3,7 @@
 // accepted only where every lane it reads for is proven to have spilled a genuine word.
 // test_addtid_spill_exec draws the accepted form.
 #include "fixtures/dispatcher_route.hpp"
+#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
@@ -53,26 +54,39 @@ struct Result {
     std::string reason;
 };
 
-Result compile(const Words& body) {
+using dispatcher::ValiditySource;
+
+Result compile(const Words& body, ValiditySource source = ValiditySource::Plan) {
     static uint64_t address = 0x5560000000ull;
     address += 0x100;
     const Words code = program(body);
+    dispatcher::ValiditySourceScope scope(source);
     auto module = recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX,
                                      nullptr, false, {RecompileDiagnosticStage::Fragment, address});
     return {std::move(module), last_terminal_reject_reason(address)};
 }
 
-void accepted(const Words& body) {
-    const auto result = compile(body);
+void accepted_from(ValiditySource source, const Words& body) {
+    const auto result = compile(body, source);
     ASSERT_FALSE(result.module.empty()) << result.reason;
     EXPECT_TRUE(prosper::test::uses_dispatcher(result.module));
 }
 
-void refused(const Words& body) {
-    const auto result = compile(body);
+void refused_from(ValiditySource source, const Words& body) {
+    const auto result = compile(body, source);
     EXPECT_TRUE(result.module.empty());
     EXPECT_NE(result.reason.find("addtid-reload-without-a-proven-spill"), std::string::npos)
         << result.reason;
+}
+
+void accepted(const Words& body) {
+    accepted_from(ValiditySource::Plan, body);
+    accepted_from(ValiditySource::Analysis, body);
+}
+
+void refused(const Words& body) {
+    refused_from(ValiditySource::Plan, body);
+    refused_from(ValiditySource::Analysis, body);
 }
 
 TEST(AddtidSpillCases, AReloadInALaterCaseIsAccepted) {
@@ -102,8 +116,17 @@ TEST(AddtidSpillCases, ASlotIsNamedByTheM0ThatAddressesIt) {
     refused(cat({kSpillV5, kNewCase, other, kNewCase, same, kReload}));
     // An M0 the facts have no constant for, unchanged between the two.
     constexpr std::array copied{0xbe940380u, 0xbefc0314u};   // s_mov_b32 s20, 0; s_mov_b32 m0, s20
-    accepted(cat({copied, kSpillV5, kNewCase, kReload}));
+    accepted_from(ValiditySource::Plan, cat({copied, kSpillV5, kNewCase, kReload}));
+    // The analysis names a slot by its address, so it needs the constant.
+    refused_from(ValiditySource::Analysis, cat({copied, kSpillV5, kNewCase, kReload}));
     refused(cat({copied, kSpillV5, kNewCase, copied, kReload}));
+}
+
+// M0 + offset is 4 for all three, so the analysis has one slot; the emitter has a variable for
+// offset 0 and one for offset 4, and the second spill reaches only the latter.
+TEST(AddtidSpillCases, TwoNamesOfOneAddressAreNotOneVariable) {
+    constexpr std::array four{0xbefc0384u}, zero{0xbefc0380u};
+    refused(cat({four, kSpillV5, zero, kSpillV6At4, kNewCase, four, kReload}));
 }
 
 TEST(AddtidSpillCases, ASpillToOverlappingMemoryEndsTheSlot) {

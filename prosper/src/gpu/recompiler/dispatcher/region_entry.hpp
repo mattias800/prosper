@@ -20,10 +20,13 @@ namespace prosper::gpu::dispatcher {
 struct RegionEntry {
     std::array<ir::analysis::WordFact, ir::analysis::kWordIds> words{};
     ir::analysis::WordFactOptions options;
+    std::set<ir::analysis::WordId> slots;   // lane slots that hold a scalar with a value
 
     // Holds a copy of `words`, so it may outlive this.
     ir::analysis::WordFacts::EntryFact fact() const {
-        return [words = words](ir::analysis::WordId word) {
+        return [words = words, slots = slots](ir::analysis::WordId word) {
+            if (slots.contains(word))
+                return ir::analysis::uniform_fact(ir::analysis::Validity::Defined);
             return word < words.size() ? words[word] : ir::analysis::WordFact{};
         };
     }

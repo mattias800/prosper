@@ -165,6 +165,30 @@ TEST(DispatchValiditySource, ADefinedWordNoVariableHoldsIsRefused) {
         << out.rejection;
 }
 
+// s22 goes to lane 5 of v20 in one block and comes back in another. Where the first block can be
+// skipped, or s22 = s60, which nothing wrote, the slot has no value to give.
+TEST(DispatchValiditySource, ASpilledScalarIsGenuineWhereEveryPathSpilledIt) {
+    const auto program = [](uint32_t define_s22, uint32_t before_the_spill) {
+        return Words{define_s22,  before_the_spill,
+                     0xd7610014u,   // v_writelane_b32 v20, s22, 5
+                     0x00010a16u, kNextBlock,
+                     0xd7600018u,   // v_readlane_b32 s24, v20, 5
+                     0x00010b14u, v_mov(6, 24),     v_cmp(12, 6), kNextBlock, kEnd};
+    };
+    constexpr uint32_t kDefined = 0xbe960387u, kMissing = 0xbe96033cu;   // s22 = 7, s22 = s60
+    constexpr uint32_t kNothing = 0xbf800000u, kVcczSkipsTwo = 0xbf860002u;
+    for (const auto source : {ValiditySource::Plan, ValiditySource::Analysis}) {
+        SCOPED_TRACE(static_cast<int>(source));
+        const auto spilled = compile_region(program(kDefined, kNothing), 64, source);
+        EXPECT_FALSE(spilled.module.empty()) << spilled.rejection;
+        for (const Words& code : {program(kDefined, kVcczSkipsTwo), program(kMissing, kNothing)}) {
+            const auto refused = compile_region(code, 64, source);
+            EXPECT_TRUE(refused.module.empty());
+            EXPECT_NE(refused.rejection.find("s24"), std::string::npos) << refused.rejection;
+        }
+    }
+}
+
 // v9 is marked and has no value, so the dispatcher keeps no variable for it. The code after the
 // region may still read it, and must find the mark.
 TEST(DispatchValiditySource, AMarkOfARegisterTheRegionDoesNotNameSurvives) {

@@ -125,6 +125,8 @@ void Wave64MaskFlow::seed() {
     if (tracks_active)
         seed_active_vector_words(b, facts.in.front().halves.active_vectors, initial,
                                  facts.in.front().halves.relayed_vectors);
+    else if (guest)   // for spill_m0 alone, which is a tag
+        facts.in.front().halves.active_vectors.addtid_is_spill_slot = !b.is_compute;
     facts.in.front().tags.scalar_scc = initial.scc != 0;
     for (int reg : plan.entry_m0.inherited)
         if (reg <= 105) facts.in.front().m0_tokens.insert(reg);
@@ -594,6 +596,8 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             record_compare && slot >= 0 && in.opcode == kDsOpcodeReadAddtidB32 &&
             (active.current.contains(slot) || active.full_slots.contains(slot)))
             proofs.addtid_reload.insert(in.pc);
+    } else if (guest) {
+        advance_addtid_spill_words(halves.active_vectors, in, scalar_writes, false);
     }
     if (track_spilled_halves)
         advance_spilled_mask_halves(halves, in, masks, registers.static_mask_keys, scalar_writes,
