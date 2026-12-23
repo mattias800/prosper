@@ -39,13 +39,18 @@ void LoopPhis::open_exec() {
     exec = open(kPhiExec, 0, walk_.b.t_bool, exec);
 }
 
-std::vector<int> LoopPhis::open_masks() {
+std::vector<int> LoopPhis::open_masks(const std::function<bool(int)>& only_clears) {
     auto& masks = walk_.rs.sreg_bool;
     std::vector<int> keys;
     keys.reserve(masks.size());
     for (const auto& mask : masks) keys.push_back(mask.first);
     std::ranges::sort(keys);   // deterministic emission order
-    for (int key : keys) masks[key] = open(kPhiMask, key, walk_.b.t_bool, masks[key]);
+    for (int key : keys) {
+        const uint32_t entry = masks[key];
+        const uint32_t phi = masks[key] = open(kPhiMask, key, walk_.b.t_bool, entry);
+        if (entry && only_clears && !walk_.rs.sreg_bool_b32.contains(key) && only_clears(key))
+            walk_.rs.exec_subset_of[phi] = entry;
+    }
     return keys;
 }
 

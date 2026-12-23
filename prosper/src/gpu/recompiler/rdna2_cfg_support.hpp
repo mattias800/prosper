@@ -119,13 +119,17 @@ private:
     bool checked_ = false;
     bool data_certified_ = false;
     bool exec_written_ = false;
+    uint32_t header_pc_ = 0, backedge_pc_ = 0;
     uint32_t preheader_exec_ = 0;
     bool preheader_full_ = false;
 };
-// The EXEC phi at a one-armed structured if's merge. When the taken arm only narrowed the skipped
-// edge's EXEC, the merge is a subset of it too (rdna2_loop_exec_subset.cpp).
+// The EXEC phi at a structured if's merge, one-armed or not, with what holds it (record_exec_join).
 uint32_t merge_exec_arm(SpirvCompute& b, RegState& rs, uint32_t skipped_exec,
                         uint32_t skipped_block, uint32_t taken_exec, uint32_t taken_block);
+// Whether the loop only ever clears lanes of the mask in s[reg:reg+1]: each of its writes there is an
+// AND with, or an ANDN2 from, the pair itself. The mask is then within its preheader value in every
+// lap, whatever path a lap takes.
+bool loop_only_clears_mask(const std::vector<Rdna2Inst>& ins, const DivLoop& loop, int reg);
 template <class PhiRecords>
 void open_narrowing_loop_exec_phi(SpirvCompute& b, RegState& rs, uint32_t preheader,
                                   PhiRecords& phis, LoopExecSubset& proof) {

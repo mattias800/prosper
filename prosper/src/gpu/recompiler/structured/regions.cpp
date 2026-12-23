@@ -257,7 +257,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
                      ? 0u
                      : b.emit_phi_2way(b.t_bool, then_vcc, thenEnd, rs.vcc, elseEnd);
     if (then_exec != rs.exec)
-        rs.exec = b.emit_phi_2way(b.t_bool, then_exec, thenEnd, rs.exec, elseEnd);
+        rs.exec = merge_exec_arm(b, rs, then_exec, thenEnd, rs.exec, elseEnd);
     rs.exec_narrowed = then_narrowed || rs.exec_narrowed;
     rs.sreg_written.insert(then_written.begin(), then_written.end());
     for (int reg : then_written) rs.sreg_input.erase(reg);

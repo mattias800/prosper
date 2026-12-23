@@ -136,6 +136,42 @@ TEST(LocalIndexWaterfall, EveryLaneSelectsItsOwnBankAndPreservesInactiveWordsAnd
     }
 }
 
+// Sonic CrossWorlds reads several banks in a row: the next loop over the same lanes reuses the index
+// register and takes its remaining lanes from the saved mask instead of from EXEC.
+std::vector<uint32_t> chained_program() {
+    auto code = program();
+    const std::vector<uint32_t> second{
+        0xbea40420u,                 // remaining = saved cohort
+        0x7e060522u,                 // L2: s3 = readfirstlane(v34)
+        0x7da44403u, 0xbefc0303u,    // EXEC &= (s3 == v34); M0 = s3
+        0x7e4a8704u,                 // v37 = VGPR[4 + M0]
+        0x8aa47e24u, 0xbefe0424u,    // remaining &= ~EXEC; EXEC = remaining
+        0xbf85fff9u,                 // s_cbranch_scc1 L2
+        0xbefe0420u,                 // restore cohort
+    };
+    code.insert(code.begin() + 20, second.begin(), second.end());
+    return code;
+}
+
+TEST(LocalIndexWaterfall, ASecondLoopOverTheSameLanesIsProvenToo) {
+    const auto matched = [](const std::vector<uint32_t>& code, uint32_t read_pc) {
+        std::vector<Rdna2Inst> ins;
+        rdna2_walk(code.data(), code.size(), ins);
+        return local_index_waterfall(ins, read_pc).has_value();
+    };
+    const auto code = chained_program();
+    EXPECT_TRUE(matched(code, 12));
+    EXPECT_TRUE(matched(code, 21));
+    EXPECT_FALSE(compile(code, 0x5497030800ull).empty())
+        << last_terminal_reject_reason(0x5497030800ull);
+    auto other_lanes = code;
+    other_lanes[20] = 0xbea40422u;   // remaining = s[34:35], some other mask
+    EXPECT_FALSE(matched(other_lanes, 21));
+    auto narrowed = code;
+    narrowed.insert(narrowed.begin() + 20, 0x7da6009fu);   // EXEC changes after the restore
+    EXPECT_FALSE(matched(narrowed, 22));
+}
+
 TEST(LocalIndexWaterfall, MissingIndexCannotBecomeAnExecutedPredicate) {
     auto code = program();
     code[11] = 0xbf800000u;

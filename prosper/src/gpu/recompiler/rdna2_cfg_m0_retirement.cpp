@@ -56,6 +56,7 @@ bool deferred_waterfall_m0_retirement(const std::vector<Rdna2Inst>& ins, std::si
     if (first >= ins.size() || index < 0 || index > 105) return false;
     const auto end = first + std::min(ins.size() - first, std::size_t{64});
     uint32_t next = ins[first].pc;
+    bool index_replaced = false;   // the register holds another value: M0 may take that one
     for (auto at = first; at < end; ++at) {
         const auto& in = ins[at];
         if (in.pc != next || !in.len_dwords || in.len_dwords > std::size(in.words) || in.is_end ||
@@ -75,12 +76,17 @@ bool deferred_waterfall_m0_retirement(const std::vector<Rdna2Inst>& ins, std::si
         next += in.len_dwords;
         if (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB32 &&
             names_word(in.dst, 124))
-            return !names_word(in.src[0], 124) && !names_word(in.src[0], index);
+            return !names_word(in.src[0], 124) &&
+                   (index_replaced || !names_word(in.src[0], index));
         if (in.fmt == Rdna2Format::SOPP) {
             if (!sopp_is_noop(in)) return false;
         } else if (!prefix_has_no_m0_use(in)) {
             return false;
         }
+        // Whether the old index is read before this is sgpr_dead_at_merge's question, not this one's.
+        for_each_scalar_write(in, [&](int word, uint32_t width) {
+            index_replaced |= index >= word && index < word + static_cast<int>(width);
+        });
     }
     return false;
 }

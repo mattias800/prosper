@@ -101,6 +101,7 @@ std::optional<bool> Sop2Lowering::route_b32_mask_cselect() {
             ok = false; return true;
         }
         const uint32_t result = b.bsel(rs.scc, m0, m1);
+        record_exec_select_subset(rs, result, in.src[0], m0, in.src[1], m1);
         if (in.dst.value == 126) {
             rs.exec = result;
             rs.exec_narrowed = true;
@@ -163,6 +164,7 @@ std::optional<bool> Sop2Lowering::route_cselect_b64() {
         if (m0 && m1) {
             if (!rs.scc) { ok = false; return true; }   // SCC poisoned by a mask op
             uint32_t r = b.bsel(rs.scc, m0, m1);
+            record_exec_select_subset(rs, r, in.src[0], m0, in.src[1], m1);
             if (is_exec(in.dst)) { rs.exec = r; rs.exec_narrowed = true; }
             else if (in.dst.value == 106 || in.dst.value == 107) { rs.vcc = r; rs.sreg_bool_narrowed[in.dst.value] = true;
                                                                    mask_write_clobbers_pair(rs, in.dst.value); }

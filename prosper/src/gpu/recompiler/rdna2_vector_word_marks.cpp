@@ -147,6 +147,20 @@ bool exec_within(const RegState& rs, uint32_t reader, uint32_t owner) {
     return ir::cfg::guarded_exec_within(reader, owner, within);
 }
 
+void record_exec_join(RegState& rs, uint32_t merged, uint32_t left, uint32_t right) {
+    if (!merged || merged == left || merged == right) return;
+    // CONFIDENCE: HIGH -- each lane of the phi takes one of the two values, so a mask that holds
+    // both holds the phi. The walk starts at `left`, so the first hit is the narrowest on its chain.
+    for (uint32_t owner = left, hop = 0; owner && hop < 64; ++hop) {
+        if (exec_within(rs, right, owner)) {
+            rs.exec_subset_of[merged] = owner;
+            return;
+        }
+        const auto parent = rs.exec_subset_of.find(owner);
+        owner = parent == rs.exec_subset_of.end() ? 0u : parent->second;
+    }
+}
+
 namespace {
 
 ir::cfg::ExecPartition exec_partition(const RegState& rs, uint32_t value) {
@@ -322,6 +336,22 @@ bool vector_write_completes_active_word(const Rdna2Inst& in) {
 
 bool vector_read_completes_active_word(const Rdna2Inst& in) {
     return memory_read_completes_active_word(in);
+}
+
+void record_exec_select_subset(RegState& rs, uint32_t result, const Operand& first,
+                               uint32_t first_mask, const Operand& second, uint32_t second_mask) {
+    // CONFIDENCE: HIGH -- the result is one of the two masks, so it lies within a mask that contains
+    // both. `s_cselect_b64 sX, exec, 0` (a loop's uniform exit test) is the usual form: the empty
+    // mask is within any other.
+    const auto empty = [](const Operand& o) {
+        return o.kind == OperandKind::InlineInt && o.value == 0;
+    };
+    uint32_t parent = 0;
+    if (empty(second) || exec_within(rs, second_mask, first_mask))
+        parent = first_mask;
+    else if (empty(first) || exec_within(rs, first_mask, second_mask))
+        parent = second_mask;
+    if (parent && result && result != parent) rs.exec_subset_of.try_emplace(result, parent);
 }
 
 void record_exec_mask_subset(RegState& rs, uint32_t result, uint32_t left, uint32_t right,
@@ -718,6 +748,36 @@ bool fresh_mask_sources_defined(SpirvCompute& b, const RegState& rs, const Rdna2
     return true;
 }
 
+std::string describe_exec_chain(const RegState& rs, uint32_t mask) {
+    std::string text;
+    for (int hop = 0; mask && hop < 64; ++hop) {
+        text += (hop ? " < %" : " %") + std::to_string(mask);
+        const auto parent = rs.exec_subset_of.find(mask);
+        mask = parent == rs.exec_subset_of.end() ? 0u : parent->second;
+    }
+    return text;
+}
+
+std::string describe_undefined_mask_sources(const RegState& rs, const Rdna2Inst& in) {
+    std::string text;
+    for (uint32_t source = 0; source < in.n_src; ++source) {
+        if (in.src[source].kind != OperandKind::VGPR) continue;
+        for (uint32_t word = 0; word < vector_provenance_source_span(in, source); ++word) {
+            const int reg = in.src[source].value + static_cast<int>(word);
+            const auto marks = vector_word(rs, reg);
+            if (!marks.placeholder || (!marks.hard && !marks.blanket_roots.empty())) continue;
+            text += " v" + std::to_string(reg);
+            if (!marks.outside_exec) {
+                text += "=undefined in some lane, no EXEC known to hold it;";
+                continue;
+            }
+            text += "=known in EXEC %" + std::to_string(marks.outside_exec) + ", read under" +
+                    describe_exec_chain(rs, rs.exec) + (rs.exec_narrowed ? ";" : " (whole wave);");
+        }
+    }
+    return text;
+}
+
 bool native_interpolation_publishes(const SpirvCompute& b, const Rdna2Inst& in) {
     // CONFIDENCE: HIGH -- only the existing native fragment lowering publishes this Input
     // word. P1 remains its no-op, and owned packets still need the architectural P1/old-P2/M0
@@ -777,6 +837,37 @@ ScalarSourceMarks with_image_address(const RegState& rs, const Rdna2Inst& in,
 }
 }   // namespace
 
+namespace {
+// CONFIDENCE: HIGH -- V_MOVRELD_B32 (ISA 70648 12.8) writes VGPR[D + M0] in the lanes of EXEC. So in
+// every lane a register of the range holds the source or its old word. With a defined index and a
+// source defined in EXEC it misses exactly the lanes it missed before. The loop obligations of both
+// come back here to be owed by the register; nullopt when either is not defined.
+std::optional<std::set<uint64_t>> indexed_write_roots(const RegState& rs,
+                                                      const ScalarSourceMarks& source) {
+    if (!rs.sreg.contains(124) || !vector_word_defined_in_exec(rs, source, rs.exec))
+        return std::nullopt;
+    auto roots = source_roots_in_exec(rs, source, rs.exec);
+    std::erase_if(roots, arbitrary_outside_root);
+    if (sreg_word_may_be_fabricated(rs, 124)) {
+        if (!sreg_word_blanket_only(rs, 124)) return std::nullopt;
+        const auto& index = rs.sreg_loop_blanket.at(124);
+        roots.insert(index.begin(), index.end());
+    }
+    return roots;
+}
+
+ScalarSourceMarks with_loop_roots(ScalarSourceMarks marks, const std::set<uint64_t>& roots) {
+    marks.current_roots.reset();
+    if (roots.empty()) return marks;
+    marks.placeholder = true;   // soft when the register was defined
+    // Hard without a known owner and not arbitrary: no lane is claimed, so none owes anything.
+    if (!marks.hard || marks.outside_exec || marks.arbitrary)
+        marks.blanket_roots.insert(roots.begin(), roots.end());
+    if (marks.scoped_complete_word) marks.scoped_blanket_roots.insert(roots.begin(), roots.end());
+    return marks;
+}
+}   // namespace
+
 void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                               const ScalarSourceMarks& instruction_source) {
     const ScalarSourceMarks source = with_image_address(rs, in, instruction_source);
@@ -807,8 +898,13 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
     const bool complete = published_interpolation || native_image || quad_perm ||
                           complete_full_word_write(in) || memory_read_completes_active_word(in);
     const int end = relative ? rs.max_vgpr + 1 : in.dst.value + static_cast<int>(width);
+    const auto indexed_roots = relative ? indexed_write_roots(rs, source) : std::nullopt;
     for (int reg = in.dst.value; reg < end; ++reg) {
         const auto old = vector_word(rs, reg);
+        if (indexed_roots) {
+            set_word(rs.vreg_source_marks, reg, with_loop_roots(old, *indexed_roots));
+            continue;
+        }
         ScalarSourceMarks result = source;
         result.current_roots.reset();
         // CONFIDENCE: HIGH -- RDNA2 70648's ordinary VALU writes retain inactive lanes; WRITELANE

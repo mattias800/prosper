@@ -535,9 +535,8 @@ inline bool scalar_words_projectable(const SpirvCompute& b, const RegState& rs, 
     return true;
 }
 
-// s_and_saveexec_b64 saves into an SGPR pair but also writes EXEC from its source. It is the only
-// saveexec form with an emitter: s_or/xor/andn2/orn2/nand/nor/xnor_saveexec_b64 refuse as
-// unresolved-operand today (ScalarPairMask tests), and each needs the guard if it gains one.
+// s_and_saveexec_b64 saves into an SGPR pair but also writes EXEC from its source. The other
+// saveexec forms take a scalar pair through scalar_pair_lane_bit, which has this guard of its own.
 inline bool is_and_saveexec(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeAndSaveexecB64;
 }
@@ -651,6 +650,9 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
             b.stage_reject_reason = "fabricated-fresh-mask-source";
             log_recompile_diagnostic(b.diagnostic, "fabricated-fresh-mask-source", "alu",
                                      "pc=%u a fresh predicate requires defined inputs", in.pc);
+            // On its own line: SSA ids differ between builds, and the reason above is an identity.
+            log_recompile_diagnostic(b.diagnostic, "undefined-mask-source", "consequent", "pc=%u%s",
+                                     in.pc, describe_undefined_mask_sources(rs, in).c_str());
             ok = false;
             return true;
         }
@@ -686,6 +688,26 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
     return true;
 }
 
+// b32_source_word_defined for every operand, where a word that only a loop header marked
+// (sreg_loop_blanket) counts as defined: the read is recorded, and the loop's back edge refuses the
+// program if the value it hands back was not defined. A counter's low bits held in VCC_LO
+// (`s_and_b32 vcc_lo, counter, 1`) are data in every lap, not a lane mask.
+inline bool scalar_words_defined_in_loop(const SpirvCompute& b, const RegState& rs,
+                                         std::initializer_list<Operand> operands) {
+    std::set<uint64_t> roots;
+    for (const Operand& operand : operands) {
+        if (b32_source_word_defined(rs, operand)) continue;
+        const bool is_word =
+            operand.kind == OperandKind::SGPR ||
+            (operand.kind == OperandKind::Special && operand.value >= 106 && operand.value <= 124);
+        if (!is_word || !sreg_word_blanket_only(rs, operand.value)) return false;
+        const auto& assumed = rs.sreg_loop_blanket.at(operand.value);
+        roots.insert(assumed.begin(), assumed.end());
+    }
+    b.loop_blanket_roots_read.insert(roots.begin(), roots.end());
+    return true;
+}
+
 // A structured merge can leave placeholders in unrelated words without invalidating fresh SCC
 // or VCC data. Reconstruct the complete mask only from two definite scalar words; map membership
 // alone is not enough after a merge. CONFIDENCE: HIGH -- RDNA2 ISA 70648 sections 5.2 and 12.1:
@@ -693,12 +715,11 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
 inline bool vcc_b32_scalar_pair_defined(const SpirvCompute& b, const RegState& rs,
                                         const Rdna2Inst& in) {
     if (b.vcc_b32_scalar_pair_pcs.contains(in.pc)) return true;
-    if ((!b.is_compute && !b.is_fragment) || b.wave_size != 64 || !b32_sources_defined(rs, in))
-        return false;
+    if ((!b.is_compute && !b.is_fragment) || b.wave_size != 64) return false;
     Operand sibling;
     sibling.kind = OperandKind::Special;
     sibling.value = in.dst.value == 106 ? 107 : 106;
-    return b32_source_word_defined(rs, sibling);
+    return scalar_words_defined_in_loop(b, rs, {in.src[0], in.src[1], sibling});
 }
 
 inline bool vcc_b32_scalar_write_proven(const SpirvCompute& b, const RegState& rs,
@@ -706,8 +727,9 @@ inline bool vcc_b32_scalar_write_proven(const SpirvCompute& b, const RegState& r
     return !b.is_compute || b.wave_size != 64 || rs.scalar_presence_has_no_placeholders ||
            b.vcc_b32_scalar_result_pcs.contains(in.pc) ||
            b.vcc_local_scalar_write_pcs.contains(in.pc) ||
-           (b32_sources_defined(rs, in) &&
-            (b.vcc_b32_low_only_pcs.contains(in.pc) || vcc_b32_scalar_pair_defined(b, rs, in)));
+           (b.vcc_b32_low_only_pcs.contains(in.pc) &&
+            scalar_words_defined_in_loop(b, rs, {in.src[0], in.src[1]})) ||
+           vcc_b32_scalar_pair_defined(b, rs, in);
 }
 
 // The VCC sibling word of a B32 write is combined into the lane bit: when it is not projectable the

@@ -132,6 +132,8 @@ void LoopExit::publish(const LoopPhi& phi) {
                                 ? b.emit_phi_2way(phi.dom <= kPhiSgpr ? b.t_u32 : b.t_bool,
                                                   at_check, check_end, at_body, body_end)
                                 : at_check;
+    // An early leave meets the ordinary exit here. Both masks can lie within an older one.
+    if (phi.dom == kPhiExec || phi.dom == kPhiMask) record_exec_join(rs, merged, at_check, at_body);
     switch (phi.dom) {
         case kPhiVgpr: rs.vreg[phi.reg] = merged; break;
         case kPhiSgpr:
@@ -280,7 +282,9 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     phis.open_scc();
     phis.open_vcc();
     open_narrowing_loop_exec_phi(b, rs, preheader, phis.records(), exec_proof);
-    const std::vector<int> mask_keys = phis.open_masks();
+    // Fragment loops only, as for the checked EXEC proof: every lane stays until the wave leaves.
+    const std::vector<int> mask_keys = phis.open_masks(
+        [&](int reg) { return b.is_fragment && loop_only_clears_mask(ins, L, reg); });
     lane_slots.open(b, rs, ins, L.header_pc, L.backedge_pc, preheader);
     invalidate_loop_descriptor_provenance(rs, writes.scalar_may);
     // See the sibling loop above: the zero-trip path carries these aliases, not the body's.
