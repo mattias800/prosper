@@ -1,5 +1,6 @@
 // Execute guest storage writes through the production backend, then compare every
 // tiled byte (including padding and untouched texels) to the established CPU walk.
+#include "shared/live/discrete_compute_memory.hpp"
 #include "shared/live/gpu_retile.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/perf/performance_capture.hpp"
@@ -68,8 +69,12 @@ static bool volume_equation_covers_block(uint32_t mode, uint32_t bpe, bool colla
 int run_case(int argc, char** argv) {
     const bool direct = argc == 2 && std::strstr(argv[1], "direct");
     const auto fused_before = gpu_retile_compare_recordings().load();
+    const auto retiles_at_start = gpu_retile_recordings().load();
+    const auto device_copies_at_start = gpu_retile_device_output_copies().load();
     const bool compare_fallback = direct && std::strstr(argv[1], "compare-fallback");
     const bool compare_transfer = direct && std::strstr(argv[1], "compare-transfer");
+    const bool device_oom = argc == 2 && std::strstr(argv[1], "device-oom");
+    gpu_retile_device_output_failure_for_test().store(device_oom);
     const bool compare_loss = direct && std::strstr(argv[1], "compare-loss");
     bool compare_fault_exercised = false;
     const bool host_baseline = direct && std::strstr(argv[1], "host");
@@ -662,8 +667,20 @@ int run_case(int argc, char** argv) {
         } else if (support == 0) {
             check(samples == 0, "unsupported queue retains functional retile without timestamps");
         }
+        file.close();   // Windows refuses to remove an open file
         std::filesystem::remove(outcome.path);
     }
+    // Expected placement read off the device itself, not off the production rule.
+    VkPhysicalDeviceProperties properties{};
+    if (const auto physical =
+            static_cast<VkPhysicalDevice>(live_compute_physical_device_for_test()))
+        vkGetPhysicalDeviceProperties(physical, &properties);
+    const auto device_copies = gpu_retile_device_output_copies().load() - device_copies_at_start;
+    if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && !device_oom)
+        check(device_copies == gpu_retile_recordings().load() - retiles_at_start,
+              "a discrete GPU writes every retile to device memory first");
+    else
+        check(device_copies == 0, "integrated, software and full devices retile to host memory");
     if (compare_fallback || compare_loss || compare_transfer)
         check(compare_fault_exercised, "requested fused-setup failure was exercised");
     if (direct && !host_baseline && !fault_mode && !cpu) {

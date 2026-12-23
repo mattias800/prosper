@@ -3778,6 +3778,10 @@ if(TARGET prosper_core)
     prosper_add_gtest(test_memory_type_select
       SOURCES tests/gpu/memory/test_memory_type_select.cpp
       LIBRARIES prosper_core Vulkan::Vulkan)
+    prosper_add_gtest(test_discrete_compute_memory
+      SOURCES tests/shared/live/test_discrete_compute_memory.cpp
+      INCLUDES frontends
+      LIBRARIES prosper_core Vulkan::Vulkan)
   endif()
 
   prosper_add_gtest(test_rdna2_decode
@@ -7864,6 +7868,8 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
   target_link_libraries(test_gpu_retile PRIVATE prosper_live_renderer Vulkan::Vulkan)
   add_test(NAME gpu_retile COMMAND test_gpu_retile)
   add_test(NAME gpu_retile_clean COMMAND test_gpu_retile --clean)
+  add_test(NAME gpu_retile_device_oom COMMAND test_gpu_retile --device-oom)
+  add_test(NAME gpu_retile_volume_device_oom COMMAND test_gpu_retile --volume-device-oom)
   foreach(mode direct direct-clean direct-host direct-readback direct-alloc-oom direct-map-oom
                direct-alloc-loss direct-map-loss direct-compare-fallback direct-compare-loss direct-compare-transfer)
     add_test(NAME gpu_retile_${mode} COMMAND ${CMAKE_COMMAND} -E env

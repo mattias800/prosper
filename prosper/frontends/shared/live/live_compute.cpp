@@ -1093,6 +1093,10 @@ std::atomic<uint32_t>& compare_memory_topology() {
     return value;
 }
 
+bool compute_memory_is_discrete() {
+    return compare_memory_topology().load(std::memory_order_relaxed) == 1u;
+}
+
 // Called once from each device-init path, with the physical device that will run the comparison.
 // INTEGRATED_GPU is the signal, not a heap-size heuristic: it is what the Vulkan spec offers for
 // "this device shares memory with the host", it is what decides whether the comparison's reads cross
@@ -1250,6 +1254,7 @@ struct VulkanComputeContext {
     VkQueryPool dispatch_timestamp_pool = VK_NULL_HANDLE;
     uint32_t dispatch_timestamp_capacity = 0;
     float timestamp_period_ns = 0.0f;
+    prosper::frontend::DeviceMemoryBackoff device_memory_backoff;
     uint32_t timestamp_valid_bits = 0;
     bool timestamp_properties_observed = false;
     uint32_t descriptor_buffer_capacity = 0;
@@ -3545,10 +3550,19 @@ struct VulkanComputeContext {
     }
 
     uint32_t host_memory_type(uint32_t bits) const {
-        const VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        return prosper::gpu::select_memory_type(memory, bits, wanted,
-                                                VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        return prosper::frontend::host_read_memory_type(memory, bits);
+    }
+
+    // The retile's buffers and descriptors. Only for work never submitted, or completed.
+    void release_retile_output(BoundImage& image) {
+        if (image.retile_pool) vkDestroyDescriptorPool(device, image.retile_pool, nullptr);
+        image.retile_pool = VK_NULL_HANDLE;
+        image.retile_set = VK_NULL_HANDLE;
+        image.retile_device_output.destroy(*this);
+        if (image.retile_buffer) vkDestroyBuffer(device, image.retile_buffer, nullptr);
+        if (image.retile_memory) release_memory(image.retile_memory);
+        image.retile_buffer = VK_NULL_HANDLE;
+        image.retile_memory = VK_NULL_HANDLE;
     }
 
     // #3656. Lazily builds the scratch argument record and the validation pass. False means the
@@ -7587,9 +7601,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     vkDestroyImage(ctx.device, images[i].image, nullptr);
                 if (images[i].memory) ctx.release_memory(images[i].memory);
             }
-            if (images[i].retile_pool) vkDestroyDescriptorPool(ctx.device, images[i].retile_pool, nullptr);
-            if (images[i].retile_buffer) vkDestroyBuffer(ctx.device, images[i].retile_buffer, nullptr);
-            if (images[i].retile_memory) ctx.release_memory(images[i].retile_memory);
+            ctx.release_retile_output(images[i]);
             if (staging[i]) vkDestroyBuffer(ctx.device, staging[i], nullptr);
             if (staging_memory[i]) ctx.release_memory(staging_memory[i]);
         }
@@ -11230,6 +11242,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         !vk_soft_handle_ok(bi.retile_memory, "retile-memory-handle") ||
                         !vk_soft_ok(vkBindBufferMemory(ctx.device, bi.retile_buffer,
                             bi.retile_memory, 0), "retile-bind")) return false;
+                    bi.retile_device_output.prepare(ctx, compute_memory_is_discrete(),
+                                                    requirements.memoryTypeBits, ci.size);
                     // Delay only a potential fused binding until the shared comparison flags exist.
                     // This avoids allocating an ordinary retile descriptor pool just to replace it.
                     bi.retile_binding_pending = fused_retile_enabled &&
@@ -11240,17 +11254,15 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         bi.exact_result_bytes <= max_gpu_compare_image_bytes() &&
                         ctx.result_compare_group_count(bi.exact_result_bytes);
                     if (bi.retile_binding_pending) return true;
-                    return vk_soft_ok(retile.bind(staging[i], bi.retile_buffer,
-                        bi.retile_parameters, bi.retile_pool, bi.retile_set,
-                        bi.direct_retile ? bi.view : VK_NULL_HANDLE), "retile-descriptors");
+                    return vk_soft_ok(retile.bind(staging[i], bi.retile_output(),
+                                                  bi.retile_parameters, bi.retile_pool,
+                                                  bi.retile_set,
+                                                  bi.direct_retile ? bi.view : VK_NULL_HANDLE),
+                                      "retile-descriptors");
                 };
                 if (!prepare()) {
                     decline(GpuRetileDecline::PrepareFailed, r, bpe);
-                    if (bi.retile_pool) vkDestroyDescriptorPool(ctx.device, bi.retile_pool, nullptr);
-                    if (bi.retile_buffer) vkDestroyBuffer(ctx.device, bi.retile_buffer, nullptr);
-                    if (bi.retile_memory) ctx.release_memory(bi.retile_memory);
-                    bi.retile_pool = VK_NULL_HANDLE; bi.retile_set = VK_NULL_HANDLE;
-                    bi.retile_buffer = VK_NULL_HANDLE; bi.retile_memory = VK_NULL_HANDLE;
+                    ctx.release_retile_output(bi);
                     bi.direct_retile = false;
                     if (ctx.device_lost) { images_ready = false; break; }
                 } else if (!bi.retile_binding_pending) {
@@ -11599,8 +11611,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             VkMemoryRequirements requirements{};
             if (compare_ready) {
                 vkGetBufferMemoryRequirements(ctx.device, compare_flags, &requirements);
-                compare_flags_memory = ctx.allocate_memory(
-                    requirements.size, ctx.host_memory_type(requirements.memoryTypeBits), true);
+                compare_flags_memory =
+                    allocate_compare_flags(ctx, compute_memory_is_discrete(), requirements);
                 compare_ready = vk_soft_handle_ok(compare_flags_memory, "compare-flags-memory") &&
                     vk_soft_ok(vkBindBufferMemory(ctx.device, compare_flags,
                                                  compare_flags_memory, 0),
@@ -11695,10 +11707,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         bi.retile_parameters.kind, fallback.image_source, bi.arrayed_2d, ctx.physical, true);
                 }
                 if (vk_soft_ok(prepared, "retile-compare-pipeline")) {
-                    bound = vk_soft_ok(fused.bind(staging[i], bi.retile_buffer, bi.retile_parameters,
-                        bi.retile_pool, bi.retile_set, bi.direct_retile ? bi.view : VK_NULL_HANDLE,
-                        bi.result_baseline, compare_flags, bi.compare_flag_index * ctx.compare_flag_stride()),
-                        "retile-compare-descriptor");
+                    bound =
+                        vk_soft_ok(fused.bind(staging[i], bi.retile_output(), bi.retile_parameters,
+                                              bi.retile_pool, bi.retile_set,
+                                              bi.direct_retile ? bi.view : VK_NULL_HANDLE,
+                                              bi.result_baseline, compare_flags,
+                                              bi.compare_flag_index * ctx.compare_flag_stride()),
+                                   "retile-compare-descriptor");
                     if (bound) bi.fused_retile = &fused;
                     else {
                         if (bi.retile_pool) vkDestroyDescriptorPool(ctx.device, bi.retile_pool, nullptr);
@@ -11707,17 +11722,15 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
             }
             if (!bound && !ctx.device_lost)
-                bound = vk_soft_ok(fallback.bind(staging[i], bi.retile_buffer, bi.retile_parameters,
-                    bi.retile_pool, bi.retile_set, bi.direct_retile ? bi.view : VK_NULL_HANDLE),
-                    "retile-fallback-descriptor");
+                bound =
+                    vk_soft_ok(fallback.bind(staging[i], bi.retile_output(), bi.retile_parameters,
+                                             bi.retile_pool, bi.retile_set,
+                                             bi.direct_retile ? bi.view : VK_NULL_HANDLE),
+                               "retile-fallback-descriptor");
             decline(bound ? GpuRetileDecline::Admitted : GpuRetileDecline::PrepareFailed,
                     bi.resource, 4u << bi.retile_parameters.words[2]);
             if (!bound) {
-                if (bi.retile_pool) vkDestroyDescriptorPool(ctx.device, bi.retile_pool, nullptr);
-                if (bi.retile_buffer) vkDestroyBuffer(ctx.device, bi.retile_buffer, nullptr);
-                if (bi.retile_memory) ctx.release_memory(bi.retile_memory);
-                bi.retile_pool = VK_NULL_HANDLE; bi.retile_set = VK_NULL_HANDLE;
-                bi.retile_buffer = VK_NULL_HANDLE; bi.retile_memory = VK_NULL_HANDLE;
+                ctx.release_retile_output(bi);
                 bi.direct_retile = false;
                 // Descriptor failure restores image transfer plus CPU tiling. The comparator still
                 // consumes the same staging allocation, but its last writer is now TRANSFER.
@@ -12666,10 +12679,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const ShaderResource* r = bi.resource;
             if (bi.direct_retile) {
                 const uint32_t retile_start = storage_timestamp();
-                (bi.fused_retile ? *bi.fused_retile : ctx.image_retile_pipelines[bi.image_retile_index])
-                    .record(command, staging[i], bi.retile_buffer, bi.retile_set, bi.retile_parameters,
-                            bi.image, bi.result_baseline, compare_flags,
-                            bi.compare_flag_index == SIZE_MAX ? 0 : bi.compare_flag_index * ctx.compare_flag_stride());
+                (bi.fused_retile ? *bi.fused_retile
+                                 : ctx.image_retile_pipelines[bi.image_retile_index])
+                    .record(command, staging[i], bi.retile_buffer, bi.retile_set,
+                            bi.retile_parameters, bi.image, bi.result_baseline, compare_flags,
+                            bi.compare_flag_offset(ctx.compare_flag_stride()),
+                            bi.retile_device_output);
                 storage_timestamp();
                 if (perf_gpu_timing) storage_timestamp_spans.emplace_back(retile_start, true);
             }
@@ -12703,13 +12718,16 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (perf_gpu_timing) storage_timestamp_spans.emplace_back(transfer_start, false);
                 if (bi.retile_buffer) {
                     const uint32_t retile_start = storage_timestamp();
-                    (bi.fused_retile ? *bi.fused_retile :
-                     bi.retile_parameters.kind == RetileShaderKind::PackedSubwordArray ? ctx.packed_retile_pipeline :
-                     bi.retile_parameters.kind == RetileShaderKind::Volume3D ? ctx.volume_retile_pipeline : ctx.retile_pipeline)
-                        .record(command, staging[i], bi.retile_buffer,
-                                bi.retile_set, bi.retile_parameters, VK_NULL_HANDLE, bi.result_baseline,
-                                compare_flags, bi.compare_flag_index == SIZE_MAX ? 0 :
-                                    bi.compare_flag_index * ctx.compare_flag_stride());
+                    (bi.fused_retile ? *bi.fused_retile
+                     : bi.retile_parameters.kind == RetileShaderKind::PackedSubwordArray
+                         ? ctx.packed_retile_pipeline
+                     : bi.retile_parameters.kind == RetileShaderKind::Volume3D
+                         ? ctx.volume_retile_pipeline
+                         : ctx.retile_pipeline)
+                        .record(command, staging[i], bi.retile_buffer, bi.retile_set,
+                                bi.retile_parameters, VK_NULL_HANDLE, bi.result_baseline,
+                                compare_flags, bi.compare_flag_offset(ctx.compare_flag_stride()),
+                                bi.retile_device_output);
                     storage_timestamp();
                     if (perf_gpu_timing) storage_timestamp_spans.emplace_back(retile_start, true);
                 }
@@ -14096,6 +14114,11 @@ int live_compute_timestamp_support_for_test() {
     auto* context = g_live_compute_context.load(std::memory_order_acquire);
     if (!context || !context->timestamp_properties_observed) return -1;
     return context->timestamp_valid_bits != 0 && context->timestamp_period_ns > 0 ? 1 : 0;
+}
+
+void* live_compute_physical_device_for_test() {
+    auto* context = g_live_compute_context.load(std::memory_order_acquire);
+    return context ? context->physical : VK_NULL_HANDLE;
 }
 
 uint64_t live_compute_queue_submit_attempts() {
