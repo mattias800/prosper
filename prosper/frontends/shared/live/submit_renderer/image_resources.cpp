@@ -526,15 +526,16 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               if (g_ever_volume_target && sampled_source_addr) {
                   const uint64_t sampled_bytes = std::max<uint64_t>(
                       1u, prosper::gpu::gpu_capture_resource_footprint(r));
+                  uint64_t owner = 0;
                   const bool unpublished_interior_alias = any_volume_target(g_rtt,
                       [&](uint64_t volume_base, const RttSurf& surface) {
+                          owner = volume_base;
                           return volume_base != sampled_source_addr &&
-                              unpublished_volume_may_overlap(
-                                  volume_base, surface.volume_guest_bytes,
-                                  sampled_source_addr, sampled_bytes);
+                              unpublished_volume_blocks_read(volume_base, surface,
+                                                             sampled_source_addr, sampled_bytes);
                       });
                   if (unpublished_interior_alias) {
-                      report_volume_sample_drop("interior-alias", sampled_source_addr, sampled_bytes);
+                      report_volume_sample_drop("interior-alias", sampled_source_addr, sampled_bytes, owner);
                       return {ImageDisposition::Reject, DropReason::VolumeInteriorAlias};
                   }
               }

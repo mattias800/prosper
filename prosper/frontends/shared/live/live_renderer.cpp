@@ -980,7 +980,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     prosper::gpu::set_unpublished_volume_query([invalidate_ds](uint64_t addr, uint64_t bytes) {
         drain_guest_gpu_writes(g_rtt, invalidate_ds);
         return any_volume_target(g_rtt, [&](uint64_t base, const RttSurf& surface) {
-            return unpublished_volume_may_overlap(base, surface.volume_guest_bytes, addr, bytes);
+            return unpublished_volume_blocks_read(base, surface, addr, bytes);
         });
     });
     // #4625: a consumer that needs guest bytes asks for the claimed volumes it overlaps to be
@@ -991,8 +991,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         drain_guest_gpu_writes(g_rtt, invalidate_ds);
         std::vector<uint64_t> bases;
         any_volume_target(g_rtt, [&](uint64_t base, const RttSurf& surface) {
-            if (unpublished_volume_may_overlap(base, surface.volume_guest_bytes, addr, bytes))
-                bases.push_back(base);
+            if (unpublished_volume_blocks_read(base, surface, addr, bytes)) bases.push_back(base);
             return false;
         });
         if (bases.empty()) return VolumePublication::NothingToPublish;
