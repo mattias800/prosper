@@ -1105,6 +1105,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/execute/test_compute_dispatch_launch.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  # Which compute dispatches overwrite a whole 3D image, so its old bytes do not matter.
+  prosper_add_gtest(test_compute_full_image_store
+    SOURCES tests/gpu/recompiler/test_compute_full_image_store.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_compute_vgpr_allocation
     SOURCES tests/gpu/capture/test_compute_vgpr_allocation.cpp
     INCLUDES tests

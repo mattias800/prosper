@@ -27,6 +27,8 @@
 
 namespace prosper::gpu {
 
+struct ComputeItem;
+
 // The guest layout a volume producer pass wrote, recorded when the renderer takes its claim.
 struct VolumeGuestLayout {
     uint32_t width = 0, height = 0, depth = 0;
@@ -85,5 +87,10 @@ VolumePublication publish_renderer_volumes(uint64_t gpu_addr, uint64_t bytes);
 // from its current 2D representation. Returns nullptr to admit the binding, else the skip reason.
 const char* compute_renderer_volume_refusal(uint64_t gpu_addr, uint64_t bytes,
                                             bool guest_bytes_needed);
+
+// The exception to that gate for a write-only image binding: a dispatch that stores every texel does
+// not care what the guest bytes hold, and its own write ends the claim. nullptr when that is proved
+// (gpu/recompiler/compute_full_image_store.hpp), else a literal naming what was not.
+const char* compute_item_full_image_store_gap(const ComputeItem& item, uint32_t binding);
 
 }   // namespace prosper::gpu
