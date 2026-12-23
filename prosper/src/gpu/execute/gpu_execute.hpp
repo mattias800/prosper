@@ -38,6 +38,7 @@
 #include "gpu/execute/dcc_helper_program.hpp"   // AGC colour-block utility program
 #include "gpu/execute/efc_helper_program.hpp"   // AGC eliminate-fast-clear rectangle (#1588)
 #include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"   // merged-NGG draw description (#3135 P4)
 #include "gpu/execute/ngg_live_draw.hpp"   // its live producer (#3135 P5)
 #include "gpu/execute/ngg_draw_indices.hpp"   // an indexed draw's index fetch (#3135 P6)
@@ -589,6 +590,7 @@ bool dyntrace_failed_shader_enabled(uint64_t code_addr);
 // textures / storage images — never on binding 2 or 3 (the recompiler's two hardwired cbufs) so a
 // texture-first shader can't collide two descriptor types at one binding (#157). Exposed for testing.
 void assign_convention_bindings(ShaderResourceTable& t, uint32_t first);
+inline constexpr uint32_t kPsBindingBase = 32;   // where a pixel table's bindings start
 
 // Join the resource contracts for a separately-installed vertex-fetch prolog and main shader.
 // Per-instruction provenance in the main table is rebased to its linked PC, then the complete table
@@ -2358,17 +2360,20 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             return false;
         }
     }
+    GraphicsReadSource vertex_source, chain_source, pixel_source;
     std::shared_ptr<ShaderResourceTable> vrt =
         owned_vertex ? nullptr
                      : build_stage_table(ds, vertex_chain ? rs.es_addr : vs_program_addr, false,
                                          vcount_hint, draw ? draw->command_order : 0,
                                          vertex_chain ? nullptr : raw_context, checked_vertex.get(),
-                                         checked_vertex ? &out.original_vs_source : nullptr);
+                                         &vertex_source);
+    if (checked_vertex) out.original_vs_source = vertex_source;
     std::shared_ptr<ShaderResourceTable> chain_vrt;
     if (vertex_chain) {
         const size_t prolog_resource_count = vrt ? vrt->resources.size() : 0;
-        chain_vrt = build_stage_table(ds, chain_addr, false, vcount_hint,
-                                      draw ? draw->command_order : 0);
+        chain_vrt =
+            build_stage_table(ds, chain_addr, false, vcount_hint, draw ? draw->command_order : 0,
+                              nullptr, nullptr, &chain_source);
         vrt = merge_vertex_chain_resource_tables(vrt, chain_vrt,
                                                   static_cast<uint32_t>(vertex_prolog.prefix_dwords));
         if (getenv("PROSPER_DBG")) {
@@ -2388,13 +2393,19 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         owned_fragment || scalar_bank || pixel_shader_unused
             ? nullptr
             : build_stage_table(ds, rs.ps_addr, true, vcount_hint, draw ? draw->command_order : 0,
-                                raw_context, checked_fragment.get(),
-                                checked_fragment ? &out.original_ps_source : nullptr);
+                                raw_context, checked_fragment.get(), &pixel_source);
+    if (checked_fragment) out.original_ps_source = pixel_source;
     if (scalar_bank)
         out.original_ps_source = checked_graphics_source_observation(checked_fragment.get());
     const bool rect_list = rs.prim_type == 7u || rs.prim_type == 17u;
     const bool rect_list_synthesis = needs_rect_list_synthesis(
         rs.prim_type, draw && draw->indexed, vcount_hint, vrt.get());
+    attach_graphics_user_data(
+        vrt, ds, {vertex_source.decoded, chain_source.decoded, vertex_prolog.prefix_dwords},
+        GraphicsValueStage::Vertex);
+    attach_graphics_user_data(prt, ds, {pixel_source.decoded, nullptr, 0},
+                              rs.ps_wave32 ? GraphicsValueStage::PixelWave32
+                                           : GraphicsValueStage::PixelWave64);
     // Keep this diagnostic narrow enough for a routed title run.  PROSPER_DBG/GFXLOG both perturb
     // GTA V heavily and generate enormous logs; this switch proves that the post-VS RectList path
     // actually armed, and names the exact producer/consumer pair, without changing execution.
@@ -3544,8 +3555,11 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             // recipe is PS-resource-free; a retained normalized table is identity, NOT a live
             // content/read-PC/epoch lease. Resource-bearing programs keep that explicit gap.
             inputs->ps_resources.observed = true;
-            inputs->ps_resources.table = prt ? prt : std::make_shared<const ShaderResourceTable>();
-            if (prt && !prt->resources.empty())
+            // The packet loads its user SGPRs itself, so their buffer is no resource of it.
+            const bool resources = guest_resources(prt.get()) && !prt->resources.empty();
+            inputs->ps_resources.table =
+                resources ? prt : std::make_shared<const ShaderResourceTable>();
+            if (resources)
                 inputs->ps_resources.rejection = "fragment-draw-live-resource-lease-unimplemented";
         }
         // The independently admitted owned-stage route keeps its own complete stage/event plan.

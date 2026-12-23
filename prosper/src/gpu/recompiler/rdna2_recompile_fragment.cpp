@@ -1,3 +1,4 @@
+#include "gpu/recompiler/graphics_user_data_entry.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/spirv/fragment_reconvergence.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
@@ -556,6 +557,8 @@ std::vector<uint32_t> recompile_fragment_impl(
     // only in the CFG dispatcher: a shader emitted straight-line otherwise carries an empty set and
     // its SRT pointer load reaches the constant-buffer path and rejects the whole shader (#3616).
     seed_smem_pointer_provenance(rs, ins);
+    load_graphics_user_data(b, rs, ins, rt);
+    rt = guest_resources(rt);
     if (!retain_original_owned_nested_wide_proof(rs, original_owned_nested_wide)) {
         log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
                                  "specialization lacks original nested wide source authority");

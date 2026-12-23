@@ -19,6 +19,7 @@
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/resources/graphics_user_data.hpp"
 #include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/texture/tile.hpp"
 #include "gpu/present/videoout_present.hpp"
@@ -98,7 +99,9 @@ UnavailableSources capture_unavailable_draw_sources(const std::vector<DrawItem>&
 // register-offset load: one word for an x1 source, two for an x2 source (#4578). Preserve each
 // draw's observation independently, including when another draw uses the same guest address after
 // it changes. Ordinary guest-backed buffers keep their shared allocation intervals.
+// A graphics stage's user SGPR words are such an observation too, at no guest address at all.
 bool owns_scalar_word(const ShaderResourceTable& table, const ShaderResource& resource) {
+    const bool user_data = is_graphics_user_data(resource);
     const bool owned_wide = std::any_of(
         table.owned_raw_snapshot_requirements.begin(), table.owned_raw_snapshot_requirements.end(),
         [&](const auto& requirement) {
@@ -110,10 +113,10 @@ bool owns_scalar_word(const ShaderResourceTable& table, const ShaderResource& re
     return resource.cls == ResourceClass::ConstantBuffer && resource.format == DataFormat::Uint32 &&
            resource.num_components == 1u &&
            (resource.size == sizeof(uint32_t) || resource.size == 2u * sizeof(uint32_t) ||
-            owned_wide) &&
+            owned_wide || user_data) &&
            resource.host_data_size == resource.size && resource.host_data &&
            !resource.host_data_prefix_bytes && !resource.table_index_count &&
-           !resource.metadata_addr && resource.fetch_pc != UINT32_MAX &&
+           !resource.metadata_addr && (resource.fetch_pc != UINT32_MAX || user_data) &&
            std::any_of(table.owned_host_data.begin(), table.owned_host_data.end(),
                        [&](const auto& owner) {
                            return owner && owner->size() == resource.size &&

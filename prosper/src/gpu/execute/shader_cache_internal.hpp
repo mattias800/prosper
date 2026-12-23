@@ -21,6 +21,7 @@
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 #include "gpu/execute/graphics_nested_wide_reader.hpp"
+#include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/split_t8_proof.hpp"
 #include "diagnostics/env_submit.hpp"
 #include "diagnostics/watch_list.hpp"   // strict 0x-only watch parsing (shared with the RTT watch)
@@ -117,6 +118,7 @@ struct ShaderResourceCompileKey {
     uint32_t scalar_buffer_dword_count = 0;
     bool scalar_buffer_contract_valid = true;
     uint32_t srt_offset = 0;
+    uint32_t user_data_bytes = 0;   // the shell loads the words the draw supplies, and no more
     uint32_t sgpr_base = 0;
     uint32_t fetch_pc = 0;
     uint32_t nested_raw_snapshot_bytes = 0;
@@ -480,6 +482,7 @@ struct ShaderCompileKeyHash {
             hash = hash_mix(hash, resource.flat_base_sgpr);
             hash = hash_mix(hash, resource.bvh_box_grow);
             hash = hash_mix(hash, resource.bvh_sort_enabled);
+            hash = hash_mix(hash, resource.user_data_bytes);
             hash = hash_mix(hash, resource.null_bvh);
             hash = hash_mix(hash, resource.zero_record_raw);
             hash = hash_mix(hash, resource.optional_null_raw_load);
@@ -624,6 +627,8 @@ struct DecodedShader {
     FoldControlPlan shader_constant_control_plan;
     // Code-only split-T# proof results for this byte version (split_t8_proof.hpp).
     std::shared_ptr<SplitT8ProofCache> split_t8_cache = make_split_t8_proof_cache();
+    // Which user SGPRs a graphics stage of this program reads as values, solved at its first draw.
+    std::shared_ptr<GraphicsValueWordsMemo> value_words = make_graphics_value_words_memo();
     // Where the decoded stream ends and whether the code past it is proven closed; both control
     // plans and any invocation-local plan are built against it (fold_control_plan.hpp).
     FoldStreamTail fold_tail;

@@ -1534,6 +1534,11 @@ if(TARGET prosper_core)
     INCLUDES src tests
     LIBRARIES prosper_core)
 
+  # #5608: which draws get the resource with their user SGPR words, and its shape.
+  prosper_add_gtest(test_graphics_user_data
+    SOURCES tests/gpu/execute/test_graphics_user_data.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
   # #3135 P5: live admission of merged-NGG draws -- the register table, the device half and the
   # cached live producer. Pure CPU; the Kena arms compile the captured chain from tests/data.
   prosper_add_gtest(test_ngg_draw_admission
@@ -4041,6 +4046,11 @@ if(TARGET prosper_core)
       LIBRARIES prosper_core)
   endforeach()
 
+  # #5608: the user SGPR words a vertex or fragment shell loads, and what it refuses them as.
+  prosper_add_gtest(test_graphics_user_data_shell
+    SOURCES tests/gpu/recompiler/test_graphics_user_data_shell.cpp
+    LIBRARIES prosper_core)
+
   # Native sidecar replay plus an explicit test-owned packet profile (not a live sidecar schema).
   # Reuse the ordinary corpus comparator and selected-service census reporter.
   add_executable(test_cfg_service_inspect tools/shader_inspect/cfg_service_witness_inspect.cpp)
@@ -6275,6 +6285,11 @@ endif()
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_tiled_nv12_upload
         SOURCES tests/shared/live/test_tiled_nv12_upload.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
+      # #5608: a vertex or pixel shader that reads user SGPRs as values, rendered and replayed.
+      prosper_add_gtest(test_graphics_user_data_live
+        SOURCES tests/shared/live/test_graphics_user_data_live.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       add_executable(test_graphics_raw_wide_upload tests/shared/live/test_graphics_raw_wide_upload.cpp)
