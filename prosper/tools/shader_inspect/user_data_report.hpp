@@ -38,7 +38,7 @@ inline uint32_t recorded_value_words(const gpu::RefusedShaderInputs& inputs) {
 }
 
 // Adds the buffer to a recording made before it existed. False when the recording has no use for
-// it, or does not say what the launch loads.
+// it, or does not say what the launch loads. Prints a line when the recorded count is zero.
 inline bool supply_recorded_user_data(gpu::RefusedShaderInputs& inputs) {
     if (!recorded_value_words(inputs)) return false;
     auto supplied = std::make_shared<gpu::RefusedGraphicsInputs>(*inputs.graphics);
@@ -51,7 +51,14 @@ inline bool supply_recorded_user_data(gpu::RefusedShaderInputs& inputs) {
         (invocation.has_resources && invocation.resources.resources.empty()))
         return false;
     const uint32_t count = recorded_user_sgprs(launch.rsrc2[bank]);
-    if (!count || count > launch.user_data[bank].size()) return false;
+    if (!count) {
+        std::printf("inputs-user-data-not-supplied reason=recorded-user-sgpr-count-zero%s\n",
+                    pixel ? ""
+                          : " (the live draw then uses the range the program's header declares, "
+                            "which a recording does not hold)");
+        return false;
+    }
+    if (count > launch.user_data[bank].size()) return false;
     gpu::append_graphics_user_data(invocation.resources, {launch.user_data[bank].data(), count},
                                    pixel);
     const auto& bytes = invocation.resources.owned_host_data.back();

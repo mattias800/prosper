@@ -251,7 +251,8 @@ TEST(MissingRegisterReads, RefusesAMergedVertexProgramThatComputesWithASystemWor
     EXPECT_EQ(vertex(kAllocate, 0), "refused: launch-system-word s0 pc=1 has no value");
     EXPECT_EQ(vertex(kAllocate, 7), "refused: launch-system-word s7 pc=1 has no value");
     EXPECT_EQ(vertex(kAllocate, 1), "refused: launch-system-word s1 pc=1 has no value");
-    EXPECT_EQ(vertex(kAllocate, 4), "refused: launch-system-word s4 pc=1 has no value");
+    EXPECT_EQ(vertex(kAllocate, 4), "refused: launch-system-word s4 pc=1 has no value: "
+                                    "off-chip LDS base (tessellation)");
     EXPECT_EQ(vertex(kAllocate, 2), "s2@1:launch-unknown");   // compiled, with the alarm
     EXPECT_EQ(vertex(kAllocate, 3), "");   // the merged wave information is supplied
     EXPECT_EQ(vertex(kAllocate, 8), "s8@1:launch-unknown");

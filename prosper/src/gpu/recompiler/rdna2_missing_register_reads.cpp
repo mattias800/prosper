@@ -112,8 +112,12 @@ bool refuse_launch_system_read(const SpirvCompute& b, const std::vector<Rdna2Ins
         if (read.file != PlaceholderFile::Scalar || read.cause == MissingReadCause::LostWrite ||
             word < first || word - first >= count)
             continue;
+        // s4 of a merged vertex stage is the one word with a name of its own: a tessellation
+        // evaluation program reads its patch through it.
+        const bool off_chip = b.diagnostic.stage == RecompileDiagnosticStage::Vertex && word == 4;
         log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                 "launch-system-word s%u pc=%u has no value", word, read.pc);
+                                 "launch-system-word s%u pc=%u has no value%s", word, read.pc,
+                                 off_chip ? ": off-chip LDS base (tessellation)" : "");
         return true;
     }
     return false;

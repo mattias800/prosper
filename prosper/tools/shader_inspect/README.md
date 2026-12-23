@@ -260,7 +260,9 @@ inputs-user-data values=s0,s1,s2,s3 words=4 source=recorded-table
 draw supplies them in one constant buffer of the table (`src/gpu/resources/graphics_user_data.hpp`).
 `source=none` is a recording without that buffer, for example one made before it existed: the
 replay compiles, and its module reads the words as 0. `--supply-user-data` then builds the buffer
-from the launch registers of the recording (`source=recorded-registers`).
+from the launch registers of the recording (`source=recorded-registers`). A recorded count of zero
+supplies nothing and prints `inputs-user-data-not-supplied`: a live vertex stage then uses the range
+that its header declares, which a recording does not hold.
 
 ## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
 
