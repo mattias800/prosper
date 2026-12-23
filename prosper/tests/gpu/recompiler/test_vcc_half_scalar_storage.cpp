@@ -36,6 +36,7 @@ ShaderResourceTable output_buffer() {
 Words compile(const Words& code, uint64_t address, uint32_t native = 0, uint32_t wave = kLanes) {
     const auto resources = output_buffer();
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.native_subgroup_size = native;
     config.wave_size = wave;
     config.local_x = wave;

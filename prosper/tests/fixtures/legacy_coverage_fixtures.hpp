@@ -56,6 +56,7 @@ inline gpu::ShaderResourceTable dispatch_resources() {
 }
 inline gpu::ComputeShaderConfig wave32(bool native) {
     gpu::ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.wave_size = 32;
     config.native_subgroup_size = native ? 32u : 0u;
     return config;

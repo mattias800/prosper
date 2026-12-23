@@ -1841,6 +1841,7 @@ int main() {
                           &dispatch_rt).empty(),
           "a nested varying-VCC compute CFG preserves spilled EXEC and lowers through the dispatcher");
     ComputeShaderConfig wave32_dispatch_config;
+    wave32_dispatch_config.mask_words_retry = false;
     wave32_dispatch_config.wave_size = 32;
     CHECK(!recompile_compute(compute_cfg_dispatch, std::size(compute_cfg_dispatch),
                              &dispatch_rt, wave32_dispatch_config).empty(),

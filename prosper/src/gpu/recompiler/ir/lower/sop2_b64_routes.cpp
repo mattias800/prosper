@@ -168,7 +168,8 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
                      : in.opcode == 0x1b ? b.land(n0, n1)   // nor
                                          : b.logical_not(x);   // xnor
         const auto words = native_logical_result_words(b, rs, in, r);
-        if (native_logical_data_demanded(b, in) && (!words[0] || !words[1])) {
+        if (native_logical_data_demanded(b, in) && (!words[0] || !words[1]) &&
+            !mask_gives_words(b)) {
             b.stage_reject_pc = in.pc;
             b.stage_reject_reason = "native-logical-data-words-unavailable";
             if (const auto reader = b.native_logical_data_readers.find(in.pc);

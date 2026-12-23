@@ -33,7 +33,7 @@ from the recompiler), its LLVM encoding and a hand-computed value in
 
 ## The ctest and the known failures
 
-`test_shader_fuzz` runs seeds 1..160 on the three targets, every program of `known_failures.txt`, and two
+`test_shader_fuzz` runs seeds 1..160 on every target, every program of `known_failures.txt`, and two
 errors planted in the compiled modules that it has to catch and shrink. `test_shader_fuzz_model` checks
 the model against LLVM's encodings and values computed by hand.
 

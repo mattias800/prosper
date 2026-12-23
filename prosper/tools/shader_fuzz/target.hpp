@@ -13,8 +13,10 @@
 
 namespace prosper::shader_fuzz {
 
-enum class Target : uint8_t { Compute0, Compute64, Pixel64 };
-constexpr std::array kTargets{Target::Compute0, Target::Compute64, Target::Pixel64};
+// Ballot64: Compute64 through the recompiler's last retry alone, which few programs reach by themselves.
+enum class Target : uint8_t { Compute0, Compute64, Ballot64, Pixel64 };
+constexpr std::array kTargets{Target::Compute0, Target::Compute64, Target::Ballot64,
+                              Target::Pixel64};
 std::string_view name(Target target);
 std::optional<Target> target_named(std::string_view name);
 constexpr bool is_pixel(Target target) {

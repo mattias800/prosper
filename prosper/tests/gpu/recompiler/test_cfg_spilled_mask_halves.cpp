@@ -176,6 +176,7 @@ std::vector<uint32_t> compile(const uint32_t (&prefix)[N], uint32_t native_subgr
     code.push_back(define_tail_input ? 0x7e020280u : 0x7e020200u);
     code.insert(code.end(), std::begin(kTail), std::end(kTail));
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.local_x = 64;
     config.wave_size = 64;
     config.native_subgroup_size = native_subgroup_size;
@@ -377,6 +378,7 @@ TEST(CfgSpilledMaskHalves, ConstantBranchRecoveryAlsoRetriesWordlessMaskHalves) 
     code.push_back(0x7e020280u);
     code.insert(code.end(), std::begin(kTail), std::end(kTail));
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.local_x = 64;
     config.wave_size = 64;
     config.native_subgroup_size = 64;

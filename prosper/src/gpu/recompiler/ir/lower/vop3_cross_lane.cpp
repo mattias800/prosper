@@ -61,7 +61,9 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
         bool mask_source = false;
         const bool proven_half_alias =
             b.wave64_mask_writelane_alias_pcs.contains(in.pc);
-        if (proven_half_alias) {
+        if (mask_gives_words(b)) {
+            // The slot holds the dword, whatever the pair is.
+        } else if (proven_half_alias) {
             const auto half = rs.sreg_wave64_mask_half.find(in.src[0].value);
             if (half == rs.sreg_wave64_mask_half.end()) {
                 ok = false; return true;
@@ -101,8 +103,7 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
                    !saved_mask_spill_uses_data(rs, in.src[0].value) &&
                    !(b.is_fragment && b.wave_size == 64 &&
                      (rs.sreg_bool.contains(in.src[0].value) ||
-                      (in.src[0].value > 0 &&
-                       rs.sreg_bool.contains(in.src[0].value - 1))))) {
+                      (in.src[0].value > 0 && rs.sreg_bool.contains(in.src[0].value - 1))))) {
             // A Wave64 fragment V_WRITELANE consumes one physical scalar word, not the
             // complete Bool alias rooted at the pair's low SGPR. val() must consume a
             // retained physical word below. Portable stages retain the mask-slot model.

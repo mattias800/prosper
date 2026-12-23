@@ -523,6 +523,7 @@ int main() {
       output.binding = 3; output.stride = 4; output.sgpr_base = 8;
       bcnt_table.resources.push_back(output); }
     ComputeShaderConfig bcnt_wave64_config;
+    bcnt_wave64_config.mask_words_retry = false;
     bcnt_wave64_config.local_x = 128;
     bcnt_wave64_config.wave_size = 64;
     bcnt_wave64_config.native_subgroup_size = 64;
@@ -1224,6 +1225,7 @@ int main() {
     CHECK(got17d.size()==N && bad17d==0,
           "CFG dispatcher emulates a 64-lane wave across narrower Vulkan subgroups");
     ComputeShaderConfig native_cfg17d;
+    native_cfg17d.mask_words_retry = false;
     native_cfg17d.local_x = 8;
     native_cfg17d.local_y = 8;
     native_cfg17d.wave_size = 64;
@@ -2470,6 +2472,7 @@ int main() {
                             native_linear_cfg17d).empty(),
           "Wave64 mask-half spill rejects a same-site unproved VCC source");
     ComputeShaderConfig native_cfg17d1;
+    native_cfg17d1.mask_words_retry = false;
     native_cfg17d1.local_x = 64;
     native_cfg17d1.wave_size = 32;
     native_cfg17d1.native_subgroup_size = 32;

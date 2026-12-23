@@ -349,8 +349,10 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
             return b.uconst(0);
         }
         case OperandKind::SGPR: {
-            if (rs.unavailable_saved_mask_words.contains(o.value))
+            if (rs.unavailable_saved_mask_words.contains(o.value)) {
+                if (const uint32_t word = mask_word_by_ballot(b, rs, o.value)) return word;
                 return refuse_unavailable_saved_mask_word(b, in, ok);
+            }
             // Holding the ENTRY value of M0 as an opaque token (#3133). It is not data, and the
             // register's stale `sreg_input` word is not it either -- reading either here would be
             // exactly the fabricated value the token exists to avoid. Only `s_mov_b32 m0, sSRC`
@@ -408,8 +410,10 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
             else if (o.value > 0 && is_b64_mask_base(o.value - 1))
                 mask_base = o.value - 1;
             if (mask_base >= 0) {
-                if (uses_native_saved_mask_words(b))
+                if (uses_native_saved_mask_words(b)) {
+                    if (const uint32_t word = mask_word_by_ballot(b, rs, o.value)) return word;
                     return refuse_unavailable_saved_mask_word(b, in, ok);
+                }
                 // The Wave64 MUST analysis in the CFG dispatcher is the lifetime tag that proves
                 // this physical word still names the saved B64 predicate rather than recycled
                 // scalar scratch. An exact fragment-Wave64 contract or native compute subgroup can
@@ -439,8 +443,10 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
         case OperandKind::InlineFloat: return b.uconst(fbits(inline_float_value((uint32_t)o.value)));
         case OperandKind::Literal:     return b.uconst(in.literal);
         case OperandKind::Special: {
-            if (rs.unavailable_saved_mask_words.contains(o.value))
+            if (rs.unavailable_saved_mask_words.contains(o.value)) {
+                if (const uint32_t word = mask_word_by_ballot(b, rs, o.value)) return word;
                 return refuse_unavailable_saved_mask_word(b, in, ok);
+            }
             if (o.value == 125) return b.uconst(0);   // SGPR_NULL: the one Special whose data value IS 0
             if (o.value == 253) {                     // SCC scalar source
                 // rs.scc == 0 marks SCC poisoned by a 64-bit mask op (its SCC is a cross-lane
@@ -496,6 +502,11 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
                     b.native_wave_ballot_half(mask,
                         (o.value == 106 || o.value == 126) ? 0u : 1u);
                 if (half) return half;
+            }
+            // A half of VCC that nothing wrote on this path is an unwritten register like an SGPR.
+            if (reads_vcc && !mask && mask_gives_words(b)) {
+                note_missing_register_read(b, in, PlaceholderFile::Scalar, o.value);
+                return scalar_word_lost(rs, o.value) ? lost_scalar_marker(b, o.value) : b.uconst(0);
             }
             if (ok) *ok = false;
             if (getenv("PROSPER_DBG"))
@@ -783,6 +794,19 @@ inline bool vcc_sibling_unavailable(const SpirvCompute& b, RegState& rs, int sib
 // projection of a fabricated slot refuses there. Ordinary VGPR relays retain their provenance
 // through moves, ALU results, lane reads and control-flow reloads (#4787). Compute consults the
 // fabricated-zero mark too; MEMORY stays fragment-only because compute retains guest-lane identity.
+// The bit of this lane in a mask of two dwords: the inverse of a ballot.
+inline uint32_t lane_bit_of_words(SpirvCompute& b, uint32_t lo, uint32_t hi) {
+    // The subgroup-local index if native 64, or guest_lane_id.
+    const uint32_t lane = b.native_subgroup_size == 64
+                              ? b.ibin(Op_BitwiseAnd, b.subgroup_local_id(), b.uconst(63))
+                              : b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(63));
+    const uint32_t word = b.sel(b.ucmp(Op_UGreaterThanEqual, lane, b.uconst(32)), hi, lo);
+    const uint32_t bit = b.ibin(Op_BitwiseAnd, lane, b.uconst(31));
+    return b.ucmp(Op_INotEqual,
+                  b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, word, bit), b.uconst(1)),
+                  b.uconst(0));
+}
+
 inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Operand& o) {
     if (!(b.is_compute || b.is_fragment) || b.wave_size != 64) return 0;
     if (o.kind != OperandKind::SGPR &&
@@ -802,15 +826,7 @@ inline uint32_t scalar_pair_lane_bit(SpirvCompute& b, RegState& rs, const Operan
     };
     uint32_t lo = 0, hi = 0;
     if (!scalar_word(o.value, lo) || !scalar_word(o.value + 1, hi)) return 0;
-    // Invert the ballot with the subgroup-local index if native 64, or guest_lane_id.
-    const uint32_t lane = b.native_subgroup_size == 64
-                              ? b.ibin(Op_BitwiseAnd, b.subgroup_local_id(), b.uconst(63))
-                              : b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(63));
-    const uint32_t word = b.sel(b.ucmp(Op_UGreaterThanEqual, lane, b.uconst(32)), hi, lo);
-    const uint32_t bit = b.ibin(Op_BitwiseAnd, lane, b.uconst(31));
-    return b.ucmp(Op_INotEqual,
-                  b.ibin(Op_BitwiseAnd, b.ibin(Op_ShiftRightLogical, word, bit), b.uconst(1)),
-                  b.uconst(0));
+    return lane_bit_of_words(b, lo, hi);
 }
 
 // The f16 bit pattern an inline float constant supplies in a 16-bit operand position (ISA Table 10

@@ -108,6 +108,8 @@ bool emit_group(DispatchEmission& e, CrossLaneServices& cross_lane,
             return reject_cfg(e.b, blocks.starts[block], "invalid-fused-block");
     }
     observation.group(dispatch, selected(end));
+    if (end.service || end.terminator)
+        take_mask_words(e.b, state, end.service ? *end.service : *end.terminator);
     if (!publish_service(e, cross_lane, state, end)) return false;
     std::set<int> service_words;
     if (const int root = std::exchange(cross_lane.raw_masks.staged_root, -1); root >= 0)
@@ -118,7 +120,7 @@ bool emit_group(DispatchEmission& e, CrossLaneServices& cross_lane,
             for (uint32_t word = 0; word < width; ++word)
                 service_words.insert(base + static_cast<int>(word));
         });
-    save_state(e, state, dispatch, service_words);
+    if (!save_state(e, state, dispatch, service_words)) return false;
     return emit_case_exit(e, cross_lane, state, dispatch, end);
 }
 

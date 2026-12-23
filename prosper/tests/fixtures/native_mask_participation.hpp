@@ -230,6 +230,7 @@ inline ShaderResourceTable table() {
 }
 inline ComputeShaderConfig config() {
     ComputeShaderConfig result;
+    result.mask_words_retry = false;
     result.local_x = result.threads_x = lanes;
     result.local_y = result.local_z = result.threads_y = result.threads_z = 1;
     result.wave_size = result.native_subgroup_size = 64;

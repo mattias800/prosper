@@ -90,6 +90,8 @@ private:
     bool advance_block(Wave64BlockFacts& state, uint32_t block, bool record_compare);
     bool join(Wave64BlockFacts& into, const Wave64BlockFacts& state,
               const SpilledMaskHalves& edge_halves) const;
+    void join_words(BlockTags& met, const BlockTags& ours, const BlockTags& theirs) const;
+    bool holds_word(const BlockTags& tags, int word) const;
 
     const GuestWordValidity* const guest;   // null: the relay marks answer
     const SpirvCompute& b;
@@ -112,10 +114,41 @@ private:
         tags.readlane_half_for_pc, tags.writelane_alias_pcs,
         b.is_compute && uses_native_saved_mask_words(b)};
     const bool tracks_active = !guest && plan.validity.tracks_exec_vectors;
+    // A mask counts as its two dwords as well (mask_gives_words). A pair that is a mask here and two
+    // dwords there then has one form after the join, and a spilled half is a plain dword.
+    const bool mask_words = mask_gives_words(b);
     const bool track_spilled_halves =
-        b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64;
+        b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64 && !mask_words;
     std::unordered_map<uint32_t, uint32_t> instance_half_readlane_pcs;
 };
+
+bool Wave64MaskFlow::holds_word(const BlockTags& tags, int word) const {
+    return tags.scalar_words.contains(word) ||
+           (mask_words && (tags.mask_pairs.contains(word) || tags.mask_pairs.contains(word - 1)));
+}
+
+// Dwords of a mask pair are not listed: they come from the mask. So each pair has one form at a block
+// entry, and what each side holds only ever shrinks.
+void Wave64MaskFlow::join_words(BlockTags& met, const BlockTags& ours,
+                                const BlockTags& theirs) const {
+    const auto both_hold = [&](int word) {
+        return holds_word(ours, word) && holds_word(theirs, word);
+    };
+    std::set<int> words;
+    for (const BlockTags* side : {&ours, &theirs}) {
+        words.insert(side->scalar_words.begin(), side->scalar_words.end());
+        for (const int base : side->mask_pairs) {
+            words.insert({base, base + 1});
+            if (both_hold(base) && both_hold(base + 1)) { met.mask_pairs.insert(base); }
+        }
+    }
+    // Nothing is ambiguous here: a word that one side lacks is absent, like any unwritten register.
+    met.ambiguous_pairs.clear();
+    met.scalar_words.clear();
+    for (const int word : words)
+        if (both_hold(word) && !met.mask_pairs.contains(word) && !met.mask_pairs.contains(word - 1))
+            met.scalar_words.insert(word);
+}
 
 void Wave64MaskFlow::seed() {
     seed_native_logical_entry_domains(
@@ -164,7 +197,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
                                             b.indirect_pointer_proof);
     // Storage presence excludes neither a missing spill arm nor its scalar relays.
     const auto definite_word = [&](int word) {
-        return scalar_words.contains(word) && genuine(word);
+        return holds_word(state.tags, word) && genuine(word);
     };
     auto source_is_scalar_word = [&](const Operand& source) {
         switch (source.kind) {
@@ -269,7 +302,8 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             const int overlap_first = std::max(first, base);
             const int overlap_last = std::min(last, base + 2);
             for (int word = overlap_first; word < overlap_last; ++word)
-                if (!scalar_words.contains(word) && !(m0_token_restore && m0_tokens.contains(word)))
+                if (!holds_word(state.tags, word) &&
+                    !(m0_token_restore && m0_tokens.contains(word)))
                     reads_ambiguous = true;
         }
     }
@@ -284,14 +318,15 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         const int last = first + static_cast<int>(implicit_scalar_words);
         for (int word = first; word < last; ++word)
             for (int mask_base : ambiguous)
-                if ((word == mask_base || word == mask_base + 1) && !scalar_words.contains(word))
+                if ((word == mask_base || word == mask_base + 1) && !holds_word(state.tags, word))
                     reads_ambiguous = true;
     }
     if (reads_ambiguous) return reject_cfg(b, in.pc, "wave64-ambiguous-mask-read");
     if (record_compare && in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361 &&
         in.src[1].kind == OperandKind::InlineInt &&
         spill_source_is_scalar_data(in, masks, ambiguous, scalar_words, readlane_words,
-                                    slot_context.physical_saved_words))
+                                    slot_context.physical_saved_words) &&
+        !mask_words)
         proofs.scalar_data_writelane.insert(in.pc);
 
     const int reduction_source = recognize.wave64_mask_reduction_source(in);
@@ -348,7 +383,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             return width == 1 && b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64;
         for (uint32_t word = 0; word < std::max(width, 1u); ++word) {
             const int reg = source.value + static_cast<int>(word);
-            if (value_only ? !scalar_words.contains(reg) : !definite_word(reg)) return false;
+            if (value_only ? !holds_word(state.tags, reg) : !definite_word(reg)) return false;
         }
         return true;
     };
@@ -385,7 +420,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     const bool wave64_vcc_b32_mask_not =
         in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeNotB32 &&
         (in.dst.value == 106 || in.dst.value == 107) && in.src[0].value == in.dst.value &&
-        masks.contains(106) && !scalar_words.contains(in.src[0].value);
+        masks.contains(106) && !holds_word(state.tags, in.src[0].value);
     const bool exact_quadmask = in.fmt == Rdna2Format::SOP1 &&
                                 in.opcode == kSop1OpcodeQuadmaskB64 && b.wave_size == 64 &&
                                 source_is_mask(in.src[0]) &&
@@ -436,8 +471,16 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         mask_write = in.sdst.value;
     }
 
+    std::set<int> kept_words;   // the other half of a mask that loses one (take_mask_words)
     const auto erase_overlapping = [&](int base, uint32_t width) {
+        const std::set<int> before = mask_words ? masks : std::set<int>{};
         retire_saved_mask_facts(b, masks, ambiguous, base, width);
+        for (const int pair : before)
+            if (!masks.contains(pair)) {
+                for (const int word : {pair, pair + 1})
+                    if (scalar_words.contains(word) || genuine(word)) kept_words.insert(word);
+                ambiguous.erase(pair);
+            }
     };
     std::vector<std::pair<int, uint32_t>> scalar_writes;
     for_each_scalar_write(
@@ -447,6 +490,10 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             erase_overlapping(base, width);
         },
         /*wave32_one_word_masks*/ false);
+    for (const auto& [base, width] : scalar_writes)
+        for (uint32_t word = 0; word < width; ++word)
+            kept_words.erase(base + static_cast<int>(word));
+    scalar_words.insert(kept_words.begin(), kept_words.end());
     // This exact B32 write resolves VCC_LO to scalar data while the whole-stream proof
     // guarantees the untouched high half cannot be observed before a complete replacement.
     // It is therefore safe to clear the pair-domain ambiguity for this path; a later join
@@ -620,7 +667,18 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         half >= 0 && in.opcode == 0x360 && slot != slot_domains.end() &&
         slot->second == (half ? SpillSlotDomain::MaskHi : SpillSlotDomain::MaskLo);
     if (record_compare && proven_reload) instance_half_readlane_pcs[in.pc] = half;
-    if (b.is_compute)
+    if (mask_words) {
+        std::set<int> no_masks, no_pairs, words = scalar_words;
+        for (const int pair : masks) words.insert({pair, pair + 1});
+        advance_spill_slot_domains(slot_domains, in, {no_masks, no_pairs, words, readlane_words},
+                                   slot_context, vector_writes, nullptr);
+        if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360) {
+            if (words.contains(in.dst.value))
+                scalar_words.insert(in.dst.value);
+            else
+                scalar_words.erase(in.dst.value);
+        }
+    } else if (b.is_compute)
         advance_spill_slot_domains(
             slot_domains, in, {masks, ambiguous, scalar_words, readlane_words}, slot_context,
             vector_writes, record_compare ? &tags.mask_writelane_pcs : nullptr, proven_reload);
@@ -668,7 +726,10 @@ bool Wave64MaskFlow::join(Wave64BlockFacts& into, const Wave64BlockFacts& state,
         if (!ours.mask_pairs.contains(base)) met.ambiguous_pairs.insert(base);
     met.ambiguous_pairs.insert(theirs.ambiguous_pairs.begin(), theirs.ambiguous_pairs.end());
     for (int base : met.ambiguous_pairs) met.mask_pairs.erase(base);
-    met.scalar_words = intersection(ours.scalar_words, theirs.scalar_words);
+    if (mask_words)
+        join_words(met, ours, theirs);
+    else
+        met.scalar_words = intersection(ours.scalar_words, theirs.scalar_words);
     joined.m0_tokens = intersection(into.m0_tokens, state.m0_tokens);
     joined.readlane_words = into.readlane_words;
     joined.readlane_words.insert(state.readlane_words.begin(), state.readlane_words.end());
@@ -701,12 +762,30 @@ bool Wave64MaskFlow::run() {
             if (!facts.reachable[successor]) {
                 facts.reachable[successor] = true;
                 facts.in[successor] = state;
+                if (mask_words) join_words(facts.in[successor].tags, state.tags, state.tags);
                 facts.in[successor].halves = edge_halves;
                 pending.push_back(successor);
             } else if (join(facts.in[successor], state, edge_halves)) {
                 pending.push_back(successor);
             }
         }
+    }
+    // No case runs before the first block, so it takes each pair in the form the launch has.
+    if (mask_words) {
+        const BlockTags& front = facts.in.front().tags;
+        const bool same_form =
+            std::ranges::all_of(front.mask_pairs,
+                                [&](int base) {
+                                    return base == 106 ? initial.vcc != 0
+                                                       : initial.sreg_bool.contains(base);
+                                }) &&
+            std::ranges::all_of(front.scalar_words, [&](int word) {
+                const bool in_mask = initial.sreg_bool.contains(word) ||
+                                     initial.sreg_bool.contains(word - 1) ||
+                                     ((word == 106 || word == 107) && initial.vcc != 0);
+                return !in_mask || initial.sreg.contains(word);
+            });
+        if (!same_form) return reject_cfg(b, blocks.starts.front(), "mask-form-at-the-launch");
     }
     for (uint32_t block = 0; block < blocks.starts.size(); ++block) {
         if (!facts.reachable[block]) continue;

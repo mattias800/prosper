@@ -256,6 +256,7 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     // CMPX may narrow EXEC while emitting this instruction. A reached-lane trace
     // records the post-instruction VGPR under the entry EXEC, not the new mask.
     const uint32_t trace_entry_exec = state.exec_narrowed ? state.exec : 0;
+    take_mask_words(b, state, in);
     prepare_saved_mask_word_write(b, state, in);
     const SavedB64MaskSnapshot saved_masks = snapshot_saved_b64_masks(b, state, in);
     // Owned packet services handle original guest resource/numeric instructions at

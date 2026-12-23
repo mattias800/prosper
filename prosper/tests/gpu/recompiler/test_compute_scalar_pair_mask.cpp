@@ -82,6 +82,7 @@ Words compile_whole(Stage stage, const Words& code,
         return recompile_fragment(code.data(), code.size(), nullptr, system_inputs, UINT32_MAX,
                                   nullptr, false, {RecompileDiagnosticStage::Fragment, kAddress});
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.local_x = 64;
     config.wave_size = 64;
     config.native_subgroup_size = 64;
@@ -196,6 +197,7 @@ TEST(ScalarPairMask, ReviewersExecutedProbeRefuses) {
                          0xbf850002u, 0xbe8403c1u, 0xbe8503c1u, 0xbf068000u, 0x85eac104u,
                          0xd5010003u, 0x01a9e480u, 0xe0702000u, 0x80020300u, 0xbf810000u};
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.local_x = 64;
     config.wave_size = 64;
     config.native_subgroup_size = 64;
@@ -245,6 +247,7 @@ TEST(ScalarPairMask, ADirectDescriptorWordStillProjects) {
     const Words body = program(kDefined, {0xbeea0408u});
     const Words code = cat({&body, &kComputeTail});
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.local_x = 64;
     config.wave_size = 64;
     config.native_subgroup_size = 64;
@@ -291,6 +294,7 @@ namespace {
 // descriptors, so their words live in sreg_input rather than sreg.
 Words compile_with_direct_descriptors(const Words& code, unsigned launch = 0) {
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.local_x = 64;
     config.wave_size = 64;
     config.native_subgroup_size = 64;
@@ -883,6 +887,7 @@ TEST(ScalarPairMask, Wave64VccLoCselectReadingVccHiAcrossADispatcherEdgeCompiles
     // No native subgroup: the readlane is portable, which routes the stream to the dispatcher.
     const Words code = cat({&kPrefix, &body, &kVccLoStoreTail});
     ComputeShaderConfig config;
+    config.mask_words_retry = false;
     config.local_x = 64;
     config.wave_size = 64;
     config.native_subgroup_size = 0;

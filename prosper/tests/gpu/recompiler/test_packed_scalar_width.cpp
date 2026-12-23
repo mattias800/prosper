@@ -33,6 +33,7 @@ std::vector<uint32_t> program() {
 
 ComputeShaderConfig config() {
     ComputeShaderConfig c;
+    c.mask_words_retry = false;
     c.local_x = c.wave_size = c.native_subgroup_size = 64;
     c.user_sgprs.resize(16, 0);
     prosper::test::complete_compute_launch(c);
@@ -138,6 +139,7 @@ std::vector<uint32_t> mask_program() {
 
 ComputeShaderConfig mask_config(bool dispatcher) {
     ComputeShaderConfig c;
+    c.mask_words_retry = false;
     c.local_x = c.wave_size = c.native_subgroup_size = 64;
     c.user_sgprs.resize(16, 0);
     c.user_sgprs[4] = 1;

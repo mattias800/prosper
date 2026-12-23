@@ -107,7 +107,9 @@ bool needs_native_subgroup(const Words& module) {
 
 gpu::ComputeShaderConfig compute_config(Target target) {
     auto config = test::arbitrary_placeholder::config();
-    config.native_subgroup_size = target == Target::Compute64 ? kLanes : 0;
+    config.native_subgroup_size = target == Target::Compute0 ? 0 : kLanes;
+    config.only_mask_words_by_ballot = target == Target::Ballot64;
+    config.mask_words_retry = true;   // as in a game
     return config;
 }
 }   // namespace
@@ -142,7 +144,7 @@ Execution interpret(const Words& module, Target target) {
         } catch (const std::exception& error) { return {{}, error.what()}; }
     }
     Interpreter vm(module);
-    vm.native_subgroup_width = target == Target::Compute64 ? kLanes : 0;
+    vm.native_subgroup_width = target == Target::Compute0 ? 0 : kLanes;
     vm.partial_collectives = true;   // lanes leave a loop one by one
     vm.supplied_push_constants = compute_config(target).user_sgprs;
     auto words = vm.run(kLanes, Words(size_t{kSlots} * kLanes, 0xdeadbeefu));
