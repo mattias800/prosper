@@ -44,6 +44,7 @@ GpuState::Dispatch packet(bool indirect = false) {
 struct ComputeShaderBlob {
     AgcShaderHeader header;
     ShaderReg registers[2];
+    AgcShaderSpecials specials;
 };
 
 bool register_compute(const uint32_t* words, size_t dwords, ComputeShaderBlob& blob) {
@@ -120,6 +121,57 @@ TEST(ComputeDispatchLaunch, ActualExecutorRetainsProducingWordsAndIndependentAbs
         EXPECT_EQ(compute_dispatch_has_complete_groups(config), variant == 0) << variant;
     }
     clear_shader_recompile_cache();
+}
+// The Blood of Dawnwalker's compute programs: the header's range is [4,14) and the guest sets s0..s3
+// apart from it. The program still reads its table pointer from s[12:13] and its output from s[4:7].
+TEST(ComputeDispatchLaunch, AUserDataRangeThatStartsAboveZeroDoesNotMoveTheRegisters) {
+    alignas(256) static const uint32_t code[] = {
+        0xf4080406u, 0xfa000000u,   // s_load_dwordx4 s[16:19], s[12:13], 0
+        0xf4200508u, 0xfa000000u,   // s_buffer_load_dword s20, s[16:19], 0
+        0x7e000214u,   // v_mov_b32 v0, s20
+        0xe0700000u, 0x80010000u,   // buffer_store_dword v0, off, s[4:7], 0
+        0xbf810000u,
+    };
+    static uint32_t input[16], output[16];
+    const auto descriptor = [](const uint32_t* words) {
+        const auto base = reinterpret_cast<uint64_t>(words);
+        return std::array<uint32_t, 4>{static_cast<uint32_t>(base),
+                                       static_cast<uint32_t>(base >> 32u) | 4u << 16u, 16u,
+                                       0x00014facu};
+    };
+    static std::array<uint32_t, 4> table;
+    table = descriptor(input);
+    static ComputeShaderBlob blob;
+    blob.specials = {};
+    blob.specials.user_data_range_start = 4;
+    blob.specials.user_data_range_end = 14;
+    ASSERT_TRUE(register_compute(code, std::size(code), blob));
+    blob.header.specials = &blob.specials;
+
+    namespace P = prosper::agc::Pm4;
+    auto d = packet();
+    auto producing = std::make_shared<GpuState>(*d.state);
+    for (const auto& reg : blob.registers) producing->sh[reg.offset] = reg.value;
+    producing->sh[P::COMPUTE_PGM_RSRC2] = 14u << P::COMPUTE_PGM_RSRC2_USER_SGPR_SHIFT;
+    const auto stored = descriptor(output);
+    for (uint32_t word = 0; word < 4; ++word)
+        producing->sh[P::COMPUTE_USER_DATA_0 + 4 + word] = stored[word];
+    const auto pointer = reinterpret_cast<uint64_t>(table.data());
+    producing->sh[P::COMPUTE_USER_DATA_0 + 12] = static_cast<uint32_t>(pointer);
+    producing->sh[P::COMPUTE_USER_DATA_0 + 13] = static_cast<uint32_t>(pointer >> 32u);
+    d.state = producing;
+    GpuState state;
+    state.dispatches.push_back(d);
+    std::vector<OperationRealizationFailure> failures;
+    const auto items = realize_compute_dispatches(state, 1, &failures);
+    EXPECT_TRUE(failures.empty());
+    ASSERT_EQ(items.size(), 1u);
+    ASSERT_TRUE(items[0].resources);
+    std::vector<uint64_t> addresses;
+    for (const auto& resource : items[0].resources->resources)
+        addresses.push_back(resource.gpu_addr);
+    EXPECT_NE(std::ranges::find(addresses, reinterpret_cast<uint64_t>(input)), addresses.end());
+    EXPECT_NE(std::ranges::find(addresses, reinterpret_cast<uint64_t>(output)), addresses.end());
 }
 TEST(ComputeDispatchLaunch, UnresolvedAndResolvedIndirectArgumentsRemainUntrusted) {
     auto d = packet(true);

@@ -41,8 +41,9 @@ struct AgcShaderUserData {
 // The shader "specials" block (Kyty Shader.h:947; pointed to by header +0x28) — only the user-data
 // range. user_data_range_start/end give the DWORD range within the stage's SPI_SHADER_USER_DATA_*
 // register block that this shader's SGPR-visible user data occupies (e.g. DOLL's UE4 Slate VS
-// declares [0,8) for its {V#, ptr, ptr} block). Every shader observed live declares start=0; the
-// executor honors a non-zero start as latent support (guarded).
+// declares [0,8) for its {V#, ptr, ptr} block). Direct and sharp offsets are NOT relative to the start:
+// The Blood of Dawnwalker's compute programs declare [4,14), set s0..s3 separately, and name the
+// extended user data at direct offset 12, where s[12:13] holds the pointer.
 struct AgcShaderSpecials {
     uint8_t  pad[0x14];
     uint16_t user_data_range_start;   // +0x14 (dwords, relative to USER_DATA_<stage>_0)
