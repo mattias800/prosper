@@ -32,10 +32,11 @@ TEST(GpuClockRequest, EnablesTheExtensionOnlyTogetherWithWhatItNeeds) {
     const std::vector<std::string> unchanged{"VK_KHR_swapchain"};
     EXPECT_EQ(enabled_for({"VK_KHR_present_id"}), unchanged);
     EXPECT_EQ(enabled_for({"VK_NV_low_latency2"}), unchanged) << "needs VK_KHR_present_id";
-    EXPECT_EQ(enabled_for({"VK_NV_low_latency"}), unchanged) << "the older extension is another API";
-    EXPECT_EQ(enabled_for({"VK_NV_low_latency2", "VK_KHR_present_id"}),
-              (std::vector<std::string>{"VK_KHR_swapchain", "VK_KHR_present_id",
-                                        "VK_NV_low_latency2"}));
+    EXPECT_EQ(enabled_for({"VK_NV_low_latency"}), unchanged)
+        << "the older extension is another API";
+    EXPECT_EQ(
+        enabled_for({"VK_NV_low_latency2", "VK_KHR_present_id"}),
+        (std::vector<std::string>{"VK_KHR_swapchain", "VK_KHR_present_id", "VK_NV_low_latency2"}));
 }
 
 VkLatencySleepModeInfoNV g_asked{};
