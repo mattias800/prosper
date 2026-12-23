@@ -89,8 +89,8 @@ bool analyze_indirect_pointer_relocations(
     if (analyze_rdna2_static_pointer_footprint(
             code, dwords, config, resources, proof))
         return true;
-    return analyze_rdna2_descriptor_pointer_range(
-        code, dwords, config, resources, proof);
+    if (analyze_rdna2_descriptor_pointer_range(code, dwords, config, resources, proof)) return true;
+    return analyze_rdna2_record_pointer_footprint(code, dwords, config, resources, proof);
 }
 
 ShaderResource* unique_resource_at(ShaderResourceTable& resources, uint32_t fetch_pc) {

@@ -5,6 +5,11 @@ per invocation, and derives one bounded record per real invocation.
 
 - `rdna2_indirect_pointer_analysis` — the proof: which fetch produced the pointer, what guards it,
   which consumers use it, and at what widths.
+- `rdna2_indirect_pointer_record_footprint` — the general form, tried last: every GLOBAL access is a
+  load of 1-4 dwords through the pointer one indexed record load wrote, in the same lanes. No packet
+  is fixed; EXEC comes from `ir/cfg/exec_values` and `ir/analysis/lane_sets`. A pointer that is null
+  or not mapped contributes no bytes and reads 0. The dispatch's own writes must stay clear of the
+  records and what they point at, because the carrier is a copy made before it runs.
 - `rdna2_indirect_pointer_relocation` / `_descriptor_range` — turning that proof into something
   bindable.
 - `rdna2_indirect_buffer_shadow` — the carrier that owns snapshot layout and lifetime.

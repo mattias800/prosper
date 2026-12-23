@@ -57,7 +57,20 @@ uint32_t SpirvCompute::cbuf_element_ptr(uint32_t buf, uint32_t binding, uint32_t
 
 uint32_t SpirvCompute::cbuf_load(uint32_t idx, uint32_t binding, bool coherent_access) {
     cbuf_ordinary_accesses.insert(binding);
-    return cbuf_load_impl(idx, binding, coherent_access);
+    if (binding != indirect_pointer_binding) return cbuf_load_impl(idx, binding, coherent_access);
+    // The relocation carrier's own data follows the guest's records in this binding, but the
+    // guest's buffer ends with its records: a load past them reads 0, never a pointer from the
+    // directory. OpSelect does not short-circuit the load, so the index is made safe first.
+    const uint32_t in_records =
+        ucmp(Op_ULessThan, idx, uconst(indirect_pointer_source_bytes / sizeof(uint32_t)));
+    const uint32_t safe_idx = sel(in_records, idx, uconst(0));
+    const uint32_t value = cbuf_load_impl(safe_idx, binding, coherent_access);
+    return sel(in_records, value, uconst(0));
+}
+
+uint32_t SpirvCompute::relocation_carrier_load(uint32_t idx) {
+    cbuf_ordinary_accesses.insert(indirect_pointer_binding);
+    return cbuf_load_impl(idx, indirect_pointer_binding, false);
 }
 
 void SpirvCompute::cbuf_store(uint32_t idx, uint32_t value, uint32_t binding, bool predicated,

@@ -85,6 +85,8 @@ struct IndirectBufferRelocationInfo {
 };
 
 inline constexpr uint32_t kIndirectBufferRelocationHeaderBytes = 40u;
+// Where the header states how many segments the directory holds.
+inline constexpr uint32_t kIndirectBufferRelocationSegmentCountOffset = 20u;
 inline constexpr uint32_t kIndirectBufferRelocationRecordBytes = 24u;
 inline constexpr uint32_t kIndirectBufferRelocationSegmentBytes = 24u;
 

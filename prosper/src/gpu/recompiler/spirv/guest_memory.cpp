@@ -3,6 +3,8 @@
 
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <bit>
+
 namespace prosper::gpu {
 
 uint32_t SpirvCompute::function_var(uint32_t type, uint32_t& ptr_type) {
@@ -144,8 +146,8 @@ uint32_t SpirvCompute::relocated_indirect_carrier_dword(uint32_t selected_byte,
         const uint32_t needs_second = ucmp(Op_INotEqual, shift, uconst(0));
         const uint32_t index1 = sel(
             needs_second, ibin(Op_IAdd, index0, uconst(1)), index0);
-        const uint32_t dword0 = cbuf_load(index0, indirect_pointer_binding);
-        const uint32_t dword1 = cbuf_load(index1, indirect_pointer_binding);
+        const uint32_t dword0 = relocation_carrier_load(index0);
+        const uint32_t dword1 = relocation_carrier_load(index1);
         const uint32_t lower = ibin(Op_ShiftRightLogical, dword0, shift);
         const uint32_t inverse_shift = ibin(
             Op_BitwiseAnd, ibin(Op_ISub, uconst(32), shift), uconst(31));
@@ -155,76 +157,67 @@ uint32_t SpirvCompute::relocated_indirect_carrier_dword(uint32_t selected_byte,
         return sel(valid, joined, uconst(0));
     }
 
-uint32_t SpirvCompute::relocated_indirect_load_dword(uint32_t address_lo, uint32_t address_hi,
-                                            uint32_t immediate_byte_offset) {
+    SpirvCompute::RelocatedInterval SpirvCompute::find_relocated_interval(uint32_t address_lo,
+                                                                          uint32_t address_hi) {
+        // The carrier's directory is sorted and its intervals do not overlap, so the only candidate
+        // is the last one that starts at or before the address. The interval count is read from the
+        // carrier: it changes with the guest's pointers, and the module must not.
+        constexpr uint32_t kEntryDwords = kIndirectBufferRelocationSegmentBytes / sizeof(uint32_t);
+        const uint32_t directory =
+            indirect_pointer_segment_directory_byte_offset / sizeof(uint32_t);
+        const auto entry_word = [&](uint32_t entry, uint32_t word) {
+            return relocation_carrier_load(ibin(Op_IAdd, ibin(Op_IMul, entry, uconst(kEntryDwords)),
+                                                uconst(directory + word)));
+        };
+        const uint32_t count = relocation_carrier_load(
+            uconst((indirect_pointer_source_bytes + kIndirectBufferRelocationSegmentCountOffset) /
+                   sizeof(uint32_t)));
+        uint32_t starts_before = uconst(0);   // how many intervals start at or before the address
+        for (uint32_t step = std::bit_floor(indirect_pointer_record_count); step; step >>= 1u) {
+            const uint32_t probe = ibin(Op_IAdd, starts_before, uconst(step));
+            const uint32_t exists = ucmp(Op_ULessThanEqual, probe, count);
+            const uint32_t entry = sel(exists, ibin(Op_ISub, probe, uconst(1)), uconst(0));
+            const uint32_t before =
+                land(exists, u64_pair_ule(entry_word(entry, 0), entry_word(entry, 1), address_lo,
+                                          address_hi));
+            starts_before = sel(before, probe, starts_before);
+        }
+        const uint32_t found = ucmp(Op_INotEqual, starts_before, uconst(0));
+        const uint32_t entry = sel(found, ibin(Op_ISub, starts_before, uconst(1)), uconst(0));
+        return {.found = found,
+                .guest_lo = entry_word(entry, 0),
+                .guest_hi = entry_word(entry, 1),
+                .byte_count = entry_word(entry, 2),
+                .packed_byte = entry_word(entry, 3)};
+    }
+
+    std::array<uint32_t, 4> SpirvCompute::relocated_indirect_load(uint32_t address_lo,
+                                                                  uint32_t address_hi,
+                                                                  uint32_t immediate_byte_offset,
+                                                                  uint32_t components) {
+        const uint32_t access_bytes = components * sizeof(uint32_t);
         const U64PairAdd access_begin =
             add_u64_pair_u32(address_lo, address_hi, uconst(immediate_byte_offset));
         const U64PairAdd access_end =
-            add_u64_pair_u32(access_begin.lo, access_begin.hi, uconst(sizeof(uint32_t)));
-        uint32_t selected_byte = uconst(0);
-        uint32_t match_count = uconst(0);
-        const uint32_t directory_dword =
-            indirect_pointer_segment_directory_byte_offset / sizeof(uint32_t);
-        constexpr uint32_t kSegmentDwords =
-            kIndirectBufferRelocationSegmentBytes / sizeof(uint32_t);
-        for (uint32_t segment = 0; segment < indirect_pointer_segment_count; ++segment) {
-            const uint32_t entry = directory_dword + segment * kSegmentDwords;
-            const uint32_t guest_lo = cbuf_load(
-                uconst(entry), indirect_pointer_binding);
-            const uint32_t guest_hi = cbuf_load(
-                uconst(entry + 1u), indirect_pointer_binding);
-            const uint32_t byte_count = cbuf_load(
-                uconst(entry + 2u), indirect_pointer_binding);
-            const uint32_t packed_byte = cbuf_load(
-                uconst(entry + 3u), indirect_pointer_binding);
-
-            const U64PairAdd guest_end =
-                add_u64_pair_u32(guest_lo, guest_hi, byte_count);
-            uint32_t guest_contains = logical_not(access_begin.overflow);
-            guest_contains = land(guest_contains, logical_not(access_end.overflow));
-            guest_contains = land(guest_contains, logical_not(guest_end.overflow));
-            guest_contains = land(
-                guest_contains, ucmp(Op_INotEqual, byte_count, uconst(0)));
-            guest_contains = land(
-                guest_contains,
-                u64_pair_ule(guest_lo, guest_hi, access_begin.lo, access_begin.hi));
-            guest_contains = land(
-                guest_contains,
-                u64_pair_ule(access_end.lo, access_end.hi, guest_end.lo, guest_end.hi));
-
-            // Once containment is true, the interval is at most UINT32_MAX bytes, so the low-word
-            // subtraction is the exact residual even when the guest interval crosses 4 GiB.
-            const uint32_t residual = ibin(Op_ISub, access_begin.lo, guest_lo);
-            const uint32_t candidate = ibin(Op_IAdd, packed_byte, residual);
-            const uint32_t candidate_wrapped = ucmp(Op_ULessThan, candidate, packed_byte);
-            const uint32_t candidate_end =
-                ibin(Op_IAdd, candidate, uconst(sizeof(uint32_t)));
-            const uint32_t candidate_end_wrapped =
-                ucmp(Op_ULessThan, candidate_end, candidate);
-            const uint32_t packed_end = ibin(Op_IAdd, packed_byte, byte_count);
-            const uint32_t packed_end_wrapped = ucmp(Op_ULessThan, packed_end, packed_byte);
-            uint32_t packed_valid = logical_not(candidate_wrapped);
-            packed_valid = land(packed_valid, logical_not(candidate_end_wrapped));
-            packed_valid = land(packed_valid, logical_not(packed_end_wrapped));
-            packed_valid = land(
-                packed_valid,
-                ucmp(Op_UGreaterThanEqual, packed_byte,
-                     uconst(indirect_pointer_payload_byte_offset)));
-            packed_valid = land(
-                packed_valid,
-                ucmp(Op_ULessThanEqual, packed_end,
-                     uconst(indirect_pointer_carrier_bytes)));
-            packed_valid = land(
-                packed_valid, ucmp(Op_ULessThanEqual, candidate_end, packed_end));
-
-            const uint32_t match = land(guest_contains, packed_valid);
-            selected_byte = sel(match, candidate, selected_byte);
-            match_count = ibin(
-                Op_IAdd, match_count, sel(match, uconst(1), uconst(0)));
-        }
-
-        const uint32_t unique = ucmp(Op_IEqual, match_count, uconst(1));
-        return relocated_indirect_carrier_dword(selected_byte, unique);
+            add_u64_pair_u32(access_begin.lo, access_begin.hi, uconst(access_bytes));
+        const RelocatedInterval interval =
+            find_relocated_interval(access_begin.lo, access_begin.hi);
+        const uint32_t selected_byte =
+            ibin(Op_IAdd, interval.packed_byte, ibin(Op_ISub, access_begin.lo, interval.guest_lo));
+        const U64PairAdd interval_end =
+            add_u64_pair_u32(interval.guest_lo, interval.guest_hi, interval.byte_count);
+        uint32_t found = interval.found;
+        found = land(found, logical_not(access_begin.overflow));
+        found = land(found, logical_not(access_end.overflow));
+        found = land(found, logical_not(interval_end.overflow));
+        found = land(found,
+                     u64_pair_ule(access_end.lo, access_end.hi, interval_end.lo, interval_end.hi));
+        std::array<uint32_t, 4> values{};
+        values[0] = relocated_indirect_carrier_dword(selected_byte, found);
+        for (uint32_t word = 1; word < components; ++word)
+            values[word] = relocated_indirect_carrier_dword(
+                ibin(Op_IAdd, selected_byte, uconst(word * sizeof(uint32_t))), found);
+        return values;
     }
 
 uint32_t SpirvCompute::relocated_indirect_descriptor_load_dword(
@@ -264,18 +257,12 @@ uint32_t SpirvCompute::relocated_indirect_descriptor_load_dword(
             kIndirectBufferRelocationSegmentBytes / sizeof(uint32_t);
         for (uint32_t record = 0; record < indirect_pointer_record_count; ++record) {
             const uint32_t entry = records_dword + record * kRecordDwords;
-            const uint32_t source_offset = cbuf_load(
-                uconst(entry), indirect_pointer_binding);
-            const uint32_t segment_index = cbuf_load(
-                uconst(entry + 1u), indirect_pointer_binding);
-            const uint32_t guest_lo = cbuf_load(
-                uconst(entry + 2u), indirect_pointer_binding);
-            const uint32_t guest_hi = cbuf_load(
-                uconst(entry + 3u), indirect_pointer_binding);
-            const uint32_t byte_count = cbuf_load(
-                uconst(entry + 4u), indirect_pointer_binding);
-            const uint32_t address_kind = cbuf_load(
-                uconst(entry + 5u), indirect_pointer_binding);
+            const uint32_t source_offset = relocation_carrier_load(uconst(entry));
+            const uint32_t segment_index = relocation_carrier_load(uconst(entry + 1u));
+            const uint32_t guest_lo = relocation_carrier_load(uconst(entry + 2u));
+            const uint32_t guest_hi = relocation_carrier_load(uconst(entry + 3u));
+            const uint32_t byte_count = relocation_carrier_load(uconst(entry + 4u));
+            const uint32_t address_kind = relocation_carrier_load(uconst(entry + 5u));
 
             const U64PairAdd record_end = add_u64_pair_u32(
                 guest_lo, guest_hi, byte_count);
@@ -317,23 +304,17 @@ uint32_t SpirvCompute::relocated_indirect_descriptor_load_dword(
             const uint32_t segment_entry = ibin(
                 Op_IAdd, uconst(segments_dword),
                 ibin(Op_IMul, safe_segment, uconst(kSegmentDwords)));
-            const uint32_t segment_guest_lo = cbuf_load(
-                segment_entry, indirect_pointer_binding);
-            const uint32_t segment_guest_hi = cbuf_load(
-                ibin(Op_IAdd, segment_entry, uconst(1)),
-                indirect_pointer_binding);
-            const uint32_t segment_bytes = cbuf_load(
-                ibin(Op_IAdd, segment_entry, uconst(2)),
-                indirect_pointer_binding);
-            const uint32_t packed_byte = cbuf_load(
-                ibin(Op_IAdd, segment_entry, uconst(3)),
-                indirect_pointer_binding);
-            const uint32_t reserved_lo = cbuf_load(
-                ibin(Op_IAdd, segment_entry, uconst(4)),
-                indirect_pointer_binding);
-            const uint32_t reserved_hi = cbuf_load(
-                ibin(Op_IAdd, segment_entry, uconst(5)),
-                indirect_pointer_binding);
+            const uint32_t segment_guest_lo = relocation_carrier_load(segment_entry);
+            const uint32_t segment_guest_hi =
+                relocation_carrier_load(ibin(Op_IAdd, segment_entry, uconst(1)));
+            const uint32_t segment_bytes =
+                relocation_carrier_load(ibin(Op_IAdd, segment_entry, uconst(2)));
+            const uint32_t packed_byte =
+                relocation_carrier_load(ibin(Op_IAdd, segment_entry, uconst(3)));
+            const uint32_t reserved_lo =
+                relocation_carrier_load(ibin(Op_IAdd, segment_entry, uconst(4)));
+            const uint32_t reserved_hi =
+                relocation_carrier_load(ibin(Op_IAdd, segment_entry, uconst(5)));
 
             const U64PairAdd segment_end = add_u64_pair_u32(
                 segment_guest_lo, segment_guest_hi, segment_bytes);
