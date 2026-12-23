@@ -340,8 +340,8 @@ bool per_lane_instruction(const std::vector<uint32_t>& words, const Instruction&
     }
 }
 
-// Reads of buffers, images and Inputs that need no neighbouring pixel (ADR 0039). An Input has its value
-// before the shader starts, so loading it needs no derivative. A module that writes memory
+// Reads of buffers and images that need no neighbouring pixel (ADR 0039), and loads of an Input, which
+// has its value before the shader starts (#5639). A module that writes memory
 // was refused before this runs. A volatile access must happen exactly as often as the guest's, and an
 // unlisted image operand is unknown, so neither qualifies.
 bool per_lane_read(const std::vector<uint32_t>& words, const Instruction& in,
@@ -354,9 +354,10 @@ bool per_lane_read(const std::vector<uint32_t>& words, const Instruction& in,
     };
     if (in.op == 65) return in.count >= 4 && from_resource();
     if (in.op == 61) {
+        if (in.count != 4) return false;
         const auto found = pointer_classes.find(words[in.at + 3]);
         const bool input = found != pointer_classes.end() && found->second == 1;
-        return in.count == 4 && (input || from_resource());
+        return input || from_resource();
     }
     // Image, ImageQuerySizeLod, ImageQuerySize: they read the descriptor. QueryLod needs derivatives.
     if (in.op == 100 || in.op == 103 || in.op == 104) return true;

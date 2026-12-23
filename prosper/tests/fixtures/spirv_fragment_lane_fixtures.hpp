@@ -28,7 +28,7 @@ enum class Shape {
     ElseInputLoad,   // the else side does that instead
     SkipFetch,   // state = mask ? texel (word, 0) of level 0 : 64
     SkipFetchVolatile,   // the same with an image operand the proof does not know
-    ElseFetch,   // the else side fetches
+    ElseFetch,   // the else side fetches from an image loaded in the header
     SkipSampleLod,   // state = mask ? texel : 64, with an explicit LOD
     SkipSampleImplicit,   // the same with an implicit LOD
     SkipImageSize,   // state = mask ? the texture's width : 64
@@ -191,7 +191,8 @@ inline std::vector<uint32_t> make_module(Shape shape) {
         op(250, {75, 49, 48});
         op(248, {49});
     }
-    if (shape == Shape::ElseImageSize) op(61, {92, 78, 94});
+    if (shape == Shape::ElseImageSize || shape == Shape::ElseFetch) op(61, {92, 78, 94});
+    if (shape == Shape::ElseFetch) op(100, {91, 101, 78});
     op(335, {2, 62, 11, 61});
     op(247, {44, 0});
     op(250, {62, 42, skip ? 44u : 43u});
@@ -223,8 +224,10 @@ inline std::vector<uint32_t> make_module(Shape shape) {
     };
     if (shape == Shape::SkipInputLoad) then_value = row();
     const auto texel = [&] {
-        op(61, {92, 78, 94});
-        op(100, {91, 101, 78});
+        if (skip) {
+            op(61, {92, 78, 94});
+            op(100, {91, 101, 78});
+        }
         op(80, {100, 96, 55, 8});
         if (shape == Shape::SkipFetchVolatile)
             op(95, {6, 97, 101, 96, 2 | 2048, 8});   // VolatileTexel
