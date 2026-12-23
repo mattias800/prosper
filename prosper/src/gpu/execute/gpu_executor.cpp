@@ -2895,7 +2895,8 @@ resolve_dynamic_fetch(const uint32_t* code, size_t dwords, const uint32_t* user_
         pcrel_dispatch, system_sgprs, nsystem_sgprs, reader, checked_source);
     // After the fold, never inside it: the mapping table is not a FoldReader-recorded input, so a
     // clamp decided inside the fold would make a `.prfold` replay disagree with its capture.
-    if (srt_uses) resolve_oversized_buffer_windows(*srt_uses, srt_before);
+    if (srt_uses)
+        resolve_oversized_buffer_windows(*srt_uses, srt_before, uint64_t(uintptr_t(code)));
     return out;
 }
 

@@ -24,6 +24,7 @@
 #include "gpu/capture/fold_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/oversize_buffer_window.hpp"
+#include "gpu/resources/descriptor_decline.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 
@@ -196,7 +197,12 @@ TEST(OversizeBufferWindow, ResolveClampsProvenMarksAndDropsTheRest) {
     const auto refused = raw_v(kOther, 4, static_cast<uint32_t>(2048 * kMiB / 4));
     std::copy(refused.begin(), refused.end(), uses[2].v4.begin());
     uses[3].use_pc = 3;   // an unmarked use after it keeps its place
-    EXPECT_EQ(resolve_oversized_buffer_windows(uses, 1, map.probe()), 1u);
+    constexpr uint64_t kProgram = 0x5f77000000;
+    EXPECT_EQ(resolve_oversized_buffer_windows(uses, 1, kProgram, map.probe()), 1u);
+    EXPECT_NE(prosper::gpu::descriptor_decline_text(kProgram, 2).find("buffer-larger-than-256MiB"),
+              std::string::npos);
+    EXPECT_NE(prosper::gpu::descriptor_decline_text(kProgram, 1).find("no record"),
+              std::string::npos);
     ASSERT_EQ(uses.size(), 3u);
     EXPECT_EQ(uses[0].use_pc, 0u);
     EXPECT_EQ(uses[1].use_pc, 1u);

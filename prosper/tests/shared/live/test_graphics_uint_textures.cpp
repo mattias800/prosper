@@ -231,6 +231,30 @@ TEST_P(GraphicsUintTextures, ASampleReturnsTheGuestIntegers) {
     }
 }
 
+// The guest drew into a 16-bit UNORM target and then stored to it from compute through an integer
+// view: the renderer still holds the UNORM image, and guest memory has the same bytes.
+TEST(GraphicsUintTexturesOverATarget, AnIntegerReadOfAStored16BitUnormTargetReadsGuestMemory) {
+    const GuestMapping guest;
+    ASSERT_NE(guest.base, 0u);
+    const UintFormat& f = kFormats[6];   // R32
+    const ShaderResource source = texture(f, TileMode::Sw64KbRX, guest);
+    prosper::frontend::register_live_renderer(".", false);
+    for (const bool memory_current : {false, true}) {   // a dropped draw keeps the old picture
+        notify_live_render_target_image_written(
+            {.gpu_addr = guest.base,
+             .width = kSize,
+             .height = kSize,
+             .format = LiveTargetPixelFormat::Rg16Unorm,
+             .linear_pixels = std::make_shared<const std::vector<uint8_t>>(linear_texels(f)),
+             .guest_memory_current = memory_current});
+        const auto read = graphics_reads(source, false);
+        if (memory_current)
+            expect_guest_integers(f, read);
+        else
+            for (const Texel& texel : read) EXPECT_EQ(texel, Texel{}) << "the draw is dropped";
+    }
+}
+
 class ClearedUintTextures : public GraphicsUintTextures {};
 
 // The metadata alone says what a cleared texture holds: "one" is a channel's maximum. With one or two

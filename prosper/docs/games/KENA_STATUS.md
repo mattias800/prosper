@@ -9,6 +9,20 @@ Unreal Engine 4 (Ember Lab), one 28.5 GB `kena-ps5.pak` (no IoStore), Wwise, SDK
 [#3787](https://github.com/mattias800/prosper/issues/3787). Brought up on Windows 11 / RTX 4090;
 Linux/AMD title-menu investigations are recorded below.
 
+## The motion vectors keep their sixteen bits (2026-12-23)
+
+UE4 renders its velocity buffer into an `R16G16_UNORM` target (3200x1800 on the title screen). The
+renderer held every 16-bit UNORM target as RGBA8, so each motion vector lost its low eight bits, and
+the three compute programs that read the buffer (`0x5008b00000`, `0x500b270000`, `0x500b1e0000`) could
+not bind the image: once per frame it was read back, converted and uploaded again. `R16`, `R16G16` and
+`R16G16B16A16` UNORM targets are now held in their own format, and a compute pass that samples one binds
+it on the GPU. In one run before and one after, the surface-readback cost went from 8.2 ms per flip to
+none, and a flip from 190 to 172 ms. Those are two builds and single runs, not a controlled comparison.
+
+The log now names what is left: `[compute] program ... through a CPU copy of the renderer's ... target
+...: not bound on the GPU because ...`, once per program and address. `R10G10B10A2_UNORM` targets (the
+G-buffer normals) are still held as RGBA8.
+
 ## The even/odd title flicker was one skipped compute dispatch (2026-10-15, #5175)
 
 The flicker underneath the black title (#5026): every even present showed the world and every odd one full-screen noise.

@@ -6,6 +6,7 @@
 
 // live_renderer.cpp — see live_renderer.hpp. Extracted from boot_trace's PROSPER_RENDER lambda
 // (behavior-preserving); Vulkan-backed, so this unit links Vulkan::Vulkan.
+#include "shared/live/uniform_clear_texel.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "diagnostics/env_cache.hpp"   // PROSPER_ENV_ON / _VALUE: cached reads on per-draw paths
 #include "diagnostics/env_numeric.hpp" // #3253: a typo must not select a different setting
@@ -311,32 +312,12 @@ inline bool materialize_uniform_rtt(RttSurf& surface) {
     if (surface.volume_depth || !surface.has_uniform_color ||
         !surface.w || !surface.h) return false;
     const VkFormat format = prosper::test::backend_color_format(surface.format);
-    const uint32_t bpp = prosper::test::backend_color_bytes_per_pixel(format);
+    const prosper::frontend::ClearTexel texel =
+        prosper::frontend::uniform_clear_texel(format, surface.uniform_color);
     const uint64_t texels = static_cast<uint64_t>(surface.w) * surface.h;
-    if (!bpp || texels > SIZE_MAX / bpp) return false;
-    std::vector<uint8_t> pixels(static_cast<size_t>(texels) * bpp);
-    if (format == VK_FORMAT_R8G8B8A8_UNORM) {
-        uint8_t native[4];
-        for (uint32_t channel = 0; channel < 4; ++channel)
-            native[channel] = static_cast<uint8_t>(std::clamp(
-                surface.uniform_color[channel], 0.0f, 1.0f) * 255.0f + 0.5f);
-        prosper::frontend::fill_repeating_pixel(pixels, native, sizeof(native));
-    } else if (format == VK_FORMAT_R16G16B16A16_SFLOAT) {
-        uint16_t native[4];
-        for (uint32_t channel = 0; channel < 4; ++channel)
-            native[channel] = prosper::gpu::float_to_half(surface.uniform_color[channel]);
-        prosper::frontend::fill_repeating_pixel(
-            pixels, reinterpret_cast<const uint8_t*>(native), sizeof(native));
-    } else if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
-        const uint32_t native =
-            static_cast<uint32_t>(prosper::gpu::float_to_f11(surface.uniform_color[0])) |
-            (static_cast<uint32_t>(prosper::gpu::float_to_f11(surface.uniform_color[1])) << 11) |
-            (static_cast<uint32_t>(prosper::gpu::float_to_f10(surface.uniform_color[2])) << 22);
-        prosper::frontend::fill_repeating_pixel(
-            pixels, reinterpret_cast<const uint8_t*>(&native), sizeof(native));
-    } else {
-        return false;
-    }
+    if (!texel.size || texels > SIZE_MAX / texel.size) return false;
+    std::vector<uint8_t> pixels(static_cast<size_t>(texels) * texel.size);
+    prosper::frontend::fill_repeating_pixel(pixels, texel.bytes.data(), texel.size);
     surface.rgba = std::make_shared<const std::vector<uint8_t>>(std::move(pixels));
     return true;
 }
@@ -883,6 +864,21 @@ inline std::vector<uint8_t> inspection_rgba8(const std::vector<uint8_t>& pixels,
                     : value >= 1.0f ? 255 : static_cast<uint8_t>(value * 255.0f + 0.5f);
             }
             rgba[texel * 4 + 2] = 0;
+            rgba[texel * 4 + 3] = 255;
+        }
+        return rgba;
+    }
+    if (format == VK_FORMAT_R16_UNORM && pixels.size() == texels * 2) {
+        std::vector<uint8_t> rgba(texels * 4, 255);
+        for (size_t texel = 0; texel < texels; ++texel)
+            std::fill_n(rgba.begin() + texel * 4, 3, pixels[texel * 2 + 1]);
+        return rgba;
+    }
+    if (format == VK_FORMAT_R16G16_UNORM && pixels.size() == texels * 4) {
+        std::vector<uint8_t> rgba(texels * 4);
+        for (size_t texel = 0; texel < texels; ++texel) {
+            rgba[texel * 4 + 0] = pixels[texel * 4 + 1];
+            rgba[texel * 4 + 1] = pixels[texel * 4 + 3];
             rgba[texel * 4 + 3] = 255;
         }
         return rgba;

@@ -1623,6 +1623,23 @@ int main(int argc, char** argv) {
                   "GPU-resident RG16F G-buffer sampling matches its native CPU round-trip");
             prosper::test::invalidate_persistent_color_target(rg16_target_id);
 
+            // UE4 renders its motion vectors into R16G16_UNORM. An eight-bit image would hold a
+            // quarter as 64/255, which reads back as 16448.
+            ResolvedPipelineState rg16_unorm_state = fp16_state;
+            rg16_unorm_state.color0_format = VK_FORMAT_R16G16_UNORM;
+            producer.ps = &rg16_unorm_state;
+            constexpr uint64_t rg16_unorm_id = 0x7590000000000014ull;
+            prosper::test::BackendColorTarget rg16_unorm_target{rg16_unorm_id, false, true,
+                                                                VK_FORMAT_R16G16_UNORM};
+            const std::vector<uint8_t> rg16_unorm = prosper::test::render_draws_rgba(
+                {producer}, W, H, nullptr, nullptr, false, &rg16_unorm_target);
+            uint16_t unorms[2]{};
+            if (rg16_unorm.size() == static_cast<size_t>(W) * H * 4)
+                std::memcpy(unorms, rg16_unorm.data() + rg16_center_offset, sizeof(unorms));
+            CHECK(unorms[0] == 65535 && unorms[1] >= 16383 && unorms[1] <= 16384,
+                  "an R16G16_UNORM target keeps sixteen bits per channel");
+            prosper::test::invalidate_persistent_color_target(rg16_unorm_id);
+
             // The adjacent one-channel material target must retain the same FP16 numeric contract;
     // widening it to RGBA8 changed both texel width and numeric values.
             ResolvedPipelineState r16_state = fp16_state;

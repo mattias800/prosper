@@ -163,4 +163,23 @@ void report_store_over_lost_bits(const prosper::gpu::ShaderResource& view,
                  live_target_pixel_format_name(held.format));
 }
 
+void report_renderer_image_cpu_copy(const prosper::gpu::ShaderResource& view,
+                                    const prosper::gpu::LiveTargetSnapshot& held, uint64_t program,
+                                    bool storage, const char* why_not_in_place) {
+    static std::mutex mutex;
+    static std::set<std::pair<uint64_t, uint64_t>> seen;
+    {
+        const std::scoped_lock lock(mutex);
+        if (seen.size() >= 256u || !seen.emplace(program, view.gpu_addr).second) return;
+    }
+    std::fprintf(stderr,
+                 "[compute] program 0x%llx %s image 0x%llx %ux%u fmt=%u x%u through a CPU copy of "
+                 "the renderer's %ux%u %s target (guest VkFormat %u): not bound on the GPU because "
+                 "%s\n",
+                 static_cast<unsigned long long>(program), storage ? "stores to" : "samples",
+                 static_cast<unsigned long long>(view.gpu_addr), view.width, view.height,
+                 static_cast<unsigned>(view.format), view.num_components, held.width, held.height,
+                 live_target_pixel_format_name(held.format), held.guest_format, why_not_in_place);
+}
+
 }   // namespace prosper::frontend

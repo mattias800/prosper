@@ -26,9 +26,15 @@ namespace prosper::frontend {
 // The format `bi`'s result is handed to the renderer in as a CPU snapshot. False: it has none.
 inline bool snapshot_result_format(const BoundImage& bi, const prosper::gpu::ShaderResource& r,
                                    prosper::gpu::LiveTargetPixelFormat& format) {
-    const auto found = bi.held_integer_target ? bi.held_integer_target : storage_target_format(r);
+    const auto found = bi.held_bytes_target ? bi.held_bytes_target : storage_target_format(r);
     if (found) format = *found;
     return found.has_value();
+}
+
+// Guest memory holds the published result too, as the same bytes, and a reader that cannot use the
+// UNORM16 image may take it from there (see draw_reads_guest_memory_instead).
+inline bool result_is_also_in_guest_memory(const BoundImage& bi) {
+    return bi.held_bytes_target && live_target_is_unorm16(*bi.held_bytes_target);
 }
 
 // The format of the renderer image that can take the result of `r` on the GPU. False: none can.
@@ -40,10 +46,17 @@ inline bool renderer_result_format(const prosper::gpu::ShaderResource& r, bool u
     return found.has_value();
 }
 
-// `bi` was seeded from a renderer target of `format`: remember an integer format (#4713).
-inline void hold_integer_target(BoundImage& bi, prosper::gpu::LiveTargetPixelFormat format) {
+// `bi`, a store through the view `r`, was seeded from a renderer target of `format`: remember one
+// that keeps the guest's bytes, so the result goes back into it in that format (#4713).
+//
+// A 16-bit UNORM target does not take back the result of a view that has a renderer format of its
+// own: the next reader has a view of that kind, and a UNORM16 image would give it other numbers.
+inline void hold_target_bytes(BoundImage& bi, const prosper::gpu::ShaderResource& r,
+                              prosper::gpu::LiveTargetPixelFormat format) {
     const auto* native = prosper::gpu::color_target_format(format);
-    if (native && prosper::gpu::color_target_is_integer(*native)) bi.held_integer_target = format;
+    if (!native || !prosper::gpu::color_target_keeps_bytes(*native)) return;
+    if (native->view == prosper::gpu::DataFormat::Unorm16 && storage_target_format(r)) return;
+    bi.held_bytes_target = format;
 }
 
 // True when `clear` holds a colour: the image is that colour everywhere and needs no upload.

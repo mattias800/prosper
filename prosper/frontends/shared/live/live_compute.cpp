@@ -6429,7 +6429,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                        !r->in_mip_tail && !r->layer_mip_offset_bytes && !r->mip_chain_base_level) {
                 // An integer target keeps the guest's words; folding them would lose bits.
                 LiveTargetPixelFormat target_format{};
-                if (!bi.holds_integer_target() && r->format == DataFormat::Unorm2_10_10_10 &&
+                if (!bi.holds_target_bytes() && r->format == DataFormat::Unorm2_10_10_10 &&
                     r->num_components == 4) {
                     prosper::frontend::publish_unorm10_as_rgba8(
                         r->gpu_addr, r->width, r->height, layout_source, linear_bytes);
@@ -6471,9 +6471,14 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                      snapshot_pool_enabled ? 1u : 0u, snapshot.reused ? 1u : 0u,
                                      materialize_ms);
                     }
-                    notify_live_render_target_image_written({r->gpu_addr, r->width, r->height,
-                                                             target_format,
-                                                             std::move(snapshot.pixels)});
+                    notify_live_render_target_image_written(
+                        {.gpu_addr = r->gpu_addr,
+                         .width = r->width,
+                         .height = r->height,
+                         .format = target_format,
+                         .linear_pixels = std::move(snapshot.pixels),
+                         .guest_memory_current =
+                             prosper::frontend::result_is_also_in_guest_memory(bi)});
                     if (trace)
                         std::fprintf(
                             stderr,
@@ -8420,6 +8425,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                  import.transfer_src ? 1u : 0u, import.layout,
                                  (unsigned long long)item.code_addr,
                                  (unsigned long long)timing_program_hash);
+                if (!import_available)
+                    bi.sampled_import_decision =
+                        prosper::gpu::live_target_import_refusal_name(import.refusal);
                 if (import_available) {
                     const bool depth_import =
                         import.kind == LiveTargetImageImport::Kind::Depth;
@@ -8540,6 +8548,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         }
                     } else {
                         // Not our exact contract (a different device or a stale aliased view).
+                        bi.sampled_import_decision = !compatible_format   ? "format-mismatch"
+                                                     : !direct_extent     ? "extent-mismatch"
+                                                     : !compatible_device ? "device-mismatch"
+                                                                          : "depth-extent-mismatch";
                         release_live_render_target_image(r->gpu_addr);
                     }
                 }
@@ -8689,6 +8701,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     !read_live_render_target(r->gpu_addr, live_target) || !live_target.pixels) {
                     skip_image(r, "renderer-owned RTT has no readable snapshot"); break;
                 }
+                prosper::frontend::report_renderer_image_cpu_copy(
+                    *r, live_target, item.code_addr, bi.storage,
+                    bi.storage ? bi.standalone_seed_decision : bi.sampled_import_decision);
                 // #4291: the snapshot is canonical; compute decodes it as guest (BGRA) memory.
                 if (live_target.component_order_bgra &&
                     live_target.format == LiveTargetPixelFormat::Rgba8Unorm) {
@@ -8806,7 +8821,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (renderer_owned && !bi.storage &&
                     (r->format == DataFormat::Float32 || r->format == DataFormat::Uint16 ||
                      r->format == DataFormat::Uint32 || r->format == DataFormat::Uint2_10_10_10 ||
-                     r->format == DataFormat::Uint10_11_11)) {
+                     r->format == DataFormat::Uint10_11_11 ||
+                     prosper::frontend::live_target_is_unorm16(live_target.format))) {
                     const uint64_t cached_bpp =
                         prosper::frontend::live_target_pixel_format_bytes(live_target.format);
                     const uint64_t requested_bpp =
@@ -8847,14 +8863,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                              live_target.format),
                                          (unsigned)r->format, nc);
                     } else if (!restored_bits) {
-                        prosper::frontend::hold_integer_target(bi, live_target.format);
+                        prosper::frontend::hold_target_bytes(bi, *r, live_target.format);
                     }
                 }
-                bi.unorm_rtt_value_reuse = renderer_owned && !bi.storage &&
-                    r->format == DataFormat::Unorm16 &&
+                bi.unorm_rtt_value_reuse =
+                    renderer_owned && !bi.storage && r->format == DataFormat::Unorm16 &&
+                    live_target.format == LiveTargetPixelFormat::Rgba8Unorm &&
                     direct_sampled_rtt_compatible(
-                        r->format, r->num_components ? r->num_components : 1u,
-                        live_target.format,
+                        r->format, r->num_components ? r->num_components : 1u, live_target.format,
                         unorm_rtt_value_reuse_enabled && image_descriptors[i].sampled_float);
             }
             // Exact descriptor aliases share one Vulkan image. Storage aliases must observe the same
@@ -8937,7 +8953,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const bool renderer_narrow_float16 =
                 (live_target.format == LiveTargetPixelFormat::R16Float &&
                  sampled_components == 1) ||
-                (live_target.format == LiveTargetPixelFormat::Rg16Float && sampled_components == 2);
+                (live_target.format == LiveTargetPixelFormat::Rg16Float &&
+                 sampled_components == 2) ||
+                sampled_rtt_snapshot_byte_compatible(r->format, sampled_components,
+                                                     live_target.format);
             const bool float16_chain =
                 !bi.storage && shader_resource_compute_mip_chain_levels(*r) > 1u &&
                 (!renderer_owned || live_target.format == LiveTargetPixelFormat::Rgba16Float);
@@ -10216,7 +10235,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                    target);
                         break;
                     }
-                    if (sampled_uint10_11_11) {
+                    if (source_integer && !sampled_uint10_11_11) {
+                        // The view's texel is the target's, so it reads the guest's own bytes.
+                        if (!copy_snapshot_exact()) {
+                            skip_image(r, "renderer RTT exact copy byte count mismatch");
+                            break;
+                        }
+                    } else if (sampled_uint10_11_11) {
                         // The byte count was checked against the target's extent above.
                         prosper::frontend::widen_uint10_11_11(
                             pixels.data(), static_cast<size_t>(volume_texels), upload);
@@ -10239,7 +10264,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          r->width, r->height,
                                          prosper::frontend::live_target_pixel_format_name(
                                              live_target.format));
-                    } else if (unorm2_10_10_10 && !source_integer) {
+                    } else if (unorm2_10_10_10) {
                         // The renderer currently retains this guest target as normalized RGBA8 or
                         // RGBA16F.  Re-quantize those numeric values into the exact sampled Vulkan
                         // layout.  Guest-backed surfaces take the lossless memcpy path below.
@@ -11812,7 +11837,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 continue;
             }
             // An integer target takes its result back through the CPU publication, in its own format.
-            if (bi.holds_integer_target()) {
+            if (bi.holds_target_bytes()) {
                 decline(ExactResultDecline::FormatNoSeedPath);
                 continue;
             }

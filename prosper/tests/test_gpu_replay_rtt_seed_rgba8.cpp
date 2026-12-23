@@ -57,7 +57,8 @@ int main() {
                      F::R8Uint,     F::Rg8Uint,     F::Rgba8Uint,      F::R16Uint,    F::Rg16Uint,
                      F::Rgba16Uint, F::Rg32Uint,    F::Rgba32Uint,     F::R8Sint,     F::Rg8Sint,
                      F::Rgba8Sint,  F::R16Sint,     F::Rg16Sint,       F::Rgba16Sint, F::R32Sint,
-                     F::Rg32Sint,   F::Rgba32Sint,  F::Rgb10a2Uint};
+                     F::Rg32Sint,   F::Rgba32Sint,  F::Rgb10a2Uint,    F::R16Unorm,   F::Rg16Unorm,
+                     F::Rgba16Unorm};
 
     // 1. THE REGRESSION: every member converts. A 3x2 extent so a stride bug cannot hide.
     {
@@ -117,6 +118,17 @@ int main() {
         check("Rgb10a2Uint takes its channels from their bits", pixel_is(rgb10, 0, 9, 255, 77, 2));
         const auto rgba8 = rtt_seed_to_rgba8(seed_of(F::Rgba8Uint, 1, 1, {1, 2, 3, 4}));
         check("Rgba8Uint keeps its own alpha", pixel_is(rgba8, 0, 1, 2, 3, 4));
+    }
+
+    {
+        const auto rg16 =
+            rtt_seed_to_rgba8(seed_of(F::Rg16Unorm, 1, 1, bytes_of<uint16_t>({65535u, 32896u})));
+        check("Rg16Unorm narrows R and G, B = 0, A = 255", pixel_is(rg16, 0, 255, 128, 0, 255));
+        const auto r16 = rtt_seed_to_rgba8(seed_of(F::R16Unorm, 1, 1, bytes_of<uint16_t>({257u})));
+        check("R16Unorm is grey", pixel_is(r16, 0, 1, 1, 1, 255));
+        const auto rgba16 = rtt_seed_to_rgba8(
+            seed_of(F::Rgba16Unorm, 1, 1, bytes_of<uint16_t>({257u, 514u, 771u, 1028u})));
+        check("Rgba16Unorm keeps its own alpha", pixel_is(rgba16, 0, 1, 2, 3, 4));
     }
 
     // 3. The five that already worked keep their exact bytes (the conversion moved to a header).

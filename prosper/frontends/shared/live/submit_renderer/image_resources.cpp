@@ -569,15 +569,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool sampled_retained_volume =
                   live_rtt != g_rtt.end() && live_rtt->second.volume_guest_bytes != 0u;
               if (live_rtt != g_rtt.end() &&
-                  !prosper::frontend::live_rtt_serves_sampled_view(
-                      live_rtt->second, sampled_source_addr, tw, th, render_scale, normalized_sampling,
-                      prosper::gpu::data_format_bytes(r.format) * r.num_components)) {
+                  (draw_reads_guest_memory_instead(live_rtt->second, *reflected_binding) ||
+                   !prosper::frontend::live_rtt_serves_sampled_view(
+                       live_rtt->second, sampled_source_addr, tw, th, render_scale,
+                       normalized_sampling,
+                       prosper::gpu::data_format_bytes(r.format) * r.num_components)))
                   live_rtt = g_rtt.end();
-              }
               if (sampled_retained_volume && live_rtt == g_rtt.end()) {
-                  // A shape mismatch cannot turn a renderer-only volume into valid
-                  // guest bytes. Keep the retained producer authoritative even when
-                  // this descriptor cannot consume its image.
+                  // A shape mismatch cannot turn a renderer-only volume into valid guest bytes. The
+                  // retained producer stays authoritative when this descriptor cannot use its image.
                   report_volume_sample_drop("shape-mismatch", sampled_source_addr,
                                             0);
                   return {ImageDisposition::Reject, DropReason::VolumeShapeMismatch};

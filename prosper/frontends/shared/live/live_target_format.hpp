@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -82,7 +83,7 @@ enum class LiveTargetSourceLayout : uint8_t {
     Float16x4,
     PackedR11G11B10,
     Unorm8x1,
-    Integer,   // the guest's own integer texels, usable only byte for byte
+    Integer,   // the guest's own integer or 16-bit UNORM texels, usable only byte for byte
     Float32x1,
     Unorm8x2,
     Float32x4,
@@ -120,6 +121,9 @@ constexpr LiveTargetSourceLayout live_target_source_layout(
         case prosper::gpu::LiveTargetPixelFormat::Rg32Sint:
         case prosper::gpu::LiveTargetPixelFormat::Rgba32Sint:
         case prosper::gpu::LiveTargetPixelFormat::Rgb10a2Uint:
+        case prosper::gpu::LiveTargetPixelFormat::R16Unorm:
+        case prosper::gpu::LiveTargetPixelFormat::Rg16Unorm:
+        case prosper::gpu::LiveTargetPixelFormat::Rgba16Unorm:
             return LiveTargetSourceLayout::Integer;
         case prosper::gpu::LiveTargetPixelFormat::R32Float:
             return LiveTargetSourceLayout::Float32x1;
@@ -179,6 +183,9 @@ constexpr VkFormat live_target_pixel_format_vk(prosper::gpu::LiveTargetPixelForm
         case prosper::gpu::LiveTargetPixelFormat::Rgba32Sint: return VK_FORMAT_R32G32B32A32_SINT;
         case prosper::gpu::LiveTargetPixelFormat::Rgb10a2Uint:
             return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+        case prosper::gpu::LiveTargetPixelFormat::R16Unorm: return VK_FORMAT_R16_UNORM;
+        case prosper::gpu::LiveTargetPixelFormat::Rg16Unorm: return VK_FORMAT_R16G16_UNORM;
+        case prosper::gpu::LiveTargetPixelFormat::Rgba16Unorm: return VK_FORMAT_R16G16B16A16_UNORM;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -227,13 +234,42 @@ inline uint32_t guest_view_texel_bytes(prosper::gpu::DataFormat view, uint32_t c
     return packed ? packed : prosper::gpu::data_format_bytes(view) * (components ? components : 1u);
 }
 
-// The guest view covers exactly the bytes of one texel of an integer target. The renderer keeps
-// such a target as the guest's own texel bytes, so any view of the same size reads them as they
-// are.
-inline bool integer_target_bytes_match(prosper::gpu::LiveTargetPixelFormat target,
-                                       prosper::gpu::DataFormat view, uint32_t components) {
+// The renderer keeps this target as the guest's 16-bit UNORM texels.
+inline bool live_target_is_unorm16(prosper::gpu::LiveTargetPixelFormat target) {
     const auto* row = prosper::gpu::color_target_format(target);
-    return row && prosper::gpu::color_target_is_integer(*row) &&
+    return row && row->view == prosper::gpu::DataFormat::Unorm16;
+}
+
+// Vulkan leaves rendering to, and blending in, some formats the renderer keeps up to the device. Names
+// each one this device lacks: a pass that draws into it would be invalid. Returns how many.
+inline uint32_t report_unrenderable_target_formats(VkPhysicalDevice device) {
+    uint32_t missing = 0;
+    for (const auto& row : prosper::gpu::kColorTargetFormats) {
+        VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+        const bool full_float = row.view == prosper::gpu::DataFormat::Float32;
+        if (!full_float && !prosper::gpu::color_target_is_integer(row))
+            needed |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(device, live_target_pixel_format_vk(row.live),
+                                            &properties);
+        if ((properties.optimalTilingFeatures & needed) == needed) continue;
+        ++missing;
+        std::fprintf(stderr,
+                     "[render] ERROR: this GPU cannot draw %s %s render targets; draws into one "
+                     "are invalid\n",
+                     needed & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT ? "or blend in" : "into",
+                     row.name);
+    }
+    return missing;
+}
+
+// The guest view covers exactly the bytes of one texel of an integer or 16-bit UNORM target. The
+// renderer keeps such a target as the guest's own texel bytes, so any view of the same size reads
+// them as they are.
+inline bool target_bytes_match(prosper::gpu::LiveTargetPixelFormat target,
+                               prosper::gpu::DataFormat view, uint32_t components) {
+    const auto* row = prosper::gpu::color_target_format(target);
+    return row && prosper::gpu::color_target_keeps_bytes(*row) &&
            guest_view_texel_bytes(view, components) == row->bytes;
 }
 
@@ -246,8 +282,8 @@ constexpr uint32_t live_target_vk_format_bytes(VkFormat vk_format) {
 }
 
 // Bytes per texel of a GUEST colour-target format (the raw CB format, not the renderer's canonical
-// host storage). Host storage keeps the float formats on a short list and every integer format
-// (#4703), and folds the rest -- the 16-bit UNORM/SNORM, 2_10_10_10 UNORM and SNORM8 formats among
+// host storage). Host storage keeps the float formats on a short list, the 16-bit UNORM formats and
+// every integer format (#4703), and folds the rest -- the SNORM and 2_10_10_10 UNORM formats among
 // them -- into RGBA8 (tests/fixtures/backend_color_formats.h). Zero for packed or unrecognised
 // formats: unknown is never grounds to refuse.
 constexpr uint32_t live_target_guest_format_bytes(VkFormat format) {
@@ -319,14 +355,14 @@ constexpr bool renderer_mip_target_requires_submit_retention(VkFormat format) {
 }
 
 // #3204: may a storage view with this declaration take the renderer-owned target's texels? The view
-// is the target's own, or the target is an integer one and the view covers the same bytes.
+// is the target's own, or the target keeps the guest's bytes and the view covers the same ones.
 inline bool live_target_format_matches_declaration(prosper::gpu::LiveTargetPixelFormat target,
                                                    prosper::gpu::DataFormat declared,
                                                    uint32_t num_components) {
     const uint32_t components = num_components ? num_components : 1u;
     const auto* row = prosper::gpu::color_target_format(target);
     return row && ((row->view == declared && row->components == components) ||
-                   integer_target_bytes_match(target, declared, components));
+                   target_bytes_match(target, declared, components));
 }
 
 // The renderer format an exact storage result of `r` is published in, if any.

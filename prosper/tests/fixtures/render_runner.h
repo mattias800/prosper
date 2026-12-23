@@ -11505,20 +11505,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                 r.tex_rgba != nullptr, r.min_lod, r.max_lod,
                                 r.mag_filter, r.min_filter, r.mip_filter);
                     const VkFormat sampled_format = backend_color_format(r.texture_format);
-                    bool generated_mip_format_supported =
-                        sampled_format == VK_FORMAT_R8G8B8A8_UNORM;
-                    if (sampled_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
-                        static const bool b10g11r11_generated_mip_supported = [phys]() {
-                            VkFormatProperties properties{};
-                            vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &properties);
-                            constexpr VkFormatFeatureFlags required =
-                                VK_FORMAT_FEATURE_BLIT_SRC_BIT |
-                                VK_FORMAT_FEATURE_BLIT_DST_BIT |
-                                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-                            return (properties.optimalTilingFeatures & required) == required;
-                        }();
-                        generated_mip_format_supported = b10g11r11_generated_mip_supported;
-                    }
+                    const bool generated_mip_format_supported =
+                        backend_generates_mips_in(phys, sampled_format);
                     std::array<VkImage, 16> renderer_mip_images;
                     std::array<VkImageLayout, 16> renderer_mip_layouts;
                     bool assemble_renderer_mips = false;

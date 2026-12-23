@@ -4,6 +4,7 @@
 // native VM primitives and TRACK every mapping so VirtualQuery is truthful and so we can
 // log/debug the guest's address-space construction.
 #include "hle/memory/ampr_command_buffer_internal.hpp"
+#include "hle/memory/ordered_ranges.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/kernel/apr_submission.hpp"
 #include "hle/kernel/apr_event_dialect.hpp"   // AprDialect, stored on each binding
@@ -8156,24 +8157,23 @@ namespace prosper {
 namespace {
 GuestDirectAllocation direct_allocation_locked(uint64_t address, uint64_t bytes) {
     if (!bytes || address > UINT64_MAX - bytes) return {};
-    const auto mapping = std::find_if(g_maps.begin(), g_maps.end(), [&](const auto& mapping) {
-        return mapping.committed && (mapping.query_flags & kVirtualQueryDirect) &&
-            mapping.base <= address && address - mapping.base < mapping.size &&
-            bytes <= mapping.size - (address - mapping.base);
-    });
-    if (mapping == g_maps.end() || mapping->offset > UINT64_MAX - (address - mapping->base))
+    const auto mapping = holding_entry(g_maps, address, &Mapping::base);
+    if (mapping == g_maps.end() || !mapping->committed ||
+        !(mapping->query_flags & kVirtualQueryDirect) || address - mapping->base >= mapping->size ||
+        bytes > mapping->size - (address - mapping->base) ||
+        mapping->offset > UINT64_MAX - (address - mapping->base))
         return {};
     const uint64_t physical = mapping->offset + address - mapping->base;
-    const auto allocation = std::find_if(g_dmem.begin(), g_dmem.end(), [&](const auto& range) {
-        return range.start <= physical && physical < range.end &&
-            range.origin_start <= physical && physical < range.origin_end &&
-            bytes <= range.origin_end - physical;
-    });
-    if (allocation == g_dmem.end() || !allocation->origin_id) return {};
+    const auto allocation = holding_entry(g_dmem, physical, &DMem::start);
+    if (allocation == g_dmem.end() || physical >= allocation->end || !allocation->origin_id ||
+        physical < allocation->origin_start || physical >= allocation->origin_end ||
+        bytes > allocation->origin_end - physical)
+        return {};
     // Type changes split the public query ledger; they do not split allocation ownership.
     // A partially released/reused origin is not a new producer's authenticated whole backing.
     uint64_t cursor = allocation->origin_start;
-    for (const auto& range : g_dmem) {
+    for (auto at = holding_entry(g_dmem, cursor, &DMem::start); at != g_dmem.end(); ++at) {
+        const auto& range = *at;
         if (range.end <= cursor) continue;
         if (range.start != cursor || range.origin_id != allocation->origin_id ||
             range.origin_start != allocation->origin_start || range.origin_end != allocation->origin_end)
