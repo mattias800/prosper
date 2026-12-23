@@ -103,6 +103,7 @@ struct StepOptions {
     bool unruled_results = false, whole_vgprs = false, as_good_as_exec = false;
     bool image_address_not_listed = false;
     bool lane_write_drops_vgpr = false;   // WordFactOptions
+    bool vcc_dwords_need_proof = false;   // WordFactOptions
     std::span<const uint32_t> own_lane_readfirsts = {};   // WordFactOptions
     // Per instruction, the slot a graphics stage's ds_*_addtid_b32 names or kUnknownWord. Empty
     // where they are plain LDS accesses (compute).

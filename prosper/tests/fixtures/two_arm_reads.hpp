@@ -84,6 +84,27 @@ inline Words first_lane_added() {
         0xbefe041cu, 0xe0702000u, 0x80021600u, 0x811a811au, 0xbf04821au, 0xbf85ffeau, 0xbf810000u};
 }
 
+// The second arm adds VCC_LO to v22 at the top of its loop and writes it anew at the end, from a
+// counter the loop carries. The emitter has no proof of its own for that s_bfe_u64, keeps the lane
+// mask and drops the dword, and the next pass would add zero:
+//       s_mov_b32 s20, 10 ; s_mov_b32 s21, 0 ; s_mov_b32 vcc_lo, 3
+//   o2: v_mul_u32_u24 v4, 5, v13 ; v_xor_b32 v22, v4, v14 ; v_add_nc_u32 v22, vcc_lo, v22 ; ...
+//   x2: s_mov_b64 exec, s[28:29] ; buffer_store_dword v22, v0, s[8:11], 0 idxen
+//       s_bfe_u64 vcc, s[20:21], 0x40000 ; s_add_i32 s20, s20, 1 ; (as x1)
+inline Words vcc_dword_carried() {
+    return {
+        0x7da800b0u, 0x4a1a0085u, 0x7e1c0280u, 0xe0e86000u, 0x80010e00u, 0xbf8c3f70u, 0xbe98047eu,
+        0x7da80094u, 0xbf880016u, 0xbe9a0380u, 0x16081a83u, 0x7e2a0280u, 0xbe9e0380u, 0xbe9c047eu,
+        0x7da82b00u, 0x7da314f9u, 0x8686001eu, 0xbf880007u, 0xe0302000u, 0x80011915u, 0xbf8c3f70u,
+        0x4a083304u, 0x811e811eu, 0x4a2a2a86u, 0xbf82fff5u, 0xbefe041cu, 0xe0702000u, 0x80020400u,
+        0x811a811au, 0xbf04821au, 0xbf85ffebu, 0x8afe7e18u, 0xbf880022u, 0x16081a83u, 0x7da808ffu,
+        0x00000087u, 0xbf88001eu, 0xbe9a0380u, 0xbe94038au, 0xbe950380u, 0xbeea0383u, 0x16081a85u,
+        0x3a2c1d04u, 0x4a2c2c6au, 0x7e2a0280u, 0xbe9e0380u, 0xbe9c047eu, 0x7da82b0du, 0x7da30cf9u,
+        0x8686001eu, 0xbf880007u, 0xe0302000u, 0x80011915u, 0xbf8c3f70u, 0x4a2c3316u, 0x811e811eu,
+        0x4a2a2a86u, 0xbf82fff5u, 0xbefe041cu, 0xe0702000u, 0x80021600u, 0x94eaff14u, 0x00040000u,
+        0x81148114u, 0x811a811au, 0xbf04821au, 0xbf85ffe6u, 0xbf810000u};
+}
+
 inline auto resources(uint64_t input_address = 0, uint64_t output_address = 0) {
     auto result = arbitrary_placeholder::table(output_address);
     auto input = result.resources.front();

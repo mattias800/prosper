@@ -164,6 +164,7 @@ void StepBuilder::hold_result(const Rdna2Inst& in, const Rdna2InstructionEffects
     const auto is_constant = [&](uint32_t k) { return in.src[k].kind == OperandKind::InlineInt; };
     const auto is_literal = [&](uint32_t k) { return in.src[k].kind == OperandKind::Literal; };
     const bool to_vcc = in.dst.value == kVccWord || in.dst.value == kVccWord + 1;
+    const Held if_defined = options_.vcc_dwords_need_proof ? Held::Bool : Held::DwordsIfDefined;
     if (row.sdst_dwords == 1) {
         // Sop2Lowering::route_vcc_half_b32_logical: the dword when both sources are proved, else
         // the lanes of that half in the Bool.
@@ -171,13 +172,13 @@ void StepBuilder::hold_result(const Rdna2Inst& in, const Rdna2InstructionEffects
                              in.opcode <= 0x1c && !(in.opcode & 1u);
         if (!to_vcc || !logical) return;
         result.half = in.dst.value == kVccWord ? Domain::MaskLo : Domain::MaskHi;
-        result.held = Held::DwordsIfDefined;
+        result.held = if_defined;
         return;
     }
     if (!scalar_write_is_b64_mask(in, in.dst.value)) {
         // route_bfe_u64 keeps VCC's dwords only when every source is proved.
         if (to_vcc && in.fmt == Rdna2Format::SOP2 && in.opcode == kSop2OpcodeBfeU64)
-            result.held = Held::DwordsIfDefined;
+            result.held = if_defined;
         return;
     }
     result.held = Held::Bool;
