@@ -13,6 +13,7 @@
 // front-half fills. See docs/gpu/RESOURCE_BINDING.md for the model, the descriptor-provenance mechanism,
 // and the staged implementation plan.
 #pragma once
+#include <cmath>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -636,15 +637,20 @@ inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sa
 }
 
 // The sampler LOD terms IMAGE_GATHER4_L folds into its module, and so into the compile key.
-// `max_lod` is infinite when it cannot clamp a level the descriptor declares.
+// `max_lod` is infinite when it cannot clamp a level the descriptor declares. `blends_levels`: a
+// linear mip filter and a limit between two levels. The gather reads one whole level, but the
+// sampler would clamp that level to the limit and blend its two neighbours.
 struct GatherLodTerms {
     float bias = 0.0f, min_lod = 0.0f, max_lod = std::numeric_limits<float>::infinity();
+    bool blends_levels = false;
     bool operator==(const GatherLodTerms&) const = default;
 };
 inline GatherLodTerms gather_lod_terms(const ShaderResource& resource) {
     GatherLodTerms terms{resource.lod_bias, resource.min_lod};
     if (resource.max_lod + 1.0f < static_cast<float>(resource.declared_mip_levels))
         terms.max_lod = resource.max_lod;
+    const auto between = [](float lod) { return std::isfinite(lod) && lod != std::floor(lod); };
+    terms.blends_levels = resource.mip_filter && (between(terms.min_lod) || between(terms.max_lod));
     return terms;
 }
 

@@ -39,7 +39,7 @@ const char* image_gap(const FragmentPacketImageRead& image) {
     do { ++levels; extent >>= 1; } while (extent);
     if (last >= levels) return "packet-image-mip-domain-unimplemented";
     // AMD 70648 Table46: mip_filter=0 DISABLES mipmapping, 1=POINT, 2=LINEAR.
-    // Do not inherit apply_sampler_descriptor's nonzero->linear collapse. Here XY and mip POINT,
+    // Here XY and mip POINT,
     // CLAMP_LAST_TEXEL on all axes, zero bias/minLOD, exact last-level maxLOD, no hidden controls.
     if (image.sampler != std::array<uint32_t, 4>{0xdbu, (last * 256u) << 12, 1u << 26, 0u})
         return "packet-sampler-domain-unimplemented";

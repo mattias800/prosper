@@ -53,6 +53,7 @@ struct Geometry {
     std::vector<uint32_t> op = {};   // replaces the IMAGE_LOAD_MIP under test
     uint32_t address_mode = 2;   // S# CLAMP on both axes: clamp to the last texel
     float lod_bias = 0.0f, min_lod = 0.0f, max_lod = 15.0f;
+    bool mip_linear = false;
 };
 // The #5429 shape: level zero of a 64x64 R32 Sw64KbRX chain already sits in the shared tail.
 inline const Geometry kAllTail64R32{};
@@ -133,6 +134,7 @@ inline prosper::gpu::ShaderResource texture(uint32_t levels, uint64_t image,
     for (uint32_t c = 0; c < 4; ++c) t.swizzle[c] = 4u + c;
     t.addr_uvw[0] = t.addr_uvw[1] = g.address_mode;
     t.lod_bias = g.lod_bias;
+    t.mip_filter = g.mip_linear;
     t.min_lod = g.min_lod;
     t.max_lod = g.max_lod;
     return t;

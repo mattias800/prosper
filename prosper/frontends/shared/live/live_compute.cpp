@@ -1344,6 +1344,7 @@ struct VulkanComputeContext {
     VkSubgroupFeatureFlags subgroup_operations = 0;
     std::array<uint32_t, 3> max_compute_workgroup_count{};
     uint32_t max_storage_buffer_range = 0;
+    float max_sampler_lod_bias = 0.0f;
     // Exact-subgroup pipelines are valid only on an adopted renderer device that enabled the
     // published size-control/full-subgroup contract. Private fallback devices deliberately do not
     // enable that optional extension.
@@ -3201,6 +3202,7 @@ struct VulkanComputeContext {
         std::copy_n(properties.properties.limits.maxComputeWorkGroupCount, 3,
                     max_compute_workgroup_count.begin());
         max_storage_buffer_range = properties.properties.limits.maxStorageBufferRange;
+        max_sampler_lod_bias = properties.properties.limits.maxSamplerLodBias;
         storage_buffer_offset_alignment = std::max<VkDeviceSize>(
             1, properties.properties.limits.minStorageBufferOffsetAlignment);
     }
@@ -10939,7 +10941,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                       : VK_SAMPLER_MIPMAP_MODE_NEAREST;
                 smci.minLod = r->min_lod;
                 smci.maxLod = std::max(r->min_lod, r->max_lod);
-                smci.mipLodBias = r->lod_bias;
+                // S# LOD_BIAS reaches +/-32, more than the 16 a device commonly allows.
+                smci.mipLodBias =
+                    std::clamp(r->lod_bias, -ctx.max_sampler_lod_bias, ctx.max_sampler_lod_bias);
                 smci.addressModeU = wrap(r->addr_uvw[0]);
                 smci.addressModeV = wrap(r->addr_uvw[1]);
                 smci.addressModeW = wrap(r->addr_uvw[2]);
