@@ -7,6 +7,7 @@
 #include "shared/live/live_renderer.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
+#include <cstring>
 
 namespace {
 namespace g = prosper::gpu;
@@ -37,7 +38,7 @@ protected:
         g::set_graphics_producer_status_query({});
         EXPECT_EQ(r::backend_pending_submission_batches().load(), 0);
         EXPECT_TRUE(scene.data.close());
-        EXPECT_TRUE(scene.color.close());
+        EXPECT_TRUE(close_target(scene.color));
     }
     g::GpuState state() const {
         auto value = scene.state();
@@ -73,6 +74,15 @@ protected:
             << "one small bank payload per draw, shared by every wave";
         EXPECT_EQ(r::backend_failed_publication_generation().load(), generation);
         return *frame.rgba;
+    }
+    // The next region may be mapped at the same address, and the renderer keeps a drawn target by
+    // address. Say that these bytes changed, or the next test starts from this test's picture.
+    static bool close_target(f::DirectRegion& region) {
+        if (region.address) {
+            std::memset(reinterpret_cast<void*>(region.address), 0, f::page);
+            g::notify_guest_gpu_write(region.address, f::page);
+        }
+        return region.close();
     }
     static void pixels(const std::vector<uint8_t>& raw, const std::array<float, 4>& expected) {
         ASSERT_EQ(raw.size(), size_t(r::fragment_draw::width) * r::fragment_draw::height * 4);
@@ -206,7 +216,7 @@ TEST_F(FragmentScalarBankGpu, PrivatePostSealFourthWordCorruptionRejectsTheActua
     }
     EXPECT_EQ(corruptions, 1u) << "one real pooled upload reached the private calibration";
     pixels(render(state()), r::fragment_draw::color_a);
-    EXPECT_TRUE(isolated_output.close());
+    EXPECT_TRUE(close_target(isolated_output));
 }
 TEST_F(FragmentScalarBankGpu, GenuineAdjacentBankDrawsPreserveNoncommutativeFixedFunctionBlend) {
     scene.write(r::fragment_draw::color_b, 0x100);
@@ -241,7 +251,7 @@ TEST_F(FragmentScalarBankGpu, GenuineAdjacentBankDrawsPreserveNoncommutativeFixe
     auto ba = b;
     append(ba, a, 200);
     pixels(render(ba, 2), color_ba);
-    EXPECT_TRUE(other_output.close());
+    EXPECT_TRUE(close_target(other_output));
 }
 TEST_F(FragmentScalarBankGpu, PrivateThirdWaveInputFaultRollsBackTheEntireDraw) {
     static_assert(r::fragment_draw::width * r::fragment_draw::height == 3 * 64);
@@ -276,6 +286,6 @@ TEST_F(FragmentScalarBankGpu, PrivateThirdWaveInputFaultRollsBackTheEntireDraw) 
     }
     EXPECT_EQ(corruptions, 1u);
     pixels(render(state()), r::fragment_draw::color_a);
-    EXPECT_TRUE(isolated_output.close());
+    EXPECT_TRUE(close_target(isolated_output));
 }
 }   // namespace
