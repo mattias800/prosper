@@ -83,4 +83,4 @@ private:
     std::vector<uint32_t> words_;
 };
 
-} // namespace prosper::frontend
+}   // namespace prosper::frontend

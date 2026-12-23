@@ -476,6 +476,7 @@ TEST(GpuCaptureBundle, Contract) {
               late_bundle.submits.size() == 2 &&
               late_bundle.submits.back().submit_index == 58377,
           "#3828: on-disk submit membership agrees with the closure outcome");
+    CHECK(late_bundle.producer_note.empty(), "a proven bundle carries no note");
     std::filesystem::remove(late_path, ec);
 
     const auto unknown_path = prosper_test::test_scratch_file("prosper_f9_unknown_producer.prgbundle");
@@ -489,9 +490,16 @@ TEST(GpuCaptureBundle, Contract) {
               InteractiveGrabProducerClose::Refused,
           "#3828: the exact flip without known producer cannot certify the bundle");
     InteractiveGrabOutcome unknown_outcome;
-    CHECK(wait_for_interactive_grab(unknown_outcome) && !unknown_outcome.ok &&
-              unknown_outcome.error.find("without known producer") != std::string::npos,
-          "#3828: unknown lineage produces an explicit incomplete result");
+    CHECK(wait_for_interactive_grab(unknown_outcome) && unknown_outcome.ok &&
+              unknown_outcome.producer_note.find("without known producer") != std::string::npos,
+          "unknown lineage keeps the captured frame and says what it does not prove");
+    GpuCaptureBundle unknown_bundle;
+    CHECK(read_gpu_capture_bundle(unknown_path, unknown_bundle, error) &&
+              unknown_bundle.submits.size() == 1 &&
+              unknown_bundle.submits.back().submit_index == 58400 &&
+              unknown_bundle.producer_note == unknown_outcome.producer_note,
+          "the unproven frame is on disk with the submit it captured and the reason");
+    std::filesystem::remove(unknown_path, ec);
 
     const auto skipped_path = prosper_test::test_scratch_file("prosper_f9_skipped_flip.prgbundle");
     CHECK(request_interactive_capture_bundle(
@@ -504,9 +512,10 @@ TEST(GpuCaptureBundle, Contract) {
               InteractiveGrabProducerClose::Refused,
           "#3828: a newer host-presented flip cannot inherit the target's producer");
     InteractiveGrabOutcome skipped_outcome;
-    CHECK(wait_for_interactive_grab(skipped_outcome) && !skipped_outcome.ok &&
-              skipped_outcome.error.find("skipped") != std::string::npos,
-          "#3828: skipped host presentation is explicit and does not serialize");
+    CHECK(wait_for_interactive_grab(skipped_outcome) && skipped_outcome.ok &&
+              skipped_outcome.producer_note.find("skipped") != std::string::npos,
+          "skipped host presentation is explicit and keeps the captured frame");
+    std::filesystem::remove(skipped_path, ec);
 
     const auto expiry_path = prosper_test::test_scratch_file("prosper_f9_producer_expiry.prgbundle");
     CHECK(request_interactive_capture_bundle(
@@ -520,9 +529,10 @@ TEST(GpuCaptureBundle, Contract) {
     CHECK(interactive_grab_expire_producer_wait(expiry_path),
           "#3828: a target never shown by the host expires without another guest event");
     InteractiveGrabOutcome expired_outcome;
-    CHECK(wait_for_interactive_grab(expired_outcome) && !expired_outcome.ok &&
-              expired_outcome.error.find("wall-clock budget") != std::string::npos,
-          "#3828: deadline expiry reports an explicit incomplete result");
+    CHECK(wait_for_interactive_grab(expired_outcome) && expired_outcome.ok &&
+              expired_outcome.producer_note.find("wall-clock budget") != std::string::npos,
+          "deadline expiry is explicit and keeps the captured frame");
+    std::filesystem::remove(expiry_path, ec);
 
     const auto submit_limit_path = prosper_test::test_scratch_file("prosper_f9_submit_limit.prgbundle");
     CHECK(request_interactive_capture_bundle(
@@ -537,10 +547,11 @@ TEST(GpuCaptureBundle, Contract) {
     CHECK(interactive_grab_expire_producer_wait(submit_limit_path),
           "#3828: a late producer cannot silently extend the bounded submit window");
     InteractiveGrabOutcome submit_limit_outcome;
-    CHECK(wait_for_interactive_grab(submit_limit_outcome) && !submit_limit_outcome.ok &&
-              submit_limit_outcome.error.find("submit budget") != std::string::npos &&
+    CHECK(wait_for_interactive_grab(submit_limit_outcome) && submit_limit_outcome.ok &&
+              submit_limit_outcome.producer_note.find("submit budget") != std::string::npos &&
               submit_limit_outcome.captured_submits == std::vector<uint64_t>({58430, 58431}),
           "#3828: the submit-budget refusal names only work actually retained");
+    std::filesystem::remove(submit_limit_path, ec);
 
     const auto present_limit_path = prosper_test::test_scratch_file("prosper_f9_present_limit.prgbundle");
     CHECK(request_interactive_capture_bundle(
@@ -555,10 +566,12 @@ TEST(GpuCaptureBundle, Contract) {
     CHECK(interactive_grab_expire_producer_wait(present_limit_path),
           "#3828: unrelated guest flips cannot keep the target window open forever");
     InteractiveGrabOutcome present_limit_outcome;
-    CHECK(wait_for_interactive_grab(present_limit_outcome) && !present_limit_outcome.ok &&
-              present_limit_outcome.error.find("guest-present budget") != std::string::npos &&
+    CHECK(wait_for_interactive_grab(present_limit_outcome) && present_limit_outcome.ok &&
+              present_limit_outcome.producer_note.find("guest-present budget") !=
+                  std::string::npos &&
               present_limit_outcome.closed_source_flips == std::vector<uint64_t>({6002}),
           "#3828: present-budget refusal retains the original target, not a later flip");
+    std::filesystem::remove(present_limit_path, ec);
 
     // CPU fallback may be the first successfully shown image before target nomination. The app
     // writes its BMP immediately, then clears its pending screenshot path. The bundle therefore
@@ -579,6 +592,58 @@ TEST(GpuCaptureBundle, Contract) {
               fallback_outcome.captured_submits == std::vector<uint64_t>({58450}),
           "#3828: CPU BMP path closes a real bundle without any later GPU producer callback");
     std::filesystem::remove(fallback_path, ec);
+
+    // A CPU fallback whose frame never reaches a guest flip loses its later submits.
+    const auto unfinished_path = prosper_test::test_scratch_file("prosper_f9_unfinished.prgbundle");
+    for (const bool by_submits : {true, false}) {
+        CHECK(request_interactive_capture_bundle(
+                  unfinished_path, 0, 0, InteractiveGrabClosure::PresentedGpuProducer,
+                  InteractiveGrabProducerLimits{by_submits ? 30'000u : 1u, 2, 2})
+                  .accepted,
+              "an unfinished CPU-fallback frame arms");
+        record_gpu_timeline_present(4720, 0, 0, 1920, 1080, 7101);
+        CHECK(interactive_grab_on_cpu_fallback(unfinished_path), "its CPU fallback is accepted");
+        const uint64_t first = by_submits ? 58451 : 58454;
+        record_gpu_timeline_submit(empty_submit, first);
+        if (by_submits)
+            for (uint64_t submit = first + 1; submit < first + 4; ++submit)
+                record_gpu_timeline_submit(empty_submit, submit);
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        CHECK(interactive_grab_expire_producer_wait(unfinished_path), "its wait ends");
+        InteractiveGrabOutcome unfinished_outcome;
+        CHECK(wait_for_interactive_grab(unfinished_outcome) && !unfinished_outcome.ok &&
+                  !unfinished_outcome.error.empty() && unfinished_outcome.producer_note.empty() &&
+                  !std::filesystem::exists(unfinished_path),
+              "a frame without its closing flip is not kept as a whole one");
+    }
+
+    // A wait that expires before its window opens must not mark the next recording.
+    CHECK(request_interactive_capture_bundle(unfinished_path, 0, 0,
+                                             InteractiveGrabClosure::PresentedGpuProducer,
+                                             InteractiveGrabProducerLimits{1, 2, 2})
+                  .accepted &&
+              interactive_grab_on_cpu_fallback(unfinished_path),
+          "a fallback before the window opens arms");
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    InteractiveGrabOutcome early_outcome;
+    CHECK(interactive_grab_expire_producer_wait(unfinished_path) &&
+              take_interactive_grab_outcome(early_outcome) && !early_outcome.ok &&
+              early_outcome.producer_note.empty(),
+          "it expires with an error and no note");
+    CHECK(request_interactive_capture_bundle(unfinished_path, 0, 0,
+                                             InteractiveGrabClosure::PresentedGpuProducer)
+              .accepted,
+          "the next recording arms");
+    record_gpu_timeline_present(4740, 0, 0, 1920, 1080, 7201);
+    record_gpu_timeline_submit(empty_submit, 58454 + 1);
+    record_gpu_timeline_submit(empty_submit, 58454 + 1);   // refused: submits must be ordered
+    record_gpu_timeline_present(4741, 0, 0, 1920, 1080, 7202);
+    interactive_grab_on_host_presented_source(unfinished_path, 7202, true, 58455);
+    InteractiveGrabOutcome broken_outcome;
+    CHECK(wait_for_interactive_grab(broken_outcome) && !broken_outcome.ok &&
+              broken_outcome.producer_note.empty() && !std::filesystem::exists(unfinished_path),
+          "a capture that failed after an earlier expired wait stays a failure");
 
     const auto fallback_after_path =
         prosper_test::test_scratch_file("prosper_f9_cpu_fallback_after_target.prgbundle");

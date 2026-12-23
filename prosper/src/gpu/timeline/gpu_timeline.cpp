@@ -2148,6 +2148,16 @@ struct InteractiveFrameBundle {
     // below: sharing one field let a completed grab's {ok, path} be collected next to a LATER grab's
     // error string, because this one is written while that one is still awaiting collection.
     std::string pending_failure_error;
+    // The CURRENT grab reached its closing guest flip, but nothing proves that it holds the commands
+    // which made its screenshot. It is written all the same, with the reason in producer_note.
+    bool producer_unproven = false;
+    // End the capture. A frame that never reached its closing flip lost its later submits, so it is
+    // discarded; a closed one is kept as unproven. The text goes to the log and to the outcome.
+    void close_without_producer(std::string why) {
+        failed = true;
+        producer_unproven = producer_target_flip != 0;
+        pending_failure_error = std::move(why);
+    }
     // Outcome of the last completed grab, awaiting collection by the frontend (#1587).
     bool outcome_pending = false;
     InteractiveGrabOutcome outcome;
@@ -3012,7 +3022,16 @@ void finish_interactive_frame_bundle_locked(InteractiveFrameBundle& b,
     for (const GpuCaptureBundleSubmit& submit : b.bundle.submits)
         work.outcome.captured_submits.push_back(submit.submit_index);
     work.hook = b.writer_hook;
-    if (b.failed) {
+    if (b.failed && b.producer_unproven && !b.bundle.submits.empty()) {
+        // The frame is whole; only the link to the picture is missing. Reaching such a frame can
+        // take ten minutes, so keep it and say what it does not prove, in the file too.
+        std::fprintf(stderr,
+                     "[grab] frame-bundle: writing it anyway; a replay may show another picture "
+                     "than the screenshot: %s\n",
+                     b.pending_failure_error.c_str());
+        work.outcome.producer_note = b.pending_failure_error;
+        b.bundle.producer_note = b.pending_failure_error;
+    } else if (b.failed) {
         std::fprintf(stderr, "[grab] frame-bundle aborted (see error above); not written\n");
         work.outcome.error = b.pending_failure_error.empty() ? std::string("grab aborted")
                                                          : b.pending_failure_error;
@@ -3043,7 +3062,10 @@ void finish_interactive_frame_bundle_locked(InteractiveFrameBundle& b,
     b.writing = true;
     b.wake.notify_one();
     b.capturing = false; b.current_path.clear();
-    b.submits = 0; b.frames_seen = 0; b.failed = false;
+    b.submits = 0;
+    b.frames_seen = 0;
+    b.failed = false;
+    b.producer_unproven = false;
     b.window_open_present = 0; b.frame_end_presents.clear();
     b.window_open_source_flip = 0; b.frame_end_source_flips.clear();
     b.frame_end_submit_counts.clear();
@@ -3070,10 +3092,10 @@ void interactive_frame_bundle_on_submit(const GpuState& state, uint64_t submit_n
     }
     if ((b.producer_target_flip || b.producer_cpu_fallback) &&
         b.submits - b.producer_target_submits >= b.producer_limits.extra_submits) {
-        b.failed = true;
-        b.pending_failure_error = b.producer_cpu_fallback
-            ? "F9 CPU fallback bundle did not close within the submit budget"
-            : "F9 target producer did not arrive within the post-flip submit budget";
+        b.close_without_producer(
+            b.producer_cpu_fallback
+                ? "F9 CPU fallback bundle did not close within the submit budget"
+                : "F9 target producer did not arrive within the post-flip submit budget");
         std::fprintf(stderr, "[grab] frame-bundle: %s\n", b.pending_failure_error.c_str());
         return;
     }
@@ -3166,8 +3188,8 @@ void interactive_frame_bundle_on_submit(const GpuState& state, uint64_t submit_n
     switch (outcome) {
         case FrameBundleAppendOutcome::Capped: {
             if (b.producer_target_flip) {
-                b.failed = true;
-                b.pending_failure_error = "F9 target producer was not retained before the configured submit cap";
+                b.close_without_producer(
+                    "F9 target producer was not retained before the configured submit cap");
             }
             static std::atomic<int> capped{0};
             if (capped.fetch_add(1) < 2)
@@ -3198,9 +3220,8 @@ void interactive_frame_bundle_on_present(uint64_t present_count,
                 // The first closing flip remains the screenshot target. Later guest flips must
                 // never relabel it; they only spend the bounded host-presentation wait budget.
                 if (++b.producer_extra_presents >= b.producer_limits.extra_presents && !b.failed) {
-                    b.failed = true;
-                    b.pending_failure_error =
-                        "F9 target flip was not host-presented within the guest-present budget";
+                    b.close_without_producer(
+                        "F9 target flip was not host-presented within the guest-present budget");
                     std::fprintf(stderr, "[grab] frame-bundle: %s\n",
                                  b.pending_failure_error.c_str());
                 }
@@ -3279,6 +3300,7 @@ void interactive_frame_bundle_on_present(uint64_t present_count,
                 std::chrono::steady_clock::now().time_since_epoch()).count();
             frame_bundle_open_window(g_grab_hook_at_open, grab_hook_totals_now());
             b.bundle = GpuCaptureBundle{}; b.submits = 0; b.frames_seen = 0; b.failed = false;
+            b.producer_unproven = false;
             b.pending_failure_error.clear();
             // No arrow here, deliberately: " -> <path>" is reserved for a line emitted AFTER the
             // file exists (see frame_grab_naming.hpp). This one names a TARGET — the capture can
@@ -3342,8 +3364,7 @@ InteractiveGrabProducerClose interactive_grab_on_host_presented_source(
         return InteractiveGrabProducerClose::NotPending;
     if (b.failed || producer_wait_expired_locked(b)) {
         if (!b.failed) {
-            b.failed = true;
-            b.pending_failure_error = "F9 target producer wait exceeded its wall-clock budget";
+            b.close_without_producer("F9 target producer wait exceeded its wall-clock budget");
         }
         std::fprintf(stderr, "[grab] frame-bundle: %s\n", b.pending_failure_error.c_str());
         finish_presented_producer_wait_locked(b);
@@ -3352,18 +3373,15 @@ InteractiveGrabProducerClose interactive_grab_on_host_presented_source(
     if (source_flip < b.producer_target_flip)
         return InteractiveGrabProducerClose::WaitingForTarget;
     if (source_flip > b.producer_target_flip) {
-        b.failed = true;
-        b.pending_failure_error = "F9 target flip was skipped by host presentation";
+        b.close_without_producer("F9 target flip was skipped by host presentation");
     } else if (!producer_known || !producer_submit) {
-        b.failed = true;
-        b.pending_failure_error = "F9 target was host-presented without known producer lineage";
+        b.close_without_producer("F9 target was host-presented without known producer lineage");
     } else if (std::none_of(b.bundle.submits.begin(), b.bundle.submits.end(),
                             [producer_submit](const GpuCaptureBundleSubmit& submit) {
                                 return submit.submit_index == producer_submit;
                             })) {
-        b.failed = true;
-        b.pending_failure_error = "F9 target producer submit " + std::to_string(producer_submit) +
-            " was not retained in its bundle";
+        b.close_without_producer("F9 target producer submit " + std::to_string(producer_submit) +
+                                 " is not in its bundle, so a replay cannot show the screenshot");
     }
     if (b.failed)
         std::fprintf(stderr, "[grab] frame-bundle: %s\n", b.pending_failure_error.c_str());
@@ -3401,10 +3419,10 @@ bool interactive_grab_expire_producer_wait(const std::string& bundle_path) {
         (!b.producer_target_flip && !b.producer_cpu_fallback) ||
         (!b.failed && !producer_wait_expired_locked(b))) return false;
     if (!b.failed) {
-        b.failed = true;
-        b.pending_failure_error = b.producer_cpu_fallback
-            ? "F9 CPU fallback bundle did not reach a guest close within its wall-clock budget"
-            : "F9 target producer wait exceeded its wall-clock budget";
+        b.close_without_producer(
+            b.producer_cpu_fallback
+                ? "F9 CPU fallback bundle did not reach a guest close within its wall-clock budget"
+                : "F9 target producer wait exceeded its wall-clock budget");
     }
     std::fprintf(stderr, "[grab] frame-bundle: %s\n", b.pending_failure_error.c_str());
     if (armed_fallback) {

@@ -1548,6 +1548,11 @@ int replay_bundle(const std::string& path, const char* output_path, bool zero_bo
     if (!prosper::gpu::read_gpu_capture_bundle(path, bundle, error)) {
         std::fprintf(stderr, "gpu_replay: cannot read bundle: %s\n", error.c_str()); return 2;
     }
+    if (!bundle.producer_note.empty())
+        std::fprintf(
+            stderr,
+            "gpu_replay: WARNING: this recording may not make the picture saved with it: %s\n",
+            bundle.producer_note.c_str());
     if (through_submit_no) {
         const auto selected = std::find_if(bundle.submits.begin(), bundle.submits.end(),
                                            [&](const auto& submit) {

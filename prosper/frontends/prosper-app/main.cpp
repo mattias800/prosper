@@ -2608,6 +2608,7 @@ int main(int argc, char** argv) {
                 evidence.closed_source_flips = grab.closed_source_flips;
                 evidence.closed_submit_counts = grab.closed_submit_counts;
                 evidence.captured_submits = grab.captured_submits;
+                evidence.producer_note = grab.producer_note;
                 it->second.bundle = evidence;
                 it->second.bundle_event_written = prosper::frontend::append_frame_grab_event(
                     it->second.manifest, prosper::frontend::frame_grab_bundle_event(evidence));
@@ -2618,8 +2619,9 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "%s\n",
                              prosper::frontend::frame_grab_write_line(
                                  "bundle", grab.bundle_path, bundleSuffix).c_str());
-                grabNotice = "F9: captured " +
-                    std::filesystem::path(grab.bundle_path).filename().string();
+                grabNotice =
+                    "F9: captured " + std::filesystem::path(grab.bundle_path).filename().string() +
+                    (grab.producer_note.empty() ? "" : " (match with the picture unproven)");
             } else {
                 // What became of the output path. Every branch reports the state it actually
                 // found, and NOTHING is deleted unless this frontend created it: a capture

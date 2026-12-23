@@ -483,6 +483,14 @@ int main() {
               content.find("\"event\":\"join\"") == std::string::npos,
               "an interrupted pair preserves source identity without claiming a join");
     }
+    {
+        auto unproven = bundle;
+        unproven.producer_note = "F9 target flip was skipped by host presentation";
+        CHECK(frame_grab_bundle_event(unproven).ends_with(
+                  ",\"producer_note\":\"F9 target flip was skipped by host presentation\"}") &&
+                  frame_grab_bundle_event(bundle).find("producer_note") == std::string::npos,
+              "the sidecar names why a recording's picture is unproven, and only then");
+    }
     CHECK(append_frame_grab_event(paths.manifest, frame_grab_bundle_event(bundle)) &&
           append_frame_grab_event(paths.manifest,
                                   frame_grab_join_event(classify_frame_grab(shot, bundle))),

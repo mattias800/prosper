@@ -326,6 +326,10 @@ struct InteractiveGrabOutcome {
     bool ok = false;              // the bundle was written
     std::string bundle_path;      // the .prgbundle that was, or would have been, written
     std::string error;            // empty when ok; otherwise the exact failure, budget numbers included
+    // Non-empty: the bundle was closed without proof that it holds the submit which produced the
+    // screenshot, and why. Its frame reached the closing flip; only the match with the picture is
+    // unproven. The bundle carries the same note.
+    std::string producer_note;
     uint64_t max_unique_bytes = 0;   // the budget in force, so a frontend can name the remedy
     // Exact guest-present boundaries and submits actually serialized by this one window. The
     // screenshot's source sequence and producer submit must be compared with these, not with the
@@ -346,6 +350,8 @@ bool interactive_grab_closed_source_flip(const std::string& bundle_path, uint64_
 // The selected guest flip is provisional until a successfully host-presented lease proves its
 // exact producer submit was serialized. These calls are inert for ordinary/multi-frame grabs.
 bool interactive_grab_pending_source_flip(const std::string& bundle_path, uint64_t& source_flip);
+// Refused: closed without that proof. A frame that reached its closing flip is still written, with a
+// producer_note.
 enum class InteractiveGrabProducerClose : uint8_t {
     NotPending, WaitingForTarget, Captured, Refused
 };
