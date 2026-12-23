@@ -4557,6 +4557,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_native_loop_exec_data.cpp
     INCLUDES tests tests/gpu/recompiler
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_dispatcher_retry
+    SOURCES tests/gpu/recompiler/test_dispatcher_retry.cpp
+    INCLUDES tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_uniform_cmpx_loop_data
     SOURCES tests/gpu/recompiler/test_uniform_cmpx_loop_data.cpp
             tests/gpu/recompiler/test_uniform_counter_data_boundary.cpp

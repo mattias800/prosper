@@ -184,11 +184,11 @@ bool new_loop_admission_is_lane_local(const std::vector<Rdna2Inst>& ins, const D
             }
         }
     }
-    return loop_live_wave_scalar(ins, loop) < 0;
+    return loop_live_wave_scalar(ins, loop, rs.vector_wave_size == 64) < 0;
 }
 }   // namespace
 
-int loop_live_wave_scalar(const std::vector<Rdna2Inst>& ins, const DivLoop& loop) {
+int loop_live_wave_scalar(const std::vector<Rdna2Inst>& ins, const DivLoop& loop, bool wave64) {
     std::set<int> written;
     bool writes_scc = false;
     for (const auto& in : ins) {
@@ -206,7 +206,9 @@ int loop_live_wave_scalar(const std::vector<Rdna2Inst>& ins, const DivLoop& loop
         // NULL discards; EXEC is the loop's own per-lane condition, which the structured walk
         // represents per invocation and an EXEC exit leaves empty on both routes.
         if (reg >= 125) continue;
-        if (!sgpr_dead_at_merge(ins, loop.exit_pc, reg, ScalarMergeProof::AnyRead)) return reg;
+        if (!sgpr_dead_at_merge(ins, loop.exit_pc, reg, ScalarMergeProof::AnyRead, nullptr,
+                                /*vopc_sgpr_pair_kills=*/wave64))
+            return reg;
     }
     return writes_scc && !scc_dead_at_exit(ins, loop.exit_pc) ? kLoopLiveScc : -1;
 }

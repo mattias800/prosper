@@ -408,6 +408,23 @@ TEST(NativeIndirectEntry, MissingDataSourceStillCannotBeMadeGenuineByEntry) {
     Emitter e;
     e.prove(words);
     EXPECT_TRUE(native_compute_has_complete_entry(e.b));
-    EXPECT_FALSE(native_uniform_mov_entry_sources(&e.rs, decode(words)[0]));
+    EXPECT_FALSE(native_uniform_mov_entry_sources(&e.rs, decode(words)[0], /*scc_written=*/false));
+}
+TEST(NativeIndirectEntry, OnlyAReadAheadOfTheFirstWriteReadsTheLaunchScc) {
+    const std::vector<uint32_t> words{0xbf840001u,   // s_cbranch_scc0
+                                      0x85148081u,   // s_cselect_b32 s20, 1, 0
+                                      0xbf068080u,   // s_cmp_eq_u32 0, 0
+                                      0xbe940381u,   // s_mov_b32 s20, 1
+                                      end};
+    const auto ins = decode(words);
+    Emitter e;
+    e.rs.scc = 0;
+    e.rs.scc_merge_placeholder = true;
+    for (size_t i : {0u, 1u}) {
+        EXPECT_FALSE(native_uniform_mov_entry_sources(&e.rs, ins[i], /*scc_written=*/false)) << i;
+        EXPECT_TRUE(native_uniform_mov_entry_sources(&e.rs, ins[i], /*scc_written=*/true)) << i;
+    }
+    for (size_t i : {2u, 3u})
+        EXPECT_TRUE(native_uniform_mov_entry_sources(&e.rs, ins[i], /*scc_written=*/false)) << i;
 }
 }   // namespace prosper::gpu

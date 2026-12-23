@@ -677,6 +677,7 @@ void initialize_native_logical_uniform_entry_proof(SpirvCompute& b,
         if (target <= in.pc) reentry = std::min(reentry, static_cast<uint32_t>(target));
     }
     bool genuine_mov_entry = b.local_count == 64 && initial && !initial->exec_narrowed;
+    bool scc_written = false;
     for (const auto& in : original) {
         if (in.pc >= reentry || in.is_end || in.fmt == Rdna2Format::EXP ||
             (rdna2_instruction_may_change_exec(in) && !exec_write_sets_full_mask(in)))
@@ -694,7 +695,8 @@ void initialize_native_logical_uniform_entry_proof(SpirvCompute& b,
                 break;
         }
         if (in.fmt == Rdna2Format::SOPK && in.opcode == kSopkOpcodeSetregB32) break;
-        genuine_mov_entry &= native_uniform_mov_entry_sources(initial, in);
+        genuine_mov_entry &= native_uniform_mov_entry_sources(initial, in, scc_written);
+        scc_written |= scalar_instruction_writes_scc(in);
         // Every preceding host case/selection is reached by either the entire launch workgroup
         // or none of it: each guest branch condition is proved launch-uniform by the shared
         // closed provenance walk. No initial partial/outer gate, reentry or EXEC mutation can

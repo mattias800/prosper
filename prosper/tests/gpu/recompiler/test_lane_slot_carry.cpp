@@ -178,6 +178,11 @@ std::vector<uint32_t> compile(const uint32_t (&code)[N]) {
     return prosper::gpu::recompile_valu(code, N, /*num_inputs*/ 1, /*out_vgpr*/ 3);
 }
 
+std::vector<uint32_t> compile(const std::vector<uint32_t>& code) {
+    return prosper::gpu::recompile_valu(code.data(), code.size(), /*num_inputs*/ 1,
+                                        /*out_vgpr*/ 3);
+}
+
 std::vector<float> lane_indices() {
     std::vector<float> input(kLanes);
     for (uint32_t lane = 0; lane < kLanes; ++lane) input[lane] = static_cast<float>(lane);
@@ -217,6 +222,24 @@ TEST(LaneSlotCarry, StructuredLoopCarriesItsSpilledCounterAroundAnInnerLoop) {
 
 // A slot written in both the condition region and the body leaves the loop with the condition
 // region's value. The body's would also be an SSA id that does not dominate the merge.
+// A header reads the slot, or SCC, as the preheader left it, and the back edge is checked afterwards.
+// A number the program never made (s40 has no writer) must refuse there.
+TEST(LaneSlotCarry, ABackEdgeWithoutANumberRefusesTheHeaderRead) {
+    std::vector<uint32_t> slot(std::begin(kCounterInSlot), std::end(kCounterInSlot));
+    ASSERT_EQ(slot[26], 0x00015006u);   // the latch re-spills s6
+    EXPECT_FALSE(compile(slot).empty()) << "control: the latch spills the new counter";
+    slot[26] = 0x00015028u;   // ... or s40
+    EXPECT_TRUE(compile(slot).empty());
+
+    // for (s4 = 0; ++s4 < 3; SCC = (s4 == 0)) s5 = SCC;  VCC = (s5 == lane)
+    std::vector<uint32_t> scc = {0xBF068080u, 0xBE840380u, 0x85058081u, 0x80048104u,
+                                 0xBF0A8304u, 0xBF840002u, 0xBF068004u, 0xBF82FFFAu,
+                                 0x7D840005u, 0x02020080u, 0x7E060D01u, 0xBF810000u};
+    EXPECT_FALSE(compile(scc).empty()) << "control: the back edge compares s4";
+    scc[6] = 0xBF068028u;   // SCC = (s40 == 0)
+    EXPECT_TRUE(compile(scc).empty());
+}
+
 TEST(LaneSlotCarry, LoopExitTakesTheConditionRegionValue) {
     if (!have_device()) GTEST_SKIP() << "no Vulkan compute device";
     expect_lanes(kExitTakesTheCheckValue, 1003, "slot rewritten by the check and the body");

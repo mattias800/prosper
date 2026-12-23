@@ -128,6 +128,39 @@ TEST(ScalarConditionMarks, ACompareOfTwoLaneMasksDefinesScc) {
     EXPECT_EQ(all, std::vector<float>(64, 2.0f));
 }
 
+// One path narrows the saved mask again. Nobody can say which numbers s[12:13] holds after the
+// join, but every lane still knows its own bit.
+TEST(ScalarConditionMarks, ACompareOfAJoinedLaneMaskDefinesScc) {
+    const auto joined = [](uint32_t predicate) {
+        auto code = mask_compare(predicate, kMaskOfVcc, kDiffersFromExec);
+        const std::array<uint32_t, 3> narrow_again{
+            0xbf068080u,   // s_cmp_eq_u32 0, 0
+            0xbf840001u,   // s_cbranch_scc0 +1
+            0x878c080cu,   // s_and_b64 s[12:13], s[12:13], s[8:9]
+        };
+        code.insert(code.begin() + 7, narrow_again.begin(), narrow_again.end());
+        return red(code);
+    };
+    EXPECT_EQ(joined(kFortyLanes), std::vector<float>(64, 1.0f));
+    EXPECT_EQ(joined(kAllLanes), std::vector<float>(64, 2.0f));
+}
+
+TEST(ScalarConditionMarks, AMaskSelectedWithAnSccNobodyWroteIsRefused) {
+    const auto select = [](uint32_t before) {
+        return std::vector<uint32_t>{
+            before,
+            0x7e0202f2u,   // v_mov_b32 v1, 1.0
+            0x85ea80c1u,   // s_cselect_b64 vcc, -1, 0
+            0x020002f4u,   // v_cndmask_b32 v0, 2.0, v1, vcc
+            0x7e0602f2u, 0xf800180fu, 0x03000000u, 0xbf810000u,
+        };
+    };
+    EXPECT_EQ(red(select(0xbf068080u)), std::vector<float>(64, 1.0f));   // s_cmp_eq_u32 0, 0
+    EXPECT_EQ(red(select(0xbf078080u)), std::vector<float>(64, 2.0f));   // s_cmp_lg_u32 0, 0
+    EXPECT_TRUE(compile(select(0xbf060000u)).empty());   // s_cmp_eq_u32 s0, s0: nobody wrote s0
+    EXPECT_TRUE(compile(select(kNop)).empty());
+}
+
 // A native program keeps no numbers for a mask that is only used as one. The compare does not need
 // them; whoever reads s12 as a number does.
 TEST(ScalarConditionMarks, AMaskWithoutStoredWordsStillDefinesScc) {

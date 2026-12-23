@@ -106,6 +106,8 @@ struct RegState {
     };
     std::map<int, ScalarExecScope> sreg_exec_scopes;
     std::set<std::pair<int, int>> lane_slot_merge_placeholder;
+    // sreg_loop_blanket for the spill slots (rdna2_loop_blanket_words.hpp).
+    std::map<std::pair<int, int>, std::set<uint64_t>> lane_slot_loop_blanket;
     // Whether a DATA read of an ordinary SGPR that holds nothing (absent from `sreg` and
     // `sreg_input`, no mask covering it) is the fabricated zero `operand_bits` reads it as. True in
     // every emitting shell: compute seeds its whole launch state, so absence is "never written";
@@ -137,6 +139,9 @@ struct RegState {
     // Whether SCC carries marks of what its writers were computed from. On for every compute and
     // fragment program (seed_vector_word_definedness); a state without it answers with `scc != 0`.
     bool track_scc_definition = false;
+    // The SCC value that a compare voted from two lane masks. A mask that survives a join is
+    // genuine, whatever is known of the numbers stored beside it, so this value needs no marks.
+    uint32_t scc_from_lane_masks = 0;
     std::set<uint64_t> scc_loop_blanket;
     int max_vgpr = 0;   // highest statically referenced VGPR in this shader
     // Immutable raw user-data words for DIRECT descriptors. They stay absent from `sreg` so

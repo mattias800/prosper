@@ -42,13 +42,7 @@ bool RegionEmitter::take_branch(const ForwardIf& F) {
     // mask bits to the architecture's wave-wide "any lane active" predicate.
     // A poisoned SCC (0: last written by a 64-bit mask op) cannot condition a real
     // structured if — reject (the ISA-audit #879 stale-SCC consumer).
-    if (!F.on_exec && !F.on_vcc && !scalar_condition_defined(b, rs, F.branch_pc)) {
-        log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
-                                 b.wave_size == 32 ? "pc=%u reason=poisoned-scc"
-                                                   : "poisoned SCC at branch pc=%u",
-                                 F.branch_pc);
-        return false;
-    }
+    if (!F.on_exec && !F.on_vcc && !scalar_condition_defined(b, rs, F.branch_pc)) return false;
     if (F.on_vcc && !rs.vcc) {
         log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
                                  "missing VCC at branch pc=%u", F.branch_pc);

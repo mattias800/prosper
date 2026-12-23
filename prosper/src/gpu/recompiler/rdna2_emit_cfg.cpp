@@ -128,6 +128,8 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                                           initial_dispatch_active,
                                           force_barrier_phases,
                                           force_lds_fminmax_dispatcher};
+    if (std::exchange(b.whole_body_dispatcher, false))
+        return structured::dispatch_body(b, rs, request, force_lds_fminmax_dispatcher);
     const auto services = structured::find_dispatcher_services(b, ins);
     if (b.is_compute) {
         const BarrierPhasedCompute phased = analyze_barrier_phased_compute(ins);

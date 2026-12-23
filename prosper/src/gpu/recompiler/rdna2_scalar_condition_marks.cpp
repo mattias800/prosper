@@ -56,10 +56,10 @@ bool scalar_condition_source_defined(const SpirvCompute& b, const RegState& rs, 
 }
 bool scalar_condition_defined(SpirvCompute& b, const RegState& rs, uint32_t pc) {
     if (scalar_condition_source_defined(b, rs, pc)) return true;
-    if (b.wave_size == 32) {
-        b.stage_reject_pc = pc;
-        b.stage_reject_reason = "poisoned-scc";
-    }
+    b.stage_reject_pc = pc;
+    b.stage_reject_reason = "poisoned-scc";
+    log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                             "pc=%u reason=poisoned-scc", pc);
     return false;
 }
 } // namespace prosper::gpu

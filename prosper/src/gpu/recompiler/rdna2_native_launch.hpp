@@ -15,6 +15,7 @@ bool saved_mask_physical_launch_matches_original(const SpirvCompute&);
 // Direct native compute half reloads need this launch authority in addition to current slot identity.
 bool native_mask_half_readlane_has_physical_launch(const SpirvCompute&, const Rdna2Inst&);
 // Conservative original launch-DATA precondition for the uniform EXEC-to-MOV producer prefix.
-bool native_uniform_mov_entry_sources(const RegState*, const Rdna2Inst&);
+// `scc_written`: an instruction before this one wrote SCC.
+bool native_uniform_mov_entry_sources(const RegState*, const Rdna2Inst&, bool scc_written);
 bool native_uniform_exec_mov_has_full_participation(const SpirvCompute&, const Rdna2Inst&);
 }   // namespace prosper::gpu

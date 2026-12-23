@@ -192,6 +192,10 @@
     // Why the dispatcher last refused a region (reject_cfg), for the refusal of the branch that then
     // has no region. Log text only.
     mutable std::string dispatcher_refusal;
+    // The next emit_body hands its whole region to the dispatcher (recompile_compute's last retry).
+    bool whole_body_dispatcher = false;
+    // Whether this module was offered to the dispatcher at all.
+    bool dispatcher_entered = false;
     // Private attempt result, never an admission fact: the original closed store loop may retry
     // its lost header DATA through a fresh exact dispatcher, keeping every dispatcher proof.
     bool compute_store_loop_data_retry = false;

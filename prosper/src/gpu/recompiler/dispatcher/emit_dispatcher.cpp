@@ -225,6 +225,7 @@ bool emit_cfg_state_machine(
     const std::function<int(RegState&, const Rdna2Inst&)>& packet_instruction,
     PacketVgprDefinedness* packet_definedness, const FragmentPacketMaskRequirements* packet_masks,
     NativeBarrierHalfProof* barrier_halves) {
+    b.dispatcher_entered = true;
     ir::cfg::ExecRelationScope exec_relations(b);
     const LinearizedWaterfalls none(b);
     prepare_ngg_row_source_proof(b, initial, ins);

@@ -178,7 +178,10 @@ void join_lane_slots(SpirvCompute& b, RegState& rs, const LaneSlotEdge& first,
             // The placeholder is a FABRICATED word on its edge, exactly like an SGPR absent on one
             // edge (merge_edge_word_fabricated): a consumer that projects scalar data onto lanes
             // must refuse it (#4725). The edges' own marks were already joined.
-            if (!v1 || !v2) rs.lane_slot_merge_placeholder.insert({vgpr, lane});
+            if (!v1 || !v2) {
+                rs.lane_slot_merge_placeholder.insert({vgpr, lane});
+                rs.lane_slot_loop_blanket.erase({vgpr, lane});
+            }
         }
         // `data_lanes` stays even when empty: a reload of a dropped lane must find the array and
         // refuse ("slot never written"), not fall through to a shuffle of the VGPR's placeholder.
@@ -315,8 +318,10 @@ void LaneSlotLoopCarry::refine_exit_marks(RegState& rs) const {
         if (slot.uncarried || slot.at_check != slot.phi) continue;
         if (slot.seed_marked || slot.backedge_marked)
             rs.lane_slot_merge_placeholder.insert({slot.vgpr, slot.lane});
-        else
+        else {
             rs.lane_slot_merge_placeholder.erase({slot.vgpr, slot.lane});
+            rs.lane_slot_loop_blanket.erase({slot.vgpr, slot.lane});
+        }
     }
 }
 

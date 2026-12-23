@@ -6667,11 +6667,11 @@ int main() {
         static_cast<uint32_t>(raw_x2_vector_ptr),
         static_cast<uint32_t>(raw_x2_vector_ptr >> 32)};
     const uint32_t raw_x2_vector[] = {
-        smem(1, 20, 0), 0xfa000010u, // pc0: s_load_dwordx2 s[20:21], s[0:1], 0x10
-        0x0a0e0e15u,                // pc2: v_subrev_f32 v7, s21, v7
-        0x10200c14u,                // pc3: v_mul_f32 v16, s20, v6
-        0xbf840001u,                // pc4: forward conditional branch to end
-        0xbf800000u,                // pc5: s_nop
+        smem(1, 20, 0), 0xfa000010u,   // pc0: s_load_dwordx2 s[20:21], s[0:1], 0x10
+        0x0a0e0e15u,   // pc2: v_subrev_f32 v7, s21, v7
+        0x10200c14u,   // pc3: v_mul_f32 v16, s20, v6
+        0xbf880001u,   // pc4: s_cbranch_execz to end
+        0xbf800000u,   // pc5: s_nop
         0xbf810000u,
     };
     std::vector<Rdna2Inst> raw_x2_vector_decoded;

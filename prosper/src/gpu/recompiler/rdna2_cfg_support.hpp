@@ -78,7 +78,9 @@ bool narrowing_loop_exec_admission(const std::vector<Rdna2Inst>& ins, const DivL
 // VCC or M0 word (a mask pair counts, as scalar data), or kLoopLiveScc. -1 when there is none.
 // The narrowing certificate requires -1; rdna2_loop_wave_scalar_route.cpp routes the others.
 constexpr int kLoopLiveScc = 253;
-int loop_live_wave_scalar(const std::vector<Rdna2Inst>& ins, const DivLoop& loop);
+// `wave64`: a compare into an SGPR pair replaces both of its words.
+int loop_live_wave_scalar(const std::vector<Rdna2Inst>& ins, const DivLoop& loop,
+                          bool wave64 = false);
 // The launch and stream a fresh exact-dispatcher attempt of this program would compile: an
 // authentic native Wave64 compute entry whose original words are `code`.
 bool native_exact_retry_authentic(const SpirvCompute& b, const uint32_t* code, size_t dwords);

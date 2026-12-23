@@ -163,47 +163,60 @@ TEST(UniformCmpxLoopData, AMissingDescriptorCannotBorrowTheDataBound) {
         << last_terminal_reject_reason(address);
 }
 
-TEST(UniformCmpxLoopData, AScalarCounterLiveOutCannotBorrowTheDataBound) {
+// The next three leave the structured route, whose counter proof does not cover them. The dispatcher
+// runs them, and each lane of the cohort (31..63) must count its own laps.
+void expect_dispatched_counts(const std::vector<uint32_t>& code, uint64_t address, uint32_t laps) {
+    const auto c = config();
+    const auto table = counter_resources();
+    const auto module = recompile_compute(code.data(), code.size(), &table, c,
+                                          {RecompileDiagnosticStage::Compute, address});
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
+    EXPECT_TRUE(prosper::test::uses_dispatcher(module));
+    bpermute_oracle::Interpreter vm(module);
+    vm.native_subgroup_width = 64;
+    vm.push_constants = c.user_sgprs;
+    const auto out = vm.run_buffers(
+        64, {{4, std::vector<uint32_t>(64, 2)}, {3, std::vector<uint32_t>(80, 0xdeadbeefu)}}, 3);
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    ASSERT_EQ(out.size(), 80u);
+    for (uint32_t lane = 0; lane < 64; ++lane) EXPECT_EQ(out[lane], lane >= 31 ? laps : 0u) << lane;
+}
+
+TEST(UniformCmpxLoopData, AScalarCounterLiveOutRunsInTheDispatcher) {
     auto code = uniform_counter_program();
-    code[24] = 0x7e0e0229u; // observe the counter after restoring the full entry wave
+    code[24] = 0x7e020229u;   // count = s41, observed by the full entry wave
     const auto c = config();
     const auto table = counter_resources();
     constexpr uint64_t address = 0x5497120500ull;
-    EXPECT_TRUE(recompile_compute(code.data(), code.size(), &table, c,
-                                  {RecompileDiagnosticStage::Compute, address})
-                    .empty());
+    const auto module = recompile_compute(code.data(), code.size(), &table, c,
+                                          {RecompileDiagnosticStage::Compute, address});
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
+    bpermute_oracle::Interpreter vm(module);
+    vm.native_subgroup_width = 64;
+    vm.push_constants = c.user_sgprs;
+    const auto out = vm.run_buffers(
+        64, {{4, std::vector<uint32_t>(64, 2)}, {3, std::vector<uint32_t>(80, 0xdeadbeefu)}}, 3);
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    ASSERT_EQ(out.size(), 80u);
+    for (uint32_t lane = 0; lane < 64; ++lane) EXPECT_EQ(out[lane], 3u) << lane;
 }
 
-TEST(UniformCmpxLoopData, ALaneVaryingExitCannotBorrowTheUniformCounterProof) {
+TEST(UniformCmpxLoopData, ALaneVaryingExitRunsInTheDispatcher) {
     auto code = uniform_counter_program();
     code[15] = 0x86060007u; // CMPX consumes v7 instead of scalar s41; its cap remains 3
+    code[20] = 0x4a0e0e81u;   // v7 += 1 on the back edge
     const auto compare = rdna2_decode_one(code.data() + 14, 2);
     ASSERT_EQ(compare.fmt, Rdna2Format::VOPC);
-    ASSERT_EQ(compare.opcode, 0xd1u);
     ASSERT_EQ(compare.src[0].kind, OperandKind::VGPR);
     ASSERT_EQ(compare.src[0].value, 7);
-    ASSERT_EQ(compare.src[1].kind, OperandKind::InlineInt);
-    ASSERT_EQ(compare.src[1].value, 3);
-    const auto c = config();
-    const auto table = counter_resources();
-    constexpr uint64_t address = 0x5497120600ull;
-    EXPECT_TRUE(recompile_compute(code.data(), code.size(), &table, c,
-                                  {RecompileDiagnosticStage::Compute, address})
-                    .empty());
-    EXPECT_NE(last_terminal_reject_reason(address).find("fabricated-fresh-mask-source pc=13"),
-              std::string::npos)
-        << last_terminal_reject_reason(address);
+    // v0 = 1 + v7 equals the loaded 2 in the first of the two laps only.
+    expect_dispatched_counts(code, 0x5497120600ull, 1);
 }
 
-TEST(UniformCmpxLoopData, AReadfirstCounterCannotBorrowTheUniformCounterProof) {
+TEST(UniformCmpxLoopData, AReadfirstCounterRunsInTheDispatcher) {
     auto code = uniform_counter_program();
-    code[20] = 0x7e520507u; // s41 = readfirstlane(v7), before its scalar increment
-    const auto c = config();
-    const auto table = counter_resources();
-    constexpr uint64_t address = 0x5497120700ull;
-    EXPECT_TRUE(recompile_compute(code.data(), code.size(), &table, c,
-                                  {RecompileDiagnosticStage::Compute, address})
-                    .empty());
+    code[20] = 0x7e520501u;   // s41 = readfirstlane(count), before its scalar increment
+    expect_dispatched_counts(code, 0x5497120700ull, 2);
 }
 
 TEST(UniformCmpxLoopData, AnAlreadyGenuineGlobalWordKeepsTheNativeRoute) {

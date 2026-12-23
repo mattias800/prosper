@@ -13,6 +13,7 @@
 #include "gpu/recompiler/rdna2_vector_word_trace.hpp"
 #include "gpu/recompiler/rdna2_accumulator_cohort.hpp"
 #include "gpu/recompiler/rdna2_loop_arbitrary_carry.hpp"
+#include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_slots.hpp"
 
@@ -582,6 +583,7 @@ struct MergeEdgeMarks {
     // This edge's v_writelane spill-slot marks. A merge keeps only one edge's slot map, so a slot
     // the OTHER edge left marked would otherwise come out clean (#4725 review).
     std::set<std::pair<int, int>> slot_fabricated, slot_memory;
+    LaneSlotBlankets slot_blanket;
     VectorWordMarks vectors;
     bool vector_full_exec = false;
     // Nonzero when this is the skipped edge of a forward s_cbranch_execz: the EXEC value that is
@@ -602,6 +604,7 @@ MergeEdgeMarks merge_edge_marks(const RegState& rs, const Registers& registers,
     marks.scc = rs.scc_merge_placeholder || !rs.scc;
     marks.scc_blanket = rs.scc_loop_blanket;
     marks.slot_fabricated = rs.lane_slot_merge_placeholder;
+    marks.slot_blanket = rs.lane_slot_loop_blanket;
     marks.slot_memory = rs.lane_slot_memory_pattern;
     marks.vectors = rs.vreg_source_marks;
     marks.vector_full_exec = rs.vector_full_exec;
@@ -641,8 +644,7 @@ inline void join_merge_scc_and_slots(RegState& rs, const MergeEdgeMarks& other) 
     else
         rs.scc_loop_blanket.insert(other.scc_blanket.begin(), other.scc_blanket.end());
     rs.scc_merge_placeholder = rs.scc_merge_placeholder || !rs.scc || other.scc;
-    rs.lane_slot_merge_placeholder.insert(other.slot_fabricated.begin(),
-                                          other.slot_fabricated.end());
+    join_lane_slot_marks(rs, other.slot_fabricated, other.slot_blanket);
     rs.lane_slot_memory_pattern.insert(other.slot_memory.begin(), other.slot_memory.end());
 }
 // The assumption behind sreg_loop_blanket, checked once the back edge exists (#4749 review). A
@@ -686,6 +688,7 @@ struct LoopBlanketCheck {
             else if (sreg_word_blanket_only(rs, r))
                 carried[r] = rs.sreg_loop_blanket.at(r);
         }
+        assume_carried_slots_and_scc(rs, carried);
     }
     // At the back edge (`rs` is the body's end state): false, with a terminal reject line, when a
     // lane-bit read relied on a carried word whose back-edge value is hard-marked. A violated word
@@ -742,6 +745,8 @@ struct LoopBlanketCheck {
         };
         sanitize(exits.blanket, exits.vectors);
         sanitize(rs.sreg_loop_blanket, rs.vreg_source_marks);
+        for (auto* slots : {&exits.slot_blanket, &rs.lane_slot_loop_blanket})
+            std::erase_if(*slots, [&](const auto& slot) { return scalar_invalid(slot.second); });
         if (scalar_invalid(exits.scc_blanket)) exits.scc_blanket.clear();
         if (scalar_invalid(rs.scc_loop_blanket)) rs.scc_loop_blanket.clear();
         if (read_word < 0) return true;
@@ -749,14 +754,9 @@ struct LoopBlanketCheck {
                                              diagnostic_roots))
             return true;
         log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                 "loop-carried %c%d is fabricated on the back edge but was read as "
+                                 "loop-carried %s is fabricated on the back edge but was read as "
                                  "lane bits in the loop (header pc=%u)",
-                                 read_word >= kVectorBlanketBase ? 'v' : 's',
-                                 read_word >= kVectorBlanketBase
-                                     ? (read_word - kVectorBlanketBase) %
-                                           kArbitraryOutsideRootOffset
-                                     : read_word,
-                                 header_pc);
+                                 blanket_word_name(read_word).c_str(), header_pc);
         return false;
     }
 };
@@ -765,7 +765,8 @@ struct LoopBlanketCheck {
 // (the fabricated zero when absent) and the back edge, whose marks are unknown until the body has
 // been emitted. A write from definite inputs clears the mark.
 // A spill slot the loop writes (a constant-lane v_writelane in [lo, hi)) is loop-carried the same
-// way and is marked at the header too.
+// way and is marked at the header too. A slot, or an SCC, that is defined before the loop is
+// assumed defined on the back edge as well, like a register.
 template <class Registers>
 void mark_loop_carried(RegState& rs, const Registers& carried, const std::vector<Rdna2Inst>& ins,
                        uint32_t lo, uint32_t hi, LoopBlanketCheck& blanket) {
@@ -786,12 +787,7 @@ void mark_loop_carried(RegState& rs, const Registers& carried, const std::vector
             roots.insert(blanket_root(lo, r));
         }
     }
-    rs.scc_merge_placeholder = true;
-    rs.scc_loop_blanket.clear();
-    for (const Rdna2Inst& in : ins)
-        if (in.pc >= lo && in.pc < hi && in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361 &&
-            in.src[1].kind == OperandKind::InlineInt)
-            rs.lane_slot_merge_placeholder.insert({in.dst.value, in.src[1].value});
+    mark_carried_slots_and_scc(rs, ins, lo, hi, blanket.carried);
 }
 // The loop's marks at the END OF ITS CHECK BLOCK, where the exit leaves: a condition-region
 // register exits with the value it had there, so it must exit with the mark it had there too, not
@@ -799,6 +795,7 @@ void mark_loop_carried(RegState& rs, const Registers& carried, const std::vector
 struct LoopCheckMarks {
     std::set<int> fabricated, memory;
     std::set<std::pair<int, int>> slot_fabricated, slot_memory;
+    LaneSlotBlankets slot_blanket;
     std::map<int, std::set<uint64_t>> blanket;   // the check block's sreg_loop_blanket
     VectorWordMarks vectors;
     bool vector_full_exec = false;
@@ -806,15 +803,11 @@ struct LoopCheckMarks {
     std::set<uint64_t> scc_blanket;
 };
 inline LoopCheckMarks loop_check_marks(const RegState& rs) {
-    return {rs.sreg_merge_placeholder,
-            rs.sreg_memory_pattern,
-            rs.lane_slot_merge_placeholder,
-            rs.lane_slot_memory_pattern,
-            rs.sreg_loop_blanket,
-            rs.vreg_source_marks,
-            rs.vector_full_exec,
-            rs.scc_merge_placeholder || !rs.scc,
-            rs.scc_loop_blanket};
+    return {
+        rs.sreg_merge_placeholder,   rs.sreg_memory_pattern,    rs.lane_slot_merge_placeholder,
+        rs.lane_slot_memory_pattern, rs.lane_slot_loop_blanket, rs.sreg_loop_blanket,
+        rs.vreg_source_marks,        rs.vector_full_exec,       rs.scc_merge_placeholder || !rs.scc,
+        rs.scc_loop_blanket};
 }
 // The spill slots at a loop exit: `rs` holds the body end's slot map, so union in the check
 // block's marks (a slot marked on either is marked after the loop).
@@ -823,8 +816,7 @@ inline void mark_loop_exit_slots(RegState& rs, const LoopCheckMarks& check,
     if (body) rs.vreg_source_marks = body->vectors;
     join_vector_word_marks(rs.vreg_source_marks, check.vectors);
     rs.vector_full_exec = rs.vector_full_exec && check.vector_full_exec;
-    rs.lane_slot_merge_placeholder.insert(check.slot_fabricated.begin(),
-                                          check.slot_fabricated.end());
+    join_lane_slot_marks(rs, check.slot_fabricated, check.slot_blanket);
     rs.lane_slot_memory_pattern.insert(check.slot_memory.begin(), check.slot_memory.end());
 }
 // At the loop exit: a body-only register leaves as the (marked) header phi; a condition-region
@@ -1170,14 +1162,7 @@ inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
     if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361) {
         if (in.dst.kind != OperandKind::VGPR || in.src[1].kind != OperandKind::InlineInt) return;
         const std::pair<int, int> slot{in.dst.value, in.src[1].value};
-        if (marks.placeholder)
-            rs.lane_slot_merge_placeholder.insert(slot);
-        else
-            rs.lane_slot_merge_placeholder.erase(slot);
-        if (marks.memory)
-            rs.lane_slot_memory_pattern.insert(slot);
-        else
-            rs.lane_slot_memory_pattern.erase(slot);
+        record_lane_slot_marks(rs, slot, marks);
         return;
     }
     // A word this instruction left in the MASK domain (a compare's or a mask logical's Bool, with
@@ -1231,7 +1216,8 @@ inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
         in.fmt == Rdna2Format::SOP1 &&
         (in.opcode == kSop1OpcodeMovB32 || in.opcode == kSop1OpcodeMovB64);
     if (rs.vector_wave_size == 32 || rs.track_scc_definition) {
-        record_scalar_condition(rs, in, condition_marks);
+        const bool voted = rs.scc && rs.scc == rs.scc_from_lane_masks;
+        record_scalar_condition(rs, in, voted ? ScalarSourceMarks{} : condition_marks);
         return;
     }
     if (scalar_alu && marks.placeholder && !move_preserves_scc)

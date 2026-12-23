@@ -120,6 +120,7 @@ bool ImageCaseRoutes::lower() {
     // records, repeated. State the precedence change, which is real and provable from the
     // diff; do not attach a reachability story to it that has not been traced. #3126/#1634.
     res = rt->image_by_fetch_pc(in.pc, image_requirement);
+    const bool resolved_for_this_pc = res != nullptr;
     if (!res) {
         uint32_t srt_tag = 0;
         if (sreg_srt_range_tag(rs, in.src[1].value, 8, srt_tag))
@@ -139,6 +140,18 @@ bool ImageCaseRoutes::lower() {
                 .route())
         return *routed;
     if (!res) {
+        ok = false;
+        return true;
+    }
+    // An entry found by its registers describes the sampler they held at launch, or the one a load
+    // brought in whole. Only an entry for this pc speaks for words the program put there itself.
+    uint32_t sampler_tag = 0;
+    int sampler_origin = 0;
+    if (!resolved_for_this_pc && rdna2_instruction_effects(in).memory.image_sampler &&
+        sreg_range_written(rs, in.src[2].value, 4) &&
+        !sreg_srt_range_tag(rs, in.src[2].value, 4, sampler_tag) &&
+        !sreg_range_ud_alias(rs, in.src[2].value, 4, sampler_origin)) {
+        name_unresolved_operand(b, in.pc, "replaced-sampler-word");
         ok = false;
         return true;
     }

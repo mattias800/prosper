@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_relative_bank_source.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 // Existing scalar input-mark propagation and saved-mask snapshots.
@@ -185,7 +186,7 @@ SavedB64MaskSnapshot snapshot_saved_b64_masks(SpirvCompute& b, const RegState& r
         b.loop_blanket_roots_read.insert(roots.begin(), roots.end());
         // Scalar roots cannot hold weakly; retire their address-only dependencies as before.
         std::erase_if(roots, [](uint64_t root) {
-            return static_cast<int>(root & 0xffffu) < kVectorBlanketBase;
+            return !vector_blanket_word(static_cast<int>(root & 0xffffu));
         });
         if (!roots.empty()) snapshot.source_marks.placeholder = true;
     }

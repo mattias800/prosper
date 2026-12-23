@@ -16,7 +16,7 @@ bool refuse_per_invocation_loop(SpirvCompute& b, const std::vector<Rdna2Inst>& i
     if (!b.is_compute || b.is_fragment || loop.condition != DivLoop::Condition::Exec ||
         proof.admitted())
         return false;
-    const int word = loop_live_wave_scalar(ins, loop);
+    const int word = loop_live_wave_scalar(ins, loop, b.wave_size == 64);
     const int widening = word < 0 ? loop_widening_exec_pc(ins, loop) : -1;
     if (word < 0 && widening < 0) return false;
     // CONFIDENCE: HIGH -- per-invocation trip counts cannot reproduce the wave's final scalar

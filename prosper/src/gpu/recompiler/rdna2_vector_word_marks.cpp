@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
@@ -728,12 +729,7 @@ ScalarSourceMarks vector_lane_read_marks(const RegState& rs, const Rdna2Inst& in
     const int reg = in.src[0].value;
     if (in.src[1].kind == OperandKind::InlineInt &&
         (rs.vgpr_lane_slots.contains(reg) || rs.vgpr_lane_mask_slots.contains(reg))) {
-        const std::pair<int, int> slot{reg, in.src[1].value};
-        ScalarSourceMarks marks;
-        marks.placeholder = rs.lane_slot_merge_placeholder.contains(slot);
-        marks.hard = marks.placeholder;
-        marks.memory = rs.lane_slot_memory_pattern.contains(slot);
-        return marks;
+        return lane_slot_marks(rs, {reg, in.src[1].value});
     }
     // Ordinary constant AND dynamic lane reads have the same possible source words. A clean
     // overwritten constant spill slot above remains separate from other lanes' marks.
@@ -1296,7 +1292,9 @@ void mark_vector_loop_carried(RegState& rs, const std::vector<Rdna2Inst>& ins, u
 }
 
 ScalarSourceMarks carried_word_marks(const RegState& rs, int word) {
-    if (word >= kVectorBlanketBase) return vector_word(rs, word - kVectorBlanketBase);
+    if (word == kSccBlanketWord) return scc_marks(rs);
+    if (slot_blanket_word(word)) return lane_slot_marks(rs, slot_of_blanket_word(word));
+    if (vector_blanket_word(word)) return vector_word(rs, word - kVectorBlanketBase);
     ScalarSourceMarks marks;
     marks.placeholder = merge_edge_word_fabricated(rs, word);
     const auto blanket = rs.sreg_loop_blanket.find(word);

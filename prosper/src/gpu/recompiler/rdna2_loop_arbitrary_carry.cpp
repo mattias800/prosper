@@ -1,4 +1,5 @@
 // See rdna2_loop_arbitrary_carry.hpp.
+#include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_loop_arbitrary_carry.hpp"
 
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -48,7 +49,7 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
             const bool defined =
                 !back.hard ||
                 (owner != confined.end() && vector_word_defined_in_exec(rs, back, owner->second));
-            const bool arbitrary_back = word >= kVectorBlanketBase && back.hard && back.arbitrary;
+            const bool arbitrary_back = vector_blanket_word(word) && back.hard && back.arbitrary;
             bool violated = any_in(back.blanket_roots, verdict.violated);
             bool weak = false;
             if (!violated && arbitrary.contains(word)) {
@@ -63,7 +64,7 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
                 violated = !defined && !arbitrary_back;
                 // A scalar word holds no arbitrary value, and a strong read (an unbounded or
                 // writing address, a vector value read into a scalar) needed the definedness.
-                if (weak && (word < kVectorBlanketBase || !weak_allowed ||
+                if (weak && (!vector_blanket_word(word) || !weak_allowed ||
                              b.loop_blanket_roots_strong.contains(root))) {
                     weak = false;
                     violated = true;

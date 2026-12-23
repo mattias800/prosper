@@ -67,6 +67,7 @@ std::optional<bool> SopcLowering::route_b64_mask_compare() {
             const uint32_t mismatch = b.bsel(m0, b.logical_not(m1), m1);
             const uint32_t different = b.fragment_wave_any(mismatch);
             rs.scc = in.opcode == 0x12 ? b.logical_not(different) : different;
+            rs.scc_from_lane_masks = rs.scc;
             return true;
         }
     }

@@ -1041,8 +1041,13 @@ TEST(AgcShader, Contract) {
     CHECK(unbound && unbound->cls == prosper::gpu::ResourceClass::Texture &&
               unbound->gpu_addr == 0 && unbound->size == 0 && unbound->srt_offset == UINT32_MAX,
           "#4775: a stale T# read only by a skippable sample binds an exact-PC null image");
-    CHECK(skippable_stale && !prosper::gpu::recompile_fragment(skippable_sample_shader,
-                                                               std::size(skippable_sample_shader),
+    // This test hands the compiler no user data, so s0 has no value there: branch on EXEC instead.
+    uint32_t compiled_sample_shader[std::size(skippable_sample_shader)];
+    std::copy(std::begin(skippable_sample_shader), std::end(skippable_sample_shader),
+              compiled_sample_shader);
+    compiled_sample_shader[4] = 0xBF12807Eu;   // s_cmp_eq_u64 exec, 0
+    CHECK(skippable_stale && !prosper::gpu::recompile_fragment(compiled_sample_shader,
+                                                               std::size(compiled_sample_shader),
                                                                skippable_stale.get())
                                   .empty(),
           "#4775: ...and the program it would have refused now recompiles");

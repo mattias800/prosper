@@ -1119,6 +1119,7 @@ int main(int argc, char** argv) {
     rejected_config.exact_thread_extent = true;
     ComputeShaderConfig partial_barrier_config = rejected_config;
     partial_barrier_config.threads_x = 65;
+    partial_barrier_config.user_sgprs = {7};   // s0, which its compare reads
     const RecompileDiagnosticContext rejected_diagnostic_a{
         RecompileDiagnosticStage::Compute, 0x1234567800004455ull};
     const RecompileDiagnosticContext rejected_diagnostic_b{
@@ -1131,6 +1132,7 @@ int main(int argc, char** argv) {
     // system inputs; the later s0==s0 tautology needs no particular scalar launch value.
     ComputeShaderConfig uniform_scc_config = rejected_config;
     uniform_scc_config.tidig_comp_cnt = 1;
+    uniform_scc_config.user_sgprs = {7};   // s0, which its compare reads
     clear_shader_recompile_cache();
     std::vector<uint32_t> rejected_first, rejected_cached, partial_barrier, uniform_scc_barrier;
     set_test_env("PROSPER_DBG", "1");
@@ -1295,6 +1297,8 @@ int main(int argc, char** argv) {
     GpuState live_reject_state;
     live_reject_state.sh[prosper::agc::Pm4::COMPUTE_PGM_LO] = live_reject_registers[0].value;
     live_reject_state.sh[prosper::agc::Pm4::COMPUTE_PGM_HI] = live_reject_registers[1].value;
+    live_reject_state.sh[prosper::agc::Pm4::COMPUTE_PGM_RSRC2] = 1u << 1;   // one user SGPR: s0
+    live_reject_state.sh[prosper::agc::Pm4::COMPUTE_USER_DATA_0] = 7;
     live_reject_state.sh[prosper::agc::Pm4::COMPUTE_NUM_THREAD_X] = 64;
     live_reject_state.sh[prosper::agc::Pm4::COMPUTE_NUM_THREAD_Y] = 1;
     live_reject_state.sh[prosper::agc::Pm4::COMPUTE_NUM_THREAD_Z] = 1;

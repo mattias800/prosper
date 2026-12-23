@@ -155,15 +155,7 @@ void mark_vector_loop_carried(RegState& rs, const std::vector<Rdna2Inst>& ins, u
                               uint32_t hi, std::map<int, std::set<uint64_t>>& carried,
                               std::map<int, uint32_t>& confined, std::set<int>* arbitrary = nullptr,
                               const std::set<int>& no_arbitrary = {});
-// Loop roots use physical scalar numbers 0..253 and disjoint vector numbers 256..511.
-inline constexpr int kVectorBlanketBase = 256;
-// A confined arbitrary header word owes two things: its owner's lanes are defined (its ordinary
-// root) and every other lane is arbitrary. The second is a separate root, word + this offset, so a
-// read inside the owner, which sees none of those lanes, does not owe it (#5193).
-inline constexpr int kArbitraryOutsideRootOffset = 1024;
-inline bool arbitrary_outside_root(uint64_t root) {
-    return static_cast<int>(root & 0xffffu) >= kVectorBlanketBase + kArbitraryOutsideRootOffset;
-}
+// What a carried word (rdna2_loop_blanket_words.hpp) holds in `rs`.
 ScalarSourceMarks carried_word_marks(const RegState& rs, int word);
 
 }   // namespace prosper::gpu
