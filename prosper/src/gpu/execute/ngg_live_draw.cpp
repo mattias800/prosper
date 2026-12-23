@@ -102,6 +102,7 @@ struct StageKey {
     uint8_t topology = 0, route = 0, float_transport = 0;
     bool native_wave64 = false, provoking_vertex_last = false, layer_from_pos1 = false;
     bool count_violations = false, interpolation = false, user_data_address = false;
+    bool rect_list = false;
     uint64_t interpolation_layout = 0;
     bool operator==(const StageKey&) const = default;
 };
@@ -124,11 +125,12 @@ struct StageKeyHash {
         hash = mix(hash, key.float32_rte);
         hash = mix(hash, key.interpolation_layout);
         hash = mix(
-            hash,
-            key.topology | (key.route << 8) | (key.float_transport << 16) |
-                (uint64_t{key.native_wave64} << 24) | (uint64_t{key.provoking_vertex_last} << 25) |
-                (uint64_t{key.layer_from_pos1} << 26) | (uint64_t{key.count_violations} << 27) |
-                (uint64_t{key.interpolation} << 28) | (uint64_t{key.user_data_address} << 29));
+            hash, key.topology | (key.route << 8) | (key.float_transport << 16) |
+                      (uint64_t{key.native_wave64} << 24) |
+                      (uint64_t{key.provoking_vertex_last} << 25) |
+                      (uint64_t{key.layer_from_pos1} << 26) |
+                      (uint64_t{key.count_violations} << 27) | (uint64_t{key.interpolation} << 28) |
+                      (uint64_t{key.user_data_address} << 29) | (uint64_t{key.rect_list} << 30));
         return static_cast<size_t>(hash);
     }
 };
@@ -390,7 +392,10 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
                                 ngg_program_reads_user_data_address(input.linked, user_sgprs);
     if (supply_address && user_sgprs + 2u > kNggShellMaxPushWords)
         return refuse("ngg-user-sgpr-count");
-    const bool interpolation = input.interpolation.requires_geometry;
+    // The geometry stage between the raster vertex stage and the pixel shader: explicit
+    // interpolation, a rectangle's fourth corner, or both.
+    const bool rect_list = admission.rect_list;
+    const bool interpolation = input.interpolation.requires_geometry || rect_list;
     if (interpolation && !input.interpolation.valid) return refuse("ngg-interpolation-invalid");
 
     StageKey key;
@@ -412,6 +417,7 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
     key.layer_from_pos1 = admission.layer_from_pos1;
     key.count_violations = admission.count_violations;
     key.interpolation = interpolation;
+    key.rect_list = rect_list;
     key.interpolation_layout = interpolation ? interpolation_hash(input.interpolation) : 0u;
     key.user_data_address = supply_address;
 
@@ -440,8 +446,9 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
     if (interpolation) {
         const FragmentInterpolationLayout layout = input.interpolation;
         const FloatTransportConfig transport = input.float_transport;
-        request.interpolation_geometry = [layout, transport](const NggRasterCommitInterface& i) {
-            return recompile_interpolation_geometry(layout, false, false, transport, false,
+        request.interpolation_geometry = [layout, transport,
+                                          rect_list](const NggRasterCommitInterface& i) {
+            return recompile_interpolation_geometry(layout, false, rect_list, transport, false,
                                                     i.layer_location);
         };
     }

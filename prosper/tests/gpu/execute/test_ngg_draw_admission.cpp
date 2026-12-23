@@ -921,10 +921,49 @@ TEST(NggDrawAdmission, ADepthOnlyLayeredDrawIsReplayedPerSlice) {
     EXPECT_STREQ(with_depth.refusal, "ngg-layer-attachments-mixed");
 }
 
+// #4808: Yakuza Kiwami's full-screen passes. A RectList is planned as a triangle list and drawn
+// through the rect geometry stage; that stage writes no gl_Layer
+// and needs a geometry shader, and a RectList with a GS stays refused.
+TEST(NggDrawAdmission, AVsOnlyRectListIsPlannedAsAListAndDrawnThroughTheRectStage) {
+    NggDrawFacts f = kena_vs_only_facts();
+    f.vertex_count = 3;
+    for (uint32_t prim : {7u, 17u}) {
+        NggDrawRegisters r = kena_vs_only_registers();
+        r.primitive_type = prim;
+        const NggDrawAdmission a = admit_ngg_draw(r, f, radv());
+        ASSERT_TRUE(a.ok()) << a.refusal;
+        EXPECT_TRUE(a.rect_list);
+        EXPECT_EQ(a.shape.topology, NggInputTopology::TriangleList);
+
+        NggHostCapabilities no_geometry = radv();
+        no_geometry.geometry_shader = false;
+        const NggDrawAdmission host = admit_ngg_draw(r, f, no_geometry);
+        ASSERT_TRUE(host.refusal);
+        EXPECT_STREQ(host.refusal, "ngg-layer-route-unavailable");
+
+        NggDrawFacts volume = f;
+        volume.target_single_slice = false;
+        volume.target_slices = 4;
+        const NggDrawAdmission layered = admit_ngg_draw(r, volume, radv());
+        ASSERT_TRUE(layered.refusal);
+        EXPECT_STREQ(layered.refusal, "ngg-rect-list-layered");
+
+        NggDrawRegisters merged = r;
+        merged.vgt_shader_stages_en = 0x00002030u;
+        merged.vgt_gs_out_prim_type = 2u;
+        const NggDrawAdmission gs = admit_ngg_draw(merged, f, radv());
+        ASSERT_TRUE(gs.refusal);
+        EXPECT_STREQ(gs.refusal, "ngg-input-topology");
+    }
+    const NggDrawAdmission triangle = admit_ngg_draw(kena_vs_only_registers(), f, radv());
+    ASSERT_TRUE(triangle.ok()) << triangle.refusal;
+    EXPECT_FALSE(triangle.rect_list) << "control: a list";
+}
+
 // A VS-only draw whose input the shell cannot represent is refused by name, not admitted as
 // triangles.
 TEST(NggDrawAdmission, AVsOnlyDrawRefusesInputsItCannotRepresent) {
-    for (uint32_t prim : {1u /* points */, 2u /* lines */, 5u /* fan */, 17u /* rect list */}) {
+    for (uint32_t prim : {1u /* points */, 2u /* lines */, 5u /* fan */}) {
         NggDrawRegisters r = kena_vs_only_registers();
         r.primitive_type = prim;
         const NggDrawAdmission a = admit_ngg_draw(r, kena_vs_only_facts(), radv());

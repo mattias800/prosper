@@ -29,6 +29,7 @@
 #include "gpu/diagnostics/draw_disposition.hpp"
 #include "gpu/execute/ngg_depth_slices.hpp"
 #include "gpu/execute/ngg_draw_indices.hpp"
+#include "gpu/execute/ngg_live_draw.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"
 #include "gpu/execute/ngg_subgroup_plan.hpp"
 #include "gpu/recompiler/ngg_raster_commit.hpp"
@@ -1241,6 +1242,83 @@ TEST(NggSubgroupBackend, VsOnlyPrimitiveShaderDrawsItsTriangleIntoA2DTarget) {
     triangle.vertex_count = 3;
     EXPECT_EQ(plan_ngg_subgroups(triangle, merged).refusal, "ngg-limits-unusable")
         << "control: the same registers read as merged cannot be planned";
+}
+
+// #4808: a RectList through the live producer. Three corners of the screen, in each order that puts
+// the shared corner first, second or third, cover ALL of it: the rect stage adds the fourth. The
+// same draw as a triangle list leaves the other half clear.
+TEST(NggSubgroupBackend, AVsOnlyRectListCoversItsFourthCorner) {
+    const RenderVkCtx* ctx = backend();
+    if (!ctx) GTEST_SKIP() << "no backend device";
+    NggHostCapabilities host = ngg_host_capabilities(*ctx);
+    host.published = true;
+    if (!host.geometry_shader) GTEST_SKIP() << "no geometry shader";
+    // v_interp_p1_f32 / v_interp_p2_f32 v0, attr0.x ; s_endpgm: what the pixel stage consumes.
+    const uint32_t interp[] = {0xC8000000u, 0xC8010001u, 0xBF810000u};
+    const ResolvedPipelineState state = flipped_state();
+    const auto realize = [&](uint32_t prim, std::vector<uint32_t> indices,
+                             bool explicit_interpolation = false) {
+        NggLiveDrawInput in;
+        NggDrawRegisters& r = in.registers;
+        r.vgt_shader_stages_en = 0x2000u;
+        r.vgt_gs_onchip_cntl = 0x10020040u;
+        r.ge_cntl = 0x8040u;
+        r.ge_max_output_per_subgroup = 0x40u;
+        r.vgt_esgs_ring_itemsize = 4u;
+        r.primitive_type = prim;
+        in.facts.vertex_count = 3;
+        in.facts.indexed = true;
+        in.facts.indices = std::make_shared<const std::vector<uint32_t>>(std::move(indices));
+        in.facts.user_data_range_known = true;
+        in.user_data_complete = true;
+        in.linked =
+            ngg_linked_chain(nullptr, 0, kVsOnlyPrimitiveShader, std::size(kVsOnlyPrimitiveShader));
+        static const ShaderResourceTable none;
+        in.resources = &none;
+        in.interpolation = fragment_interpolation_layout(interp, std::size(interp));
+        in.interpolation.requires_geometry |= explicit_interpolation;
+        in.facts.interpolation_geometry_required = in.interpolation.requires_geometry;
+        in.program_address = 0x512e930000ull;
+        return realize_ngg_live_draw(in, host);
+    };
+    const auto covered = [&](uint32_t prim, std::vector<uint32_t> indices) -> int {
+        const NggLiveDrawResult live = realize(prim, std::move(indices));
+        if (!live.draw) {
+            ADD_FAILURE() << (live.refusal ? live.refusal : "no draw") << " " << live.detail;
+            return -1;
+        }
+        BackendDraw draw;
+        draw.ngg_subgroup = live.draw;
+        draw.fs = ngg_param_fragment(0, false);
+        draw.ps = &state;
+        BackendColorTarget target;
+        target.persistent_id = 0x4e4747340071ull;
+        target.load_existing = false;
+        target.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+        const auto bytes = render_draws_rgba({draw}, kSize, kSize, nullptr, kClear, true, &target);
+        if (bytes.size() != static_cast<size_t>(kSize) * kSize * 16u) return -1;
+        int count = 0;
+        for (uint32_t y = 0; y < kSize; ++y)
+            for (uint32_t x = 0; x < kSize; ++x) {
+                const float* p = texel(bytes, 0, x, y);
+                count += p[0] == 0.25f && p[1] == 0.5f && p[2] == 0.0f && p[3] == 1.0f;
+            }
+        return count;
+    };
+    const int all = static_cast<int>(kSize * kSize);
+    EXPECT_EQ(covered(17u, {0, 1, 2}), all) << "shared corner first";
+    EXPECT_EQ(covered(17u, {1, 3, 2}), all) << "shared corner second";
+    EXPECT_EQ(covered(7u, {1, 2, 3}), all) << "shared corner third";
+    EXPECT_LT(covered(4u, {0, 1, 2}), all * 2 / 3) << "control: a triangle covers half";
+
+    // With a pixel shader that needs the geometry stage anyway, a list and a rectangle differ only
+    // in the fourth corner: they must not share compiled stages.
+    const NggLiveDrawResult list = realize(4u, {0, 1, 2}, true);
+    const NggLiveDrawResult rect = realize(17u, {0, 1, 2}, true);
+    ASSERT_TRUE(list.draw) << (list.refusal ? list.refusal : "") << " " << list.detail;
+    ASSERT_TRUE(rect.draw) << (rect.refusal ? rect.refusal : "") << " " << rect.detail;
+    EXPECT_NE(list.draw->groups[0].stages->raster_geometry,
+              rect.draw->groups[0].stages->raster_geometry);
 }
 
 // The upper-right half (x >= y + 2) holds PARAM0 and the lower-left half (y >= x + 2) the clear.
