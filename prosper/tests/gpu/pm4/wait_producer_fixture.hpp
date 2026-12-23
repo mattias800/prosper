@@ -77,7 +77,6 @@ class Fixture : public testing::Test {
 protected:
     void SetUp() override {
         register_builtin_hle();
-        prosper_gpu_enable_post_submit_visibility();
         prosper_gpu_drain_completion_writes();
         testing::internal::CaptureStderr();
         capture = true;

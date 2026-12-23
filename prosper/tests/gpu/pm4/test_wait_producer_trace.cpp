@@ -161,6 +161,7 @@ TEST_F(WaitProducerTrace, NestedDirectStoreCannotBorrowPendingApplicationIdentit
     decoded.front().stream_order = 1;
     const auto tag = capture_pending_writer_identity(decoded.front());
     ASSERT_NE(tag, nullptr);
+    const auto borrowed = std::to_string(wait_producer_trace_counters().producers);
     // A distinct command with the same trace metadata, including packet and stream order.
     GpuState::MemoryEffect unrelated(decoded.front(), 1);
     ASSERT_EQ(unrelated.cmd.stream_order, decoded.front().stream_order);
@@ -171,7 +172,9 @@ TEST_F(WaitProducerTrace, NestedDirectStoreCannotBorrowPendingApplicationIdentit
     }
     const auto output = finish();
     EXPECT_EQ(label, 11u) << "the independent ordered memory effect really executed";
-    EXPECT_TRUE(records(output, "store-notified").empty())
+    const auto stores = records(output, "store-notified");
+    ASSERT_EQ(stores.size(), 1u) << "the effect is queued, so its store has an identity of its own";
+    EXPECT_NE(stores.front().at("producer-occurrence"), borrowed)
         << "current application context must not assign its identity to a distinct command";
 }
 } // namespace

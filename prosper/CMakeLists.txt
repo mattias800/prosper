@@ -3481,8 +3481,19 @@ if(TARGET prosper_core)
       "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/test_pending_drain_gate.map")
   endif()
   add_test(NAME pending_drain_gate COMMAND test_pending_drain_gate)
-  add_test(NAME pending_drain_legacy COMMAND test_pending_drain_gate --legacy)
-  set_tests_properties(pending_drain_gate pending_drain_legacy PROPERTIES TIMEOUT 15)
+  set_tests_properties(pending_drain_gate PROPERTIES TIMEOUT 15)
+
+  # #2220: no SDK version may expose completion labels while its submit import is active.
+  prosper_add_gtest(test_submit_visibility_default
+    SOURCES tests/gpu/pm4/test_submit_visibility_default.cpp
+    LIBRARIES prosper_core
+    PROPERTIES TIMEOUT 15 ENVIRONMENT_MODIFICATION "PROSPER_EOP_WRITE_SYNC=unset:;PROSPER_WAIT_DEFER=set:1")
+  # The mixed tracked/native fixture needs a genuinely unmapped tail. Windows partial unmaps
+  # retain HLE-owned placeholders, which ordinary VirtualAlloc must not replace or release.
+  if(NOT WIN32)
+    target_compile_definitions(test_submit_visibility_default PRIVATE
+      PROSPER_TEST_NATIVE_UNTRACKED_TAIL=1)
+  endif()
 
   # #1945: the interior free-chain poison scan — its structural predicate, and the census that keeps
   # a zero from reading as "the chains are clean" when the walk reached nothing. POSIX only: the test
@@ -5554,24 +5565,24 @@ endif()
   prosper_add_gtest(test_wait_producer_trace
     SOURCES tests/gpu/pm4/test_wait_producer_trace.cpp
     LIBRARIES prosper_core
-    ENVIRONMENT PROSPER_WAIT_PRODUCER_TRACE=1 PROSPER_POST_SUBMIT_VISIBILITY=1
+    ENVIRONMENT PROSPER_WAIT_PRODUCER_TRACE=1
                 PROSPER_WAIT_DEFER=0 PROSPER_EOP_WRITE_SYNC=0
     PROPERTIES ENVIRONMENT_MODIFICATION "PROSPER_NO_BATCH_RENDERER_WRITE_DRAIN=unset:")
   prosper_add_gtest(test_wait_producer_trace_budget
     SOURCES tests/gpu/pm4/test_wait_producer_trace_budget.cpp
     LIBRARIES prosper_core
-    ENVIRONMENT PROSPER_WAIT_PRODUCER_TRACE=1 PROSPER_POST_SUBMIT_VISIBILITY=1
+    ENVIRONMENT PROSPER_WAIT_PRODUCER_TRACE=1
                 PROSPER_WAIT_DEFER=0 PROSPER_EOP_WRITE_SYNC=0)
   prosper_add_gtest(test_wait_producer_trace_selective
     SOURCES tests/gpu/pm4/test_wait_producer_trace_selective.cpp
     LIBRARIES prosper_core
-    ENVIRONMENT PROSPER_WAIT_PRODUCER_TRACE=1 PROSPER_POST_SUBMIT_VISIBILITY=1
+    ENVIRONMENT PROSPER_WAIT_PRODUCER_TRACE=1
                 PROSPER_NO_BATCH_RENDERER_WRITE_DRAIN=1 PROSPER_WAIT_DEFER=0
                 PROSPER_EOP_WRITE_SYNC=0)
   prosper_add_gtest(test_wait_producer_trace_disabled
     SOURCES tests/gpu/pm4/test_wait_producer_trace_disabled.cpp
     LIBRARIES prosper_core
-    ENVIRONMENT PROSPER_POST_SUBMIT_VISIBILITY=1 PROSPER_WAIT_DEFER=0 PROSPER_EOP_WRITE_SYNC=0
+    ENVIRONMENT PROSPER_WAIT_DEFER=0 PROSPER_EOP_WRITE_SYNC=0
     PROPERTIES ENVIRONMENT_MODIFICATION "PROSPER_WAIT_PRODUCER_TRACE=unset:")
 
   add_executable(test_agc_submit_multi tests/hle/test_agc_submit_multi.cpp)
