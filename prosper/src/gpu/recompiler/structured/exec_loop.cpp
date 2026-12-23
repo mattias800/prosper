@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_loop_exec_widening.hpp"
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_wave_scalar_route.hpp"
+#include "gpu/recompiler/structured/loop_full_masks.hpp"
 #include "gpu/recompiler/structured/loop_phis.hpp"
 #include "gpu/recompiler/structured/regions.hpp"
 
@@ -231,6 +232,7 @@ bool RegionEmitter::emit_loop_body(const DivLoop& L, uint32_t& wave_continue) {
     const DivLoop* prior_loop = active_direct_wave_loop_;
     uint32_t* prior_continue = active_direct_wave_continue_;
     backedge_words_.clear();
+    backedge_masks_.reset();
     active_direct_wave_loop_ = &L;
     active_direct_wave_continue_ = &wave_continue;
     const bool emitted =
@@ -259,7 +261,6 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     // A loop-carried SGPR absent at the preheader receives a zero PHI input, so compact map
     // presence inside or after the loop cannot stand in for a scalar-lifetime MUST proof.
     rs.scalar_presence_has_no_placeholders = false;
-    const bool entry_exec_narrowed = rs.exec_narrowed;
     const uint32_t loop_entry_exec = rs.exec;
     LoopExecSubset exec_proof(b, ins, L, rs);
     LoopWrites writes(ins, L, placement);
@@ -285,7 +286,9 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     open_narrowing_loop_exec_phi(b, rs, preheader, phis.records(), exec_proof);
     // Fragment loops only, as for the checked EXEC proof: every lane stays until the wave leaves.
     const std::vector<int> mask_keys = phis.open_masks(
-        [&](int reg) { return b.is_fragment && loop_only_clears_mask(ins, L, reg); });
+        [&](int reg) { return b.is_fragment && loop_only_clears_mask(ins, L, reg); },
+        [&](int reg) { return loop_may_write_mask(b, ins, L, reg); });
+    const LoopNarrowing narrowing(b, rs, ins, L);
     lane_slots.open(b, rs, ins, L.header_pc, L.backedge_pc, preheader);
     invalidate_loop_descriptor_provenance(rs, writes.scalar_may);
     // See the sibling loop above: the zero-trip path carries these aliases, not the body's.
@@ -308,6 +311,7 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     uint32_t direct_wave_continue = b.btrue();
     if (!emit_loop_body(L, direct_wave_continue)) return false;
     const auto backedge_words = std::exchange(backedge_words_, {});
+    const auto backedge_masks = std::exchange(backedge_masks_, {});
     if (!blanket_check.holds(b, rs, check.marks, backedge_words)) return false;
     if (refuse_per_invocation_loop(b, ins, L, exec_proof, q.code, q.dwords)) return false;
     const bool body_exec_narrowed = rs.exec_narrowed;
@@ -317,7 +321,9 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     b.emit_label(cont);
     if (!phis.patch_backedge(cont, [&] { return vcc_carry.backedge_value(b, ins, L); }))
         return false;
-    if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs)) return false;
+    if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs) ||
+        !narrowing.holds(b, rs, backedge_masks))
+        return false;
     b.emit_branch(hdr);
     b.emit_label(merge);
     LoopExit exit{walk, L, check, chk_end, rs, loop_check_marks(rs), body_end};
@@ -329,11 +335,15 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     mark_loop_exit_slots(rs, check.marks, &exit.body_marks);   // #4706
     if (!leaves_early(L)) lane_slots.refine_exit_marks(rs);
     drop_masks_not_carried(rs, mask_keys);
-    // An execz exit leaves this lane inactive until the compiled restore. A vccz exit leaves
-    // EXEC unchanged; preserve any narrowing that existed on entry or occurred in the body.
-    rs.exec_narrowed = L.condition == DivLoop::Condition::Exec
-                           ? true
-                           : (entry_exec_narrowed || body_exec_narrowed);
+    // An execz exit leaves this lane inactive until the compiled restore. Every other exit takes
+    // EXEC and the masks from the check block, and from the end of the body when that leaves too.
+    rs.exec_narrowed = L.condition == DivLoop::Condition::Exec || check.exec_narrowed ||
+                       (leaves_early(L) && body_exec_narrowed);
+    for (auto& [mask, narrowed] : rs.sreg_bool_narrowed) {
+        const auto at_check = check.narrowed.find(mask);
+        narrowed = at_check == check.narrowed.end() || at_check->second ||
+                   (leaves_early(L) && narrowed);
+    }
     return true;
 }
 

@@ -2,7 +2,10 @@
 // regions.hpp -- emits a program as nested structured ifs and loops.
 #include "gpu/recompiler/ir/cfg/structured_if_cursor.hpp"
 #include "gpu/recompiler/ir/cfg/structured_loop_cursor.hpp"
+#include "gpu/recompiler/structured/loop_full_masks.hpp"
 #include "gpu/recompiler/structured/routes.hpp"
+
+#include <optional>
 
 namespace prosper::gpu::structured {
 
@@ -60,6 +63,7 @@ private:
     const DivLoop* active_direct_wave_loop_ = nullptr;
     uint32_t* active_direct_wave_continue_ = nullptr;
     BackedgeWords backedge_words_;
+    std::optional<BackedgeMasks> backedge_masks_;   // recorded and cleared with the words
 };
 
 // Finds fragment loop masks whose bits can be seeded before the loop, for RangeEmitter.

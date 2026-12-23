@@ -40,9 +40,12 @@ public:
     void open_scc();   // a poisoned SCC enters as false
     void open_vcc();   // only when VCC holds a mask
     void open_exec();
-    // Every saved mask live at entry. Returns their registers, ascending.
-    // `only_clears` says whether the loop never adds a lane to the mask in that pair.
-    std::vector<int> open_masks(const std::function<bool(int)>& only_clears = {});
+    // The saved masks live at entry. Returns their registers, ascending.
+    // `only_clears` says whether the loop never adds a lane to the mask in that pair. A mask that
+    // the loop cannot write gets no phi: its value is the same on every turn, and a second name for
+    // it would read as a second value where two paths of the body meet.
+    std::vector<int> open_masks(const std::function<bool(int)>& only_clears = {},
+                                const std::function<bool(int)>& may_write = {});
 
     // Gives each phi the value its register holds now, in the continue block `cont`. `vcc_backedge`
     // supplies VCC when the body left no mask; false when it cannot.
@@ -75,6 +78,8 @@ struct LoopCheckValues {
     LoopCheckMarks marks;   // #4706; LoopBlanketCheck::holds settles the blanket ones
     uint32_t exec, vcc, scc;
     std::unordered_map<int, uint32_t> masks;
+    bool exec_narrowed;   // the flags of `exec` and `masks`
+    std::unordered_map<int, bool> narrowed;
 
 private:
     static uint32_t value_or_phi(const std::unordered_map<int, uint32_t>& values,

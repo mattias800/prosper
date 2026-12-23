@@ -143,10 +143,14 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     const uint32_t thenEnd = b.cur_block;   // last block of the then-body (nested ifs move it)
     // Any other skipped edge can reach the back edge too, so what an inner break knew no longer
     // holds there.
-    if (leaves_active_loop(F))
+    if (leaves_active_loop(F)) {
         record_backedge_words(backedge_words_, rs, ifs);
-    else
+        if (!backedge_masks_)
+            backedge_masks_ = BackedgeMasks{rs.exec_narrowed, rs.sreg_bool_narrowed};
+    } else {
         backedge_words_.clear();
+        backedge_masks_.reset();
+    }
     const auto then_masks = structured_saved_mask_edge(b, rs);
     std::unordered_map<int, uint32_t> then_v, then_s;
     for (int r : ifv) then_v[r] = walk.vget(r);
@@ -260,6 +264,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     const uint32_t elseEnd = b.cur_block;
     const auto else_masks = structured_saved_mask_edge(b, rs);
     backedge_words_.clear();   // both arms may reach the back edge
+    backedge_masks_.reset();
     b.emit_branch(mergeL);
     b.emit_label(mergeL);
     for (int r : wv) {
