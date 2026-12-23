@@ -1086,6 +1086,10 @@ blocker.
 
 ## What has been fixed
 
+- **#5604 (partly)** — on NVIDIA (32-lane fragment subgroups) two of the title's fragment programs were refused
+  because their subgroup votes could not be proved independent of the width. Admitting them restores the blue glow
+  behind the title logo. A third program, a light loop with votes inside, is still refused there. The missing sky and
+  sea are a separate, cross-platform defect (#5521).
 - **#1411** — Gen5 virtual interpolant registers (`0x10000000+n` → `SPI_PS_INPUT_CNTL_0..31`). Fixed
   #1373's "mostly white" title. Necessary, not sufficient.
 - **#1483** — `vgpr_write_count()` counted `v_readlane_b32` (VOP3 `0x360`) as a VGPR write although it

@@ -118,12 +118,22 @@ void verify_normal_constant_compare(bool deterministic, bool explicit_transport)
         {184, 1u, true},           {184, 0x7fc00001u, false}, {186, 1u, false},
         {186, 0x7f800000u, true},
     };
-    for (const auto& item : cases) {
+    // Relations against zero give the flushed answer, whatever this device does with subnormals.
+    const Case zero_cases[] = {
+        {186, 1u, false},          {186, 0x807fffffu, false}, {186, 0x00800000u, true},
+        {186, 0x7fc00001u, false}, {187, 0x7fc00001u, true},  {184, 0x80000001u, false},
+        {184, 0x80800000u, true},  {188, 0x007fffffu, true},  {188, 0x00800000u, false},
+        {190, 0x807fffffu, true},  {190, 0x80800000u, false}, {190, 0x80000000u, true},
+    };
+    std::vector<std::pair<Case, uint32_t>> all;
+    for (const auto& item : cases) all.emplace_back(item, 0x3f800000u);
+    for (const auto& item : zero_cases) all.emplace_back(item, 0u);
+    for (const auto& [item, constant] : all) {
         prosper::test::BackendDraw d;
         d.vs = f::edge_vertex(2, 2);
         d.vcount = 3;
         d.fs_shared = std::make_shared<const std::vector<uint32_t>>(
-            inputs::transported_compare(item.relation, 0x3f800000u));
+            inputs::transported_compare(item.relation, constant));
         d.fragment_wave_policy = FragmentWavePolicy::ProvenVotes;
         for (uint32_t set = 0; set < 2; ++set) {
             prosper::test::FrameResource cb;
@@ -144,14 +154,16 @@ void verify_normal_constant_compare(bool deterministic, bool explicit_transport)
         predicate.dwords = {item.word};
         d.R.push_back(predicate);
         const auto pixels = prosper::test::render_draws_rgba({d}, f::width, f::height);
-        check(pixels.size() == kBytes, "normal-constant compare renders a target");
+        check(pixels.size() == kBytes, "constant compare renders a target");
         if (pixels.size() != kBytes) continue;
         const int red = pixels[(size_t{2} * f::width + 2) * 4];
-        std::printf("relation=%u word=%08x red=%d\n", item.relation, item.word, red);
+        std::printf("relation=%u constant=%08x word=%08x red=%d\n", item.relation, constant,
+                    item.word, red);
         check(!deterministic ? red == 0
               : item.result  ? red == 255
                              : red >= 127 && red <= 128,
-              "relation against 1.0 gives the guest's answer, and only with buffer-read authority");
+              "relation against a constant gives the guest's answer, and only with buffer-read "
+              "authority");
     }
 }
 // Each pixel of a full-target draw must get the state its own mask and the shared setting give it.
@@ -167,10 +179,12 @@ void verify_lane_votes(bool deterministic) {
     };
     b.export_position(at(1), at(2), b.uconst(0), b.uconst(fbits(1.0f)));
     const auto fullscreen = b.finish();
-    for (const auto shape : {lanes::Shape::TwoArms, lanes::Shape::SelectPredicate,
-                             lanes::Shape::SkipLoad, lanes::Shape::NestedLoads})
+    for (const auto shape :
+         {lanes::Shape::TwoArms, lanes::Shape::SelectPredicate, lanes::Shape::SkipLoad,
+          lanes::Shape::NestedLoads, lanes::Shape::SkipDivide})
         for (const uint32_t setting : {0u, 200u}) {
-            const int setting_off = shape == lanes::Shape::SkipLoad ? 64 : 100;
+            const bool divide = shape == lanes::Shape::SkipDivide;
+            const int setting_off = divide || shape == lanes::Shape::SkipLoad ? 64 : 100;
             prosper::test::BackendDraw d;
             d.vs = fullscreen;
             d.vcount = 3;
@@ -183,7 +197,9 @@ void verify_lane_votes(bool deterministic) {
             const auto pixels = prosper::test::render_draws_rgba({d}, f::width, f::height);
             bool exact = pixels.size() == size_t{f::width} * f::height * 4;
             for (size_t i = 0; exact && i < size_t{f::width} * f::height; ++i) {
-                const int state = i % f::width < 3 ? (setting ? 200 : setting_off) : 64;
+                // The quotients at x = 0.5, 1.5 and 2.5 are 127.5, 382.5 and 637.5.
+                const int on = !divide ? 200 : i % f::width == 0 ? 127 : 255;
+                const int state = i % f::width < 3 ? (setting ? on : setting_off) : 64;
                 exact = deterministic ? pixels[i * 4] == state && pixels[i * 4 + 2] == 0
                                       : blue(&pixels[i * 4]);
             }

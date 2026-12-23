@@ -1,6 +1,7 @@
 #include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
 #include <gtest/gtest.h>
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/spirv_fragment_zero_relation.hpp"
 #include "../../fixtures/spirv_fragment_vote_fixtures.hpp"
 #include <cstdio>
 
@@ -76,6 +77,76 @@ TEST(FragmentVoteLowering, Contract) {
     words.pop_back();
     refusal(words, FragmentVoteRefusal::MalformedModule, "unclosed function refused");
     EXPECT_EQ(failures, 0);
+}
+
+// #5604: a relation against zero is certified by restating it for every reader.
+TEST(FragmentVoteLowering, AZeroRelationIsRestated) {
+    using namespace prosper::gpu;
+    namespace f = prosper::test::fragment_votes;
+    for (uint32_t relation = 184; relation <= 191; ++relation)
+        for (const uint32_t zero : {0u, 0x80000000u})
+            for (const bool zero_first : {false, true}) {
+                const auto words = f::transported_compare(relation, zero,
+                                                          f::TransportedCompare::Exact, zero_first);
+                const auto lowered = lower_fragment_votes(words, true, true);
+                ASSERT_EQ(lowered.refusal, FragmentVoteRefusal::None) << relation;
+                EXPECT_EQ(lowered.uniform_votes, 1u);
+                const auto expected = flush_invariant_zero_relation(relation, !zero_first);
+                ASSERT_TRUE(expected);
+                EXPECT_EQ(f::find(lowered.words, relation), lowered.words.size());
+                const size_t at = f::find(lowered.words, expected->opcode);
+                ASSERT_LT(at, lowered.words.size());
+                EXPECT_EQ(lowered.words[at + 2], 93u);   // the original result keeps its readers
+                EXPECT_EQ(lowered.words[at + (zero_first ? 4 : 3)], 102u);
+                const uint32_t bound = lowered.words[at + (zero_first ? 3 : 4)];
+                EXPECT_EQ(bound, words[3]);
+                EXPECT_EQ(lowered.words[3], words[3] + 1);
+                bool defined = false;
+                for (size_t i = 5; i < lowered.words.size(); i += lowered.words[i] >> 16)
+                    defined |= lowered.words[i] == ((4u << 16) | 43u) &&
+                               lowered.words[i + 1] == 4 && lowered.words[i + 2] == bound &&
+                               lowered.words[i + 3] == expected->bound;
+                EXPECT_TRUE(defined) << relation;
+            }
+    const auto refused = [](const std::vector<uint32_t>& words, bool immutable) {
+        return lower_fragment_votes(words, immutable, true).refusal ==
+               FragmentVoteRefusal::UnprovedVote;
+    };
+    using Shape = f::TransportedCompare;
+    EXPECT_TRUE(refused(f::transported_compare(186, 0), false));
+    EXPECT_TRUE(refused(f::transported_compare(186, 0, Shape::UndecoratedWord), true));
+    EXPECT_TRUE(refused(f::transported_compare(186, 0, Shape::BothDynamic), true));
+
+    // Without SignedZeroInfNanPreserve a NaN operand has no defined answer.
+    auto unpreserved = f::transported_compare(186, 0);
+    for (size_t at = 5; at < unpreserved.size(); at += unpreserved[at] >> 16)
+        if (unpreserved[at] == ((4u << 16) | 16u) && unpreserved[at + 2] == 4461) {
+            unpreserved.erase(unpreserved.begin() + at, unpreserved.begin() + at + 4);
+            break;
+        }
+    ASSERT_NE(unpreserved, f::transported_compare(186, 0));
+    EXPECT_NE(lower_fragment_votes(unpreserved, true, true).refusal, FragmentVoteRefusal::None);
+
+    // DenormPreserve already defines the comparison, and restating it would change the answer. The
+    // general rule for that mode does not certify a transported word, so the vote stays refused.
+    auto preserving = f::transported_compare(186, 0);
+    f::insert(preserving, f::find(preserving, 16), {(4u << 16) | 16u, 40, 4459, 32});
+    f::insert(preserving, 5, {(2u << 16) | 17u, 4464});
+    EXPECT_TRUE(refused(preserving, true));
+
+    // A relation that gains no certificate keeps its original form: here on `word << 0`.
+    auto two = f::transported_compare(186, 0);
+    two[3] = 108;
+    f::insert(two, f::find(two, 186),
+              {(5u << 16) | 196u, 3, 105, 91, 101, (4u << 16) | 124u, 4, 106, 105,
+               (5u << 16) | 186u, 2, 107, 106, 103});
+    f::insert(two, f::find(two, 71), {(4u << 16) | 71u, 106, 40, 0});
+    const auto kept = lower_fragment_votes(two, true, true);
+    ASSERT_EQ(kept.refusal, FragmentVoteRefusal::None);
+    const size_t other = f::find(kept.words, 186);
+    ASSERT_LT(other, kept.words.size());
+    EXPECT_EQ(kept.words[other + 2], 107u);
+    EXPECT_EQ(kept.words[other + 4], 103u);
 }
 
 // #5570: a DPP quad_perm is a quad broadcast, whose lane is the same at every subgroup width.

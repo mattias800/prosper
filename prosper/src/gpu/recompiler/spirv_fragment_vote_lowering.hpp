@@ -34,8 +34,8 @@ struct FragmentVoteLowering {
 // varying; an output-dead branch/loop alone is NOT that certificate. A selection whose live merge
 // values are the same on every path for a lane with P false may instead follow the lane's own P
 // (`prove_fragment_lane_selections`), which runs no region for a lane the guest had masked off on
-// its TRUE side. Only that certificate admits buffer and image reads in a region, and only where no
-// lane runs a read the guest would have skipped (ADR 0039). For an s_cbranch_execz skip
+// its TRUE side. Only that certificate admits buffer and image reads (image size queries
+// among them) in a region, and only where no lane runs a read the guest would have skipped (ADR 0039). For an s_cbranch_execz skip
 // (ADR 0028) the recompiler's `Prosper.FragmentExecSkipVote=<vote id>` metadata states that the
 // GUEST region has no scalar/memory/wave-level/exit effect; with it, an export is also certified
 // when its executed value is the same value as its skipped one under P=false. The metadata never
@@ -48,7 +48,10 @@ struct FragmentVoteLowering {
 // Word indexes require a non-wrapping stride4 range proof; Float32 word loads require the entry
 // point's SignedZeroInfNanPreserve contract, and floating comparisons also require DenormPreserve,
 // unless one side is a finite normal constant and both sides are exact transports of Int32 words:
-// flushing a subnormal cannot change that relation.
+// flushing a subnormal cannot change that relation. An order relation between such a word and zero is
+// certified by restating it in the effective module (spirv_fragment_zero_relation.hpp), for all its
+// readers. It then gives the flushed answer even for a guest that keeps subnormal inputs; the source
+// module does not say which the guest does, and the original relation left it to the device.
 // The one float-to-integer route is the recompiler's saturating conversion, matched as a whole
 // (spirv_fragment_guarded_conversion.hpp).
 // Raw-bit predicates use integer loads; float-to-bits casts do not certify uniformity (sNaN

@@ -3,6 +3,7 @@
 #include "gpu/recompiler/spirv_fragment_uniform_trace.hpp"
 #include "gpu/recompiler/spirv_fragment_neutral_selection.hpp"
 #include "gpu/recompiler/spirv_fragment_lane_selection.hpp"
+#include "gpu/recompiler/spirv_fragment_zero_relation.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -321,6 +322,7 @@ bool per_lane_instruction(const std::vector<uint32_t>& words, const Instruction&
         case 131:
         case 132:
         case 133:
+        case 136:   // unlike integer division, no divisor gives undefined behaviour
         case 245:
         case 247:
         case 248:
@@ -351,6 +353,8 @@ bool per_lane_read(const std::vector<uint32_t>& words, const Instruction& in,
     };
     if (in.op == 65) return in.count >= 4 && from_resource();
     if (in.op == 61) return in.count == 4 && from_resource();
+    // Image, ImageQuerySizeLod, ImageQuerySize: they read the descriptor. QueryLod needs derivatives.
+    if (in.op == 100 || in.op == 103 || in.op == 104) return true;
     // ImageSampleExplicitLod with Lod, Grad, ConstOffset or Offset.
     return in.op == 88 && in.count >= 7 && !(words[in.at + 5] & ~0x1eu);
 }
@@ -746,6 +750,31 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
         return {left->second, right->second};
     };
 
+    // A relation against zero does change when a subnormal is flushed. Where nothing defines that, the
+    // effective module restates it against the smallest normal magnitude, for all its readers at once,
+    // so it may be certified like the relations above.
+    struct ZeroRelation {
+        uint32_t opcode, value, word, bound;
+        bool value_on_left;
+    };
+    std::unordered_map<uint32_t, ZeroRelation> zero_relations;
+    for (const auto& in : instructions) {
+        if (!in.in_function || in.count != 5 || !preserve_f32 || denorm_defined) continue;
+        for (const bool value_on_left : {true, false}) {
+            const auto relation = flush_invariant_zero_relation(in.op, value_on_left);
+            const uint32_t value = source[in.at + (value_on_left ? 3 : 4)];
+            const auto word = transported_words.find(value);
+            const auto zero = transported_words.find(source[in.at + (value_on_left ? 4 : 3)]);
+            if (!relation || word == transported_words.end() || zero == transported_words.end())
+                continue;
+            const auto literal = constants.find(zero->second);
+            if (literal != constants.end() && (literal->second & 0x7fffffffu) == 0)
+                zero_relations.emplace(source[in.at + 2],
+                                       ZeroRelation{relation->opcode, value, word->second,
+                                                    relation->bound, value_on_left});
+        }
+    }
+
     std::unordered_set<uint32_t> uniform, uniform_pointers, bounded_word_indexes;
     std::unordered_map<uint32_t, uint32_t> word_buffer_roots;
     for (const auto& in : instructions) {
@@ -822,6 +851,9 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
                 if (identical) operands = {source[at + 3]};
             } else operands = pure_operands(source, in, preserves_operands(in));
             if (operands.empty()) operands = flush_invariant_operands(in);
+            if (operands.empty())
+                if (const auto zero = zero_relations.find(id); zero != zero_relations.end())
+                    operands = {zero->second.word};
             if (in.op == 169 && preserve_f32)
                 if (const auto word = guarded_conversion_source(conversions, id))
                     operands = {*word};
@@ -990,14 +1022,34 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
     for (const auto& vote : votes)
         if (neutral_vote_ids.contains(source[vote.at + 2])) true_ids.emplace(source[vote.at + 1], 0);
     for (auto& [type, id] : true_ids) id = result.words[3]++;
+    std::erase_if(zero_relations,
+                  [&](const auto& entry) { return !uniform.contains(entry.first); });
+    std::unordered_map<uint32_t, uint32_t> bound_ids;   // the bound's bits to its constant
+    for (const auto& [id, relation] : zero_relations)
+        if (bound_ids.emplace(relation.bound, result.words[3]).second) ++result.words[3];
     bool constants_inserted = false;
     for (const auto& in : instructions) {
         if (in.op == 54 && !constants_inserted) {
             for (const auto& [type, id] : true_ids)
                 result.words.insert(result.words.end(), {(3u << 16) | 41u, type, id});
+            for (const auto& [bits, id] : bound_ids)
+                result.words.insert(result.words.end(),
+                                    {(4u << 16) | 43u,
+                                     value_types.at(zero_relations.begin()->second.value), id,
+                                     bits});
             constants_inserted = true;
         }
-        if (in.op == 335) {
+        const auto zero = in.in_function && in.op >= 184 && in.op <= 191
+                              ? zero_relations.find(source[in.at + 2])
+                              : zero_relations.end();
+        if (zero != zero_relations.end()) {
+            const auto& relation = zero->second;
+            const uint32_t bound = bound_ids.at(relation.bound);
+            result.words.insert(result.words.end(),
+                                {(5u << 16) | relation.opcode, source[in.at + 1], source[in.at + 2],
+                                 relation.value_on_left ? relation.value : bound,
+                                 relation.value_on_left ? bound : relation.value});
+        } else if (in.op == 335) {
             result.words.insert(result.words.end(), {(4u << 16) | 83u, source[in.at + 1],
                 source[in.at + 2], neutral_vote_ids.contains(source[in.at + 2]) ?
                     true_ids.at(source[in.at + 1]) : source[in.at + 4]});

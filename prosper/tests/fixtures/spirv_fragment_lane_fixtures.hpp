@@ -27,6 +27,11 @@ enum class Shape {
     SkipInputLoad,   // reads FragCoord again
     SkipSampleLod,   // state = mask ? texel : 64, with an explicit LOD
     SkipSampleImplicit,   // the same with an implicit LOD
+    SkipImageSize,   // state = mask ? the texture's width : 64
+    ElseImageSize,   // the else side asks for the width of an image loaded in the header
+    SkipStorageImageSize,   // SkipImageSize for a storage image, which has no levels
+    SkipQueryLod,   // state = mask ? the level an implicit sample would use : 64
+    SkipDivide,   // state = mask ? min(uint(FragCoord.x / (1 / 255)), 255) : 64
     SkipQuadBroadcast,   // state = mask ? word of the quad's first pixel : 64
     SkipDemote,   // the skipped side also demotes the pixel
     NestedLoads,   // if (any(mask)) { word in one arm, word + 100 in the other; no masks inside }
@@ -58,6 +63,11 @@ inline std::vector<Fixture> fixtures() {
             {"skip_input_load", Shape::SkipInputLoad, false},
             {"skip_sample_lod", Shape::SkipSampleLod, true},
             {"skip_sample_implicit", Shape::SkipSampleImplicit, false},
+            {"skip_image_size", Shape::SkipImageSize, true},
+            {"else_image_size", Shape::ElseImageSize, false},
+            {"skip_storage_image_size", Shape::SkipStorageImageSize, true},
+            {"skip_query_lod", Shape::SkipQueryLod, false},
+            {"skip_divide", Shape::SkipDivide, true},
             {"skip_quad_broadcast", Shape::SkipQuadBroadcast, false},
             {"skip_demote", Shape::SkipDemote, false},
             {"nested_loads", Shape::NestedLoads, true, 2}};
@@ -69,14 +79,20 @@ inline std::vector<uint32_t> make_module(Shape shape) {
         wave_width::instruction(w, code, args);
     };
     const bool held = shape == Shape::SkipHeldAnd || shape == Shape::SkipHeldSelect;
-    const bool sample = shape == Shape::SkipSampleLod || shape == Shape::SkipSampleImplicit;
+    const bool storage = shape == Shape::SkipStorageImageSize;
+    const bool size = storage || shape == Shape::SkipImageSize || shape == Shape::ElseImageSize ||
+                      shape == Shape::SkipQueryLod;
+    const bool sample = size || shape == Shape::SkipSampleLod || shape == Shape::SkipSampleImplicit;
     const bool quad = shape == Shape::SkipQuadBroadcast, demote = shape == Shape::SkipDemote;
     const bool local_chain =
         quad || demote || shape == Shape::SkipLoad || shape == Shape::SkipVolatileBuffer;
-    const bool skip = held || sample || local_chain || shape == Shape::SkipLoadUnmasked ||
-                      shape == Shape::SkipVolatileLoad || shape == Shape::SkipInputLoad;
+    const bool skip = held || (sample && shape != Shape::ElseImageSize) ||
+                      shape == Shape::SkipDivide || local_chain ||
+                      shape == Shape::SkipLoadUnmasked || shape == Shape::SkipVolatileLoad ||
+                      shape == Shape::SkipInputLoad;
     const bool nested = shape == Shape::NestedLoads;
     op(17, {1});
+    if (size) op(17, {50});
     op(17, {61});
     op(17, {62});
     if (quad) op(17, {68});
@@ -128,11 +144,12 @@ inline std::vector<uint32_t> make_module(Shape shape) {
     op(59, {18, 23, 3});
     op(59, {32, 35, 12});
     if (sample) {
-        op(25, {91, 4, 1, 0, 0, 0, 1, 0});
-        op(27, {92, 91});
-        op(32, {93, 0, 92});
+        op(25, {91, 4, 1, 0, 0, 0, storage ? 2u : 1u, storage ? 1u : 0u});
+        if (!storage) op(27, {92, 91});
+        op(32, {93, 0, storage ? 91u : 92u});
         op(59, {93, 94, 0});
         op(23, {95, 4, 2});
+        op(23, {100, 3, 2});
     }
     op(54, {1, 40, 0, 5});
     op(248, {41});
@@ -160,6 +177,7 @@ inline std::vector<uint32_t> make_module(Shape shape) {
         op(250, {75, 49, 48});
         op(248, {49});
     }
+    if (shape == Shape::ElseImageSize) op(61, {92, 78, 94});
     op(335, {2, 62, 11, 61});
     op(247, {44, 0});
     op(250, {62, 42, skip ? 44u : 43u});
@@ -189,7 +207,32 @@ inline std::vector<uint32_t> make_module(Shape shape) {
         op(109, {3, 77, 79});
         then_value = 77;
     }
-    if (sample) {
+    const auto width = [&] {
+        if (skip) op(61, {storage ? 91u : 92u, 78, 94});
+        if (storage) {
+            op(104, {100, 102, 78});
+        } else {
+            op(100, {91, 101, 78});
+            op(103, {100, 102, 101, 8});
+        }
+        op(81, {3, 77, 102, 0});
+        return 77u;
+    };
+    if (shape == Shape::SkipDivide) {
+        op(136, {4, 79, 51, 17});
+        op(109, {3, 77, 79});
+        then_value = 77;
+    }
+    if (shape == Shape::SkipQueryLod) {
+        op(80, {95, 96, 51, 52});
+        op(61, {92, 78, 94});
+        op(105, {95, 97, 78, 96});
+        op(81, {4, 79, 97, 0});
+        op(109, {3, 77, 79});
+        then_value = 77;
+    }
+    if (storage || shape == Shape::SkipImageSize) then_value = width();
+    if (sample && !size) {
         op(80, {95, 96, 51, 52});
         op(61, {92, 78, 94});
         if (shape == Shape::SkipSampleLod)
@@ -212,6 +255,7 @@ inline std::vector<uint32_t> make_module(Shape shape) {
             op(61, {3, 70, 54});
             value = 70;
         }
+        if (shape == Shape::ElseImageSize) value = width();
         if (shape == Shape::ElseDerivative) {
             op(207, {4, 70, 51});
             op(124, {3, 71, 70});
