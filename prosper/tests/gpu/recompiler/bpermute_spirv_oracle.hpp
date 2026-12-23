@@ -744,7 +744,7 @@ struct Interpreter {
       const auto &i = ins[l.pc];
       const auto &a = i.a;
       const uint32_t op = i.op;
-      if (op == 334 || op == 335 || op == 339 || op == 345 || op == 5111) return;
+      if (op == 334 || op == 335 || op == 339 || op == 345 || op == 349 || op == 5111) return;
       if (op == 224) {
         if (a.size() != 3 || word(l, a[0]) != 2 || word(l, a[1]) != 2 ||
             (word(l, a[2]) & 0x108) != 0x108)
@@ -1380,6 +1380,27 @@ struct Interpreter {
                       if (absent(l)) continue;
                       set(l, a[1], a[0], result);
                       ++l.pc;
+                  }
+                  continue;
+              }
+              if (collective.op == 349) {   // OpGroupNonUniformIAdd, u32 only: Reduce and both scans
+                  const auto& a = collective.a;
+                  if ((native_subgroup_width != 32 && native_subgroup_width != 64) ||
+                      count != native_subgroup_width || a.size() != 5 || !uint_type(a[0]) || a[3] > 2)
+                      fail("unproved native sum");
+                  std::vector<uint32_t> before(count + 1);
+                  for (uint32_t lane = 0; lane < count; ++lane) {
+                      auto& l = lanes[lane];
+                      before[lane + 1] = before[lane];
+                      if (absent(l)) continue;
+                      if (l.done || l.pc != site || word(l, a[2]) != 3) fail("nonuniform native sum");
+                      before[lane + 1] += word(l, a[4]);
+                  }
+                  for (uint32_t lane = 0; lane < count; ++lane) {
+                      if (absent(lanes[lane])) continue;
+                      const uint32_t upto = a[3] == 0 ? count : a[3] == 1 ? lane + 1 : lane;
+                      set(lanes[lane], a[1], a[0], {before[upto]});
+                      ++lanes[lane].pc;
                   }
                   continue;
               }
