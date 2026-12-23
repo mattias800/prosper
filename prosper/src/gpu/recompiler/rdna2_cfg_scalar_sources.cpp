@@ -42,6 +42,36 @@ void scalar_source_word_marks(const RegState& rs, ScalarSourceMarks& marks, int&
     }
     marks.memory = marks.memory || rs.sreg_memory_pattern.contains(r);
 }
+
+// A register operand that is held as a whole lane mask, with no number beside it. A Wave64 mask
+// operation or mask compare consumes one such Bool per lane (route_b64_mask_compare), so its SCC
+// needs the mask, not the halves nobody can read.
+bool whole_lane_mask_operand(const RegState& rs, const Rdna2Inst& in, uint32_t k) {
+    const Operand& o = in.src[k];
+    if (rs.vector_wave_size != 64 || scalar_source_mark_words(in, k, 64) != 2) return false;
+    if (rs.sreg.contains(o.value) || rs.sreg.contains(o.value + 1)) return false;
+    if (rs.sreg_merge_placeholder.contains(o.value) ||
+        rs.sreg_merge_placeholder.contains(o.value + 1))
+        return false;
+    if (o.kind == OperandKind::Special) return o.value == 106 && rs.vcc;
+    const auto mask = rs.sreg_bool.find(o.value);
+    return o.kind == OperandKind::SGPR && mask != rs.sreg_bool.end() && mask->second != 0 &&
+           !rs.sreg_bool_b32.contains(o.value);
+}
+
+// What an SCC written by `in` depends on.
+ScalarSourceMarks scalar_condition_source_marks(const RegState& rs, const Rdna2Inst& in) {
+    if (in.fmt != Rdna2Format::SOP1 && in.fmt != Rdna2Format::SOP2 && in.fmt != Rdna2Format::SOPC)
+        return scalar_source_marks(rs, in);
+    // An operand that reads no register has no marks to add.
+    Rdna2Inst numbers = in;
+    for (uint32_t k = 0; k < in.n_src && k < 3; ++k)
+        if (whole_lane_mask_operand(rs, in, k)) {
+            numbers.src[k].kind = OperandKind::InlineInt;
+            numbers.src[k].value = 0;
+        }
+    return scalar_source_marks(rs, numbers);
+}
 }   // namespace
 
 // The input marks of one instruction (#4706; RegState::sreg_merge_placeholder).
@@ -115,6 +145,7 @@ ScalarSourceMarks scalar_source_marks(const RegState& rs, const Rdna2Inst& in) {
 SavedB64MaskSnapshot snapshot_saved_b64_masks(const RegState& rs, const Rdna2Inst& in) {
     SavedB64MaskSnapshot snapshot;
     snapshot.source_marks = scalar_source_marks(rs, in);
+    snapshot.condition_marks = scalar_condition_source_marks(rs, in);
     // The widest write form is deliberate: this set only FILTERS what record_scalar_write may
     // expire, and that function applies its own exact `effective_width`, so an extra candidate root
     // here can never widen the erase set.

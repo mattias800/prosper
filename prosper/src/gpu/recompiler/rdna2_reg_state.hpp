@@ -134,8 +134,8 @@ struct RegState {
         uint32_t scc = 0;
         std::map<std::pair<int, int>, uint32_t> mask_slots;   // vgpr_lane_mask_slots
     } phase_end_proof;
-    // Scoped Wave64 fragment scalar-VCC admission needs an actual SCC producer, just as Wave32
-    // does. Other Wave64 paths retain their established entry/condition policy.
+    // Whether SCC carries marks of what its writers were computed from. On for every compute and
+    // fragment program (seed_vector_word_definedness); a state without it answers with `scc != 0`.
     bool track_scc_definition = false;
     std::set<uint64_t> scc_loop_blanket;
     int max_vgpr = 0;   // highest statically referenced VGPR in this shader

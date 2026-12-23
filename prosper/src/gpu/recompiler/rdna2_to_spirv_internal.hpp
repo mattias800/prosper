@@ -10,6 +10,7 @@
 #include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/compiler_resource_access.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
+#include "gpu/recompiler/rdna2_vector_word_trace.hpp"
 #include "gpu/recompiler/rdna2_accumulator_cohort.hpp"
 #include "gpu/recompiler/rdna2_loop_arbitrary_carry.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
@@ -555,6 +556,7 @@ inline bool scalar_reads_scc(const Rdna2Inst& in) {
 inline void join_merge_placeholder(RegState& rs, int r, bool either_edge_fabricated,
                                    bool other_edge_memory,
                                    const std::set<uint64_t>* blanket_roots = nullptr) {
+    const std::string before = scalar_word_state(rs, r);
     rs.sreg_exec_scopes.erase(r);
     if (either_edge_fabricated)
         rs.sreg_merge_placeholder.insert(r);
@@ -565,6 +567,7 @@ inline void join_merge_placeholder(RegState& rs, int r, bool either_edge_fabrica
     else
         rs.sreg_loop_blanket.erase(r);
     if (other_edge_memory) rs.sreg_memory_pattern.insert(r);
+    trace_scalar_word_join(rs, r, before);
 }
 
 // One structured-merge edge's marks, captured before the other edge is emitted.
@@ -687,14 +690,17 @@ struct LoopBlanketCheck {
     // At the back edge (`rs` is the body's end state): false, with a terminal reject line, when a
     // lane-bit read relied on a carried word whose back-edge value is hard-marked. A violated word
     // that nothing read through only stops the exits from handing its assumption on.
+    // `backedge` holds the SGPR words of which the back edge knows more than `rs`, which also joins
+    // the paths that break out at the end of the body.
     template <class Exits>
-    bool holds(SpirvCompute& b, RegState& rs, Exits& exits) const {
+    bool holds(SpirvCompute& b, RegState& rs, Exits& exits,
+               const std::map<int, ScalarSourceMarks>& backedge = {}) const {
         rs.sreg_exec_scopes.clear();   // exit restoration must establish its own scalar views
         // A carried word is violated when its back-edge value is hard-marked, or blanket-marked on
         // an assumption of this header that is itself violated (s10 = s11 carries s11's fate). An
         // arbitrary back edge holds a defined-preheader vector word weakly (#5193).
-        const LoopRootVerdicts verdict =
-            loop_root_verdicts(b, rs, header_pc, carried, confined, arbitrary, weak_allowed);
+        const LoopRootVerdicts verdict = loop_root_verdicts(b, rs, header_pc, carried, confined,
+                                                            arbitrary, weak_allowed, backedge);
         const std::set<uint64_t>& violated = verdict.violated;
         std::vector<int> diagnostic_words;
         int read_word = -1;
@@ -863,6 +869,8 @@ struct SavedB64MaskSnapshot {
     std::vector<std::pair<int, uint32_t>> entries;
     // The instruction's input marks, taken before emission with the masks (#4706).
     ScalarSourceMarks source_marks;
+    // The same for the SCC it may write, which a whole lane mask defines without its numbers.
+    ScalarSourceMarks condition_marks;
     RelativeBankPublication relative_bank_publication;
 };
 
@@ -1153,6 +1161,7 @@ inline void retire_vcc_marks_of_compare(RegState& rs, const Rdna2Inst& in) {
 // v_writelane spill slot, and SCC when a scalar instruction may have written it.
 inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
                                         const ScalarSourceMarks& marks,
+                                        const ScalarSourceMarks& condition_marks,
                                         bool scalar_first_lane_agrees = false,
                                         bool scalar_local_index_waterfall = false,
                                         const RelativeBankPublication& relative_bank = {}) {
@@ -1222,7 +1231,7 @@ inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
         in.fmt == Rdna2Format::SOP1 &&
         (in.opcode == kSop1OpcodeMovB32 || in.opcode == kSop1OpcodeMovB64);
     if (rs.vector_wave_size == 32 || rs.track_scc_definition) {
-        record_wave32_scalar_condition(rs, in, marks);
+        record_scalar_condition(rs, in, condition_marks);
         return;
     }
     if (scalar_alu && marks.placeholder && !move_preserves_scc)
@@ -1234,7 +1243,9 @@ inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
 inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
                          bool allow_compute_scalar_vcc_bridge,
                          const SavedB64MaskSnapshot& saved_b64_masks_before) {
+    const ScalarWordTrace trace(rs, in);
     propagate_merge_placeholder(rs, in, saved_b64_masks_before.source_marks,
+                                saved_b64_masks_before.condition_marks,
                                 saved_b64_masks_before.scalar_first_lane_agrees,
                                 saved_b64_masks_before.scalar_local_index_waterfall,
                                 saved_b64_masks_before.relative_bank_publication);

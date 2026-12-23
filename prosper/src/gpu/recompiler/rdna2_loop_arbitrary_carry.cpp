@@ -22,7 +22,8 @@ bool any_in(const std::set<uint64_t>& roots, const std::set<uint64_t>& set) {
 LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, uint32_t header_pc,
                                     const std::map<int, std::set<uint64_t>>& carried,
                                     const std::map<int, uint32_t>& confined,
-                                    const std::set<int>& arbitrary, bool weak_allowed) {
+                                    const std::set<int>& arbitrary, bool weak_allowed,
+                                    const std::map<int, ScalarSourceMarks>& backedge) {
     LoopRootVerdicts verdict;
     for (bool grew = true; grew;) {
         grew = false;
@@ -39,7 +40,9 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
                     grew = verdict.violated.insert(root).second || grew;
                 continue;
             }
-            const auto back = carried_word_marks(rs, word);
+            const auto known = backedge.find(word);
+            const auto back =
+                known != backedge.end() ? known->second : carried_word_marks(rs, word);
             if (!back.placeholder) continue;
             const auto owner = confined.find(word);
             const bool defined =

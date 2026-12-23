@@ -674,6 +674,16 @@ EXEC value outside which it is so. Start at the register a `fabricated-fresh-mas
 `hard-placeholder-read` refusal names and read backwards to the write that first lost it. Every
 recompile attempt prints its own lines.
 
+SGPRs and SCC have lines of their own. A word can also be `mask` (one bit per lane, with no number to
+read) or `absent`, and a `join` line names an SGPR that is known less well where two paths meet:
+
+```
+word pc=207 scalar src s107=loop src s10=defined -> s106=missing s107=loop
+word join s107=loop -> s107=missing
+```
+
+Start there for a refusal whose root is an SGPR (`placeholder-roots=[origin=lost-definition word=s107`).
+
 ## Corpus gate: which real game shaders a recompiler change flips (#5146)
 
 Run this before merging a recompiler change. It replays every refused program that live runs on

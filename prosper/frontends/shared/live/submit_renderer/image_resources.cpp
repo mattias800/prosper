@@ -555,7 +555,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                                     sampled_bytes, owner);
                           return {ImageDisposition::Reject, DropReason::VolumeInteriorAlias};
                       }
-              }
+                  }
               const bool sampled_retained_volume =
                   live_rtt != g_rtt.end() && live_rtt->second.volume_guest_bytes != 0u;
               if (live_rtt != g_rtt.end() &&

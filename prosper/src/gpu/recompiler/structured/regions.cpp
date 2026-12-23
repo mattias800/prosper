@@ -93,6 +93,24 @@ uint32_t RegionEmitter::branch_condition(const ForwardIf& F) {
     return exec_cond;
 }
 
+bool RegionEmitter::leaves_active_loop(const ForwardIf& F) const {
+    const DivLoop* L = active_direct_wave_loop_;
+    // end_loop_body sends exactly these skipped edges to the loop merge: an execz one with its
+    // empty EXEC, a vccz one with its own vote. An execnz back edge has neither flag.
+    if (!L || F.has_else || F.target_pc != L->backedge_pc) return false;
+    if (!(F.on_exec && F.on_scc0 && L->direct_exec_breaks) &&
+        !(F.on_vcc && F.on_scc0 && L->direct_wave_breaks))
+        return false;
+    return std::find(L->break_pcs.begin(), L->break_pcs.end(), F.branch_pc) != L->break_pcs.end();
+}
+
+void RegionEmitter::record_backedge_words(BackedgeWords& words, const RegState& rs,
+                                          const std::set<int>& registers) {
+    // A break inside this arm ends where the arm does and recorded the same edge first, before its
+    // own join; that record stands.
+    for (int r : registers) words.try_emplace(r, carried_word_marks(rs, r));
+}
+
 bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     const auto& ins = walk.q.ins;
     auto& b = walk.b;
@@ -123,6 +141,12 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     b.emit_label(thenL);
     if (!emit(F.branch_pc + 1, F.target_pc, F.target_pc)) return false;
     const uint32_t thenEnd = b.cur_block;   // last block of the then-body (nested ifs move it)
+    // Any other skipped edge can reach the back edge too, so what an inner break knew no longer
+    // holds there.
+    if (leaves_active_loop(F))
+        record_backedge_words(backedge_words_, rs, ifs);
+    else
+        backedge_words_.clear();
     const auto then_masks = structured_saved_mask_edge(b, rs);
     std::unordered_map<int, uint32_t> then_v, then_s;
     for (int r : ifv) then_v[r] = walk.vget(r);
@@ -235,6 +259,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     if (!emit(F.target_pc, else_hi, F.merge_pc)) return false;
     const uint32_t elseEnd = b.cur_block;
     const auto else_masks = structured_saved_mask_edge(b, rs);
+    backedge_words_.clear();   // both arms may reach the back edge
     b.emit_branch(mergeL);
     b.emit_label(mergeL);
     for (int r : wv) {

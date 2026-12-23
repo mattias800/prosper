@@ -2928,6 +2928,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_dispatcher_arbitrary_relay.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_scalar_condition_marks
+    SOURCES tests/gpu/recompiler/test_scalar_condition_marks.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_loop_exec_subset
     SOURCES tests/gpu/recompiler/test_loop_exec_subset.cpp
     LIBRARIES prosper_core)
