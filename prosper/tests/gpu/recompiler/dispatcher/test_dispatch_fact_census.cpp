@@ -4,6 +4,7 @@
 #include "gpu/recompiler/dispatcher/dispatcher_matrix.hpp"
 #include "gpu/recompiler/dispatcher/shadow/dispatch_fact_census.hpp"
 #include "gpu/recompiler/dispatcher/region_entry.hpp"
+#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/ir/word_facts_fixture.hpp"
 
@@ -73,6 +74,7 @@ TEST(DispatchFactCensus, TheMatrixAgreesAndItsModulesAreUnchanged) {
 
 // v9 never gets a value and nothing marked it: the plan takes the variable's zero for a value.
 TEST(DispatchFactCensus, AWordTheRegionNeverHadIsAContradiction) {
+    const ValiditySourceScope plan(ValiditySource::Plan);
     const Words code{kBranchNext, v_mov(6, v(9)), v_cmp(v(9), 9), kEnd};
     const DispatchFactCensus census;
     matrix::compile_compute(code, variant(64));
@@ -89,6 +91,7 @@ TEST(DispatchFactCensus, AWordTheRegionNeverHadIsAContradiction) {
 
 // The same words with a value: nothing to report, and the reads are counted.
 TEST(DispatchFactCensus, AHeldWordIsEqual) {
+    const ValiditySourceScope plan(ValiditySource::Plan);
     const Words code{v_mov(9, kOne), kBranchNext, v_mov(6, v(9)), v_cmp(v(9), 9), kEnd};
     const DispatchFactCensus census;
     matrix::compile_compute(code, variant(64));
@@ -100,6 +103,7 @@ TEST(DispatchFactCensus, AHeldWordIsEqual) {
 
 // Only a read that can still see the entry value is a case. v9 has none, as above.
 TEST(DispatchFactCensus, AWriteHidesTheEntryValueInItsOwnLanes) {
+    const ValiditySourceScope plan(ValiditySource::Plan);
     const uint32_t cmp = 0xd4c20008u, zero = 0x00010100u;   // v_cmp_eq_u32 s[8:9], v0, 0
     const Words replaced{cmp, zero, kBranchNext, v_mov(9, kOne), v_mov(6, v(9)), kEnd};
     const Words narrowed{cmp,

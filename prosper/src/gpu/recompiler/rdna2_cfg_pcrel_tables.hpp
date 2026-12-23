@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -28,6 +29,9 @@ struct PcrelTables {
     // conversion (see the case below), and a shared map would let the untyped rules speak for a
     // typed site.
     std::unordered_map<uint32_t, std::vector<uint32_t>> mtbuf;
+    // The s_add_u32 / s_addc_u32 that only move the program's own address towards a table, whichever
+    // way the instruction was reached. The address has no value here, so neither has their result.
+    std::set<uint32_t> address_pcs;
 };
 
 bool rdna2_buffer_format_is_raw_dwords(uint32_t format, uint32_t components);

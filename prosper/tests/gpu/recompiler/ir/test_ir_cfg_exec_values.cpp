@@ -104,6 +104,25 @@ TEST(IrExecValues, AnIfElseLoweringHasItsSubsetsAndComplement) {
     EXPECT_FALSE(b.values.complement(then_exec).present());
 }
 
+// The carry replaces VCC without naming it, so EXEC set from it is not the compared mask.
+TEST(IrExecValues, ACarryIsANewMaskInVcc) {
+    constexpr uint32_t kMovExecVcc = 0xBEFE046Au;   // s_mov_b64 exec, vcc
+    constexpr uint32_t kCarry = 0x50040903u;   // v_add_co_ci_u32 v2, vcc, v3, v4, vcc
+    constexpr uint32_t kSaveVcc = 0xBE84046Au;   // s_mov_b64 s[4:5], vcc
+    constexpr uint32_t kMovExecS4 = 0xBEFE0404u;   // s_mov_b64 exec, s[4:5]
+    const std::vector<uint32_t> words = {kSaveS0,  kCmpVcc,     kMovExecVcc, kMovExecS0, kCarry,
+                                         kSaveVcc, kMovExecVcc, kMovExecS0,  kMovExecS4, kEndpgm};
+    for (const bool halves : {false, true}) {
+        const auto b = build(words, {.mask_halves = halves});
+        const uint32_t compared = b.values.exec_after[2], carried = b.values.exec_after[6];
+        EXPECT_EQ(b.ins[4].fmt, Rdna2Format::VOP2);
+        EXPECT_FALSE(b.values.within(carried, compared)) << halves;
+        EXPECT_FALSE(b.values.within(compared, carried)) << halves;
+        EXPECT_EQ(b.values.representative(b.values.exec_after[8]), b.values.representative(carried))
+            << halves;
+    }
+}
+
 TEST(IrExecValues, AMoveIntoExecIsTheSameValue) {
     const auto b = build({kCmpVcc, kAndSaveexec, kMovExecS0, kEndpgm});
     const uint32_t entry = b.values.exec_before[0], restored = b.values.exec_after[2];

@@ -69,7 +69,7 @@ matrix::Compiled compile_region(const Words& code, uint32_t wave, ValiditySource
 }
 }   // namespace
 
-TEST(DispatchValiditySource, ThePlanAnswersUnlessAScopeSaysOtherwise) {
+TEST(DispatchValiditySource, TheAnalysisAnswersUnlessAScopeSaysOtherwise) {
     ASSERT_EQ(ValiditySourceScope::active(), nullptr);
     const auto code = fixture::value_through_vcc();
     const auto resources = prosper::test::arbitrary_placeholder::table();
@@ -77,8 +77,8 @@ TEST(DispatchValiditySource, ThePlanAnswersUnlessAScopeSaysOtherwise) {
     const auto module = recompile_compute(code.data(), code.size(), &resources,
                                           prosper::test::arbitrary_placeholder::config(),
                                           {RecompileDiagnosticStage::Compute, address});
-    EXPECT_EQ(arbitrary_placeholder_reads(module).total(), 1u);
-    EXPECT_EQ(module, compile(code, ValiditySource::Plan).module);
+    EXPECT_EQ(arbitrary_placeholder_reads(module).total(), 0u);
+    EXPECT_EQ(module, compile(code, ValiditySource::Analysis).module);
 }
 
 TEST(DispatchValiditySource, TheAnalysisFollowsAValueThroughVccAndAFirstLane) {
@@ -106,6 +106,14 @@ TEST(DispatchValiditySource, OnlyTheAnalysisKnowsATexelWhoseSamplerIsNeverWritte
     const auto analysis = compile_sampling(code, ValiditySource::Analysis);
     EXPECT_FALSE(analysis.module.empty()) << analysis.rejection;
     EXPECT_EQ(analysis.fallbacks, 0u);
+}
+
+// The first address leaves its registers without a dword, although the guest defined them. Forming the
+// second one adds to the program's own address, which reads neither.
+TEST(DispatchValiditySource, ATableAddressMayBeFormedAgain) {
+    const auto got = compile(fixture::table_address_formed_twice(), ValiditySource::Analysis);
+    EXPECT_FALSE(got.module.empty()) << got.rejection;
+    EXPECT_GE(got.regions, 1u);
 }
 
 // s17 = s60, which nothing wrote: the guest samples with a word that has no value, on every path or

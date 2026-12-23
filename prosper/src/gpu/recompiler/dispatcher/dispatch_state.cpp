@@ -102,6 +102,7 @@ void CaseReload::copy_region_analyses() {
     state.mubuf_pcrel_tables = e.initial.mubuf_pcrel_tables;
     state.smem_pcrel_tables = e.initial.smem_pcrel_tables;
     state.mtbuf_pcrel_tables = e.initial.mtbuf_pcrel_tables;
+    state.pcrel_address_pcs = e.initial.pcrel_address_pcs;
 }
 
 void CaseReload::load_registers() {

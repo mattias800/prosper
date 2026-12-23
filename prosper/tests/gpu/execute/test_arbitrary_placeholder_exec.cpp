@@ -243,6 +243,8 @@ TEST(ArbitraryPlaceholderGpu, AValueThroughVccIsTheRightOneWhoeverAnswers) {
         prosper::gpu::dispatcher::ValiditySourceScope scope(source);
         execute(prosper::test::dispatch_validity::value_through_vcc(),
                 prosper::test::dispatch_validity::expected(), address++);
+        execute(prosper::test::dispatch_validity::table_address_formed_twice(),
+                std::vector<uint32_t>(64, 78u), address++);
         EXPECT_GE(scope.regions, 1u);
     }
 }

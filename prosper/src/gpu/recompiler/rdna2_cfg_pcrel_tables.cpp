@@ -6,12 +6,23 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <set>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 namespace prosper::gpu {
+
+namespace {
+// Every register the instruction writes loses what was known about it, both dwords of a pair.
+void kill_scalar_writes(const Rdna2Inst& in, const std::function<void(int)>& kill) {
+    for_each_scalar_write(in, [&](int base, uint32_t width) {
+        for (uint32_t word = 0; word < width; ++word) kill(base + static_cast<int>(word));
+    });
+}
+}   // namespace
 
 // True when a typed-buffer BUF_FMT stores exactly 32 bits per component and applies no conversion,
 // so a typed fetch of `components` components is byte-identical to the same number of raw dwords.
@@ -103,17 +114,36 @@ PcrelTables detect_pcrel_tables(const std::vector<Rdna2Inst>& ins, const uint32_
         }
         return false;
     };
+    std::set<uint32_t> getpc_pcs;
+    // The pc that made the program address an operand of `in` holds, if one does.
+    const auto address_source = [&](const Rdna2Inst& in) -> std::optional<uint32_t> {
+        for (const Operand& source : {in.src[0], in.src[1]})
+            if (source.kind == OperandKind::SGPR &&
+                (pcoff.contains(source.value) || pchi.contains(source.value)))
+                return fact_pc.at(source.value);
+        return std::nullopt;
+    };
     for (const auto& in : ins) {
         if (in.is_end) break;
         switch (in.fmt) {
             case Rdna2Format::SOP1:
+                if (in.opcode == kSop1OpcodeGetpcB64) getpc_pcs.insert(in.pc);
                 cfg_pcrel_scalar_unary(std::cref(kill), in, pcoff, pchi, fact_pc, std::cref(imm_of),
                                        kconst);
                 break;
-            case Rdna2Format::SOP2:
+            case Rdna2Format::SOP2: {
+                const std::optional<uint32_t> base = address_source(in);
                 cfg_pcrel_scalar_binary(in, pcoff, std::cref(imm_of), std::cref(kill), fact_pc,
                                         pchi);
+                const int dst = in.dst.value;
+                if (base && (pcoff.contains(dst) || pchi.contains(dst)) &&
+                    (getpc_pcs.contains(*base) || out.address_pcs.contains(*base)) &&
+                    std::ranges::none_of(br_targets, [&](uint32_t target) {
+                        return target > *base && target <= in.pc;
+                    }))
+                    out.address_pcs.insert(in.pc);
                 break;
+            }
             case Rdna2Format::SOPK:
                 cfg_pcrel_scalar_immediate(in, std::cref(kill), kconst, fact_pc);
                 break;
@@ -147,8 +177,8 @@ void cfg_pcrel_scalar_unary(
     switch (in.fmt) {
         case Rdna2Format::SOP1:
             kill(in.dst.value);
+            kill_scalar_writes(in, kill);
             if (in.opcode == 0x1f) {   // s_getpc_b64: pair = address of NEXT inst
-                kill(in.dst.value + 1);
                 pcoff[in.dst.value] = (uint64_t)(in.pc + in.len_dwords) * 4u;
                 pchi.insert(in.dst.value + 1);
                 fact_pc[in.dst.value] = in.pc;
@@ -159,8 +189,6 @@ void cfg_pcrel_scalar_unary(
                     kconst[in.dst.value] = v;
                     fact_pc[in.dst.value] = in.pc;
                 }
-            } else if (in.opcode == 0x04) {   // s_mov_b64 (pair write)
-                kill(in.dst.value + 1);
             }
             break;
         default: break;
@@ -207,7 +235,7 @@ void cfg_pcrel_scalar_binary(
                 }
             } else {
                 kill(d);
-                if (in.opcode == 0x29) kill(d + 1);   // s_bfe_u64 writes a pair
+                kill_scalar_writes(in, kill);
             }
             break;
         }
@@ -237,16 +265,8 @@ void cfg_pcrel_scalar_immediate(const prosper::gpu::Rdna2Inst& in,
 
 void cfg_pcrel_vector_writes(const prosper::gpu::Rdna2Inst& in,
                              const std::function<void(int)>& kill) {
+    kill_scalar_writes(in, kill);   // lane reads, e64 compares, carries
     switch (in.fmt) {
-        case Rdna2Format::VOP1:
-            if (in.opcode == 0x02) kill(in.dst.value);   // v_readfirstlane -> SGPR
-            break;
-        case Rdna2Format::VOPC:
-            if (in.dst.kind == OperandKind::SGPR && in.dst.value <= 105) {
-                kill(in.dst.value);
-                kill(in.dst.value + 1);
-            }   // e64 compare -> SGPR pair
-            break;
         case Rdna2Format::VOP3:
             if (in.sdst.kind == OperandKind::SGPR) {
                 kill(in.sdst.value);

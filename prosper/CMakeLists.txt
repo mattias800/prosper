@@ -4214,25 +4214,6 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/dispatcher/test_dispatch_validity_source.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
-  # Suites that hold whoever answers DispatchValidity. One ctest entry: their cases already have
-  # their names in ctest, from their own binaries.
-  add_executable(test_suites_under_analysis
-    tests/gpu/recompiler/dispatcher/analysis_answers.cpp
-    tests/gpu/recompiler/test_fragment_packet_definedness.cpp
-    tests/gpu/recompiler/test_fragment_packet_exports.cpp
-    tests/gpu/recompiler/test_fragment_packet_mask_entry.cpp
-    tests/gpu/recompiler/test_fragment_packet_raw_masks.cpp
-    tests/gpu/recompiler/test_fragment_packet_waitcnt.cpp
-    tests/gpu/recompiler/test_native_barrier_mask_halves.cpp
-    tests/gpu/recompiler/test_native_execution_launch.cpp
-    tests/gpu/recompiler/test_portable_mask_common.cpp
-    tests/gpu/recompiler/test_portable_mask_dispatch.cpp
-    tests/gpu/recompiler/test_portable_mask_slots.cpp)
-  target_include_directories(test_suites_under_analysis PRIVATE tests tests/gpu/recompiler)
-  target_link_libraries(test_suites_under_analysis PRIVATE prosper_core GTest::gtest
-    GTest::gmock GTest::gtest_main)
-  add_test(NAME dispatcher_suites_under_analysis COMMAND test_suites_under_analysis)
-  set_tests_properties(dispatcher_suites_under_analysis PROPERTIES LABELS unit TIMEOUT 300)
   prosper_add_gtest(test_compute_request_choices
     SOURCES tests/gpu/recompiler/test_compute_request_choices.cpp
     INCLUDES tests
