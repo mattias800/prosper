@@ -330,7 +330,10 @@ void record_s_bfm_b64_scalar_data(SpirvCompute& b, RegState& rs, const Rdna2Inst
         if (o.kind == OperandKind::InlineInt || o.kind == OperandKind::Literal) return true;
         if (o.kind == OperandKind::Special && o.value == 125)
             return true;   // SGPR_NULL: the one Special whose data is 0
-        if (o.kind == OperandKind::SGPR) return !sreg_word_may_be_fabricated(rs, o.value);
+        // A loop header's mark says only that the back edge has to answer for the word; the result
+        // takes the mark over.
+        if (o.kind == OperandKind::SGPR)
+            return !sreg_word_may_be_fabricated(rs, o.value) || sreg_word_blanket_only(rs, o.value);
         return false;   // VGPR, masks-as-data and everything else
     };
     if (!ok || !data_defined(in.src[0]) || !data_defined(in.src[1])) return;
