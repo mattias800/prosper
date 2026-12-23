@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <bit>
 #include <cmath>
+#include <cstdint>
 
 namespace {
 using prosper::gpu::flush_invariant_zero_relation;
@@ -26,7 +27,10 @@ void check(uint32_t word) {
     for (uint32_t opcode = 184; opcode <= 191; ++opcode)
         for (const bool zero_on_right : {true, false}) {
             const auto restated = flush_invariant_zero_relation(opcode, zero_on_right);
-            ASSERT_TRUE(restated);
+            if (!restated) {
+                ADD_FAILURE() << opcode << " is not restated";
+                return;
+            }
             const auto evaluate = [&](uint32_t op, float value, float other) {
                 return zero_on_right ? relate(op, value, other) : relate(op, other, value);
             };
