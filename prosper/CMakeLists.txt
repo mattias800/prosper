@@ -2848,6 +2848,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_fresh_mask_lane_wise_relay.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_image_sampler_words
+    SOURCES tests/gpu/recompiler/test_image_sampler_words.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_missing_register_reads
     SOURCES tests/gpu/recompiler/test_missing_register_reads.cpp
     INCLUDES tests
