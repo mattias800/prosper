@@ -76,3 +76,6 @@ checks separately constrain the caller's publication scope and unchanged pixels/
 guest flip or event: a 32x18 mean-luma signature and an alternation detector (pure, unit-tested over
 synthetic sequences), whose counters and last-episode gauges the `frame-flicker` rule reads at window
 close. The frontend supplies the pixels; nothing here reads GPU memory or waits.
+
+`gpu_loss.{hpp,cpp}` keeps the last fence waits of dispatches and draw batches and prints the
+`gpu-lost` line itself, at the first device loss, because no window closes after one.

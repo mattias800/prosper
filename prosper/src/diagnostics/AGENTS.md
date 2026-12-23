@@ -436,6 +436,16 @@ behind a HUD is not this rule's case). It stays quiet in a window where `PROSPER
 draw submits undrawn (`sampled_out_draw_submits` in the JSON): such a picture is incomplete by request.
 The log says so once, `[render-cadence] SAMPLING`, and once more when every submit is drawn again.
 
+**The GPU was lost.** `gpu-lost` (`perf/gpu_loss`) prints once, at the first `VK_ERROR_DEVICE_LOST`.
+Vulkan reports a loss at the next call, not at the work that caused it, and after a ring reset the
+kernel completes the fence of the work it killed. So the line names the newest of the last 16 fence
+waits that took a second or more as `likely-cause`, with its program, submit and dispatch, and the
+call that reported the loss as `reported-by`. A fence that failed sooner is the cause only when no
+wait was long; otherwise `failed-fence` names it as well. `likely-cause=unknown` means that every
+wait was short and succeeded: use `PROSPER_GPU_BREADCRUMBS=1`. A call refused at shutdown is not a loss.
+`summary rule=gpu-lost SUSPECTED` appears at exit when the run ended before anything reported the
+loss and the newest fence wait looks like a reset.
+
 **A picture that alternates** (#5152). `frame-flicker` fires when the PRESENTED picture alternates:
 each frame looks like the one two back and not the one before (`d2 <= 0.5 * d1`, `d1 >= 3` luma
 levels, mean |difference| over a 32x18 grid of cell mean luma), in >= 6 of 8 consecutive distinct

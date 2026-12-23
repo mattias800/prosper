@@ -30,6 +30,7 @@
 #include "gpu/diagnostics/draw_disposition.hpp"  // why a draw did not reach the GPU
 #include "diagnostics/readback_reason_census.hpp"  // why a colour target is copied back
 #include "diagnostics/readback_refusal.hpp"        // selected early refusals, without changing authority
+#include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"         // #3891: always-on alarm ledger
 #include "diagnostics/perf/wave64_refusal.hpp"
 #include "render_reconvergence_device.hpp"
@@ -174,6 +175,7 @@ inline BackendColorTargetStats backend_color_target_stats() {
 // When `tex` is non-null, its RGBA8 texels are uploaded to a sampled VkImage and bound as a combined
 // image sampler at tex->binding — how a recompiled pixel shader's image_sample reaches a real texture.
 #include "fixtures/backend_draw.h"   // IWYU pragma: export
+#include "fixtures/backend_batch_work.h"   // IWYU pragma: export
 
 struct BackendTextureUploadStats {
     size_t references = 0;
@@ -2198,6 +2200,7 @@ public:
         commands_.push_back(command);
     }
 
+    void note_draws(std::span<const BackendDraw> draws) { work_.add(draws); }
     void begin_gpu_timestamp(VkDevice dev, VkCommandBuffer command,
                              double period_ns, uint32_t valid_bits) {
         if (pending_resources_abandoned_ || !commands_.empty() || gpu_timestamp_.pool ||
@@ -2377,17 +2380,14 @@ private:
 
     void wait_and_finish(VkDevice dev, VkQueue queue, bool backend_trace,
                          BackendSubmissionBatchResult& result, VkFence fence) {
+        const BackendBatchWork work = std::exchange(work_, {});
         if (result.submit_result == VK_SUCCESS) {
-            const uint64_t wait_start_ns = prosper::diagnostics::perf::enabled()
-                ? prosper::diagnostics::perf::now_ns() : 0;
+            const uint64_t wait_start_ns = prosper::diagnostics::perf::now_ns();
             result.wait_result = vkWaitForFences(
                 dev, 1, &fence, VK_TRUE, 5ull * 1000 * 1000 * 1000);
             result.fence_wait_result = result.wait_result;
             result.fence_waits = 1;
-            if (wait_start_ns)   // #3948 stage 0
-                prosper::diagnostics::perf::add_cost(
-                    prosper::diagnostics::perf::Cost::GpuWaitGraphics,
-                    prosper::diagnostics::perf::now_ns() - wait_start_ns);
+            work.waited(prosper::diagnostics::perf::now_ns() - wait_start_ns, result.wait_result);
             // Preserve lifetime safety even if the bounded diagnostic wait expires.
             if (result.wait_result != VK_SUCCESS)
                 result.wait_result = render_locked_queue_wait_idle(queue, &result.idle_origin);
@@ -2418,6 +2418,7 @@ private:
         if (result.submit_result == VK_ERROR_DEVICE_LOST || result.wait_result == VK_ERROR_DEVICE_LOST) {
             static std::atomic<bool> breadcrumb_reported{false};
             if (!breadcrumb_reported.exchange(true)) {
+                work.lost(result);
                 const std::string report = prosper::gpu::breadcrumb_emitter().report_device_loss(dev, queue);
                 std::fputs(report.c_str(), stderr);
                 std::fflush(stderr);
@@ -2491,6 +2492,7 @@ public:
     void clear_commands() {
         if (commands_.empty()) return;
         commands_.clear();
+        work_ = {};
         backend_pending_submission_batches().fetch_sub(1, std::memory_order_acq_rel);
     }
 
@@ -2543,6 +2545,7 @@ private:
     }
 
     std::vector<VkCommandBuffer> commands_;
+    BackendBatchWork work_;
     GpuTimestamp gpu_timestamp_;
     std::vector<std::function<void()>> cleanups_;
     std::vector<std::function<void()>> failure_cleanups_;
@@ -14758,6 +14761,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         queue_color_producer_write(active_submission, *retained, ticket, lineage_proven,
                                    source_submit);
     }
+    active_submission.note_draws(draws);
     BackendSubmissionBatchResult batch_result;
     if (flush_now)
         batch_result = active_submission.submit_and_wait(dev, queue, backend_trace);

@@ -190,6 +190,7 @@ enum class Counter : uint8_t {
     FlatPresentedFrames,
     // Draw submits PROSPER_RENDER_EVERY left undrawn: the pictures of this window are incomplete.
     SampledOutDrawSubmits,
+    GpuDeviceLosses,   // 0 or 1: the first loss of the process (gpu_loss.hpp)
     Count
 };
 

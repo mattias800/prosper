@@ -2780,6 +2780,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_missing_register_read_alarm
     SOURCES tests/diagnostics/test_missing_register_read_alarm.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_gpu_loss_alarm
+    SOURCES tests/diagnostics/test_gpu_loss_alarm.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_readfirst_own_lane_alarm
     SOURCES tests/diagnostics/test_readfirst_own_lane_alarm.cpp
     LIBRARIES prosper_core)

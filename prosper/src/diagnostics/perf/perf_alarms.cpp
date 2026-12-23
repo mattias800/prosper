@@ -544,10 +544,11 @@ std::vector<AlarmFiring> AlarmEngine::close_window(const WindowSample& w, double
         std::fprintf(jsonl_,
                      ",\"flicker_presented\":%llu,\"flicker_compared\":%llu,"
                      "\"flicker_frames\":%llu,\"flicker_sustained\":%llu,\"flat_frames\":%llu,"
-                     "\"sampled_out_draw_submits\":%llu",
+                     "\"sampled_out_draw_submits\":%llu,\"gpu_device_losses\":%llu",
                      n(Counter::FlickerPresentedFrames), n(Counter::FlickerComparedFrames),
                      n(Counter::FlickerFrames), n(Counter::FlickerSustainedFrames),
-                     n(Counter::FlatPresentedFrames), n(Counter::SampledOutDrawSubmits));
+                     n(Counter::FlatPresentedFrames), n(Counter::SampledOutDrawSubmits),
+                     n(Counter::GpuDeviceLosses));
         {
             uint64_t counts[kWaitRegMemDirectCounterCount];
             for (size_t i = 0; i < kWaitRegMemDirectCounterCount; ++i)
