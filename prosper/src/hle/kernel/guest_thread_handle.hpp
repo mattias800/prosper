@@ -59,6 +59,13 @@ void guest_thread_handle_exited(pthread_t host);
 void guest_thread_handle_joined(uint64_t handle);
 void guest_thread_handle_detached(uint64_t handle);
 
+// The guest's pthread_detach: retires the handle and detaches the native thread. Returns 0, or the
+// host's ESRCH / EINVAL. The native detach never happens at the moment of the call, because
+// winpthreads can then lose a later thread if this one is just ending (#5630). A running thread
+// detaches itself in guest_thread_handle_exited; one that has already ended is joined by a helper
+// thread, so the caller does not wait for the ended thread's remaining key destructors.
+int guest_thread_handle_detach(uint64_t handle);
+
 // Test hook: number of live objects, so a regression can assert nothing leaks per thread.
 uint64_t guest_thread_handle_live_count();
 // Fault points: free-list reserve, slab-vector reserve, slab allocation, host map, handle map.
@@ -81,6 +88,9 @@ inline bool guest_thread_handle_resolve(uint64_t handle, pthread_t* host, bool* 
 inline void guest_thread_handle_exited(pthread_t) {}
 inline void guest_thread_handle_joined(uint64_t) {}
 inline void guest_thread_handle_detached(uint64_t) {}
+inline int guest_thread_handle_detach(uint64_t handle) {
+    return pthread_detach((pthread_t)(uintptr_t)handle);
+}
 inline uint64_t guest_thread_handle_live_count() { return 0; }
 
 #endif

@@ -2371,8 +2371,8 @@ if(TARGET prosper_core)
   # keep console streams past the capture's readers (a readerless pipe kills the writer with
   # SIGPIPE — pinned with a positive control), while ordinary pipe children still land in the ring.
   prosper_add_gtest(test_frontend_log_capture
-    SOURCES frontends/prosper-app/test_log_capture.cpp
-    INCLUDES frontends/prosper-app)
+    SOURCES frontends/prosper-app/test_log_capture.cpp src/host/platform/detached_thread.cpp
+    INCLUDES frontends/prosper-app src)
 
   # Library launches update persisted history and the live Recent menu without requiring SDL.
   prosper_add_gtest(test_frontend_recent_games
@@ -5605,6 +5605,14 @@ endif()
   prosper_add_gtest(test_precise_sleep
     SOURCES tests/host/platform/test_precise_sleep.cpp
     LIBRARIES prosper_core)
+
+  # #5630: a thread that ends unjoined must be created detached, and the guest's detach of an ended
+  # thread must not hand its winpthreads record to a later thread that then never runs.
+  prosper_add_gtest(test_detached_thread
+    SOURCES tests/host/platform/test_detached_thread.cpp
+    INCLUDES src
+    LIBRARIES prosper_core
+    PROPERTIES TIMEOUT 60)
 
   # Windows guest-execution substrate (exec_image_win.cpp): build boot_trace so the whole boot path
   # links (proves the substrate + SysV-ABI HLE boundary resolve). No evdev/Vulkan here. The guest boot

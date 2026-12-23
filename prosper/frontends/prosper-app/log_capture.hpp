@@ -9,13 +9,14 @@
 // xdg-open for "Show in Explorer", say) inherits fds 1/2, which ARE write ends. So uninstall()
 // never waits for EOF. It restores the original fds first (which protects every byte written
 // afterwards), asks the readers to stop, and waits a BOUNDED time for each to report its pipe
-// empty. A reader that drained but has no EOF yet is detached and keeps forwarding whatever the
+// empty. A reader that drained but has no EOF yet is left running and keeps forwarding whatever the
 // child still writes until the child closes its copy; it owns its read end and closes it itself,
 // so nothing is closed under it.
 //
 // Install is all-or-nothing: any failure unwinds every dup2 and descriptor it made, so a target fd
 // is never left pointing at a pipe nobody reads (which would block the writer after ~64 KiB).
 
+#include "host/platform/detached_thread.hpp"
 #include "log_ring.hpp"
 
 #include <atomic>
@@ -58,12 +59,8 @@ public:
     };
 
     LogCapture() = default;
-    // A process that exits while still installed must not std::terminate on a joinable reader
-    // in a static destructor; the readers die with the process.
-    ~LogCapture() {
-        for (Stream& s : streams_)
-            if (s.reader.joinable()) s.reader.detach();
-    }
+    // A process that exits while still installed just ends: the readers are detached.
+    ~LogCapture() = default;
     LogCapture(const LogCapture&) = delete;
     LogCapture& operator=(const LogCapture&) = delete;
 
@@ -104,7 +101,12 @@ public:
         }
         // Nothing below can fail, so the readers start only once the capture is complete.
         for (Stream& s : streams) {
-            s.reader = std::thread(reader_main, shared, ring, s.pipe_rd, s.saved);
+            // Created detached: one may be ending just as uninstall() would detach it, which on
+            // Windows can cost a later thread its life (#5630). A reader owns all it touches.
+            prosper::host::start_detached_thread(
+                [shared, ring, src = s.pipe_rd, forward = s.saved] {
+                    reader_main(shared, ring, src, forward);
+                });
             s.pipe_rd = -1;   // the reader owns and closes it
         }
         streams_ = std::move(streams);
@@ -115,7 +117,7 @@ public:
 
     // Restore every target, drain what is already in the pipes, and return within roughly `bound`
     // even when a child still holds a write end. Returns true when every reader reached EOF and
-    // was joined; false when at least one had to be left running (detached) because something
+    // returned; false when at least one had to be left running because something
     // outside this object still holds its pipe open. Idempotent; a no-op when not installed.
     bool uninstall(std::chrono::milliseconds bound) {
         if (!installed_) return true;
@@ -134,23 +136,16 @@ public:
             shared_->cv.notify_all();
             shared_->cv.wait_for(lock, bound, [&] { return shared_->drained >= n; });
         }
-        bool all_joined = true;
+        bool all_returned = true;
         {
             std::lock_guard<std::mutex> lock(shared_->mu);
-            all_joined = shared_->exited >= n;
-        }
-        for (Stream& s : streams_) {
-            if (!s.reader.joinable()) continue;
-            if (all_joined)
-                s.reader.join();
-            else
-                s.reader.detach();   // safe: it holds its own shared state and read end
+            all_returned = shared_->exited >= n;
         }
         // The saved descriptors stay open for process life: a detached reader may still forward
         // to them, and closing a console fd a thread writes to would be worse than leaking it.
         streams_.clear();
         shared_.reset();
-        return all_joined;
+        return all_returned;
     }
 
     // Crash path: point `target` back at its original destination now. No lock, no allocation,
@@ -213,7 +208,6 @@ private:
         int pipe_wr = -1;
         int saved = -1;
         bool redirected = false;
-        std::thread reader;
     };
 
     // Waits up to `ms` for `fd` to be readable. 1 = readable (data or EOF), 0 = nothing yet,
