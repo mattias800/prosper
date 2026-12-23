@@ -2008,7 +2008,6 @@ inline void backend_pass_timing_report(bool completed, double envelope_ms = -1.0
     records.clear();
 }
 
-
 // A successful queue submit followed by failed fence and queue-idle waits is not an ordinary
 // failure: Vulkan still owns every referenced resource, so those objects must be retained.
 enum class BackendSubmissionState { NotSubmitted, Complete, Pending };
