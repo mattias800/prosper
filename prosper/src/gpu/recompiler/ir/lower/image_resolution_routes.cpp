@@ -1,5 +1,6 @@
 // Mechanical relocation of unresolved MIMG reporting and diagnostic handling.
 #include "gpu/recompiler/ir/lower/image_resolution_routes.hpp"
+#include "gpu/resources/descriptor_decline.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -47,7 +48,8 @@ std::optional<bool> ImageResolutionRoutes::route() {
         const bool computed = sreg_range_written(rs, in.src[1].value, 8);
         name_unresolved_operand(b, in.pc,
                                 std::string("no image for ") + (computed ? "computed" : "launch") +
-                                    " descriptor s" + std::to_string(in.src[1].value));
+                                    " descriptor s" + std::to_string(in.src[1].value) +
+                                    descriptor_decline_text(b.diagnostic.program_address, in.pc));
 
         // NOLINTNEXTLINE(bugprone-optional-value-conversion): Preserve the original bool-return route protocol.
         if (auto routed = soften()) return *routed;

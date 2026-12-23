@@ -2,6 +2,7 @@
 #include "gpu/diagnostics/dropped_image_descriptor.hpp"
 
 #include "diagnostics/exit_census.hpp"
+#include "gpu/resources/descriptor_decline.hpp"
 
 #include <array>
 #include <atomic>
@@ -86,6 +87,8 @@ private:
 
 bool note_dropped_image_descriptor(uint64_t program, uint32_t pc, int srsrc,
                                    const std::array<uint32_t, 8>& words, const char* reason) {
+    // Not bounded by the print cap: a refusal must be able to name its reason late in a run.
+    note_descriptor_decline(program, pc, words, reason);
     static BoundedSiteReport report;
     if (!report.admit(program, pc, reason)) return false;
     const std::string line = format_dropped_image_descriptor(program, pc, srsrc, words, reason);

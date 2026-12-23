@@ -1003,6 +1003,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_dropped_image_descriptor
     SOURCES tests/gpu/diagnostics/test_dropped_image_descriptor.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_descriptor_decline
+    SOURCES tests/gpu/resources/test_descriptor_decline.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_fragment_entry_prefix
     SOURCES tests/gpu/execute/test_fragment_entry_prefix.cpp
     INCLUDES tests LIBRARIES prosper_core)
