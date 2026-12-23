@@ -7,7 +7,6 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/kernel/guest_thread_handle.hpp"   // Windows: guest-readable ScePthread objects
-#include "hle/kernel/hle_kernel_time.hpp"   // the clocks a guest deadline is written in
 #include "hle/kernel/sce_errno.hpp"
 #include "diagnostics/env_numeric.hpp"   // #3267: a typo must not remove the fairness yield
 #include "diagnostics/native_host_wait.hpp"
@@ -15,6 +14,7 @@
 #include "host/image/exec_image.hpp"      // describe_code_address (host frame naming)
 #include "host/platform/immortal.hpp"        // #2613: registries a guest thread can reach after exit()
 #include "hle/sync/pthread_slot.hpp"   // #2596: the two guest-slot resolvers are defined here
+#include "hle/sync/cond_clock.hpp"   // timed condition waits on the condvar's own clock
 #include "hle/sync/host_tcb_scope.hpp"   // #3623: %fs correction for ownership-sensitive calls
 #include "hle/kernel/timedwait_census.hpp"   // PROSPER_TIMEDWAIT_CENSUS (#3013)
 #include "host/platform/precise_sleep.hpp"   // guest sem timedwait must not inherit the tick (#3013)
@@ -1009,160 +1009,12 @@ SCE_PTHREAD_ALIAS(k_sce_mutexattr_settype, k_mutexattr_settype)
 
 // --- condition variables ---
 namespace {
-    constexpr int32_t kSonyClockRealtime = 0;
-    constexpr int32_t kSonyClockVirtual = 1;
-    constexpr int32_t kSonyClockProf = 2;
-    constexpr int32_t kSonyClockMonotonic = 4;
-    constexpr int64_t kCondClockSliceNs = 50'000'000;
-
-    bool valid_cond_clock(int32_t clock_id) {
-        return clock_id == kSonyClockRealtime || clock_id == kSonyClockVirtual ||
-               clock_id == kSonyClockProf || clock_id == kSonyClockMonotonic;
-    }
-    GuestCondAttr* guest_condattr(uint64_t slot_addr) {
-        if (!slot_addr) return nullptr;
-        void* attr = *(void**)(uintptr_t)slot_addr;
-        return pt_static_sentinel(attr) ? nullptr : (GuestCondAttr*)attr;
-    }
-
-#ifdef _WIN32
-    uint64_t filetime_ticks(const FILETIME& value) {
-        ULARGE_INTEGER ticks{};
-        ticks.LowPart = value.dwLowDateTime;
-        ticks.HighPart = value.dwHighDateTime;
-        return ticks.QuadPart;
-    }
-#endif
-
-    // Sony's Virtual clock is process user CPU time; Prof adds kernel CPU time. Neither is a
-    // portable pthread condattr clock, so collect them explicitly on every bounded wait slice.
-    int guest_cond_clock_now(int32_t clock_id, timespec& result) {
-        if (clock_id == kSonyClockRealtime || clock_id == kSonyClockMonotonic) {
-            const host::WaitDeadline now =
-                clock_id == kSonyClockRealtime ? guest_realtime_now() : guest_monotonic_now();
-            result = timespec{(time_t)now.sec, (long)now.nsec};
-            return 0;
-        }
-#ifdef _WIN32
-        FILETIME created{}, exited{}, kernel{}, user{};
-        if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return EINVAL;
-        uint64_t ticks = filetime_ticks(user);
-        if (clock_id == kSonyClockProf) ticks += filetime_ticks(kernel);
-        result.tv_sec = (time_t)(ticks / 10'000'000ull);
-        result.tv_nsec = (long)((ticks % 10'000'000ull) * 100ull);
-        return 0;
-#else
-        rusage usage{};
-        // HOST errno on purpose: this helper's result flows up to k_cond_timedwait, which applies
-        // fbsd_errno() itself. Translating here would translate twice — and the second pass reads a
-        // FreeBSD number as a host one, so ETIMEDOUT (60) would come back out as EINVAL. Its sibling
-        // return paths are host errnos for the same reason.
-        if (getrusage(RUSAGE_SELF, &usage) != 0) return errno ? errno : EINVAL;
-        int64_t sec = usage.ru_utime.tv_sec;
-        int64_t usec = usage.ru_utime.tv_usec;
-        if (clock_id == kSonyClockProf) {
-            sec += usage.ru_stime.tv_sec;
-            usec += usage.ru_stime.tv_usec;
-        }
-        sec += usec / 1'000'000;
-        usec %= 1'000'000;
-        result.tv_sec = (time_t)sec;
-        result.tv_nsec = (long)(usec * 1000);
-        return 0;
-#endif
-    }
-
-    bool timespec_reached(const timespec& now, const timespec& deadline) {
-        return now.tv_sec > deadline.tv_sec ||
-               (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec);
-    }
-
-    timespec stable_slice_duration(const timespec& selected_now,
-                                   const timespec& selected_deadline) {
-        int64_t wait_ns = kCondClockSliceNs;
-        if (selected_deadline.tv_sec == selected_now.tv_sec) {
-            wait_ns = selected_deadline.tv_nsec - selected_now.tv_nsec;
-        } else if (selected_deadline.tv_sec == selected_now.tv_sec + 1) {
-            const int64_t remainder = 1'000'000'000ll - selected_now.tv_nsec +
-                                      selected_deadline.tv_nsec;
-            if (remainder < wait_ns) wait_ns = remainder;
-        }
-        return timespec{(time_t)(wait_ns / 1'000'000'000ll),
-                        (long)(wait_ns % 1'000'000'000ll)};
-    }
-
-    uint64_t steady_now_ns() {
-        return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
-                   std::chrono::steady_clock::now().time_since_epoch())
-            .count();
-    }
-
-    // How long a guest deadline on the realtime or the monotonic clock still has to run.
-    uint64_t guest_deadline_remaining_ns(int32_t clock_id, const timespec& deadline) {
-        timespec now{};
-        (void)guest_cond_clock_now(clock_id, now);   // cannot fail for these two clocks
-        return host::ns_until_deadline({(int64_t)now.tv_sec, (int64_t)now.tv_nsec},
-                                       {(int64_t)deadline.tv_sec, (int64_t)deadline.tv_nsec});
-    }
-
-    // Realtime and monotonic guest deadlines. Both guest clocks advance with the host's steady
-    // clock, so the deadline is converted to an interval ONCE and that interval is spent on it: no
-    // wall-clock step can shorten or stretch the wait, and there is nothing to poll.
-    int cond_wait_steady_interval(pthread_cond_t* cond, pthread_mutex_t* mutex,
-                                  uint64_t remaining_ns, CondWaitMutexState* mutex_state,
-                                  const CondWaitMutexBookkeeping* bookkeeping) {
-        const uint64_t initial_generation = guest_cond_snapshot(cond).generation;
-        const uint64_t end_ns = steady_now_ns() + remaining_ns;   // capped by ns_until_deadline
-        // The wait happens even for a deadline already past: POSIX releases and re-acquires the
-        // mutex either way, and a guest polling with such a deadline relies on that to let the
-        // signalling thread in.
-        for (;;) {
-            const timespec interval{(time_t)(remaining_ns / 1'000'000'000ull),
-                                    (long)(remaining_ns % 1'000'000'000ull)};
-            const int result = interruptible_cond_timedwait_relative(
-                cond, mutex, &interval, GuestWaitKind::ConditionSequence, 0, mutex_state,
-                bookkeeping);
-            if (result != ETIMEDOUT) return result;
-            // One host wait may give up early. The guest reads ETIMEDOUT as "it did not happen", so
-            // report it only once the interval has really passed.
-            const uint64_t now_ns = steady_now_ns();
-            if (now_ns >= end_ns) return ETIMEDOUT;
-            if (guest_cond_snapshot(cond).generation != initial_generation) return 0;
-            remaining_ns = end_ns - now_ns;
-        }
-    }
-
-    int interruptible_cond_clock_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
-                                           const timespec& deadline, int32_t clock_id,
-                                           CondWaitMutexState* mutex_state,
-                                           const CondWaitMutexBookkeeping* bookkeeping) {
-        if (mutex_state) *mutex_state = {};
-        if (!valid_cond_clock(clock_id)) return EINVAL;
-        if (clock_id == kSonyClockRealtime || clock_id == kSonyClockMonotonic)
-            return cond_wait_steady_interval(cond, mutex,
-                                             guest_deadline_remaining_ns(clock_id, deadline),
-                                             mutex_state, bookkeeping);
-
-        // Virtual and Prof count process CPU time, which no host wait can sleep on: poll in slices.
-
-        const uint64_t initial_generation = guest_cond_snapshot(cond).generation;
-        for (;;) {
-            timespec selected_now{};
-            int result = guest_cond_clock_now(clock_id, selected_now);
-            if (result != 0) return result;
-            if (timespec_reached(selected_now, deadline)) return ETIMEDOUT;
-
-            const timespec slice = stable_slice_duration(selected_now, deadline);
-            result = interruptible_cond_timedwait_relative(
-                cond, mutex, &slice, GuestWaitKind::ConditionSequence, 0, mutex_state,
-                bookkeeping);
-            if (result != ETIMEDOUT) return result;
-            // A signal can land between two host timed waits. Treat a generation change as a
-            // permitted spurious wake instead of losing the signal during clock conversion.
-            if (guest_cond_snapshot(cond).generation != initial_generation) return 0;
-        }
-    }
+GuestCondAttr* guest_condattr(uint64_t slot_addr) {
+    if (!slot_addr) return nullptr;
+    void* attr = *(void**)(uintptr_t)slot_addr;
+    return pt_static_sentinel(attr) ? nullptr : (GuestCondAttr*)attr;
 }
+}   // namespace
 
 HLE(k_condattr_init) {
     if (!a0) return 0x16;
@@ -1275,7 +1127,7 @@ void guest_cond_broadcast_slot(uint64_t slot_addr) {
 }
 HLE(k_cond_signal)    { if (sclog_condition()) fprintf(stderr, "[sync2] T%" PRIu64 " COND.signal    cond=0x%llx\n", sctid(), a0 ? (unsigned long long)*(void**)a0 : 0); guest_cond_signal_slot(a0); return 0; }
 HLE(k_cond_broadcast) { if (sclog_condition()) fprintf(stderr, "[sync2] T%" PRIu64 " COND.broadcast cond=0x%llx\n", sctid(), a0 ? (unsigned long long)*(void**)a0 : 0); guest_cond_broadcast_slot(a0); return 0; }
-uint64_t guest_cond_generation_for_test(pthread_cond_t* cond) {
+uint64_t guest_cond_generation(pthread_cond_t* cond) {
     return guest_cond_snapshot(cond).generation;
 }
 // The two guest-slot resolvers, published for the C11 `_Mtx_*` / `_Cnd_*` handlers in
@@ -1389,10 +1241,10 @@ HLE(k_cond_timedwait) {
     struct timespec dl { (time_t)gts[0], (long)gts[1] };
     const int32_t clock_id = guest_cond_snapshot(c).clock_id;
     // The CPU-time clocks have no wall-clock interval to report, so they stay "requested=?".
-    const bool steady = clock_id == kSonyClockRealtime || clock_id == kSonyClockMonotonic;
-    hle::WaitCensusScope census(
-        hle::WaitKind::CondTimedwait,
-        steady && hle::timedwait_census() ? guest_deadline_remaining_ns(clock_id, dl) : 0);
+    hle::WaitCensusScope census(hle::WaitKind::CondTimedwait,
+                                steady_cond_clock(clock_id) && hle::timedwait_census()
+                                    ? guest_deadline_remaining_ns(clock_id, dl)
+                                    : 0);
     int rc = interruptible_cond_clock_timedwait(
         c, m, dl, clock_id, nullptr, kGuestMutexCondWaitBookkeeping);
     return fbsd_errno(rc);   // host ETIMEDOUT (Linux 110) -> FreeBSD 60
