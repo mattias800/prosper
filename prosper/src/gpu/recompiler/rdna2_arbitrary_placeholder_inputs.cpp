@@ -1,5 +1,8 @@
 // A new arbitrary admission cannot expose an unrelated missing hardware input as zero.
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/ir/analysis/emission_facts.hpp"
+#include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
+#include "gpu/recompiler/ir/lower/vop1_compute_readfirst.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_cfg_local_index_waterfall.hpp"
@@ -36,6 +39,14 @@ bool reject_input(SpirvCompute& b, const Rdna2Inst& in, const PlaceholderWord& r
         read.file == PlaceholderFile::Scc ? "" : std::to_string(read.reg).c_str());
     if (ok) *ok = false;
     return true;
+}
+
+ir::analysis::ReadfirstRoutes readfirst_routes(const SpirvCompute& b) {
+    ir::analysis::ReadfirstRoutes routes;
+    for (const ReadfirstSite& site : b.readfirst_sites)
+        if (site.route != ReadfirstRoute::Wave) routes.own_lane.push_back(site.pc);
+    routes.first_lane = [&b](uint32_t pc) { return ir::native_compute_takes_first_lane(b, pc); };
+    return routes;
 }
 
 bool hard_operand(const RegState& rs, const Operand& operand, PlaceholderWord& word,
@@ -140,6 +151,12 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
     PlaceholderWord word;
     bool missing = false;
     if (!hard_operand(rs, operand, word, missing)) return false;
+    // The marks may call a word hard only because they forgot a fact. Where the analysis proves the
+    // guest's word, a VGPR that prosper holds an SSA value of is that word (emission_facts.hpp). The
+    // trace below walks the program once per read; a proven one needs it only to be counted.
+    const bool proven = !missing && operand.kind == OperandKind::VGPR &&
+                        ir::analysis::hard_read_proven(in, operand.value, readfirst_routes(b));
+    if (proven && !ir::analysis::WordFactCensus::active()) return false;
     const auto* program = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
                                                         : b.placeholder_origin_program.get();
     PlaceholderRoots roots;
@@ -152,6 +169,10 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
         roots.insert({PlaceholderOrigin::UnknownLaunch, word});
     }
     if (placeholder_roots_are_unloaded(roots)) return false;
+    if (proven) {
+        ir::analysis::word_census_hard_read(in.pc, operand.value);
+        return false;
+    }
     return reject_input(b, in, word, roots, ok);
 }
 

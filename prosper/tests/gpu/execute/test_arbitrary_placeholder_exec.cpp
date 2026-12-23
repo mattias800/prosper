@@ -8,6 +8,7 @@
 #include "fixtures/dispatch_validity.hpp"
 #include "fixtures/inactive_compute_word.hpp"
 #include "fixtures/render_runner.h"
+#include "fixtures/two_arm_reads.hpp"
 #include "shared/live/live_compute.hpp"
 #include <gtest/gtest.h>
 #include <memory>
@@ -18,8 +19,10 @@ namespace live = prosper::frontend;
 using namespace prosper::gpu;
 
 namespace {
-void execute(const fixture::Words& code, const fixture::Words& expected, uint64_t address,
-             const ComputeShaderConfig& launch = fixture::config()) {
+// `resources`: the output buffer at binding 3 is `output`, whatever else the program reads.
+void execute_with(const fixture::Words& code, const fixture::Words& expected,
+                  const fixture::Words& output, const ShaderResourceTable& resources,
+                  uint64_t address, const ComputeShaderConfig& launch) {
     ASSERT_TRUE(prosper::test::render_vk_ctx().ok);
     const auto shared = shared_vulkan_context();
     ASSERT_TRUE(shared.valid());
@@ -29,8 +32,6 @@ void execute(const fixture::Words& code, const fixture::Words& expected, uint64_
     const auto device = live::live_compute_storage_image_device();
     ASSERT_TRUE(device.initialized);
     ASSERT_TRUE(device.adopted);
-    fixture::Words output(64, 0xdeadbeefu);
-    auto resources = fixture::table(reinterpret_cast<uint64_t>(output.data()));
     ComputeItem item;
     item.code_addr = address;
     item.spirv = recompile_compute(code.data(), code.size(), &resources, launch,
@@ -48,6 +49,13 @@ void execute(const fixture::Words& code, const fixture::Words& expected, uint64_
     ASSERT_TRUE(live::execute_live_compute_items({item}));
     EXPECT_EQ(live::live_compute_cpu_fill_dispatches(), cpu);
     EXPECT_EQ(output, expected);
+}
+
+void execute(const fixture::Words& code, const fixture::Words& expected, uint64_t address,
+             const ComputeShaderConfig& launch = fixture::config()) {
+    fixture::Words output(64, 0xdeadbeefu);
+    execute_with(code, expected, output, fixture::table(reinterpret_cast<uint64_t>(output.data())),
+                 address, launch);
 }
 } // namespace
 
@@ -277,4 +285,31 @@ TEST(ArbitraryPlaceholderGpu, AValueThroughVccIsTheRightOneWhoeverAnswers) {
                 prosper::test::dispatch_validity::expected(), address++);
         EXPECT_GE(scope.regions, 1u);
     }
+}
+
+namespace {
+// The marks refuse these programs, the validity analysis proves their reads. Zero in place of the word
+// written before the first arm would leave 5 * (lane + 5) plus the inner loop's sum.
+void execute_two_arms(const fixture::Words& code, uint32_t added, uint64_t address) {
+    namespace two_arms = prosper::test::two_arm_reads;
+    for (const uint32_t seed : {0x811c9dc5u, 0x5bd1e995u}) {
+        SCOPED_TRACE(seed);
+        auto input = two_arms::input(seed);
+        const auto original = input;
+        fixture::Words output(64, 0xdeadbeefu);
+        const auto resources = two_arms::resources(reinterpret_cast<uint64_t>(input.data()),
+                                                   reinterpret_cast<uint64_t>(output.data()));
+        execute_with(code, two_arms::expected(original, added), output, resources, address,
+                     fixture::config());
+        EXPECT_EQ(input, original);   // the atomic ORs in zero
+    }
+}
+}   // namespace
+
+TEST(ArbitraryPlaceholderGpu, LanesASecondArmTakesReadWhatWasWrittenBeforeTheFirst) {
+    execute_two_arms(prosper::test::two_arm_reads::program(), 0, 0x5497b05000ull);
+}
+
+TEST(ArbitraryPlaceholderGpu, WhatTheyReadMayComeFromTheFirstActiveLane) {
+    execute_two_arms(prosper::test::two_arm_reads::first_lane_added(), 5, 0x5497b05100ull);
 }

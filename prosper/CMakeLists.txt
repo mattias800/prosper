@@ -2851,6 +2851,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_native_fragment_readfirst.cpp
     INCLUDES src tests tests/gpu/recompiler
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_hard_read_facts
+    SOURCES tests/gpu/recompiler/test_hard_read_facts.cpp
+    INCLUDES src tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_inactive_old_word
     SOURCES tests/gpu/recompiler/test_inactive_old_word.cpp
     INCLUDES src tests tests/gpu/recompiler
