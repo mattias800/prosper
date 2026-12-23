@@ -250,7 +250,7 @@ void resolve_pass(ResolvePassContext& ctx) {
         g_rtt[rdst] = std::move(resolved);    // dest inherits src content/extent/format
         // The one whole-entry copy into the cache: it may carry a footprint.
         if (g_rtt[rdst].volume_guest_bytes) g_volume_targets.note(rdst);
-        note_2d_target_over_volumes(g_rtt, rdst, destination_bytes);
+        if (producer_attempt.accepted) note_2d_target_over_volumes(g_rtt, rdst, destination_bytes);
         if (batched_copy_recorded) {
             const VkFormat resolved_format = g_rtt[rdst].format;
             backend_submission.add_failure_cleanup(

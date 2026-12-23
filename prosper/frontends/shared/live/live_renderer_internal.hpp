@@ -245,19 +245,29 @@ inline bool unpublished_volume_may_overlap(uint64_t volume_base, uint64_t volume
         ::prosper::GuestMemoryTopologyRelation::Disjoint;
 }
 
-// Does a depth target at exactly this address hold a newer version than the volume?
-inline bool newer_depth_target_at(uint64_t address, uint64_t generation) {
+// What a renderer image at the reader's own address could serve it. The default, a reader of bytes,
+// takes nothing from an image: only byte ranges answer for it.
+struct RendererImageReader {
+    bool color_image_serves = false;   // live_rtt_serves_sampled_view holds for the target there
+    uint32_t w = 0, h = 0;             // a depth target serves the same extent only
+};
+
+// Does a depth target at exactly this address, of this extent, hold a newer version than the volume?
+inline bool newer_depth_target_at(uint64_t address, uint64_t generation, uint32_t w, uint32_t h) {
     const auto& cache = prosper::test::persistent_ds_cache();
-    return std::any_of(cache.begin(), cache.end(), [&](const auto& entry) {
-        return (entry.first.dr == address || entry.first.dw == address) &&
-               entry.second.depth_valid && entry.second.last_depth_write > generation;
+    return w && h && std::any_of(cache.begin(), cache.end(), [&](const auto& entry) {
+        return (entry.first.dr == address || entry.first.dw == address) && entry.first.w == w &&
+               entry.first.h == h && entry.second.depth_valid &&
+               entry.second.last_depth_write > generation;
     });
 }
 
 // Does a READER of these bytes touch any that the volume still owns? The same question as above, less
-// what later writes took over.
+// what later writes took over. A texture larger than the target at its address needs bytes the
+// target does not have, so the target answers only for a view its image serves.
 inline bool unpublished_volume_blocks_read(uint64_t volume_base, const RttSurf& volume,
-                                           uint64_t address, uint64_t bytes) {
+                                           uint64_t address, uint64_t bytes,
+                                           const RendererImageReader& reader = {}) {
     using prosper::frontend::VolumeSupersededRanges;
     if (!unpublished_volume_may_overlap(volume_base, volume.volume_guest_bytes, address, bytes))
         return false;
@@ -265,8 +275,8 @@ inline bool unpublished_volume_blocks_read(uint64_t volume_base, const RttSurf& 
                                                     bytes))
         return true;   // a possible physical alias: no address range speaks for it
     if (address != volume_base &&
-        (volume.volume_superseded.holds_target(address) ||
-         newer_depth_target_at(address, volume.volume_claim_depth_generation)))
+        ((reader.color_image_serves && volume.volume_superseded.holds_target(address)) ||
+         newer_depth_target_at(address, volume.volume_claim_depth_generation, reader.w, reader.h)))
         return false;
     if (!volume.volume_superseded.cover_shared(volume_base, volume.volume_guest_bytes, address, bytes))
         return true;
