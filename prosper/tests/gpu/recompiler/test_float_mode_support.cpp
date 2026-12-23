@@ -92,10 +92,20 @@ TEST_F(FloatModeSupport, WidthsDifferOnlyWhereTheDeviceLetsThem) {
     const auto equal = plan(0xf0, kNone);
     EXPECT_TRUE(equal.missing.empty()) << equal.missing;
     EXPECT_EQ(equal.declarations.size(), 6u);
-    const auto differing = plan(0xc0, kNone, true, false);
+    const auto differing = plan(0xc0, kNone);
     EXPECT_EQ(differing.missing, "denormBehaviorIndependence");
     EXPECT_EQ(differing.declarations,
               (std::vector<Declaration>{{kRte, 32}, {kRte, 16}, {kRte, 64}}));
+    // A width that the program does not use puts nothing in the way of the 32-bit mode.
+    for (const uint8_t mode : {uint8_t(0x00), uint8_t(0xcc)}) {
+        const auto single = plan(mode, kNone, true, false);
+        EXPECT_TRUE(single.missing.empty()) << single.missing;
+        EXPECT_EQ(
+            single.declarations,
+            (std::vector<Declaration>{
+                {kFlush, 32}, {kFlush, 16}, {kFlush, 64}, {kRte, 32}, {kRte, 16}, {kRte, 64}}))
+            << uint32_t(mode);
+    }
 }
 
 TEST_F(FloatModeSupport, AModuleDeclaresOnlyWhatAPublishedDeviceHas) {
@@ -193,6 +203,11 @@ TEST_F(FloatModeSupport, FormatConversionsKeepDenormalsUnlessHalfArithmeticFlush
     EXPECT_EQ(both.missing, "format-conversion-under-FP_DENORM16-flush");
     EXPECT_EQ(both.declarations, (std::vector<Declaration>{{kFlush, 16}, {kRte, 16}}));
     EXPECT_TRUE(formats(0xc0, true).missing.empty());
+    // A flush that was not declared does not reach the conversions.
+    EXPECT_EQ(plan_float_mode({true, 0x00, false, true, false, false, true},
+                              kFloatModeSupportAll & ~kFloatFlush16)
+                  .missing,
+              "shaderDenormFlushToZeroFloat16");
 
     publish_float_mode_support(kFloatModeSupportAll);
     // exp mrt0 v0, v0 compressed: two 16-bit float channels per word.
