@@ -79,6 +79,18 @@ TEST(FragmentVoteLowering, Contract) {
     EXPECT_EQ(failures, 0);
 }
 
+// #5638: a store of a transported value defines nothing, so it is not a second, malformed transport.
+TEST(FragmentVoteLowering, ATransportedValueMayBeStoredDirectly) {
+    using namespace prosper::gpu;
+    namespace f = prosper::test::fragment_votes;
+    const auto stored = lower_fragment_votes(f::stored_transport(false), true, true);
+    EXPECT_EQ(stored.refusal, FragmentVoteRefusal::None);
+    EXPECT_FALSE(stored.words.empty());
+    const auto negated = lower_fragment_votes(f::stored_transport(true), true, true);
+    EXPECT_EQ(negated.refusal, FragmentVoteRefusal::UnsupportedWaveOperation);
+    EXPECT_TRUE(negated.words.empty());
+}
+
 // #5604: a relation against zero is certified by restating it for every reader.
 TEST(FragmentVoteLowering, AZeroRelationIsRestated) {
     using namespace prosper::gpu;

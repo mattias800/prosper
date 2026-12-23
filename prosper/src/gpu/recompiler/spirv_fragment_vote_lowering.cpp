@@ -686,7 +686,9 @@ FragmentVoteLowering lower_fragment_votes(const std::vector<uint32_t>& source,
     }
     std::unordered_set<uint32_t> validated_transport;
     for (const auto& in : instructions) {
-        if (!in.in_function || in.count < 3 || !explicit_transport.contains(source[in.at + 2]))
+        // OpStore's second operand is the value it stores, not a result it defines (#5638).
+        if (!in.in_function || in.count < 3 || no_result(in.op) ||
+            !explicit_transport.contains(source[in.at + 2]))
             continue;
         const size_t at = in.at;
         const uint32_t id = source[at + 2], type = source[at + 1];
