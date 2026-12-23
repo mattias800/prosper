@@ -460,10 +460,12 @@ fault per kernel-transition boundary, not per access; a loop guard only re-appli
 actually changed). `PROSPER_NO_GUEST_FS=1` reverts to the old wall, confirming this is the enabler.
 Result: boot advances far past the wall into deep guest code.
 
-**The usual access no longer faults (#5619).** One fault per kernel transition was expensive: Windows
+**The usual access no longer faults (#5619).** Such faults were frequent: Windows
 drops the base at every sleep and, on a busy machine, at nearly every thread switch, and a fault
 costs 2-5 us before prosper's own checks. Windows also builds the exception record below the
-interrupted stack pointer, where System V code may keep live locals. So `map_image()` rewrites
+interrupted stack pointer, where System V code may keep live locals. That last point is the reason
+for the change: removing the faults gave no measurable fps or CPU gain in *Blasphemous 2*, *The
+Messenger*, *Blue Prince* or *Dragon Quest VII* (same binary, two runs per arm). So `map_image()` rewrites
 `mov %fs:0, %reg`, the only 64-bit absolute `%fs` form in the nine titles checked, to
 `mov %gs:disp32, %reg`, which has the same length. The displacement is a Win32 TLS slot in the TEB
 that `guest_tls_activate_thread()` fills with the thread's pointer
