@@ -41,7 +41,7 @@ bool has_guest_barrier(const std::vector<Rdna2Inst>& ins) {
 // Whole-body analyses that emit_alu reads from the builder and the register state.
 void prepare_body_proofs(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                          const ShaderResourceTable* rt, const uint32_t* code, size_t dwords) {
-    rs.max_vgpr = std::max(rs.max_vgpr, allocated_vgpr_max(ins, b.compute_allocated_vgprs));
+    rs.max_vgpr = std::max(rs.max_vgpr, allocated_vgpr_max(ins, b.allocated_vgprs));
     if (!b.cselect_b64_low_only_analysis_done) {
         b.cselect_b64_low_only_pcs = proven_cselect_b64_low_only_pcs(ins);
         b.cselect_b64_low_only_analysis_done = true;
@@ -98,8 +98,7 @@ bool emit_body(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
     SavedMaskCopyBodyScope copy_scope(b, rs, ins, code, dwords, initial_dispatch_active);
     PortableMaskHalfBodyScope half_scope(b, rs, ins);
     prepare_body_proofs(b, rs, ins, rt, code, dwords);
-    if (b.is_compute && b.compute_allocated_vgprs &&
-        allocated_relative_write_needs_dispatcher(ins)) {
+    if (b.is_compute && b.allocated_vgprs && allocated_relative_write_needs_dispatcher(ins)) {
         // Relative reads observe padding words outside the static structured-join inventory.
         // Retain normal body proofs above; the dispatcher carries the full declared bank.
         if (!allow_cfg_dispatcher) return false;

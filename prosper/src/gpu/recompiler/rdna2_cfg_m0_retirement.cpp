@@ -76,8 +76,7 @@ bool deferred_waterfall_m0_retirement(const std::vector<Rdna2Inst>& ins, std::si
         next += in.len_dwords;
         if (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB32 &&
             names_word(in.dst, 124))
-            return !names_word(in.src[0], 124) &&
-                   (index_replaced || !names_word(in.src[0], index));
+            return !names_word(in.src[0], 124) && (index_replaced || !names_word(in.src[0], index));
         if (in.fmt == Rdna2Format::SOPP) {
             if (!sopp_is_noop(in)) return false;
         } else if (!prefix_has_no_m0_use(in)) {

@@ -141,13 +141,13 @@ TEST(LocalIndexWaterfall, EveryLaneSelectsItsOwnBankAndPreservesInactiveWordsAnd
 std::vector<uint32_t> chained_program() {
     auto code = program();
     const std::vector<uint32_t> second{
-        0xbea40420u,                 // remaining = saved cohort
-        0x7e060522u,                 // L2: s3 = readfirstlane(v34)
-        0x7da44403u, 0xbefc0303u,    // EXEC &= (s3 == v34); M0 = s3
-        0x7e4a8704u,                 // v37 = VGPR[4 + M0]
-        0x8aa47e24u, 0xbefe0424u,    // remaining &= ~EXEC; EXEC = remaining
-        0xbf85fff9u,                 // s_cbranch_scc1 L2
-        0xbefe0420u,                 // restore cohort
+        0xbea40420u,   // remaining = saved cohort
+        0x7e060522u,   // L2: s3 = readfirstlane(v34)
+        0x7da44403u, 0xbefc0303u,   // EXEC &= (s3 == v34); M0 = s3
+        0x7e4a8704u,   // v37 = VGPR[4 + M0]
+        0x8aa47e24u, 0xbefe0424u,   // remaining &= ~EXEC; EXEC = remaining
+        0xbf85fff9u,   // s_cbranch_scc1 L2
+        0xbefe0420u,   // restore cohort
     };
     code.insert(code.begin() + 20, second.begin(), second.end());
     return code;

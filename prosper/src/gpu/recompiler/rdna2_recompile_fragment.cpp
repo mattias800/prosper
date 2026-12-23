@@ -41,6 +41,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_copy_continuation.hpp"
 #include "gpu/recompiler/rdna2_recompile_shared.hpp"
+#include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 
 namespace prosper::gpu {
 
@@ -383,10 +384,10 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                         const FragmentInterpolationLayout* interpolation, uint32_t wave_size,
                         const RecompileDiagnosticContext& diagnostic, FragmentFloatMode float_mode,
                         FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
-                        FragmentExportFormats export_formats) {
+                        FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
         !float_transport.canonical() || !float_flags.canonical() || !export_formats.canonical() ||
-        (system_inputs && !system_inputs->parameter_launch.canonical()))
+        !launch.canonical() || (system_inputs && !system_inputs->parameter_launch.canonical()))
         return {};
     std::vector<Rdna2Inst> ins;
     const size_t program_dwords = rdna2_walk(code, dwords, ins);
@@ -497,6 +498,15 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     b.float_transport = float_transport;
     b.fragment_program_hash = shader_program_hash(code, program_dwords);
     b.wave_size = effective_wave_size;
+    const char* unbounded = nullptr;
+    b.allocated_vgprs =
+        fragment_relative_read_allocation(ins, launch, effective_wave_size, &unbounded);
+    if (unbounded)
+        std::fprintf(stderr,
+                     "[relative-read-unbounded] program=0x%llx reason=%s rsrc1=0x%x: a computed "
+                     "VGPR index is judged as reaching any register\n",
+                     static_cast<unsigned long long>(diagnostic.program_address), unbounded,
+                     launch.value);
     for (uint32_t mrt = 0; mrt < kFragmentColorOutputs; ++mrt)
         b.color_output_class[mrt] = export_formats.output_class(mrt);
     b.begin_fragment(rt, color_mask);
@@ -696,7 +706,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     // resource table. Loops (if any) are reconstructed by emit_body.
     seed_vector_word_definedness(
         rs, ins, /*native_interpolation=*/true, b.wave_size,
-        system_inputs && pixel_launch_profile_known(*system_inputs) ? &launch_inventory : nullptr);
+        system_inputs && pixel_launch_profile_known(*system_inputs) ? &launch_inventory : nullptr,
+        b.allocated_vgprs);
     configure_pixel_placeholder_origins(rs, launch_inventory,
                                         system_inputs && pixel_launch_profile_known(*system_inputs),
                                         system_inputs ? &system_inputs->parameter_launch : nullptr);
@@ -742,11 +753,11 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    const FragmentInterpolationLayout* interpolation, bool wave32,
                    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
                    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
-                   FragmentExportFormats export_formats) {
+                   FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch) {
     return recompile_with_arbitrary_placeholders(diagnostic, [&] {
         return recompile_fragment_impl(code, dwords, rt, system_inputs, pcrel_dispatch_target,
                                        interpolation, wave32 ? 32u : 64u, diagnostic, float_mode,
-                                       float_transport, float_flags, export_formats);
+                                       float_transport, float_flags, export_formats, launch);
     });
 }
 

@@ -312,7 +312,7 @@ std::vector<uint32_t> replay_fragment_compile_case(const FragmentCompileCase& c,
         c.code.data(), c.code.size(), c.has_resources ? &owned.resources : nullptr,
         c.has_system_inputs ? &c.system_inputs : nullptr, c.pcrel_target, &c.interpolation,
         c.wave32, {RecompileDiagnosticStage::Fragment, c.program_address}, c.float_mode,
-        c.float_transport, c.float_flags, c.export_formats);
+        c.float_transport, c.float_flags, c.export_formats, c.launch_rsrc1);
     choices.finish_replay();
     if (baseline) require(result == c.source, "baseline SOURCE differs (full word comparison)");
     const auto reject_records = rejection.take();

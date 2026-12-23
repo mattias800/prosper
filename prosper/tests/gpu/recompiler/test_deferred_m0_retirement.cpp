@@ -94,9 +94,7 @@ TEST(DeferredM0Prefix, AnImageReadHasNoOperandThatCouldBeM0) {
 
 TEST(DeferredM0Prefix, M0MayTakeTheIndexRegisterOnceItHoldsAnotherValue) {
     // s3 = readfirstlane(v20); M0 = s3: the next waterfall's index, not this one's.
-    EXPECT_TRUE(
-        deferred_waterfall_m0_retirement(instructions({0x7e060514u, 0xbefc0303u}), 0, 3));
+    EXPECT_TRUE(deferred_waterfall_m0_retirement(instructions({0x7e060514u, 0xbefc0303u}), 0, 3));
     // s4 = readfirstlane(v20); M0 = s3: still this waterfall's index.
-    EXPECT_FALSE(
-        deferred_waterfall_m0_retirement(instructions({0x7e080514u, 0xbefc0303u}), 0, 3));
+    EXPECT_FALSE(deferred_waterfall_m0_retirement(instructions({0x7e080514u, 0xbefc0303u}), 0, 3));
 }

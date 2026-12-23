@@ -927,7 +927,8 @@ bool compute_spirv_uses_group_non_uniform(const std::vector<uint32_t>& spirv);
 // Recompile a pixel/fragment shader to a fragment SPIR-V module: run the VALU, and on EXP to MRT0/1
 // write vec4(src0..3) to the matching color output. `export_formats` (#4703) selects how a
 // compressed export is unpacked and which outputs are uvec4/ivec4; {} is the historical
-// f16-unpack, all-float-output module. NULL-only shaders retain discard/EXEC effects and
+// f16-unpack, all-float-output module. `launch` bounds V_MOVRELS to the VGPRs that the launch gave the
+// program; {} leaves a computed index unbounded. NULL-only shaders retain discard/EXEC effects and
 // intentionally expose no color output. Returns {} if unsupported / no implemented export.
 // An optional ShaderResourceTable enables memory ops (SMEM/MUBUF/MTBUF) with resolved bindings.
 std::vector<uint32_t>
@@ -936,9 +937,9 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    uint32_t pcrel_dispatch_target = UINT32_MAX,
                    const FragmentInterpolationLayout* interpolation = nullptr, bool wave32 = false,
                    RecompileDiagnosticContext diagnostic = {RecompileDiagnosticStage::Fragment, 0},
-                   FragmentFloatMode float_mode = {},
-                   FloatTransportConfig float_transport = {}, FragmentFloatFlags float_flags = {},
-                   FragmentExportFormats export_formats = {});
+                   FragmentFloatMode float_mode = {}, FloatTransportConfig float_transport = {},
+                   FragmentFloatFlags float_flags = {}, FragmentExportFormats export_formats = {},
+                   FragmentLaunchRsrc1 launch = {});
 
 // Test hook for the low-half EXEC/VCC mask path. Production fragment compilation supplies the same
 // mode from SPI_PS_IN_CONTROL.PS_W32_EN.

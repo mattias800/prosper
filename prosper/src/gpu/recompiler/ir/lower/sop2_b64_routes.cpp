@@ -159,14 +159,14 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
             rs.last_mask_and = {b.cur_block, m0, m1, both};
             return both;
         };
-        uint32_t r = in.opcode == 0x0f ? same_and()            // and
-                   : in.opcode == 0x11 ? b.lor(m0, m1)       // or
-                   : in.opcode == 0x13 ? x                    // xor
-                   : in.opcode == 0x15 ? b.land(m0, n1)      // andn2
-                   : in.opcode == 0x17 ? b.lor(m0, n1)       // orn2
-                   : in.opcode == 0x19 ? b.lor(n0, n1)       // nand
-                   : in.opcode == 0x1b ? b.land(n0, n1)      // nor
-                   : b.logical_not(x);                        // xnor
+        uint32_t r = in.opcode == 0x0f   ? same_and()   // and
+                     : in.opcode == 0x11 ? b.lor(m0, m1)   // or
+                     : in.opcode == 0x13 ? x   // xor
+                     : in.opcode == 0x15 ? b.land(m0, n1)   // andn2
+                     : in.opcode == 0x17 ? b.lor(m0, n1)   // orn2
+                     : in.opcode == 0x19 ? b.lor(n0, n1)   // nand
+                     : in.opcode == 0x1b ? b.land(n0, n1)   // nor
+                                         : b.logical_not(x);   // xnor
         const auto words = native_logical_result_words(b, rs, in, r);
         if (native_logical_data_demanded(b, in) && (!words[0] || !words[1])) {
             b.stage_reject_pc = in.pc;
@@ -185,10 +185,10 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
         // `s_and_b64 live, live, m` is within the lanes that were still live.
         const auto replaced = rs.sreg_bool.find(in.dst.value);
         record_exec_mask_subset(rs, r, m0, m1, in.opcode,
-                                is_exec(in.dst)                    ? rs.exec
-                                : in.dst.value == 106              ? rs.vcc
+                                is_exec(in.dst)                  ? rs.exec
+                                : in.dst.value == 106            ? rs.vcc
                                 : replaced != rs.sreg_bool.end() ? replaced->second
-                                                                   : 0u);
+                                                                 : 0u);
         if (is_exec(in.dst)) {
             rs.exec = r;
             rs.exec_narrowed = true;

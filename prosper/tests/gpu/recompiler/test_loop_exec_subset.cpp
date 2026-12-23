@@ -240,8 +240,8 @@ TEST(LoopExecSubset, AnIfInAScalarLoopKeepsExec) {
 
 TEST(LoopExecSubset, ALiveMaskThatOnlyLosesLanesBoundsEveryLap) {
     // s_and_b64 with the pair on either side clears lanes as s_andn2_b64 does.
-    for (uint32_t leave : {kLiveAndn2, 0x87d87e58u /* s[88:89] & exec */,
-                           0x87d8587eu /* exec & s[88:89] */}) {
+    for (uint32_t leave :
+         {kLiveAndn2, 0x87d87e58u /* s[88:89] & exec */, 0x87d8587eu /* exec & s[88:89] */}) {
         const auto result = compile(live_mask_loop(kLiveAndn2, leave), 0x5039000au);
         EXPECT_FALSE(result.module.empty())
             << std::hex << leave << testing::PrintToString(result.rejects);
@@ -300,10 +300,10 @@ TEST(LoopExecSubset, TheSameMaskFormedTwiceIsOneMask) {
             0x7d023cf0u,   // v_cmp_lt_f32 vcc, 0.5, v30
         });
     };
-    const auto same = compile(body(0x87d86a58u /* s_and_b64 s[88:89], s[88:89], vcc */),
-                              0x50390010u);
+    const auto same =
+        compile(body(0x87d86a58u /* s_and_b64 s[88:89], s[88:89], vcc */), 0x50390010u);
     EXPECT_FALSE(same.module.empty()) << testing::PrintToString(same.rejects);
-    const auto wider = compile(body(0xbf800000u /* s_nop: the live mask keeps every lane */),
-                               0x50390011u);
+    const auto wider =
+        compile(body(0xbf800000u /* s_nop: the live mask keeps every lane */), 0x50390011u);
     EXPECT_TRUE(wider.module.empty());
 }

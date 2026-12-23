@@ -657,10 +657,18 @@ ScalarSourceMarks vector_relative_source_marks(const SpirvCompute& b, const RegS
     ScalarSourceMarks missing;
     missing.placeholder = missing.hard = true;
     const auto m0 = rs.sreg.find(124);
-    if (b.compute_allocated_vgprs && m0 != rs.sreg.end() && !sreg_word_may_be_fabricated(rs, 124)) {
+    // A loop that counts in M0 (or copies its counter there) assumes the counter is supplied. That
+    // assumption is an obligation of the result, like any other operand's.
+    const bool assumed = sreg_word_blanket_only(rs, 124);
+    if (b.allocated_vgprs && m0 != rs.sreg.end() &&
+        (assumed || !sreg_word_may_be_fabricated(rs, 124))) {
         const auto sources = relative_vgpr_sources(b, rs, in);
         if (!sources) return missing;
         ScalarSourceMarks marks;
+        if (assumed && sreg_word_may_be_fabricated(rs, 124)) {
+            marks.placeholder = true;
+            marks.blanket_roots = rs.sreg_loop_blanket.at(124);
+        }
         for (int reg : *sources) {
             if (rs.vgpr_lane_slots.contains(reg) || rs.vgpr_lane_mask_slots.contains(reg))
                 return missing;

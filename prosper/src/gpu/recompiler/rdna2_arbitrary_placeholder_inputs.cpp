@@ -213,8 +213,7 @@ bool refuse_arbitrary_placeholder_old_destination(SpirvCompute& b, const RegStat
     // must still stay inside the actual complete writer's cohort. It supplies no missing input.
     // Lane-slot writers preserve their slot map, not ordinary SSA.
     bool refused = false;
-    const int maximum =
-        b.compute_allocated_vgprs ? static_cast<int>(b.compute_allocated_vgprs - 1) : 255;
+    const int maximum = b.allocated_vgprs ? static_cast<int>(b.allocated_vgprs - 1) : 255;
     for_each_possible_vector_write(in, maximum, [&](int reg) {
         if (refused || (inactive_only && inactive_destination_is_retained(b, rs, in, reg))) return;
         refused = refuse_arbitrary_placeholder_operand(b, rs, in, {OperandKind::VGPR, reg}, &ok);
