@@ -54,6 +54,9 @@ The app logs both the guest-present count saved when it arms the screenshot and 
 the readback finishes. Use the armed count, not the host frame number or later written count: swapchain
 presents and guest VideoOut flips are separate clocks, and the guest can advance during readback.
 
+For a title too slow for a frame number to mean anything, `PROSPER_CAPTURE_SCREENSHOT_EVERY_MS=N`
+writes `screenshot_<elapsed>ms.bmp` under `PROSPER_CAPTURE_DIR` once per N milliseconds.
+
 When the guest emits a deterministic phase line, a single run can bypass that calibration round trip:
 set `PROSPER_CAPTURE_BUNDLE_AFTER_GUEST_LOG='exact complete line'` with
 `PROSPER_CAPTURE_BUNDLE=/path/frame.prgbundle`. The exact, bounded, one-shot line match skips one completed

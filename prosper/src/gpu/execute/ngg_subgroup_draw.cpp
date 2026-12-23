@@ -2,6 +2,7 @@
 // ngg_subgroup_draw.cpp -- see ngg_subgroup_draw.hpp.
 #include "gpu/execute/ngg_subgroup_draw.hpp"
 
+#include "gpu/diagnostics/refused_shader_dump.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
 #include <algorithm>
@@ -150,6 +151,9 @@ compile_ngg_subgroup_stages(const NggSubgroupDrawRequest& request, uint32_t wave
          (raster.route == NggLayerRoute::None && request.interpolation_geometry)) &&
         stages->raster_geometry.empty())
         return refuse("reason=ngg-draw-geometry-unavailable");
+    // The ordinary vertex attempt runs first and refuses what only this route can express.
+    note_refused_shader_recovered("vs", request.diagnostic.program_address, request.linked_code,
+                                  request.dwords, "merged-NGG");
     return stages;
 }
 

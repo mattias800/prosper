@@ -4,14 +4,19 @@
 #include "gpu/diagnostics/capture_directory.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"   // recompile_coverage: the first unsupported instruction
 
+#include <algorithm>
+#include <atomic>
+#include <compare>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <mutex>
-#include <atomic>
 #include <map>
+#include <mutex>
 #include <set>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace prosper::gpu {
 struct RefusedShaderInputCount {
@@ -25,11 +30,26 @@ namespace {
 // One bit per stage tag (vs, ps, cs, vsmain) under an epoch that advances in steps of 16.
 constexpr uint64_t kStageBits = 15u;
 
+// What a refused program and the longer one another route linked it into have in common.
+struct ProgramStart {
+    std::string stage;
+    uint64_t address = 0;
+    std::vector<uint32_t> words;
+    auto operator<=>(const ProgramStart&) const = default;
+};
+
+ProgramStart program_start(const char* stage, uint64_t address, const uint32_t* code,
+                           size_t dwords) {
+    return {stage, address, {code, code + std::min<size_t>(dwords, 16)}};
+}
+
 struct DumpState {
     std::mutex mutex;
     std::string root;            // empty: derive from PROSPER_CAPTURE_DIR on first use
     std::string directory;       // created lazily on the first refusal
     std::set<std::pair<std::string, uint64_t>> seen;   // (stage, code hash)
+    std::map<ProgramStart, std::string> refused_files;   // -> .bin name
+    std::map<ProgramStart, std::string> recovered;   // -> route
     // Same identity as program deduplication, so VA reuse and relocation cannot mix counters.
     std::map<std::pair<std::string, uint64_t>, std::shared_ptr<RefusedShaderInputCount>> input_sets;
     std::atomic<uint64_t> input_set_global_locks{0};
@@ -88,6 +108,22 @@ void write_input_set_count(const RefusedShaderInputCount& sets) {
     if (FILE* f = std::fopen(path.c_str(), "w")) {
         std::fprintf(f, "distinct_input_sets=%zu%s\n", sets.identities.size(),
                      sets.identities.size() >= kRefusedShaderMaxInputSetsCounted ? "+" : "");
+        std::fclose(f);
+    }
+}
+
+// Under the state's mutex, when a program is both refused and compiled by another route.
+void report_recovered(const DumpState& s, const ProgramStart& program, const std::string& file,
+                      const std::string& route) {
+    const auto address = static_cast<unsigned long long>(program.address);
+    std::fprintf(stderr,
+                 "[refused-shader] %s 0x%llx recovered: the %s route compiled it, so this refusal "
+                 "loses no draw (%s)\n",
+                 program.stage.c_str(), address, route.c_str(), file.c_str());
+    const std::filesystem::path index = std::filesystem::path(s.directory) / "index.txt";
+    if (FILE* f = std::fopen(index.string().c_str(), "a")) {
+        std::fprintf(f, "%s addr=0x%llx recovered-by=%s file=%s\n", program.stage.c_str(), address,
+                     route.c_str(), file.c_str());
         std::fclose(f);
     }
 }
@@ -189,7 +225,22 @@ static bool note_refused_shader_impl(const char* stage, uint64_t address, const 
                  coverage.first_bad_op, refusal.c_str(), path.string().c_str(),
                  written ? "" : " (WRITE FAILED)", reject.empty() ? "" : " reject=\"",
                  reject.c_str(), reject.empty() ? "" : "\"");
+    const ProgramStart program = program_start(stage, address, code, dwords);
+    s.refused_files[program] = file;
+    if (const auto route = s.recovered.find(program); route != s.recovered.end())
+        report_recovered(s, program, file, route->second);
     return written;
+}
+
+void note_refused_shader_recovered(const char* stage, uint64_t address, const uint32_t* code,
+                                   size_t dwords, const char* route) {
+    if (!stage || !code || !dwords) return;
+    const ProgramStart program = program_start(stage, address, code, dwords);
+    DumpState& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.recovered.emplace(program, route).second) return;
+    if (const auto file = s.refused_files.find(program); file != s.refused_files.end())
+        report_recovered(s, program, file->second, route);
 }
 
 bool note_refused_shader(const char* stage, uint64_t address, const uint32_t* code, size_t dwords,
@@ -338,6 +389,8 @@ void reset_refused_shader_dump_for_test(const std::string& root) {
     s.root = root;
     s.directory.clear();
     s.seen.clear();
+    s.refused_files.clear();
+    s.recovered.clear();
     s.input_sets.clear();
     s.full.store(false);
     s.declined_full.store(false);
