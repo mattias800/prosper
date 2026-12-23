@@ -819,8 +819,8 @@ by that setting. No new runtime result or rung change is claimed here.
   `pakchunk0-ps5.pak`. The bytes had arrived; the read's batch was never submitted, because two empty
   batches held the ring's two in-flight places. The empty batches came from `GetSize` answering a
   leftover register value for a new command buffer (#5636). Eliminated on the way, 2026-12-23:
-  - *A lost condition-variable wake.* Six dumps of stuck runs hold 42-65 waiting threads each and
-    not one signal that a waiter missed.
+  - *A lost condition-variable wake.* In the retained events of four stuck runs (41-42 waiting
+    threads each) no signal came after a wait that did not wake.
   - *A lost host thread* (#5630). A build with that fix still hung. Our high-water mark for the ring
     equalled the guest's last completed token, so no completion had even been attempted.
   - *Slow startup under load.* The same process stayed there until it was closed.

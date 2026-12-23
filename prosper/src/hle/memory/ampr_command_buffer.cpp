@@ -84,11 +84,13 @@ bool ampr_cb_tracks_offset_arg(uint64_t a2) {
 }
 
 uint64_t ampr_cb_capacity_arg(uint64_t a1, uint64_t a2, uint64_t a5) {
-    // Observed constructor shapes place capacity in a1 (APR request), a2 (Pathless IoStore batch),
-    // or a5 (DOLL IoStore batch). Pointer-valued arguments are outside this conservative bound.
+    // Observed constructor shapes place capacity in a1 (APR request) or a2 (Pathless IoStore batch).
+    // Pointer-valued arguments are outside this conservative bound.
     if (a1 && a1 <= 0x100000) return a1;
-    // DOLL uses a2=1 as a mode flag and carries capacity in a5. Pathless's PS5 3.20 shape instead
-    // supplies the actual command-buffer size in a2, so accept only a plausible packet capacity.
+    // Pathless's PS5 3.20 shape supplies the actual command-buffer size in a2, so accept only a
+    // plausible packet capacity. a5 was read as DOLL's (PPSA17942) capacity, 0x720; that title's
+    // wrapper (eboot+0x59b60b0) forwards only `cb`, so it was a leftover register (#5636). It stays
+    // as the last guess for a buffer nothing is attached to; ampr_cb_set_buffer replaces it.
     if (a2 >= 0x20 && a2 <= 0x100000) return a2;
     if (a5 && a5 <= 0x100000) return a5;
     return 0;
@@ -166,8 +168,8 @@ uint64_t ampr_cb_offset(uint64_t cb) {
 // object through a constructor-shaped call.
 //
 // It is also the guest STATING the size, so it replaces whatever capacity the constructor recorded.
-// The constructor only has a guess: UE4 (PPSA17942 eboot+0x22a1180) calls it with nothing but `cb`
-// and then attaches 0x4000 bytes, so ampr_cb_capacity_arg read leftover registers. When a5 happened
+// For UE4 that was only a guess: PPSA17942 (eboot+0x22a1180) calls the constructor with nothing but
+// `cb` and then attaches 0x4000 bytes, so ampr_cb_capacity_arg read leftover registers. When a5 happened
 // to hold 0x10 the new buffer looked full (`GetSize - GetCurrentOffset` < one read), the guest
 // submitted two EMPTY batches, and its two-in-flight ring never moved again (#5636).
 // CONFIDENCE: HIGH (guest disassembly plus the recorded state of a live hung process).
