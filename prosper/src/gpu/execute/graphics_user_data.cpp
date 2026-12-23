@@ -105,8 +105,16 @@ uint32_t chain_value_words(const GraphicsStageProgram& program) {
     return memo.vertex;
 }
 
+// Zero for a range that does not start at the first user SGPR.
+uint32_t declared_user_words(const AgcShaderHeader* header) {
+    if (!header || !header->specials ||
+        !guest_readable(reinterpret_cast<uintptr_t>(header->specials), sizeof(AgcShaderSpecials)))
+        return 0;
+    return header->specials->user_data_range_start ? 0 : header->specials->user_data_range_end;
+}
+
 // How many user SGPRs the launch loads; zero when the draw does not say.
-uint32_t loaded_user_words(const RegisterFile& sh, bool pixel) {
+uint32_t loaded_user_words(const RegisterFile& sh, bool pixel, const AgcShaderHeader* header) {
     namespace P = prosper::agc::Pm4;
     const auto rsrc2 = sh.find(pixel ? P::SPI_SHADER_PGM_RSRC2_PS : P::SPI_SHADER_PGM_RSRC2_GS);
     if (rsrc2 == sh.end()) return 0;
@@ -115,7 +123,8 @@ uint32_t loaded_user_words(const RegisterFile& sh, bool pixel) {
                       P::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR_SHIFT &&
                   P::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_MSB_SHIFT ==
                       P::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR_MSB_SHIFT);
-    const uint32_t count = ngg_rsrc2_gs_user_sgprs(rsrc2->second);
+    uint32_t count = ngg_rsrc2_gs_user_sgprs(rsrc2->second);
+    if (!pixel && !count) count = gs_loaded_user_sgprs(rsrc2->second, declared_user_words(header));
     return count <= kMaxGraphicsUserWords ? count : 0;
 }
 
@@ -168,7 +177,7 @@ void attach_graphics_user_data(std::shared_ptr<ShaderResourceTable>& table, cons
     if (table && table->resources.empty()) return;
     const uint32_t read = graphics_value_words(program, stage);
     if (!read) return;   // nearly every draw
-    const uint32_t loaded = loaded_user_words(state.sh, pixel);
+    const uint32_t loaded = loaded_user_words(state.sh, pixel, program.header);
     if (!(read & (loaded == 32 ? ~0u : (1u << loaded) - 1u))) return;
     uint32_t words[kUserSgprs];
     read_user_sgprs(state.sh, pixel ? P::SPI_SHADER_USER_DATA_PS_0 : P::SPI_SHADER_USER_DATA_GS_0,

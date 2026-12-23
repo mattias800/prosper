@@ -118,6 +118,31 @@ TEST(GraphicsUserData, TheVertexStageStartsAtS8) {
     EXPECT_FALSE(past);
 }
 
+// AGC leaves USER_SGPR zero on some vertex programs that read s8 and up. A pixel program that has
+// zero there starts with s_mov_b32 m0, s0: its s0 is PRIM_MASK, and it has no user data.
+TEST(GraphicsUserData, AVertexCountOfZeroIsTheDeclaredRange) {
+    const auto words = [](uint32_t count, uint16_t start, uint16_t end, bool pixel) {
+        AgcShaderSpecials specials{};
+        specials.user_data_range_start = start;
+        specials.user_data_range_end = end;
+        AgcShaderHeader header{};
+        header.specials = &specials;
+        Table table;
+        attach_graphics_user_data(
+            table, draw(count, pixel),
+            {decoded({pixel ? kMovV0S1 : kMovV0S9, kEnd}), nullptr, 0, &header},
+            pixel ? GraphicsValueStage::PixelWave64 : GraphicsValueStage::Vertex);
+        return graphics_user_words(table.get());
+    };
+    EXPECT_EQ(words(0, 0, 6, false), 6u);
+    EXPECT_EQ(words(4, 0, 6, false), 4u) << "the hardware's count comes first";
+    EXPECT_EQ(words(0, 0, 0, false), 0u);
+    EXPECT_EQ(words(0, 0, 1, false), 0u) << "s9 is past the range";
+    EXPECT_EQ(words(0, 2, 6, false), 0u) << "a range that does not start at s8";
+    EXPECT_EQ(words(0, 0, 33, false), 0u) << "no launch loads 33 words";
+    EXPECT_EQ(words(0, 0, 6, true), 0u);
+}
+
 TEST(GraphicsUserData, KeepsTheOtherBindings) {
     auto table = std::make_shared<ShaderResourceTable>();
     table->resources = {texture(34), texture(126), texture(kComputeInternalGdsBinding)};

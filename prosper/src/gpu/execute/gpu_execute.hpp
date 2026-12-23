@@ -2405,9 +2405,9 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const bool rect_list_synthesis = needs_rect_list_synthesis(
         rs.prim_type, draw && draw->indexed, vcount_hint, vrt.get());
     attach_graphics_user_data(vrt, ds,
-                              {vertex_code, chain_code, vertex_prolog.prefix_dwords},
+                              {vertex_code, chain_code, vertex_prolog.prefix_dwords, vertex_header},
                               GraphicsValueStage::Vertex);
-    attach_graphics_user_data(prt, ds, {pixel_code, {}, 0},
+    attach_graphics_user_data(prt, ds, {pixel_code, {}, 0, nullptr},
                               rs.ps_wave32 ? GraphicsValueStage::PixelWave32
                                            : GraphicsValueStage::PixelWave64);
     // Keep this diagnostic narrow enough for a routed title run.  PROSPER_DBG/GFXLOG both perturb
