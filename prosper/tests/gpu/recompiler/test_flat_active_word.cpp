@@ -601,9 +601,10 @@ TEST(FlatActiveWord, ABufferOffsetRetainsExactNativeMaskMaterialization) {
         for (bool dispatcher : {false, true})
             for (uint32_t source : {106u, 107u, 126u, 127u}) {
                 auto code = scalar_offset_buffer({typed, dispatcher, 124, true, false});
-                code[2] = 0xbf800000u;
+                // CMPX supplies EXEC before the offset is read; it leaves VCC alone.
+                code[2] = source < 108 ? 0x7d840080u   // v_cmp_eq_u32 vcc, 0, v0
+                                       : 0xbf800000u;
                 code[6] = (source << 24u) | 0x00030301u;
-                // CMPX supplies actual VCC/EXEC before the offset is read.
                 accepted(compile(code, dispatcher), dispatcher);
             }
 }

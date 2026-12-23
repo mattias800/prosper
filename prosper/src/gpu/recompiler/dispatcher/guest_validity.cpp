@@ -1,6 +1,8 @@
 // guest_validity.cpp -- see guest_validity.hpp.
 #include "gpu/recompiler/dispatcher/guest_validity.hpp"
 
+#include "gpu/recompiler/ir/analysis/spill_slots.hpp"
+#include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 
 #include <algorithm>
@@ -43,11 +45,13 @@ void hand_over(const EntryValidity& end, SpilledMaskHalves& marks) {
 
 GuestValidity::GuestValidity(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const DispatchPlan& plan)
-    : ins_(request.ins), region_(b, request, initial, plan) {
+    : ins_(request.ins),
+      region_(b, request, initial, plan, /*guest_words*/ true) {   // DispatchTags says what is held
     if (!solved()) return;
     keep_unnamed(initial, plan.registers);
     before_.resize(ins_.size());
     find_nonempty();
+    name_addtid_slots();
     for (uint32_t block : region_.cfg.rpo) replay_block(block);
 }
 
@@ -77,6 +81,32 @@ void GuestValidity::find_nonempty() {
         const LaneSet on = nonempty_on_entry(cfg, *region_.facts, block);
         if (on != kNoLanes) nonempty_[block].push_back(on);
     }
+}
+
+// The analysis names an ADDTID slot by its address, M0 + offset; the emitter and its variable name it
+// by the offset. Two pairs of the same sum are one slot to the analysis and two to the emitter, of
+// which one can hold an older word. So the names are only joined where every access has the same M0.
+void GuestValidity::name_addtid_slots() {
+    if (!region_.options.addtid_is_spill_slot) return;
+    const auto slots = addtid_slots(region_.cfg, ins_);
+    std::optional<uint32_t> m0;
+    for (size_t inst = 0; inst < slots.size(); ++inst) {
+        if (!is_addtid(ins_[inst])) continue;
+        if (slots[inst] == kUnknownWord) return;
+        const uint32_t here = (slots[inst] - kAddtidSlots) * 4u - (ins_[inst].literal & 0xffffu);
+        if (m0 && *m0 != here) return;
+        m0 = here;
+    }
+    addtid_m0_ = m0;
+}
+
+int GuestValidity::slot_word(WordId slot) const {
+    return addtid_spill_word((slot - kAddtidSlots) * 4u - addtid_m0_.value_or(0));
+}
+
+int GuestValidity::vector_number(WordId word) const {
+    if (word >= kVgprWords && word < kVgprEnd) return word - kVgprWords;
+    return addtid_m0_ && is_addtid_slot(word) ? slot_word(word) : -1;
 }
 
 // CONFIDENCE: HIGH -- a scalar fact confined to a set S reads "whenever S is not empty"
@@ -116,16 +146,26 @@ void GuestValidity::replay_block(uint32_t block) {
         before_[inst] = known;
         const Step& step = program.steps[inst];
         const LaneSet before = facts.exec_before(inst), after = facts.exec_after(inst);
+        for (const WordRead& read : program.reads_of(step))
+            if (addtid_m0_ && is_addtid_slot(read.word) &&
+                facts.lanes().validity(state[program.words.index(read.word)], before) ==
+                    Validity::Defined)
+                addtid_reloads_.insert(ins_[inst].pc);
         apply_step(program, step, facts.lanes(), before, state);
         bool scalars = step.unknown;
         std::set<int> genuine;
         const auto consider = [&](size_t index) {
-            if (facts.lanes().validity(state[index], after) == Validity::Defined)
-                genuine.insert(program.words.word(index) - kVgprWords);
+            const int number = vector_number(program.words.word(index));
+            if (number >= 0 && facts.lanes().validity(state[index], after) == Validity::Defined)
+                genuine.insert(number);
         };
         for (const WordWrite& write : program.writes_of(step)) {
             scalars |= write.word <= kSccWord;
-            if (before != after || write.word < kVgprWords || write.word >= kVgprEnd) continue;
+            if (before != after || vector_number(write.word) < 0) continue;
+            if (is_addtid_slot(write.word)) {
+                consider(program.words.index(write.word));
+                continue;
+            }
             for (size_t i = program.words.index(write.word); i < program.words.size(); ++i) {
                 if (program.words.word(i) >
                     std::min<WordId>(write.last == kNoWord ? write.word : write.last, kVgprEnd - 1))
@@ -136,9 +176,7 @@ void GuestValidity::replay_block(uint32_t block) {
         if (scalars) update_scalars(block, state, known);
         // Another EXEC: what is genuine in its lanes is another set.
         if (before != after)
-            for (size_t i = 0; i < program.words.size(); ++i)
-                if (program.words.word(i) >= kVgprWords && program.words.word(i) < kVgprEnd)
-                    consider(i);
+            for (size_t i = 0; i < program.words.size(); ++i) consider(i);
         if (!genuine.empty()) exec_vectors_after_[ins_[inst].pc] = std::move(genuine);
     }
 }
@@ -161,6 +199,13 @@ EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
         scalar(base);
         scalar(base + 1);
     }
+    const auto held = [&](int reg) {
+        return tags.scalar_words.contains(reg) || tags.mask_words.contains(reg) ||
+               tags.mask_pairs.contains(reg) || tags.mask_pairs.contains(reg - 1);
+    };
+    for (int reg : registers.sregs)
+        if (reg <= 105 && !held(reg) && scalar_defined(facts.fact(state, scalar_word(reg)), block))
+            result.lost_scalars.insert(reg);
     if (tags.scalar_scc && !scalar_defined(facts.fact(state, kSccWord), block))
         result.missing_scalars.insert(kRelayedScc);
     for (int reg : registers.vregs) {
@@ -173,14 +218,41 @@ EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
         if (facts.lanes().validity(fact, exec) == Validity::Defined)
             result.exec_vectors.insert(reg);
     }
+    add_slots(state, block, tags, result);
     return result;
+}
+
+void GuestValidity::add_slots(const FactState& state, uint32_t block, const BlockTags& tags,
+                              EntryValidity& result) const {
+    const WordFacts& facts = *region_.facts;
+    const LaneSet exec = facts.exec_before(region_.cfg.blocks[block].first);
+    const StateWords& words = facts.program().words;
+    for (size_t i = 0; i < words.size(); ++i) {
+        const WordId word = words.word(i);
+        if (addtid_m0_ && is_addtid_slot(word)) {
+            if (facts.lanes().validity(state[i], exec) == Validity::Defined)
+                result.exec_vectors.insert(slot_word(word));
+            if (facts.lanes().validity(state[i], kAllLanes) == Validity::Defined)
+                result.full_addtid_slots.insert(slot_word(word));
+        }
+        if (!is_lane_slot(word)) continue;
+        const std::pair slot((word - kLaneSlots) / 64, (word - kLaneSlots) % 64);
+        const auto tag = tags.slot_domains.find(slot);
+        const bool typed = tag != tags.slot_domains.end() && tag->second != SpillSlotDomain::Other;
+        if ((!typed || tag->second != SpillSlotDomain::Conflict) &&
+            scalar_defined(state[i], block)) {
+            result.defined_slots.insert(slot);
+            if (!typed) result.untyped_slots.insert(slot);
+        }
+        if (state[i].loaded) result.loaded_slots.insert(slot);
+    }
 }
 
 void GuestValidity::publish(DispatchPlan& plan) const {
     auto& validity = plan.validity;
-    validity.tracks_exec_vectors = true;
-    validity.refuses_missing_samplers = true;
+    validity.from_analysis = validity.tracks_exec_vectors = true;
     validity.exec_vectors_after = exec_vectors_after_;
+    validity.at_pc.addtid_reload = addtid_reloads_;
     for (uint32_t block = 0; block < validity.in.size(); ++block) {
         const BlockTags* tags = plan.tags.at(block);
         if (tags && region_.facts->facts_at_entry(block))

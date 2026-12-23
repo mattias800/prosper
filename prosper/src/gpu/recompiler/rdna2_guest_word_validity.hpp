@@ -9,6 +9,9 @@
 
 namespace prosper::gpu {
 
+struct RegState;
+struct SpirvCompute;
+
 class GuestWordValidity {
 public:
     virtual ~GuestWordValidity() = default;
@@ -28,5 +31,10 @@ struct KeptWords {
 };
 int scalar_read_not_kept(const Rdna2Inst& in, const KeptWords& kept, const GuestWordValidity& guest,
                          uint32_t wave_size);
+
+// Whether `in` reads a word that the guest defined and `state` has no value for: a scalar
+// (RegState::lost_scalars), which would be lowered as zero, or a spilled one (lost_slots). The facts
+// call what is computed from it genuine, so a mark is not enough.
+bool reads_lost_word(const SpirvCompute& b, const RegState& state, const Rdna2Inst& in);
 
 }   // namespace prosper::gpu

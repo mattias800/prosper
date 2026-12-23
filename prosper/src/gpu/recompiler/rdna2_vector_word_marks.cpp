@@ -191,6 +191,16 @@ bool meet_arbitrary(const ScalarSourceMarks& a, const ScalarSourceMarks& b) {
     return (arbitrary(a) || arbitrary(b)) && no_hard_lane(a) && no_hard_lane(b);
 }
 
+// The lanes that have spilled on either path into a meet.
+uint32_t meet_spilled_exec(const RegState* current, uint32_t a, uint32_t b) {
+    if (a == b || !b) return a;
+    if (!a) return b;
+    constexpr uint32_t none = ScalarSourceMarks::kNoSpilledExec;
+    if (a == none || b == none || !current) return none;
+    if (exec_within(*current, a, b)) return a;
+    return exec_within(*current, b, a) ? b : none;
+}
+
 void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
                  const RegState* current = nullptr, bool explicit_sources = false,
                  bool cfg_join = false) {
@@ -263,6 +273,7 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
     into.placeholder = into.placeholder || other.placeholder;
     into.memory = into.memory || other.memory;
     into.hard = into.hard || other.hard;
+    into.spilled_exec = meet_spilled_exec(current, into.spilled_exec, other.spilled_exec);
     // CONFIDENCE: MED -- an unconfined hard result has no defined domain to owe a loop proof,
     // except an arbitrary one: each of its lanes is arbitrary or defined, and a defined lane still
     // owes the roots it was defined under. It keeps them, so a read through it stays checked at
@@ -551,6 +562,7 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
                 const auto slot = rs.lds_addtid_marks.find(
                     (static_cast<uint64_t>(m0->second) << 32) | in.literal);
                 if (slot != rs.lds_addtid_marks.end()) union_marks(marks, slot->second);
+                marks.spilled_exec = 0;   // the lowering answered it
             }
         }
         if (in.fmt != Rdna2Format::DS) return marks;
@@ -590,6 +602,16 @@ ScalarSourceMarks narrowed_spill_marks(const RegState& rs, const ScalarSourceMar
         if (vector_word_defined_in_exec(rs, both, rs.exec) ||
             !vector_word_defined_in_exec(rs, spilled, rs.exec))
             return both;
+        // CONFIDENCE: HIGH -- the second arm of a partition, as for a VGPR write: EXEC = whole &
+        // ~part, `held` misses no lane of part, and this spill completes the rest of whole. A loop
+        // obligation on either side keeps the narrower answer below.
+        const auto partition = exec_partition(rs, rs.exec);
+        if (partition && held->hard && held->outside_exec &&
+            exec_within(rs, partition->second, held->outside_exec) &&
+            spilled.blanket_roots.empty() && held->blanket_roots.empty()) {
+            both.outside_exec = partition->first;
+            return both;
+        }
     }
     // CONFIDENCE: HIGH -- the lanes outside never spilled on this path; the model still hands them
     // the spilled word, which is not what hardware's slot holds.
@@ -599,6 +621,15 @@ ScalarSourceMarks narrowed_spill_marks(const RegState& rs, const ScalarSourceMar
     auto marks = spilled;
     union_marks(marks, unwritten, &rs);
     return marks;
+}
+
+// The lanes that have spilled once those of the current EXEC have, too: `held` had before.
+uint32_t widened_spilled_exec(const RegState& rs, uint32_t held) {
+    if (!held || held == ScalarSourceMarks::kNoSpilledExec) return held ? rs.exec : 0;
+    if (exec_within(rs, rs.exec, held)) return held;
+    // The second arm of a partition: EXEC = whole & ~part.
+    const auto partition = exec_partition(rs, rs.exec);
+    return partition && exec_within(rs, partition->second, held) ? partition->first : rs.exec;
 }
 }   // namespace
 
@@ -639,12 +670,23 @@ void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, 
         // path spilled there before.
         if (holds && held->second != stored) stored = b.sel(rs.exec, stored, held->second);
         marks = narrowed_spill_marks(rs, marks, holds ? &held_marks->second : nullptr);
+        marks.spilled_exec = widened_spilled_exec(rs, holds ? held_marks->second.spilled_exec
+                                                            : ScalarSourceMarks::kNoSpilledExec);
     }
     rs.lds_addtid[key] = stored;
     // A stale slot is real LDS content, not an arbitrary value: the meet above made it hard.
     // A spill carries the canonical proof, not a VGPR generation view.
     marks.current_roots.reset();
     rs.lds_addtid_marks[key] = std::move(marks);
+}
+
+bool addtid_reload_is_spilled(const RegState& rs, uint32_t pc, uint64_t key) {
+    const auto marks = rs.lds_addtid_marks.find(key);
+    if (marks == rs.lds_addtid_marks.end() || !marks->second.spilled_exec) return true;
+    const uint32_t spilled = marks->second.spilled_exec;
+    return rs.proven_addtid_reload == pc ||
+           (spilled != ScalarSourceMarks::kNoSpilledExec && exec_within(rs, rs.exec, spilled)) ||
+           vector_word_defined_in_exec(rs, marks->second, rs.exec);   // a defined word was spilled
 }
 
 std::optional<RelativeBankSourceProof>

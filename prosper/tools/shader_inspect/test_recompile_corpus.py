@@ -284,6 +284,17 @@ def test_classify_keeps_mode_and_reason_and_reads_a_wrappers_inner_reject():
     }
 
 
+def test_classify_does_not_take_the_reason_of_a_nested_refusal():
+    structured = "recompile-reject sh=1/2 mode=unresolved-operand pc=29 words=bf86000a fmt=4 op=0x6"
+    nested = (
+        " unresolved=[branch outside every recognised region; dispatcher pc=874 reason=a]"
+        " retry=mask-halves-as-bool[cfg-recompile-reject mode=x pc=776 unresolved=[y] reason=b]"
+    )
+    got, plain = sc.classify(structured + nested), sc.classify(structured)
+    assert (got["reason"], got["pc"]) == (plain["reason"], 29)
+    assert got["unresolved"].endswith("dispatcher pc=874 reason=a")
+
+
 def test_classify_falls_back_to_the_program_then_to_format_and_opcode():
     cfg = sc.classify(
         "compute-cfg-reject pc=1 reason=wave64-ambiguous-mask-read",

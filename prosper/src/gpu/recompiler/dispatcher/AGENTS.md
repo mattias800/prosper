@@ -22,7 +22,7 @@ with unreachable groups keeps the switch, which alone compiles those.
 | part | files |
 | --- | --- |
 | entry: builds the plan, then emits the loop and hands back the terminal state | `emit_dispatcher.cpp` |
-| the plan (`DispatchPlan`), plain data | `dispatch_plan.hpp`, `dispatch_shape`, `service_plan`, `dispatch_registers`, `dispatch_blocks`, `dispatch_groups`, `mask_storage` |
+| the plan (`DispatchPlan`), plain data | `dispatch_plan.hpp`, `dispatch_shape`, `service_plan`, `dispatch_registers`, `dispatch_blocks`, `dispatch_groups`, `mask_storage`, `addtid_slots` |
 | where values are and whether they are genuine (`DispatchTags`, `DispatchValidity`, `EntryM0Tokens`) | `dispatch_facts`, `wave64_mask_facts`, `entry_m0_tokens` |
 | which instruction is a service | `service_recognizers` |
 | emission context: Function variables, constants, `load_state` / `save_state` | `dispatch_emission.hpp`, `register_variables`, `dispatch_state` |
@@ -50,9 +50,10 @@ asked of `WordFacts` for the region's own blocks (`region_facts`) from `region_e
 
 | part | question, or what it is instead |
 | --- | --- |
-| `EntryValidity::missing_scalars` | is the word (SCC) Defined, with domain Data, at the block entry, in the reader's EXEC |
+| `EntryValidity::missing_scalars` | is the word (SCC) Defined at the block entry, in the reader's EXEC |
 | `missing_vectors`, `hard_vectors`, `exec_vectors` | validity of the VGPR at the block entry: Defined, Defined in the entry EXEC, Arbitrary or Hard |
-| `defined_slots`, `loaded_slots` | validity (and `loaded`) of a spill slot, which the analysis has as a word per lane some instruction names (`kLaneSlots`, `kAddtidSlots` in `ir/analysis/state_words.hpp`). `GuestValidity` does not ask it yet |
+| `defined_slots`, `loaded_slots` | validity (and `loaded`) of a spill slot, which the analysis has as a word per lane some instruction names (`kLaneSlots`, `kAddtidSlots` in `ir/analysis/state_words.hpp`) |
+| `PcValidity::addtid_reload`, `full_addtid_slots`, the slots in `exec_vectors` | validity of the ADDTID slot at the reload, or at the block entry. The analysis names a slot by its address and the emitter by its offset, so `GuestValidity` answers only where every access has one constant M0 |
 | `loaded_vectors`, `loaded_scalars` | `WordFact::loaded` |
 | `EntryM0Tokens::in`, `Wave64BlockFacts::m0_tokens` | validity: Hard. That the save and the restore of the token read no value is a rule about those two instructions |
 | `PcValidity`: `vcc_*`, `scalar_data_writelane`, `scc_branch` | are the sources (and the other VCC word) Defined and Data at the pc |
@@ -70,16 +71,29 @@ a wave vote in the SCC variable, whatever its sources are.
 beside their tags. `ValiditySourceScope(ValiditySource::Analysis)` replaces them for the regions
 compiled in its lifetime; only tests and `shader_inspect --dispatch-validity=analysis` open one. The
 solvers then run without marks, for the tags alone, and ask `GuestWordValidity` where they asked a
-mark; `GuestValidity` publishes the block entries from the same facts. Three rules hold there:
+mark; `GuestValidity` publishes the block entries from the same facts. These rules hold there:
 
 - A value is used only when its tag and its validity both allow it. A word that the guest defined
-  and no variable holds is refused (`defined-word-not-kept`), since the emitter has nothing to read.
+  and no variable holds is refused where a case reads it as a dword (`RegState::lost_scalars` and
+  `lost_slots`, `defined-word-not-kept`), since the emitter would read zero. A mark there is not
+  enough: the facts call every value computed from the word genuine.
+- So the facts are about the guest's words alone (`WordFactOptions::guest_words`): that prosper holds
+  a pair as one Bool per lane is the tags' answer. A lane slot no tag types is genuine all the same;
+  only where it has both variables is it lost (`EntryValidity::untyped_slots`).
+- A phase hands its last state to the next as values, with no marks. What the analysis proved there
+  goes along by id (`RegState::phase_end_proof`), so a later value in the same place has no proof.
+- A fragment packet supplies VCC and SCC at its first instruction. No other region's launch does.
 - A scalar fact confined to a lane set S means "whenever S is not empty". The word counts as defined
   for every lane, or behind an execz/execnz branch that proves a lane of S on.
 - A mark of a register that the region does not name passes through every block, because the code
   after the region may read it.
 
 Inside one switch case the emitter's own marks answer, under either source.
+
+`test_suites_under_analysis` runs suites written for the plan's solvers with the analysis as the
+source. Known difference: a saved mask whose halves went through lane slots names no set of lanes, so
+a VGPR written under the outer EXEC is not proved after it is restored
+(`DispatcherEntryActiveWords.ASavedMaskKeepsItsWordsThroughAWritelaneSpill`).
 
 `shader_inspect --cfg-dispatch-facts` prints the comparison for one program, a case per reader.
 `effect=admits` and `effect=refuses` are the ones a switch-over would feel; `gap` names what the

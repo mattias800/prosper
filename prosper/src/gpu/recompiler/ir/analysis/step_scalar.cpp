@@ -111,6 +111,7 @@ void StepBuilder::read_scalar_operand(const Operand& operand, uint32_t words) {
 }
 
 void StepBuilder::write(WordWrite write) {
+    if (options_.guest_words) write.half = Domain::Data;
     program_.words.mention(write.word);
     program_.writes.push_back(write);
 }

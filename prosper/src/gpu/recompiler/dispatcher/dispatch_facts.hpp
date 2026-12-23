@@ -48,6 +48,7 @@ struct BlockTags {
     // SCC or the false placeholder stored for an unrepresentable wave-mask result.
     bool scalar_scc = false;
     SpillSlotDomains slot_domains;
+    std::optional<uint32_t> addtid_m0;   // the constant in M0, which addresses every ADDTID slot
     bool operator==(const BlockTags&) const = default;
 };
 
@@ -76,10 +77,16 @@ struct DispatchTags {
 // guest program wrote, or that hardware loaded at launch, on every path to the block.
 struct EntryValidity {
     std::set<int> missing_scalars;   // SGPRs, and SCC as kRelayedScc
+    // SGPRs the guest defined and no variable holds. A case that has not written one reads zero.
+    std::set<int> lost_scalars;
     std::set<int> missing_vectors;
     std::set<int> hard_vectors;   // of those: a missing lane may be one whose value hardware knows
-    std::set<int> exec_vectors;   // VGPRs that are genuine in every lane EXEC enables here
+    // VGPRs, and ADDTID slots (addtid_spill_word), that are genuine in every lane EXEC enables here.
+    std::set<int> exec_vectors;
+    std::set<int> full_addtid_slots;   // genuine in every lane
     std::set<std::pair<int, int>> defined_slots;   // (VGPR, lane)
+    // Of those: nothing says which of its two variables, if it has two, holds the value.
+    std::set<std::pair<int, int>> untyped_slots;
     // Provenance: the value, or an operand of it, came from memory (#4787).
     std::set<int> loaded_vectors, loaded_scalars;
     std::set<std::pair<int, int>> loaded_slots;
@@ -100,6 +107,8 @@ struct PcValidity {
     // B32 writes of one VCC word: both sources are scalar data; and the other VCC word is too.
     std::unordered_set<uint32_t> vcc_b32_result, vcc_b32_pair;
     std::unordered_set<uint32_t> vcc_pack_pair, vcc_bfe_u64_result;
+    // ADDTID reloads whose spill slot holds a genuine word in every lane EXEC enables.
+    std::unordered_set<uint32_t> addtid_reload;
 };
 
 // The one place emission, the services and the storage plan ask whether a value is genuine. It is
@@ -109,15 +118,13 @@ struct DispatchValidity {
     // solved region has no proven value.
     bool tracked = false;
     bool tracks_exec_vectors = false;
-    // The plan's rules refuse the comparison that reads the texels of an overwritten sampler. The
-    // analysis calls those texels loaded data, so the sample itself has to refuse.
-    bool refuses_missing_samplers = false;
     std::vector<std::optional<EntryValidity>> in;
     PcValidity at_pc;
     // EntryValidity::exec_vectors after an instruction, by pc.
     std::map<uint32_t, std::set<int>> exec_vectors_after;
     // What the next phase of a native barrier program starts from.
     std::optional<SpilledMaskHalves> barrier_handoff;
+    bool from_analysis = false;   // GuestValidity filled this
 
     const EntryValidity* at(uint32_t block) const {
         if (block >= in.size()) return nullptr;

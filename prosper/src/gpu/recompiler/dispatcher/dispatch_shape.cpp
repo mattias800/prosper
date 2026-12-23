@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <string>
 #include <algorithm>
 #include <cstdlib>
 
@@ -14,6 +15,7 @@ bool reject_cfg(const SpirvCompute& b, uint32_t pc, const char* reason) {
     log_recompile_diagnostic(b.diagnostic,
                              b.is_compute ? "compute-cfg-reject" : "graphics-cfg-reject",
                              "terminal", "pc=%u reason=%s", pc, reason);
+    b.dispatcher_refusal = "pc=" + std::to_string(pc) + " reason=" + reason;
     return false;
 }
 

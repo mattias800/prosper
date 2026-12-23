@@ -90,11 +90,25 @@ RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
     add_masks(initial, wave_size, entry);
     // CONFIDENCE: HIGH -- every shell starts with a false VCC mask and SCC of its own making, which
     // no launch provides, and RegState does not say whether an id is that false, was merged with it
-    // or was handed on by a phase that never wrote it. So neither is a value here. VCC words held
-    // as scalar data have marks of their own and are answered above.
-    entry.words[kSccWord] = uniform_fact(Validity::Hard);
+    // or was handed on by a phase that never wrote it. So neither is a value here, except an SCC the
+    // phase before proved. VCC words held as scalar data have marks of their own and are answered
+    // above.
+    const auto& proof = initial.phase_end_proof;
+    const bool scc = initial.scc && initial.scc == proof.scc && !initial.scc_merge_placeholder;
+    entry.words[kSccWord] = uniform_fact(scc ? Validity::Defined : Validity::Hard);
     for (int reg = 0; reg < kVgprEnd - kVgprWords; ++reg)
         entry.words[vgpr_word(reg)] = vector_entry(initial, reg);
+    for (const auto& [vgpr, lanes] : initial.vgpr_lane_slots)
+        for (const auto& [lane, value] : lanes)
+            if (value && !initial.lane_slot_merge_placeholder.contains({vgpr, lane}))
+                entry.options.entry_slots.insert(lane_slot(vgpr, lane));
+    for (const auto& [slot, proved] : proof.mask_slots) {
+        const auto lanes = initial.vgpr_lane_mask_slots.find(slot.first);
+        if (lanes == initial.vgpr_lane_mask_slots.end()) continue;
+        const auto value = lanes->second.find(slot.second);
+        if (value != lanes->second.end() && value->second == proved)
+            entry.options.entry_slots.insert(lane_slot(slot.first, slot.second));
+    }
     return entry;
 }
 

@@ -123,6 +123,17 @@ struct RegState {
     // s_cselect/s_cmov/s_addc/s_subb carries the mark into its destination even with clean
     // explicit sources.
     bool scc_merge_placeholder = false;
+    // EntryValidity::lost_scalars of the dispatcher case being emitted, and the lane slots that are
+    // genuine and of which nothing says in which of two variables.
+    std::set<int> lost_scalars;
+    std::set<std::pair<int, int>> lost_slots;
+    // The values a dispatcher phase handed on that the validity analysis proved genuine at its end.
+    // The ids: a later value in the same place has no such proof, nor has the false every shell
+    // starts with. Bools only; a dword has marks of its own.
+    struct PhaseEndProof {
+        uint32_t scc = 0;
+        std::map<std::pair<int, int>, uint32_t> mask_slots;   // vgpr_lane_mask_slots
+    } phase_end_proof;
     // Scoped Wave64 fragment scalar-VCC admission needs an actual SCC producer, just as Wave32
     // does. Other Wave64 paths retain their established entry/condition policy.
     bool track_scc_definition = false;
@@ -271,10 +282,12 @@ struct RegState {
     // `ds_read_addtid_b32` reloads it. Per-invocation the slot is one value, keyed by the M0 SSA id
     // + the instruction offset (uconst is interned, so equal constant M0s share one id). A read of a
     // never-written slot rejects (fail-visible).
-    std::unordered_map<uint64_t, uint32_t> lds_addtid;
+    std::unordered_map<uint64_t, uint32_t> lds_addtid;   // by addtid_slot_key
     // The provenance of each slot's spilled word (addtid_spill_marks), so the reload carries the
     // spilled word's missing lanes instead of looking genuine (#5183).
     std::unordered_map<uint64_t, ScalarSourceMarks> lds_addtid_marks;
+    // The pc of an ADDTID reload whose lanes the dispatcher's facts prove spilled.
+    uint32_t proven_addtid_reload = UINT32_MAX;
     // One successful native sample result, consumed by its own word-mark transfer.
     NativeImageResultPublication native_image_result_publication;
 };
@@ -287,6 +300,9 @@ bool has_wave64_mask_half_pair(const RegState& rs, int base);
 void expire_wave64_mask_half(RegState& rs, int reg, int preserved_pair = -1);
 bool sreg_word_absent_unmasked(const RegState& rs, int r);
 bool sreg_word_may_be_fabricated(const RegState& rs, int r);
+inline uint64_t addtid_slot_key(uint32_t m0, uint32_t offset) {
+    return (static_cast<uint64_t>(m0) << 32) | offset;
+}
 bool b32_source_word_defined(const RegState& rs, const Operand& source);
 bool b32_sources_defined(const RegState& rs, const Rdna2Inst& in);
 }   // namespace prosper::gpu

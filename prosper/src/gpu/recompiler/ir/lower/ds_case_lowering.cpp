@@ -95,6 +95,12 @@ bool lower_ds_case(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
             ok = false;
             return true;
         }
+        if (!addtid_reload_is_spilled(rs, in.pc, slot->first)) {
+            b.stage_reject_pc = in.pc;
+            b.stage_reject_reason = "addtid-reload-without-a-proven-spill";
+            ok = false;
+            return true;
+        }
         uint32_t old = vreg_old(b, rs, in.dst.value);
         rs.vreg[in.dst.value] = slot->second;
         predicate_write(b, rs, in.dst.value, old);

@@ -62,9 +62,13 @@ void publish_wave64(Wave64Solution solution, DispatchPlan& plan) {
     for (uint32_t block = 0; block < solution.in.size(); ++block) {
         if (!solution.reachable[block]) continue;
         auto& in = solution.in[block];
+        in.tags.addtid_m0 = in.halves.active_vectors.spill_m0;
         plan.tags.in[block] = std::move(in.tags);
         auto active = std::move(in.halves.active_vectors.current);
-        plan.validity.in[block] = entry_validity(std::move(in.halves), std::move(active));
+        auto full_slots = std::move(in.halves.active_vectors.full_slots);
+        EntryValidity entry = entry_validity(std::move(in.halves), std::move(active));
+        entry.full_addtid_slots = std::move(full_slots);
+        plan.validity.in[block] = std::move(entry);
     }
 }
 

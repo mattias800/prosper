@@ -729,6 +729,8 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
         RecompileDiagnosticAttempt bool_half_diagnostics;
         bool_half_module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry, true,
                                                   nullptr, nullptr, true);
+        if (bool_half_module.empty())
+            attempt_diagnostics.note_failed_retry("mask-halves-as-bool", bool_half_diagnostics);
         bool_half_diagnostics.discard();
     }
     if (fold_retry) {
@@ -742,6 +744,9 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
             RecompileDiagnosticAttempt bool_half_diagnostics;
             bool_half_module = recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
                                                       false, nullptr, nullptr, true);
+            if (bool_half_module.empty())
+                original_diagnostics.note_failed_retry("mask-halves-as-bool",
+                                                       bool_half_diagnostics);
             bool_half_diagnostics.discard();
             if (!bool_half_module.empty()) {
                 original_diagnostics.discard();

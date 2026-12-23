@@ -11,6 +11,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 
 #include <cstdint>
+#include <set>
 #include <span>
 #include <vector>
 
@@ -99,6 +100,8 @@ struct Step {
 struct StepOptions {
     uint32_t wave_size = 64;
     bool native_interpolation = false;   // VINTRP is lowered to native fragment inputs
+    bool guest_words = false;   // WordFactOptions
+    std::set<WordId> followed_slots = {};
     // Of the same names in WordFactAblations.
     bool unruled_results = false, whole_vgprs = false, as_good_as_exec = false;
     bool image_address_not_listed = false;

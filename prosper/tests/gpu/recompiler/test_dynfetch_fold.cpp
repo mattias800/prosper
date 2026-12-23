@@ -1747,9 +1747,10 @@ int main() {
     // Every exit from this loop still reaches the stack initializer, so it cannot bypass the proof.
     // The synthetic terminal at PC2667 is the proven empty-stack target.
     std::vector<uint32_t> wave64_null_exit_shader(2668, 0xBF800000u);
-    wave64_null_exit_shader[0] = 0xBF850002u; // s_cbranch_scc1 pc3
-    wave64_null_exit_shader[1] = 0xBF840001u; // s_cbranch_scc0 pc3
-    wave64_null_exit_shader[2] = 0xBF82FFFDu; // s_branch pc0 (multi-exit back-edge)
+    wave64_null_exit_shader[0] = 0xBF068000u;   // s_cmp_eq_u32 s0, 0: a launch leaves SCC unknown
+    wave64_null_exit_shader[1] = 0xBF850002u;   // s_cbranch_scc1 pc4
+    wave64_null_exit_shader[2] = 0xBF840001u;   // s_cbranch_scc0 pc4
+    wave64_null_exit_shader[3] = 0xBF82FFFDu;   // s_branch pc1 (multi-exit back-edge)
     for (const Rdna2Inst& instruction : wave64_loop) {
         if (instruction.pc >= 2667) continue;
         for (uint32_t word = 0; word < instruction.len_dwords; ++word)
@@ -1760,6 +1761,7 @@ int main() {
     ComputeShaderConfig wave64_null_exit_config;
     wave64_null_exit_config.local_x = 1;
     wave64_null_exit_config.wave_size = 64;
+    wave64_null_exit_config.user_sgprs = {0};
     CHECK(!recompile_compute(wave64_null_exit_shader.data(),
                              wave64_null_exit_shader.size(),
                              &wave64_translation_resources,
