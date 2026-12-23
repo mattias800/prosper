@@ -45,6 +45,12 @@ struct ScalarSourceMarks {
     // input that can reach a result lane is hard, and every transfer that cannot prove that
     // clears it (memory results, relative and scalar sources, loop headers, dropped obligations).
     bool arbitrary = false;
+    // An ADDTID spill slot only: the EXEC value whose lanes have all spilled to it on this path,
+    // 0 for every lane and kNoSpilledExec when none is known. The slot's value is not what the memory
+    // of the other lanes holds. Whether the spilled word was itself missing is `placeholder`'s
+    // question. A register reloaded from the slot does not keep this.
+    static constexpr uint32_t kNoSpilledExec = UINT32_MAX;
+    uint32_t spilled_exec = 0;
     // An immutable refinement of this complete word's read dependencies in a narrower EXEC.
     // The legacy coverage and root planes above remain authoritative outside that view.
     std::shared_ptr<const CurrentWordRoots> current_roots;
@@ -95,6 +101,9 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in);
 // spilled there before in the others. lds_addtid_marks takes the marks of both, and says the other
 // lanes are missing when nothing was. The matching ds_read_addtid_b32 reload carries them (#5183).
 void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, uint32_t m0);
+// Whether every lane EXEC enables has spilled to the slot (addtid_slot_key) the reload at `pc` names.
+// A lane that has not reads memory this model does not have.
+bool addtid_reload_is_spilled(const RegState& rs, uint32_t pc, uint64_t key);
 ScalarSourceMarks vector_relative_source_marks(const SpirvCompute& b, const RegState& rs,
                                                const Rdna2Inst& in);
 ScalarSourceMarks vector_lane_read_marks(const RegState& rs, const Rdna2Inst& in);

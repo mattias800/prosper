@@ -181,7 +181,9 @@ struct MaskStorage {
 struct AddtidSlots {
     std::set<uint32_t> offsets;   // slots with a Function variable
     std::vector<std::set<uint32_t>> used, spilled;   // by case
-    // Reloads that nothing earlier in their case spilled for and that PcValidity does not answer.
+    // Reloads that nothing earlier in their case spilled for and that PcValidity does not answer. One
+    // that a spill precedes is asked at the reload (addtid_reload_is_spilled): the spill may have
+    // reached fewer lanes.
     std::unordered_set<uint32_t> unproven_reloads;
 };
 

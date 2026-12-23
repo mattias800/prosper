@@ -278,6 +278,8 @@ struct RegState {
     // The provenance of each slot's spilled word (addtid_spill_marks), so the reload carries the
     // spilled word's missing lanes instead of looking genuine (#5183).
     std::unordered_map<uint64_t, ScalarSourceMarks> lds_addtid_marks;
+    // The pc of an ADDTID reload whose lanes the dispatcher's facts prove spilled.
+    uint32_t proven_addtid_reload = UINT32_MAX;
     // One successful native sample result, consumed by its own word-mark transfer.
     NativeImageResultPublication native_image_result_publication;
 };

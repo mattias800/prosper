@@ -248,6 +248,7 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     const auto& request = e.request;
     if (e.plan.addtid_slots.unproven_reloads.contains(in.pc))
         return reject_cfg(b, in.pc, "addtid-reload-without-a-proven-spill");
+    if (validity.at_pc.addtid_reload.contains(in.pc)) state.proven_addtid_reload = in.pc;
     if (reads_lost_word(b, state, in)) return reject_cfg(b, in.pc, "defined-word-not-kept");
     bool ok = true;
     // CMPX may narrow EXEC while emitting this instruction. A reached-lane trace

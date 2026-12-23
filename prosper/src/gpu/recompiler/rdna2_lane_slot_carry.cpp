@@ -114,7 +114,8 @@ bool same_addtid_proof(const ScalarSourceMarks& a, const ScalarSourceMarks& c) {
     return a.placeholder == c.placeholder && a.hard == c.hard &&
            a.blanket_roots == c.blanket_roots && a.outside_exec == c.outside_exec &&
            a.scoped_complete_word == c.scoped_complete_word &&
-           a.scoped_blanket_roots == c.scoped_blanket_roots && a.arbitrary == c.arbitrary;
+           a.scoped_blanket_roots == c.scoped_blanket_roots && a.arbitrary == c.arbitrary &&
+           a.spilled_exec == c.spilled_exec;
 }
 }   // namespace
 

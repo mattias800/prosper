@@ -315,6 +315,7 @@ void CaseReload::load_addtid_slots() {
         marks.memory = true;
         marks.placeholder = marks.hard =
             !known_->full_addtid_slots.contains(addtid_spill_word(offset));
+        if (marks.hard) marks.spilled_exec = ScalarSourceMarks::kNoSpilledExec;
     }
 }
 

@@ -218,7 +218,8 @@ void restore_active_vector_words(const std::set<int>& current, RegState& state) 
     if (m0 == state.sreg.end()) return;
     for (auto& [key, mark] : state.lds_addtid_marks)
         if (key >> 32 == m0->second && mark.placeholder && mark.hard &&
-            current.contains(addtid_spill_word(static_cast<uint32_t>(key))))
+            current.contains(addtid_spill_word(static_cast<uint32_t>(key))) &&
+            !vector_word_defined_in_exec(state, mark, state.exec))   // or it names more lanes
             mark.outside_exec = state.exec;
 }
 

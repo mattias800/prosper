@@ -1,6 +1,7 @@
 // A pixel shader's ADDTID spill slot that one dispatcher case writes and another reloads. The slot has
 // a Function variable (dispatcher/addtid_slots.cpp), which holds a word and no validity: a reload is
-// accepted only where every lane it reads for is proven to have spilled a genuine word.
+// accepted only where every lane it reads for is proven to have spilled a genuine word, or
+// spilled earlier in the same case.
 // test_addtid_spill_exec draws the accepted form.
 #include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/dispatcher/validity_source.hpp"
@@ -26,10 +27,12 @@ constexpr std::array kSpillV5{0xdac00000u, 0x00000500u};   // ds_write_addtid_b3
 constexpr std::array kSpillV6{0xdac00000u, 0x00000600u};
 constexpr std::array kSpillV6At4{0xdac00004u,
                                  0x00000600u};   // offset 4: lane k writes lane k + 1's slot
+constexpr std::array kSpillV5At4{0xdac00004u, 0x00000500u};
 constexpr std::array kReload{0xdac40000u, 0x01000000u};   // ds_read_addtid_b32 v1
 constexpr std::array kNarrow{0x7d840d06u,
                              0xbea8246au};   // vcc = v6 == v6; s_and_saveexec_b64 s[40:41], vcc
 constexpr std::array kRestore{0xbefe0428u};   // s_mov_b64 exec, s[40:41]
+constexpr std::array kOtherLanes{0x8afe7e28u};   // s_andn2_b64 exec, s[40:41], exec
 constexpr std::array kV5Missing{0x7e0a023cu};   // v_mov_b32 v5, s60 (never written)
 constexpr std::array kNewCase{0xbf068080u, 0xbf840000u};   // s_cmp_eq_u32 0, 0; s_cbranch_scc0 +0
 constexpr std::array kSkipTwo{0xbf068080u, 0xbf850002u};   // s_cbranch_scc1 +2
@@ -41,12 +44,12 @@ Words cat(std::initializer_list<std::span<const uint32_t>> pieces) {
 }
 
 // v5 = 1.0, v6 = 0, m0 = 0; `body` leaves v1; compare v1; an irreducible loop; export.
-Words program(const Words& body) {
+Words program(const Words& body, bool dispatched) {
+    const Words loop = {0x7e100280u, 0x7e120280u, 0x7e140280u, 0x7c021308u, 0xbf860001u,
+                        0x7e140281u, 0x7d841108u, 0xbf870001u, 0xbf82fffdu};
     return cat({Words{0x7e020280u, 0x7e040280u, 0x7e0a02f2u, 0x7e0c0280u, 0xbefc0380u, 0xbefe0a7eu},
                 body, Words{0x7c080280u, 0x02040280u},   // vcc = 0 > v1; v2 = vcc ? v1 : 0
-                Words{0x7e100280u, 0x7e120280u, 0x7e140280u, 0x7c021308u, 0xbf860001u, 0x7e140281u,
-                      0x7d841108u, 0xbf870001u, 0xbf82fffdu},
-                Words{0xf800180fu, 0x02020202u, 0xbf810000u}});
+                dispatched ? loop : Words{}, Words{0xf800180fu, 0x02020202u, 0xbf810000u}});
 }
 
 struct Result {
@@ -56,10 +59,11 @@ struct Result {
 
 using dispatcher::ValiditySource;
 
-Result compile(const Words& body, ValiditySource source = ValiditySource::Plan) {
+Result compile(const Words& body, ValiditySource source = ValiditySource::Plan,
+               bool dispatched = true) {
     static uint64_t address = 0x5560000000ull;
     address += 0x100;
-    const Words code = program(body);
+    const Words code = program(body, dispatched);
     dispatcher::ValiditySourceScope scope(source);
     auto module = recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX,
                                      nullptr, false, {RecompileDiagnosticStage::Fragment, address});
@@ -72,11 +76,24 @@ void accepted_from(ValiditySource source, const Words& body) {
     EXPECT_TRUE(prosper::test::uses_dispatcher(result.module));
 }
 
-void refused_from(ValiditySource source, const Words& body) {
-    const auto result = compile(body, source);
+void expect_unproven_spill(const Result& result) {
     EXPECT_TRUE(result.module.empty());
     EXPECT_NE(result.reason.find("addtid-reload-without-a-proven-spill"), std::string::npos)
         << result.reason;
+}
+
+void refused_from(ValiditySource source, const Words& body) {
+    expect_unproven_spill(compile(body, source));
+}
+
+void refused_structured(const Words& body) {
+    expect_unproven_spill(compile(body, ValiditySource::Plan, false));
+}
+
+void accepted_structured(const Words& body) {
+    const auto result = compile(body, ValiditySource::Plan, false);
+    ASSERT_FALSE(result.module.empty()) << result.reason;
+    EXPECT_FALSE(prosper::test::uses_dispatcher(result.module));
 }
 
 void accepted(const Words& body) {
@@ -101,6 +118,36 @@ TEST(AddtidSpillCases, ALaneThatNeverSpilledRefusesTheReload) {
     refused(cat({kNarrow, kSpillV5, kNewCase, kRestore, kReload}));
     accepted(cat({kNarrow, kSpillV5, kNewCase, kReload}));
     refused(cat({kSkipTwo, kSpillV5, kReload}));   // one path spills nothing
+}
+
+// The spill before the reload reached fewer lanes than the reload asks for.
+TEST(AddtidSpillCases, APartialSpillInTheSameCaseIsNotEveryLanes) {
+    refused(cat({kNarrow, kSpillV6, kRestore, kReload}));
+    refused(cat({kNarrow, kSpillV6, kRestore, kReload, kNewCase, kReload}));
+    accepted(cat({kNarrow, kSpillV6, kReload, kRestore}));
+    accepted(cat({kNarrow, kSpillV6, kRestore, kSpillV5, kReload}));
+    // The first spill of the slot is gone: lane k of offset 4 is lane k + 1 of offset 0.
+    refused(cat({kSpillV5, kNewCase, kReload, kNewCase, kSpillV5At4, kNarrow, kSpillV6, kRestore,
+                 kReload}));
+    // Without that, the lanes outside keep it.
+    accepted(cat({kSpillV5, kNewCase, kReload, kNewCase, kNarrow, kSpillV6, kRestore, kReload}));
+    accepted(cat({kSpillV5, kNarrow, kSpillV6, kRestore, kReload}));
+}
+
+// The two arms of an if/else spill, and between them every lane does.
+TEST(AddtidSpillCases, TwoArmsThatTogetherSpillEveryLaneAreEnough) {
+    const auto arms = cat({kNarrow, kSpillV6, kOtherLanes, kSpillV5, kRestore, kReload});
+    accepted(arms);
+    accepted_structured(arms);
+    refused(cat({kNarrow, kSpillV6, kOtherLanes, kNarrow, kSpillV5, kRestore, kReload}));
+}
+
+// The same without a dispatcher.
+TEST(AddtidSpillCases, APartialSpillInStructuredCodeIsNotEveryLanes) {
+    refused_structured(cat({kNarrow, kSpillV6, kRestore, kReload}));
+    refused_structured(cat({kSpillV5, kSpillV5At4, kNarrow, kSpillV6, kRestore, kReload}));
+    accepted_structured(cat({kSpillV5, kNarrow, kSpillV6, kRestore, kReload}));
+    accepted_structured(cat({kNarrow, kSpillV6, kReload, kRestore}));
 }
 
 TEST(AddtidSpillCases, AMissingWordIsNotReloadedAsGenuine) {
