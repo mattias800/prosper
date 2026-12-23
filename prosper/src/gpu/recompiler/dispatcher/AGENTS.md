@@ -15,6 +15,7 @@ selected case does nothing. The code is ordered plan → emission context → ca
 | one switch case: body, service hand-off, exit | `dispatch_case.hpp`, `case_body`, `dispatch_cases`, `case_exit` |
 | one unit per cross-lane service | `services/` |
 | the trip-bound diagnostic | `trip_bound` |
+| `DispatchValidity` answered by the validity analysis; off unless a scope asks for it | `validity_source`, `guest_validity`, `region_facts`, `region_entry` |
 | the step 9 shadow check: plan facts against the validity analysis; nothing in emission reads it | `shadow/` |
 
 **The plan is the only input to emission.** `plan_facts` is the part step 9 of
@@ -29,7 +30,7 @@ both. The solvers mix the two while they run (`Wave64BlockFacts`, `Wave32Dispatc
 `plan_facts` publishes them apart, so a consumer never sees a solver's state.
 
 **What the validity analysis answers** (`ir/analysis`, plan step 9). The question behind each part,
-asked of `WordFacts` for the region's own blocks and `shadow/region_entry`:
+asked of `WordFacts` for the region's own blocks (`region_facts`) from `region_entry`:
 
 | part | question, or what it is instead |
 | --- | --- |
@@ -48,6 +49,21 @@ a mask on one path and data on the other is Defined, and so are the words of a V
 as data but kept as a Bool. A switch-over must keep the tag, or the reload picks one path's variable
 for both. `scalar_scc` is a tag for the same reason: a fragment's `s_and_b32` into VCC_LO may store
 a wave vote in the SCC variable, whatever its sources are.
+
+**Two implementations of `DispatchValidity`.** The default is the relay marks the solvers carry
+beside their tags. `ValiditySourceScope(ValiditySource::Analysis)` replaces them for the regions
+compiled in its lifetime; only tests and `shader_inspect --dispatch-validity=analysis` open one. The
+solvers then run without marks, for the tags alone, and ask `GuestWordValidity` where they asked a
+mark; `GuestValidity` publishes the block entries from the same facts. Three rules hold there:
+
+- A value is used only when its tag and its validity both allow it. A word that the guest defined
+  and no variable holds is refused (`defined-word-not-kept`), since the emitter has nothing to read.
+- A scalar fact confined to a lane set S means "whenever S is not empty". The word counts as defined
+  for every lane, or behind an execz/execnz branch that proves a lane of S on.
+- A mark of a register that the region does not name passes through every block, because the code
+  after the region may read it.
+
+Inside one switch case the emitter's own marks answer, under either source.
 
 `shader_inspect --cfg-dispatch-facts` prints the comparison for one program, a case per reader.
 `effect=admits` and `effect=refuses` are the ones a switch-over would feel; `gap` names what the

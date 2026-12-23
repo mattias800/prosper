@@ -3,7 +3,6 @@
 // A program's first region starts from its launch state, a phase after a barrier from what the
 // phase before it handed on. Both arrive as the RegState the dispatcher copies into its Function
 // variables, so one rule covers them: a word is as good as the value the variables receive.
-// Shadow only (IR_CONTROL_FLOW_PLAN.md step 9): nothing in emission reads it.
 #pragma once
 
 #include "gpu/recompiler/ir/analysis/word_facts.hpp"
@@ -16,7 +15,7 @@ namespace prosper::gpu {
 struct RegState;
 }
 
-namespace prosper::gpu::dispatcher::shadow {
+namespace prosper::gpu::dispatcher {
 
 struct RegionEntry {
     std::array<ir::analysis::WordFact, ir::analysis::kWordIds> words{};
@@ -38,4 +37,4 @@ RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
 // The options alone, which the caller needs to build the lane sets.
 ir::analysis::WordFactOptions region_options(const RegState& initial, uint32_t wave_size);
 
-}   // namespace prosper::gpu::dispatcher::shadow
+}   // namespace prosper::gpu::dispatcher

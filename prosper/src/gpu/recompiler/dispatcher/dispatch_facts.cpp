@@ -1,7 +1,9 @@
 // dispatch_facts.cpp -- fills the tags and the validity of one region's plan. The two solvers behind
 // it keep their own state; what the rest of the dispatcher may ask is published from it.
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
+#include "gpu/recompiler/dispatcher/guest_validity.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
+#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/dispatcher/wave64_mask_facts.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
@@ -10,6 +12,9 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_wave32_dispatch_words.hpp"
 
+#include <chrono>
+#include <functional>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -65,7 +70,8 @@ void publish_wave64(Wave64Solution solution, DispatchPlan& plan) {
 
 bool solve_facts(const SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
                  const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
-                 const PacketRawMasks& packet_raw_masks, DispatchPlan& plan) {
+                 const PacketRawMasks& packet_raw_masks, const GuestWordValidity* guest,
+                 DispatchPlan& plan) {
     const auto& ins = request.ins;
     const auto& shape = plan.shape;
     const auto& blocks = plan.blocks;
@@ -81,7 +87,7 @@ bool solve_facts(const SpirvCompute& b, const DispatchRequest& request, const Re
             b, ins, initial, blocks.starts, blocks.successors, registers.direct_descriptor_sregs,
             wave32_words, registers.static_mask_keys, validity.at_pc.saved_mask_pair_compare,
             [&](const Rdna2Inst& in) { return recognize.saved_mask_pair_compare_sources(in); },
-            plan.services.native_b32_mask_scc_vote_pcs, shape.barrier_half_phase))
+            plan.services.native_b32_mask_scc_vote_pcs, shape.barrier_half_phase, guest))
         return false;
     publish_wave32(std::move(wave32_words), plan);
 
@@ -99,7 +105,7 @@ bool solve_facts(const SpirvCompute& b, const DispatchRequest& request, const Re
         shape.end_pc);
     Wave64Solution wave64;
     if (!solve_wave64_mask_facts(b, request, initial, recognize, quad_or, packet_raw_masks, plan,
-                                 wave64))
+                                 guest, wave64))
         return false;
     publish_wave64(std::move(wave64), plan);
     return true;
@@ -127,13 +133,44 @@ void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const DispatchPla
         b.wave64_mask_readlane_half_for_pc[pc] = half;
 }
 
+// The tags with the validity that `scope` asks for.
+bool solve_from(ValiditySourceScope& scope, const SpirvCompute& b, const DispatchRequest& request,
+                const RegState& initial, DispatchPlan& plan,
+                const std::function<bool(const GuestWordValidity*)>& solve) {
+    using Clock = std::chrono::steady_clock;
+    const auto since = [](Clock::time_point start) {
+        return std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+    };
+    const auto start = Clock::now();
+    ++scope.regions;
+    const bool tracked =
+        (b.is_compute || b.is_fragment) && (b.wave_size == 64 || b.wave_size == 32);
+    std::optional<GuestValidity> guest;
+    if (scope.source() == ValiditySource::Analysis && tracked) {
+        guest.emplace(b, request, initial, plan);
+        if (!guest->solved()) {
+            guest.reset();
+            ++scope.fallbacks;
+        }
+        scope.analysis_microseconds += since(start);
+    }
+    const bool solved = solve(guest ? &*guest : nullptr);
+    if (solved && guest) guest->publish(plan);
+    scope.microseconds += since(start);
+    return solved;
+}
+
 }   // namespace
 
 bool plan_facts(SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
                 const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
                 const PacketRawMasks& packet_raw_masks, DispatchPlan& plan) {
+    ValiditySourceScope* const scope = ValiditySourceScope::active();
+    const auto solve = [&](const GuestWordValidity* guest) {
+        return solve_facts(b, request, initial, recognize, quad_or, packet_raw_masks, guest, plan);
+    };
     const bool solved =
-        solve_facts(b, request, initial, recognize, quad_or, packet_raw_masks, plan);
+        scope ? solve_from(*scope, b, request, initial, plan, solve) : solve(nullptr);
     // Also after a refusal: the structured emitter may still take the region on this builder, and it
     // reads the mask-half entries.
     publish_emitter_proofs(request.ins, plan, b);

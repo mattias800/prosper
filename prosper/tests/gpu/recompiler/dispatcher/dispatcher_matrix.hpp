@@ -15,6 +15,7 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <string>
 #include <utility>
@@ -171,8 +172,12 @@ inline std::set<ServiceKind> selected(const gpu::ir::cfg::ServiceCapture& captur
     return out;
 }
 
-// Enters the dispatcher directly, so that every body takes this route in every variant.
-inline Compiled compile_compute(const Words& code, const Variant& variant) {
+// Enters the dispatcher directly, so that every body takes this route in every variant. `prepare`
+// changes the state the region is entered with, `inspect` sees the state behind it.
+inline Compiled
+compile_compute(const Words& code, const Variant& variant,
+                const std::function<void(gpu::SpirvCompute&, gpu::RegState&)>& prepare = {},
+                const std::function<void(const gpu::RegState&)>& inspect = {}) {
     using namespace gpu;
     static uint64_t next_address = 0x7d15000000ull;
     Compiled out;
@@ -189,6 +194,7 @@ inline Compiled compile_compute(const Words& code, const Variant& variant) {
     state.max_vgpr = 12;
     state.vector_wave_size = variant.wave;
     for (uint32_t reg = 0; reg < 8; ++reg) state.vreg[static_cast<int>(reg)] = b.load_input(reg);
+    if (prepare) prepare(b, state);
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code.data(), code.size(), ins);
     if (variant.synchronize_lds)
@@ -206,6 +212,7 @@ inline Compiled compile_compute(const Words& code, const Variant& variant) {
         out.rejection = last_terminal_reject_reason(b.diagnostic.program_address);
         return out;
     }
+    if (inspect) inspect(state);
     // Observe the reloaded terminal state, so load_state's last call is part of the module.
     for (int reg = 0; reg < 12; ++reg)
         if (const auto value = state.vreg.find(reg); value != state.vreg.end())

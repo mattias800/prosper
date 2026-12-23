@@ -7,6 +7,10 @@
 #include <set>
 #include <vector>
 
+namespace prosper::gpu {
+class GuestWordValidity;
+}
+
 namespace prosper::gpu::dispatcher {
 
 struct Wave64BlockFacts {
@@ -35,11 +39,12 @@ struct Wave64Solution {
 };
 
 // Fills `solution` and the per-pc parts of the plan's tags and validity. False: refused, and the
-// reason is logged.
+// reason is logged. With `guest` it answers what the relay marks in Wave64BlockFacts::halves
+// answer otherwise, and those are not computed.
 bool solve_wave64_mask_facts(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const ServiceRecognizers& recognize,
                              const ComputeDppQuadOrService& quad_or,
                              const PacketRawMasks& packet_raw_masks, DispatchPlan& plan,
-                             Wave64Solution& solution);
+                             const GuestWordValidity* guest, Wave64Solution& solution);
 
 }   // namespace prosper::gpu::dispatcher

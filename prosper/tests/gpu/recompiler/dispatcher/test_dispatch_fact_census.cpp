@@ -3,7 +3,7 @@
 // (dispatcher/shadow/), and the entry state the analysis starts from.
 #include "gpu/recompiler/dispatcher/dispatcher_matrix.hpp"
 #include "gpu/recompiler/dispatcher/shadow/dispatch_fact_census.hpp"
-#include "gpu/recompiler/dispatcher/shadow/region_entry.hpp"
+#include "gpu/recompiler/dispatcher/region_entry.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/ir/word_facts_fixture.hpp"
 
@@ -17,6 +17,7 @@ namespace {
 namespace matrix = prosper::test::dispatcher;
 using namespace prosper::gpu;
 using namespace prosper::gpu::ir::analysis;
+using namespace prosper::gpu::dispatcher;
 using namespace prosper::gpu::dispatcher::shadow;
 using namespace prosper::test::word_facts;
 using matrix::Words;
