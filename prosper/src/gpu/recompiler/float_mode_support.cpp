@@ -22,23 +22,47 @@ struct Control {
 Control denorm_control(uint32_t field) {
     // 1 and 2 treat inputs and outputs differently; one SPIR-V mode covers both.
     if (field == 0)
-        return {"FP_DENORM", kModeDenormFlushToZero, "shaderDenormFlushToZeroFloat", kFloatFlush16,
-                kFloatFlush32, kFloatFlush64, kFloatDenorm32Independent, kFloatDenormAllIndependent,
+        return {"FP_DENORM",
+                kModeDenormFlushToZero,
+                "shaderDenormFlushToZeroFloat",
+                kFloatFlush16,
+                kFloatFlush32,
+                kFloatFlush64,
+                kFloatDenorm32Independent,
+                kFloatDenormAllIndependent,
                 "denormBehaviorIndependence"};
-    return {"FP_DENORM", field == 3 ? kModeDenormPreserve : 0, "shaderDenormPreserveFloat",
-            kFloatPreserve16, kFloatPreserve32, kFloatPreserve64, kFloatDenorm32Independent,
-            kFloatDenormAllIndependent, "denormBehaviorIndependence"};
+    return {"FP_DENORM",
+            field == 3 ? kModeDenormPreserve : 0,
+            "shaderDenormPreserveFloat",
+            kFloatPreserve16,
+            kFloatPreserve32,
+            kFloatPreserve64,
+            kFloatDenorm32Independent,
+            kFloatDenormAllIndependent,
+            "denormBehaviorIndependence"};
 }
 
 Control round_control(uint32_t field) {
     // 1 and 2 round to an infinity, which SPIR-V execution modes do not offer.
     if (field == 0)
-        return {"FP_ROUND", kModeRoundingRte, "shaderRoundingModeRTEFloat", kFloatRte16,
-                kFloatRte32, kFloatRte64, kFloatRound32Independent, kFloatRoundAllIndependent,
+        return {"FP_ROUND",
+                kModeRoundingRte,
+                "shaderRoundingModeRTEFloat",
+                kFloatRte16,
+                kFloatRte32,
+                kFloatRte64,
+                kFloatRound32Independent,
+                kFloatRoundAllIndependent,
                 "roundingModeIndependence"};
-    return {"FP_ROUND", field == 3 ? kModeRoundingRtz : 0, "shaderRoundingModeRTZFloat",
-            kFloatRtz16, kFloatRtz32, kFloatRtz64, kFloatRound32Independent,
-            kFloatRoundAllIndependent, "roundingModeIndependence"};
+    return {"FP_ROUND",
+            field == 3 ? kModeRoundingRtz : 0,
+            "shaderRoundingModeRTZFloat",
+            kFloatRtz16,
+            kFloatRtz32,
+            kFloatRtz64,
+            kFloatRound32Independent,
+            kFloatRoundAllIndependent,
+            "roundingModeIndependence"};
 }
 
 class Planner {
@@ -49,7 +73,7 @@ public:
         if (request.uses32) add32(single, other);
         if (request.uses16) add16(other);
     }
-    void miss(std::string why) {
+    void miss(const std::string& why) {
         if (!plan_.missing.empty()) plan_.missing += ',';
         plan_.missing += why;
     }
@@ -106,7 +130,7 @@ uint32_t required_bit(uint32_t mode, uint32_t width) {
         default: return 0;
     }
 }
-} // namespace
+}   // namespace
 
 void publish_float_mode_support(uint32_t bits) {
     uint32_t before = g_support.load(std::memory_order_relaxed);
@@ -136,13 +160,19 @@ void reset_float_mode_support_for_test() {
 
 FloatModePlan plan_float_mode(const FloatModeRequest& request, uint32_t support) {
     if (!request.uses32 && !request.uses16) return {};
-    if (!request.available) return {{}, "launch-FLOAT_MODE"};
+    if (!request.available)
+        return {{}, request.converts_to_half && (support & kFloatSpecials16), "launch-FLOAT_MODE"};
     Planner planner(support);
     planner.add(request, denorm_control((request.mode >> 4) & 3),
                 denorm_control((request.mode >> 6) & 3));
     planner.add(request, round_control(request.mode & 3), round_control((request.mode >> 2) & 3));
-    if (request.rounds_through_pack) planner.miss("PackHalf2x16-rounding");
-    return planner.take();
+    // Without it an overflow to infinity, a NaN and a negative zero are the driver's to choose.
+    if (request.converts_to_half && !(support & kFloatSpecials16))
+        planner.miss("shaderSignedZeroInfNanPreserveFloat16");
+    if (request.rounds_through_pack) planner.miss("shaderFloat16");
+    FloatModePlan plan = planner.take();
+    plan.half_specials = request.converts_to_half && (support & kFloatSpecials16);
+    return plan;
 }
 
 bool computes_in_f32(std::span<const uint32_t> words, uint32_t glsl_set) {
@@ -196,27 +226,25 @@ bool rounding(uint32_t mode) {
 // Leaves what the device takes: a mode it has, and modes that differ only where it lets them.
 std::vector<FloatModeDeclaration> admissible(std::vector<FloatModeDeclaration> modes,
                                              uint32_t support) {
-    std::erase_if(modes, [&](const auto& m) {
-        return !(support & required_bit(m.execution_mode, m.width));
-    });
+    std::erase_if(
+        modes, [&](const auto& m) { return !(support & required_bit(m.execution_mode, m.width)); });
     const auto declared = modes;
     std::erase_if(modes, [&](const auto& m) {
         const bool round = rounding(m.execution_mode);
-        const uint32_t independent32 =
-            round ? kFloatRound32Independent : kFloatDenorm32Independent;
+        const uint32_t independent32 = round ? kFloatRound32Independent : kFloatDenorm32Independent;
         const uint32_t independent_all =
             round ? kFloatRoundAllIndependent : kFloatDenormAllIndependent;
         return std::ranges::any_of(declared, [&](const auto& other) {
             if (rounding(other.execution_mode) != round ||
                 other.execution_mode == m.execution_mode || other.width == m.width)
                 return false;
-            return !(support & (m.width == 32 || other.width == 32 ? independent32
-                                                                    : independent_all));
+            return !(support &
+                     (m.width == 32 || other.width == 32 ? independent32 : independent_all));
         });
     });
     return modes;
 }
-} // namespace
+}   // namespace
 
 size_t strip_unsupported_float_modes(std::vector<uint32_t>& spirv, uint32_t support) {
     const auto declared = declared_float_modes(spirv);
@@ -242,4 +270,4 @@ size_t strip_unsupported_float_modes(std::vector<uint32_t>& spirv, uint32_t supp
     return declared.size() - kept.size();
 }
 
-} // namespace prosper::gpu
+}   // namespace prosper::gpu

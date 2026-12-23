@@ -20,20 +20,17 @@ struct Case {
 
 inline const std::vector<Case>& cases() {
     static const std::vector<Case> all = {
-        {"MUL_F32 subnormal in", 0x08, 0x00400000, 0x40000000, Field::Denorm32, 0,
-         0x00800000},
-        {"MUL_F32 subnormal out", 0x08, 0x00800000, 0x3f000000, Field::Denorm32, 0,
-         0x00400000},
+        {"MUL_F32 subnormal in", 0x08, 0x00400000, 0x40000000, Field::Denorm32, 0, 0x00800000},
+        {"MUL_F32 subnormal out", 0x08, 0x00800000, 0x3f000000, Field::Denorm32, 0, 0x00400000},
         {"ADD_F32 subnormal in", 0x03, 0x007fffff, 0x00800000, Field::Denorm32, 0x00800000,
          0x00ffffff},
         {"ADD_F32 subnormal out", 0x03, 0x00800001, 0x80800000, Field::Denorm32, 0, 1},
-        {"ADD_F32 inexact", 0x03, 0x3f800000, 0x33c00000, Field::Round32, 0x3f800001,
-         0x3f800000},
-        {"ADD_F32 inexact, negative", 0x03, 0xbf800000, 0xb3c00000, Field::Round32,
-         0xbf800001, 0xbf800000},
-        {"MUL_F32 inexact", 0x08, 0x3f800001, 0x3fc00000, Field::Round32, 0x3fc00002,
-         0x3fc00001},
+        {"ADD_F32 inexact", 0x03, 0x3f800000, 0x33c00000, Field::Round32, 0x3f800001, 0x3f800000},
+        {"ADD_F32 inexact, negative", 0x03, 0xbf800000, 0xb3c00000, Field::Round32, 0xbf800001,
+         0xbf800000},
+        {"MUL_F32 inexact", 0x08, 0x3f800001, 0x3fc00000, Field::Round32, 0x3fc00002, 0x3fc00001},
         {"ADD_F16 subnormal in", 0x32, 0x0200, 0x0400, Field::Denorm16, 0x0400, 0x0600},
+        {"ADD_F16 inexact", 0x32, 0x3c00, 0x1200, Field::Round16, 0x3c01, 0x3c00},
         {"MUL_F16 subnormal out", 0x35, 0x0400, 0x3800, Field::Denorm16, 0, 0x0200},
     };
     return all;

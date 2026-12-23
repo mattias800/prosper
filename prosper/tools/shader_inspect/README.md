@@ -705,7 +705,9 @@ How each program is answered:
   its own. The runner passes `--assume-front-face` when the build has it: both builds then replay
   the record as signed-float, and the answer carries `assumed` (#5159). That is a valid comparison
   of two compilers, not evidence of what the live draw compiled. `--assume-single-sample` does the same
-  for a record that loads ANCILLARY without its draw's sample count (#5518).
+  for a record that loads ANCILLARY without its draw's sample count (#5518). The runner does not pass
+  `--assume-float-mode`, which gives a graphics record from before #5315 the launch FLOAT_MODE 0xC0.
+  Without it such a record is refused at the first OMOD or CEIL/FLOOR, which no live draw is.
 - **Otherwise without inputs**: `--stage compute`, or the `--synthetic-table` probe for vertex and
   fragment. Every build can do this, but with no descriptor table both builds usually stop at the
   first image, buffer or scalar load. A later guard is then visible only as `refused-earlier`.

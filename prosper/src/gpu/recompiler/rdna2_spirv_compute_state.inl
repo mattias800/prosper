@@ -92,6 +92,7 @@
     // float_mode.cpp: finish() declares the launch FLOAT_MODE for the widths the module computes in
     // and leaves here what the device or SPIR-V cannot promise.
     bool uses_half_floats = false, rounds_through_pack = false;
+    uint32_t t_half = 0, t_v2h_cache = 0, half_zero = 0;   // OpFConvert's half; types and Float16 on demand
     FloatModeVerdict float_mode_verdict;
     void realize_float_mode();
     // Binary64 (float64.cpp, float64_support.hpp). t_f64() declares Float64, DenormPreserve 64 and

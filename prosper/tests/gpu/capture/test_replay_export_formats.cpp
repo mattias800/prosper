@@ -64,7 +64,8 @@ gpu::ResolvedPipelineState kena_writer_pipeline() {
 
 std::vector<uint32_t> expected_module(const gpu::FragmentExportFormats& formats) {
     return gpu::recompile_fragment(kWriter, std::size(kWriter), nullptr, nullptr, UINT32_MAX,
-                                   nullptr, false, {gpu::RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, formats);
+                                   nullptr, false, {gpu::RecompileDiagnosticStage::Fragment, 0}, {},
+                                   {}, {}, formats);
 }
 
 std::vector<uint32_t> read_words(const std::filesystem::path& path) {

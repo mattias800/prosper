@@ -2173,8 +2173,10 @@ TEST(PerfAlarms, Contract) {
           "2026-09-29 ones (host-copy-per-flip, present-slot-trouble, rtt-destination-refused, "
           "color-target-count-ceiling), gpu-sync-wait (#3948), gpu-present-stalled (#3951) "
           "gpu-device-time-coverage and rtt-colorless-publication (#3891), "
-          "unsupported-wave64-shaders (#3992) and frame-flicker (#5152) and arbitrary-placeholder-admitted (#5497) and "
-          "missing-register-read (#3867), readfirstlane-own-lane float-mode-unrealized (#4059) and flat-picture",
+          "unsupported-wave64-shaders (#3992) and frame-flicker (#5152) and "
+          "arbitrary-placeholder-admitted (#5497) and "
+          "missing-register-read (#3867), readfirstlane-own-lane, "
+          "float-mode-unrealized (#4059) and flat-picture",
           rule_names().size() == 31);
     EXPECT_EQ(g_failures, 0);
 }

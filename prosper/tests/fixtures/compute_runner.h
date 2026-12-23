@@ -308,6 +308,21 @@ run_compute(const std::vector<uint32_t>& spirv, const std::vector<float>& input,
         }
         break;
     }
+    // A half result converts with OpFConvert where shaderFloat16 is enabled (#4059).
+    VkPhysicalDeviceShaderFloat16Int8Features float16_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+    for (const auto& extension : available_extensions) {
+        if (std::strcmp(extension.extensionName, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME) != 0)
+            continue;
+        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features.pNext = &float16_features;
+        vkGetPhysicalDeviceFeatures2(phys, &features);
+        float16_features.shaderInt8 = VK_FALSE;
+        float16_features.pNext = const_cast<void*>(dci.pNext);
+        dci.pNext = &float16_features;
+        device_extensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+        break;
+    }
     dci.enabledExtensionCount = static_cast<uint32_t>(device_extensions.size());
     dci.ppEnabledExtensionNames = device_extensions.empty() ? nullptr : device_extensions.data();
     VkDevice dev = VK_NULL_HANDLE;

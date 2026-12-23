@@ -3369,7 +3369,8 @@ int main(int argc, char** argv) {
                     fs = prosper::gpu::recompile_fragment(
                         raw.words.data(), raw.words.size(), it.prt.get(), system_inputs, UINT32_MAX,
                         &interpolation, fragment_wave.wave32(),
-                        {prosper::gpu::RecompileDiagnosticStage::Fragment, 0}, it.ps_float_mode, it.float_transport, it.ps_float_flags,
+                        {prosper::gpu::RecompileDiagnosticStage::Fragment, 0}, it.ps_float_mode,
+                        it.float_transport, it.ps_float_flags,
                         // #4703: the captured col_format and target classes, exactly as live.
                         prosper::gpu::fragment_export_formats(it.ps));
                     if (interpolation.requires_geometry && it.ps.topology >= 3u &&
