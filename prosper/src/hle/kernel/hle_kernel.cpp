@@ -2557,7 +2557,9 @@ HLE(k_pthread_join)   {
     return fbsd_errno(rc);   // bare here (#1612); scePthreadJoin encodes through the alias below
 }
 // ESRCH for an unknown handle, EINVAL for one that is not owned as a joinable guest thread.
-HLE(k_pthread_detach) { return fbsd_errno(guest_thread_handle_detach(a0)); }
+HLE(k_pthread_detach) {
+    return fbsd_errno(guest_thread_handle_detach(a0));
+}
 // Both bodies are registered under BOTH spellings, which is why the fix cannot live in the body
 // alone: `pthread_join` / `pthread_detach` must report the bare FreeBSD errno and `scePthreadJoin`
 // (onNY9Byn-W8) / `scePthreadDetach` (4qGrR6eoP9Y) the libkernel-encoded `0x8002_0000 | errno`, so

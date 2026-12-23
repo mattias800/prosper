@@ -32,7 +32,7 @@
 #include "shared/present/present_blit_policy.hpp"    // reject stale CPU/GPU representations of guest flips
 #include "shared/device/vulkan_runtime.hpp"
 #include "hle/sync/sync_futex.hpp"         // dump_guest_sync_trace (PROSPER_SYNC_RING deadlock history)
-#include "host/platform/detached_thread.hpp"    // a thread that ends must be created detached (#5630)
+#include "host/platform/detached_thread.hpp"   // a thread that ends must be created detached (#5630)
 #include "host/platform/lifecycle.hpp"          // frontend-owned stop/pause gates
 #include "host/platform/gpu_submit_gate.hpp"     // #3225: drain guest GPU submits before _Exit
 #include "host/image/boot_program.hpp"       // boot_program (shared guest-boot path, also used by boot_trace)

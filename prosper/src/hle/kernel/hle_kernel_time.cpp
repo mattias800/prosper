@@ -11,7 +11,7 @@
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
 #include "host/image/exec_image.hpp"      // guest_frames_from_rbp / describe_code_address
 #include "host/fault/guest_caller.hpp"    // PROSPER_CAPTURE_RBP at a fatal handler's entry
-#include "host/platform/detached_thread.hpp" // short-lived helpers must be created detached (#5630)
+#include "host/platform/detached_thread.hpp"   // short-lived helpers must be created detached (#5630)
 #include "host/platform/posix_shim.hpp"     // PROSPER_ASM_TRAMPOLINE (pass entry %rsp as 7th arg)
 #include "host/platform/precise_sleep.hpp"   // guest sleeps must not inherit the winpthreads tick (#3013)
 #include "hle/kernel/timedwait_census.hpp"   // PROSPER_TIMEDWAIT_CENSUS: which primitive a title paces on
@@ -2626,7 +2626,7 @@ static void post_after(uint64_t eq, int64_t id, uint64_t udata, uint64_t usec, i
         if (it != g_timers.end()) it->second.cancelled->store(true);   // re-arm replaces the pending shot
         g_timers[key] = TimerTok{ cancelled };
     }
-    prosper::host::start_detached_thread([eq, id, udata, usec, filter, periodic, cancelled]{
+    prosper::host::start_detached_thread([eq, id, udata, usec, filter, periodic, cancelled] {
         struct timespec ts{ (time_t)(usec / 1000000), (long)((usec % 1000000) * 1000) };
         do {
             nanosleep(&ts, nullptr);
@@ -2635,7 +2635,11 @@ static void post_after(uint64_t eq, int64_t id, uint64_t udata, uint64_t usec, i
             // event carries expirations-since-last-read (kqueue EVFILT_TIMER semantics) and delivery clears
             // it -- previously data was a cumulative running total (++count), so a guest that accumulates
             // timer.data (a common fixed-timestep pattern) over-counted without bound after any missed tick.
-            SceKEvent e{}; e.ident = id; e.filter = filter; e.data = 1; e.udata = udata;
+            SceKEvent e{};
+            e.ident = id;
+            e.filter = filter;
+            e.data = 1;
+            e.udata = udata;
             eq_post(eq, e);
         } while (periodic && !cancelled->load());
         // forget the registration once we stop firing (only if it is still OUR token, not a re-arm's)

@@ -29,7 +29,8 @@ void start_detached_thread(std::function<void()> body) {
         pthread_attr_destroy(&attr);
     }
     if (rc != 0) throw std::system_error(rc, std::generic_category(), "start_detached_thread");
-    (void)owned.release();   // the new thread owns it now
+    // The new thread owns it now.
+    static_cast<void>(owned.release());   // NOLINT(bugprone-unused-return-value)
 }
 
 }   // namespace prosper::host

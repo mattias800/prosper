@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <atomic>
 #include <cerrno>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -249,8 +250,10 @@ int guest_thread_handle_detach(uint64_t handle) {
     }
     try {
         prosper::host::start_detached_thread([ended] { (void)pthread_join(ended, nullptr); });
-    } catch (...) {   // out of memory or threads; nothing may unwind into guest frames
-        // Keep one ended thread's record rather than detach it here and risk losing a live one.
+    } catch (...) {
+        // Out of memory or threads, and nothing may unwind into guest frames. Keep one ended
+        // thread's record rather than detach it here and risk losing a live thread.
+        fprintf(stderr, "[thread] no helper to join an ended guest thread; its record is kept\n");
     }
     return 0;
 }
