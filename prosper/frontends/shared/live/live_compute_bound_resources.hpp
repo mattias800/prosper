@@ -15,6 +15,7 @@
 #include "shared/live/compute_buffer_cache_key.hpp"
 #include "shared/compute/compute_buffer_timing.hpp"
 #include "shared/compute/compute_image_cache_key.hpp"
+#include "shared/live/discrete_compute_memory.hpp"
 #include "shared/live/gpu_retile.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/present/compute_scanout.hpp"
@@ -58,6 +59,10 @@ struct BoundImage {
     uint32_t binding = 0;
     VkBuffer retile_buffer = VK_NULL_HANDLE;
     VkDeviceMemory retile_memory = VK_NULL_HANDLE;
+    RetileDeviceOutput retile_device_output;   // discrete GPUs: the shader writes here first
+    VkBuffer retile_output() const {
+        return retile_device_output.buffer ? retile_device_output.buffer : retile_buffer;
+    }
     VkDescriptorPool retile_pool = VK_NULL_HANDLE;
     VkDescriptorSet retile_set = VK_NULL_HANDLE;
     bool retile_binding_pending = false;

@@ -3777,6 +3777,10 @@ if(TARGET prosper_core)
     prosper_add_gtest(test_memory_type_select
       SOURCES tests/gpu/memory/test_memory_type_select.cpp
       LIBRARIES prosper_core Vulkan::Vulkan)
+    prosper_add_gtest(test_discrete_compute_memory
+      SOURCES tests/shared/live/test_discrete_compute_memory.cpp
+      INCLUDES frontends
+      LIBRARIES prosper_core Vulkan::Vulkan)
   endif()
 
   prosper_add_gtest(test_rdna2_decode

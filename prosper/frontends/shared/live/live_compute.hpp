@@ -450,6 +450,7 @@ void live_compute_force_next_queue_submit_device_lost_for_test();
 uint64_t live_compute_queue_submit_attempts();
 // Actual queue/device capability observed by an attempted F8 dispatch, independent of query success.
 int live_compute_timestamp_support_for_test(); // -1 unobserved, 0 unsupported, 1 supported
+bool live_compute_retiles_to_device_memory_for_test();   // see discrete_compute_memory.hpp
 
 // Monotonic exact-destination mirror census. A "published" increment means the ordered renderer
 // notification was emitted after successful guest writeback; source-seed fields mean that exact

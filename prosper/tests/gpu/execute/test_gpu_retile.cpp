@@ -1,5 +1,6 @@
 // Execute guest storage writes through the production backend, then compare every
 // tiled byte (including padding and untouched texels) to the established CPU walk.
+#include "shared/live/discrete_compute_memory.hpp"
 #include "shared/live/gpu_retile.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/perf/performance_capture.hpp"
@@ -68,6 +69,8 @@ static bool volume_equation_covers_block(uint32_t mode, uint32_t bpe, bool colla
 int run_case(int argc, char** argv) {
     const bool direct = argc == 2 && std::strstr(argv[1], "direct");
     const auto fused_before = gpu_retile_compare_recordings().load();
+    const auto retiles_at_start = gpu_retile_recordings().load();
+    const auto device_copies_at_start = gpu_retile_device_output_copies().load();
     const bool compare_fallback = direct && std::strstr(argv[1], "compare-fallback");
     const bool compare_transfer = direct && std::strstr(argv[1], "compare-transfer");
     const bool compare_loss = direct && std::strstr(argv[1], "compare-loss");
@@ -664,6 +667,10 @@ int run_case(int argc, char** argv) {
         }
         std::filesystem::remove(outcome.path);
     }
+    const auto retiled = gpu_retile_recordings().load() - retiles_at_start;
+    check(gpu_retile_device_output_copies().load() - device_copies_at_start ==
+              (live_compute_retiles_to_device_memory_for_test() ? retiled : 0),
+          "retiles write device memory first exactly when host memory is across a bus");
     if (compare_fallback || compare_loss || compare_transfer)
         check(compare_fault_exercised, "requested fused-setup failure was exercised");
     if (direct && !host_baseline && !fault_mode && !cpu) {
