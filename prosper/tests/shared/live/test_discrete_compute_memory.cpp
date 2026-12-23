@@ -1,4 +1,4 @@
-// Which memory prosper's compute retile output and comparison flags use (#5613), over synthetic
+// Which memory prosper's compute retile output and result comparison use (#5613), over synthetic
 // memory layouts. No device is created. Each expected index is read off the layout by hand.
 #include "shared/live/discrete_compute_memory.hpp"
 
@@ -11,8 +11,8 @@
 
 namespace {
 
-using prosper::frontend::allocate_compare_flags;
-using prosper::frontend::compare_flag_memory_type;
+using prosper::frontend::allocate_compare_memory;
+using prosper::frontend::compare_memory_type;
 using prosper::frontend::DeviceMemoryBackoff;
 using prosper::frontend::host_memory_crosses_bus;
 using prosper::frontend::host_read_memory_type;
@@ -27,6 +27,8 @@ constexpr uint32_t kAnyType = UINT32_MAX;
 constexpr VkPhysicalDeviceMemoryProperties
 layout(std::initializer_list<VkMemoryPropertyFlags> types) {
     VkPhysicalDeviceMemoryProperties props{};
+    props.memoryHeapCount = 1;
+    props.memoryHeaps[0].size = 24ull << 30;
     for (const VkMemoryPropertyFlags flags : types)
         props.memoryTypes[props.memoryTypeCount++].propertyFlags = flags;
     return props;
@@ -36,16 +38,27 @@ layout(std::initializer_list<VkMemoryPropertyFlags> types) {
 constexpr VkPhysicalDeviceMemoryProperties kNvidia =
     layout({0, kNear, kHost, kHost | kCached, kNear | kHost});
 
-TEST(DiscreteComputeMemory, DiscreteGpuKeepsFlagsInDeviceMemory) {
+TEST(DiscreteComputeMemory, DiscreteGpuKeepsComparisonsInDeviceMemory) {
     EXPECT_EQ(host_read_memory_type(kNvidia, kAnyType), 3u);
     EXPECT_TRUE(host_memory_crosses_bus(true, kNvidia, kAnyType));
-    EXPECT_EQ(compare_flag_memory_type(true, kNvidia, kAnyType), 4u);
+    EXPECT_EQ(compare_memory_type(true, kNvidia, {256, 256, kAnyType}), 4u);
 }
 
 TEST(DiscreteComputeMemory, DiscreteGpuWithoutMappableDeviceMemoryStaysOnTheHost) {
     // Type 4 is excluded by the buffer's own mask, as on a card that exposes no such type.
     EXPECT_TRUE(host_memory_crosses_bus(true, kNvidia, 0b01111));
-    EXPECT_EQ(compare_flag_memory_type(true, kNvidia, 0b01111), 3u);
+    EXPECT_EQ(compare_memory_type(true, kNvidia, {256, 256, 0b01111}), 3u);
+}
+
+TEST(DiscreteComputeMemory, ASmallMappableWindowTakesOnlySmallComparisonBuffers) {
+    // Without resizable BAR the mappable device memory is its own 256 MiB heap.
+    auto window = kNvidia;
+    window.memoryHeapCount = 2;
+    window.memoryHeaps[1].size = 256ull << 20;
+    window.memoryTypes[4].heapIndex = 1;
+    EXPECT_EQ(compare_memory_type(true, window, {4ull << 20, 256, kAnyType}), 4u);
+    EXPECT_EQ(compare_memory_type(true, window, {(4ull << 20) + 256, 256, kAnyType}), 3u);
+    EXPECT_EQ(compare_memory_type(true, kNvidia, {128ull << 20, 256, kAnyType}), 4u);
 }
 
 TEST(DiscreteComputeMemory, RetileOutputNeverSharesATypeWithMappedUploads) {
@@ -57,19 +70,19 @@ TEST(DiscreteComputeMemory, RetileOutputNeverSharesATypeWithMappedUploads) {
 TEST(DiscreteComputeMemory, IntegratedGpuKeepsOneHostBuffer) {
     // An APU can list host types without DEVICE_LOCAL; they are still the same physical memory.
     EXPECT_FALSE(host_memory_crosses_bus(false, kNvidia, kAnyType));
-    EXPECT_EQ(compare_flag_memory_type(false, kNvidia, kAnyType), 3u);
+    EXPECT_EQ(compare_memory_type(false, kNvidia, {256, 256, kAnyType}), 3u);
 }
 
 TEST(DiscreteComputeMemory, SoftwareDeviceKeepsOneHostBuffer) {
     const auto software = layout({kNear | kHost | kCached});
     EXPECT_FALSE(host_memory_crosses_bus(true, software, kAnyType));
-    EXPECT_EQ(compare_flag_memory_type(true, software, kAnyType), 0u);
+    EXPECT_EQ(compare_memory_type(true, software, {256, 256, kAnyType}), 0u);
 }
 
 TEST(DiscreteComputeMemory, NoUsableHostTypeIsNotACrossing) {
     const auto device_only = layout({kNear});
     EXPECT_FALSE(host_memory_crosses_bus(true, device_only, kAnyType));
-    EXPECT_EQ(compare_flag_memory_type(true, device_only, kAnyType), UINT32_MAX);
+    EXPECT_EQ(compare_memory_type(true, device_only, {256, 256, kAnyType}), UINT32_MAX);
 }
 
 // Records the memory types asked for and refuses the device's own, as a full card does.
@@ -87,14 +100,14 @@ struct FullCard {
 TEST(DiscreteComputeMemory, FlagsFallBackToTheHostAndStopAskingAFullCard) {
     FullCard card;
     const VkMemoryRequirements requirements{256, 256, kAnyType};
-    EXPECT_NE(allocate_compare_flags(card, true, requirements), VK_NULL_HANDLE);
+    EXPECT_NE(allocate_compare_memory(card, true, requirements), VK_NULL_HANDLE);
     EXPECT_EQ(card.asked, (std::vector<uint32_t>{4, 3}));
     card.asked.clear();
     for (uint32_t i = 0; i < DeviceMemoryBackoff::kSkippedRequests; ++i)
-        EXPECT_NE(allocate_compare_flags(card, true, requirements), VK_NULL_HANDLE);
+        EXPECT_NE(allocate_compare_memory(card, true, requirements), VK_NULL_HANDLE);
     EXPECT_EQ(card.asked, std::vector<uint32_t>(DeviceMemoryBackoff::kSkippedRequests, 3));
     card.asked.clear();
-    EXPECT_NE(allocate_compare_flags(card, true, requirements), VK_NULL_HANDLE);
+    EXPECT_NE(allocate_compare_memory(card, true, requirements), VK_NULL_HANDLE);
     EXPECT_EQ(card.asked, (std::vector<uint32_t>{4, 3})) << "asks again once the wait is over";
 }
 
