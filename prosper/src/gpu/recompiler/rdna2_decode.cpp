@@ -820,7 +820,10 @@ void decode_operands(Rdna2Inst& i) {
             i.opcode = (w >> 16) & 0x7Fu; i.dst = vgpr(w);
             i.src[0] = decode_src_field(d1 & 0x1FFu);
             i.src[1] = decode_src_field((d1 >> 9) & 0x1FFu);
-            i.src[2] = decode_src_field((d1 >> 18) & 0x1FFu); i.n_src = 3;
+            i.src[2] = decode_src_field((d1 >> 18) & 0x1FFu);
+            // As for VOP3: a two-source operation leaves SRC2 at zero, which would decode as s0.
+            i.n_src = rdna2_valu_source_count(i.fmt, i.opcode);
+            for (uint32_t source = i.n_src; source < 3; ++source) i.src[source] = {};
             // Packed f16 fma/add/mul/min/max (0x0e-0x12), the packed 16-bit integer family
             // (0x00-0x0d) and v_fma_mix_f32/mixlo/mixhi (0x20-0x22): every modifier bit is MODELED
             // (#273/#2013). The integer dot family (0x14-0x19) models only the source selectors

@@ -182,6 +182,14 @@ TEST(VectorWordDefinedness, HalfConvertKeepsGenuineOldBits) {
     expect_admitted({0x7e0c0280u, 0x7e0c14f2u, 0x7e580506u});
 }
 
+// s0 is not an operand of a packed add, although its encoding has a zero in the third field.
+TEST(VectorWordDefinedness, APackedAddDependsOnItsTwoSources) {
+    expect_admitted(
+        {0x7e0402f2u, 0xcc0f4006u, 0x18020502u /* v_pk_add_f16 v6, v2, v2 */, 0x7e580506u});
+    expect_refused(
+        {0x7e0402f2u, 0xcc0f4006u, 0x18022902u /* v_pk_add_f16 v6, v2, v20 */, 0x7e580506u});
+}
+
 TEST(VectorWordDefinedness, ImplicitAccumulatorCannotInventOldData) {
     expect_refused({0x7e0402f2u, 0x3e0c04f2u, 0x7e580506u});   // mac v6,1.0,v2
 }

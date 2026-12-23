@@ -1401,7 +1401,12 @@ constexpr bool vop3p_is_dot(uint32_t op) {
 }
 }  // namespace
 
-TEST(Rdna2DecodeSweep, Vop3pDecodesOpcodeDestinationAndThreeSources) {
+// ISA 70648 12.10: shifts, add, sub, mul, min and max. Everything else has a third source.
+constexpr bool vop3p_has_two_sources(uint32_t op) {
+    return (op >= 0x01 && op <= 0x08) || (op >= 0x0A && op <= 0x0D) || (op >= 0x0F && op <= 0x12);
+}
+
+TEST(Rdna2DecodeSweep, Vop3pDecodesOpcodeDestinationAndItsSources) {
     for (uint32_t op = 0; op < 0x80; ++op) {
         Vop3p v; v.op = op; v.vdst = 9; v.s0 = 256u + 1u; v.s1 = 6u; v.s2 = 0xF2u;
         const Rdna2Inst in = v.decoded();
@@ -1409,12 +1414,13 @@ TEST(Rdna2DecodeSweep, Vop3pDecodesOpcodeDestinationAndThreeSources) {
         EXPECT_EQ(in.opcode, op);
         EXPECT_EQ(in.len_dwords, 2u);
         EXPECT_EQ(in.dst.value, 9);
-        ASSERT_EQ(in.n_src, 3);
+        ASSERT_EQ(in.n_src, vop3p_has_two_sources(op) ? 2u : 3u) << "op=" << op;
         EXPECT_EQ(in.src[0].kind, OperandKind::VGPR);
         EXPECT_EQ(in.src[0].value, 1);
         EXPECT_EQ(in.src[1].kind, OperandKind::SGPR);
         EXPECT_EQ(in.src[1].value, 6);
-        EXPECT_EQ(in.src[2].kind, OperandKind::InlineFloat);
+        EXPECT_EQ(in.src[2].kind,
+                  vop3p_has_two_sources(op) ? OperandKind::None : OperandKind::InlineFloat);
     }
 }
 
