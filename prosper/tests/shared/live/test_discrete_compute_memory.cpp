@@ -23,7 +23,8 @@ constexpr VkMemoryPropertyFlags kHost =
 constexpr VkMemoryPropertyFlags kCached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 constexpr uint32_t kAnyType = UINT32_MAX;
 
-VkPhysicalDeviceMemoryProperties layout(std::initializer_list<VkMemoryPropertyFlags> types) {
+constexpr VkPhysicalDeviceMemoryProperties
+layout(std::initializer_list<VkMemoryPropertyFlags> types) {
     VkPhysicalDeviceMemoryProperties props{};
     for (const VkMemoryPropertyFlags flags : types)
         props.memoryTypes[props.memoryTypeCount++].propertyFlags = flags;
@@ -31,7 +32,7 @@ VkPhysicalDeviceMemoryProperties layout(std::initializer_list<VkMemoryPropertyFl
 }
 
 // The RTX 4090 this was measured on.
-const VkPhysicalDeviceMemoryProperties kNvidia =
+constexpr VkPhysicalDeviceMemoryProperties kNvidia =
     layout({0, kNear, kHost, kHost | kCached, kNear | kHost});
 
 TEST(DiscreteComputeMemory, DiscreteGpuKeepsFlagsInDeviceMemory) {
