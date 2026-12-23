@@ -223,6 +223,21 @@ block was entered with, and each per-pc proof of the plan, is answered by the pl
 itself would be admitted or refused differently. `resumed=1` is a region that starts after a barrier
 or a prefix. `untracked` regions are those the plan computes no word facts for.
 
+## `--dispatch-validity=analysis`: compile with the analysis in place of the plan's marks
+
+```bash
+./build-linux/shader_inspect cs_<key>.bin --inputs cs_<key>.inputs --dispatch-validity=analysis
+dispatch-validity source=plan status=ok reject="" regions=1 fallbacks=0 missing-reads=0 spirv_dwords=33492 solve-us=5729.3 analysis-us=0.0
+dispatch-validity source=analysis status=ok reject="" regions=1 fallbacks=0 missing-reads=0 spirv_dwords=33475 solve-us=2441.4 analysis-us=511.7
+dispatch-validity-end stage=cs same-verdict=1 same-module=0
+```
+
+Where `--cfg-dispatch-facts` compares facts, this compares results: the recorded compile runs twice,
+once with each source of `DispatchValidity` (`dispatcher/AGENTS.md`). `solve-us` is the time in the
+dispatcher's fact solvers over all attempts, and `analysis-us` the part of it spent in
+`ir/analysis`. `fallbacks` counts regions the analysis had no graph for, which the plan answered
+after all. `regions=0` means the program never reached the dispatcher.
+
 ## `--skippable-mimg`: which image instructions scalar branches can skip
 
 ```bash

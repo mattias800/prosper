@@ -20,6 +20,7 @@
 #include "gpu/resources/shader_resources.hpp"
 #include "cfg_services_report.hpp"
 #include "dispatch_facts_report.hpp"
+#include "dispatch_validity_report.hpp"
 #include "missing_reads_report.hpp"
 
 #include <algorithm>
@@ -254,7 +255,8 @@ std::string printable(std::string text) {
 // thing the sidecar fixed, and one between the first two as a replay gap to investigate.
 int replay_recorded_inputs(const std::string& code_path, const std::string& inputs_path,
                            const std::vector<uint32_t>& words, const std::string& spirv_out,
-                           bool assume_front_face, bool assume_one_sample, bool missing_reads) {
+                           bool assume_front_face, bool assume_one_sample, bool missing_reads,
+                           bool analysis_validity) {
     RefusedShaderInputs inputs;
     try {
         inputs = read_refused_shader_inputs(inputs_path);
@@ -350,6 +352,10 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
                 : live_compiled            ? "ok"
                                            : "rejected",
                 live_compiled ? "" : printable(inputs.live_reject).c_str());
+    if (analysis_validity) prosper::tools::print_dispatch_validity(words, inputs);
+    // From here on the replay is the one with the validity that was asked for.
+    std::optional<prosper::gpu::dispatcher::ValiditySourceScope> validity;
+    if (analysis_validity) validity.emplace(prosper::gpu::dispatcher::ValiditySource::Analysis);
     const RefusedShaderReplay replay = [&] {
         const MissingRegisterReadCapture reads;
         auto result = replay_refused_shader_inputs(words, inputs, true);
@@ -554,6 +560,7 @@ int main(int argc, char** argv) {
     bool cfg_word_facts = false;
     bool cfg_dispatch_facts = false;
     bool missing_reads = false;
+    bool analysis_validity = false;
     bool trace_words = false;
     bool cfg_services = false;
     std::string inputs_path;
@@ -591,6 +598,8 @@ int main(int argc, char** argv) {
             cfg_dispatch_facts = true;
         } else if (arg == "--missing-reads") {
             missing_reads = true;
+        } else if (arg == "--dispatch-validity=analysis") {
+            analysis_validity = true;
         } else if (arg == "--trace-words") {
             trace_words = true;
         } else if (arg == "--cfg-services") {
@@ -627,7 +636,8 @@ int main(int argc, char** argv) {
         (!inputs_path.empty() &&
          ((!stage.empty() && stage != "compute") || mimg_sites || skippable_mimg || wave_reasons ||
           raw_wide_proof || synthetic_table)) ||
-        ((assume_front_face || assume_one_sample || missing_reads) && inputs_path.empty()) ||
+        ((assume_front_face || assume_one_sample || missing_reads || analysis_validity) &&
+         inputs_path.empty()) ||
         (cfg_regions && (stage.empty() || mimg_sites || skippable_mimg || wave_reasons ||
                          raw_wide_proof || synthetic_table || !inputs_path.empty())) ||
         (cfg_placement && ((stage.empty() && inputs_path.empty()) || mimg_sites || skippable_mimg ||
@@ -662,6 +672,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "       add --cfg-dispatch-blocks to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --missing-reads to an --inputs recompile\n");
+        std::fprintf(stderr, "       add --dispatch-validity=analysis to an --inputs recompile\n");
         std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-exec-values to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-word-facts to a --stage or --inputs recompile\n");
@@ -754,6 +765,9 @@ int main(int argc, char** argv) {
             "--missing-reads lists each guest register the replayed module reads as zero because\n"
             "prosper holds no value for it: its cause (never-loaded, launch-unsupplied,\n"
             "launch-unknown, lost-write) and what the recorded launch registers put there.\n"
+            "--dispatch-validity=analysis replays with the validity of the CFG dispatcher's\n"
+            "registers answered by ir/analysis instead of the dispatcher's own marks, and prints\n"
+            "the verdict, the cost and the missing reads of both (IR_CONTROL_FLOW_PLAN step 9).\n"
             "\n"
             "--synthetic-table (vertex/fragment only) fabricates one descriptor per use so the\n"
             "recompile runs past descriptor resolution. It is a COMPILE PROBE: a pass shows only\n"
@@ -819,7 +833,7 @@ int main(int argc, char** argv) {
     if (cfg_services) services_report.emplace();
     if (!inputs_path.empty())
         return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
-                                      assume_one_sample, missing_reads);
+                                      assume_one_sample, missing_reads, analysis_validity);
     std::vector<Rdna2Inst> instructions;
     const size_t consumed = rdna2_walk(words.data(), words.size(), instructions);
     if (cfg_regions) return print_cfg_regions(instructions, stage, words);
