@@ -173,8 +173,15 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
             ok = false;
             return true;
         }
+        // Which of its operands an AND keeps to matters most for the one it overwrites: a loop's
+        // `s_and_b64 live, live, m` is within the lanes that were still live.
+        const auto replaced = rs.sreg_bool.find(in.dst.value);
+        record_exec_mask_subset(rs, r, m0, m1, in.opcode,
+                                is_exec(in.dst)                    ? rs.exec
+                                : in.dst.value == 106              ? rs.vcc
+                                : replaced != rs.sreg_bool.end() ? replaced->second
+                                                                   : 0u);
         if (is_exec(in.dst)) {
-            record_exec_mask_subset(rs, r, m0, m1, in.opcode, rs.exec);
             rs.exec = r;
             rs.exec_narrowed = true;
         } else if (in.dst.value == 106 || in.dst.value == 107) {

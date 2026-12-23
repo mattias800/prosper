@@ -41,7 +41,8 @@ public:
     void open_vcc();   // only when VCC holds a mask
     void open_exec();
     // Every saved mask live at entry. Returns their registers, ascending.
-    std::vector<int> open_masks();
+    // `only_clears` says whether the loop never adds a lane to the mask in that pair.
+    std::vector<int> open_masks(const std::function<bool(int)>& only_clears = {});
 
     // Gives each phi the value its register holds now, in the continue block `cont`. `vcc_backedge`
     // supplies VCC when the body left no mask; false when it cannot.

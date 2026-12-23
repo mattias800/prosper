@@ -125,6 +125,30 @@ std::vector<uint32_t> scalar_loop(uint32_t in_loop) {
     });
 }
 
+constexpr uint32_t kLiveAndn2 = 0x8ad86a58u;   // s_andn2_b64 s[88:89], s[88:89], vcc
+
+// A switch inside a loop: s[88:89] holds the lanes still looping, and each lap ends by reloading
+// EXEC from it. `leave` runs for all lanes of a lap, `leave_in_case` only when a case has lanes.
+std::vector<uint32_t> live_mask_loop(uint32_t leave, uint32_t leave_in_case) {
+    return around_scalar_loop({
+        0xbed8047eu,   // s_mov_b64 s[88:89], exec
+        0x7dac1081u,   // header: v_cmpx_ge_u32 1, v8
+        0xbf88000cu,   // s_cbranch_execz -> exit
+        0x7d8c1308u,   // v_cmp_ge_u32 vcc, v8, v9
+        leave,
+        0x8afe6a7eu,   // s_andn2_b64 exec, exec, vcc
+        0xbf880008u,   // s_cbranch_execz -> exit: this join meets two masks inside a third
+        0x4a101081u,   // v_add_nc_u32 v8, 1, v8
+        0x7dac1081u,   // v_cmpx_ge_u32 1, v8
+        0xbf880002u,   // s_cbranch_execz over the case
+        0x7d8c1308u,   // v_cmp_ge_u32 vcc, v8, v9
+        leave_in_case,
+        0xbefe0458u,   // s_mov_b64 exec, s[88:89]
+        kNop,
+        0xbf82fff2u,   // s_branch -> header
+    });
+}
+
 struct Result {
     std::vector<uint32_t> module;
     std::vector<std::pair<std::string, std::string>> rejects;
@@ -160,6 +184,26 @@ TEST(LoopExecSubset, ABackEdgeThatWidensExecIsRefused) {
         << testing::PrintToString(result.rejects);
 }
 
+// A marching loop masks its lap with the loop's own scalar exit test, `s_cselect_b64 mask, exec, 0`.
+// Selecting the wider EXEC saved outside the outer loop instead is no narrowing.
+TEST(LoopExecSubset, ASelectOfExecOrNothingNarrows) {
+    const auto selecting = [](uint32_t select) {
+        auto code = program();
+        code[20] = 0xbf068080u;   // s_cmp_eq_u32 0, 0    (was the inner loop's v_cmp, two words)
+        code[21] = select;
+        return code;
+    };
+    const auto narrowed = compile(selecting(0x85dc807eu /* s[92:93], exec, 0 */), 0x50390007u);
+    EXPECT_FALSE(narrowed.module.empty()) << testing::PrintToString(narrowed.rejects);
+    const auto swapped = compile(selecting(0x85dc7e80u /* s[92:93], 0, exec */), 0x50390008u);
+    EXPECT_FALSE(swapped.module.empty()) << testing::PrintToString(swapped.rejects);
+    const auto widened = compile(selecting(0x85dc8058u /* s[92:93], s[88:89], 0 */), 0x50390009u);
+    EXPECT_TRUE(widened.module.empty());
+    // v8 is undefined in the lanes the wider mask adds, and the compare behind it reads v8.
+    EXPECT_TRUE(rejected_with(widened, "fabricated-fresh-mask-source", "pc=28 "))
+        << testing::PrintToString(widened.rejects);
+}
+
 TEST(LoopExecSubset, ADefinitionOnOnlyOnePreheaderPathIsRefused) {
     const auto result = compile(program(true, false), 0x50390003u);
     EXPECT_TRUE(result.module.empty());
@@ -192,4 +236,52 @@ TEST(LoopExecSubset, AnIfInAScalarLoopKeepsExec) {
                                 }),
                                 0x50390006u);
     EXPECT_FALSE(result.module.empty()) << testing::PrintToString(result.rejects);
+}
+
+TEST(LoopExecSubset, ALiveMaskThatOnlyLosesLanesBoundsEveryLap) {
+    // s_and_b64 with the pair on either side clears lanes as s_andn2_b64 does.
+    for (uint32_t leave : {kLiveAndn2, 0x87d87e58u /* s[88:89] & exec */,
+                           0x87d8587eu /* exec & s[88:89] */}) {
+        const auto result = compile(live_mask_loop(kLiveAndn2, leave), 0x5039000au);
+        EXPECT_FALSE(result.module.empty())
+            << std::hex << leave << testing::PrintToString(result.rejects);
+    }
+}
+
+TEST(LoopExecSubset, ALiveMaskThatCanGainLanesDoesNot) {
+    for (uint32_t gain : {0x88d86a58u /* s_or_b64 live, live, vcc */,
+                          0x8ad85854u /* s_andn2_b64 live, s[84:85], live */,
+                          0xbed80454u /* s_mov_b64 live, s[84:85] */}) {
+        for (const auto& code : {live_mask_loop(kLiveAndn2, gain), live_mask_loop(gain, kNop)}) {
+            const auto result = compile(code, 0x5039000bu);
+            EXPECT_TRUE(result.module.empty()) << std::hex << gain;
+            EXPECT_TRUE(rejected_with(result, "loop-exec-subset-unproved"))
+                << std::hex << gain << testing::PrintToString(result.rejects);
+        }
+    }
+}
+
+// A loop that fills registers through M0 also covers its own bound v9 and the word v8 read behind it.
+// Every lane keeps the old word or takes the moved one, so neither becomes less defined.
+TEST(LoopExecSubset, AnIndexedWriteOfADefinedWordLosesNothing) {
+    const auto fill = [](uint32_t set_index, uint32_t move) {
+        return around_scalar_loop({
+            0xbed8047eu,   // s_mov_b64 s[88:89], exec
+            0x7da2126au,   // header: v_cmpx_lt_u32 vcc_lo, v9
+            0xbf880004u,   // s_cbranch_execz -> exit
+            set_index,
+            move,
+            0x806a816au,   // s_add_u32 vcc_lo, vcc_lo, 1
+            0xbf82fffau,   // s_branch -> header
+            0xbefe0458u,   // exit: s_mov_b64 exec, s[88:89]
+        });
+    };
+    constexpr uint32_t index = 0xbefc036au;   // s_mov_b32 m0, vcc_lo
+    constexpr uint32_t move = 0x7e048508u;   // v_movreld_b32 v2, v8
+    const auto defined = compile(fill(index, move), 0x5039000cu);
+    EXPECT_FALSE(defined.module.empty()) << testing::PrintToString(defined.rejects);
+    const auto undefined_word = compile(fill(index, 0x7e04851eu /* v2, v30 */), 0x5039000du);
+    EXPECT_TRUE(undefined_word.module.empty());
+    const auto undefined_index = compile(fill(0xbefc0305u /* m0, s5 */, move), 0x5039000eu);
+    EXPECT_TRUE(undefined_index.module.empty());
 }

@@ -9,6 +9,10 @@
 //     of it. That is an induction over iterations: the walk assumes it at the header, and the back
 //     edge checks it from the facts the body recorded, using the assumption for the iteration that
 //     entered the body, as the induction step allows. A loop whose check fails is refused.
+//   - a saved mask's header phi is a subset of its preheader value when the loop only clears lanes of
+//     it (loop_only_clears_mask). A switch inside a loop is compiled to that: one pair holds the lanes
+//     still looping, each case reloads EXEC from it, and leaving clears bits. Its joins keep the
+//     fact (join_structured_saved_masks).
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_loop_exec_data.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -51,6 +55,24 @@ bool narrowing_exec_form(const Rdna2Inst& in) {
 
 }   // namespace
 
+bool loop_only_clears_mask(const std::vector<Rdna2Inst>& ins, const DivLoop& loop, int reg) {
+    const auto is_pair = [&](const Operand& operand) {
+        return operand.kind == OperandKind::SGPR && operand.value == reg;
+    };
+    return std::ranges::all_of(ins, [&](const Rdna2Inst& in) {
+        if (in.pc < loop.header_pc || in.pc > loop.backedge_pc) return true;
+        bool writes = rdna2_may_write_unnamed_register_or_leave_cfg(in);
+        for_each_scalar_write(in, [&](int base, uint32_t width) {
+            writes |= base <= reg + 1 && base + static_cast<int>(width) > reg;
+        });
+        if (!writes) return true;
+        if (in.fmt != Rdna2Format::SOP2 || !is_pair(in.dst)) return false;
+        // CONFIDENCE: HIGH -- RDNA2 ISA 70648 section 12.1: D = S0 & S1, D = S0 & ~S1.
+        if (in.opcode == 0x15u) return is_pair(in.src[0]);
+        return in.opcode == 0x0fu && (is_pair(in.src[0]) || is_pair(in.src[1]));
+    });
+}
+
 uint32_t exec_masked_predicate(SpirvCompute& b, RegState& rs, uint32_t cmp) {
     if (!rs.exec_narrowed) return cmp;
     const uint32_t masked = b.bsel(rs.exec, cmp, b.bfalse());
@@ -65,15 +87,13 @@ uint32_t merge_exec_arm(SpirvCompute& b, RegState& rs, uint32_t skipped_exec,
                         uint32_t skipped_block, uint32_t taken_exec, uint32_t taken_block) {
     const uint32_t merged =
         b.emit_phi_2way(b.t_bool, skipped_exec, skipped_block, taken_exec, taken_block);
-    // CONFIDENCE: HIGH -- each lane takes one incoming value, and both are within skipped_exec
-    // when the taken arm's EXEC is a proved subset of it, so the phi is too.
-    if (merged && merged != skipped_exec && exec_within(rs, taken_exec, skipped_exec))
-        rs.exec_subset_of[merged] = skipped_exec;
+    record_exec_join(rs, merged, skipped_exec, taken_exec);
     return merged;
 }
 
 LoopExecSubset::LoopExecSubset(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
-                               const DivLoop& loop, const RegState& entry) {
+                               const DivLoop& loop, const RegState& entry)
+    : header_pc_(loop.header_pc), backedge_pc_(loop.backedge_pc) {
     exec_written_ = std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
         return in.pc >= loop.header_pc && in.pc <= loop.backedge_pc && writes_exec(in);
     });
@@ -110,6 +130,10 @@ bool LoopExecSubset::holds(SpirvCompute& b, const RegState& rs) const {
     log_recompile_diagnostic(
         b.diagnostic, "loop-exec-subset-unproved", "terminal",
         "a loop's back-edge EXEC is not a proved subset of its preheader EXEC");
+    log_recompile_diagnostic(b.diagnostic, "loop-exec-subset-gap", "consequent",
+                             "header=%u backedge=%u preheader EXEC%s, back edge EXEC%s", header_pc_,
+                             backedge_pc_, describe_exec_chain(rs, preheader_exec_).c_str(),
+                             describe_exec_chain(rs, rs.exec).c_str());
     return false;
 }
 

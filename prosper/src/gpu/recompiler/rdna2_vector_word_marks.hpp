@@ -81,6 +81,9 @@ void union_source_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other)
 // Called only after a genuine Bool-domain logical producer has emitted its result.
 void record_exec_mask_subset(RegState& rs, uint32_t result, uint32_t left, uint32_t right,
                              uint32_t opcode, uint32_t previous_exec);
+// The same for a select between two masks (S_CSELECT_B32/B64 in the mask domain).
+void record_exec_select_subset(RegState& rs, uint32_t result, const Operand& first,
+                               uint32_t first_mask, const Operand& second, uint32_t second_mask);
 // Call only at a producing stage entry, after its actual input VGPRs have been published.
 // `launch` is the stage's explicit launch-VGPR inventory (rdna2_launch_vgprs). Only with it is an
 // absent word one hardware does not load (ScalarSourceMarks::arbitrary); without it, as for an
@@ -101,9 +104,15 @@ ScalarSourceMarks vector_lane_read_marks(const RegState& rs, const Rdna2Inst& in
 // A fresh comparison/carry predicate cannot authenticate fabricated input storage. Genuine memory
 // data and checked loop-header assumptions remain separate from unavailable-source placeholders.
 bool fresh_mask_sources_defined(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in);
+// Why it is false, one clause per undefined source word: which register, and the EXEC values (SPIR-V
+// ids) the word is known in and is read under, with the chain of supersets the reader is proved in.
+std::string describe_exec_chain(const RegState& rs, uint32_t mask);
+std::string describe_undefined_mask_sources(const RegState& rs, const Rdna2Inst& in);
 // True when the EXEC value named by reader is the owner value or a subset of it, by the derivation
 // facts in RegState::exec_subset_of. A placeholder confined outside owner is then also outside reader.
 bool exec_within(const RegState& rs, uint32_t reader, uint32_t owner);
+// `merged` is a phi of two lane masks: it is within the narrowest mask that both are proved within.
+void record_exec_join(RegState& rs, uint32_t merged, uint32_t left, uint32_t right);
 // A VOPC result as the architecture writes it: EXEC & comparison (ISA 70648 3.9). Under a narrowed
 // EXEC the result is a fresh value, recorded as a subset of that EXEC (rdna2_loop_exec_subset.cpp).
 uint32_t exec_masked_predicate(SpirvCompute& b, RegState& rs, uint32_t cmp);
