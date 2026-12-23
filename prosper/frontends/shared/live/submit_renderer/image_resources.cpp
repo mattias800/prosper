@@ -551,8 +551,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                                                     sampled_bytes, reader);
                           });
                       if (unpublished_interior_alias) {
-                          report_volume_sample_drop("interior-alias", sampled_source_addr,
-                                                    sampled_bytes, owner);
+                          report_volume_sample_drop(
+                              "interior-alias", sampled_source_addr, sampled_bytes, owner, [&] {
+                                  return " view=" + std::to_string(tw) + "x" + std::to_string(th) +
+                                         "/format" + std::to_string(int(r.format)) +
+                                         describe_renderer_images_at(
+                                             g_rtt, sampled_source_addr,
+                                             g_rtt.at(owner).volume_claim_depth_generation);
+                              });
                           return {ImageDisposition::Reject, DropReason::VolumeInteriorAlias};
                       }
                   }

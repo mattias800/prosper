@@ -252,13 +252,20 @@ struct RendererImageReader {
     uint32_t w = 0, h = 0;   // a depth target serves the same extent only
 };
 
+template <typename Visit>
+inline bool any_depth_target_at(uint64_t address, Visit visit) {
+    const auto& cache = prosper::test::persistent_ds_cache();
+    return std::any_of(cache.begin(), cache.end(), [&](const auto& entry) {
+        return (entry.first.dr == address || entry.first.dw == address) &&
+               visit(entry.first, entry.second);
+    });
+}
+
 // Does a depth target at exactly this address, of this extent, hold a newer version than the volume?
 inline bool newer_depth_target_at(uint64_t address, uint64_t generation, uint32_t w, uint32_t h) {
-    const auto& cache = prosper::test::persistent_ds_cache();
-    return w && h && std::any_of(cache.begin(), cache.end(), [&](const auto& entry) {
-               return (entry.first.dr == address || entry.first.dw == address) &&
-                      entry.first.w == w && entry.first.h == h && entry.second.depth_valid &&
-                      entry.second.last_depth_write > generation;
+    return w && h && any_depth_target_at(address, [&](const auto& key, const auto& image) {
+               return key.w == w && key.h == h && image.depth_valid &&
+                      image.last_depth_write > generation;
            });
 }
 
@@ -1221,15 +1228,37 @@ inline const DiagnosticAddressSelector& renderer_mip_chain_selector() {
 // serve. Always reported, rate-limited: these drops were silent, and a whole screen of GTA V UI went
 // black for days without a single log line saying why (#3842 regression, 2026-09-27).
 inline void report_volume_sample_drop(const char* reason, uint64_t addr, uint64_t volume_bytes,
-                                      uint64_t volume_base = 0) {
+                                      uint64_t volume_base = 0,
+                                      const std::function<std::string()>& detail = {}) {
     static std::atomic<uint64_t> drops{0};
     const uint64_t n = drops.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 8 || (n & (n - 1)) == 0)
         std::fprintf(stderr,
                      "[volume-sample-drop] #%llu reason=%s texture=0x%llx volume-bytes=%llu "
-                     "volume=0x%llx -- the draw sampling it is dropped\n",
+                     "volume=0x%llx%s -- the draw sampling it is dropped\n",
                      (unsigned long long)n, reason, (unsigned long long)addr,
-                     (unsigned long long)volume_bytes, (unsigned long long)volume_base);
+                     (unsigned long long)volume_bytes, (unsigned long long)volume_base,
+                     detail ? detail().c_str() : "");
+}
+
+// What the renderer itself holds at exactly `address`, for the line above: a colour target, depth
+// targets, or nothing, in which case guest memory is the texture's only other source.
+inline std::string describe_renderer_images_at(const RttCache& colors, uint64_t address,
+                                               uint64_t claim_depth_generation) {
+    const auto extent = [](uint32_t w, uint32_t h) {
+        return std::to_string(w) + "x" + std::to_string(h);
+    };
+    std::string text;
+    if (const auto color = colors.find(address); color != colors.end())
+        text += " color-target=" + extent(color->second.w, color->second.h) + "/format" +
+                std::to_string(static_cast<int>(color->second.format)) +
+                (color->second.gpu_valid ? "" : "/stale");
+    any_depth_target_at(address, [&](const auto& key, const auto& image) {
+        text += " depth-target=" + extent(key.w, key.h) + (image.depth_valid ? "" : "/stale") +
+                (image.last_depth_write > claim_depth_generation ? "" : "/older-than-volume");
+        return false;
+    });
+    return text.empty() ? " renderer-image=none" : text;
 }
 
 // ---- appended by a later promotion out of the same source ----
