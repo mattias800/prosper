@@ -341,6 +341,8 @@
     // The subset of native_logical_data_demand_pcs whose DATA is read by something other than a
     // spill of a saved-mask half (native_logical_data_demanded).
     std::set<uint32_t> native_logical_data_beyond_mask_spill_pcs;
+    // For each of those logicals, one instruction that reads its DATA. Named when it is refused.
+    std::map<uint32_t, uint32_t> native_logical_data_readers;
     // Original native MOV-to-VCC generations whose proved Bool has no physical DATA live-out.
     std::set<uint32_t> native_bool_only_vcc_copy_pcs;
     // Invocation-domain fragment copies retain only their existing predicate, never DATA words.

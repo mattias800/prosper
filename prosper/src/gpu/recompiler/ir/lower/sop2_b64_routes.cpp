@@ -163,6 +163,13 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
         if (native_logical_data_demanded(b, in) && (!words[0] || !words[1])) {
             b.stage_reject_pc = in.pc;
             b.stage_reject_reason = "native-logical-data-words-unavailable";
+            if (const auto reader = b.native_logical_data_readers.find(in.pc);
+                reader != b.native_logical_data_readers.end())
+                std::fprintf(stderr,
+                             "[logical-data-demand] program=0x%llx pc=%u: this mask's 64 bits are "
+                             "read as plain data at pc %u\n",
+                             static_cast<unsigned long long>(b.diagnostic.program_address), in.pc,
+                             reader->second);
             ok = false;
             return true;
         }
