@@ -8429,6 +8429,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         bool program_uses_guest_gds_for_item = false;
         const auto& dispatch = st.dispatches[dispatch_index];
         if (direct_compute_dispatch_is_noop(dispatch)) continue;
+        // The group counts are still unread, and the caller realizes this dispatch again once it has
+        // read them. Only that attempt can report lost work: the counts may be zero.
+        const bool provisional =
+            dispatch.indirect && prosper::diagnostics::perf::thread_dispatch_skip_suppression();
         const GpuState& ds = dispatch.state ? *dispatch.state : st;
         const uint64_t code_addr = compute_dispatch_code_addr(st, dispatch);
         OperationRealizationFailure failure;
@@ -9336,6 +9340,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     }
                 }
             }
+            if (provisional) continue;
             note_refused_compute_program(facts, code_addr, launch.groups_x, launch.groups_y,
                                          launch.groups_z, item.resources.get(), &config);
             if (report_compute_recompile_skip_once(recompile_diagnostic)) {
@@ -9460,8 +9465,9 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                                          resource.fetch_pc);
                 }
             }
-            note_compute_program_outcome(code_addr, false, launch.groups_x, launch.groups_y,
-                                        launch.groups_z, launch.local_x, launch.local_y);
+            if (!provisional)
+                note_compute_program_outcome(code_addr, false, launch.groups_x, launch.groups_y,
+                                             launch.groups_z, launch.local_x, launch.local_y);
             prosper::diagnostics::perf::skip_dispatch(
                 prosper::diagnostics::perf::DispatchSkip::DescriptorContract);
             report_compute_binding_watch(code_addr, item.resources.get(), ComputeBindOutcome::SkippedDescriptors);
@@ -11808,6 +11814,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                             env_gpu_capture_requires_portable_compute() ||
                             interactive_gpu_capture_armed() ||
                             interactive_capture_bundle_active())) {
+                    // A refusal here loses nothing: the path below reads the counts and decides.
+                    const prosper::diagnostics::perf::SuppressDispatchSkipCounting provisional;
                     realization = realize_retained_compute(
                         st, operation.index, st.dispatches[operation.index], submit_no, item,
                         nullptr, defer_graphics_wait ? nullptr : &mapping_lease, &raw_context);
