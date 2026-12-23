@@ -44,6 +44,9 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     // prosper resolves implicit LOD to base level (CONFIDENCE: MED). Multi-level textures
     // in fragment shaders are refused fail-visibly to prevent shimmering/aliasing.
     is_gather = (in.opcode == 0x40);
+    // image_gather4_l = 0x44: gather at an explicit level, the last address word. Seen on Unreal
+    // Engine 5's depth-pyramid occlusion tests (Dawnwalker). Compute and plain 2D only.
+    is_gather_l = in.opcode == kMimgOpcodeGather4L && b.is_compute && in.mimg_dim == 1u;
     is_sample_c_lz = (in.opcode == 0x2f);
     // image_gather4_lz_o = 0x57 (gather at base level with the _o packed-offset operand in the
     // FIRST vaddr — llvm-mc gfx1030 round-trip on live DOLL bytes: 0xf15c0808 "image_gather4_lz_o
@@ -113,8 +116,8 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
         fprintf(stderr, "[recompile] 2D_ARRAY image op: resource %s an uploaded array (#325)\n",
                 array_contract.resource_arrayed ? "IS" : "is NOT");
     if ((!is_sample && !is_load && !is_sample_l && !is_sample_lz && !is_sample_b &&
-         !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_lz_o && !is_sample_lz_o &&
-         !is_sample_d && !is_sample_c && !is_sample_o) ||
+         !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_l && !is_gather_lz_o &&
+         !is_sample_lz_o && !is_sample_d && !is_sample_c && !is_sample_o) ||
         (!dim2d && !dim3d && !dimcube && !dim_msaa)) {
         ok = false;
         return true;
@@ -148,6 +151,22 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     // generated-chain gate in the render backend is narrower than this one), so a fragment
     // stage reaching here would fetch a level that does not exist.
     materialized_mip_levels = prosper::gpu::shader_resource_compute_mip_chain_levels(*res);
+    if (b.is_compute && (is_sample_l || is_gather_l) && res->declared_mip_levels > 1u &&
+        materialized_mip_levels == 1u) {
+        // The module is right, but the image it samples has only its base level, so every other
+        // level reads the wrong texels. Say so once per program and instruction.
+        static std::mutex mutex;
+        static std::set<std::pair<uint64_t, uint32_t>> reported;
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (reported.emplace(b.diagnostic.program_address, in.pc).second)
+            std::fprintf(stderr,
+                         "[mimg-lod] program=0x%llx pc=%u samples an explicit level of a texture "
+                         "that declares %u levels but uploads only the base one: addr=0x%llx "
+                         "%ux%u dataformat=%d ncomp=%u tile=%u\n",
+                         (unsigned long long)b.diagnostic.program_address, in.pc,
+                         res->declared_mip_levels, (unsigned long long)res->gpu_addr, res->width,
+                         res->height, (int)res->format, res->num_components, res->tile_mode);
+    }
     dynamic_mip_load =
         is_zero_mip_load && b.is_compute && materialized_mip_levels > 1u &&
         rdna2_mimg_dynamic_mip_shape(in, &dynamic_mip_vgpr) && in.mimg_dim == SQ_DIM_2D &&
@@ -306,11 +325,12 @@ bool ImageCaseRoutes::sampled() {
     if (auto routed = resolve_mip_operand()) return *routed;
     if (auto routed = admit_address_form()) return *routed;
     uint32_t out[4];
-    const auto routed = dimcube                                         ? sample_cube(out)
-                        : dim3d                                         ? sample_volume(out)
-                        : (is_sample_c_lz || is_sample_c)               ? sample_compare(out)
-                        : (is_gather_lz || is_gather || is_gather_lz_o) ? gather(out)
-                                                                        : sample_planar(out);
+    const auto routed = dimcube                           ? sample_cube(out)
+                        : dim3d                           ? sample_volume(out)
+                        : (is_sample_c_lz || is_sample_c) ? sample_compare(out)
+                        : (is_gather_lz || is_gather || is_gather_l || is_gather_lz_o)
+                            ? gather(out)
+                            : sample_planar(out);
     if (routed) return *routed;
     // D16 changes the VDATA layout, not the logical image result: selected components are
     // still in dmask order, but two binary16 values share each consecutive VGPR.

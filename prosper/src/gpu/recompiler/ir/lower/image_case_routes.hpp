@@ -27,6 +27,7 @@ struct ImageCaseRoutes : LoweringContext {
     // Filled by the three sampled-image admission routes, read by the accesses.
     bool is_sample = false, is_zero_mip_load = false, is_load = false, is_sample_l = false;
     bool is_sample_lz = false, is_sample_b = false, is_gather_lz = false, is_gather = false;
+    bool is_gather_l = false;
     bool is_sample_c_lz = false, is_gather_lz_o = false, is_sample_lz_o = false;
     bool is_sample_d = false, is_sample_c = false, is_sample_o = false;
     bool dim3d = false, dim_msaa = false, dimcube = false;

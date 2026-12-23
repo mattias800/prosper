@@ -442,6 +442,16 @@ TEST(ShaderResources, Contract) {
                   texture.max_lod == 10.25f && texture.lod_bias == -1.0f &&
                   texture.border_color_type == 2u,
               "an exact image use replaces a reused metadata texture's stale paired sampler");
+        // MIP_FILTER 1 is POINT, not LINEAR, and 0 turns mipmapping off whatever the LOD clamp says.
+        ShaderResource point{}, base_only{};
+        uint32_t words[4] = {0, 0xFFF100u, 1u << 26, 0};
+        apply_sampler_descriptor(point, words);
+        words[2] = 0;
+        apply_sampler_descriptor(base_only, words);
+        CHECK(point.mip_filter == 0u && point.min_lod == 1.0f && point.max_lod == 4095.0f / 256.0f,
+              "a POINT mip filter selects one level and keeps the LOD clamp");
+        CHECK(base_only.mip_filter == 0u && base_only.min_lod == 0.0f && base_only.max_lod < 0.5f,
+              "a disabled mip filter reads the base level only");
         const uint32_t retained_address_u = texture.addr_uvw[0];
         CHECK(!attach_image_use(texture, 0x139u, sampler) &&
                   texture.fetch_pc == 0x138u && texture.addr_uvw[0] == retained_address_u,

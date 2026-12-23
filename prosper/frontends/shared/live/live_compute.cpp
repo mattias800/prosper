@@ -10926,7 +10926,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                : (r->mag_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
                 smci.minFilter = sampled_uint_native ? VK_FILTER_NEAREST
                                                : (r->min_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-                smci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+                // Without the LOD terms Vulkan clamps every explicit level to zero, so a program
+                // that samples mip N silently read the base level.
+                smci.mipmapMode = r->mip_filter && !sampled_uint_native
+                                      ? VK_SAMPLER_MIPMAP_MODE_LINEAR
+                                      : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+                smci.minLod = r->min_lod;
+                smci.maxLod = std::max(r->min_lod, r->max_lod);
+                smci.mipLodBias = r->lod_bias;
                 smci.addressModeU = wrap(r->addr_uvw[0]);
                 smci.addressModeV = wrap(r->addr_uvw[1]);
                 smci.addressModeW = wrap(r->addr_uvw[2]);

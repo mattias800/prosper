@@ -137,6 +137,12 @@
     // the four gathered values as raw bits.
     void image_gather_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t comp,
                          uint32_t out[4], uint32_t layer_bits = 0);
+    // image_gather4_l 2D: the same footprint at the mip level `lod_bits` names. OpImageGather reads
+    // the base level only, so each texel is one explicit-LOD sample at its own center, where a
+    // linear filter has weight one and the sampler still applies its address modes. The level is
+    // the nearest one after the sampler's bias and clamp, limited to the levels the view has.
+    void image_gather_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t lod_bits,
+                             const GatherLodTerms& terms, uint32_t comp, uint32_t out[4]);
     // image_gather4_lz_o 2D: gather with the MIMG _o per-pixel OFFSET operand. The offset VGPR packs
     // signed 6-bit TEXEL offsets (x = bits[5:0], y = bits[13:8] — AMD RDNA2 ISA "offset" packing, the
     // same fields image_sample_*_o uses). SPIR-V's dynamic Offset image operand requires the
