@@ -40,8 +40,8 @@ void note_zero_seeded_read(SpirvCompute&, const Rdna2Inst&, PlaceholderFile, int
                            uint32_t value);
 
 // Sorted, without duplicates, and each with its cause. A null `launch` knows no inventory. Leaves
-// out the two reads whose value prosper replaces: a move of PRIM_MASK into M0 for interpolation,
-// and the constant a s_getpc_b64 base is moved by on its way to resolved loads.
+// out a scalar whose value reaches no use (ir/analysis/value_uses.hpp): prosper takes a descriptor
+// and a base pointer from the resource table, and interpolates without PRIM_MASK in M0.
 std::vector<MissingRegisterRead>
 explain_missing_register_reads(std::vector<MissingRegisterRead>, const std::vector<Rdna2Inst>&,
                                const PlaceholderOriginProgram* launch);

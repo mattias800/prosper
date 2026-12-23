@@ -173,3 +173,21 @@ TEST(MissingRegisterReads, LeavesOutTheProgramCounterOnlyWhileLoadsAloneReadIt) 
     leaks.insert(leaks.end() - 1, 0x7e020208u);   // v_mov_b32 v1, s8
     EXPECT_EQ(explained(leaks, reads), "s8@1:lost-write");
 }
+
+TEST(MissingRegisterReads, LeavesOutAWordThatOnlyFeedsADescriptor) {
+    // s_and_b32 s17, s17, s2; image_sample v[0:3], v[0:1], s[8:15], s[16:19]
+    const Words code{0x87110211u, 0xf0800f08u, 0x00820000u, 0xbf810000u};
+    const std::vector<MissingRegisterRead> reads{{0, kScalar, 2}, {0, kScalar, 17}};
+    EXPECT_EQ(explained(code, reads), "");
+    Words number = code;
+    number.insert(number.end() - 1, 0x7e020211u);   // v_mov_b32 v1, s17
+    EXPECT_EQ(explained(number, reads), "s2@0:launch-unknown s17@0:launch-unknown");
+}
+
+// A pixel shader with a discard keeps its PRIM_MASK exemption.
+TEST(MissingRegisterReads, LeavesOutPrimMaskBesideAnEarlyEnd) {
+    // s_mov_b32 m0, s3; v_interp_p1_f32 v2, v0, attr0.x; s_cbranch_execz +3, past the
+    // end; v_mov_b32 v0, s4; s_nop 0; s_endpgm
+    const Words code{0xbefc0303u, 0xc8080000u, 0xbf880003u, 0x7e000204u, 0xbf800000u, 0xbf810000u};
+    EXPECT_EQ(explained(code, {{0, kScalar, 3}, {3, kScalar, 4}}), "s4@3:launch-unknown");
+}

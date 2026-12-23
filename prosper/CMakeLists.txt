@@ -4046,6 +4046,7 @@ if(TARGET prosper_core)
           ir_word_facts_spill
           ir_word_facts_transfer
           ir_word_fact_census
+          ir_value_uses
           )
     prosper_add_gtest(test_${ir_test}
       SOURCES tests/gpu/recompiler/ir/test_${ir_test}.cpp
