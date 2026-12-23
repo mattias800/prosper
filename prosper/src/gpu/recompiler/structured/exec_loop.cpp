@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_loop_exec_widening.hpp"
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_wave_scalar_route.hpp"
+#include "gpu/recompiler/structured/loop_full_masks.hpp"
 #include "gpu/recompiler/structured/loop_phis.hpp"
 #include "gpu/recompiler/structured/regions.hpp"
 
@@ -281,6 +282,7 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     phis.open_vcc();
     open_narrowing_loop_exec_phi(b, rs, preheader, phis.records(), exec_proof);
     const std::vector<int> mask_keys = phis.open_masks();
+    const LoopNarrowing narrowing(b, rs, ins, L);
     lane_slots.open(b, rs, ins, L.header_pc, L.backedge_pc, preheader);
     invalidate_loop_descriptor_provenance(rs, writes.scalar_may);
     // See the sibling loop above: the zero-trip path carries these aliases, not the body's.
@@ -311,7 +313,9 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     b.emit_label(cont);
     if (!phis.patch_backedge(cont, [&] { return vcc_carry.backedge_value(b, ins, L); }))
         return false;
-    if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs)) return false;
+    if (!lane_slots.patch_backedge(b, rs, cont) || !exec_proof.holds(b, rs) ||
+        !narrowing.holds(b, rs))
+        return false;
     b.emit_branch(hdr);
     b.emit_label(merge);
     LoopExit exit{walk, L, check, chk_end, rs, loop_check_marks(rs), body_end};
