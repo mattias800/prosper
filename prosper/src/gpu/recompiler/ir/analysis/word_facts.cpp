@@ -30,22 +30,24 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
              {options.wave_size, options.entry_exec_full, !options.ablations.full_exec_owner_lost,
               !options.ablations.inverted_exec_unknown}),
       addtid_slots_(options.addtid_is_spill_slot ? addtid_slots(cfg, ins) : std::vector<WordId>{}),
-      program_(build_steps(ins, {options.wave_size, options.native_interpolation,
-                                 options.ablations.unruled_results, options.ablations.whole_vgprs,
-                                 options.ablations.as_good_as_exec,
-                                 options.ablations.image_address_not_listed, addtid_slots_})),
+      program_(
+          build_steps(ins, {options.wave_size, options.native_interpolation, options.guest_words,
+                            options.followed_slots, options.ablations.unruled_results,
+                            options.ablations.whole_vgprs, options.ablations.as_good_as_exec,
+                            options.ablations.image_address_not_listed, addtid_slots_})),
       entry_fact_([entry, options, lanes = lanes_.of(0)](WordId word) {
           // CONFIDENCE: HIGH -- a region is entered with an EXEC, and the lane sets are stated
           // relative to it. Wave32 ignores the upper half (ISA 70648 2.1).
           if (word == kExecWord || word == kExecWord + 1) {
               WordFact exec = uniform_fact(Validity::Defined);
-              if (options.wave_size == 32) return exec;
+              if (options.wave_size == 32 || options.guest_words) return exec;
               exec.domain = word == kExecWord ? Domain::MaskLo : Domain::MaskHi;
               exec.mask = kEntryMask;
               return exec;
           }
           // A set of lanes says nothing about one constant lane.
           if (is_lane_slot(word)) {
+              if (options.entry_slots.contains(word)) return uniform_fact(Validity::Defined);
               WordFact fact = entry(slot_vgpr(word));
               if (fact.defined_in != kAllLanes) fact.defined_in = kNoLanes;
               if (fact.no_hard_in != kAllLanes) fact.no_hard_in = kNoLanes;
@@ -56,7 +58,11 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
           WordFact fact = word >= kUnknownWord ? WordFact{} : entry(word);
           if (fact.defined_in == kEntryLanes) fact.defined_in = lanes;
           if (fact.no_hard_in == kEntryLanes) fact.no_hard_in = lanes;
-          if (options.wave_size == 32) return fact;
+          if (options.guest_words) {
+              fact.domain = Domain::Data;
+              fact.mask = kNoMask;
+          }
+          if (options.wave_size == 32 || options.guest_words) return fact;
           if (holds_dword(fact.domain)) {
               if (word == kVccWord || word == kVccWord + 1) fact.domain = Domain::DataAndBool;
           } else if (fact.mask == kNoMask) {

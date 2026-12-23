@@ -153,12 +153,14 @@ TEST(DispatchValiditySource, AFirstLaneNeedsABranchThatProvesALaneOn) {
     EXPECT_NE(open.rejection.find("s12"), std::string::npos) << open.rejection;
 }
 
-// The guest defined s22, but the dispatcher holds s[20:21] as one Bool per lane and so has no
-// variable for a dword counted from it.
+// EXEC enables every lane, so the guest never takes the branch past the write of s30. The
+// dispatcher joins both paths, drops the word, and would read zero for it.
 TEST(DispatchValiditySource, ADefinedWordNoVariableHoldsIsRefused) {
-    const Words code{0xd4c20014u,        0x00010100u,   // v_cmp_eq_u32 s[20:21], v0, 0
-                     sop1(0x16, 22, 20),   // s_ff1_i32_b64 s22, s[20:21]
-                     kNextBlock,         v_mov(6, 22), kNextBlock, v_mov(7, v(6)), kEnd};
+    const Words code{0xd4c20014u,  0x00010100u,   // v_cmp_eq_u32 s[20:21], v0, 0
+                     0xbf880002u,   // s_cbranch_execz +2
+                     0xbe940380u,   // s_mov_b32 s20, 0
+                     0xbe9e03c1u,   // s_mov_b32 s30, -1
+                     v_mov(6, 30), kNextBlock,  v_mov(7, v(6)), kEnd};
     const auto out = compile_region(code, 64, ValiditySource::Analysis);
     EXPECT_TRUE(out.module.empty());
     EXPECT_NE(out.rejection.find("reason=defined-word-not-kept"), std::string::npos)
@@ -173,7 +175,7 @@ TEST(DispatchValiditySource, ASpilledScalarIsGenuineWhereEveryPathSpilledIt) {
                      0xd7610014u,   // v_writelane_b32 v20, s22, 5
                      0x00010a16u, kNextBlock,
                      0xd7600018u,   // v_readlane_b32 s24, v20, 5
-                     0x00010b14u, v_mov(6, 24),     v_cmp(12, 6), kNextBlock, kEnd};
+                     0x00010b14u, v_mov(6, 24),     v_cmp(kOne, 6), kNextBlock, kEnd};
     };
     constexpr uint32_t kDefined = 0xbe960387u, kMissing = 0xbe96033cu;   // s22 = 7, s22 = s60
     constexpr uint32_t kNothing = 0xbf800000u, kVcczSkipsTwo = 0xbf860002u;
@@ -184,9 +186,69 @@ TEST(DispatchValiditySource, ASpilledScalarIsGenuineWhereEveryPathSpilledIt) {
         for (const Words& code : {program(kDefined, kVcczSkipsTwo), program(kMissing, kNothing)}) {
             const auto refused = compile_region(code, 64, source);
             EXPECT_TRUE(refused.module.empty());
-            EXPECT_NE(refused.rejection.find("s24"), std::string::npos) << refused.rejection;
+            // v6 is where s24 went.
+            EXPECT_NE(refused.rejection.find("word=v6"), std::string::npos) << refused.rejection;
         }
     }
+}
+
+// One arm spills a dword into the lane and the other half of a mask. The dispatcher keeps those in
+// two variables, and only in Wave64 compute does something say which of them the reload has to take.
+TEST(DispatchValiditySource, ASlotWithADwordOnOneArmAndAMaskOnTheOtherIsNotRead) {
+    const auto program = [](uint32_t other_arm) {
+        return Words{v_mov(0, kOne), v_mov(1, kSeven),
+                     0xbe960387u,   // s_mov_b32 s22, 7
+                     0x7d840080u,   // v_cmp_eq_u32 vcc, 0, v0
+                     0xbf860003u,   // s_cbranch_vccz to the other arm
+                     0xd7610014u, 0x00010a16u,   // v_writelane_b32 v20, s22, 5
+                     0xbf820002u,   // s_branch over it
+                     0xd7610014u, other_arm, 0xd7600018u,
+                     0x00010b14u,   // v_readlane_b32 s24, v20, 5
+                     v_mov(6, 24), v_cmp(kOne, 6),
+                     // Three blocks no structured form takes.
+                     0x7c020100u, kVcczSkipsOne, v_mov(2, kOne), 0x7d840100u, 0xbf870001u,
+                     0xbf82fffdu, 0xf800180fu, 0x06060606u,   // exp mrt0 v6, v6, v6, v6 done vm
+                     kEnd};
+    };
+    constexpr uint32_t kSpillS22 = 0x00010a16u, kSpillVccLo = 0x00010a6au;
+    const auto dwords = compile_sampling(program(kSpillS22), ValiditySource::Analysis);
+    EXPECT_FALSE(dwords.module.empty()) << dwords.rejection;
+    EXPECT_GE(dwords.regions, 1u);
+    const auto mixed = compile_sampling(program(kSpillVccLo), ValiditySource::Analysis);
+    EXPECT_TRUE(mixed.module.empty());
+    EXPECT_NE(mixed.rejection.find("pc=10 reason=defined-word-not-kept"), std::string::npos)
+        << mixed.rejection;
+    // The same in Wave32 compute, where a lane mask is one word and has no tag either.
+    const auto wave32 = [&](uint32_t other_arm) {
+        auto code = program(other_arm);
+        code.erase(code.end() - 3, code.end() - 1);   // the export
+        return compile_region(code, 32, ValiditySource::Analysis);
+    };
+    const auto control = wave32(kSpillS22);
+    EXPECT_FALSE(control.module.empty()) << control.rejection;
+    EXPECT_TRUE(wave32(kSpillVccLo).module.empty());
+}
+
+// The guest writes SCC before a barrier and branches on it behind one. A phase hands SCC on as a
+// value without a mark, and it is genuine only where the phase before proved it.
+TEST(DispatchValiditySource, AnSccWrittenBeforeABarrierDecidesABranchBehindIt) {
+    const auto program = [](uint32_t define_scc) {
+        Words code{v_mov(1, 150), v_readfirstlane(12, 0),
+                   // Three blocks no structured form takes.
+                   0x7c020100u, kVcczSkipsOne, v_mov(2, kOne), 0x7d840100u, 0xbf870001u,
+                   0xbf82fffdu, define_scc,
+                   0xbf8a0000u,   // s_barrier
+                   0xbf840001u,   // s_cbranch_scc0 +1
+                   v_mov(1, kSeven)};
+        fixture::append_dispatched_output(code);
+        return code;
+    };
+    constexpr uint32_t kSccFromS12 = 0xbf06800cu, kNothing = 0xbf800000u;
+    const auto defined = compile(program(kSccFromS12), ValiditySource::Analysis);
+    EXPECT_FALSE(defined.module.empty()) << defined.rejection;
+    const auto never = compile(program(kNothing), ValiditySource::Analysis);
+    EXPECT_TRUE(never.module.empty());
+    EXPECT_NE(never.rejection.find("poisoned-scc"), std::string::npos) << never.rejection;
 }
 
 // v9 is marked and has no value, so the dispatcher keeps no variable for it. The code after the

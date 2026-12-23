@@ -162,11 +162,6 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         guest ? SpilledVectorSourceMarks{}
               : spilled_vector_source_marks(halves, in, masks, scalar_words, definite_scc, 64,
                                             b.indirect_pointer_proof);
-    if (guest && record_compare &&
-        scalar_read_not_kept(in,
-                             {.scalar_words = scalar_words, .pair_masks = masks, .scc = scalar_scc},
-                             *guest, 64) >= 0)
-        return reject_cfg(b, in.pc, "defined-word-not-kept");
     // Storage presence excludes neither a missing spill arm nor its scalar relays.
     const auto definite_word = [&](int word) {
         return scalar_words.contains(word) && genuine(word);

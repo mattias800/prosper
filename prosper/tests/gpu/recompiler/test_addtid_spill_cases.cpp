@@ -113,7 +113,11 @@ TEST(AddtidSpillCases, ASlotIsNamedByTheM0ThatAddressesIt) {
     constexpr std::array same{0xbefc0380u}, other{0xbefc0384u};   // s_mov_b32 m0, 0; m0, 4
     accepted(cat({kSpillV5, kNewCase, same, kReload}));
     refused(cat({kSpillV5, kNewCase, other, kReload}));
-    refused(cat({kSpillV5, kNewCase, other, kNewCase, same, kReload}));
+    // M0 is 0 again, so the address is the spill's and the analysis proves the reload. The emitter
+    // entered the last case with the slot under M0 = 4, finds none under 0, and refuses by itself.
+    const auto back = cat({kSpillV5, kNewCase, other, kNewCase, same, kReload});
+    refused_from(ValiditySource::Plan, back);
+    EXPECT_TRUE(compile(back, ValiditySource::Analysis).module.empty());
     // An M0 the facts have no constant for, unchanged between the two.
     constexpr std::array copied{0xbe940380u, 0xbefc0314u};   // s_mov_b32 s20, 0; s_mov_b32 m0, s20
     accepted_from(ValiditySource::Plan, cat({copied, kSpillV5, kNewCase, kReload}));

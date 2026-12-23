@@ -123,6 +123,17 @@ struct RegState {
     // s_cselect/s_cmov/s_addc/s_subb carries the mark into its destination even with clean
     // explicit sources.
     bool scc_merge_placeholder = false;
+    // EntryValidity::lost_scalars of the dispatcher case being emitted, and the lane slots that are
+    // genuine and of which nothing says in which of two variables.
+    std::set<int> lost_scalars;
+    std::set<std::pair<int, int>> lost_slots;
+    // The values a dispatcher phase handed on that the validity analysis proved genuine at its end.
+    // The ids: a later value in the same place has no such proof, nor has the false every shell
+    // starts with. Bools only; a dword has marks of its own.
+    struct PhaseEndProof {
+        uint32_t scc = 0;
+        std::map<std::pair<int, int>, uint32_t> mask_slots;   // vgpr_lane_mask_slots
+    } phase_end_proof;
     // Scoped Wave64 fragment scalar-VCC admission needs an actual SCC producer, just as Wave32
     // does. Other Wave64 paths retain their established entry/condition policy.
     bool track_scc_definition = false;

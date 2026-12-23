@@ -102,6 +102,23 @@ bool plan_state(SpirvCompute& b, const DispatchRequest& request, const RegState&
     return plan_mask_storage(b, request.ins, initial, plan);
 }
 
+void prove_phase_end(const DispatchEmission& e, RegState& state) {
+    state.phase_end_proof = {};
+    const auto end = e.plan.blocks.block_for_pc.find(e.plan.shape.end_pc);
+    if (!e.plan.validity.from_analysis || end == e.plan.blocks.block_for_pc.end()) return;
+    const EntryValidity* known = e.plan.validity.at(end->second);
+    if (!known) return;
+    if (!known->missing_scalars.contains(kRelayedScc)) state.phase_end_proof.scc = state.scc;
+    for (const auto& slot : known->defined_slots) {
+        // With a dword variable beside it, an untyped slot may have its value there.
+        if (known->untyped_slots.contains(slot) && e.vars.lane_words.contains(slot)) continue;
+        const auto lanes = state.vgpr_lane_mask_slots.find(slot.first);
+        if (lanes == state.vgpr_lane_mask_slots.end()) continue;
+        if (const auto value = lanes->second.find(slot.second); value != lanes->second.end())
+            state.phase_end_proof.mask_slots.emplace(slot, value->second);
+    }
+}
+
 // Hands the caller the final emulated state. Graphics exports are emitted in their exact cases,
 // while any post-body bookkeeping still sees this invocation's final register values.
 void publish_terminal_state(DispatchEmission& e) {
@@ -117,6 +134,7 @@ void publish_terminal_state(DispatchEmission& e) {
         initial.sreg_written = groups.scalar_may_write_in[terminal->second];
         for (int reg : initial.sreg_written) initial.sreg_input.erase(reg);
     }
+    prove_phase_end(e, initial);
     initial.invalidated_vgpr_lane_slots = storage.terminal_invalidated_vgpr_lane_slots;
     if (shape.barrier_half_phase) {
         const auto terminal = blocks.block_for_pc.find(shape.end_pc);

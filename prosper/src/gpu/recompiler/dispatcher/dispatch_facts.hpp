@@ -77,12 +77,16 @@ struct DispatchTags {
 // guest program wrote, or that hardware loaded at launch, on every path to the block.
 struct EntryValidity {
     std::set<int> missing_scalars;   // SGPRs, and SCC as kRelayedScc
+    // SGPRs the guest defined and no variable holds. A case that has not written one reads zero.
+    std::set<int> lost_scalars;
     std::set<int> missing_vectors;
     std::set<int> hard_vectors;   // of those: a missing lane may be one whose value hardware knows
     // VGPRs, and ADDTID slots (addtid_spill_word), that are genuine in every lane EXEC enables here.
     std::set<int> exec_vectors;
     std::set<int> full_addtid_slots;   // genuine in every lane
     std::set<std::pair<int, int>> defined_slots;   // (VGPR, lane)
+    // Of those: nothing says which of its two variables, if it has two, holds the value.
+    std::set<std::pair<int, int>> untyped_slots;
     // Provenance: the value, or an operand of it, came from memory (#4787).
     std::set<int> loaded_vectors, loaded_scalars;
     std::set<std::pair<int, int>> loaded_slots;
@@ -120,6 +124,7 @@ struct DispatchValidity {
     std::map<uint32_t, std::set<int>> exec_vectors_after;
     // What the next phase of a native barrier program starts from.
     std::optional<SpilledMaskHalves> barrier_handoff;
+    bool from_analysis = false;   // GuestValidity filled this
 
     const EntryValidity* at(uint32_t block) const {
         if (block >= in.size()) return nullptr;

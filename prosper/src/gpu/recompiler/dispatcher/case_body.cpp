@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_dpp_quad_or.hpp"
 #include "gpu/recompiler/rdna2_dpp_row_ror8.hpp"
 #include "gpu/recompiler/rdna2_packet_raw_masks.hpp"
+#include "gpu/recompiler/rdna2_guest_word_validity.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_dispatch.hpp"
 #include "gpu/recompiler/rdna2_reject_words.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
@@ -247,6 +248,7 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     const auto& request = e.request;
     if (e.plan.addtid_slots.unproven_reloads.contains(in.pc))
         return reject_cfg(b, in.pc, "addtid-reload-without-a-proven-spill");
+    if (reads_lost_word(b, state, in)) return reject_cfg(b, in.pc, "defined-word-not-kept");
     bool ok = true;
     // CMPX may narrow EXEC while emitting this instruction. A reached-lane trace
     // records the post-instruction VGPR under the entry EXEC, not the new mask.

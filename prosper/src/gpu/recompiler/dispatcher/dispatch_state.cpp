@@ -214,7 +214,11 @@ void CaseReload::load_lane_slots() {
         if (!(e.vars.lane_masks.contains(kv.first) && slot_holds(kv.first, /*mask*/ true))) {
             state.vgpr_lane_slots[kv.first.first][kv.first.second] =
                 b.load_function(b.t_u32, kv.second);
-            if (!(known_ && known_->defined_slots.contains(kv.first)))
+            // With a Bool variable beside this one, an untyped slot may have its value there.
+            const bool lost = known_ && known_->untyped_slots.contains(kv.first) &&
+                              e.vars.lane_masks.contains(kv.first);
+            if (lost) state.lost_slots.insert(kv.first);
+            if (lost || !known_ || !known_->defined_slots.contains(kv.first))
                 state.lane_slot_merge_placeholder.insert(kv.first);
         }
     for (const auto& kv : e.vars.lane_masks)
@@ -372,6 +376,7 @@ RegState CaseReload::run() {
 
 void mark_missing_words(const EntryValidity& entry, RegState& state) {
     state.vector_full_exec = entry.exec_full;
+    state.lost_scalars = entry.lost_scalars;
     for (int word : entry.missing_scalars)
         if (word == kRelayedScc)
             state.scc_merge_placeholder = true;

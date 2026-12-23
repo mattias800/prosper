@@ -45,7 +45,8 @@ void hand_over(const EntryValidity& end, SpilledMaskHalves& marks) {
 
 GuestValidity::GuestValidity(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const DispatchPlan& plan)
-    : ins_(request.ins), region_(b, request, initial, plan) {
+    : ins_(request.ins),
+      region_(b, request, initial, plan, /*guest_words*/ true) {   // DispatchTags says what is held
     if (!solved()) return;
     keep_unnamed(initial, plan.registers);
     before_.resize(ins_.size());
@@ -198,6 +199,13 @@ EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
         scalar(base);
         scalar(base + 1);
     }
+    const auto held = [&](int reg) {
+        return tags.scalar_words.contains(reg) || tags.mask_words.contains(reg) ||
+               tags.mask_pairs.contains(reg) || tags.mask_pairs.contains(reg - 1);
+    };
+    for (int reg : registers.sregs)
+        if (reg <= 105 && !held(reg) && scalar_defined(facts.fact(state, scalar_word(reg)), block))
+            result.lost_scalars.insert(reg);
     if (tags.scalar_scc && !scalar_defined(facts.fact(state, kSccWord), block))
         result.missing_scalars.insert(kRelayedScc);
     for (int reg : registers.vregs) {
@@ -229,19 +237,20 @@ void GuestValidity::add_slots(const FactState& state, uint32_t block, const Bloc
         }
         if (!is_lane_slot(word)) continue;
         const std::pair slot((word - kLaneSlots) / 64, (word - kLaneSlots) % 64);
-        // The variable for the dword holds it where the slot is typed Data, or is not typed and the
-        // guest put a dword there. A slot of a lane mask has a Bool, and a zero in the other one.
         const auto tag = tags.slot_domains.find(slot);
-        const bool dword = tag == tags.slot_domains.end() ? holds_dword(state[i].domain)
-                                                          : tag->second == SpillSlotDomain::Data;
-        if (dword && scalar_defined(state[i], block)) result.defined_slots.insert(slot);
+        const bool typed = tag != tags.slot_domains.end() && tag->second != SpillSlotDomain::Other;
+        if ((!typed || tag->second != SpillSlotDomain::Conflict) &&
+            scalar_defined(state[i], block)) {
+            result.defined_slots.insert(slot);
+            if (!typed) result.untyped_slots.insert(slot);
+        }
         if (state[i].loaded) result.loaded_slots.insert(slot);
     }
 }
 
 void GuestValidity::publish(DispatchPlan& plan) const {
     auto& validity = plan.validity;
-    validity.tracks_exec_vectors = true;
+    validity.from_analysis = validity.tracks_exec_vectors = true;
     validity.exec_vectors_after = exec_vectors_after_;
     validity.at_pc.addtid_reload = addtid_reloads_;
     for (uint32_t block = 0; block < validity.in.size(); ++block) {
