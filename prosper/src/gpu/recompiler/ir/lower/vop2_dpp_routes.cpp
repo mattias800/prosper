@@ -94,7 +94,7 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
                 }
                 const auto source =
                     emit_dpp_fragment_row_shr_source(b, a, rs.exec, in.dpp_ctrl - 0x110u);
-                dpp_active = source.in_bounds;
+                dpp_active = source.has_source;
                 a = source.word;
             } else {
                 if (!b.is_compute || !fop) { ok = false; return true; }
@@ -104,18 +104,23 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
                 b.mark_subgroup_min16();
                 const auto source =
                     emit_dpp_row_shr_source(b, a, rs.exec, in.dpp_ctrl - 0x110u, in.dpp_bound_ctrl);
-                dpp_active = source.in_bounds;
+                dpp_active = source.has_source;
                 a = source.word;
             }
         } else {
             if (!fop) { ok = false; return true; }
             if (b.is_fragment) {
-                a = emit_dpp_fragment_quad_source(b, a, dpp_quad_source_mask(b, rs, in),
-                                                  in.dpp_ctrl);
+                const auto source = emit_dpp_fragment_quad_source(
+                    b, a, dpp_quad_source_mask(b, rs, in), in.dpp_ctrl, in.dpp_bound_ctrl);
+                dpp_active = source.has_source;
+                a = source.word;
             } else if (b.is_compute) {
                 // DPP transforms src0 only; src1 remains in this lane. A general shuffle covers
                 // all 256 architectural quad_perm tables, including broadcasts and duplicates.
-                a = b.subgroup_quad_permute(a, in.dpp_ctrl, rs.exec);
+                const auto source =
+                    emit_dpp_quad_source(b, a, rs.exec, in.dpp_ctrl, in.dpp_bound_ctrl);
+                dpp_active = source.has_source;
+                a = source.word;
             } else {
                 ok = false; return true;
             }

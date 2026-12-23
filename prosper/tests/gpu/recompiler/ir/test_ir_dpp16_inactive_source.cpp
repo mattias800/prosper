@@ -1,5 +1,5 @@
-// Regression #5377: AMD 70648 Table 90 FI=0 reads zero from an
-// inactive source. Inputs are all loaded before EXEC narrows; values remain genuine.
+// Regression #5377: with FI=0 and BOUND_CTRL=1 an inactive source reads zero; with BOUND_CTRL=0 the
+// destination keeps its word. Inputs are all loaded before EXEC narrows; values remain genuine.
 #include "gpu/recompiler/ir/vector_lane_harness.hpp"
 #include "gpu/recompiler/ir/dpp16_source_cases.hpp"
 #include "gpu/recompiler/ir/vector_compare_harness.hpp"
@@ -30,12 +30,13 @@ LaneInputs inputs(uint32_t wave, bool partial) {
     }
     return in;
 }
-std::filesystem::path stem_for(uint32_t ctrl, bool partial, uint32_t wave) {
+std::filesystem::path stem_for(uint32_t ctrl, bool partial, uint32_t wave, bool bound) {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): the launch environment is immutable.
     const char* root = std::getenv("PROSPER_DPP_PREFLIGHT_ARTIFACTS");
     if (!root) return {};
-    return std::filesystem::path(root) / ("w" + std::to_string(wave) + "-ctrl" +
-                                          std::to_string(ctrl) + (partial ? "-partial" : "-full"));
+    return std::filesystem::path(root) /
+           ("w" + std::to_string(wave) + "-ctrl" + std::to_string(ctrl) +
+            (partial ? "-partial" : "-full") + (bound ? "" : "-bc0"));
 }
 bool save_words(const std::filesystem::path& path, const std::vector<uint32_t>& words) {
     std::ofstream file(path, std::ios::binary);
@@ -56,7 +57,8 @@ LaneRun run_native(const std::vector<uint32_t>& words, const LaneInputs& in, uin
     for (const auto* array : {&in.s0, &in.s1, &in.old_d})
         buffer.insert(buffer.end(), array->begin(), array->end());
     for (const bool active : in.active) buffer.push_back(active ? 1u : 0u);
-    const auto stem = stem_for((words[1] >> 8) & 0x1ffu, !in.active[0], wave);
+    const auto stem =
+        stem_for((words[1] >> 8) & 0x1ffu, !in.active[0], wave, (words[1] >> 19) & 1u);
     if (!stem.empty()) {
         if (!save_words(stem.string() + ".bin", lp.code) ||
             !save_words(stem.string() + ".spv", module) ||
@@ -77,11 +79,12 @@ LaneRun run_native(const std::vector<uint32_t>& words, const LaneInputs& in, uin
     out.resize(wave);
     return {out, {}};
 }
-void check_mov(uint32_t ctrl, bool partial) {
+void check_mov(uint32_t ctrl, bool partial, bool bound = true) {
     for (uint32_t wave : {32u, 64u}) {
         SCOPED_TRACE(::testing::Message() << "wave=" << wave << " ctrl=" << ctrl);
         const auto in = inputs(wave, partial);
-        const auto out = run_native({vop1(1, 1, 250), 0xff080002u | (ctrl << 8)}, in, wave);
+        const auto out = run_native(
+            {vop1(1, 1, 250), 0xff000002u | (bound ? 0x80000u : 0u) | (ctrl << 8)}, in, wave);
         ASSERT_TRUE(out.error.empty()) << out.error;
         ASSERT_EQ(out.d.size(), wave);
         uint32_t differences = 0;
@@ -89,18 +92,19 @@ void check_mov(uint32_t ctrl, bool partial) {
         for (uint32_t lane = 0; lane < wave; ++lane) {
             uint32_t expected = in.old_d[lane];
             if (in.active[lane]) {
-                if (ctrl == 0x111u) {
-                    expected = (lane % 16 != 0 && in.active[lane - 1]) ? in.s0[lane - 1] : 0;
-                } else {
-                    // QUAD_PERM:[1,0,3,2] maps every lane to its pair.
-                    expected = in.active[lane ^ 1u] ? in.s0[lane ^ 1u] : 0;
-                }
+                // QUAD_PERM:[1,0,3,2] maps every lane to its pair.
+                const bool row = ctrl == 0x111u;
+                const uint32_t peer = row ? lane - 1 : lane ^ 1u;
+                if ((!row || lane % 16 != 0) && in.active[peer])
+                    expected = in.s0[peer];
+                else if (bound)
+                    expected = 0;
             }
             expected_lanes.push_back(expected);
             if (out.d[lane] != expected) ++differences;
             EXPECT_EQ(out.d[lane], expected) << "lane=" << lane;
         }
-        const auto stem = stem_for(ctrl, partial, wave);
+        const auto stem = stem_for(ctrl, partial, wave, bound);
         if (!stem.empty()) {
             EXPECT_TRUE(save_words(stem.string() + ".expected", expected_lanes));
             EXPECT_TRUE(save_words(stem.string() + ".actual", out.d));
@@ -114,6 +118,12 @@ TEST(IrDpp16InactiveSource, RowShrAllActive) {
 }
 TEST(IrDpp16InactiveSource, RowShrInactiveSource) {
     check_mov(0x111u, true);
+}
+TEST(IrDpp16InactiveSource, RowShrInactiveSourceKeepsTheDestinationWithoutBoundControl) {
+    check_mov(0x111u, true, false);
+}
+TEST(IrDpp16InactiveSource, QuadPermInactiveSourceKeepsTheDestinationWithoutBoundControl) {
+    check_mov(0xb1u, true, false);
 }
 TEST(IrDpp16InactiveSource, QuadPermAllActive) {
     check_mov(0xb1u, false);
@@ -156,7 +166,7 @@ void check_catalog(bool rows) {
     }
 }
 
-TEST(IrDpp16InactiveSource, EveryRowShiftKeepsBoundsIndependentOfSourceExec) {
+TEST(IrDpp16InactiveSource, EveryRowShiftReadsSourceExecUnderBothBoundControls) {
     check_catalog(true);
 }
 TEST(IrDpp16InactiveSource, EveryQuadTableAndBothUnaryAndBinaryCallersReadSourceExec) {

@@ -601,6 +601,29 @@ solver iterates.
   arms. Two groups are not yet classified: the pc213 same-site mutation (refused at pc232) and the
   six portable/native ballot checks (native refuses with `wave64-ambiguous-mask-read`).
 
+**Step 11 preparation, measured 2026-12-22** (corpus of 1,003 distinct programs, 502 distinct
+modules, `tools/shader_cost` on RADV STRIX_HALO, Mesa 26.1.4; no shipped output changed).
+
+- 130 modules hold a dispatcher: 6,220 blocks, 168 of them only because of a service split. 57 of
+  the 130 are refused by the region tree, which puts all their blocks (4,768) in `Unstructured`. The
+  other 73 have a structured tree and still take the dispatcher for another reason.
+- The 130 block graphs nest completely (`ir/cfg/block_structure`): no branch into a loop, no loop
+  with exits to two places, no crossing branches. The region tree refuses 57 of them, mostly for
+  branch rules the per-invocation emitter needs. A dispatcher decides each branch per wave.
+  **No program in the corpus needs a local dispatcher.**
+- 114 modules use only `direct_dispatch`, where every lane of the host subgroup takes the same
+  branch. The other 16 run synchronized phases, because no native subgroup size was adopted. With
+  the size forced to the guest wave, 9 of them become direct too and the prototype cuts their
+  instructions from 19,427 to 10,713 (-45%); 5 keep their phases and 2 are refused.
+- An offline prototype replaced the loop and switch of the 114 with structured branches. Case
+  bodies, Function variables and proof facts were the same, so no verdict can change. All 114 stay
+  valid. Instructions 586,686 -> 462,023 (-21%), SALU -43%, VALU -13%, copies -75%, spilled SGPRs
+  6,296 -> 0. RADV's latency estimate falls by 88%, but it weighs a block by its loop depth, so most
+  of that is the removed outer loop. It is not a measured frame time.
+- On 22 programs that both routes accept, the switch costs +26% instructions against the structured
+  route and the prototype +1.1%. So the routing is the cost, and carrying SSA values across the
+  edges instead of Function variables would gain almost nothing in machine code.
+
 ## Open questions
 
 1. **Does step 8 need its own ADR?** Recommended: yes. Steps 1-7 restructure control flow, which
@@ -616,6 +639,8 @@ solver iterates.
    parts around it. Untested speculation: this would recover some of the 243 programs whose
    dispatcher attempt fails. `CONFIDENCE: LOW` until step 8's census says how many of those
    refusals come from facts lost at case boundaries.
+   **Answered for the size of the dispatcher:** no accepted corpus program needs a local one (step 11
+   preparation, above). The refused programs were not measured.
 4. **Gate coverage.** Compute programs without a sidecar compare verdicts only, and vertex replays
    mostly end `incomplete`. Should steps 9-11 wait until the corpus has more compute sidecars and
    complete vertex inputs, or rely on execution witnesses?

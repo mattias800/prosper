@@ -811,10 +811,15 @@ if(Python3_Interpreter_FOUND)
                    "${CMAKE_SOURCE_DIR}/tools/fragment_compile_replay/test_corpus.py")
   # shader_cost: what the driver makes of a module. Reads modules glslangValidator builds here, so a
   # machine without it skips visibly; needs no device.
+  # The expression reads pytest's last line and takes it for a skip only when it names no failure or
+  # error: ctest lets a match win over the exit code, so a looser one would hide a red test.
+  set(PROSPER_PYTEST_ONLY_SKIPPED
+      "\n([0-9]+ passed, )?[0-9]+ skipped(, [0-9]+ (deselected|warnings?))* in [0-9]")
   add_test(NAME shader_cost_logic
-           COMMAND "${Python3_EXECUTABLE}" -m pytest -q -rs -k "not on_the_driver"
+           COMMAND "${Python3_EXECUTABLE}" -m pytest -q -rs --color=no -k "not on_the_driver"
                    "${CMAKE_SOURCE_DIR}/tools/shader_cost/test_shader_cost.py")
-  set_tests_properties(shader_cost_logic PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED \\[")
+  set_tests_properties(shader_cost_logic PROPERTIES
+    SKIP_REGULAR_EXPRESSION "${PROSPER_PYTEST_ONLY_SKIPPED}")
   add_test(NAME recompile_corpus_logic
            COMMAND "${Python3_EXECUTABLE}" -m pytest -q
                    "${CMAKE_SOURCE_DIR}/tools/shader_inspect/test_recompile_corpus.py")
@@ -3996,6 +4001,7 @@ if(TARGET prosper_core)
           ir_cfg_structured_loop_cursor
           ir_cfg_structured_loop_execution
           ir_cfg_state_placement
+          ir_cfg_block_structure
           ir_cfg_dispatch_blocks
           ir_cfg_service_nodes
           ir_cfg_service_witnesses
@@ -6054,11 +6060,11 @@ endif()
         target_link_libraries(driver_compile PRIVATE Vulkan::Vulkan)
         if(Python3_Interpreter_FOUND)
           add_test(NAME shader_cost_driver
-                   COMMAND "${Python3_EXECUTABLE}" -m pytest -q -rs -k "on_the_driver"
+                   COMMAND "${Python3_EXECUTABLE}" -m pytest -q -rs --color=no -k "on_the_driver"
                            "${CMAKE_SOURCE_DIR}/tools/shader_cost/test_shader_cost.py")
           set_tests_properties(shader_cost_driver PROPERTIES
             ENVIRONMENT "PROSPER_DRIVER_COMPILE=$<TARGET_FILE:driver_compile>"
-            SKIP_REGULAR_EXPRESSION "SKIPPED \\[")
+            SKIP_REGULAR_EXPRESSION "${PROSPER_PYTEST_ONLY_SKIPPED}")
         endif()
       endif()
 

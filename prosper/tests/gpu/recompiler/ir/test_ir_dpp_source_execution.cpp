@@ -1,4 +1,4 @@
-// Compute DPP source values must retain FI0 zeroing and BC0 destination preservation.
+// Compute DPP source values: BC1 reads zero where no source is, BC0 keeps the destination.
 #include "gpu/recompiler/ir/dpp16_source_cases.hpp"
 #include "gpu/recompiler/bpermute_spirv_oracle.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -9,7 +9,6 @@
 #include "gpu/recompiler/ir/ops/vector_dpp_source.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <gtest/gtest.h>
-#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -41,16 +40,12 @@ void check(const cases::Case& c) {
         ir::Block block;
         ir::Builder builder(block);
         const auto source = builder.input(ir::Type::U32), active = builder.input(ir::Type::Bool);
-        ir::Value transformed;
-        std::optional<ir::Value> in_bounds;
-        if (c.control >= 0x111) {
-            const auto row =
-                ir::dpp_row_shr_source(builder, source, active, c.control - 0x110, c.bound);
-            transformed = row.word;
-            in_bounds = row.in_bounds;
-        } else {
-            transformed = ir::dpp_quad_source(builder, source, active, c.control);
-        }
+        const auto [transformed, has_source] =
+            c.control >= 0x111
+                ? ir::dpp_row_shr_source(builder, source, active, c.control - 0x110, c.bound)
+                : ir::dpp_quad_source(builder, source, active, c.control, c.bound);
+        // Only BC0 leaves a lane out, and the identity table reads the lane itself.
+        EXPECT_EQ(has_source.valid(), !c.bound && c.control != 0xe4);
         std::vector<ir::InvocationInputs> inputs;
         inputs.reserve(c.wave);
         for (uint32_t lane = 0; lane < c.wave; ++lane)
@@ -60,9 +55,9 @@ void check(const cases::Case& c) {
         for (uint32_t lane = 0; lane < c.wave; ++lane) {
             ASSERT_TRUE(evaluated[lane][transformed.index].has_value());
             lowered.s0[lane] = evaluated[lane][transformed.index].value_or(0);
-            if (in_bounds && !c.bound)
+            if (has_source.valid())
                 lowered.active[lane] =
-                    in.active[lane] && evaluated[lane][in_bounds->index].value_or(0);
+                    in.active[lane] && evaluated[lane][has_source.index].value_or(0);
         }
         // Identity DPP leaves only the hand-worked ALU combiner; SRC0 now comes from IR eval.
         const cases::Case identity{c.wave, 0xe4, c.op, true};
@@ -108,7 +103,7 @@ TEST(IrDppSourceExecution, FragmentRowShiftReportsLanesWithoutASource) {
             b.ucmp(Op_INotEqual, b.ibin(Op_UMod, lane_id, b.uconst(5)), b.uconst(2));
         const auto got = ir::emit_dpp_fragment_row_shr_source(b, source, exec, shift);
         b.store_output_word(got.word, 2, 0, b.btrue());
-        b.store_output_word(b.sel(got.in_bounds, b.uconst(1), b.uconst(0)), 2, 1, b.btrue());
+        b.store_output_word(b.sel(got.has_source, b.uconst(1), b.uconst(0)), 2, 1, b.btrue());
         bpermute_oracle::Interpreter vm(b.finish());
         vm.native_subgroup_width = kLanes;
         const auto out =

@@ -30,6 +30,7 @@ existing owners. A consumer switches over after its own shadow check agrees. The
 | `exec_values.hpp/.cpp` | step 7a: a static identity for every EXEC value and the subset/complement relations between them |
 | `exec_value_census.hpp/.cpp` | step 7a: the shadow census, which answers every `exec_within` call and complement read again from `exec_values` |
 | `exec_relation_consumer.hpp/.cpp` | step 7b part 1: scoped id-to-value mapping and equality-guarded answers, with id-based fallback |
+| `block_structure.hpp/.cpp` | step 11 groundwork: nests a block graph into sequences, ifs and loops from its edges alone, or says why it cannot. No emitter uses it yet |
 | `service_nodes.hpp/.cpp` | step 11 groundwork: the 21 selected service kinds as pure nodes at CFG block ends, preserving dispatcher group identity and order; no consumer |
 | `service_census.hpp/.cpp` | observes existing per-block selections and checks their node projection against the separate dispatch-group tail selections |
 
