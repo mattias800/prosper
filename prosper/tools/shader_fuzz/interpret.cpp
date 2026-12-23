@@ -119,7 +119,7 @@ Words recompile(const Words& code, Target target, std::string& reason) {
                                     false, {gpu::RecompileDiagnosticStage::Fragment, address});
     } else {
         auto resources = test::arbitrary_placeholder::table();
-        resources.resources.at(0).size = kSlots * kLanes * sizeof(uint32_t);
+        resources.resources.at(0).size = size_t{kSlots} * kLanes * sizeof(uint32_t);
         module =
             gpu::recompile_compute(code.data(), code.size(), &resources, compute_config(target),
                                    {gpu::RecompileDiagnosticStage::Compute, address});

@@ -1383,17 +1383,20 @@ struct Interpreter {
                   }
                   continue;
               }
-              if (collective.op == 349) {   // OpGroupNonUniformIAdd, u32 only: Reduce and both scans
+              // OpGroupNonUniformIAdd, u32 only: Reduce and both scans.
+              if (collective.op == 349) {
                   const auto& a = collective.a;
                   if ((native_subgroup_width != 32 && native_subgroup_width != 64) ||
-                      count != native_subgroup_width || a.size() != 5 || !uint_type(a[0]) || a[3] > 2)
+                      count != native_subgroup_width || a.size() != 5 || !uint_type(a[0]) ||
+                      a[3] > 2)
                       fail("unproved native sum");
                   std::vector<uint32_t> before(count + 1);
                   for (uint32_t lane = 0; lane < count; ++lane) {
                       auto& l = lanes[lane];
                       before[lane + 1] = before[lane];
                       if (absent(l)) continue;
-                      if (l.done || l.pc != site || word(l, a[2]) != 3) fail("nonuniform native sum");
+                      if (l.done || l.pc != site || word(l, a[2]) != 3)
+                          fail("nonuniform native sum");
                       before[lane + 1] += word(l, a[4]);
                   }
                   for (uint32_t lane = 0; lane < count; ++lane) {

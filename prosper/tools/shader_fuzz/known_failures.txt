@@ -318,6 +318,104 @@ s_cmp_lt_u32 s31, 2
 s_cbranch_scc1 L2
 v_mov_b32_e32 v3, s16
 
+== scalar-lost-beside-an-arm-that-reads-an-unwritten-one
+targets: compute-portable=wrong compute-native64=wrong pixel-native64=wrong
+# An arm that never runs reads a register nothing wrote. The value from before the loop is then lost too.
+s_mov_b32 s21, 17
+s_mov_b32 s22, 20
+s_mov_b32 s30, 0
+L2:
+s_cmp_eq_u32 s22, 49
+s_cbranch_scc1 L4
+s_branch L5
+L4:
+s_sub_u32 s21, 0, s15
+L5:
+s_add_i32 s30, s30, 19
+v_cmp_lt_u32_e32 vcc, s30, v0
+s_cbranch_vccnz L2
+v_mov_b32_e32 v3, s21
+
+== mask-half-read-in-a-loop-that-clears-it
+targets: compute-portable=wrong
+# A half of a mask read in a loop that then puts a number in the pair.
+v_mov_b32_e32 v3, 0
+v_cmp_gt_u32_e64 s[14:15], 54, v0
+s_mov_b32 s30, 0
+L0:
+v_xor_b32_e32 v3, s15, v3
+s_mov_b64 s[14:15], 0
+s_add_i32 s30, s30, 1
+s_cmp_lt_u32 s30, 2
+s_cbranch_scc1 L0
+
+== mask-copied-in-an-arm
+targets: compute-portable=wrong
+# A pair that is one compare before an arm and a copy of another after it: a half reads 0.
+v_cmp_le_u32_e32 vcc, 20, v0
+v_cmp_eq_u32_e64 s[16:17], 5, v0
+s_cbranch_execz L1
+s_mov_b64 s[16:17], vcc
+L1:
+v_mov_b32_e32 v3, s17
+
+== mask-copied-through-two-nested-arms
+targets: compute-native64=wrong
+# The same through two nested s_cbranch_execz arms.
+v_cmp_gt_u32_e64 s[14:15], 25, v0
+v_cmp_le_u32_e64 s[16:17], 50, v0
+s_cbranch_execz L0
+L0:
+s_cbranch_execz L1
+s_mov_b64 s[18:19], s[16:17]
+s_cbranch_execz L2
+s_mov_b64 s[14:15], s[18:19]
+L2:
+L1:
+v_mov_b32_e32 v3, s15
+
+== mask-half-replaced-and-copied-in-an-arm
+targets: compute-portable=wrong compute-native64=wrong
+# An arm puts a number in one half of a mask and copies the pair onto itself: the other half reads 0.
+v_cmp_lt_u32_e64 s[16:17], 33, v0
+s_mov_b32 s20, 1
+s_cmp_lg_u32 s20, 41
+s_cbranch_scc0 L0
+s_mov_b32 s16, 0
+s_mov_b64 s[16:17], s[16:17]
+L0:
+v_mov_b32_e32 v3, s17
+
+== vcc-combined-from-a-mask-in-an-arm
+targets: pixel-native64=wrong
+# VCC is a compare before an arm and a combined mask after it: its words read 0.
+v_cmp_le_u32_e64 s[18:19], 33, v0
+v_cmp_lt_u32_e64 vcc, 29, v0
+s_mov_b32 s20, 1
+s_cmp_eq_u32 s20, 3
+s_cbranch_scc1 L4
+s_xnor_b64 vcc, 0, s[18:19]
+L4:
+v_mov_b32_e32 v3, vcc_lo
+
+== pair-of-numbers-copied-in-a-lane-loop-as-exec
+targets: pixel-native64=wrong
+# A pair of numbers copied over a mask in a loop that lanes leave; the saveexec after it takes no lane from it.
+v_mov_b32_e32 v3, 0
+s_mov_b32 s18, 30
+s_mov_b32 s19, 48
+v_cmp_eq_u32_e64 s[16:17], 24, v0
+s_mov_b64 s[40:41], exec
+s_mov_b32 s30, 0
+L0:
+s_mov_b64 s[16:17], s[18:19]
+s_add_i32 s30, s30, 20
+v_cmpx_lt_u32_e32 s30, v0
+s_cbranch_execnz L0
+s_mov_b64 exec, s[40:41]
+s_and_saveexec_b64 s[44:45], s[16:17]
+v_mov_b32_e32 v3, 1
+
 == wqm-is-a-copy
 targets: compute-portable=wrong compute-native64=wrong pixel-native64=wrong
 # s_wqm_b64 leaves the mask as it is. Meant for `s_wqm_b64 exec, exec` in a pixel shader, wrong for a mask used as data and in compute.

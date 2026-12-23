@@ -135,13 +135,13 @@ TEST(ShaderFuzzKnown, TheListIsReadExactlyOrNotAtAll) {
     outcome.detail = "some detail";
     EXPECT_EQ(known_name(list, other, Target::Compute0, outcome), "one");
 
-    for (const char* bad : {"s_mov_b32 s20, 1\n", "== a\ns_mov_b32 s20, 1\n",
-                            "== a\ntargets: compute-portable=pass\ns_mov_b32 s20, 1\n",
-                            "== a\ntargets: nowhere=wrong\ns_mov_b32 s20, 1\n",
-                            "== a\ntargets: compute-portable=wrong\n",
-                            "== a\ntargets: compute-portable=wrong\nnot_an_op s20\n",
-                            "== a\ntargets: compute-portable=wrong\nseeds: x/compute-portable\n"
-                            "s_mov_b32 s20, 1\n"}) {
+    for (const char* bad :
+         {"s_mov_b32 s20, 1\n", "== a\ns_mov_b32 s20, 1\n",
+          "== a\ntargets: compute-portable=pass\ns_mov_b32 s20, 1\n",
+          "== a\ntargets: nowhere=wrong\ns_mov_b32 s20, 1\n",
+          "== a\ntargets: compute-portable=wrong\n",
+          "== a\ntargets: compute-portable=wrong\nnot_an_op s20\n",
+          "== a\ntargets: compute-portable=wrong\nseeds: x/compute-portable\ns_mov_b32 m0, 1\n"}) {
         std::vector<Known> none;
         EXPECT_FALSE(read_known(bad, none, error)) << bad;
     }
