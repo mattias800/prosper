@@ -4327,6 +4327,11 @@ if(TARGET prosper_core)
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       PROPERTIES TIMEOUT 120)
+    prosper_add_gtest(test_mask_leading_zeros_exec
+      SOURCES tests/gpu/execute/test_mask_leading_zeros_exec.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      PROPERTIES TIMEOUT 60)
     prosper_add_gtest(test_dispatch_forms
       SOURCES tests/gpu/execute/test_dispatch_forms.cpp
       INCLUDES tests

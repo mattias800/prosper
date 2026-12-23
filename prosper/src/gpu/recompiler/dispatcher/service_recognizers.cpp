@@ -185,8 +185,7 @@ bool ServiceRecognizers::portable_mask_reduction_candidate(const Rdna2Inst& in) 
            (in.src[0].kind == OperandKind::SGPR ||
             (in.src[0].kind == OperandKind::Special &&
              (in.src[0].value == 106 || in.src[0].value == 126))) &&
-           in.fmt == Rdna2Format::SOP1 &&
-           (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64) &&
+           in.fmt == Rdna2Format::SOP1 && sop1_opcode_reduces_b64(in.opcode) &&
            in.dst.value != 126 && in.dst.value != 127;
 }
 
@@ -201,7 +200,7 @@ bool ServiceRecognizers::packet_wqm_candidate(const Rdna2Inst& in) const {
 
 int ServiceRecognizers::wave64_mask_reduction_source(const Rdna2Inst& in) const {
     if (!b.is_compute || b.wave_size != 64 || in.fmt != Rdna2Format::SOP1 ||
-        (in.opcode != 0x10 && in.opcode != 0x14))
+        !sop1_opcode_reduces_b64(in.opcode))
         return -1;
     if (in.src[0].kind == OperandKind::SGPR && in.src[0].value >= 0 && in.src[0].value <= 105)
         return in.src[0].value;
@@ -212,13 +211,13 @@ int ServiceRecognizers::wave64_mask_reduction_source(const Rdna2Inst& in) const 
     // exact_mask_reduction use. A native ballot or the common portable event reconstructs
     // every bit of the complete guest wave; a partial launched wave is not admitted here.
     //
-    // This covers BOTH opcodes admitted above, not only the population count: 0x10 is
-    // s_bcnt1_i32_b64 and 0x14 is s_ff1_i32_b64, and `s_ff1_i32_b64 <- exec` (find-first-set over
-    // the active mask) reaches this same return. The committed fixture exercises it at dword 336,
+    // This covers EVERY opcode admitted above, not only the population count: `s_ff1_i32_b64 <- exec`
+    // (find-first-set over the active mask) and its counterpart from the top, `s_flbit_i32_b64 <-
+    // exec`, reach this same return. The committed fixture exercises it at dword 336,
     // immediately before the bcnt at 337, so the wider coverage is tested rather than incidental.
     //
-    // CONFIDENCE: HIGH — EXEC as a B64 mask source for these two reductions is architectural
-    // (RDNA2 ISA 70648 §5.3/§12.2: both take a 64-bit scalar source, and EXEC is a legal SSRC),
+    // CONFIDENCE: HIGH — EXEC as a B64 mask source for these reductions is architectural
+    // (RDNA2 ISA 70648 §5.3/§12.2: each takes a 64-bit scalar source, and EXEC is a legal SSRC),
     // and the wave-size guard is the same precondition emit_alu already relies on rather than a
     // new assumption. A narrower native subgroup does not cover the guest wave: only the
     // portable common-phase service may use LDS to cross that host subgroup boundary.

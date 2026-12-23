@@ -120,8 +120,7 @@ void transfer(Types& types, const Rdna2Inst& in, int max_vgpr) {
     // alone cannot make a missing pair or one-arm source genuine. This fact only distinguishes
     // the result from an unrelated adjacent half; it neither publishes DATA nor bypasses marks.
     if (in.fmt == Rdna2Format::SOP1 && in.dst.kind == OperandKind::SGPR && in.dst.value >= 0 &&
-        in.dst.value <= 105 &&
-        (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64) &&
+        in.dst.value <= 105 && sop1_opcode_reduces_b64(in.opcode) &&
         (complete_source(old, in.src[0]) || numeric_source(old, in.src[0], 2)))
         types.numeric_words.insert(in.dst.value);
     if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360 && static_lane(in)) {

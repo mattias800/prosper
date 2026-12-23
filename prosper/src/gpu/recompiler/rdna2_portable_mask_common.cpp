@@ -51,8 +51,7 @@ const char* prepare_portable_mask_common_sources(SpirvCompute& b, RegState& rs, 
     if (!types) return nullptr;
     const bool b64 = (in.fmt == Rdna2Format::SOPC && (in.opcode == 0x12 || in.opcode == 0x13)) ||
                      (in.fmt == Rdna2Format::VOPC && in.opcode >= 0xe1 && in.opcode <= 0xe6) ||
-                     (in.fmt == Rdna2Format::SOP1 &&
-                      (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64));
+                     (in.fmt == Rdna2Format::SOP1 && sop1_opcode_reduces_b64(in.opcode));
     const bool ffbh = in.fmt == Rdna2Format::VOP1 && in.opcode == kVop1OpcodeFfbhU32;
     const bool mbcnt = in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x365 || in.opcode == 0x366);
     if (!b64 && !ffbh && !mbcnt) return nullptr;

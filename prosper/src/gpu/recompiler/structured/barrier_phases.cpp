@@ -94,11 +94,11 @@ DispatcherServices find_dispatcher_services(const SpirvCompute& b,
     found.mask_reduction =
         b.is_compute && b.wave_size == 64 && !b.native_subgroup_size && b.local_count >= 64 &&
         b.local_count % 64 == 0 && std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
-            return in.fmt == Rdna2Format::SOP1 &&
-                   (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64) &&
-                   (in.src[0].kind == OperandKind::SGPR ||
-                    (in.src[0].kind == OperandKind::Special &&
-                     (in.src[0].value == 106 || in.src[0].value == 126)));
+            if (in.fmt != Rdna2Format::SOP1 || !sop1_opcode_reduces_b64(in.opcode)) return false;
+            // S_FLBIT of an SGPR pair is usually scalar data, which needs no phase.
+            return (in.src[0].kind == OperandKind::SGPR && in.opcode != kSop1OpcodeFlbitI32B64) ||
+                   (in.src[0].kind == OperandKind::Special &&
+                    (in.src[0].value == 106 || in.src[0].value == 126));
         });
     found.readfirstlane = owned_or_portable_readfirstlane_enabled(b) &&
                           std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {

@@ -223,6 +223,7 @@ struct MaskReductionService {
     uint32_t mask_var = 0;
     uint32_t event_var = 0;
     uint32_t count_var = 0;
+    uint32_t leading_var = 0;   // s_flbit_i32_b64; 0 in a program that has none
     uint32_t dst_var = 0;
 
     void declare(DispatchEmission& e);

@@ -14,7 +14,7 @@ bool Sop1Lowering::lower() {
     if (auto routed = route_wqm_numeric_special_destination()) return *routed;
     if (auto routed = route_wqm_numeric()) return *routed;
     if (auto routed = route_quadmask_b64()) return *routed;
-    if (auto routed = route_ff1_b64_native64()) return *routed;
+    if (auto routed = route_mask_scan_b64_native64()) return *routed;
     if (auto routed = route_ff1_b32_data()) return *routed;
     if (auto routed = route_ff1_b32_wave32()) return *routed;
     if (auto routed = route_exec_half_from_vcc_half()) return *routed;

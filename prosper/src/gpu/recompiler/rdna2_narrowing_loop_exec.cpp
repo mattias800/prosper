@@ -60,7 +60,7 @@ bool preserves_exec(const Rdna2Inst& in) {
             // Ordinary direct scalar writers only. SETPC/SWAPPC/RFE and relative destinations
             // can escape the region or alias a word not represented by their decoded base.
             return in.opcode == kSop1OpcodeMovB32 || in.opcode == kSop1OpcodeMovB64 ||
-                   in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64;
+                   sop1_opcode_reduces_b64(in.opcode);
         case Rdna2Format::SOP2: return in.opcode <= 0x35u;
         case Rdna2Format::SOPK: return in.opcode <= kSopkOpcodeMulkI32;
         case Rdna2Format::SOPC: return in.opcode <= 0x11u;
@@ -149,8 +149,7 @@ bool new_loop_admission_is_lane_local(const std::vector<Rdna2Inst>& ins, const D
             (in.fmt == Rdna2Format::VOP1 &&
              (in.opcode == kVop1OpcodeMovreldB32 || in.opcode == 0x43u)) ||
             (in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x360u) ||
-            (in.fmt == Rdna2Format::SOP1 &&
-             (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64)))
+            (in.fmt == Rdna2Format::SOP1 && sop1_opcode_reduces_b64(in.opcode)))
             return false;
         switch (in.fmt) {
             case Rdna2Format::SMEM:

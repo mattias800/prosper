@@ -50,7 +50,7 @@ private:
     std::optional<bool> route_wqm_numeric_special_destination();
     std::optional<bool> route_wqm_numeric();
     std::optional<bool> route_quadmask_b64();
-    std::optional<bool> route_ff1_b64_native64();
+    std::optional<bool> route_mask_scan_b64_native64();
     std::optional<bool> route_ff1_b32_data();
     std::optional<bool> route_ff1_b32_wave32();
     std::optional<bool> route_exec_half_from_vcc_half();

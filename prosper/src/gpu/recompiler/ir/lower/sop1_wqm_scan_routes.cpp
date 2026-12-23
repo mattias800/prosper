@@ -3,6 +3,7 @@
 // These routes still emit SPIR-V directly; they are the mask-domain and proof-carrying shapes the
 // IR does not model yet. Each returns nullopt when the instruction is not its shape.
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
+#include "gpu/recompiler/ir/ops/scalar_integer64_values.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -137,11 +138,25 @@ std::optional<bool> Sop1Lowering::route_quadmask_b64() {
     return std::nullopt;
 }
 
-std::optional<bool> Sop1Lowering::route_ff1_b64_native64() {
+namespace {
+uint32_t emit_leading_zeros(SpirvCompute& b, uint32_t mask) {
+    const uint32_t words[] = {b.native_wave_ballot_half(mask, 0),
+                              b.native_wave_ballot_half(mask, 1)};
+    const auto* leading = find_scalar_integer64_value_op(Rdna2Format::SOP1, kSop1OpcodeFlbitI32B64);
+    return emit_scalar_integer64_value(
+               b, *leading,
+               [&](Scalar64Source word) { return words[word == Scalar64Source::S0Lo ? 0 : 1]; })
+        .first;
+}
+}   // namespace
+
+std::optional<bool> Sop1Lowering::route_mask_scan_b64_native64() {
     if (b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64 &&
-        in.opcode == kSop1OpcodeFf1I32B64) { // s_ff1_i32_b64
+        (in.opcode == kSop1OpcodeFf1I32B64 || in.opcode == kSop1OpcodeFlbitI32B64)) {
+        const bool leading = in.opcode == kSop1OpcodeFlbitI32B64;
         // RDNA2 scans the complete 64-bit source from its least-significant bit and
-        // returns the first set index, or 0xffffffff for an empty mask.  The captured GTA
+        // returns the first set index, or 0xffffffff for an empty mask; s_flbit_i32_b64 counts the
+        // clear bits above the last one, with the same answer for an empty mask. The captured GTA
         // compute sites feed EXEC, VCC, or a VOPC-saved mask pair into this scalar result.
         // A required native Wave64 subgroup makes native_wave_first_active architectural;
         // a 32-wide or unknown subgroup would silently lose bits 32..63.
@@ -168,12 +183,14 @@ std::optional<bool> Sop1Lowering::route_ff1_b64_native64() {
                 if (saved != rs.sreg_bool.end()) mask = saved->second;
             }
         }
+        if (leading && !mask) return std::nullopt;   // scalar data: route_flbit
         if (!mask || in.dst.value == 126 || in.dst.value == 127) {
             ok = false;
             return true;
         }
 
-        const uint32_t result = b.native_wave_first_active(mask);
+        const uint32_t result =
+            leading ? emit_leading_zeros(b, mask) : b.native_wave_first_active(mask);
         rs.sreg[in.dst.value] = result;
         rs.sreg_srt.erase(in.dst.value);
 
@@ -188,7 +205,7 @@ std::optional<bool> Sop1Lowering::route_ff1_b64_native64() {
         erase_mask_alias(in.dst.value);
         if (in.dst.value > 0) erase_mask_alias(in.dst.value - 1);
         if (in.dst.value == 106 || in.dst.value == 107) rs.vcc = 0;
-        // S_FF1 does not modify SCC.
+        // Neither modifies SCC.
         return true;
     }
     return std::nullopt;

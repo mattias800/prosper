@@ -44,6 +44,10 @@ inline constexpr uint32_t kSop1OpcodeBrevB32 = 0x0b;
 inline constexpr uint32_t kSop1OpcodeBcnt1I32B64 = 0x10;
 inline constexpr uint32_t kSop1OpcodeFf1I32B64 = 0x14;
 inline constexpr uint32_t kSop1OpcodeFlbitI32B32 = 0x15;
+// A count or an index over all 64 bits of a source that may be a wave mask.
+constexpr bool sop1_opcode_reduces_b64(uint32_t opcode) {
+    return opcode == 0x10 || opcode == 0x14 || opcode == 0x16;   // bcnt1, ff1, flbit
+}
 inline constexpr uint32_t kSop1OpcodeFlbitI32B64 = 0x16;
 inline constexpr uint32_t kSop1OpcodeBitset0B32 = 0x1b;
 inline constexpr uint32_t kSop1OpcodeBitset1B32 = 0x1d;

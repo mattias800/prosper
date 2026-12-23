@@ -123,12 +123,18 @@ void MaskReductionService::declare(DispatchEmission& e) {
     mask_var = e.bool_var();
     event_var = e.word_var();
     count_var = e.bool_var();
+    if (std::ranges::any_of(e.request.ins, [&](const Rdna2Inst& in) {
+            return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeFlbitI32B64 &&
+                   e.recognize.portable_mask_reduction_candidate(in);
+        }))
+        leading_var = e.bool_var();
     dst_var = e.word_var();
 }
 
 void MaskReductionService::initialize(const DispatchEmission& e) const {
     if (!present) return;
     e.b.store_function(count_var, e.no);
+    if (leading_var) e.b.store_function(leading_var, e.no);
     e.b.store_function(dst_var, e.zero);
 }
 
@@ -155,6 +161,8 @@ bool MaskReductionService::publish(DispatchEmission& e, RegState& state,
     b.store_function(mask_var, mask);
     b.store_function(event_var, b.uconst(services.portable_mask_reduction_event_for_pc.at(in.pc)));
     b.store_function(count_var, in.opcode == kSop1OpcodeBcnt1I32B64 ? e.yes : e.no);
+    if (leading_var)
+        b.store_function(leading_var, in.opcode == kSop1OpcodeFlbitI32B64 ? e.yes : e.no);
     b.store_function(dst_var, b.uconst(static_cast<uint32_t>(in.dst.value)));
     // The common phase supplies scalar DATA after save_state. End every overlapping
     // mask lifetime now, just as the ordinary scalar lowering does.
@@ -197,7 +205,7 @@ bool MaskReductionService::emit_phase(DispatchEmission& e, const WavePosition& a
     b.emit_condbranch(is_leader, leader, assembled);
     b.emit_label(leader);
     const uint32_t base = b.ibin(Op_ShiftLeftLogical, at.wave, b.uconst(6));
-    uint32_t count = e.zero, first = b.uconst(UINT32_MAX);
+    uint32_t count = e.zero, first = b.uconst(UINT32_MAX), leading = first;
     for (uint32_t lane = 0; lane < 64; ++lane) {
         const uint32_t index = b.ibin(Op_IAdd, base, b.uconst(lane));
         const uint32_t valid = b.ucmp(Op_ULessThan, index, b.uconst(b.local_count));
@@ -208,7 +216,9 @@ bool MaskReductionService::emit_phase(DispatchEmission& e, const WavePosition& a
         count = b.ibin(Op_IAdd, count, b.sel(include, b.uconst(1), e.zero));
         first = b.sel(b.land(include, b.ucmp(Op_IEqual, first, b.uconst(UINT32_MAX))),
                       b.uconst(lane), first);
+        if (leading_var) leading = b.sel(include, b.uconst(63 - lane), leading);
     }
+    if (leading_var) first = b.sel(b.load_function(b.t_bool, leading_var), leading, first);
     const uint32_t is_count = b.load_function(b.t_bool, count_var);
     b.cfg_scratch_store(b.ibin(Op_IAdd, b.uconst(scratch.wave_result_base), at.wave),
                         b.sel(is_count, count, first));
@@ -221,7 +231,7 @@ bool MaskReductionService::emit_phase(DispatchEmission& e, const WavePosition& a
     if (!store_scalar_wave_result(e, pending, dst, result, services.portable_mask_reduction_dsts,
                                   "missing-mask-reduction-dst"))
         return false;
-    // RDNA2 ISA 70648 section 12.3: BCNT sets SCC=(count != 0); FF1 preserves SCC.
+    // RDNA2 ISA 70648 section 12.3: BCNT sets SCC=(count != 0); FF1 and FLBIT preserve it.
     const uint32_t writes_scc = b.land(pending, b.load_function(b.t_bool, count_var));
     b.store_function(e.vars.scc, b.bsel(writes_scc, b.ucmp(Op_INotEqual, result, e.zero),
                                         b.load_function(b.t_bool, e.vars.scc)));
