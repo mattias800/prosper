@@ -127,12 +127,12 @@ TEST(FragmentVoteLowering, AZeroRelationIsRestated) {
     ASSERT_NE(unpreserved, f::transported_compare(186, 0));
     EXPECT_NE(lower_fragment_votes(unpreserved, true, true).refusal, FragmentVoteRefusal::None);
 
-    // DenormPreserve already defines the comparison, and restating it would change the answer.
+    // DenormPreserve already defines the comparison, and restating it would change the answer. The
+    // general rule for that mode does not certify a transported word, so the vote stays refused.
     auto preserving = f::transported_compare(186, 0);
     f::insert(preserving, f::find(preserving, 16), {(4u << 16) | 16u, 40, 4459, 32});
     f::insert(preserving, 5, {(2u << 16) | 17u, 4464});
-    const auto preserved = lower_fragment_votes(preserving, true, true);
-    EXPECT_EQ(f::find(preserved.words, 190), preserved.words.size());
+    EXPECT_TRUE(refused(preserving, true));
 
     // A relation that gains no certificate keeps its original form: here on `word << 0`.
     auto two = f::transported_compare(186, 0);

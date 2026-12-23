@@ -322,7 +322,7 @@ bool per_lane_instruction(const std::vector<uint32_t>& words, const Instruction&
         case 131:
         case 132:
         case 133:
-        case 136:   // a zero divisor gives an undefined value at worst
+        case 136:   // unlike integer division, no divisor gives undefined behaviour
         case 245:
         case 247:
         case 248:
