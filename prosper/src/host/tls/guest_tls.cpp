@@ -349,7 +349,7 @@ namespace {
     // The Win32 TLS slot that holds each thread's guest thread pointer, or TLS_OUT_OF_INDEXES. Only
     // the first 64 slots sit in the TEB itself, at the documented TlsSlots offset; a later one would
     // need a second load, which the rewritten instruction has no room for.
-    DWORD thread_pointer_slot() {
+    DWORD thread_pointer_slot() noexcept {
         static const DWORD slot = [] {
             if (!guest_fs_allowed()) return TLS_OUT_OF_INDEXES;
             const DWORD index = TlsAlloc();
