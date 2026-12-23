@@ -207,11 +207,17 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
         b.image_gather_offset_2d(res->binding, coord(vread(cvg(1)), res->width),
                                  coord(vread(cvg(2)), res->height), comp, vread(cvg(0)), out,
                                  layer);
-    else if (is_gather_l)   // vaddr order: [u, v, lod]
+    else if (is_gather_l) {   // vaddr order: [u, v, lod]
+        const GatherLodTerms terms = gather_lod_terms(*res);
+        if (terms.blends_levels) {
+            b.stage_reject_pc = in.pc;
+            b.stage_reject_reason = "gather-level-between-sampler-limits";
+            ok = false;
+            return true;
+        }
         b.image_gather_lod_2d(res->binding, coord(vread(cvg(0)), res->width),
-                              coord(vread(cvg(1)), res->height), vread(cvg(2)),
-                              gather_lod_terms(*res), comp, out);
-    else
+                              coord(vread(cvg(1)), res->height), vread(cvg(2)), terms, comp, out);
+    } else
         b.image_gather_2d(res->binding, coord(vread(cvg(0)), res->width),
                           coord(vread(cvg(1)), res->height), comp, out, layer);
     int vd = in.dst.value;

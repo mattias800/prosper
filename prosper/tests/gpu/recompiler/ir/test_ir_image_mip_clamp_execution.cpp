@@ -148,6 +148,53 @@ TEST(IrImageMipClampExecution, GatherAtALevelReadsThatLevelsFourTexels) {
         }
 }
 
+// With a linear mip filter the sampler clamps the chosen level again: a limit between two levels
+// would blend them, so that gather is refused. A limit on a whole level, or above the last declared
+// one (UE's MAX_LOD 15.996), cannot blend.
+TEST(IrImageMipClampExecution, GatherNeverBlendsTwoLevels) {
+    const LaneInputs in = level_inputs();
+    for (const auto& [min_lod, max_lod] : {std::pair{0.0f, 15.99609375f}, {1.0f, 3.0f}}) {
+        SCOPED_TRACE(testing::Message() << min_lod << ".." << max_lod);
+        cases::Geometry g = level_geometry(0x44, 0);
+        g.mip_linear = true, g.min_lod = min_lod, g.max_lod = max_lod;
+        const auto out = run(true, 7, 64, in, g);
+        ASSERT_EQ(out.size(), cases::kLanes);
+        for (uint32_t lane = 0; lane < std::size(kLevelSamples); ++lane)
+            EXPECT_EQ(std::bit_cast<float>(out[lane]), gathered(kLevelSamples[lane], g, 0))
+                << "sample " << lane;
+    }
+    for (const auto& [min_lod, max_lod] : {std::pair{0.0f, 2.6015625f}, {0.30078125f, 15.0f}}) {
+        SCOPED_TRACE(testing::Message() << min_lod << ".." << max_lod);
+        cases::Geometry g = level_geometry(0x44, 0);
+        g.mip_linear = true, g.min_lod = min_lod, g.max_lod = max_lod;
+        const LaneProgram p = cases::program(true, 7, 64, 0x10000, 0x20000, g);
+        const uint64_t address = lane_harness_address();
+        EXPECT_TRUE(recompile_compute(p.code.data(), p.code.size(), &p.table, p.config,
+                                      {RecompileDiagnosticStage::Compute, address})
+                        .empty());
+        EXPECT_NE(last_terminal_reject_reason(address).find("gather-level-between-sampler-limits"),
+                  std::string::npos)
+            << last_terminal_reject_reason(address);
+    }
+}
+
+// IMAGE_SAMPLE_LZ asks for level zero, and the sampler still adds its bias and applies its minimum.
+// Measured 2026-12-23 on a Radeon 8060S (RDNA 3.5): RADV compiles this module to image_sample_lz
+// itself, so the values below are what that instruction returns. No RDNA 2 card has been asked.
+TEST(IrImageMipClampExecution, SampleAtLevelZeroKeepsTheSamplersBiasAndMinimum) {
+    LaneInputs in = level_inputs();
+    std::ranges::fill(in.s0, std::bit_cast<uint32_t>(0.0f));
+    std::ranges::fill(in.s1, std::bit_cast<uint32_t>(0.0f));
+    for (const auto& [bias, min_lod, level] :
+         {std::tuple{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 1.0f}, {0.0f, 2.0f, 2.0f}}) {
+        cases::Geometry g = level_geometry(0x27, 0);
+        g.lod_bias = bias, g.min_lod = min_lod;
+        const auto out = run(true, 7, 64, in, g);
+        ASSERT_EQ(out.size(), cases::kLanes);
+        EXPECT_EQ(std::bit_cast<float>(out[0]), 4096.0f * level) << bias << ' ' << min_lod;
+    }
+}
+
 // IMAGE_SAMPLE_L reached the same view with a sampler whose LOD clamp was left at zero, so every
 // level read the base one.
 TEST(IrImageMipClampExecution, SampleAtALevelReadsThatLevel) {
