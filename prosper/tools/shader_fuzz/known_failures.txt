@@ -233,17 +233,6 @@ v_add_nc_u32_e32 v3, 22, v0
 s_mov_b32 s23, 41
 v_writelane_b32 v3, s23, 18
 
-== scc-after-a-counted-loop
-targets: compute-portable=wrong compute-native64=wrong pixel-native64=wrong
-# SCC read after a loop is the one of the last pass that branched back, not the one that ended the loop.
-s_mov_b32 s20, 0
-L0:
-s_add_i32 s20, s20, 1
-s_cmp_lt_u32 s20, 3
-s_cbranch_scc1 L0
-s_cselect_b32 s22, 1, 0
-v_mov_b32_e32 v3, s22
-
 == scalar-first-written-in-a-later-arm
 targets: compute-portable=wrong compute-native64=wrong
 # A scalar first written in an arm of the second branch of a program reads 0 after the join.
