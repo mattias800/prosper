@@ -104,6 +104,21 @@ explain_missing_register_reads(std::vector<MissingRegisterRead> reads,
     return reads;
 }
 
+bool refuse_launch_system_read(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
+                               uint32_t first, uint32_t count) {
+    for (const auto& read : explain_missing_register_reads(b.missing_register_reads, ins,
+                                                           b.placeholder_origin_program.get())) {
+        const auto word = static_cast<uint32_t>(read.reg);
+        if (read.file != PlaceholderFile::Scalar || read.cause == MissingReadCause::LostWrite ||
+            word < first || word - first >= count)
+            continue;
+        log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
+                                 "launch-system-word s%u pc=%u has no value", word, read.pc);
+        return true;
+    }
+    return false;
+}
+
 struct MissingRegisterReadSelection::Retained {
     std::vector<uint32_t> module;
     std::vector<MissingRegisterRead> reads;

@@ -110,6 +110,8 @@ TEST(IrValueUses, M0ForInterpolationIsNotAUse) {
     const uint32_t relative = 0x7E028703u;   // v_movrels_b32 v1, v3
     EXPECT_EQ(used(program({{s_mov32(kM0, 30), interpolate}})), "");
     EXPECT_EQ(used(program({{s_mov32(kM0, 30), interpolate, relative}})), "s30");
+    EXPECT_EQ(used(program({{s_mov32(kM0, 30), interpolate, 0xBF900002u}})), "s30");   // s_sendmsg
+    EXPECT_EQ(used(program({{s_mov32(kM0, 30), interpolate, v_mov(0, kM0)}})), "s30");
 }
 
 TEST(IrValueUses, ExecAndVccAreReadByWhatRunsUnderThem) {

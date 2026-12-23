@@ -2,6 +2,8 @@
 #include "gpu/recompiler/dispatcher/region_entry.hpp"
 #include "gpu/recompiler/graphics_user_data_entry.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_missing_register_reads.hpp"
+#include "gpu/resources/graphics_user_data.hpp"
 #include <atomic>
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/diagnostics/diagnostic_selectors.hpp"
@@ -988,6 +990,13 @@ static std::vector<uint32_t> recompile_vertex_impl(
                 if (pixel_inputs->consumes(ps_input)) b.vtx_output(ps_input);
         }
     }
+    // s2, the subgroup's vertex and primitive counts, keeps the zero and the alarm: a captured
+    // Astro Bot output gate reads it, and only the NGG subgroup shell knows the counts.
+    constexpr uint32_t kSubgroupCounts = 2;
+    if (ngg && (refuse_launch_system_read(b, ins, 0, kSubgroupCounts) ||
+                refuse_launch_system_read(b, ins, kSubgroupCounts + 1,
+                                          kMergedVertexUserSgprBase - kSubgroupCounts - 1)))
+        return {};
     auto module = b.finish();
     retain_missing_register_reads(b, ins, module);
     return module;

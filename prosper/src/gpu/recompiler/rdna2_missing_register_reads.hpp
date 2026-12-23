@@ -49,6 +49,12 @@ explain_missing_register_reads(std::vector<MissingRegisterRead>, const std::vect
 void retain_missing_register_reads(const SpirvCompute&, const std::vector<Rdna2Inst>&,
                                    std::span<const uint32_t> module);
 
+// Whether a finished graphics module computes with one of the `count` SGPRs from `first`, which
+// hardware loads with system state (PRIM_MASK, the merged stage's words) and prosper has no value
+// for. Names it as the reason to refuse the program. A write that prosper lost is another defect.
+bool refuse_launch_system_read(const SpirvCompute&, const std::vector<Rdna2Inst>&, uint32_t first,
+                               uint32_t count);
+
 // One outermost compiler request.
 class MissingRegisterReadSelection {
 public:

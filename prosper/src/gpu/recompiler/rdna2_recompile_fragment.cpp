@@ -1,5 +1,6 @@
 #include "gpu/recompiler/graphics_user_data_entry.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "gpu/recompiler/spirv/fragment_reconvergence.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 // rdna2_to_spirv.cpp — see rdna2_to_spirv.hpp. Internal SpirvCompute builder + the VALU translator.
@@ -727,6 +728,9 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                                      "emitted no fragment color");
         return {};
     }
+    const auto prim_mask =
+        system_inputs ? pixel_parameter_sgpr(system_inputs->parameter_launch) : std::nullopt;
+    if (prim_mask && refuse_launch_system_read(b, ins, *prim_mask, 1)) return {};
     auto module = b.finish();
     retain_missing_register_reads(b, ins, module);
     return module;
