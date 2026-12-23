@@ -65,7 +65,7 @@ std::optional<bool> Vop1DppSourceLowering::stage_dpp_source() {
                     return true;
                 }
                 const auto source = emit_dpp_fragment_quad_source(
-                    b, a, dpp_quad_source_mask(b, rs, in), in.dpp_ctrl, in.dpp_bound_ctrl);
+                    b, a, dpp_quad_source_mask(rs, in), in.dpp_ctrl, in.dpp_bound_ctrl);
                 dpp_active = source.has_source;
                 a = source.word;
             } else if (b.is_compute) {

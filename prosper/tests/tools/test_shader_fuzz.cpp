@@ -60,7 +60,7 @@ TEST_P(ShaderFuzzRange, OnlyTheKnownSeedsFail) {
     std::map<Verdict, unsigned> verdicts;
     for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
         const auto program = generate(seed);
-        if (!worth_running(program, target)) continue;
+        if (!fits(program, target)) continue;
         const auto outcome = harness.run(program, target);
         ++verdicts[outcome.verdict];
         const auto entry = listed.find(seed);

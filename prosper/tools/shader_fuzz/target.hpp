@@ -28,10 +28,6 @@ constexpr uint32_t kSlots = 4;
 // it, in every lane the wave started with.
 Program with_frame(const Program& body, Target target);
 bool fits(const Program& body, Target target);   // a pixel program has no output buffer
-// Whether a random program is worth running on `target`: it fits, and has no instruction whose lowering is
-// a known approximation. That one has an entry of its own in known_failures.txt (wqm-is-a-copy);
-// drawn at random it would hide every other error.
-bool worth_running(const Program& body, Target target);
 WaveInput model_input(Target target);
 
 enum class Verdict : uint8_t {

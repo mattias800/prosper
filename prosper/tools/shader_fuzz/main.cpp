@@ -124,7 +124,7 @@ void save_module(const Options& options, const Outcome& outcome, const std::stri
 void record(const Options& options, const Harness& harness, const std::vector<Known>& known,
             uint32_t seed, Target target, Totals& totals) {
     auto program = generate(seed);
-    if (!worth_running(program, target)) return;
+    if (!fits(program, target)) return;
     auto outcome = harness.run(program, target);
     ++totals.verdicts[target][outcome.verdict];
     save_module(options, outcome, std::to_string(seed) + "." + std::string(name(target)));

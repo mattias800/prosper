@@ -397,11 +397,3 @@ s_cbranch_execnz L0
 s_mov_b64 exec, s[40:41]
 s_and_saveexec_b64 s[44:45], s[16:17]
 v_mov_b32_e32 v3, 1
-
-== wqm-is-a-copy
-targets: compute-portable=wrong compute-native64=wrong pixel-native64=wrong
-# s_wqm_b64 leaves the mask as it is. Meant for `s_wqm_b64 exec, exec` in a pixel shader, wrong for a mask used as data and in compute.
-v_mov_b32_e32 v1, 1
-v_cmp_le_u32_e64 s[16:17], 23, v0
-s_wqm_b64 vcc, s[16:17]
-v_cndmask_b32_e32 v3, 0, v1, vcc

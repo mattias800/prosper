@@ -16,6 +16,7 @@ using bpermute_oracle::Interpreter;
 using bpermute_oracle::Lane;
 constexpr uint32_t kOutputBinding = 3;
 constexpr uint32_t kAll = 334, kAny = 335, kBallot = 339, kShuffle = 345, kQuadAny = 5111;
+constexpr uint32_t kQuadBroadcast = 365;
 
 // One subgroup operation of a pixel module, done by the lanes that are at it. The others have left the
 // loop or the module; a real subgroup operation leaves them out too.
@@ -24,10 +25,11 @@ void collective(Interpreter& vm, std::vector<Lane>& lanes, size_t site) {
     const auto& a = inst.a;
     const auto here = [&](const Lane& lane) { return !lane.done && lane.pc == site; };
     std::vector<Words> results(lanes.size());
-    if (inst.op == kShuffle) {
+    if (inst.op == kShuffle || inst.op == kQuadBroadcast) {
         for (size_t i = 0; i < lanes.size(); ++i) {
             if (!here(lanes[i])) continue;
-            const auto from = vm.word(lanes[i], a.at(4));
+            const size_t base = inst.op == kQuadBroadcast ? i - i % 4 : 0;
+            const auto from = base + vm.word(lanes[i], a.at(4));
             if (from >= lanes.size() || !here(lanes[from]))
                 throw std::runtime_error("shuffle from an absent lane");
             results[i] = vm.value(lanes[from], a.at(3)).words;
@@ -78,7 +80,8 @@ Words run_pixel(const Words& module) {
             if (!lane.done) site = std::min(site, lane.pc);
         if (site == SIZE_MAX) break;
         const auto op = vm.ins.at(site).op;
-        if (op != kAll && op != kAny && op != kBallot && op != kShuffle && op != kQuadAny)
+        if (op != kAll && op != kAny && op != kBallot && op != kShuffle && op != kQuadAny &&
+            op != kQuadBroadcast)
             throw std::runtime_error("unsupported pixel barrier " + std::to_string(op));
         collective(vm, lanes, site);
     }

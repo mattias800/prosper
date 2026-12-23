@@ -251,6 +251,8 @@ struct RegState {
     // EXEC = EXEC & cmp). Each entry is a fact about one immutable SSA value, so it holds on every
     // path that reaches that value.
     std::map<uint32_t, uint32_t> exec_subset_of;
+    // mask -> what s_wqm_b64 made of it, a superset of the mask (rdna2_whole_quad_masks).
+    std::map<uint32_t, std::set<uint32_t>> exec_whole_quads_of;
     // Complement facts about EXEC SSA values: child -> {whole, part} when the child was computed as
     // whole & ~part and part was already proved a subset of whole, so part | child == whole. An
     // if/else lowering's second arm runs under such a child of the saved outer mask.

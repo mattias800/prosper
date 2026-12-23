@@ -645,6 +645,11 @@ refusal. It changes no other successful module.
 Its entry EXEC excludes helpers; full quads and maximal reconvergence make helper participation
 explicit, and native WQM widens the existing mask without adding SCC or physical-word authority.
 
+`rdna2_whole_quad_masks` lowers S_WQM on a lane mask: the host's quad operations in a pixel shader, a
+ballot in compute on a native wave, and a refusal where only one lane is known. Outside that attempt
+a pixel module starts with its helper lanes on, so the usual `s_wqm_b64 exec, exec` stays a copy. In
+a loop that lanes leave one by one only the collective attempt has an answer.
+
 The Arbitrary old-destination guard separates active accumulator/partial-word reads from inactive
 preservation for plain lane-mapped writes and native interpolation. Existing cohort marks retain
 Hard outside lanes; a later expanded reader still requires the actual old input. Other memory

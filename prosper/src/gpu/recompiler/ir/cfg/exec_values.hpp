@@ -38,8 +38,9 @@ struct ExecValue {
     // Where a Write is defined. A lane mask a compare or a 64-bit mask operation writes to VCC or
     // an SGPR pair is a value too: it becomes EXEC through a copy.
     int location = kExecLocation;
-    // The value this one equals: the source of a copy into EXEC (s_mov_b64, s_wqm_b64), and for a
-    // DispatchReload the value that reaches its block. kNone otherwise.
+    // The value this one equals: the source of a copy into EXEC (s_mov_b64, or s_wqm_b64 of a mask
+    // whose quads are whole), and for a DispatchReload the value that reaches its block. kNone
+    // otherwise.
     uint32_t same_as = kNone;
 };
 
@@ -59,11 +60,13 @@ struct ExecValues {
     std::vector<std::vector<std::pair<int, uint32_t>>> defined;
     // Per value: subset_of[a] = b when a = b & x for some x; kNone when no relation is proved.
     std::vector<uint32_t> subset_of;
+    // Per value: what s_wqm_b64 made of it. Each is a superset of the value.
+    std::vector<std::vector<uint32_t>> whole_quads_of;
     std::vector<ExecComplement> complement_in;   // per value
 
     // Follows same_as to the value a copy chain names.
     uint32_t representative(uint32_t value) const;
-    // True when `reader` is `owner` or a subset of it through subset_of and same_as. `path`, when
+    // True when `reader` is `owner` or a subset of it through these relations. `path`, when
     // given, receives the values the proof visits, reader first.
     bool within(uint32_t reader, uint32_t owner, std::vector<uint32_t>* path = nullptr) const;
     // The complement fact of `value`'s representative.

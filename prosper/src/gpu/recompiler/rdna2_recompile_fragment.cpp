@@ -543,6 +543,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     const auto native_exec = fragment_collective_entry_exec(b);
     rs.exec = native_exec ? native_exec : b.btrue();
     rs.exec_narrowed = native_exec != 0;
+    if (!native_exec) b.whole_quad_masks.insert(rs.exec);
     if (b.wave_size == 64) {
         auto scalar_only = proven_wave64_vcc_b32_low_only_pcs(ins, /*include_logical*/ true,
                                                               /*include_high_cselect*/ true);
@@ -614,7 +615,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
             if (value) rs.vreg[static_cast<int>(launch.vgpr)] = value;
         }
     }
-    b.inexact_wqm = !native_fragment_collective_retry_active() && loop_contains_quad_widening(ins);
+    b.loop_widens_quads =
+        !native_fragment_collective_retry_active() && loop_contains_quad_widening(ins);
     auto safe_branches = safe_execz_branches(ins);
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);   // readfirstlane waterfalls (#273)
     // FRAGMENT-only: also linearize alpha-test / clip() kill-mask s_cbranch_scc0/scc1 early-outs (Unity

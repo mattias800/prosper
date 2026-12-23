@@ -133,6 +133,8 @@ bool exec_within_by_id(const RegState& rs, uint32_t reader, uint32_t owner) {
     uint32_t current = reader;
     for (int hop = 0; hop < 64 && current != 0; ++hop) {
         if (current == owner) return true;
+        const auto quads = rs.exec_whole_quads_of.find(current);
+        if (quads != rs.exec_whole_quads_of.end() && quads->second.contains(owner)) return true;
         const auto parent = rs.exec_subset_of.find(current);
         if (parent == rs.exec_subset_of.end()) return false;
         current = parent->second;

@@ -114,7 +114,7 @@ list anywhere else. A row the table does not describe makes every word Hard.
   lane by lane under the same one (`v_cndmask`); a word both arms know under an Arbitrary EXEC, since
   a fact names one set of lanes; an EXEC restored from a saved word whose relation to the loop's EXEC
   `ir/cfg/exec_values` does not know; a `quad_perm` with BOUND_CTRL=1, which reads only lanes that
-  are on, except after an inexact WQM (`dpp_quad_source_mask`). The census has an example of each.
+  are on (`dpp_quad_source_mask`). The census has an example of each.
 - **Implicit-LOD samples are treated as lane-wise.** Their LOD depends on the quad's other lanes;
   that dependence is on filtering, and today's emitter ignores it too. `CONFIDENCE: MED`.
 - **The EXEC relations of a loop assume the wave's EXEC.** A SPIR-V loop left per invocation has a

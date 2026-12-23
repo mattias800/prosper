@@ -109,10 +109,6 @@ private:
     std::optional<bool> route_vcc_half_b32_logical();
 };
 
-// Whether an s_wqm of `source` that keeps the mask as it is may leave a quad partly on. Only a mask
-// known to have every lane on cannot. Unknown provenance counts as narrowed.
-bool wqm_leaves_quads_partial(const RegState& rs, const Operand& source);
-
 class SopcLowering : ScalarLoweringContext {
 public:
     explicit SopcLowering(const ScalarLoweringContext& context) : ScalarLoweringContext(context) {}
