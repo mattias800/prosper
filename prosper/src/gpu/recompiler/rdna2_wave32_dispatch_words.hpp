@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <vector>
 namespace prosper::gpu {
+class GuestWordValidity;
 struct SpirvCompute;
 struct RegState;
 struct Wave32DispatchWords {
@@ -22,13 +23,13 @@ struct Wave32DispatchWords {
     std::unordered_set<uint32_t> scalar_scc_branches;
     explicit Wave32DispatchWords(std::size_t count);
 };
+// With `guest`, it answers what `marks` and `active_data` answer otherwise, and those stay empty.
 bool analyze_wave32_dispatch_words(
     const SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const RegState& initial,
     const std::vector<uint32_t>& starts, const std::vector<std::vector<uint32_t>>& successors,
     const std::set<int>& direct_descriptor_sregs, Wave32DispatchWords& words,
     std::set<int>& static_mask_keys, std::unordered_set<uint32_t>& proven_pair_compares,
     const std::function<std::array<int, 2>(const Rdna2Inst&)>& pair_compare_sources,
-    const std::unordered_set<uint32_t>& native_mask_scc_vote_pcs, bool barrier_half_phase);
-void restore_wave32_dispatch_words(const Wave32DispatchWords& words, uint32_t block,
-                                   RegState& state);
+    const std::unordered_set<uint32_t>& native_mask_scc_vote_pcs, bool barrier_half_phase,
+    const GuestWordValidity* guest = nullptr);
 } // namespace prosper::gpu

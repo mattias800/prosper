@@ -2,6 +2,7 @@
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_guest_word_validity.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
 #include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
@@ -40,7 +41,8 @@ bool analyze_wave32_dispatch_words(
     const std::set<int>& direct_descriptor_sregs, Wave32DispatchWords& words,
     std::set<int>& static_mask_keys, std::unordered_set<uint32_t>& proven_pair_compares,
     const std::function<std::array<int, 2>(const Rdna2Inst&)>& pair_compare_sources,
-    const std::unordered_set<uint32_t>& native_mask_scc_vote_pcs, bool barrier_half_phase) {
+    const std::unordered_set<uint32_t>& native_mask_scc_vote_pcs, bool barrier_half_phase,
+    const GuestWordValidity* guest) {
     auto& b32_mask_in = words.masks;
     auto& b32_mask_ambiguous_in = words.ambiguous;
     auto& b64_mask_in = words.pairs;
@@ -58,7 +60,7 @@ bool analyze_wave32_dispatch_words(
         return in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02;
     });
     words.tracks_active_data =
-        tracks_wave32_active_data(b) && !barrier_half_phase && !approximate_readfirst;
+        !guest && tracks_wave32_active_data(b) && !barrier_half_phase && !approximate_readfirst;
     if (b.allow_b32_masks && !starts.empty()) {
         b32_mask_in.front().insert(initial.sreg_bool_b32.begin(), initial.sreg_bool_b32.end());
         for (const auto& mask : initial.sreg_bool) {
@@ -142,10 +144,24 @@ bool analyze_wave32_dispatch_words(
                         source_words.insert(pair);
                         source_words.insert(pair + 1);
                     }
-                    definite_scc = scalar_scc && !marks.relayed_words.contains(kRelayedScc);
-                    source =
-                        spilled_vector_source_marks(marks, in, {}, source_words, definite_scc, 32,
-                                                    b.indirect_pointer_proof);
+                    definite_scc =
+                        scalar_scc && (guest ? guest->defined(in, kRelayedScc)
+                                             : !marks.relayed_words.contains(kRelayedScc));
+                    if (guest && scalar_read_not_kept(in,
+                                                      {.scalar_words = source_words,
+                                                       .pair_masks = b64_masks,
+                                                       .scc = scalar_scc},
+                                                      *guest, 32) >= 0) {
+                        log_recompile_diagnostic(
+                            b.diagnostic,
+                            b.is_compute ? "compute-cfg-reject" : "graphics-cfg-reject", "terminal",
+                            "pc=%u reason=defined-word-not-kept", in.pc);
+                        return false;
+                    }
+                    if (!guest)
+                        source =
+                            spilled_vector_source_marks(marks, in, {}, source_words, definite_scc,
+                                                        32, b.indirect_pointer_proof);
                     if (words.tracks_active_data) {
                         ActiveVectorWords view;
                         view.current = active_data.current;
@@ -370,8 +386,9 @@ bool analyze_wave32_dispatch_words(
                         advance_wave32_active_data(active_data, in, scalar_writes, vector_writes,
                                                    mask_write, genuine_active_sources);
                     }
-                    advance_defined_slots(marks, in, {}, source_words, scalar_writes, vector_writes,
-                                          source, definite_scc, 32);
+                    if (!guest)
+                        advance_defined_slots(marks, in, {}, source_words, scalar_writes,
+                                              vector_writes, source, definite_scc, 32);
                     for (const auto& [base, width] : scalar_writes)
                         for (uint32_t word = 0; word < width; ++word)
                             scalar_words.insert(base + static_cast<int>(word));
@@ -478,22 +495,5 @@ bool analyze_wave32_dispatch_words(
     }
 
     return true;
-}
-void restore_wave32_dispatch_words(const Wave32DispatchWords& words, uint32_t block,
-                                   RegState& state) {
-    if (block >= words.reachable.size() || !words.reachable[block]) {
-        for (const auto& [reg, value] : state.sreg) state.sreg_merge_placeholder.insert(reg);
-        for (const auto& [reg, value] : state.vreg) {
-            auto& mark = state.vreg_source_marks[reg];
-            mark.placeholder = mark.hard = true;
-        }
-        state.scc_merge_placeholder = true;
-        state.vector_full_exec = false;
-        return;
-    }
-    mark_relayed_words(words.marks[block], state);
-    for (const auto& [reg, value] : state.sreg)
-        if (!words.scalar_words[block].contains(reg)) state.sreg_merge_placeholder.insert(reg);
-    if (!words.scalar_scc[block]) state.scc_merge_placeholder = true;
 }
 }   // namespace prosper::gpu

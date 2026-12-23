@@ -104,6 +104,22 @@ TEST(MissingRegisterReads, DoesNotCallAnUnprovedLaunchUnloaded) {
     EXPECT_EQ(compute_reads(stores(60), config), "s60@0:launch-unknown");
 }
 
+// A graphics user SGPR reaches the compiler through the resource table alone. One that no resource
+// names is read as zero, and nothing says whether the launch loaded it.
+TEST(MissingRegisterReads, NamesAGraphicsUserSgprNoResourceNames) {
+    const uint32_t move = 0x7e000205u, end = 0xbf810000u;   // v_mov_b32 v0, s5
+    const Words fragment{move, 0xf800180fu, 0u, end};   // exp mrt0 v0, v0, v0, v0 done vm
+    const Words vertex{move, 0xf80008cfu, 0u, end};   // exp pos0 v0, v0, v0, v0 done
+    {
+        const MissingRegisterReadCapture capture;
+        EXPECT_FALSE(recompile_fragment(fragment.data(), fragment.size()).empty());
+        EXPECT_EQ(text(capture.reads()), "s5@0:launch-unknown");
+    }
+    const MissingRegisterReadCapture capture;
+    EXPECT_FALSE(recompile_vertex(vertex.data(), vertex.size()).empty());
+    EXPECT_EQ(text(capture.reads()), "s5@0:launch-unknown");
+}
+
 // #3867: the join reads 0 on the path that did write s30 as well.
 TEST(MissingRegisterReads, NamesAScalarTheDispatcherLosesAtAJoin) {
     EXPECT_EQ(dispatched_reads(kSetS30, kReadS30), "s30@5:lost-write");

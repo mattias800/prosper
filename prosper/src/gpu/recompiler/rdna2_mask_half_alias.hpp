@@ -1,6 +1,6 @@
 // Which physical half of a Wave64 mask a V_WRITELANE spill slot, and the SGPR a V_READLANE
 // reloads it into, holds -- the CFG MUST analysis behind
-// DispatchFacts::emitter_proofs' two mask-half entries. Exact native Wave64 compute only.
+// DispatchTags' readlane_half_for_pc and writelane_alias_pcs. Exact native Wave64 compute only.
 #pragma once
 
 #include "gpu/recompiler/rdna2_decode.hpp"

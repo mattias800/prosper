@@ -1,9 +1,9 @@
 // region_entry.cpp -- see region_entry.hpp.
-#include "gpu/recompiler/dispatcher/shadow/region_entry.hpp"
+#include "gpu/recompiler/dispatcher/region_entry.hpp"
 
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 
-namespace prosper::gpu::dispatcher::shadow {
+namespace prosper::gpu::dispatcher {
 
 using namespace ir::analysis;
 
@@ -82,4 +82,4 @@ RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
     return entry;
 }
 
-}   // namespace prosper::gpu::dispatcher::shadow
+}   // namespace prosper::gpu::dispatcher

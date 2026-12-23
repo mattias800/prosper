@@ -1,0 +1,193 @@
+// guest_validity.cpp -- see guest_validity.hpp.
+#include "gpu/recompiler/dispatcher/guest_validity.hpp"
+
+#include "gpu/recompiler/rdna2_reg_state.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace prosper::gpu::dispatcher {
+
+using namespace ir::analysis;
+
+namespace {
+
+// The set EXEC enables where a branch on it leads to `block` and to nowhere else because a lane is
+// on: some lane is in that set from here on. kNoLanes for any other way in.
+LaneSet nonempty_on_entry(const ir::cfg::GuestCfg& cfg, const WordFacts& facts, uint32_t block) {
+    const auto& preds = cfg.preds[block];
+    if (preds.size() != 1 || !cfg.reachable[preds.front()]) return kNoLanes;
+    const ir::cfg::GuestBlock& from = cfg.blocks[preds.front()];
+    const bool execz = from.term == ir::cfg::Terminator::CondExecz;
+    if (!execz && from.term != ir::cfg::Terminator::CondExecnz) return kNoLanes;
+    return from.succ[!execz] == block && from.succ[execz] != block ? facts.exec_before(from.last)
+                                                                   : kNoLanes;
+}
+
+int register_number(WordId word) {
+    return word == kSccWord ? kRelayedScc : word;
+}
+
+// What a phase that ends at a barrier tells the next one.
+void hand_over(const EntryValidity& end, SpilledMaskHalves& marks) {
+    marks.relayed_vectors = end.missing_vectors;
+    marks.nonarbitrary_vectors = end.hard_vectors;
+    marks.memory_vectors = end.loaded_vectors;
+    marks.relayed_words = end.missing_scalars;
+    marks.memory_words = end.loaded_scalars;
+    marks.defined_slots = end.defined_slots;
+    marks.memory_slots = end.loaded_slots;
+}
+
+}   // namespace
+
+GuestValidity::GuestValidity(const SpirvCompute& b, const DispatchRequest& request,
+                             const RegState& initial, const DispatchPlan& plan)
+    : ins_(request.ins), region_(b, request, initial, plan) {
+    if (!solved()) return;
+    keep_unnamed(initial, plan.registers);
+    before_.resize(ins_.size());
+    find_nonempty();
+    for (uint32_t block : region_.cfg.rpo) replay_block(block);
+}
+
+// The code after the region may read a register that the region does not name: its marks pass
+// through every block.
+void GuestValidity::keep_unnamed(const RegState& initial, const DispatchRegisters& registers) {
+    const auto& words = region_.facts->program().words;
+    for (const auto& [reg, mark] : initial.vreg_source_marks) {
+        if (registers.vregs.contains(reg)) continue;
+        if (mark.memory) unnamed_.loaded_vectors.insert(reg);
+        if (!mark.placeholder && !mark.hard) continue;
+        unnamed_.missing_vectors.insert(reg);
+        if (!(mark.placeholder && mark.hard && mark.arbitrary)) unnamed_.hard_vectors.insert(reg);
+    }
+    const auto unnamed = [&](int reg) { return words.index(scalar_word(reg)) == kNoWord; };
+    for (int reg : initial.sreg_merge_placeholder)
+        if (unnamed(reg)) unnamed_.missing_scalars.insert(reg);
+    for (int reg : initial.sreg_memory_pattern)
+        if (unnamed(reg)) unnamed_.loaded_scalars.insert(reg);
+}
+
+void GuestValidity::find_nonempty() {
+    const auto& cfg = region_.cfg;
+    nonempty_.resize(cfg.blocks.size());
+    for (uint32_t block : cfg.rpo) {   // a dominator comes before what it dominates
+        if (cfg.idom[block] != block) nonempty_[block] = nonempty_[cfg.idom[block]];
+        const LaneSet on = nonempty_on_entry(cfg, *region_.facts, block);
+        if (on != kNoLanes) nonempty_[block].push_back(on);
+    }
+}
+
+// CONFIDENCE: HIGH -- a scalar fact confined to a set S reads "whenever S is not empty"
+// (ir/analysis/AGENTS.md). A scalar instruction, a branch above all, also runs with EXEC empty, so
+// the word may be used only for every lane or where a branch proved a lane of S on. That branch
+// dominates `block`, so S names the same EXEC in both places.
+bool GuestValidity::scalar_defined(const WordFact& fact, uint32_t block) const {
+    if (fact.defined_in == kAllLanes) return true;
+    return fact.defined_in != kNoLanes && std::ranges::any_of(nonempty_[block], [&](LaneSet on) {
+               return region_.facts->lanes().within(on, fact.defined_in);
+           });
+}
+
+bool GuestValidity::defined(const Rdna2Inst& in, int word) const {
+    const auto inst = static_cast<size_t>(&in - ins_.data());
+    return inst < before_.size() && word >= 0 && word < 256 &&
+           before_[inst].test(static_cast<size_t>(word));
+}
+
+void GuestValidity::update_scalars(uint32_t block, const FactState& state, Scalars& known) const {
+    const StateWords& words = region_.facts->program().words;
+    for (size_t i = 0; i < words.size() && words.word(i) <= kSccWord; ++i)
+        known.set(static_cast<size_t>(register_number(words.word(i))),
+                  scalar_defined(state[i], block));
+}
+
+void GuestValidity::replay_block(uint32_t block) {
+    const WordFacts& facts = *region_.facts;
+    const FactState* entry = facts.facts_at_entry(block);
+    if (!entry || entry->empty()) return;
+    const StepProgram& program = facts.program();
+    FactState state = *entry;
+    Scalars known;
+    update_scalars(block, state, known);
+    const auto& guest = region_.cfg.blocks[block];
+    for (uint32_t inst = guest.first; inst <= guest.last; ++inst) {
+        before_[inst] = known;
+        const Step& step = program.steps[inst];
+        const LaneSet before = facts.exec_before(inst), after = facts.exec_after(inst);
+        apply_step(program, step, facts.lanes(), before, state);
+        bool scalars = step.unknown;
+        std::set<int> genuine;
+        const auto consider = [&](size_t index) {
+            if (facts.lanes().validity(state[index], after) == Validity::Defined)
+                genuine.insert(program.words.word(index) - kVgprWords);
+        };
+        for (const WordWrite& write : program.writes_of(step)) {
+            scalars |= write.word <= kSccWord;
+            if (before != after || write.word < kVgprWords || write.word >= kVgprEnd) continue;
+            for (size_t i = program.words.index(write.word); i < program.words.size(); ++i) {
+                if (program.words.word(i) >
+                    std::min<WordId>(write.last == kNoWord ? write.word : write.last, kVgprEnd - 1))
+                    break;
+                consider(i);
+            }
+        }
+        if (scalars) update_scalars(block, state, known);
+        // Another EXEC: what is genuine in its lanes is another set.
+        if (before != after)
+            for (size_t i = 0; i < program.words.size(); ++i)
+                if (program.words.word(i) >= kVgprWords && program.words.word(i) < kVgprEnd)
+                    consider(i);
+        if (!genuine.empty()) exec_vectors_after_[ins_[inst].pc] = std::move(genuine);
+    }
+}
+
+EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
+                                   const DispatchRegisters& registers) const {
+    const WordFacts& facts = *region_.facts;
+    const FactState& state = *facts.facts_at_entry(block);
+    const LaneSet exec = facts.exec_before(region_.cfg.blocks[block].first);
+    EntryValidity result = unnamed_;
+    result.exec_full = exec == kAllLanes;
+    const auto scalar = [&](int reg) {
+        const WordFact fact = facts.fact(state, scalar_word(reg));
+        if (!scalar_defined(fact, block)) result.missing_scalars.insert(reg);
+        if (fact.loaded) result.loaded_scalars.insert(reg);
+    };
+    for (int reg : tags.scalar_words) scalar(reg);
+    for (int reg : tags.mask_words) scalar(reg);
+    for (int base : tags.mask_pairs) {
+        scalar(base);
+        scalar(base + 1);
+    }
+    if (tags.scalar_scc && !scalar_defined(facts.fact(state, kSccWord), block))
+        result.missing_scalars.insert(kRelayedScc);
+    for (int reg : registers.vregs) {
+        const WordFact fact = facts.fact(state, vgpr_word(reg));
+        const Validity everywhere = facts.lanes().validity(fact, kAllLanes);
+        if (fact.loaded) result.loaded_vectors.insert(reg);
+        if (everywhere == Validity::Defined) continue;
+        result.missing_vectors.insert(reg);
+        if (everywhere == Validity::Hard) result.hard_vectors.insert(reg);
+        if (facts.lanes().validity(fact, exec) == Validity::Defined)
+            result.exec_vectors.insert(reg);
+    }
+    return result;
+}
+
+void GuestValidity::publish(DispatchPlan& plan) const {
+    auto& validity = plan.validity;
+    validity.tracks_exec_vectors = true;
+    validity.exec_vectors_after = exec_vectors_after_;
+    for (uint32_t block = 0; block < validity.in.size(); ++block) {
+        const BlockTags* tags = plan.tags.at(block);
+        if (tags && region_.facts->facts_at_entry(block))
+            validity.in[block] = entry(block, *tags, plan.registers);
+    }
+    if (validity.barrier_handoff)
+        if (const EntryValidity* end = validity.at(plan.blocks.block_for_pc.at(plan.shape.end_pc)))
+            hand_over(*end, *validity.barrier_handoff);
+}
+
+}   // namespace prosper::gpu::dispatcher

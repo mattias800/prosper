@@ -9,7 +9,7 @@ namespace prosper::gpu::dispatcher {
 bool mask_zero_compare_is_proven(const DispatchEmission& e, const Rdna2Inst& in) {
     // Wave32 has its own one-word MUST-domain filtering in load_state. Wave64 needs the
     // plan's pair-width analysis because a persisted Bool value is not itself a lifetime tag.
-    return e.b.wave_size != 64 || e.plan.facts.wave64.mask_zero_compare_pcs.contains(in.pc);
+    return e.b.wave_size != 64 || e.plan.validity.at_pc.mask_zero_compare.contains(in.pc);
 }
 
 uint32_t mask_zero_compare_value(const SpirvCompute& b, const RegState& state, int source) {

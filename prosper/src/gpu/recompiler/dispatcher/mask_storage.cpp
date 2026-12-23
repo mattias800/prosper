@@ -11,8 +11,8 @@ namespace prosper::gpu::dispatcher {
 namespace {
 
 void classify_lane_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
-                         const RegState& initial, const DispatchRegisters& registers,
-                         const DispatchFacts& facts, MaskStorage& storage) {
+                         const RegState& initial, const DispatchPlan& plan, MaskStorage& storage) {
+    const auto& registers = plan.registers;
     // A lane spill can precede another static definition of its mask in a back-edge block, hence the
     // complete discovery pass occurs before classifying any spill slots here.
     for (const auto& in : ins) {
@@ -35,17 +35,17 @@ void classify_lane_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& in
             // static rule below would give it only a Bool variable and lose the value at the next
             // dispatcher block. Undecided sources keep the static rule.
             const bool proven_data_spill =
-                b.is_compute && facts.wave64.scalar_data_writelane_pcs.contains(in.pc) &&
-                !facts.emitter_proofs.wave64_mask_writelane_alias_pcs.contains(in.pc);
+                b.is_compute && plan.validity.at_pc.scalar_data_writelane.contains(in.pc) &&
+                !plan.tags.writelane_alias_pcs.contains(in.pc);
             // A write the slot-domain analysis proves stores a Bool is a mask slot, including a
             // re-spill of a reloaded mask whose SGPR is not otherwise a mask key (#4600).
             const bool is_mask =
                 !fragment_physical_mask_word && !proven_data_spill &&
-                (facts.wave64.mask_writelane_pcs.contains(in.pc) || in.src[0].value == 106 ||
+                (plan.tags.mask_writelane_pcs.contains(in.pc) || in.src[0].value == 106 ||
                  in.src[0].value == 107 || in.src[0].value == 126 || in.src[0].value == 127 ||
                  (in.src[0].kind == OperandKind::SGPR &&
                   (registers.static_mask_keys.count(in.src[0].value) ||
-                   facts.emitter_proofs.wave64_mask_writelane_alias_pcs.contains(in.pc))));
+                   plan.tags.writelane_alias_pcs.contains(in.pc))));
             (is_mask ? storage.mask_lane_slots : storage.lane_slots).insert(slot);
         }
     }
@@ -118,15 +118,15 @@ bool solve_lane_slot_invalidation(const SpirvCompute& b, const std::vector<Rdna2
 bool plan_mask_storage(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
                        const RegState& initial, DispatchPlan& plan) {
     const auto& blocks = plan.blocks;
-    const auto& facts = plan.facts;
+    const auto& tags = plan.tags;
     auto& storage = plan.storage;
-    storage.mask_keys = facts.wave64.spill_mask_keys;
+    storage.mask_keys = tags.spill_mask_keys;
     add_portable_mask_half_keys(b, storage.mask_keys);
     for (uint32_t block = 0; block < blocks.starts.size(); ++block)
-        if (facts.wave64_mask_half_reachable[block])
-            for (const auto& alias : facts.wave64_mask_half_sreg_in[block])
+        if (tags.mask_half_reachable[block])
+            for (const auto& alias : tags.mask_half_sregs[block])
                 storage.mask_half_alias_keys.insert(alias.first);
-    classify_lane_slots(b, ins, initial, plan.registers, facts, storage);
+    classify_lane_slots(b, ins, initial, plan, storage);
     for (const auto& slot : storage.lane_slots) storage.spill_vgprs.insert(slot.first);
     for (const auto& slot : storage.mask_lane_slots) storage.spill_vgprs.insert(slot.first);
     storage.terminal_invalidated_vgpr_lane_slots = initial.invalidated_vgpr_lane_slots;

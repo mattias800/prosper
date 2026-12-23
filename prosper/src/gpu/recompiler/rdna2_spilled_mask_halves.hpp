@@ -100,10 +100,6 @@ void advance_defined_slots(SpilledMaskHalves& state, const Rdna2Inst& in,
                            const SpilledVectorSourceMarks& source, bool definite_scc,
                            uint32_t wave_size = 64);
 
-// At a dispatcher block entry: the reloaded SGPR words (and SCC) that may be relayed fabricated
-// words get the emitter's merge-placeholder mark, as they carried inside the case they left.
-void mark_relayed_words(const SpilledMaskHalves& entry, RegState& rs);
-
 // A proof elsewhere owns `vgpr`'s complete result: drop its relay and memory MAY facts.
 void forget_vector_relay(SpilledMaskHalves& state, int vgpr);
 

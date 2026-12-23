@@ -193,27 +193,18 @@ uint32_t graphics_branch_condition(DispatchEmission& e, const RegState& state,
 bool branch_condition_available(DispatchEmission& e, const RegState& state, const Rdna2Inst& in,
                                 uint32_t& condition) {
     auto& b = e.b;
-    const auto& facts = e.plan.facts;
+    const auto& validity = e.plan.validity;
+    const bool scc_is_genuine = !validity.tracked || validity.at_pc.scc_branch.contains(in.pc);
     switch (in.opcode) {
         // A nonzero SSA id can still contain a missing slot's zero placeholder. Use the
         // current CFG MUST proof, including same-block writes; coarse loop/vote marks
         // alone cannot distinguish those placeholders from a genuinely refreshed SCC.
         case 0x04:
-            if (!state.scc ||
-                ((b.is_compute || b.is_fragment) && b.wave_size == 32 &&
-                 !facts.wave32_words.scalar_scc_branches.contains(in.pc)) ||
-                ((b.is_compute || b.is_fragment) && b.wave_size == 64 &&
-                 !facts.wave64.scalar_scc_branch_pcs.contains(in.pc)))
-                return reject_cfg(b, in.pc, "poisoned-scc");
+            if (!state.scc || !scc_is_genuine) return reject_cfg(b, in.pc, "poisoned-scc");
             condition = b.logical_not(state.scc);
             break;   // s_cbranch_scc0
         case 0x05:
-            if (!state.scc ||
-                ((b.is_compute || b.is_fragment) && b.wave_size == 32 &&
-                 !facts.wave32_words.scalar_scc_branches.contains(in.pc)) ||
-                ((b.is_compute || b.is_fragment) && b.wave_size == 64 &&
-                 !facts.wave64.scalar_scc_branch_pcs.contains(in.pc)))
-                return reject_cfg(b, in.pc, "poisoned-scc");
+            if (!state.scc || !scc_is_genuine) return reject_cfg(b, in.pc, "poisoned-scc");
             condition = state.scc;
             break;
         case 0x06:

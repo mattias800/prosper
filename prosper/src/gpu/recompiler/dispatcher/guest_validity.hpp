@@ -1,0 +1,48 @@
+// guest_validity.hpp -- DispatchValidity answered by the validity analysis (plan step 9): the
+// second implementation, beside the relay marks of the plan's own solvers.
+//
+// The tags still come from those solvers, run without their marks. They ask `defined` where they
+// asked a mark, and the block entries are published from the same facts.
+#pragma once
+
+#include "gpu/recompiler/dispatcher/region_facts.hpp"
+#include "gpu/recompiler/rdna2_guest_word_validity.hpp"
+
+#include <bitset>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <vector>
+
+namespace prosper::gpu::dispatcher {
+
+class GuestValidity final : public GuestWordValidity {
+public:
+    GuestValidity(const SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
+                  const DispatchPlan& plan);
+    bool solved() const { return region_.facts != nullptr; }
+
+    bool defined(const Rdna2Inst& in, int word) const override;
+    // Fills validity.in and exec_vectors_after. The tags of `plan` are complete by then.
+    void publish(DispatchPlan& plan) const;
+
+private:
+    using Scalars = std::bitset<256>;   // by scalar register number; SCC is kRelayedScc
+    void replay_block(uint32_t block);
+    EntryValidity entry(uint32_t block, const BlockTags& tags,
+                        const DispatchRegisters& registers) const;
+    void keep_unnamed(const RegState& initial, const DispatchRegisters& registers);
+    void find_nonempty();
+    bool scalar_defined(const ir::analysis::WordFact& fact, uint32_t block) const;
+    void update_scalars(uint32_t block, const ir::analysis::FactState& state, Scalars& known) const;
+
+    const std::vector<Rdna2Inst>& ins_;
+    RegionFacts region_;
+    EntryValidity unnamed_;   // what is known of the registers the region does not name
+    // Per block: the lane sets that a branch above it proved not empty.
+    std::vector<std::vector<ir::analysis::LaneSet>> nonempty_;
+    std::vector<Scalars> before_;   // per instruction
+    std::map<uint32_t, std::set<int>> exec_vectors_after_;
+};
+
+}   // namespace prosper::gpu::dispatcher

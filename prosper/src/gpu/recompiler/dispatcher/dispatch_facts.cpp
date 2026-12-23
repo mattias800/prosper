@@ -1,51 +1,117 @@
-// dispatch_facts.cpp -- runs the mask-domain analyses of one region, in dependency order.
+// dispatch_facts.cpp -- fills the tags and the validity of one region's plan. The two solvers behind
+// it keep their own state; what the rest of the dispatcher may ask is published from it.
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
+#include "gpu/recompiler/dispatcher/guest_validity.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
+#include "gpu/recompiler/dispatcher/validity_source.hpp"
+#include "gpu/recompiler/dispatcher/wave64_mask_facts.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_mask_half_alias.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/rdna2_wave32_dispatch_words.hpp"
 
+#include <chrono>
+#include <functional>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu::dispatcher {
 namespace {
 
+EntryValidity entry_validity(SpilledMaskHalves marks, std::set<int> exec_vectors) {
+    EntryValidity entry;
+    entry.missing_scalars = std::move(marks.relayed_words);
+    entry.missing_vectors = std::move(marks.relayed_vectors);
+    entry.hard_vectors = std::move(marks.nonarbitrary_vectors);
+    entry.exec_vectors = std::move(exec_vectors);
+    entry.defined_slots = std::move(marks.defined_slots);
+    entry.loaded_vectors = std::move(marks.memory_vectors);
+    entry.loaded_scalars = std::move(marks.memory_words);
+    entry.loaded_slots = std::move(marks.memory_slots);
+    entry.exec_full = marks.exec_known_full;
+    return entry;
+}
+
+void publish_wave32(Wave32DispatchWords words, DispatchPlan& plan) {
+    auto& validity = plan.validity;
+    validity.tracks_exec_vectors = words.tracks_active_data;
+    validity.at_pc.scc_branch = std::move(words.scalar_scc_branches);
+    for (uint32_t block = 0; block < words.reachable.size(); ++block) {
+        if (!words.reachable[block]) continue;
+        plan.tags.in[block] = BlockTags{.mask_pairs = std::move(words.pairs[block]),
+                                        .mask_words = std::move(words.masks[block]),
+                                        .ambiguous_pairs = std::move(words.ambiguous_pairs[block]),
+                                        .ambiguous_words = std::move(words.ambiguous[block]),
+                                        .scalar_words = std::move(words.scalar_words[block]),
+                                        .scalar_scc = words.scalar_scc[block]};
+        if (validity.tracked)
+            validity.in[block] = entry_validity(std::move(words.marks[block]),
+                                                std::move(words.active_data[block].current));
+    }
+}
+
+void publish_wave64(Wave64Solution solution, DispatchPlan& plan) {
+    const auto& block_for_pc = plan.blocks.block_for_pc;
+    if (const auto end = block_for_pc.find(plan.shape.end_pc); plan.shape.barrier_half_phase &&
+                                                               end != block_for_pc.end() &&
+                                                               solution.reachable[end->second])
+        plan.validity.barrier_handoff = solution.in[end->second].halves;
+    for (uint32_t block = 0; block < solution.in.size(); ++block) {
+        if (!solution.reachable[block]) continue;
+        auto& in = solution.in[block];
+        plan.tags.in[block] = std::move(in.tags);
+        auto active = std::move(in.halves.active_vectors.current);
+        plan.validity.in[block] = entry_validity(std::move(in.halves), std::move(active));
+    }
+}
+
 bool solve_facts(const SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
                  const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
-                 const PacketRawMasks& packet_raw_masks, DispatchPlan& plan) {
+                 const PacketRawMasks& packet_raw_masks, const GuestWordValidity* guest,
+                 DispatchPlan& plan) {
     const auto& ins = request.ins;
     const auto& shape = plan.shape;
-    const auto& services = plan.services;
     const auto& blocks = plan.blocks;
     auto& registers = plan.registers;
-    auto& facts = plan.facts;
-    facts.wave32_words = Wave32DispatchWords(blocks.starts.size());
+    auto& tags = plan.tags;
+    auto& validity = plan.validity;
+    const size_t count = blocks.starts.size();
+    tags.in.resize(count);
+    validity.in.resize(count);
+    validity.tracked = (b.is_compute || b.is_fragment) && (b.wave_size == 64 || b.wave_size == 32);
+    Wave32DispatchWords wave32_words(count);
     if (!analyze_wave32_dispatch_words(
             b, ins, initial, blocks.starts, blocks.successors, registers.direct_descriptor_sregs,
-            facts.wave32_words, registers.static_mask_keys, facts.saved_mask_pair_compare_pcs,
+            wave32_words, registers.static_mask_keys, validity.at_pc.saved_mask_pair_compare,
             [&](const Rdna2Inst& in) { return recognize.saved_mask_pair_compare_sources(in); },
-            services.native_b32_mask_scc_vote_pcs, shape.barrier_half_phase))
+            plan.services.native_b32_mask_scc_vote_pcs, shape.barrier_half_phase, guest))
         return false;
+    publish_wave32(std::move(wave32_words), plan);
 
     // Which Wave64 mask half each spill slot and reloaded SGPR holds (rdna2_mask_half_alias.hpp).
-    facts.wave64_mask_half_sreg_in.resize(blocks.starts.size());
-    facts.wave64_mask_half_reachable.resize(blocks.starts.size(), false);
+    tags.mask_half_sregs.resize(count);
+    tags.mask_half_reachable.resize(count, false);
     analyze_wave64_mask_half_aliases(
         b, ins, blocks.starts, blocks.successors,
         [&](const Rdna2Inst& in, const std::function<void(int)>& visit) {
             for_each_possible_vector_write(in, registers.max_observable_vgpr, visit);
         },
-        facts.wave64_mask_half_sreg_in, facts.wave64_mask_half_reachable,
-        {facts.emitter_proofs.wave64_mask_readlane_half_for_pc,
-         facts.emitter_proofs.wave64_mask_writelane_alias_pcs},
-        shape.barrier_half_phase ? request.barrier_halves : nullptr,
-        &facts.terminal_mask_half_slots, shape.end_pc);
-    return solve_wave64_mask_facts(b, request, initial, recognize, quad_or, packet_raw_masks, plan);
+        tags.mask_half_sregs, tags.mask_half_reachable,
+        {tags.readlane_half_for_pc, tags.writelane_alias_pcs},
+        shape.barrier_half_phase ? request.barrier_halves : nullptr, &tags.terminal_mask_half_slots,
+        shape.end_pc);
+    Wave64Solution wave64;
+    if (!solve_wave64_mask_facts(b, request, initial, recognize, quad_or, packet_raw_masks, plan,
+                                 guest, wave64))
+        return false;
+    publish_wave64(std::move(wave64), plan);
+    return true;
 }
 
-void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const EmitterPcProofs& proofs,
+void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const DispatchPlan& plan,
                             SpirvCompute& b) {
     // A pc that an earlier attempt on this builder proved loses the proof if this one does not
     // repeat it.
@@ -55,14 +121,43 @@ void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const EmitterPcPr
         b.vcc_bfe_u64_scalar_result_pcs.erase(in.pc);
     }
     const auto add = [](auto& to, const auto& from) { to.insert(from.begin(), from.end()); };
-    add(b.vcc_b32_scalar_result_pcs, proofs.vcc_b32_scalar_result_pcs);
-    add(b.vcc_b32_scalar_pair_pcs, proofs.vcc_b32_scalar_pair_pcs);
-    add(b.vcc_pack_scalar_pair_pcs, proofs.vcc_pack_scalar_pair_pcs);
-    add(b.vcc_bfe_u64_scalar_result_pcs, proofs.vcc_bfe_u64_scalar_result_pcs);
-    add(b.wave64_mask_writelane_alias_pcs, proofs.wave64_mask_writelane_alias_pcs);
-    add(b.wave64_mask_high_half_writelane_pcs, proofs.wave64_mask_high_half_writelane_pcs);
-    for (const auto& [pc, half] : proofs.wave64_mask_readlane_half_for_pc)
+    const auto& proofs = plan.validity.at_pc;
+    const auto& tags = plan.tags;
+    add(b.vcc_b32_scalar_result_pcs, proofs.vcc_b32_result);
+    add(b.vcc_b32_scalar_pair_pcs, proofs.vcc_b32_pair);
+    add(b.vcc_pack_scalar_pair_pcs, proofs.vcc_pack_pair);
+    add(b.vcc_bfe_u64_scalar_result_pcs, proofs.vcc_bfe_u64_result);
+    add(b.wave64_mask_writelane_alias_pcs, tags.writelane_alias_pcs);
+    add(b.wave64_mask_high_half_writelane_pcs, tags.high_half_writelane_pcs);
+    for (const auto& [pc, half] : tags.readlane_half_for_pc)
         b.wave64_mask_readlane_half_for_pc[pc] = half;
+}
+
+// The tags with the validity that `scope` asks for.
+bool solve_from(ValiditySourceScope& scope, const SpirvCompute& b, const DispatchRequest& request,
+                const RegState& initial, DispatchPlan& plan,
+                const std::function<bool(const GuestWordValidity*)>& solve) {
+    using Clock = std::chrono::steady_clock;
+    const auto since = [](Clock::time_point start) {
+        return std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+    };
+    const auto start = Clock::now();
+    ++scope.regions;
+    const bool tracked =
+        (b.is_compute || b.is_fragment) && (b.wave_size == 64 || b.wave_size == 32);
+    std::optional<GuestValidity> guest;
+    if (scope.source() == ValiditySource::Analysis && tracked) {
+        guest.emplace(b, request, initial, plan);
+        if (!guest->solved()) {
+            guest.reset();
+            ++scope.fallbacks;
+        }
+        scope.analysis_microseconds += since(start);
+    }
+    const bool solved = solve(guest ? &*guest : nullptr);
+    if (solved && guest) guest->publish(plan);
+    scope.microseconds += since(start);
+    return solved;
 }
 
 }   // namespace
@@ -70,11 +165,15 @@ void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const EmitterPcPr
 bool plan_facts(SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
                 const ServiceRecognizers& recognize, const ComputeDppQuadOrService& quad_or,
                 const PacketRawMasks& packet_raw_masks, DispatchPlan& plan) {
+    ValiditySourceScope* const scope = ValiditySourceScope::active();
+    const auto solve = [&](const GuestWordValidity* guest) {
+        return solve_facts(b, request, initial, recognize, quad_or, packet_raw_masks, guest, plan);
+    };
     const bool solved =
-        solve_facts(b, request, initial, recognize, quad_or, packet_raw_masks, plan);
+        scope ? solve_from(*scope, b, request, initial, plan, solve) : solve(nullptr);
     // Also after a refusal: the structured emitter may still take the region on this builder, and it
     // reads the mask-half entries.
-    publish_emitter_proofs(request.ins, plan.facts.emitter_proofs, b);
+    publish_emitter_proofs(request.ins, plan, b);
     return solved;
 }
 

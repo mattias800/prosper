@@ -93,7 +93,8 @@ bool plan_state(SpirvCompute& b, const DispatchRequest& request, const RegState&
         plan_facts(b, request, initial, recognize, services.quad_or, services.raw_masks, plan);
     shadow::observe_plan_facts(b, request, initial, plan, solved);
     if (!solved) return false;
-    plan.saved_mask_pairs = plan_saved_mask_pair_events(b, request.ins, recognize, plan.facts);
+    plan.saved_mask_pairs =
+        plan_saved_mask_pair_events(b, request.ins, recognize, plan.validity.at_pc);
     plan.groups =
         plan_groups(b, request.ins, initial, recognize, services.quad_or, services.raw_masks, plan);
     return plan_mask_storage(b, request.ins, initial, plan);
@@ -105,7 +106,6 @@ void publish_terminal_state(DispatchEmission& e) {
     const auto& request = e.request;
     const auto& shape = e.plan.shape;
     const auto& blocks = e.plan.blocks;
-    const auto& facts = e.plan.facts;
     const auto& groups = e.plan.groups;
     const auto& storage = e.plan.storage;
     auto& initial = e.initial;
@@ -118,19 +118,19 @@ void publish_terminal_state(DispatchEmission& e) {
     initial.invalidated_vgpr_lane_slots = storage.terminal_invalidated_vgpr_lane_slots;
     if (shape.barrier_half_phase) {
         const auto terminal = blocks.block_for_pc.find(shape.end_pc);
-        if (terminal != blocks.block_for_pc.end() && facts.wave64.reachable[terminal->second])
-            request.barrier_halves->finish_phase(request.ins, facts.terminal_mask_half_slots,
-                                                 facts.wave64.in[terminal->second].halves,
-                                                 facts.wave64.in[terminal->second].slot_domains);
+        if (e.plan.validity.barrier_handoff)
+            request.barrier_halves->finish_phase(request.ins, e.plan.tags.terminal_mask_half_slots,
+                                                 *e.plan.validity.barrier_handoff,
+                                                 e.plan.tags.at(terminal->second)->slot_domains);
     }
     // sreg_srt and lds_addtid are path-sensitive SSA provenance without dispatcher function
     // variables. Not reconstructing them across a phase is intentional and fail-closed: a later
     // descriptor/LDS consumer rejects instead of reviving provenance from an arbitrary path.
     if (shape.proven_wave32_masks) {
         const auto end_block = blocks.block_for_pc.find(shape.end_pc);
-        if (end_block != blocks.block_for_pc.end() &&
-            (!facts.wave32_words.reachable[end_block->second] ||
-             !facts.wave32_words.masks[end_block->second].contains(106))) {
+        const BlockTags* tags =
+            end_block == blocks.block_for_pc.end() ? nullptr : e.plan.tags.at(end_block->second);
+        if (end_block != blocks.block_for_pc.end() && (!tags || !tags->mask_words.contains(106))) {
             initial.vcc = 0;
             initial.sreg_bool.erase(106);
             initial.sreg_bool_narrowed.erase(106);

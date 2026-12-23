@@ -1,9 +1,11 @@
 // A real exact64 dispatch must preserve the initialized low half and arbitrary old high half.
 #include <cstdint>
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "fixtures/arbitrary_placeholder.hpp"
+#include "fixtures/dispatch_validity.hpp"
 #include "fixtures/inactive_compute_word.hpp"
 #include "fixtures/render_runner.h"
 #include "shared/live/live_compute.hpp"
@@ -279,4 +281,14 @@ TEST(ArbitraryPlaceholderGpu, AProvidedSccSelectsExecForEveryLane) {
 
 TEST(ArbitraryPlaceholderGpu, AnUnloadedSccRetainsItsComputedExecSelection) {
     execute(fixture::implicit_scc_exec(2), fixture::Words(64, 7), 0x5497b04500ull);
+}
+
+// The plan's own marks refuse this program, the validity analysis accepts it. Zero in place of the
+// value that passes through VCC would store 22 in every lane.
+TEST(ArbitraryPlaceholderGpu, AValueThroughVccThatOnlyTheAnalysisFollowsIsTheRightOne) {
+    prosper::gpu::dispatcher::ValiditySourceScope scope(
+        prosper::gpu::dispatcher::ValiditySource::Analysis);
+    execute(prosper::test::dispatch_validity::value_through_vcc(),
+            prosper::test::dispatch_validity::expected(), 0x5497b03700ull);
+    EXPECT_GE(scope.regions, 1u);
 }

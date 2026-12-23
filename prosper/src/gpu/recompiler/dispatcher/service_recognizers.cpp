@@ -84,7 +84,7 @@ int ServiceRecognizers::exec_saved_mask_compare_source(const Rdna2Inst& in) cons
 
 // Unity fragment programs also compare two ordinary saved B64 mask pairs.  Keep candidate
 // discovery syntactic so block splitting does not depend on a path-local register lifetime;
-// the MUST dataflow (DispatchFacts) separately proves that BOTH pairs are masks at the exact compare.
+// the MUST dataflow (PcValidity) separately proves that BOTH pairs are masks at the exact compare.
 // A numeric pair, an EXEC/VCC special pair, or a path-dependent mask/data join therefore does
 // not enter this lowering and falls back to the ordinary scalar emitter (or rejects visibly).
 std::array<int, 2> ServiceRecognizers::saved_mask_pair_compare_sources(const Rdna2Inst& in) const {
