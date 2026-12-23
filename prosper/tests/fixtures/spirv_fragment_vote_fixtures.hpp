@@ -164,8 +164,7 @@ inline std::vector<uint32_t> stored_transport(bool negated) {
     if (negated) wave_width::instruction(store, 127, {4, 112, 102});
     wave_width::instruction(store, 62, {111, negated ? 112u : 102u});
     insert(words, find(words, 335), store);
-    insert(words, find(words, 54),
-           {(4u << 16) | 32u, 110, 3, 4, (4u << 16) | 59u, 110, 111, 3});
+    insert(words, find(words, 54), {(4u << 16) | 32u, 110, 3, 4, (4u << 16) | 59u, 110, 111, 3});
     if (negated) insert(words, find(words, 71), {(4u << 16) | 71u, 112, 40, 0});
     insert(words, find(words, 71), {(4u << 16) | 71u, 111, 11, 22});
     insert(words, find(words, 16), {(3u << 16) | 16u, 40, 12});
