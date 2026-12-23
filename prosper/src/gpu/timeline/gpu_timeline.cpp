@@ -2151,12 +2151,15 @@ struct InteractiveFrameBundle {
     // The CURRENT grab reached its closing guest flip, but nothing proves that it holds the commands
     // which made its screenshot. It is written all the same, with the reason in producer_note.
     bool producer_unproven = false;
-    // End the capture. A frame that never reached its closing flip lost its later submits, so it is
-    // discarded; a closed one is kept as unproven. The text goes to the log and to the outcome.
+    // End the capture. A frame that never reached its closing flip lost its later submits, and one
+    // that had none at that flip holds only a part of the next frame: both are discarded. Any other
+    // closed frame is kept as unproven. The text goes to the log and to the outcome.
     void close_without_producer(std::string why) {
         failed = true;
-        producer_unproven = producer_target_flip != 0;
+        producer_unproven = producer_target_flip != 0 && producer_target_submits != 0;
         pending_failure_error = std::move(why);
+        if (producer_target_flip && !producer_target_submits)
+            pending_failure_error += "; it recorded no submit before its closing flip";
     }
     // Outcome of the last completed grab, awaiting collection by the frontend (#1587).
     bool outcome_pending = false;
@@ -3035,6 +3038,9 @@ void finish_interactive_frame_bundle_locked(InteractiveFrameBundle& b,
         std::fprintf(stderr, "[grab] frame-bundle aborted (see error above); not written\n");
         work.outcome.error = b.pending_failure_error.empty() ? std::string("grab aborted")
                                                          : b.pending_failure_error;
+    } else if (b.producer_cpu_fallback && b.submits) {
+        work.outcome.producer_note = b.bundle.producer_note =
+            "the screenshot came from the CPU fallback, which names no producing submit";
     } else if (!b.submits) {
         // Names no key: this path is reached by the scheduled triggers too (#2233), where there is
         // no operator. It also points at the actual fix rather than at a repeat -- a
@@ -3434,6 +3440,7 @@ bool interactive_grab_expire_producer_wait(const std::string& bundle_path) {
         b.outcome_pending = true;
         b.armed_path.clear();
         b.producer_cpu_fallback = false;
+        b.failed = false;   // a second request that falls back before its window opens waits anew
         b.pending_failure_error.clear();
         g_interactive_frame_active.store(false, std::memory_order_release);
     } else if (b.producer_cpu_fallback) {

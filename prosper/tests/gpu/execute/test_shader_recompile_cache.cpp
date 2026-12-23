@@ -1175,8 +1175,8 @@ int main(int argc, char** argv) {
     constexpr const char* kUniformProgram = "program=0x2468ace000005577";
     size_t alarms = 0;
     for (const char* rule : {"missing-register-read ", "float-mode-unrealized "})
-        alarms += count_occurrences(final_reject_log, std::string("[perf-alarm] rule=") + rule +
-                                                          kUniformProgram);
+        alarms += count_occurrences(final_reject_log,
+                                    std::string("[perf-alarm] rule=") + rule + kUniformProgram);
     CHECK(count_occurrences(final_reject_log, kUniformProgram) == alarms,
           "the proved-uniform scalar barrier emits no compute-cfg-reject of any reason");
     // With TIDIG_COMP_CNT = 0 hardware does not load v1 and nothing writes it, so #5174 admits

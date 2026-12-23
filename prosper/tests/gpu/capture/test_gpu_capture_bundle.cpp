@@ -221,6 +221,27 @@ TEST(GpuCaptureBundle, Contract) {
           error.find("checksum") != std::string::npos,
           "bundle rejects manifest corruption");
 
+    // The optional producer note behind the submits: a file that says it has one must hold a whole
+    // one and nothing else. Each case is written with a right checksum, so the parser decides.
+    bytes.back() ^= 0x80;
+    const auto read_with_tail = [&](const std::vector<uint8_t>& tail) {
+        std::vector<uint8_t> file(bytes.begin(), bytes.end() - 8);
+        file.insert(file.end(), tail.begin(), tail.end());
+        const uint64_t hash = gpu_capture_hash(file.data(), file.size());
+        for (int i = 0; i < 8; ++i) file.push_back(static_cast<uint8_t>(hash >> (i * 8)));
+        std::ofstream out(corrupt_path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(file.data()),
+                  static_cast<std::streamsize>(file.size()));
+        out.close();
+        return read_gpu_capture_bundle(corrupt_path, rejected, error);
+    };
+    CHECK(read_with_tail({2, 0, 0, 0, 'n', 'o'}) && rejected.producer_note == "no",
+          "a whole producer note is read");
+    for (const std::vector<uint8_t>& tail :
+         {std::vector<uint8_t>{0, 0, 0, 0}, {3, 0, 0, 0, 'n', 'o'}, {2, 0, 0, 0, 'n', 'o', '!'}})
+        CHECK(!read_with_tail(tail) && !error.empty(),
+              "an empty note, one cut short and one with bytes behind it are refused");
+
     // An interactive frame grab claims its output names when it is ARMED, so a grab that never
     // completes (the app was killed mid-capture) leaves a zero-byte .prgbundle on disk. That file must
     // be unmistakable to the tool: an empty capture is "this never finished", not "this frame had no
@@ -618,6 +639,21 @@ TEST(GpuCaptureBundle, Contract) {
               "a frame without its closing flip is not kept as a whole one");
     }
 
+    // Nothing was submitted before the closing flip, so the submit behind it is the next frame's.
+    CHECK(request_interactive_capture_bundle(unfinished_path, 0, 0,
+                                             InteractiveGrabClosure::PresentedGpuProducer)
+              .accepted,
+          "a frame without submits arms");
+    record_gpu_timeline_present(4730, 0, 0, 1920, 1080, 7151);
+    record_gpu_timeline_present(4731, 0, 0, 1920, 1080, 7152);
+    record_gpu_timeline_submit(empty_submit, 58455);
+    interactive_grab_on_host_presented_source(unfinished_path, 7152, false, 0);
+    InteractiveGrabOutcome empty_outcome;
+    CHECK(wait_for_interactive_grab(empty_outcome) && !empty_outcome.ok &&
+              empty_outcome.error.find("no submit before its closing flip") != std::string::npos &&
+              !std::filesystem::exists(unfinished_path),
+          "a frame that was empty at its closing flip is not kept with a later submit in it");
+
     // A wait that expires before its window opens must not mark the next recording.
     CHECK(request_interactive_capture_bundle(unfinished_path, 0, 0,
                                              InteractiveGrabClosure::PresentedGpuProducer,
@@ -632,14 +668,27 @@ TEST(GpuCaptureBundle, Contract) {
               early_outcome.producer_note.empty(),
           "it expires with an error and no note");
     CHECK(request_interactive_capture_bundle(unfinished_path, 0, 0,
+                                             InteractiveGrabClosure::PresentedGpuProducer,
+                                             InteractiveGrabProducerLimits{30'000, 2, 2})
+                  .accepted &&
+              interactive_grab_on_cpu_fallback(unfinished_path) &&
+              !interactive_grab_expire_producer_wait(unfinished_path),
+          "a second one waits its own time");
+    record_gpu_timeline_present(4735, 0, 0, 1920, 1080, 7161);
+    record_gpu_timeline_submit(empty_submit, 58456);
+    record_gpu_timeline_present(4736, 0, 0, 1920, 1080, 7162);
+    InteractiveGrabOutcome second_outcome;
+    CHECK(wait_for_interactive_grab(second_outcome) && second_outcome.ok, "and records its frame");
+    std::filesystem::remove(unfinished_path, ec);
+    CHECK(request_interactive_capture_bundle(unfinished_path, 0, 0,
                                              InteractiveGrabClosure::PresentedGpuProducer)
               .accepted,
           "the next recording arms");
     record_gpu_timeline_present(4740, 0, 0, 1920, 1080, 7201);
-    record_gpu_timeline_submit(empty_submit, 58454 + 1);
-    record_gpu_timeline_submit(empty_submit, 58454 + 1);   // refused: submits must be ordered
+    record_gpu_timeline_submit(empty_submit, 58457);
+    record_gpu_timeline_submit(empty_submit, 58457);   // refused: submits must be ordered
     record_gpu_timeline_present(4741, 0, 0, 1920, 1080, 7202);
-    interactive_grab_on_host_presented_source(unfinished_path, 7202, true, 58455);
+    interactive_grab_on_host_presented_source(unfinished_path, 7202, true, 58457);
     InteractiveGrabOutcome broken_outcome;
     CHECK(wait_for_interactive_grab(broken_outcome) && !broken_outcome.ok &&
               broken_outcome.producer_note.empty() && !std::filesystem::exists(unfinished_path),
@@ -651,14 +700,15 @@ TEST(GpuCaptureBundle, Contract) {
               fallback_after_path, 0, 0, InteractiveGrabClosure::PresentedGpuProducer).accepted,
           "#3828: fallback-after-target test arms producer closure");
     record_gpu_timeline_present(4750, 0, 0, 1920, 1080, 7501);
-    record_gpu_timeline_submit(empty_submit, 58455);
+    record_gpu_timeline_submit(empty_submit, 58458);
     record_gpu_timeline_present(4751, 0, 0, 1920, 1080, 7502);
     CHECK(interactive_grab_on_cpu_fallback(fallback_after_path),
           "#3828: CPU fallback after the target guest flip closes the retained prefix");
     InteractiveGrabOutcome fallback_after_outcome;
     CHECK(wait_for_interactive_grab(fallback_after_outcome) && fallback_after_outcome.ok &&
               fallback_after_outcome.closed_source_flips == std::vector<uint64_t>({7502}) &&
-              fallback_after_outcome.captured_submits == std::vector<uint64_t>({58455}),
+              fallback_after_outcome.captured_submits == std::vector<uint64_t>({58458}) &&
+              fallback_after_outcome.producer_note.find("CPU fallback") != std::string::npos,
           "#3828: late CPU fallback preserves a real serialized bundle for unknown_source");
     std::filesystem::remove(fallback_after_path, ec);
 

@@ -1111,7 +1111,9 @@ and continue if it also has temporal leaves.
 
 `--bundle` reconstructs each captured submit through the normal versioned validator, executes them in
 ascending order through one renderer instance, and releases each materialized submit before the next.
-The summary reports logical versus unique bytes, per-submit output hashes, and every temporal image leaf:
+The summary reports logical versus unique bytes, per-submit output hashes, and every temporal image leaf.
+A bundle can carry a note saying that nothing ties its screenshot to one of its submits; the tool prints it
+as a warning. A `gpu_replay` older than that note refuses such a file with `bundle manifest size mismatch`:
 
 - `stop=included-producer` names the earlier bundled submit whose target matches the leaf's resource
   contract.
