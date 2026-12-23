@@ -453,6 +453,13 @@ A row with `needs-backing=1` also says **what** made the classifier call the loa
 raw-wide-load pc=1 op=0x2 sbase=s28 soffset-kind=1 soffset=20 imm=0x0 needs-backing=1 entry-proven=0 register-proven=0 backing-blocker=7:data-read numeric-blocker=1:load-re-executed
 ```
 
+Two flags may follow, each printed only when it holds:
+
+- `owned-snapshot=1`: the draw or dispatch snapshots the loaded words at the load, because the
+  program reuses the pointer pair later. The words are real data without any other proof.
+- `needs-owned-waves=1`: no proof covers the load and the program has a `v_readfirstlane`, so its
+  draws go to the owned-wave path, which refuses some draw states (#4580).
+
 Read the two pcs in the listing before changing a proof: the same `needs-backing=1` has stood
 for an over-wide operand (#4429), a compare whose mask width the walk cannot know, and a
 descriptor load inside a loop (#4519) — three different repairs.

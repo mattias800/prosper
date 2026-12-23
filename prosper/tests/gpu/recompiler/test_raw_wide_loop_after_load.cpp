@@ -102,6 +102,33 @@ TEST(RawWideLoopAfterLoad, BackEdgeAfterTheLoadIsAdmitted) {
               kLoad);
 }
 
+// #4580, GTA V's vertex program a44b7ada8b525f6c: it reads constants through s[36:37] once and
+// reuses the pair 2,200 dwords later. Realization snapshots such a load, so a v_readfirstlane in
+// the same program must not ask for owned waves, which refuse a compressed colour target.
+TEST(RawWideLoopAfterLoad, AnOwnedSnapshotNeedsNoOwnedWaves) {
+    const std::vector<uint32_t> kLoad{kLoadPc};
+    constexpr uint32_t kReadFirstLane = 0x7e080500u;   // v_readfirstlane_b32 s4, v0
+    const auto reused = program(kSOffsetNull, kLoopPc, {kReadFirstLane, kBaseWrite});
+    EXPECT_EQ(rdna2_raw_wide_data_loads(reused), kLoad);
+    EXPECT_TRUE(rdna2_proven_raw_immediate_wide_data_loads(reused).empty());
+    EXPECT_EQ(rdna2_owned_raw_wide_data_loads(reused), kLoad);
+    EXPECT_TRUE(rdna2_raw_wave_wide_data_loads(reused).empty());
+
+    // A store anywhere may alias the source, so no snapshot is owned and the obligation stays.
+    const auto stored =
+        program(kSOffsetNull, kLoopPc, {kReadFirstLane, kBaseWrite, kStore0, kStore1});
+    EXPECT_TRUE(rdna2_owned_raw_wide_data_loads(stored).empty());
+    EXPECT_EQ(rdna2_raw_wave_wide_data_loads(stored), kLoad);
+
+    // The same write in front of the load moves the pointer the load reads.
+    const std::vector<uint32_t> code{kBaseWrite,  0xf408040eu,    kSOffsetNull,
+                                     0x7e000210u, kReadFirstLane, 0xbf810000u};
+    std::vector<Rdna2Inst> moved;
+    ASSERT_EQ(rdna2_walk(code.data(), code.size(), moved), code.size());
+    EXPECT_TRUE(rdna2_owned_raw_wide_data_loads(moved).empty());
+    EXPECT_EQ(rdna2_raw_wave_wide_data_loads(moved), kLoad);
+}
+
 TEST(RawWideLoopAfterLoad, BackEdgeToOrAboveTheLoadIsRefused) {
     for (const uint32_t target : {kLoadPc, 0u}) {
         SCOPED_TRACE(target);

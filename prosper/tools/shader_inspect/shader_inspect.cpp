@@ -917,6 +917,8 @@ int main(int argc, char** argv) {
         // never reports a blocker that proof no longer applies.
         const auto entry = rdna2_proven_raw_register_wide_entry_loads(instructions);
         const auto registered = rdna2_proven_raw_register_wide_data_loads(instructions);
+        const auto snapshots = rdna2_owned_raw_wide_data_loads(instructions);
+        const auto waves = rdna2_raw_wave_wide_data_loads(instructions, wave64);
         const auto has = [](const std::vector<uint32_t>& set, uint32_t pc) {
             return std::find(set.begin(), set.end(), pc) != set.end();
         };
@@ -935,6 +937,10 @@ int main(int argc, char** argv) {
                 if (why.load_pc == in.pc)
                     std::printf(" backing-blocker=%u:%s numeric-blocker=%u:%s", why.backing_pc,
                                 why.backing_kind, why.numeric_pc, why.numeric_kind);
+            // Realization snapshots the words at the load; and what no proof covers in a program
+            // with a v_readfirstlane, which routes its draws to owned waves (#4580).
+            if (has(snapshots, in.pc)) std::printf(" owned-snapshot=1");
+            if (has(waves, in.pc)) std::printf(" needs-owned-waves=1");
             std::printf("\n");
         }
         // The width is on the sentinel only when asked for, so the default output is unchanged.
