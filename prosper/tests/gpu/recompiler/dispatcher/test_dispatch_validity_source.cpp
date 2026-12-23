@@ -116,7 +116,7 @@ TEST(DispatchValiditySource, ASamplerWordWrittenWithoutAValueRefusesTheSample) {
         const auto code = fixture::texel_read_under_a_narrower_exec(before);
         const auto refused = compile_sampling(code, ValiditySource::Analysis);
         EXPECT_TRUE(refused.module.empty());
-        EXPECT_NE(refused.rejection.find("reason=missing-sampler-word"), std::string::npos)
+        EXPECT_NE(refused.rejection.find("missing-sampler-word"), std::string::npos)
             << refused.rejection;
     }
     // s17 = 0 is a value.

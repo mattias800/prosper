@@ -109,9 +109,6 @@ struct DispatchValidity {
     // solved region has no proven value.
     bool tracked = false;
     bool tracks_exec_vectors = false;
-    // The plan's rules refuse the comparison that reads the texels of an overwritten sampler. The
-    // analysis calls those texels loaded data, so the sample itself has to refuse.
-    bool refuses_missing_samplers = false;
     std::vector<std::optional<EntryValidity>> in;
     PcValidity at_pc;
     // EntryValidity::exec_vectors after an instruction, by pc.

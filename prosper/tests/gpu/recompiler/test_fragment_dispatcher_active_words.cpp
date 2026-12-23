@@ -163,12 +163,20 @@ TEST(FragmentDispatcherActiveWords, WideningExecAfterTheSampleStillRefuses) {
     refused_at(compile(sampled({kNop}, kFullExec)), 12);
 }
 
+// The sample itself is refused (test_image_sampler_words), so no word depends on it.
+void refused_at_the_sample(const Result& result, uint32_t pc) {
+    EXPECT_TRUE(result.module.empty());
+    EXPECT_NE(result.reason.find("missing-sampler-word"), std::string::npos) << result.reason;
+    EXPECT_NE(result.reason.find(" pc=" + std::to_string(pc) + " "), std::string::npos)
+        << result.reason;
+}
+
 TEST(FragmentDispatcherActiveWords, AnOverwrittenSamplerWordIsNoLongerLaunchData) {
-    refused_at(compile(sampled({kMissingSamplerWord})), 12);
+    refused_at_the_sample(compile(sampled({kMissingSamplerWord})), 6);
 }
 
 TEST(FragmentDispatcherActiveWords, ASamplerOverwrittenOnOnePathIsNotLaunchDataAfterTheJoin) {
-    refused_at(compile(sampled({kGenuineScc, 0xbf850001u, kMissingSamplerWord})), 14);
+    refused_at_the_sample(compile(sampled({kGenuineScc, 0xbf850001u, kMissingSamplerWord})), 8);
 }
 
 TEST(FragmentDispatcherActiveWords, SamplerWordsPastTheUserDataAreNotLaunchData) {

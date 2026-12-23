@@ -5,8 +5,10 @@
 #include "gpu/recompiler/ir/lower/descriptor_provenance.hpp"
 #include "gpu/recompiler/ir/lower/image_d16_lowering.hpp"
 #include "gpu/recompiler/ir/lower/image_resolution_routes.hpp"
+#include "gpu/recompiler/ir/lower/image_sampler_words.hpp"
 #include "gpu/recompiler/ir/lower/image_storage_routes.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_unresolved_operand.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -137,6 +139,11 @@ bool ImageCaseRoutes::lower() {
                 .route())
         return *routed;
     if (!res) {
+        ok = false;
+        return true;
+    }
+    if (ir::samples_with_an_undefined_word(b, rs, in)) {
+        name_unresolved_operand(b, in.pc, "missing-sampler-word");
         ok = false;
         return true;
     }
