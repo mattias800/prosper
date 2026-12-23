@@ -58,12 +58,12 @@ Words compile(const Words& code) {
     return module;
 }
 
-Words triangle(float far = 3.0f) {
+Words triangle(float extent = 3.0f) {
     SpirvCompute b;
     b.begin_vertex();
     const auto vertex = b.vertex_invocation_id();
     const auto coordinate = [&](uint32_t index) {
-        return b.sel(b.ucmp(Op_IEqual, vertex, b.uconst(index)), b.uconst(fbits(far)),
+        return b.sel(b.ucmp(Op_IEqual, vertex, b.uconst(index)), b.uconst(fbits(extent)),
                      b.uconst(fbits(-1.0f)));
     };
     b.export_position(coordinate(1), coordinate(2), b.uconst(0), b.uconst(fbits(1.0f)));
