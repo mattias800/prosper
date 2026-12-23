@@ -361,8 +361,9 @@ namespace {
         }();
         return slot;
     }
-    // Reserved before main. By the time a guest thread exists, the Vulkan driver, its layers, audio,
-    // input and any overlay have loaded, and between them they can hold every slot in the TEB (#5643).
+    // Reserved before main, so PROSPER_NO_GUEST_FS counts only if it is set by then. When the first
+    // image is mapped, the Vulkan driver, its layers, audio, input and any overlay have loaded, and
+    // between them they can hold every slot in the TEB (#5643).
     [[maybe_unused]] const DWORD g_thread_pointer_slot_reserved = thread_pointer_slot();
     void publish_thread_pointer(uint64_t tp) {
         const DWORD slot = thread_pointer_slot();
