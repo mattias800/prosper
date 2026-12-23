@@ -115,6 +115,10 @@ changes nothing the guest sees (#4700).
 - `draw_program_skip` — naming a graphics shader program, to census it or to decline every draw
   that uses it.
 - `refused_shader_dump` — on by default: each distinct refused shader (vertex, pixel or compute) is written once per run, with an index line naming its first unsupported instruction, into `refused_shaders_*/` under `PROSPER_CAPTURE_DIR`. Bounded and deduplicated by code hash, so it costs nothing on a clean run. `PROSPER_SHADER_DUMP` remains the unbounded opt-in.
+- `compile_recording` — `PROSPER_RECORD_COMPILES=1` writes every program a run compiles, accepted or
+  refused, with its compiler inputs into `recorded_compiles_*/`, in the refused dump's format. Harvest
+  them (`tools/shader_inspect/recompile_corpus.py`) to check a recompiler change offline against the
+  shaders titles draw with. Not for a run whose frame rate is quoted.
   A draw the **owned-wave gate** refuses is kept the same way (#4555). Nothing was recompiled for it, so the `first_bad_*` fields on its index line are only the generic coverage census and do not say why the draw was lost; the line ends in `refusal=<reason>`, which does, and the `[refused-shader]` line in the run log repeats it (#4580). That program is the one to run `shader_inspect --raw-wide-proof` on: the `dropped-draws` alarm files these drops under `shader-recompile/*`, and the first question is whether the program belongs on the owned-wave path at all.
 - `refused_shader_inputs` — beside refused programs the dump writes `<stem>.inputs` (#4808, #4877).
   Compute schema 4 keeps the actual `ComputeShaderConfig`, resolved resource metadata, and bounded

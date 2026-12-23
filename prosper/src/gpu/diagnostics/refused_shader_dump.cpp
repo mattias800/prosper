@@ -1,11 +1,10 @@
 #include "gpu/diagnostics/refused_shader_dump.hpp"
 
 #include "diagnostics/env_cache.hpp"
+#include "gpu/diagnostics/capture_directory.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"   // recompile_coverage: the first unsupported instruction
 
-#include <chrono>
 #include <cstdio>
-#include <ctime>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
@@ -73,35 +72,14 @@ uint64_t stage_bit(const char* stage) {
 
 std::string make_directory(DumpState& s) {
     if (!s.directory.empty()) return s.directory;
-    std::string root = s.root;
-    if (root.empty()) {
-        const char* capture = PROSPER_ENV_VALUE("PROSPER_CAPTURE_DIR");
-        root = capture && *capture ? capture : ".";
+    std::string error;
+    s.directory = create_capture_directory(s.root, "refused_shaders", error);
+    if (s.directory.empty() && !s.dir_failure_announced) {
+        s.dir_failure_announced = true;
+        std::fprintf(stderr,
+                     "[refused-shader] cannot create %s; refused shaders are not dumped this run\n",
+                     error.c_str());
     }
-    // UTC from std::chrono's calendar: no localtime (not thread-safe) and no platform #if.
-    const auto now = std::chrono::system_clock::now();
-    const auto day = std::chrono::floor<std::chrono::days>(now);
-    const std::chrono::year_month_day ymd{day};
-    const std::chrono::hh_mm_ss hms{std::chrono::floor<std::chrono::seconds>(now - day)};
-    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::high_resolution_clock::now().time_since_epoch()).count();
-    char name[96];
-    std::snprintf(name, sizeof name, "refused_shaders_%04d%02u%02u-%02d%02d%02dZ_%06llu",
-                  (int)ymd.year(), (unsigned)ymd.month(), (unsigned)ymd.day(),
-                  (int)hms.hours().count(), (int)hms.minutes().count(),
-                  (int)hms.seconds().count(), (unsigned long long)(ns % 1000000));
-    std::error_code ec;
-    const std::filesystem::path dir = std::filesystem::path(root) / name;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) {
-        if (!s.dir_failure_announced) {
-            s.dir_failure_announced = true;
-            std::fprintf(stderr, "[refused-shader] cannot create %s (%s); refused shaders are not "
-                                 "dumped this run\n", dir.string().c_str(), ec.message().c_str());
-        }
-        return {};
-    }
-    s.directory = dir.string();
     return s.directory;
 }
 

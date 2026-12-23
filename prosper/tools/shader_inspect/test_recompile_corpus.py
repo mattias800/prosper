@@ -304,8 +304,10 @@ def test_classify_falls_back_to_the_program_then_to_format_and_opcode():
     assert sc.classify("") == {"reason": None, "pc": None, "opcode": None}
 
 
-def _dump(parent: Path, stamp: str, files: dict, index: str = "") -> Path:
-    d = parent / f"refused_shaders_{stamp}Z_000001"
+def _dump(
+    parent: Path, stamp: str, files: dict, index: str = "", kind: str = "refused_shaders"
+) -> Path:
+    d = parent / f"{kind}_{stamp}Z_000001"
     d.mkdir(parents=True)
     for name, data in files.items():
         (d / name).write_bytes(data)
@@ -333,6 +335,7 @@ def test_harvest_dedups_by_content_titles_every_dump_and_never_touches_sources(t
         run / "cap",
         "20261011-000000",
         {"vsmain_30_cc.bin": b"\3\0\0\0", "ps_20_bb.bin": b"\2\0\0\0"},
+        kind="recorded_compiles",
     )
     # Same code as a titled dump's compute program, nothing else to go on: inherits its title.
     c = _dump(home / "scratch", "20261012-000000", {"cs_99_aa.bin": b"\1\0\0\0"})

@@ -1,4 +1,5 @@
 // shader_inspect - print the decoded RDNA2 stream and resolved control-flow targets from a raw dump.
+#include "gpu/diagnostics/compile_recording.hpp"
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
 #include "gpu/diagnostics/refused_graphics_inputs.hpp"
 #include "gpu/recompiler/rdna2_vector_word_trace.hpp"
@@ -343,9 +344,12 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
                     printable(r.reject).c_str(), r.incomplete.empty() ? "" : " why=",
                     printable(r.incomplete).c_str(), r.spirv.size());
     };
+    const bool live_compiled = inputs.live_reject == kLiveCompiled;   // compile_recording.hpp
     std::printf("inputs-live status=%s reject=\"%s\"\n",
-                inputs.live_reject.empty() ? "unrecorded" : "rejected",
-                printable(inputs.live_reject).c_str());
+                inputs.live_reject.empty() ? "unrecorded"
+                : live_compiled            ? "ok"
+                                           : "rejected",
+                live_compiled ? "" : printable(inputs.live_reject).c_str());
     const RefusedShaderReplay replay = [&] {
         const MissingRegisterReadCapture reads;
         auto result = replay_refused_shader_inputs(words, inputs, true);
@@ -373,9 +377,9 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
     if (!spirv_out.empty() && !replay.spirv.empty() && !write_spirv(spirv_out, replay.spirv))
         return 2;
     const bool incomplete = !replay.incomplete.empty();
-    const bool match =
-        !incomplete && !replay.produced &&
-        recompile_refusal_identity(replay.reject) == recompile_refusal_identity(inputs.live_reject);
+    const bool match = !incomplete && replay.produced == live_compiled &&
+                       (live_compiled || recompile_refusal_identity(replay.reject) ==
+                                             recompile_refusal_identity(inputs.live_reject));
     std::printf("inputs-verdict %s tableless=%s\n",
                 incomplete ? "incomplete"
                 : match    ? "match"

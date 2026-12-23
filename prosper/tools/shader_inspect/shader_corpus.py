@@ -2,8 +2,9 @@
 
 Live runs write `refused_shaders_<UTC>_<n>/` directories (#4808) holding each refused program as
 `<cs|ps|vs|vsmain>_<addr>_<hash>.bin`, most with a `.inputs` sidecar that records the live compiler
-inputs. They end up scattered across run and capture directories. This module gathers them into one
-content-addressed corpus, runs one `shader_inspect` build over every program, and compares two
+inputs. A run with PROSPER_RECORD_COMPILES=1 writes every program it compiles the same way, accepted
+ones included, into `recorded_compiles_<UTC>_<n>/`. They end up scattered across run and capture
+directories. This module gathers them into one content-addressed corpus, runs one `shader_inspect` build over every program, and compares two
 builds' answers per program, so a recompiler change that flips a real game shader between accepted
 and refused is visible before it merges. `recompile_corpus.py harvest|survey|flips|compare` is the
 command line; everything here is importable for tests.
@@ -31,7 +32,7 @@ from rdna2_ref import decode as rdna2_decode  # noqa: E402
 CORPUS_FORMAT = "prosper-shader-corpus/1"
 RESULTS_FORMAT = "prosper-shader-corpus-results/1"
 PREFIX_STAGE = {"cs": "compute", "ps": "fragment", "vs": "vertex", "vsmain": "vertex"}
-DUMP_DIR = re.compile(r"^refused_shaders_(\d{8})-(\d{6})Z")
+DUMP_DIR = re.compile(r"^(?:refused_shaders|recorded_compiles)_(\d{8})-(\d{6})Z")
 DUMP_FILE = re.compile(r"^(cs|ps|vsmain|vs)_([0-9a-f]+)_([0-9a-f]+)\.bin$")
 TITLE = re.compile(r"(?<![A-Z0-9])((?:PPSA|CUSA)\d{5})(?![0-9])")
 # A dump's parent may be a run directory whose logs name the dump being run (`<id>-app0`).
@@ -64,7 +65,7 @@ GROUPED = (
 
 
 def find_dump_dirs(roots, excludes=()):
-    """Every `refused_shaders_*` directory under `roots`, never descending into `excludes`,
+    """Every dump directory (DUMP_DIR) under `roots`, never descending into `excludes`,
     hidden directories or the dumps themselves. Symlinks are not followed."""
     excluded = {Path(e).resolve() for e in excludes}
     for root in roots:

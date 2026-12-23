@@ -22,7 +22,8 @@ on their recorded live inputs where the build can read them (shader_corpus.py ha
   recompile_corpus.py compare  <corpus> --base <shader_inspect> --candidate <shader_inspect>
                                [--out-dir DIR]
 
-`harvest` copies every `refused_shaders_*` program and sidecar under the roots into
+`harvest` copies every `refused_shaders_*` and `recorded_compiles_*` (PROSPER_RECORD_COMPILES=1:
+accepted programs too) program and sidecar under the roots into
 `<corpus>/<stage>/<prefix>_<key>.bin` (deduplicated by content) and records its sources, dates and
 title in `<corpus>/manifest.json`; it never moves or deletes a source. `survey` answers every
 program with one build. `flips` lists the programs whose verdict (accepted/refused) or SPIR-V

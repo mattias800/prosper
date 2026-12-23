@@ -31,6 +31,7 @@
 #include "gpu/timeline/gpu_timeline.hpp"
 #include "gpu/capture/capture_compute_policy.hpp"
 #include "gpu/diagnostics/compute_parent_walk.hpp"
+#include "gpu/diagnostics/compile_recording.hpp"
 #include "gpu/diagnostics/shader_dump_filter.hpp"  // PROSPER_SHADER_DUMP_PROGRAM address filter
 #include "gpu/diagnostics/dropped_image_descriptor.hpp"   // [t8-dropped] (#4700)
 #include "gpu/diagnostics/fragment_arithmetic.hpp"
@@ -2022,7 +2023,10 @@ std::vector<uint32_t> recompile_compute_shader_cached(
         CompilerChoiceSet rte32;
         rte32.set(CompilerChoice::Float32Rte, key.float32_rte);
         CompilerChoiceScope supplied_rte32(rte32);
-        return recompile_compute(owned_code, owned_dwords, resources, config, diagnostic);
+        auto spirv = recompile_compute(owned_code, owned_dwords, resources, config, diagnostic);
+        record_compute_compile(diagnostic.program_address, {owned_code, owned_dwords}, resources,
+                               config, !spirv.empty());
+        return spirv;
     };
     auto& cache = shader_cache();
     auto analyze_witness = [&](const std::vector<uint32_t>& spirv) {
