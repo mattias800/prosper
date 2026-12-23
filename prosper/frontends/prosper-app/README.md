@@ -337,6 +337,10 @@ presenting and retains keyboard/controller focus.
   (`PROSPER_APP_GPU_PRESENT=0` opts out). The private-device path — the core renders headless, the app
   owns a separate presentation device, frames cross as CPU pixels via `present_readback` — is still what
   `--test-pattern`, `tools/screenshot`, and any failed device adoption use.
+- On NVIDIA the app asks the driver for full clocks while a game runs (#5642). Without it the card stays
+  in a power-saving state, because each piece of GPU work prosper waits for is short. The log line is
+  `[app] full GPU clocks: requested`; `PROSPER_NO_GPU_CLOCK_REQUEST=1` turns it off. The headless tools
+  have no swapchain and cannot ask, so their GPU timings on NVIDIA depend on the power state.
 - On window-close the guest thread is detached and reclaimed by process exit (a cooperative
   flip-boundary stop is a documented follow-up).
 - `PROSPER_APP_STALL_DUMP_MS=<milliseconds>` prints the recent Windows guest-exception ring when no new

@@ -48,6 +48,7 @@ inline GpuClockRequest request_full_gpu_clocks(VkDevice device, VkSwapchainKHR s
 
 // The request belongs to the swapchain, so repeat it for every new one.
 inline GpuClockRequest request_full_gpu_clocks(VkDevice device, VkSwapchainKHR swapchain) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one cached read; nothing writes the environment.
     if (PROSPER_ENV_ON("PROSPER_NO_GPU_CLOCK_REQUEST")) return GpuClockRequest::Unavailable;
     return request_full_gpu_clocks(device, swapchain,
                                    reinterpret_cast<PFN_vkSetLatencySleepModeNV>(
