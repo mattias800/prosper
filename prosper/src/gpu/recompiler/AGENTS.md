@@ -115,8 +115,12 @@ under DenormFlushToZero and only requires flushed results; RADV flushes both.
 A half RESULT (`pack_half_lo`: V_CVT_F16_F32 and the f16 arithmetic) is an OpFConvert, which obeys
 these modes, where `shaderFloat16` is enabled. GLSL PackHalf2x16 rounds as the driver likes, and RADV
 truncates; it remains for devices without the feature (the alarm says `shaderFloat16`) and for format
-conversions (`pack_half_lo_unspecified`), which FLOAT_MODE does not govern. V_CVT_PKRTZ_F16_F32 is
-integer code.
+conversions (`pack_half_lo_unspecified`, `pack_half2x16`, `unpack_format_half`), which FLOAT_MODE does
+not govern. V_CVT_PKRTZ_F16_F32 is integer code. An execution mode covers the whole module, so a
+program with half arithmetic under FP_DENORM16 = 0 may also flush its format conversions; the alarm
+names that. Without half arithmetic the module keeps 16-bit denormals whatever the mode says.
+A stored module replayed on another device loses the modes that device lacks and is refused by name
+when it needs `shaderFloat16` (`missing_float_feature`).
 
 `rdna2_arbitrary_placeholder` implements the owner-approved ADR 0038 admission boundary.
 The original compiler routes run first; only a refused program with an unloaded-only read retries.

@@ -82,6 +82,7 @@ Known evaluate_op(Opcode op, uint32_t imm, uint32_t a, uint32_t b, uint32_t c) {
         case Opcode::NormalizeField: return evaluate_normalized_field(imm, a);
         case Opcode::PackHalfLo: return pack_half_rte(a);
         case Opcode::ImagePackHalfLo: return image_half_exact(a);
+        case Opcode::FormatUnpackHalf: return evaluate_conversion(Opcode::UnpackHalf, imm, a, b, c);
         case Opcode::ImagePackHalf2: return image_half_pair_exact(a, b);
         case Opcode::PackNormalizedField: return evaluate_pack_normalized_field(a, imm);
         case Opcode::PackUnsignedFloat: return evaluate_pack_unsigned_float(a, imm);

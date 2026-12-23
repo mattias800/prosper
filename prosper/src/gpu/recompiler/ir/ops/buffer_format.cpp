@@ -16,7 +16,7 @@ Value buffer_field(Builder& ir, Value word, const BufferFieldShape& s) {
     switch (s.kind) {
         case BufferFieldKind::Unsigned: return ir.bfe_u(word, ir.c32(s.offset), ir.c32(s.width));
         case BufferFieldKind::Signed: return ir.bfe_s(word, ir.c32(s.offset), ir.c32(s.width));
-        case BufferFieldKind::Half: return ir.unpack_half(word, s.offset ? 1u : 0u);
+        case BufferFieldKind::Half: return ir.format_unpack_half(word, s.offset ? 1u : 0u);
         case BufferFieldKind::Unorm: {
             const Value field = ir.bfe_u(word, ir.c32(s.offset), ir.c32(s.width));
             return ir.normalize_field(field, s.norm, false);
@@ -28,7 +28,7 @@ Value buffer_field(Builder& ir, Value word, const BufferFieldShape& s) {
         case BufferFieldKind::Ufloat: {
             const Value raw = ir.bfe_u(word, ir.c32(s.offset), ir.c32(s.width));
             const Value half = ir.shl(raw, ir.c32(s.width == 11 ? 4u : 5u));
-            return ir.unpack_half(half, 0);
+            return ir.format_unpack_half(half, 0);
         }
     }
     return {};

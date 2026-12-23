@@ -11498,9 +11498,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 break;
             }
             const FloatModeAdmittedModule admitted(smci);
-            if (!vk_ok(vkCreateShaderModule(ctx.device, admitted.info(), nullptr, &shader),
-                       "shader-module"))
-                break;
+            if (!vk_ok(admitted.create("compute", ctx.device, &shader), "shader-module")) break;
             // #3578: the guest compute program's own address is the identity every other diagnostic
             // in this file already prints (`[compute] ... code_addr=`), so a capture and a log now
             // use the same word for the same object. No-op without VK_EXT_debug_utils.

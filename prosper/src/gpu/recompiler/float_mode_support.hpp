@@ -61,6 +61,9 @@ struct FloatModeRequest {
     // GLSL PackHalf2x16 rounds as the driver likes, whatever RoundingMode 16 says (RADV: to zero).
     bool rounds_through_pack = false;
     bool converts_to_half = false;   // OpFConvert, which follows the mode
+    // PackHalf2x16 and UnpackHalf2x16 of a buffer, image or export FORMAT. FLOAT_MODE does not
+    // govern those and they keep denormals, but an execution mode covers the whole module.
+    bool converts_formats = false;
 };
 struct FloatModeDeclaration {
     uint32_t execution_mode = 0, width = 0;
@@ -87,8 +90,12 @@ void observe_float_mode(const char* stage, uint64_t program, const FloatModeVerd
 // Whether the function words contain an operation that works in 32-bit floats.
 bool computes_in_f32(std::span<const uint32_t> function_words, uint32_t glsl_set);
 
-// Drops the denormal and rounding modes a stored module declares and this device lacks, so a
-// capture from another device stays a legal module. Returns how many it dropped.
+// Drops the denormal, rounding and 16-bit special-value modes a stored module declares and this
+// device lacks, so a capture from another device stays a legal module. Returns how many it dropped.
 size_t strip_unsupported_float_modes(std::vector<uint32_t>& spirv, uint32_t support);
+
+// The device feature a stored module cannot run without, or nullptr. No declaration can be dropped
+// for it: a module with half results contains 16-bit types.
+const char* missing_float_feature(std::span<const uint32_t> spirv, uint32_t support);
 
 }   // namespace prosper::gpu

@@ -10,9 +10,9 @@ namespace prosper::gpu {
 
 void SpirvCompute::realize_float_mode() {
     const ir::LaunchFloatMode launch = ir::launch_float_mode(*this);
-    const FloatModeRequest request{launch.mode_available,       launch.mode,
-                                   computes_in_f32(code, glsl), uses_half_floats,
-                                   rounds_through_pack,         t_v2h_cache != 0};
+    const FloatModeRequest request{
+        launch.mode_available, launch.mode,      computes_in_f32(code, glsl), uses_half_floats,
+        rounds_through_pack,   t_v2h_cache != 0, converts_half_formats};
     FloatModePlan plan = plan_float_mode(request, requested_float_mode_support());
     std::set<uint32_t> capabilities;
     if (t_f64_cache) capabilities.insert(kModeDenormPreserve);   // t_f64() declared it, width 64
@@ -38,12 +38,12 @@ void SpirvCompute::realize_float_mode() {
 // fields (V_CVT_F16_F32 and every half result). OpFConvert obeys the declared execution modes;
 // PackHalf2x16 has a driver-chosen rounding, so it is the fallback, and the verdict names it.
 uint32_t SpirvCompute::pack_half_lo(uint32_t fbits) {
+    uses_half_floats = true;
     if (!(requested_float_mode_support() & kFloatConvert16)) {
         rounds_through_pack = true;
-        return pack_half_lo_unspecified(fbits);
+        return pack_half_low_word(fbits);
     }
     constexpr uint32_t kCapFloat16 = 9, kOpFConvert = 115;
-    uses_half_floats = true;
     if (!t_v2h_cache) {
         put(caps, Op_Capability, {kCapFloat16});
         t_half = id();
@@ -58,8 +58,9 @@ uint32_t SpirvCompute::pack_half_lo(uint32_t fbits) {
     const uint32_t pair = id();
     put(code, Op_CompositeConstruct, {t_v2h_cache, pair, half, half_zero});
     const uint32_t word = id();
+    // No transport decoration: that contract is about an f32 word, and this source is two halves,
+    // which SignedZeroInfNanPreserve 16 covers.
     put(code, Op_Bitcast, {t_u32, word, pair});
-    decorate_float_transport(word);
     return word;
 }
 

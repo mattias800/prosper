@@ -86,6 +86,7 @@ uint32_t emit_one(SpirvCompute& b, const Inst& inst, const uint32_t* x) {
         case Opcode::F32ToI32Sat: return b.cvt_f2i(x[0]);
         case Opcode::BfeS: return b.bfe_s(x[0], x[1], x[2]);
         case Opcode::UnpackHalf: return b.unpack_half(x[0], inst.imm);
+        case Opcode::FormatUnpackHalf: return b.unpack_format_half(x[0], inst.imm);
         case Opcode::F32Ge: return b.fcmp(Op_FOrdGreaterThanEqual, x[0], x[1]);
         case Opcode::IAdd: return b.ibin(Op_IAdd, x[0], x[1]);
         case Opcode::ISub: return b.ibin(Op_ISub, x[0], x[1]);

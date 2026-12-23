@@ -126,6 +126,7 @@ constexpr OpcodeInfo kInfo[] = {
     {"f64.unord.ge", 2, Type::Bool},
     {"image.pack.half.lo", 1, Type::U32},
     {"image.pack.half2", 2, Type::U32},
+    {"format.unpack.half", 1, Type::U32},
     {"lane.id", 0, Type::U32},
     {"shuffle", 2, Type::U32},
     {"quad.broadcast", 1, Type::U32},
@@ -180,7 +181,7 @@ Value Block::append(const Inst& inst) {
         if (inst.imm != input_count_) malformed("inputs must be numbered in order", info);
         ++input_count_;
     }
-    if (inst.op == Opcode::UnpackHalf && inst.imm > 1)
+    if ((inst.op == Opcode::UnpackHalf || inst.op == Opcode::FormatUnpackHalf) && inst.imm > 1)
         malformed("half component out of range", info);
     if (inst.op == Opcode::PackNorm16 && inst.imm > 1)
         malformed("normalized-pack mode out of range", info);

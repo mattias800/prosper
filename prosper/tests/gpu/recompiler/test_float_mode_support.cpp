@@ -152,7 +152,7 @@ TEST_F(FloatModeSupport, AStoredModuleLosesTheModesThisDeviceLacks) {
               (std::set<std::pair<uint32_t, uint32_t>>{{kRte, 32}, {kRte, 16}}));
 
     auto none = module;
-    EXPECT_EQ(strip_unsupported_float_modes(none, 0), 4u);
+    EXPECT_EQ(strip_unsupported_float_modes(none, 0), 5u);
     EXPECT_TRUE(declared(none).empty());
     EXPECT_TRUE(capabilities(none).empty());
     EXPECT_LT(none.size(), module.size());
@@ -178,4 +178,66 @@ TEST_F(FloatModeSupport, AHalfResultConvertsUnderTheModeOnlyWhereFloat16IsEnable
     const auto packed = compile({true, 0xc0}, true);
     EXPECT_FALSE(has(packed, kCapability, 1, kFloat16));
     EXPECT_TRUE(has(packed, kExtInst, 4, kPackHalf2x16));
+}
+
+// Half arithmetic follows FLOAT_MODE and format conversions do not, but one mode covers both.
+TEST_F(FloatModeSupport, FormatConversionsKeepDenormalsUnlessHalfArithmeticFlushes) {
+    const auto formats = [](uint8_t mode, bool arithmetic) {
+        return plan_float_mode({true, mode, false, arithmetic, false, false, true},
+                               kFloatModeSupportAll);
+    };
+    const auto only = formats(0x00, false);
+    EXPECT_TRUE(only.missing.empty()) << only.missing;
+    EXPECT_EQ(only.declarations, (std::vector<Declaration>{{kPreserve, 16}, {kRte, 16}}));
+    const auto both = formats(0x00, true);
+    EXPECT_EQ(both.missing, "format-conversion-under-FP_DENORM16-flush");
+    EXPECT_EQ(both.declarations, (std::vector<Declaration>{{kFlush, 16}, {kRte, 16}}));
+    EXPECT_TRUE(formats(0xc0, true).missing.empty());
+
+    publish_float_mode_support(kFloatModeSupportAll);
+    // exp mrt0 v0, v0 compressed: two 16-bit float channels per word.
+    const Words exports{0x7e0002f4u, 0xf8001c0fu, 0u, 0xbf810000u};
+    const auto module = recompile_fragment(
+        exports.data(), exports.size(), nullptr, nullptr, UINT32_MAX, nullptr, false,
+        {RecompileDiagnosticStage::Fragment, 0}, FragmentFloatMode{true, 0x00});
+    ASSERT_FALSE(module.empty());
+    EXPECT_TRUE(declared(module).contains({kPreserve, 16}));
+    EXPECT_TRUE(declared(compile({true, 0x00}, true)).contains({kFlush, 16}));
+}
+
+TEST_F(FloatModeSupport, AStoredModuleWithHalfResultsNamesTheFeatureItNeeds) {
+    constexpr uint32_t kSpecials = 4461;
+    const auto specials = [](const Words& module) {
+        size_t modes = 0, declared_capabilities = 0;
+        for (size_t at = 5; at < module.size(); at += module[at] >> 16) {
+            modes += (module[at] & 0xffff) == 16 && module[at + 2] == kSpecials;
+            declared_capabilities += (module[at] & 0xffff) == 17 && module[at + 1] == 4466;
+        }
+        return std::pair(modes, declared_capabilities);
+    };
+    publish_float_mode_support(kFloatModeSupportAll);
+    const auto halves = compile({true, 0xc0}, true);
+    EXPECT_EQ(missing_float_feature(halves, kFloatModeSupportAll), nullptr);
+    EXPECT_STREQ(missing_float_feature(halves, kFloatModeSupportAll & ~kFloatConvert16),
+                 "shaderFloat16");
+    EXPECT_EQ(missing_float_feature(compile({true, 0xc0}), 0), nullptr);
+
+    EXPECT_EQ(specials(halves), (std::pair<size_t, size_t>{1, 1}));
+    auto stripped = halves;
+    EXPECT_EQ(strip_unsupported_float_modes(stripped, kFloatModeSupportAll & ~kFloatSpecials16),
+              1u);
+    EXPECT_EQ(specials(stripped), (std::pair<size_t, size_t>{0, 0}));
+    EXPECT_EQ(declared(stripped), declared(halves));
+
+    // The float transport's 32-bit declaration keeps the shared capability.
+    auto both = halves;
+    for (size_t at = 5; at < both.size(); at += both[at] >> 16)
+        if ((both[at] & 0xffff) == 16 && both[at + 2] == kSpecials) {
+            const Words wide{4u << 16 | 16u, both[at + 1], kSpecials, 32};
+            both.insert(both.begin() + static_cast<ptrdiff_t>(at), wide.begin(), wide.end());
+            break;
+        }
+    ASSERT_EQ(specials(both), (std::pair<size_t, size_t>{2, 1}));
+    EXPECT_EQ(strip_unsupported_float_modes(both, kFloatModeSupportAll & ~kFloatSpecials16), 1u);
+    EXPECT_EQ(specials(both), (std::pair<size_t, size_t>{1, 1}));
 }

@@ -5073,7 +5073,7 @@ inline VkResult create_render_shader_module_checked(VkDevice dev,
     const VkResult result =
         consume_render_vk_object_create_failure(RenderVkObjectCreateSite::ShaderModule)
             ? VK_ERROR_OUT_OF_DEVICE_MEMORY
-            : vkCreateShaderModule(dev, admitted.info(), nullptr, out_module);
+            : admitted.create("render", dev, out_module);
     if (result == VK_SUCCESS && *out_module) return VK_SUCCESS;
     *out_module = VK_NULL_HANDLE;
     if (render_vk_object_create_failure_should_log())
