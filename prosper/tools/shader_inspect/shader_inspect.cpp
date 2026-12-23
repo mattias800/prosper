@@ -21,6 +21,7 @@
 #include "cfg_services_report.hpp"
 #include "dispatch_facts_report.hpp"
 #include "dispatch_form_report.hpp"
+#include "float_mode_report.hpp"
 #include "dispatch_validity_report.hpp"
 #include "missing_reads_report.hpp"
 #include "readfirst_report.hpp"
@@ -587,6 +588,7 @@ int main(int argc, char** argv) {
     bool analysis_validity = false;
     bool dispatch_form = false;
     bool readfirst = false;
+    bool float_mode = false;
     bool trace_words = false;
     bool cfg_services = false;
     std::string inputs_path;
@@ -626,6 +628,8 @@ int main(int argc, char** argv) {
             dispatch_form = true;
         } else if (arg == "--readfirst") {
             readfirst = true;
+        } else if (arg == "--float-mode") {
+            float_mode = true;
         } else if (arg == "--missing-reads") {
             missing_reads = true;
         } else if (arg == "--dispatch-validity=analysis") {
@@ -666,7 +670,8 @@ int main(int argc, char** argv) {
         (!inputs_path.empty() &&
          ((!stage.empty() && stage != "compute") || mimg_sites || skippable_mimg || wave_reasons ||
           raw_wide_proof || synthetic_table)) ||
-        ((assume_front_face || assume_one_sample || missing_reads || analysis_validity) &&
+        ((assume_front_face || assume_one_sample || missing_reads || analysis_validity ||
+          float_mode) &&
          inputs_path.empty()) ||
         (cfg_regions && (stage.empty() || mimg_sites || skippable_mimg || wave_reasons ||
                          raw_wide_proof || synthetic_table || !inputs_path.empty())) ||
@@ -704,6 +709,8 @@ int main(int argc, char** argv) {
                      "       add --cfg-dispatch-blocks to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --dispatch-form to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --readfirst to a --stage or --inputs recompile\n");
+        std::fprintf(stderr, "       %s <stage_*.bin> --inputs <stage_*.inputs> --float-mode\n",
+                     argv[0]);
         std::fprintf(stderr, "       add --missing-reads to an --inputs recompile\n");
         std::fprintf(stderr, "       add --dispatch-validity=analysis to an --inputs recompile\n");
         std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
@@ -797,6 +804,9 @@ int main(int argc, char** argv) {
             "and a `cfg-dispatch-facts-end` summary (IR_CONTROL_FLOW_PLAN step 9).\n"
             "--dispatch-form says, for each CFG dispatcher region the recompile built, whether it\n"
             "became structured control flow or a loop around a switch, and why (the same modes).\n"
+            "--float-mode prints ONLY one `float-mode` line: the launch FLOAT_MODE, IEEE_MODE and\n"
+            "DX10_CLAMP the recording kept, and how many instructions each can change. It\n"
+            "recompiles nothing.\n"
             "--readfirst says how each v_readfirstlane_b32 got its value: the first active\n"
             "lane's (wave), or each lane's own where the lanes agree (equal-lanes), in an index\n"
             "waterfall, or with no proof (own-lane, which can be wrong).\n"
@@ -873,6 +883,15 @@ int main(int argc, char** argv) {
     if (dispatch_form) dispatch_form_report.emplace();
     std::optional<prosper::tools::ReadfirstReport> readfirst_report;
     if (readfirst) readfirst_report.emplace();
+    if (float_mode) {
+        try {
+            prosper::tools::print_float_mode(read_refused_shader_inputs(inputs_path), words);
+            return 0;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "shader_inspect: %s: %s\n", inputs_path.c_str(), e.what());
+            return 2;
+        }
+    }
     if (!inputs_path.empty())
         return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
                                       assume_one_sample, missing_reads, analysis_validity);
