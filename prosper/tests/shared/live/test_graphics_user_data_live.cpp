@@ -27,6 +27,7 @@ using Words = std::vector<uint32_t>;
 using Color = std::array<uint8_t, 4>;
 
 constexpr uint32_t W = 16, H = 8;
+constexpr uint32_t kIeeeMode = 0x00800000u;   // SPI_SHADER_PGM_RSRC1_PS.IEEE_MODE
 
 constexpr uint32_t f(float value) {
     return std::bit_cast<uint32_t>(value);
@@ -115,6 +116,8 @@ g::GpuState state_of(const Programs& programs, const UserWords& user) {
     state.uc[P::VGT_PRIMITIVE_TYPE] = 4;
     state.cx[P::CB_TARGET_MASK] = state.cx[P::CB_SHADER_MASK] = 15;
     state.cx[P::SPI_PS_IN_CONTROL] = 0;
+    state.cx[P::SPI_BARYC_CNTL] = 0;
+    state.sh[P::SPI_SHADER_PGM_RSRC1_PS] = kIeeeMode;
     state.cx[P::SPI_PS_INPUT_ENA] = state.cx[P::SPI_PS_INPUT_ADDR] = 0;
     const auto load = [&](const Words& words, uint32_t rsrc2, uint32_t first) {
         state.sh[rsrc2] = static_cast<uint32_t>(words.size())
@@ -228,6 +231,38 @@ TEST_F(GraphicsUserDataLive, TheDispatcherKeepsUserSgprs) {
         const uint8_t green = entry ? 128 : 159;
         expect_columns(g::render_submit_items({draw}, W, H), 0, W, {255, green, 64, 255},
                        "entry " + std::to_string(entry));
+    }
+}
+
+// A wave64 pixel shader that sets EXEC itself, with one colour target, takes the packet path. Its
+// user data buffer is in set 1, and the vertex shader's is one of the geometry's resources.
+TEST_F(GraphicsUserDataLive, APacketDrawIsPlannedWithUserSgprs) {
+    const auto wave = [](const Words& color) {
+        return join({{0xBEFE04C1u}, color, export_pixel()});   // s_mov_b64 exec, -1
+    };
+    const Words user = {0x7E000200u, 0x7E020201u, 0x7E040202u, 0x7E060203u};
+    const Words constant = {0x7E000280u, 0x7E0202F2u, 0x7E040280u, 0x7E0602F2u};
+    struct Case {
+        const char* name;
+        Words vs, ps;
+        UserWords words;
+        Color color;
+    };
+    const Words unmoved = {0, 0, 0, 0, 0, 0, 0, 0, 4, f(0.0f)};
+    const std::array cases{
+        Case{"no user word", plain_vertex(), wave(constant), {{}, {}}, {0, 255, 0, 255}},
+        Case{"pixel", plain_vertex(), wave(user), {{}, orange()}, kOrangePixel},
+        Case{"both stages", moved_vertex(), wave(user), {unmoved, teal()}, kTealPixel}};
+    for (const Case& test : cases) {
+        const Programs* programs = register_programs(test.vs, test.ps);
+        ASSERT_TRUE(programs) << test.name;
+        const auto draw = realize(*programs, test.words, next_target());
+        const auto image = g::render_submit_items({draw}, W, H);
+        const auto stats = prosper::test::fragment_draw_backend_stats();
+        EXPECT_EQ(stats.planned, 1u) << test.name;
+        EXPECT_EQ(stats.refused, 0u) << test.name;
+        EXPECT_EQ(stats.recorded, 1u) << test.name;
+        expect_columns(image, 0, W, test.color, test.name);
     }
 }
 
