@@ -24,12 +24,14 @@ uint32_t lowest_lane(SpirvCompute& b, uint32_t mask) {
 
 }   // namespace
 
+bool native_compute_takes_first_lane(const SpirvCompute& b, uint32_t pc) {
+    return b.is_compute && !b.ngg_one_lane && b.native_subgroup_size &&
+           b.native_subgroup_size == b.wave_size && !b.linearized_waterfall_reads.contains(pc);
+}
+
 uint32_t native_compute_readfirst(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
                                   uint32_t source) {
-    if (!b.is_compute || b.ngg_one_lane || !b.native_subgroup_size ||
-        b.native_subgroup_size != b.wave_size || !source || !rs.exec ||
-        b.linearized_waterfall_reads.contains(in.pc))
-        return 0;
+    if (!native_compute_takes_first_lane(b, in.pc) || !source || !rs.exec) return 0;
     if (b.wave_size == 64)
         b.mark_subgroup_min64();
     else

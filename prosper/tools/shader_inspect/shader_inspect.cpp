@@ -533,6 +533,9 @@ struct WordFactsReport {
                         write.input.pc, write_input_name(write.input.role),
                         word_name(write.input.word).c_str(), validity_name(write.input.validity),
                         write.reason.c_str());
+        for (const auto& [pc, word] : census.hard_reads())
+            std::printf("cfg-word-facts hard-read-proven pc=%u word=%s\n", pc,
+                        word_name(word).c_str());
         for (const auto& p : census.programs())
             std::printf("cfg-word-facts program route=%s instructions=%u blocks=%u facts-us=%.1f\n",
                         p.dispatcher ? "dispatcher" : "structured", p.instructions, p.blocks,
@@ -552,6 +555,7 @@ struct WordFactsReport {
             for (size_t i = 0; i < writes[role].size(); ++i)
                 std::printf(" write-%s-%s=%zu", write_input_name(WriteInput(role)),
                             validity_name(Validity(i)), writes[role][i]);
+        std::printf(" hard-read-proven=%zu", census.hard_reads().size());
         std::printf("\n");
         std::fflush(stdout);
     }

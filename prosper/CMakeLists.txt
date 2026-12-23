@@ -4026,6 +4026,7 @@ if(TARGET prosper_core)
           ir_cfg_service_witnesses
           ir_cfg_exec_values
           ir_cfg_exec_relation_consumer
+          ir_emission_facts
           ir_word_facts
           ir_memory_writes
           ir_word_facts_partial

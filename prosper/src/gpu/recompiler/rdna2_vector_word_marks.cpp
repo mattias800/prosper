@@ -391,7 +391,7 @@ void seed_vector_word_definedness(RegState& rs, const std::vector<Rdna2Inst>& in
         mark.blanket_roots.clear();
         mark.arbitrary = launch && !loaded.contains(reg);
     }
-    ir::analysis::word_census_seed(rs, instructions, native_interpolation);
+    ir::analysis::seed_word_launch(rs, instructions, native_interpolation);
 }
 
 void union_source_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other) {

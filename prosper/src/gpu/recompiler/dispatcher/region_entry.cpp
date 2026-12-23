@@ -96,10 +96,9 @@ RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
 }
 
 void seed_word_census(const RegState& initial, uint32_t wave_size, uint32_t pc, bool launch) {
-    auto* census = WordFactCensus::active();
-    if (!census) return;
+    if (!word_launch_wanted()) return;
     const RegionEntry entry = region_entry(initial, wave_size);
-    census->seed(entry.words, entry.options, pc, launch);
+    seed_word_launch({entry.words, entry.options, pc}, launch);
 }
 
 }   // namespace prosper::gpu::dispatcher

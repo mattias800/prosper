@@ -58,7 +58,11 @@ void StepBuilder::vector_scalar_result(const Rdna2Inst& in, const Rdna2Instructi
     }
     // v_readfirstlane picks a lane of EXEC; v_readlane an operand's, whatever EXEC is.
     const bool first_lane = in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02;
-    shape.rule = first_lane ? WriteRule::FirstLane : WriteRule::Assign;
+    const bool own_lane =
+        first_lane && std::ranges::binary_search(options_.own_lane_readfirsts, in.pc);
+    shape.rule = own_lane     ? WriteRule::Forget
+                 : first_lane ? WriteRule::FirstLane
+                              : WriteRule::Assign;
     write_scalar(number, result.dwords, shape);
 }
 

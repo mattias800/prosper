@@ -3,9 +3,10 @@
 Step 8b of `docs/architecture/IR_CONTROL_FLOW_PLAN.md`; the design is
 `docs/adr/0038-one-definedness-analysis.md`. For every state word and program point it answers: does
 prosper hold the value hardware holds there (**Defined**), a value hardware could have held
-(**Arbitrary**), or neither (**Hard**)? **Shadow only: nothing in emission reads it.** The unsafe
-error here is a fact that claims too much, because a consumer would then accept a shader that reads
-garbage. When a rule is in doubt, answer Hard.
+(**Arbitrary**), or neither (**Hard**)? Emission asks it in one place, `emission_facts.hpp`
+("Reads the retry would refuse" below); everything else is a shadow check. The unsafe error here is a
+fact that claims too much, because a consumer would then accept a shader that reads garbage. When a
+rule is in doubt, answer Hard.
 
 It allocates no SPIR-V id and calls no `SpirvCompute`. Register state, admission and refusals stay
 with the emitter; EXEC identities and their subset relations come from `ir/cfg/exec_values`.
@@ -25,6 +26,7 @@ with the emitter; EXEC identities and their subset relations come from `ir/cfg/e
 | `known_losses.hpp` | the closed list of what the older models lose, for both shadow comparisons |
 | `branch_conditions.hpp/.cpp` | what the facts say of each condition a program branches on |
 | `memory_writes.hpp/.cpp` | what the facts say of each word behind a store or atomic |
+| `emission_facts.hpp/.cpp` | what the facts say of a register at the instruction being emitted, for a reader about to refuse it |
 | `word_fact_census.hpp/.cpp` | the shadow check: each question the emitter asks its own marks, answered again and compared |
 | `word_fact_origin.hpp/.cpp` | where a fact went bad, for reading a census line |
 
@@ -163,6 +165,31 @@ the question above is not enough there. The shell runs one lane of the wave and 
 So step 10 can use the facts in a vertex program for words, and must keep the emitter's own proof of
 the skipped region for branches.
 
+## Reads the retry would refuse
+
+The placeholder retry (ADR 0038) refuses a VGPR its marks call hard unless every root of the word is
+unloaded. The marks forget owners the analysis keeps: a saved mask that goes through a loop's phi is
+a new EXEC value to them, so what an earlier arm left untouched looks lost under `saved & ~EXEC`.
+For a hard VGPR, `hard_read_proven` asks the facts first. The read is let through only when
+
+- every way the instruction reads the register is Defined (sources, an accumulator's old word, a
+  store's data);
+- prosper holds an SSA value for it: a `missing` register is refused whatever the facts say;
+- the program is a structured one whose start state the emitter stated. A dispatcher region is never
+  answered, because its storage plan leaves out words it calls missing.
+
+A fact is about the guest's word and the reader gets prosper's, so the facts are asked for with two
+options that take away what the emitter does not keep: `lane_write_drops_vgpr` (`v_writelane_b32`
+leaves a slot and no VGPR) and `own_lane_readfirsts` (the reads for which each lane gets its own
+value, `rdna2_readfirst_route.hpp`). Native compute gives the first active lane's, and those results
+are proven from their source; `native_compute_takes_first_lane` is the one predicate for the lowering
+and the facts. The shadow census still takes every one for the first active lane's. A new lowering that drops or changes a guest value needs such an option
+before it is used there. On today's emitter both are a second line: other refusals of the
+retry stop the programs tried for them first. The program is solved the first time it is asked about, so a
+compile that needs no retry pays nothing; in the retry it saves the root trace of each proven read,
+which costs more. `shader_inspect --cfg-word-facts` traces them all the same, and prints the reads
+that only the facts let through (`hard-read-proven`).
+
 ## Memory writes
 
 A loaded word is Defined when its address is: the analysis takes memory for hardware's. That rests on
@@ -208,8 +235,8 @@ every owner once claimed all the `ds_add_rtn_u32` cases. The first match names t
 narrowest comes first.
 `downgrade` and `contradicts` print the instruction where the fact went bad. `branch` lines are the
 conditions of the last program emitted that are not Defined.
-The recompilers say what a program starts from (`word_census_seed`, and `seed_word_census` in
-`dispatcher/shadow/region_entry.hpp` for a vertex program and for each phase after a guest barrier).
+The recompilers say what a program starts from (`seed_word_launch`, and `seed_word_census` in
+`dispatcher/region_entry.hpp` for a vertex program and for each phase after a guest barrier).
 A question in a program without that is only counted, as `unseeded`; there should be none.
 
 Tests: `tests/gpu/recompiler/ir/test_ir_word_facts*.cpp`. `_soundness` runs random programs lane by

@@ -1,8 +1,9 @@
 // word_facts.hpp -- the register-validity analysis: one fixpoint per program region, stored at
 // block entries and replayed inside a block on demand (ADR 0038 Decision 4).
 //
-// Shadow only (plan step 8b): nothing in emission reads it. It is a pure function of the program,
-// its launch facts and the options, and allocates no SPIR-V id.
+// A pure function of the program, its launch facts and the options: it allocates no SPIR-V id. The
+// census compares it with the emitter's marks (word_fact_census.hpp); emission asks it only through
+// emission_facts.hpp.
 #pragma once
 
 #include "gpu/recompiler/ir/analysis/joins.hpp"
@@ -12,8 +13,10 @@
 #include "gpu/recompiler/ir/cfg/exec_values.hpp"
 #include "gpu/recompiler/ir/cfg/guest_cfg.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -49,8 +52,21 @@ struct WordFactOptions {
     // ds_*_addtid_b32 spills a VGPR to storage only it names (a graphics stage), and is not an
     // access to shared LDS.
     bool addtid_is_spill_slot = false;
+    // v_writelane leaves the lane's slot and no VGPR, as the emitter does. The guest keeps both.
+    bool lane_write_drops_vgpr = false;
+    // The pcs, ascending, of each v_readfirstlane_b32 for which the emitter gives every lane its own
+    // value instead of the first active lane's (rdna2_readfirst_route.hpp): what it writes is Hard.
+    std::vector<uint32_t> own_lane_readfirsts;
     WordFactAblations ablations;
     bool operator==(const WordFactOptions&) const = default;
+};
+
+// What a program or a phase of one starts from.
+struct WordLaunch {
+    std::array<WordFact, kWordIds> words{};
+    WordFactOptions options;
+    uint32_t pc = 0;
+    bool operator==(const WordLaunch&) const = default;
 };
 
 class WordFacts {
@@ -80,6 +96,11 @@ public:
     Validity validity(uint32_t block, uint32_t inst, WordId word) const;
     // The same immediately after it, for the lanes active then.
     Validity validity_after(uint32_t block, uint32_t inst, WordId word) const;
+
+    // The worst of what `inst` reads in `word`, each read in the lanes it can take a value from.
+    // The old word of a partial write or an accumulator is read too. Empty for a word its step
+    // does not list, a store's among them (memory_writes.hpp).
+    std::optional<Validity> read_validity(uint32_t block, uint32_t inst, WordId word) const;
 
     // The same for every source of an instruction together; Hard for one nothing describes. The EXEC
     // that says which lanes a vector instruction works on is not a source.
