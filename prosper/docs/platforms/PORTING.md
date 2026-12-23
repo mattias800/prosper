@@ -468,7 +468,9 @@ interrupted stack pointer, where System V code may keep live locals. So `map_ima
 `mov %gs:disp32, %reg`, which has the same length. The displacement is a Win32 TLS slot in the TEB
 that `guest_tls_activate_thread()` fills with the thread's pointer
 (`src/host/tls/thread_pointer_load.hpp`). Any other `%fs` access, or a process with no free slot
-among the first 64, still uses the re-apply path.
+among the first 64, still uses the re-apply path. On a thread that never ran
+`guest_tls_activate_thread()` the rewritten load reads 0 instead of faulting, so such a thread now
+crashes at the next use of the pointer.
 
 ### Guest allocator + worker threads — SOLVED (lazy-commit + worker trampoline)
 

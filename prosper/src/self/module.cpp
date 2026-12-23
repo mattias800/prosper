@@ -368,9 +368,9 @@ bool build_image(const Module& m, uint64_t base, LoadedImage& out, std::string* 
         // filesz > memsz beyond the alignment slack; both are malformed. Note the overflowing-memsz
         // case was NOT merely skipped before: the extent loop left it out of the sizing and the copy
         // loop then took it anyway, pushing an img.prot record with size = 0xffffffffffffffff - a
-        // protection span covering the whole address space. Its one and only consumer
-        // (executable_end_for, host/exec_image_win.cpp:844 - the sole reader of LoadedImage::prot in
-        // the tree) clamps an oversized span against img.max_vaddr, so the practical damage was
+        // protection span covering the whole address space. Its consumers
+        // (executable_end_for and redirect_thread_pointer_loads, host/image/exec_image_win.cpp)
+        // clamp an oversized span against img.max_vaddr, so the practical damage was
         // bounded, but the record was wrong and is a refusal now. Raised in review of #2689.
         if (s.vaddr < img.min_vaddr || !self_read_ok(dst, s.memsz, image_size) ||
             !self_read_ok(dst, s.filesz, image_size)) {

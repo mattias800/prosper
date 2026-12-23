@@ -15,7 +15,7 @@
 // valid. Only the prefix and the displacement change. Any other %fs access (a store, a nonzero
 // displacement, a narrower load, an index register) is left alone and still takes the fault path.
 //
-// The code is scanned as bytes, not decoded from entry points: 66 of the 72 bits are fixed, so the
+// The code is scanned as bytes, not decoded from entry points: 67 of the 72 bits are fixed, so the
 // sequence does not turn up by chance in other code or in constants.
 // CONFIDENCE: HIGH. All 3710 absolute 64-bit %fs operands in nine local titles have this form.
 namespace prosper {

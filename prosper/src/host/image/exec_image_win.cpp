@@ -1033,7 +1033,8 @@ namespace {
             }
         }
         if (code == EXCEPTION_ILLEGAL_INSTRUCTION) {
-            // Only exact, independently verified load-time manifests may rewrite executable bytes.
+            // Only exact, independently verified load-time manifests may rewrite an EXTRQ. (The
+            // thread-pointer rewrite above matches bytes, but it replaces a load with a load.)
             // An unmanifested EXTRQ remains a one-shot CONTEXT emulation on every execution; never
             // turn an arbitrary #UD address into a permanent detour based on bytes alone.
             if (try_emulate_sse4a(c)) return EXCEPTION_CONTINUE_EXECUTION;

@@ -106,6 +106,7 @@ TEST(ThreadPointerLoad, AMappedImageReadsEachThreadsPointerWithoutAFault) {
     std::string error;
     ASSERT_TRUE(prosper::map_image(image, &error)) << error;
 
+    EXPECT_EQ(*reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(kBase)), 0x65);
     const auto* data = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(kBase + kPage));
     EXPECT_TRUE(std::equal(kLoad.begin(), kLoad.end(), data)) << "a data segment was rewritten";
 

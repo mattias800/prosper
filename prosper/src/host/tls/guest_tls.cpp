@@ -353,8 +353,10 @@ namespace {
         static const DWORD slot = [] {
             if (!guest_fs_allowed()) return TLS_OUT_OF_INDEXES;
             const DWORD index = TlsAlloc();
-            if (index == TLS_OUT_OF_INDEXES || index < TLS_MINIMUM_AVAILABLE) return index;
-            TlsFree(index);
+            if (index < TLS_MINIMUM_AVAILABLE) return index;
+            if (index != TLS_OUT_OF_INDEXES) TlsFree(index);
+            fprintf(stderr,
+                    "[tls] no free TEB slot: guest thread-pointer loads will fault (slow)\n");
             return TLS_OUT_OF_INDEXES;
         }();
         return slot;

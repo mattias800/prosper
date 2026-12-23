@@ -145,7 +145,9 @@ struct LoadedImage {
 
     // ELF-relative instruction boundaries independently verified for load-time Windows SSE4a
     // translation. Empty by default: the host must never infer boundaries by scanning arbitrary
-    // executable bytes. Tests and exact-module manifests may populate this before map_image().
+    // executable bytes for an instruction this short. (host/tls/thread_pointer_load.hpp does scan,
+    // for one nine-byte load whose 67 fixed bits rule out a chance match.) Tests and exact-module
+    // manifests may populate this before map_image().
     std::vector<uint64_t> verified_sse4a_sites;
 
     // stub binding: import sym_index -> assigned guest address (trap stub)
