@@ -1,6 +1,6 @@
 ---
 kind: adr
-status: proposed
+status: accepted
 date: 2026-12-23
 ---
 
@@ -90,6 +90,6 @@ change.
 
 ## Approval
 
-Proposed. On 2026-12-23 the project owner answered the question whether to draft this change with "we
-must absolutely have rules that allow us to implement prosper". That asks for the draft; it does not
-accept this text.
+**Accepted by the project owner on 2026-12-23**, in answer to whether PR #5649 was approved, with a
+recommendation to accept it: "you decide. if this is a recommended change to keep progressing, then
+approved".
