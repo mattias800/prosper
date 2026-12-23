@@ -27,8 +27,7 @@ FragmentCompileCase compile_case(bool known = true) {
         TerminalRejectCapture rejection;
         source = recompile_fragment(c.code.data(), c.code.size(), nullptr, &c.system_inputs,
                                     UINT32_MAX, &c.interpolation, false,
-                                    {RecompileDiagnosticStage::Fragment, c.program_address}, {},
-                                    nullptr, c.float_transport);
+                                    {RecompileDiagnosticStage::Fragment, c.program_address}, {}, c.float_transport);
         const auto rejects = rejection.take();
         if (!rejects.empty())
             c.expected_reject = rejects.back().first + " " + rejects.back().second;

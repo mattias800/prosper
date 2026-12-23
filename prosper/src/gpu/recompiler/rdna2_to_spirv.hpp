@@ -25,7 +25,6 @@
 #include "gpu/recompiler/pixel_parameter_launch.hpp"
 #include "gpu/recompiler/graphics_float_mode.hpp"
 #include "gpu/recompiler/fragment_export_formats.hpp"
-#include "gpu/recompiler/fragment_arithmetic_observation.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/recompiler/float_transport_config.hpp"
 #include "gpu/recompiler/fragment_packet_exports.hpp"
@@ -931,8 +930,6 @@ bool compute_spirv_uses_group_non_uniform(const std::vector<uint32_t>& spirv);
 // f16-unpack, all-float-output module. NULL-only shaders retain discard/EXEC effects and
 // intentionally expose no color output. Returns {} if unsupported / no implemented export.
 // An optional ShaderResourceTable enables memory ops (SMEM/MUBUF/MTBUF) with resolved bindings.
-// A nonnull arithmetic_observation transfers reporting to the owning cache request; it must replay
-// the retained observation on every return. Default direct callers announce once per request.
 std::vector<uint32_t>
 recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt = nullptr,
                    const PixelSystemInputMapping* system_inputs = nullptr,
@@ -940,7 +937,6 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    const FragmentInterpolationLayout* interpolation = nullptr, bool wave32 = false,
                    RecompileDiagnosticContext diagnostic = {RecompileDiagnosticStage::Fragment, 0},
                    FragmentFloatMode float_mode = {},
-                   FragmentArithmeticObservation* arithmetic_observation = nullptr,
                    FloatTransportConfig float_transport = {}, FragmentFloatFlags float_flags = {},
                    FragmentExportFormats export_formats = {});
 

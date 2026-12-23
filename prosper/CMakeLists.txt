@@ -2783,6 +2783,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_readfirst_own_lane_alarm
     SOURCES tests/diagnostics/test_readfirst_own_lane_alarm.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_unrealized_float_mode_alarm
+    SOURCES tests/diagnostics/test_unrealized_float_mode_alarm.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_arbitrary_placeholder_alarm
     SOURCES tests/diagnostics/test_arbitrary_placeholder_alarm.cpp
     LIBRARIES prosper_core)
@@ -4213,6 +4216,11 @@ if(TARGET prosper_core)
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       PROPERTIES TIMEOUT 120)
+    prosper_add_gtest(test_compute_float_mode_exec
+      SOURCES tests/gpu/execute/test_compute_float_mode_exec.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      PROPERTIES TIMEOUT 120)
     prosper_add_gtest(test_compute_f32_fma_rounding
       SOURCES tests/gpu/execute/test_compute_f32_fma_rounding.cpp
       INCLUDES tests
@@ -4330,10 +4338,6 @@ if(TARGET prosper_core)
   add_executable(test_fragment_float_transport tests/gpu/recompiler/test_fragment_float_transport.cpp)
   target_link_libraries(test_fragment_float_transport PRIVATE prosper_core)
   add_test(NAME fragment_float_transport COMMAND test_fragment_float_transport)
-  add_executable(test_fragment_arithmetic_diagnostics tests/gpu/recompiler/test_fragment_arithmetic_diagnostics.cpp)
-  target_link_libraries(test_fragment_arithmetic_diagnostics PRIVATE prosper_core)
-  target_include_directories(test_fragment_arithmetic_diagnostics PRIVATE tests)
-  add_test(NAME fragment_arithmetic_diagnostics COMMAND test_fragment_arithmetic_diagnostics)
 
   # #3203: the entry-M0 token containment's CFG-DISPATCHER re-arm. Its own binary rather than another
   # arm in test_rdna2_spirv_struct, because that one returns at its first failure and a mutation run
@@ -4786,6 +4790,12 @@ endif()
   # cannot go red where CI runs. See the test.
   prosper_add_gtest(test_float_controls
     SOURCES tests/gpu/recompiler/test_float_controls.cpp
+    LIBRARIES prosper_core)
+
+  prosper_add_gtest(test_float_mode_support
+    SOURCES tests/gpu/recompiler/test_float_mode_support.cpp
+            tests/gpu/capture/test_float_mode_compile_inputs.cpp
+    INCLUDES src tests tests/gpu/recompiler
     LIBRARIES prosper_core)
 
   # CPU-only streaming shader properties: exact legacy semantics without per-query vectors.
@@ -8789,6 +8799,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_dispatch_validity_fragment_exec
     SOURCES tests/gpu/execute/test_dispatch_validity_fragment_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_graphics_float_mode_exec
+    SOURCES tests/gpu/execute/test_graphics_float_mode_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)

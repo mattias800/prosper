@@ -2,7 +2,6 @@
 // Case bodies relocated by extract_case_routes.py; operand and instruction order are unchanged.
 #include "gpu/recompiler/ir/ops/vector_alu.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
-#include "gpu/recompiler/fragment_arithmetic_observation.hpp"
 #include <cstdint>
 #include "gpu/recompiler/ir/lower/vector_lowering_internal.hpp"
 #include "gpu/recompiler/ir/ops/vector_float.hpp"
@@ -13,10 +12,6 @@ namespace prosper::gpu::ir {
 
 bool Vop2Lowering::compute_float(uint32_t& d) {
     if (const VectorOpDef* def = find_vector_float_op(in.fmt, in.opcode)) {
-        if (in.opcode == 0x03)
-            b.observe_fragment_arithmetic_site(in.pc, FragmentArithmeticFamily::Add);
-        if (in.opcode == 0x08)
-            b.observe_fragment_arithmetic_site(in.pc, FragmentArithmeticFamily::Mul);
         d = emit_vector_op(b, *def, a, c);
         return true;
     }

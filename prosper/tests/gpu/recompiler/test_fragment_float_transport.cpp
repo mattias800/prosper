@@ -254,7 +254,7 @@ std::vector<uint32_t> emit(bool input,uint32_t wave,uint8_t mode,FloatTransportP
     r.cls=ResourceClass::ConstantBuffer; r.format=DataFormat::Uint32; r.sgpr_base=0; r.binding=32; r.size=4;
     table.resources.push_back(r); ++modules;
     return recompile_fragment(raw.data(),raw.size(),input?nullptr:&table,nullptr,UINT32_MAX,nullptr,wave==32,
-        {RecompileDiagnosticStage::Fragment,0x40660000u+modules},{true,mode},nullptr,{profile});
+        {RecompileDiagnosticStage::Fragment,0x40660000u+modules},{true,mode},{profile});
 }
 void dump(const char* dir,const std::string& name,const std::vector<uint32_t>& words) {
     if(!dir || words.empty()) return;
@@ -351,7 +351,7 @@ void emitter_tests(const char* dir) {
         check(decoded.fmt==Rdna2Format::VOP2 && decoded.opcode==opcode,"actual arithmetic packet decoder control");
         ++modules;
         const auto source=recompile_fragment(code.data(),code.size(),nullptr,nullptr,UINT32_MAX,nullptr,false,
-            {RecompileDiagnosticStage::Fragment,0x40660000u+modules},{true,16},nullptr,
+            {RecompileDiagnosticStage::Fragment,0x40660000u+modules},{true,16},
             {FloatTransportProfile::ExplicitNonFinite32});
         const Module m(source); const std::string name=opcode==3?"actual_add":"actual_mul";
         inventory(m,true,false,name); check(m.count(opcode==3?129:133)==1,name+" genuine FP instruction is present and undecorated");

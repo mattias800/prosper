@@ -364,7 +364,10 @@ std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t
     if (layout_out) *layout_out = layout;
     observe_readfirst_sites("ngg", diagnostic.program_address, b.wave_size,
                             explain_readfirst_sites(b.readfirst_sites, ins, b.wave_size, false));
-    return b.finish();
+    auto module = b.finish();
+    if (!module.empty())
+        observe_float_mode("ngg", diagnostic.program_address, b.float_mode_verdict);
+    return module;
 }
 
 }   // namespace prosper::gpu

@@ -47,11 +47,6 @@
     // Explicit packet-owned launch facts only; native fragment arithmetic remains unchanged.
     FragmentFloatFlags fragment_float_flags{};
     GraphicsFloatMode vertex_float_mode{};
-    FragmentArithmeticObservation* fragment_arithmetic_observation = nullptr;
-    void observe_fragment_arithmetic_site(uint32_t pc, FragmentArithmeticFamily family) {
-        if (is_fragment && fragment_arithmetic_observation)
-            fragment_arithmetic_observation->record(pc, family);
-    }
     FloatTransportConfig float_transport{};
     bool float_transport_declared = false;
     bool float_transport_warning = false;
@@ -94,6 +89,11 @@
     void declare_float_controls(uint32_t entry);
     bool float32_rte_declared = false;
     void declare_float32_rte();
+    // float_mode.cpp: finish() declares the launch FLOAT_MODE for the widths the module computes in
+    // and leaves here what the device or SPIR-V cannot promise.
+    bool uses_half_floats = false, rounds_through_pack = false;
+    FloatModeVerdict float_mode_verdict;
+    void realize_float_mode();
     // Binary64 (float64.cpp, float64_support.hpp). t_f64() declares Float64, DenormPreserve 64 and
     // the float-controls extension once, on first use; callers check float64_admitted() first.
     uint32_t t_f64_cache = 0;

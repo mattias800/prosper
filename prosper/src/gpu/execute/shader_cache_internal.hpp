@@ -203,6 +203,7 @@ struct ShaderCompileKey {
     GraphicsFloatMode vertex_float_mode{};
     FloatTransportConfig float_transport{};
     bool float32_rte = false;
+    uint32_t float_mode_support = 0;   // which FLOAT_MODE declarations the module may carry
     FragmentFloatFlags fragment_float_flags{};
     FragmentLaunchRsrc1 fragment_launch_rsrc1{};
     // #4703: compressed-export unpack and integer outputs. Normalized, so a draw whose exports
@@ -280,6 +281,7 @@ struct ShaderCompileKey {
                fragment_float_mode == other.fragment_float_mode &&
                vertex_float_mode == other.vertex_float_mode &&
                float_transport == other.float_transport && float32_rte == other.float32_rte &&
+               float_mode_support == other.float_mode_support &&
                fragment_float_flags == other.fragment_float_flags &&
                fragment_launch_rsrc1 == other.fragment_launch_rsrc1 &&
                fragment_export_formats == other.fragment_export_formats &&
@@ -386,6 +388,7 @@ struct ShaderCompileKeyHash {
         hash = hash_mix(hash, key.vertex_float_mode.fp16_overflow.saturate);
         hash = hash_mix(hash, static_cast<uint8_t>(key.float_transport.profile));
         hash = hash_mix(hash, key.float32_rte);
+        hash = hash_mix(hash, key.float_mode_support);
         hash = hash_mix(hash, key.fragment_float_flags.available);
         hash = hash_mix(hash, key.fragment_float_flags.ieee_mode);
         hash = hash_mix(hash, key.fragment_float_flags.dx10_clamp);
@@ -534,7 +537,6 @@ struct ShaderCompileKeyHash {
 
 struct CachedShader {
     SharedShaderWords spirv;
-    FragmentArithmeticObservation fragment_arithmetic;
     std::shared_ptr<const FragmentCompileCase> fragment_case;
     uint64_t identity = 0;
     mutable std::atomic<uint64_t> last_use{0};
@@ -550,14 +552,13 @@ struct CachedShader {
     // ordering is irrelevant to correctness and the stronger one costs nothing measurable here.
     CachedShader() = default;
     CachedShader(CachedShader&& other) noexcept
-        : spirv(std::move(other.spirv)), fragment_arithmetic(other.fragment_arithmetic),
+        : spirv(std::move(other.spirv)),
           fragment_case(std::move(other.fragment_case)), identity(other.identity),
           last_use(other.last_use.load()),
           bytes(other.bytes), writes_trip_witness(other.writes_trip_witness) {}
     CachedShader& operator=(CachedShader&& other) noexcept {
         if (this != &other) {
             spirv = std::move(other.spirv);
-            fragment_arithmetic = other.fragment_arithmetic;
             fragment_case = std::move(other.fragment_case);
             identity = other.identity;
             last_use.store(other.last_use.load());
@@ -567,14 +568,13 @@ struct CachedShader {
         return *this;
     }
     CachedShader(const CachedShader& other)
-        : spirv(other.spirv), fragment_arithmetic(other.fragment_arithmetic),
+        : spirv(other.spirv),
           fragment_case(other.fragment_case), identity(other.identity),
           last_use(other.last_use.load(std::memory_order_relaxed)),
           bytes(other.bytes), writes_trip_witness(other.writes_trip_witness) {}
     CachedShader& operator=(const CachedShader& other) {
         if (this != &other) {
             spirv = other.spirv;
-            fragment_arithmetic = other.fragment_arithmetic;
             fragment_case = other.fragment_case;
             identity = other.identity;
             last_use.store(other.last_use.load(std::memory_order_relaxed), std::memory_order_relaxed);

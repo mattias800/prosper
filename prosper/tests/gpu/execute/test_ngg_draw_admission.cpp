@@ -17,6 +17,7 @@
 #include "gpu/recompiler/ngg_subgroup_shell.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
+#include "gpu/recompiler/float_mode_support.hpp"
 
 #include <gtest/gtest.h>
 
@@ -505,6 +506,25 @@ TEST_F(NggLiveDraw, Rte32PublicationInvalidatesCachedRefusalsAndAcceptedDraws) {
     publish_float32_rte_support(false, true, true);
     EXPECT_FALSE(realize_ngg_live_draw(input, radv()).draw)
         << "a cached capable module must not survive a weaker producing verdict";
+}
+
+TEST_F(NggLiveDraw, FloatModePublicationInvalidatesCachedModules) {
+    reset_float_mode_support_for_test();
+    auto input = kena_input();
+    input.registers.float_mode = {true, 0xc0, false};
+    const auto shell = [&] {
+        const auto result = realize_ngg_live_draw(input, radv());
+        return result.draw && !result.draw->groups.empty() ? *result.draw->groups[0].stages->shell
+                                                           : std::vector<uint32_t>{};
+    };
+    const auto bare = shell();
+    ASSERT_FALSE(bare.empty());
+    publish_float_mode_support(kFloatModeSupportAll);
+    const auto declared = shell();
+    EXPECT_FALSE(declared.empty());
+    EXPECT_NE(declared, bare);
+    reset_float_mode_support_for_test();
+    EXPECT_EQ(shell(), bare);
 }
 
 TEST_F(NggLiveDraw, Rte32CompilationUsesItsOwnSnapshotAcrossAnOppositeOuterRequest) {

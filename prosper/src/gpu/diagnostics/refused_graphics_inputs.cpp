@@ -458,8 +458,7 @@ RefusedShaderReplay replay_graphics(const std::vector<uint32_t>& raw,
                 module = recompile_fragment(
                     c.code.data(), c.code.size(), table,
                     use_inputs && c.has_system_inputs ? &c.system_inputs : nullptr, c.pcrel_target,
-                    use_inputs ? &c.interpolation : nullptr, c.wave32, diagnostic, c.float_mode,
-                    nullptr, c.float_transport, c.float_flags, c.export_formats);
+                    use_inputs ? &c.interpolation : nullptr, c.wave32, diagnostic, c.float_mode, c.float_transport, c.float_flags, c.export_formats);
                 break;
             case RefusedGraphicsCompiler::NggSubgroup:
                 module = recompile_ngg_subgroup(c.code.data(), c.code.size(), table, g.shell,

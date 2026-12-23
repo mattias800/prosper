@@ -366,7 +366,7 @@ int main() {
             return recompile_fragment(code, dwords, item.prt.get(), system, UINT32_MAX,
                                       &interpolation, item.ps_wave32,
                                       {RecompileDiagnosticStage::Fragment, item.fs_guest_addr},
-                                      item.ps_float_mode, nullptr, item.float_transport);
+                                      item.ps_float_mode, item.float_transport);
         };
         DrawItem first_version;
         const bool made_first = realize_draw_item(

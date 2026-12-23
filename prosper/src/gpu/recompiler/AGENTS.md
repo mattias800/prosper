@@ -105,6 +105,14 @@ neither (`own-lane`, which can be wrong and raises the `readfirstlane-own-lane` 
 of that instruction calls `note_readfirst`. The reports observe only. `LinearizedWaterfalls` in the
 same file does not: it tells the lowering which reads must stay each lane's own.
 
+`float_mode_support` owns the guest's launch FLOAT_MODE (#4059): what each device promises about
+denormals and rounding, and which SPIR-V execution modes realize one mode there. `finish()`
+declares them for the widths the module computes in (`spirv/float_mode.cpp`), in every stage. Nothing
+is refused for a mode that cannot be declared; the program runs with the host's behaviour and raises
+`float-mode-unrealized`. FP_DENORM 1 and 2 (inputs and outputs treated differently) and FP_ROUND 1
+and 2 (toward an infinity) have no execution mode. Vulkan lets a device keep a subnormal OPERAND
+under DenormFlushToZero and only requires flushed results; RADV flushes both.
+
 `rdna2_arbitrary_placeholder` implements the owner-approved ADR 0038 admission boundary.
 The original compiler routes run first; only a refused program with an unloaded-only read retries.
 Every admitted read must still have a nonempty, entirely unloaded typed root set. No value,

@@ -5,7 +5,6 @@
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "support/death_test.hpp"
-#include "gpu/recompiler/fragment_arithmetic_observation.hpp"
 #include <gtest/gtest.h>
 #include <array>
 #include <cstddef>
@@ -153,35 +152,6 @@ TEST(IrLowerVop3BinaryFloat, LegacyPackedFusedAndForeignFormsRemainUnmatched) {
     EXPECT_TRUE(t.reads.empty());
     EXPECT_TRUE(t.rs.vreg.empty());
 }
-TEST(IrLowerVop3BinaryFloat, AddAndMulObservationsPrecedeSourceAndResultReads) {
-    for (auto op : {0x103u, 0x104u, 0x105u, 0x108u, 0x10fu, 0x110u}) {
-        FloatBinary t;
-        FragmentArithmeticObservation observation;
-        t.b.is_fragment = true;
-        t.b.fragment_arithmetic_observation = &observation;
-        auto in = instruction(op);
-        in.pc = 172;
-        const uint32_t expected = op == 0x103 || op == 0x108 ? 1 : 0;
-        t.source = [&](int slot) {
-            EXPECT_EQ(observation.site_count, expected);
-            t.reads.push_back(slot);
-            return t.b.uconst(t.bits.at(static_cast<size_t>(slot)));
-        };
-        t.result = [&](uint32_t value) {
-            EXPECT_EQ(observation.site_count, expected);
-            return value;
-        };
-        ASSERT_TRUE(t.lower(in));
-        EXPECT_TRUE(t.ok);
-        EXPECT_EQ(observation.site_count, expected);
-        if (expected) {
-            EXPECT_EQ(observation.sites[0].pc, 172u);
-            EXPECT_EQ(observation.sites[0].family,
-                      op == 0x103 ? FragmentArithmeticFamily::Add : FragmentArithmeticFamily::Mul);
-        }
-    }
-}
-
 TEST(IrLowerVop3BinaryFloat, MissingCallbacksStopOnlyForMatchedForms) {
     FloatBinary t;
     EXPECT_FALSE(

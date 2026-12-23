@@ -26,6 +26,7 @@
 
 #include "gpu/recompiler/float64_support.hpp"
 #include "gpu/recompiler/float32_rte_support.hpp"
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 
 #include <vulkan/vulkan.h>
@@ -40,6 +41,35 @@ inline bool float32_rte_controls_compatible(const VkPhysicalDeviceFloatControlsP
     return p.shaderRoundingModeRTEFloat32 == VK_TRUE &&
            (p.roundingModeIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_32_BIT_ONLY ||
             p.roundingModeIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL);
+}
+
+// The device's answers in the form the FLOAT_MODE plan reads (float_mode_support.hpp).
+inline uint32_t float_mode_support_bits(const VkPhysicalDeviceFloatControlsProperties& p) {
+    uint32_t bits = 0;
+    const auto add = [&](VkBool32 supported, uint32_t bit) {
+        if (supported == VK_TRUE) bits |= bit;
+    };
+    add(p.shaderDenormFlushToZeroFloat16, kFloatFlush16);
+    add(p.shaderDenormFlushToZeroFloat32, kFloatFlush32);
+    add(p.shaderDenormFlushToZeroFloat64, kFloatFlush64);
+    add(p.shaderDenormPreserveFloat16, kFloatPreserve16);
+    add(p.shaderDenormPreserveFloat32, kFloatPreserve32);
+    add(p.shaderDenormPreserveFloat64, kFloatPreserve64);
+    add(p.shaderRoundingModeRTEFloat16, kFloatRte16);
+    add(p.shaderRoundingModeRTEFloat32, kFloatRte32);
+    add(p.shaderRoundingModeRTEFloat64, kFloatRte64);
+    add(p.shaderRoundingModeRTZFloat16, kFloatRtz16);
+    add(p.shaderRoundingModeRTZFloat32, kFloatRtz32);
+    add(p.shaderRoundingModeRTZFloat64, kFloatRtz64);
+    const auto independence = [&](VkShaderFloatControlsIndependence value, uint32_t only32,
+                                  uint32_t all) {
+        if (value == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL) bits |= only32 | all;
+        if (value == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_32_BIT_ONLY) bits |= only32;
+    };
+    independence(p.denormBehaviorIndependence, kFloatDenorm32Independent,
+                 kFloatDenormAllIndependent);
+    independence(p.roundingModeIndependence, kFloatRound32Independent, kFloatRoundAllIndependent);
+    return bits;
 }
 
 // Measure `physical` and publish the verdict. `instance_api_version` is the VkApplicationInfo
@@ -64,6 +94,7 @@ inline bool publish_device_float_controls(const char* owner, VkPhysicalDevice ph
 
     bool preserve_float32 = false;
     bool rte32 = false, independent32 = false;
+    uint32_t mode_bits = 0;
     if (permitted) {
         // Chain the struct only when the device can answer it. A pNext an implementation does not
         // recognize is skipped and leaves the struct as written — i.e. reads back as VK_FALSE — so
@@ -77,10 +108,12 @@ inline bool publish_device_float_controls(const char* owner, VkPhysicalDevice ph
         preserve_float32 = float_controls.shaderSignedZeroInfNanPreserveFloat32 == VK_TRUE;
         rte32 = float_controls.shaderRoundingModeRTEFloat32 == VK_TRUE;
         independent32 = float32_rte_controls_compatible(float_controls);
+        mode_bits = float_mode_support_bits(float_controls);
     }
 
     publish_float_controls_support(preserve_float32, permitted);
     publish_float32_rte_support(rte32, independent32, permitted);
+    publish_float_mode_support(mode_bits);
     const bool usable = preserve_float32 && permitted;
     // Both directions, as everywhere else in this family: a line that prints only on success makes
     // the failing case silent, and a silent failing case is how #3561's unmeasured claim survived a
@@ -93,6 +126,12 @@ inline bool publish_device_float_controls(const char* owner, VkPhysicalDevice ph
                  VK_API_VERSION_MAJOR(effective), VK_API_VERSION_MINOR(effective),
                  float_controls_extension_enabled ? "enabled" : "not enabled",
                  permitted ? (preserve_float32 ? "VK_TRUE" : "VK_FALSE") : "not queryable");
+    std::fprintf(stderr,
+                 "[%s] guest FLOAT_MODE controls: flush32 %d preserve16 %d rte32 %d rte16 %d "
+                 "(bits 0x%04x of 0x%04x)\n",
+                 owner, (mode_bits & kFloatFlush32) != 0, (mode_bits & kFloatPreserve16) != 0,
+                 (mode_bits & kFloatRte32) != 0, (mode_bits & kFloatRte16) != 0, mode_bits,
+                 kFloatModeSupportAll);
     return usable;
 }
 

@@ -1,5 +1,6 @@
 #include "gpu/recompiler/rdna2_diagnostic_identity.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/capture/fragment_compile_case.hpp"
 #include "build_revision.hpp"
 #include "gpu/capture/gpu_capture.hpp"
@@ -229,6 +230,8 @@ void validate_fragment_compile_case(const FragmentCompileCase& c) {
     require(c.float_flags.canonical(), "compile-case noncanonical float flags");
     require(c.launch_rsrc1.canonical(), "compile-case noncanonical RSRC1_PS evidence");
     require(c.export_formats.canonical(), "compile-case noncanonical export formats");
+    require(!(c.float_mode_support & ~kFloatModeSupportAll),
+            "compile-case unknown FLOAT_MODE support bits");
     require(c.resources.resources.size() <= kCompileCaseMaxResources &&
             c.blobs.size() <= kCompileCaseMaxBlobs && c.choices.reads.size() <= 65536,
             "compile-case collection budget");
@@ -301,11 +304,14 @@ std::vector<uint32_t> replay_fragment_compile_case(const FragmentCompileCase& c,
     CompilerResourceScope resources(std::move(access));
     TripBoundOperation trip(c.trip);
     CompilerChoiceScope choices(c.choices);
+    CompilerChoiceSet device_floats;
+    device_floats.set(CompilerChoice::FloatModeSupport, c.float_mode_support);
+    const CompilerChoiceScope supplied_device_floats(device_floats);
     TerminalRejectCapture rejection;
     auto result = recompile_fragment(
         c.code.data(), c.code.size(), c.has_resources ? &owned.resources : nullptr,
         c.has_system_inputs ? &c.system_inputs : nullptr, c.pcrel_target, &c.interpolation,
-        c.wave32, {RecompileDiagnosticStage::Fragment, c.program_address}, c.float_mode, nullptr,
+        c.wave32, {RecompileDiagnosticStage::Fragment, c.program_address}, c.float_mode,
         c.float_transport, c.float_flags, c.export_formats);
     choices.finish_replay();
     if (baseline) require(result == c.source, "baseline SOURCE differs (full word comparison)");

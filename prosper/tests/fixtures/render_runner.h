@@ -5075,10 +5075,18 @@ inline VkResult create_render_shader_module_checked(VkDevice dev,
                              "enabled explicit-nonfinite32 transport witness (#4066)\n");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
+    // A module from another device's capture may declare a FLOAT_MODE this one lacks.
+    std::vector<uint32_t> words(ci.pCode, ci.pCode + ci.codeSize / sizeof(uint32_t));
+    VkShaderModuleCreateInfo admitted = ci;
+    if (prosper::gpu::strip_unsupported_float_modes(words,
+                                                    prosper::gpu::published_float_mode_support())) {
+        admitted.pCode = words.data();
+        admitted.codeSize = words.size() * sizeof(uint32_t);
+    }
     const VkResult result = consume_render_vk_object_create_failure(
                                 RenderVkObjectCreateSite::ShaderModule)
         ? VK_ERROR_OUT_OF_DEVICE_MEMORY
-        : vkCreateShaderModule(dev, &ci, nullptr, out_module);
+        : vkCreateShaderModule(dev, &admitted, nullptr, out_module);
     if (result == VK_SUCCESS && *out_module) return VK_SUCCESS;
     *out_module = VK_NULL_HANDLE;
     if (render_vk_object_create_failure_should_log())

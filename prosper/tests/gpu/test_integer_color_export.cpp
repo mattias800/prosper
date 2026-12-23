@@ -301,13 +301,13 @@ TEST(IntegerColorExport, CacheKey) {
     sint_classes[0] = FragmentOutputClass::Sint;
     const auto sint16 =
         recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX, nullptr, false,
-                           {RecompileDiagnosticStage::Fragment, 0}, {}, nullptr, {}, {},
+                           {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {},
                            make_fragment_export_formats(0x8u, sint_classes));
     EXPECT_EQ(declared_output_class(sint16, 0), FragmentOutputClass::Sint);
     EXPECT_EQ(fp16, recompile_fragment(code.data(), code.size()));
     EXPECT_EQ(uint16, recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX,
                                          nullptr, false, {RecompileDiagnosticStage::Fragment, 0},
-                                         {}, nullptr, {}, {}, uint16_into_uint()));
+                                         {}, {}, {}, uint16_into_uint()));
 }
 
 namespace {
@@ -349,8 +349,7 @@ TEST(IntegerColorExport, LiveDrawKeysOnTarget) {
     gpu::clear_shader_recompile_cache();
     const auto direct = [](FragmentExportFormats formats) {
         return recompile_fragment(kLiveWriter, std::size(kLiveWriter), nullptr, nullptr, UINT32_MAX,
-                                  nullptr, false, {RecompileDiagnosticStage::Fragment, 0}, {},
-                                  nullptr, {}, {}, formats);
+                                  nullptr, false, {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, formats);
     };
     // Kena's writer registers: CB_COLOR0_INFO 0x00050408 (COLOR_16, UINT), COL_FORMAT 0x7.
     const auto kena = realize_live(0x00050408u, 0x7u);
@@ -372,7 +371,7 @@ TEST(IntegerColorExport, RoundTrip) {
         const auto fs =
             recompile_fragment(compressed_writer(rg, 0x00020003u).data(), 7, nullptr, nullptr,
                                UINT32_MAX, nullptr, false, {RecompileDiagnosticStage::Fragment, 0},
-                               {}, nullptr, {}, {}, uint16_into_uint());
+                               {}, {}, {}, uint16_into_uint());
         ASSERT_FALSE(fs.empty());
         const auto px = render(fs, VK_FORMAT_R16_UINT);
         ASSERT_EQ(px.size(), size_t(W) * H * 2u) << "R16_UINT is a 2-byte attachment";
@@ -391,7 +390,7 @@ std::vector<uint8_t> render_compressed(uint32_t rg, uint32_t ba, uint32_t code,
     const auto code_words = compressed_writer(rg, ba);
     const auto fs =
         recompile_fragment(code_words.data(), code_words.size(), nullptr, nullptr, UINT32_MAX,
-                           nullptr, false, {RecompileDiagnosticStage::Fragment, 0}, {}, nullptr, {},
+                           nullptr, false, {RecompileDiagnosticStage::Fragment, 0}, {}, {},
                            {}, make_fragment_export_formats(code, classes));
     if (fs.empty()) return {};
     const auto px = render(fs, format);
@@ -500,7 +499,7 @@ TEST(IntegerColorExport, ReaderBranch) {
     }
     const auto reader =
         recompile_fragment(kReaderPs, std::size(kReaderPs), &rt, nullptr, UINT32_MAX, nullptr,
-                           false, {RecompileDiagnosticStage::Fragment, 0}, {}, nullptr, {}, {}, [] {
+                           false, {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, [] {
                                FragmentOutputClass classes[8]{};
                                classes[0] = FragmentOutputClass::Uint;
                                return make_fragment_export_formats(0x1u, classes);
@@ -511,7 +510,7 @@ TEST(IntegerColorExport, ReaderBranch) {
         constexpr uint64_t kTarget = 0x4703000010000000ull;
         const auto writer = recompile_fragment(
             compressed_writer(rg, 0).data(), 7, nullptr, nullptr, UINT32_MAX, nullptr, false,
-            {RecompileDiagnosticStage::Fragment, 0}, {}, nullptr, {}, {}, uint16_into_uint());
+            {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {}, uint16_into_uint());
         ASSERT_FALSE(writer.empty());
         prosper::test::BackendColorTarget target;
         target.persistent_id = kTarget;

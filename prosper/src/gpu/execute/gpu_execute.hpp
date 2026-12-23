@@ -2606,7 +2606,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         std::call_once(null_export_initialized.at(profile_index), [float_transport, profile_index] {
             null_export_fragments.at(profile_index) =
                 recompile_fragment(kNullExportProgram, std::size(kNullExportProgram), nullptr,
-                                   nullptr, UINT32_MAX, nullptr, false, {}, {}, nullptr, float_transport);
+                                   nullptr, UINT32_MAX, nullptr, false, {}, {}, float_transport);
         });
         fs_shared.reset();
         fs = null_export_fragments.at(profile_index);

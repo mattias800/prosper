@@ -19,6 +19,7 @@
 // Both are closed below: check_emitter_coverage() reads every `src/gpu/*.hpp` and fails on any
 // declared emitter this run did not actually emit a validated module from, and an absent spirv-val
 // is a hard failure rather than a pass.
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "arbitrary_placeholder_witness.hpp"
 #include "native_fragment_collective_witness.hpp"
@@ -794,6 +795,8 @@ int main(int argc, char** argv) {
     // what this host happens to run.
     prosper::gpu::publish_float_controls_support(/*signed_zero_inf_nan_preserve_float32=*/true,
                                                  /*declaration_permitted_by_api=*/true);
+    // Likewise the launch FLOAT_MODE declarations, for a device that takes all of them.
+    prosper::gpu::publish_float_mode_support(prosper::gpu::kFloatModeSupportAll);
 
     // Ask the directory directly rather than inferring writability from whether the validator probe
     // left anything behind: a spirv-val that exists but exits non-zero while printing nothing would
@@ -1556,7 +1559,7 @@ int main(int argc, char** argv) {
             const size_t words = v.compressed ? std::size(compr) : std::size(raw);
             dump(dir, v.name,
                  recompile_fragment(code, words, nullptr, nullptr, UINT32_MAX, nullptr, false,
-                                    {RecompileDiagnosticStage::Fragment, 0}, {}, nullptr, {}, {},
+                                    {RecompileDiagnosticStage::Fragment, 0}, {}, {}, {},
                                     make_fragment_export_formats(v.col_format, classes)));
         }
     }
@@ -2832,7 +2835,7 @@ int main(int argc, char** argv) {
       inputs.interpolation = layout; inputs.generated_interpolation_geometry = true;
       inputs.float_transport = profile;
       inputs.source_fs = std::make_shared<const std::vector<uint32_t>>(recompile_fragment(
-          ps, std::size(ps), nullptr, &perspective_center, UINT32_MAX, &layout, false, {}, {}, nullptr, profile));
+          ps, std::size(ps), nullptr, &perspective_center, UINT32_MAX, &layout, false, {}, {}, profile));
       RasterQuadCollector collector;
       dump(dir, "raster_quad_interpolation", build_raster_quad_collector(inputs, 2, collector),
            "build_raster_quad_collector"); }
@@ -2848,7 +2851,7 @@ int main(int argc, char** argv) {
       inputs.interpolation = fragment_interpolation_layout(ps, std::size(ps), &inputs.system_inputs);
       inputs.source_fs = std::make_shared<const std::vector<uint32_t>>(recompile_fragment(
           ps, std::size(ps), nullptr, &inputs.system_inputs, UINT32_MAX, &inputs.interpolation,
-          false, {}, {}, nullptr, inputs.float_transport));
+          false, {}, {}, inputs.float_transport));
       RasterQuadCollector collector;
       dump(dir, "raster_quad_builtin", build_raster_quad_collector(inputs, 2, collector),
            "build_raster_quad_collector"); }
