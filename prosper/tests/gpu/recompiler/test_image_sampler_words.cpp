@@ -30,6 +30,8 @@ constexpr uint32_t kLastWordIsZero = 0xbe930380u;   // s_mov_b32 s19, 0
 constexpr uint32_t kLastWordFromV60 = 0x7e26053cu;   // v_readfirstlane_b32 s19, v60 (never loaded)
 constexpr uint32_t kLastWordFromV4 = 0x7e260504u;   // v_readfirstlane_b32 s19, v4
 constexpr uint32_t kLastWordFromScc = 0x85138180u;   // s_cselect_b32 s19, 0, 1
+constexpr uint32_t kWholeQuads = 0xbefe0a7eu;   // s_wqm_b64 exec, exec
+constexpr uint32_t kLoadV60 = 0x7e780304u;   // v_mov_b32 v60, v4
 constexpr uint32_t kSetScc = 0xbf068080u;   // s_cmp_eq_u32 0, 0
 constexpr uint32_t kSkipOne = 0xbf850001u;   // s_cbranch_scc1 +1
 constexpr uint32_t kSamplePc = 2;
@@ -112,6 +114,19 @@ TEST_P(ImageSamplerWords, AWordNothingDefinesOnOnePathRefusesTheSample) {
 TEST_P(ImageSamplerWords, AWordFromAVgprNothingLoadsRefusesTheSample) {
     refuses({kLastWordFromV60});
     accepts({kLastWordFromV4});
+}
+
+// GTA V: s95 |= quadmask(compare) << 12, where the compare's EXEC and operands come from VGPRs that
+// were written under whole quads. The lanes outside keep what v60 held at launch, and nothing reads
+// them.
+TEST_P(ImageSamplerWords, AVgprWrittenUnderWholeQuadsIsLoaded) {
+    const Words quad_bit{0xd40d0014u, 0x0001013cu,   // v_cmp_neq_f32 s[20:21], v60, 0
+                         0xbe942d14u, 0x8f148c14u, 0x88131413u};   // s19 |= quadmask << 12
+    Words written{kWholeQuads, kLoadV60};
+    written.insert(written.end(), quad_bit.begin(), quad_bit.end());
+    accepts(written);
+    accepts({kWholeQuads, kLoadV60, kLastWordFromV60});
+    refuses({kWholeQuads, kLastWordFromV60});
 }
 
 TEST_P(ImageSamplerWords, AWordFromAnUnsetSccRefusesTheSample) {

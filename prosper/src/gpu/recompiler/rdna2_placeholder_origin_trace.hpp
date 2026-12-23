@@ -19,7 +19,10 @@ struct PlaceholderOriginTrace {
     std::set<int> image_addresses(const Rdna2Inst&) const;
     std::vector<PlaceholderWord> sources(const Rdna2Inst&, PlaceholderWord) const;
     PlaceholderRoots entry(PlaceholderWord) const;
+    // Lanes::Active leaves out what a vector write keeps in the lanes EXEC excludes: the roots of what
+    // the instructions computed, not of a lane that a later, wider EXEC might read.
+    enum class Lanes { All, Active };
     PlaceholderRoots before(uint32_t pc, const std::vector<PlaceholderWord>&,
-                            uint32_t work_limit = 1000000) const;
+                            uint32_t work_limit = 1000000, Lanes lanes = Lanes::All) const;
 };
 } // namespace prosper::gpu::detail
