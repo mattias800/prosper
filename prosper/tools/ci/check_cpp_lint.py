@@ -146,6 +146,21 @@ def compile_db_files(build):
     return {os.path.normcase(str(Path(e["directory"], e["file"]).resolve())) for e in entries}
 
 
+def other_spelling(path, in_db):
+    """The database's name for the same file on disk, or None.
+
+    A bind mount (a container's /home beside the host's /var/home) gives one file two paths that
+    resolve() does not unify. Every changed file is then missing from the database, and the check
+    used to skip them all and print "clean".
+    """
+    name = os.path.basename(path)
+    for known in in_db:
+        if os.path.basename(known) == name and os.path.exists(known) and os.path.exists(path):
+            if os.path.samefile(known, path):
+                return known
+    return None
+
+
 def check_tidy(root, ranges, build, clang_tidy, extra_args, jobs):
     """clang-tidy over each changed file; returns (problems, warnings, skipped)."""
     in_db = compile_db_files(build)
@@ -161,6 +176,12 @@ def check_tidy(root, ranges, build, clang_tidy, extra_args, jobs):
         if absolute in in_db or path.endswith(HEADER_SUFFIXES):
             targets.append(path)
         else:
+            known = other_spelling(absolute, in_db)
+            if known:
+                raise RuntimeError(
+                    f"the build knows {path} as {known}: this checkout is reached through another "
+                    "path. Run from the one the build was configured with"
+                )
             skipped.append(f"{path}: not in {build}/compile_commands.json (not built here)")
 
     def one(path):
