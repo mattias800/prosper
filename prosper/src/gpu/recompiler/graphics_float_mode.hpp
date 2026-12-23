@@ -14,7 +14,8 @@ struct GraphicsFloatMode {
     bool clamp_passes_nan = false;
 
     constexpr bool canonical() const {
-        return (available || (value == 0 && !ieee_mode && !clamp_passes_nan)) && fp16_overflow.canonical();
+        return (available || (value == 0 && !ieee_mode && !clamp_passes_nan)) &&
+               fp16_overflow.canonical();
     }
     bool operator==(const GraphicsFloatMode&) const = default;
 };

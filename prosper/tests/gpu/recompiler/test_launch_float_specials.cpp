@@ -37,14 +37,23 @@ Words program(bool clamp, bool pixel, bool ngg = false) {
     else
         code.push_back((0x10u << 25) | (2u << 17) | (1u << 9) | 256u);
     if (ngg)
-        code.insert(code.end(),
-                    {0x7e100280u, 0xb07c3005u, 0xbf900009u, 0xf8000941u, 0x00000008u});
+        code.insert(code.end(), {0x7e100280u, 0xb07c3005u, 0xbf900009u, 0xf8000941u, 0x00000008u});
     code.insert(code.end(), {pixel ? 0xf800180fu : 0xf80008cfu, 0x02020202u, 0xbf810000u});
     return code;
 }
 Words vertex(bool clamp, GraphicsFloatMode mode) {
     const auto code = program(clamp, false);
     return recompile_vertex(code.data(), code.size(), nullptr, nullptr, false, 0, {}, {}, mode);
+}
+Words pixel(bool clamp, bool ieee, bool dx10, bool known = true) {
+    const auto code = program(clamp, true);
+    FragmentFloatFlags flags;
+    flags.available = known;
+    flags.ieee_mode = ieee;
+    flags.dx10_clamp = dx10;
+    return recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX, nullptr,
+                              false, {RecompileDiagnosticStage::Fragment, 0}, {true, 0xc0}, {},
+                              flags);
 }
 Words ngg(bool clamp, GraphicsFloatMode mode) {
     const auto code = program(clamp, false, true);
@@ -64,6 +73,19 @@ TEST(LaunchFloatSpecials, NativeVertexAndNggUseTheirProducingLaunch) {
         EXPECT_NE(compile(false, kIeee), max);
         EXPECT_EQ(compile(true, kIeee), clamp);
     }
+}
+
+TEST(LaunchFloatSpecials, APixelShaderUsesItsOwnLaunchAndTheUsualOneWhenUnknown) {
+    const auto clamp = pixel(true, false, true), max = pixel(false, false, true);
+    ASSERT_FALSE(clamp.empty());
+    ASSERT_FALSE(max.empty());
+    EXPECT_NE(pixel(true, false, false), clamp);
+    EXPECT_EQ(pixel(false, false, false), max);
+    EXPECT_NE(pixel(false, true, true), max);
+    EXPECT_EQ(pixel(true, true, true), clamp);
+    // No recorded launch: a clamp still turns a NaN into zero.
+    EXPECT_EQ(pixel(true, false, false, false), clamp);
+    EXPECT_EQ(pixel(false, false, false, false), max);
 }
 
 TEST(LaunchFloatSpecials, TheShaderKeySeparatesTheClampModes) {

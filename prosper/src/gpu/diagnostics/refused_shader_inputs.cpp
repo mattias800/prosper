@@ -278,8 +278,7 @@ RefusedShaderInputs decode_refused_shader_inputs(const std::vector<uint8_t>& byt
             "not a refused-shader inputs file");
     In in{bytes, bytes.size() - 8, sizeof kMagic};
     const uint32_t schema = in.num<uint32_t>();
-    if (is_refused_graphics_inputs_schema(schema))
-        return decode_refused_graphics_inputs(bytes);
+    if (is_refused_graphics_inputs_schema(schema)) return decode_refused_graphics_inputs(bytes);
     require(schema == 1 || schema == 4 || schema == 7 || schema == 8 ||
                 schema == kRefusedShaderInputsSchema,
             "refused-shader inputs schema");

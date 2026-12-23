@@ -27,8 +27,12 @@ constexpr std::array<uint32_t, 8> kSingles{0x7fc12340, 0x7f812340, 0xffa00000, 0
 constexpr std::array<uint32_t, 8> kHalves{0x7e55, 0x7c01, 0xfd55, 0x3d00,
                                           0xb800, 0x7c00, 0xfc00, 0x3400};
 
-bool nan(uint32_t bits) { return (bits & 0x7fffffffu) > 0x7f800000u; }
-bool signaling(uint32_t bits) { return nan(bits) && !(bits & 0x00400000u); }
+bool nan(uint32_t bits) {
+    return (bits & 0x7fffffffu) > 0x7f800000u;
+}
+bool signaling(uint32_t bits) {
+    return nan(bits) && !(bits & 0x00400000u);
+}
 uint32_t widen(uint32_t half) {
     const uint32_t sign = (half & 0x8000u) << 16, rest = half & 0x7fffu;
     if (rest >= 0x7c00u) return sign | 0x7f800000u | ((rest & 0x3ffu) << 13);
@@ -77,7 +81,9 @@ std::vector<uint32_t> run(const std::vector<uint32_t>& instruction,
 }
 
 // Two NaNs are the same answer. The quiet bit of an f32 min or max is checked by its own test.
-bool same(uint32_t got, uint32_t want) { return got == want || (nan(got) && nan(want)); }
+bool same(uint32_t got, uint32_t want) {
+    return got == want || (nan(got) && nan(want));
+}
 
 enum class Op { Min, Max, Min3, Max3, Med3, Min3First, Max3First, Med3First };
 uint32_t answer(Op op, bool ieee, uint32_t a, uint32_t b) {
@@ -133,12 +139,13 @@ TEST(ComputeFloatSpecials, SingleMinMaxFollowsIeeeMode) {
             }
 }
 
-// The cross-lane form has its own emitter. ROW_ROR 8 gives a lane the S0 of its neighbour at +-8.
+// The cross-lane form has its own emitter. ROW_ROR 8 gives a lane the S0 of its neighbour at +-8
+// (BOUND_CTRL=1, the form that service takes).
 TEST(ComputeFloatSpecials, DppRowMinMaxFollowsIeeeMode) {
     for (const bool max : {false, true})
         for (const bool ieee : {false, true}) {
             const auto out = run({vop2(max ? 0x10 : 0x0f, kVdst, 250),
-                                  kVsrc0 | (0x128u << 8) | (0xffu << 24)},
+                                  kVsrc0 | (0x128u << 8) | (1u << 19) | (0xffu << 24)},
                                  kSingles, kUsualMode | kDx10 | (ieee ? kIeee : 0), 64);
             ASSERT_EQ(out.size(), 64u);
             for (uint32_t lane = 0; lane < 64; ++lane) {
@@ -163,8 +170,7 @@ TEST(ComputeFloatSpecials, HalfMinMaxFollowsIeeeMode) {
                  {"V_MED3_F16", vop3(0x357, kS0, kS1, kInlineOne), Op::Med3}};
     for (const auto& form : forms)
         for (const bool ieee : {false, true}) {
-            const auto out =
-                run(form.words, kHalves, kUsualMode | kDx10 | (ieee ? kIeee : 0), 64);
+            const auto out = run(form.words, kHalves, kUsualMode | kDx10 | (ieee ? kIeee : 0), 64);
             ASSERT_EQ(out.size(), 64u) << form.name;
             for (uint32_t lane = 0; lane < 64; ++lane) {
                 const uint32_t a = kHalves[lane / 8], b = kHalves[lane % 8];
@@ -181,16 +187,16 @@ TEST(ComputeFloatSpecials, ClampPassesANanOnlyWithoutDx10Clamp) {
         const char* name;
         std::vector<uint32_t> words;
         bool half;
-    } forms[] = {{"V_ADD_F32 clamp", vop3(0x103, kS1, kInlineZero, 0, true), false},
-                 {"V_FMA_MIX_F32 clamp",
-                  {0xcc208000u | kVdst, kS1 | (kInlineOne << 9) | (kInlineZero << 18)},
-                  false},
-                 {"V_MAX_F16 SDWA clamp",
-                  {vop2(0x39, kVdst, 249),
-                   kVsrc1 | (6u << 8) | (1u << 13) | (6u << 16) | (6u << 24)},
-                  true},
-                 {"V_MIN3_F16 clamp", vop3(0x351, kS1, kS1, kS1, true), true},
-                 {"V_PK_MAX_F16 clamp", {0xcc12c000u | kVdst, kS1 | (kS1 << 9) | (3u << 27)}, true}};
+    } forms[] = {
+        {"V_ADD_F32 clamp", vop3(0x103, kS1, kInlineZero, 0, true), false},
+        {"V_FMA_MIX_F32 clamp",
+         {0xcc208000u | kVdst, kS1 | (kInlineOne << 9) | (kInlineZero << 18)},
+         false},
+        {"V_MAX_F16 SDWA clamp",
+         {vop2(0x39, kVdst, 249), kVsrc1 | (6u << 8) | (1u << 13) | (6u << 16) | (6u << 24)},
+         true},
+        {"V_MIN3_F16 clamp", vop3(0x351, kS1, kS1, kS1, true), true},
+        {"V_PK_MAX_F16 clamp", {0xcc12c000u | kVdst, kS1 | (kS1 << 9) | (3u << 27)}, true}};
     for (const auto& form : forms)
         for (const bool dx10 : {false, true}) {
             const auto& values = form.half ? kHalves : kSingles;

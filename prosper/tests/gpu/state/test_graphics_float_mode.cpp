@@ -17,8 +17,8 @@ TEST(GraphicsFloatMode, EachPhysicalBankRetainsEveryModeAndIeeeBit) {
             for (uint32_t flags = 0; flags < 4; ++flags) {
                 const bool ieee = flags & 1, clamp_passes_nan = !(flags & 2);
                 GpuState state;
-                state.sh[registers[stage]] = (mode << 12) | (ieee ? 0x00800000u : 0) |
-                                             (clamp_passes_nan ? 0 : 0x00200000u);
+                state.sh[registers[stage]] =
+                    (mode << 12) | (ieee ? 0x00800000u : 0) | (clamp_passes_nan ? 0 : 0x00200000u);
                 const auto got = graphics_float_mode(state, stages[stage]);
                 EXPECT_TRUE(got.available);
                 EXPECT_EQ(got.value, mode);

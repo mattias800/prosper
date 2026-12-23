@@ -231,8 +231,7 @@ RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>& b
             "graphics-input checksum");
     In in{std::span(bytes).first(bytes.size() - 8), sizeof kMagic};
     const auto schema = in.num<uint32_t>();
-    require(is_refused_graphics_inputs_schema(schema),
-            "graphics-input schema");
+    require(is_refused_graphics_inputs_schema(schema), "graphics-input schema");
     RefusedShaderInputs result;
     result.stage = in.text();
     result.program_address = in.num<uint64_t>();

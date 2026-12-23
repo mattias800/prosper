@@ -53,8 +53,8 @@ uint32_t SpirvCompute::unpack_half_extremum(uint32_t dword, uint32_t which) {
     const uint32_t payload =
         ibin(Op_ShiftLeftLogical, ibin(Op_BitwiseAnd, half, uconst(0x3ffu)), uconst(13));
     const uint32_t nan = ibin(Op_BitwiseOr, ibin(Op_BitwiseOr, sign, uconst(kInfinity)), payload);
-    const uint32_t is_nan = ucmp(
-        Op_UGreaterThan, ibin(Op_BitwiseAnd, half, uconst(0x7fffu)), uconst(0x7c00u));
+    const uint32_t is_nan =
+        ucmp(Op_UGreaterThan, ibin(Op_BitwiseAnd, half, uconst(0x7fffu)), uconst(0x7c00u));
     return sel(is_nan, nan, value);
 }
 
