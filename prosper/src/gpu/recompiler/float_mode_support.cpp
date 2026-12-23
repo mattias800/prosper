@@ -71,7 +71,7 @@ public:
 
     void add(const FloatModeRequest& request, const Control& single, const Control& other) {
         if (request.uses32) add32(single, other);
-        if (request.uses16) add16(other);
+        if (request.uses16 || request.converts_formats) add16(other);
     }
     void miss(const std::string& why) {
         if (!plan_.missing.empty()) plan_.missing += ',';
@@ -119,7 +119,9 @@ private:
     FloatModePlan plan_;
 };
 
-// Whether `mode` at `width` is one of the four modes here, and which support bit it needs.
+constexpr uint32_t kModeSpecials = 4461;   // SignedZeroInfNanPreserve
+
+// Whether `mode` at `width` is one of the modes here, and which support bit it needs.
 uint32_t required_bit(uint32_t mode, uint32_t width) {
     const uint32_t step = width == 16 ? 0 : width == 32 ? 1 : 2;
     switch (mode) {
@@ -127,6 +129,8 @@ uint32_t required_bit(uint32_t mode, uint32_t width) {
         case kModeDenormPreserve: return kFloatPreserve16 << step;
         case kModeRoundingRte: return kFloatRte16 << step;
         case kModeRoundingRtz: return kFloatRtz16 << step;
+        // At 32 and 64 bits it belongs to the float transport and binary64 contracts.
+        case kModeSpecials: return width == 16 ? kFloatSpecials16 : 0;
         default: return 0;
     }
 }
@@ -159,12 +163,16 @@ void reset_float_mode_support_for_test() {
 }
 
 FloatModePlan plan_float_mode(const FloatModeRequest& request, uint32_t support) {
-    if (!request.uses32 && !request.uses16) return {};
+    if (!request.uses32 && !request.uses16 && !request.converts_formats) return {};
     if (!request.available)
         return {{}, request.converts_to_half && (support & kFloatSpecials16), "launch-FLOAT_MODE"};
     Planner planner(support);
+    const uint32_t denorm16 = (request.mode >> 6) & 3;
+    // Without 16-bit arithmetic only the format conversions read this mode.
     planner.add(request, denorm_control((request.mode >> 4) & 3),
-                denorm_control((request.mode >> 6) & 3));
+                denorm_control(request.uses16 ? denorm16 : 3));
+    if (request.uses16 && request.converts_formats && denorm16 == 0)
+        planner.miss("format-conversion-under-FP_DENORM16-flush");
     planner.add(request, round_control(request.mode & 3), round_control((request.mode >> 2) & 3));
     // Without it an overflow to infinity, a NaN and a negative zero are the driver's to choose.
     if (request.converts_to_half && !(support & kFloatSpecials16))
@@ -219,8 +227,10 @@ std::vector<FloatModeDeclaration> declared_float_modes(std::span<const uint32_t>
     return out;
 }
 
-bool rounding(uint32_t mode) {
-    return mode == kModeRoundingRte || mode == kModeRoundingRtz;
+enum class Field { Denorm, Rounding, Specials };
+Field field_of(uint32_t mode) {
+    if (mode == kModeSpecials) return Field::Specials;
+    return mode == kModeRoundingRte || mode == kModeRoundingRtz ? Field::Rounding : Field::Denorm;
 }
 
 // Leaves what the device takes: a mode it has, and modes that differ only where it lets them.
@@ -230,12 +240,13 @@ std::vector<FloatModeDeclaration> admissible(std::vector<FloatModeDeclaration> m
         modes, [&](const auto& m) { return !(support & required_bit(m.execution_mode, m.width)); });
     const auto declared = modes;
     std::erase_if(modes, [&](const auto& m) {
-        const bool round = rounding(m.execution_mode);
+        const Field field = field_of(m.execution_mode);
+        const bool round = field == Field::Rounding;
         const uint32_t independent32 = round ? kFloatRound32Independent : kFloatDenorm32Independent;
         const uint32_t independent_all =
             round ? kFloatRoundAllIndependent : kFloatDenormAllIndependent;
         return std::ranges::any_of(declared, [&](const auto& other) {
-            if (rounding(other.execution_mode) != round ||
+            if (field_of(other.execution_mode) != field ||
                 other.execution_mode == m.execution_mode || other.width == m.width)
                 return false;
             return !(support &
@@ -243,6 +254,16 @@ std::vector<FloatModeDeclaration> admissible(std::vector<FloatModeDeclaration> m
         });
     });
     return modes;
+}
+
+// Whether a width that this contract does not own also needs SignedZeroInfNanPreserve.
+bool wide_specials(std::span<const uint32_t> spirv, uint32_t mode) {
+    if (mode != kModeSpecials) return false;
+    for (size_t at = 5; at < spirv.size() && (spirv[at] >> 16); at += spirv[at] >> 16)
+        if (spirv[at] == (4u << 16 | kOpExecutionMode) && at + 3 < spirv.size() &&
+            spirv[at + 2] == mode && spirv[at + 3] != 16)
+            return true;
+    return false;
 }
 }   // namespace
 
@@ -261,13 +282,23 @@ size_t strip_unsupported_float_modes(std::vector<uint32_t>& spirv, uint32_t supp
         if (op == kOpCapability && length == 2)
             for (const auto& mode : declared)
                 if (spirv[at + 1] == float_mode_capability(mode.execution_mode))
-                    keep = std::ranges::find(kept, mode.execution_mode,
+                    keep = wide_specials(spirv, mode.execution_mode) ||
+                           std::ranges::find(kept, mode.execution_mode,
                                              &FloatModeDeclaration::execution_mode) != kept.end();
         if (keep) out.insert(out.end(), spirv.begin() + at, spirv.begin() + at + length);
         at += length;
     }
     spirv = std::move(out);
     return declared.size() - kept.size();
+}
+
+const char* missing_float_feature(std::span<const uint32_t> spirv, uint32_t support) {
+    constexpr uint32_t kCapFloat16 = 9;
+    if (support & kFloatConvert16) return nullptr;
+    // Capabilities come first in a module.
+    for (size_t at = 5; at + 1 < spirv.size() && spirv[at] == (2u << 16 | kOpCapability); at += 2)
+        if (spirv[at + 1] == kCapFloat16) return "shaderFloat16";
+    return nullptr;
 }
 
 }   // namespace prosper::gpu

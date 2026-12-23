@@ -90,3 +90,27 @@ TEST(GraphicsFloatMode, BothStagesFollowTheirModeAndNoOther) {
     }
     if (!realized) GTEST_SKIP() << "this device can declare none of these modes";
 }
+
+// A module from another device's capture: it computes half floats, and this device has no
+// shaderFloat16. The renderer must not hand it to the driver.
+TEST(GraphicsFloatMode, AStoredHalfModuleIsRefusedWhereTheDeviceHasNoFloat16) {
+    const auto& device = prosper::test::render_vk_ctx();
+    const uint32_t support = published_float_mode_support();
+    if (!(support & kFloatConvert16)) GTEST_SKIP() << "this device makes no such module";
+    const Words module = pixel_module(0xc0, 0xc0);
+    ASSERT_FALSE(module.empty());
+    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    info.codeSize = module.size() * sizeof(uint32_t);
+    info.pCode = module.data();
+    const auto create = [&](uint32_t published) {
+        reset_float_mode_support_for_test();
+        publish_float_mode_support(published);
+        VkShaderModule out = VK_NULL_HANDLE;
+        const VkResult result =
+            prosper::test::create_render_shader_module_checked(device.dev, info, &out);
+        if (out) vkDestroyShaderModule(device.dev, out, nullptr);
+        return result;
+    };
+    EXPECT_EQ(create(support & ~kFloatConvert16), VK_ERROR_FEATURE_NOT_PRESENT);
+    EXPECT_EQ(create(support), VK_SUCCESS);
+}

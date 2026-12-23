@@ -7,6 +7,7 @@
 #include "gpu/recompiler/float_mode_support.hpp"
 
 #include <cstdint>
+#include <cstdio>
 #include <span>
 #include <vector>
 
@@ -48,7 +49,8 @@ struct FloatDeviceFeatures {
 };
 
 // vkCreateShaderModule's input without the FLOAT_MODE declarations this device lacks: a module
-// from another device's capture may carry them. A module that needs Float16 is not helped by this.
+// from another device's capture may carry them. A module that needs a feature this device lacks is
+// refused by name in `create`.
 class FloatModeAdmittedModule {
 public:
     explicit FloatModeAdmittedModule(const VkShaderModuleCreateInfo& module) : info_(module) {
@@ -61,7 +63,20 @@ public:
     }
     FloatModeAdmittedModule(const FloatModeAdmittedModule&) = delete;
     FloatModeAdmittedModule& operator=(const FloatModeAdmittedModule&) = delete;
-    const VkShaderModuleCreateInfo* info() const { return &info_; }
+    // vkCreateShaderModule for `owner`, or VK_ERROR_FEATURE_NOT_PRESENT with a line that says what
+    // is missing.
+    VkResult create(const char* owner, VkDevice device, VkShaderModule* out) const {
+        *out = VK_NULL_HANDLE;
+        const std::span words(info_.pCode, info_.codeSize / sizeof(uint32_t));
+        const char* missing =
+            gpu::missing_float_feature(words, gpu::published_float_mode_support());
+        if (!missing) return vkCreateShaderModule(device, &info_, nullptr, out);
+        std::fprintf(stderr,
+                     "[float-mode] %s REFUSED module: it computes half floats and the executing "
+                     "device does not enable %s (#4059)\n",
+                     owner, missing);
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
 
 private:
     VkShaderModuleCreateInfo info_;

@@ -285,14 +285,19 @@
     uint32_t t_v2f() { if (!t_v2f_cache) { t_v2f_cache = id(); put(types, Op_TypeVector, {t_v2f_cache, t_f32, 2}); } return t_v2f_cache; }
     // pack two f32 (raw VGPR bits) into a dword of two f16 halves (src0->low, src1->high). Uses SPIR-V
     // PackHalf2x16, whose rounding is the driver's: RADV truncates (#4059).
-    uint32_t pack_half2x16(uint32_t a, uint32_t b);
+    uint32_t pack_half2x16(uint32_t a, uint32_t b);   // a format conversion
+    uint32_t pack_half_words(uint32_t a, uint32_t b);
     // Vertex-attribute unpacking (buffer_load_format_* with a packed data format). Each returns the
     // component as raw float VGPR bits, matching how the hardware presents a format load to the shader.
     //   unpack_norm: extract a `bits`-wide field at `bit_off` of `dword`, convert to float, divide by
     //   `norm` (255/127/65535/32767) — the UNORM/SNORM normalization; SNORM is clamped to >= -1.0.
     uint32_t unpack_norm(uint32_t dword, uint32_t bit_off, uint32_t bits, bool is_signed, float norm);
     // unpack_half: extract one of the two f16 halves packed in `dword` (which=0 low, 1 high) -> float bits.
+    // An ALU operand, whose denormals FLOAT_MODE governs. The `_format_` form is a buffer, image or
+    // export format conversion, which it does not (FloatModeRequest::converts_formats).
     uint32_t unpack_half(uint32_t dword, uint32_t which);
+    uint32_t unpack_format_half(uint32_t dword, uint32_t which);
+    uint32_t unpack_half_word(uint32_t dword, uint32_t which);
     // One channel of a compressed (COMPR) colour export: half `which` of `dword`, decoded as
     // SPI_SHADER_COL_FORMAT says it was packed, and delivered as the bits the MRT's output class
     // expects (#4703). Defined in spirv/fragment_color_export.cpp.
@@ -318,7 +323,11 @@
     // whose rounding is the driver's.
     uint32_t pack_half_lo(uint32_t fbits);
     uint32_t pack_half_lo_unspecified(uint32_t fbits) {
-        return ibin(Op_BitwiseAnd, pack_half2x16(fbits, bcu(fconstf(0.0f))), uconst(0xFFFFu));
+        converts_half_formats = true;
+        return pack_half_low_word(fbits);
+    }
+    uint32_t pack_half_low_word(uint32_t fbits) {
+        return ibin(Op_BitwiseAnd, pack_half_words(fbits, bcu(fconstf(0.0f))), uconst(0xFFFFu));
     }
 // clang-format on
 #endif

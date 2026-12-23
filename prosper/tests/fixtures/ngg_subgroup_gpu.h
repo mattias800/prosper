@@ -329,7 +329,7 @@ ngg_shell_pipeline(const RenderVkCtx& ctx, const prosper::gpu::NggSubgroupStages
     module_info.pCode = shell.data();
     if (!entry->guest || !entry->empty || !entry->shell ||
         vkCreatePipelineLayout(ctx.dev, &layout_info, nullptr, &entry->layout) != VK_SUCCESS ||
-        vkCreateShaderModule(ctx.dev, &module_info, nullptr, &entry->module) != VK_SUCCESS)
+        create_render_shader_module_checked(ctx.dev, module_info, &entry->module) != VK_SUCCESS)
         return nullptr;
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo required{
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};

@@ -204,9 +204,9 @@ bool BvhCaseRoutes::boxes(uint32_t (&a)[11], uint32_t (&w)[28], const uint32_t& 
     for (uint32_t child = 0; child < 4; ++child) {
         const uint32_t hbase = 4u + child * 3u;
         uint32_t fp16_bounds[6] = {
-            b.unpack_half(w[hbase], 0u),      b.unpack_half(w[hbase], 1u),
-            b.unpack_half(w[hbase + 1u], 0u), b.unpack_half(w[hbase + 1u], 1u),
-            b.unpack_half(w[hbase + 2u], 0u), b.unpack_half(w[hbase + 2u], 1u),
+            b.unpack_format_half(w[hbase], 0u),      b.unpack_format_half(w[hbase], 1u),
+            b.unpack_format_half(w[hbase + 1u], 0u), b.unpack_format_half(w[hbase + 1u], 1u),
+            b.unpack_format_half(w[hbase + 2u], 0u), b.unpack_format_half(w[hbase + 2u], 1u),
         };
         const uint32_t fbase = 4u + child * 6u;
         uint32_t bmin[3], bmax[3];
