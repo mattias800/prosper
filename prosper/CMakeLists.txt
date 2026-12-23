@@ -3514,6 +3514,7 @@ if(TARGET prosper_core)
   # Render-state extraction: fold a stream into a GpuState, then interpret RDNA2 registers.
   prosper_add_gtest(test_render_state
     SOURCES tests/gpu/state/test_render_state.cpp tests/gpu/state/test_raster_launch_facts.cpp
+            tests/gpu/state/test_pixel_shader_effect.cpp
             tests/gpu/state/test_render_state_memo.cpp tests/gpu/state/test_depth_bounds_state.cpp
     LIBRARIES prosper_core)
 

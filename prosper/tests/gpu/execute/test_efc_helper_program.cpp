@@ -308,6 +308,17 @@ TEST(EfcHelperProgram, TheOperationKeepsItsDepthStencilEffect) {
     const Realized with_depth = realize(st);
     EXPECT_TRUE(with_depth.made) << "a depth write is an effect: the draw still executes";
     EXPECT_EQ(with_depth.mask, 0u) << "...and writes no colour";
+
+    // #5609: its inherited pixel shader may be freed. The masks are inherited too, so they still
+    // name a colour write that the helper does not do.
+    alignas(256) static uint32_t reused[256];
+    std::fill(std::begin(reused), std::end(reused), 0xFFFFFFFFu);
+    set_pgm(st, P::SPI_SHADER_PGM_LO_PS, P::SPI_SHADER_PGM_HI_PS, reused);
+    EXPECT_FALSE(realize(st).made) << "nothing says the shader has no other effect";
+    st.cx[P::DB_SHADER_CONTROL] = 0;
+    const Realized freed = realize(st);
+    EXPECT_TRUE(freed.made);
+    EXPECT_EQ(freed.mask, 0u);
 }
 
 // #4680: the helper binds no pixel shader of its own; it runs with whatever the previous draw left

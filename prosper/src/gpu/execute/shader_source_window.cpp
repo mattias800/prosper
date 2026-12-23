@@ -7,8 +7,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cinttypes>
+#include <cstdio>
+#include <mutex>
+#include <set>
+#include <string>
 
 extern "C" const void* prosper_agc_shader_header_for_code(uint64_t code_addr);
+extern "C" const void* prosper_agc_shader_header_for_code_mode(uint64_t code_addr, int newest);
 
 namespace prosper::gpu {
 bool guest_readable(uint64_t address, uint32_t bytes);
@@ -54,6 +60,23 @@ size_t native_shader_source_dwords(uint64_t address, size_t maximum_dwords) {
 }
 
 namespace {
+std::string describe_header(uint64_t address, const AgcShaderHeader* registered) {
+    AgcShaderHeader header{};
+    const auto at = uint64_t(uintptr_t(registered));
+    if (!registered) return "none";
+    char text[192];
+    if (!host::guest_read_exact(at, &header, sizeof(header))) {
+        std::snprintf(text, sizeof text, "0x%" PRIx64 "(unreadable)", at);
+        return text;
+    }
+    const bool readable = header.shader_size && guest_readable(address, header.shader_size);
+    std::snprintf(text, sizeof text,
+                  "0x%" PRIx64 "(magic=0x%x code=0x%" PRIx64 " size=%u type=%u range-readable=%d)",
+                  at, header.file_header, uint64_t(uintptr_t(header.code)), header.shader_size,
+                  unsigned(header.type), readable ? 1 : 0);
+    return text;
+}
+
 bool complete_instruction_prefix(const uint32_t* code, size_t dwords) {
     if (!code || !dwords) return false;
     for (size_t pc = 0; pc < dwords;) {
@@ -69,6 +92,25 @@ bool complete_instruction_prefix(const uint32_t* code, size_t dwords) {
     return true;
 }
 }   // namespace
+
+void report_unavailable_shader_source(const char* stage, uint64_t address,
+                                      const AgcShaderHeader* registered_header, const char* draw) {
+    static std::mutex mutex;
+    static std::set<uint64_t> reported;
+    {
+        const std::scoped_lock lock(mutex);
+        if (reported.size() >= 64 || !reported.insert(address).second) return;
+    }
+    const auto* newest =
+        static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code_mode(address, 1));
+    std::fprintf(stderr,
+                 "[shader-source] %s 0x%" PRIx64
+                 " has no usable code window; its draws are dropped. header=%s newest=%s "
+                 "code-readable=%d draw: %s\n",
+                 stage, address, describe_header(address, registered_header).c_str(),
+                 newest == registered_header ? "same" : describe_header(address, newest).c_str(),
+                 guest_readable(address, sizeof(uint32_t)) ? 1 : 0, draw);
+}
 
 size_t shader_source_code_span(const uint32_t* code, size_t dwords) {
     return complete_instruction_prefix(code, dwords) ? rdna2_recompile_code_span(code, dwords) : 0;

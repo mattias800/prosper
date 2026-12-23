@@ -301,6 +301,70 @@ TEST_F(ShaderSourceWindow, MissingPhysicalProgramRefusesBeforeAnyNativeAnalysis)
     EXPECT_EQ(shader_decode_cache_stats().misses, before_decode.misses);
 }
 
+// #5609: Summer Sports clears stencil once per frame with whatever pixel shader ran last still bound,
+// and that program's memory is gone after a scene change.
+TEST_F(ShaderSourceWindow, AStencilClearDoesNotNeedTheFreedPixelShaderLeftBound) {
+    PageWindow pages;
+    ASSERT_TRUE(pages.valid());
+    ASSERT_TRUE(pages.guard_middle());
+    auto state = state_for(pages.middle());
+    state.cx[P::CB_TARGET_MASK] = 0;
+    state.cx[P::DB_SHADER_CONTROL] = 0;
+    state.cx[P::DB_RENDER_CONTROL] = 0x2;   // STENCIL_CLEAR_ENABLE
+    for (const bool shared : {false, true}) {
+        DrawItem draw;
+        ASSERT_TRUE(
+            realize_draw_item(state, nullptr, 3, std::size(vertex), false, draw, nullptr, shared));
+        EXPECT_FALSE(draw.vs_words().empty());
+        EXPECT_FALSE(draw.fs_words().empty());
+        EXPECT_FALSE(draw.prt);
+        EXPECT_TRUE(draw.ps.stencil_clear_enable);
+        EXPECT_EQ(draw.ps.color_write_mask, 0u);
+    }
+
+    auto rectangle = state;
+    rectangle.uc[P::VGT_PRIMITIVE_TYPE] = 7;
+    DrawItem rect_clear;
+    EXPECT_TRUE(
+        realize_draw_item(rectangle, nullptr, 3, std::size(vertex), false, rect_clear, nullptr));
+
+    // The same draw needs its program as soon as that program may discard or write a colour.
+    auto discards = state;
+    discards.cx[P::DB_SHADER_CONTROL] = 0x40;   // KILL_ENABLE
+    auto writes = state;
+    writes.cx[P::CB_TARGET_MASK] = 0xf;
+    for (const auto& needed : {discards, writes}) {
+        DrawItem draw;
+        OperationRealizationFailure failure;
+        EXPECT_FALSE(
+            realize_draw_item(needed, nullptr, 3, std::size(vertex), false, draw, &failure));
+        EXPECT_EQ(failure.reason, RealizationFailureReason::MissingProgram);
+    }
+}
+
+// The freed memory is usually still mapped and holds something else by now. The draw must run the
+// null program, not whatever is there.
+TEST_F(ShaderSourceWindow, AStencilClearIgnoresMemoryThatWasReusedAfterThePixelShaderWasFreed) {
+    alignas(256) static std::array<uint32_t, 256> reused;
+    reused.fill(0xffffffffu);
+    auto state = state_for(uint64_t(uintptr_t(reused.data())));
+    state.cx[P::CB_TARGET_MASK] = 0;
+    state.cx[P::DB_SHADER_CONTROL] = 0;
+    state.cx[P::DB_RENDER_CONTROL] = 0x2;   // STENCIL_CLEAR_ENABLE
+    DrawItem draw;
+    ASSERT_TRUE(realize_draw_item(state, nullptr, 3, std::size(vertex), false, draw));
+    EXPECT_EQ(draw.fs_guest_addr, null_pixel_shader().address);
+    EXPECT_FALSE(draw.has_pixel_inputs && draw.pixel_inputs.consumed_mask != 0);
+
+    // A draw with no effect at all is recorded with the program the guest bound.
+    state.cx[P::DB_RENDER_CONTROL] = 0;
+    OperationRealizationFailure failure;
+    EXPECT_FALSE(realize_draw_item(state, nullptr, 3, std::size(vertex), false, draw, &failure));
+    EXPECT_EQ(failure.reason, RealizationFailureReason::NoEffect);
+    ASSERT_EQ(failure.stages.size(), 2u);
+    EXPECT_EQ(failure.stages[1].program_addr, uint64_t(uintptr_t(reused.data())));
+}
+
 TEST_F(ShaderSourceWindow, RealRegistrationCannotHideAnUnreadableTailBehindAShortBudget) {
     // Registration owns the original mapping for the process, just as the normal AGC registry
     // retains its header; a recycled VA must not accidentally select this deliberately bad record.
