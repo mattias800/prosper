@@ -624,6 +624,27 @@ modules, `tools/shader_cost` on RADV STRIX_HALO, Mesa 26.1.4; no shipped output 
   route and the prototype +1.1%. So the routing is the cost, and carrying SSA values across the
   edges instead of Function variables would gain almost nothing in machine code.
 
+**Step 11, piece 1: structured control flow for direct dispatch** (2026-12-23,
+`dispatcher/structured_groups`). A region whose lanes all take the same branch is emitted as ifs and
+loops around the same groups; the other regions keep the switch and report why
+(`dispatcher/region_form`).
+
+- Corpus: the same 114 modules change and no verdict does, with the machine code of the prototype
+  above. No region keeps the switch for its shape: every one that does is `synchronized`. Of the 114,
+  24 run fewer waves per SIMD (never under 8), because the values the switch form spilled to 6,296
+  SGPR slots or copied now stay in VGPRs. All 24 lose 18-50% of their instructions.
+- Compiles recorded in 19 live game runs (1,458 programs, accepted ones included): 28 hold a
+  dispatcher, 25 of them become structured, instructions 73,019 -> 51,731 (-29%), and one runs
+  fewer waves. No verdict changes.
+- An early end inside a loop or a nested if does not nest. No recorded program has one.
+- Two captured *Luna Abyss* frames, replayed with both forms (`gpu_replay --recompile-raw
+  --dump-post-compute-resource`): every finite texel is equal. A depth downsample differs in 260
+  texels per frame that are NaN in both. `NMin` of two NaNs may return either, and the driver orders
+  the operands differently, so a byte difference there is not a finding.
+- GPU time is open. Those dispatches take under 2 ms, and programs the change does not touch vary as
+  much between the arms. `PROSPER_DISPATCH_SWITCH=1` selects the old form for a run in a game.
+- Next: a native subgroup size for more programs (piece 2), then the regions that stay synchronized.
+
 ## Open questions
 
 1. **Does step 8 need its own ADR?** Recommended: yes. Steps 1-7 restructure control flow, which

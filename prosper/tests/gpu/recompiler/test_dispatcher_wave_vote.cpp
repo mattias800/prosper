@@ -22,6 +22,7 @@
 // the dispatcher's graphics arm. None of the three existing reductions can serve it: two are
 // compute-only (workgroup barriers / a compute-only gate) and the third pins a fragment-stage backend
 // contract. That gap is real and is left open on #3573.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <gtest/gtest.h>
 
@@ -48,7 +49,6 @@ static uint32_t count_opcode(const std::vector<uint32_t>& spv, uint32_t opcode) 
     return n;
 }
 
-constexpr uint32_t kOpSwitch = 251;
 constexpr uint32_t kOpGroupNonUniformAny = 335;
 
 static std::vector<uint32_t> compile_fixture(const uint32_t* code, size_t dwords,
@@ -126,8 +126,8 @@ TEST(DispatcherWaveVote, Contract) {
     // THE CONTROL, and it is load-bearing. If this program did not actually take the dispatcher
     // route, the arm below would be asserting something about the structurizer instead -- which
     // already voted, and would pass while proving nothing about the change.
-    CHECK(count_opcode(frag, kOpSwitch) >= 1,
-          "CONTROL: this program lowered through the CFG DISPATCHER (the module has an OpSwitch), "
+    CHECK(prosper::test::uses_dispatcher(frag),
+          "CONTROL: this program lowered through the CFG DISPATCHER (the module names a region), "
           "so the arm below is about the dispatcher and not the structurizer");
 
     CHECK(count_opcode(frag, kOpGroupNonUniformAny) >= 1,
@@ -209,7 +209,8 @@ TEST(DispatcherWaveVote, Contract) {
         if (!narrowed.empty() && !restored.empty()) {
             // CONTROLS: both must reach the dispatcher, or the comparison is about routing rather
             // than about the escape.
-            CHECK(count_opcode(narrowed, kOpSwitch) >= 1 && count_opcode(restored, kOpSwitch) >= 1,
+            CHECK(prosper::test::uses_dispatcher(narrowed) &&
+                      prosper::test::uses_dispatcher(restored),
                   "CONTROL: both variants lower through the CFG dispatcher");
             CHECK(fragment_vcc_branch_is_wave_uniform_for_test(
                       exec_restored_ps, std::size(exec_restored_ps), 5),
@@ -275,7 +276,7 @@ TEST(DispatcherWaveVote, Contract) {
             compile_fixture(decoy_sdst_cmp_ps, std::size(decoy_sdst_cmp_ps));
         CHECK(!decoy.empty(), "the decoy-destination variant recompiles");
         if (!decoy.empty()) {
-            CHECK(count_opcode(decoy, kOpSwitch) >= 1,
+            CHECK(prosper::test::uses_dispatcher(decoy),
                   "CONTROL: the decoy variant lowers through the CFG dispatcher too");
             // The two scan results are the discriminator for this arm. The restored program (asserted
             // TRUE by the control above) and this one differ only by the inserted decoy, so a FALSE

@@ -1,5 +1,6 @@
 // Complete writes under A and parent&~A cover the saved parent. Neither an absent source in one
 // half nor a register-file placeholder may authenticate that whole-parent DATA at a fresh compare.
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -64,15 +65,7 @@ Result compile(const std::vector<uint32_t>& code) {
 
 void dispatcher(const Result& result) {
     ASSERT_FALSE(result.module.empty()) << result.reject;
-    bool found = false;
-    for (std::size_t word = 5; word < result.module.size();) {
-        const uint32_t count = result.module[word] >> 16;
-        ASSERT_NE(count, 0u);
-        ASSERT_LE(word + count, result.module.size());
-        found |= (result.module[word] & 0xffffu) == 251; // OpSwitch
-        word += count;
-    }
-    EXPECT_TRUE(found);
+    EXPECT_TRUE(prosper::test::uses_dispatcher(result.module));
 }
 
 void missing(const Result& result, uint32_t pc = 8) {

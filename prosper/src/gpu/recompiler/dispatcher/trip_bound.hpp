@@ -29,6 +29,7 @@ public:
     // announced-but-inert lever is worse than no lever: it invites exactly the reading that the
     // instrument was applied, which is how a null result gets published as evidence.
     uint32_t apply(DispatchEmission& e, uint32_t keep_going) const;
+    bool armed() const { return count_var != 0; }
 
 private:
     uint32_t phase = 0, bound = 0;

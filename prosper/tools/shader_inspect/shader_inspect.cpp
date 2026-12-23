@@ -20,6 +20,7 @@
 #include "gpu/resources/shader_resources.hpp"
 #include "cfg_services_report.hpp"
 #include "dispatch_facts_report.hpp"
+#include "dispatch_form_report.hpp"
 #include "dispatch_validity_report.hpp"
 #include "missing_reads_report.hpp"
 
@@ -366,6 +367,8 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
     std::optional<prosper::gpu::ir::cfg::ExecCensusSuspend> census_pause;
     if (prosper::gpu::ir::analysis::WordFactCensus::active()) census_pause.emplace();
     const prosper::gpu::dispatcher::shadow::DispatchFactCensus::Suspend dispatch_facts_pause;
+    // --dispatch-form is not about these.
+    const prosper::gpu::dispatcher::RegionFormCapture fallback_forms;
     const RefusedShaderReplay fallback = replay_refused_shader_inputs(words, inputs, false);
     census_pause.reset();
     if (replay.choices_diverged && replay.incomplete.empty())
@@ -561,6 +564,7 @@ int main(int argc, char** argv) {
     bool cfg_dispatch_facts = false;
     bool missing_reads = false;
     bool analysis_validity = false;
+    bool dispatch_form = false;
     bool trace_words = false;
     bool cfg_services = false;
     std::string inputs_path;
@@ -596,6 +600,8 @@ int main(int argc, char** argv) {
             cfg_word_facts = true;
         } else if (arg == "--cfg-dispatch-facts") {
             cfg_dispatch_facts = true;
+        } else if (arg == "--dispatch-form") {
+            dispatch_form = true;
         } else if (arg == "--missing-reads") {
             missing_reads = true;
         } else if (arg == "--dispatch-validity=analysis") {
@@ -647,6 +653,7 @@ int main(int argc, char** argv) {
         (cfg_word_facts && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_dispatch_facts && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (trace_words && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
+        (dispatch_form && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (cfg_services && ((stage.empty() && inputs_path.empty()) || cfg_regions)) ||
         (!stage.empty() && stage != "vertex" && stage != "fragment" && stage != "compute")) {
         std::fprintf(stderr, "usage: %s <raw-rdna2.bin> [--stage vertex|fragment|compute]\n", argv[0]);
@@ -671,6 +678,7 @@ int main(int argc, char** argv) {
                      argv[0]);
         std::fprintf(stderr,
                      "       add --cfg-dispatch-blocks to a --stage or --inputs recompile\n");
+        std::fprintf(stderr, "       add --dispatch-form to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --missing-reads to an --inputs recompile\n");
         std::fprintf(stderr, "       add --dispatch-validity=analysis to an --inputs recompile\n");
         std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
@@ -762,6 +770,8 @@ int main(int argc, char** argv) {
             "entry and per pc) with the same analysis, solved over the dispatcher's own blocks:\n"
             "one `case=` line per reader that would get a different answer, one line per region,\n"
             "and a `cfg-dispatch-facts-end` summary (IR_CONTROL_FLOW_PLAN step 9).\n"
+            "--dispatch-form says, for each CFG dispatcher region the recompile built, whether it\n"
+            "became structured control flow or a loop around a switch, and why (the same modes).\n"
             "--missing-reads lists each guest register the replayed module reads as zero because\n"
             "prosper holds no value for it: its cause (never-loaded, launch-unsupplied,\n"
             "launch-unknown, lost-write) and what the recorded launch registers put there.\n"
@@ -831,6 +841,8 @@ int main(int argc, char** argv) {
     if (trace_words) prosper::gpu::set_vector_word_trace(stderr);
     std::optional<prosper::tools::CfgServicesReport> services_report;
     if (cfg_services) services_report.emplace();
+    std::optional<prosper::tools::DispatchFormReport> dispatch_form_report;
+    if (dispatch_form) dispatch_form_report.emplace();
     if (!inputs_path.empty())
         return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
                                       assume_one_sample, missing_reads, analysis_validity);

@@ -2,6 +2,7 @@
 // owner SSA value. Losing their confinement rejects a real active-lane read; inventing a subset
 // would instead let absent lanes form a predicate. Emit actual CMPX/writers, including old-word
 // accumulators, and keep CFG joins, carried obligations and later generations separate.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -450,17 +451,16 @@ Words publication_loop(const Words& body, const Words& seed = {mov6}) {
 }
 void structured_public(const Result& result) {
     ASSERT_FALSE(result.module.empty()) << result.reason;
-    bool loop = false, dispatcher = false;
+    bool loop = false;
     for (std::size_t pc = 5; pc < result.module.size();) {
         const uint32_t count = result.module[pc] >> 16u;
         ASSERT_NE(count, 0u);
         ASSERT_LE(pc + count, result.module.size());
         loop |= (result.module[pc] & 0xffffu) == Op_LoopMerge;
-        dispatcher |= (result.module[pc] & 0xffffu) == Op_Switch;
         pc += count;
     }
     EXPECT_TRUE(loop);
-    EXPECT_FALSE(dispatcher);
+    EXPECT_FALSE(prosper::test::uses_dispatcher(result.module));
 }
 }   // namespace
 

@@ -1,6 +1,7 @@
 // #4774: a structured scalar merge must retain real launch words on skipped edges.
 // Execute production emitted PHIs with nonzero inputs so a fabricated zero cannot pass.
 // The closed CPU interpreter is a value oracle, not a live title or GPU claim.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include <gtest/gtest.h>
@@ -74,7 +75,8 @@ void expect_values(const Compiled& result, uint32_t lo, uint32_t hi, bool loop =
                    bool phi = true) {
     ASSERT_FALSE(result.module.empty());
     EXPECT_EQ(has_op(result.module, Op_Phi), phi);
-    EXPECT_FALSE(has_op(result.module, Op_Switch)) << "this must exercise structured PHIs";
+    EXPECT_FALSE(prosper::test::uses_dispatcher(result.module))
+        << "this must exercise structured PHIs";
     EXPECT_EQ(has_op(result.module, Op_LoopMerge), loop);
     bpermute_oracle::Interpreter vm(result.module);
     const auto actual = vm.run_buffers(64u, {{1u, std::vector<uint32_t>(128u, 0xdeadbeefu)}}, 1u);

@@ -23,6 +23,7 @@
 // irreducible loop. Either way the spill really crosses a dispatcher block edge between the write
 // (block 0) and the reload (the join block). The kernels were assembled with
 // llvm-mc -mcpu=gfx1030 -mattr=+wavefrontsize64.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <gtest/gtest.h>
@@ -40,7 +41,6 @@ using namespace prosper::gpu;
 namespace {
 
 constexpr uint32_t kLanes = 64;
-constexpr uint32_t kOpSwitch = 251;
 
 // The reduced kernels branch on s4/s5, so supply actual scalar producers rather than relying
 // on an uninitialized register's historical zero placeholder.
@@ -265,7 +265,7 @@ TEST(CfgSpillSlotDomain, MissingPhysicalHighMaskHalfStaysRefused) {
 TEST(CfgSpillSlotDomain, DataSpilledBeforeTheSameSgprBecomesAMaskSurvivesTheBlockEdge) {
     const std::vector<uint32_t> spv = compile(kDataSpillOfALaterMask);
     ASSERT_FALSE(spv.empty()) << "a data spill of an SGPR that is a mask only later must compile";
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     std::vector<float> input(kLanes);
     for (uint32_t lane = 0; lane < kLanes; ++lane) input[lane] = static_cast<float>(lane);
     const std::vector<float> got = prosper::test::run_compute(spv, input, kLanes, kLanes);
@@ -279,7 +279,7 @@ TEST(CfgSpillSlotDomain, AMaskSpillKeepsTheMaskDomain) {
     const std::vector<uint32_t> spv = compile_native(kMaskSpill);
     ASSERT_FALSE(spv.empty()) << "a spilled saved mask restores EXEC across the block edge\n"
                               << last_terminal_reject_reason(0x50611000u);
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     if (!prosper::test::default_compute_required_subgroup_supported(64u, kLanes))
         GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
     std::vector<uint32_t> out;
@@ -297,7 +297,7 @@ TEST(CfgSpillSlotDomain, AReSpilledMaskReloadKeepsTheMask) {
     const std::vector<uint32_t> spv = compile_native(kMaskReSpill);
     ASSERT_FALSE(spv.empty()) << "a native Wave64 dispatcher holds the reload as the mask\n"
                               << last_terminal_reject_reason(0x50611000u);
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     if (!prosper::test::default_compute_required_subgroup_supported(64u, kLanes))
         GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
     std::vector<uint32_t> out;
@@ -315,7 +315,7 @@ TEST(CfgSpillSlotDomain, AMaskReSpilledThroughAnotherSgprKeepsTheMask) {
     const std::vector<uint32_t> spv = compile_native(kMaskReSpillThroughAnotherSgpr);
     ASSERT_FALSE(spv.empty()) << "a native Wave64 dispatcher holds the reload as the mask\n"
                               << last_terminal_reject_reason(0x50611000u);
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     if (!prosper::test::default_compute_required_subgroup_supported(64u, kLanes))
         GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
     std::vector<uint32_t> out;
@@ -347,7 +347,7 @@ TEST(CfgSpillSlotDomain, APortableDataReadOfAMaskReloadIsRefused) {
 TEST(CfgSpillSlotDomain, ANativeDataReadOfAMaskReloadIsTheBallotWord) {
     const std::vector<uint32_t> spv = compile_native(kNativeDataReadOfAMaskReload);
     ASSERT_FALSE(spv.empty()) << "a native Wave64 dispatcher can form the reloaded mask's word";
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     if (!prosper::test::default_compute_required_subgroup_supported(64u, kLanes))
         GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
     std::vector<uint32_t> out;
@@ -374,7 +374,7 @@ TEST(CfgSpillSlotDomain, AReloadOfADataOrMaskSlotIsRefused) {
 TEST(CfgSpillSlotDomain, AReloadTakesTheDomainTheSlotLastReceived) {
     const std::vector<uint32_t> spv = compile_native(kDataThenMaskSlotReload);
     ASSERT_FALSE(spv.empty()) << "a native Wave64 dispatcher can form the reloaded mask's word";
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     if (!prosper::test::default_compute_required_subgroup_supported(64u, kLanes))
         GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
     std::vector<uint32_t> out;
@@ -392,7 +392,7 @@ TEST(CfgSpillSlotDomain, AReloadTakesTheDomainTheSlotLastReceived) {
 TEST(CfgSpillSlotDomain, AnExecSpilledAcrossABarrierIsRestored) {
     const std::vector<uint32_t> spv = compile_native(kExecSpilledAcrossABarrier);
     ASSERT_FALSE(spv.empty()) << "the phase after the barrier restores EXEC from its spill";
-    EXPECT_TRUE(has_opcode(spv, kOpSwitch)) << "it lowered through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     const std::vector<uint32_t> out = run_native(spv, kLanes);
     if (out.empty()) GTEST_SKIP() << "the device cannot require a 64-lane compute subgroup";
     for (uint32_t lane = 0; lane < kLanes; ++lane)

@@ -1,5 +1,6 @@
 // #4967: replacing VCC with current numeric words must replace its old predicate too.
 // Execute actual compiler CFG/phis and storage sinks on a strict CPU oracle; no Vulkan device.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "fixtures/native_execution_launch.hpp"
@@ -111,15 +112,6 @@ Compiled compile(const std::vector<uint32_t>& p,
     }
     return r;
 }
-bool has_switch(const std::vector<uint32_t>& m) {
-    for (size_t at = 5; at < m.size();) {
-        const auto width = m[at] >> 16u;
-        if (!width || width > m.size() - at) return false;
-        if ((m[at] & 65535u) == 251u) return true;
-        at += width;
-    }
-    return false;
-}
 std::vector<uint32_t> expected(uint64_t mask, uint32_t base = 0) {
     std::vector<uint32_t> out;
     out.reserve(64);
@@ -131,7 +123,7 @@ void values(const std::vector<uint32_t>& p, const std::vector<uint32_t>& want,
             bool direct_descriptors = false) {
     const auto r = compile(p, c, direct_descriptors);
     ASSERT_FALSE(r.module.empty()) << r.reasons;
-    ASSERT_TRUE(has_switch(r.module));
+    ASSERT_TRUE(prosper::test::uses_dispatcher(r.module));
     bpermute_oracle::Interpreter vm(r.module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;
@@ -608,7 +600,7 @@ TEST(NativeNumericVccMove, ASeparateHighDataWordPreservesTheCurrentWave32LowPred
         finish(p);
         const auto r = compile(p, c);
         ASSERT_FALSE(r.module.empty()) << r.reasons;
-        ASSERT_TRUE(has_switch(r.module));
+        ASSERT_TRUE(prosper::test::uses_dispatcher(r.module));
         bpermute_oracle::Interpreter missing_profile(r.module);
         EXPECT_TRUE(missing_profile.run(32, std::vector<uint32_t>(32, 0xdeadbeef)).empty());
         EXPECT_FALSE(missing_profile.error.empty());
@@ -858,7 +850,7 @@ TEST(NativeNumericVccMove, GenericSop2HighDataPreservesAnIndependentWave32LowPre
         finish(p);
         const auto r = compile(p, c);
         ASSERT_FALSE(r.module.empty()) << r.reasons;
-        ASSERT_TRUE(has_switch(r.module));
+        ASSERT_TRUE(prosper::test::uses_dispatcher(r.module));
         bpermute_oracle::Interpreter absent(r.module);
         EXPECT_TRUE(absent.run(32, std::vector<uint32_t>(32, 0xdeadbeef)).empty());
         EXPECT_FALSE(absent.error.empty());

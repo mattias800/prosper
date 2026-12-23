@@ -25,3 +25,8 @@ reaches them. The matrix says nothing about guest results; value oracles are the
 (`dispatcher/shadow/`): outside the listed gaps no reader's verdict may differ between the plan and
 the validity analysis, and the modules may not change. It also pins the entry state a region hands
 to the analysis.
+
+`test_region_form` pins which form a region takes (`dispatcher/region_form.hpp`), one program per
+reason for the switch, and that the form changes no verdict over the matrix. `random_region.hpp`
+writes random nested Wave64 programs and runs them as a guest wave on the CPU;
+`tests/gpu/execute/test_dispatch_forms` compares both forms with it on the device.

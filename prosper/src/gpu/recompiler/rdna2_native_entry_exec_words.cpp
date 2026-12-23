@@ -58,7 +58,8 @@ std::optional<uint32_t> entry_partial(const ComputeDispatchLaunchProfile& profil
     return remainder;
 }
 bool fresh_boundary(const SpirvCompute& b) {
-    if (b.saved_mask_word_analysis_done || b.invocation_guard_merge) return false;
+    if (b.saved_mask_word_analysis_done || b.invocation_guard_merge || b.dispatcher_region_emitted)
+        return false;
     for (size_t at = 0; at < b.code.size();) {
         const uint32_t width = b.code[at] >> 16, op = b.code[at] & 0xffffu;
         if (!width || width > b.code.size() - at || op == Op_BranchConditional || op == Op_Switch ||

@@ -28,6 +28,9 @@ Aliased destinations also retain this check before their temporary map slot beco
 Wide scalar and implicit SCC selectors observe every lane for both supplied condition values;
 genuinely unloaded high words and SCC sources retain their consistent computed selections.
 
+`test_dispatch_forms` runs random nested programs and the dispatcher's service matrix through both
+forms of the CFG dispatcher. The random programs have a CPU model of the guest wave as oracle.
+
 These tests cover the contracts that turn decoded GPU work into executable operations: dependency
 ordering, draw realization, index interpretation, and compiled-shader cache identity. The cache tests
 compare emitted modules and warm-cache behavior without running a game; they are not visual or

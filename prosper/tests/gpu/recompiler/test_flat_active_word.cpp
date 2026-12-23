@@ -1,6 +1,7 @@
 // A complete FLAT load defines its destination for the lanes of its actual EXEC. A fresh
 // comparison may consume those lanes, but a missing address or restored inactive lanes cannot
 // authenticate a predicate. These tests pin the public compiler, not device execution.
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -74,15 +75,7 @@ Compilation compile(const std::vector<uint32_t>& code, bool dispatcher = false,
 
 void dispatcher_module(const Compilation& result) {
     ASSERT_FALSE(result.module.empty()) << result.reason;
-    bool switch_found = false;
-    for (std::size_t word = 5; word < result.module.size();) {
-        const auto count = result.module[word] >> 16;
-        ASSERT_NE(count, 0u);
-        ASSERT_LE(word + count, result.module.size());
-        switch_found |= (result.module[word] & 0xffffu) == 251; // OpSwitch
-        word += count;
-    }
-    EXPECT_TRUE(switch_found);
+    EXPECT_TRUE(prosper::test::uses_dispatcher(result.module));
 }
 
 void missing(const Compilation& result, uint32_t pc, bool dispatcher = false) {

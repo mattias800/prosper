@@ -195,6 +195,21 @@ rests on a loop assumption. `resumed` counts questions in a program whose
 launch state the census was not given: a phase after a barrier, or a merged vertex program that
 never seeds its marks. They are not compared. `--trace-words` shows the old model's side of the same program.
 
+## `--dispatch-form`: which form each dispatcher region took
+
+```bash
+./build-linux/shader_inspect cs_<key>.bin --inputs cs_<key>.inputs --dispatch-form
+dispatch-form entry=0 form=structured groups=31 loops=2 ifs=9
+dispatch-form-end regions=1 structured=1
+```
+
+A modifier for a `--stage` or `--inputs` recompile. A CFG dispatcher region becomes structured
+control flow, or keeps the loop around a switch and says why: `synchronized` (the guest wave is not
+one host subgroup), `subgroup-phase`, `exit-past-end`,
+`dead-groups`, `nesting` with a detail, `trip-bound`, or
+`requested` (`PROSPER_DISPATCH_SWITCH=1`, the comparison arm). The last line counts the regions by
+reason (`src/gpu/recompiler/dispatcher/region_form.hpp`).
+
 ## `--missing-reads`: registers read as zero for want of a value
 
 ```

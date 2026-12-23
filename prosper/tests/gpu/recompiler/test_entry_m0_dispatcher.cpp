@@ -38,7 +38,7 @@
 // accepting, and a reject can only be the dispatcher rejecting — the structured `join_entry_m0`
 // cannot stand in for either, which is what makes this test discriminate the seventh site from the
 // six already covered. Both halves of that are asserted rather than assumed: the compiling controls
-// must contain an `OpSwitch` (only the dispatcher emits one), and the rejecting arm's recorded
+// must hold a dispatcher region (`fixtures/dispatcher_route.hpp`), and the rejecting arm's recorded
 // terminal reason must carry the `cfg-recompile-reject` tag, which only `emit_cfg_state_machine`
 // writes.
 //
@@ -57,6 +57,7 @@
 // other #3133 arms live in returns at its first `[FAIL]`, so a mutation run there cannot tell which
 // arms moved; #3136's author had to build a throwaway probe harness for exactly that. This one is
 // the harness, kept in the tree.
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <gtest/gtest.h>
 
@@ -87,7 +88,6 @@ static bool has(const std::string& haystack, const char* needle) {
     return haystack.find(needle) != std::string::npos;
 }
 
-constexpr uint32_t kOpSwitch = 251;
 
 // A distinct non-zero program address per arm: `record_terminal_reject_reason` early-returns on a
 // zero address, and the reasons are keyed by address, so sharing one would let a later arm's verdict
@@ -274,11 +274,12 @@ TEST(EntryM0Dispatcher, Contract) {
     // The controls first: an arm whose controls have not been read is a reject with no denominator.
     CHECK(!control_a.empty(),
           "control A: the same region with an ordinary scalar write compiles");
-    CHECK(has_opcode(control_a, kOpSwitch),
-          "control A: it lowered through the CFG DISPATCHER (the module contains an OpSwitch)");
+    CHECK(
+        prosper::test::uses_dispatcher(control_a),
+        "control A: it lowered through the CFG DISPATCHER (the module names a dispatcher region)");
     CHECK(!control_b.empty(),
           "control B: an entry-M0 save into an unread register does not block the region");
-    CHECK(has_opcode(control_b, kOpSwitch),
+    CHECK(prosper::test::uses_dispatcher(control_b),
           "control B: a program CONTAINING a save still lowers through the CFG dispatcher");
     CHECK(!control_c.empty(),
           "control C: a save and its restore inside ONE dispatch block still compile");
@@ -303,8 +304,8 @@ TEST(EntryM0Dispatcher, Contract) {
     CHECK(!arm_d.empty(),
           "#3308: a read at the ENTRY block of a register saved LATER compiles -- no save has "
           "executed there on any path, so no token can be live");
-    CHECK(has_opcode(arm_d, kOpSwitch),
-          "#3308: arm D lowered through the CFG DISPATCHER (the module contains an OpSwitch)");
+    CHECK(prosper::test::uses_dispatcher(arm_d),
+          "#3308: arm D lowered through the CFG DISPATCHER (the module names a dispatcher region)");
     CHECK(arm_e.empty(),
           "#3308: the token still rejects a read past the save's block -- the entry-block fix is a "
           "narrowing, not a deletion");
@@ -442,13 +443,14 @@ TEST(EntryM0Dispatcher, RestoreOverAnAmbiguousPair) {
     const auto control =
         compile(restore_no_mask_path, std::size(restore_no_mask_path), 0x50080001ull);
     ASSERT_FALSE(control.empty()) << "control: the shape compiles when s[0:1] is never a mask";
-    EXPECT_TRUE(has_opcode(control, kOpSwitch)) << "control: through the CFG dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(control)) << "control: through the CFG dispatcher";
 
     const auto positive = compile(restore, std::size(restore), 0x50080002ull);
     EXPECT_FALSE(positive.empty())
         << "a same-block save and restore of entry M0 over an ambiguous pair compiles; reason was '"
         << last_terminal_reject_reason(0x50080002ull) << "'";
-    EXPECT_TRUE(has_opcode(positive, kOpSwitch)) << "the positive lowered through the dispatcher";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(positive))
+        << "the positive lowered through the dispatcher";
 
     EXPECT_TRUE(compile(data_read_of_token, std::size(data_read_of_token), 0x50080003ull).empty())
         << "a data read of the saved word is still refused";

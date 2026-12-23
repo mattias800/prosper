@@ -1,4 +1,5 @@
 // #5497: inactive old-word obligations must not contaminate an active complete overwrite.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -83,7 +84,7 @@ TEST(NativeLoopHardActiveRoots, CompleteRewriteDoesNotReadInactiveOldGeneration)
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     ASSERT_TRUE(has_op(module, 246));
-    ASSERT_FALSE(has_op(module, 251));
+    ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;
@@ -363,7 +364,7 @@ TEST(NativeLoopHardActiveRoots, CompleteBufferReadDoesNotReadInactiveOldGenerati
                                           {RecompileDiagnosticStage::Compute, address});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     ASSERT_TRUE(has_op(module, 246));
-    ASSERT_FALSE(has_op(module, 251));
+    ASSERT_FALSE(prosper::test::uses_dispatcher(module));
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;
     vm.push_constants = c.user_sgprs;

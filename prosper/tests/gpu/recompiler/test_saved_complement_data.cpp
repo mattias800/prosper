@@ -1,6 +1,7 @@
 // Saving exact B=P&~A, narrowing for an inner region, then restoring unchanged B must retain
 // the first-half DATA obligation under A. Complete genuine writes under both halves cover P;
 // an unrelated restore or an incomplete half must never authenticate P's untouched lanes.
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -46,15 +47,7 @@ Result compile(const std::vector<uint32_t>& code, uint32_t native_width = 64) {
 
 void dispatcher(const Result& result) {
     ASSERT_FALSE(result.module.empty()) << result.reject;
-    bool found = false;
-    for (std::size_t word = 5; word < result.module.size();) {
-        const auto count = result.module[word] >> 16;
-        ASSERT_NE(count, 0u);
-        ASSERT_LE(word + count, result.module.size());
-        found |= (result.module[word] & 0xffffu) == 251;
-        word += count;
-    }
-    EXPECT_TRUE(found);
+    EXPECT_TRUE(prosper::test::uses_dispatcher(result.module));
 }
 
 void missing(const Result& result, uint32_t pc) {

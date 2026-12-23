@@ -1,4 +1,5 @@
 // #5497: a loop's current Bool mask need not have reconstructible physical SGPR halves.
+#include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "gpu/recompiler/rdna2_cfg_scalar_sources.hpp"
@@ -84,7 +85,7 @@ void check_values(uint32_t opcode, bool dispatcher = false) {
                                           {RecompileDiagnosticStage::Compute, 0x5497000100ull});
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x5497000100ull);
     ASSERT_TRUE(has_op(module, 246)); // OpLoopMerge: the real loop remains present
-    ASSERT_EQ(has_op(module, 251),
+    ASSERT_EQ(prosper::test::uses_dispatcher(module),
               dispatcher); // distinguish native regression from exact controls
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = 64;

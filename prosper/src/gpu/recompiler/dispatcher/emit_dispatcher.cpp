@@ -8,6 +8,7 @@
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
 #include "gpu/recompiler/dispatcher/shadow/dispatch_fact_census.hpp"
+#include "gpu/recompiler/dispatcher/structured_groups.hpp"
 #include "gpu/recompiler/dispatcher/trip_bound.hpp"
 #include "gpu/recompiler/fragment_packet_definedness.hpp"
 #include "gpu/recompiler/fragment_packet_mask_requirements.hpp"
@@ -142,6 +143,10 @@ void publish_terminal_state(DispatchEmission& e) {
 bool emit_loop(DispatchEmission& e, CrossLaneServices& services, const TripBound& trip_bound,
                ir::cfg::ServiceObservation& observation) {
     auto& b = e.b;
+    b.dispatcher_region_emitted = true;
+    if (const auto groups = plan_structured_groups(e, trip_bound);
+        record_region_form(groups.form), groups.form.structured())
+        return emit_structured_groups(e, services, observation, groups);
     const size_t case_count = e.plan.groups.blocks.size();
     const uint32_t loop_header = b.id(), switch_header = b.id(), switch_merge = b.id();
     const uint32_t loop_continue = b.id(), loop_merge = b.id(), fallback = b.id();

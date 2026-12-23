@@ -85,6 +85,11 @@ bool CrossLaneServices::emit_subgroup_phases(DispatchEmission& e) const {
     return true;
 }
 
+void CrossLaneServices::emit_subgroup_phase(DispatchEmission& e, ir::cfg::ServiceKind kind) const {
+    if (kind == ir::cfg::ServiceKind::Swizzle) swizzle.emit_phase(e);
+    if (kind == ir::cfg::ServiceKind::Bpermute) bpermute.emit_phase(e);
+}
+
 bool CrossLaneServices::emit_workgroup_phases(DispatchEmission& e, uint32_t& group_active) const {
     auto& b = e.b;
     const auto& scratch = e.plan.scratch;
