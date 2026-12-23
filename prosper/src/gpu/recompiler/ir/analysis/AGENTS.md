@@ -183,14 +183,17 @@ For a hard VGPR, `hard_read_proven` asks the facts first. The read is let throug
 - the program is a structured one whose start state the emitter stated. A dispatcher region is never
   answered, because its storage plan leaves out words it calls missing.
 
-A fact is about the guest's word and the reader gets prosper's, so the facts are asked for with two
+A fact is about the guest's word and the reader gets prosper's, so the facts are asked for with three
 options that take away what the emitter does not keep: `lane_write_drops_vgpr` (`v_writelane_b32`
-leaves a slot and no VGPR) and `own_lane_readfirsts` (the reads for which each lane gets its own
+leaves a slot and no VGPR), `vcc_dwords_need_proof` (a logical op on one half of VCC and
+`s_bfe_u64 vcc` leave the lane mask alone unless the emitter has a proof of its own; behind a loop
+the dropped dword reads as zero) and `own_lane_readfirsts` (the reads for which each lane gets its own
 value, `rdna2_readfirst_route.hpp`). Native compute gives the first active lane's, and those results
 are proven from their source; `native_compute_takes_first_lane` is the one predicate for the lowering
 and the facts. The shadow census still takes every one for the first active lane's. A new lowering that drops or changes a guest value needs such an option
-before it is used there. On today's emitter both are a second line: other refusals of the
-retry stop the programs tried for them first. The program is solved the first time it is asked about, so a
+before it is used there. The VCC one is needed today (`vcc_dword_carried` compiled and stored wrong
+values without it); the other two are a second line, behind refusals of the retry that stop the
+programs tried for them first. The program is solved the first time it is asked about, so a
 compile that needs no retry pays nothing; in the retry it saves the root trace of each proven read,
 which costs more. `shader_inspect --cfg-word-facts` traces them all the same, and prints the reads
 that only the facts let through (`hard-read-proven`).

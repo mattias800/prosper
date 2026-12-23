@@ -26,6 +26,7 @@ EmissionFacts* EmissionFacts::active() {
 void EmissionFacts::seed(const WordLaunch& launch, bool begins_program) {
     launch_ = launch;
     launch_.options.lane_write_drops_vgpr = true;
+    launch_.options.vcc_dwords_need_proof = true;
     seeded_ = true;
     resumed_ = !begins_program;
     if (begins_program) programs_.clear();

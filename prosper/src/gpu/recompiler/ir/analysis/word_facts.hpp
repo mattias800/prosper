@@ -62,6 +62,9 @@ struct WordFactOptions {
         entry_slots;   // lane slots that hold a genuine scalar when the region is entered
     // v_writelane leaves the lane's slot and no VGPR, as the emitter does. The guest keeps both.
     bool lane_write_drops_vgpr = false;
+    // A dword of VCC that the emitter keeps only where a proof of its own holds (a logical op on one
+    // half, s_bfe_u64) counts as the lane mask it keeps otherwise. The guest has the dword.
+    bool vcc_dwords_need_proof = false;
     // The pcs, ascending, of each v_readfirstlane_b32 for which the emitter gives every lane its own
     // value instead of the first active lane's (rdna2_readfirst_route.hpp): what it writes is Hard.
     std::vector<uint32_t> own_lane_readfirsts;

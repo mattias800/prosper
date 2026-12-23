@@ -89,6 +89,14 @@ TEST(HardReadFacts, ARegisterTheEmitterDroppedForALaneWriteStaysRefused) {
     }
 }
 
+// The guest's v22 is known. Prosper's is until pc 43 adds a dword of VCC that the emitter dropped.
+TEST(HardReadFacts, AVccDwordTheEmitterMayHaveDroppedProvesNothing) {
+    WordFactCensus census;
+    EXPECT_TRUE(compile(fixture::vcc_dword_carried(), 0x4808d00).empty());
+    for (const auto& [pc, word] : census.hard_reads())
+        EXPECT_TRUE(word != vgpr_word(22) || pc <= 43) << pc;
+}
+
 TEST(HardReadFacts, AProvenWordStillNeedsAValueToRead) {
     EXPECT_FALSE(retry_refuses(true, Validity::Defined));
     EXPECT_TRUE(retry_refuses(false, Validity::Defined));
