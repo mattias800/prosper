@@ -2336,34 +2336,34 @@ struct VulkanComputeContext {
             vkDestroyBuffer(device, buffer, nullptr);
             return false;
         }
-        const uint32_t memory_type = host_memory_type(requirements.memoryTypeBits);
-        VkDeviceMemory memory = allocate_memory(requirements.size, memory_type, true);
-        if (!memory || vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS) {
+        const VkDeviceMemory result_memory =
+            allocate_compare_memory(*this, compute_memory_is_discrete(), requirements);
+        if (!result_memory || vkBindBufferMemory(device, buffer, result_memory, 0) != VK_SUCCESS) {
             timing.baseline = "memory-failed";
-            if (memory) release_memory(memory);
+            if (result_memory) release_memory(result_memory);
             vkDestroyBuffer(device, buffer, nullptr);
             return false;
         }
         void* mapped = nullptr;
-        if (map_memory(memory, 0, key.bytes, &mapped) != VK_SUCCESS) {
+        if (map_memory(result_memory, 0, key.bytes, &mapped) != VK_SUCCESS) {
             timing.baseline = "map-failed";
-            release_memory(memory);
+            release_memory(result_memory);
             vkDestroyBuffer(device, buffer, nullptr);
             return false;
         }
         copy_compute_buffer(mapped, result, key.bytes);
-        unmap_memory(memory);
+        unmap_memory(result_memory);
 
         // Publish ownership only after the optional allocation and seed copy succeeded.
         found = buffer_cache.find(key);
         if (found == buffer_cache.end() || found->second.result_buffer) {
             timing.baseline = found == buffer_cache.end() ? "missing-entry" : "already-present";
-            release_memory(memory);
+            release_memory(result_memory);
             vkDestroyBuffer(device, buffer, nullptr);
             return false;
         }
         found->second.result_buffer = buffer;
-        found->second.result_memory = memory;
+        found->second.result_memory = result_memory;
         found->second.result_bytes = key.bytes;
         found->second.result_allocation_bytes = requirements.size;
         found->second.allocation_bytes += requirements.size;
@@ -11612,7 +11612,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (compare_ready) {
                 vkGetBufferMemoryRequirements(ctx.device, compare_flags, &requirements);
                 compare_flags_memory =
-                    allocate_compare_flags(ctx, compute_memory_is_discrete(), requirements);
+                    allocate_compare_memory(ctx, compute_memory_is_discrete(), requirements);
                 compare_ready = vk_soft_handle_ok(compare_flags_memory, "compare-flags-memory") &&
                     vk_soft_ok(vkBindBufferMemory(ctx.device, compare_flags,
                                                  compare_flags_memory, 0),

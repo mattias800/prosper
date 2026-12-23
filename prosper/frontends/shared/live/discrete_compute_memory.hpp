@@ -3,7 +3,8 @@
 // On a discrete GPU every host-cached buffer is across a bus. Two of prosper's own writes are many
 // small operations, which a bus carries far slower than one bulk copy of the same bytes: the
 // retile shader's word stores in tiled order, and the result comparison's atomic on one changed
-// word. Those two go to device memory here. Unified memory keeps the single host buffer.
+// word. Those two go to device memory here, and so does the previous result the comparison reads.
+// Unified memory keeps the single host buffer.
 #pragma once
 #include "gpu/execute/host_read_barrier.hpp"
 #include "gpu/memory/memory_type_select.hpp"
@@ -60,30 +61,37 @@ inline bool host_memory_crosses_bus(bool discrete, const VkPhysicalDeviceMemoryP
            !prosper::gpu::memory_type_is_device_local(props, type);
 }
 
-// The host reads four bytes per comparison, so an uncached mapping of device memory costs nothing.
-inline uint32_t compare_flag_memory_type(bool discrete,
-                                         const VkPhysicalDeviceMemoryProperties& props,
-                                         uint32_t bits) {
+// Memory for the two buffers only the comparison itself works on: its flags and the previous
+// result. The host reads four bytes of flags and seeds a previous result once, so an uncached
+// mapping of device memory costs it nothing, while the shader reads every word of the previous
+// result each time.
+//
+// A device without resizable BAR maps only a small window of its memory, which the driver needs
+// too. One buffer may take at most 1/64 of the heap: 4 MiB of a 256 MiB window.
+inline uint32_t compare_memory_type(bool discrete, const VkPhysicalDeviceMemoryProperties& props,
+                                    const VkMemoryRequirements& requirements) {
+    const uint32_t bits = requirements.memoryTypeBits;
     const uint32_t host = host_read_memory_type(props, bits);
     if (!host_memory_crosses_bus(discrete, props, bits)) return host;
     const uint32_t device = prosper::gpu::find_memory_type(
         props, bits,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    return device == UINT32_MAX ? host : device;
+    if (device == UINT32_MAX) return host;
+    const VkDeviceSize heap = props.memoryHeaps[props.memoryTypes[device].heapIndex].size;
+    return requirements.size > heap / 64 ? host : device;
 }
 
-// Mapped memory for the comparison flags, falling back to the host type when device memory is full.
+// Mapped comparison memory, falling back to the host type when device memory is full.
 template <class Context>
-VkDeviceMemory allocate_compare_flags(Context& ctx, bool discrete,
-                                      const VkMemoryRequirements& requirements) {
+VkDeviceMemory allocate_compare_memory(Context& ctx, bool discrete,
+                                       const VkMemoryRequirements& requirements) {
     const uint32_t host = host_read_memory_type(ctx.memory, requirements.memoryTypeBits);
-    const uint32_t type =
-        compare_flag_memory_type(discrete, ctx.memory, requirements.memoryTypeBits);
+    const uint32_t type = compare_memory_type(discrete, ctx.memory, requirements);
     if (type != host && ctx.device_memory_backoff.allowed()) {
         if (const VkDeviceMemory memory = ctx.allocate_memory(requirements.size, type, true))
             return memory;
-        ctx.device_memory_backoff.failed("comparison flags");
+        ctx.device_memory_backoff.failed("a result comparison");
     }
     return ctx.allocate_memory(requirements.size, host, true);
 }
