@@ -3201,7 +3201,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     // fails for a different reason than one a modeled instruction gave up on.
     std::array<uint32_t, kFoldSgprs> forget_pc{}; forget_pc.fill(0xffffffffu);
     std::array<uint32_t, kFoldSgprs> forget_w0{}, forget_w1{};
-    LostScalarWords lost_words;
+    LostLoadCauses lost_words;
     const int watch_sgpr = [] {
         const char* w = PROSPER_ENV_VALUE("PROSPER_DYNTRACE_SGPR");
         return w ? (int)strtol(w, nullptr, 0) : -1;

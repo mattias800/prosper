@@ -27,7 +27,7 @@ std::string descriptor_decline_text(uint64_t program, uint32_t pc);
 
 // Why the fold does not know a scalar register, where a load is the cause. Descriptor words loaded
 // through a pointer that is null, or loaded from a table that was itself lost, keep the first cause.
-class LostScalarWords {
+class LostLoadCauses {
 public:
     // Every write of a register starts without a cause.
     void clear(int reg) { why_[static_cast<size_t>(reg)] = nullptr; }

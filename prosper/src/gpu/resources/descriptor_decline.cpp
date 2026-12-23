@@ -72,19 +72,19 @@ std::string descriptor_decline_text(uint64_t program, uint32_t pc) {
     return " (front end: no record of this use)";
 }
 
-const char* LostScalarWords::load_cause(int base_reg, bool base_known, bool offset_known,
+const char* LostLoadCauses::load_cause(int base_reg, bool base_known, bool offset_known,
                                         uint64_t base) const {
     if (!base_known) return base_reg >= 0 && base_reg + 1 < kRegs ? reason(base_reg, 2) : nullptr;
     if (!offset_known) return "loaded-at-unknown-offset";
     return base ? "loaded-from-unmapped-memory" : "loaded-through-null-pointer";
 }
 
-void LostScalarWords::lost(int first, uint32_t count, const char* cause) {
+void LostLoadCauses::lost(int first, uint32_t count, const char* cause) {
     for (int reg = first; reg < first + static_cast<int>(count); ++reg)
         if (reg >= 0 && reg < kRegs) why_[static_cast<size_t>(reg)] = cause;
 }
 
-const char* LostScalarWords::reason(int first, uint32_t count) const {
+const char* LostLoadCauses::reason(int first, uint32_t count) const {
     for (int reg = first; reg < first + static_cast<int>(count); ++reg)
         if (reg >= 0 && reg < kRegs && why_[static_cast<size_t>(reg)])
             return why_[static_cast<size_t>(reg)];
