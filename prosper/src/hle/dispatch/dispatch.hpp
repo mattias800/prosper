@@ -469,6 +469,11 @@ uint64_t guest_fs_current_tp();
 // faulting guest %fs access after the OS reset the base. Returns false when the base is already
 // correct (so a genuine fault at an fs-relative insn is NOT retried forever). No-op → false on Linux.
 bool guest_fs_reapply();
+#ifdef _WIN32
+// The %gs displacement at which every activated thread finds its guest TP, or 0 when there is none.
+// map_image() points the guest's thread-pointer loads there (host/tls/thread_pointer_load.hpp).
+uint32_t guest_tls_gs_displacement();
+#endif
 // Diagnostic (test): the Variant II static-TLS distance below the thread pointer for module id
 // `modid`, and the total below TP — verifies the per-module PT_TLS p_align layout (#143). Linux-only.
 uint64_t guest_tls_module_below(uint32_t modid);
