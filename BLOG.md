@@ -21,6 +21,13 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-23
 
+### Dragon Quest VII's title gets its blue glow back on NVIDIA
+
+The *Dragon Quest VII Reimagined* title screen has its blue background glow again on an RTX 4090; the sky and
+sea behind the logo are still missing ([#5604](https://github.com/mattias800/prosper/issues/5604)).
+
+![Dragon Quest VII Reimagined: the title screen](assets/screenshots/dragon-quest-vii-title-nvidia-i5604.webp)
+
 ### The Dead Cells hero gets a body back on NVIDIA
 
 The *Dead Cells* hero is drawn in full on an RTX 4090, and the stone edge of the floor is back too
