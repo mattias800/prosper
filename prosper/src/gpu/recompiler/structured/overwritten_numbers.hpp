@@ -24,6 +24,11 @@ public:
     // Before the region, for each range [lo, hi) of it: adds what the join has to carry to
     // `carried`. A compare writes VCC too, in a nested region as well.
     void add_range(uint32_t lo, uint32_t hi, std::set<int>& carried);
+    // For a loop [lo, hi) that opens a phi for each lane mask: a pair that is a mask at entry, and that
+    // the loop writes as a mask only, is carried as a mask only. A read of a pair as a mask takes its
+    // number first, and the back-edge may have none. Drops the number from `entry` and from the
+    // registers that get a phi.
+    void prefer_masks(uint32_t lo, uint32_t hi, RegState& entry, std::set<int>& carried);
     // The registers that the condition region [lo, hi) overwrites.
     void add_condition(uint32_t lo, uint32_t hi, std::set<int>& condition) const;
     // At the end of a loop's check block.

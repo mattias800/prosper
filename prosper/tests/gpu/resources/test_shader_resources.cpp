@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <tuple>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -308,6 +309,26 @@ static std::vector<uint32_t> image_fetch_lod_test_spirv(unsigned mode) {
     emit(s, 100, {2, 9, 6});               // image extracted from sampled image
     emit(s, 95, {1, 7, 9, 8, 2, mode == 0u ? 12u : mode == 1u ? 13u : 14u});
     if (mode == 3u) emit(s, 95, {1, 10, 9, 8, 2, 12});
+    return s;
+}
+
+// One OpImageSample*ExplicitLod with the given operand mask and level (12 is a literal zero, 14 no
+// literal). %8 stands for the coordinate and the depth reference: reflection reads neither.
+static std::vector<uint32_t> image_sample_lod_test_spirv(uint32_t opcode, uint32_t mask,
+                                                         uint32_t lod) {
+    auto s = image_test_spirv();
+    s[3] = 32;
+    s.resize(s.size() - 5u);
+    emit(s, 21, {11, 32, 0});
+    emit(s, 43, {11, 12, 0});
+    emit(s, 43, {11, 13, 1});
+    emit(s, 128, {11, 14, 12, 13});
+    emit(s, 124, {11, 15, 12});   // the bits of zero
+    emit(s, 124, {11, 16, 13});   // and of one
+    if (opcode == 90u)
+        emit(s, opcode, {1, 7, 6, 8, 8, mask, lod});
+    else
+        emit(s, opcode, {1, 7, 6, 8, mask, lod});
     return s;
 }
 
@@ -1146,6 +1167,21 @@ TEST(ShaderResources, Contract) {
         CHECK(mip_report.descriptors.size() == 1 && mip_report.descriptors[0].texel_fetch,
               "every fetch including literal zero Lod retains the original image format contract");
     }
+    for (const uint32_t opcode : {88u, 90u})
+        for (const auto& [mask, lod, other_level] :
+             {std::tuple{2u, 12u, false}, std::tuple{2u, 14u, true}, std::tuple{4u, 12u, true},
+              std::tuple{2u, 15u, false}, std::tuple{2u, 16u, true}}) {
+            const auto level_report =
+                validate_spirv_descriptor_interface(image_sample_lod_test_spirv(opcode, mask, lod),
+                                                    &image_table, 1, SpirvShaderStage::Fragment);
+            CHECK(
+                level_report.ok() && level_report.descriptors.size() == 1 &&
+                    level_report.descriptors[0].mip_sample == other_level &&
+                    !level_report.descriptors[0].mip_fetch,
+                "a sample at a level other than literal zero, or by gradient, may read any level");
+        }
+    CHECK(!ir.descriptors[0].mip_sample && !fetch_report.descriptors[0].mip_sample,
+          "an implicit sample and a fetch name no sample level");
     auto two_image_table = image_table;
     auto second_image = image; second_image.binding = 5;
     two_image_table.resources.push_back(second_image);

@@ -29,6 +29,14 @@ bool direct_sampled_rtt_compatible(prosper::gpu::DataFormat format, uint32_t com
     return exact || equivalent_unorm_values;
 }
 
+namespace {
+// R11G11B10_FLOAT and 10_11_11_UINT are one layout.
+constexpr prosper::gpu::DataFormat format_of_the_same_word(prosper::gpu::DataFormat format) {
+    using prosper::gpu::DataFormat;
+    return format == DataFormat::Uint10_11_11 ? DataFormat::Float10_11_11 : DataFormat::Unknown;
+}
+}   // namespace
+
 bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint32_t components,
                                           prosper::gpu::LiveTargetPixelFormat target_format) {
     using prosper::gpu::DataFormat;
@@ -39,10 +47,11 @@ bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint3
     // reads guest memory instead (see the packed-view check in execute_item).
     const bool keeps_float_bits =
         held && (held->view == DataFormat::Float16 || held->view == DataFormat::Float32);
-    if (format == DataFormat::Uint2_10_10_10 && components == 4)
+    if ((format == DataFormat::Uint2_10_10_10 && components == 4) ||
+        (format == DataFormat::Uint10_11_11 && components == 3))
         return held && held->bytes == 4 &&
-               (keeps_float_bits || held->view == DataFormat::Unorm8 ||
-                prosper::gpu::color_target_is_integer(*held));
+               (keeps_float_bits || held->view == format_of_the_same_word(format) ||
+                held->view == DataFormat::Unorm8 || prosper::gpu::color_target_is_integer(*held));
     if (keeps_float_bits && components != 3 &&
         (format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
          format == DataFormat::Uint32) &&

@@ -985,7 +985,17 @@ bool capture_submit_items(const std::vector<DrawItem>& draws,
             if (item.color0_base) candidates.push_back(item.color0_base);
             if (item.color1_base) candidates.push_back(item.color1_base);
         }
-        for (const auto& item : computes) add_table(item.resources.get());
+        for (const auto& item : computes) {
+            add_table(item.resources.get());
+            if (!item.resources) continue;
+            // Compute reads the levels of a chain that the renderer holds from the renderer.
+            for (const auto& r : item.resources->resources) {
+                if (shader_resource_compute_mip_chain_levels(r) < 2u) continue;
+                const MipChainPlan plan = shader_resource_mip_chain_plan(r);
+                for (uint32_t level = 1; level < plan.level_count; ++level)
+                    candidates.push_back(mip_chain_level_address(r, plan, level));
+            }
+        }
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
         uint64_t total = 0;

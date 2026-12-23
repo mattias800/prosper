@@ -4973,7 +4973,7 @@ int main(int argc, char** argv) {
         // selected level and replay must keep declining -- otherwise this change would grow every
         // capture by a third for nothing.
         ShaderResource converting = chain_resource;
-        converting.format = DataFormat::Float16;
+        converting.format = DataFormat::Snorm16;
         converting.num_components = 2;
         converting.mip_chain_bytes_per_block = 4;
         CHECK(shader_resource_compute_mip_chain_levels(converting) == 1u,

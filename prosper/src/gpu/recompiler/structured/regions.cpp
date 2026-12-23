@@ -63,6 +63,15 @@ bool RegionEmitter::take_branch(const ForwardIf& F) {
                                  "unavailable wave vote at branch pc=%u", F.branch_pc);
         return false;
     }
+    // Lanes that have left a loop cast no vote, but their VCC bits still count.
+    if (F.on_vcc && b.lost_scalars.loops_lanes_leave &&
+        !(b.vcc_result == rs.vcc && b.vcc_result_block == b.cur_block) &&
+        !exec_within(rs, rs.vcc, rs.exec)) {
+        log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
+                                 "VCC vote without the lanes that left the loop at branch pc=%u",
+                                 F.branch_pc);
+        return false;
+    }
     return true;
 }
 

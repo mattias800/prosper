@@ -427,8 +427,18 @@ TEST(RecompiledFragment, Contract) {
     // output. These are its exact gfx1030 control-flow/export tail (PPSA21564, 0x500540000); the
     // preceding resource sample is covered separately by the texture execution tests.
     const uint32_t null_only_ps[] = {
-        0x7d840080u, 0x8aea6a7eu, 0xbf840004u, 0xbefe046au,
-        0xf8001890u, 0x00000000u, 0xbf810000u,
+        0x7d840080u,
+        0x8aea6a7eu,
+        0xbf840004u,
+        0xbefe046au,
+        0xf8001890u,
+        0x00000000u,
+        0xbf810000u,
+        // Where the branch goes when no lane survives: EXEC = 0, then the same export.
+        0xbefe0480u,
+        0xf8001890u,
+        0x00000000u,
+        0xbf810000u,
     };
     std::vector<uint32_t> null_frag =
         prosper::test::compile_fragment_control_flow_fixture(null_only_ps);

@@ -20,6 +20,11 @@ TEST(SampledFloat16View, GuestBackedRgba16fKeepsTheConversion) {
     EXPECT_TRUE(sample_float16_natively({4, true, false, true, false}));    // a renderer import
 }
 
+TEST(SampledFloat16View, AMipChainOfRgba16fIsNative) {
+    EXPECT_TRUE(sample_float16_natively({.components = 4, .mip_chain = true}));
+    EXPECT_FALSE(sample_float16_natively({.components = 3, .mip_chain = true}));
+}
+
 TEST(SampledFloat16View, RendererOwnedNarrowNeedsTheRendererToHoldItNarrow) {
     EXPECT_TRUE(sample_float16_natively({2, true, true, false, false}));
     EXPECT_FALSE(sample_float16_natively({2, true, false, false, false}));

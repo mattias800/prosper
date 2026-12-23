@@ -1,6 +1,7 @@
 // loop_phis.cpp -- see loop_phis.hpp.
 #include "gpu/recompiler/structured/loop_phis.hpp"
 
+#include "gpu/recompiler/rdna2_cfg_scalar_merge.hpp"
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
@@ -65,6 +66,27 @@ std::vector<int> LoopPhis::open_masks(const std::function<bool(int)>& only_clear
     return keys;
 }
 
+// The body put scalar data where the header has a mask. Any Bool will do when the next trip writes
+// the register before it reads it, the rule of LoopVccCarry::backedge_value.
+uint32_t LoopPhis::missing_mask_backedge(int reg) const {
+    auto& b = walk_.b;
+    const bool pair = b.wave_size != 32;
+    for (int word = reg; word <= reg + (pair ? 1 : 0); ++word) {
+        ScalarMergeBlocker blocker;
+        if (sgpr_dead_at_merge(walk_.q.ins, header_pc_, word, ScalarMergeProof::AnyRead, &blocker,
+                               pair))
+            continue;
+        log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
+                                 "the lane mask in s%d is scalar data at the back-edge and s%d may "
+                                 "be read from header pc=%u (blocker pc=%d kind=%s)",
+                                 reg, word, header_pc_,
+                                 blocker.pc == UINT32_MAX ? -1 : static_cast<int>(blocker.pc),
+                                 blocker.kind);
+        return 0;
+    }
+    return b.bfalse();
+}
+
 uint32_t LoopPhis::backedge_value(const LoopPhi& phi) const {
     const auto& rs = walk_.rs;
     switch (phi.dom) {
@@ -76,7 +98,7 @@ uint32_t LoopPhis::backedge_value(const LoopPhi& phi) const {
         default: break;
     }
     const auto mask = rs.sreg_bool.find(phi.reg);
-    return mask == rs.sreg_bool.end() ? phi.phi : mask->second;
+    return mask == rs.sreg_bool.end() ? missing_mask_backedge(phi.reg) : mask->second;
 }
 
 bool LoopPhis::patch_backedge(uint32_t cont, const std::function<uint32_t()>& vcc_backedge) const {
@@ -87,6 +109,7 @@ bool LoopPhis::patch_backedge(uint32_t cont, const std::function<uint32_t()>& vc
             value = vcc_backedge();
             if (!value) return false;
         }
+        if (!value && phi.dom == kPhiMask) return false;
         if (!value && phi.dom == kPhiScc) value = lost_scc_marker(b);
         b.patch_phi(phi.patch, value, cont);
     }
@@ -97,7 +120,7 @@ LoopCheckValues::LoopCheckValues(const RangeEmitter& walk, const std::set<int>& 
                                  const std::set<int>& conds)
     : marks(loop_check_marks(walk.rs)), exec(walk.rs.exec), vcc(walk.rs.vcc), scc(walk.rs.scc),
       masks(walk.rs.sreg_bool), exec_narrowed(walk.rs.exec_narrowed),
-      narrowed(walk.rs.sreg_bool_narrowed) {
+      narrowed(walk.rs.sreg_bool_narrowed), masks_b32(walk.rs.sreg_bool_b32) {
     for (int reg : condv) vgprs[reg] = walk.vget(reg);
     for (int reg : conds) sgprs[reg] = walk.sget(reg);
 }

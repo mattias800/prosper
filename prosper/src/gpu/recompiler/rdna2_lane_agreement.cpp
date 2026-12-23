@@ -58,7 +58,9 @@ void LaneAgreement::solve() {
 }
 
 // A wave takes one edge, so what holds on every edge holds after them. A set defined inside a loop
-// names the previous iteration's lanes at its header (LaneSets::valid_at_entry).
+// names the previous iteration's lanes at its header (LaneSets::valid_at_entry). Where the edges bring
+// different EXEC values and each brings a word that agrees in its own, the word agrees in the EXEC
+// value they join to, whichever edge that was.
 LaneAgreement::State LaneAgreement::join(uint32_t block) const {
     State state(program_.words.size(), kNoLanes);
     if (block == 0) return state;   // the launch values of two lanes may differ
@@ -72,6 +74,21 @@ LaneAgreement::State LaneAgreement::join(uint32_t block) const {
     for (LaneSet& set : state)
         if (set != kNoLanes && set != kAllLanes && !lanes_.valid_at_entry(set, block))
             set = kNoLanes;
+    const uint32_t exec = values_.exec_before[cfg_.blocks[block].first];
+    if (exec == ir::cfg::kNone || values_.values[exec].kind != ir::cfg::ExecValue::Kind::Phi ||
+        values_.values[exec].block != block)
+        return state;
+    const LaneSet joined = lanes_.of(exec);
+    if (joined == kNoLanes) return state;
+    for (size_t i = 0; i < state.size(); ++i) {
+        const auto agrees = [&](uint32_t pred) {
+            return !cfg_.reachable[pred] || exit_[pred].empty() ||
+                   lanes_.within(lanes_.of(values_.exec_after[cfg_.blocks[pred].last]),
+                                 exit_[pred][i]);
+        };
+        if (!lanes_.within(joined, state[i]) && std::ranges::all_of(cfg_.preds[block], agrees))
+            state[i] = joined;
+    }
     return state;
 }
 

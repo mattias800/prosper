@@ -54,6 +54,9 @@ struct Geometry {
     uint32_t address_mode = 2;   // S# CLAMP on both axes: clamp to the last texel
     float lod_bias = 0.0f, min_lod = 0.0f, max_lod = 15.0f;
     bool mip_linear = false;
+    uint32_t components = 1;
+    // The texel that fills each level, in the guest's own encoding. Empty: as described above.
+    std::vector<std::vector<uint8_t>> level_texels = {};
 };
 // The #5429 shape: level zero of a 64x64 R32 Sw64KbRX chain already sits in the shared tail.
 inline const Geometry kAllTail64R32{};
@@ -77,7 +80,11 @@ inline std::vector<uint8_t> image_bytes(const Geometry& g = kAllTail64R32) {
             const size_t x = t % level_width, y = t / level_width;
             const auto place = static_cast<float>(x + y * 64 + size_t{level} * 4096);
             std::memcpy(pixels.data() + t * bpe,
-                        g.coordinates ? static_cast<const void*>(&place) : &value, bpe);
+                        g.level_texels.size()
+                            ? static_cast<const void*>(g.level_texels[level].data())
+                        : g.coordinates ? static_cast<const void*>(&place)
+                                        : &value,
+                        bpe);
         }
         if (layout.in_tail)
             tile_surface_level(bytes.data(), bytes.size(), pixels.data(), level_width, level_width,
@@ -108,7 +115,7 @@ inline prosper::gpu::ShaderResource texture(uint32_t levels, uint64_t image,
     d.max_mip = static_cast<uint8_t>(g.max_mip);
     Gen5ImageFormatInfo fi;
     fi.format = g.format;
-    fi.num_components = 1;
+    fi.num_components = g.components;
     fi.bytes_per_block = g.texel_bytes;
     const DecodedImageView view = image_base_level_view(d, fi);
     ShaderResource t{};
@@ -117,7 +124,7 @@ inline prosper::gpu::ShaderResource texture(uint32_t levels, uint64_t image,
     t.sgpr_base = 16;
     t.img_dim = 1;
     t.format = g.format;
-    t.num_components = 1;
+    t.num_components = g.components;
     t.width = view.width;
     t.height = view.height;
     t.depth = 1;

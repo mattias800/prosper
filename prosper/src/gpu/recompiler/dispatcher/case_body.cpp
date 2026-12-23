@@ -83,7 +83,9 @@ ServiceKind select_wave_scalar(const DispatchEmission& e, const RegState& state,
     const auto& proofs = e.plan.validity.at_pc;
     const auto& recognize = e.recognize;
     const auto& storage = e.plan.storage;
-    if (services.packet_wqm_event_for_pc.contains(in.pc)) return ServiceKind::PacketWqm;
+    if (services.packet_wqm_event_for_pc.contains(in.pc) &&
+        (b.is_fragment_packet() || proofs.portable_wqm.contains(in.pc)))
+        return ServiceKind::PacketWqm;
     if (recognize.portable_mask_reduction_candidate(in) && proofs.mask_reduction.contains(in.pc))
         return ServiceKind::MaskReduction;
     if (recognize.portable_mask_ffbh_candidate(in) && !state.sreg.contains(in.src[0].value) &&

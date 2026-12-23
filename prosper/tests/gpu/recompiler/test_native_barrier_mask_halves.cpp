@@ -3,6 +3,7 @@
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/native_execution_launch.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
 #include <gtest/gtest.h>
@@ -185,11 +186,17 @@ TEST(NativeBarrierMaskHalves, MissingLowOrHighSpillDoesNotGainAPlaceholderDefini
     for (uint32_t at : {3u, 5u}) {
         auto words = program();
         words.erase(words.begin() + at, words.begin() + at + 2);
-        EXPECT_TRUE(compile(words).empty()) << "missing physical spill at original dword=" << at;
-        EXPECT_NE(
-            last_terminal_reject_reason(0x49660001u)
-                .find(at == 3 ? "pc=7 words=d760000e,00010114" : "pc=9 words=d760000f,00010314"),
-            std::string::npos);
+        const auto refused_at = [&](const std::string& site) {
+            EXPECT_TRUE(compile(words).empty()) << "missing spill at original dword=" << at;
+            const auto reason = last_terminal_reject_reason(0x49660001u);
+            EXPECT_NE(reason.find(site), std::string::npos) << reason;
+        };
+        // The reload now reads a lane of v20 that no spill wrote, which makes v20 a register with a
+        // word per lane, and the spill that is left has only a lane mask to put there.
+        refused_at("pc=3 words=d7610014");
+        // The guard of the reload itself, met when v20 is nothing but slots.
+        const WholeLaneWithholdForTest slots_only;
+        refused_at(at == 3 ? "pc=7 words=d760000e,00010114" : "pc=9 words=d760000f,00010314");
     }
     values(program(), first_lanes(40));
 }

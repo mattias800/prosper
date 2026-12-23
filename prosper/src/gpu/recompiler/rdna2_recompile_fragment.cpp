@@ -1,3 +1,4 @@
+#include "gpu/recompiler/fragment_mask_skips.hpp"
 #include "gpu/recompiler/fragment_barycentrics.hpp"
 #include "gpu/recompiler/graphics_user_data_entry.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
@@ -163,10 +164,12 @@ inline bool shader_reads_scc(const std::vector<Rdna2Inst>& ins) {
 // lanes. Per-invocation the wave early-out is a pure optimization — running the block for a lane that will
 // be OpKill'd at export is harmless — so the branch is safe to LINEARIZE (drop it, run the block straight-
 // line) exactly like a forward s_cbranch_execz. Recognize it by the mask op IMMEDIATELY preceding the
-// branch (hints ignored). Returns the pc of each such branch. This is the shape of every Unity cutout /
-// text draw; rejecting the branch dropped all of them (The Messenger's missing cutscene text, #102).
+// branch (hints ignored) and by what it skips (fragment_mask_skips.hpp). Any other branch is a real one
+// and takes the wave's vote. Returns the pc of each such branch.
+// This is the shape of every Unity cutout / text draw; rejecting the branch dropped all of them (The Messenger's missing cutscene text, #102).
 std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2Inst>& ins,
-                                                         bool allow_b32_masks = false) {
+                                                         std::span<const uint32_t> code,
+                                                         bool allow_b32_masks) {
     std::unordered_set<uint32_t> out;
     std::unordered_set<uint32_t> b32_mask_writer_pcs;
     std::unordered_set<uint32_t> block_entries;
@@ -303,9 +306,9 @@ std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2
         if (block_entries.contains(in.pc)) prev = nullptr;
         if (in.is_end) break;
         if (sopp_is_noop(in)) continue;                         // hints don't break the mask->branch pairing
-        if (in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04 || in.opcode == 0x05) && in.simm16 > 0) {
-            // scc0/scc1 FORWARD branch whose SCC was set by a 64-bit wave-mask op: SOP2 s_and_b64(0x0f) /
-            // s_or_b64(0x11) / s_xor_b64(0x13) / s_andn2_b64(0x15), or SOP1 s_and/or_saveexec_b64 (0x24/0x25),
+        if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x04 && in.simm16 > 0) {
+            // scc0 FORWARD branch out of the program whose SCC was set by a 64-bit wave-mask op: SOP2
+            // s_and_b64(0x0f) / s_or_b64(0x11) / s_xor_b64(0x13) / s_andn2_b64(0x15), or SOP1 s_and/or_saveexec_b64 (0x24/0x25),
             // writing a plain SGPR-pair kill mask. (A branch on a v_cmp/s_cmp SCC is a REAL uniform-if and is
             // NOT matched — prev would be a SOPC/ALU, not a mask op.)
             if (prev) {
@@ -328,7 +331,11 @@ std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2
                 // `s_mov_b64 exec, vcc; export`. The SOP2 dst field decodes VCC_LO as SGPR 106, and
                 // emit_alu's mask ops route a 106/107 dst to rs.vcc, so the same linearization holds
                 // (the branch is a whole-wave early-out; per-invocation the export's OpKill covers it).
-                if ((mask_sop2 || mask_saveexec) && prev->dst.kind == OperandKind::SGPR && prev->dst.value <= 106)
+                if ((mask_sop2 || mask_saveexec) && prev->dst.kind == OperandKind::SGPR &&
+                    prev->dst.value <= 106 &&
+                    mask_branch_skips_only_dead_lanes(
+                        ins, code, static_cast<size_t>(prev - ins.data()),
+                        static_cast<size_t>(&in - ins.data()), allow_b32_masks))
                     out.insert(in.pc);
             }
         }
@@ -350,7 +357,7 @@ std::vector<uint32_t> mask_test_branches_for_test(const uint32_t* code, size_t d
                                                   bool wave32) {
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code, dwords, ins);
-    const auto branches = fragment_mask_test_branches(ins, wave32);
+    const auto branches = fragment_mask_test_branches(ins, {code, dwords}, wave32);
     return std::vector<uint32_t>(branches.begin(), branches.end());
 }
 
@@ -555,6 +562,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     const auto native_exec = fragment_collective_entry_exec(b);
     rs.exec = native_exec ? native_exec : b.btrue();
     rs.exec_narrowed = native_exec != 0;
+    rs.populated_exec = native_exec;
+    if (!native_exec) b.whole_quad_masks.insert(rs.exec);
     if (b.wave_size == 64) {
         auto scalar_only = proven_wave64_vcc_b32_low_only_pcs(ins, /*include_logical*/ true,
                                                               /*include_high_cselect*/ true);
@@ -637,14 +646,15 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
             if (value) rs.vreg[static_cast<int>(launch.vgpr)] = value;
         }
     }
-    b.inexact_wqm = !native_fragment_collective_retry_active() && loop_contains_quad_widening(ins);
+    b.loop_widens_quads =
+        !native_fragment_collective_retry_active() && loop_contains_quad_widening(ins);
     auto safe_branches = safe_execz_branches(ins);
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);   // readfirstlane waterfalls (#273)
     // FRAGMENT-only: also linearize alpha-test / clip() kill-mask s_cbranch_scc0/scc1 early-outs (Unity
     // cutout + text draws). Merged into the same set so emit_alu drops the branch and detect_forward_if
     // skips it; the block's EXEC narrow + the export's OpKill do the per-invocation discard (#102). This is
     // NOT added for the vertex/compute shells (their scc branches are real uniform-ifs / NGG culling).
-    for (uint32_t pc : fragment_mask_test_branches(ins, b.allow_b32_masks))
+    for (uint32_t pc : fragment_mask_test_branches(ins, {code, dwords}, b.allow_b32_masks))
         safe_branches.insert(pc);
     std::array<bool, kFragmentColorOutputs> exported{};
     auto exp_fn = [&](RegState& state, const Rdna2Inst& in) -> bool { // EXP MRT0/MRT1 -> matching output
@@ -725,6 +735,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                                         system_inputs && pixel_launch_profile_known(*system_inputs),
                                         system_inputs ? &system_inputs->parameter_launch : nullptr);
     b.placeholder_origin_program = rs.placeholder_origin_program;
+    b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
+    b.own_lane_readfirst = exact_own_lane_readfirst(ins, b.wave_size, /*entry_full=*/false);
     SavedMaskCopyFragmentDispatchScope copy_dispatch_scope(b, rs, ins, code, dwords,
                                                            pcrel_dispatch_target);
     if (!emit_body(b, rs, ins, safe_branches, rt, /*allow_exec_update*/true, /*allow_smem*/rt != nullptr, exp_fn, code, dwords)) {

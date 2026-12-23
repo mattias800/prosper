@@ -239,7 +239,8 @@ RegionShadow shadow_regions(const std::vector<Rdna2Inst>& ins, ShadowStage stage
     std::unordered_set<uint32_t> safe = safe_execz_branches(ins);
     for (uint32_t pc : waterfall_branches(ins)) safe.insert(pc);
     if (fragment)
-        for (uint32_t pc : fragment_mask_test_branches(ins, /*wave32*/ false)) safe.insert(pc);
+        for (uint32_t pc : fragment_mask_test_branches(ins, {code, dwords}, /*wave32*/ false))
+            safe.insert(pc);
     run_detectors(out, ins, stage, safe, code, dwords);
     const GuestCfg cfg = build_guest_cfg(ins, SplitPolicy{});
     RegionPolicy policy;

@@ -133,6 +133,8 @@ bool exec_within_by_id(const RegState& rs, uint32_t reader, uint32_t owner) {
     uint32_t current = reader;
     for (int hop = 0; hop < 64 && current != 0; ++hop) {
         if (current == owner) return true;
+        const auto quads = rs.exec_whole_quads_of.find(current);
+        if (quads != rs.exec_whole_quads_of.end() && quads->second.contains(owner)) return true;
         const auto parent = rs.exec_subset_of.find(current);
         if (parent == rs.exec_subset_of.end()) return false;
         current = parent->second;
@@ -299,6 +301,8 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
         into.current_roots = common_view;
 }
 
+}   // namespace
+
 const std::set<uint64_t>& source_roots_in_exec(const RegState& rs, const ScalarSourceMarks& marks,
                                                uint32_t exec) {
     if (const auto* current = current_word_roots(rs, marks, exec)) return *current;
@@ -307,6 +311,8 @@ const std::set<uint64_t>& source_roots_in_exec(const RegState& rs, const ScalarS
         return marks.scoped_blanket_roots;
     return marks.blanket_roots;
 }
+
+namespace {
 
 bool memory_result(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::SMEM || in.fmt == Rdna2Format::MUBUF ||
@@ -375,19 +381,15 @@ void record_exec_select_subset(RegState& rs, uint32_t result, const Operand& fir
 void record_exec_mask_subset(RegState& rs, uint32_t result, uint32_t left, uint32_t right,
                              uint32_t opcode, uint32_t previous_exec) {
     // CONFIDENCE: HIGH -- A&B is a subset of each operand; A&~B is a subset of A.
-    // A|B is a subset of A only when B was already proved a subset of A (and vice versa).
+    // A mask that holds both A and B holds A|B.
     // These relations do not authenticate an operand or invent its missing physical words.
     uint32_t parent = 0;
     if (opcode == 0x0f)
         parent = right == previous_exec ? right : left;
     else if (opcode == 0x15)
         parent = left;
-    else if (opcode == 0x11) {
-        if (exec_within(rs, left, right))
-            parent = right;
-        else if (exec_within(rs, right, left))
-            parent = left;
-    }
+    else if (opcode == 0x11)
+        record_exec_join(rs, result, left, right);
     if (parent && result && result != parent) rs.exec_subset_of[result] = parent;
     // CONFIDENCE: HIGH -- when B is a proved subset of A, A&~B and B partition A: their union is
     // exactly A. An if/else lowering's second arm (S_ANDN2 EXEC, saved, EXEC) runs under this.

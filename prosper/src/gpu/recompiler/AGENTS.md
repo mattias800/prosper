@@ -655,10 +655,18 @@ The native fragment READFIRST retry now has a real current-EXEC broadcast in `sp
 by `ir/lower/vop1_fragment_readfirst`. The module declares maximal reconvergence for ordinary
 helper participation; its physical wave contract and ordinary Hard input guards stay separate.
 
-`rdna2_native_fragment_collectives` isolates an explicit native collective attempt after the
-ordinary Arbitrary retry still refuses a scalar publication. It changes no successful old module.
+`rdna2_native_fragment_collectives` isolates an explicit native collective attempt. It is made
+after the ordinary Arbitrary retry still refuses a scalar publication, and for a module with a
+READFIRST whose active lanes nothing shows to agree: that attempt's result then stands, module or
+refusal. It changes no other successful module.
 Its entry EXEC excludes helpers; full quads and maximal reconvergence make helper participation
 explicit, and native WQM widens the existing mask without adding SCC or physical-word authority.
+
+`rdna2_whole_quad_masks` lowers S_WQM on a lane mask: the host's quad operations in a pixel shader, a
+ballot in compute on a native wave. Portable compute knows one lane: the program is compiled again
+through the dispatcher, whose common phase exchanges the lanes, and refused where that cannot hold it. Outside that attempt
+a pixel module starts with its helper lanes on, so the usual `s_wqm_b64 exec, exec` stays a copy. In
+a loop that lanes leave one by one only the collective attempt has an answer.
 
 The Arbitrary old-destination guard separates active accumulator/partial-word reads from inactive
 preservation for plain lane-mapped writes and native interpolation. Existing cohort marks retain

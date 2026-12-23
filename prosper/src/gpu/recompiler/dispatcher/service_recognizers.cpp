@@ -199,6 +199,16 @@ bool ServiceRecognizers::packet_wqm_candidate(const Rdna2Inst& in) const {
            in.fmt == Rdna2Format::SOP1 && in.opcode == 0x0a;
 }
 
+// Compute on a host without the guest's wave: the other lanes of a quad are known in the common phase
+// only. S_WQM of two plain numbers is scalar arithmetic and stays with emit_alu.
+bool ServiceRecognizers::portable_wqm_candidate(const Rdna2Inst& in) const {
+    return b.is_compute && !b.is_fragment_packet() && b.has_workgroup_execution() &&
+           b.wave_size == 64 && !b.native_subgroup_size && !initial_active && b.local_count >= 64 &&
+           b.local_count % 64 == 0 && in.fmt == Rdna2Format::SOP1 &&
+           in.opcode == kSop1OpcodeWqmB64 && (in.dst.value <= 106 || in.dst.value == 126) &&
+           !(wqm_has_numeric_destination(in) && wqm_has_intrinsic_numeric_source(in));
+}
+
 int ServiceRecognizers::wave64_mask_reduction_source(const Rdna2Inst& in) const {
     if (!b.is_compute || b.wave_size != 64 || in.fmt != Rdna2Format::SOP1 ||
         (in.opcode != 0x10 && in.opcode != 0x14))

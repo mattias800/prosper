@@ -333,8 +333,11 @@ TEST(ComputeDppRowOr, NggImageRowsRequireEveryConsecutiveAndNsaAddressWord) {
                           !valid);
                 if (!valid) {
                     const auto reason = last_terminal_reject_reason(address);
-                    EXPECT_NE(reason.find("pc=" + std::to_string(1u + prefix.size())),
-                              std::string::npos)
+                    // The image read names the spilled coordinate itself.
+                    const size_t image = 1u + prefix.size() - (nsa ? 3u : 2u);
+                    EXPECT_NE(reason.find("pc=" + std::to_string(image) + " "), std::string::npos)
+                        << reason;
+                    EXPECT_NE(reason.find("vector-read-of-lane-spill"), std::string::npos)
                         << reason;
                 }
             }
@@ -372,9 +375,10 @@ TEST(ComputeDppRowOr, NggPackedStorageImageRowsCannotHideSecondCoordinateSpills)
                       !valid);
             if (!valid) {
                 const auto reason = last_terminal_reject_reason(address);
-                EXPECT_NE(reason.find("pc=" + std::to_string(1u + prefix.size())),
-                          std::string::npos)
+                const size_t image = 1u + prefix.size() - 2u;
+                EXPECT_NE(reason.find("pc=" + std::to_string(image) + " "), std::string::npos)
                     << reason;
+                EXPECT_NE(reason.find("vector-read-of-lane-spill"), std::string::npos) << reason;
             }
         }
     }

@@ -80,6 +80,8 @@ found Vulkan.
   of `live_compute.cpp`'s anonymous namespace; only live compute includes it.
 - `folded_target_bits.{hpp,cpp}` — the guest's texels of a target the renderer folded into RGBA8, for
   a compute view that reads bits.
+- `chain_level_sources.{hpp,cpp}` — where levels 1.. of a sampled mip chain come from (guest memory
+  or a render target at that level's address), for the chain upload in `live_compute.cpp`.
 - `live_target_format.hpp` — the guest↔Vulkan pixel-format mapping. Compiled with `-Werror=switch`
   on purpose: a silent RGBA8 fallback has cost two titles a whole render layer.
 - `decode_scratch.hpp` — the pooled full-surface intermediates that both the texture decode branches

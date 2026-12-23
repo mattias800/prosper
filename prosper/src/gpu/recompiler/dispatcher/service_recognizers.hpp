@@ -40,6 +40,7 @@ struct ServiceRecognizers {
     bool portable_mask_ffbh_candidate(const Rdna2Inst& in) const;
     bool portable_mask_reduction_candidate(const Rdna2Inst& in) const;
     bool packet_wqm_candidate(const Rdna2Inst& in) const;
+    bool portable_wqm_candidate(const Rdna2Inst& in) const;
     int wave64_mask_reduction_source(const Rdna2Inst& in) const;
     int wave64_mbcnt_mask_root(const Rdna2Inst& in) const;
 };

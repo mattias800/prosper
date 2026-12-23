@@ -143,6 +143,9 @@ void confine_execz_skip_marks(const RegState& rs, VectorWordMarks& skipped,
                               const VectorWordMarks& taken, uint32_t empty_exec);
 void retire_vector_word_roots(ScalarSourceMarks& marks, const std::set<uint64_t>& violated);
 bool vector_word_defined_in_exec(const RegState& rs, const ScalarSourceMarks& marks, uint32_t exec);
+// The loop assumptions a word defined in `exec` owes for the lanes in it.
+const std::set<uint64_t>& source_roots_in_exec(const RegState& rs, const ScalarSourceMarks& marks,
+                                               uint32_t exec);
 void begin_mimg_source_proof(RegState& rs, uint32_t pc);
 void record_mimg_source_word(RegState& rs, int reg);
 void record_mimg_address_operand(RegState& rs, const Rdna2Inst& in, uint32_t index);

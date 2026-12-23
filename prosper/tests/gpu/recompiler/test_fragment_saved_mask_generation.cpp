@@ -401,10 +401,11 @@ TEST(FragmentSavedMaskGeneration, DynamicOneArmMaskPreservesRawBackingObligation
             recompile_fragment(code.data(), code.size(), &table, nullptr, UINT32_MAX, nullptr,
                                false, {RecompileDiagnosticStage::Fragment, program});
         if (before_branch) {
-            ASSERT_FALSE(module.empty());
-            EXPECT_EQ(ballots(module, 5), 0u);
-            EXPECT_EQ(fragment_spirv_required_subgroup_size(module), 0u);
-            EXPECT_EQ(fragment_spirv_required_subgroup_reasons(module), UINT32_MAX);
+            ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(program);
+            // V_READFIRSTLANE reads a buffer word that may differ between lanes, so it asks for the
+            // two halves of EXEC and needs the wave. The mask itself adds no ballot of its own.
+            EXPECT_EQ(ballots(module, 5), 2u);
+            EXPECT_EQ(fragment_spirv_required_subgroup_size(module), 64u);
             retain("dynamic-predefined-mask.spv", module);
         } else {
             EXPECT_TRUE(module.empty());

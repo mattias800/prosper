@@ -97,6 +97,12 @@ bool shader_resource_compute_mip_chain_allocation(const ShaderResource& resource
 bool shader_resource_host_data_covers_mip_chain(const ShaderResource& resource,
                                                 const MipChainPlan& plan);
 
+// Where a level starts in guest memory. Levels of a packed tail share the allocation's address.
+inline uint64_t mip_chain_level_address(const ShaderResource& resource, const MipChainPlan& plan,
+                                        uint32_t level) {
+    return resource.gpu_addr - plan.levels[0].byte_offset + plan.levels[level].byte_offset;
+}
+
 // The complete chain implied by a level-zero extent (floor(log2(max(w,h))) + 1).
 uint32_t full_mip_chain_levels(uint32_t width, uint32_t height);
 

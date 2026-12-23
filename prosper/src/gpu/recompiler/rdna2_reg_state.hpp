@@ -43,6 +43,9 @@ struct RegState {
     bool vector_full_exec =
         false;   // provenance fact; dispatcher runtime predication stays enabled
     bool vector_native_interpolation = false;
+    // An EXEC value that has a lane on in every wave: the pixels the wave was launched for, where the
+    // module starts with them alone. 0: none is known.
+    uint32_t populated_exec = 0;
     uint32_t vector_wave_size = 64;
     // The latest VCC SSA value proved identical in every guest lane. A fragment VCCZ branch over
     // that exact value is already scalar and needs no subgroup vote. Tying the proof to the SSA id
@@ -251,6 +254,8 @@ struct RegState {
     // EXEC = EXEC & cmp). Each entry is a fact about one immutable SSA value, so it holds on every
     // path that reaches that value.
     std::map<uint32_t, uint32_t> exec_subset_of;
+    // mask -> what s_wqm_b64 made of it, a superset of the mask (rdna2_whole_quad_masks).
+    std::map<uint32_t, std::set<uint32_t>> exec_whole_quads_of;
     // Complement facts about EXEC SSA values: child -> {whole, part} when the child was computed as
     // whole & ~part and part was already proved a subset of whole, so part | child == whole. An
     // if/else lowering's second arm runs under such a child of the saved outer mask.

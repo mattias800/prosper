@@ -5,6 +5,7 @@
 #include "fixtures/spirv_triangle.h"
 #include "shared/live/live_compute.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/resources/mip_chain_plan.hpp"
 #include <memory>
 #include <cmath>
 #include <algorithm>
@@ -225,6 +226,22 @@ TEST(RendererUintCopy, Contract) {
         }
     }
     transfer_source = matching_extent = true;
+    // Declared levels change nothing for a program that reads the base level alone.
+    auto chained = packed_resources;
+    auto& chain = chained.resources[4];
+    chain.tile_mode = static_cast<uint32_t>(TileMode::Sw64KbRX);
+    chain.declared_mip_levels = 9;
+    chain.mip_chain_max_level = 8;
+    chain.mip_chain_element_width = width;
+    chain.mip_chain_element_height = 1;
+    chain.mip_chain_bytes_per_block = 4;
+    CHECK(shader_resource_compute_mip_chain_levels(chain) == 9, "the texture has a chain");
+    compile(chained, code, std::size(code));
+    const unsigned chain_reads = reads;
+    std::fill(floats.begin(), floats.end(), -99.0f);
+    CHECK(prosper::frontend::execute_live_compute_items({item}), "a packed chain's base is read");
+    check_values(floats, true);
+    CHECK(reads == chain_reads && imports == releases, "and still converted on the GPU");
     for (unsigned order = 0; order < 3; ++order) {
         auto paired = packed_resources;
         auto second = paired.resources[4]; second.binding = 6; second.sgpr_base = 16;

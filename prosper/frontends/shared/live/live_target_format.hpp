@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -326,5 +327,22 @@ inline bool live_target_format_matches_declaration(prosper::gpu::LiveTargetPixel
     const auto* row = prosper::gpu::color_target_format(target);
     return row && ((row->view == declared && row->components == components) ||
                    integer_target_bytes_match(target, declared, components));
+}
+
+// The renderer format an exact storage result of `r` is published in, if any.
+inline std::optional<prosper::gpu::LiveTargetPixelFormat>
+storage_target_format(const prosper::gpu::ShaderResource& r) {
+    const uint32_t components = r.num_components ? r.num_components : 1;
+    if (r.format == prosper::gpu::DataFormat::Unorm8 && components == 4)
+        return prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm;
+    if (r.format == prosper::gpu::DataFormat::Float16 && components == 4)
+        return prosper::gpu::LiveTargetPixelFormat::Rgba16Float;
+    if (r.format == prosper::gpu::DataFormat::Float32 && components == 4)
+        return prosper::gpu::LiveTargetPixelFormat::Rgba32Float;
+    if (r.format == prosper::gpu::DataFormat::Float10_11_11 && (components == 3 || components == 4))
+        return prosper::gpu::LiveTargetPixelFormat::R11G11B10Float;
+    if (r.format == prosper::gpu::DataFormat::Unorm8 && components == 1)
+        return prosper::gpu::LiveTargetPixelFormat::R8Unorm;
+    return std::nullopt;
 }
 } // namespace prosper::frontend

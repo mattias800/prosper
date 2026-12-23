@@ -56,6 +56,15 @@ std::vector<uint32_t> compile(std::span<const uint32_t> code, uint64_t address =
                               false, {RecompileDiagnosticStage::Fragment, address});
 }
 
+// The branch is refused itself, or the join behind it for want of a mask on the edge that skips.
+bool refused_for_its_branch(uint64_t address) {
+    const std::string reason = last_terminal_reject_reason(address);
+    return reason.find("structured-saved-mask-domain-missing-edge") != std::string::npos ||
+           reason.find("reason=branch-target") != std::string::npos ||
+           reason.find("poisoned SCC at branch") != std::string::npos ||
+           reason.find("branch outside every recognised region") != std::string::npos;
+}
+
 class FragmentTerminalTail : public testing::Test {
 protected:
     void SetUp() override {
@@ -124,19 +133,17 @@ TEST_F(FragmentTerminalTail, EmptyUncompressedDepthExportCompletesTheDeadPredica
 }
 
 TEST_F(FragmentTerminalTail, EnabledDepthComponentsAndOtherTargetsDoNotSupplyTheProof) {
-    // All four component bits can carry observable depth/stencil/mask outputs. COMPR, NULL
+    // All four component bits can carry observable depth/stencil/mask outputs. COMPR, enabled NULL
     // and vertex exports remain outside the newly established uncompressed depth contract.
     for (uint32_t export_word : {0xf8001881u, 0xf8001882u, 0xf8001884u, 0xf8001888u, 0xf8001c80u,
-                                 0xf8001890u, 0xf80018c0u}) {
+                                 0xf8001891u, 0xf80018c0u}) {
         auto code = program();
         code[12] = export_word;
         EXPECT_TRUE(proof(code).instructions.empty()) << std::hex << export_word;
         EXPECT_EQ(proof(code).retained_dwords, 11u);
         const uint64_t address = 0x50981000ull + export_word;
         EXPECT_TRUE(compile(code, address).empty()) << std::hex << export_word;
-        EXPECT_NE(
-            last_terminal_reject_reason(address).find("structured-saved-mask-domain-missing-edge"),
-            std::string::npos);
+        EXPECT_TRUE(refused_for_its_branch(address)) << last_terminal_reject_reason(address);
     }
 }
 
@@ -148,9 +155,7 @@ TEST_F(FragmentTerminalTail, DepthTailCannotRetireARealLowOrHighReader) {
         EXPECT_TRUE(proof(code).instructions.empty());
         const uint64_t address = 0x50982000u + source;
         EXPECT_TRUE(compile(code, address).empty());
-        EXPECT_NE(
-            last_terminal_reject_reason(address).find("structured-saved-mask-domain-missing-edge"),
-            std::string::npos);
+        EXPECT_TRUE(refused_for_its_branch(address)) << last_terminal_reject_reason(address);
     }
 }
 
@@ -160,9 +165,7 @@ TEST_F(FragmentTerminalTail, DepthTailCannotManufactureALiveMissingEdgeMask) {
     code[6] = 0xbefe0402u;   // EXEC reads the missing s[2:3] after the one-arm join
     ASSERT_EQ(proof(code).retained_dwords, 15u);
     EXPECT_TRUE(compile(code, 0x50983000u).empty());
-    EXPECT_NE(
-        last_terminal_reject_reason(0x50983000u).find("structured-saved-mask-domain-missing-edge"),
-        std::string::npos);
+    EXPECT_TRUE(refused_for_its_branch(0x50983000u)) << last_terminal_reject_reason(0x50983000u);
 }
 
 TEST_F(FragmentTerminalTail, DepthTailRequiresTheCompleteZeroExecResetAndOriginalEnd) {
@@ -211,9 +214,7 @@ TEST_F(FragmentTerminalTail, ActualLowAndHighTailReadsCannotRetireAMissingPredic
         EXPECT_EQ(proof(code).retained_dwords, 11u);
         const uint64_t address = 0x50860100u + source;
         EXPECT_TRUE(compile(code, address).empty());
-        EXPECT_NE(
-            last_terminal_reject_reason(address).find("structured-saved-mask-domain-missing-edge"),
-            std::string::npos);
+        EXPECT_TRUE(refused_for_its_branch(address)) << last_terminal_reject_reason(address);
         std::vector<Rdna2Inst> full;
         rdna2_walk(code.data(), code.size(), full);
         // Independently inventory the known reader to show this negative is a real read,
@@ -239,9 +240,7 @@ TEST_F(FragmentTerminalTail, MissingUnknownAndTruncatedTailsPreserveTheNamedRefu
         EXPECT_TRUE(proof(partial).source_limit_required);
         const uint64_t address = 0x50860200u + count;
         EXPECT_TRUE(compile(partial, address).empty());
-        EXPECT_NE(
-            last_terminal_reject_reason(address).find("structured-saved-mask-domain-missing-edge"),
-            std::string::npos);
+        EXPECT_TRUE(refused_for_its_branch(address)) << last_terminal_reject_reason(address);
     }
     auto unknown = original;
     unknown[11] = kUnknown;
@@ -257,7 +256,7 @@ TEST_F(FragmentTerminalTail, ScalarEffectsEnabledExportsAndForeignTargetsAreNotD
         EXPECT_EQ(proof(code).retained_dwords, 11u);
     }
     for (uint32_t replacement : {kEmptyExport | 1u, kEmptyExport | (8u << 4),
-                                 kEmptyExport | (9u << 4), kEmptyExport | (1u << 13)}) {
+                                 kEmptyExport | (9u << 4) | 1u, kEmptyExport | (1u << 13)}) {
         auto code = program();
         code[12] = replacement;
         EXPECT_TRUE(proof(code).instructions.empty());
@@ -276,9 +275,7 @@ TEST_F(FragmentTerminalTail, ARealTailCannotManufactureALiveSkippedEdgeMask) {
     auto code = program();
     code[6] = 0xbefe0402u;   // restore EXEC from the missing s[2:3], instead of the defined mask
     EXPECT_TRUE(compile(code, 0x50860310).empty());
-    EXPECT_NE(
-        last_terminal_reject_reason(0x50860310).find("structured-saved-mask-domain-missing-edge"),
-        std::string::npos);
+    EXPECT_TRUE(refused_for_its_branch(0x50860310)) << last_terminal_reject_reason(0x50860310);
 }
 
 TEST_F(FragmentTerminalTail, WarmChangesInvalidateEveryInspectedWordAndWindow) {

@@ -88,6 +88,9 @@ TEST(BuildShaderResources, Contract) {
         CHECK(!gen5_image_format(0, &fi) && fi.format == DataFormat::Unknown, "IMG_FMT 0 (INVALID) unmapped");
         CHECK(!gen5_image_format(9, &fi), "IMG_FMT 9 (16_USCALED) unmapped -> false");
         CHECK(!gen5_image_format(44, &fi), "IMG_FMT 44 (10_10_10_2) unmapped -> false");
+        CHECK(gen5_image_format(34, &fi) && fi.format == DataFormat::Uint10_11_11 &&
+                  fi.num_components == 3 && fi.bytes_per_block == 4,
+              "IMG_FMT 34 -> 10_11_11 UINT packed, 4 B/texel");
         CHECK(gen5_image_format(54, &fi) && fi.format == DataFormat::Uint2_10_10_10 &&
                   fi.num_components == 4 && fi.bytes_per_block == 4 && fi.block_width == 1 &&
                   !fi.srgb && !fi.snorm,

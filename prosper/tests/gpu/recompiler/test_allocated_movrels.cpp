@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include <gtest/gtest.h>
@@ -31,6 +32,26 @@ void execute(uint32_t offset, uint32_t wave, bool rewrite = false) {
     ASSERT_TRUE(vm.error.empty()) << vm.error;
     EXPECT_EQ(result, fixture::expected(offset, wave, rewrite));
 }
+// As if WRITELANE dropped the words of the lanes it does not name: the vertex shell still does.
+std::vector<uint32_t> recompile_with_lost_words(const std::vector<uint32_t>& words,
+                                                const ShaderResourceTable& resources,
+                                                const ComputeShaderConfig& launch) {
+    const WholeLaneWithholdForTest lost;
+    return recompile_compute(words.data(), words.size(), &resources, launch);
+}
+void expect_output(const std::vector<uint32_t>& words, const ShaderResourceTable& resources,
+                   const ComputeShaderConfig& launch, const std::vector<uint32_t>& expected) {
+    constexpr uint64_t address = 0x5497b0a000ull;
+    const auto module = recompile_compute(words.data(), words.size(), &resources, launch,
+                                          {RecompileDiagnosticStage::Compute, address});
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
+    bpermute_oracle::Interpreter vm(module);
+    vm.native_subgroup_width = 64;
+    vm.supplied_push_constants = launch.user_sgprs;
+    const auto output = vm.run(64, std::vector<uint32_t>(64, 0xdeadbeefu));
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    EXPECT_EQ(output, expected);
+}
 } // namespace
 TEST(AllocatedMovrels, RuntimeOffsetsReadTheDeclaredBankAndOobVgprZero) {
     for (uint32_t wave : {32u, 64u})
@@ -53,8 +74,13 @@ TEST(AllocatedMovrels, UnknownAllocationCannotAuthorizeAnUnboundedIndex) {
 TEST(AllocatedMovrels, ADeclaredAllocationCannotSupplyALostCandidate) {
     const auto resources = prosper::test::arbitrary_placeholder::table();
     auto c = fixture::config(1);
+    c.user_sgprs[0] = 13;
+    c.user_sgprs[4] = 1;
     const auto words = prosper::test::arbitrary_placeholder::relative_after_writelane();
-    EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, c).empty());
+    EXPECT_TRUE(recompile_with_lost_words(words, resources, c).empty());
+    std::vector<uint32_t> expected(64, 7u);   // WRITELANE leaves the other lanes of v6 alone
+    expected[0] = 13;
+    expect_output(words, resources, c, expected);
     const auto provided = prosper::test::arbitrary_placeholder::relative_after_writelane(false);
     EXPECT_FALSE(recompile_compute(provided.data(), provided.size(), &resources, c).empty());
 }
@@ -102,8 +128,11 @@ TEST(AllocatedMovrels, StrictReadsCannotLoseSpillStorageOrTheCurrentZeroFallback
     for (bool fallback : {false, true}) {
         for (bool alias : {false, true}) {
             const auto lost = fixture::strict_spill_source(fallback, alias, true);
-            EXPECT_TRUE(recompile_compute(lost.data(), lost.size(), &resources, c).empty())
+            EXPECT_TRUE(recompile_with_lost_words(lost, resources, c).empty())
                 << fallback << ',' << alias;
+            std::vector<uint32_t> spilled(64, 7u);
+            spilled[0] = 13;
+            expect_output(lost, resources, c, spilled);
             const auto provided = fixture::strict_spill_source(fallback, alias, false);
             const auto module = recompile_compute(provided.data(), provided.size(), &resources, c);
             ASSERT_FALSE(module.empty());
@@ -191,8 +220,10 @@ TEST(AllocatedMovrels, RelativeBaseIsAnIndexAndAnOutOfBankDestinationIsANop) {
             EXPECT_EQ(output, std::vector<uint32_t>(64, write ? 7u : 13u));
             if (write) {
                 const auto real_write = fixture::outside_relative(true, retry, 1);
-                EXPECT_TRUE(
-                    recompile_compute(real_write.data(), real_write.size(), &resources, c).empty());
+                EXPECT_TRUE(recompile_with_lost_words(real_write, resources, c).empty());
+                std::vector<uint32_t> moved(64, 7u);   // v1 = v5, lane by lane
+                moved[0] = 13;
+                expect_output(real_write, resources, c, moved);
             }
         }
     }

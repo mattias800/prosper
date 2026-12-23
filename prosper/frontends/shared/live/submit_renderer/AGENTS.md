@@ -27,6 +27,9 @@ reference binding sites.
 - `synthetic_texture.{hpp,cpp}` — the `PROSPER_TESTTEX` pattern written over decoded texels.
 - `volume_chain_levels.{hpp,cpp}` — packs a sampled 3D texture's smaller mip levels behind its
   decoded level zero, and says so in the log when a chain is sampled at level zero only.
+- `integer_sampled_upload.{hpp,cpp}` — a pixel or vertex shader's unsigned integer texture: its
+  Vulkan format, its level-zero read, its DCC clear value, and the one log line for a sampled
+  image whose numeric class is not the one the shader declares.
 - `guest_reads.hpp` — `safe_span` / `safe_copy` / `safe_equal`, the bounds-checked guest reads.
   `safe_equal` optionally returns observations of its existing comparison calls. Its legacy matched
   prefix and equality result remain the cache authority; comparison argument extents include a

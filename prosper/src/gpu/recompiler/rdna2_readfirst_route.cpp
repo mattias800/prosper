@@ -96,6 +96,18 @@ std::vector<ReadfirstSite> explain_readfirst_sites(std::vector<ReadfirstSite> si
     return sites;
 }
 
+std::unordered_set<uint32_t> exact_own_lane_readfirst(const std::vector<Rdna2Inst>& ins,
+                                                      uint32_t wave_size, bool entry_full) {
+    std::vector<ReadfirstSite> sites;
+    for (const auto& in : ins)
+        if (in.fmt == Rdna2Format::VOP1 && in.opcode == kVop1ReadfirstlaneB32)
+            sites.push_back({in.pc, in.dst.value, in.src[0].value});
+    std::unordered_set<uint32_t> exact;
+    for (const auto& site : explain_readfirst_sites(std::move(sites), ins, wave_size, entry_full))
+        if (site.route != ReadfirstRoute::OwnLane) exact.insert(site.pc);
+    return exact;
+}
+
 ReadfirstCapture::ReadfirstCapture() : previous_(std::exchange(g_capture, this)) {}
 ReadfirstCapture::~ReadfirstCapture() {
     g_capture = previous_;

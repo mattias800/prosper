@@ -11,6 +11,7 @@
 // GPU this test runs on.
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <gtest/gtest.h>
 #include "fixtures/compute_runner.h"
@@ -305,12 +306,30 @@ TEST(LaneSlotCarry, ReloadAfterTheExitOfAnUncarriedSlotRefuses) {
         << "a slot the body re-spilled as a mask must not be reloaded as data after the exit";
 }
 
-// After an if merge where one edge ended the spill array, an ORDINARY read of the VGPR refuses
-// instead of reading the slot edge's placeholder in every lane.
-TEST(LaneSlotCarry, OrdinaryReadOfAnArrayEndedOnOneEdgeRefuses) {
+// After an if merge where one edge ended the spill array, an ORDINARY read of the VGPR takes the word
+// each lane holds: V_WRITELANE left the other lanes alone. Without that word it must refuse instead of
+// reading the slot edge's placeholder in every lane.
+TEST(LaneSlotCarry, OrdinaryReadOfAnArrayEndedOnOneEdgeReadsTheRegister) {
     EXPECT_FALSE(compile(kEndedArrayNotRead).empty()) << "control: the merge itself compiles";
-    EXPECT_TRUE(compile(kOrdinaryReadAfterEndedArray).empty())
-        << "an ordinary read of a VGPR whose vector value one edge erased must refuse";
+    {
+        const prosper::gpu::WholeLaneWithholdForTest slots_only;
+        EXPECT_TRUE(compile(kOrdinaryReadAfterEndedArray).empty())
+            << "an ordinary read of a VGPR whose vector value one edge erased must refuse";
+    }
+    if (!have_device()) GTEST_SKIP() << "no Vulkan compute device";
+    // v20 = lane before the spill of 7 into lane 3; one arm writes v20 = lane again; v1 = v20 + lane.
+    for (const bool overwritten : {false, true}) {
+        std::vector<uint32_t> code(std::begin(kOrdinaryReadAfterEndedArray),
+                                   std::end(kOrdinaryReadAfterEndedArray));
+        code[4] = overwritten ? 0xBE890381u : 0xBE890380u;   // s9, which the branch compares with 1
+        code.insert(code.begin() + 2, 0x7E280300u);
+        const auto got = prosper::test::run_compute(compile(code), lane_indices(), kLanes, kLanes);
+        ASSERT_EQ(got.size(), kLanes);
+        for (uint32_t lane = 0; lane < kLanes; ++lane)
+            EXPECT_FLOAT_EQ(got[lane],
+                            static_cast<float>(!overwritten && lane == 3 ? 10 : 2 * lane))
+                << overwritten << ", lane " << lane;
+    }
 }
 
 // A slot written on one if-edge only is a fabricated word on the other edge (#4725's mark), so

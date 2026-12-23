@@ -272,7 +272,8 @@ SavedMaskCopyFragmentDispatchScope::SavedMaskCopyFragmentDispatchScope(
         return;
     // Establish this proof from the genuine ORIGINAL entry and original bytes, never
     // from the selected region's later state. Only Bool-copy generation PCs transfer.
-    const auto mask_branches = fragment_mask_test_branches(selected, b.allow_b32_masks);
+    const auto mask_branches =
+        fragment_mask_test_branches(selected, {code, dwords}, b.allow_b32_masks);
     if (!fragment_dispatch_early_outs_are_closed(b, rs, selected, code, dwords, mask_branches))
         return;
     auto original_with_tails = original;

@@ -1077,10 +1077,10 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 ? 1u : 1u << pass.front()->ps.color_targets[0].log2_samples;
             surface.volume_depth = backend_target.volume_depth;
             surface.format = pass_format;
-            surface.guest_format = pass.empty()
-                ? pass_format
-                : static_cast<VkFormat>(
-                      prosper::frontend::mrt_raw_format(*pass.front(), 0));
+            surface.written_as(
+                pass.empty()
+                    ? pass_format
+                    : static_cast<VkFormat>(prosper::frontend::mrt_raw_format(*pass.front(), 0)));
             surface.has_uniform_color = false;
             surface.dcc_metadata_dirty = false;
             surface.gpu_valid = prosper::test::find_persistent_color_target(
@@ -1157,10 +1157,10 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
             surface.h = gh;
             surface.volume_depth = 0;
             surface.format = pass_format;
-            surface.guest_format = pass.empty()
-                ? pass_format
-                : static_cast<VkFormat>(
-                      prosper::frontend::mrt_raw_format(*pass.front(), 0));
+            surface.written_as(
+                pass.empty()
+                    ? pass_format
+                    : static_cast<VkFormat>(prosper::frontend::mrt_raw_format(*pass.front(), 0)));
             surface.gpu_valid = false;
             surface.has_uniform_color = false;
             surface.dcc_metadata_dirty = false;
@@ -1244,10 +1244,10 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 ? 1u : 1u << pass.front()->ps.color_targets[slot].log2_samples;
             surface.volume_depth = slot_volume.depth;
             surface.format = pass_formats[slot];
-            surface.guest_format = pass.empty()
-                ? pass_formats[slot]
-                : static_cast<VkFormat>(
-                      prosper::frontend::mrt_raw_format(*pass.front(), slot));
+            surface.written_as(pass.empty()
+                                   ? pass_formats[slot]
+                                   : static_cast<VkFormat>(
+                                         prosper::frontend::mrt_raw_format(*pass.front(), slot)));
             surface.has_uniform_color = false;
             surface.dcc_metadata_dirty = false;
             // Any slot with a retained target is GPU-valid, not only slot 1. The

@@ -217,7 +217,7 @@ void ServiceDiscovery::portable_masks(size_t i) {
         services.portable_mask_reduction_dsts.insert(in.dst.value);
         split_service(i);
     }
-    if (recognize.packet_wqm_candidate(in)) {
+    if (recognize.packet_wqm_candidate(in) || recognize.portable_wqm_candidate(in)) {
         services.packet_wqm_event_for_pc.emplace(
             in.pc, static_cast<uint32_t>(services.packet_wqm_event_for_pc.size() + 1));
         services.packet_wqm_dsts.insert(in.dst.value);

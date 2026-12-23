@@ -8,6 +8,7 @@ namespace prosper::gpu {
 class SavedMaskCopyFrame;
 // Shared classification; it grants no lineage or scalar-word authority.
 std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2Inst>&,
+                                                         std::span<const uint32_t> code,
                                                          bool wave32);
 
 // Only the fragment entry which actually validates and applies a PC-relative

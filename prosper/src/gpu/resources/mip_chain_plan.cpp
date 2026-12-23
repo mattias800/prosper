@@ -24,7 +24,7 @@ uint32_t full_volume_mip_chain_levels(uint32_t width, uint32_t height, uint32_t 
 }
 
 // Sampled chain uploads reproduce native identity and the proven volume-tail R8 broadcast.
-// Other conversions (FP16 narrowing, packed R11G11B10, BCn decode and depth views) remain
+// Other conversions (FP16 and packed volumes, BCn decode and depth views) remain
 // unsupported: every level must undergo the same conversion as the selected level.
 //
 // IF YOU WIDEN THIS LIST, read `live_compute.cpp`'s conversion cascade first. This whitelist picks
@@ -41,6 +41,10 @@ bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, 
     switch (format) {
         case DataFormat::Float32:
             return components == 1 || components == 2 || components == 4;
+        case DataFormat::Float16:
+            // The graphics side admits a volume by this same answer, and has no volume chain of
+            // half floats or of the packed formats below.
+            return !volume_chain && (components == 1 || components == 2 || components == 4);
         case DataFormat::Uint32:
         case DataFormat::Uint16:
         case DataFormat::Unorm16:
@@ -48,6 +52,9 @@ bool sampled_mip_chain_format_supported(DataFormat format, uint32_t components, 
             return components == 1 || components == 2 || components == 4;
         case DataFormat::Unorm8:
             return components == 2 || components == 4 || (volume_chain && components == 1);
+        case DataFormat::Float10_11_11: return !volume_chain && components == 3;
+        case DataFormat::Unorm2_10_10_10:
+        case DataFormat::Uint2_10_10_10: return !volume_chain && components == 4;
         default:
             return false;
     }
@@ -71,9 +78,10 @@ MipChainPlan compute_chain_plan(const ShaderResource& resource) {
                               resource.mip_chain_base_level == 0u;
     if (!sampled_mip_chain_format_supported(resource.format, components, volume_chain)) return {};
     if (resource.depth_compare) return {};
-    const uint32_t component_bytes = data_format_bytes(resource.format);
-    if (!component_bytes || component_bytes * components != resource.mip_chain_bytes_per_block)
-        return {};
+    const uint32_t packed_bytes = packed_image_texel_bytes(resource.format);
+    const uint32_t texel_bytes =
+        packed_bytes ? packed_bytes : data_format_bytes(resource.format) * components;
+    if (!texel_bytes || texel_bytes != resource.mip_chain_bytes_per_block) return {};
     return shader_resource_mip_chain_plan(resource);
 }
 

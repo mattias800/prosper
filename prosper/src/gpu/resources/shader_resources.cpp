@@ -339,6 +339,7 @@ enum : uint32_t {
     OpCopyMemorySized = 64,
     OpAccessChain = 65,
     OpInBoundsAccessChain = 66,
+    OpBitcast = 124,
     OpAtomicLoad = 227,
     OpAtomicStore = 228,
     OpAtomicExchange = 229,
@@ -876,6 +877,7 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
 
     std::unordered_map<uint32_t, TypeInfo> types;
     std::unordered_map<uint32_t, uint64_t> constants;
+    std::set<uint32_t> zero_levels;   // the values that are zero as a Lod operand
     std::unordered_map<uint32_t, VariableInfo> variables;
     std::unordered_map<uint32_t, uint32_t> sets, bindings;
     std::unordered_map<uint32_t, uint64_t> array_strides;
@@ -942,6 +944,10 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
                 break;
             case OpConstant:
                 if (n >= 3) constants[word(in, 1)] = word(in, 2);
+                if (n == 3 && word(in, 2) == 0u) zero_levels.insert(word(in, 1));
+                break;
+            case OpBitcast:   // a level zero that the recompiler made as an integer
+                if (n >= 3 && zero_levels.count(word(in, 2))) zero_levels.insert(word(in, 1));
                 break;
             case OpVariable:
                 if (n >= 3) variables[word(in, 1)] = {word(in, 0), word(in, 2)};
@@ -1015,9 +1021,11 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
     std::set<uint32_t> normalized_sample_vars;
     std::set<uint32_t> texel_access_vars;
     std::set<uint32_t> mip_fetch_vars;
+    std::set<uint32_t> mip_sample_vars;
     std::set<uint32_t> texel_fetch_vars;
     bool unresolved_texel_fetch = false;
     bool unresolved_mip_fetch = false;
+    bool unresolved_mip_sample = false;
     std::unordered_map<uint32_t, PointerAccess> accesses;
     // Result id of OpLoad/OpSampledImage -> descriptor variable. An image descriptor load accesses
     // the descriptor object, not its texels; only the later image opcode establishes read/write data
@@ -1189,6 +1197,19 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
                 if (origin != image_objects.end()) texel_fetch_vars.insert(origin->second);
                 else unresolved_texel_fetch = true;
             }
+            if (in.opcode == 88u || in.opcode == 90u || in.opcode == 92u || in.opcode == 94u) {
+                // OpImageSample*ExplicitLod: the operand mask follows the coordinate, and the
+                // depth reference of a Dref form. Bias is not valid here, so Lod comes first.
+                const uint32_t mask = in.opcode == 90u || in.opcode == 94u ? 5u : 4u;
+                if (mask + 1u >= n || !(word(in, mask) & 2u) ||
+                    !zero_levels.count(word(in, mask + 1u))) {
+                    const auto origin = image_objects.find(word(in, 2));
+                    if (origin != image_objects.end())
+                        mip_sample_vars.insert(origin->second);
+                    else
+                        unresolved_mip_sample = true;
+                }
+            }
             if (in.opcode == 95u && n >= 5u && (word(in, 4) & 2u)) {
                 // Image Operands are ordered by bit. Bias precedes Lod (although Bias
                 // is not valid on ImageFetch); do not mistake another operand for Lod.
@@ -1293,6 +1314,7 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
                                 image_nonquery_vars.count(var) == 0;
         descriptor.mip_fetch = image &&
             (unresolved_mip_fetch || mip_fetch_vars.count(var) != 0);
+        descriptor.mip_sample = image && (unresolved_mip_sample || mip_sample_vars.count(var) != 0);
         descriptor.texel_fetch = image &&
             (unresolved_texel_fetch || texel_fetch_vars.count(var) != 0);
         // Assigned here rather than added to the initializer above: that initializer is positional and
@@ -1364,6 +1386,7 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
         // texel-reading opcode records its variable in `image_nonquery_vars`.
         prior.query_only = prior.query_only && descriptor.query_only;
         prior.mip_fetch |= descriptor.mip_fetch;
+        prior.mip_sample |= descriptor.mip_sample;
         prior.texel_fetch |= descriptor.texel_fetch;
     }
     report.descriptors = std::move(coalesced);
