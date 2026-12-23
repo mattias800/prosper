@@ -983,7 +983,9 @@ command packet; GetSize (tZDDEo2tE5k) is the cb's fixed byte CAPACITY (carried b
 init in a5 = 0x720 — a different arg than the APR read-request flavor's a1), and the old global
 "last cb size" answer starved it to 0. k_ampr_init now records {cb -> capacity} for both init
 flavors and k_ampr_getsize answers per-cb; the spin cleared (the thread parks in eq_wait like the
-rest of the pool).
+rest of the pool). **Corrected by #5636:** the `a5 = 0x720` was a leftover register, not a size. The
+guest's constructor wrapper forwards only `cb`, and the size is what `SetBuffer` attaches (0x10000 for
+this buffer). Trusting the leftover is what later hung the same title at startup.
 
 **NEXT (the new frontier, diagnosed to the thread level):** after the first flip and the plugin
 assetregistry.bin loads, no further draws/flips arrive (480-600 s runs). Live state: the RHI-side

@@ -2490,9 +2490,9 @@ HLE(k_ampr_ok) { return 0; }
 // the APR read destination from a begin-cursor we never populate (k_ampr_ok returns 0 without
 // writing outputs) — i.e. whether the stale value in *(a1)/*(a2) is where the bogus
 // req+0x20 = freed-pool-block pointer comes from.
-// Per-cb capacity, recorded at init (issue #208 follow-up). Live-captured init flavors carry the
-// size in different args: the APR read flow uses a1; Pathless's IoStore batch uses a2=0x560; and
-// DOLL's IoStore batch uses a5=0x720. The
+// Per-cb capacity (issue #208 follow-up). SetBuffer states it (#5636). Before that, init records what
+// its arguments suggest: the APR read flow uses a1 and Pathless's IoStore batch a2=0x560. DOLL's
+// a5=0x720 was read as a third shape; it was a leftover register. The
 // guest's append loop (eboot+0x227e2c0) polls GetSize(cb) - GetUsed(cb) and only appends the next
 // command when the difference exceeds 0xff — with the old global "last size" (0 for this cb) the
 // loop spun forever, parking the IoStore thread and stalling the whole post-shader-map load.
@@ -2555,7 +2555,7 @@ HLE(k_ampr_reset_gather_scatter) {
 // packet — GetSize is the fixed capacity and the companion (0x59b5e00, currently a 0-returning
 // stub) is the used/pending byte count. prosper serves every appended command synchronously at
 // ReadFile time, so "used" is truthfully always 0 and the free space is the full capacity.
-// Returns: the per-cb capacity recorded at init; falls back to the legacy "last cb size" global,
+// Returns: the per-cb capacity, from SetBuffer or else recorded at init; falls back to the legacy "last cb size" global,
 // then to a roomy 0x10000 (a starved 0 here parks the IoStore thread in a permanent poll spin —
 // the post-shader-map wall this fixes). CONFIDENCE: MED (semantics inferred from the decompiled
 // append loop + live spin -> unblock flip; name from the verified NID corpus).
