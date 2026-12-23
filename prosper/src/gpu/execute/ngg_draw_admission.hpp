@@ -102,7 +102,7 @@ struct NggDrawRegisters {
     uint32_t pa_cl_vs_out_cntl = 0;
     uint32_t pa_cl_clip_cntl = 0;
     uint32_t spi_ps_input_ena = 0;
-    uint32_t primitive_type = 0;   // VGT_PRIMITIVE_TYPE.PRIM_TYPE (4 list, 6 strip)
+    uint32_t primitive_type = 0;   // VGT_PRIMITIVE_TYPE.PRIM_TYPE (4 list, 6 strip, 7/17 rect)
     const char* missing = nullptr;
     GraphicsFloatMode float_mode{};   // observed RSRC1_GS; not an admission default
 };
@@ -163,6 +163,9 @@ struct NggDrawAdmission {
     uint32_t user_sgprs = 0;   // user_data_range_end
     NggOutputTopology topology = NggOutputTopology::TriangleList;
     bool provoking_vertex_last = false;
+    // The input is a RectList: planned as a triangle list, rasterized through the rect geometry
+    // stage, which synthesizes the fourth corner (VS-only draws).
+    bool rect_list = false;
     bool layer_from_pos1 = false;
     uint32_t layer_slices = 1;
     NggLayerRoute route = NggLayerRoute::None;
@@ -184,8 +187,9 @@ struct NggDrawAdmission {
 //   ngg-passthrough-gs            PRIMGEN_PASSTHRU_EN with a GS stage: the passthrough launch
 //                                 (v0 = the packed primitive) is modelled for an NGG VS only
 //   ngg-gs-instancing             VGT_GS_INSTANCE_CNT enabled with a count above 1 (P6)
-//   ngg-input-topology            anything but a triangle list or strip (adjacency, rect, quad,
-//                                 fan, points, lines, patches)
+//   ngg-input-topology            anything but a triangle list, a strip, or a VS-only RectList
+//                                 (adjacency, quad, fan, points, lines, patches; a RectList with a
+//                                 GS)
 //   ngg-output-topology           VGT_GS_OUT_PRIM_TYPE points or rect list (merged ES+GS only: a
 //                                 VS-only draw exports its input triangles, CONFIDENCE: MED)
 //   ngg-index-unavailable         an indexed draw whose index buffer was not read: no address or
@@ -208,6 +212,8 @@ struct NggDrawAdmission {
 //                                 one slice. The layer may then address a real slice of it, which
 //                                 the shell cannot route: refused rather than culled (#3135 P7)
 //   ngg-layer-slice-start         the layer is read and the view's SLICE_START is not 0
+//   ngg-rect-list-layered         a RectList whose layer addresses more than one colour slice: the
+//                                 rect geometry stage writes no gl_Layer
 //   ngg-strip-order-visible       a strip with culling, a FRONT_FACE input, a flat input or a raw
 //                                 per-vertex input (odd-triangle order is open question 3).
 //                                 CONFIDENCE: MED. This guards what the RASTERIZER can see of the

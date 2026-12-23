@@ -23,6 +23,9 @@ NggHostCapabilities& host_slot() {
 
 constexpr uint32_t kPrimTriangleList = 4;
 constexpr uint32_t kPrimTriangleStrip = 6;
+// Both encodings the ordinary draw path synthesizes a rectangle for (needs_rect_list_synthesis).
+constexpr uint32_t kPrimRectListLegacy = 7;
+constexpr uint32_t kPrimRectList = 17;
 
 }   // namespace
 
@@ -67,7 +70,16 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
         admission.shape.topology = NggInputTopology::TriangleList;
     else if (registers.primitive_type == kPrimTriangleStrip)
         admission.shape.topology = NggInputTopology::TriangleStrip;
-    else
+    else if (admission.vs_only && (registers.primitive_type == kPrimRectListLegacy ||
+                                   registers.primitive_type == kPrimRectList)) {
+        // A rectangle is three vertices, so it is partitioned and launched like a list triangle and
+        // the primitive shader exports it as one primitive of three vertices. Only the rasterizer
+        // adds the fourth corner: here the rect geometry stage does, as on the ordinary draw path.
+        // CONFIDENCE: MED (#4808: Yakuza Kiwami's full-screen passes; no register reference states
+        // the VS-only rule).
+        admission.shape.topology = NggInputTopology::TriangleList;
+        admission.rect_list = true;
+    } else
         return refuse("ngg-input-topology");
     // Without a GS there is no GS output primitive type to read: the primitive shader exports the
     // INPUT primitives it keeps (culling drops some, never changes their kind), so a triangle list
@@ -75,7 +87,7 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
     // VS programs run with that register at 0 -- POINTLIST if it applied -- while the title draws
     // their geometry as triangles on PS5. CONFIDENCE: MED (Kena's register values and its PS5
     // picture; no published register reference states the VS-only rule). Inputs other than a
-    // triangle list or strip were refused above (ngg-input-topology), by name.
+    // triangle list, strip or rectangle were refused above (ngg-input-topology), by name.
     admission.topology = admission.vs_only ? NggOutputTopology::TriangleList
                                            : ngg_output_topology(registers.vgt_gs_out_prim_type);
     if (admission.topology == NggOutputTopology::Unsupported) return refuse("ngg-output-topology");
@@ -134,7 +146,13 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
             return refuse("ngg-layer-target-not-layered");
         }
     }
+    // The raster stage rotates the provoking vertex to the front; the rect stage takes a constant
+    // attribute from there and finds the shared corner by distance, whatever the rotation.
     admission.provoking_vertex_last = (registers.pa_su_sc_mode_cntl >> 19) & 1u;
+    // The rect stage writes no gl_Layer.
+    if (admission.rect_list && admission.layer_from_pos1 && admission.layer_slices > 1u &&
+        !admission.depth_slice_fanout)
+        return refuse("ngg-rect-list-layered");
     if (admission.shape.topology == NggInputTopology::TriangleStrip) {
         const bool culls = (registers.pa_su_sc_mode_cntl & 3u) != 0;   // CULL_FRONT, CULL_BACK
         if (culls || (registers.spi_ps_input_ena & kPsInputFrontFace) || facts.flat_input_mask ||
@@ -182,7 +200,8 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
     // depth array by per-slice replay, also without one.
     query.layer_from_pos1 =
         admission.layer_from_pos1 && admission.layer_slices > 1u && !admission.depth_slice_fanout;
-    query.interpolation_geometry_required = facts.interpolation_geometry_required;
+    const bool geometry_stage = facts.interpolation_geometry_required || admission.rect_list;
+    query.interpolation_geometry_required = geometry_stage;
     query.shader_output_layer = host.shader_output_layer;
     query.geometry_shader = host.geometry_shader;
     std::string why;
@@ -190,8 +209,7 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
     if (why.find("ngg-interpolation-geometry-needs-triangles") != std::string::npos)
         return refuse("ngg-interpolation-geometry-needs-triangles");
     if (!why.empty()) return refuse("ngg-layer-route-unavailable");
-    if (facts.interpolation_geometry_required && !host.geometry_shader)
-        return refuse("ngg-layer-route-unavailable");
+    if (geometry_stage && !host.geometry_shader) return refuse("ngg-layer-route-unavailable");
     admission.count_violations = host.vertex_pipeline_stores;
     admission.native_wave64 = stages.gs_wave32() ? host.native_wave32 : host.native_wave64;
     return admission;

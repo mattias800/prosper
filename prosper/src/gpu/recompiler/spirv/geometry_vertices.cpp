@@ -145,9 +145,20 @@ std::vector<uint32_t> SpirvCompute::geometry_parameters(
             put(code, Op_FSub,
                 {t_v4f, parameters[attr][1], attribute_values[attr][2], attribute_values[attr][0]});
         }
-        if (synthesize_rect)
-            rect_attribute_values[attr] = synthesize_fourth(
-                attribute_values[attr][0], attribute_values[attr][1], attribute_values[attr][2]);
+        if (!synthesize_rect) continue;
+        // A constant attribute (FLAT_SHADE, or read only as P0) has ONE value over the rectangle: the
+        // provoking vertex's, which is the first supplied one. The pixel input is Flat, and Vulkan
+        // takes that from the first vertex of each strip triangle -- two different corners -- so
+        // every emitted vertex carries the same value.
+        const uint32_t bit = 1u << attr;
+        if ((layout.flat_mask & bit) || !(layout.smooth_mask & bit)) {
+            const uint32_t provoking = attribute_values[attr][0];
+            attribute_values[attr] = {provoking, provoking, provoking};
+            rect_attribute_values[attr] = provoking;
+            continue;
+        }
+        rect_attribute_values[attr] = synthesize_fourth(
+            attribute_values[attr][0], attribute_values[attr][1], attribute_values[attr][2]);
     }
 
     uint32_t rect_position = 0;

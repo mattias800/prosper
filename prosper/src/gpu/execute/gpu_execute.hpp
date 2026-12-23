@@ -2675,9 +2675,19 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     // neither and stays on the per-vertex path.
     const bool ngg_vs_alone = std::strcmp(refused_ngg_class, "ngg-vs") == 0 &&
                               (vertex_chain || vs_program_addr == rs.es_addr);
-    if (vs_words.empty() && !owned_vertex && !owned_fragment && !scalar_bank && !fs_words.empty() &&
-        !rect_list_synthesis && !dcc_decompress &&
-        ((vertex_chain && std::strcmp(refused_ngg_class, "merged-gs") == 0) || ngg_vs_alone)) {
+    const bool ngg_candidate =
+        vs_words.empty() && !owned_vertex &&
+        ((vertex_chain && std::strcmp(refused_ngg_class, "merged-gs") == 0) || ngg_vs_alone);
+    // A candidate the subgroup path is not tried for says why: [lost-draws] prints it instead of a
+    // bare "recompile" (#4808: 4,552 rectangle draws were lost here without a reason).
+    const char* const ngg_not_tried = !ngg_candidate     ? nullptr
+                                      : owned_fragment   ? "ngg-owned-fragment"
+                                      : scalar_bank      ? "ngg-scalar-bank"
+                                      : fs_words.empty() ? "ngg-fragment-refused"
+                                      : dcc_decompress   ? "ngg-dcc-decompress"
+                                                         : nullptr;
+    ngg_refusal = ngg_not_tried;
+    if (ngg_candidate && !ngg_not_tried) {
         NggLiveDrawInput ngg;
         ngg.registers = read_ngg_draw_registers(ds, rs.prim_type);
         ngg.facts.vertex_count = vcount_hint;

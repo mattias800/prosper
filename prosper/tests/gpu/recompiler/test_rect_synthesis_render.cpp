@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -241,4 +242,44 @@ TEST(RectSynthesisRender, Contract) {
     }
 
     EXPECT_EQ(fails, 0);
+}
+
+// A constant attribute (read with v_interp_mov P0) has the FIRST supplied vertex's value over the whole
+// rectangle, wherever the shared corner is. The strip's two triangles start at different corners, so a
+// stage that carries each corner's own value paints the two halves differently.
+TEST(RectSynthesisRender, AConstantAttributeHasTheFirstVertexValueInBothHalves) {
+    constexpr uint32_t kSize = 64;
+    // v_interp_mov_f32 v0, p0, attr0.x ; v1 = 0 ; v2 = 1 ; exp mrt0 (v0, v1, v1, v2) done vm
+    const uint32_t ps[] = {
+        0xc8020002u, 0x7e020280u, 0x7e0402f2u, 0xf800080fu, 0x02010100u, 0xbf810000u,
+    };
+    const FragmentInterpolationLayout layout = fragment_interpolation_layout(ps, std::size(ps));
+    ASSERT_TRUE(layout.valid);
+    ASSERT_EQ(layout.attribute_mask, 1u);
+    ASSERT_EQ(layout.smooth_mask, 0u);
+    const std::vector<uint32_t> frag = recompile_fragment(ps, std::size(ps));
+    const std::vector<uint32_t> geom = recompile_interpolation_geometry(layout, false, true);
+    ASSERT_FALSE(frag.empty());
+    ASSERT_FALSE(geom.empty());
+    struct Arm {
+        std::vector<uint32_t> indices;
+        double expect;   // kRectCornerVs's value at the first index
+    };
+    for (const Arm& arm :
+         {Arm{{0, 1, 2}, 0.2}, Arm{{1, 0, 2}, 0.5}, Arm{{1, 2, 0}, 0.5}, Arm{{2, 0, 1}, 0.7}}) {
+        ResolvedPipelineState state;
+        state.topology = 3;
+        prosper::test::BackendDraw draw;
+        draw.vs.assign(std::begin(kRectCornerVs), std::end(kRectCornerVs));
+        draw.gs = geom;
+        draw.fs = frag;
+        draw.ps = &state;
+        draw.vcount = 3;
+        draw.indices = arm.indices;
+        const std::vector<uint8_t> px = prosper::test::render_draws_rgba({draw}, kSize, kSize);
+        ASSERT_EQ(px.size(), size_t{kSize} * kSize * 4u);
+        for (const auto& [x, y] : {std::pair{4u, 4u}, {59u, 4u}, {4u, 59u}, {59u, 59u}})
+            EXPECT_NEAR(px[(size_t{y} * kSize + x) * 4u] / 255.0, arm.expect, 0.01)
+                << "pixel (" << x << "," << y << ") first vertex " << arm.indices[0];
+    }
 }

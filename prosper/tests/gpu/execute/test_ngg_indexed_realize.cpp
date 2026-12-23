@@ -12,6 +12,7 @@
 //
 // Also here, because the merged-NGG fetch and the ordinary fetch share it: the index-source rule's
 // DrawIndexOffset branch, the only one where the 2- and 4-byte addresses differ.
+#include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 
 #include "gpu/agc/agc_shader_layout.hpp"
@@ -125,6 +126,21 @@ alignas(256) const uint32_t kVsOnlyReadsS20Narrow[] = {
     0xBF810000u,
 };
 
+// #4808: the same program fetching a vertex attribute (buffer_load_format_x v20, v5, s[8:11], 0
+// idxen) after its EXEC write, as Yakuza Kiwami's full-screen passes do. The vertex buffer is what
+// makes the ordinary path synthesize the rectangle itself.
+alignas(256) const uint32_t kVsOnlyFetches[] = {
+    0xBEFE04C1u, 0xE0002000u, 0x80021405u, 0x9394FF03u, 0x00040018u, 0xBF068014u, 0xBF840007u,
+    0x9395FF03u, 0x00080008u, 0x8716FF03u, 0x000000FFu, 0x8F158C15u, 0x887C1615u, 0xBF900009u,
+    0xBE9703C1u, 0xD7650013u, 0x00010017u, 0xD548000Au, 0x02390500u, 0xD548000Bu, 0x02392500u,
+    0xD548000Cu, 0x02390501u, 0x3416168Au, 0x34181894u, 0xD7720009u, 0x0432170Au, 0xF8000941u,
+    0x00000009u, 0x361A0A81u, 0x7E1A0D0Du, 0xD54B000Du, 0x03CDE90Du, 0xD548000Eu, 0x02050305u,
+    0x7E1C0D0Eu, 0xD54B000Eu, 0x03CDE90Eu, 0x7E1E0280u, 0x7E2002F2u, 0xF80000CFu, 0x100F0E0Du,
+    0x7E280280u, 0xF80008D4u, 0x00140000u, 0x7E2202FFu, 0x3E800000u, 0x7E2402F0u, 0xF800020Fu,
+    0x100F1211u, 0xBF810000u,
+};
+alignas(16) const uint32_t kVertices[16] = {};
+
 // Solid-green pixel stage (llvm-mc gfx1030; the same words test_gpu_execute uses).
 alignas(256) const uint32_t kPs[] = {
     0x7E000280u, 0x7E0202F2u, 0x7E040280u, 0x7E0602F2u, 0xF800180Fu, 0x03020100u, 0xBF810000u,
@@ -184,11 +200,13 @@ bool register_blob(ShaderBlob& blob, const uint32_t* code, size_t bytes, uint32_
 bool register_chain_headers() {
     static const bool registered = [] {
         prosper::register_agc_hle();
-        static ShaderBlob prolog, main, reload, vs_only, reads_s20, reads_s20_narrow;
+        static ShaderBlob prolog, main, reload, vs_only, fetches, reads_s20, reads_s20_narrow;
         return register_blob(prolog, kProlog, sizeof(kProlog), P::SPI_SHADER_PGM_LO_ES,
                              P::SPI_SHADER_PGM_HI_ES, 4) &&
                register_blob(vs_only, kVsOnly, sizeof(kVsOnly), P::SPI_SHADER_PGM_LO_ES,
                              P::SPI_SHADER_PGM_HI_ES, 0) &&
+               register_blob(fetches, kVsOnlyFetches, sizeof(kVsOnlyFetches),
+                             P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, 4) &&
                register_blob(reads_s20, kVsOnlyReadsS20, sizeof(kVsOnlyReadsS20),
                              P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, 24) &&
                register_blob(reads_s20_narrow, kVsOnlyReadsS20Narrow, sizeof(kVsOnlyReadsS20Narrow),
@@ -732,6 +750,61 @@ TEST_F(NggIndexedRealize, AVsOnlyNggDrawIsRealizedThroughTheSubgroupPath) {
     DrawItem dropped;
     EXPECT_FALSE(realize(merged, kIndices, 3, 1, dropped));
     EXPECT_FALSE(dropped.ngg_subgroup) << "control: a merged draw without its chain is not linked";
+}
+
+// #4808: Yakuza Kiwami's full-screen passes. A non-indexed three-vertex RectList reaches the
+// subgroup path although the ordinary path synthesizes rectangles too, and its raster stages carry
+// the rect geometry stage; the same draw as a triangle list carries none.
+TEST_F(NggIndexedRealize, AVsOnlyRectListIsRealizedWithTheRectGeometryStage) {
+    const auto draw_auto = [&](uint32_t prim, DrawItem& out) {
+        GpuState st = vs_only_state();
+        set_pgm(st, P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, kVsOnlyFetches);
+        st.sh[P::SPI_SHADER_PGM_RSRC2_GS] = 4u << 1;   // USER_SGPR 4: the vertex buffer
+        const uint64_t vertices = reinterpret_cast<uint64_t>(kVertices);
+        st.sh[P::SPI_SHADER_USER_DATA_GS_0 + 0] = static_cast<uint32_t>(vertices);
+        st.sh[P::SPI_SHADER_USER_DATA_GS_0 + 1] =
+            static_cast<uint32_t>((vertices >> 32) & 0xffffu) | (16u << 16);   // stride 16
+        st.sh[P::SPI_SHADER_USER_DATA_GS_0 + 2] = 4u;
+        st.uc[P::VGT_PRIMITIVE_TYPE] = prim;
+        GpuState::Draw draw;
+        draw.index_count = 3;
+        draw.instance_count = 1;
+        st.draws.push_back(draw);
+        return realize_draw_item(st, &st.draws[0], 3, 0x10000u, /*log*/ false, out);
+    };
+    for (uint32_t prim : {7u, 17u}) {
+        DrawItem rect;
+        ASSERT_TRUE(draw_auto(prim, rect)) << "prim " << prim;
+        ASSERT_TRUE(rect.ngg_subgroup) << "prim " << prim;
+        EXPECT_TRUE(rect.rect_list_synthesis) << "the draw the ordinary path would synthesize";
+        ASSERT_EQ(rect.ngg_subgroup->groups.size(), 1u);
+        EXPECT_FALSE(rect.ngg_subgroup->groups[0].stages->raster_geometry.empty());
+    }
+    DrawItem triangle;
+    ASSERT_TRUE(draw_auto(4u, triangle));
+    ASSERT_TRUE(triangle.ngg_subgroup);
+    EXPECT_TRUE(triangle.ngg_subgroup->groups[0].stages->raster_geometry.empty())
+        << "control: the two draws share a program but not their compiled stages";
+}
+
+// A draw of this class the subgroup path is never tried for is listed with that reason, not as a
+// bare "recompile". Here the pixel program is refused too (it is a vertex program).
+TEST_F(NggIndexedRealize, ADrawTheSubgroupPathIsNotTriedForSaysWhy) {
+    alignas(4) static const uint16_t kIndices[3] = {1, 3, 2};
+    GpuState st = vs_only_state();
+    set_pgm(st, P::SPI_SHADER_PGM_LO_PS, P::SPI_SHADER_PGM_HI_PS, kVsOnly);
+    const auto lost = [] {
+        uint64_t draws = 0;
+        for (const LostDrawProgram& row : lost_draw_programs().ranked())
+            if (row.stage == "es" && row.program == reinterpret_cast<uint64_t>(kVsOnly) &&
+                row.reason == "ngg-fragment-refused")
+                draws += row.draws;
+        return draws;
+    };
+    const uint64_t before = lost();
+    DrawItem item;
+    EXPECT_FALSE(realize(st, kIndices, 3, 1, item));
+    EXPECT_EQ(lost(), before + 1u);
 }
 
 // #3135 layered NGG depth: Kena's point-light shadow shape. A VS-only draw with CB_TARGET_MASK 0
