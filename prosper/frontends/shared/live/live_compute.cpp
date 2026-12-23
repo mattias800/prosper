@@ -3552,8 +3552,11 @@ struct VulkanComputeContext {
         return prosper::frontend::host_read_memory_type(memory, bits);
     }
 
-    // Destroys both output buffers. Only for work that was never submitted or has completed.
+    // The retile's buffers and descriptors. Only for work never submitted, or completed.
     void release_retile_output(BoundImage& image) {
+        if (image.retile_pool) vkDestroyDescriptorPool(device, image.retile_pool, nullptr);
+        image.retile_pool = VK_NULL_HANDLE;
+        image.retile_set = VK_NULL_HANDLE;
         image.retile_device_output.destroy(*this);
         if (image.retile_buffer) vkDestroyBuffer(device, image.retile_buffer, nullptr);
         if (image.retile_memory) release_memory(image.retile_memory);
@@ -7597,7 +7600,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     vkDestroyImage(ctx.device, images[i].image, nullptr);
                 if (images[i].memory) ctx.release_memory(images[i].memory);
             }
-            if (images[i].retile_pool) vkDestroyDescriptorPool(ctx.device, images[i].retile_pool, nullptr);
             ctx.release_retile_output(images[i]);
             if (staging[i]) vkDestroyBuffer(ctx.device, staging[i], nullptr);
             if (staging_memory[i]) ctx.release_memory(staging_memory[i]);
@@ -11259,10 +11261,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 };
                 if (!prepare()) {
                     decline(GpuRetileDecline::PrepareFailed, r, bpe);
-                    if (bi.retile_pool) vkDestroyDescriptorPool(ctx.device, bi.retile_pool, nullptr);
                     ctx.release_retile_output(bi);
-                    bi.retile_pool = VK_NULL_HANDLE;
-                    bi.retile_set = VK_NULL_HANDLE;
                     bi.direct_retile = false;
                     if (ctx.device_lost) { images_ready = false; break; }
                 } else if (!bi.retile_binding_pending) {
@@ -11730,10 +11729,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             decline(bound ? GpuRetileDecline::Admitted : GpuRetileDecline::PrepareFailed,
                     bi.resource, 4u << bi.retile_parameters.words[2]);
             if (!bound) {
-                if (bi.retile_pool) vkDestroyDescriptorPool(ctx.device, bi.retile_pool, nullptr);
                 ctx.release_retile_output(bi);
-                bi.retile_pool = VK_NULL_HANDLE;
-                bi.retile_set = VK_NULL_HANDLE;
                 bi.direct_retile = false;
                 // Descriptor failure restores image transfer plus CPU tiling. The comparator still
                 // consumes the same staging allocation, but its last writer is now TRANSFER.
@@ -12686,9 +12682,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                  : ctx.image_retile_pipelines[bi.image_retile_index])
                     .record(command, staging[i], bi.retile_output(), bi.retile_set,
                             bi.retile_parameters, bi.image, bi.result_baseline, compare_flags,
-                            bi.compare_flag_index == SIZE_MAX
-                                ? 0
-                                : bi.compare_flag_index * ctx.compare_flag_stride());
+                            bi.compare_flag_offset(ctx.compare_flag_stride()));
                 bi.retile_device_output.record_copy_to(command, bi.retile_buffer,
                                                        bi.retile_parameters.tiled_bytes);
                 storage_timestamp();
@@ -12732,10 +12726,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                          : ctx.retile_pipeline)
                         .record(command, staging[i], bi.retile_output(), bi.retile_set,
                                 bi.retile_parameters, VK_NULL_HANDLE, bi.result_baseline,
-                                compare_flags,
-                                bi.compare_flag_index == SIZE_MAX
-                                    ? 0
-                                    : bi.compare_flag_index * ctx.compare_flag_stride());
+                                compare_flags, bi.compare_flag_offset(ctx.compare_flag_stride()));
                     bi.retile_device_output.record_copy_to(command, bi.retile_buffer,
                                                            bi.retile_parameters.tiled_bytes);
                     storage_timestamp();

@@ -165,6 +165,10 @@ struct BoundImage {
     VkDeviceSize exact_result_bytes = 0;
     VkBuffer result_baseline = VK_NULL_HANDLE;
     size_t compare_flag_index = SIZE_MAX;
+    // Where this image's changed flag starts; 0 for a retile that compares nothing.
+    VkDeviceSize compare_flag_offset(VkDeviceSize stride) const {
+        return compare_flag_index == SIZE_MAX ? 0 : compare_flag_index * stride;
+    }
     bool gpu_result_unchanged = false;
     ComputeImageCacheKey cache_key{};
     // A prior native storage result can seed the sampled cache with a device-local copy. It remains
