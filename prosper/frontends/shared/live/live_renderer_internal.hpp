@@ -249,17 +249,17 @@ inline bool unpublished_volume_may_overlap(uint64_t volume_base, uint64_t volume
 // takes nothing from an image: only byte ranges answer for it.
 struct RendererImageReader {
     bool color_image_serves = false;   // live_rtt_serves_sampled_view holds for the target there
-    uint32_t w = 0, h = 0;             // a depth target serves the same extent only
+    uint32_t w = 0, h = 0;   // a depth target serves the same extent only
 };
 
 // Does a depth target at exactly this address, of this extent, hold a newer version than the volume?
 inline bool newer_depth_target_at(uint64_t address, uint64_t generation, uint32_t w, uint32_t h) {
     const auto& cache = prosper::test::persistent_ds_cache();
     return w && h && std::any_of(cache.begin(), cache.end(), [&](const auto& entry) {
-        return (entry.first.dr == address || entry.first.dw == address) && entry.first.w == w &&
-               entry.first.h == h && entry.second.depth_valid &&
-               entry.second.last_depth_write > generation;
-    });
+               return (entry.first.dr == address || entry.first.dw == address) &&
+                      entry.first.w == w && entry.first.h == h && entry.second.depth_valid &&
+                      entry.second.last_depth_write > generation;
+           });
 }
 
 // Does a READER of these bytes touch any that the volume still owns? The same question as above, less
@@ -278,11 +278,13 @@ inline bool unpublished_volume_blocks_read(uint64_t volume_base, const RttSurf& 
         ((reader.color_image_serves && volume.volume_superseded.holds_target(address)) ||
          newer_depth_target_at(address, volume.volume_claim_depth_generation, reader.w, reader.h)))
         return false;
-    if (!volume.volume_superseded.cover_shared(volume_base, volume.volume_guest_bytes, address, bytes))
+    if (!volume.volume_superseded.cover_shared(volume_base, volume.volume_guest_bytes, address,
+                                               bytes))
         return true;
     // The parts outside the volume's own addresses can still alias it physically.
     const uint64_t end = VolumeSupersededRanges::end_of(address, bytes);
-    const uint64_t volume_end = VolumeSupersededRanges::end_of(volume_base, volume.volume_guest_bytes);
+    const uint64_t volume_end =
+        VolumeSupersededRanges::end_of(volume_base, volume.volume_guest_bytes);
     return (address < volume_base &&
             unpublished_volume_may_overlap(volume_base, volume.volume_guest_bytes, address,
                                            volume_base - address)) ||
@@ -549,10 +551,11 @@ inline uint64_t cpu_rtt_guest_write_bytes(const RttSurf& surface, GuestWriteDrai
     return std::max(current_bytes, surface.volume_guest_bytes);
 }
 
-inline RttCache::iterator invalidate_cpu_rtt_entry(
-    RttCache& cache, RttCache::iterator it,
-    prosper::frontend::LiveRttGuestWriteEffect effect, GuestWriteDrainCensus* census,
-    bool complete_volume_overwrite = false, uint64_t addr = 0, uint64_t size = 0) {
+inline RttCache::iterator
+invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
+                         prosper::frontend::LiveRttGuestWriteEffect effect,
+                         GuestWriteDrainCensus* census, bool complete_volume_overwrite = false,
+                         uint64_t addr = 0, uint64_t size = 0) {
     if (effect == prosper::frontend::LiveRttGuestWriteEffect::color_plane) {
         if (it->second.volume_guest_bytes && !complete_volume_overwrite) {
             // A partial write or an unproven native tile footprint cannot make untouched
@@ -677,8 +680,8 @@ inline void invalidate_cpu_rtt_guest_write(RttCache& cache, uint64_t addr, uint6
             surface.volume_footprint_proven &&
             prosper::frontend::live_rtt_complete_guest_overwrite(
                 it->first, cpu_rtt_guest_write_bytes(surface, nullptr), addr, size);
-        it = invalidate_cpu_rtt_entry(cache, it, actual_effect, census,
-                                      complete_volume_overwrite, addr, size);
+        it = invalidate_cpu_rtt_entry(cache, it, actual_effect, census, complete_volume_overwrite,
+                                      addr, size);
     }
 }
 
@@ -1222,8 +1225,9 @@ inline void report_volume_sample_drop(const char* reason, uint64_t addr, uint64_
     static std::atomic<uint64_t> drops{0};
     const uint64_t n = drops.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 8 || (n & (n - 1)) == 0)
-        std::fprintf(stderr, "[volume-sample-drop] #%llu reason=%s texture=0x%llx volume-bytes=%llu "
-                             "volume=0x%llx -- the draw sampling it is dropped\n",
+        std::fprintf(stderr,
+                     "[volume-sample-drop] #%llu reason=%s texture=0x%llx volume-bytes=%llu "
+                     "volume=0x%llx -- the draw sampling it is dropped\n",
                      (unsigned long long)n, reason, (unsigned long long)addr,
                      (unsigned long long)volume_bytes, (unsigned long long)volume_base);
 }

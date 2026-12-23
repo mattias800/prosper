@@ -15,10 +15,10 @@ namespace prosper::frontend {
 bool live_target_holds_guest_bits(VkFormat guest_format, VkFormat host_format);
 
 enum class FoldedTarget : uint8_t {
-    Unfolded,          // nothing to do: the texels are the guest's, or the view reads numbers
-    Restored,          // the snapshot now holds the guest's texels, as an integer format
+    Unfolded,   // nothing to do: the texels are the guest's, or the view reads numbers
+    Restored,   // the snapshot now holds the guest's texels, as an integer format
     OtherAllocation,   // the guest's texel has another size: a stale occupant of reused memory
-    Lost               // the view is of this target and its bits cannot be made again
+    Lost   // the view is of this target and its bits cannot be made again
 };
 
 // Prepare a CPU snapshot for a compute view of `view` x `components`. A restored channel has the

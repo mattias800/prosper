@@ -133,10 +133,11 @@ void resolve_pass(ResolvePassContext& ctx) {
         resolved.volume_footprint_proven = old_destination != g_rtt.end() &&
             old_destination->second.volume_footprint_proven;
         resolved.volume_superseded = old_destination != g_rtt.end()
-            ? old_destination->second.volume_superseded
-            : prosper::frontend::VolumeSupersededRanges{};
-        resolved.volume_claim_depth_generation = old_destination != g_rtt.end()
-            ? old_destination->second.volume_claim_depth_generation : 0u;
+                                         ? old_destination->second.volume_superseded
+                                         : prosper::frontend::VolumeSupersededRanges{};
+        resolved.volume_claim_depth_generation =
+            old_destination != g_rtt.end() ? old_destination->second.volume_claim_depth_generation
+                                           : 0u;
         // The resolve destination has its own descriptor/DCC allocation. Do not
         // transfer the source surface's metadata identity to an unrelated base.
         resolved.dcc_metadata_addr = 0;

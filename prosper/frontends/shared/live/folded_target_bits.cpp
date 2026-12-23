@@ -47,10 +47,9 @@ void restore_texel(VkFormat format, uint32_t bytes, const uint8_t* rgba8, uint8_
         format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
         // The first format has red in the low bits, the second has blue there.
         const bool red_low = format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-        const uint32_t word = requantize(rgba8[red_low ? 0 : 2], 1023) |
-                              (requantize(rgba8[1], 1023) << 10) |
-                              (requantize(rgba8[red_low ? 2 : 0], 1023) << 20) |
-                              (requantize(rgba8[3], 3) << 30);
+        const uint32_t word =
+            requantize(rgba8[red_low ? 0 : 2], 1023) | (requantize(rgba8[1], 1023) << 10) |
+            (requantize(rgba8[red_low ? 2 : 0], 1023) << 20) | (requantize(rgba8[3], 3) << 30);
         std::memcpy(out, &word, sizeof(word));
         return;
     }

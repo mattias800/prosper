@@ -39,8 +39,7 @@ inline void report_declined_compute_image(uint64_t program, const gpu::ShaderRes
                  r ? r->width : 0u, r ? r->height : 0u, r ? r->depth : 0u, r ? r->img_dim : 0u,
                  r ? static_cast<unsigned>(r->cls) : 0u, r ? static_cast<unsigned>(r->format) : 0u,
                  r ? r->num_components : 0u, r ? r->tile_mode : 0u, r ? r->size : 0u,
-                 describe_declared_image(declared).c_str(), why,
-                 detail ? detail : "");
+                 describe_declared_image(declared).c_str(), why, detail ? detail : "");
 }
 
 }   // namespace prosper::frontend

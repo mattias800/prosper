@@ -318,7 +318,8 @@ TEST(AllocatedMovrels, APixelIndexLostAtTheBackEdgeIsRefused) {
         code.insert(code.begin() + 16, 0x80158115u);   // s21 += 1
         return code;
     };
-    const auto kept = compile_pixel(loop(0xbe940381u /* s20 = 1 */), kSixteenVgprs, 0x50d0760014ull);
+    const auto kept =
+        compile_pixel(loop(0xbe940381u /* s20 = 1 */), kSixteenVgprs, 0x50d0760014ull);
     ASSERT_FALSE(kept.empty()) << last_terminal_reject_reason(0x50d0760014ull);
     EXPECT_FLOAT_EQ(pixel_value(kept), 1.0f);   // v8 is skipped, then v9 twice
     EXPECT_TRUE(
