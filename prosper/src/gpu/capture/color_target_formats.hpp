@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace prosper::gpu {
 
@@ -76,6 +77,8 @@ inline constexpr std::array kColorTargetFormats = std::to_array<ColorTargetForma
      "rg32i"},
     {LiveTargetPixelFormat::Rgba32Sint, GpuCaptureColorFormat::Rgba32Sint, DataFormat::Sint32, 4,
      16, "rgba32i"},
+    {LiveTargetPixelFormat::Rgb10a2Uint, GpuCaptureColorFormat::Rgb10a2Uint,
+     DataFormat::Uint2_10_10_10, 4, 4, "rgb10a2ui"},
 });
 
 // The row of a format, or null for a value outside the enum.
@@ -90,7 +93,7 @@ constexpr const ColorTargetFormat* color_target_format(GpuCaptureColorFormat for
 
 constexpr bool color_target_is_uint(const ColorTargetFormat& f) {
     return f.view == DataFormat::Uint8 || f.view == DataFormat::Uint16 ||
-           f.view == DataFormat::Uint32;
+           f.view == DataFormat::Uint32 || f.view == DataFormat::Uint2_10_10_10;
 }
 constexpr bool color_target_is_sint(const ColorTargetFormat& f) {
     return f.view == DataFormat::Sint8 || f.view == DataFormat::Sint16 ||
@@ -98,6 +101,24 @@ constexpr bool color_target_is_sint(const ColorTargetFormat& f) {
 }
 constexpr bool color_target_is_integer(const ColorTargetFormat& f) {
     return color_target_is_uint(f) || color_target_is_sint(f);
+}
+
+// One channel of an integer target's texel, zero-extended, with its width in bits.
+struct ColorTargetChannel {
+    uint32_t value;
+    uint32_t bits;
+};
+inline ColorTargetChannel integer_target_channel(const ColorTargetFormat& f, const uint8_t* texel,
+                                                 uint32_t channel) {
+    uint32_t value = 0;
+    if (f.view == DataFormat::Uint2_10_10_10) {
+        std::memcpy(&value, texel, sizeof(value));
+        const uint32_t bits = channel == 3 ? 2u : 10u;
+        return {(value >> (channel * 10)) & ((1u << bits) - 1u), bits};
+    }
+    const uint32_t width = f.bytes / f.components;
+    std::memcpy(&value, texel + size_t{channel} * width, width);
+    return {value, width * 8};
 }
 
 static_assert(kColorTargetFormats.size() == kLiveTargetPixelFormatCount &&

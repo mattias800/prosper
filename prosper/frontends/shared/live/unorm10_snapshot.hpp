@@ -109,6 +109,9 @@ inline CpuRttSnapshotPoolStats& unorm10_pool_stats() {
     return stats;
 }
 
+// VK_FORMAT_A2B10G10R10_UNORM_PACK32, without the Vulkan headers (checked in folded_target_bits.cpp).
+inline constexpr uint32_t kUnorm10GuestFormat = 64;
+
 // Publish an exact RGB10A2 compute result into the renderer target at `addr` as RGBA8. No renderer
 // pixel format carries 10:10:10:2, so without this the target kept its old pixels under a picture the
 // compute chain had composited (a flipped display buffer stayed black).
@@ -133,7 +136,12 @@ inline void publish_unorm10_as_rgba8(uint64_t addr, uint32_t width, uint32_t hei
     });
     if (!snapshot.pixels) return;
     prosper::gpu::notify_live_render_target_image_written(
-        {addr, width, height, prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm, std::move(snapshot.pixels)});
+        {.gpu_addr = addr,
+         .width = width,
+         .height = height,
+         .format = prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm,
+         .linear_pixels = std::move(snapshot.pixels),
+         .guest_format = kUnorm10GuestFormat});
 }
 
 } // namespace prosper::frontend

@@ -431,6 +431,25 @@ TEST(LiveTargetFormat, UnsetGuestFormatAdmitsAWiderView) {
                                               VK_FORMAT_UNDEFINED, 0u, 16u));
 }
 
+// The renderer keeps a packed 10-bit result as RGBA8; readers must learn which bits memory holds.
+TEST(LiveTargetFormat, APublishedResultKeepsTheGuestFormatItWasFoldedFrom) {
+    using namespace prosper::gpu;
+    prosper::frontend::register_live_renderer(std::string(), false);
+    constexpr uint64_t base = 0x2112310000ull;
+    for (const uint32_t guest : {uint32_t{VK_FORMAT_A2B10G10R10_UNORM_PACK32}, 0u}) {
+        notify_live_render_target_image_written(
+            {.gpu_addr = base,
+             .width = 8,
+             .height = 4,
+             .format = LiveTargetPixelFormat::Rgba8Unorm,
+             .linear_pixels = std::make_shared<const std::vector<uint8_t>>(8 * 4 * 4, 7),
+             .guest_format = guest});
+        LiveTargetSnapshot snapshot;
+        ASSERT_TRUE(read_live_render_target(base, snapshot));
+        EXPECT_EQ(snapshot.guest_format, guest ? guest : uint32_t{VK_FORMAT_R8G8B8A8_UNORM});
+    }
+}
+
 // #4713: a compute write into an integer target leaves the renderer holding the whole result in the
 // target's own format. Otherwise the ordinary guest-write invalidation drops the entry, and the next
 // pass that loads the target clears it instead.
@@ -443,10 +462,12 @@ TEST(LiveTargetFormat, AnIntegerTargetKeepsItsFormatAndPixelsAcrossAComputeWrite
         DataFormat view;
         uint32_t components, bytes;
     };
-    for (const Case& c : {Case{GpuCaptureColorFormat::Rg32Uint, DataFormat::Uint32, 2, 8},
-                          Case{GpuCaptureColorFormat::Rgba16Uint, DataFormat::Uint32, 2, 8},
-                          Case{GpuCaptureColorFormat::Rgba8Uint, DataFormat::Unorm8, 4, 4},
-                          Case{GpuCaptureColorFormat::R32Uint, DataFormat::Uint32, 1, 4}}) {
+    for (const Case& c :
+         {Case{GpuCaptureColorFormat::Rg32Uint, DataFormat::Uint32, 2, 8},
+          Case{GpuCaptureColorFormat::Rgba16Uint, DataFormat::Uint32, 2, 8},
+          Case{GpuCaptureColorFormat::Rgba8Uint, DataFormat::Unorm8, 4, 4},
+          Case{GpuCaptureColorFormat::Rgb10a2Uint, DataFormat::Uint2_10_10_10, 4, 4},
+          Case{GpuCaptureColorFormat::R32Uint, DataFormat::Uint32, 1, 4}}) {
         const size_t bytes = size_t{kWidth} * kHeight * c.bytes, line = bytes / kHeight;
         std::vector<uint8_t> source = pattern(bytes, 5), target(bytes, 0);
         GpuCaptureRttSeed seed;

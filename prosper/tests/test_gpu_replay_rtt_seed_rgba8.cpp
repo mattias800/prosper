@@ -57,7 +57,7 @@ int main() {
                      F::R8Uint,     F::Rg8Uint,     F::Rgba8Uint,      F::R16Uint,    F::Rg16Uint,
                      F::Rgba16Uint, F::Rg32Uint,    F::Rgba32Uint,     F::R8Sint,     F::Rg8Sint,
                      F::Rgba8Sint,  F::R16Sint,     F::Rg16Sint,       F::Rgba16Sint, F::R32Sint,
-                     F::Rg32Sint,   F::Rgba32Sint};
+                     F::Rg32Sint,   F::Rgba32Sint,  F::Rgb10a2Uint};
 
     // 1. THE REGRESSION: every member converts. A 3x2 extent so a stride bug cannot hide.
     {
@@ -111,6 +111,10 @@ int main() {
         check("R16Sint is grey, negative values black", pixel_is(r16i, 0, 0, 0, 0, 255) &&
                                                             pixel_is(r16i, 1, 9, 9, 9, 255) &&
                                                             pixel_is(r16i, 2, 255, 255, 255, 255));
+        const auto rgb10 = rtt_seed_to_rgba8(
+            seed_of(F::Rgb10a2Uint, 1, 1,
+                    bytes_of<uint32_t>({9u | (1000u << 10) | (77u << 20) | (2u << 30)})));
+        check("Rgb10a2Uint takes its channels from their bits", pixel_is(rgb10, 0, 9, 255, 77, 2));
         const auto rgba8 = rtt_seed_to_rgba8(seed_of(F::Rgba8Uint, 1, 1, {1, 2, 3, 4}));
         check("Rgba8Uint keeps its own alpha", pixel_is(rgba8, 0, 1, 2, 3, 4));
     }

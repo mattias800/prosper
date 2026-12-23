@@ -191,6 +191,11 @@ TEST(GpuReplayNativeTexels, Contract) {
               has(u, "raw=00000005,ffffffff") && has(u, "value=5,4294967295"));
         const uint8_t bytes[] = {0xfe, 0xff, 0x03, 0x00};
         const std::string i = format_native_texels(F::Rg16Sint, bytes, sizeof bytes, 1, 1, 8);
+        const uint32_t word = 9u | (1000u << 10) | (77u << 20) | (2u << 30);
+        const std::string p = format_native_texels(
+            F::Rgb10a2Uint, reinterpret_cast<const uint8_t*>(&word), sizeof word, 1, 1, 8);
+        check("Rgb10a2Uint prints its four fields",
+              has(p, "raw=009,3e8,04d,2") && has(p, "value=9,1000,77,2"));
         check("Rg16Sint prints the sign", has(i, "raw=fffe,0003") && has(i, "value=-2,3"));
     }
 
@@ -203,7 +208,7 @@ TEST(GpuReplayNativeTexels, Contract) {
                          F::Rgba8Uint,  F::R16Uint,     F::Rg16Uint,       F::Rgba16Uint,
                          F::Rg32Uint,   F::Rgba32Uint,  F::R8Sint,         F::Rg8Sint,
                          F::Rgba8Sint,  F::R16Sint,     F::Rg16Sint,       F::Rgba16Sint,
-                         F::R32Sint,    F::Rg32Sint,    F::Rgba32Sint};
+                         F::R32Sint,    F::Rg32Sint,    F::Rgba32Sint,     F::Rgb10a2Uint};
         // Calling the formatter, not just reading the layout table: a loop that only checks
         // `layout.bytes != 0` reads like format coverage and exercises none of the decode --
         // the same "looks like coverage" shape already caught one level up in this file.

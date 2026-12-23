@@ -100,16 +100,15 @@ inline std::string native_texel_line(prosper::gpu::LiveTargetPixelFormat format,
             case F::Rgba16Sint:
             case F::R32Sint:
             case F::Rg32Sint:
-            case F::Rgba32Sint: {
-                const uint32_t width = layout.bytes / layout.components;
-                uint32_t u = 0;
-                std::memcpy(&u, p + size_t{c} * width, width);
-                std::snprintf(piece, sizeof piece, "%0*x", static_cast<int>(width * 2), u);
+            case F::Rgba32Sint:
+            case F::Rgb10a2Uint: {
+                const auto& row = *prosper::gpu::color_target_format(format);
+                const auto [u, bits] = prosper::gpu::integer_target_channel(row, p, c);
+                std::snprintf(piece, sizeof piece, "%0*x", static_cast<int>((bits + 3) / 4), u);
                 raw += (c ? "," : "");
                 raw += piece;
-                const bool is_signed =
-                    prosper::gpu::color_target_is_sint(*prosper::gpu::color_target_format(format));
-                const uint32_t shift = 32 - width * 8;
+                const bool is_signed = prosper::gpu::color_target_is_sint(row);
+                const uint32_t shift = 32 - bits;
                 decoded += (c ? "," : "");
                 decoded += is_signed ? std::to_string(static_cast<int32_t>(u << shift) >> shift)
                                      : std::to_string(u);

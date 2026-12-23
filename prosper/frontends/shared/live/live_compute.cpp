@@ -26,6 +26,7 @@
 #include "shared/live/decode_scratch.hpp"  // pooled full-surface intermediates (#3309's mechanism)
 #include "shared/live/cpu_rtt_snapshot_pool.hpp"
 #include "shared/live/compute_view_swizzle.hpp"
+#include "shared/live/folded_target_bits.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/live/unorm10_snapshot.hpp"
 #include "shared/live/unorm10_mirror.hpp"
@@ -233,51 +234,6 @@ uint8_t sampled_float16_to_unorm8(uint16_t half_bits) {
     // matching its historical scalar clamp exactly. Cache every possible input so it avoids
     // half_to_float + lround for every channel. Direct-bound renderer targets bypass this entirely.
     return sampled_float16_unorm8_table()[half_bits];
-}
-
-bool direct_sampled_rtt_compatible(prosper::gpu::DataFormat format, uint32_t components,
-                                   prosper::gpu::LiveTargetPixelFormat target_format,
-                                   bool float_sampled_values) {
-    using prosper::gpu::DataFormat;
-    using prosper::gpu::LiveTargetPixelFormat;
-    const auto* row = prosper::gpu::color_target_format(target_format);
-    // A signed view would need a signed sampled image, which compute modules do not declare.
-    const bool exact = row && row->view == format && row->components == components &&
-                       !prosper::gpu::color_target_is_sint(*row);
-    // The renderer's RGBA8 fallback already stores the numeric UNORM value. Expanding each byte to
-    // uint16 as byte*257 and reading R16_UNORM produces exactly byte/255 again. Vulkan performs
-    // that UNORM-to-float conversion for normalized sampling and integer-coordinate OpImageFetch,
-    // so either operation may consume the canonical RGBA8 image. Coordinate/extent compatibility
-    // is checked separately before a renderer image is borrowed.
-    const bool equivalent_unorm_values = float_sampled_values && components == 4 &&
-        format == DataFormat::Unorm16 &&
-        target_format == LiveTargetPixelFormat::Rgba8Unorm;
-    return exact || equivalent_unorm_values;
-}
-
-bool sampled_rtt_snapshot_byte_compatible(
-    prosper::gpu::DataFormat format, uint32_t components,
-    prosper::gpu::LiveTargetPixelFormat target_format) {
-    using prosper::gpu::DataFormat;
-    using prosper::gpu::LiveTargetPixelFormat;
-    // A packed 10-bit texel is one word, which a four-byte integer target holds as it is.
-    if (format == DataFormat::Unorm2_10_10_10 && components == 4) {
-        const auto* row = prosper::gpu::color_target_format(target_format);
-        return row && prosper::gpu::color_target_is_integer(*row) && row->bytes == 4;
-    }
-    if ((format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
-         format == DataFormat::Uint32 || format == DataFormat::Float32) &&
-        components != 3 &&
-        prosper::frontend::integer_target_bytes_match(target_format, format, components))
-        return true;
-    return (components == 1 && (format == DataFormat::Float32 || format == DataFormat::Uint32) &&
-            target_format == LiveTargetPixelFormat::R32Float) ||
-           (components == 4 && (format == DataFormat::Float32 || format == DataFormat::Uint32) &&
-            target_format == LiveTargetPixelFormat::Rgba32Float) ||
-           (components == 2 && format == DataFormat::Float16 &&
-            target_format == LiveTargetPixelFormat::Rg16Float) ||
-           (components == 1 && format == DataFormat::Float16 &&
-            target_format == LiveTargetPixelFormat::R16Float);
 }
 
 namespace {
@@ -560,6 +516,9 @@ VkFormat native_storage_vk_format(prosper::gpu::DataFormat format, uint32_t comp
         break;
     case DataFormat::Unorm2_10_10_10:
         if (components == 4) return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        break;
+    case DataFormat::Uint2_10_10_10:
+        if (components == 4) return VK_FORMAT_A2B10G10R10_UINT_PACK32;
         break;
     case DataFormat::Uint32:
         if (components == 1) return VK_FORMAT_R32_UINT;
@@ -6109,9 +6068,8 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             const ShaderResource* r = bi.resource;
             const uint32_t cb = data_format_bytes(r->format);
             const uint32_t nc = r->num_components ? r->num_components : 1;
-            const size_t guest_texel = (r->format == DataFormat::Float10_11_11 ||
-                                        r->format == DataFormat::Unorm2_10_10_10)
-                ? 4u : (size_t)cb * nc;
+            const uint32_t packed_texel = prosper::gpu::packed_image_texel_bytes(r->format);
+            const size_t guest_texel = packed_texel ? packed_texel : (size_t)cb * nc;
             const size_t texels = (size_t)r->width * r->height * r->depth;
             const size_t linear_bytes = texels * guest_texel;
             uint8_t* destination = resource_bytes_for(r, bi.guest_bytes);
@@ -6485,7 +6443,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                  mirror.imported_width, mirror.imported_height);
             } else if (bi.storage && layout_source && r->width && r->height && r->depth == 1 &&
                        !r->in_mip_tail && !r->layer_mip_offset_bytes && !r->mip_chain_base_level) {
-                if (r->format == DataFormat::Unorm2_10_10_10 && r->num_components == 4) {
+                // An integer target keeps the guest's words; folding them would lose bits.
+                if (!bi.held_integer_target && r->format == DataFormat::Unorm2_10_10_10 &&
+                    r->num_components == 4) {
                     prosper::frontend::publish_unorm10_as_rgba8(
                         r->gpu_addr, r->width, r->height, layout_source, linear_bytes);
                 } else if (const auto target_format = bi.held_integer_target
@@ -6838,11 +6798,15 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                               image.dcc_metadata + image.dcc_metadata_bytes,
                               [](uint8_t value) { return value == 0xff; })))
                 continue;
-            notify_live_render_target_image_written({
-                r.gpu_addr, image.mirror_destination.width,
-                image.mirror_destination.height, image.mirror_destination.format, {},
-                image.mirror_destination.image,
-                image.mirror_destination.fresh_uninitialized});
+            notify_live_render_target_image_written(
+                {r.gpu_addr,
+                 image.mirror_destination.width,
+                 image.mirror_destination.height,
+                 image.mirror_destination.format,
+                 {},
+                 image.mirror_destination.image,
+                 image.mirror_destination.fresh_uninitialized,
+                 image.mirror_unorm10_convert ? prosper::frontend::kUnorm10GuestFormat : 0u});
             rtt_destination_census().published.add();
             if (trace)
                 std::fprintf(stderr,
@@ -8008,7 +7972,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         // shader declared a plain 2D view, a cube, or a multisampled image. Set once per binding
         // so all decline sites inherit it rather than each having to pass it.
         const SpirvDescriptorBinding* skip_decl = nullptr;
-        auto skip_image = [&](const prosper::gpu::ShaderResource* r, const char* why) {
+        auto skip_image = [&](const prosper::gpu::ShaderResource* r, const char* why,
+                              const char* detail = "") {
             prosper::gpu::set_compute_decline_reason(why);   // `why` is always a literal
             static std::vector<uint64_t> warned;
             const uint64_t key = r ? r->gpu_addr : 0;
@@ -8033,14 +7998,15 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                   skip_decl->kind == SpirvDescriptorKind::StorageImage ? 1u : 0u,
                                   skip_decl->atomic_access ? 1u : 0u);
                 }
-                std::fprintf(stderr, "[compute] program 0x%llx image 0x%llx %ux%ux%u dim=%u "
-                                     "class=%u fmt=%u comps=%u tile=%u size=%u %s: %s -> "
-                                     "dispatch skipped (#590)\n",
+                std::fprintf(stderr,
+                             "[compute] program 0x%llx image 0x%llx %ux%ux%u dim=%u "
+                             "class=%u fmt=%u comps=%u tile=%u size=%u %s: %s%s -> "
+                             "dispatch skipped (#590)\n",
                              (unsigned long long)item.code_addr, (unsigned long long)key,
                              r ? r->width : 0, r ? r->height : 0, r ? r->depth : 0,
                              r ? r->img_dim : 0u, r ? static_cast<unsigned>(r->cls) : 0u,
                              r ? (unsigned)r->format : 0u, r ? r->num_components : 0u,
-                             r ? r->tile_mode : 0u, r ? r->size : 0u, decl, why);
+                             r ? r->tile_mode : 0u, r ? r->size : 0u, decl, why, detail);
             }
             images_ready = false;
         };
@@ -8121,10 +8087,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const bool spirv_native_float_storage =
                 bi.storage && prosper::gpu::spirv_native_float_storage(storage_decl);
             const bool spirv_native_uint_storage =
-                bi.storage && prosper::gpu::spirv_native_uint_storage(
-                    storage_decl, r->format, descriptor_components,
-                    kSpirvImageFormatR32ui, kSpirvImageFormatR16ui,
-                    kSpirvImageFormatR8ui, kSpirvImageFormatRgba8ui);
+                bi.storage &&
+                prosper::gpu::spirv_native_uint_storage(
+                    storage_decl, r->format, descriptor_components, kSpirvImageFormatR32ui,
+                    kSpirvImageFormatR16ui, kSpirvImageFormatR8ui, kSpirvImageFormatRgba8ui,
+                    prosper::gpu::kSpirvImageFormatRgb10a2ui);
             const bool spirv_native_storage =
                 spirv_native_float_storage || spirv_native_uint_storage;
             bi.packed_r11_storage = bi.storage && !spirv_native_storage &&
@@ -8494,11 +8461,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         import.device == static_cast<void*>(ctx.device);
                     // #4291: a raw copy keeps the renderer's canonical RGBA order, so a BGRA
                     // target is usable here only through the swizzled in-place sampled view below.
-                    const bool color_bits_copy = !import.component_order_bgra && ordinary_2d_view && !depth_import &&
-                        compatible_device && import.transfer_src &&
-                        import.width == r->width && import.height == r->height &&
+                    const bool color_bits_copy =
+                        !import.component_order_bgra && ordinary_2d_view && !depth_import &&
+                        compatible_device && import.transfer_src && import.width == r->width &&
+                        import.height == r->height &&
                         import.format == LiveTargetPixelFormat::Rgba8Unorm &&
                         r->format == DataFormat::Uint8 && r->num_components == 4 &&
+                        prosper::frontend::live_target_holds_guest_bits(
+                            static_cast<VkFormat>(import.guest_format), VK_FORMAT_R8G8B8A8_UNORM) &&
                         image_descriptors[i].image_numeric_class == SpirvImageNumericClass::Uint;
                     const bool direct_extent =
                         prosper::frontend::rtt_direct_import_compatible(
@@ -8751,6 +8721,30 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     prosper::frontend::swap_rgba8_red_blue(*guest_order);
                     live_target.pixels = std::move(guest_order);
                 }
+                // A target of another extent is no target of this view: the extent check below
+                // sends it to guest memory, whatever its format was.
+                bool restored_bits = false;
+                if ((live_target.width == r->width && live_target.height == r->height) ||
+                    prosper::frontend::rtt_scaled_extent_compatible(
+                        r->width, r->height, live_target.width, live_target.height, render_scale)) {
+                    using prosper::frontend::FoldedTarget;
+                    const auto folded = prosper::frontend::restore_folded_target_bits(
+                        live_target, r->format, r->num_components);
+                    if (folded == FoldedTarget::Lost && bi.storage) {
+                        // A store may replace every texel, so it runs; the log names the risk.
+                        prosper::frontend::report_store_over_lost_bits(*r, live_target,
+                                                                       item.code_addr);
+                        renderer_owned = false;
+                    } else if (folded == FoldedTarget::Lost) {
+                        const auto detail =
+                            prosper::frontend::lost_bits_detail(live_target, item.code_addr);
+                        skip_image(r, "renderer-owned RTT no longer holds the guest's bits",
+                                   detail.data());
+                        break;
+                    }
+                    if (folded == FoldedTarget::OtherAllocation) renderer_owned = false;
+                    restored_bits = folded == FoldedTarget::Restored;
+                }
                 // A dimension mismatch is either (a) an exact PROSPER_RENDER_SCALE downscale (the renderer
                 // rendered this same target at 1/scale; a compute op sampling it at native res sees e.g.
                 // 480x270 cached for a 1920x1080 request), or (b) a genuine view ALIAS at a reused base
@@ -8838,12 +8832,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 if (renderer_owned && !bi.storage &&
                     (r->format == DataFormat::Float32 || r->format == DataFormat::Uint16 ||
-                     r->format == DataFormat::Uint32)) {
+                     r->format == DataFormat::Uint32 || r->format == DataFormat::Uint2_10_10_10)) {
                     const uint64_t cached_bpp =
                         prosper::frontend::live_target_pixel_format_bytes(live_target.format);
                     const uint64_t requested_bpp =
-                        static_cast<uint64_t>(data_format_bytes(r->format)) *
-                        (r->num_components ? r->num_components : 1u);
+                        prosper::frontend::guest_view_texel_bytes(r->format, r->num_components);
                     if (cached_bpp != requested_bpp) {
                         // A typed view is a bit reinterpretation of the target allocation. When the
                         // cached and requested texel widths differ, the renderer snapshot is a
@@ -8878,7 +8871,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          prosper::frontend::live_target_pixel_format_name(
                                              live_target.format),
                                          (unsigned)r->format, nc);
-                    } else if (prosper::gpu::color_target_is_integer(
+                    } else if (!restored_bits &&
+                               prosper::gpu::color_target_is_integer(
                                    *prosper::gpu::color_target_format(live_target.format))) {
                         bi.held_integer_target = live_target.format;
                     }
@@ -8989,11 +8983,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const bool sampled_uint32_native = !bi.storage && r->format == DataFormat::Uint32 &&
                                                (sampled_components == 1 || sampled_components == 2 ||
                                                 sampled_components == 4);
-            const uint32_t native_storage_bytes = bi.exact_storage_bytes()
-                ? (r->format == DataFormat::Float10_11_11 ||
-                   r->format == DataFormat::Unorm2_10_10_10
-                       ? 4u : data_format_bytes(r->format) * sampled_components)
-                : 0u;
+            const uint32_t native_storage_bytes =
+                bi.exact_storage_bytes() ? (prosper::gpu::packed_image_texel_bytes(r->format)
+                                                ? 4u
+                                                : data_format_bytes(r->format) * sampled_components)
+                                         : 0u;
             // The one bytes call site where 0 does NOT mean decline: zero is already this
             // expression's sentinel for "not an imported color binding", so an unmapped format would
             // silently fall through to the guest resource's texel width below rather than refuse.
@@ -9026,60 +9020,58 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // so a detile followed by a byte copy is both sufficient and lossless.
             const bool sampled_unorm2_10_10_10 = !bi.storage &&
                 r->format == DataFormat::Unorm2_10_10_10 && sampled_components == 4;
-            const VkFormat image_format = bi.imported_depth ? bi.imported_format
+            const bool sampled_uint2_10_10_10 =
+                !bi.storage && r->format == DataFormat::Uint2_10_10_10 && sampled_components == 4;
+            const VkFormat image_format =
+                bi.imported_depth ? bi.imported_format
                 : bi.imported
                     ? prosper::frontend::live_target_pixel_format_vk(bi.imported_pixel_format)
                 : bi.unorm_rtt_value_reuse ? VK_FORMAT_R8G8B8A8_UNORM
-                : bi.packed_r11_storage ? VK_FORMAT_R32_UINT
-                : bi.native_uint_storage
-                    ? native_storage_format
+                : bi.packed_r11_storage    ? VK_FORMAT_R32_UINT
+                : bi.native_uint_storage   ? native_storage_format
                 : bi.native_float_storage
-                ? (r->format == DataFormat::Unorm8
-                       ? (sampled_components == 1 ? VK_FORMAT_R8_UNORM
-                          : sampled_components == 2 ? VK_FORMAT_R8G8_UNORM
-                                                     : VK_FORMAT_R8G8B8A8_UNORM)
-                   : r->format == DataFormat::Float16
-                       ? (sampled_components == 1 ? VK_FORMAT_R16_SFLOAT
-                          : sampled_components == 2 ? VK_FORMAT_R16G16_SFLOAT
-                                                     : VK_FORMAT_R16G16B16A16_SFLOAT)
-                   : r->format == DataFormat::Float10_11_11
-                       ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
-                   : r->format == DataFormat::Unorm2_10_10_10
-                       ? VK_FORMAT_A2B10G10R10_UNORM_PACK32
-                       : (sampled_components == 1 ? VK_FORMAT_R32_SFLOAT
-                          : sampled_components == 2 ? VK_FORMAT_R32G32_SFLOAT
-                                                     : VK_FORMAT_R32G32B32A32_SFLOAT))
-                : bi.storage ? VK_FORMAT_R32G32B32A32_UINT
-                : sampled_depth
-                    ? (r->format == DataFormat::Float32
-                           ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D16_UNORM)
+                    ? (r->format == DataFormat::Unorm8
+                           ? (sampled_components == 1   ? VK_FORMAT_R8_UNORM
+                              : sampled_components == 2 ? VK_FORMAT_R8G8_UNORM
+                                                        : VK_FORMAT_R8G8B8A8_UNORM)
+                       : r->format == DataFormat::Float16
+                           ? (sampled_components == 1   ? VK_FORMAT_R16_SFLOAT
+                              : sampled_components == 2 ? VK_FORMAT_R16G16_SFLOAT
+                                                        : VK_FORMAT_R16G16B16A16_SFLOAT)
+                       : r->format == DataFormat::Float10_11_11 ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
+                       : r->format == DataFormat::Unorm2_10_10_10
+                           ? VK_FORMAT_A2B10G10R10_UNORM_PACK32
+                           : (sampled_components == 1   ? VK_FORMAT_R32_SFLOAT
+                              : sampled_components == 2 ? VK_FORMAT_R32G32_SFLOAT
+                                                        : VK_FORMAT_R32G32B32A32_SFLOAT))
+                : bi.storage    ? VK_FORMAT_R32G32B32A32_UINT
+                : sampled_depth ? (r->format == DataFormat::Float32 ? VK_FORMAT_D32_SFLOAT
+                                                                    : VK_FORMAT_D16_UNORM)
                 : sampled_float16_native
-                    ? (sampled_components == 1 ? VK_FORMAT_R16_SFLOAT
+                    ? (sampled_components == 1   ? VK_FORMAT_R16_SFLOAT
                        : sampled_components == 2 ? VK_FORMAT_R16G16_SFLOAT
-                                                  : VK_FORMAT_R16G16B16A16_SFLOAT)
-                : sampled_uint8_native
-                    ? (sampled_components == 1 ? VK_FORMAT_R8_UINT
-                       : sampled_components == 2 ? VK_FORMAT_R8G8_UINT
-                                                  : VK_FORMAT_R8G8B8A8_UINT)
-                : sampled_uint16_native
-                    ? (sampled_components == 1 ? VK_FORMAT_R16_UINT
-                       : sampled_components == 2 ? VK_FORMAT_R16G16_UINT
-                                                  : VK_FORMAT_R16G16B16A16_UINT)
-                : sampled_uint32_native
-                    ? (sampled_components == 1 ? VK_FORMAT_R32_UINT
-                       : sampled_components == 2 ? VK_FORMAT_R32G32_UINT
-                                                  : VK_FORMAT_R32G32B32A32_UINT)
-                : sampled_r11g11b10 ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
+                                                 : VK_FORMAT_R16G16B16A16_SFLOAT)
+                : sampled_uint8_native  ? (sampled_components == 1   ? VK_FORMAT_R8_UINT
+                                           : sampled_components == 2 ? VK_FORMAT_R8G8_UINT
+                                                                     : VK_FORMAT_R8G8B8A8_UINT)
+                : sampled_uint16_native ? (sampled_components == 1   ? VK_FORMAT_R16_UINT
+                                           : sampled_components == 2 ? VK_FORMAT_R16G16_UINT
+                                                                     : VK_FORMAT_R16G16B16A16_UINT)
+                : sampled_uint32_native ? (sampled_components == 1   ? VK_FORMAT_R32_UINT
+                                           : sampled_components == 2 ? VK_FORMAT_R32G32_UINT
+                                                                     : VK_FORMAT_R32G32B32A32_UINT)
+                : sampled_r11g11b10     ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
                 : sampled_unorm2_10_10_10 ? VK_FORMAT_A2B10G10R10_UNORM_PACK32
-                : sampled_unorm8x2 ? VK_FORMAT_R8G8_UNORM
+                : sampled_uint2_10_10_10  ? VK_FORMAT_A2B10G10R10_UINT_PACK32
+                : sampled_unorm8x2        ? VK_FORMAT_R8G8_UNORM
                 : sampled_unorm16_native
-                    ? (sampled_components == 1 ? VK_FORMAT_R16_UNORM
+                    ? (sampled_components == 1   ? VK_FORMAT_R16_UNORM
                        : sampled_components == 2 ? VK_FORMAT_R16G16_UNORM
-                                                  : VK_FORMAT_R16G16B16A16_UNORM)
+                                                 : VK_FORMAT_R16G16B16A16_UNORM)
                 : sampled_float32_native
-                    ? (sampled_components == 1 ? VK_FORMAT_R32_SFLOAT
+                    ? (sampled_components == 1   ? VK_FORMAT_R32_SFLOAT
                        : sampled_components == 2 ? VK_FORMAT_R32G32_SFLOAT
-                                                  : VK_FORMAT_R32G32B32A32_SFLOAT)
+                                                 : VK_FORMAT_R32G32B32A32_SFLOAT)
                 : sampled_float32 ? VK_FORMAT_R32G32B32A32_SFLOAT
                                   : VK_FORMAT_R8G8B8A8_UNORM;
             bi.materialized_format = image_format;
@@ -9254,11 +9246,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     }
                 } else if (sampled_rgba8 || sampled_uint8 || sampled_r8 || sampled_f16 ||
                            sampled_f32 || sampled_r11g11b10 || sampled_unorm8x2 ||
-                           sampled_unorm2_10_10_10 ||
+                           sampled_unorm2_10_10_10 || sampled_uint2_10_10_10 ||
                            sampled_unorm16_native || sampled_uint8_native ||
                            sampled_uint16_native || sampled_uint32_native || sampled_depth) {
-                    const uint32_t bpt = (sampled_r11g11b10 || sampled_unorm2_10_10_10)
-                        ? 4u : sampled_cb * sampled_nc;
+                    const uint32_t bpt =
+                        (sampled_r11g11b10 || sampled_unorm2_10_10_10 || sampled_uint2_10_10_10)
+                            ? 4u
+                            : sampled_cb * sampled_nc;
                     if (cube_face_as_2d && r->layer_stride_bytes) {
                         const size_t selected_slice = r->in_mip_tail
                             ? r->mip_tail_bytes
@@ -9711,9 +9705,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     skip_image(r, "storage format has no channel pack/unpack yet"); break; }
                 const uint32_t cb = data_format_bytes(r->format);
                 const uint32_t nc = r->num_components ? r->num_components : 1;
-                const size_t guest_texel = (r->format == DataFormat::Float10_11_11 ||
-                                            r->format == DataFormat::Unorm2_10_10_10)
-                    ? 4u : (size_t)cb * nc;
+                const uint32_t packed_texel = prosper::gpu::packed_image_texel_bytes(r->format);
+                const size_t guest_texel = packed_texel ? packed_texel : (size_t)cb * nc;
                 const size_t texels = (size_t)volume_texels;
                 const uint64_t linear_guest_bytes = static_cast<uint64_t>(texels) * guest_texel;
                 bi.exact_result_bytes = bi.exact_storage_bytes()
@@ -10251,12 +10244,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool source_f32x4 = source_layout == LiveTargetSourceLayout::Float32x4;
                     const bool source_f16x2 = source_layout == LiveTargetSourceLayout::Float16x2;
                     const bool source_f16x1 = source_layout == LiveTargetSourceLayout::Float16x1;
+                    // A layout the numeric conversions below cannot read: byte for byte or not.
+                    const bool source_exact_only = source_integer || source_f32 || source_f32x4 ||
+                                                   source_f16x2 || source_f16x1;
                     const bool exact_narrow_layout =
                         (source_r8 && (r8 || (sampled_uint8_native && sampled_components == 1))) ||
                         (source_rg8 &&
                          (sampled_unorm8x2 || (sampled_uint8_native && sampled_components == 2))) ||
-                        ((source_integer || source_f32 || source_f32x4 || source_f16x2 ||
-                          source_f16x1) &&
+                        ((source_exact_only || sampled_uint2_10_10_10) &&
                          sampled_rtt_snapshot_byte_compatible(r->format, sampled_components,
                                                               live_target.format));
                     // This is not redundant: the packed-view check above is written as
@@ -10265,9 +10260,16 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // guard and the `!bpp` decline above are what actually keep an unclassified
                     // layout out of the two-layout conversions below - where "not UNORM8" means
                     // "read eight bytes per texel" and a four-byte snapshot is read out of bounds.
-                    if (!bi.unorm_rtt_value_reuse && !r11g11b10 && !source_unorm8 &&
-                        !source_float16 && !exact_narrow_layout) {
-                        skip_image(r, "renderer-owned RTT layout has no sampled conversion"); break;
+                    if (!bi.unorm_rtt_value_reuse && !r11g11b10 && !exact_narrow_layout &&
+                        !source_unorm8 && !source_float16) {
+                        char target[64];
+                        std::snprintf(
+                            target, sizeof target, " (target held as %s %ux%u)",
+                            prosper::frontend::live_target_pixel_format_name(live_target.format),
+                            live_target.width, live_target.height);
+                        skip_image(r, "renderer-owned RTT layout has no sampled conversion",
+                                   target);
+                        break;
                     }
                     if (bi.unorm_rtt_value_reuse) {
                         if (!copy_snapshot_exact()) {
@@ -10329,7 +10331,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             break;
                         }
                     } else if (sampled_float32_native || sampled_uint16_native ||
-                               sampled_uint32_native || source_integer) {
+                               sampled_uint32_native || sampled_uint2_10_10_10 ||
+                               source_exact_only) {
                         // A renderer-owned target is authoritative only when its cached texel is
                         // byte-identical to the UINT view.  Sonic aliases an RGBA16F render target
                         // as RGBA16_UINT for a compute resolve: those eight bytes must be
@@ -10592,7 +10595,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         }
                         if (!images_ready) break;
                     } else if (needs_sampled_upload) {
-                        const uint32_t bpt = (r11g11b10 || unorm2_10_10_10) ? 4u : cb * nc;
+                        const uint32_t bpt =
+                            (r11g11b10 || unorm2_10_10_10 || sampled_uint2_10_10_10) ? 4u : cb * nc;
                         const size_t linear_bytes = static_cast<size_t>(volume_texels) * bpt;
                         prosper::frontend::ScratchBuffer linear;
                         const uint8_t* sampled_source = src;
@@ -10699,10 +10703,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         }
                         const size_t texels = (size_t)volume_texels;
                         if (rgba8 || uint8 || r11g11b10 || unorm2_10_10_10 ||
-                            sampled_unorm8x2 || sampled_unorm16_native ||
+                            sampled_uint2_10_10_10 || sampled_unorm8x2 || sampled_unorm16_native ||
                             sampled_uint8_native || sampled_uint16_native ||
                             sampled_uint32_native || sampled_float32_native ||
-                            sampled_float16_native || sampled_depth) {  // Native sampled texels
+                            sampled_float16_native || sampled_depth) {   // Native sampled texels
                             std::memcpy(upload, sampled_source, linear_bytes);
                             if (bi.mip_levels > 1u) {
                                 if (prosper::gpu::mip_chain_plan_is_volume(mip_chain)) {
@@ -10723,7 +10727,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                     mip_chain_levels_written = true;
                                 }
                             }
-                        } else if (f32) {                           // Native float channels + default fill
+                        } else if (f32) {   // Native float channels + default fill
                             parallel_compute_texels(texels, linear_bytes + texels * 16u,
                                 [&](size_t begin, size_t end) {
                                     for (size_t t = begin; t < end; ++t) {
@@ -10740,7 +10744,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                         }
                                     }
                                 });
-                        } else if (r8) {                            // R8: broadcast coverage to RGBA
+                        } else if (r8) {   // R8: broadcast coverage to RGBA
                             parallel_compute_texels(texels, linear_bytes + texels * 4u,
                                 [&](size_t begin, size_t end) {
                                     for (size_t t = begin; t < end; ++t) {
@@ -10922,8 +10926,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // Integer sampled formats cannot be linearly filtered in Vulkan. DOLL's UINT8x4
                 // volume is consumed by image_load (texel fetch), so the sampler is unused there;
                 // nearest also preserves integer semantics if a shader samples such a descriptor.
-                const bool sampled_uint_native = sampled_uint8_native ||
-                    sampled_uint16_native || sampled_uint32_native;
+                const bool sampled_uint_native = sampled_uint8_native || sampled_uint16_native ||
+                                                 sampled_uint32_native || sampled_uint2_10_10_10;
                 smci.magFilter = sampled_uint_native ? VK_FILTER_NEAREST
                                                : (r->mag_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
                 smci.minFilter = sampled_uint_native ? VK_FILTER_NEAREST
@@ -11168,9 +11172,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 // One-layer array descriptors use the same physical 2D tiling,
                 // with either an ordinary or a reflected one-layer array view.
-                const uint32_t bpe = r->format == DataFormat::Float10_11_11 ||
-                    r->format == DataFormat::Unorm2_10_10_10 ? 4u :
-                    data_format_bytes(r->format) * (r->num_components ? r->num_components : 1u);
+                const uint32_t bpe = prosper::gpu::packed_image_texel_bytes(r->format)
+                                         ? 4u
+                                         : data_format_bytes(r->format) *
+                                               (r->num_components ? r->num_components : 1u);
                 // Packed byte/halfword words require tight, single-mip ordinary planes.
                 // Ambiguous views/strides retain the established CPU layout path.
                 const bool packed = !volume && bpe < 4;
@@ -13541,9 +13546,7 @@ uint32_t storage_image_guest_texel_bytes(prosper::gpu::DataFormat format,
                                          uint32_t components) {
     using prosper::gpu::DataFormat;
     if (components < 1u || components > 4u || !storage_unpack_supported(format)) return 0;
-    if (format == DataFormat::Float10_11_11 ||
-        format == DataFormat::Unorm2_10_10_10)
-        return 4u;
+    if (const uint32_t packed = prosper::gpu::packed_image_texel_bytes(format)) return packed;
     const uint32_t component_bytes = prosper::gpu::data_format_bytes(format);
     if (!component_bytes || component_bytes > UINT32_MAX / components) return 0;
     return component_bytes * components;

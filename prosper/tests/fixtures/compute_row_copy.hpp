@@ -5,8 +5,8 @@
 #include "shared/live/live_compute.hpp"
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace prosper::test::row_copy {
@@ -41,8 +41,12 @@ inline ShaderResource image(uint32_t binding, DataFormat format, uint32_t compon
     return r;
 }
 
-inline bool copy_row_zero(const ShaderResource& from, const ShaderResource& to) {
-    std::vector<uint32_t> dummy(4);
+// The dispatch of a one-row program over the texture at s[0:7] and the storage image at s[8:15].
+// `native` false masks every storage-format capability off, so the storage image takes the raw
+// uvec4 path. The item's module is empty when the program does not compile.
+inline ComputeItem row_item(std::span<const uint32_t> code, const ShaderResource& from,
+                            const ShaderResource& to, bool native = true) {
+    static std::vector<uint32_t> dummy(4);
     ShaderResource buffer{};
     buffer.cls = ResourceClass::ConstantBuffer;
     buffer.binding = 2;
@@ -59,10 +63,9 @@ inline bool copy_row_zero(const ShaderResource& from, const ShaderResource& to) 
     config.local_y = config.local_z = 1;
     // The storage image has the view's own format where Vulkan has one, as in a live run.
     config.native_storage_format_support =
-        native_storage_format_support_bit(to.format, to.num_components);
+        native ? native_storage_format_support_bit(to.format, to.num_components) : 0;
     ComputeItem item;
-    item.spirv = recompile_compute(kCopyRowZero, std::size(kCopyRowZero), &table, config);
-    if (item.spirv.empty()) return false;
+    item.spirv = recompile_compute(code.data(), code.size(), &table, config);
     item.resources = std::make_shared<ShaderResourceTable>(table);
     item.user_sgprs = config.user_sgprs;
     item.launch.threads_x = item.launch.local_x = kWidth;
@@ -70,7 +73,12 @@ inline bool copy_row_zero(const ShaderResource& from, const ShaderResource& to) 
     item.launch.local_y = item.launch.local_z = 1;
     item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
     item.code_addr = 0x4713;
-    return prosper::frontend::execute_live_compute_items({item});
+    return item;
+}
+
+inline bool copy_row_zero(const ShaderResource& from, const ShaderResource& to) {
+    const ComputeItem item = row_item(kCopyRowZero, from, to);
+    return !item.spirv.empty() && prosper::frontend::execute_live_compute_items({item});
 }
 
 }   // namespace prosper::test::row_copy

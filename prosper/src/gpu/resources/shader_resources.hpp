@@ -105,6 +105,15 @@ void rdna2_buffer_format(uint32_t fmt, DataFormat* out_fmt, uint32_t* out_compon
 // How many bytes one component of `format` occupies (0 for Unknown and block-compressed formats).
 uint32_t data_format_bytes(DataFormat f);
 
+// The texel size of an image format that packs its channels into one word, or 0 for any other
+// format. data_format_bytes() answers 0 for these, because no channel has a byte size of its own.
+constexpr uint32_t packed_image_texel_bytes(DataFormat format) {
+    return format == DataFormat::Float10_11_11 || format == DataFormat::Unorm2_10_10_10 ||
+                   format == DataFormat::Uint2_10_10_10
+               ? 4u
+               : 0u;
+}
+
 // Formats whose storage-image conversion can be delegated exactly to a native Vulkan float image.
 // Loads return float32 components (with Vulkan's standard missing-channel defaults) and stores accept
 // float32 components, matching the PS5 image instruction's VGPR contract; the backing texels remain
@@ -137,10 +146,10 @@ constexpr bool native_float_storage_image_supported(DataFormat format, uint32_t 
 // implied.
 constexpr bool native_uint_storage_image(DataFormat format, uint32_t components, bool srgb) {
     return !srgb &&
-           ((components == 1 &&
-             (format == DataFormat::Uint32 || format == DataFormat::Uint16 ||
-              format == DataFormat::Uint8)) ||
-            (components == 4 && format == DataFormat::Uint8));
+           ((components == 1 && (format == DataFormat::Uint32 || format == DataFormat::Uint16 ||
+                                 format == DataFormat::Uint8)) ||
+            (components == 4 &&
+             (format == DataFormat::Uint8 || format == DataFormat::Uint2_10_10_10)));
 }
 
 constexpr bool native_uint_storage_image_supported(DataFormat format, uint32_t components,
@@ -168,6 +177,8 @@ constexpr uint32_t native_storage_format_support_bit(DataFormat format, uint32_t
     if (format == DataFormat::Uint16 && components == 1) return 1u << 22;
     if (format == DataFormat::Uint8 && components == 4) return 1u << 23;
     if (format == DataFormat::Unorm2_10_10_10 && components == 4) return 1u << 24;
+    // Bits 25..28 are the 3D mirrors of bits 20..23.
+    if (format == DataFormat::Uint2_10_10_10 && components == 4) return 1u << 29;
     return 0;
 }
 
@@ -184,7 +195,7 @@ constexpr uint32_t native_storage_3d_format_support_bit(DataFormat format,
     return (format_bit & (0xfu << 20)) ? format_bit << 5 : 0u;
 }
 
-constexpr uint32_t kNativeStorageFormatSupportMask = (1u << 29) - 1u;
+constexpr uint32_t kNativeStorageFormatSupportMask = (1u << 30) - 1u;
 
 // IEEE-754 binary16 -> binary32 (handles subnormals, +/-inf, NaN). Used by the texture upload path to
 // convert a sampled Float16 surface to the RGBA8 the backend uploads (#290). Pure + testable.
@@ -1078,6 +1089,7 @@ enum class StorageBufferTailSemantic : uint32_t {
 // recompiler, reflection, live backend, and their contract tests cannot drift through magic values.
 constexpr uint32_t kSpirvImageFormatR32ui = 33;
 constexpr uint32_t kSpirvImageFormatRgba8ui = 32;
+constexpr uint32_t kSpirvImageFormatRgb10a2ui = 34;
 constexpr uint32_t kSpirvImageFormatR16ui = 38;
 constexpr uint32_t kSpirvImageFormatR8ui = 39;
 

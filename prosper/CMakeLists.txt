@@ -5734,6 +5734,8 @@ endif()
                                                frontends/shared/live/live_compute.cpp
                                                frontends/shared/live/output_write_notify.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp
+                                               frontends/shared/live/sampled_rtt_compat.cpp
+                                               frontends/shared/live/folded_target_bits.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
@@ -6156,6 +6158,8 @@ endif()
                                                frontends/shared/live/live_compute.cpp
                                                frontends/shared/live/output_write_notify.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp
+                                               frontends/shared/live/sampled_rtt_compat.cpp
+                                               frontends/shared/live/folded_target_bits.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
@@ -8850,6 +8854,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_uint_d16_store_exec
     SOURCES tests/gpu/execute/test_uint_d16_store_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_packed_uint_image_exec
+    SOURCES tests/gpu/execute/test_packed_uint_image_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)

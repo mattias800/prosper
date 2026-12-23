@@ -1838,6 +1838,15 @@ int main(int argc, char** argv) {
         dump(dir, "storage_uint_d16_array",
              fixture::compile(fixture::program({.dim = 5, .dynamic_layer = true}), array));
     }
+    // A store of wide values to a packed 10/10/10/2 unsigned image, natively typed and raw.
+    for (const bool native : {true, false}) {
+        namespace fixture = prosper::test::uint_d16_store;
+        ShaderResourceTable rt = fixture::table(DataFormat::Uint2_10_10_10, 4);
+        const uint32_t support =
+            native ? native_storage_format_support_bit(DataFormat::Uint2_10_10_10, 4) : 0u;
+        dump(dir, native ? "storage_rgb10a2ui" : "storage_rgb10a2ui_raw",
+             fixture::compile(fixture::program({.d16 = false}), rt, support));
+    }
     // Dimension-specific native unsigned volumes retain the exact typed storage contract.
     for (const auto& format : prosper::test::native_uint_3d::formats) {
         namespace fixture = prosper::test::native_uint_3d;

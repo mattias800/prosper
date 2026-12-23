@@ -168,6 +168,7 @@ TEST(Unorm10Snapshot, PublishDeliversExactlyTheConvertedPixels) {
     EXPECT_EQ(write.width, kW);
     EXPECT_EQ(write.height, kH);
     EXPECT_EQ(write.format, prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm);
+    EXPECT_EQ(write.guest_format, prosper::frontend::kUnorm10GuestFormat);
     ASSERT_TRUE(write.linear_pixels);
     // The exact size is what a mis-sized pooled buffer (texels instead of texels * 4) would break, and
     // writing through such a buffer is a heap overflow that only a test of THIS function can see.

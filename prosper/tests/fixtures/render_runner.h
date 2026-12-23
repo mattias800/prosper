@@ -1664,6 +1664,8 @@ inline const RenderVkCtx& render_vk_ctx() {
             add_native_storage_format(
                 prosper::gpu::DataFormat::Unorm2_10_10_10, 4,
                 VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+            add_native_storage_format(prosper::gpu::DataFormat::Uint2_10_10_10, 4,
+                                      VK_FORMAT_A2B10G10R10_UINT_PACK32);
             // Present unification (#1270): advertise present adoption only when the instance is
             // surface-capable AND the device enabled VK_KHR_swapchain AND a present queue was resolved.
             shared.present_capable = r.present_surface_capable && r.present_swapchain_capable &&

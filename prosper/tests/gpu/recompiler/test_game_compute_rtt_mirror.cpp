@@ -1699,6 +1699,8 @@ static int run_destination_mirror_regression() {
                   p10_import.valid() && p10_import.format == LiveTargetPixelFormat::Rgba8Unorm &&
                   p10_import.native_format == VK_FORMAT_R8G8B8A8_UNORM,
               "completed R10G10B10A2 mirror leaves a readable RGBA8 renderer image");
+        CHECK(p10_import.guest_format == prosper::frontend::kUnorm10GuestFormat,
+              "the mirrored image is recorded as a folded 2_10_10_10 target");
         release_live_render_target_image(p10_address);
         std::vector<uint8_t> p10_pixels;
         std::string p10_error;
