@@ -11,6 +11,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -96,7 +97,10 @@ TEST(IntegerLiveTargets, AViewOfTheSameSizeReadsTheTexelsAndOthersDoNot) {
     EXPECT_TRUE(matches(LiveTargetPixelFormat::Rgba16Uint, DataFormat::Uint32, 2));
     EXPECT_TRUE(matches(LiveTargetPixelFormat::R16Sint, DataFormat::Uint16, 1));
     EXPECT_FALSE(matches(LiveTargetPixelFormat::Rg32Uint, DataFormat::Uint32, 1));
-    EXPECT_FALSE(matches(LiveTargetPixelFormat::R32Uint, DataFormat::Float10_11_11, 3));
+    EXPECT_TRUE(matches(LiveTargetPixelFormat::R32Uint, DataFormat::Float10_11_11, 3));
+    EXPECT_TRUE(matches(LiveTargetPixelFormat::R32Uint, DataFormat::Uint2_10_10_10, 4));
+    EXPECT_FALSE(matches(LiveTargetPixelFormat::R16Uint, DataFormat::Uint2_10_10_10, 4));
+    EXPECT_FALSE(matches(LiveTargetPixelFormat::Rg32Uint, DataFormat::Unorm2_10_10_10, 4));
     EXPECT_FALSE(matches(LiveTargetPixelFormat::Rgba16Float, DataFormat::Uint32, 2));
 
     EXPECT_TRUE(fe::direct_sampled_rtt_compatible(DataFormat::Uint32, 2,
@@ -146,6 +150,27 @@ TEST(IntegerLiveTargets, APartialWriteKeepsTheRenderersOtherTexels) {
         EXPECT_TRUE(std::equal(source.begin(), source.begin() + line, target.begin()));
         EXPECT_TRUE(std::equal(held.begin() + line, held.end(), target.begin() + line))
             << "the row the shader did not write comes from the renderer, not from guest memory";
+    }
+}
+
+TEST(IntegerLiveTargets, APartialWriteThroughAPackedViewKeepsTheOtherTexels) {
+    const Hooks hooks;
+    const size_t bytes = size_t{kWidth} * kHeight * 4, line = bytes / kHeight;
+    for (const auto& [view, components] : {std::pair{DataFormat::Uint2_10_10_10, 4u},
+                                           std::pair{DataFormat::Unorm2_10_10_10, 4u},
+                                           std::pair{DataFormat::Float10_11_11, 3u}}) {
+        for (const LiveTargetPixelFormat format :
+             {LiveTargetPixelFormat::R32Uint, LiveTargetPixelFormat::Rg16Uint}) {
+            SCOPED_TRACE(static_cast<int>(view));
+            // Small fields: every bit pattern of the source is a finite number in each format.
+            std::vector<uint8_t> source(bytes, 0x21), target(bytes, 0);
+            const auto held = pattern(bytes, 91);
+            own(target, format, held);
+            ASSERT_TRUE(copy_row_zero(image(4, view, components, source),
+                                      image(5, view, components, target)));
+            EXPECT_TRUE(std::equal(source.begin(), source.begin() + line, target.begin()));
+            EXPECT_TRUE(std::equal(held.begin() + line, held.end(), target.begin() + line));
+        }
     }
 }
 
