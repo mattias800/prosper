@@ -31,7 +31,7 @@ struct FragmentLaneBlock {
     // Every instruction may become per-lane control flow: no write, exit, loop, derivative,
     // implicit-LOD sample or quad operation, and nothing with undefined BEHAVIOUR for some operand.
     bool per_lane = false;
-    bool reads = false;   // it reads a buffer or an image; see the rule for reads below
+    bool reads = false;   // it reads a buffer, an image or an Input; see the rule for reads below
 };
 
 struct FragmentLaneVote {

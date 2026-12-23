@@ -21,6 +21,15 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-23
 
+### Windows games run faster because the graphics card wakes up
+
+prosper hands the GPU many short jobs, so the NVIDIA driver took an RTX 4090 for nearly idle and left it at a
+fraction of its clock speed. `prosper-app` now asks for full speed: *Blasphemous 2* went from about 21 to 26 fps
+and *Dragon Quest VII* from about 9 to 10 in the final test, for 20 to 35 W more power
+([#5642](https://github.com/mattias800/prosper/issues/5642)). A second fix gave *Dragon Quest VII* about 13% more:
+Windows no longer takes an exception each time a game thread looks up its own data
+([#5643](https://github.com/mattias800/prosper/issues/5643)).
+
 ### Dragon Quest VII's title gets its blue glow back on NVIDIA
 
 The *Dragon Quest VII Reimagined* title screen has its blue background glow again on an RTX 4090; the sky and

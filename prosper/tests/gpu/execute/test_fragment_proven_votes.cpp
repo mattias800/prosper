@@ -181,10 +181,11 @@ void verify_lane_votes(bool deterministic) {
     const auto fullscreen = b.finish();
     for (const auto shape :
          {lanes::Shape::TwoArms, lanes::Shape::SelectPredicate, lanes::Shape::SkipLoad,
-          lanes::Shape::NestedLoads, lanes::Shape::SkipDivide})
+          lanes::Shape::NestedLoads, lanes::Shape::SkipDivide, lanes::Shape::SkipInputLoad})
         for (const uint32_t setting : {0u, 200u}) {
             const bool divide = shape == lanes::Shape::SkipDivide;
-            const int setting_off = divide || shape == lanes::Shape::SkipLoad ? 64 : 100;
+            const bool row = shape == lanes::Shape::SkipInputLoad;
+            const int setting_off = divide || row || shape == lanes::Shape::SkipLoad ? 64 : 100;
             prosper::test::BackendDraw d;
             d.vs = fullscreen;
             d.vcount = 3;
@@ -198,7 +199,10 @@ void verify_lane_votes(bool deterministic) {
             bool exact = pixels.size() == size_t{f::width} * f::height * 4;
             for (size_t i = 0; exact && i < size_t{f::width} * f::height; ++i) {
                 // The quotients at x = 0.5, 1.5 and 2.5 are 127.5, 382.5 and 637.5.
-                const int on = !divide ? 200 : i % f::width == 0 ? 127 : 255;
+                const int on = row                 ? static_cast<int>(i / f::width)
+                               : !divide           ? 200
+                               : i % f::width == 0 ? 127
+                                                   : 255;
                 const int state = i % f::width < 3 ? (setting ? on : setting_off) : 64;
                 exact = deterministic ? pixels[i * 4] == state && pixels[i * 4 + 2] == 0
                                       : blue(&pixels[i * 4]);
