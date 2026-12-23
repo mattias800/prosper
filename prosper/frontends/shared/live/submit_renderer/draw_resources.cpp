@@ -1,5 +1,7 @@
 // build_draw_frame_resources -- see draw_resources.hpp. Moved verbatim out of live_renderer.cpp (#3892).
 #include "shared/live/submit_renderer/draw_resources.hpp"
+
+#include "gpu/resources/graphics_user_data.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 
@@ -533,6 +535,7 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
               : compact_resource;
           buffer_resource.binding = r.binding;
           buffer_resource.set = set;
+          buffer_resource.is_graphics_user_data = prosper::gpu::is_graphics_user_data(r);
           const bool normalized_sampling =
               reflected_binding->kind ==
                   prosper::gpu::SpirvDescriptorKind::CombinedImageSampler &&
