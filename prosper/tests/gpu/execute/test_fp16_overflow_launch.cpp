@@ -269,9 +269,9 @@ TEST(Fp16OverflowLaunch, CompileCaseAppendixAndLegacyUnknownPreserveActualReplay
         CompilerChoiceTrace trace;
         {
             CompilerChoiceScope recording(trace);
-            input.source = recompile_fragment(pixel, std::size(pixel), nullptr, nullptr, UINT32_MAX,
-                                              &input.interpolation, false, {}, {}, {},
-                                              input.float_flags);
+            input.source =
+                recompile_fragment(pixel, std::size(pixel), nullptr, nullptr, UINT32_MAX,
+                                   &input.interpolation, false, {}, {}, {}, input.float_flags);
         }
         input.choices = trace;
         ASSERT_FALSE(input.source.empty());

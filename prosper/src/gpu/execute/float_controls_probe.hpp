@@ -61,6 +61,7 @@ inline uint32_t float_mode_support_bits(const VkPhysicalDeviceFloatControlsPrope
     add(p.shaderRoundingModeRTZFloat16, kFloatRtz16);
     add(p.shaderRoundingModeRTZFloat32, kFloatRtz32);
     add(p.shaderRoundingModeRTZFloat64, kFloatRtz64);
+    add(p.shaderSignedZeroInfNanPreserveFloat16, kFloatSpecials16);
     const auto independence = [&](VkShaderFloatControlsIndependence value, uint32_t only32,
                                   uint32_t all) {
         if (value == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL) bits |= only32 | all;
@@ -75,6 +76,7 @@ inline uint32_t float_mode_support_bits(const VkPhysicalDeviceFloatControlsPrope
 // Measure `physical` and publish the verdict. `instance_api_version` is the VkApplicationInfo
 // apiVersion this device's instance was created with, and `float_controls_extension_enabled` is
 // whether VK_KHR_shader_float_controls was ENABLED at vkCreateDevice (not merely advertised).
+// `shader_float16_enabled` is likewise what vkCreateDevice ENABLED.
 // Returns what was published: true only when a guest module may declare the mode on this device.
 //
 // Both halves of the Vulkan requirement are checked, because they fail independently:
@@ -84,7 +86,8 @@ inline uint32_t float_mode_support_bits(const VkPhysicalDeviceFloatControlsPrope
 // computes — so an instance that asked for 1.4 on a 1.1 physical device does not pass the first.
 inline bool publish_device_float_controls(const char* owner, VkPhysicalDevice physical,
                                           uint32_t instance_api_version,
-                                          bool float_controls_extension_enabled) {
+                                          bool float_controls_extension_enabled,
+                                          bool shader_float16_enabled) {
     if (!physical) return false;
     VkPhysicalDeviceProperties base{};
     vkGetPhysicalDeviceProperties(physical, &base);
@@ -110,6 +113,7 @@ inline bool publish_device_float_controls(const char* owner, VkPhysicalDevice ph
         independent32 = float32_rte_controls_compatible(float_controls);
         mode_bits = float_mode_support_bits(float_controls);
     }
+    if (shader_float16_enabled) mode_bits |= kFloatConvert16;
 
     publish_float_controls_support(preserve_float32, permitted);
     publish_float32_rte_support(rte32, independent32, permitted);
@@ -128,10 +132,10 @@ inline bool publish_device_float_controls(const char* owner, VkPhysicalDevice ph
                  permitted ? (preserve_float32 ? "VK_TRUE" : "VK_FALSE") : "not queryable");
     std::fprintf(stderr,
                  "[%s] guest FLOAT_MODE controls: flush32 %d preserve16 %d rte32 %d rte16 %d "
-                 "(bits 0x%04x of 0x%04x)\n",
+                 "shaderFloat16 %d (bits 0x%05x of 0x%05x)\n",
                  owner, (mode_bits & kFloatFlush32) != 0, (mode_bits & kFloatPreserve16) != 0,
-                 (mode_bits & kFloatRte32) != 0, (mode_bits & kFloatRte16) != 0, mode_bits,
-                 kFloatModeSupportAll);
+                 (mode_bits & kFloatRte32) != 0, (mode_bits & kFloatRte16) != 0,
+                 shader_float16_enabled, mode_bits, kFloatModeSupportAll);
     return usable;
 }
 

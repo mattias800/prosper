@@ -45,11 +45,12 @@ inline FloatModeCounts float_mode_counts(const std::vector<uint32_t>& words) {
         const bool minmax = has("v_min") || has("v_max") || has("v_med3");
         // Conversions, rounding to integer, transcendentals and moves have their own rules.
         static constexpr std::initializer_list<std::string_view> kRounded = {
-            "v_add_", "v_sub", "v_mul_", "v_mac", "v_mad", "v_fma",
+            "v_add_", "v_sub",   "v_mul_", "v_mac", "v_mad", "v_fma",
             "v_dot",  "v_ldexp", "v_sqrt", "v_rcp", "v_rsq", "v_div_"};
         const bool rounded = std::ranges::any_of(
             kRounded, [&](std::string_view prefix) { return name.starts_with(prefix); });
-        if (minmax) (half ? counts.f16_minmax : counts.f32_minmax) += 1;
+        if (minmax)
+            (half ? counts.f16_minmax : counts.f32_minmax) += 1;
         else if (rounded)
             (half   ? counts.f16_arithmetic
              : wide ? counts.f64_arithmetic
@@ -73,7 +74,8 @@ inline void print_float_mode(const gpu::RefusedShaderInputs& inputs,
     if (!inputs.graphics) {
         const uint32_t rsrc1 = inputs.compute.compute_pgm_rsrc1;
         available = flags = rsrc1 != UINT32_MAX;
-        if (available) mode = (rsrc1 >> 12) & 0xff, ieee = (rsrc1 >> 23) & 1, dx10 = (rsrc1 >> 21) & 1;
+        if (available)
+            mode = (rsrc1 >> 12) & 0xff, ieee = (rsrc1 >> 23) & 1, dx10 = (rsrc1 >> 21) & 1;
     } else if (inputs.stage == "ps") {
         const auto& c = inputs.graphics->invocation;
         available = c.float_mode.available, mode = c.float_mode.value;
@@ -97,10 +99,14 @@ inline void print_float_mode(const gpu::RefusedShaderInputs& inputs,
                 "minmax32=%u minmax16=%u cmp32=%u omod32=%u omod16=%u clamp=%u "
                 "subnormal-literals=%u\n",
                 inputs.stage.c_str(), available ? "0x" : "unknown:", mode,
-                !flags ? "unknown" : ieee ? "1" : "0",
-                dx10 < 0 ? "not-kept" : dx10 ? "1" : "0", c.f32_arithmetic, c.f16_arithmetic,
-                c.f64_arithmetic, c.f32_minmax, c.f16_minmax, c.f32_compare, c.omod_f32,
-                c.omod_f16, c.clamp, c.subnormal_literals);
+                !flags ? "unknown"
+                : ieee ? "1"
+                       : "0",
+                dx10 < 0 ? "not-kept"
+                : dx10   ? "1"
+                         : "0",
+                c.f32_arithmetic, c.f16_arithmetic, c.f64_arithmetic, c.f32_minmax, c.f16_minmax,
+                c.f32_compare, c.omod_f32, c.omod_f16, c.clamp, c.subnormal_literals);
 }
 
-} // namespace prosper::tools
+}   // namespace prosper::tools

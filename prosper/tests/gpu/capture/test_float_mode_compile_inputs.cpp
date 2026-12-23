@@ -44,10 +44,9 @@ FragmentCompileCase compile_case(uint32_t support) {
     {
         const CompilerChoiceScope supplied(device);
         const CompilerChoiceScope choices(c.choices);
-        source = recompile_fragment(c.code.data(), c.code.size(), nullptr, nullptr, UINT32_MAX,
-                                    nullptr, false,
-                                    {RecompileDiagnosticStage::Fragment, c.program_address},
-                                    c.float_mode);
+        source = recompile_fragment(
+            c.code.data(), c.code.size(), nullptr, nullptr, UINT32_MAX, nullptr, false,
+            {RecompileDiagnosticStage::Fragment, c.program_address}, c.float_mode);
     }
     finish_fragment_compile_case(c, std::move(source));
     return c;

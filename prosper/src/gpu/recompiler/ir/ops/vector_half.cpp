@@ -97,7 +97,4 @@ uint32_t emit_half_op(SpirvCompute& b, const HalfOpDef& def, uint32_t s0, uint32
     const uint32_t inputs[] = {s0, s1};
     return emit_spirv(b, built.block, inputs)[built.d.index];
 }
-uint32_t emit_half_rtz(SpirvCompute& b, uint32_t s0, uint32_t s1) {
-    return emit_half_op(b, kRtz, s0, s1);
-}
 }   // namespace prosper::gpu::ir

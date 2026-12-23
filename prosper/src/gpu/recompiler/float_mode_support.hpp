@@ -34,8 +34,10 @@ enum FloatModeSupportBit : uint32_t {
     kFloatDenormAllIndependent = 1u << 13,
     kFloatRound32Independent = 1u << 14,
     kFloatRoundAllIndependent = 1u << 15,
+    kFloatConvert16 = 1u << 16,   // shaderFloat16 is ENABLED: OpFConvert may make a half
+    kFloatSpecials16 = 1u << 17,   // shaderSignedZeroInfNanPreserveFloat16
 };
-inline constexpr uint32_t kFloatModeSupportAll = (1u << 16) - 1;
+inline constexpr uint32_t kFloatModeSupportAll = (1u << 18) - 1;
 
 // Publish after device creation. Every device of the process executes the same modules, so the
 // answers are ANDed. Nothing published means nothing may be declared.
@@ -58,6 +60,7 @@ struct FloatModeRequest {
     bool uses32 = false, uses16 = false;   // widths the module computes in
     // GLSL PackHalf2x16 rounds as the driver likes, whatever RoundingMode 16 says (RADV: to zero).
     bool rounds_through_pack = false;
+    bool converts_to_half = false;   // OpFConvert, which follows the mode
 };
 struct FloatModeDeclaration {
     uint32_t execution_mode = 0, width = 0;
@@ -65,6 +68,7 @@ struct FloatModeDeclaration {
 };
 struct FloatModePlan {
     std::vector<FloatModeDeclaration> declarations;
+    bool half_specials = false;   // declare SignedZeroInfNanPreserve 16
     // Comma-separated: what keeps the guest mode from being realized. Empty when it is, or when
     // the module computes in no float width. 64-bit work has its own contract (float64_support.hpp).
     std::string missing;
@@ -87,4 +91,4 @@ bool computes_in_f32(std::span<const uint32_t> function_words, uint32_t glsl_set
 // capture from another device stays a legal module. Returns how many it dropped.
 size_t strip_unsupported_float_modes(std::vector<uint32_t>& spirv, uint32_t support);
 
-} // namespace prosper::gpu
+}   // namespace prosper::gpu

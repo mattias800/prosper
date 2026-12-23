@@ -101,7 +101,8 @@ static FragmentCompileCase produce(std::vector<uint32_t> code, bool wave32 = fal
     { CompilerChoiceScope choices(c.choices); TerminalRejectCapture rejection;
         source = recompile_fragment(c.code.data(), c.code.size(), table, nullptr, UINT32_MAX,
                                     &c.interpolation, wave32,
-                                    {RecompileDiagnosticStage::Fragment, c.program_address}, mode, transport, flags, exports);
+                                    {RecompileDiagnosticStage::Fragment, c.program_address}, mode,
+                                    transport, flags, exports);
         const auto rejects = rejection.take();
         c.expected_reject =
             rejects.empty() ? std::string{} : rejects.back().first + " " + rejects.back().second;

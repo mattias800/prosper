@@ -374,13 +374,14 @@ bool rdna2_fragment_compiles_wave64(const uint32_t* code, size_t program_dwords)
                                         shader_program_hash(code, program_dwords)) == 64;
 }
 
-std::vector<uint32_t> recompile_fragment_impl(
-    const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
-    const PixelSystemInputMapping* system_inputs, uint32_t pcrel_dispatch_target,
-    const FragmentInterpolationLayout* interpolation, uint32_t wave_size,
-    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
-    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
-    FragmentExportFormats export_formats) {
+std::vector<uint32_t>
+recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
+                        const PixelSystemInputMapping* system_inputs,
+                        uint32_t pcrel_dispatch_target,
+                        const FragmentInterpolationLayout* interpolation, uint32_t wave_size,
+                        const RecompileDiagnosticContext& diagnostic, FragmentFloatMode float_mode,
+                        FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
+                        FragmentExportFormats export_formats) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
         !float_transport.canonical() || !float_flags.canonical() || !export_formats.canonical() ||
         (system_inputs && !system_inputs->parameter_launch.canonical()))

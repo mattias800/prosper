@@ -14,7 +14,7 @@ std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2
 class SavedMaskCopyFragmentDispatchScope {
     friend std::vector<uint32_t> recompile_fragment_impl(
         const uint32_t*, size_t, const ShaderResourceTable*, const PixelSystemInputMapping*,
-        uint32_t, const FragmentInterpolationLayout*, uint32_t, RecompileDiagnosticContext,
+        uint32_t, const FragmentInterpolationLayout*, uint32_t, const RecompileDiagnosticContext&,
         FragmentFloatMode, FloatTransportConfig, FragmentFloatFlags, FragmentExportFormats);
     SpirvCompute& builder_;
     std::shared_ptr<SavedMaskCopyFrame> frame_, previous_;

@@ -371,6 +371,27 @@ TEST(RefusedGraphicsInputs, ASampleCountIsAssumedOnlyForAProgramThatLoadsAncilla
     EXPECT_FALSE(assume_single_sample(inputs)) << "nothing is left to assume";
 }
 
+TEST(RefusedGraphicsInputs, AFloatModeIsAssumedOnlyWhereTheRecordHasNone) {
+    fresh("refused_graphics_float_mode");
+    auto inputs = produce(ShaderProgramStage::Fragment, pixel());
+    ASSERT_TRUE(inputs.graphics);
+    auto known = std::make_shared<RefusedGraphicsInputs>(*inputs.graphics);
+    known->invocation.float_mode = {true, 0x30};
+    known->invocation.float_flags = {true, true, false};
+    inputs.graphics = known;
+    EXPECT_FALSE(assume_usual_float_mode(inputs));
+    EXPECT_EQ(inputs.graphics->invocation.float_mode.value, 0x30);
+
+    auto vertex = std::make_shared<RefusedGraphicsInputs>();
+    vertex->selector = RefusedGraphicsCompiler::Vertex;
+    inputs.graphics = vertex;
+    EXPECT_TRUE(assume_usual_float_mode(inputs));
+    EXPECT_TRUE(inputs.graphics->vertex_float_mode.available);
+    EXPECT_EQ(inputs.graphics->vertex_float_mode.value, 0xc0);
+    EXPECT_FALSE(vertex->vertex_float_mode.available) << "the record is left alone";
+    EXPECT_FALSE(assume_usual_float_mode(inputs)) << "nothing is left to assume";
+}
+
 TEST(RefusedGraphicsInputs, APixelRefusalNamesTheRasterStateOfItsDraw) {
     fresh("refused_graphics_raster_state");
     GpuState draw;

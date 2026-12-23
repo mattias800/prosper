@@ -41,8 +41,7 @@ static CachedShader make_entry(const SharedShaderWords& words) {
 }
 
 static bool same_fields(const CachedShader& e, const SharedShaderWords& words) {
-    return e.spirv == words && e.identity == 7 &&
-           e.last_use.load() == 42 && e.bytes == 12 &&
+    return e.spirv == words && e.identity == 7 && e.last_use.load() == 42 && e.bytes == 12 &&
            e.writes_trip_witness && e.fragment_case && e.fragment_case->program_address == 17 &&
            e.fragment_case->float_transport.explicit_nonfinite32();
 }

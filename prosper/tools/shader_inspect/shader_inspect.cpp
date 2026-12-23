@@ -259,8 +259,8 @@ std::string printable(std::string text) {
 // thing the sidecar fixed, and one between the first two as a replay gap to investigate.
 int replay_recorded_inputs(const std::string& code_path, const std::string& inputs_path,
                            const std::vector<uint32_t>& words, const std::string& spirv_out,
-                           bool assume_front_face, bool assume_one_sample, bool missing_reads,
-                           bool analysis_validity) {
+                           bool assume_front_face, bool assume_one_sample, bool assume_float_mode,
+                           bool missing_reads, bool analysis_validity) {
     RefusedShaderInputs inputs;
     try {
         inputs = read_refused_shader_inputs(inputs_path);
@@ -273,6 +273,8 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
         std::printf("inputs-assumed front_face=signed-float\n");
     if (assume_one_sample && assume_single_sample(inputs))
         std::printf("inputs-assumed samples=1\n");
+    if (assume_float_mode && assume_usual_float_mode(inputs))
+        std::printf("inputs-assumed float-mode=c0 ieee=0\n");
     std::string sets = "unrecorded";
     {
         std::filesystem::path counter = inputs_path;
@@ -594,7 +596,7 @@ int main(int argc, char** argv) {
     bool trace_words = false;
     bool cfg_services = false;
     std::string inputs_path;
-    bool assume_front_face = false, assume_one_sample = false;
+    bool assume_front_face = false, assume_one_sample = false, assume_float_mode = false;
     std::string spirv_out;
     bool bad_usage = false;
     for (int i = 1; i < argc && !bad_usage; ++i) {
@@ -649,6 +651,8 @@ int main(int argc, char** argv) {
             assume_front_face = true;
         } else if (arg == "--assume-single-sample") {
             assume_one_sample = true;
+        } else if (arg == "--assume-float-mode") {
+            assume_float_mode = true;
         } else if (arg == "--spirv-out") {
             if (i + 1 >= argc)
                 bad_usage = true;
@@ -672,8 +676,8 @@ int main(int argc, char** argv) {
         (!inputs_path.empty() &&
          ((!stage.empty() && stage != "compute") || mimg_sites || skippable_mimg || wave_reasons ||
           raw_wide_proof || synthetic_table)) ||
-        ((assume_front_face || assume_one_sample || missing_reads || analysis_validity ||
-          float_mode) &&
+        ((assume_front_face || assume_one_sample || assume_float_mode || missing_reads ||
+          analysis_validity || float_mode) &&
          inputs_path.empty()) ||
         (cfg_regions && (stage.empty() || mimg_sites || skippable_mimg || wave_reasons ||
                          raw_wide_proof || synthetic_table || !inputs_path.empty())) ||
@@ -694,7 +698,7 @@ int main(int argc, char** argv) {
                      argv[0]);
         std::fprintf(stderr,
                      "       %s <stage_*.bin> --inputs <stage_*.inputs> [--spirv-out FILE] "
-                     "[--assume-front-face] [--assume-single-sample]\n",
+                     "[--assume-front-face] [--assume-single-sample] [--assume-float-mode]\n",
                      argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --mimg-sites\n", argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --skippable-mimg\n", argv[0]);
@@ -836,6 +840,8 @@ int main(int argc, char** argv) {
             "--assume-single-sample likewise replays a record that loads ANCILLARY but does not "
             "say\n"
             "how many samples the draw had (#5518) as having one.\n"
+            "--assume-float-mode replays a graphics record from before the launch FLOAT_MODE was\n"
+            "kept (#5315) with 0xC0 and IEEE_MODE clear.\n"
             "\n"
             "Exit: 0 ok, 1 genuine defect, 2 usage/IO error, 3 undetermined (no resource "
             "table), 4 synthetic-table compile passed, 5 synthetic-table compile refused,\n"
@@ -896,7 +902,8 @@ int main(int argc, char** argv) {
     }
     if (!inputs_path.empty())
         return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
-                                      assume_one_sample, missing_reads, analysis_validity);
+                                      assume_one_sample, assume_float_mode, missing_reads,
+                                      analysis_validity);
     std::vector<Rdna2Inst> instructions;
     const size_t consumed = rdna2_walk(words.data(), words.size(), instructions);
     if (cfg_regions) return print_cfg_regions(instructions, stage, words);

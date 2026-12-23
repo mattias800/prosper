@@ -88,9 +88,9 @@ void append_unrealized_float_alarm(std::vector<AlarmFiring>& out, const WindowSa
     alarm.value = static_cast<double>(programs);
     alarm.threshold = 1;
     alarm.unit = "program compilations";
-    alarm.detail = "launch-mode-unknown=" +
-                   std::to_string(w.count(Counter::UnrealizedFloatModeUnknown)) +
-                   " scope=selected-modules-with-float-arithmetic";
+    alarm.detail =
+        "launch-mode-unknown=" + std::to_string(w.count(Counter::UnrealizedFloatModeUnknown)) +
+        " scope=selected-modules-with-float-arithmetic";
     alarm.hint = "The guest asks for a denormal or rounding mode that the module does not declare, "
                  "so the host uses its own: results can differ in subnormal values and in the last "
                  "bit. The first line for each program names what is missing: a "

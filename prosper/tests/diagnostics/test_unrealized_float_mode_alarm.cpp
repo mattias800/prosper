@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -34,7 +35,7 @@ protected:
     void TearDown() override { gpu::reset_float_mode_support_for_test(); }
 };
 // v_add_f32 v0, 1.0, v0 ; exp mrt0 v0, v0, v0, v0 done vm ; s_endpgm, after v0 = 2.0.
-const std::vector<uint32_t> kAdd = {0x7e0002f4u, 0x060000f2u, 0xf800180fu, 0u, 0xbf810000u};
+constexpr std::array<uint32_t, 5> kAdd = {0x7e0002f4u, 0x060000f2u, 0xf800180fu, 0u, 0xbf810000u};
 
 std::vector<uint32_t> compile(gpu::FragmentFloatMode mode) {
     return gpu::recompile_fragment(kAdd.data(), kAdd.size(), nullptr, nullptr, UINT32_MAX, nullptr,

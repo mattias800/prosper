@@ -85,6 +85,9 @@ RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>&);
 bool assume_front_face_encoding(RefusedShaderInputs&, FragmentFrontFaceEncoding encoding);
 // The same for a record that loads ANCILLARY and does not say the raster state is single-sample.
 bool assume_single_sample(RefusedShaderInputs&);
+// And for a record from before the launch FLOAT_MODE was kept (#4059): 0xC0 with IEEE_MODE clear,
+// which every program recorded with its mode so far has. False when the record has its own.
+bool assume_usual_float_mode(RefusedShaderInputs&);
 RefusedShaderReplay replay_refused_graphics_inputs(const std::vector<uint32_t>&,
                                                    const RefusedShaderInputs&, bool use_inputs);
 uint64_t refused_graphics_inputs_identity(const RefusedGraphicsInputs&);

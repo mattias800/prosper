@@ -54,8 +54,8 @@ protected:
 TEST_F(FloatModeSupport, EachFieldPicksTheModeOfItsWidth) {
     const auto usual = plan(0xc0, kFloatModeSupportAll);
     EXPECT_TRUE(usual.missing.empty()) << usual.missing;
-    EXPECT_EQ(usual.declarations, (std::vector<Declaration>{
-                                      {kFlush, 32}, {kPreserve, 16}, {kRte, 32}, {kRte, 16}}));
+    EXPECT_EQ(usual.declarations,
+              (std::vector<Declaration>{{kFlush, 32}, {kPreserve, 16}, {kRte, 32}, {kRte, 16}}));
     EXPECT_EQ(plan(0x3f, kFloatModeSupportAll).declarations,
               (std::vector<Declaration>{{kPreserve, 32}, {kFlush, 16}, {kRtz, 32}, {kRtz, 16}}));
     EXPECT_EQ(plan(0xc0, kFloatModeSupportAll, true, false).declarations,
@@ -74,7 +74,7 @@ TEST_F(FloatModeSupport, WhatCannotBeDeclaredIsNamedAndTheRestIsDeclared) {
     EXPECT_EQ(weak.declarations.size(), 3u);
     EXPECT_EQ(plan_float_mode({}, kFloatModeSupportAll).missing, "");
     EXPECT_EQ(plan_float_mode({true, 0xc0, true, true, true}, kFloatModeSupportAll).missing,
-              "PackHalf2x16-rounding");
+              "shaderFloat16");
     EXPECT_EQ(plan_float_mode({false, 0, true, false}, kFloatModeSupportAll).missing,
               "launch-FLOAT_MODE");
 }
@@ -83,16 +83,12 @@ TEST_F(FloatModeSupport, WhatCannotBeDeclaredIsNamedAndTheRestIsDeclared) {
 TEST_F(FloatModeSupport, WidthsDifferOnlyWhereTheDeviceLetsThem) {
     constexpr uint32_t kOnly32 =
         kFloatModeSupportAll & ~(kFloatDenormAllIndependent | kFloatRoundAllIndependent);
-    EXPECT_EQ(plan(0xc0, kOnly32).declarations,
-              (std::vector<Declaration>{{kFlush, 32},
-                                        {kPreserve, 16},
-                                        {kPreserve, 64},
-                                        {kRte, 32},
-                                        {kRte, 16},
-                                        {kRte, 64}}));
+    EXPECT_EQ(
+        plan(0xc0, kOnly32).declarations,
+        (std::vector<Declaration>{
+            {kFlush, 32}, {kPreserve, 16}, {kPreserve, 64}, {kRte, 32}, {kRte, 16}, {kRte, 64}}));
     EXPECT_EQ(plan(0xc0, kOnly32 & ~kFloatPreserve64).missing, "denormBehaviorIndependence");
-    constexpr uint32_t kNone =
-        kOnly32 & ~(kFloatDenorm32Independent | kFloatRound32Independent);
+    constexpr uint32_t kNone = kOnly32 & ~(kFloatDenorm32Independent | kFloatRound32Independent);
     const auto equal = plan(0xf0, kNone);
     EXPECT_TRUE(equal.missing.empty()) << equal.missing;
     EXPECT_EQ(equal.declarations.size(), 6u);
@@ -148,9 +144,9 @@ TEST_F(FloatModeSupport, AStoredModuleLosesTheModesThisDeviceLacks) {
 
     // Without independence, 32-bit flushing and 16-bit preserving exclude each other.
     auto dependent = module;
-    EXPECT_EQ(strip_unsupported_float_modes(dependent,
-                                            kFloatModeSupportAll & ~(kFloatDenorm32Independent |
-                                                                     kFloatDenormAllIndependent)),
+    EXPECT_EQ(strip_unsupported_float_modes(
+                  dependent,
+                  kFloatModeSupportAll & ~(kFloatDenorm32Independent | kFloatDenormAllIndependent)),
               2u);
     EXPECT_EQ(declared(dependent),
               (std::set<std::pair<uint32_t, uint32_t>>{{kRte, 32}, {kRte, 16}}));
@@ -160,4 +156,26 @@ TEST_F(FloatModeSupport, AStoredModuleLosesTheModesThisDeviceLacks) {
     EXPECT_TRUE(declared(none).empty());
     EXPECT_TRUE(capabilities(none).empty());
     EXPECT_LT(none.size(), module.size());
+}
+
+TEST_F(FloatModeSupport, AHalfResultConvertsUnderTheModeOnlyWhereFloat16IsEnabled) {
+    const auto has = [](const Words& module, uint32_t op, size_t at_word, uint32_t value) {
+        for (size_t at = 5; at < module.size(); at += module[at] >> 16)
+            if ((module[at] & 0xffff) == op && (module[at] >> 16) > at_word &&
+                module[at + at_word] == value)
+                return true;
+        return false;
+    };
+    constexpr uint32_t kCapability = 17, kFloat16 = 9, kExtInst = 12, kPackHalf2x16 = 58,
+                       kExecutionMode = 16, kSpecials = 4461;
+    publish_float_mode_support(kFloatModeSupportAll);
+    const auto native = compile({true, 0xc0}, true);
+    EXPECT_TRUE(has(native, kCapability, 1, kFloat16));
+    EXPECT_TRUE(has(native, kExecutionMode, 3, 16));
+    EXPECT_TRUE(has(native, kExecutionMode, 2, kSpecials));
+    EXPECT_FALSE(has(native, kExtInst, 4, kPackHalf2x16));
+    publish_float_mode_support(kFloatModeSupportAll & ~kFloatConvert16);
+    const auto packed = compile({true, 0xc0}, true);
+    EXPECT_FALSE(has(packed, kCapability, 1, kFloat16));
+    EXPECT_TRUE(has(packed, kExtInst, 4, kPackHalf2x16));
 }

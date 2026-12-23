@@ -73,13 +73,16 @@ TEST(GraphicsFloatMode, BothStagesFollowTheirModeAndNoOther) {
     const uint32_t support = published_float_mode_support();
     size_t realized = 0;
     for (const uint32_t mode : {0x00u, 0xc0u, 0x30u, 0xf0u, 0x03u, 0x0cu, 0xcfu, 0xffu}) {
-        if (!plan_float_mode({true, uint8_t(mode), true, true}, support).missing.empty()) continue;
+        if (!plan_float_mode({true, uint8_t(mode), true, true, !(support & kFloatConvert16)},
+                             support)
+                 .missing.empty())
+            continue;
         ++realized;
         const auto same = draw(mode, mode);
         EXPECT_EQ(same.vertex, 255) << "mode 0x" << std::hex << mode;
         EXPECT_EQ(same.pixel, 255) << "mode 0x" << std::hex << mode;
         // The same program holds the arithmetic against the answers of another mode, one field away.
-        for (const uint32_t field : {0x03u, 0x30u, 0xc0u}) {
+        for (const uint32_t field : {0x03u, 0x0cu, 0x30u, 0xc0u}) {
             const auto other = draw(mode, mode ^ field);
             EXPECT_EQ(other.vertex, 0) << std::hex << mode << " against " << (mode ^ field);
             EXPECT_EQ(other.pixel, 0) << std::hex << mode << " against " << (mode ^ field);

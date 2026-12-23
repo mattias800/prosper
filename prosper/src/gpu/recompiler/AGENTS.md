@@ -112,6 +112,11 @@ is refused for a mode that cannot be declared; the program runs with the host's 
 `float-mode-unrealized`. FP_DENORM 1 and 2 (inputs and outputs treated differently) and FP_ROUND 1
 and 2 (toward an infinity) have no execution mode. Vulkan lets a device keep a subnormal OPERAND
 under DenormFlushToZero and only requires flushed results; RADV flushes both.
+A half RESULT (`pack_half_lo`: V_CVT_F16_F32 and the f16 arithmetic) is an OpFConvert, which obeys
+these modes, where `shaderFloat16` is enabled. GLSL PackHalf2x16 rounds as the driver likes, and RADV
+truncates; it remains for devices without the feature (the alarm says `shaderFloat16`) and for format
+conversions (`pack_half_lo_unspecified`), which FLOAT_MODE does not govern. V_CVT_PKRTZ_F16_F32 is
+integer code.
 
 `rdna2_arbitrary_placeholder` implements the owner-approved ADR 0038 admission boundary.
 The original compiler routes run first; only a refused program with an unloaded-only read retries.

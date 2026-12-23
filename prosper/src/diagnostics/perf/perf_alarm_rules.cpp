@@ -207,8 +207,7 @@ uint32_t sustain_windows(const char* rule) {
     if (r == "rtt-colorless-publication") return kRttColorlessPublicationSustainWindows;
     if (r == "dropped-draws" || r == "skipped-dispatches" || r == "gpu-memory-off-device" ||
         r == "unaccounted-draws" || r == "unimplemented-hle-calls" ||
-        r == "diagnostic-path-active" || r == "unsupported-wave64-shaders" ||
-        r == "frame-flicker")
+        r == "diagnostic-path-active" || r == "unsupported-wave64-shaders" || r == "frame-flicker")
         return kCorrectnessSustainWindows;
     if (r == "flat-picture") return kFlatPictureSustainWindows;
     if (r == "shader-compile") return kShaderCompileSustainWindows;

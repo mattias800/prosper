@@ -2834,8 +2834,9 @@ int main(int argc, char** argv) {
       inputs.pixel_inputs.valid_mask = 1; inputs.has_pixel_inputs = true;
       inputs.interpolation = layout; inputs.generated_interpolation_geometry = true;
       inputs.float_transport = profile;
-      inputs.source_fs = std::make_shared<const std::vector<uint32_t>>(recompile_fragment(
-          ps, std::size(ps), nullptr, &perspective_center, UINT32_MAX, &layout, false, {}, {}, profile));
+      inputs.source_fs = std::make_shared<const std::vector<uint32_t>>(
+          recompile_fragment(ps, std::size(ps), nullptr, &perspective_center, UINT32_MAX, &layout,
+                             false, {}, {}, profile));
       RasterQuadCollector collector;
       dump(dir, "raster_quad_interpolation", build_raster_quad_collector(inputs, 2, collector),
            "build_raster_quad_collector"); }
@@ -2849,9 +2850,9 @@ int main(int argc, char** argv) {
       inputs.launch.input_ena = inputs.launch.input_addr = 0x300u;
       inputs.float_transport = {FloatTransportProfile::ExplicitNonFinite32};
       inputs.interpolation = fragment_interpolation_layout(ps, std::size(ps), &inputs.system_inputs);
-      inputs.source_fs = std::make_shared<const std::vector<uint32_t>>(recompile_fragment(
-          ps, std::size(ps), nullptr, &inputs.system_inputs, UINT32_MAX, &inputs.interpolation,
-          false, {}, {}, inputs.float_transport));
+      inputs.source_fs = std::make_shared<const std::vector<uint32_t>>(
+          recompile_fragment(ps, std::size(ps), nullptr, &inputs.system_inputs, UINT32_MAX,
+                             &inputs.interpolation, false, {}, {}, inputs.float_transport));
       RasterQuadCollector collector;
       dump(dir, "raster_quad_builtin", build_raster_quad_collector(inputs, 2, collector),
            "build_raster_quad_collector"); }

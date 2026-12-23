@@ -552,10 +552,9 @@ struct CachedShader {
     // ordering is irrelevant to correctness and the stronger one costs nothing measurable here.
     CachedShader() = default;
     CachedShader(CachedShader&& other) noexcept
-        : spirv(std::move(other.spirv)),
-          fragment_case(std::move(other.fragment_case)), identity(other.identity),
-          last_use(other.last_use.load()),
-          bytes(other.bytes), writes_trip_witness(other.writes_trip_witness) {}
+        : spirv(std::move(other.spirv)), fragment_case(std::move(other.fragment_case)),
+          identity(other.identity), last_use(other.last_use.load()), bytes(other.bytes),
+          writes_trip_witness(other.writes_trip_witness) {}
     CachedShader& operator=(CachedShader&& other) noexcept {
         if (this != &other) {
             spirv = std::move(other.spirv);
@@ -568,10 +567,9 @@ struct CachedShader {
         return *this;
     }
     CachedShader(const CachedShader& other)
-        : spirv(other.spirv),
-          fragment_case(other.fragment_case), identity(other.identity),
-          last_use(other.last_use.load(std::memory_order_relaxed)),
-          bytes(other.bytes), writes_trip_witness(other.writes_trip_witness) {}
+        : spirv(other.spirv), fragment_case(other.fragment_case), identity(other.identity),
+          last_use(other.last_use.load(std::memory_order_relaxed)), bytes(other.bytes),
+          writes_trip_witness(other.writes_trip_witness) {}
     CachedShader& operator=(const CachedShader& other) {
         if (this != &other) {
             spirv = other.spirv;
