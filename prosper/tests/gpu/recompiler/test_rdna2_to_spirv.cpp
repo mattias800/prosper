@@ -1228,6 +1228,11 @@ int main() {
     native_cfg17d.local_y = 8;
     native_cfg17d.wave_size = 64;
     native_cfg17d.native_subgroup_size = 64;
+    // The same with a local id in v1 as well as in v0: a branch on the SCC of a mask that compares
+    // the two is only defined with both.
+    ComputeShaderConfig launched_cfg17d = native_cfg17d;
+    launched_cfg17d.tidig_comp_cnt = 1;
+    prosper::test::complete_compute_launch(launched_cfg17d);
     const std::vector<uint32_t> native_spv17d = recompile_compute(
         code17d, std::size(code17d), nullptr, native_cfg17d);
     CHECK(!native_spv17d.empty() && count_spirv_opcode(native_spv17d, 335) >= 2,
@@ -2476,15 +2481,15 @@ int main() {
     // the final B32 AND. Keep the irreducible dispatcher tail from kernel 17d and prove that this
     // exact native path adds one (and only one) subgroup vote for the live final intersection.
     std::vector<uint32_t> code17d1s = {
-        0xbe9b037eu,              // s_mov_b32 s27, exec_lo
-        0x7d8a0a15u,              // v_cmp_* vcc, s21, v5
-        0x7d8a0af9u, 0x0686eb19u, // v_cmp_* s107, s25, v5
-        0x7d8a0af9u, 0x06869c1au, // v_cmp_* s28, s26, v5
-        0x876a6a1bu,              // s_and_b32 vcc_lo, s27, vcc_lo
-        0x876a6b6au,              // s_and_b32 vcc_lo, vcc_lo, vcc_hi
-        0x876a1c6au,              // s_and_b32 vcc_lo, vcc_lo, s28
-        0xbf840001u,              // s_cbranch_scc0 +1
-        0xbf800000u,              // fallthrough work
+        0xbe9b037eu,   // s_mov_b32 s27, exec_lo
+        0x7d8a0015u,   // v_cmp_* vcc, s21, v0: the launch supplies v0
+        0x7d8a00f9u, 0x0686eb19u,   // v_cmp_* s107, s25, v0
+        0x7d8a00f9u, 0x06869c1au,   // v_cmp_* s28, s26, v0
+        0x876a6a1bu,   // s_and_b32 vcc_lo, s27, vcc_lo
+        0x876a6b6au,   // s_and_b32 vcc_lo, vcc_lo, vcc_hi
+        0x876a1c6au,   // s_and_b32 vcc_lo, vcc_lo, s28
+        0xbf840001u,   // s_cbranch_scc0 +1
+        0xbf800000u,   // fallthrough work
     };
     code17d1s.insert(code17d1s.end(), std::begin(code17d), std::end(code17d));
     const std::vector<uint32_t> native_spv17d32 = recompile_compute(
@@ -3486,8 +3491,8 @@ int main() {
     CHECK(got17d2v.size() == N && bad17d2v == 0,
           "portable VCC-vs-zero vote sees the sole set guest lane 63");
 
-    const std::vector<uint32_t> native_spv17d2v = recompile_compute(
-        code17d2v, std::size(code17d2v), nullptr, native_cfg17d);
+    const std::vector<uint32_t> native_spv17d2v =
+        recompile_compute(code17d2v, std::size(code17d2v), nullptr, launched_cfg17d);
     CHECK(!native_spv17d2v.empty() &&
               count_spirv_opcode(native_spv17d2v, 335) ==
                   count_spirv_opcode(native_spv17d, 335) + 1 &&
@@ -3676,10 +3681,10 @@ int main() {
                                 native_cfg17d).empty(),
           "EXEC-vs-s16 rejects a mask/scalar lifetime join on portable and native paths");
 
-    const std::vector<uint32_t> native_spv17d2x_lg = recompile_compute(
-        code17d2x_lg, std::size(code17d2x_lg), nullptr, native_cfg17d);
-    const std::vector<uint32_t> native_spv17d2x_eq = recompile_compute(
-        code17d2x_eq.data(), code17d2x_eq.size(), nullptr, native_cfg17d);
+    const std::vector<uint32_t> native_spv17d2x_lg =
+        recompile_compute(code17d2x_lg, std::size(code17d2x_lg), nullptr, launched_cfg17d);
+    const std::vector<uint32_t> native_spv17d2x_eq =
+        recompile_compute(code17d2x_eq.data(), code17d2x_eq.size(), nullptr, launched_cfg17d);
     const size_t native_cfg_votes = count_spirv_opcode(native_spv17d, 335);
     CHECK(!native_spv17d2x_lg.empty() && !native_spv17d2x_eq.empty() &&
               count_spirv_opcode(native_spv17d2x_lg, 335) == native_cfg_votes + 1 &&
@@ -5952,7 +5957,8 @@ int main() {
         0xd8480000u, 0x00000900u, 0x7f800000u);
     const auto lane0_exec = std::find(
         skipped_ds_fmin_lane0.begin(), skipped_ds_fmin_lane0.end(), 0xbefe0481u);
-    skipped_ds_fmin_lane0.insert(lane0_exec, 0xbf840001u); // branch over EXEC=1 only
+    // s_cmp_eq_u32 0, 0, because a launch leaves SCC unknown; then a branch over EXEC=1 only.
+    skipped_ds_fmin_lane0.insert(lane0_exec, {0xbf068080u, 0xbf840001u});
     const std::vector<uint32_t> skipped_ds_fmin_lane0_spv = recompile_valu(
         skipped_ds_fmin_lane0.data(), skipped_ds_fmin_lane0.size(), 2, 10);
     CHECK(!skipped_ds_fmin_lane0_spv.empty() &&
