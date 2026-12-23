@@ -146,6 +146,7 @@
 #include "hle/sync/pthread_slot.hpp"
 #include "hle/kernel/sce_errno.hpp"
 #include "hle/sync/sync_retire.hpp"
+#include "host/platform/detached_thread.hpp"
 
 #include <atomic>
 #include <cerrno>       // §6's construction control asserts EBUSY from a real trylock
@@ -244,11 +245,13 @@ bool c11_deadline(HleFn get_time, int64_t (&deadline)[2], int milliseconds) {
 template<class Work>
 void start_c11_worker(const std::shared_ptr<C11TimedArm>& arm, Work work) {
     try {
-        std::thread([arm, work] {
+        // Not std::thread(...).detach(): these workers end at once, and on Windows that form can
+        // lose a later worker (#5630).
+        prosper::host::start_detached_thread([arm, work] {
             work(*arm);
             // No slot, HLE object, or result access follows this store.
             arm->done.store(1);
-        }).detach();
+        });
     } catch (...) {
         CHECK(false, "C11 control: the detached worker starts");
         fflush(stdout);

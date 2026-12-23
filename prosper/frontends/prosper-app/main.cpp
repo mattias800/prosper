@@ -32,6 +32,7 @@
 #include "shared/present/present_blit_policy.hpp"    // reject stale CPU/GPU representations of guest flips
 #include "shared/device/vulkan_runtime.hpp"
 #include "hle/sync/sync_futex.hpp"         // dump_guest_sync_trace (PROSPER_SYNC_RING deadlock history)
+#include "host/platform/detached_thread.hpp"   // a thread that ends must be created detached (#5630)
 #include "host/platform/lifecycle.hpp"          // frontend-owned stop/pause gates
 #include "host/platform/gpu_submit_gate.hpp"     // #3225: drain guest GPU submits before _Exit
 #include "host/image/boot_program.hpp"       // boot_program (shared guest-boot path, also used by boot_trace)
@@ -1705,7 +1706,7 @@ static bool open_folder_picker(SDL_Window* win) {
     // This PC, the address bar and search. Same park-and-consume contract as picked_folder_cb.
     // A COM failure before the dialog is on screen falls back to the SDL dialog, which the main
     // loop opens (start_pending_sdl_folder_fallback); a cancel is reported as a cancel.
-    std::thread([win] {
+    prosper::host::start_detached_thread([win] {
         const ExplorerPick r = run_explorer_folder_picker(win);
         std::lock_guard<std::mutex> lock(g_picked_mutex);
         if (r.hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
@@ -1731,7 +1732,7 @@ static bool open_folder_picker(SDL_Window* win) {
             return;
         }
         g_picked_path = r.path;
-    }).detach();
+    });
 #else
     SDL_ShowOpenFolderDialog(picked_folder_cb, nullptr, win, nullptr, /*allow_many=*/false);
 #endif

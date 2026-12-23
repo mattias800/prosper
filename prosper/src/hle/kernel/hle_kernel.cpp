@@ -244,6 +244,7 @@ namespace {
 
 // Guest-visible thread handles (see guest_thread_handle.hpp).
 using prosper::hle::guest_thread_handle_create;
+using prosper::hle::guest_thread_handle_detach;
 using prosper::hle::guest_thread_handle_detached;
 using prosper::hle::guest_thread_handle_exited;
 using prosper::hle::guest_thread_handle_joined;
@@ -2555,15 +2556,9 @@ HLE(k_pthread_join)   {
     if (rc == 0 && a1) *(void**)(uintptr_t)a1 = rv;   // only a real join produces an exit value
     return fbsd_errno(rc);   // bare here (#1612); scePthreadJoin encodes through the alias below
 }
+// ESRCH for an unknown handle, EINVAL for one that is not owned as a joinable guest thread.
 HLE(k_pthread_detach) {
-    pthread_t host_thread{};
-    bool adopted = false;
-    bool detached = false;
-    if (!guest_thread_handle_resolve(a0, &host_thread, &adopted, &detached)) return 3; // ESRCH
-    if (adopted || detached) return 22; // EINVAL: not owned as a joinable guest thread
-    const int rc = pthread_detach(host_thread);
-    if (rc == 0) guest_thread_handle_detached(a0);
-    return fbsd_errno(rc);
+    return fbsd_errno(guest_thread_handle_detach(a0));
 }
 // Both bodies are registered under BOTH spellings, which is why the fix cannot live in the body
 // alone: `pthread_join` / `pthread_detach` must report the bare FreeBSD errno and `scePthreadJoin`

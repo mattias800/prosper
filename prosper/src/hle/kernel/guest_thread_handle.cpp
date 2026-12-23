@@ -4,6 +4,7 @@
 
 #if defined(_WIN32)
 
+#include "host/platform/detached_thread.hpp"
 #include "host/platform/immortal.hpp"
 
 #include <windows.h>
@@ -11,6 +12,7 @@
 #include <cstddef>
 #include <atomic>
 #include <cerrno>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -30,6 +32,7 @@ struct ThreadObject {
     bool adopted = false;       // made by scePthreadSelf, not scePthreadCreate
     bool finished = false;      // the thread has run its exit path
     bool released = false;      // joined or detached: the creator no longer owns the handle
+    bool detach_on_exit = false;   // the guest detached it while it ran: it detaches itself at exit
 };
 static_assert(offsetof(ThreadObject, tid) == 0, "the guest reads the first dword as the thread id");
 
@@ -193,15 +196,22 @@ bool guest_thread_handle_resolve(uint64_t handle, pthread_t* host, bool* adopted
 }
 
 void guest_thread_handle_exited(pthread_t host) {
-    State& s = *g_state;
-    std::lock_guard<std::mutex> lock(s.mutex);
-    const auto it = s.by_host.find((uintptr_t)host);
-    if (it == s.by_host.end()) return;
-    ThreadObject* o = it->second;
-    o->finished = true;
-    // A joinable thread keeps its handle until joined (the guest may join a finished thread); a
-    // detached one, and an adopted one nobody can join, has no further use for it.
-    if (o->released || o->adopted) release_locked(s, o);
+    bool detach_native = false;
+    {
+        State& s = *g_state;
+        std::lock_guard<std::mutex> lock(s.mutex);
+        const auto it = s.by_host.find((uintptr_t)host);
+        if (it == s.by_host.end()) return;
+        ThreadObject* o = it->second;
+        o->finished = true;
+        detach_native = o->detach_on_exit;
+        // A joinable thread keeps its handle until joined (the guest may join a finished thread); a
+        // detached one, and an adopted one nobody can join, has no further use for it.
+        if (o->released || o->adopted) release_locked(s, o);
+    }
+    // Outside our mutex (see get_or_create_locked on native lock order). `host` is the calling
+    // thread, so it is still running and winpthreads takes its created-detached exit path (#5630).
+    if (detach_native) (void)pthread_detach(host);
 }
 
 void guest_thread_handle_joined(uint64_t handle) {
@@ -219,6 +229,33 @@ void guest_thread_handle_detached(uint64_t handle) {
     ThreadObject* o = it->second;
     o->released = true;
     if (o->finished) release_locked(s, o);
+}
+
+int guest_thread_handle_detach(uint64_t handle) {
+    pthread_t ended{};
+    {
+        State& s = *g_state;
+        std::lock_guard<std::mutex> lock(s.mutex);
+        const auto it = s.by_handle.find(handle);
+        if (it == s.by_handle.end()) return ESRCH;
+        ThreadObject* o = it->second;
+        if (o->adopted || o->released) return EINVAL;   // not owned as a joinable guest thread
+        o->released = true;
+        if (!o->finished) {
+            o->detach_on_exit = true;
+            return 0;
+        }
+        ended = o->host;
+        release_locked(s, o);
+    }
+    try {
+        prosper::host::start_detached_thread([ended] { (void)pthread_join(ended, nullptr); });
+    } catch (...) {
+        // Out of memory or threads, and nothing may unwind into guest frames. Keep one ended
+        // thread's record rather than detach it here and risk losing a live thread.
+        fprintf(stderr, "[thread] no helper to join an ended guest thread; its record is kept\n");
+    }
+    return 0;
 }
 
 uint64_t guest_thread_handle_live_count() {

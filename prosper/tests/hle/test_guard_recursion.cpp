@@ -10,6 +10,7 @@
 //
 // P() in hle_libc.cpp is the identity map (guest addr == host addr), so a test can hand these HLEs
 // real host pointers via the registry (Hle::lookup) and call them directly.
+#include "host/platform/detached_thread.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 
@@ -35,10 +36,10 @@ template <class F>
 bool run_bounded(F fn, int ms) {
     auto p = std::make_shared<std::promise<void>>();
     auto fut = p->get_future();
-    std::thread([fn, p]() mutable {
+    prosper::host::start_detached_thread([fn, p]() mutable {
         fn();
         p->set_value();
-    }).detach();
+    });
     return fut.wait_for(std::chrono::milliseconds(ms)) == std::future_status::ready;
 }
 

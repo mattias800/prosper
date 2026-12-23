@@ -32,6 +32,10 @@ on a POSIX host at all, let alone driven through its saturating and out-of-range
 `constexpr`, platform-neutral, and exercised by `tests/host/platform/test_precise_sleep.cpp` with a
 fake clock on every platform. Put the next one here too rather than inline at a call site.
 
+**`detached_thread.hpp`** starts a thread nobody joins. Use it, not `std::thread(...).detach()`, for any
+thread that can end while the process runs: on Windows the latter can make a later, unrelated thread
+never run (#5630). A thread that loops until process exit is not affected.
+
 **`mapping_class.hpp`** answers two questions straight from the OS. Is an address `MEM_PRIVATE` or a
 `MEM_MAPPED` section view? Windows `GetWriteWatch` covers only the former, so the answer bounds what a
 fault-free write watch could ever track (the `[validation-census]` exit summary; diagnostic only). And how far
