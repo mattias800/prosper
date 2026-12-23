@@ -38,6 +38,13 @@ Turns descriptors into resolved, bindable resources, and answers questions about
   recognise it. It has host bytes and no guest address, and no guest instruction resolves to it.
 - `compressed_source_authority` — who is authoritative for a compressed surface's bytes.
 - `metadata_kind_correlation` — correlating a surface's metadata kind with how it is used.
+- `descriptor_decline` — the front end's last reason per (program, pc) for publishing no table entry,
+  for images and buffers. The recompiler's refusal text reads it: `unresolved=[no image for computed
+  descriptor s24 (front end: bad-image-type, words ...)]` separates words that were never known from
+  words that are no descriptor. The second kind usually means that the guest reused the memory while
+  prosper still read it (#2220). `loaded-through-null-pointer` names the first cause, however many
+  loads later the descriptor is used. `no record of this use` means that the fold did not reach the
+  instruction, or that the compile is an offline replay. No admission may read it.
 
 The lookup contract is the thing to understand first: most "the descriptor is right but nothing
 binds" investigations end at a resource whose key does not match the key its consumer looks up.

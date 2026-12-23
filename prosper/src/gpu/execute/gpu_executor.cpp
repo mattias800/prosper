@@ -33,6 +33,7 @@
 #include "gpu/diagnostics/compute_parent_walk.hpp"
 #include "gpu/diagnostics/compile_recording.hpp"
 #include "gpu/diagnostics/shader_dump_filter.hpp"  // PROSPER_SHADER_DUMP_PROGRAM address filter
+#include "gpu/resources/descriptor_decline.hpp"
 #include "gpu/diagnostics/dropped_image_descriptor.hpp"   // [t8-dropped] (#4700)
 #include "gpu/diagnostics/compute_tree_watch.hpp"
 #include "gpu/present/videoout_present.hpp"   // present_write_frame
@@ -3200,6 +3201,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     // fails for a different reason than one a modeled instruction gave up on.
     std::array<uint32_t, kFoldSgprs> forget_pc{}; forget_pc.fill(0xffffffffu);
     std::array<uint32_t, kFoldSgprs> forget_w0{}, forget_w1{};
+    LostScalarWords lost_words;
     const int watch_sgpr = [] {
         const char* w = PROSPER_ENV_VALUE("PROSPER_DYNTRACE_SGPR");
         return w ? (int)strtol(w, nullptr, 0) : -1;
@@ -3227,6 +3229,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
         if (valid_reg(r)) {
             val[(size_t)r] = v;
             val_known.set((size_t)r);
+            lost_words.clear(r);
             table_source_known.reset((size_t)r);
             val_srt_key_known.reset((size_t)r);
             val_seed_origin_known.reset((size_t)r);
@@ -3268,6 +3271,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
             forget_pc[(size_t)r] = watch_pc;
             forget_w0[(size_t)r] = watch_w0;
             forget_w1[(size_t)r] = watch_w1;
+            lost_words.clear(r);
         }
     };
     for (uint32_t i = 0; system_sgprs && i < nsystem_sgprs && i < kFoldSgprs; ++i)
@@ -4321,6 +4325,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         pending_srt_use.v4 = descr[(size_t)sbase];
                         pending_srt_use.use_pc = in.pc;
                         have_pending_srt_use = true;
+                    } else {
+                        note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                lost_words.reason(sbase, 4));
                     }
                 }
                 // The zero-record decision below must be based on the four words live at this
@@ -4468,10 +4475,12 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     // or gets folded to zero.
                     if (have_pending_srt_use && n != 0 && base_ok && !soff_ok)
                         srt_uses->push_back(pending_srt_use);
+                    const char* cause = lost_words.load_cause(sbase, base_ok, soff_ok, base);
                     for (uint32_t k = 0; k < n; k++) {
                         forget(sdst + (int)k);
                         mark_null_origin(sdst + (int)k, null_base_origin);
                     }
+                    lost_words.lost(sdst, n, cause);
                     // #2481: the offset is unknown, but the OUTER V# is fully known and bounded, so
                     // this x4 load names one entry of a declared descriptor table. Record that
                     // provenance for the destination quad; a MUBUF consumer republishes it as a
@@ -4614,6 +4623,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                               mark_null_origin(sdst + (int)k, null_base_origin);
                                           }
                                       }
+                                      lost_words.lost(
+                                          sdst, n, lost_words.load_cause(sbase, true, true, base));
                                       break; }
                 // Current-byte Route A: the complete stream proves a scalar-data offset chain.
                 // Bind only the effective 16/32 bytes, rather than uploading a potentially large
@@ -5173,8 +5184,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                          plausible_seed || exact_null_seed});
                     const std::array<uint32_t, 8>* t8 = t8_decline ? nullptr : &live_t8;
                     if (t8_decline)
-                        note_dropped_image_descriptor(uint64_t(uintptr_t(code)), in.pc, tbase,
-                                                      live_t8, t8_decline);
+                        note_dropped_image_descriptor(
+                            uint64_t(uintptr_t(code)), in.pc, tbase, live_t8,
+                            live_t8_known ? t8_decline : lost_words.reason(tbase, 8));
                     uint32_t tkey = 0xFFFFFFFFu;
                     if (t8 && have_key) {
                         uint32_t common_key = 0;
@@ -5316,6 +5328,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                 unk_valid ? forget_w0[(size_t)unk_reg] : 0u,
                                 unk_valid ? forget_w1[(size_t)unk_reg] : 0u);
                     }
+                    if (!current_known)
+                        note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                lost_words.reason(srsrc, 4));
                     // #2481: the SRSRC words are NOT known, but the fold proved they were produced
                     // by an x4 scalar load of one element of a bounded descriptor table. Publish the
                     // table itself; the emitter resolves the element at run time. Restricted to the
@@ -5496,23 +5511,33 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                              (int)optional_null_raw_load,
                                              (int)proven_null_guarded_raw_store);
                             srt_uses->push_back(u);
-                        } else if (trc) {
+                        } else {
+                            // A format load is published by the DynFetch path below, not here.
+                            const char* reason = !stride_supported   ? "buffer-stride-zero"
+                                                 : !format_supported ? "buffer-format-unsupported"
+                                                                     : buffer_decline_reason(d);
+                            if (!format_load_use)
+                                note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, u.v4,
+                                                        reason ? reason
+                                                               : "buffer-shape-not-admitted");
                             // Fail-visible: say WHY a raw buffer use was not published. Without this
                             // the site simply vanishes from the trace, which reads as "the fold never
                             // walked it" and sends the reader upstream to control flow. Three separate
                             // static derivations of why GTA V 0x413ce6000's pc70 is missing were wrong
                             // before this line existed (#2481).
-                            fprintf(stderr,
-                                    "[dyntrace] MUBUF pc=%u NOT-PUBLISHED s%d v4=%08x:%08x:%08x:%08x "
-                                    "base=0x%llx stride=%u records=%u size=%u "
-                                    "fmt-load=%d raw=%d base>64k=%d size!=0=%d size<=256M=%d "
-                                    "stride-ok=%d format-ok=%d\n",
-                                    in.pc, srsrc, u.v4[0], u.v4[1], u.v4[2], u.v4[3],
-                                    (unsigned long long)d.base, d.stride, d.num_records, d.size_bytes,
-                                    (int)format_load_use, (int)raw_buffer_use,
-                                    (int)(d.base > 0x10000), (int)(d.size_bytes != 0),
-                                    (int)(d.size_bytes <= 0x10000000u),
-                                    (int)stride_supported, (int)format_supported);
+                            if (trc)
+                                fprintf(stderr,
+                                        "[dyntrace] MUBUF pc=%u NOT-PUBLISHED s%d "
+                                        "v4=%08x:%08x:%08x:%08x "
+                                        "base=0x%llx stride=%u records=%u size=%u "
+                                        "fmt-load=%d raw=%d base>64k=%d size!=0=%d size<=256M=%d "
+                                        "stride-ok=%d format-ok=%d\n",
+                                        in.pc, srsrc, u.v4[0], u.v4[1], u.v4[2], u.v4[3],
+                                        (unsigned long long)d.base, d.stride, d.num_records,
+                                        d.size_bytes, (int)format_load_use, (int)raw_buffer_use,
+                                        (int)(d.base > 0x10000), (int)(d.size_bytes != 0),
+                                        (int)(d.size_bytes <= 0x10000000u), (int)stride_supported,
+                                        (int)format_supported);
                         }
                     }
                 }
@@ -5563,6 +5588,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             if (trc) fprintf(stderr,
                                 "[dyntrace]   MTBUF pc=%u unbound V# v3=0x%x -> unresolved\n",
                                 in.pc, desc_v3);
+                            note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                    "buffer-unbound");
                             return;
                         }
                         // decode_buffer_descriptor deliberately rejects packed formats whose selector
@@ -5572,6 +5599,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             if (trc) fprintf(stderr,
                                 "[dyntrace]   MUBUF pc=%u packed V# v3=0x%x unsupported -> unresolved\n",
                                 in.pc, desc_v3);
+                            note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                    "buffer-format-unsupported");
                             return;
                         }
                         DynFetch fetch{ in.pc, srsrc, with_off(d), desc_v3 };
@@ -5605,6 +5634,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     // UNRESOLVED (a loud recompile-coverage miss) rather than fabricating offset 0 (#398).
                     if (!soff_known) {
                         if (trc) fprintf(stderr, "[dyntrace]   MUBUF pc=%u SOFFSET untracked -> fetch left unresolved (not folded to 0)\n", in.pc);
+                        note_descriptor_decline(uint64_t(uintptr_t(code)), in.pc, {},
+                                                "soffset-unknown");
                         break;
                     }
                     // Per-fetch: record THIS fetch's live V# (the SRSRC SGPR is reloaded with a different V#
@@ -6113,8 +6144,12 @@ std::vector<SrtUse> add_compute_buffer_resources(
         const uint32_t resource_size = d.size_bytes;
         if (d.base <= 0x10000 || resource_size == 0 || resource_size > 0x10000000u ||
             format == DataFormat::Unknown || !components ||
-            (fetch.instruction_format == UINT32_MAX && d.forbid_unknown_fallback))
+            (fetch.instruction_format == UINT32_MAX && d.forbid_unknown_fallback)) {
+            const char* reason = buffer_decline_reason(d);
+            note_descriptor_decline(uint64_t(uintptr_t(code)), fetch.fetch_pc, {},
+                                    reason ? reason : "buffer-format-unsupported");
             continue;
+        }
         bool mapped = false;
         for (auto& r0 : table.resources) {
             if (r0.cls != ResourceClass::ConstantBuffer || r0.gpu_addr != d.base ||
@@ -6573,6 +6608,8 @@ std::vector<SrtUse> add_compute_buffer_resources(
                 if (r0.srt_offset == u.key) { clash = true; break; }
 
         const DecodedBufferDescriptor d = decode_buffer_descriptor(u.v4.data());
+        note_descriptor_decline(uint64_t(uintptr_t(code)), u.use_pc, u.v4,
+                                buffer_decline_reason(d));
         if (u.proven_null_nullable_raw_buffer) {
             // Repeat the complete program/launch/witness proof before preserving a source-table
             // range whose only semantic effect is to authorize exact zero-load/drop-store emission.
@@ -7696,6 +7733,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     if (u.instruction_format != UINT32_MAX &&
                         ((u.v4[3] >> 12) & 0x7Fu) == 0)
                         continue;
+                    note_descriptor_decline(code_addr, u.use_pc, u.v4, buffer_decline_reason(d));
                     if (d.base <= 0x10000) continue;
                     const uint32_t scalar_buffer_dwords =
                         validated_scalar_buffer_dword_count(u, d, code, shader_dwords);

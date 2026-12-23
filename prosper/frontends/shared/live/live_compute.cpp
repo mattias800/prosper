@@ -7,6 +7,7 @@
 #include "shared/diagnostics/trip_bound_witness.hpp"
 #include "shared/compute/compute_authority_live_census.hpp"
 #include "shared/compute/compute_image_borrow_census.hpp"
+#include "shared/compute/compute_fence_wait.hpp"
 #include "shared/compute/compute_timing_selector.hpp"
 #include "diagnostics/exit_census.hpp"
 #include "diagnostics/transfer_pressure.hpp"
@@ -5489,6 +5490,7 @@ static void note_vulkan_failure(VulkanComputeContext& ctx, const prosper::gpu::C
                      static_cast<unsigned long long>(item.submit_no),
                      static_cast<unsigned long long>(item.dispatch_index),
                      static_cast<unsigned long long>(item.command_order));
+        prosper::diagnostics::perf::note_gpu_loss(prosper::frontend::gpu_work(item), stage);
         // PROSPER_GPU_BREADCRUMBS: where the GPU actually stopped. The line above names the call
         // that OBSERVED the loss, which is not necessarily the one that caused it (trap 170).
         const std::string report =
@@ -13074,36 +13076,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         const auto fence_wait_start = ComputeClock::now();
         const VkResult wait_result = vkWaitForFences(
             ctx.device, 1, &ctx.dispatch_fence, VK_TRUE, 30ull * 1000 * 1000 * 1000);
-        // Report a LONG wait even when it succeeds.
-        //
-        // A zero timeout count was read as proof that no compute dispatch hangs. That inference has a
-        // hole: an amdgpu context reset SIGNALS pending fences, so a dispatch the kernel watchdog
-        // killed can return VK_SUCCESS here and look indistinguishable from one that finished in
-        // microseconds — with the loss surfacing only at the NEXT submit. Duration is what separates
-        // them: a killed job sits at roughly the kernel's timeout (~10 s), a real one is sub-millisecond.
-        {
-            const auto fence_wait_end = ComputeClock::now();
-            const double waited_ms = std::chrono::duration<double, std::milli>(
-                fence_wait_end - fence_wait_start).count();
-            prosper::diagnostics::perf::add_cost(
-                prosper::diagnostics::perf::Cost::GpuWaitCompute,
-                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    fence_wait_end - fence_wait_start).count()));
-            if (waited_ms >= 100.0) {
-                static std::atomic<int> slow{0};
-                const int n = slow.fetch_add(1);
-                if (n < 24 || (n & 255) == 0)
-                    std::fprintf(stderr,
-                                 "[compute] SLOW fence wait %.1f ms result=%d program=0x%llx "
-                                 "submit=%llu dispatch=%llu order=%llu groups=%ux%ux%u\n",
-                                 waited_ms, static_cast<int>(wait_result),
-                                 static_cast<unsigned long long>(item.code_addr),
-                                 static_cast<unsigned long long>(item.submit_no),
-                                 static_cast<unsigned long long>(item.dispatch_index),
-                                 static_cast<unsigned long long>(item.command_order),
-                                 item.launch.groups_x, item.launch.groups_y, item.launch.groups_z);
-            }
-        }
+        prosper::frontend::note_compute_fence_wait(item, ComputeClock::now() - fence_wait_start,
+                                                   wait_result);
         if (!vk_ok(wait_result, "queue-wait")) {
             // cleanup() releases resources referenced by the command buffer, including a borrowed
             // renderer image's pin. With that image bound, in-flight work still references it and

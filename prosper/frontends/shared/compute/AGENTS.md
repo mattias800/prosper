@@ -49,3 +49,6 @@ the bounded worker split they share with its storage-image conversions. It lives
 in `live/` because it touches no device, which is what lets its exactness test run on every
 platform (#3699). `compute_buffers_diff_span` is not diagnostic: the upload copies ONLY the extent
 it reports, so its answer must stay exact, never approximate.
+
+`compute_fence_wait.hpp` is what one dispatch's fence wait tells the diagnostics: the wait cost, the
+`[compute] SLOW fence wait` line and the wait history that names the work behind a `gpu-lost` alarm.

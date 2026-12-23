@@ -1003,6 +1003,9 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_dropped_image_descriptor
     SOURCES tests/gpu/diagnostics/test_dropped_image_descriptor.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_descriptor_decline
+    SOURCES tests/gpu/resources/test_descriptor_decline.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_fragment_entry_prefix
     SOURCES tests/gpu/execute/test_fragment_entry_prefix.cpp
     INCLUDES tests LIBRARIES prosper_core)
@@ -2789,6 +2792,9 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
   prosper_add_gtest(test_missing_register_read_alarm
     SOURCES tests/diagnostics/test_missing_register_read_alarm.cpp
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_gpu_loss_alarm
+    SOURCES tests/diagnostics/test_gpu_loss_alarm.cpp
     LIBRARIES prosper_core)
   prosper_add_gtest(test_readfirst_own_lane_alarm
     SOURCES tests/diagnostics/test_readfirst_own_lane_alarm.cpp
