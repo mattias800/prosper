@@ -405,20 +405,12 @@ void seed_vector_word_definedness(RegState& rs, const std::vector<Rdna2Inst>& in
                                  allocated_vgprs ? static_cast<int>(allocated_vgprs - 1) : -1);
     rs.vector_wave_size = wave_size;
     seed_placeholder_origins(rs, instructions, launch, native_interpolation);
-    const bool scc_offset =
-        std::any_of(instructions.begin(), instructions.end(), [](const auto& in) {
-            return (in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) &&
-                   in.n_src >= 3 && in.src[2].kind == OperandKind::Special &&
-                   in.src[2].value == 253;
-        });
-    const bool track_scc = scc_offset || arbitrary_placeholder_retry_active();
-    if (track_scc) rs.track_scc_definition = true;
-    if (wave_size == 32 || track_scc) {
-        // These producing entries supply no architectural SCC input; bfalse is storage only.
-        // Numeric offsets and admission retries require its actual producer in Wave64 too.
-        rs.scc_merge_placeholder = true;
-        rs.scc_loop_blanket.clear();
-    }
+    // Entry supplies no architectural SCC; bfalse is storage only. Every later writer is recorded
+    // with what its own inputs were known to be (record_scalar_condition), so a condition computed
+    // from a loop counter is as good as the counter.
+    rs.track_scc_definition = true;
+    rs.scc_merge_placeholder = true;
+    rs.scc_loop_blanket.clear();
     rs.vector_full_exec = rs.exec && !rs.exec_narrowed;
     rs.vector_native_interpolation = native_interpolation;
     // CONFIDENCE: HIGH -- RDNA2 ISA 70648 loads only the PS input fields SPI_PS_INPUT_ENA enables

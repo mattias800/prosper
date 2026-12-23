@@ -230,6 +230,7 @@ bool RegionEmitter::emit_loop_condition(const DivLoop& L, uint32_t loop_entry_ex
 bool RegionEmitter::emit_loop_body(const DivLoop& L, uint32_t& wave_continue) {
     const DivLoop* prior_loop = active_direct_wave_loop_;
     uint32_t* prior_continue = active_direct_wave_continue_;
+    backedge_words_.clear();
     active_direct_wave_loop_ = &L;
     active_direct_wave_continue_ = &wave_continue;
     const bool emitted =
@@ -305,8 +306,9 @@ bool RegionEmitter::emit_loop(const DivLoop& L) {
     b.emit_label(body);
     // Body (recursive: nested if regions + breaks); ends just before the back-edge.
     uint32_t direct_wave_continue = b.btrue();
-    if (!emit_loop_body(L, direct_wave_continue) || !blanket_check.holds(b, rs, check.marks))
-        return false;
+    if (!emit_loop_body(L, direct_wave_continue)) return false;
+    const auto backedge_words = std::exchange(backedge_words_, {});
+    if (!blanket_check.holds(b, rs, check.marks, backedge_words)) return false;
     if (refuse_per_invocation_loop(b, ins, L, exec_proof, q.code, q.dwords)) return false;
     const bool body_exec_narrowed = rs.exec_narrowed;
     walk.skip_branch(L.backedge_pc);
