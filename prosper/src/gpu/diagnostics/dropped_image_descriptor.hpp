@@ -30,7 +30,10 @@
 
 namespace prosper::gpu {
 
-inline constexpr size_t kDroppedImageDescriptorMaxReports = 64;
+inline constexpr size_t kDroppedImageDescriptorMaxReports = 256;
+// A program whose whole descriptor table is bad drops one per image; four show what it holds, and
+// the rest of the budget is left to other programs.
+inline constexpr size_t kDroppedImageDescriptorMaxPerProgram = 4;
 
 // The inputs of the fold's T# admission for one image use. Named fields, because the predicate
 // they feed is the one whose every decline this diagnostic must be able to report.
@@ -54,7 +57,8 @@ std::string format_dropped_image_descriptor(uint64_t program, uint32_t pc, int s
                                             const std::array<uint32_t, 8>& words,
                                             const char* reason);
 
-// Print the line once per (program, pc, reason) until kDroppedImageDescriptorMaxReports distinct
+// Print the line once per (program, pc, reason), at most kDroppedImageDescriptorMaxPerProgram for
+// one program, until kDroppedImageDescriptorMaxReports distinct
 // sites have been reported. `reason` must be a string literal (or otherwise outlive the process):
 // it is kept by pointer as part of the dedupe key. Returns whether this call printed. Thread-safe.
 bool note_dropped_image_descriptor(uint64_t program, uint32_t pc, int srsrc,

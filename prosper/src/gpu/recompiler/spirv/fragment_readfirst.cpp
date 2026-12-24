@@ -78,4 +78,17 @@ uint32_t fragment_readfirst_value(SpirvCompute& b, uint32_t source, uint32_t exe
     // Like the existing native READLANE, access and the scalar write ignore guest EXEC.
     return b.subgroup_shuffle(source, lane);
 }
+
+uint32_t fragment_wave_minimum_value(SpirvCompute& b, uint32_t source, uint32_t lanes) {
+    if (!source || !lanes || !native_fragment(b) || !require_reconvergence(b)) return 0;
+    if (!b.declared_subgroup) b.put(b.caps, Op_Capability, {Cap_GroupNonUniform});
+    if (!b.declared_subgroup_arithmetic)
+        b.put(b.caps, Op_Capability, {Cap_GroupNonUniformArithmetic});
+    b.declared_subgroup = b.declared_subgroup_arithmetic = true;
+    const uint32_t result = b.id();
+    b.put(b.code, Op_GroupNonUniformUMin,
+          {b.t_u32, result, b.uconst(Scope_Subgroup), GroupOp_Reduce,
+           b.sel(lanes, source, b.uconst(0xffffffffu))});
+    return result;
+}
 } // namespace prosper::gpu

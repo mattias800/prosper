@@ -89,6 +89,20 @@ bool compute_vgpr_allocation_is_canonical(uint32_t words, uint32_t rsrc1, uint32
     return words == rsrc1_vgprs(rsrc1, wave_size);
 }
 
+uint32_t compute_relative_allocation(const std::vector<Rdna2Inst>& instructions, uint32_t rsrc1,
+                                     uint32_t wave_size) {
+    const bool relative = std::any_of(instructions.begin(), instructions.end(), [](const auto& in) {
+        return in.fmt == Rdna2Format::VOP1 &&
+               (in.opcode == kVop1OpcodeMovrelsB32 || in.opcode == kVop1OpcodeMovreldB32);
+    });
+    // 0: the submission never wrote the register. The all-ones value and the default: not recorded.
+    if (!relative || !rsrc1 || rsrc1 == UINT32_MAX || rsrc1 == kDefaultComputePgmRsrc1 ||
+        (wave_size != 32 && wave_size != 64))
+        return 0;
+    const uint32_t words = rsrc1_vgprs(rsrc1, wave_size);
+    return words <= 256 && allocated_vgpr_inventory_fits(instructions, words) ? words : 0;
+}
+
 uint32_t fragment_relative_read_allocation(const std::vector<Rdna2Inst>& instructions,
                                            const FragmentLaunchRsrc1& launch, uint32_t wave_size,
                                            const char** unbounded) {

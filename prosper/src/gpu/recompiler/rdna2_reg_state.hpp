@@ -48,6 +48,9 @@ struct RegState {
     // module starts with them alone. 0: none is known.
     uint32_t populated_exec = 0;
     uint32_t vector_wave_size = 64;
+    // The v_readfirstlane_b32 whose word is one of a lane EXEC has on, or defined without any
+    // (rdna2_populated_exec.hpp, fragment_wave_minimum.hpp).
+    const std::unordered_set<uint32_t>* active_lane_reads = nullptr;
     // The latest VCC SSA value proved identical in every guest lane. A fragment VCCZ branch over
     // that exact value is already scalar and needs no subgroup vote. Tying the proof to the SSA id
     // makes an overwrite or control-flow merge invalidate it automatically.
@@ -289,6 +292,9 @@ struct RegState {
     // v_readlane cannot reinterpret the recycled per-lane VGPR as a generic subgroup shuffle.
     // A new v_writelane starts a fresh spill lifetime and clears the tombstone.
     std::unordered_set<int> invalidated_vgpr_lane_slots;
+    // The registers among them whose ending write left lanes alone: a scalar one of those lanes held
+    // went with the slots, so a V_READLANE is refused until a write in every lane replaces them all.
+    std::unordered_set<int> lost_vgpr_lane_spills;
     // LDS ADDTID per-lane spill slots (#273 — DOLL's title post PSes): `s_movk m0, K;
     // ds_write_addtid_b32 vN` spills THIS lane's vN to LDS[M0 + offset + tid*4], and the matching
     // `ds_read_addtid_b32` reloads it. Per-invocation the slot is one value, keyed by the M0 SSA id

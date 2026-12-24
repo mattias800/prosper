@@ -54,6 +54,7 @@ struct PlaceholderOriginProgram {
     std::vector<Rdna2Inst> instructions;
     std::vector<LaunchVgpr> vectors;
     std::set<int> supplied_vectors, supplied_scalars, loaded_scalars;
+    int prim_mask = -1;   // the SGPR a pixel wave finds PRIM_MASK in, where that is known
     bool vector_profile_known = false, scalar_profile_known = false;
     bool native_interpolation = false, entry_full_exec = false;
     uint32_t wave_size = 64;

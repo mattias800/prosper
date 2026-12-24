@@ -29,10 +29,9 @@ struct SourceFacts {
     bool exec_arbitrary = false;
     LaneSet own_defined_in = kAllLanes;
 };
-void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& lanes,
-                const FactState& state, const WordRead& read);
-
 // `exec` is the set EXEC enables before the instruction.
+void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& lanes, LaneSet exec,
+                const FactState& state, const WordRead& read);
 void apply_step(const StepProgram& program, const Step& step, const LaneSets& lanes, LaneSet exec,
                 FactState& state);
 

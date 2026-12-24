@@ -55,6 +55,7 @@ struct WordFactOptions {
     // A wave's lanes are numbered from 0 with none left out, and the host's are the same ones: a
     // compute wave. A mask then holds a lane by its number (known_lanes.hpp).
     bool lanes_from_zero = false;
+    LaneNumberInV0 v0_at_entry = {};   // with lanes_from_zero
     // ds_*_addtid_b32 spills a VGPR to storage only it names (a graphics stage), and is not an
     // access to shared LDS.
     bool addtid_is_spill_slot = false;
@@ -67,12 +68,18 @@ struct WordFactOptions {
         entry_slots;   // lane slots that hold a genuine scalar when the region is entered
     // v_writelane leaves the lane's slot and no VGPR, as the emitter does. The guest keeps both.
     bool lane_write_drops_vgpr = false;
-    // A dword of VCC that the emitter keeps only where a proof of its own holds (a logical op on one
-    // half, s_bfe_u64) counts as the lane mask it keeps otherwise. The guest has the dword.
+    // The VCC dwords of s_bfe_u64, which the emitter keeps only where a proof of its own holds, count
+    // as the lane mask it keeps otherwise. The guest has the dword.
     bool vcc_dwords_need_proof = false;
+    // The pcs, ascending, of each 32-bit logical op on one half of VCC that the emitter kept as lanes.
+    // Any other keeps the dword when its sources are Defined numbers.
+    std::vector<uint32_t> bool_vcc_halves;
     // The pcs, ascending, of each v_readfirstlane_b32 for which the emitter gives every lane its own
     // value instead of the first active lane's (rdna2_readfirst_route.hpp): what it writes is Hard.
     std::vector<uint32_t> own_lane_readfirsts;
+    // The pcs, ascending, of each other one that leaves a number whatever EXEC is: some lane is always
+    // on, or the emitter's form of it says what no lane gives (fragment_wave_minimum.hpp).
+    std::vector<uint32_t> never_empty_readfirsts;
     IndexRanges relative_indices;   // what M0 can be at a relative access; one left out: anything
     WordFactAblations ablations;
     bool operator==(const WordFactOptions&) const = default;
@@ -134,14 +141,18 @@ public:
     struct Loss {
         uint32_t block = 0;
         WordId word = kNoWord;
+        LaneSet still = kNoLanes;   // where it is known all the same
+        uint32_t inst = UINT32_MAX;   // the instruction that wrote it so; none: lost at the entry
     };
     const std::vector<Loss>& losses() const { return losses_; }
 
 private:
     void solve();
     void note_losses(uint32_t block, const FactState& state);
+    void note_hard_writes(uint32_t block, FactState state);
     FactState join(uint32_t block) const;
     void join_masks(uint32_t block, std::span<const IncomingEdge> edges, FactState& state) const;
+    void run_step(uint32_t inst, FactState& state) const;
     void run_block(uint32_t block, uint32_t end, FactState& state) const;
     void ablate_entry(uint32_t block, FactState& state) const;
     void find_loop_writes();

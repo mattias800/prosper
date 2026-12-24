@@ -1,6 +1,9 @@
 // rdna2_readfirst_route.cpp -- see rdna2_readfirst_route.hpp.
 #include "gpu/recompiler/rdna2_readfirst_route.hpp"
 
+#include "gpu/recompiler/ir/analysis/emission_facts.hpp"
+#include "gpu/recompiler/ir/lower/vop1_compute_readfirst.hpp"
+#include "gpu/recompiler/ir/lower/vop1_fragment_readfirst.hpp"
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_lane_agreement.hpp"
@@ -116,6 +119,19 @@ ReadfirstCapture::~ReadfirstCapture() {
 }
 void report_readfirst_sites(std::span<const ReadfirstSite> sites) {
     if (g_capture) g_capture->sites_.insert(g_capture->sites_.end(), sites.begin(), sites.end());
+}
+
+ir::analysis::EmittedRoutes emitted_routes(const SpirvCompute& b) {
+    ir::analysis::EmittedRoutes routes;
+    for (const ReadfirstSite& site : b.readfirst_sites)
+        if (site.route != ReadfirstRoute::Wave) routes.own_lane.push_back(site.pc);
+    routes.never_empty = &b.active_lane_reads;
+    routes.bool_vcc_halves.assign(b.bool_vcc_halves.begin(), b.bool_vcc_halves.end());
+    routes.first_lane = [&b](uint32_t pc) {
+        return ir::native_compute_takes_first_lane(b, pc) ||
+               ir::native_fragment_takes_first_lane(b, pc);
+    };
+    return routes;
 }
 
 }   // namespace prosper::gpu

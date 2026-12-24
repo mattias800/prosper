@@ -106,6 +106,18 @@ std::vector<MemoryWriteWord> memory_write_words(const Rdna2Inst& in) {
     return std::move(out.words);
 }
 
+std::vector<WordId> sent_words(const Rdna2Inst& in) {
+    std::vector<WordId> words;
+    for (const MemoryWriteWord& written : memory_write_words(in)) words.push_back(written.word);
+    if (in.fmt == Rdna2Format::EXP)
+        for (uint32_t k = 0; k < in.n_src; ++k) {
+            const uint32_t components = in.exp_compr ? 3u << (2u * k) : 1u << k;
+            if ((in.exp_en & components) && in.src[k].kind == OperandKind::VGPR)
+                words.push_back(vgpr_word(in.src[k].value));
+        }
+    return words;
+}
+
 std::vector<MemoryWriteInput> memory_write_inputs(const cfg::GuestCfg& cfg,
                                                   std::span<const Rdna2Inst> ins,
                                                   const WordFacts& facts) {
@@ -132,12 +144,13 @@ std::vector<MemoryWriteInput> memory_write_inputs(const cfg::GuestCfg& cfg,
 
 bool takes_only_defined(const WordFacts& facts, uint32_t block, uint32_t inst, const Rdna2Inst& in,
                         WordId word) {
-    // The step lists what decides a result, memory_write_words what a store or atomic takes.
+    // The step lists what decides a result, sent_words what a store, atomic or export takes.
     const auto read = facts.read_validity(block, inst, word);
     if (read && *read != Validity::Defined) return false;
-    const bool stored = std::ranges::any_of(
-        memory_write_words(in), [word](const MemoryWriteWord& w) { return w.word == word; });
-    return stored ? facts.validity(block, inst, word) == Validity::Defined : read.has_value();
+    const auto sent = sent_words(in);
+    return std::ranges::find(sent, word) != sent.end()
+               ? facts.validity(block, inst, word) == Validity::Defined
+               : read.has_value();
 }
 
 }   // namespace prosper::gpu::ir::analysis

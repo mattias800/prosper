@@ -1,10 +1,12 @@
 // range_emitter.cpp -- branch-free guest instructions, lowered one after the other.
 #include "gpu/recompiler/structured/range_emitter.hpp"
+#include "gpu/recompiler/rdna2_proved_words.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_reject_words.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_unresolved_operand.hpp"
+#include "gpu/recompiler/rdna2_vector_word_trace.hpp"
 
 namespace prosper::gpu::structured {
 
@@ -120,8 +122,10 @@ void RangeEmitter::report_unlowered(const Rdna2Inst& in, bool handled) const {
 }
 
 bool RangeEmitter::emit_instruction(const Rdna2Inst& in) {
+    const LoopRootTrace root_trace(b.loop_blanket_roots_read, in);
     bool ok = true;
     const uint32_t trace_entry_exec = rs.exec_narrowed ? rs.exec : 0;
+    refresh_proved_words(b, rs, in);
     prepare_saved_mask_word_write(b, rs, in);
     const SavedB64MaskSnapshot saved_masks = snapshot_saved_b64_masks(b, rs, in);
     const bool handled =

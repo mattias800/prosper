@@ -1,8 +1,8 @@
 // A new arbitrary admission cannot expose an unrelated missing hardware input as zero.
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/ir/analysis/emission_facts.hpp"
+#include "gpu/recompiler/ir/analysis/value_uses.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
-#include "gpu/recompiler/ir/lower/vop1_compute_readfirst.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_cfg_local_index_waterfall.hpp"
@@ -13,6 +13,7 @@
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -39,14 +40,6 @@ bool reject_input(SpirvCompute& b, const Rdna2Inst& in, const PlaceholderWord& r
         read.file == PlaceholderFile::Scc ? "" : std::to_string(read.reg).c_str());
     if (ok) *ok = false;
     return true;
-}
-
-ir::analysis::ReadfirstRoutes readfirst_routes(const SpirvCompute& b) {
-    ir::analysis::ReadfirstRoutes routes;
-    for (const ReadfirstSite& site : b.readfirst_sites)
-        if (site.route != ReadfirstRoute::Wave) routes.own_lane.push_back(site.pc);
-    routes.first_lane = [&b](uint32_t pc) { return ir::native_compute_takes_first_lane(b, pc); };
-    return routes;
 }
 
 bool hard_operand(const RegState& rs, const Operand& operand, PlaceholderWord& word,
@@ -124,10 +117,38 @@ void retain_dropped_definition(PlaceholderRoots& roots, const detail::Placeholde
     }
 }
 
+// The first V_WRITELANE of `reg` found walking back from `pc`, through writes that may have left lanes
+// alone; UINT32_MAX when none reaches it. Prosper keeps such a lane apart from the register's SSA word
+// (RegState::vgpr_lane_slots), so a lane no later write covered does not hold the guest's value.
+// (A compute module keeps the whole register: rdna2_whole_lane_vgprs.hpp.)
+uint32_t reaching_lane_write(const detail::PlaceholderOriginTrace& trace,
+                             const std::vector<Rdna2Inst>& program, uint32_t pc, int reg) {
+    if (!trace.writelane_destinations.contains(reg)) return UINT32_MAX;
+    const auto at = std::ranges::find(program, pc, &Rdna2Inst::pc);
+    if (at == program.end()) return UINT32_MAX;
+    std::vector<uint32_t> work = trace.predecessors[at - program.begin()];
+    std::vector<bool> seen(program.size());
+    while (!work.empty()) {
+        const uint32_t index = work.back();
+        work.pop_back();
+        if (seen[index]) continue;
+        seen[index] = true;
+        const Rdna2Inst& in = program[index];
+        if (in.dst.kind == OperandKind::VGPR && in.dst.value == reg &&
+            rdna2_instruction_effects(in).lane_flow == Rdna2LaneFlow::WriteLane)
+            return in.pc;
+        work.insert(work.end(), trace.predecessors[index].begin(), trace.predecessors[index].end());
+    }
+    return UINT32_MAX;
+}
+
 bool inactive_destination_is_retained(const SpirvCompute& b, const RegState& rs,
                                       const Rdna2Inst& in, int reg) {
-    // Ordinary predicated writes retain an SSA word, not the WRITELANE slot representation.
-    if (rs.vgpr_lane_slots.contains(reg) || rs.vgpr_lane_mask_slots.contains(reg)) return false;
+    // The lanes of a spill register that this write leaves alone keep scalars that its SSA word does
+    // not hold. Whoever reads one of them is refused there: an ordinary read by reaching_lane_write,
+    // V_READLANE because the write ended the spill array.
+    if (rs.vgpr_lane_slots.contains(reg) || rs.vgpr_lane_mask_slots.contains(reg))
+        return b.is_fragment;
     const auto value = rs.vreg.find(reg);
     // NOP can reserve an entry without assigning an SSA value. vreg_old returns that zero ID
     // verbatim, so only an absent entry may use its canonical placeholder fallback.
@@ -143,6 +164,24 @@ bool inactive_destination_is_retained(const SpirvCompute& b, const RegState& rs,
     // value whose SSA was discarded cannot: replacing that value with zero loses real state.
     return dropped.empty();
 }
+// PRIM_MASK that the program only carries around: its value reaches no use but the interpolation the
+// host does with its own (ir/analysis/value_uses.hpp). refuse_launch_system_read asks the same of
+// the finished module.
+bool unused_prim_mask(const SpirvCompute& b, const PlaceholderOriginProgram& program,
+                      const Rdna2Inst& in, const PlaceholderWord& word,
+                      const PlaceholderRoots& roots) {
+    if (word.file != PlaceholderFile::Scalar || roots.empty() ||
+        !std::ranges::all_of(roots, [&](const auto& root) {
+            return root.origin == PlaceholderOrigin::LaunchInput &&
+                   root.word.file == PlaceholderFile::Scalar && root.word.reg == program.prim_mask;
+        }))
+        return false;
+    const auto at = std::ranges::find(program.instructions, in.pc, &Rdna2Inst::pc);
+    if (at == program.instructions.end()) return false;
+    const ir::analysis::ValueUses uses(program.instructions, {b.wave_size});
+    return !uses.reads_value(static_cast<uint32_t>(at - program.instructions.begin()),
+                             static_cast<ir::analysis::WordId>(word.reg));
+}
 }   // namespace
 
 bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
@@ -155,7 +194,7 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
     // guest's word, a VGPR that prosper holds an SSA value of is that word (emission_facts.hpp). The
     // trace below walks the program once per read; a proven one needs it only to be counted.
     const bool proven = !missing && operand.kind == OperandKind::VGPR &&
-                        ir::analysis::hard_read_proven(in, operand.value, readfirst_routes(b));
+                        ir::analysis::hard_read_proven(in, operand.value, emitted_routes(b));
     if (proven && !ir::analysis::WordFactCensus::active()) return false;
     const auto* program = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
                                                         : b.placeholder_origin_program.get();
@@ -165,10 +204,17 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
         roots = trace.before(in.pc, {word});
         if (missing && placeholder_roots_are_unloaded(roots))
             retain_dropped_definition(roots, trace, in.pc, word);
+        if (b.is_fragment && !proven && word.file == PlaceholderFile::Vector)
+            if (const uint32_t pc =
+                    reaching_lane_write(trace, program->instructions, in.pc, word.reg);
+                pc != UINT32_MAX)
+                roots.insert({PlaceholderOrigin::LostDefinition, word, pc});
     } else {
         roots.insert({PlaceholderOrigin::UnknownLaunch, word});
     }
-    if (placeholder_roots_are_unloaded(roots)) return false;
+    if (placeholder_roots_are_unloaded(roots) ||
+        (program && unused_prim_mask(b, *program, in, word, roots)))
+        return false;
     if (proven) {
         ir::analysis::word_census_hard_read(in.pc, operand.value);
         return false;
@@ -235,7 +281,9 @@ bool refuse_arbitrary_placeholder_old_destination(SpirvCompute& b, const RegStat
     const bool native_interpolation = rs.vector_native_interpolation &&
                                       in.fmt == Rdna2Format::VINTRP &&
                                       (in.opcode == 1 || in.opcode == 2);
-    const bool lane_wise = !in.has_modifier && !in.has_dpp &&
+    // With BOUND_CTRL a quad permute writes every active lane: a disabled source lane counts as 0.
+    const bool quad_perm = in.has_dpp && in.dpp_ctrl <= 0xffu && in.dpp_bound_ctrl;
+    const bool lane_wise = !in.has_modifier && (!in.has_dpp || quad_perm) &&
                            (rdna2_valu_lane_mapped(in.fmt, in.opcode) == Rdna2Answer::Yes ||
                             // V_MOVRELS chooses its source with M0; its VDST is an ordinary one.
                             rdna2_instruction_effects(in).m0_relative == Rdna2M0Relative::Source);

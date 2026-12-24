@@ -163,19 +163,31 @@ void StepBuilder::memory_data(const Rdna2Inst& in, const Rdna2MemoryEffects& row
 
 namespace {
 
-// A lane-wise VOP1 or VOP2 without DPP or M0-relative operands that neither reads nor writes
-// `word`, or a wait.
+// Whether `in` goes on to the next instruction with the same EXEC and neither reads nor writes VGPR
+// `word`. Memory and image instructions are left out.
 bool leaves_alone(const Rdna2Inst& in, int word) {
-    if (in.fmt == Rdna2Format::SOPP) return in.opcode == 0x0c;   // s_waitcnt
-    if (in.fmt != Rdna2Format::VOP1 && in.fmt != Rdna2Format::VOP2) return false;
-    if (in.has_dpp || in.dst.kind != OperandKind::VGPR ||
-        rdna2_valu_lane_mapped(in.fmt, in.opcode) != Rdna2Answer::Yes ||
-        rdna2_instruction_effects(in).m0_relative != Rdna2M0Relative::None)
+    switch (in.fmt) {
+        case Rdna2Format::SOPP: return in.opcode == 0x0c;   // s_waitcnt
+        case Rdna2Format::SMEM:
+        case Rdna2Format::SOP1:
+        case Rdna2Format::SOP2:
+        case Rdna2Format::SOPC:
+            return !rdna2_instruction_may_change_exec(in) && !rdna2_escapes_decoded_effects(in);
+        case Rdna2Format::VOP1:
+        case Rdna2Format::VOP2:
+        case Rdna2Format::VOP3:
+        case Rdna2Format::VOPC: break;
+        default: return false;
+    }
+    const auto& effects = rdna2_instruction_effects(in);
+    if (rdna2_instruction_may_change_exec(in) || effects.m0_relative != Rdna2M0Relative::None ||
+        effects.writes_src0)
         return false;
     const auto covers = [word](int first, uint32_t count) {
         return word >= first && word < first + static_cast<int>(count);
     };
-    if (covers(in.dst.value, rdna2_vgpr_write_count(in))) return false;
+    if (in.dst.kind == OperandKind::VGPR && covers(in.dst.value, rdna2_vgpr_write_count(in)))
+        return false;
     for (uint32_t k = 0; k < in.n_src; ++k)
         if (in.src[k].kind == OperandKind::VGPR &&
             covers(in.src[k].value, std::max(1u, rdna2_vgpr_source_span(in, k))))

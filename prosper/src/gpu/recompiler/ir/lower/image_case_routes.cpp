@@ -29,9 +29,16 @@ bool ImageCaseRoutes::write_mimg_results(const uint32_t out[4]) {
         }
         return true;
     }
-    // An integer comes back in its low 16 bits; what a 32-bit texel leaves there is not established.
-    const bool integer = uint_texture && res->format != DataFormat::Uint32;
+    // An unsigned integer comes back in 16 bits. CONFIDENCE: MED -- that a 32-bit texel saturates;
+    // no published text at hand says it, and only values above 65535 tell it from a truncation.
+    // Unreal Engine 5 loads a 1x1 R32_UINT placeholder this way.
+    const bool integer = uint_texture;
     if (!d16_float_resource && !integer) return false;
+    std::array<uint32_t, 4> halves{out[0], out[1], out[2], out[3]};
+    if (integer && res->format == DataFormat::Uint32)
+        for (uint32_t component = 0; component < 4; ++component)
+            if (in.mimg_dmask & (1u << component))
+                halves[component] = b.uext2(Glsl_UMin, out[component], b.uconst(0xffffu));
 
     int word_index = 0;
     auto write_packed = [&](uint32_t value) {
@@ -40,7 +47,7 @@ bool ImageCaseRoutes::write_mimg_results(const uint32_t out[4]) {
         predicate_write(b, rs, vd + word_index, old);
         ++word_index;
     };
-    ir::lower_image_d16_results(b, in, out, integer, write_packed);
+    ir::lower_image_d16_results(b, in, halves.data(), integer, write_packed);
     return true;
 }
 

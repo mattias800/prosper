@@ -351,3 +351,28 @@ TEST(ArbitraryPlaceholderGpu, SixtyFourBitShiftsTakeEveryKindOfPair) {
              0x4a041902u, 0x4a040702u, 0xe0702000u, 0x80020200u, 0xbf810000u},
             expected, 0x5497b05600ull);
 }
+
+// for (v4 = lane; v4 < 64; ++v4) { s[14:15] = v4 < 32; v1 += s14 + s[14:15].lane; }  out[lane] = v1
+// The low word of a mask made inside a loop that lanes leave one after the other.
+TEST(ArbitraryPlaceholderGpu, AMaskWordReadInsideALoopHasTheLanesStillInIt) {
+    const fixture::Words code{
+        0x7e040300u, 0x7e080300u, 0x7e020280u, 0xbe84047eu, 0xd4c1000eu, 0x00014104u,
+        0xd5286a01u, 0x003a020eu, 0xd4c1006au, 0x00018104u, 0x87fe6a7eu, 0xbf880002u,
+        0x4a080881u, 0xbf82fff6u, 0xbefe0404u, 0xe0702000u, 0x80020102u, 0xbf810000u,
+    };
+    fixture::Words expected(64, 0);
+    uint64_t exec = ~0ull;
+    for (uint32_t step = 0; exec; ++step) {
+        uint64_t below = 0, stays = 0;
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+            below |= uint64_t{lane + step < 32} << lane;
+            stays |= uint64_t{lane + step < 64} << lane;
+        }
+        below &= exec;
+        for (uint32_t lane = 0; lane < 64; ++lane)
+            if (exec >> lane & 1u)
+                expected[lane] += static_cast<uint32_t>(below) + (below >> lane & 1u);
+        exec &= stays;
+    }
+    execute(code, expected, 0x5497b03c00ull);
+}

@@ -21,6 +21,21 @@ void append_unproved_loop_reads(PlaceholderRoots&, const SpirvCompute&, uint32_t
                                 const std::vector<int>& words);
 bool arbitrary_placeholder_attempt_active();
 bool arbitrary_placeholder_retry_active();
+// A load round a back edge is asked about before it is emitted, so its contract is not known yet. The
+// attempt may assume it holds: a module is returned only if every such load was then emitted under
+// that contract, each time. False outside an attempt.
+bool assume_memory_contract(uint32_t pc);
+void settle_memory_contract(uint32_t pc, bool holds);
+// One emission of a program that is emitted in several forms: what it assumed is its own to prove.
+class MemoryContractScope {
+public:
+    MemoryContractScope();
+    ~MemoryContractScope();
+    MemoryContractScope(const MemoryContractScope&) = delete;
+    MemoryContractScope& operator=(const MemoryContractScope&) = delete;
+    // Whether every assumed load had its contract; says which had not.
+    static bool holds(const RecompileDiagnosticContext&);
+};
 bool refuse_arbitrary_scalar_publication(SpirvCompute&, const RegState&, const Rdna2Inst&);
 bool refuse_arbitrary_placeholder_operand(SpirvCompute&, const RegState&, const Rdna2Inst&,
                                           const Operand&, bool* ok);

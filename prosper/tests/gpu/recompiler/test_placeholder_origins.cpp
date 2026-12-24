@@ -285,6 +285,29 @@ TEST(PlaceholderOrigins, AnAtomicResultDoesNotInheritOnlyItsUnloadedAddress) {
     EXPECT_NE(text.find("origin=unloaded word=v7 at=entry"), std::string::npos) << text;
 }
 
+// buffer_atomic_add v6, v0, s[4:7], 0 idxen glc: it returns what memory held, as a load does.
+TEST(PlaceholderOrigins, AReturningBufferAtomicHasALoadsContract) {
+    const auto contract = [](uint32_t word, bool descriptor, bool address) {
+        const std::vector<uint32_t> words{word, 0x80010600u, 0xbf810000u};
+        auto p = std::make_shared<PlaceholderOriginProgram>(program(words));
+        RegState rs;
+        rs.placeholder_origin_program = p;
+        for (int reg = 4; reg < 8; ++reg) {
+            rs.sreg[reg] = 1;
+            if (!descriptor) rs.sreg_merge_placeholder.insert(reg);
+        }
+        ScalarSourceMarks source;
+        source.placeholder = !address;
+        const SpirvCompute b;
+        note_placeholder_memory_contract(b, rs, p->instructions.front(), source);
+        return p->observations->arbitrary_memory_results.at(0);
+    };
+    EXPECT_TRUE(contract(0xe0c86000u, true, true));
+    EXPECT_FALSE(contract(0xe0c86000u, false, true));
+    EXPECT_FALSE(contract(0xe0c86000u, true, false));   // a load may have an arbitrary address
+    EXPECT_TRUE(contract(0xe0302000u, true, false));
+}
+
 TEST(PlaceholderOrigins, ABufferBindingDoesNotSupplyItsScalarOffset) {
     auto p = program({0xe0302000u, 0x00030604u, 0x7d840d06u, 0xbf810000u});
     p.observations->genuine_resources[0] = true;

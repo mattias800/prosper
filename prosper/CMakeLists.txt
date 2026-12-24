@@ -2855,6 +2855,14 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_native_fragment_readfirst.cpp
     INCLUDES src tests tests/gpu/recompiler
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_fragment_wave_minimum
+    SOURCES tests/gpu/recompiler/test_fragment_wave_minimum.cpp
+    INCLUDES src tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_populated_exec
+    SOURCES tests/gpu/recompiler/test_populated_exec.cpp
+    INCLUDES src tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_hard_read_facts
     SOURCES tests/gpu/recompiler/test_hard_read_facts.cpp
     INCLUDES src tests tests/gpu/recompiler
@@ -4639,6 +4647,10 @@ if(TARGET prosper_core)
     LIBRARIES prosper_core)
   prosper_add_gtest(test_local_index_waterfall
     SOURCES tests/gpu/recompiler/test_local_index_waterfall.cpp
+    INCLUDES tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_scalar_offset_form
+    SOURCES tests/gpu/recompiler/test_scalar_offset_form.cpp
     INCLUDES tests tests/gpu/recompiler
     LIBRARIES prosper_core)
   prosper_add_gtest(test_allocated_movrels

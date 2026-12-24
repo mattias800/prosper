@@ -48,6 +48,8 @@ public:
     bool has_effect(uint32_t inst) const;
     // Whether `inst` updates a scalar word in place and the new value can reach a use.
     bool updates_used_word(uint32_t inst) const;
+    // The words whose value after `inst` can reach a use.
+    const ScalarWords& live_after(uint32_t inst) const { return after_[inst]; }
 
 private:
     struct Effect {

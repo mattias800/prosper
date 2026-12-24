@@ -102,8 +102,9 @@ bool memory_read_completes_active_word(const Rdna2Inst& in) {
 }
 
 // True for a QUAD_PERM form that writes every active lane's whole word from defined values. SRC0
-// comes from a lane of the same quad, and BOUND_CTRL supplies zero when that lane is switched off,
-// so SRC0 must be defined in every lane. The other sources are the lane's own words.
+// comes from a lane of the same quad, and BOUND_CTRL supplies zero when that lane is switched off
+// (dpp_quad_source_mask), so SRC0 only has to be defined in the lanes that EXEC has on. The other
+// sources are the lane's own words.
 // CONFIDENCE: HIGH -- ISA 70648 DPP16 (DPP_CTRL 0..0xff, BC=1). GTA V takes its texture gradients
 // this way under a narrowed EXEC. It needs all four invocations of the quad to run the read: one
 // that was discarded or left the loop supplies an undefined word (#5573).
@@ -120,7 +121,8 @@ bool quad_perm_completes_active_word(const RegState& rs, const Rdna2Inst& in) {
         const auto mark = rs.vreg_source_marks.find(reg);
         if (value == rs.vreg.end() || !value->second || rs.vgpr_lane_slots.contains(reg) ||
             rs.vgpr_lane_mask_slots.contains(reg) ||
-            (mark != rs.vreg_source_marks.end() && mark->second.placeholder))
+            (mark != rs.vreg_source_marks.end() &&
+             !vector_word_defined_in_exec(rs, mark->second, rs.exec)))
             return false;
     }
     return true;
@@ -990,8 +992,13 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                                           ? mimg_result_may_be_arbitrary(rs, in)
                                           : !source.placeholder || source.arbitrary ||
                                                 (!source.hard && !source.blanket_roots.empty());
-        bool arbitrary =
-            result.arbitrary && !m0_unknown && (!memory_result(in) || loaded_arbitrary);
+        // CONFIDENCE: HIGH -- a pixel module keeps the lane V_WRITELANE writes in a slot of its own
+        // (RegState::vgpr_lane_slots) and not in the register's word, which then misses a real value.
+        const bool lane_kept_apart =
+            rs.vector_native_interpolation &&
+            rdna2_instruction_effects(in).lane_flow == Rdna2LaneFlow::WriteLane;
+        bool arbitrary = result.arbitrary && !m0_unknown && !lane_kept_apart &&
+                         (!memory_result(in) || loaded_arbitrary);
         if (arbitrary && in.fmt == Rdna2Format::MIMG)
             result.blanket_roots.insert(rs.mimg_sources.roots.begin(), rs.mimg_sources.roots.end());
         // Only a complete write can grant new confinement. An incomplete lane-mapped write keeps

@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -52,7 +54,7 @@ struct Compile {
         cfg::exec_census_program(cfg::build_guest_cfg(ins, {}), ins, dispatcher);
     }
     // The last instruction before s_endpgm.
-    bool last_reads(int vgpr, const ReadfirstRoutes& routes = {}) {
+    bool last_reads(int vgpr, const EmittedRoutes& routes = {}) {
         return facts.reads_defined(ins[ins.size() - 2], vgpr, routes);
     }
 };
@@ -95,8 +97,8 @@ TEST(IrEmissionFacts, ALaneWriteLeavesNoValueOfTheRegister) {
 }
 
 TEST(IrEmissionFacts, AReadfirstlaneResultIsNotTakenForTheFirstLanesValue) {
-    const ReadfirstRoutes native{{}, [](uint32_t) { return true; }};
-    const ReadfirstRoutes emitted_own_lane{{0}, native.first_lane};
+    const EmittedRoutes native{{}, [](uint32_t) { return true; }};
+    const EmittedRoutes emitted_own_lane{{0}, native.first_lane};
     const Words code{v_readfirstlane(9, 1), v_mov(9, 9), v_add(8, v(9), 2)};
     Compile c;
     c.begin(code);
@@ -106,6 +108,70 @@ TEST(IrEmissionFacts, AReadfirstlaneResultIsNotTakenForTheFirstLanesValue) {
     EXPECT_TRUE(c.last_reads(2, emitted_own_lane));
     c.begin(code, 1);
     EXPECT_FALSE(c.last_reads(9, native));
+}
+
+// Under an EXEC that may be empty the first lane's value is known only while a lane is on, unless the
+// emitter's own form of the read always leaves a number.
+TEST(IrEmissionFacts, AReadfirstlaneThatNeverFindsExecEmptyIsKnownEverywhere) {
+    const Words code{v_cmpx(v(0), 2), v_mov(1, 128),    v_readfirstlane(9, 1),
+                     0xBEFE04C1u,   // s_mov_b64 exec, -1
+                     v_mov(9, 9),     v_add(8, v(9), 2)};
+    const std::unordered_set<uint32_t> at_the_read{2}, elsewhere{1};
+    EmittedRoutes routes{{}, [](uint32_t) { return true; }};
+    Compile c;
+    c.begin(code, 1);
+    EXPECT_FALSE(c.last_reads(9, routes));
+    routes.never_empty = &elsewhere;
+    EXPECT_FALSE(c.last_reads(9, routes));
+    routes.never_empty = &at_the_read;
+    EXPECT_TRUE(c.last_reads(9, routes));
+    c.begin({code[0], v_mov(7, 128), code[2], code[3], code[4], code[5]}, 1);
+    EXPECT_FALSE(c.last_reads(9, routes)) << "v1 is not known under that EXEC";
+}
+
+TEST(IrEmissionFacts, EachReadIsToldInExecAndInEveryLane) {
+    using Held = EmissionFacts::Held;
+    const auto held = [](Words code, int hard) {
+        Compile c;
+        c.begin(std::move(code), hard);
+        std::map<int, Held> out;
+        c.facts.read_vgprs(
+            c.ins[c.ins.size() - 2], {}, [](int vgpr) { return vgpr != 2; },
+            [&](int vgpr, Held value) { out[vgpr] = value; });
+        return out;
+    };
+    // v3 written under the EXEC of the read, over a word nobody knows.
+    auto words = held({v_cmpx(v(0), 1), v_mov(3, 128), v_add(8, v(3), 2)}, 3);
+    ASSERT_EQ(words.size(), 1u) << "v2 was not wanted, v8 is not read";
+    EXPECT_EQ(words[3].in_exec, Validity::Defined);
+    EXPECT_EQ(words[3].every_lane, Validity::Hard);
+    EXPECT_EQ(held({v_add(8, v(3), 2)}, -1)[3].every_lane, Validity::Defined);
+    // What an export or a store sends is read too: exp mrt0 v3, v4 (compressed: two registers).
+    words = held({0xF800040Fu, 0x00000403u}, 4);
+    ASSERT_EQ(words.size(), 2u);
+    EXPECT_EQ(words[3].in_exec, Validity::Defined);
+    EXPECT_EQ(words[4].in_exec, Validity::Hard);
+    words = held({0xE0702000u, 0x80000100u}, 1);   // buffer_store_dword v1, v0
+    EXPECT_EQ(words[1].in_exec, Validity::Hard);
+    EXPECT_EQ(words[0].in_exec, Validity::Defined);
+}
+
+// s_and_b32 vcc_lo, s0, s1 is a number, unless the emitter kept it as one bit per lane. An answer
+// that took the number says so, for the emitter that then finds it cannot give one.
+TEST(IrEmissionFacts, ALogicalOpOnHalfOfVccIsANumberUntilEmittedAsLanes) {
+    const Words code{0x876A0100u, v_mov(9, 106), v_add(8, v(9), 2)};
+    Compile c;
+    c.begin(code);
+    EXPECT_FALSE(c.facts.counts_on_dword(c.ins[0])) << "nobody asked yet";
+    EXPECT_TRUE(c.last_reads(9));
+    EXPECT_TRUE(c.facts.counts_on_dword(c.ins[0]));
+    EmittedRoutes lanes;
+    lanes.bool_vcc_halves = {0};
+    EXPECT_FALSE(c.last_reads(9, lanes));
+    // Sources that are no numbers give none.
+    c.begin({0xBE80047Eu, 0x876A0100u, v_mov(9, 106), v_add(8, v(9), 2)});   // s[0:1] = EXEC
+    c.last_reads(9);
+    EXPECT_FALSE(c.facts.counts_on_dword(walk_at({v_mov(9, 9)}, 1)[0]));
 }
 
 TEST(IrEmissionFacts, APhaseThatFollowsAnOwnLaneReadIsNotAnswered) {

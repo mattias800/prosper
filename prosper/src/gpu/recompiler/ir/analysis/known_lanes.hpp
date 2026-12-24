@@ -2,7 +2,7 @@
 // v_readlane_b32 is known to name a lane of EXEC.
 //
 // Compilers let one lane act for the wave and broadcast its result: "EXEC & 1", then v_readlane of
-// lane 0; or the first or last lane of EXEC, found with s_ff1 or s_flbit. The subset order of
+// lane 0; the lane whose thread has X = 0; or the first or last lane of EXEC, found with s_ff1 or s_flbit. The subset order of
 // lane_sets.hpp cannot say that the lane that is read is the lane that acted.
 #pragma once
 
@@ -21,9 +21,19 @@ struct KnownLanes {
     bool operator==(const KnownLanes&) const = default;
 };
 
-// Per ExecValue id. `full`: the values that enable every lane of the wave.
+// What a compute launch's v0, the thread's X in its group, says about the lane it is in.
+struct LaneNumberInV0 {
+    uint32_t modulo = 0;   // v0 and the lane's number agree modulo this; 0: nothing is known
+    bool exact = false;   // v0 is always below `modulo`
+    bool operator==(const LaneNumberInV0&) const = default;
+};
+LaneNumberInV0 lane_number_in_v0(uint32_t local_x, uint32_t local_y, uint32_t local_z,
+                                 uint32_t wave_size);
+
+// Per ExecValue id. `full`: the values that enable every lane of the wave. `v0`: at the entry.
 std::vector<KnownLanes> known_lanes(std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
-                                    const std::vector<bool>& full, uint32_t wave_size);
+                                    const std::vector<bool>& full, uint32_t wave_size,
+                                    LaneNumberInV0 v0 = {});
 
 // The v_readlane_b32 at `inst` reads the first or the last lane of EXEC, provided one is on: its
 // lane operand was computed from the EXEC value returned. kNone where that is not shown.

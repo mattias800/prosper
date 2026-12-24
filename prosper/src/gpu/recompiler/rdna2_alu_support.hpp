@@ -887,6 +887,10 @@ inline void predicate_write(SpirvCompute& b, RegState& rs, int idx, uint32_t old
     // an image_sample overwrites the shader's early scalar-spill v11 (#652).
     if (rs.vgpr_lane_slots.count(idx) || rs.vgpr_lane_mask_slots.count(idx))
         rs.invalidated_vgpr_lane_slots.insert(idx);
+    if (!rs.exec_narrowed)
+        rs.lost_vgpr_lane_spills.erase(idx);
+    else if (rs.vgpr_lane_slots.count(idx) || rs.vgpr_lane_mask_slots.count(idx))
+        rs.lost_vgpr_lane_spills.insert(idx);
     rs.vgpr_lane_slots.erase(idx);
     rs.vgpr_lane_mask_slots.erase(idx);
 }

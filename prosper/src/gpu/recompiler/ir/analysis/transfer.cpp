@@ -62,6 +62,8 @@ LaneSet written_lanes(const LaneSets& lanes, const WordWrite& write, LaneSet old
         case WriteRule::FirstLane:
             if (source == kAllLanes) return kAllLanes;
             return exec != kNoLanes && lanes.within(exec, source) ? exec : kNoLanes;
+        case WriteRule::SureFirstLane:
+            return exec != kNoLanes && lanes.within(exec, source) ? kAllLanes : kNoLanes;
         case WriteRule::MayWrite: return lanes.meet(old, source);
         case WriteRule::SlotLane:
             if (exec == kAllLanes) return source == kAllLanes ? kAllLanes : kNoLanes;
@@ -196,7 +198,7 @@ bool keeps_old_value(WriteRule rule) {
     }
 }
 
-void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& lanes,
+void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& lanes, LaneSet exec,
                 const FactState& state, const WordRead& read) {
     if (read.word == kUnknownWord || read.pair_hi == kUnknownWord) {
         into.defined_in = into.no_hard_in = kNoLanes;
@@ -221,6 +223,13 @@ void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& l
     if (read.every_lane) {
         if (fact.defined_in != kAllLanes) fact.defined_in = kNoLanes;
         if (fact.no_hard_in != kAllLanes) fact.no_hard_in = kNoLanes;
+    }
+    if (read.any_active_lane) {
+        const auto all_or_none = [&](LaneSet set) {
+            return exec != kNoLanes && lanes.within(exec, set) ? set : kNoLanes;
+        };
+        fact.defined_in = all_or_none(fact.defined_in);
+        fact.no_hard_in = all_or_none(fact.no_hard_in);
     }
     if (read.taken_in != kAllLanes && read.taken_in != kNoLanes) {
         if (lanes.within(read.taken_in, fact.defined_in)) fact.defined_in = kAllLanes;
@@ -247,7 +256,7 @@ void apply_step(const StepProgram& program, const Step& step, const LaneSets& la
     SourceFacts first, all;
     const auto reads = program.reads_of(step);
     for (size_t i = 0; i < reads.size(); ++i) {
-        add_source(all, program, lanes, state, reads[i]);
+        add_source(all, program, lanes, exec, state, reads[i]);
         if (i == 0) first = all;
         if (i == 0 && step.any_exec_will_do) {
             all.exec_arbitrary = all.defined_in == kNoLanes && all.no_hard_in == kAllLanes;
@@ -255,7 +264,7 @@ void apply_step(const StepProgram& program, const Step& step, const LaneSets& la
         }
         if (!all.exec_arbitrary) continue;
         SourceFacts own;
-        add_source(own, program, lanes, state, reads[i]);
+        add_source(own, program, lanes, exec, state, reads[i]);
         all.own_defined_in = lanes.meet(all.own_defined_in, own.defined_in);
     }
     WordFact copied;

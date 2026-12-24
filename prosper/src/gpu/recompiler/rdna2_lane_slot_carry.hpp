@@ -62,6 +62,7 @@ struct LaneSlotEdge {
     // another predecessor; neither its value nor its source proof may survive from one arm only.
     std::unordered_map<uint64_t, uint32_t> addtid;
     std::unordered_map<uint64_t, ScalarSourceMarks> addtid_marks;
+    std::unordered_set<int> lost;   // RegState::lost_vgpr_lane_spills
     static LaneSlotEdge of(const RegState& rs, uint32_t block);
 };
 

@@ -82,4 +82,22 @@ bool complete_indirect_local_groups(const ComputeDispatchLaunchProfile& c) {
 bool compute_launch_has_complete_local_groups(const ComputeDispatchLaunchProfile& c) {
     return compute_dispatch_has_complete_groups(c) || complete_indirect_local_groups(c);
 }
+
+ComputeDispatchLaunchProfile without_group_counts(ComputeDispatchLaunchProfile c) {
+    if (compute_dispatch_has_complete_groups(c)) {
+        c.launch.dimensions = {1, 1, 1};
+        c.threads = c.local;
+    } else if (complete_indirect_local_groups(c)) {
+        c.threads = {};   // as if the arguments had not been read
+    }
+    return c;
+}
+
+void forget_group_counts(ComputeShaderConfig& config) {
+    const auto launch = without_group_counts(compute_dispatch_launch_profile(config));
+    config.dispatch_launch = launch.launch;
+    config.threads_x = launch.threads[0];
+    config.threads_y = launch.threads[1];
+    config.threads_z = launch.threads[2];
+}
 }   // namespace prosper::gpu

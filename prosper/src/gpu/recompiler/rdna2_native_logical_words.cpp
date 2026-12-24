@@ -442,7 +442,13 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
         const bool mask_reduction =
             in.fmt == Rdna2Format::SOP1 && source_mask &&
             (in.opcode == kSop1OpcodeBcnt1I32B64 || in.opcode == kSop1OpcodeFf1I32B64);
-        if (relays[i] || mask_reduction) continue;
+        // CONFIDENCE: HIGH -- S_CMP_{EQ,LG}_U64 of two masks is a vote on the lanes where they differ
+        // (SopcLowering::route_b64_mask_compare), which reads no word of either. Without the vote
+        // the emitter asks for the words and refuses a mask that has none.
+        const bool mask_compare = fragment_copy_domain(b) && in.fmt == Rdna2Format::SOPC &&
+                                  (in.opcode == kSopcOpcodeCmpEqU64 || in.opcode == 0x13) &&
+                                  source_mask && mask_source(masks_before[i], in.src[1], in);
+        if (relays[i] || mask_reduction || mask_compare) continue;
         // Canonical MBCNT halves consume the saved Bool view, just like the emitter's
         // mbcnt_source_bit route. Its accumulator remains numeric DATA. A mismatched half
         // or a source without an all-path mask root supplies no such exemption.

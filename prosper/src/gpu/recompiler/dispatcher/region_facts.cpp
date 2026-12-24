@@ -49,6 +49,10 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
     options = from.options;
     options.addtid_is_spill_slot = !b.is_compute;   // as the lowering has it
     options.lanes_from_zero = b.is_compute && !b.is_fragment_packet();
+    // The launch profile is a compute program's alone: a primitive shader's v0 is something else.
+    const auto& [x, y, z] = b.guest_compute_launch.local;
+    if (options.lanes_from_zero && ins.front().pc == 0)
+        options.v0_at_entry = ir::analysis::lane_number_in_v0(x, y, z, b.wave_size);
     options.guest_words = guest_words;
     options.followed_slots = options.entry_slots;
     for (const auto& in : ins)

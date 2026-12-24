@@ -22,6 +22,8 @@ struct WordRead {
     WordId word = kNoWord;
     WordId pair_hi = kNoWord;   // the high word of a 64-bit read, which alone may be a lane mask
     bool every_lane = false;   // the instruction can read any lane's value, not only its own
+    // A lane can receive the value of another lane, but only of one that is in EXEC.
+    bool any_active_lane = false;
     // Only a Defined value is acceptable: a scalar address input, or any input of an access that
     // has a side effect. Arbitrary counts as Hard (ADR 0038 Decision 5, #5193).
     bool must_be_defined = false;
@@ -45,6 +47,7 @@ enum class WriteRule : uint8_t {
     LanePartial,   // every lane in EXEC receives a word that keeps part of the old one
     LaneMask,   // a compare or carry: one bit per lane in EXEC, zero elsewhere
     FirstLane,   // a scalar taken from one active lane
+    SureFirstLane,   // the same, of an EXEC that is never empty
     ScannedLane,   // a scalar from one lane of WordWrite::scanned, which EXEC is within
     BothHalves,   // a VGPR one half of which was just written: it is as good as both halves are
     OfWhole,   // a half of a VGPR just written with bits that can come from either old half
@@ -113,7 +116,9 @@ struct StepOptions {
     bool image_address_not_listed = false;
     bool lane_write_drops_vgpr = false;   // WordFactOptions
     bool vcc_dwords_need_proof = false;   // WordFactOptions
+    std::span<const uint32_t> bool_vcc_halves = {};   // WordFactOptions
     std::span<const uint32_t> own_lane_readfirsts = {};   // WordFactOptions
+    std::span<const uint32_t> never_empty_readfirsts = {};   // WordFactOptions
     // Per instruction, the slot a graphics stage's ds_*_addtid_b32 names or kUnknownWord. Empty
     // where they are plain LDS accesses (compute).
     std::span<const WordId> addtid_slots = {};

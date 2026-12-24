@@ -53,21 +53,29 @@ void EmissionFacts::program(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst>
 
 // The marks a resumed phase begins with call a scalar good that an earlier one read in its own lane.
 bool EmissionFacts::begins_with_own_lane_scalars(const Program& program,
-                                                 const ReadfirstRoutes& routes) {
+                                                 const EmittedRoutes& routes) {
     return program.resumed && std::ranges::any_of(routes.own_lane, [&](uint32_t pc) {
                return !holds(program.readfirsts, pc);
            });
 }
 
-const WordFacts& EmissionFacts::solved(Program& program, const ReadfirstRoutes& routes) const {
-    std::vector<uint32_t> own;
+const WordFacts& EmissionFacts::solved(Program& program, const EmittedRoutes& routes) const {
+    std::vector<uint32_t> own, sure;
     for (const uint32_t pc : program.readfirsts)
         if (holds(routes.own_lane, pc) || !routes.first_lane || !routes.first_lane(pc))
             own.push_back(pc);
+        else if (routes.never_empty && routes.never_empty->contains(pc))
+            sure.push_back(pc);
     std::ranges::sort(own);
+    std::ranges::sort(sure);
     // Another route may have emitted one of them since the last question.
-    if (!program.facts || own != program.launch.options.own_lane_readfirsts) {
-        program.launch.options.own_lane_readfirsts = std::move(own);
+    auto& options = program.launch.options;
+    if (!program.facts || own != options.own_lane_readfirsts ||
+        sure != options.never_empty_readfirsts ||
+        routes.bool_vcc_halves != options.bool_vcc_halves) {
+        options.own_lane_readfirsts = std::move(own);
+        options.never_empty_readfirsts = std::move(sure);
+        options.bool_vcc_halves = routes.bool_vcc_halves;
         program.values =
             cfg::build_exec_values(program.cfg, program.ins,
                                    {.dispatch_reloads = program.dispatcher,
@@ -78,11 +86,12 @@ const WordFacts& EmissionFacts::solved(Program& program, const ReadfirstRoutes& 
         };
         program.facts = std::make_unique<WordFacts>(program.cfg, program.ins, program.values, entry,
                                                     program.launch.options);
+        answer_word_questions(*program.facts, program.cfg, program.ins);
     }
     return *program.facts;
 }
 
-bool EmissionFacts::reads_defined(const Rdna2Inst& in, int vgpr, const ReadfirstRoutes& routes) {
+bool EmissionFacts::reads_defined(const Rdna2Inst& in, int vgpr, const EmittedRoutes& routes) {
     const WordId word = vgpr_word(vgpr);
     if (word == kUnknownWord) return false;
     for (const auto& held : programs_ | std::views::reverse) {
@@ -97,7 +106,56 @@ bool EmissionFacts::reads_defined(const Rdna2Inst& in, int vgpr, const Readfirst
     return false;
 }
 
-bool hard_read_proven(const Rdna2Inst& in, int vgpr, const ReadfirstRoutes& routes) {
+void EmissionFacts::read_vgprs(const Rdna2Inst& in, const EmittedRoutes& routes,
+                               const std::function<bool(int vgpr)>& wanted,
+                               const std::function<void(int vgpr, Held)>& visit) {
+    for (const auto& held : programs_ | std::views::reverse) {
+        const auto at = std::ranges::find(held->ins, in.pc, &Rdna2Inst::pc);
+        if (at == held->ins.end()) continue;
+        if (held->dispatcher || !(*at == in) || begins_with_own_lane_scalars(*held, routes)) return;
+        const auto inst = static_cast<uint32_t>(at - held->ins.begin());
+        const WordFacts& facts = solved(*held, routes);
+        const uint32_t block = block_of(held->cfg, inst);
+        if (!facts.facts_at_entry(block)) return;
+        std::set<WordId> words;
+        for (const WordRead& read : facts.program().reads_of(facts.program().steps[inst]))
+            words.insert(read.word);
+        for (const WordId sent : sent_words(in)) words.insert(sent);
+        std::erase_if(words, [&](WordId word) {
+            return word < kVgprWords || word >= kVgprEnd || !wanted(word - kVgprWords);
+        });
+        if (words.empty()) return;
+        const FactState state = facts.facts_at(block, inst);
+        const LaneSet exec = facts.exec_before(inst);
+        for (const WordId word : words) {
+            const WordFact fact = facts.fact(state, word);
+            visit(word - kVgprWords,
+                  {facts.lanes().validity(fact, exec), facts.lanes().validity(fact, kAllLanes)});
+        }
+        return;
+    }
+}
+
+bool EmissionFacts::counts_on_dword(const Rdna2Inst& in) const {
+    for (const auto& held : programs_ | std::views::reverse) {
+        const auto at = std::ranges::find(held->ins, in.pc, &Rdna2Inst::pc);
+        if (at == held->ins.end()) continue;
+        if (!held->facts) return false;
+        const auto inst = static_cast<uint32_t>(at - held->ins.begin());
+        const uint32_t block = block_of(held->cfg, inst);
+        if (!held->facts->facts_at_entry(block)) return false;
+        const FactState state = held->facts->facts_at(block, inst);
+        return std::ranges::all_of(in.src, in.src + in.n_src, [&](const Operand& source) {
+            if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special)
+                return true;
+            const WordFact fact = held->facts->fact(state, static_cast<WordId>(source.value));
+            return holds_dword(fact.domain) && fact.defined_in != kNoLanes;
+        });
+    }
+    return false;
+}
+
+bool hard_read_proven(const Rdna2Inst& in, int vgpr, const EmittedRoutes& routes) {
     EmissionFacts* facts = EmissionFacts::active();
     return facts && facts->reads_defined(in, vgpr, routes);
 }

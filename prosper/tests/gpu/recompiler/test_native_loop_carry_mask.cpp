@@ -2,12 +2,14 @@
 #include "fixtures/dispatcher_route.hpp"
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_cfg_scalar_sources.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
 #include <gtest/gtest.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -139,11 +141,20 @@ TEST(NativeLoopCarryMask, NeverWrittenMaskStillRefuses) {
     refuses(program, 0x5497000200ull, "mode=unresolved-operand pc=6");
 }
 
+// SRC0 needs s14's physical DATA, even with a live Bool. The marks refuse the loop's v1 there; the
+// placeholder retry asks the analysis, which knows it. ArbitraryPlaceholderGpu runs the program: the
+// interpreter has no ballot among the lanes still in a loop.
 TEST(NativeLoopCarryMask, MaskPhysicalWordsRemainDataInOtherOperands) {
     auto program = loop_program();
-    program[7] =
-        (program[7] & ~511u) | 14u; // SRC0 needs s14's physical DATA, even with a live Bool
-    refuses(program, 0x5497000300ull);
+    program[7] = (program[7] & ~511u) | 14u;
+    auto c = config();
+    c.dispatcher_retry = false;
+    const auto table = resources();
+    const auto module = recompile_compute(program.data(), program.size(), &table, c,
+                                          {RecompileDiagnosticStage::Compute, 0x5497000300ull});
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x5497000300ull);
+    EXPECT_TRUE(has_op(module, 339));   // OpGroupNonUniformBallot: the word is the real mask's
+    EXPECT_EQ(arbitrary_placeholder_reads(module).total(), 0u);
 }
 
 TEST(NativeLoopCarryMask, MergePoisonStillChargesEitherMaskWord) {

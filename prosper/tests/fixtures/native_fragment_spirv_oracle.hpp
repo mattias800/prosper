@@ -89,6 +89,21 @@ inline void native_fragment_subgroup(bpermute_oracle::Interpreter& vm,
             }
             continue;
         }
+        if (collective.op == 354) {   // OpGroupNonUniformUMin, Reduce
+            if (a.size() != 5 || !vm.uint_type(a[0]) || a[3] != 0)
+                throw std::runtime_error("unsupported native fragment minimum");
+            uint32_t least = UINT32_MAX;
+            for (auto& lane : lanes) {
+                if (lane.done || lane.pc != site || vm.word(lane, a[2]) != 3)
+                    throw std::runtime_error("partial/divergent native fragment minimum");
+                least = std::min(least, vm.word(lane, a[4]));
+            }
+            for (auto& lane : lanes) {
+                vm.set(lane, a[1], a[0], {least});
+                ++lane.pc;
+            }
+            continue;
+        }
         if ((lanes.size() != 32 && lanes.size() != 64) || collective.op != 345 || a.size() != 5 ||
             !vm.uint_type(a[0]))
             throw std::runtime_error("unsupported native fragment collective");

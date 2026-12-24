@@ -3,6 +3,8 @@
 
 namespace prosper::gpu {
 std::string_view recompile_refusal_identity(std::string_view reason) {
+    // Why the retry of a refused program failed too is told for a reader.
+    reason = reason.substr(0, reason.find(" retry=arbitrary-placeholders["));
     // The unresolved operand explains the refusal at the same pc; it is not part of its identity,
     // and records made before it was added must still compare equal.
     if (const auto named = reason.rfind(" unresolved=[");

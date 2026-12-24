@@ -3,6 +3,7 @@
 #include "fixtures/native_pixel_parameter.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <cstddef>
+#include "fixtures/fragment_wave_minimum.hpp"
 #include "fixtures/native_fragment_readfirst.hpp"
 #include "fixtures/native_readfirst_reference.hpp"
 #include "fixtures/render_runner.h"
@@ -82,4 +83,26 @@ TEST(NativeFragmentReadfirstGpu, Native32EdgeWqmIncludesTheHelperSource) {
 }
 TEST(NativeFragmentReadfirstGpu, Native64EdgeWqmIncludesTheHelperSource) {
     witness(false, false, true, true);
+}
+
+// 4x4 pixels cannot fill 64 lanes, so lanes 31 and 63 are never all there. Every pixel has 5, and the
+// minimum is 5 whichever waves they are in.
+TEST(NativeFragmentWaveMinimumGpu, AWaveTheDrawDoesNotFillHasItsMinimum) {
+    namespace fixture = prosper::test::native_fragment_readfirst;
+    const auto& context = prosper::test::render_vk_ctx();
+    if (!context.ok ||
+        (!context.fragment_reconvergence.maximal || !context.fragment_reconvergence.full_quads) ||
+        !context.subgroup_size_control ||
+        !(context.subgroup_stages & VK_SHADER_STAGE_FRAGMENT_BIT) ||
+        !(context.required_subgroup_size_stages & VK_SHADER_STAGE_FRAGMENT_BIT) ||
+        !(context.subgroup_operations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) ||
+        context.max_subgroup_size < 64)
+        GTEST_SKIP() << "device cannot run a 64-lane fragment wave";
+    const auto result = prosper::test::native_pixel_parameter::compile(
+        prosper::test::fragment_wave_minimum::program(0, 0x7e020285u), fixture::mapping(), false,
+        context.float_transport);   // v_mov_b32 v1, 5
+    ASSERT_FALSE(result.module.empty()) << result.reason;
+    const auto pixels = prosper::test::render_triangle_rgba(triangle(), result.module, 4, 4);
+    ASSERT_EQ(pixels.size(), 4u * 4u * 4u);
+    for (size_t pixel = 0; pixel < 16; ++pixel) EXPECT_NEAR(pixels[pixel * 4], 159, 1) << pixel;
 }

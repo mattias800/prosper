@@ -12,6 +12,9 @@
 namespace prosper::gpu::ir::analysis {
 
 namespace {
+std::string lane_set(LaneSet set) {
+    return set == kNoLanes ? "none" : set == kAllLanes ? "all" : "e" + std::to_string(set);
+}
 
 class OriginWalk {
 public:
@@ -70,7 +73,7 @@ private:
         const LaneSet exec = facts_.exec_before(inst);
         for (size_t i = first; i < reads.size(); ++i) {
             SourceFacts source;
-            add_source(source, program, facts_.lanes(), state, reads[i]);
+            add_source(source, program, facts_.lanes(), exec, state, reads[i]);
             const WordFact fact{source.defined_in, source.no_hard_in, Domain::Data, false};
             if (facts_.lanes().validity(fact, exec) <= wanted_) continue;
             word = reads[i].word;
@@ -113,10 +116,6 @@ private:
                 return pred;
         }
         return cfg::kNone;
-    }
-
-    std::string lane_set(LaneSet set) const {
-        return set == kNoLanes ? "none" : set == kAllLanes ? "all" : "e" + std::to_string(set);
     }
 
     std::string incoming(uint32_t inst, WordId word) const {
@@ -206,8 +205,11 @@ void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
     constexpr size_t kMostLosses = 200;
     for (size_t i = 0; i < std::min(facts.losses().size(), kMostLosses); ++i) {
         const WordFacts::Loss& loss = facts.losses()[i];
-        std::fprintf(stderr, "why-lost %zu/%zu entry-pc=%u word=%s\n", i + 1, facts.losses().size(),
-                     ins[cfg.blocks[loss.block].first].pc, word_name(loss.word).c_str());
+        const bool at_entry = loss.inst == UINT32_MAX;
+        std::fprintf(stderr, "why-lost %zu/%zu %s=%u word=%s known-in=%s\n", i + 1,
+                     facts.losses().size(), at_entry ? "entry-pc" : "written-pc",
+                     ins[at_entry ? cfg.blocks[loss.block].first : loss.inst].pc,
+                     word_name(loss.word).c_str(), lane_set(loss.still).c_str());
     }
     for (const WordQuestion& question : word_questions()) {
         const auto at = std::ranges::find(ins, question.pc, &Rdna2Inst::pc);

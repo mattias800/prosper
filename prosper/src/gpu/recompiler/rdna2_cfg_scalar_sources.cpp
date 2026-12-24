@@ -87,12 +87,16 @@ ScalarSourceMarks scalar_source_marks(const RegState& rs, const Rdna2Inst& in) {
     }
     // CONFIDENCE: HIGH -- V_READFIRSTLANE takes a lane that EXEC has on, if there is one (ISA 70648
     // 12.8). A word defined in all of those is then a defined number, whatever the other lanes hold.
-    // With no lane on it reads lane 0, so this asks for a value of EXEC that is never empty.
-    if (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02 && marks.hard && rs.populated_exec &&
-        exec_within(rs, rs.populated_exec, rs.exec) &&
+    // With no lane on it reads lane 0, so this asks for an EXEC that is never empty.
+    const bool never_empty = (rs.populated_exec && exec_within(rs, rs.populated_exec, rs.exec)) ||
+                             (rs.active_lane_reads && rs.active_lane_reads->contains(in.pc));
+    if (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02 && marks.hard && never_empty &&
         vector_word_defined_in_exec(rs, marks, rs.exec)) {
         ScalarSourceMarks defined;
-        defined.blanket_roots = source_roots_in_exec(rs, marks, rs.exec);
+        // The source's own marks may say what these lanes alone owe; `marks` is a union without that.
+        const auto word = rs.vreg_source_marks.find(in.src[0].value);
+        defined.blanket_roots = source_roots_in_exec(
+            rs, word != rs.vreg_source_marks.end() ? word->second : marks, rs.exec);
         std::erase_if(defined.blanket_roots, arbitrary_outside_root);
         defined.placeholder = !defined.blanket_roots.empty();
         defined.memory = marks.memory;

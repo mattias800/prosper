@@ -31,6 +31,7 @@ public:
         // inverted EXEC is no complement, or a flag in a VGPR says nothing about lanes.
         bool recognize_full = true, recognize_inverted = true, follow_flags = true;
         bool known_lanes = false;   // WordFactOptions::lanes_from_zero
+        LaneNumberInV0 v0 = {};
     };
     LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
              const cfg::ExecValues& values, const Options& options);

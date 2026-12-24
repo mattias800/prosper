@@ -173,6 +173,13 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
                                                      mit == rs.vgpr_lane_mask_slots.end()))) {
             auto source = rs.vreg.find(in.src[0].value);
             if (source == rs.vreg.end()) { ok = false; return true; }
+            // The compute dispatcher follows the slots by itself (mask_storage.cpp).
+            if (b.is_fragment && rs.lost_vgpr_lane_spills.contains(in.src[0].value)) {
+                b.stage_reject_pc = in.pc;
+                b.stage_reject_reason = "lane-read-of-overwritten-spill";
+                ok = false;
+                return true;
+            }
             const uint32_t selector = val(in.src[1]);
             if (!ok) return true;
             uint32_t result = 0;

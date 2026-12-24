@@ -13,6 +13,9 @@ namespace prosper::gpu::ir::analysis {
 void StepBuilder::vector_sources(const Rdna2Inst& in, const Rdna2InstructionEffects& row) {
     const bool any_lane =
         row.lane_flow == Rdna2LaneFlow::CrossLane || row.lane_flow == Rdna2LaneFlow::ReadLane;
+    // DPP gives a lane SRC0 of another one. A QUAD_PERM with BOUND_CTRL=1 takes zero for a lane that
+    // is off (dpp_quad_source_mask).
+    const bool active_quad = in.has_dpp && in.dpp_ctrl <= 0xffu && in.dpp_bound_ctrl;
     for (uint32_t k = 0; k < in.n_src && k < 3; ++k) {
         const Operand& operand = in.src[k];
         if (operand.kind != OperandKind::VGPR) {
@@ -30,7 +33,8 @@ void StepBuilder::vector_sources(const Rdna2Inst& in, const Rdna2InstructionEffe
         for (uint32_t i = 0; i < words; ++i) {
             const WordId word = vgpr_word(operand.value + static_cast<int>(i));
             read({.word = word,
-                  .every_lane = any_lane || (in.has_dpp && k == 0),
+                  .every_lane = any_lane || (in.has_dpp && !active_quad && k == 0),
+                  .any_active_lane = active_quad && k == 0,
                   .half = half < 0 || word == kUnknownWord ? kNoWord : vgpr_half(word, half)});
         }
     }
@@ -60,7 +64,10 @@ void StepBuilder::vector_scalar_result(const Rdna2Inst& in, const Rdna2Instructi
     const bool first_lane = in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02;
     const bool own_lane =
         first_lane && std::ranges::binary_search(options_.own_lane_readfirsts, in.pc);
+    const bool sure =
+        first_lane && std::ranges::binary_search(options_.never_empty_readfirsts, in.pc);
     shape.rule = own_lane     ? WriteRule::Forget
+                 : sure       ? WriteRule::SureFirstLane
                  : first_lane ? WriteRule::FirstLane
                               : WriteRule::Assign;
     write_scalar(number, result.dwords, shape);

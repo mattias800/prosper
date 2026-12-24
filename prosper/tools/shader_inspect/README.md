@@ -712,8 +712,9 @@ why-lost 4/589 entry-pc=477 word=v47
 `v47` is not known at the block that begins at `pc=477`, though it was at the end of a block before it (or
 in an earlier round). At most 200 lines are printed; the second number is how many there are.
 
-The analysis decides block entries; `--trace-words` shows what the emitter tracks inside a block. Only
-a program that reaches the dispatcher gets an answer.
+The analysis decides block entries; `--trace-words` shows what the emitter tracks inside a block. A
+compute program gets an answer when it reaches the dispatcher, a pixel program when it reaches the
+arbitrary-placeholder retry. A line's `written-pc=` is the first write that leaves the register unknown.
 
 ## Corpus gate: which real game shaders a recompiler change flips (#5146)
 

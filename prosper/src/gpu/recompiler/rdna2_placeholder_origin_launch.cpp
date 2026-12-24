@@ -45,8 +45,10 @@ void configure_pixel_placeholder_origins(RegState& rs, const std::vector<LaunchV
     p->vectors = inventory;
     p->vector_profile_known = known && launch_profile_complete(inventory);
     if (parameter_launch) {
-        if (const auto word = pixel_parameter_sgpr(*parameter_launch))
+        if (const auto word = pixel_parameter_sgpr(*parameter_launch)) {
             for (uint32_t reg = 0; reg <= *word; ++reg) p->loaded_scalars.insert(reg);
+            p->prim_mask = static_cast<int>(*word);
+        }
         // This names the known user/first-system prefix, not numerical values or a complete
         // inventory of the optional system words. Other absent scalars remain unknown-launch.
     }

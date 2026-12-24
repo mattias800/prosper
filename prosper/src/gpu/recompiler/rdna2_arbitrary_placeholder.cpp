@@ -10,12 +10,26 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder_observation.hpp"
 #include <algorithm>
+#include <map>
+#include <optional>
+#include <set>
 #include <utility>
 
 namespace prosper::gpu {
 namespace {
 struct Attempt {
     bool allow = false, eligible = false;
+    // The marks refused a read whose word was not simply never written: they may only have forgotten
+    // what the validity analysis, which the retry can ask, still proves.
+    bool doubted = false;
+    std::set<uint32_t> assumed;   // loads by pc
+    std::map<uint32_t, bool> contracts;   // whether each emission of it had the contract
+
+    std::optional<uint32_t> unproved() const {
+        for (const uint32_t pc : assumed)
+            if (const auto at = contracts.find(pc); at == contracts.end() || !at->second) return pc;
+        return std::nullopt;
+    }
 };
 thread_local Attempt* current = nullptr;
 struct Scope {
@@ -39,6 +53,44 @@ bool arbitrary_placeholder_retry_active() {
     return current && current->allow;
 }
 
+bool assume_memory_contract(uint32_t pc) {
+    if (!current) return false;
+    current->assumed.insert(pc);
+    return true;
+}
+
+void settle_memory_contract(uint32_t pc, bool holds) {
+    if (!current) return;
+    const auto [at, inserted] = current->contracts.emplace(pc, holds);
+    if (!inserted) at->second = at->second && holds;
+}
+
+namespace {
+void forget_memory_contracts() {
+    if (!current) return;
+    current->assumed.clear();
+    current->contracts.clear();
+}
+}   // namespace
+
+MemoryContractScope::MemoryContractScope() {
+    forget_memory_contracts();
+}
+
+MemoryContractScope::~MemoryContractScope() {
+    forget_memory_contracts();
+}
+
+bool MemoryContractScope::holds(const RecompileDiagnosticContext& diagnostic) {
+    const auto pc = current ? current->unproved() : std::nullopt;
+    if (pc)
+        log_recompile_diagnostic(diagnostic, "assumed-load-unproved", "alu",
+                                 "pc=%u a word loaded here was admitted before the load was "
+                                 "emitted, and its address or descriptor is not known",
+                                 *pc);
+    return !pc;
+}
+
 std::vector<uint32_t>
 recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnostic,
                                       const std::function<std::vector<uint32_t>()>& compile) {
@@ -47,18 +99,28 @@ recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnost
     Scope scope;
     const MissingRegisterReadSelection missing_reads;
     RecompileDiagnosticAttempt original;
-    auto module = recompile_native_fragment_collectives(compile);
-    if (!module.empty() || !scope.state.eligible) {
+    bool native_collectives = false;
+    auto module = recompile_native_fragment_collectives(compile, native_collectives);
+    if (!module.empty() || !(scope.state.eligible || scope.state.doubted)) {
         original.commit();
         missing_reads.selected(diagnostic, module);
         return module;
     }
     scope.state.allow = true;
+    forget_memory_contracts();
     RecompileDiagnosticAttempt retry;
     const ir::analysis::EmissionFacts facts;
-    module = recompile_native_fragment_collectives(compile);
+    module = recompile_native_fragment_collectives(compile, native_collectives);
+    if (!module.empty() && !MemoryContractScope::holds(diagnostic)) module.clear();
     if (module.empty()) {
-        original.replace_with(retry);
+        // The retry's own refusal explains a program only if the first attempt called for it.
+        if (scope.state.eligible) {
+            original.replace_with(retry);
+        } else {
+            original.note_failed_retry("arbitrary-placeholders", retry);
+            retry.discard();
+            original.commit();
+        }
         return module;
     }
     original.replace_with(retry);
@@ -72,7 +134,11 @@ recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnost
 bool admit_arbitrary_placeholder_read(SpirvCompute& b, uint32_t pc, ArbitraryPlaceholderRead kind,
                                       const PlaceholderRoots& roots) {
     // Owned packets retain their independent genuine-entry/runtime-validity contract.
-    if (!current || b.is_fragment_packet() || !placeholder_roots_are_unloaded(roots)) return false;
+    if (!current || b.is_fragment_packet()) return false;
+    if (!placeholder_roots_are_unloaded(roots)) {
+        current->doubted = true;
+        return false;
+    }
     current->eligible = true;
     if (!current->allow) return false;
     std::string marker = kind == ArbitraryPlaceholderRead::FreshMask
