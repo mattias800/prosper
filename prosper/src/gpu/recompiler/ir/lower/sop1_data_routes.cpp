@@ -97,8 +97,12 @@ std::optional<bool> Sop1Lowering::route_ff1_b64_one_lane() {
     return std::nullopt;
 }
 
-std::optional<bool> Sop1Lowering::route_flbit() {
-    if (in.opcode == 0x15 || in.opcode == 0x16) {
+// The bit counts and scans over a 32- or 64-bit source that is data or a live mask.
+std::optional<bool> Sop1Lowering::route_bit_scan() {
+    const bool wide = in.opcode == kSop1OpcodeFlbitI32B64 || in.opcode == kSop1OpcodeFlbitI32I64 ||
+                      in.opcode == kSop1OpcodeFf0I32B64 || in.opcode == kSop1OpcodeFf1I32B64 ||
+                      in.opcode == kSop1OpcodeBcnt0I32B64;
+    if (wide || in.opcode == kSop1OpcodeFlbitI32B32) {
         // s_flbit_i32_b32 / s_flbit_i32_b64: the count of leading zeros in the UNSIGNED
         // 32/64-bit source, or -1 when the source is zero. Unlike s_ff1/s_bcnt above, the
         // operand here is ordinary scalar DATA, not a wave mask — Sonic Racing:
@@ -107,12 +111,15 @@ std::optional<bool> Sop1Lowering::route_flbit() {
         // highest set bit (a log2 / mip count), then feeds that to v_ldexp_f32 (#2013).
         // VERIFIED(round-trip llvm-mc gfx1030): the live word `beea160e` is
         // `s_flbit_i32_b64 vcc_lo, s[14:15]`, and 0x15 is the same operation over one word.
-        // The signed forms 0x17/0x18 (s_flbit_i32 / _i32_i64, which count leading SIGN
-        // bits) are a different operation and keep rejecting until a title exercises them.
         if (in.dst.value == 126 || in.dst.value == 127) { ok = false; return true; }
-        const bool wide = in.opcode == 0x16;
         uint32_t low = 0, high = b.uconst(0);
         const Operand& source = in.src[0];
+        // Wave32 has no use for EXEC_HI, and what it holds there is not modelled.
+        if (wide && source.value == 126 && source.kind == OperandKind::Special &&
+            b.wave_size == 32) {
+            ok = false;
+            return true;
+        }
         // S0 may be a live mask, EXEC included: Blood of Dawnwalker finds the last active lane.
         if (source.kind == OperandKind::SGPR ||
             (source.kind == OperandKind::Special &&
@@ -143,11 +150,10 @@ std::optional<bool> Sop1Lowering::route_flbit() {
             emit_scalar_integer64_value(b, *value_def, [&](Scalar64Source word) {
                 return word == Scalar64Source::S0Lo ? low : high;
             }).first;
+        retire_scalar_data_word_mask(rs, in.dst.value);
         rs.sreg[in.dst.value] = result;
         rs.sreg_srt.erase(in.dst.value);
-        rs.sreg_bool.erase(in.dst.value);
-        rs.sreg_bool_narrowed.erase(in.dst.value);
-        rs.sreg_bool_b32.erase(in.dst.value);
+        if (in.opcode == kSop1OpcodeBcnt0I32B64) rs.scc = b.ucmp(Op_INotEqual, result, b.uconst(0));
         // The live destination is VCC_LO used purely as scalar data. Overwriting the
         // physical register destroys whatever predicate the pair held, so drop the tracked
         // mask instead of leaving a stale one: a later consumer of VCC then fails visibly

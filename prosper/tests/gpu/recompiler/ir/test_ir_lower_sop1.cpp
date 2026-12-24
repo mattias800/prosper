@@ -41,8 +41,27 @@ TEST(IrLowerSop1, DefinitionsWriteDestinationAndTheirScc) {
     }
 }
 
+// s_cmov_b32 keeps the old word where SCC is clear, so it reads its destination.
+TEST(IrLowerSop1, AConditionalMoveReadsWhatItReplaces) {
+    Sop1 known;
+    known.set_sgpr(22, 9);
+    known.lower(0x05);
+    EXPECT_TRUE(known.ok);
+    Sop1 token;   // s22 holds the launch value of M0, which has no number
+    token.rs.sreg_entry_m0.insert(22);
+    token.lower(0x05);
+    EXPECT_FALSE(token.ok);
+    Sop1 m0;   // never written
+    m0.lower(0x05, 124);
+    EXPECT_FALSE(m0.ok);
+    Sop1 vcc;   // the low half of a mask in Wave32 or Wave64: its word, not zero
+    vcc.rs.vcc = vcc.b.btrue();
+    vcc.lower(0x05, 106);
+    EXPECT_TRUE(!vcc.ok || vcc.rs.sreg[106] != vcc.b.uconst(0));
+}
+
 TEST(IrLowerSop1, UnmodelledOpRefuses) {
     Sop1 t;
-    t.lower(0x19);   // s_sext_i32_i8: no definition and no route
+    t.lower(0x32);   // reserved: no definition and no route
     EXPECT_FALSE(t.ok);
 }

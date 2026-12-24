@@ -256,7 +256,7 @@ uint16_t float_to_f10(float f);   // negative clamps to zero; round-to-nearest-e
 // GFX10_FORMAT_2_10_10_10_UNORM packed texel -> RGBA8, with nearest UNORM scaling. Pure + testable.
 void unorm2_10_10_10_to_rgba8(uint32_t packed, uint8_t rgba[4]);
 
-// A buffer window up to this size may be stored to; a larger one is taken only for loads
+// Any access may go through a buffer window up to this size; a larger one is taken for raw ones only
 // (gpu/execute/oversize_buffer_window.hpp).
 constexpr uint64_t kPlainBufferBytes = 0x10000000ull;
 

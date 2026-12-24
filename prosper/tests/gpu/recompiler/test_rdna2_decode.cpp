@@ -681,11 +681,17 @@ TEST(Rdna2Decode, SdwaAndDppControlWordsDecodeWithFailClosedAdmission) {
           grm.dpp_bank_mask == 0xfu && isV(grm.dst, 20) &&
           isV(grm.src[0], 20) && isV(grm.src[1], 19),
           "GTA V identity DPP add retains exact partial row mask and operands");
-    for (uint32_t mutant : {0x9f00e414u, 0xae00e414u, 0xaf08e414u, 0xaf00e514u}) {
+    // Silent Hill 2's Wave32 form writes row 1 alone, from another register.
+    const uint32_t wave32_row_mask_add[] = {0x4a1414fau, 0x2f00e409u};
+    Rdna2Inst wrm = rdna2_decode_one(wave32_row_mask_add, 2);
+    CHECK(!wrm.has_modifier && wrm.has_dpp && wrm.dpp_ctrl == 0xe4u && wrm.dpp_row_mask == 2 &&
+              isV(wrm.dst, 10) && isV(wrm.src[0], 9) && isV(wrm.src[1], 10),
+          "an identity DPP add retains any row mask");
+    for (uint32_t mutant : {0xae00e414u, 0xaf08e414u, 0xaf00e514u}) {
         const uint32_t words[] = {0x4a2826fau, mutant};
         Rdna2Inst rejected = rdna2_decode_one(words, 2);
         CHECK(rejected.has_modifier && !rejected.has_dpp,
-              "GTA V partial DPP admission rejects row/bank/BC/control mutations");
+              "GTA V partial DPP admission rejects bank/BC/control mutations");
     }
     const uint32_t ngg_row_shift[] = { 0x4a1e1efau, 0xff09110fu };
     Rdna2Inst nrs = rdna2_decode_one(ngg_row_shift, 2);

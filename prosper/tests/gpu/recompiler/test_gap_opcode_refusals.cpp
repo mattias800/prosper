@@ -619,8 +619,8 @@ TEST(GapOpcodeRefusals, Bfe64ModeRefuse) {
                        Rdna2Format::SOP2, 0x2au);
     expect_compiles(program(sprologue, {bfeu32[0]}), 0xA112ull,
                     "control: s_bfe_u32 in the bfe_i32 slot");
-    expect_gap_refusal(program(sprologue, {bfei32[0]}), 0xA116ull, 5, {bfei32[0]},
-                       Rdna2Format::SOP2, 0x28u);
+    expect_compiles(program(sprologue, {bfei32[0]}), 0xA116ull,
+                    "control: s_bfe_i32 in the bfe_i64 slot");
 
     static const uint32_t nop[1] = {0xbf800000u};
     expect_compiles(program(kVop3Prologue, {nop[0]}), 0xA113ull,
@@ -887,7 +887,6 @@ TEST(GapOpcodeRefusals, ScalarMiscRefuse) {
     // word-exact harness cannot assert it. It gets its own record-shape-aware
     // arm once that shape is decided, not an assertion on an artifact.
     const std::vector<Case> cases = {
-        {{0xb1001234u}, Rdna2Format::SOPK, 0x02u, 0xA0B2ull},   // s_cmovk_i32 s0, 0x1234
         {{0xb900f801u}, Rdna2Format::SOPK, 0x12u, 0xA0B3ull},   // s_getreg_b32 s0, hwreg(MODE)
         {{0xbb001234u}, Rdna2Format::SOPK, 0x16u, 0xA0B5ull},   // s_call_b64 s[0:1], 4660
         {{0xbe802200u}, Rdna2Format::SOP1, 0x22u, 0xA0B6ull},   // s_rfe_b64 s[0:1]

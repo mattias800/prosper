@@ -208,6 +208,10 @@ void add_source(SourceFacts& into, const StepProgram& program, const LaneSets& l
         if (fact.defined_in != kAllLanes) fact.defined_in = kNoLanes;
         if (fact.no_hard_in != kAllLanes) fact.no_hard_in = kNoLanes;
     }
+    if (read.taken_in != kAllLanes && read.taken_in != kNoLanes) {
+        if (lanes.within(read.taken_in, fact.defined_in)) fact.defined_in = kAllLanes;
+        if (lanes.within(read.taken_in, fact.no_hard_in)) fact.no_hard_in = kAllLanes;
+    }
     if (read.must_be_defined) fact.no_hard_in = fact.defined_in;
     into.defined_in = lanes.meet(into.defined_in, fact.defined_in);
     into.no_hard_in = lanes.meet(into.no_hard_in, fact.no_hard_in);

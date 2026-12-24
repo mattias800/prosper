@@ -58,9 +58,9 @@ TEST(IrLowerSop2, SccReadersRefuseAPoisonedScc) {
 }
 
 TEST(IrLowerSop2, UnmodelledOpsAndExecHalvesRefuse) {
-    Sop2 bfe_i32;
-    bfe_i32.lower(0x28);   // s_bfe_i32 has no definition
-    EXPECT_FALSE(bfe_i32.ok);
+    Sop2 reserved;
+    reserved.lower(0x37);   // no SOP2 instruction
+    EXPECT_FALSE(reserved.ok);
     Sop2 exec_lo;
     exec_lo.lower(0x00, 126);   // s_add_u32 exec_lo: a scalar data write into the wave mask
     EXPECT_FALSE(exec_lo.ok);

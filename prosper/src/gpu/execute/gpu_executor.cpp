@@ -2863,7 +2863,7 @@ static uint32_t exact_atomic_x2_record_count(
 
 // For compute, whose buffer cache uploads what changed. A draw's upload has a ceiling of its own.
 static uint64_t largest_buffer_bytes(const SrtUse& use) {
-    return use.large_read ? kLargestReadBufferBytes : kPlainBufferBytes;
+    return use.large_window ? kLargestRawBufferBytes : kPlainBufferBytes;
 }
 
 static bool gta_optional_null_descriptor_shape(
@@ -2905,10 +2905,8 @@ resolve_dynamic_fetch(const uint32_t* code, size_t dwords, const uint32_t* user_
     if (srt_uses)
         resolve_oversized_buffer_windows(
             *srt_uses, srt_before, uint64_t(uintptr_t(code)), [&](const SrtUse& use) {
-                // buffer_load_dword, _x2, _x4 and _x3.
-                if (use.use_pc >= dwords) return false;
-                const Rdna2Inst in = rdna2_decode_one(code + use.use_pc, dwords - use.use_pc);
-                return in.fmt == Rdna2Format::MUBUF && in.opcode >= 0x0c && in.opcode <= 0x0f;
+                return use.use_pc < dwords &&
+                       raw_buffer_access(rdna2_decode_one(code + use.use_pc, dwords - use.use_pc));
             });
     return out;
 }

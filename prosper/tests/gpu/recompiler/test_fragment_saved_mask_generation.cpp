@@ -361,9 +361,8 @@ TEST(FragmentSavedMaskGeneration, ConditionalHighReplacementDoesNotKillNumericDe
     append(code, select());
     append(code, {0xbf068014u, 0xbe800000u | (25u << 16u) | (kSop1OpcodeCmovB32 << 8u) | 135u,
                   vmov(1, 25), end});
-    // The current fragment emitter refuses CMOV. Its conditional writer must still not
-    // become a definite kill of the preceding mask generation.
-    EXPECT_FALSE(e.run(code));
+    // CMOV may leave s25 as it was, so it is no definite kill of the preceding mask generation.
+    EXPECT_TRUE(e.run(code));
     EXPECT_EQ(ballots(e.b.code), 2u);
 }
 TEST(FragmentSavedMaskGeneration, DynamicOneArmMaskPreservesRawBackingObligation) {

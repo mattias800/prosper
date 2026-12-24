@@ -984,8 +984,7 @@ std::vector<uint32_t> delayed_vector_body_root_loop(unsigned variant) {
     a.add({0x7e220506u, 0x7d840011u, 0x7e020211u, 0xe0702000u, 0x80020102u, end});
     return a.finish();
 }
-void delayed_vector_body_root_values(unsigned variant, uint32_t expected) {
-    const auto p = delayed_vector_body_root_loop(variant);
+void delayed_vector_body_root_values(const std::vector<uint32_t>& p, uint32_t expected) {
     const auto resources = table();
     for (uint32_t path : {0u, 1u}) {
         const auto c = loop_config(6, path);
@@ -1009,16 +1008,17 @@ void delayed_vector_body_root_values(unsigned variant, uint32_t expected) {
 TEST(NativeCfgSavedMaskData, DelayedVectorBodyRootCannotBorrowACleanCheckWordAtLoopExit) {
     const auto p = delayed_vector_body_root_loop(0);
     // The never-written s60 is a value no guest can rely on: every lane reads the same zero.
-    delayed_vector_body_root_values(0, 0);
+    delayed_vector_body_root_values(p, 0);
     routed_loop_refuses(prosper::test::arbitrary_placeholder::with_missing_spill_root(p, 60), 6,
                         "exec-loop-widens", "fabricated-fresh-mask-sourcepc=29");
 }
 TEST(NativeCfgSavedMaskData, GenuineDelayedVectorBodyRootKeepsTheActualZeroValue) {
-    delayed_vector_body_root_values(1, 0);
+    delayed_vector_body_root_values(delayed_vector_body_root_loop(1), 0);
 }
 TEST(NativeCfgSavedMaskData, FullCurrentVectorReplacementEndsTheDelayedInvalidBodyRoot) {
     const auto p = delayed_vector_body_root_loop(2);
-    delayed_vector_body_root_values(2, 7);
-    routed_loop_refuses(prosper::test::arbitrary_placeholder::with_missing_spill_root(p, 60), 6,
-                        "exec-loop-widens", "fabricated-fresh-mask-sourcepc=30");
+    delayed_vector_body_root_values(p, 7);
+    // s60 is lost for good here, and every lane replaces what it fed before the result is computed.
+    delayed_vector_body_root_values(
+        prosper::test::arbitrary_placeholder::with_missing_spill_root(p, 60), 7);
 }

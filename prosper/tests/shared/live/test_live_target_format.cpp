@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <string>
 #include <memory>
+#include <deque>
 #include <vector>
 
 static int fails = 0;
@@ -462,6 +463,9 @@ TEST(LiveTargetFormat, AnIntegerTargetKeepsItsFormatAndPixelsAcrossAComputeWrite
         DataFormat view;
         uint32_t components, bytes;
     };
+    // Kept until the end: the renderer still holds the earlier targets, and a new source must not
+    // get the address of one.
+    std::deque<std::vector<uint8_t>> buffers;
     for (const Case& c :
          {Case{GpuCaptureColorFormat::Rg32Uint, DataFormat::Uint32, 2, 8},
           Case{GpuCaptureColorFormat::Rgba16Uint, DataFormat::Uint32, 2, 8},
@@ -471,7 +475,8 @@ TEST(LiveTargetFormat, AnIntegerTargetKeepsItsFormatAndPixelsAcrossAComputeWrite
           Case{GpuCaptureColorFormat::Rgba16Unorm, DataFormat::Uint16, 4, 8},
           Case{GpuCaptureColorFormat::R32Uint, DataFormat::Uint32, 1, 4}}) {
         const size_t bytes = size_t{kWidth} * kHeight * c.bytes, line = bytes / kHeight;
-        std::vector<uint8_t> source = pattern(bytes, 5), target(bytes, 0);
+        std::vector<uint8_t>& source = buffers.emplace_back(pattern(bytes, 5));
+        std::vector<uint8_t>& target = buffers.emplace_back(bytes, 0);
         GpuCaptureRttSeed seed;
         seed.guest_addr = reinterpret_cast<uint64_t>(target.data());
         seed.width = kWidth;

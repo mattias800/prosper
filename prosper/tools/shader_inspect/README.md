@@ -691,6 +691,30 @@ word join s107=loop -> s107=missing
 
 Start there for a refusal whose root is an SGPR (`placeholder-roots=[origin=lost-definition word=s107`).
 
+### Why the analysis does not know a register: `--why-word PC:vN|PC:sN`
+
+Added to a `--stage` or `--inputs` recompile (repeatable), it asks the dispatcher's word analysis about one
+register just before the instruction at `PC`. An answer other than `defined` names the word that was
+lost first and the instructions it came through:
+
+```
+why-word pc=2541 word=v6 validity=defined
+```
+
+In a program with loops that answer can go round in circles: each register is lost because another
+one is. `--why-lost` lists the registers in the order the solver gave them up. It starts from the best facts,
+so **the first lines are the causes** and the rest follow from them:
+
+```
+why-lost 4/589 entry-pc=477 word=v47
+```
+
+`v47` is not known at the block that begins at `pc=477`, though it was at the end of a block before it (or
+in an earlier round). At most 200 lines are printed; the second number is how many there are.
+
+The analysis decides block entries; `--trace-words` shows what the emitter tracks inside a block. Only
+a program that reaches the dispatcher gets an answer.
+
 ## Corpus gate: which real game shaders a recompiler change flips (#5146)
 
 Run this before merging a recompiler change. It replays every refused program that live runs on

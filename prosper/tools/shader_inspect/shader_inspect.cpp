@@ -630,6 +630,23 @@ struct WordFactsReport {
 
 } // namespace
 
+namespace {
+// `text`: PC:vN or PC:sN (--why-word). False: neither.
+bool add_word_question(const char* text) {
+    namespace analysis = prosper::gpu::ir::analysis;
+    char* end = nullptr;
+    const auto pc = static_cast<uint32_t>(std::strtoul(text, &end, 10));
+    if (end == text || end[0] != ':' || (end[1] != 'v' && end[1] != 's')) return false;
+    const bool vector = end[1] == 'v';
+    const char* number = end + 2;
+    const auto reg = static_cast<uint32_t>(std::strtoul(number, &end, 10));
+    if (end == number || *end) return false;
+    analysis::word_questions().push_back({pc, vector ? analysis::vgpr_word(static_cast<int>(reg))
+                                                     : static_cast<analysis::WordId>(reg)});
+    return true;
+}
+}   // namespace
+
 int main(int argc, char** argv) {
     // The corpus models a synthetic target with the complete F64 controls contract.
     // This is an offline target assumption, not a measured executing-device verdict.
@@ -712,6 +729,10 @@ int main(int argc, char** argv) {
             supply_live = true;
         } else if (arg == "--dispatch-validity=analysis") {
             analysis_validity = true;
+        } else if (arg == "--why-word") {
+            if (!add_word_question(i + 1 < argc ? argv[++i] : "")) bad_usage = true;
+        } else if (arg == "--why-lost") {
+            prosper::gpu::ir::analysis::record_word_losses() = true;
         } else if (arg == "--trace-words") {
             trace_words = true;
         } else if (arg == "--cfg-services") {
@@ -797,6 +818,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "       add --missing-reads to an --inputs recompile\n");
         std::fprintf(stderr, "       add --dispatch-validity=analysis to an --inputs recompile\n");
         std::fprintf(stderr, "       add --trace-words to a --stage or --inputs recompile\n");
+        std::fprintf(stderr,
+                     "       add --why-word PC:vN|PC:sN to a --stage or --inputs recompile\n");
+        std::fprintf(stderr, "       add --why-lost to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-exec-values to a --stage or --inputs recompile\n");
         std::fprintf(stderr, "       add --cfg-word-facts to a --stage or --inputs recompile\n");
         std::fprintf(stderr,

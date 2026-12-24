@@ -27,6 +27,7 @@ namespace prosper::gpu::ir {
 enum class ScalarOperands : uint8_t {
     Src0,          // SOP1: S0 = SSRC0
     Src0Src1,      // SOP2, SOPC: S0 = SSRC0, S1 = SSRC1
+    DstSrc0,       // s_cmov_b32: S0 = the SDST register's current value, S1 = SSRC0
     DstSimmSext,   // SOPK: S0 = the SDST register's current value, S1 = sign-extended SIMM16
     DstSimmZext,   // SOPK unsigned compares: S1 = zero-extended SIMM16
     SimmSext,      // s_movk_i32: S1 = sign-extended SIMM16, no S0

@@ -66,6 +66,7 @@ asked of `WordFacts` for the region's own blocks (`region_facts`) from `region_e
 | `EntryValidity::missing_scalars` | is the word (SCC) Defined at the block entry, in the reader's EXEC |
 | `missing_vectors`, `hard_vectors`, `exec_vectors` | validity of the VGPR at the block entry: Defined, Defined in the entry EXEC, Arbitrary or Hard |
 | `exec_scalars`, `DispatchValidity::exec_scalars_after` | the scalar is Defined in the entry EXEC, or in the EXEC after the instruction: a `v_readfirstlane` result, which is some lane's word only while a lane is on |
+| `PcValidity::first_lane_defined` | the same result where a branch above proved a lane on: any reader may have it |
 | `defined_slots`, `loaded_slots` | validity (and `loaded`) of a spill slot, which the analysis has as a word per lane some instruction names (`kLaneSlots`, `kAddtidSlots` in `ir/analysis/state_words.hpp`) |
 | `PcValidity::addtid_reload`, `full_addtid_slots`, the slots in `exec_vectors` | validity of the ADDTID slot at the reload, or at the block entry. The analysis names a slot by its address and the emitter by its offset, so `GuestValidity` answers only where every access has one constant M0 |
 | `loaded_vectors`, `loaded_scalars` | `WordFact::loaded` |

@@ -2,6 +2,7 @@
 #include "gpu/recompiler/dispatcher/guest_validity.hpp"
 
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
+#include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/rdna2_active_vector_words.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
@@ -50,6 +51,8 @@ GuestValidity::GuestValidity(const SpirvCompute& b, const DispatchRequest& reque
       region_(b, request, initial, plan, /*guest_words*/ true),   // DispatchTags says what is held
       mask_words_(mask_gives_words(b)) {
     if (!solved()) return;
+    if (!word_questions().empty() || record_word_losses())
+        answer_word_questions(*region_.facts, region_.cfg, ins_);
     keep_unnamed(initial, plan.registers);
     before_.resize(ins_.size());
     find_nonempty();
@@ -168,9 +171,14 @@ void GuestValidity::replay_block(uint32_t block) {
         };
         for (const WordWrite& write : program.writes_of(step)) {
             scalars |= write.word <= kSccWord;
-            if (before == after && write.word < kVccWord &&
-                scalar_scoped(state[program.words.index(write.word)], block, after))
-                exec_scalars_after_[ins_[inst].pc].insert(register_number(write.word));
+            if (before == after && write.word <= kVccWord + 1) {
+                const WordFact& fact = state[program.words.index(write.word)];
+                if (scalar_scoped(fact, block, after))
+                    exec_scalars_after_[ins_[inst].pc].insert(register_number(write.word));
+                if (write.rule == WriteRule::FirstLane && holds_dword(fact.domain) &&
+                    scalar_defined(fact, block))
+                    first_lanes_defined_.insert(ins_[inst].pc);
+            }
             if (before != after || vector_number(write.word) < 0) continue;
             if (is_addtid_slot(write.word)) {
                 consider(program.words.index(write.word));
@@ -269,6 +277,7 @@ void GuestValidity::publish(DispatchPlan& plan) const {
     validity.from_analysis = validity.tracks_exec_vectors = true;
     validity.exec_vectors_after = exec_vectors_after_;
     validity.exec_scalars_after = exec_scalars_after_;
+    validity.at_pc.first_lane_defined = first_lanes_defined_;
     validity.at_pc.addtid_reload = addtid_reloads_;
     validity.at_pc.relative_indices = region_.options.relative_indices;
     validity.addtid_m0 = addtid_m0_;

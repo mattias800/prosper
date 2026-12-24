@@ -24,6 +24,7 @@
 #include "gpu/capture/fold_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/oversize_buffer_window.hpp"
+#include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/resources/descriptor_decline.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
@@ -211,25 +212,39 @@ TEST(OversizeBufferWindow, ResolveClampsProvenMarksAndDropsTheRest) {
     EXPECT_EQ(uses[2].use_pc, 3u);
 }
 
-// Silent Hill 2's Nanite geometry pool: 576 MiB, every page of it mapped, only ever loaded from by
-// the programs that cull and draw it.
-TEST(OversizeBufferWindow, ALoadMayHaveALargerRunThanAStore) {
-    const auto resolve = [](uint64_t mapped_mib, uint64_t window_mib, bool loads) {
+// Silent Hill 2's Nanite geometry pool: 576 MiB, every page of it mapped, filled by copy
+// programs and loaded from by the programs that cull and draw it.
+TEST(OversizeBufferWindow, ARawAccessMayHaveALargerRunThanAFormattedOne) {
+    const auto resolve = [](uint64_t mapped_mib, uint64_t window_mib, bool raw) {
         FakeMap map{{{kBase, kBase + mapped_mib * kMiB}}};
         std::vector<SrtUse> uses(1);
         uses[0].oversize_window = true;
         const auto v = raw_v(kBase, 4, static_cast<uint32_t>(window_mib * kMiB / 4));
         std::copy(v.begin(), v.end(), uses[0].v4.begin());
         resolve_oversized_buffer_windows(
-            uses, 0, 0x5f78000000, [&](const SrtUse&) { return loads; }, map.probe());
+            uses, 0, 0x5f78000000, [&](const SrtUse&) { return raw; }, map.probe());
         return uses.empty() ? uint64_t{0} : uint64_t{uses[0].v4[2]} * 4 / kMiB;
     };
     EXPECT_EQ(resolve(576, 576, true), 576u);
     EXPECT_EQ(resolve(576, 2048, true), 576u);
     EXPECT_EQ(resolve(1024, 1024, true), 1024u);
-    EXPECT_EQ(resolve(1025, 1100, true), 0u) << "past the largest run a load may have";
-    EXPECT_EQ(resolve(576, 576, false), 0u) << "a store is read back whole";
+    EXPECT_EQ(resolve(1025, 1100, true), 0u) << "past the largest run";
+    EXPECT_EQ(resolve(576, 576, false), 0u) << "a formatted access";
     EXPECT_EQ(resolve(12, 576, false), 12u);
+}
+
+TEST(OversizeBufferWindow, OnlyRawAccessesMayHaveALargerRun) {
+    const auto raw = [](uint32_t word) {
+        const uint32_t words[] = {word, 0x80010102u};
+        return raw_buffer_access(rdna2_decode_one(words, 2));
+    };
+    EXPECT_TRUE(raw(0xe0201014u)) << "buffer_load_ubyte";
+    EXPECT_TRUE(raw(0xe02c1000u)) << "buffer_load_sshort";
+    EXPECT_TRUE(raw(0xe03c1000u)) << "buffer_load_dwordx3";
+    EXPECT_FALSE(raw(0xe0001000u)) << "buffer_load_format_x";
+    EXPECT_TRUE(raw(0xe0601000u)) << "buffer_store_byte";
+    EXPECT_FALSE(raw(0xe0101000u)) << "buffer_store_format_x";
+    EXPECT_TRUE(raw(0xe0c81000u)) << "buffer_atomic_add";
 }
 
 TEST(OversizeBufferWindow, FoldReplayDoesNotReadTheMappingTable) {

@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <set>
 #include <vector>
@@ -45,10 +46,15 @@ void store_sgpr(Program& out, uint32_t sgpr) {
                                      0xe0702000u, 0x80020300u});
 }
 
+bool reads_dst(const ScalarOpDef& def) {
+    return def.fmt == Rdna2Format::SOPK || def.operands == ScalarOperands::DstSrc0;
+}
+
 uint32_t encode(const ScalarOpDef& def, uint32_t simm16) {
     switch (def.fmt) {
         case Rdna2Format::SOP2: return 0x80000000u | (def.opcode << 23) | (kD << 16) | (kB << 8) | kA;
-        case Rdna2Format::SOP1: return 0xbe800000u | (kD << 16) | (def.opcode << 8) | kA;
+        case Rdna2Format::SOP1:
+            return 0xbe800000u | (kD << 16) | (def.opcode << 8) | (reads_dst(def) ? kB : kA);
         case Rdna2Format::SOPC: return 0xbf000000u | (def.opcode << 16) | (kB << 8) | kA;
         case Rdna2Format::SOPK: return 0xb0000000u | (def.opcode << 23) | (kD << 16) | simm16;
         default: ADD_FAILURE() << "format"; return 0;
@@ -60,8 +66,8 @@ Program program(const ScalarOpDef& def, const std::vector<Vector>& vectors) {
     for (const Vector& v : vectors) {
         mov_literal(out.code, kA, v.a);
         mov_literal(out.code, kB, v.b);
-        // SOPK reads SDST; a compare leaves it alone, so give it a known value either way.
-        mov_literal(out.code, kD, def.fmt == Rdna2Format::SOPK ? v.a : 0u);
+        // SOPK and s_cmov_b32 read SDST; a compare leaves it alone, so give it a known value.
+        mov_literal(out.code, kD, reads_dst(def) ? v.a : 0u);
         // Incoming SCC, set for every op: one that does not write SCC must leave this value.
         out.code.push_back(0xbf000000u | ((v.scc ? 0x06u : 0x07u) << 16) | (kA << 8) | kA);
         out.code.push_back(encode(def, v.b & 0xffffu));
@@ -174,6 +180,68 @@ TEST(IrScalarAluExecution, EveryIrOpcodeIsExercised) {
     }
     for (uint32_t op = 0; op <= static_cast<uint32_t>(Opcode::SGe); ++op)
         EXPECT_TRUE(seen.contains(static_cast<Opcode>(op))) << opcode_info(static_cast<Opcode>(op)).name;
+}
+
+// Each value from the ISA's own words (70648, 12.1-12.3), a bit at a time.
+TEST(IrScalarAluExecution, BitCountsScansAndFieldsAreTheIsas) {
+    using F = Rdna2Format;
+    const auto bit = [](uint32_t word, uint32_t at) { return word >> at & 1u; };
+    const auto reference = [&](F fmt, uint32_t opcode, const Vector& v) -> ScalarOpValue {
+        uint32_t d = 0;
+        if (fmt == F::SOP2 && opcode == 0x2c) {   // s_absdiff_i32
+            const uint32_t difference = v.a - v.b;
+            d = bit(difference, 31) ? 0u - difference : difference;
+        } else if (fmt == F::SOP2) {   // s_bfe_i32
+            const uint32_t offset = v.b & 31u, width = v.b >> 16 & 127u;
+            uint32_t bits = 0;
+            for (; bits < width && offset + bits < 32; ++bits) d |= bit(v.a, offset + bits) << bits;
+            for (uint32_t at = bits; bits && at < 32; ++at) d |= bit(d, bits - 1) << at;
+        } else if (opcode == kSop1OpcodeBcnt0I32B32 || opcode == kSop1OpcodeBcnt1I32B32) {
+            for (uint32_t at = 0; at < 32; ++at)
+                d += bit(v.a, at) == (opcode == kSop1OpcodeBcnt1I32B32);
+        } else {
+            const uint32_t sign = opcode == kSop1OpcodeSextI32I8 ? 7 : 15;
+            if (opcode == kSop1OpcodeFf0I32B32) {
+                d = 0xffffffffu;
+                for (uint32_t at = 32; at--;)
+                    if (!bit(v.a, at)) d = at;
+            } else if (opcode == kSop1OpcodeFlbitI32) {
+                d = 0xffffffffu;
+                for (uint32_t at = 0; at < 31; ++at)
+                    if (bit(v.a, at) != bit(v.a, 31)) d = 31 - at;
+            } else {
+                for (uint32_t at = 0; at < 32; ++at) d |= bit(v.a, std::min(at, sign)) << at;
+            }
+            return {d, std::nullopt};
+        }
+        return {d, uint32_t{d != 0}};
+    };
+    const std::pair<F, uint32_t> ops[] = {{F::SOP2, 0x28},
+                                          {F::SOP2, 0x2c},
+                                          {F::SOP1, kSop1OpcodeBcnt0I32B32},
+                                          {F::SOP1, kSop1OpcodeBcnt1I32B32},
+                                          {F::SOP1, kSop1OpcodeFf0I32B32},
+                                          {F::SOP1, kSop1OpcodeFlbitI32},
+                                          {F::SOP1, kSop1OpcodeSextI32I8},
+                                          {F::SOP1, kSop1OpcodeSextI32I16}};
+    for (const auto& [fmt, opcode] : ops) {
+        const ScalarOpDef* def = find_scalar_op(fmt, opcode);
+        ASSERT_NE(def, nullptr) << std::hex << opcode;
+        for (const Vector& v : vectors()) {
+            const ScalarOpValue have = eval_scalar_op(*def, v.a, v.b, uint32_t{v.scc});
+            const ScalarOpValue want = reference(fmt, opcode, v);
+            EXPECT_EQ(have.d, want.d) << std::hex << opcode << ' ' << v.a << ' ' << v.b;
+            EXPECT_EQ(have.scc, want.scc) << std::hex << opcode << ' ' << v.a << ' ' << v.b;
+        }
+    }
+    // The conditional moves keep the old value while SCC is clear.
+    for (const auto& [fmt, opcode] :
+         {std::pair{F::SOP1, kSop1OpcodeCmovB32}, std::pair{F::SOPK, kSopkOpcodeCmovkI32}}) {
+        const ScalarOpDef* def = find_scalar_op(fmt, opcode);
+        ASSERT_NE(def, nullptr);
+        EXPECT_EQ(eval_scalar_op(*def, 5u, 9u, 0u).d, 5u);
+        EXPECT_EQ(eval_scalar_op(*def, 5u, 9u, 1u).d, 9u);
+    }
 }
 
 // Which ops write SCC, and which read it, is the instruction-effects table's answer: a definition

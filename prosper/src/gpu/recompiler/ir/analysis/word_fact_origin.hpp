@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace prosper::gpu::ir::analysis {
 
@@ -19,5 +20,16 @@ std::string fact_origin(const WordFacts& facts, const cfg::GuestCfg& cfg,
                         Validity wanted);
 
 std::string word_name(WordId word);
+
+// A word some tool wants explained: what is known of it before the instruction at `pc`, and if it is
+// not Defined there, why. Empty except in `shader_inspect --why-word`.
+struct WordQuestion {
+    uint32_t pc = 0;
+    WordId word = kNoWord;
+};
+std::vector<WordQuestion>& word_questions();
+// Prints a `why-word` line on stderr for each question about an instruction of `ins`.
+void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
+                           std::span<const Rdna2Inst> ins);
 
 }   // namespace prosper::gpu::ir::analysis

@@ -109,9 +109,9 @@ TEST(IntegerFormatStore, RoutedMubufStoreRefuses) {
     EXPECT_TRUE(store(DataFormat::Uint16, 4, 0xe0102000u, 0x80020100u, true).empty());
 }
 
-// A window above kPlainBufferBytes is taken for loads only; a store that finds it by the same V# must
+// A window above kPlainBufferBytes is taken for raw accesses only; a formatted store that finds it by the same V# must
 // not write through it.
-TEST(IntegerFormatStore, AStoreToAWindowTakenForLoadsRefuses) {
+TEST(IntegerFormatStore, AStoreToAWindowTakenForRawAccessRefuses) {
     const auto of_size = [](uint32_t size) {
         return store(DataFormat::Uint32, 4, 0xe0102000u, 0x80020100u, false, size);
     };

@@ -1055,13 +1055,11 @@ inline bool dpp_row_xor_source_transform_ok(const Rdna2Inst& in) {
 }
 
 // Exact identity-QUAD_PERM tail of the same reduction. No value crosses lanes; ROW_MASK selects
-// architectural DPP16 rows 1 and 3, while the other rows preserve VDST.
+// the architectural DPP16 rows that execute, while the other rows preserve VDST.
 inline bool is_vadd_nc_u32_dpp_partial_row(const Rdna2Inst& in) {
-    return in.fmt == Rdna2Format::VOP2 && in.opcode == 0x25 && in.has_dpp &&
-        !in.dpp_bound_ctrl && in.dpp_ctrl == 0xe4u && in.dpp_row_mask == 0xau &&
-        in.dpp_bank_mask == 0xfu && in.dst.kind == OperandKind::VGPR &&
-        in.src[0].kind == OperandKind::VGPR && in.src[1].kind == OperandKind::VGPR &&
-        in.dst.value == in.src[0].value && in.dst.value != in.src[1].value;
+    return in.fmt == Rdna2Format::VOP2 && in.opcode == 0x25 && in.has_dpp && !in.dpp_bound_ctrl &&
+           in.dpp_ctrl == 0xe4u && in.dpp_bank_mask == 0xfu && in.dst.kind == OperandKind::VGPR &&
+           in.src[0].kind == OperandKind::VGPR && in.src[1].kind == OperandKind::VGPR;
 }
 
 }  // namespace prosper::gpu

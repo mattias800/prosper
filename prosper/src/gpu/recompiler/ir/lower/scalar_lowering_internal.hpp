@@ -37,6 +37,13 @@
 
 namespace prosper::gpu::ir {
 
+// The destination as a source. VCC and M0 are source operands of the kind Special.
+inline Operand destination_as_source(const Rdna2Inst& in) {
+    Operand source = in.dst;
+    if (source.value > 105) source.kind = OperandKind::Special;
+    return source;
+}
+
 using ScalarLoweringContext = LoweringContext;
 
 class Sop1Lowering : ScalarLoweringContext {
@@ -66,7 +73,7 @@ private:
     std::optional<bool> route_getpc_b64();
     std::optional<bool> route_bcnt1_b64_one_lane();
     std::optional<bool> route_ff1_b64_one_lane();
-    std::optional<bool> route_flbit();
+    std::optional<bool> route_bit_scan();
     std::optional<bool> route_bitset();
     std::optional<bool> route_brev_exec_lo_wave32();
     std::optional<bool> route_bitreplicate_b64_b32();

@@ -64,7 +64,9 @@ public:
             return found == incoming.end() ? kNoLanes : found->second;
         }
     };
-    const LoopLeft& left_loop(uint32_t header) const;
+    // Every one of a header, the widest first: a word written before any lane leaves is known in all
+    // of them, one written later only in those the loop's own mask still has.
+    std::span<const LoopLeft> left_loops(uint32_t header) const;
     bool dominates(uint32_t block, uint32_t other) const;
 
     // A name is one dynamic instance of an EXEC value. It still names the same instance at the
@@ -101,7 +103,8 @@ private:
     std::map<LaneSet, std::vector<LaneSet>> also_within_;   // lane_flags.hpp; no cycles
     std::vector<std::vector<Partition>> partitions_;
     std::vector<uint32_t> block_;   // per ExecValue id: the defining block
-    std::map<uint32_t, LoopLeft> left_loop_;   // by header; the sets are named past the values
+    std::map<uint32_t, std::vector<LoopLeft>>
+        left_loops_;   // by header; the sets are named past the values
     std::vector<uint32_t> dom_in_, dom_out_;   // per block: dominator-tree interval
 };
 

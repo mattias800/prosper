@@ -608,10 +608,13 @@ void decode_operands(Rdna2Inst& i) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u, s1sel = (sd >> 24) & 7u;
                     const bool s0_sext = ((sd >> 19) & 1u) != 0, s1_sext = ((sd >> 27) & 1u) != 0;
-                    if (integer_op && dsel <= 6u && (dun == 0u || dun == 2u) &&
-                        s0sel <= 6u && s1sel <= 6u &&
-                        !(s0_sext && s0sel == 6u) && !(s1_sext && s1sel == 6u) &&
-                        !((sd >> 20) & 0x7u) && !((sd >> 28) & 0x7u) &&
+                    // V_CNDMASK_B32 moves bits: a select on it zero-extends alike (Silent Hill
+                    // 2's `v_cndmask_b32_sdwa v0, v0, v1, vcc src0_sel:WORD_0`). Its sub-dword
+                    // destinations are admitted below.
+                    const bool selects_dword = op == 0x01u && dsel == 6u && !s0_sext && !s1_sext;
+                    if ((integer_op || selects_dword) && dsel <= 6u && (dun == 0u || dun == 2u) &&
+                        s0sel <= 6u && s1sel <= 6u && !(s0_sext && s0sel == 6u) &&
+                        !(s1_sext && s1sel == 6u) && !((sd >> 20) & 0x7u) && !((sd >> 28) & 0x7u) &&
                         !i.clamp && !i.omod) {
                         i.sdwa_dst_sel = static_cast<uint8_t>(dsel);
                         i.sdwa_dst_unused = static_cast<uint8_t>(dun);
@@ -1203,17 +1206,13 @@ Rdna2Inst rdna2_decode_one(const uint32_t* code, size_t max_dwords) {
                          ((d1 >> 18) & 1u) == 0u) {
                     i.has_modifier = false; i.has_dpp = true; i.dpp_ctrl = (uint16_t)ctrl;
                 }
-                // GTA V selects alternate 16-lane rows after its in-row reduction. QUAD_PERM
-                // identity keeps SRC0 in the current lane; ROW_MASK=0xa executes rows 1/3 while
-                // rows 0/2 preserve VDST. Admit only the exact live integer-add control form:
-                // BC=0, BANK_MASK=0xf, no FI/source modifiers, and retain both masks explicitly.
-                else if (vf == Rdna2Format::VOP2 && ((w >> 25) & 0x3Fu) == 0x25u &&
-                         ctrl == 0xe4u &&
-                         ((d1 >> 28) & 0xFu) == 0xau &&
-                         ((d1 >> 24) & 0xFu) == 0xfu &&
-                         ((d1 >> 20) & 0xFu) == 0u &&
-                         ((d1 >> 19) & 1u) == 0u &&
-                         ((d1 >> 18) & 1u) == 0u) {
+                // Prefix sums add one row's total to the rows above it. QUAD_PERM identity keeps
+                // SRC0 in the current lane; ROW_MASK=0xa executes rows 1/3 while rows 0/2 preserve
+                // VDST (Wave32 code writes 0x2). Admit only the integer add with BC=0,
+                // BANK_MASK=0xf and no FI/source modifiers, and retain both masks explicitly.
+                else if (vf == Rdna2Format::VOP2 && ((w >> 25) & 0x3Fu) == 0x25u && ctrl == 0xe4u &&
+                         ((d1 >> 24) & 0xFu) == 0xfu && ((d1 >> 20) & 0xFu) == 0u &&
+                         ((d1 >> 19) & 1u) == 0u && ((d1 >> 18) & 1u) == 0u) {
                     i.has_modifier = false; i.has_dpp = true; i.dpp_ctrl = (uint16_t)ctrl;
                 }
                 if (i.has_dpp) {

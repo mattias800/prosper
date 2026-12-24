@@ -485,6 +485,10 @@ inline ShaderConstantValue shader_constant_scalar_op(
             s0 = known(in.src[0]);
             s1 = known(in.src[1]);
             break;
+        case ir::ScalarOperands::DstSrc0:
+            s0 = known(in.dst);
+            s1 = known(in.src[0]);
+            break;
         case ir::ScalarOperands::DstSimmSext:
         case ir::ScalarOperands::DstSimmZext:
             s0 = known(in.dst);
