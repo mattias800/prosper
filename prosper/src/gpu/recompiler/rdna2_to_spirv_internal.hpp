@@ -1,3 +1,4 @@
+#include "gpu/recompiler/ir/analysis/index_ranges.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_legacy_vcc_writes.hpp"
 #include "gpu/recompiler/rdna2_lost_scalar_words.hpp"

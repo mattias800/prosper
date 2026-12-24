@@ -58,6 +58,13 @@ bool image_address_layout(Rdna2MemoryAddress layout) {
 uint32_t image_address_count(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
     if (const uint32_t count = rdna2_mimg_read_address_count(in)) return count;
     if (in.mimg_reserved || in.src[0].kind != OperandKind::VGPR) return 0;
+    if (row.data == Rdna2MemoryData::ImageAtomic) {
+        // CONFIDENCE: HIGH -- an atomic takes the coordinates of a load of its dimension, and packs
+        // them alike under A16 (ISA 70648 8.2.4, Table 43).
+        Rdna2Inst load = in;
+        load.opcode = 0x00u;
+        return image_address_count(load, rdna2_instruction_effects(load).memory);
+    }
     if (in.mimg_a16) {
         // CONFIDENCE: HIGH -- an A16 load packs its coordinates two to a dword (ISA 70648 8.2.4).
         if (in.opcode > 0x01u || in.mimg_nsa) return 0;
@@ -89,7 +96,7 @@ void StepBuilder::image_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects&
                                   bool bounded) {
     const uint32_t count =
         row.address == Rdna2MemoryAddress::ImageResinfo ? 1u : image_address_count(in, row);
-    // Zero: an address shape the decoder does not describe (A16 samples, BVH, atomics).
+    // Zero: an address shape the decoder does not describe (A16 samples, BVH, compare-and-swap).
     if (!count) read_word(kUnknownWord);
     for (uint32_t i = 0; i < count; ++i)
         read({.word = vgpr_word(rdna2_mimg_address_vgpr(in, i)), .must_be_defined = !bounded});
@@ -145,8 +152,12 @@ void StepBuilder::memory_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects
 // wrote, so an input that is not Defined poisons it.
 void StepBuilder::memory_data(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
     if (row.access != Rdna2MemoryAccess::Atomic || in.fmt == Rdna2Format::DS) return;
-    if (in.fmt != Rdna2Format::MUBUF) return read_word(kUnknownWord);   // image and flat atomics
-    for (uint32_t i = 0; i < row.data_read_dwords; ++i)
+    uint32_t dwords = row.data_read_dwords;
+    if (row.data == Rdna2MemoryData::ImageAtomic)
+        dwords = static_cast<uint32_t>(std::popcount(in.mimg_dmask & 0xfu));
+    else if (in.fmt != Rdna2Format::MUBUF)
+        return read_word(kUnknownWord);   // flat atomics and the image compare-and-swap
+    for (uint32_t i = 0; i < dwords; ++i)
         read({.word = vgpr_word(in.dst.value + static_cast<int>(i)), .must_be_defined = true});
 }
 

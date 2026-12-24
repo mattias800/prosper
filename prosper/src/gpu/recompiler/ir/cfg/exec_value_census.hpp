@@ -129,8 +129,11 @@ public:
 // Returns the observer it replaces.
 EmissionObserver* set_emission_observer(EmissionObserver* observer);
 EmissionObserver* emission_observer();
+// The same events for the one listener emission itself asks (ir/analysis' EmissionFacts).
+EmissionObserver* set_emission_consumer(EmissionObserver* consumer);
+EmissionObserver* emission_consumer();
 
-// Hides the census and the observer from a walk that is not an emission route (recompile_coverage's linear pass,
+// Hides the census, the observer and the consumer from a walk that is not an emission route (recompile_coverage's linear pass,
 // which ignores control flow, so its EXEC ids follow no program point).
 class ExecCensusSuspend {
 public:
@@ -142,6 +145,7 @@ public:
 private:
     ExecValueCensus* suspended_;
     EmissionObserver* suspended_observer_;
+    EmissionObserver* suspended_consumer_;
 };
 
 // Reports the masks before an emit_alu call and, when it is destroyed, after it.

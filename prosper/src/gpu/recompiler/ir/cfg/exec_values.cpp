@@ -74,36 +74,57 @@ namespace {
 using Kind = ExecValue::Kind;
 using MaskState = std::map<int, uint32_t>;   // mask location -> value
 
-// The SOP2 64-bit bitwise operations the emitter lowers as lane masks (sop2_b64_routes.cpp).
-bool sop2_mask_logical(const Rdna2Inst& in) {
-    if (in.fmt != Rdna2Format::SOP2) return false;
-    switch (in.opcode) {
-        case 0x0f:
-        case 0x11:
-        case 0x13:
-        case 0x15:
-        case 0x17:
-        case 0x19:
-        case 0x1b:
-        case 0x1d: return true;
-        default: return false;
+// The wave-size-specific spelling of the mask operations. Each query answers with the 64-bit form's
+// opcode, which the relation rules are written in, or 0 when `in` is not that operation on masks of
+// this size.
+class MaskForms {
+public:
+    explicit MaskForms(bool wave32) : wave32_(wave32) {}
+    uint32_t dwords() const { return wave32_ ? 1u : 2u; }
+
+    // The mask location an operand names, or -1.
+    int location(const Operand& operand) const {
+        const bool special =
+            operand.kind == OperandKind::SGPR || operand.kind == OperandKind::Special;
+        if (wave32_ && special && operand.value == 107) return 107;
+        if (wave32_ && special && operand.value == 127) return -1;
+        return exec_mask_location(operand);
     }
-}
+    // The bitwise operations the emitter lowers as lane masks (sop2_b64_routes.cpp).
+    // CONFIDENCE: HIGH -- each 64-bit SOP2 opcode is its 32-bit form's plus one (ISA 70648 12.1).
+    uint32_t logical(const Rdna2Inst& in) const {
+        if (in.fmt != Rdna2Format::SOP2) return 0;
+        const uint32_t wide = in.opcode + (wave32_ ? 1u : 0u);
+        return wide >= 0x0f && wide <= 0x1d && (wide & 1u) ? wide : 0;
+    }
+    bool select(const Rdna2Inst& in) const {
+        return in.fmt == Rdna2Format::SOP2 &&
+               in.opcode == (wave32_ ? kSop2OpcodeCselectB32 : kSop2OpcodeCselectB64);
+    }
+    // CONFIDENCE: HIGH -- S_AND_SAVEEXEC_B32 .. S_XNOR_SAVEEXEC_B32 (0x3c..0x43) and
+    // S_ANDN1/ORN1_SAVEEXEC_B32 (0x44, 0x45) repeat the 64-bit forms (0x24..0x2b, 0x37, 0x38) in
+    // order (ISA 70648 12.3).
+    uint32_t saveexec(const Rdna2Inst& in) const {
+        if (in.fmt != Rdna2Format::SOP1) return 0;
+        if (sop1_opcode_is_saveexec_b64(in.opcode)) return wave32_ ? 0 : in.opcode;
+        if (!sop1_opcode_is_saveexec_b32(in.opcode)) return 0;
+        // Without wave32_masks the caller did not say, and the relations stay unknown.
+        if (!wave32_) return in.opcode;
+        return in.opcode < 0x44 ? in.opcode - 0x3c + 0x24 : in.opcode - 0x44 + 0x37;
+    }
+    bool wqm(const Rdna2Inst& in) const {
+        return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeWqmB64 - (wave32_ ? 1u : 0u);
+    }
+    // s_mov, and s_wqm of a mask whose quads are whole (Builder::whole_quads): the emitter moves the
+    // mask's SPIR-V id.
+    bool copy(const Rdna2Inst& in) const {
+        return in.fmt == Rdna2Format::SOP1 &&
+               (in.opcode == (wave32_ ? kSop1OpcodeMovB32 : kSop1OpcodeMovB64) || wqm(in));
+    }
 
-bool sop1_saveexec(const Rdna2Inst& in) {
-    return in.fmt == Rdna2Format::SOP1 &&
-           (sop1_opcode_is_saveexec_b64(in.opcode) || sop1_opcode_is_saveexec_b32(in.opcode));
-}
-
-bool sop1_wqm(const Rdna2Inst& in) {
-    return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeWqmB64;
-}
-
-// s_mov_b64, and s_wqm_b64 of a mask whose quads are whole (Builder::whole_quads): the emitter moves
-// the mask's SPIR-V id.
-bool sop1_mask_copy(const Rdna2Inst& in) {
-    return in.fmt == Rdna2Format::SOP1 && (in.opcode == kSop1OpcodeMovB64 || sop1_wqm(in));
-}
+private:
+    bool wave32_;
+};
 
 // A dword that holds one half of a mask, by the mask it is a half of: an SGPR, or one lane of a VGPR
 // (v_writelane_b32 with a constant lane). A mask saved half by half is the same mask again in the
@@ -121,13 +142,14 @@ void clobber_halves(MaskState& state, int storage, int count) {
                 state.lower_bound(half_location(storage + count, 0)));
 }
 
-// A write to [base, base + width) ends every mask held in an overlapping pair. EXEC is not
-// cleared here: its writers define a new value.
-void clobber(MaskState& state, int base, uint32_t width) {
+// A write to [base, base + width) ends every mask of `mask_dwords` it overlaps. EXEC is not cleared
+// here: its writers define a new value.
+void clobber(MaskState& state, int base, uint32_t width, uint32_t mask_dwords) {
     const int end = base + static_cast<int>(width);
     clobber_halves(state, base, static_cast<int>(width));
     for (auto it = state.begin(); it != state.end();) {
-        if (it->first != kExecLocation && it->first < end && it->first + 2 > base)
+        if (it->first != kExecLocation && it->first < end &&
+            it->first + static_cast<int>(mask_dwords) > base)
             it = state.erase(it);
         else
             ++it;
@@ -170,7 +192,7 @@ struct Operands {
 class Builder {
 public:
     Builder(const GuestCfg& cfg, std::span<const Rdna2Inst> ins, const ExecValueOptions& options)
-        : cfg_(cfg), ins_(ins), options_(options) {}
+        : cfg_(cfg), ins_(ins), options_(options), forms_(options.wave32_masks) {}
     ExecValues run();
 
 private:
@@ -205,6 +227,7 @@ private:
     const GuestCfg& cfg_;
     std::span<const Rdna2Inst> ins_;
     ExecValueOptions options_;
+    MaskForms forms_;
     ExecValues out_;
     uint32_t entry_ = kNone;
     bool changed_ = false;
@@ -257,8 +280,8 @@ bool Builder::whole_quads(uint32_t value) const {
     if (value == entry_) return true;
     if (at.kind != Kind::Write) return false;
     const Rdna2Inst& in = ins_[at.inst];
-    if (sop1_wqm(in)) return true;
-    return sop1_mask_copy(in) && in.src[0].kind == OperandKind::InlineInt &&
+    if (forms_.wqm(in)) return true;
+    return forms_.copy(in) && in.src[0].kind == OperandKind::InlineInt &&
            (in.src[0].value == 0 || in.src[0].value == -1);
 }
 
@@ -369,7 +392,8 @@ void Builder::move_half(const Rdna2Inst& in, MaskState& state) const {
     if (!scalar_result)
         for_each_possible_vector_write(
             in, 255, [&](int vgpr) { clobber_halves(state, lane_storage(vgpr, 0), 64); });
-    for_each_scalar_write(in, [&](int base, uint32_t width) { clobber(state, base, width); });
+    for_each_scalar_write(
+        in, [&](int base, uint32_t width) { clobber(state, base, width, forms_.dwords()); });
     if (moved.first >= 0 && in.dst.value >= 0 && in.dst.value <= kVccLocation + 1)
         put_half(state, in.dst.value, moved.first, moved.second);
 }
@@ -381,36 +405,37 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
     auto& defined = out_.defined[inst];
     defined.clear();
     Operands operands;
-    const auto value_of = [&](const Operand& o) { return lookup(state, exec_mask_location(o)); };
+    const auto value_of = [&](const Operand& o) { return lookup(state, forms_.location(o)); };
     const auto define = [&](int location) {
-        if (location != kExecLocation) clobber(state, location, 2);
+        if (location != kExecLocation) clobber(state, location, forms_.dwords(), forms_.dwords());
         const uint32_t value = write_value(block, inst, location);
         state[location] = value;
         defined.emplace_back(location, value);
         return value;
     };
-    const int dst = exec_mask_location(in.dst);
+    const int dst = forms_.location(in.dst);
     if (in.fmt == Rdna2Format::VOPC) {
-        const bool sgpr = in.dst.kind == OperandKind::SGPR && in.dst.value <= 105;
+        const bool sgpr =
+            in.dst.kind == OperandKind::SGPR &&
+            (in.dst.value <= 105 || (options_.wave32_masks && in.dst.value == kVccLocation + 1));
         define(vopc_is_cmpx(in.opcode) ? kExecLocation : sgpr ? in.dst.value : kVccLocation);
-    } else if (sop2_mask_logical(in) && dst >= 0) {
+    } else if (forms_.logical(in) && dst >= 0) {
         operands = {value_of(in.src[0]), value_of(in.src[1])};
         define(dst);
-    } else if (options_.ancestor_relations && in.fmt == Rdna2Format::SOP2 &&
-               in.opcode == kSop2OpcodeCselectB64 && dst >= 0) {
+    } else if (options_.ancestor_relations && forms_.select(in) && dst >= 0) {
         operands = {value_of(in.src[0]), value_of(in.src[1])};
         define(dst);
-    } else if (sop1_saveexec(in)) {
+    } else if (forms_.saveexec(in)) {
         operands.left = value_of(in.src[0]);
         if (dst >= 0 && dst != kExecLocation) {   // D = old EXEC: the same value
-            clobber(state, dst, 2);
+            clobber(state, dst, forms_.dwords(), forms_.dwords());
             if (before != kNone) state[dst] = before;
         }
         define(kExecLocation);
-    } else if (sop1_mask_copy(in) && dst >= 0) {
+    } else if (forms_.copy(in) && dst >= 0) {
         const uint32_t source = value_of(in.src[0]);
-        const int from = exec_mask_location(in.src[0]);
-        if (sop1_wqm(in) && source != kNone && !whole_quads(source)) {
+        const int from = forms_.location(in.src[0]);
+        if (forms_.wqm(in) && source != kNone && !whole_quads(source)) {
             operands.left = source;
             set_same_as(define(dst), kNone);
         } else if (dst == kExecLocation) {
@@ -419,10 +444,10 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
             // CONFIDENCE: HIGH -- S_MOV_B64 copies the pair (ISA 70648 12.3), so after it EXEC and
             // the source pair hold the same lanes. A source holding no known mask names this
             // value from now on (the emitter's id for both is the source's).
-            if (source == kNone && from >= 0 && from != kExecLocation && !sop1_wqm(in))
+            if (source == kNone && from >= 0 && from != kExecLocation && !forms_.wqm(in))
                 state[from] = value;
         } else {
-            clobber(state, dst, 2);
+            clobber(state, dst, forms_.dwords(), forms_.dwords());
             if (source != kNone) state[dst] = source;
         }
     } else {
@@ -430,10 +455,11 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
         // A carry names no SGPR for the VCC it writes, so the list below leaves it out.
         if (writes_vcc_as_mask(in)) define(kVccLocation);
         bool exec_written = rdna2_instruction_may_change_exec(in);
-        for_each_scalar_write(in, [&](int base, uint32_t width) {
-            if (!options_.mask_halves) clobber(state, base, width);   // move_half
+        const auto written = [&](int base, uint32_t width) {
+            if (!options_.mask_halves) clobber(state, base, width, forms_.dwords());   // move_half
             exec_written |= base <= 127 && base + static_cast<int>(width) > 126;
-        });
+        };
+        for_each_scalar_write(in, written, options_.wave32_masks);
         if (exec_written) define(kExecLocation);
     }
     out_.exec_after[inst] = lookup(state, kExecLocation);
@@ -593,7 +619,7 @@ void Builder::relate_inst(uint32_t inst) {
     const Rdna2Inst& in = ins_[inst];
     const uint32_t before = out_.exec_before[inst];
     const Operands& ops = operands_[inst];
-    if (sop1_wqm(in)) {
+    if (forms_.wqm(in)) {
         if (ops.left != kNone && !out_.defined[inst].empty())
             relate_whole_quads(out_.defined[inst].front().second, ops.left);
         return;
@@ -604,27 +630,25 @@ void Builder::relate_inst(uint32_t inst) {
         if (!out_.defined[inst].empty()) subset(out_.defined[inst].front().second, before);
         return;
     }
-    if (options_.ancestor_relations && in.fmt == Rdna2Format::SOP2 &&
-        in.opcode == kSop2OpcodeCselectB64) {
+    if (options_.ancestor_relations && forms_.select(in)) {
         if (!out_.defined[inst].empty()) relate_select(inst, out_.defined[inst].front().second);
         return;
     }
-    if (options_.ancestor_relations && sop2_mask_logical(in) &&
-        exec_mask_location(in.dst) != kExecLocation) {
+    if (options_.ancestor_relations && forms_.logical(in) &&
+        forms_.location(in.dst) != kExecLocation) {
         if (!out_.defined[inst].empty())
-            record_mask_subset(out_.defined[inst].front().second, ops.left, ops.right, in.opcode,
-                               before);
+            record_mask_subset(out_.defined[inst].front().second, ops.left, ops.right,
+                               forms_.logical(in), before);
         return;
     }
     const uint32_t exec = defined_at(inst, kExecLocation);
     if (exec == kNone) return;
-    if (sop2_mask_logical(in) && exec_mask_location(in.dst) == kExecLocation) {
-        if (in.opcode == 0x0f || in.opcode == 0x11 || in.opcode == 0x15)
-            record_mask_subset(exec, ops.left, ops.right, in.opcode, before);
+    if (forms_.logical(in) && forms_.location(in.dst) == kExecLocation) {
+        if (const uint32_t op = forms_.logical(in); op == 0x0f || op == 0x11 || op == 0x15)
+            record_mask_subset(exec, ops.left, ops.right, forms_.logical(in), before);
         return;
     }
-    if (in.fmt != Rdna2Format::SOP1 || !sop1_opcode_is_saveexec_b64(in.opcode)) return;
-    switch (in.opcode) {   // the emitter's mapping onto record_exec_mask_subset
+    switch (forms_.saveexec(in)) {   // the emitter's mapping onto record_exec_mask_subset
         case 0x24: record_mask_subset(exec, before, ops.left, 0x0f, before); break;
         case 0x25: record_mask_subset(exec, before, ops.left, 0x11, before); break;
         case 0x27: record_mask_subset(exec, ops.left, before, 0x15, before); break;

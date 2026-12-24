@@ -161,6 +161,34 @@ TEST(DispatchValiditySource, AFirstLaneNeedsABranchThatProvesALaneOn) {
     EXPECT_NE(open.rejection.find("s12"), std::string::npos) << open.rejection;
 }
 
+// Where no lane may be on, the result of a first-lane read is some lane's word only while one is. A
+// compare in the same lanes may have it, in this case and in the next; one in more lanes may not.
+TEST(DispatchValiditySource, AFirstLaneIsReadInTheLanesItCameFrom) {
+    constexpr uint32_t kCmpxEqS12V9 = 0x7da4120cu;   // v_cmpx_eq_u32 s12, v9
+    const auto program = [](bool restored, bool next_case) {
+        return Words{s_mov64(24, kExec),
+                     0xd4c1006au,
+                     0x100u | (0xa0u << 9u),   // vcc = v0 < 32
+                     s_and_saveexec(26, kVcc),
+                     v_mov(9, kSeven),
+                     v_readfirstlane(12, 9),
+                     next_case ? kVcczSkipsOne : 0xbf800000u,
+                     v_mov(7, kOne),
+                     restored ? s_mov64(kExec, 24) : 0xbf800000u,
+                     kCmpxEqS12V9,
+                     s_mov64(kExec, 24),
+                     kNextBlock,
+                     kEnd};
+    };
+    for (const bool next_case : {false, true}) {
+        SCOPED_TRACE(next_case);
+        const auto same = compile_region(program(false, next_case), 64, ValiditySource::Analysis);
+        EXPECT_FALSE(same.module.empty()) << same.rejection;
+        const auto more = compile_region(program(true, next_case), 64, ValiditySource::Analysis);
+        EXPECT_TRUE(more.module.empty());
+    }
+}
+
 // EXEC enables every lane, so the guest never takes the branch past the write of s30. The
 // dispatcher joins both paths, drops the word, and would read zero for it.
 TEST(DispatchValiditySource, ADefinedWordNoVariableHoldsIsRefused) {

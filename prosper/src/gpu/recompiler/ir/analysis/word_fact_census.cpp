@@ -2,6 +2,7 @@
 #include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
 
 #include "gpu/recompiler/ir/analysis/branch_conditions.hpp"
+#include "gpu/recompiler/ir/analysis/emission_facts.hpp"
 #include "gpu/recompiler/ir/analysis/known_losses.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -74,42 +75,16 @@ WordFactCensus* WordFactCensus::active() {
     return observer ? dynamic_cast<WordFactCensus*>(observer) : nullptr;
 }
 
-// The launch state, as the old model holds it once it is seeded: an input is Defined, a VGPR the
-// launch inventory says hardware does not load is Arbitrary, and everything else is Hard.
-void WordFactCensus::seed(const RegState& rs, std::span<const Rdna2Inst> ins,
-                          bool native_interpolation) {
+void WordFactCensus::seed(const WordLaunch& launch, bool begins_program) {
     const Stopwatch overhead(overhead_);
-    std::array<WordFact, kWordIds> words{};
-    for (int reg = 0; reg < kM0Word + 1; ++reg)
-        if (reg < kSgprWords ? !sreg_word_may_be_fabricated(rs, reg) : rs.sreg.contains(reg))
-            words[scalar_word(reg)] = uniform_fact(Validity::Defined);
-    for (int reg = 0; reg < 256; ++reg) {
-        const auto value = rs.vreg.find(reg);
-        const auto mark = rs.vreg_source_marks.find(reg);
-        WordFact& word = words[vgpr_word(reg)];
-        if (value != rs.vreg.end() && value->second)
-            word = uniform_fact(Validity::Defined);
-        else if (mark != rs.vreg_source_marks.end())
-            word = uniform_fact(old_verdict(mark->second, false));
-    }
-    WordFactOptions options;
-    options.wave_size = rs.vector_wave_size;
-    options.native_interpolation = native_interpolation;
-    options.entry_exec_full = rs.vector_full_exec;
-    // Only the fragment recompiler seeds native interpolation; every other route that seeds is a
-    // compute module, where ds_*_addtid_b32 is real LDS.
-    options.addtid_is_spill_slot = native_interpolation;
-    seed(words, options, ins.empty() ? 0 : ins.front().pc, true);
-}
-
-void WordFactCensus::seed(const std::array<WordFact, kWordIds>& words,
-                          const WordFactOptions& options, uint32_t pc, bool launch) {
-    launch_ = {words, options, pc};
+    launch_ = launch;
     seeded_ = true;
-    if (launch)
+    if (begins_program) {
         current_.clear();
-    else
-        launch_.options.entry_exec_full |= phase_ended_full(pc);
+        hard_reads_.clear();
+    } else {
+        launch_.options.entry_exec_full |= phase_ended_full(launch.pc);
+    }
 }
 
 // Whether the phase that ends where the one at `pc` begins left EXEC on in every lane. The state
@@ -153,8 +128,10 @@ void WordFactCensus::program(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst
     double took = 0;
     {
         const Stopwatch analysis(took);
-        context->values = cfg::build_exec_values(
-            cfg, context->ins, {.dispatch_reloads = dispatcher, .ancestor_relations = true});
+        context->values = cfg::build_exec_values(cfg, context->ins,
+                                                 {.dispatch_reloads = dispatcher,
+                                                  .ancestor_relations = true,
+                                                  .wave32_masks = launch_.options.wave_size == 32});
     }
     context->launch = launch_;
     context->dispatcher = dispatcher;
@@ -282,9 +259,41 @@ size_t WordFactCensus::count(WordSite site, WordCompare compare) const {
         cases_, [&](const WordCensusCase& c) { return c.site == site && c.compare == compare; }));
 }
 
-void word_census_seed(const RegState& rs, std::span<const Rdna2Inst> ins,
+bool word_launch_wanted() {
+    return WordFactCensus::active() || EmissionFacts::active();
+}
+
+void seed_word_launch(const WordLaunch& launch, bool begins_program) {
+    if (auto* census = WordFactCensus::active()) census->seed(launch, begins_program);
+    if (auto* facts = EmissionFacts::active()) facts->seed(launch, begins_program);
+}
+
+// The launch state, as the old model holds it once it is seeded: an input is Defined, a VGPR the
+// launch inventory says hardware does not load is Arbitrary, and everything else is Hard.
+void seed_word_launch(const RegState& rs, std::span<const Rdna2Inst> ins,
                       bool native_interpolation) {
-    if (auto* census = WordFactCensus::active()) census->seed(rs, ins, native_interpolation);
+    if (!word_launch_wanted()) return;
+    WordLaunch launch;
+    for (int reg = 0; reg < kM0Word + 1; ++reg)
+        if (reg < kSgprWords ? !sreg_word_may_be_fabricated(rs, reg) : rs.sreg.contains(reg))
+            launch.words[scalar_word(reg)] = uniform_fact(Validity::Defined);
+    for (int reg = 0; reg < 256; ++reg) {
+        const auto value = rs.vreg.find(reg);
+        const auto mark = rs.vreg_source_marks.find(reg);
+        WordFact& word = launch.words[vgpr_word(reg)];
+        if (value != rs.vreg.end() && value->second)
+            word = uniform_fact(Validity::Defined);
+        else if (mark != rs.vreg_source_marks.end())
+            word = uniform_fact(old_verdict(mark->second, false));
+    }
+    launch.options.wave_size = rs.vector_wave_size;
+    launch.options.native_interpolation = native_interpolation;
+    launch.options.entry_exec_full = rs.vector_full_exec;
+    // Only the fragment recompiler seeds native interpolation; every other route that seeds is a
+    // compute module, where ds_*_addtid_b32 is real LDS.
+    launch.options.addtid_is_spill_slot = native_interpolation;
+    launch.pc = ins.empty() ? 0 : ins.front().pc;
+    seed_word_launch(launch, true);
 }
 
 void word_census_fresh_mask(const Rdna2Inst& in, const ScalarSourceMarks& marks, bool defined) {
@@ -316,6 +325,10 @@ void word_census_active_word(const RegState& rs, const ScalarSourceMarks& marks,
         if (&mark == &marks)
             census->consult(WordSite::ActiveWord, census->pc(), vgpr_word(reg),
                             old_verdict(marks, defined), rests_on_a_loop(marks));
+}
+
+void word_census_hard_read(uint32_t pc, int vgpr) {
+    if (auto* census = WordFactCensus::active()) census->hard_read(pc, vgpr_word(vgpr));
 }
 
 WordCensusResult::~WordCensusResult() {

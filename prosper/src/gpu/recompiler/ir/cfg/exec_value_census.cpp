@@ -14,6 +14,7 @@ namespace {
 
 thread_local ExecValueCensus* g_census = nullptr;
 thread_local EmissionObserver* g_observer = nullptr;
+thread_local EmissionObserver* g_consumer = nullptr;
 
 // Kept per census; the counts stay complete past it.
 constexpr size_t kMaxWeakerCases = 200;
@@ -288,6 +289,7 @@ void exec_census_program(const GuestCfg& cfg, std::span<const Rdna2Inst> ins, bo
     if (auto* consumer = ExecRelationScope::active()) consumer->begin_program(cfg, ins, dispatcher);
     if (g_census) g_census->begin_program(cfg, ins, dispatcher);
     if (g_observer) g_observer->program(cfg, ins, dispatcher);
+    if (g_consumer) g_consumer->program(cfg, ins, dispatcher);
 }
 
 void exec_census_within(const RegState& rs, uint32_t reader, uint32_t owner, bool spirv) {
@@ -302,17 +304,27 @@ EmissionObserver* set_emission_observer(EmissionObserver* observer) {
     return std::exchange(g_observer, observer);
 }
 
+EmissionObserver* set_emission_consumer(EmissionObserver* consumer) {
+    return std::exchange(g_consumer, consumer);
+}
+
+EmissionObserver* emission_consumer() {
+    return g_consumer;
+}
+
 EmissionObserver* emission_observer() {
     return g_observer;
 }
 
 ExecCensusSuspend::ExecCensusSuspend()
     : suspended_(std::exchange(g_census, nullptr)),
-      suspended_observer_(std::exchange(g_observer, nullptr)) {}
+      suspended_observer_(std::exchange(g_observer, nullptr)),
+      suspended_consumer_(std::exchange(g_consumer, nullptr)) {}
 
 ExecCensusSuspend::~ExecCensusSuspend() {
     g_census = suspended_;
     g_observer = suspended_observer_;
+    g_consumer = suspended_consumer_;
 }
 
 ExecCensusObservation::ExecCensusObservation(const SpirvCompute& b, const RegState& rs,

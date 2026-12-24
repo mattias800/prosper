@@ -16,6 +16,7 @@
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/ir/ops/vector_relative.hpp"
 #include "gpu/recompiler/ir/lower/vop1_unary_f16_lowering.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -88,7 +89,12 @@ std::optional<bool> Vop1CaseRoutes::early_routes(uint32_t& a) {
             ok = false;
             return true;
         }
-        for (int reg = in.dst.value; reg <= rs.max_vgpr; ++reg) {
+        int first = in.dst.value, last = rs.max_vgpr;
+        if (const auto known = b.relative_indices.find(in.pc); known != b.relative_indices.end()) {
+            first = in.dst.value + static_cast<int>(known->second.first);
+            last = std::min(last, in.dst.value + static_cast<int>(known->second.last));
+        }
+        for (int reg = first; reg <= last; ++reg) {
             const uint32_t old = vreg_old(b, rs, reg);
             rs.vreg[reg] =
                 emit_movreld_b32(b, m0->second, static_cast<uint32_t>(reg - in.dst.value), a, old);

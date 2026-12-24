@@ -1201,12 +1201,16 @@ TEST_F(NggIndexedRealize, MaterializedNonzeroVertexOffsetsStillRefuseNgg) {
 TEST_F(NggIndexedRealize, FailedProducersNeverAdmitStaleIndirectArguments) {
     alignas(4) const uint16_t indices[] = {0, 1, 2};
     alignas(4) const uint32_t args[] = {3, 1, 0, 0, 0};
-    for (const bool failed_dma : {false, true}) {
+    uint32_t elsewhere = 0;
+    // A dispatch without a program may have written anything; a copy, only its destination.
+    enum class Failed { Dispatch, CopyIntoArguments, CopyElsewhere };
+    for (const Failed failed :
+         {Failed::Dispatch, Failed::CopyIntoArguments, Failed::CopyElsewhere}) {
         GpuState state = indirect_state(true, args, indices);
-        uint32_t destination = 0;
-        if (failed_dma) {
+        if (failed != Failed::Dispatch) {
+            const uint32_t* destination = failed == Failed::CopyElsewhere ? &elsewhere : &args[1];
             state.dma_copies.push_back(
-                {reinterpret_cast<uint64_t>(&destination), 0xdead00000000ull, 1, 0, 50, 0});
+                {reinterpret_cast<uint64_t>(destination), 0xdead00000000ull, 1, 0, 50, 0});
         } else {
             GpuState::Dispatch dispatch;
             dispatch.threads_x = dispatch.threads_y = dispatch.threads_z = 1;
@@ -1215,7 +1219,8 @@ TEST_F(NggIndexedRealize, FailedProducersNeverAdmitStaleIndirectArguments) {
         }
         state.parser_stalls.push_back({100});
         state.parser_stalls.push_back({110});
-        EXPECT_TRUE(execute(state).empty()) << "failed_dma=" << failed_dma;
+        EXPECT_EQ(execute(state).empty(), failed != Failed::CopyElsewhere)
+            << "failed=" << static_cast<int>(failed);
     }
 }
 

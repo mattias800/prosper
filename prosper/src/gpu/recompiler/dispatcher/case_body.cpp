@@ -11,6 +11,7 @@
 #include "gpu/recompiler/rdna2_portable_mask_dispatch.hpp"
 #include "gpu/recompiler/rdna2_reject_words.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
+#include "gpu/recompiler/rdna2_scalar_exec_scopes.hpp"
 #include "gpu/recompiler/rdna2_spill_slot_domain.hpp"
 #include "gpu/recompiler/rdna2_unresolved_operand.hpp"
 #include "gpu/recompiler/rdna2_wave32_dispatch_words.hpp"
@@ -280,6 +281,9 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
         });
     if (handled && ok && validity.tracks_exec_vectors)
         restore_active_vector_instruction(validity.exec_vectors_after, in, state);
+    if (const auto scoped = validity.exec_scalars_after.find(in.pc);
+        handled && ok && scoped != validity.exec_scalars_after.end())
+        for (const int reg : scoped->second) scope_scalar_to_exec(state, reg);
     if (handled && ok) {
         cross_lane.raw_masks.expire(state, in);
         cross_lane.raw_masks.stage(b, state, in);

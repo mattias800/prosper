@@ -1462,8 +1462,9 @@ int main() {
         set_submit_renderer({});
         set_live_target_byte_range_reader({});
         memcpy(&copied, gds + 0x30, sizeof(copied));
-        CHECK(copied == sentinel && backend_draws == 0,
-              "InvalidRange leaves GDS unchanged and poisons the dependent indirect draw");
+        CHECK(
+            copied == sentinel && backend_draws == 1,
+            "InvalidRange leaves GDS unchanged and an indirect draw with arguments elsewhere runs");
         CHECK(std::any_of(authority_boundaries.begin(), authority_boundaries.end(),
                           [](const ComputeAuthorityBoundary& boundary) {
                               return boundary.kind == ComputeAuthorityBoundaryKind::Dma &&
@@ -1670,7 +1671,6 @@ int main() {
     for (bool failed_dma : {false, true}) {
         alignas(4) uint32_t stale_args[5] = {3, 1, 0, 0, 0};
         uint16_t stale_indices[3] = {0, 1, 2};
-        uint8_t dma_destination = 0;
         GpuState dependent = st;
         dependent.index_type = 0;
         dependent.draws.clear();
@@ -1679,9 +1679,8 @@ int main() {
         dependent.parser_stalls.clear();
         dependent.ordered_memory_effects.clear();
         if (failed_dma) {
-            dependent.dma_copies.push_back({
-                reinterpret_cast<uint64_t>(&dma_destination), 0xdead00000000ull,
-                1, 0, 50, 0});
+            dependent.dma_copies.push_back({reinterpret_cast<uint64_t>(stale_args),
+                                            0xdead00000000ull, sizeof(uint32_t), 0, 50, 0});
         } else {
             GpuState::Dispatch failed_dispatch;
             failed_dispatch.threads_x = failed_dispatch.threads_y =
@@ -1909,10 +1908,32 @@ int main() {
             const auto reason = [](perf::DispatchSkip r) {
                 return perf::ledger().dispatch_skips[static_cast<size_t>(r)].load();
             };
+            // The producer: buffer_store_dword v0, off, s[0:3], 0 into the arguments the second
+            // dispatch launches with. (kNoopCs writes nothing, so losing it strands nobody.)
+            alignas(256) static const uint32_t kStoreCs[] = {0x7E000281u, 0xE0702000u, 0x80000000u,
+                                                             0xBF810000u};
+            GpuState storing = nonrender;
+            ShaderReg store_registers[2] = {{P::COMPUTE_PGM_LO, 0}, {P::COMPUTE_PGM_HI, 0}};
+            AgcShaderHeader store_header = compute_header;
+            store_header.sh_registers = store_registers;
+            store_header.shader_size = sizeof(kStoreCs);
+            void* store_shader = nullptr;
+            CHECK(create_shader(reinterpret_cast<uint64_t>(&store_shader),
+                                reinterpret_cast<uint64_t>(&store_header),
+                                reinterpret_cast<uint64_t>(kStoreCs), 0, 0, 0) == 0,
+                  "#3891: register the producer");
+            storing.sh[P::COMPUTE_PGM_LO] = store_registers[0].value;
+            storing.sh[P::COMPUTE_PGM_HI] = store_registers[1].value;
+            storing.sh[P::COMPUTE_PGM_RSRC2] = 4u << P::COMPUTE_PGM_RSRC2_USER_SGPR_SHIFT;
+            const uint64_t stored = reinterpret_cast<uint64_t>(one_indirect_args);
+            storing.sh[P::COMPUTE_USER_DATA_0 + 0] = static_cast<uint32_t>(stored);
+            storing.sh[P::COMPUTE_USER_DATA_0 + 1] = static_cast<uint32_t>(stored >> 32u);
+            storing.sh[P::COMPUTE_USER_DATA_0 + 2] = sizeof(one_indirect_args);
+            storing.sh[P::COMPUTE_USER_DATA_0 + 3] = 0x20014FACu;
             // (1) No compute backend. A DMA copy keeps execute_nonrender_submit_work on the
             // ordered path; an unreadable indirect dispatch is followed by a dependent one.
             uint8_t dma_source = 0x5a, dma_target = 0;
-            GpuState stranded = nonrender;
+            GpuState stranded = storing;
             stranded.dispatches.clear();
             stranded.dma_copies.push_back({
                 (uint64_t)(uintptr_t)&dma_target, (uint64_t)(uintptr_t)&dma_source, 1, 0, 5, 0});
@@ -1942,7 +1963,8 @@ int main() {
 
             // (2) A deliberate decline (what PROSPER_COMPUTE_SKIP_PROGRAM's selector does inside
             // the live backend) and the indirect dispatch whose producer epoch it broke.
-            GpuState declined = one_direct;
+            GpuState declined = storing;
+            declined.dispatches = one_direct.dispatches;
             GpuState::Dispatch stranded_after = indirect_one;
             stranded_after.command_order = 40;
             declined.dispatches.push_back(stranded_after);

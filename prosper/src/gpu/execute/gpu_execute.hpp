@@ -692,6 +692,7 @@ uint64_t compute_dispatch_code_addr(const GpuState& submit,
 
 struct ComputeProgramFacts;   // gpu/execute/compute_program_facts.hpp
 
+struct DispatchWriteProbe;   // producer_taint.hpp
 struct ComputeItem {
     std::vector<uint32_t> spirv;
     std::vector<uint32_t> user_sgprs;
@@ -1653,7 +1654,8 @@ std::vector<ComputeItem>
 realize_compute_dispatches(const GpuState& st, uint64_t submit_no = 0,
                            std::vector<OperationRealizationFailure>* failures = nullptr,
                            std::unique_ptr<prosper::GuestMappingLease>* mapping_lease = nullptr,
-                           const GraphicsRawSnapshotContext* raw_context = nullptr);
+                           const GraphicsRawSnapshotContext* raw_context = nullptr,
+                           DispatchWriteProbe* write_probe = nullptr);
 // Execute retained dispatches and address-backed DMA copies in PM4 order when graphics rendering is
 // intentionally skipped or unavailable. Draw operations are omitted, but still delimit ordering.
 bool execute_nonrender_submit_work(const GpuState& st, uint64_t submit_no = 0);

@@ -19,6 +19,7 @@
 #include "shared/live/discrete_compute_memory.hpp"
 #include "shared/live/gpu_retile.hpp"
 #include "shared/live/live_compute.hpp"
+#include "shared/live/storage_dcc_plane.hpp"
 #include "shared/present/compute_scanout.hpp"
 
 namespace prosper::frontend {
@@ -38,6 +39,7 @@ struct BoundBuffer {
     bool atomic_image = false;           // R32_UINT StorageImage exposed as a linear atomic SSBO
     uint32_t atomic_layers = 1;          // #2265: array layers staged for that view (1 when plain 2D)
     size_t atomic_slice_bytes = 0;       // physical guest bytes PER LAYER (tiled slices are padded)
+    prosper::frontend::StorageDccPlane dcc;   // of a compressed atomic image
     bool persistent = false;
     bool upload_skipped = false;
     VkBuffer result_baseline = VK_NULL_HANDLE;

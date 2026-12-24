@@ -3,9 +3,10 @@
 Step 8b of `docs/architecture/IR_CONTROL_FLOW_PLAN.md`; the design is
 `docs/adr/0038-one-definedness-analysis.md`. For every state word and program point it answers: does
 prosper hold the value hardware holds there (**Defined**), a value hardware could have held
-(**Arbitrary**), or neither (**Hard**)? **Shadow only: nothing in emission reads it.** The unsafe
-error here is a fact that claims too much, because a consumer would then accept a shader that reads
-garbage. When a rule is in doubt, answer Hard.
+(**Arbitrary**), or neither (**Hard**)? Emission asks it in one place, `emission_facts.hpp`
+("Reads the retry would refuse" below); everything else is a shadow check. The unsafe error here is a
+fact that claims too much, because a consumer would then accept a shader that reads garbage. When a
+rule is in doubt, answer Hard.
 
 It allocates no SPIR-V id and calls no `SpirvCompute`. Register state, admission and refusals stay
 with the emitter; EXEC identities and their subset relations come from `ir/cfg/exec_values`.
@@ -25,6 +26,7 @@ with the emitter; EXEC identities and their subset relations come from `ir/cfg/e
 | `known_losses.hpp` | the closed list of what the older models lose, for both shadow comparisons |
 | `branch_conditions.hpp/.cpp` | what the facts say of each condition a program branches on |
 | `memory_writes.hpp/.cpp` | what the facts say of each word behind a store or atomic |
+| `emission_facts.hpp/.cpp` | what the facts say of a register at the instruction being emitted, for a reader about to refuse it |
 | `word_fact_census.hpp/.cpp` | the shadow check: each question the emitter asks its own marks, answered again and compared |
 | `word_fact_origin.hpp/.cpp` | where a fact went bad, for reading a census line |
 
@@ -99,8 +101,8 @@ list anywhere else. A row the table does not describe makes every word Hard.
   proof the lowering keeps the Bool and refuses a read of the dword: a claim too many until the
   lowering asks these facts instead of its marks.
 
-  Wave32 is not modelled: a one-dword lane mask counts as data there, although prosper often keeps
-  it as a Bool too. `RegState::scc` is not either: after a 64-bit bitwise op it is empty, and the
+  The domain of a Wave32 mask is not modelled: a one-dword lane mask counts as data there, although
+  prosper often keeps it as a Bool too. Its lanes are (`ExecValueOptions::wave32_masks`). `RegState::scc` is not either: after a 64-bit bitwise op it is empty, and the
   emitter refuses a read of it that no lane-mask test claims.
 - **`WordFact::mask` says which mask a half belongs to.** Spills separate the halves, and a pair is
   a mask only from two halves of the same one. The names are SSA names with phis at joins.
@@ -108,7 +110,7 @@ list anywhere else. A row the table does not describe makes every word Hard.
   and the address needs one constant M0. In compute it is LDS every lane and wave can reach, so it
   is an ordinary load whose contents the store answers for.
 - **Gaps, all answered Hard or Arbitrary and never Defined:** an ADDTID slot under an M0 that is not
-  constant; `v_movrels`; BVH, G16 and A16 sample addresses; every opcode without a table row; a
+  constant; `v_movrels` and `v_movreld` whose index has no bound (below); BVH, G16 and A16 sample addresses; every opcode without a table row; a
   16-bit operand without an SDWA selector (`v_mul_f16`, an OP_SEL source), read as the whole dword
   because the effects table has no source width; a lane mask computed under an Arbitrary EXEC and read
   lane by lane under the same one (`v_cndmask`); a word both arms know under an Arbitrary EXEC, since
@@ -119,6 +121,14 @@ list anywhere else. A row the table does not describe makes every word Hard.
   that dependence is on filtering, and today's emitter ignores it too. `CONFIDENCE: MED`.
 - **The EXEC relations of a loop assume the wave's EXEC.** A SPIR-V loop left per invocation has a
   different one (`relate_phi` in `ir/cfg/exec_values.cpp`). A consumer must keep that admission.
+
+## Relative VGPR accesses
+
+`index_ranges.hpp` says what M0 can be at a `v_movrels` or `v_movreld`: the constants a waterfall
+picks from, or a loop counter below the count its `v_cmpx` tested. The access then reads or changes
+only those registers, here (`WordFactOptions::relative_indices`) and in the select the emitter
+builds. Without a bound a read answers for every VGPR of the program. A `v_movreld` leaves the lanes
+outside EXEC as they were (`WriteRule::LaneMayWrite`).
 
 ## Branch conditions
 
@@ -168,6 +178,34 @@ the question above is not enough there. The shell runs one lane of the wave and 
 So step 10 can use the facts in a vertex program for words, and must keep the emitter's own proof of
 the skipped region for branches.
 
+## Reads the retry would refuse
+
+The placeholder retry (ADR 0038) refuses a VGPR its marks call hard unless every root of the word is
+unloaded. The marks forget owners the analysis keeps: a saved mask that goes through a loop's phi is
+a new EXEC value to them, so what an earlier arm left untouched looks lost under `saved & ~EXEC`.
+For a hard VGPR, `hard_read_proven` asks the facts first. The read is let through only when
+
+- every way the instruction reads the register is Defined (sources, an accumulator's old word, a
+  store's data);
+- prosper holds an SSA value for it: a `missing` register is refused whatever the facts say;
+- the program is a structured one whose start state the emitter stated. A dispatcher region is never
+  answered, because its storage plan leaves out words it calls missing.
+
+A fact is about the guest's word and the reader gets prosper's, so the facts are asked for with three
+options that take away what the emitter does not keep: `lane_write_drops_vgpr` (`v_writelane_b32`
+leaves a slot and no VGPR), `vcc_dwords_need_proof` (a logical op on one half of VCC and
+`s_bfe_u64 vcc` leave the lane mask alone unless the emitter has a proof of its own; behind a loop
+the dropped dword reads as zero) and `own_lane_readfirsts` (the reads for which each lane gets its own
+value, `rdna2_readfirst_route.hpp`). Native compute gives the first active lane's, and those results
+are proven from their source; `native_compute_takes_first_lane` is the one predicate for the lowering
+and the facts. The shadow census still takes every one for the first active lane's. A new lowering that drops or changes a guest value needs such an option
+before it is used there. The VCC one is needed today (`vcc_dword_carried` compiled and stored wrong
+values without it); the other two are a second line, behind refusals of the retry that stop the
+programs tried for them first. The program is solved the first time it is asked about, so a
+compile that needs no retry pays nothing; in the retry it saves the root trace of each proven read,
+which costs more. `shader_inspect --cfg-word-facts` traces them all the same, and prints the reads
+that only the facts let through (`hard-read-proven`).
+
 ## Memory writes
 
 A loaded word is Defined when its address is: the analysis takes memory for hardware's. That rests on
@@ -213,8 +251,8 @@ every owner once claimed all the `ds_add_rtn_u32` cases. The first match names t
 narrowest comes first.
 `downgrade` and `contradicts` print the instruction where the fact went bad. `branch` lines are the
 conditions of the last program emitted that are not Defined.
-The recompilers say what a program starts from (`word_census_seed`, and `seed_word_census` in
-`dispatcher/shadow/region_entry.hpp` for a vertex program and for each phase after a guest barrier).
+The recompilers say what a program starts from (`seed_word_launch`, and `seed_word_census` in
+`dispatcher/region_entry.hpp` for a vertex program and for each phase after a guest barrier).
 A question in a program without that is only counted, as `unseeded`; there should be none.
 
 Tests: `tests/gpu/recompiler/ir/test_ir_word_facts*.cpp`. `_soundness` runs random programs lane by

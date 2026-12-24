@@ -4,7 +4,8 @@
 //
 // While a census is active on this thread the emitter's hooks report the launch state each program
 // is seeded with, the program each route is about to emit, the instruction being emitted, and each
-// consult with the verdict it got. Nothing here is read by emission.
+// consult with the verdict it got. Emission reads nothing here; what it does read of ir/analysis goes
+// through emission_facts.hpp, and the census counts it.
 #pragma once
 
 #include "gpu/recompiler/ir/analysis/memory_writes.hpp"
@@ -16,10 +17,12 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu {
@@ -102,30 +105,26 @@ public:
     std::array<size_t, 3> branches(std::vector<WordCensusBranch>* undefined = nullptr) const;
     // The same for the words behind each store and atomic.
     WordCensusWriteCounts writes(std::vector<WordCensusWrite>* undefined = nullptr) const;
+    // The VGPR reads since the last launch that would have refused the program but for the facts
+    // (word_census_hard_read), in pc order.
+    const std::set<std::pair<uint32_t, WordId>>& hard_reads() const { return hard_reads_; }
     // Time spent in this census, to subtract from a recompile's.
     double overhead_microseconds() const { return overhead_; }
 
     // What the program or phase that begins at `pc` starts from. A launch forgets the programs seen
     // before it.
-    void seed(const std::array<WordFact, kWordIds>& words, const WordFactOptions& options,
-              uint32_t pc, bool launch);
-    void seed(const RegState& rs, std::span<const Rdna2Inst> ins, bool native_interpolation);
+    void seed(const WordLaunch& launch, bool begins_program);
     void consult(WordSite site, uint32_t pc, WordId word, Validity old_verdict, bool provisional);
     uint32_t pc() const { return pc_; }
     void result_recorded() { after_ = true; }
+    void hard_read(uint32_t pc, WordId word) { hard_reads_.emplace(pc, word); }
 
 private:
-    struct Launch {
-        std::array<WordFact, kWordIds> words{};
-        WordFactOptions options;
-        uint32_t pc = 0;
-        bool operator==(const Launch&) const = default;
-    };
     struct Context {
         std::vector<Rdna2Inst> ins;
         cfg::GuestCfg cfg;
         cfg::ExecValues values;
-        Launch launch;
+        WordLaunch launch;
         bool dispatcher = false, from_launch = false, consulted = false;
         std::unordered_map<uint32_t, uint32_t> index_of_pc;
         std::unique_ptr<WordFacts> facts;
@@ -150,22 +149,29 @@ private:
 
     std::vector<std::unique_ptr<Context>> contexts_;
     std::vector<Context*> current_;   // the programs begun since the last seed, in order
-    Launch launch_;
+    WordLaunch launch_;
     bool seeded_ = false;
     uint32_t pc_ = 0;
     bool after_ = false;
     std::map<std::tuple<const Context*, WordSite, uint32_t, bool, WordId, Validity>, size_t> seen_;
     std::vector<WordCensusCase> cases_;
     std::vector<WordCensusProgram> programs_;
+    std::set<std::pair<uint32_t, WordId>> hard_reads_;
     size_t consulted_ = 0, unseeded_ = 0, misses_ = 0;
     double overhead_ = 0;
     cfg::EmissionObserver* previous_ = nullptr;
 };
 
+// Tells the census and EmissionFacts, whichever listen, what the code from `launch.pc` starts from.
+// `begins_program`: what was seeded before no longer counts; else a phase of the same program.
+bool word_launch_wanted();
+void seed_word_launch(const WordLaunch& launch, bool begins_program);
+// The same from the launch state the emitter seeds its marks with.
+void seed_word_launch(const RegState& rs, std::span<const Rdna2Inst> ins,
+                      bool native_interpolation);
+
 // The emitter's hooks: no-ops without an active census. `defined` is the old model's answer for
 // the word in the current EXEC; `marks` say whether a refused word is Arbitrary or Hard.
-void word_census_seed(const RegState& rs, std::span<const Rdna2Inst> ins,
-                      bool native_interpolation);
 void word_census_fresh_mask(const Rdna2Inst& in, const ScalarSourceMarks& marks, bool defined);
 void word_census_address(const Rdna2Inst& in, int reg, const ScalarSourceMarks& marks,
                          bool defined);
@@ -173,6 +179,7 @@ void word_census_image_address(int reg, const ScalarSourceMarks& marks, bool def
 // `marks` identifies its register by being that register's entry in rs.vreg_source_marks.
 void word_census_active_word(const RegState& rs, const ScalarSourceMarks& marks, uint32_t exec,
                              bool defined);
+void word_census_hard_read(uint32_t pc, int vgpr);
 // Held while an instruction's result marks are recorded: a later consult sees the result.
 struct WordCensusResult {
     WordCensusResult() = default;

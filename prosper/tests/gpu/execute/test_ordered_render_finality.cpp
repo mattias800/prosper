@@ -618,4 +618,32 @@ TEST_F(OrderedDrawRuns, ARefusedDrawInsideARunLeavesTheOthersInOrder) {
     EXPECT_EQ(realized_on_pool(), kRun);
 }
 
+// A failed producer stops an indirect launch only where it may have written the launch's arguments.
+TEST_F(OrderedDrawRuns, AnIndirectDispatchRunsUnlessAFailedCopyShouldHaveWrittenItsArguments) {
+    const uint64_t arguments = guest_ + 0x3000u;
+    const std::array<uint32_t, 3> groups{1, 1, 1};
+    std::memcpy(reinterpret_cast<void*>(arguments), groups.data(), sizeof(groups));
+    for (const uint64_t destination : {arguments - 0x100u, arguments}) {
+        SCOPED_TRACE(destination == arguments ? "the arguments" : "elsewhere");
+        auto state = flat_state();
+        add_run(state, 100);
+        GpuState::DmaCopy unreadable;
+        unreadable.src = 0xdead00000000ull;
+        unreadable.dst = destination;
+        unreadable.bytes = 16;
+        unreadable.command_order = 200;
+        state.dma_copies.push_back(unreadable);
+        add_dispatch(state, 300);
+        state.dispatches.back().indirect = true;
+        state.dispatches.back().indirect_args_addr = arguments;
+        int launched = 0;
+        set_submit_compute([&](const std::vector<ComputeItem>& items) {
+            launched += static_cast<int>(items.size());
+            return true;
+        });
+        execute_ordered_and_present(state, 1, 1, submit_, false);
+        EXPECT_EQ(launched, destination == arguments ? 0 : 1);
+    }
+}
+
 }   // namespace

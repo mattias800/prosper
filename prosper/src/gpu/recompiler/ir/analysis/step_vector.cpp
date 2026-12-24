@@ -58,7 +58,11 @@ void StepBuilder::vector_scalar_result(const Rdna2Inst& in, const Rdna2Instructi
     }
     // v_readfirstlane picks a lane of EXEC; v_readlane an operand's, whatever EXEC is.
     const bool first_lane = in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02;
-    shape.rule = first_lane ? WriteRule::FirstLane : WriteRule::Assign;
+    const bool own_lane =
+        first_lane && std::ranges::binary_search(options_.own_lane_readfirsts, in.pc);
+    shape.rule = own_lane     ? WriteRule::Forget
+                 : first_lane ? WriteRule::FirstLane
+                              : WriteRule::Assign;
     write_scalar(number, result.dwords, shape);
 }
 
@@ -76,21 +80,37 @@ void StepBuilder::vector(const Rdna2Inst& in, const Rdna2InstructionEffects& row
     if (first_lane)   // one active lane: the FirstLane rule states which facts reach it
         for (size_t i = first_source; i < program_.reads.size(); ++i)
             program_.reads[i].every_lane = false;
-    // The VGPR a relative read selects is not known here, and an attribute is not a register.
-    if (row.m0_relative == Rdna2M0Relative::Source || row.m0_relative == Rdna2M0Relative::Both ||
-        row.lane_flow == Rdna2LaneFlow::Interpolate)
+    // Which VGPRs a relative access can select, or null.
+    const IndexRange* selected = nullptr;
+    if (options_.relative_indices)
+        if (const auto known = options_.relative_indices->find(in.pc);
+            known != options_.relative_indices->end())
+            selected = &known->second;
+    // An attribute is not a register.
+    if (row.m0_relative == Rdna2M0Relative::Source && selected) {
+        read_word(kM0Word);
+        for (uint32_t offset = selected->first; offset <= selected->last; ++offset)
+            read_word(vgpr_word(in.src[0].value + static_cast<int>(offset)));
+    } else if (row.m0_relative == Rdna2M0Relative::Source ||
+               row.m0_relative == Rdna2M0Relative::Both ||
+               row.lane_flow == Rdna2LaneFlow::Interpolate) {
         read_word(kUnknownWord);
+    }
 
     vector_scalar_result(in, row);
     if (!row.vdst_dwords || in.dst.kind != OperandKind::VGPR) return;
     if (rdna2_writes_m0_relative_vgpr(in)) {
         read_word(kM0Word);
         const bool swaps = row.writes_src0 && in.src[0].kind == OperandKind::VGPR;
-        const WordId first =
-            vgpr_word(swaps ? std::min(in.dst.value, in.src[0].value) : in.dst.value);
-        write({.word = first, .last = kVgprEnd - 1, .rule = WriteRule::MayWrite});
-        write_halves(first, kVgprEnd - 1, WriteRule::MayWrite, false);
-        return write_lane_slots(first, kVgprEnd - 1, WriteRule::LanePartial, false);
+        WordId first = vgpr_word(swaps ? std::min(in.dst.value, in.src[0].value) : in.dst.value);
+        WordId last = kVgprEnd - 1;
+        if (row.m0_relative == Rdna2M0Relative::Destination && selected && !swaps) {
+            last = static_cast<WordId>(first + selected->last);
+            first = static_cast<WordId>(first + selected->first);
+        }
+        write({.word = first, .last = last, .rule = WriteRule::LaneMayWrite});
+        write_halves(first, last, WriteRule::LaneMayWrite, false);
+        return write_lane_slots(first, last, WriteRule::LanePartial, false);
     }
     if (const int half = written_half(in); half >= 0 && !options_.whole_vgprs)
         return write_half(in.dst.value, half);

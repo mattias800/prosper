@@ -147,6 +147,65 @@ TEST(IrExecValues, AOneArmedIfMergeIsAPhiWithinTheSkippedValue) {
     EXPECT_FALSE(b.values.within(skipped, merged));
 }
 
+// Wave32: a mask is one dword and VCC_HI holds another. The bounds test of Silent Hill 2's compute
+// program 0x49c10b6800 (pc 72..77): two compares, ANDed with a third mask, become EXEC.
+TEST(IrExecValues, Wave32MaskOperationsKeepTheirSubsets) {
+    constexpr uint32_t kAndVccS16 = 0x876A106Au;   // s_and_b32 vcc_lo, vcc_lo, s16
+    constexpr uint32_t kAndVccHi = 0x876A6B6Au;   // s_and_b32 vcc_lo, vcc_lo, vcc_hi
+    constexpr uint32_t kMovExecLoVcc = 0xBEFE036Au;   // s_mov_b32 exec_lo, vcc_lo
+    constexpr uint32_t kSaveexec32S0 = 0xBE803C6Au;   // s_and_saveexec_b32 s0, vcc_lo
+    constexpr uint32_t kAndn2ExecLo = 0x8A7E7E00u;   // s_andn2_b32 exec_lo, s0, exec_lo
+    const std::vector<uint32_t> bounds = {kCmpVcc, kAndVccS16, kAndVccHi, kMovExecLoVcc, kEndpgm};
+    const auto b = build(bounds, {.ancestor_relations = true, .wave32_masks = true});
+    EXPECT_EQ(b.ins[1].opcode, kSop2OpcodeAndB32);
+    EXPECT_TRUE(b.values.within(b.values.exec_after[3], b.values.exec_before[0]));
+    const auto wave64 = build(bounds, {.ancestor_relations = true});
+    EXPECT_FALSE(wave64.values.within(wave64.values.exec_after[3], wave64.values.exec_before[0]));
+
+    const auto arms = build({kCmpVcc, kSaveexec32S0, kNop, kAndn2ExecLo, kNop, kEndpgm},
+                            {.ancestor_relations = true, .wave32_masks = true});
+    const uint32_t entry = arms.values.exec_before[0], then_exec = arms.values.exec_after[1];
+    EXPECT_TRUE(arms.values.within(then_exec, entry));
+    const ExecComplement fact = arms.values.complement(arms.values.exec_after[3]);
+    ASSERT_TRUE(fact.present());
+    EXPECT_EQ(arms.values.representative(fact.whole), entry);
+    EXPECT_EQ(arms.values.representative(fact.part), then_exec);
+}
+
+// The mask in s0 does not reach into s1, and a write of VCC_HI leaves the mask in VCC_LO.
+TEST(IrExecValues, AWave32MaskIsOneDword) {
+    constexpr uint32_t kSaveExecLoS0 = 0xBE80037Eu;   // s_mov_b32 s0, exec_lo
+    constexpr uint32_t kZeroS1 = 0xBE810380u;   // s_mov_b32 s1, 0
+    constexpr uint32_t kZeroVccHi = 0xBEEB0380u;   // s_mov_b32 vcc_hi, 0
+    constexpr uint32_t kZeroS0 = 0xBE800380u;   // s_mov_b32 s0, 0
+    constexpr uint32_t kMovExecLoS0 = 0xBEFE0300u;   // s_mov_b32 exec_lo, s0
+    constexpr uint32_t kMovExecLoVcc = 0xBEFE036Au;   // s_mov_b32 exec_lo, vcc_lo
+    const ExecValueOptions options{.ancestor_relations = true, .wave32_masks = true};
+    const auto kept =
+        build({kSaveExecLoS0, kCmpVcc, kZeroS1, kZeroVccHi, kMovExecLoVcc, kMovExecLoS0, kEndpgm},
+              options);
+    const uint32_t entry = kept.values.exec_before[0];
+    // Neither does a number written beside it, nor the one dword a VOP3 compare writes below it.
+    constexpr uint32_t kSaveExecLoVccHi = 0xBEEB037Eu;   // s_mov_b32 vcc_hi, exec_lo
+    constexpr uint32_t kMovExecLoVccHi = 0xBEFE036Bu;   // s_mov_b32 exec_lo, vcc_hi
+    for (const std::vector<uint32_t>& write :
+         {std::vector<uint32_t>{0x80010101u},   // s_add_u32 s1, s1, s1
+          {0xD4C2006Au, 0x00020300u}}) {   // v_cmp_eq_u32_e64 vcc_lo, v0, v1
+        std::vector<uint32_t> words = {kSaveExecLoS0, kSaveExecLoVccHi, kCmpxExec};
+        words.insert(words.end(), write.begin(), write.end());
+        words.insert(words.end(), {kMovExecLoS0, kMovExecLoVccHi, kEndpgm});
+        const auto beside = build(words, options);
+        for (const uint32_t back : {4u, 5u})
+            EXPECT_EQ(beside.values.representative(beside.values.exec_after[back]),
+                      beside.values.exec_before[0])
+                << back;
+    }
+    EXPECT_TRUE(kept.values.within(kept.values.exec_after[4], entry));
+    EXPECT_EQ(kept.values.representative(kept.values.exec_after[5]), entry);
+    const auto lost = build({kSaveExecLoS0, kZeroS0, kMovExecLoS0, kEndpgm}, options);
+    EXPECT_FALSE(lost.values.within(lost.values.exec_after[2], lost.values.exec_before[0]));
+}
+
 TEST(IrExecValues, ADispatchReloadEqualsTheValueReachingItsCase) {
     const auto b = build(one_armed_if(), {true});
     const uint32_t arm = b.values.exec_before[3];

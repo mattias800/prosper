@@ -117,9 +117,14 @@ std::optional<std::set<int>> relative_vgpr_sources(const SpirvCompute& b, const 
         return std::nullopt;
     const auto m0 = rs.sreg.find(124);
     if (m0 == rs.sreg.end()) return std::nullopt;
+    std::set<int> result;
+    if (const auto known = b.relative_indices.find(in.pc); known != b.relative_indices.end()) {
+        for (uint32_t offset = known->second.first; offset <= known->second.last; ++offset)
+            result.insert(in.src[0].value + static_cast<int>(offset));
+        return result;
+    }
     const auto offsets = relative_index_values(b, rs, m0->second, rs.exec);
     const uint32_t limit = b.allocated_vgprs;
-    std::set<int> result;
     if (offsets && !offsets->empty()) {
         for (uint32_t offset : *offsets) {
             const uint64_t reg = uint64_t(in.src[0].value) + offset;
@@ -162,6 +167,7 @@ bool lower_allocated_movrels(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
     const uint32_t base = static_cast<uint32_t>(in.src[0].value);
     for (const auto& [reg, value] : rs.vreg) {
         if (!value || reg < static_cast<int>(base) || reg >= static_cast<int>(limit)) continue;
+        if (b.relative_indices.contains(in.pc) && !sources->contains(reg)) continue;
         words.push_back({uint32_t(reg) - base, value});
     }
     const uint32_t selected = ir::emit_movrels_b32(b, m0->second, words);

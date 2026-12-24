@@ -169,6 +169,18 @@ const ScalarSourceMarks* current_scalar_exec_scope(const RegState& rs, int reg) 
     return &source;
 }
 
+void scope_scalar_to_exec(RegState& rs, int reg) {
+    const auto value = rs.sreg.find(reg);
+    if (!rs.exec || value == rs.sreg.end() || !value->second ||
+        !rs.sreg_merge_placeholder.contains(reg))
+        return;
+    ScalarSourceMarks source;
+    source.placeholder = source.hard = source.scoped_complete_word = true;
+    source.outside_exec = rs.exec;
+    source.memory = rs.sreg_memory_pattern.contains(reg);
+    rs.sreg_exec_scopes.insert_or_assign(reg, RegState::ScalarExecScope{value->second, source});
+}
+
 void record_scalar_exec_scope(RegState& rs, const Rdna2Inst& in, int reg, bool ballot,
                               const ScalarSourceMarks& source, bool first_agrees,
                               bool local_index) {
