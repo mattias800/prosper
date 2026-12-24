@@ -133,7 +133,8 @@ list anywhere else. A row the table does not describe makes every word Hard.
 picks from, or a loop counter below the count its `v_cmpx` tested. The access then reads or changes
 only those registers, here (`WordFactOptions::relative_indices`) and in the select the emitter
 builds. Without a bound a read answers for every VGPR of the program. A `v_movreld` leaves the lanes
-outside EXEC as they were (`WriteRule::LaneMayWrite`).
+outside EXEC as they were (`WriteRule::LaneMayWrite`). Registers past those the launch allocated do
+not exist (`WordFactOptions::allocated_vgprs`): an access cannot reach them.
 
 ## Branch conditions
 

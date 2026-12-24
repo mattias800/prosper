@@ -294,6 +294,9 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
     RefusedShaderInputs inputs;
     try {
         inputs = read_refused_shader_inputs(inputs_path);
+        // Records from before 2026-12-25 called themselves incomplete when only this text was cut.
+        if (inputs.incomplete == "live terminal refusal exceeds diagnostic budget")
+            inputs.incomplete.clear();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "shader_inspect: %s: %s\n", inputs_path.c_str(), e.what());
         return 2;

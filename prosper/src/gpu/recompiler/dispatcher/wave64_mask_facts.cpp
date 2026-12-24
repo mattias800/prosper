@@ -24,6 +24,7 @@
 #include "gpu/recompiler/rdna2_portable_mask_dispatch.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -216,6 +217,8 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         return rdna2_reads_scc_as_data(candidate.fmt, candidate.opcode) != Rdna2Answer::No;
     };
     const bool valid_scc_read = !reads_scc(in) || definite_scc;
+    // What it computes from an SCC that is not the guest's is a value with that SCC's mark.
+    const bool scc_value_read = !reads_scc(in) || scalar_scc;
     const bool b32_vcc_scalar_write = writes_vcc_word_as_scalar(in);
     const bool b32_vcc_scalar_result = b32_vcc_scalar_write && source_is_scalar_word(in.src[0]) &&
                                        source_is_scalar_word(in.src[1]);
@@ -244,6 +247,8 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     const bool m0_token_save = in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 &&
                                in.dst.value <= 105 && in.src[0].kind == OperandKind::Special &&
                                in.src[0].value == 124 && !scalar_words.contains(124);
+    // A copy of a token reads no value either, and leaves the same token in its destination.
+    const bool m0_token_copy = copies_scalar_word(in) && m0_tokens.contains(in.src[0].value);
     auto source_is_mask = [&](const Operand& source) {
         if (source.kind == OperandKind::InlineInt) return true;
         if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special) return false;
@@ -303,7 +308,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             const int overlap_last = std::min(last, base + 2);
             for (int word = overlap_first; word < overlap_last; ++word)
                 if (!holds_word(state.tags, word) &&
-                    !(m0_token_restore && m0_tokens.contains(word)))
+                    !((m0_token_restore || m0_token_copy) && m0_tokens.contains(word)))
                     reads_ambiguous = true;
         }
     }
@@ -549,7 +554,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
                 for (uint32_t word = 0; word < width; ++word)
                     scalar_words.erase(base + static_cast<int>(word));
         }
-    } else if (valid_scc_read &&
+    } else if (scc_value_read &&
                ((in.fmt != Rdna2Format::SOP1 && in.fmt != Rdna2Format::SOP2 &&
                  in.fmt != Rdna2Format::SOPK) ||
                 (scalar_values && implicit_scalar_source) || exact_mask_reduction)) {
@@ -626,14 +631,19 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             scalar_scc = false;
     }
     if (services.b64_mask_scc_vote_pcs.contains(in.pc) ||
-        services.native_b32_mask_scc_vote_pcs.contains(in.pc) || writes_exact_wave_scc)
+        services.native_b32_mask_scc_vote_pcs.contains(in.pc) || writes_exact_wave_scc ||
+        // Ballots give a compare of two masks its words, and route_b64_mask_logical votes.
+        (mask_gives_words(b) &&
+         ((in.fmt == Rdna2Format::SOP2 && sop2_is_b32_logical(in.opcode - 1u)) ||
+          (in.fmt == Rdna2Format::SOPC && (in.opcode == 0x12u || in.opcode == 0x13u))) &&
+         source_is_mask(in.src[0]) && source_is_mask(in.src[1])))
         scalar_scc = true;
     for (const auto& [base, width] : scalar_writes)
         for (uint32_t word = 0; word < width; ++word) {
             m0_tokens.erase(base + static_cast<int>(word));
             readlane_words.erase(base + static_cast<int>(word));
         }
-    if (m0_token_save) m0_tokens.insert(in.dst.value);
+    if (m0_token_save || m0_token_copy) m0_tokens.insert(in.dst.value);
     if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360)
         for (const auto& [base, width] : scalar_writes)
             for (uint32_t word = 0; word < width; ++word)

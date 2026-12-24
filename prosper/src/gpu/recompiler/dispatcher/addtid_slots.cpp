@@ -55,7 +55,8 @@ AddtidSlots plan_addtid_slots(const SpirvCompute& b, const std::vector<Rdna2Inst
     slots.used.resize(plan.groups.blocks.size());
     slots.spilled.resize(plan.groups.blocks.size());
     for (const auto& [offset, accesses] : find_accesses(ins, plan)) {
-        if (!crosses_cases(accesses)) continue;
+        // A case that runs again meets the words of its own last run, too.
+        if (!crosses_cases(accesses) && !b.looped_addtid_offsets.contains(offset)) continue;
         slots.offsets.insert(offset);
         for (const auto& access : accesses) {
             slots.used[access.dispatch].insert(offset);

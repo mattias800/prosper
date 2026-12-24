@@ -46,6 +46,32 @@ struct Lane {
   size_t pc = 0, steps = 0;
   uint32_t label = 0, from = 0, invocation_index = 0;
   bool done = false;
+  // The loops the lane is in, outermost first: the header's position and the round it is on.
+  std::vector<std::pair<size_t, size_t>> loops;
+
+  // Where in the run the lane stands: lanes with equal places execute an instruction together, and the
+  // smallest place is the one that all others wait for at a merge. A lane that left a loop and began
+  // the next round of the loop around it is therefore behind nobody still inside.
+  std::vector<size_t> place() const {
+      std::vector<size_t> out;
+      for (const auto& [header, round] : loops) out.insert(out.end(), {header, round});
+      out.push_back(pc);
+      return out;
+  }
+};
+// The lanes that execute the next collective instruction, and where it is; none when all are done.
+struct CollectiveSite {
+    std::vector<size_t> place;
+    explicit CollectiveSite(const std::vector<Lane>& lanes) {
+        for (const Lane& lane : lanes) {
+            if (lane.done) continue;
+            auto at = lane.place();
+            if (place.empty() || at < place) place = std::move(at);
+        }
+    }
+    bool none() const { return place.empty(); }
+    size_t pc() const { return place.back(); }
+    bool has(const Lane& lane) const { return !lane.done && lane.place() == place; }
 };
 struct Interpreter {
   // Closed test profile for GLSL half conversions: RTE packing, preserved subnormals.
@@ -60,6 +86,7 @@ struct Interpreter {
     std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> decorations;
     std::map<std::array<uint32_t, 3>, std::vector<uint32_t>> member_decorations;
     std::map<uint32_t, size_t> labels;
+    std::map<size_t, uint32_t> loop_merges;   // position of a loop header -> its merge label
     std::map<uint32_t, Memory> shared;
     std::map<uint32_t, bool> readonly_storage;
     std::map<uint32_t, uint32_t> extra_writable_roots;   // binding -> storage variable
@@ -622,6 +649,7 @@ struct Interpreter {
           if (module.size() < 5 || module[0] != 0x07230203u || module[3] > 200000)
               fail("invalid module header");
           bool function = false;
+          size_t block = 0;
           for (size_t pc = 5; pc < module.size();) {
               const uint32_t count = module[pc] >> 16, op = module[pc] & 0xffff;
               if (!count || count > module.size() - pc) fail("invalid instruction length");
@@ -687,8 +715,10 @@ struct Interpreter {
                   if (op == 248) {
                       if (a.size() != 1) fail("invalid label");
                       labels[a[0]] = ins.size();
+                      block = ins.size();
                       if (!entry) entry = ins.size() + 1;
-                  }
+                  } else if (op == 246 && !a.empty())
+                      loop_merges[block] = a[0];
                   ins.push_back(std::move(i));
               } else if (op == 59)
                   globals.push_back(std::move(i));
@@ -702,6 +732,14 @@ struct Interpreter {
       fail("unknown branch label");
     l.from = l.label;
     l.pc = it->second;
+    // The emitters lay a loop's blocks out between its header and its merge block.
+    while (!l.loops.empty() &&
+           (l.pc < l.loops.back().first || l.pc >= labels.at(loop_merges.at(l.loops.back().first))))
+        l.loops.pop_back();
+    if (!l.loops.empty() && l.loops.back().first == l.pc)
+        ++l.loops.back().second;
+    else if (loop_merges.contains(l.pc))
+        l.loops.emplace_back(l.pc, 0);
   }
   // Explicit one-wave buffer fixture; sequential execution supplies no device ordering evidence.
   bool allow_buffer_u32_atomics = false;
@@ -1312,13 +1350,10 @@ struct Interpreter {
               for (const auto& l : lanes) all_done &= l.done;
               if (all_done) return shared.at(storage).words;
               size_t site = lanes.front().pc;
-              if (partial_collectives) {
-                  site = SIZE_MAX;
-                  for (const auto& l : lanes)
-                      if (!l.done) site = std::min(site, l.pc);
-              }
+              const CollectiveSite first(lanes);
+              if (partial_collectives) site = first.pc();
               const auto absent = [&](const Lane& l) {
-                  return partial_collectives && (l.done || l.pc != site);
+                  return partial_collectives && !first.has(l);
               };
               const auto& collective = ins.at(site);
               if (collective.op ==

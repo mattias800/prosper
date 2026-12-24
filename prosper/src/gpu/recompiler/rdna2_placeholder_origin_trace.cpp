@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <utility>
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
+#include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 #include <algorithm>
 #include <set>
@@ -13,7 +14,8 @@
 namespace prosper::gpu::detail {
 PlaceholderOriginTrace::PlaceholderOriginTrace(const PlaceholderOriginProgram& p)
     : program(p), cfg(ir::cfg::build_guest_cfg(p.instructions, {})),
-      predecessors(p.instructions.size()), full_exec(p.instructions.size(), true) {
+      predecessors(p.instructions.size()), full_exec(p.instructions.size(), true),
+      addtid_spills_only(separate_addtid_spills(p.instructions, p.wave_size)) {
     for (const auto& in : p.instructions)
         if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361u)
             writelane_destinations.insert(in.dst.value);
@@ -85,6 +87,17 @@ PlaceholderRoots PlaceholderOriginTrace::before(uint32_t pc,
             roots.insert({PlaceholderOrigin::Spill, word, in.pc});
             continue;
         }
+        if (word.file == PlaceholderFile::AddtidSlot) {
+            enqueue_before(index, {PlaceholderFile::Vector, in.src[1].value});
+            if (!full_exec[index]) enqueue_before(index, word);   // the other lanes keep theirs
+            continue;
+        }
+        if (addtid_spills_only && word.file == PlaceholderFile::Vector &&
+            in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeReadAddtidB32) {
+            enqueue_before(index, {PlaceholderFile::AddtidSlot, static_cast<int>(in.literal)});
+            if (lanes != Lanes::Active && !full_exec[index]) enqueue_before(index, word);
+            continue;
+        }
         const auto inputs = sources(in, word);
         const bool memory = in.fmt == Rdna2Format::DS || in.fmt == Rdna2Format::FLAT ||
                             in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF ||
@@ -96,7 +109,7 @@ PlaceholderRoots PlaceholderOriginTrace::before(uint32_t pc,
             const auto& results = program.observations->arbitrary_memory_results;
             if (const auto known = results.find(in.pc); known != results.end())
                 return known->second;
-            return in.fmt != Rdna2Format::SMEM && assume_memory_contract(in.pc);
+            return assume_memory_contract(in.pc);
         };
         if (memory && !supplied_scalar_load && !proved())
             roots.insert({PlaceholderOrigin::UnprovedMemoryResult, word, in.pc});

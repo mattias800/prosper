@@ -137,6 +137,10 @@ std::vector<uint32_t> observe_refused_graphics_compile(const char* stage,
         // A long placeholder-root list must not cost the replay: the identity is what it compares.
         if (inputs.live_reject.size() > kRefusedGraphicsRejectMaxBytes)
             inputs.live_reject = std::string(recompile_refusal_identity(inputs.live_reject));
+        // What a retry said may follow the list, and then the list is not the end the identity cuts.
+        if (inputs.live_reject.size() > kRefusedGraphicsRejectMaxBytes)
+            inputs.live_reject.resize(std::min(inputs.live_reject.size(),
+                                               inputs.live_reject.find(" placeholder-roots=[")));
         if (inputs.live_reject.size() > kRefusedGraphicsRejectMaxBytes) {
             inputs.live_reject.resize(kRefusedGraphicsRejectMaxBytes);
             inputs.incomplete = "live terminal refusal exceeds diagnostic budget";

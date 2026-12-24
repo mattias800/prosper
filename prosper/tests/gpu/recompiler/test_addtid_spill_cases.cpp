@@ -120,10 +120,15 @@ TEST(AddtidSpillCases, ALaneThatNeverSpilledRefusesTheReload) {
     refused(cat({kSkipTwo, kSpillV5, kReload}));   // one path spills nothing
 }
 
-// The spill before the reload reached fewer lanes than the reload asks for.
+// The spill before the reload reached fewer lanes than the reload asks for. The others read what the
+// wave found in its memory, an arbitrary word, unless another access of the program reaches it too.
 TEST(AddtidSpillCases, APartialSpillInTheSameCaseIsNotEveryLanes) {
-    refused(cat({kNarrow, kSpillV6, kRestore, kReload}));
-    refused(cat({kNarrow, kSpillV6, kRestore, kReload, kNewCase, kReload}));
+    const auto partial = cat({kNarrow, kSpillV6, kRestore, kReload});
+    const auto twice = cat({partial, kNewCase, kReload});
+    accepted(partial);
+    refused(twice);   // a dispatcher case reloads the variable, which does not say who spilled
+    refused(cat({kSpillV6At4, partial}));
+    refused(cat({kSpillV6At4, twice}));
     accepted(cat({kNarrow, kSpillV6, kReload, kRestore}));
     accepted(cat({kNarrow, kSpillV6, kRestore, kSpillV5, kReload}));
     // The first spill of the slot is gone: lane k of offset 4 is lane k + 1 of offset 0.
@@ -139,12 +144,17 @@ TEST(AddtidSpillCases, TwoArmsThatTogetherSpillEveryLaneAreEnough) {
     const auto arms = cat({kNarrow, kSpillV6, kOtherLanes, kSpillV5, kRestore, kReload});
     accepted(arms);
     accepted_structured(arms);
-    refused(cat({kNarrow, kSpillV6, kOtherLanes, kNarrow, kSpillV5, kRestore, kReload}));
+    refused(
+        cat({kSpillV6At4, kNarrow, kSpillV6, kOtherLanes, kNarrow, kSpillV5, kRestore, kReload}));
 }
 
 // The same without a dispatcher.
 TEST(AddtidSpillCases, APartialSpillInStructuredCodeIsNotEveryLanes) {
-    refused_structured(cat({kNarrow, kSpillV6, kRestore, kReload}));
+    accepted_structured(cat({kNarrow, kSpillV6, kRestore, kReload}));
+    refused_structured(cat({kSpillV6At4, kNarrow, kSpillV6, kRestore, kReload}));
+    // One path of a branch spills nothing.
+    accepted_structured(cat({kSkipTwo, kSpillV5, kReload}));
+    refused_structured(cat({kSpillV6At4, kSkipTwo, kSpillV5, kReload}));
     refused_structured(cat({kSpillV5, kSpillV5At4, kNarrow, kSpillV6, kRestore, kReload}));
     accepted_structured(cat({kSpillV5, kNarrow, kSpillV6, kRestore, kReload}));
     accepted_structured(cat({kNarrow, kSpillV6, kReload, kRestore}));

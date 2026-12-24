@@ -6,6 +6,7 @@
 #include "gpu/recompiler/ir/lower/scalar_word_source.hpp"
 #include "gpu/recompiler/ir/ops/scalar_bit_write.hpp"
 #include "gpu/recompiler/ir/ops/scalar_integer64_values.hpp"
+#include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -324,9 +325,11 @@ std::optional<bool> Sop1Lowering::route_entry_m0_save() {
     // materialises the STALE BALLOT as if it were entry-M0. Anything above s105 falls
     // through to the ordinary path below, where an untracked M0 source rejects loudly, i.e.
     // exactly the behaviour that predates this arm. (EXEC, 126/127, already rejected above.)
-    if (in.opcode == 0x03 && in.dst.value <= 105 &&
-        in.src[0].kind == OperandKind::Special &&
-        in.src[0].value == 124 && !rs.sreg.contains(124)) {
+    // A copy of a token is the same token: compilers move the saved M0 between registers.
+    const bool saves_m0 = in.opcode == 0x03 && in.dst.value <= 105 &&
+                          in.src[0].kind == OperandKind::Special && in.src[0].value == 124 &&
+                          !rs.sreg.contains(124);
+    if (saves_m0 || (copies_scalar_word(in) && entry_m0_live(rs, in.src[0].value))) {
         rs.sreg.erase(in.dst.value);
         rs.sreg_entry_m0.insert(in.dst.value);
         rs.sreg_srt.erase(in.dst.value);

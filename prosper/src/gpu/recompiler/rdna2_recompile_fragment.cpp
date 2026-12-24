@@ -47,6 +47,7 @@
 #include "gpu/recompiler/rdna2_copy_continuation.hpp"
 #include "gpu/recompiler/rdna2_recompile_shared.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
+#include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 
 namespace prosper::gpu {
 
@@ -770,8 +771,11 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                                         system_inputs && pixel_launch_profile_known(*system_inputs),
                                         system_inputs ? &system_inputs->parameter_launch : nullptr);
     b.placeholder_origin_program = rs.placeholder_origin_program;
+    b.separate_addtid_spills = separate_addtid_spills(ins, b.wave_size);
+    b.looped_addtid_offsets = addtid_spills_in_loops(ins);
     b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
     b.unread_lane_spill_pcs = unread_lane_spills(ins, b.wave_size, b.whole_lane_vgprs);
+    b.left_loop_lane_write_pcs = lane_writes_in_left_loops(ins, b.whole_lane_vgprs);
     b.own_lane_readfirst = exact_own_lane_readfirst(ins, b.wave_size, /*entry_full=*/false);
     SavedMaskCopyFragmentDispatchScope copy_dispatch_scope(b, rs, ins, code, dwords,
                                                            pcrel_dispatch_target);

@@ -138,12 +138,24 @@ uint32_t LoopCheckValues::value_or_phi(const std::unordered_map<int, uint32_t>& 
 bool refuse_loop_entry_m0(RangeEmitter& walk, uint32_t header_pc, uint32_t backedge_pc,
                           const std::set<int>& carried) {
     const auto& diagnostic = walk.b.diagnostic;
+    // Only an M0 that holds no word makes a save a token, and only the restore of a token leaves such
+    // an M0. One that enters the loop as a word, beside no token, is therefore carried like any other.
+    const bool m0_is_word = walk.rs.sreg.contains(124) && walk.rs.sreg_entry_m0.empty();
     if (const int m0_dst = entry_m0_save_in_range(walk.q.ins, header_pc, backedge_pc);
-        m0_dst >= 0) {
+        m0_dst >= 0 && !m0_is_word) {
         log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
                                  "entry-M0 save inside a loop body (s%d)", m0_dst);
         return true;
     }
+    // A copy of a token made in the body would come around the back edge as an invented zero.
+    for (const auto& in : walk.q.ins)
+        if (in.pc >= header_pc && in.pc < backedge_pc && copies_scalar_word(in) &&
+            entry_m0_live(walk.rs, in.src[0].value)) {
+            log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",
+                                     "entry-M0 token copied inside a loop body (s%d)",
+                                     in.dst.value);
+            return true;
+        }
     for (int reg : carried)
         if (entry_m0_live(walk.rs, reg)) {
             log_recompile_diagnostic(diagnostic, "recompile-reject", "terminal",

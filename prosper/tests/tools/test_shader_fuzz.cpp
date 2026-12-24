@@ -13,6 +13,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -89,6 +90,77 @@ INSTANTIATE_TEST_SUITE_P(Targets, ShaderFuzzRange, testing::ValuesIn(kTargets),
                              std::erase(text, '-');
                              return text;
                          });
+
+// Lanes that left the inner loop wait for the rest of it before the next round of the outer one. An
+// evaluator that let them run ahead put lane 33 into the masks of the wrong round (the GPU did not).
+TEST(ShaderFuzzEvaluator, LanesThatLeftALoopWaitForTheOthers) {
+    constexpr std::string_view text = R"(v_mov_b32_e32 v3, 0
+v_and_b32_e32 v9, 3, v0
+L0:
+v_readfirstlane_b32 s23, v9
+v_cmp_eq_u32_e32 vcc, s23, v9
+s_and_saveexec_b64 s[42:43], vcc
+s_mov_b32 s31, 0
+s_mov_b64 s[44:45], exec
+L1:
+v_cmp_eq_u32_e32 vcc, 33, v0
+v_xor_b32_e32 v3, vcc_hi, v3
+s_add_i32 s31, s31, 27
+v_cmpx_lt_u32_e32 s31, v0
+s_cbranch_execnz L1
+s_mov_b64 exec, s[44:45]
+s_andn2_b64 exec, s[42:43], exec
+s_cbranch_execnz L0
+)";
+    std::string error;
+    const auto program = parse(text, error);
+    ASSERT_TRUE(program) << error;
+    const auto outcome = Harness{}.run(program.value_or(Program{}), Target::Compute64);
+    EXPECT_EQ(name(outcome.verdict), "pass") << outcome.detail;
+}
+
+Outcome outcome_of(std::string_view text, Target target) {
+    std::string error;
+    const auto program = parse(text, error);
+    EXPECT_TRUE(program) << error;
+    return Harness{}.run(program.value_or(Program{}), target);
+}
+
+// VCC_HI written alone filed the whole mask under s107, where the next comparison left it.
+TEST(ShaderFuzzFound, AComparisonReplacesAVccWhoseHalfWasWritten) {
+    const auto outcome = outcome_of(R"(v_mov_b32_e32 v3, 0
+s_mov_b32 s20, 37
+v_cmp_lt_u32_e32 vcc, 33, v0
+s_and_b32 vcc_hi, 0, s20
+s_mov_b64 s[16:17], vcc
+v_cmp_le_u32_e32 vcc, 24, v0
+v_xor_b32_e32 v3, vcc_hi, v3
+)",
+                                    Target::Ballot64);
+    EXPECT_EQ(name(outcome.verdict), "pass") << outcome.detail;
+}
+
+// Lane 21 is out of the loop, or never in it, when the loop writes its word; the lane reads it after.
+TEST(ShaderFuzzFound, ALoopWritesTheWordOfALaneThatLeftIt) {
+    const auto outcome = outcome_of(R"(v_mov_b32_e32 v3, 0
+v_mov_b32_e32 v2, 37
+s_mov_b32 s20, 28
+v_cmp_le_u32_e64 s[18:19], 22, v0
+s_and_saveexec_b64 s[40:41], s[18:19]
+s_mov_b32 s30, 0
+L2:
+v_cmpx_lt_u32_e32 s30, v0
+s_cbranch_execz L3
+v_writelane_b32 v2, s20, 21
+s_add_i32 s30, s30, 25
+s_branch L2
+L3:
+s_andn2_b64 exec, s[40:41], exec
+v_xor_b32_e32 v3, v2, v3
+)",
+                                    Target::Compute64);
+    EXPECT_EQ(name(outcome.verdict), "pass") << outcome.detail;
+}
 
 TEST(ShaderFuzzKnown, EveryListedProgramStillFailsTheWayTheListSays) {
     std::set<std::string> names;

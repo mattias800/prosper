@@ -197,6 +197,7 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
     PlaceholderWord word;
     bool missing = false;
     if (!hard_operand(rs, operand, word, missing)) return false;
+    if (&operand == &in.src[1] && select_takes_known_word(rs, in)) return false;
     // The marks may call a word hard only because they forgot a fact. Where the analysis proves the
     // guest's word, a VGPR that prosper holds an SSA value of is that word (emission_facts.hpp). The
     // trace below walks the program once per read; a proven one needs it only to be counted.

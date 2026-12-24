@@ -81,6 +81,7 @@ struct WordFactOptions {
     // on, or the emitter's form of it says what no lane gives (fragment_wave_minimum.hpp).
     std::vector<uint32_t> never_empty_readfirsts;
     IndexRanges relative_indices;   // what M0 can be at a relative access; one left out: anything
+    uint32_t allocated_vgprs = 0;   // the registers a relative access can reach; 0: not known
     WordFactAblations ablations;
     bool operator==(const WordFactOptions&) const = default;
 };

@@ -551,6 +551,7 @@ uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word) {
     if (!mask_gives_words(b) || rs.sreg_merge_placeholder.contains(word)) return 0;
     for (const int half : {0, 1}) {
         const int root = word - half;
+        if (root == 107) continue;   // VCC, not a pair of its own: root 106 answers
         uint32_t mask = root == 106 ? rs.vcc : 0;
         if (const auto saved = rs.sreg_bool.find(root);
             root != 106 && saved != rs.sreg_bool.end() && !rs.sreg_bool_b32.contains(root))

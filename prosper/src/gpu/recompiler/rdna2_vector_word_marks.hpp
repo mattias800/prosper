@@ -106,10 +106,22 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in);
 // by (M0 value, offset) takes the spilled word in the lanes EXEC holds and keeps what this path
 // spilled there before in the others. lds_addtid_marks takes the marks of both, and says the other
 // lanes are missing when nothing was. The matching ds_read_addtid_b32 reload carries them (#5183).
+// V_CNDMASK_B32 takes SRC1 only in the lanes of its condition. True when SRC1 is a word known in all
+// of those lanes, whatever it misses in the rest of EXEC.
+// CONFIDENCE: HIGH -- RDNA2 ISA 70648 section 12.7: D.u = VCC[threadId] ? S1.u : S0.u.
+bool select_takes_known_word(const RegState& rs, const Rdna2Inst& in);
+// Whether two ADDTID slots (M0 SSA id << 32 | offset) may share memory in some lane. The address is
+// M0 + offset + 4 * lane, so slots less than one wave of dwords apart do; M0 values that are not
+// constants compare only with themselves.
+bool addtid_slots_overlap(const SpirvCompute& b, uint64_t slot, uint64_t other);
+// Whether a slot the emitter holds nothing for was never spilled on the way here, and what a reload
+// of one gets: whatever an earlier wave left.
+bool addtid_never_spilled(const SpirvCompute& b, uint64_t key);
+ScalarSourceMarks unspilled_addtid_marks();
 void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, uint32_t m0);
 // Whether every lane EXEC enables has spilled to the slot (addtid_slot_key) the reload at `pc` names.
 // A lane that has not reads memory this model does not have.
-bool addtid_reload_is_spilled(const RegState& rs, uint32_t pc, uint64_t key);
+bool addtid_reload_is_spilled(const SpirvCompute& b, const RegState& rs, uint32_t pc, uint64_t key);
 ScalarSourceMarks vector_relative_source_marks(const SpirvCompute& b, const RegState& rs,
                                                const Rdna2Inst& in);
 ScalarSourceMarks vector_lane_read_marks(const RegState& rs, const Rdna2Inst& in);

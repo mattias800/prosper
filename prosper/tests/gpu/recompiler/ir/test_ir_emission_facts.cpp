@@ -96,6 +96,31 @@ TEST(IrEmissionFacts, ALaneWriteLeavesNoValueOfTheRegister) {
     EXPECT_EQ(guest->at(1, vgpr_word(3)), Validity::Defined);
 }
 
+// A loop keeps the lanes of one round in two lanes of a VGPR and takes them back at its end, so EXEC
+// only narrows and a word written before the loop is still known behind it.
+TEST(IrEmissionFacts, AMaskSpilledByHalvesComesBackAsThatMask) {
+    // v_cmpx_gt_u32 9, v0; v_mov v5, 3; loop: v_cmpx_gt_u32 3, v1; s_cbranch_execz out;
+    // v_writelane v20, exec_lo, 3; v_writelane v20, exec_hi, 4; v_cmpx_gt_u32 2, v2; v_add v1, 1, v5;
+    // v_readlane s0, v20, 3; v_readlane s1, v20, 4; s_mov_b64 exec, s[0:1]; s_branch loop; out: ...
+    const Words halves{
+        0x7da80089u, 0x7e0a0283u, 0x7da80283u, 0xbf88000cu, 0xd7610014u, 0x0001067eu,
+        0xd7610014u, 0x0001087fu, 0x7da80482u, 0x4a020a81u, 0xd7600000u, 0x00010714u,
+        0xd7600001u, 0x00010914u, 0xbefe0400u, 0xbf82fff2u, 0x4a120a82u,
+    };
+    // Asked inside the loop: it is left with no lane on, where every read is known.
+    const auto loop_reads = [](const Words& code) {
+        Compile c;
+        c.begin(code, 5);
+        for (const Rdna2Inst& in : c.ins)
+            if (in.pc == 9) return c.facts.reads_defined(in, 5, {});
+        return false;
+    };
+    EXPECT_TRUE(loop_reads(halves));
+    auto swapped = halves;   // s1 comes from lane 3, too: no mask
+    swapped[13] = halves[11];
+    EXPECT_FALSE(loop_reads(swapped));
+}
+
 TEST(IrEmissionFacts, AReadfirstlaneResultIsNotTakenForTheFirstLanesValue) {
     const EmittedRoutes native{{}, [](uint32_t) { return true; }};
     const EmittedRoutes emitted_own_lane{{0}, native.first_lane};

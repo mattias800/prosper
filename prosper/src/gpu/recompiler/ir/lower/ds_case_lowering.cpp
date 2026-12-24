@@ -91,11 +91,7 @@ bool lower_ds_case(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,
             return true;
         }
         auto slot = rs.lds_addtid.find(((uint64_t)m0->second << 32) | in.literal);
-        if (slot == rs.lds_addtid.end()) {
-            ok = false;
-            return true;
-        }
-        if (!addtid_reload_is_spilled(rs, in.pc, slot->first)) {
+        if (slot == rs.lds_addtid.end() || !addtid_reload_is_spilled(b, rs, in.pc, slot->first)) {
             b.stage_reject_pc = in.pc;
             b.stage_reject_reason = "addtid-reload-without-a-proven-spill";
             ok = false;

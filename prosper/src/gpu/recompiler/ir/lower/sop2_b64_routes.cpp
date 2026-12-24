@@ -167,6 +167,9 @@ std::optional<bool> Sop2Lowering::route_b64_mask_logical() {
                      : in.opcode == 0x19 ? b.lor(n0, n1)   // nand
                      : in.opcode == 0x1b ? b.land(n0, n1)   // nor
                                          : b.logical_not(x);   // xnor
+        // Where every case holds the whole wave a vote gives it. Nothing else provides it to a reader
+        // that is not a branch (s_cselect), and without a reader the driver drops the vote.
+        if (mask_gives_words(b)) rs.scc = b.native_wave_any(r);
         const auto words = native_logical_result_words(b, rs, in, r);
         if (native_logical_data_demanded(b, in) && (!words[0] || !words[1]) &&
             !mask_gives_words(b)) {

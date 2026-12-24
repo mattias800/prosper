@@ -106,7 +106,7 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
            options.ablations.as_good_as_exec, options.ablations.image_address_not_listed,
            options.lane_write_drops_vgpr, options.vcc_dwords_need_proof, options_.bool_vcc_halves,
            options_.own_lane_readfirsts, options_.never_empty_readfirsts, addtid_slots_,
-           &options_.relative_indices})),
+           &options_.relative_indices, options.allocated_vgprs})),
       entry_fact_([entry, options, lanes = lanes_.of(0)](WordId word) {
           // CONFIDENCE: HIGH -- a region is entered with an EXEC, and the lane sets are stated
           // relative to it. Wave32 ignores the upper half (ISA 70648 2.1).

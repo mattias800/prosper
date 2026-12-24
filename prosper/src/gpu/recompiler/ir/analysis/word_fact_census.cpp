@@ -131,6 +131,7 @@ void WordFactCensus::program(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst
         context->values = cfg::build_exec_values(cfg, context->ins,
                                                  {.dispatch_reloads = dispatcher,
                                                   .ancestor_relations = true,
+                                                  .mask_halves = launch_.options.wave_size == 64,
                                                   .wave32_masks = launch_.options.wave_size == 32});
     }
     context->launch = launch_;
