@@ -91,7 +91,8 @@ struct Emitter {
     }
     void expect_copy_refusal(uint32_t pc) const {
         EXPECT_EQ(b.stage_reject_pc, pc);
-        EXPECT_EQ(b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+        EXPECT_TRUE(b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"))
+            << b.stage_reject_reason;
         EXPECT_EQ(ballots(b), 0u);
     }
 };

@@ -187,6 +187,9 @@ bool validate_saved_mask_copy_words(SpirvCompute& b, const RegState& rs, const R
         return true;
     b.stage_reject_pc = in.pc;
     b.stage_reject_reason = "saved-mask-copy-words-unavailable";
+    if (const auto reader = b.native_logical_data_readers.find(in.pc);
+        reader != b.native_logical_data_readers.end())
+        b.stage_reject_reason += " read-at=" + std::to_string(reader->second);
     return false;
 }
 

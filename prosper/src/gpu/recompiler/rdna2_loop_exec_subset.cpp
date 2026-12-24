@@ -13,6 +13,7 @@
 //     it (loop_only_clears_mask). A switch inside a loop is compiled to that: one pair holds the lanes
 //     still looping, each case reloads EXEC from it, and leaving clears bits. Its joins keep the
 //     fact (join_structured_saved_masks).
+#include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_loop_exec_data.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -50,6 +51,36 @@ bool narrowing_exec_form(const Rdna2Inst& in) {
     if (in.dst.value != 126) return false;
     if (in.fmt == Rdna2Format::SOP1) return in.opcode == kSop1OpcodeMovB64 && sgpr_pair(in.src[0]);
     if (in.fmt == Rdna2Format::SOP2) return in.opcode == 0x0fu || in.opcode == 0x15u;
+    return false;
+}
+
+// S_ORN2_SAVEEXEC_B64 sX, EXEC turns every lane on for a wave operation, and S_MOV_B64 EXEC, sX ends
+// that. True when the pair stands in one stretch without a branch or another write of EXEC or sX, so
+// the loop's EXEC is the same after it.
+bool restored_whole_wave(const std::vector<Rdna2Inst>& ins, size_t at) {
+    const Rdna2Inst& save = ins[at];
+    if (save.fmt != Rdna2Format::SOP1 || save.opcode != kSop1OpcodeOrn2SaveexecB64 ||
+        save.src[0].value != 126 || !sgpr_pair(save.src[0]) || !sgpr_pair(save.dst))
+        return false;
+    const int saved = save.dst.value;
+    for (size_t i = at + 1; i < ins.size(); ++i) {
+        const Rdna2Inst& in = ins[i];
+        if (writes_exec(in))
+            return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64 &&
+                   in.dst.value == 126 && sgpr_pair(in.src[0]) && in.src[0].value == saved &&
+                   std::ranges::none_of(ins, [&](const Rdna2Inst& jump) {
+                       return jump.fmt == Rdna2Format::SOPP &&
+                              sopp_opcode_is_direct_branch(jump.opcode) &&
+                              branch_target(jump) > save.pc && branch_target(jump) <= in.pc;
+                   });
+        bool ends = in.is_end || rdna2_may_write_unnamed_register_or_leave_cfg(in) ||
+                    (in.fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(in.opcode)) ||
+                    (saved == 106 && writes_vcc_as_mask(in));
+        for_each_scalar_write(in, [&](int base, uint32_t width) {
+            ends |= base <= saved + 1 && base + static_cast<int>(width) > saved;
+        });
+        if (ends) return false;
+    }
     return false;
 }
 
@@ -106,8 +137,10 @@ LoopExecSubset::LoopExecSubset(const SpirvCompute& b, const std::vector<Rdna2Ins
     // this checked proof does not establish.
     if (certified_ || !b.is_fragment) return;
     bool narrows = false;
-    for (const auto& in : ins) {
+    for (size_t i = 0; i < ins.size(); ++i) {
+        const Rdna2Inst& in = ins[i];
         if (in.pc < loop.header_pc || in.pc >= loop.backedge_pc || !writes_exec(in)) continue;
+        if (restored_whole_wave(ins, i)) continue;
         if (!narrowing_exec_form(in)) return;
         narrows = true;
     }

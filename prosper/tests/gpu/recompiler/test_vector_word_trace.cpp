@@ -93,6 +93,7 @@ TEST(ScalarWordTrace, NamesTheScalarSourcesTheResultAndAWorseJoin) {
     std::string text;
     std::array<char, 256> buffer{};
     while (std::fgets(buffer.data(), buffer.size(), out.get())) text += buffer.data();
-    EXPECT_EQ(text, "word pc=42 scalar src s5=loop src s107=mask -> s4=loop scc=loop\n"
-                    "word join s4=loop -> s4=missing\n");
+    EXPECT_EQ(text,
+              "word pc=42 scalar src s5=loop(s5@7) src s107=mask -> s4=loop(s5@7) scc=loop(s5@7)\n"
+              "word join s4=loop(s5@7) -> s4=missing\n");
 }

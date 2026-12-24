@@ -85,6 +85,8 @@ bool vector_write_completes_active_word(const Rdna2Inst& in);
 bool vector_read_completes_active_word(const Rdna2Inst& in);
 void union_source_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other);
 void union_operand_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other);
+// `phi` holds the value `entry` on every path: whatever lies within one lies within the other.
+void record_exec_equal(RegState& rs, uint32_t phi, uint32_t entry);
 // Called only after a genuine Bool-domain logical producer has emitted its result.
 void record_exec_mask_subset(RegState& rs, uint32_t result, uint32_t left, uint32_t right,
                              uint32_t opcode, uint32_t previous_exec);

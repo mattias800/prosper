@@ -9,6 +9,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_loaded_arbitrary.hpp"
 #include "gpu/recompiler/rdna2_scalar_exec_scopes.hpp"
+#include "gpu/recompiler/ir/lower/vop1_fragment_readfirst.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <set>
@@ -192,6 +193,19 @@ SavedB64MaskSnapshot snapshot_saved_b64_masks(SpirvCompute& b, const RegState& r
     note_placeholder_resources(b, rs, in);
     snapshot.scalar_first_lane_agrees = scalar_scope_first_lane_agrees(b, rs, in);
     snapshot.scalar_local_index_waterfall = scalar_scope_local_index_waterfall(b, in);
+    snapshot.scalar_broadcast = in.fmt == Rdna2Format::VOP1 && rdna2_lane_read_writes_sgpr(in) &&
+                                ir::native_fragment_takes_first_lane(b, in.pc);
+    // The smallest word of a wave is known for an empty EXEC too (all ones), so nothing but the
+    // loop assumptions behind the enabled lanes stays on it.
+    if (auto& marks = snapshot.source_marks; b.wave_minimum_pcs.contains(in.pc) &&
+                                             marks.placeholder && snapshot.scalar_broadcast &&
+                                             vector_word_defined_in_exec(rs, marks, rs.exec)) {
+        ScalarSourceMarks minimum;
+        minimum.blanket_roots = source_roots_in_exec(rs, marks, rs.exec);
+        minimum.placeholder = !minimum.blanket_roots.empty();
+        minimum.memory = marks.memory;
+        marks = std::move(minimum);
+    }
     note_memory_address(b, rs, in, snapshot.source_marks);   // #5193, before the roots are cleared
     note_placeholder_memory_contract(b, rs, in, snapshot.source_marks);
     if (in.fmt == Rdna2Format::FLAT || in.fmt == Rdna2Format::MUBUF ||

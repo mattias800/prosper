@@ -286,6 +286,7 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
                                        request.allow_smem, request.rt, /*allow_wave*/ false);
     if (handled && ok)
         record_scalar_write(state, in, allows_compute_scalar_vcc_bridge(b), saved_masks);
+    publish_parked_reload(b, state, in);
     if (handled && ok) retain_saved_mask_words(b, state, in);
     // The word lost before this case is gone, whether or not a dword stands for the new one
     // (s_getpc_b64 leaves none, and its table load needs none).

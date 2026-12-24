@@ -66,5 +66,11 @@ private:
 // One line where two paths meet and SGPR `reg` is known less well than before. `before` is what
 // scalar_word_state answered then; it is empty while the trace is off, and nothing is printed.
 std::string scalar_word_state(const RegState& rs, int reg);
+// "loop pc=3877 broke v0: missing-everywhere": a header's assumption the back edge does not keep, and
+// the word it brings instead.
+void trace_broken_loop_root(const RegState& rs, uint64_t root);
+// "loop pc=5461 exec phi %3 of %1, back edge %7 < %3": the masks a loop's header joins.
+void trace_loop_exec(const RegState& rs, uint32_t header_pc, uint32_t phi, uint32_t entry,
+                     uint32_t backedge);
 void trace_scalar_word_join(const RegState& rs, int reg, const std::string& before);
 }   // namespace prosper::gpu

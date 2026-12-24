@@ -84,7 +84,8 @@ struct Emitter {
         });
         ASSERT_NE(copy, ins.end());
         EXPECT_EQ(b.stage_reject_pc, copy->pc);
-        EXPECT_EQ(b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+        EXPECT_TRUE(b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"))
+            << b.stage_reject_reason;
         EXPECT_EQ(ballots(b), 0u);
     }
 };
@@ -347,7 +348,8 @@ TEST(CountedCopyContinuation, CopiedBuilderCannotReuseAnExpiredBodyFrame) {
         if (in.pc >= 8) suffix.push_back(in);
     EXPECT_FALSE(emit_body(*copied, *copied_state, suffix, {}, nullptr, true, false, {},
                            code.data(), code.size()));
-    EXPECT_EQ(copied->stage_reject_reason, "saved-mask-copy-words-unavailable");
+    EXPECT_TRUE(copied->stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"))
+        << copied->stage_reject_reason;
     EXPECT_EQ(copied->stage_reject_pc, 8u);
 }
 

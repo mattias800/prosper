@@ -380,6 +380,13 @@
     // Original invocation-domain fragment mask generations with no physical DATA live-out.
     // Register-wide demand from another generation cannot require these producers' words.
     std::set<uint32_t> fragment_bool_only_saved_mask_pcs;
+    // V_WRITELANEs that park half of a mask in a lane, and S_MOV_B32s that copy one, where nothing
+    // reads the word as a number: the lane keeps the mask itself, the copy keeps nothing. And the
+    // V_READLANEs after which an SGPR pair is that mask again.
+    std::set<uint32_t> fragment_parked_mask_pcs;
+    std::map<uint32_t, int> fragment_parked_reload_roots;
+    // V_CMP_{EQ,NE}_U64 of two masks.
+    std::set<uint32_t> fragment_mask_compare_pcs;
     // Native NGG copies preserve only the same current whole-mask predicate generation.
     std::set<uint32_t> ngg_bool_only_vcc_copy_pcs;
     std::array<uint32_t, 10> native_vcc_copy_entry_domain{};

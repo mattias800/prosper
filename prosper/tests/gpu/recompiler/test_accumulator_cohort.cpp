@@ -1,4 +1,3 @@
-#include "gpu/recompiler/rdna2_accumulator_cohort.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
@@ -10,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <vector>
 namespace {
 using namespace prosper::gpu;
@@ -148,35 +148,20 @@ struct WordFrame {
         source.scoped_blanket_roots = {input_active};
     }
 };
-void expect_same_planes(const ScalarSourceMarks& a, const ScalarSourceMarks& b) {
-    EXPECT_EQ(a.placeholder, b.placeholder);
-    EXPECT_EQ(a.hard, b.hard);
-    EXPECT_EQ(a.memory, b.memory);
-    EXPECT_EQ(a.arbitrary, b.arbitrary);
-    EXPECT_EQ(a.scoped_complete_word, b.scoped_complete_word);
-    EXPECT_EQ(a.blanket_roots, b.blanket_roots);
-    EXPECT_EQ(a.scoped_blanket_roots, b.scoped_blanket_roots);
-}
 }   // namespace
-TEST(AccumulatorCohort, ARefinementChangesOnlyTheOrdinaryCoverageOwner) {
+TEST(AccumulatorCohort, ANarrowerAccumulationKeepsTheWiderOwner) {
     WordFrame f;
-    auto ordinary = f.rs;
-    record_vector_word_marks(ordinary, f.in, f.source);
-    record_vector_word_marks_preserving_cohort(f.rs, f.in, f.source);
-    const auto& before = ordinary.vreg_source_marks.at(2);
+    record_vector_word_marks(f.rs, f.in, f.source);
     const auto& after = f.rs.vreg_source_marks.at(2);
-    EXPECT_EQ(before.outside_exec, 20u);
     EXPECT_EQ(after.outside_exec, 10u);
-    expect_same_planes(before, after);
-    EXPECT_EQ(f.rs.vreg, ordinary.vreg);
-    EXPECT_EQ(f.rs.exec, ordinary.exec);
-    EXPECT_EQ(f.rs.exec_subset_of, ordinary.exec_subset_of);
-    EXPECT_EQ(f.rs.unavailable_saved_mask_words, ordinary.unavailable_saved_mask_words);
-    EXPECT_EQ(f.rs.sreg_merge_placeholder, ordinary.sreg_merge_placeholder);
+    EXPECT_TRUE(after.scoped_complete_word);
+    EXPECT_EQ(after.scoped_blanket_roots, (std::set<uint64_t>{f.old_active, f.input_active}));
+    EXPECT_TRUE(after.blanket_roots.contains(f.old_inactive)) << "owed by the untouched lanes";
+    EXPECT_FALSE(after.blanket_roots.contains(f.input_inactive)) << "no lane of it was read";
 }
 TEST(AccumulatorCohort, BothActiveDependenciesRemainLiveAndInactiveRootsStaySeparate) {
     WordFrame f;
-    record_vector_word_marks_preserving_cohort(f.rs, f.in, f.source);
+    record_vector_word_marks(f.rs, f.in, f.source);
     f.rs.exec = 10;
     const uint32_t word = 0x7d840502u;
     const auto compare = rdna2_decode_one(&word, 1);
@@ -191,53 +176,18 @@ TEST(AccumulatorCohort, BothActiveDependenciesRemainLiveAndInactiveRootsStaySepa
     f.rs.exec = 30;
     EXPECT_FALSE(fresh_mask_sources_defined(b, f.rs, compare));
 }
-TEST(AccumulatorCohort, ACurrentReaderKeepsTheOrdinaryActiveRootSet) {
-    WordFrame f;
-    auto ordinary = f.rs;
-    record_vector_word_marks(ordinary, f.in, f.source);
-    record_vector_word_marks_preserving_cohort(f.rs, f.in, f.source);
-    const auto& before = ordinary.vreg_source_marks.at(2);
-    const auto& after = f.rs.vreg_source_marks.at(2);
-    EXPECT_TRUE(vector_word_defined_in_exec(ordinary, before, 20));
-    EXPECT_TRUE(vector_word_defined_in_exec(f.rs, after, 20));
-    EXPECT_EQ(before.scoped_blanket_roots, after.scoped_blanket_roots);
-    EXPECT_TRUE(vector_word_defined_in_exec(f.rs, after, 10));
-    EXPECT_FALSE(vector_word_defined_in_exec(ordinary, before, 10));
-}
-TEST(AccumulatorCohort, UnsupportedOrIncompleteContextsKeepTheOrdinaryTransfer) {
-    for (unsigned mutation = 0; mutation < 17; ++mutation) {
+TEST(AccumulatorCohort, AnInputOrOldWordMissingInExecGetsNoOwner) {
+    for (const bool input : {true, false}) {
         WordFrame f;
-        switch (mutation) {
-            case 0: f.rs.vector_wave_size = 32; break;
-            case 1: f.rs.exec_narrowed = false; break;
-            case 2: f.rs.vector_full_exec = true; break;
-            case 3: f.rs.exec_subset_of.clear(); break;
-            case 4: f.rs.vreg_source_marks.at(2).scoped_complete_word = false; break;
-            case 5: f.rs.vreg_source_marks.at(2).outside_exec = 0; break;
-            case 6: f.rs.vreg_source_marks.at(2).hard = false; break;
-            case 7: f.rs.vreg_source_marks.at(2).outside_exec = 20; break;
-            case 8:
-                f.source.scoped_complete_word = false;
-                f.source.outside_exec = 0;
-                break;
-            case 9: f.source.outside_exec = 30; break;
-            case 10: f.in.has_modifier = true; break;
-            case 11: f.in.has_dpp = true; break;
-            case 12: f.in.has_sdwa = true; break;
-            case 13: f.in.words[0] ^= 1u; break;
-            case 14: f.rs.vreg.clear(); break;
-            case 15: f.rs.vreg.at(2) = 0; break;
-            case 16: f.in.len_dwords = 0; break;
-        }
-        auto ordinary = f.rs;
-        record_vector_word_marks(ordinary, f.in, f.source);
-        record_vector_word_marks_preserving_cohort(f.rs, f.in, f.source);
-        ASSERT_EQ(f.rs.vreg_source_marks.size(), ordinary.vreg_source_marks.size()) << mutation;
-        for (const auto& [reg, mark] : ordinary.vreg_source_marks) {
-            const auto& after = f.rs.vreg_source_marks.at(reg);
-            expect_same_planes(mark, after);
-            EXPECT_EQ(mark.outside_exec, after.outside_exec) << mutation;
-        }
+        auto& missing = input ? f.source : f.rs.vreg_source_marks.at(2);
+        missing.scoped_complete_word = false;
+        missing.scoped_blanket_roots.clear();
+        missing.blanket_roots.clear();
+        missing.outside_exec = 0;
+        record_vector_word_marks(f.rs, f.in, f.source);
+        const auto& after = f.rs.vreg_source_marks.at(2);
+        EXPECT_FALSE(vector_word_defined_in_exec(f.rs, after, 20)) << input;
+        EXPECT_FALSE(vector_word_defined_in_exec(f.rs, after, 10)) << input;
     }
 }
 

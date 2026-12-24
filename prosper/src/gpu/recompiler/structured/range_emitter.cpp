@@ -132,6 +132,7 @@ bool RangeEmitter::emit_instruction(const Rdna2Inst& in) {
         emit_alu(b, rs, in, ok, q.allow_exec_update, &safe, q.allow_smem, q.rt, wave_ok);
     if (handled && ok)
         record_scalar_write(rs, in, allows_compute_scalar_vcc_bridge(b), saved_masks);
+    publish_parked_reload(b, rs, in);
     if (handled && ok) retain_saved_mask_words(b, rs, in);
     if (!handled || !ok) {
         report_unlowered(in, handled);

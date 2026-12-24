@@ -20,6 +20,7 @@ bool Sop1Lowering::lower() {
     if (auto routed = route_exec_half_from_vcc_half()) return *routed;
     if (auto routed = route_exec_half_immediate()) return *routed;
     if (auto routed = route_mov_b32_mask()) return *routed;
+    if (auto routed = route_mov_b32_parked_half()) return *routed;
     if (auto routed = route_mov_b32_exec_lo_full()) return *routed;
     if (auto routed = route_saveexec_b32()) return *routed;
     if (auto routed = route_wqm_b32()) return *routed;

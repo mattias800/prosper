@@ -7,6 +7,19 @@
 
 namespace prosper::gpu::ir {
 
+// Half of a mask that has no word here, copied to where nothing reads it as a number. The register is
+// written and holds no value, so a read of it that the proof missed refuses.
+std::optional<bool> Sop1Lowering::route_mov_b32_parked_half() {
+    if (in.opcode != kSop1OpcodeMovB32 || !b.fragment_parked_mask_pcs.contains(in.pc) ||
+        rs.sreg.contains(in.src[0].value))
+        return std::nullopt;
+    rs.sreg_entry_m0.erase(in.dst.value);
+    rs.sreg.erase(in.dst.value);
+    rs.sreg_srt.erase(in.dst.value);
+    retire_scalar_data_word_mask(rs, in.dst.value);
+    return true;
+}
+
 std::optional<bool> Sop1Lowering::route_mov_b32_mask() {
     // Wave32 shaders use the low 32-bit halves of EXEC/VCC for the same save/copy/restore
     // idioms that wave64 shaders express with s_mov_b64.  A wave mask is one bool in this

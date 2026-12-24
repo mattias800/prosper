@@ -245,8 +245,9 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     b.emit_label(mergeL);
     join_loop_continue(pre_continue, preblock, loop_continue(), thenEnd);
     for (int r : ifv) rs.vreg[r] = b.emit_phi_2way(b.t_u32, pre_v[r], preblock, then_v[r], thenEnd);
+    std::vector<ScalarScopeJoin> scopes;
     for (int r : ifs) {   // `rs` is the taken arm; the skipped edge is `pre_*`
-        join_merge_edge(rs, r, pre_marks);
+        join_merge_edge(rs, r, pre_marks, scopes);
         if (!join_entry_m0(rs, r, pre_entry_m0.count(r) != 0)) continue;   // #3133
         rs.sreg[r] = b.emit_phi_2way(b.t_u32, pre_s[r], preblock, then_s[r], thenEnd);
     }
@@ -261,6 +262,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     // Merge EXEC; narrowing on either edge keeps post-merge writes predicated.
     if (then_exec != pre_exec)
         rs.exec = merge_exec_arm(b, rs, pre_exec, preblock, then_exec, thenEnd);
+    for (const ScalarScopeJoin& scope : scopes) publish_scalar_scope_join(rs, scope);
     rs.exec_narrowed = pre_narrowed || then_narrowed;
     if (!join_structured_saved_masks(b, rs, pre_masks, then_masks, preblock, thenEnd, ins,
                                      F.branch_pc, F.target_pc))
@@ -350,9 +352,10 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
         uint32_t ev = walk.vget(r);
         if (then_v[r] != ev) rs.vreg[r] = b.emit_phi_2way(b.t_u32, then_v[r], thenEnd, ev, elseEnd);
     }
+    std::vector<ScalarScopeJoin> scopes;
     for (int r : ws) {
         const uint32_t es = else_s[r];
-        join_merge_edge(rs, r, then_marks);
+        join_merge_edge(rs, r, then_marks, scopes);
         // `rs` is the else edge here (the then arm's state was rolled back).
         if (!join_entry_m0(rs, r, then_entry_m0.count(r) != 0)) continue;   // #3133
         if (then_s[r] != es) rs.sreg[r] = b.emit_phi_2way(b.t_u32, then_s[r], thenEnd, es, elseEnd);
@@ -366,6 +369,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
                      ? 0u
                      : b.emit_phi_2way(b.t_bool, then_vcc, thenEnd, rs.vcc, elseEnd);
     if (then_exec != rs.exec) rs.exec = merge_exec_arm(b, rs, then_exec, thenEnd, rs.exec, elseEnd);
+    for (const ScalarScopeJoin& scope : scopes) publish_scalar_scope_join(rs, scope);
     rs.exec_narrowed = then_narrowed || rs.exec_narrowed;
     rs.sreg_written.insert(then_written.begin(), then_written.end());
     for (int reg : then_written) rs.sreg_input.erase(reg);

@@ -475,6 +475,10 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         mask_write = in.sdst.value;
     }
 
+    if (const auto parked = b.fragment_parked_reload_roots.find(in.pc);
+        parked != b.fragment_parked_reload_roots.end())
+        mask_write = parked->second;   // rdna2_parked_mask_reloads.hpp
+
     std::set<int> kept_words;   // the other half of a mask that loses one (take_mask_words)
     const auto erase_overlapping = [&](int base, uint32_t width) {
         const std::set<int> before = mask_words ? masks : std::set<int>{};

@@ -112,6 +112,10 @@ bool LoopPhis::patch_backedge(uint32_t cont, const std::function<uint32_t()>& vc
         if (!value && phi.dom == kPhiMask) return false;
         if (!value && phi.dom == kPhiScc) value = lost_scc_marker(b);
         b.patch_phi(phi.patch, value, cont);
+        // CONFIDENCE: HIGH -- a phi of the value it entered with and itself is that value.
+        if (phi.dom == kPhiExec) trace_loop_exec(walk_.rs, header_pc_, phi.phi, entry_exec_, value);
+        if (phi.dom == kPhiExec && value == phi.phi)
+            record_exec_equal(walk_.rs, phi.phi, entry_exec_);
     }
     return true;
 }

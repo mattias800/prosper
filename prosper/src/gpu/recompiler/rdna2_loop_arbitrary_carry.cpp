@@ -55,6 +55,19 @@ bool settle_inner_roots(LoopRootVerdicts& verdict, const SpirvCompute& b, uint32
     return grew;
 }
 
+// What the header's promise about `word` rests on. A word it called defined inside an owner, brought
+// back defined there, needs nothing that is only about lanes outside an owner: the root for those
+// lanes answers for them.
+std::set<uint64_t> promise_roots(const RegState& rs, const ScalarSourceMarks& back,
+                                 const std::map<int, uint32_t>& confined, int word) {
+    std::set<uint64_t> roots = back.blanket_roots;
+    const auto owner = confined.find(word);
+    if (back.hard && owner != confined.end() &&
+        vector_word_defined_in_exec(rs, back, owner->second))
+        std::erase_if(roots, arbitrary_outside_root);
+    return roots;
+}
+
 }   // namespace
 
 LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, uint32_t header_pc,
@@ -72,7 +85,9 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
         const int held = arbitrary_outside_root(root) ? word - kArbitraryOutsideRootOffset : word;
         const auto back = known != backedge.end() ? known->second : carried_word_marks(rs, held);
         auto& owed = b.loop_blanket_roots_owed[root];
-        owed.insert(back.blanket_roots.begin(), back.blanket_roots.end());
+        const auto roots = arbitrary_outside_root(root) ? back.blanket_roots
+                                                        : promise_roots(rs, back, confined, word);
+        owed.insert(roots.begin(), roots.end());
         owed.insert(back.scoped_blanket_roots.begin(), back.scoped_blanket_roots.end());
         owed.erase(root);
         if (owed.empty()) b.loop_blanket_roots_owed.erase(root);
@@ -101,7 +116,8 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
                 !back.hard ||
                 (owner != confined.end() && vector_word_defined_in_exec(rs, back, owner->second));
             const bool arbitrary_back = vector_blanket_word(word) && back.hard && back.arbitrary;
-            bool violated = any_in(back.blanket_roots, verdict.violated);
+            const auto roots = promise_roots(rs, back, confined, word);
+            bool violated = any_in(roots, verdict.violated);
             bool weak = false;
             if (!violated && arbitrary.contains(word)) {
                 // CONFIDENCE: MED -- the header already promised only "defined or arbitrary"
@@ -111,7 +127,7 @@ LoopRootVerdicts loop_root_verdicts(const SpirvCompute& b, const RegState& rs, u
                 // CONFIDENCE: MED -- the header promised DEFINED. An arbitrary back edge, or one
                 // defined only under a weakly held root, keeps the weaker promise every read that
                 // needed no more than "no hard lane" relied on (fresh predicates, bounded reads).
-                weak = defined ? any_in(back.blanket_roots, verdict.weak) : arbitrary_back;
+                weak = defined ? any_in(roots, verdict.weak) : arbitrary_back;
                 violated = !defined && !arbitrary_back;
                 // A scalar word holds no arbitrary value, and a strong read (an unbounded or
                 // writing address, a vector value read into a scalar) needed the definedness.
