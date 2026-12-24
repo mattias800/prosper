@@ -726,6 +726,7 @@ PROSPER_NO_STENCIL  unclassified
 PROSPER_NO_STORAGE_MATERIALIZE_CENSUS  unclassified
 PROSPER_NO_SUBGROUP_SCAN_MEMO  unclassified
 PROSPER_NO_SUBMIT_DEPTH_ARRAY_SNAPSHOT_REUSE  unclassified
+PROSPER_NO_SUBMIT_PARKING  selector  #5671  # fold past an unsatisfied WAIT_REG_MEM instead of letting the other queues run
 PROSPER_NO_SUBMIT_TEXTURE_DECODE_SCOPE  unclassified
 PROSPER_NO_SUBMIT_TEXTURE_VALIDATION_REUSE  unclassified
 PROSPER_NO_SWIZZLE  unclassified
@@ -804,6 +805,7 @@ PROSPER_PROVENANCE_MIN_DRAWS  unclassified
 PROSPER_PTRLIKE_WIDE  unclassified
 PROSPER_PUMP_USEREV  unclassified
 PROSPER_PUNCH  unclassified
+PROSPER_QUEUELOG  diagnostic  # label writes and waits per guest queue
 PROSPER_READBACK_WHY  unclassified
 PROSPER_READBACK_WHY_MIN_SUBMIT  unclassified
 PROSPER_READBYTES  unclassified

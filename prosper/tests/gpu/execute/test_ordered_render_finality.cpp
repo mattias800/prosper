@@ -245,6 +245,16 @@ protected:
     uint64_t selected_source_ = 0;
 };
 
+// A submission that stopped at a wait shows its picture later, perhaps after a part without draws.
+TEST_F(OrderedRenderFinality, AnUnpublishedPictureIsHandedToTheCaller) {
+    RenderedFrame held;
+    EXPECT_FALSE(execute_ordered_and_present(two_draws(), 1, 1, submit_, false, &held));
+    EXPECT_EQ(present_frame_seq(), 0u);
+    ASSERT_TRUE(held.storage);
+    ASSERT_FALSE(produced_pixels_.empty());
+    EXPECT_EQ(held.storage, produced_pixels_.back());
+}
+
 TEST_F(OrderedRenderFinality, AdjacentSnapshotDrawsFinalizeTheSecondDraw) {
     mutate_after_first_ = true;
     execute(two_draws());

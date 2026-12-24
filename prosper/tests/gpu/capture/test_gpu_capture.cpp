@@ -3460,12 +3460,38 @@ int main(int argc, char** argv) {
               !gds_metadata_replay.dma_copies[0].destination_data,
           "metadata-only memory-to-GDS capture materializes with unavailable backings explicit");
 
-    GpuCaptureFile unsupported_gds_source = gds_capture;
-    unsupported_gds_source.dma_copies[0].sels = 3u | (1u << 8) |
-        kDmaDataAddressSource;
-    CHECK(!serialize_gpu_capture(unsupported_gds_source, gds_capture_bytes, error) &&
-              error == "unsupported ordered DMA GDS source selector",
-          "capture rejects the unsupported GDS-to-memory direction fail-visibly");
+    // The other direction: a counter copied from GDS to memory replays from the captured snapshot.
+    {
+        GpuState::DmaCopy readback = gds_copy;
+        readback.dst = gds_copy.src;   // memory the reader of this test knows
+        readback.src = gds_copy.dst;
+        readback.sels = 3u | (1u << 8) | kDmaDataAddressSource;
+        GpuCaptureFile readback_capture, readback_loaded;
+        GpuReplayFrame readback_replay;
+        std::vector<uint8_t> readback_bytes;
+        const bool materialized =
+            capture_submit_items({}, {}, {{SubmitOperationKind::DmaCopy, 0, 20}}, meta,
+                                 ordered_reader, readback_capture, error, {}, {}, {readback}, 0,
+                                 initial_gds.data(), initial_gds.size()) &&
+            serialize_gpu_capture(readback_capture, readback_bytes, error) &&
+            deserialize_gpu_capture(readback_bytes, readback_loaded, error) &&
+            materialize_gpu_replay(readback_loaded, readback_replay, error);
+        CHECK(materialized && readback_replay.dma_copies.size() == 1 &&
+                  readback_replay.dma_copies[0].source_data &&
+                  readback_replay.dma_copies[0].destination_data,
+              "a GDS-to-memory copy is captured and materialized with both ends");
+        if (materialized && readback_replay.dma_copies.size() == 1) {
+            execute_ordered_items({{SubmitOperationKind::DmaCopy, 0, 20}}, {}, {},
+                                  readback_replay.dma_copies, {}, {}, 1, 1);
+            CHECK(std::memcmp(readback_replay.dma_copies[0].destination_data,
+                              initial_gds.data() + readback.src, readback.bytes) == 0,
+                  "the replayed copy stores the captured counter");
+        }
+        readback_capture.dma_copies[0].source_blob_offset = 0;
+        readback_capture.dma_copies[0].src = 65536u;
+        CHECK(!serialize_gpu_capture(readback_capture, readback_bytes, error),
+              "a GDS source outside the share is rejected");
+    }
 
     GpuCaptureFile unsupported_gds_memory_selector = gds_capture;
     unsupported_gds_memory_selector.dma_copies[0].sels =

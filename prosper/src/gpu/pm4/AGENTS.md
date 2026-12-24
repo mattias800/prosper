@@ -6,6 +6,12 @@ Decodes the PM4 packet stream the guest submits, and maintains the register stat
 - `pm4_registers` — the register namespace and offsets the packets address.
 - `command_processor` — walks a submission, applies register writes, and emits the draws and
   dispatches the rest of the stack consumes.
+- `submit_scheduler` — which queue's packets run next. A submission that meets a wait nobody has
+  satisfied yet is parked there with everything behind it on the same queue, and the other queues go
+  on; without it a wait for a later submission was passed at once and its reader saw old memory.
+  Submissions keep their order within a queue. A wait that nothing satisfies is passed after a limit
+  and says so (`waited ... nothing wrote it`). `PROSPER_QUEUELOG=1` prints the queues' packets,
+  `PROSPER_NO_SUBMIT_PARKING=1` is the control arm (#5671).
 - `vgt_shader_stages.hpp` — decodes VGT_SHADER_STAGES_EN's routing fields (GS_EN, PRIMGEN_EN, the
   wave-32 bits) and names a draw's NGG shape (`merged-gs`, `ngg-vs`, `legacy`).
 - `cond_indirect_buffer` — what a Jump-style segment does when the command processor reaches it:

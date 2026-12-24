@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <stdexcept>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -176,6 +177,22 @@ private:
 };
 
 // Folded GPU state after replaying a command stream.
+struct CommandBuffer {
+    const uint32_t* data;
+    size_t dwords;
+};
+
+// Where a fold stopped at an unsatisfied WAIT_REG_MEM. `rest` starts at the wait itself and is in
+// execution order: a jump is a call with a length, so what is left of every enclosing segment
+// follows the innermost one as an ordinary buffer.
+struct WaitPause {
+    std::optional<Pm4Command> wait;
+    std::vector<CommandBuffer> rest;
+    // In: go past the first unsatisfied wait (the way out of a timeout), or past all of them.
+    bool pass_next = false;
+    bool pass_all = false;
+};
+
 struct GpuState {
     RegisterFile cx, sh, uc;   // register files by offset (#2395: was unordered_map)
     // PROSPER_UDPROV=1 (issue #305) or an armed resource-provenance selector (#1853): per-SH-register
@@ -364,6 +381,9 @@ struct GpuState {
     // GPU predication window (#319): the 64-bit condition address the last SetPredication opened
     // (0 = no window). A packet-predicated Jump inside the window is executed/skipped on the
     // condition value read at fold time. Cleared by the end form (addr == 0).
+    // Set by a caller that can park a queue (submit_scheduler.hpp): a WAIT_REG_MEM whose condition
+    // does not hold yet stops the fold here instead of being passed over.
+    WaitPause* wait_pause = nullptr;
     uint64_t pred_cond_addr = 0;
     // The window's control word: PRED_OP plus the two flag arguments that carry PRED_BOOL
     // (pack_set_predication_control, cond_indirect_buffer.hpp). Decides the polarity; see Jump.
@@ -395,6 +415,7 @@ struct GpuState {
     static constexpr uint32_t kRegOffsetLimit = 0x10000;
 
     // Fold one decoded command into the state. Reads register arrays via their (1:1-mapped) vaddr.
+    bool pause_at_wait(const Pm4Command& wait);   // false: carry on past the wait
     void apply(const Pm4Command& c);
 
     // State-at-draw snapshot for the i-th draw, or the folded end state if that draw has no snapshot.
@@ -476,7 +497,6 @@ void execute_ordered_memory_effect(const GpuState::MemoryEffect& effect);
 size_t run_command_buffer(const uint32_t* buf, size_t dwords, GpuState& st,
                           size_t* consumed_dwords = nullptr);
 
-struct CommandBuffer { const uint32_t* data; size_t dwords; };
 // Array entries are consecutive segments of ONE fold: register/work state, command order and
 // WAIT_REG_MEM deferral continue across their boundaries. No submit/completion policy lives here.
 // If supplied, consumed_dwords has buffer_count entries (one decode extent per segment).
@@ -495,6 +515,9 @@ size_t run_command_buffers(const CommandBuffer* buffers, size_t buffer_count, Gp
 // flush_deferred_streams(): release each queue's gated tail in strict queue-local submission order
 // (call at every submit, under the same submit mutex as run_command_buffer); returns how many
 // streams fully completed, and re-fires that queue's owed EOP equeue pulses when it drains.
+// Does the condition of a parked wait hold now? Queued completion writes count, as in the fold.
+bool parked_wait_satisfied(const Pm4Command& wait);
+bool wait_defer_model_enabled();
 bool last_fold_deferred();
 bool deferred_pending();
 int  flush_deferred_streams();

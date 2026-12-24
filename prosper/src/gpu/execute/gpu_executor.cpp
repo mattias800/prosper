@@ -9919,6 +9919,15 @@ OrderedSubmitResult execute_ordered_items_impl(
 
 } // namespace
 
+// The source bytes of a DMA when a render target holds them. A GDS offset is never one's address.
+static LiveTargetByteReadResult read_dma_source_from_target(uint64_t src, uint32_t bytes,
+                                                            uint32_t sels,
+                                                            std::vector<uint8_t>& output) {
+    const bool source_gds = ((sels >> 8u) & 0xffu) == 1u;
+    return source_gds ? LiveTargetByteReadResult::NotFound
+                      : read_live_render_target_bytes(src, bytes, output);
+}
+
 // A copy that does not run leaves its destination as it was, and the guest reads that as the result.
 static void report_dropped_copy(const GpuState::DmaCopy& copy) {
     prosper::diagnostics::perf::skip_dispatch(prosper::diagnostics::perf::DispatchSkip::CopySource);
@@ -9941,8 +9950,8 @@ static OrderedSubmitResult execute_ordered_guest_items(
         operations, draws, computes, dma_copies, render, compute, width, height, source_submit,
         [](const GpuState::DmaCopy& copy) {
             std::vector<uint8_t> current_source;
-            const LiveTargetByteReadResult source_result = read_live_render_target_bytes(
-                copy.src, copy.bytes, current_source);
+            const LiveTargetByteReadResult source_result =
+                read_dma_source_from_target(copy.src, copy.bytes, copy.sels, current_source);
             if (source_result == LiveTargetByteReadResult::InvalidRange) {
                 report_dropped_copy(copy);
                 return;
@@ -9978,19 +9987,7 @@ OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& op
         [](const ReplayDmaCopy& copy) {
             const uint32_t source_selector = (copy.sels >> 8u) & 0xffu;
             const uint32_t destination_selector = copy.sels & 0xffu;
-            const bool source_gds = source_selector == 1u;
             const bool destination_gds = destination_selector == 1u;
-            if (source_gds) {
-                static std::atomic<int> warned{0};
-                if (warned.fetch_add(1) < 24)
-                    std::fprintf(stderr,
-                                 "[gpu_replay] DMA_DATA GDS source is unsupported: "
-                                 "src=0x%llx dst=0x%llx bytes=%u sels=0x%x\n",
-                                 static_cast<unsigned long long>(copy.src),
-                                 static_cast<unsigned long long>(copy.dst), copy.bytes,
-                                 copy.sels);
-                return;
-            }
             const bool address_source = (copy.sels & kDmaDataAddressSource) != 0 ||
                                         copy.src > UINT32_MAX;
             if (destination_gds && (source_selector != 3u || !address_source)) {
@@ -10005,8 +10002,8 @@ OrderedSubmitResult execute_ordered_items(const std::vector<SubmitOperation>& op
                 return;
             }
             std::vector<uint8_t> current_source;
-            const LiveTargetByteReadResult source_result = read_live_render_target_bytes(
-                copy.src, copy.bytes, current_source);
+            const LiveTargetByteReadResult source_result =
+                read_dma_source_from_target(copy.src, copy.bytes, copy.sels, current_source);
             if (source_result == LiveTargetByteReadResult::InvalidRange) {
                 static std::atomic<int> warned{0};
                 if (warned.fetch_add(1) < 24)
@@ -12178,8 +12175,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                         ComputeAuthorityBoundaryKind::Dma, submit_no,
                         operation.command_order, copy.dst, copy.bytes);
                 std::vector<uint8_t> current_source;
-                const LiveTargetByteReadResult source_result = read_live_render_target_bytes(
-                    copy.src, copy.bytes, current_source);
+                const LiveTargetByteReadResult source_result =
+                    read_dma_source_from_target(copy.src, copy.bytes, copy.sels, current_source);
                 const auto note_failed_copy = [&] {
                     if (destination_gds)
                         producer_taint.failed({{}, true, true}, {});
@@ -12727,7 +12724,7 @@ bool execute_compute_items(const std::vector<ComputeItem>& items) {
 }
 
 bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t height,
-                                 uint64_t submit_no, bool publish) {
+                                 uint64_t submit_no, bool publish, RenderedFrame* unpublished) {
     const GraphicsExecutionActivity execution;
     if ((!g_live && !g_compute && st.dma_copies.empty()) ||
         (st.draws.empty() && st.dispatches.empty() && st.dma_copies.empty())) return false;
@@ -12915,6 +12912,7 @@ bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t he
     }
     const bool presented = frame_ready && publish;
     if (presented) present_write_frame(result.frame.storage, width, height, result.frame.origin);
+    if (frame_ready && !publish && unpublished) *unpublished = result.frame;
     menu_draw_capture_on_publication(st, menu_realized_draws,
                                      submit_no, result.frame.source_submit, presented,
                                      result.frame.origin,

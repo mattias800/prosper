@@ -164,6 +164,14 @@ target this ADR cannot yet enforce.
   CPU or by DMA, which must stay CPU-side waits?
 - How do the renderer's own compute passes (detiling, format conversion) choose a queue?
 
+## Note, 2026-12-24
+
+`src/gpu/pm4/submit_scheduler` now keeps the guest's queues apart on the CPU: a wait parks its own
+queue until its label is written, and other queues go on (#5671). It answers the question above for
+the measured titles: labels are written by the CPU, by DMA and by other queues, so a wait is
+evaluated against memory and never resolved ahead of time. Nothing here runs on a second Vulkan
+queue yet; the steps above are unchanged.
+
 ## Approval
 
 The project owner accepts this ADR. Acceptance authorises steps 2-4 after ADR 0009 Stage 1. It does

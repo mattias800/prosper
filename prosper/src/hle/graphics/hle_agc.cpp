@@ -13,6 +13,7 @@
 #include "hle/kernel/hle_kernel_time.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/pm4/command_processor.hpp"
+#include "gpu/pm4/submit_scheduler.hpp"
 #include "gpu/diagnostics/wait_producer_trace.hpp"
 #include "gpu/pm4/pm4_decode.hpp"
 #include "gpu/pm4/cond_indirect_buffer.hpp"   // #4610: SetPredication control word
@@ -871,62 +872,45 @@ HLE(agc_cb_nop) {  // (dcb, num_dwords, ...)
     for (uint32_t i = 1; i < num; i++) cmd[i] = 0;
     return (uint64_t)(uintptr_t)cmd;
 }
-// sceAgcDcbDmaData (WmAc2MEj6Io) — append a CP-DMA packet (issue #312, the MallocBinned3 heap-
-// corruption root cause). ABI RE-pinned from four eboot callsites (disassembly, this branch):
-//   sceAgcDcbDmaData(dcb, srcImmediateOrOffset, dstSel?, srcSel?, dstAddressOrOffset,
-//                    <sel/policy>, sourceKind, sourceAddress, stack9=numBytes, ...,
-//                    stack12=isBlocking)
-// Evidence for the roles:
-//  - eboot+0x221ad2d..6c: GMalloc->Malloc(size) result (+ running offset) is passed in A4 and the
-//    packet fills it — a freshly-allocated buffer can only be a DESTINATION, so a4 = dst.
-//  - the patcher family names are sceAgcDmaDataPatchSetDstAddressOrOffset (patches [1..2] below)
-//    and sceAgcDmaDataPatchSetSrcAddressOrOffsetOrIMMEDIATE — src can be an immediate value.
-//  - eboot+0x2212384 / 0x220d31e (the RHIThread translate loop's per-segment consumed-marker
-//    emitters): DmaData(src=0, sels=3/3, dst=<chunk fence label>, stack9=4 bytes, blocking) right
-//    before ReleaseMem(label <- 1, data_sel=1). This is the GPU-side LABEL INIT (label := 0): the
-//    guest never CPU-initializes these labels (live page-watch capture), and the labels are LIFO-
-//    recycled heap blocks — without the init, the guest's consumption poll reads the STALE 1 of the
-//    previous generation at the same address, "retires" the segment instantly, frees the label while
-//    this generation's fence packets are still in flight, and our (faithful) value-1 fence writes
-//    then land in freed MallocBinned3 memory — the #312 "Canary was 0x3, should be 0x1" /
-//    "free an unrecognized block 0x1000000001" / 0x20015f00 freelist-pop fatals.
-//  - Tactics Ogre eboot+0x5a0ac0 emits the address-backed copy form used by its movie upload. It
-//    passes sourceKind=2 and the decoded row address in stack arg8 (a7), while a1 remains zero. The
-//    old builder encoded a1 unconditionally, turning every movie row copy into an immediate-zero
-//    fill. The two call shapes are self-distinguishing: the established immediate/placeholder forms
-//    pass sourceKind=0 and sourceAddress=0; the address form passes sourceKind=2 and a 64-bit source.
-//    Select solely from that ABI discriminator: an invalid address must reach the executor and fail
-//    visibly rather than silently changing into an immediate fill.
-//  - **A NON-ZERO sourceAddress with NO immediate is an address source even when sourceKind is not
-//    2** (#3616). Uncharted: Legacy of Thieves emits a third call shape the two above did not
-//    anticipate: sourceKind=0, srcImmediate=0, and a non-zero sourceAddress that EQUALS the
-//    destination, dstSel=2, srcSel=0, numBytes exactly the shader's `shader_size`. That is a copy
-//    of a region onto itself through L2 -- PM4 DST_SEL=2 is DST_ADDR_USING_L2 -- i.e. the cache
-//    maintenance a CPU-written shader needs before the GPU fetches it, and its correct effect on
-//    memory is NOTHING.
-//    Both halves of the test matter and both come from the contract above, which says the
-//    immediate/placeholder forms pass sourceKind=0 AND sourceAddress=0. Requiring srcImmediate to
-//    be absent as well is what keeps a genuine non-zero fill a fill: a caller that means an
-//    immediate says so by passing one, so only the a1=0 case is ambiguous, and there the recorded
-//    forms pass sourceAddress=0 while this one passes a real pointer.
-//    Read as an immediate, it is a fill of a1=0 over exactly the shader code: prosper zeroed every
-//    graphics program in the title, leaving the AGC header at code+shader_size untouched beside it.
-//    Every shader then decoded as zeros -- which are VOP2 opcode 0 -- so every draw was refused for
-//    an unsupported opcode and no frame was ever produced (render_spans=0, 0 published).
-//    The rule is the one the two recorded forms already state rather than a new special case: the
-//    immediate/placeholder forms pass sourceAddress=0, so a sourceAddress that is NOT zero is an
-//    address. dst==src is not tested for -- a self-copy is simply what a memmove of a range onto
-//    itself does, which is the hardware's answer too.
-// numBytes is stack arg9. The import ABI bridge forwards args 7-9 as normal fixed parameters on
-// Windows and on Linux's guest-FS path; no compiler-frame decoding is involved (#672).
-// Custom R_DMA_DATA payload: [1..2]=dst lo/hi, [3..4]=srcOrImm lo/hi, [5]=numBytes, [6]=selector
-// bytes plus prosper's kDmaDataAddressSource form bit. The bit is necessary because sourceKind=2
-// can assert an address whose numeric value is still <=32 bits; discarding the kind would silently
-// reinterpret an invalid/unmapped address as an immediate fill in the executor.
-// CONFIDENCE: HIGH on a4=dst/a1=srcOrImm (malloc-destination callsite + patcher names + protocol)
-// and on a7=sourceAddress (three titles now, two of them with sourceKind disagreeing about it);
-// MED on the selector args (recorded raw; the executor distinguishes the captured 32-bit immediate
-// domain from mapped 64-bit address sources and keeps GDS/unmapped forms fail-closed).
+// sceAgcDcbDmaData (WmAc2MEj6Io) / sceAgcAcbDmaData (-RnpfpxIhec) — append a CP-DMA packet:
+//   Dcb(dcb, engine, dstSel, dstCachePolicy, dst, srcSel, srcCachePolicy, src, numBytes, ...)
+//   Acb(acb,         dstSel, dstCachePolicy, dst, srcSel, srcCachePolicy, src, numBytes, ...)
+// The selectors are the hardware's DMA_DATA fields (two bits each):
+//   dstSel  0 memory, 1 GDS offset, 2 nowhere (a prefetch into L2), 3 memory through L2
+//   srcSel  0 memory, 1 GDS offset, 2 the 32-bit immediate in `src`, 3 memory through L2
+// `src` is one argument for all three meanings, as sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate
+// says. CONFIDENCE: HIGH. Recorded on a console (tests/data/console_oracle/agcbuild.golden.tsv):
+// Dcb(1,2,3,4,5) gives control word 0x26200001 = engine 1 | dstSel 2 << 20 | policy 3 << 25 |
+// srcSel (5&3) << 29 with destination 4, and Acb(1,2,3,4,5) gives 0x04102000 = dstSel 1 << 20 |
+// policy 2 << 25 | srcSel (4&3) << 29 | srcPolicy (5&3) << 13 with destination 3.
+//
+// What titles do with it:
+//  - DOLL (#312) and Unity titles clear or set a label with an immediate, then wait for it. A
+//    dropped write leaves the previous generation's value in a recycled label.
+//  - Tactics Ogre copies movie rows from memory (srcSel 3).
+//  - Uncharted (#3616) prefetches a shader into L2: dstSel 2, source and destination equal.
+//  - Unity titles preload an append counter in GDS from memory and copy it back after the dispatch,
+//    which is where the group count of the next indirect dispatch comes from.
+//
+// Custom R_DMA_DATA payload: [1..2]=dst lo/hi, [3..4]=src lo/hi, [5]=numBytes, [6]=dstSel |
+// srcSel << 8 | kDmaDataAddressSource. The last bit marks every source that has to be READ (memory
+// or GDS), which the executor keeps in order with the draws and dispatches around it.
+// Until 2026-12 the builder took a1 for an immediate and a6 for the source kind. A non-zero
+// immediate then became a copy from address 1, and a GDS source a copy from a small address; both
+// were dropped as unmapped. Captures from before that carry the policies in the selector bytes.
+static uint32_t dma_data_selectors(uint64_t dst_sel, uint64_t src_sel) {
+    constexpr uint32_t kMemory = 3;
+    const auto domain = [](uint64_t sel) {
+        const auto field = static_cast<uint32_t>(sel & 3u);
+        return field == 0 ? kMemory : field;
+    };
+    const uint32_t source = domain(src_sel);
+    return domain(dst_sel) | (source << 8) | (source == 2 ? 0u : gpu::kDmaDataAddressSource);
+}
+static uint64_t dma_data_source(uint64_t src_sel, uint64_t src) {
+    return (src_sel & 3u) == 2u ? static_cast<uint32_t>(src) : src;
+}
+
 static uint64_t label_build_pre(uint64_t dst, uint64_t num_bytes) {
     uint64_t pre = 0;
     if (num_bytes <= 8 && dst >= 0x10000 && !(dst & 3) && gpu::guest_readable(dst, sizeof pre))
@@ -934,10 +918,11 @@ static uint64_t label_build_pre(uint64_t dst, uint64_t num_bytes) {
     return pre;
 }
 
-HLE9(agc_dcb_dma_data) {  // (..., srcImmediate, dstSel?, srcSel?, dst, policy, sourceKind, sourceAddress, bytes)
+HLE9(agc_dcb_dma_data) {
     uint64_t num_bytes = a8 <= 0x10000000ull ? a8 : 0;
-    const bool address_source = a6 == 2 || (a7 != 0 && a1 == 0);
-    const uint64_t src_or_imm = address_source ? a7 : a1;
+    const uint32_t selectors = dma_data_selectors(a2, a5);
+    const bool address_source = (selectors & gpu::kDmaDataAddressSource) != 0;
+    const uint64_t src_or_imm = dma_data_source(a5, a7);
     static std::atomic<uint64_t> g_dma_n{0};
     uint32_t* cmd; if (!begin_packet(a0, kDwDmaData, IT_NOP, R_DMA_DATA, &cmd)) return 0;
     if (getenv("PROSPER_PREDLOG") || getenv("PROSPER_GFXLOG")) {
@@ -953,10 +938,9 @@ HLE9(agc_dcb_dma_data) {  // (..., srcImmediate, dstSel?, srcSel?, dst, policy, 
     cmd[1] = (uint32_t)(a4 & 0xffffffffu); cmd[2] = (uint32_t)(a4 >> 32u);
     cmd[3] = (uint32_t)(src_or_imm & 0xffffffffu); cmd[4] = (uint32_t)(src_or_imm >> 32u);
     cmd[5] = (uint32_t)num_bytes;
-    cmd[6] = (uint32_t)((a2 & 0xffu) | ((a3 & 0xffu) << 8) |
-                        (address_source ? gpu::kDmaDataAddressSource : 0u));
+    cmd[6] = selectors;
     if (num_bytes <= 8) {
-        prosper_label_hist_dma_built(a4, a0, (uint32_t)a1, 1);                  // #312 label-init form
+        prosper_label_hist_dma_built(a4, a0, (uint32_t)src_or_imm, 1);   // #312 label-init form
         // #1226: the DMA-init leg of the build journal. The fence/wait/write legs already record
         // theirs; without this one, nothing can answer "did the label's content change between the
         // guest building this init and prosper executing it" now that #1756 removed the in-packet
@@ -965,19 +949,16 @@ HLE9(agc_dcb_dma_data) {  // (..., srcImmediate, dstSel?, srcSel?, dst, policy, 
     }
     return (uint64_t)(uintptr_t)cmd;
 }
-// sceAgcAcbDmaData (-RnpfpxIhec) — the async-compute-queue sibling. Same operation, shifted ABI
-// (RE'd from the Acb consumed-marker emitter at eboot+0x220d31e, which pairs it with the same
-// sceAgcCbReleaseMem(label<-1): (acb, srcSel?=3, dstSel?=3, dst=label, 2, 3, stack7=srcOrImm=0,
-// stack8=numBytes=4). srcOrImm/numBytes are explicit stack args 7/8 after the import bridge.
-// CONFIDENCE: MED (single callsite; the executor gate limits the blast radius).
-HLE9(agc_acb_dma_data) {  // (acb, srcSel?, dstSel?, dst, ?, ?, stack7=srcOrImm, stack8=numBytes)
-    uint64_t src_imm = a6, num_bytes = a7;
+// The async-compute sibling (see above): no engine argument, everything else one place earlier.
+HLE9(agc_acb_dma_data) {
+    const uint64_t src_imm = dma_data_source(a4, a6);
+    uint64_t num_bytes = a7;
     if (num_bytes > 0x10000000ull) num_bytes = 0;
     uint32_t* cmd; if (!begin_packet(a0, kDwDmaData, IT_NOP, R_DMA_DATA, &cmd)) return 0;
     cmd[1] = (uint32_t)(a3 & 0xffffffffu); cmd[2] = (uint32_t)(a3 >> 32u);
     cmd[3] = (uint32_t)(src_imm & 0xffffffffu); cmd[4] = (uint32_t)(src_imm >> 32u);
     cmd[5] = (uint32_t)num_bytes;
-    cmd[6] = (uint32_t)((a1 & 0xffu) | ((a2 & 0xffu) << 8));
+    cmd[6] = dma_data_selectors(a1, a4);
     if (num_bytes <= 8) {
         prosper_label_hist_dma_built(a3, a0, (uint32_t)src_imm, 2);              // #312
         prosper_fence_journal_record((uint64_t)(uintptr_t)cmd, a3);              // #1226 (see Dcb form)
@@ -2228,6 +2209,8 @@ namespace {
 // re-runs the flush (same submit mutex), releasing a paused stream's gated writes the moment its
 // condition satisfies (typically via the pend-queue completion writes) or its timeout expires.
 // Started lazily the first time a deferred stream exists; inert while no stream is paused.
+bool poll_parked_submits();
+std::atomic<bool> g_submits_parked{false};   // written with g_agc_state_mu held
 void start_defer_watchdog() {
     static std::atomic<bool> started{false};
     bool expect = false;
@@ -2237,8 +2220,20 @@ void start_defer_watchdog() {
             struct timespec ts{ 0, 2000000 };   // 2 ms cadence
             nanosleep(&ts, nullptr);
             // EOP pulses fire at submit time (liveness); the flush only applies deferred writes.
-            std::lock_guard<std::mutex> lk(g_agc_state_mu);
-            gpu::flush_deferred_streams();
+            // A resumed submission is one like any other: its completions stay private until its work
+            // has run. The scope comes before the lock, as in the submit calls.
+            bool ran = false;
+            const bool parked = g_submits_parked.load(std::memory_order_acquire);
+            if (parked) prosper_gpu_submit_scope_begin();
+            {
+                std::lock_guard<std::mutex> lk(g_agc_state_mu);
+                gpu::flush_deferred_streams();
+                if (parked) ran = poll_parked_submits();
+            }
+            if (parked) prosper_gpu_submit_scope_end();
+            // No submit call is about to return, so no completion hook publishes what just ran.
+            // Outside the lock: the drain waits for the submit calls that are waiting for it.
+            if (ran) prosper_gpu_drain_completion_writes();
         }
     }).detach();
 }
@@ -2324,7 +2319,11 @@ static void announce_render_sampling(unsigned cadence, bool skipped, uint64_t sa
         fprintf(stderr, "[render-cadence] sampling ended: every draw submit is drawn from here.\n");
 }
 
-static bool execute_submit_work(gpu::GpuState& st, uint64_t submit_no, unsigned& draw_submits) {
+// A submission that stopped at a wait is executed in pieces; `pauses` says that more of it follows.
+// All pieces of one submission are drawn or skipped together, and it publishes one picture, at its
+// end: the last one that a piece of it drew.
+static bool execute_submit_work(gpu::GpuState& st, uint64_t submit_no, unsigned& draw_submits,
+                                gpu::SubmitStream& stream, bool pauses) {
     // Native-speed semantic capture happens before renderer sampling. PROSPER_RENDER_EVERY and
     // warmup may skip Vulkan work, but must not erase submit/present history from the timeline.
     gpu::record_gpu_timeline_submit(st, submit_no);
@@ -2369,7 +2368,8 @@ static bool execute_submit_work(gpu::GpuState& st, uint64_t submit_no, unsigned&
     bool render = false;
     bool cadence_overridden = false;
     if (gpu::have_submit_renderer() && !st.draws.empty()) {
-        const bool cadence_render = (draw_submits++ % cadence) == 0;
+        if (!stream.sampled_in) stream.sampled_in = (draw_submits++ % cadence) == 0;
+        const bool cadence_render = *stream.sampled_in;
         render = ordered_dma_requires_render || cadence_render;
         const bool cadence_wanted_skip = !cadence_render;
         cadence_overridden = ordered_dma_requires_render && cadence_wanted_skip;
@@ -2387,7 +2387,9 @@ static bool execute_submit_work(gpu::GpuState& st, uint64_t submit_no, unsigned&
                 fprintf(stderr, "[compute] submit #%llu produced no executable work\n",
                         (unsigned long long)submit_no);
         }
-        return false;
+        const bool publishes = !pauses && stream.held_picture;
+        if (publishes) std::exchange(stream.held_picture, nullptr)();
+        return publishes;
     }
 
     uint32_t w = gpu::present_width(), h = gpu::present_height();
@@ -2420,8 +2422,18 @@ static bool execute_submit_work(gpu::GpuState& st, uint64_t submit_no, unsigned&
         return v ? (unsigned)v : 1u;
     }();
     static uint64_t publication_candidates = 0;
-    const bool publish = (publication_candidates++ % present_every) == 0;
-    const bool presented = gpu::execute_ordered_and_present(st, w, h, submit_no, publish);
+    if (!stream.publishes) stream.publishes = (publication_candidates++ % present_every) == 0;
+    const bool publish = !pauses && *stream.publishes;
+    gpu::RenderedFrame held;
+    bool presented = gpu::execute_ordered_and_present(st, w, h, submit_no, publish, &held);
+    if (*stream.publishes && held.storage)
+        stream.held_picture = [held, w, h] {
+            gpu::present_write_frame(held.storage, w, h, held.origin);
+        };
+    if (publish && !presented && stream.held_picture) {
+        stream.held_picture();
+        presented = true;
+    }
     if (presented) g_presents_cum++;
     if (presented && getenv("PROSPER_GFXLOG"))
         fprintf(stderr, "[agc] SubmitDcb #%llu: executed %zu draws -> presented %ux%u frame\n",
@@ -2811,32 +2823,15 @@ static bool is_async_compute_submit(const char* who) {
             reason, count, index);
     std::abort();
 }
-static uint64_t submit_dcb_buffers(const gpu::CommandBuffer* buffers, size_t buffer_count,
-                                   const char* who, uint64_t queue_id = 0,
-                                   bool explicit_lengths = true, bool require_complete_pm4 = false) {
-    FoldLedgerScope ledger(who);   // #1226 (arc7): entry stamp BEFORE the lock, like call_stamp
-    const SubmitCallStamp call_stamp = stamp_submit_call();   // BEFORE the lock: see the note above
-    // unique_lock rather than lock_guard only so the SUBMIT_STALL_OUTSIDE discriminator can release
-    // the mutex before its sleep; with that lever off the scope and the hold are exactly a
-    // lock_guard's (acquired here, released at return).
-    std::unique_lock<std::mutex> lk(g_agc_state_mu);   // serialize with the other submit entry (#278)
-    ledger.locked();
-    if (require_complete_pm4) {
-        // Validate every segment before shared state changes, under the same lock as folding (the
-        // decoder also owns diagnostic counters). This does not establish partial acceptance.
-        for (size_t i = 0; i < buffer_count; ++i) {
-            std::vector<gpu::Pm4Command> commands;
-            if (gpu::decode_pm4(buffers[i].data, buffers[i].dwords, commands) != buffers[i].dwords)
-                unsupported_multi_dcb("incomplete PM4 decode", buffer_count, i);
-            for (const auto& command : commands)
-                // CbNop emits IT_NOP/r=0 data padding. The legacy decoder labels it Unknown,
-                // but skipping its payload is the builder's established no-op behavior.
-                if (command.kind == gpu::Pm4Command::Kind::Unknown &&
-                    !(command.op == gpu::IT_NOP && command.r == 0))
-                    unsupported_multi_dcb("unknown PM4 packet", buffer_count, i);
-        }
-    }
-    const bool async_compute = is_async_compute_submit(who);
+// Folds and executes one submission up to its end or to a wait that does not hold yet.
+static void run_submit_piece(gpu::SubmitStream& stream, gpu::WaitPause& pause,
+                             const std::optional<SubmitCallStamp>& call_stamp) {
+    const char* who = stream.entry;
+    const gpu::CommandBuffer* buffers = stream.rest.data();
+    const size_t buffer_count = stream.rest.size();
+    const bool explicit_lengths = stream.explicit_lengths;
+    const bool async_compute = stream.queue != 0;
+    const auto queue_id = static_cast<uint32_t>(stream.queue);
     gpu::GpuState& state = async_compute ? agc_compute_state(queue_id) : agc_graphics_state();
     // #1226: stamp this fold's submit entry point so fence-protocol history can distinguish the
     // graphics Dcb stream from the async-compute Acb stream. The queues share ordered memory
@@ -2861,7 +2856,10 @@ static uint64_t submit_dcb_buffers(const gpu::CommandBuffer* buffers, size_t buf
         gpu::WaitTraceSubmitScope trace({static_cast<uint8_t>(async_compute ? 2 : 1), async_compute,
                                          static_cast<uint32_t>(queue_id), true,
                                          g_submit_count + 1});
+        state.wait_pause =
+            gpu::wait_defer_model_enabled() || !gpu::submit_parking_enabled() ? nullptr : &pause;
         applied = gpu::run_command_buffers(buffers, buffer_count, state, consumed.data());
+        state.wait_pause = nullptr;
     }
     g_submit_count++;
     size_t total_dwords = 0;
@@ -2874,12 +2872,13 @@ static uint64_t submit_dcb_buffers(const gpu::CommandBuffer* buffers, size_t buf
     // The existing order diagnostic records an entry pointer/length. For a batch that is its
     // first segment; the batch log below reports the complete count, without truncating a sum.
     const auto& first = buffers[0];
-    report_submit_order(who, call_stamp, g_submit_count, first.data,
-                        explicit_lengths ? static_cast<uint32_t>(first.dwords) : 0,
-                        state.draws.size());
+    if (call_stamp)
+        report_submit_order(who, *call_stamp, g_submit_count, first.data,
+                            explicit_lengths ? static_cast<uint32_t>(first.dwords) : 0,
+                            state.draws.size());
     gpu::diagnose_compute_dispatches(state, g_submit_count);
     static unsigned draw_submits2 = 0;
-    execute_submit_work(state, g_submit_count, draw_submits2);
+    execute_submit_work(state, g_submit_count, draw_submits2, stream, pause.wait.has_value());
     gpu::diagnose_resource_provenance(state, g_submit_count);
     // #312 EOP visibility contract: the pulse fires immediately only when no gated writes are
     // pending; otherwise it is OWED and delivered when the tail drains (the guest's completion
@@ -2888,14 +2887,13 @@ static uint64_t submit_dcb_buffers(const gpu::CommandBuffer* buffers, size_t buf
     // stays alive (the naive always-pulse variant let the scan free live labels; the naive
     // never-pulse variant starved the pacer — both measured).
     gpu::flush_deferred_streams();
-    gpu::submit_completion_pulse(state.dma_execution_rejected);
+    stream.rejected |= state.dma_execution_rejected;
+    if (!pause.wait) gpu::submit_completion_pulse(stream.rejected);
     // Watchdog keys off PENDING streams, not just this fold: streams can outlive their fold (and
     // the Jump-recursion flag reset once hid a deferring fold entirely — the wedge class).
     if (gpu::deferred_pending()) start_defer_watchdog();
     poolshift_window_probe(g_submit_count);
     mb3_poison_probe(g_submit_count);
-    ledger.work_done();   // #1226 (arc7): everything after this is the diagnostic stall
-    submit_stall();
     if (getenv("PROSPER_GFXLOG")) {
         if (buffer_count == 1)
             fprintf(stderr, "[agc] %s #%llu: %u dwords (walk=%u) -> %zu packets applied (draws: %zu, dispatches: %llu)\n",
@@ -2910,6 +2908,77 @@ static uint64_t submit_dcb_buffers(const gpu::CommandBuffer* buffers, size_t buf
     }
     progress_heartbeat(state.draws.size(), g_submit_count,
                        (uint64_t)state.dispatch_count);
+}
+
+namespace {
+// The stamp of the call that is submitting now; a resumed submission has none of its own.
+std::optional<SubmitCallStamp> g_submitting_call;
+
+gpu::SubmitScheduler& submit_scheduler() {
+    static gpu::SubmitScheduler scheduler(
+        [](gpu::SubmitStream& stream, gpu::WaitPause& pause) {
+            run_submit_piece(stream, pause, std::exchange(g_submitting_call, std::nullopt));
+        },
+        gpu::parked_wait_satisfied);
+    return scheduler;
+}
+
+// Excludes the time the host spends executing: no other submission can arrive during it.
+uint64_t submit_progress_ms() {
+    return prosper::host_gpu_progress_ns() / 1000000ull;
+}
+
+// Called with g_agc_state_mu held. True when a parked submission ran.
+bool poll_parked_submits() {
+    auto& scheduler = submit_scheduler();
+    if (!scheduler.parked()) return false;
+    const uint64_t before = g_submit_count;
+    scheduler.poll(submit_progress_ms());
+    g_submits_parked.store(scheduler.parked(), std::memory_order_release);
+    return g_submit_count != before;
+}
+}   // namespace
+
+static uint64_t submit_dcb_buffers(const gpu::CommandBuffer* buffers, size_t buffer_count,
+                                   const char* who, uint64_t queue_id = 0,
+                                   bool explicit_lengths = true,
+                                   bool require_complete_pm4 = false) {
+    FoldLedgerScope ledger(who);   // #1226 (arc7): entry stamp BEFORE the lock, like call_stamp
+    const SubmitCallStamp call_stamp = stamp_submit_call();   // BEFORE the lock: see the note above
+    // unique_lock rather than lock_guard only so the SUBMIT_STALL_OUTSIDE discriminator can release
+    // the mutex before its sleep; with that lever off the scope and the hold are exactly a
+    // lock_guard's (acquired here, released at return).
+    std::unique_lock<std::mutex> lk(
+        g_agc_state_mu);   // serialize with the other submit entry (#278)
+    ledger.locked();
+    if (require_complete_pm4) {
+        // Validate every segment before shared state changes, under the same lock as folding (the
+        // decoder also owns diagnostic counters). This does not establish partial acceptance.
+        for (size_t i = 0; i < buffer_count; ++i) {
+            std::vector<gpu::Pm4Command> commands;
+            if (gpu::decode_pm4(buffers[i].data, buffers[i].dwords, commands) != buffers[i].dwords)
+                unsupported_multi_dcb("incomplete PM4 decode", buffer_count, i);
+            for (const auto& command : commands)
+                // CbNop emits IT_NOP/r=0 data padding. The legacy decoder labels it Unknown,
+                // but skipping its payload is the builder's established no-op behavior.
+                if (command.kind == gpu::Pm4Command::Kind::Unknown &&
+                    !(command.op == gpu::IT_NOP && command.r == 0))
+                    unsupported_multi_dcb("unknown PM4 packet", buffer_count, i);
+        }
+    }
+    const bool async_compute = is_async_compute_submit(who);
+    g_submitting_call = call_stamp;
+    submit_scheduler().submit(
+        {.queue = async_compute ? (uint64_t{1} << 32) | static_cast<uint32_t>(queue_id) : 0,
+         .rest = {buffers, buffers + buffer_count},
+         .entry = who,
+         .explicit_lengths = explicit_lengths},
+        submit_progress_ms());
+    g_submitting_call.reset();
+    g_submits_parked.store(submit_scheduler().parked(), std::memory_order_release);
+    if (submit_scheduler().parked()) start_defer_watchdog();
+    ledger.work_done();   // #1226 (arc7): everything after this is the diagnostic stall
+    submit_stall();
     // #1226 discriminator: same sleep, same thread, mutex released first. Inert unless armed.
     if (submit_stall_outside()) { lk.unlock(); submit_stall_sleep(); }
     return 0;
@@ -3036,58 +3105,9 @@ HLE(agc_driver_submit_dcb) {  // (const Packet* packet)
     struct Packet { uint32_t* addr; uint32_t dw_num; uint8_t pad[4]; };
     const auto* p = (const Packet*)(uintptr_t)a0;
     if (!p || !p->addr || !p->dw_num) return kAgcErrInvalidArg;
-    FoldLedgerScope ledger("SubmitDcb");   // #1226 (arc7): entry stamp BEFORE the lock
-    const SubmitCallStamp call_stamp = stamp_submit_call();   // BEFORE the lock: see the note above
-    // unique_lock only for the SUBMIT_STALL_OUTSIDE discriminator — see submit_dcb_stream.
-    std::unique_lock<std::mutex> lk(g_agc_state_mu);   // serialize with submit_dcb_stream/w1KFAHVqpaU (#278)
-    ledger.locked();
-    gpu::prosper_gpu_set_fold_origin(1);   // #1226: this direct entry is the graphics SubmitDcb path
-    // Reset the per-submit draw list BEFORE folding this Dcb. The folded GpuState is process-lifetime and
-    // its register files (cx/sh/uc) persist across submits (as on real hardware), but its `draws` vector
-    // must NOT accumulate — otherwise it grows unbounded and every later frame re-renders stale geometry.
-    // Clearing here (not after) keeps this submit's draws inspectable once the handler returns. (Ported
-    // from PRs #31/#32.)
-    // #312: flush any earlier stream paused on a WAIT_REG_MEM — this submit may be its producer.
-    gpu::flush_deferred_streams();
-    agc_gpu_state().draws.clear();
-    agc_gpu_state().dispatches.clear();
-    agc_gpu_state().dma_copies.clear();
-    agc_gpu_state().dma_data_records.clear();
-    agc_gpu_state().dma_data_record_count = 0;
-    agc_gpu_state().dma_data_records_truncated = false;
-    agc_gpu_state().dma_execution_rejected = false;
-    agc_gpu_state().ordered_memory_effects.clear();
-    agc_gpu_state().capture_dma_data_records =
-        gpu::begin_gpu_timeline_submit(g_submit_count + 1);
-    size_t consumed = 0;
-    size_t applied;
-    {
-        gpu::WaitTraceSubmitScope trace({1, false, 0, true, g_submit_count + 1});
-        applied = gpu::run_command_buffer(p->addr, p->dw_num, agc_gpu_state(), &consumed);
-    }
-    g_submit_count++;
-    report_short_fold("SubmitDcb", g_submit_count, p->addr, p->dw_num, consumed);
-    report_submit_order("SubmitDcb", call_stamp, g_submit_count, p->addr, p->dw_num,
-                        agc_gpu_state().draws.size());
-    gpu::diagnose_compute_dispatches(agc_gpu_state(), g_submit_count);
-    static unsigned draw_submits = 0;
-    execute_submit_work(agc_gpu_state(), g_submit_count, draw_submits);
-    gpu::diagnose_resource_provenance(agc_gpu_state(), g_submit_count);
-    // The submit has "completed" (synchronous fold): fire any registered GPU EOP events. Inert unless the
-    // game called sceGnmAddEqEvent (b0xyllnVY-I); the RELEASE_MEM label write already happened in apply().
-    // #312 EOP visibility contract: pulse only when no gated writes are pending, else owed until
-    // the tail drains (see submit_dcb_stream / command_processor.cpp).
-    gpu::flush_deferred_streams();
-    gpu::submit_completion_pulse(agc_gpu_state().dma_execution_rejected);
-    if (gpu::deferred_pending()) start_defer_watchdog();
-    poolshift_window_probe(g_submit_count);
-    mb3_poison_probe(g_submit_count);
-    ledger.work_done();   // #1226 (arc7): everything after this is the diagnostic stall
-    submit_stall();
+    const gpu::CommandBuffer buffer{p->addr, p->dw_num};
+    const uint64_t result = submit_dcb_buffers(&buffer, 1, "SubmitDcb");
     if (getenv("PROSPER_GFXLOG")) {
-        fprintf(stderr, "[agc] SubmitDcb #%llu: %u dwords -> %zu packets applied (draws so far: %zu, dispatches total: %llu)\n",
-                (unsigned long long)g_submit_count, p->dw_num, applied, agc_gpu_state().draws.size(),
-                (unsigned long long)agc_gpu_state().dispatch_count);
         // Dump each packet's kind + first payload dwords so we can see whether the game embeds a
         // completion-label write (WriteData/ReleaseMem/EventWrite) or a GPU-side wait in the stream.
         std::vector<gpu::Pm4Command> ops; gpu::decode_pm4(p->addr, p->dw_num, ops);
@@ -3133,11 +3153,7 @@ HLE(agc_driver_submit_dcb) {  // (const Packet* packet)
                     c.len > 1 ? c.payload[0] : 0, c.len > 2 ? c.payload[1] : 0, c.len > 3 ? c.payload[2] : 0);
         }
     }
-    progress_heartbeat(agc_gpu_state().draws.size(), g_submit_count,
-                       (uint64_t)agc_gpu_state().dispatch_count);
-    // #1226 discriminator: same sleep, same thread, mutex released first. Inert unless armed.
-    if (submit_stall_outside()) { lk.unlock(); submit_stall_sleep(); }
-    return 0;
+    return result;
 }
 
 // Async-compute submissions use the same AgcDriver::Packet layout as DCB submissions. The command

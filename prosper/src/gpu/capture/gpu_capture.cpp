@@ -1086,44 +1086,50 @@ public:
         }
         return true;
     }
+    // One end of a DMA in the replay's GDS, which the shaders of the frame share. Left empty when the
+    // capture holds no GDS content.
+    bool bind_gds_range(uint32_t blob_index, uint64_t offset, uint32_t bytes, uint8_t*& data,
+                        uint64_t& size) {
+        auto internal = internal_instance_by_binding.find(kComputeInternalGdsBinding);
+        if (blob_index != 0xFFFFFFFFu) {
+            if (blob_index >= out.blobs.size()) {
+                error = "ordered DMA GDS range references an invalid capture blob";
+                return false;
+            }
+            const auto& blob = out.blobs[blob_index];
+            if (blob.bytes.size() != 65536u) {
+                error = "ordered DMA GDS snapshot is unavailable";
+                return false;
+            }
+            if (internal == internal_instance_by_binding.end()) {
+                const size_t index = out.resource_instances.size();
+                out.resource_instances.push_back({0, blob_index, blob.bytes});
+                internal =
+                    internal_instance_by_binding.emplace(kComputeInternalGdsBinding, index).first;
+            } else if (out.resource_instances[internal->second].bytes != blob.bytes) {
+                error = "compute GDS resources disagree with DMA pre-submit state";
+                return false;
+            }
+        }
+        if (internal == internal_instance_by_binding.end()) return true;
+        auto& instance = out.resource_instances[internal->second].bytes;
+        if (offset >= instance.size() || bytes > instance.size() - offset) {
+            error = "ordered DMA GDS range exceeds captured internal GDS";
+            return false;
+        }
+        data = instance.data() + offset;
+        size = instance.size() - offset;
+        return true;
+    }
     bool normalize_dma(const GpuCapturedDmaCopy& captured, ReplayDmaCopy& copy) {
         copy.dst = captured.dst; copy.src = captured.src; copy.bytes = captured.bytes;
         copy.sels = captured.sels; copy.command_order = captured.command_order;
         copy.packet_addr = captured.packet_addr;
         uint8_t* source = nullptr;
         if (captured_dma_destination_is_gds(captured.sels)) {
-            auto internal = internal_instance_by_binding.find(kComputeInternalGdsBinding);
-            if (captured.destination_blob_index != 0xFFFFFFFFu) {
-                if (captured.destination_blob_index >= out.blobs.size()) {
-                    error = "ordered DMA GDS destination references an invalid capture blob";
-                    return false;
-                }
-                const auto& blob = out.blobs[captured.destination_blob_index];
-                if (blob.bytes.size() != 64u * 1024u) {
-                    error = "ordered DMA GDS destination snapshot is unavailable";
-                    return false;
-                }
-                if (internal == internal_instance_by_binding.end()) {
-                    const size_t index = out.resource_instances.size();
-                    out.resource_instances.push_back({0, captured.destination_blob_index,
-                                                      blob.bytes});
-                    internal = internal_instance_by_binding.emplace(
-                        kComputeInternalGdsBinding, index).first;
-                } else if (out.resource_instances[internal->second].bytes != blob.bytes) {
-                    error = "compute GDS resources disagree with DMA pre-submit state";
-                    return false;
-                }
-            }
-            if (internal != internal_instance_by_binding.end()) {
-                auto& instance = out.resource_instances[internal->second].bytes;
-                if (captured.dst >= instance.size() ||
-                    captured.bytes > instance.size() - captured.dst) {
-                    error = "ordered DMA GDS destination exceeds captured internal GDS";
-                    return false;
-                }
-                copy.destination_data = instance.data() + captured.dst;
-                copy.destination_size = instance.size() - captured.dst;
-            }
+            if (!bind_gds_range(captured.destination_blob_index, captured.dst, captured.bytes,
+                                copy.destination_data, copy.destination_size))
+                return false;
         } else if (!bind_range(
                        captured.destination_blob_index, captured.destination_blob_offset,
                        captured.dst, captured.bytes, copy.destination_data,
@@ -1133,11 +1139,15 @@ public:
                        "ordered DMA destination blob offset exceeds its logical address")) {
             return false;
         }
-        if (!bind_range(captured.source_blob_index, captured.source_blob_offset,
-                        captured.src, captured.bytes, source, copy.source_size,
-                        "ordered DMA source references an invalid capture blob",
-                        "ordered DMA source exceeds capture blob",
-                        "ordered DMA source blob offset exceeds its logical address"))
+        if (captured_dma_source_is_gds(captured.sels)) {
+            if (!bind_gds_range(captured.source_blob_index, captured.src, captured.bytes, source,
+                                copy.source_size))
+                return false;
+        } else if (!bind_range(captured.source_blob_index, captured.source_blob_offset,
+                               captured.src, captured.bytes, source, copy.source_size,
+                               "ordered DMA source references an invalid capture blob",
+                               "ordered DMA source exceeds capture blob",
+                               "ordered DMA source blob offset exceeds its logical address"))
             return false;
         copy.source_data = source;
         return true;

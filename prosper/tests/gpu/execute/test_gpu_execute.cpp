@@ -1473,9 +1473,10 @@ int main() {
               "InvalidRange emits an explicit DMA failure boundary");
     }
 
-    // The reverse selector form is deliberately unsupported. Its GDS source offset must never be
-    // published as guest authority, while the valid guest destination and failure stay observable.
+    // The reverse form reads the counter back. Its GDS offset is never published as a guest address.
     {
+        const uint32_t counter = 0x00012345u;
+        std::memcpy(compute_gds_backing() + 0x24, &counter, sizeof counter);
         uint32_t destination = 0xCAFEBABEu;
         GpuState reverse;
         reverse.dma_copies.push_back({
@@ -1488,19 +1489,14 @@ int main() {
             });
         execute_ordered_and_present(reverse, W, H, 783, /*publish=*/false);
         set_compute_authority_boundary_observer({});
-        CHECK(destination == 0xCAFEBABEu,
-              "unsupported GDS-to-memory DMA fails without mutating guest memory");
-        CHECK(authority_boundaries.size() == 4 &&
-                  authority_boundaries[0].kind ==
-                      ComputeAuthorityBoundaryKind::SubmitBegin &&
+        CHECK(destination == counter, "GDS-to-memory DMA stores the counter in guest memory");
+        CHECK(authority_boundaries.size() == 3 &&
+                  authority_boundaries[0].kind == ComputeAuthorityBoundaryKind::SubmitBegin &&
                   authority_boundaries[1].kind == ComputeAuthorityBoundaryKind::Dma &&
                   authority_boundaries[1].range_known &&
-                  authority_boundaries[1].address ==
-                      reinterpret_cast<uint64_t>(&destination) &&
-                  authority_boundaries[2].kind == ComputeAuthorityBoundaryKind::Dma &&
-                  !authority_boundaries[2].range_known &&
-                  authority_boundaries[3].kind == ComputeAuthorityBoundaryKind::SubmitEnd,
-              "reverse DMA reports guest destination plus failure, never GDS source as a VA");
+                  authority_boundaries[1].address == reinterpret_cast<uint64_t>(&destination) &&
+                  authority_boundaries[2].kind == ComputeAuthorityBoundaryKind::SubmitEnd,
+              "reverse DMA reports the guest destination only, never the GDS source as a VA");
     }
 
     {

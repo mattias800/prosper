@@ -3967,7 +3967,8 @@ bool execute_and_present(const GpuState& st, uint32_t width, uint32_t height,
 // Execute retained graphics and compute work in PM4 order. Graphics spans share the frontend's
 // persistent render-target cache, and only the final span is handed to the present path.
 bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t height,
-                                 uint64_t submit_no = 0, bool publish = true);
+                                 uint64_t submit_no = 0, bool publish = true,
+                                 RenderedFrame* unpublished = nullptr);
 
 // The extent contract between the live renderer and the publish gate (#1986). Both *_and_present
 // functions publish a frame only when its byte count is exactly width*height*4 and silently discard
