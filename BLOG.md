@@ -19,6 +19,18 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-24
+
+### Syberia's hotel lobby is lit, and its menu shows the whole scene
+
+*Syberia: Remastered* now draws its first playable room with all its lamps, and the train compartment behind its
+menu; the menu may still be too bright, and it runs at about 4 frames per second
+([tracker](https://github.com/mattias800/prosper/issues/1619)).
+
+![Syberia: Remastered: the hotel lobby](assets/screenshots/syberia-hotel-lobby-20261224.webp)
+
+![Syberia: Remastered: the main menu](assets/screenshots/syberia-main-menu-20261224.webp)
+
 ## 2026-12-23
 
 ### Windows games run faster because the graphics card wakes up

@@ -1212,7 +1212,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                                                 r.format) &&
                   r.cls == RC::Texture &&
                   (!float32_layered_texture || float32_array);
-              fr.guest_array = guest_array;
+              fr.guest_array =
+                  guest_array || (fr.is_storage_image && reflected_binding->image_arrayed);
               const bool is_array = guest_array &&
                   array_footprint <= array_budget_bytes;
               if (guest_array && array_footprint > array_budget_bytes) {
@@ -1526,12 +1527,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                             r.format, r.num_components ? r.num_components : 1u)
                       : 0u;
               const bool portable_storage_shape =
-                  !r.compression_enabled &&
-                  !reflected_binding->image_arrayed &&
-                  !reflected_binding->image_multisampled &&
+                  !r.compression_enabled && !reflected_binding->image_multisampled &&
+                  // An array gets here with one layer (plain_storage_image).
                   ((reflected_binding->image_dim == 1u && r.img_dim == 1u) ||
-                   (reflected_binding->image_dim == 2u && r.img_dim == 2u &&
-                    r.depth != 0u));
+                   (reflected_binding->image_dim == 2u && !reflected_binding->image_arrayed &&
+                    r.img_dim == 2u && r.depth != 0u));
               // A storage-image contract failure does not skip one binding -- the backend
               // returns an EMPTY batch, dropping every draw submitted with it
               // (render_runner.h, `return out;` in the pre-Vulkan validation loop). So
@@ -1569,6 +1569,21 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   reflected_binding->image_numeric_class ==
                       prosper::gpu::SpirvImageNumericClass::Sint)
                   fr.storage_image_contract_valid = false;
+              if (!fr.storage_image_contract_valid && !portable_raw_uvec4_storage) {
+                  static std::set<std::tuple<uint32_t, uint32_t, uint32_t>> reported;
+                  if (reported.emplace(fr.set, fr.binding, static_cast<uint32_t>(r.format)).second)
+                      std::fprintf(
+                          stderr,
+                          "[render] storage-image contract: set=%u binding=%u REJECTED addr=0x%llx "
+                          "%ux%u (declared class=%u format=%u dim=%u arrayed=%u; guest dim=%u "
+                          "depth=%u fmt=%u comps=%u compressed=%u)\n",
+                          fr.set, fr.binding, static_cast<unsigned long long>(r.gpu_addr), r.width,
+                          r.height, static_cast<unsigned>(reflected_binding->image_numeric_class),
+                          reflected_binding->storage_image_format, reflected_binding->image_dim,
+                          reflected_binding->image_arrayed ? 1u : 0u, r.img_dim, r.depth,
+                          static_cast<unsigned>(r.format), r.num_components,
+                          r.compression_enabled ? 1u : 0u);
+              }
               // An unsigned texture keeps the guest's texels. Decoded to RGBA8 UNORM the shader's
               // integers would be the bits of floats.
               const VkFormat uint_sampled_format =

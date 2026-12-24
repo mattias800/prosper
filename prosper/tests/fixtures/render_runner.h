@@ -7904,21 +7904,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     if (draws.empty()) return out;
     BackendProducerAttempt producer_attempt;
     const size_t requested_draws = draws.size();
-    // PROSPER_RENDER_DROP_UNPROVEN_DRAW=1 — DIAGNOSTIC. Discard only the draw carrying an
-    // unproven resource instead of the whole batch.
-    //
-    // The default below returns an EMPTY batch: one resource failing its contract drops every draw
-    // submitted alongside it. That is deliberately conservative, and its blast radius has never been
-    // measured. On GTA V exactly one binding fails -- set=1 binding=46, a WRITABLE portable-uvec4
-    // storage image, with compression, arraying, multisampling and dimensions all fine -- and the
-    // question of whether that single unsupported resource is what removes the 3D world cannot be
-    // answered without separating "this resource is unusable" from "this frame renders nothing".
-    //
-    // Diagnostic, not a fix: dropping the draw still loses whatever it would have written, and the
-    // real work is supporting writable portable-uvec4 storage images. It exists to make the blast
-    // radius measurable.
-    const bool drop_only_unproven_draw =
-        PROSPER_ENV_ON("PROSPER_RENDER_DROP_UNPROVEN_DRAW");
+    // A draw with a resource that fails its contract is dropped alone. The others of the batch share
+    // nothing with it but the attachments, and lose no more than they would to a refused shader.
     std::vector<const BackendDraw*> proven_draws;
     proven_draws.reserve(draws.size());
     for (const BackendDraw& draw : draws) {
@@ -7942,16 +7929,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 break;
             }
         if (draw_proven) proven_draws.push_back(&draw);
-        else if (!drop_only_unproven_draw)
-            return disposition.refuse(DD::ResourceContract, out);
     }
     std::vector<BackendDraw> proven_storage;
-    if (drop_only_unproven_draw && proven_draws.size() != draws.size()) {
-        static uint32_t dropped_reports = 0;
-        if (dropped_reports++ < 16u)
-            std::fprintf(stderr,
-                         "[render] DROP_UNPROVEN_DRAW: kept %zu of %zu draws in this batch\n",
-                         proven_draws.size(), draws.size());
+    if (proven_draws.size() != draws.size()) {
         disposition.drop(DD::ResourceContract, draws.size() - proven_draws.size());
         if (proven_draws.empty()) return out;
         proven_storage.reserve(proven_draws.size());

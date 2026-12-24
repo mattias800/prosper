@@ -8197,8 +8197,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                        (bi.storage && r->img_dim == 1 && r->depth == 1 &&
                                         !r->depth_compare &&
                                         !image_descriptors[i].image_multisampled));
-            const bool one_layer_2d_storage_array_view =
-                bi.storage && r->img_dim == 1 && r->depth == 1 && dim_2d_array;
+            // An array of one layer has the layout, extent and pixels of the plain 2D image at the same
+            // address, so the renderer's image is as good a source for it. Engines that can render
+            // in stereo read every screen image this way.
+            const bool one_layer_2d_array_view =
+                dim_2d_array && r->depth == 1 && !image_descriptors[i].image_multisampled;
+            const bool several_layers_2d = dim_2d_array && !one_layer_2d_array_view;
             // A cube T# bound as a 2D-ARRAY STORAGE image -- Sonic Frontiers' Cyber Space compute
             // `0x200581bb00`, guest `dim=3` 32x32x6 against `shader{dim=1 arrayed=1 storage=1}` --
             // is deliberately NOT admitted here, and stays in the skip. Binding it is the easy
@@ -8367,8 +8371,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 std::getenv("PROSPER_NO_UNORM_RTT_VALUE_REUSE") == nullptr &&
                 // Preserve the recovery switch published with the normalized-sampling first step.
                 std::getenv("PROSPER_NO_NORMALIZED_UNORM_RTT_BIND") == nullptr;
-            if (renderer_owned && !volume_seed &&
-                (dim_3d || (dim_2d_array && !one_layer_2d_storage_array_view) || r->depth != 1)) {
+            if (renderer_owned && !volume_seed && (dim_3d || several_layers_2d || r->depth != 1)) {
                 // The renderer cache represents one concrete 2D color image. An address match from
                 // a 3D/layered descriptor is therefore a resource-lifetime alias, not that cached
                 // surface: Vulkan/guest allocators routinely recycle one base across incompatible
@@ -8389,8 +8392,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // extent check below still rejects a scaled image for texel fetch/query access. Other
             // aliases and numeric conversions keep the snapshot path below.
             using prosper::frontend::DepthPlaneRead;   // shared/rtt/depth_plane_view.hpp
-            const bool plain_2d_sample = !bi.storage && !dim_1d && !dim_3d && !dim_2d_array &&
-                                         r->depth == 1 && r->img_dim == 1;
+            const bool plain_2d_sample = !bi.storage && !dim_1d && !dim_3d && !several_layers_2d &&
+                                         r->depth == 1 &&
+                                         (r->img_dim == 1 || one_layer_2d_array_view);
             const prosper::frontend::DepthPlaneView depth_view =
                 plain_2d_sample ? prosper::frontend::depth_plane_view(r->format, r->num_components)
                                 : prosper::frontend::DepthPlaneView{};
@@ -8411,7 +8415,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const bool fetches_chain = chain_need == prosper::frontend::ChainNeed::Fetched &&
                                        shader_resource_compute_mip_chain_levels(*r) > 1u;
             if (!bi.storage && (renderer_owned || depth_import_eligible) &&
-                !(renderer_owned && fetches_chain) && !dim_1d && !dim_3d && !dim_2d_array &&
+                !(renderer_owned && fetches_chain) && !dim_1d && !dim_3d && !several_layers_2d &&
                 r->depth == 1 && !r->depth_compare) {
                 LiveTargetImageImport import;
                 const bool scalable_normalized_sampling =
@@ -8637,16 +8641,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // each 32-bit word without numeric conversion.
                 const bool exact_packed_r11 = bi.packed_r11_storage &&
                     r->format == DataFormat::Float10_11_11 && descriptor_components == 3;
-                const bool exact_view = (exact_rgba8 || exact_rgba16 || exact_r8 || exact_packed_r11) &&
-                    !bi.storage_write_mask &&
-                    image_descriptors[i].image_dim == 1 &&
-                    (!image_descriptors[i].image_arrayed ||
-                     one_layer_2d_storage_array_view) &&
-                    !image_descriptors[i].image_multisampled &&
-                    !image_descriptors[i].image_depth && r->depth == 1 &&
-                    bi.array_layers == 1 && bi.texel_depth == 1 &&
-                    shader_resource_compute_mip_chain_levels(*r) == 1 &&
-                    !r->mip_chain_base_level && !r->layer_mip_offset_bytes && !r->in_mip_tail;
+                const bool exact_view =
+                    (exact_rgba8 || exact_rgba16 || exact_r8 || exact_packed_r11) &&
+                    !bi.storage_write_mask && image_descriptors[i].image_dim == 1 &&
+                    (!image_descriptors[i].image_arrayed || one_layer_2d_array_view) &&
+                    !image_descriptors[i].image_multisampled && !image_descriptors[i].image_depth &&
+                    r->depth == 1 && bi.array_layers == 1 && bi.texel_depth == 1 &&
+                    shader_resource_compute_mip_chain_levels(*r) == 1 && !r->mip_chain_base_level &&
+                    !r->layer_mip_offset_bytes && !r->in_mip_tail;
                 bi.standalone_seed_decision = "view-ineligible";
                 if (exact_view) {
                     static const bool disabled =

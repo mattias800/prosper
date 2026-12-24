@@ -2589,7 +2589,8 @@ The only failing term is **`writable=1`** — `portable_storage_shape` requires
 **writable portable-uvec4 storage images are unsupported in the graphics path**, and that is a real
 gap worth closing on the charter's own terms.
 
-But its blast radius is one draw, not a frame: `PROSPER_RENDER_DROP_UNPROVEN_DRAW=1` reports
+But its blast radius is one draw, not a frame (and since #5671 only that draw is ever dropped, so
+the switch named here is gone): `PROSPER_RENDER_DROP_UNPROVEN_DRAW=1` reported
 `kept 0 of 1 draws in this batch` every time. The conservative whole-batch abort in `render_runner.h`
 looked alarming and costs nothing extra here.
 

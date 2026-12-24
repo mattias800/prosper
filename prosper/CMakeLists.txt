@@ -7350,6 +7350,11 @@ endif()
         INCLUDES tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan)
 
+      prosper_add_gtest(test_compute_array_view_of_render
+        SOURCES tests/gpu/execute/test_compute_array_view_of_render.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
+
       prosper_add_gtest(test_renderer_uint_copy
         SOURCES tests/gpu/execute/test_renderer_uint_copy.cpp
         INCLUDES tests frontends

@@ -423,6 +423,7 @@ PROSPER_GTA5_SBUFFER_REJECT  unclassified
 PROSPER_GUEST_ARGS  unclassified
 PROSPER_GUEST_ENV  unclassified
 PROSPER_GUEST_FS  unclassified
+PROSPER_GUEST_MEMORY_IMPORT  host-capability  # bind guest memory in place although the driver was not measured
 PROSPER_GUEST_SLEEP_LEGACY  unclassified
 PROSPER_GUEST_WRITABLE_LOCAL_TEXT_CACHE  unclassified
 PROSPER_GUEST_WRITE_WATCH  unclassified
@@ -581,6 +582,7 @@ PROSPER_NO_COMPUTE_BLOCK_SYNC  diagnostic  # A/B control: separate compare and f
 PROSPER_NO_COMPUTE_BUFFER_ARENA  diagnostic  # A/B control for ADR 0010: off = one private resident copy per window; guest-visible result identical
 PROSPER_NO_COMPUTE_DCC_FAST_CLEAR  unclassified
 PROSPER_NO_COMPUTE_ITEMS_CENSUS  unclassified
+PROSPER_NO_COMPUTE_NATIVE_BC  host-capability  # decode BC textures on the CPU for compute
 PROSPER_NO_COMPUTE_PROGRAM_FACTS_CACHE  unclassified
 PROSPER_NO_COMPUTE_RTT_DEST_CREATE  unclassified
 PROSPER_NO_COMPUTE_RTT_DEST_EVICT  unclassified
@@ -643,11 +645,13 @@ PROSPER_NO_GPU_RETILE_PACKED_EXTENSION  unclassified
 PROSPER_NO_GPU_TIME_COMPENSATION  unclassified
 PROSPER_NO_GUEST_DEPTH_LAYERS  unclassified
 PROSPER_NO_GUEST_FS  unclassified
+PROSPER_NO_GUEST_MEMORY_IMPORT  host-capability  # copy guest buffers instead of binding them in place
 PROSPER_NO_GUEST_READ_CACHE  unclassified
 PROSPER_NO_GUEST_RESULT_CENSUS  diagnostic
 PROSPER_NO_GUEST_WRITABLE_QUERY  unclassified
 PROSPER_NO_GUEST_WRITE_CACHE  unclassified
 PROSPER_NO_HALF_QUANTIZATION  unclassified
+PROSPER_NO_HOST_IMAGE_CENSUS  diagnostic  # host cost of compute images, by reason
 PROSPER_NO_IDLE_COMPUTE_BUFFER_RECLAIM  unclassified
 PROSPER_NO_IMPORTED_IMAGE_GUEST_BYPASS  unclassified
 PROSPER_NO_INDEX_ARENA  unclassified
@@ -825,7 +829,6 @@ PROSPER_RENDER_BUFFER_RANGE_CENSUS_WRITE_INTERVAL_MS  unclassified
 PROSPER_RENDER_CADENCE_LOG  unclassified
 PROSPER_RENDER_COPY_THREADS  unclassified
 PROSPER_RENDER_DELAY_MS  unclassified
-PROSPER_RENDER_DROP_UNPROVEN_DRAW  unclassified
 PROSPER_RENDER_EVERY  unclassified
 PROSPER_RENDER_EVERY_FOR_MS  unclassified
 PROSPER_RENDER_FIRST  unclassified
