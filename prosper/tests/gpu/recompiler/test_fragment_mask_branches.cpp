@@ -115,3 +115,25 @@ TEST(FragmentMaskBranch, EveryExportItSkipsRunsUnderTheMask) {
     // A branch around the narrowing (s_cbranch_vccz) leaves one way on which every lane exports.
     EXPECT_EQ(dropped(program(0xbf860001, narrow, nop)), std::vector<uint32_t>{});
 }
+
+// What a compiler schedules between the test and its branch.
+TEST(FragmentMaskBranch, OnlyTheTestAndExecHaveToStandUntilTheBranch) {
+    const auto taken = [](std::vector<uint32_t> between, uint32_t mask = 16) {
+        std::vector<uint32_t> words{0x8a806a7e | mask << 16};   // s_andn2_b64 <mask>, exec, vcc
+        words.insert(words.end(), between.begin(), between.end());
+        const auto branch = static_cast<uint32_t>(words.size());
+        const std::vector<uint32_t> rest{0xbf840003, 0xbefe0400 | mask,   // scc0; exec = mask
+                                         0xf800180f, 0x00000000, 0xbf810000};
+        words.insert(words.end(), rest.begin(), rest.end());
+        return dropped(words) == std::vector<uint32_t>{branch};
+    };
+    EXPECT_TRUE(taken({}));
+    EXPECT_TRUE(taken({0xf4080a0e, 0xfa000080, 0xf40c080e, 0xfa000000}));   // s_load_dwordx4, x8
+    EXPECT_TRUE(taken({0x06060480}));   // v_add_f32_e32 v3, 0, v2
+    EXPECT_TRUE(taken({0x7d840080}));   // v_cmp_eq_u32_e32 vcc, 0, v0, with the mask elsewhere
+    EXPECT_FALSE(taken({0x7d840080}, 106)) << "the mask is VCC";
+    EXPECT_FALSE(taken({0xf404040e, 0xfa000080})) << "s_load_dwordx2 s[16:17]";
+    EXPECT_FALSE(taken({0x80148014})) << "s_add_u32 writes SCC";
+    EXPECT_FALSE(taken({0x7da40080})) << "v_cmpx_eq_u32 writes EXEC";
+    EXPECT_FALSE(taken({0x7e200502})) << "v_readfirstlane_b32 s16";
+}

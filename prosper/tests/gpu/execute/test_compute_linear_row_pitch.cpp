@@ -10,6 +10,8 @@
 // WHAT EACH TEST KILLS:
 //   SampledUploadDropsRowPadding        the sampled upload reads a padded linear image as tight rows
 //                                       (the row-repack / `remap` hunk), so rows 1.. shear
+//   PackedCoordinatesAddressTheirTexel  a storage load or store reads A16 coordinates from one
+//                                       register each
 //   SampledSpanCoversThePaddedLastRow   the sampled backing span stays tight, so a write to the
 //                                       last row's texels beyond `width*height*bpt` is not part of
 //                                       the image's identity and a stale cached upload is reused
@@ -206,6 +208,37 @@ TEST(ComputeLinearRowPitch, SampledUploadDropsRowPadding) {
     ASSERT_TRUE(sample_into(linear_image(backing, ResourceClass::Texture), out, 1));
     EXPECT_EQ(out, expected_values(0x10000000u))
         << "every row of a 400-byte-wide linear image starts 512 bytes after the previous one";
+}
+
+// A16: x and y are the halves of one address word. The next register holds another row.
+TEST(ComputeLinearRowPitch, PackedCoordinatesAddressTheirTexel) {
+    auto& backing = keep_alive(PaddedSpan, Poison);
+    std::vector<uint32_t> out(size_t(W) * 2, 0xdeadbeefu);
+    ShaderResourceTable table;
+    table.resources = {output_buffer(out), linear_image(backing, ResourceClass::StorageImage)};
+    // clang-format off: one instruction per line, with its disassembly
+    const std::vector<uint32_t> code{
+        0x7e140300u,                                     // v_mov_b32 v10, v0 (x)
+        0x7e160281u,                                     // v_mov_b32 v11, 1
+        0x380800ffu, 0x00010000u,                        // v_or_b32 v4, 0x10000, v0
+        0x7e0a0282u,                                     // v_mov_b32 v5, 2
+        0x380c00ffu, 0x00000100u,                        // v_or_b32 v6, 0x100, v0
+        0xf0200108u, 0x40020604u,                        // image_store v6, v4, s[8:15] 2D a16
+        0xf0000108u, 0x0002070au,                        // image_load v7, v[10:11], s[8:15] 2D
+        0xf0000108u, 0x40020804u,                        // image_load v8, v4, s[8:15] 2D a16
+        0xbf8c3f70u,                                     // s_waitcnt vmcnt(0)
+        0xe0702000u, 0x8000070au,                        // buffer_store_dword v7, v10 idxen
+        0x4a1614ffu, W,                                  // v_add_nc_u32 v11, W, v10
+        0xe0702000u, 0x8000080bu,                        // buffer_store_dword v8, v11 idxen
+        0xbf810000u};
+    // clang-format on
+    const ComputeItem item = compile(code, table, 90, 0u);
+    ASSERT_FALSE(item.spirv.empty());
+    ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+    for (uint32_t x = 0; x < W; ++x) {
+        ASSERT_EQ(out[x], 0x100u | x) << "stored at (x, 1), x=" << x;
+        ASSERT_EQ(out[W + x], 0x100u | x) << "loaded from (x, 1), x=" << x;
+    }
 }
 
 TEST(ComputeLinearRowPitch, SampledSpanCoversThePaddedLastRow) {

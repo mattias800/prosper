@@ -35,9 +35,9 @@ WordFact read_word_fact(const StepProgram& program, const FactState& state, cons
 // The lanes in which a word is good after a write under `exec`, when `source` are the lanes in
 // which the inputs are good and `old` those in which the old word was. CONFIDENCE: HIGH -- a lane
 // inside EXEC gets the inputs' status and a lane outside it keeps its own.
-LaneSet written_lanes(const LaneSets& lanes, WriteRule rule, LaneSet old, LaneSet source,
+LaneSet written_lanes(const LaneSets& lanes, const WordWrite& write, LaneSet old, LaneSet source,
                       LaneSet exec) {
-    switch (rule) {
+    switch (write.rule) {
         case WriteRule::Assign: return source;
         case WriteRule::LaneComplete:
             if (exec != kNoLanes && lanes.within(exec, source)) return lanes.unite(old, exec);
@@ -45,6 +45,10 @@ LaneSet written_lanes(const LaneSets& lanes, WriteRule rule, LaneSet old, LaneSe
             // good on both sides are known.
             if (exec != kNoLanes && source != kNoLanes && lanes.within(source, exec)) return source;
             return lanes.meet(old, source);
+        // The lane is one of `scanned`, not always one of EXEC's.
+        case WriteRule::ScannedLane:
+            if (source == kAllLanes) return kAllLanes;
+            return exec != kNoLanes && lanes.within(write.scanned, source) ? exec : kNoLanes;
         case WriteRule::BothHalves:   // both_halves() raises it to what the halves are
         case WriteRule::LaneMayWrite:
         case WriteRule::LanePartial:
@@ -114,8 +118,18 @@ bool defined_under_any_exec(const WordWrite& write, const SourceFacts& source,
 void write_word(const WordWrite& write, const Step& step, const SourceFacts& source,
                 const LaneSets& lanes, LaneSet exec, WordFact& fact) {
     const WordFact old = fact;
-    fact.defined_in = written_lanes(lanes, write.rule, old.defined_in, source.defined_in, exec);
-    fact.no_hard_in = written_lanes(lanes, write.rule, old.no_hard_in, source.no_hard_in, exec);
+    // The lane is written, whatever the others are: the slot is the new word.
+    const bool this_lane = write.rule == WriteRule::SlotLane && exec != kAllLanes &&
+                           lanes.holds_lane(exec, slot_lane(write.word));
+    fact.defined_in = written_lanes(lanes, write, old.defined_in, source.defined_in, exec);
+    fact.no_hard_in = written_lanes(lanes, write, old.no_hard_in, source.no_hard_in, exec);
+    if (this_lane) {
+        const auto good = [&](LaneSet set) {
+            return lanes.holds_lane(set, slot_lane(write.word)) ? kAllLanes : kNoLanes;
+        };
+        fact.defined_in = good(source.defined_in);
+        fact.no_hard_in = good(source.no_hard_in);
+    }
     if (defined_under_any_exec(write, source, lanes, exec, old)) fact.defined_in = exec;
     // The bits a partial write keeps are data to it, and prosper has no dword for half a mask.
     if (write.rule == WriteRule::SlotLanePartial && !holds_dword(old.domain))
@@ -129,7 +143,7 @@ void write_word(const WordWrite& write, const Step& step, const SourceFacts& sou
     if (!lanes.within(fact.defined_in, fact.no_hard_in)) fact.no_hard_in = fact.defined_in;
     // A compare's or a carry's mask is about this wave's own lanes, whatever it compared.
     fact.loaded = write.loaded || (source.loaded && write.rule != WriteRule::LaneMask) ||
-                  (keeps_old_value(write.rule) && old.loaded);
+                  (keeps_old_value(write.rule) && !this_lane && old.loaded);
     fact.domain = written_domain(write, source, lanes, exec);
     // CONFIDENCE: MED -- a write of VCC's dwords from marked sources keeps them where a proof about
     // the block or the CFG says they are scalar data (vcc_b32_scalar_write_proven), and the Bool
@@ -145,7 +159,7 @@ void write_word(const WordWrite& write, const Step& step, const SourceFacts& sou
     const bool may_be_old = write.rule == WriteRule::MayWrite ||
                             write.rule == WriteRule::LaneMayWrite ||
                             write.rule == WriteRule::SlotLanePartial ||
-                            (write.rule == WriteRule::SlotLane && exec != kAllLanes);
+                            (write.rule == WriteRule::SlotLane && exec != kAllLanes && !this_lane);
     if (!may_be_old) return;
     fact.domain = join(fact.domain, old.domain);
     if (fact.mask != old.mask) fact.mask = kUnknownMask;

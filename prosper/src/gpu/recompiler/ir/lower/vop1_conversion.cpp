@@ -38,13 +38,17 @@ std::optional<bool> Vop1ConversionLowering::route_half_integer() {
     const auto* def = find_vector_half_integer_conversion_op(in.fmt, in.opcode);
     if (!def) return std::nullopt;
     const bool convert16_word_sdwa =
-        in.has_sdwa && in.sdwa_dst_sel != 6 && in.sdwa_src0_sel >= 4 && in.sdwa_src0_sel <= 6;
+        in.has_sdwa && in.sdwa_dst_sel != 6 && in.sdwa_src0_sel <= 6 &&
+        (in.sdwa_src0_sel >= 4 ||
+         (in.src[0].kind != OperandKind::InlineFloat && in.src[0].kind != OperandKind::InlineInt));
     if ((!in.has_sdwa || convert16_word_sdwa) && !in.clamp && !in.omod) {
         uint32_t raw = a;   // inline constants: 16-bit-width encoding, not the f32 pattern
         if (in.src[0].kind == OperandKind::InlineFloat)
             raw = b.uconst(inline_float_f16_bits(in.src[0].value));
         else if (in.src[0].kind == OperandKind::InlineInt)
             raw = b.uconst(static_cast<uint32_t>(in.src[0].value));
+        else if (in.sdwa_src0_sel <= 3)   // the decoder admits a byte only for an integer source
+            raw = emit_extract_field(b, raw, sdwa_field(in.sdwa_src0_sel), false);
         else if (in.sdwa_src0_sel == 5)
             // SDWA src0_sel WORD_1: the 16-bit operand is bits [31:16]. DWORD and WORD_0
             // both name [15:0], which is where the reads below already look.

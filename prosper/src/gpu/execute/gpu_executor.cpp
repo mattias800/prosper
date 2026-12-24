@@ -4,6 +4,7 @@
 // ONLY place the executor touches process-global state; execute_gpustate() itself (gpu_execute.hpp) stays
 // pure. No Vulkan here — the backend is a std::function injected by whoever owns a device (the runtime
 // binary at startup, or a test via render_runner.h), so prosper_core links this without Vulkan.
+#include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/resources/fold_control_plan.hpp"
 #include "build_revision.hpp"
@@ -2238,6 +2239,18 @@ inline void note_compute_program_outcome(uint64_t code_addr, bool executed,
                          (unsigned long long)addr, (unsigned long long)counts.executed,
                          (unsigned long long)counts.skipped, counts.gx, counts.gy, counts.gz,
                          counts.lx, counts.ly, counts.gx * counts.lx, counts.gy * counts.ly);
+}
+
+// A dispatch the title asked for and prosper does not run: by reason for the alarm, by program for the
+// exit report.
+static void skip_live_dispatch(prosper::diagnostics::perf::DispatchSkip reason, uint64_t program) {
+    prosper::diagnostics::perf::skip_dispatch(reason);
+    note_lost_dispatch_program(
+        program, prosper::diagnostics::perf::kDispatchSkipNames[static_cast<size_t>(reason)]);
+}
+static void note_declined_dispatch(uint64_t program, const char* reason) {
+    note_lost_dispatch_program(
+        program, (std::string("backend-declined:") + (reason ? reason : "unnamed")).c_str());
 }
 
 // PROSPER_COMPUTE_BINDS=<hex addr>[,<hex addr>…] — name every compute program that binds one of these
@@ -8466,8 +8479,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             prosper_agc_shader_header_for_code(code_addr));
         if (!header || !code_addr || !guest_readable(code_addr, sizeof(uint32_t))) {
             record_failure(RealizationFailureReason::MissingProgram, {}, {});
-            prosper::diagnostics::perf::skip_dispatch(
-                prosper::diagnostics::perf::DispatchSkip::MissingProgram);
+            skip_live_dispatch(prosper::diagnostics::perf::DispatchSkip::MissingProgram, code_addr);
             static std::set<uint64_t> logged;
             if (logged.insert(code_addr).second)
                 std::fprintf(stderr, "[compute] skip unregistered/unreadable program 0x%llx\n",
@@ -9430,8 +9442,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             }
             note_compute_program_outcome(code_addr, false, launch.groups_x, launch.groups_y,
                                         launch.groups_z, launch.local_x, launch.local_y);
-            prosper::diagnostics::perf::skip_dispatch(
-                prosper::diagnostics::perf::DispatchSkip::ShaderRecompile);
+            skip_live_dispatch(prosper::diagnostics::perf::DispatchSkip::ShaderRecompile,
+                               code_addr);
             note_refused_writes();
             continue;
         }
@@ -9486,8 +9498,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             if (!provisional)
                 note_compute_program_outcome(code_addr, false, launch.groups_x, launch.groups_y,
                                              launch.groups_z, launch.local_x, launch.local_y);
-            prosper::diagnostics::perf::skip_dispatch(
-                prosper::diagnostics::perf::DispatchSkip::DescriptorContract);
+            skip_live_dispatch(prosper::diagnostics::perf::DispatchSkip::DescriptorContract,
+                               code_addr);
             report_compute_binding_watch(code_addr, item.resources.get(), ComputeBindOutcome::SkippedDescriptors);
             note_refused_writes();
             continue;
@@ -9871,13 +9883,14 @@ OrderedSubmitResult execute_ordered_items_impl(
                 const prosper::diagnostics::perf::BackendDispatchOutcome outcome;
                 set_compute_decline_reason(nullptr);
                 const bool executed = compute({computes[operation.item]});
-                outcome.finish(executed);
+                const bool deliberate = outcome.finish(executed);
                 if (!executed) {
                     const ComputeItem& declined = computes[operation.item];
+                    const auto reason = take_compute_decline_reason();
+                    if (!deliberate) note_declined_dispatch(declined.code_addr, reason);
                     note_backend_declined_compute(
                         declined.code_addr, declined.code_dwords, declined.launch.groups_x,
-                        declined.launch.groups_y, declined.launch.groups_z,
-                        take_compute_decline_reason());
+                        declined.launch.groups_y, declined.launch.groups_z, reason);
                 }
                 result.compute_executed |= executed;
                 read_points.dependencies_ok &= executed;
@@ -11734,8 +11747,9 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // the poison carries through parser stalls, so from here the two causes cannot
                     // be told apart, and an experiment must not raise a correctness alarm.
                     if (compute && !epoch_broken_deliberately)
-                        prosper::diagnostics::perf::skip_dispatch(
-                            prosper::diagnostics::perf::DispatchSkip::IndirectDependencies);
+                        skip_live_dispatch(
+                            prosper::diagnostics::perf::DispatchSkip::IndirectDependencies,
+                            current_compute_code);
                     if (capture_trace) {
                         capture_trace->failures.push_back({
                             SubmitOperationKind::Dispatch, operation.index,
@@ -11825,8 +11839,9 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                         ComputeAuthorityBoundaryKind::Compute,
                         submit_no, operation.command_order);
                     if (compute)   // #3891: no backend, nothing prosper wanted to run
-                        prosper::diagnostics::perf::skip_dispatch(
-                            prosper::diagnostics::perf::DispatchSkip::IndirectArguments);
+                        skip_live_dispatch(
+                            prosper::diagnostics::perf::DispatchSkip::IndirectArguments,
+                            current_compute_code);
                     if (capture_trace) {
                         // A dispatch's indirect arguments fail exactly as a draw's do; recording it
                         // as Unknown was the documented gap in the reason enum, not a distinct case.
@@ -12075,12 +12090,15 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     set_compute_decline_reason(nullptr);
                     const bool executed = capture_trace
                         ? compute({item}) : compute({std::move(item)});
-                    epoch_broken_deliberately |= outcome.finish(executed);
-                    if (!executed)
+                    const bool deliberate = outcome.finish(executed);
+                    epoch_broken_deliberately |= deliberate;
+                    if (!executed) {
+                        const auto reason = take_compute_decline_reason();
+                        if (!deliberate) note_declined_dispatch(tree_watch_program, reason);
                         note_backend_declined_compute(
                             tree_watch_program, declined_dwords, tree_watch_launch.groups_x,
-                            tree_watch_launch.groups_y, tree_watch_launch.groups_z,
-                            take_compute_decline_reason());
+                            tree_watch_launch.groups_y, tree_watch_launch.groups_z, reason);
+                    }
                     log_compute_dispatch(tree_watch_program, submit_no, operation.index,
                                          operation.command_order,
                                          executed ? "executed" : "backend-declined",

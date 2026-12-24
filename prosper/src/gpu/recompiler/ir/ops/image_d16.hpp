@@ -8,7 +8,13 @@ namespace prosper::gpu {
 struct SpirvCompute;
 }
 namespace prosper::gpu::ir {
-enum class ImageD16Form : uint8_t { SelectedLow, SelectedPair, GatherPair };
+enum class ImageD16Form : uint8_t {
+    SelectedLow,
+    SelectedPair,
+    GatherPair,
+    IntegerLow,
+    IntegerPair
+};
 struct ImageD16Block {
     Block block;
     Value word;

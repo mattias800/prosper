@@ -7471,6 +7471,18 @@ int main() {
     std::vector<float> got32r17 = prosper::test::run_compute(spv32r17, std::vector<float>(1), 1, 1);
     CHECK(got32r17.size()==1 && bits_of(got32r17[0])==0xccccc500u,
           "kernel 32r17 reads the selected SOURCE word of a 16-bit convert");
+    // The same from a byte (Dawnwalker): BYTE_3 is 255, f16(255) = 0x5bf8, into the high half.
+    const uint32_t from_byte[] = {
+        0x7e1602ffu, 0xfffb0007u,   // v11
+        0x7e2002ffu, 0xccccddddu,   // v16 = old destination
+        0x7e20a0f9u, 0x0003150bu,   // v_cvt_f16_u16_sdwa v16, v11 WORD_1/PRESERVE src BYTE_3
+        0xbf810000u,
+    };
+    const auto spv_from_byte = recompile_valu(from_byte, std::size(from_byte), 0, 16);
+    const auto got_from_byte =
+        prosper::test::run_compute(spv_from_byte, std::vector<float>(1), 1, 1);
+    CHECK(got_from_byte.size() == 1 && bits_of(got_from_byte[0]) == 0x5bf8ddddu,
+          "a 16-bit convert reads the selected source byte of an integer");
 
     // Kernel 32r18 (LIVE, exec_cs_2a80007800): `v_pack_b32_f16` — the instruction that reassembles
     // the halves the convert family produces, which is why it surfaced immediately behind them.
@@ -7501,6 +7513,18 @@ int main() {
     std::vector<float> got32r18b = prosper::test::run_compute(spv32r18b, std::vector<float>(1), 1, 1);
     CHECK(got32r18b.size()==1 && bits_of(got32r18b[0])==0x42003c00u,
           "kernel 32r18b selects each source's half through OPSEL and writes the whole dword");
+    //   ABS and NEG change the sign of the selected half only: {-|-3.0h|, |-1.0h|}.
+    const uint32_t pack_signs[] = {
+        0x7e0002ffu, 0xbc004000u,   // v0
+        0x7e0202ffu, 0xc2004500u,   // v1
+        0xd7111b03u, 0x40020300u,   // v_pack_b32_f16 v3, |v0|, -|v1| op_sel:[1,1,0]
+        0xbf810000u,
+    };
+    const auto spv_pack_signs = recompile_valu(pack_signs, std::size(pack_signs), 0, 3);
+    const auto got_pack_signs =
+        prosper::test::run_compute(spv_pack_signs, std::vector<float>(1), 1, 1);
+    CHECK(got_pack_signs.size() == 1 && bits_of(got_pack_signs[0]) == 0xc2003c00u,
+          "v_pack_b32_f16 applies ABS and NEG to the half it selects");
 
     // Kernel 32r19 (LIVE shape, exec_cs_25c0066900 pc=101-106; raised in review of the #2013 PR):
     // `s_flbit_i32_b64` writing **VCC_LO used as scalar data**, then read back. The four arms above

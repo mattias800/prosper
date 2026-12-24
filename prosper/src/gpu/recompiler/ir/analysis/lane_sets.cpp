@@ -32,6 +32,8 @@ LaneSets::LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
     partitions_.resize(count);
     block_.resize(count);
     find_full(cfg, ins, values, options.wave_size, options.entry_full);
+    if (options.recognize_full && options.known_lanes)
+        known_ = known_lanes(ins, values, full_, options.wave_size);
     for (uint32_t id = 0; id < count; ++id) {
         const uint32_t name = values.representative(id);
         set_of_[id] = options.recognize_full && full_[name] ? kAllLanes : name;

@@ -158,14 +158,21 @@ inline bool shader_reads_scc(const std::vector<Rdna2Inst>& ins) {
     return rdna2_program_reads_scc(ins);
 }
 
-// s_mov_b32/b64 that leaves EXEC and what `test` wrote alone, SCC included.
-inline bool copies_past(const Rdna2Inst& in, const Rdna2Inst& test) {
-    if (in.fmt != Rdna2Format::SOP1 ||
-        (in.opcode != kSop1OpcodeMovB32 && in.opcode != kSop1OpcodeMovB64))
+// `in` leaves EXEC, SCC and the mask `test` wrote alone: compilers move loads and arithmetic between
+// a test and its branch.
+inline bool leaves_test_alone(const Rdna2Inst& in, const Rdna2Inst& test) {
+    const auto& effects = rdna2_instruction_effects(in);
+    if (rdna2_writes_scc(in.fmt, in.opcode) != Rdna2Answer::No || in.is_end ||
+        effects.control != Rdna2ControlFlow::None || effects.m0_relative != Rdna2M0Relative::None ||
+        rdna2_instruction_may_change_exec(in))
         return false;
-    const int first = in.dst.value, last = first + (in.opcode == kSop1OpcodeMovB64 ? 1 : 0);
-    const bool tested = first <= test.dst.value + 1 && last >= test.dst.value;
-    return first >= 0 && last < 126 && !tested;
+    const int mask = test.dst.value;
+    bool alone = !(writes_vcc_as_mask(in) && mask >= 105 && mask <= 107);
+    for_each_scalar_write(in, [&](int base, uint32_t width) {
+        const int last = base + static_cast<int>(width) - 1;
+        alone &= base >= 0 && last < 126 && (base > mask + 1 || last < mask);
+    });
+    return alone;
 }
 
 // FRAGMENT alpha-test / clip() discard via a SCALAR BRANCH. A per-lane condition (v_cmp -> VCC) is folded
@@ -174,8 +181,8 @@ inline bool copies_past(const Rdna2Inst& in, const Rdna2Inst& test) {
 // block then narrows EXEC (s_wqm exec, sDST) and shades, and the export lowers to an OpKill of the failed
 // lanes. Per-invocation the wave early-out is a pure optimization — running the block for a lane that will
 // be OpKill'd at export is harmless — so the branch is safe to LINEARIZE (drop it, run the block straight-
-// line) exactly like a forward s_cbranch_execz. Recognize it by the mask op IMMEDIATELY preceding the
-// branch (hints and copies to other registers ignored) and by what it skips (fragment_mask_skips.hpp). Any other branch is a real one
+// line) exactly like a forward s_cbranch_execz. Recognize it by the mask op that wrote the branch's SCC
+// in the same block, with that mask and EXEC unchanged since, and by what it skips (fragment_mask_skips.hpp). Any other branch is a real one
 // and takes the wave's vote. Returns the pc of each such branch.
 // This is the shape of every Unity cutout / text draw; rejecting the branch dropped all of them (The Messenger's missing cutscene text, #102).
 std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2Inst>& ins,
@@ -317,8 +324,7 @@ std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2
         if (block_entries.contains(in.pc)) prev = nullptr;
         if (in.is_end) break;
         if (sopp_is_noop(in)) continue;                         // hints don't break the mask->branch pairing
-        // Nor does a copy to other registers: s_mov writes no SCC.
-        if (prev && copies_past(in, *prev)) continue;
+        if (prev && leaves_test_alone(in, *prev)) continue;
         if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x04 && in.simm16 > 0) {
             // scc0 FORWARD branch out of the program whose SCC was set by a 64-bit wave-mask op: SOP2
             // s_and_b64(0x0f) / s_or_b64(0x11) / s_xor_b64(0x13) / s_andn2_b64(0x15), or SOP1 s_and/or_saveexec_b64 (0x24/0x25),

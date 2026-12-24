@@ -13,6 +13,11 @@ ImageD16Block build_image_d16_word(ImageD16Form form) {
     const Value low = ir.input(Type::U32);
     if (form == ImageD16Form::SelectedLow) {
         out.word = ir.image_pack_half_lo(low);
+    } else if (form == ImageD16Form::IntegerLow) {
+        out.word = ir.and_(low, ir.c32(0xffffu));
+    } else if (form == ImageD16Form::IntegerPair) {
+        const Value high = ir.input(Type::U32);
+        out.word = ir.or_(ir.and_(low, ir.c32(0xffffu)), ir.shl(high, ir.c32(16)));
     } else {
         const Value high = ir.input(Type::U32);
         if (form == ImageD16Form::GatherPair) {

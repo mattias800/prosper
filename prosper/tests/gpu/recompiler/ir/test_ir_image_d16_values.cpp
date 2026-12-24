@@ -143,6 +143,11 @@ TEST(IrImageD16Values, HalfSubnormalsStayUnknownWithoutPreservationButExactBitsA
         }
     }
 }
+TEST(IrImageD16Values, IntegersKeepTheirLowHalves) {
+    EXPECT_EQ(eval_image_d16_word(ImageD16Form::IntegerLow, 0x0001abcdu), Known{0xabcdu});
+    EXPECT_EQ(eval_image_d16_word(ImageD16Form::IntegerPair, 0x0001abcdu, 0x00021234u),
+              Known{0x1234abcdu});
+}
 TEST(IrImageD16Values, DistinctPrimitivesKeepTheOldPackingPaths) {
     const auto low = build_image_d16_word(ImageD16Form::SelectedLow);
     const auto selected = build_image_d16_word(ImageD16Form::SelectedPair);

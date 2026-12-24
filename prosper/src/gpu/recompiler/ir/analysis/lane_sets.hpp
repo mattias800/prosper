@@ -8,6 +8,7 @@
 #pragma once
 
 #include "gpu/recompiler/ir/analysis/word_fact.hpp"
+#include "gpu/recompiler/ir/analysis/known_lanes.hpp"
 #include "gpu/recompiler/ir/cfg/exec_values.hpp"
 #include "gpu/recompiler/ir/cfg/guest_cfg.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -29,6 +30,7 @@ public:
         // WordFactAblations. Off: an EXEC that enables every lane is named like any other, and an
         // inverted EXEC is no complement, or a flag in a VGPR says nothing about lanes.
         bool recognize_full = true, recognize_inverted = true, follow_flags = true;
+        bool known_lanes = false;   // WordFactOptions::lanes_from_zero
     };
     LaneSets(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
              const cfg::ExecValues& values, const Options& options);
@@ -77,6 +79,10 @@ public:
     // `recognize_full` off.
     bool enables_every_lane(LaneSet set) const { return set < full_.size() && full_[set]; }
     Validity validity(const WordFact& fact, LaneSet exec) const;
+    // The lane of this number is in `set` whenever the wave has one (known_lanes.hpp).
+    bool holds_lane(LaneSet set, int lane) const {
+        return set == kAllLanes || (set < known_.size() && (known_[set].on >> lane & 1));
+    }
 
 private:
     void find_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
@@ -98,6 +104,7 @@ private:
 
     std::vector<LaneSet> set_of_;   // per ExecValue id
     std::vector<bool> full_;   // per ExecValue id: it enables every lane
+    std::vector<KnownLanes> known_;   // per ExecValue id
     std::vector<LaneSet> parent_;   // per ExecValue id: the set it is within
     std::vector<std::vector<LaneSet>> whole_quads_;   // per ExecValue id: what s_wqm made of it
     std::map<LaneSet, std::vector<LaneSet>> also_within_;   // lane_flags.hpp; no cycles

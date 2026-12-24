@@ -39,9 +39,9 @@ inline uint32_t ordinary_vgpr_consumed_source_words(const Rdna2Inst& in, uint32_
         // This local lifetime proof covers actual ordinary 2D word addresses. Other dimensional
         // and packed forms need their own consumed-word inventory before expiring a spill.
         if (in.opcode == 0x0eu) return 1u;   // GET_RESINFO reads only the LOD.
-        // Storage images read ordinary coordinate words even when A16 is encoded; sampled
-        // textures unpack that form. A resource-independent effect cannot assume either span.
-        if (in.mimg_dim != 1u || in.mimg_a16) return UINT32_MAX;
+        if (in.mimg_dim != 1u) return UINT32_MAX;
+        // A16 packs the coordinates of a load two to a word.
+        if (in.mimg_a16) return in.opcode <= 0x01u ? 1u + in.opcode : UINT32_MAX;
         switch (in.opcode) {
             case 0x00u: return 2u;
             case 0x01u: return 3u;

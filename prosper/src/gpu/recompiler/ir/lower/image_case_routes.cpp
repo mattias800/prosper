@@ -29,7 +29,9 @@ bool ImageCaseRoutes::write_mimg_results(const uint32_t out[4]) {
         }
         return true;
     }
-    if (!d16_float_resource) return false;
+    // An integer comes back in its low 16 bits; what a 32-bit texel leaves there is not established.
+    const bool integer = uint_texture && res->format != DataFormat::Uint32;
+    if (!d16_float_resource && !integer) return false;
 
     int word_index = 0;
     auto write_packed = [&](uint32_t value) {
@@ -38,7 +40,7 @@ bool ImageCaseRoutes::write_mimg_results(const uint32_t out[4]) {
         predicate_write(b, rs, vd + word_index, old);
         ++word_index;
     };
-    ir::lower_image_d16_results(b, in, out, write_packed);
+    ir::lower_image_d16_results(b, in, out, integer, write_packed);
     return true;
 }
 
@@ -47,10 +49,7 @@ bool ImageCaseRoutes::lower() {
     // selected by the resolved resource's class: a STORAGE image (image_load/image_store, no
     // sampler — compute copy/blit) or a sampled TEXTURE (image_sample* / image_load via a combined
     // image+sampler). Other opcodes / NSA / gradient / compare variants are rejected (deferred).
-    if (!allow_smem || !rt) {
-        ok = false;
-        return true;
-    }
+    if (!allow_smem || !rt) { return refuse_here(); }
     rs.native_image_result_publication = {};
     begin_mimg_source_proof(rs, in.pc);
 
@@ -139,10 +138,7 @@ bool ImageCaseRoutes::lower() {
                                       sreg_range_ud_alias, sreg_range_written}
                 .route())
         return *routed;
-    if (!res) {
-        ok = false;
-        return true;
-    }
+    if (!res) { return refuse_here(); }
     // An entry found by its registers describes the sampler they held at launch, or the one a load
     // brought in whole. Only an entry for this pc speaks for words the program put there itself.
     // A pixel program that computes a word from the launch keeps its table sampler (#5616).
@@ -154,13 +150,11 @@ bool ImageCaseRoutes::lower() {
         !sreg_srt_range_tag(rs, in.src[2].value, 4, sampler_tag) &&
         !sreg_range_ud_alias(rs, in.src[2].value, 4, sampler_origin)) {
         name_unresolved_operand(b, in.pc, "replaced-sampler-word");
-        ok = false;
-        return true;
+        return refuse_here();
     }
     if (ir::samples_with_an_undefined_word(b, rs, in)) {
         name_unresolved_operand(b, in.pc, "missing-sampler-word");
-        ok = false;
-        return true;
+        return refuse_here();
     }
     uint_texture = res->format == DataFormat::Uint8 || res->format == DataFormat::Uint16 ||
                    res->format == DataFormat::Uint32 || res->format == DataFormat::Uint2_10_10_10 ||
@@ -171,7 +165,7 @@ bool ImageCaseRoutes::lower() {
     // Likewise an IMAGE_STORE D16 consumes consecutive packed halves, not four full-width
     // VGPRs. GTA V's FSR1 RCAS pass depends on both halves of this contract: its dmask-f
     // R11G11B10F load writes v[12:13], and its dmask-f RGBA8 stores read v[14:15].
-    // Unsigned D16 stores have a separate packed-integer path; integer loads stay refused.
+    // Unsigned D16 loads and stores pack integers instead.
     d16_float_resource = res->format == DataFormat::Float32 || res->format == DataFormat::Float16 ||
                          res->format == DataFormat::Unorm16 || res->format == DataFormat::Snorm16 ||
                          res->format == DataFormat::Unorm8 || res->format == DataFormat::Snorm8 ||
@@ -234,17 +228,10 @@ std::optional<bool> ImageCaseRoutes::resinfo() {
             dim = Dim_Cube;
         else if (in.mimg_dim == 5u)
             dim = Dim_2D;
-        else {
-            ok = false;
-            return true;
-        }
-        if (res->cls != ResourceClass::Texture) {
-            ok = false;
-            return true;
-        }
+        else { return refuse_here(); }
+        if (res->cls != ResourceClass::Texture) { return refuse_here(); }
         if (!b.declare_texture(res->binding, dim, uint_texture, array_contract.declared_arrayed)) {
-            ok = false;
-            return true;
+            return refuse_here();
         }
         uint32_t out[4];
         b.image_get_resinfo(res->binding, dim, vread(in.src[0].value), out);

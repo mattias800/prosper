@@ -79,6 +79,12 @@ TEST(LostDrawPrograms, ADefaultRunNamesTheProgramAndTheRendererLineSaysWhatItLea
         note_lost_draw_program("ps", 0x4242, "recompile");
         perf::drop_draw_at_realization(perf::DropReason::ShaderRecompileFragment);
     }
+    prosper::gpu::note_lost_dispatch_program(0x5151, "indirect-dependencies");
+    prosper::gpu::note_lost_dispatch_program(0x5151, "indirect-dependencies");
+    {
+        const perf::SuppressDispatchSkipCounting capture;
+        prosper::gpu::note_lost_dispatch_program(0x5151, "indirect-dependencies");
+    }
     // One healthy draw, so the renderer's own line is printed and reads dropped=0.
     auto& census = prosper::gpu::draw_disposition_census();
     census.note_seen();
@@ -91,6 +97,10 @@ TEST(LostDrawPrograms, ADefaultRunNamesTheProgramAndTheRendererLineSaysWhatItLea
     const std::string text = testing::internal::GetCapturedStderr();
     EXPECT_NE(text.find("ps=0x4242 reason=recompile draws=1 (100.0%)"), std::string::npos) << text;
     EXPECT_EQ(count_of(text, "were never drawn"), 1U) << text;
+    EXPECT_NE(text.find("[lost-dispatches]   cs=0x5151 reason=indirect-dependencies dispatches=2 "
+                        "(100.0%)"),
+              std::string::npos)
+        << text;
     EXPECT_NE(text.find("dropped=0 scope=renderer-passes lost-before-renderer=1"),
               std::string::npos)
         << text;

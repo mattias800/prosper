@@ -48,6 +48,7 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
     if (b.is_fragment_packet() && ins.front().pc == 0) enter_packet(initial, from);
     options = from.options;
     options.addtid_is_spill_slot = !b.is_compute;   // as the lowering has it
+    options.lanes_from_zero = b.is_compute && !b.is_fragment_packet();
     options.guest_words = guest_words;
     options.followed_slots = options.entry_slots;
     for (const auto& in : ins)

@@ -52,6 +52,9 @@ struct WordFactOptions {
     uint32_t wave_size = 64;
     bool native_interpolation = false;
     bool entry_exec_full = true;   // LaneSets::entry_full
+    // A wave's lanes are numbered from 0 with none left out, and the host's are the same ones: a
+    // compute wave. A mask then holds a lane by its number (known_lanes.hpp).
+    bool lanes_from_zero = false;
     // ds_*_addtid_b32 spills a VGPR to storage only it names (a graphics stage), and is not an
     // access to shared LDS.
     bool addtid_is_spill_slot = false;
@@ -119,6 +122,9 @@ public:
     // The same for every source of an instruction together; Hard for one nothing describes. The EXEC
     // that says which lanes a vector instruction works on is not a source.
     Validity source_validity(uint32_t block, uint32_t inst) const;
+    // The lanes whose values an instruction may take: those of EXEC, or of the EXEC scanned for the
+    // lane number, some of which may be off by now.
+    LaneSet lanes_read(uint32_t inst) const;
 
     size_t transfers() const { return transfers_; }   // block transfers until the fixpoint
     // A word that is not Defined at a block's entry, in the entry's EXEC, though it was at the end of
@@ -153,6 +159,7 @@ private:
     std::vector<FactState> entry_, exit_;   // per block; empty until it is reached
     std::map<uint32_t, std::vector<bool>> rewritten_;   // JoinTarget::rewritten, by header
     std::vector<std::pair<uint32_t, uint32_t>> exec_empty_edges_;   // {from, to}, sorted
+    std::vector<std::pair<uint32_t, uint32_t>> never_taken_;   // likewise: lane 0 is known on
     std::map<uint32_t, std::vector<JoinTarget::MaskPhi>> mask_phis_;   // by block
     std::vector<std::vector<bool>> loop_writes_;   // per block; ablation only
     std::vector<Loss> losses_;

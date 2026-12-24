@@ -31,7 +31,7 @@ TEST(IrLowerImageD16, SelectedComponentsAndOddHighHalvesStayInOrder) {
         Rdna2Inst in{};
         in.mimg_dmask = mask;
         uint32_t writes = 0;
-        lower_image_d16_results(b, in, ids.data(), [&](uint32_t value) {
+        lower_image_d16_results(b, in, ids.data(), false, [&](uint32_t value) {
             EXPECT_EQ(packs(b.code), std::min(2u * (writes + 1u), uint32_t(std::popcount(mask))))
                 << "packing the next word must follow this callback";
             b.store_output_word(value, 2, writes++);
