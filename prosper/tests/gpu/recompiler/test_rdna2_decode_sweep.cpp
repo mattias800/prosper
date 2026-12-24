@@ -1336,8 +1336,8 @@ TEST(Rdna2DecodeSweep, Dpp16RejectsFetchInactiveSourceModifiersAndPartialMasks) 
     }
 }
 
-TEST(Rdna2DecodeSweep, Dpp16ExactPartialRowMaskFormForIntegerAdd) {
-    // v_add_nc_u32 with QUAD_PERM identity, ROW_MASK=0xA (rows 1/3 execute, 0/2 keep VDST),
+TEST(Rdna2DecodeSweep, Dpp16PartialRowMaskFormForIntegerAdd) {
+    // v_add_nc_u32 with QUAD_PERM identity, any ROW_MASK (0xA: rows 1/3 execute, 0/2 keep VDST),
     // BANK_MASK=0xF, BC=0 is the one admitted partial-mask form; the masks are retained.
     Dpp d; d.ctrl = 0xE4; d.row = 0xA; d.bank = 0xF; d.bc = 0;
     const Rdna2Inst in = decode(vop2_dpp_w0(kVop2AddNc), d.word());
@@ -1347,8 +1347,13 @@ TEST(Rdna2DecodeSweep, Dpp16ExactPartialRowMaskFormForIntegerAdd) {
     EXPECT_FALSE(in.dpp_bound_ctrl);
     Dpp bc = d; bc.bc = 1;
     EXPECT_FALSE(decode(vop2_dpp_w0(kVop2AddNc), bc.word()).has_dpp);
-    Dpp row = d; row.row = 0x5;
-    EXPECT_FALSE(decode(vop2_dpp_w0(kVop2AddNc), row.word()).has_dpp);
+    for (uint32_t rows = 0; rows < 16; ++rows) {
+        Dpp row = d;
+        row.row = rows;
+        const Rdna2Inst masked = decode(vop2_dpp_w0(kVop2AddNc), row.word());
+        EXPECT_TRUE(masked.has_dpp) << rows;
+        EXPECT_EQ(masked.dpp_row_mask, rows);
+    }
     Dpp bank = d; bank.bank = 0xE;
     EXPECT_FALSE(decode(vop2_dpp_w0(kVop2AddNc), bank.word()).has_dpp);
     Dpp ctrl = d; ctrl.ctrl = 0xE5;

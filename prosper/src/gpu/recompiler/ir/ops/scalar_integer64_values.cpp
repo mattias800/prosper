@@ -42,6 +42,38 @@ Scalar64Values flbit(Builder& ir, const In& x) {
                             ir.iadd(ir.c32(32), leading_zeros(ir, x.s0lo())), ir.c32(0xffffffffu))),
         {}};
 }
+Scalar64Values clear_bits(Builder& ir, const In& x) {
+    const Value ones = ir.iadd(ir.bit_count(x.s0lo()), ir.bit_count(x.s0hi()));
+    return {ir.isub(ir.c32(64), ones), {}};
+}
+// The lowest set bit of `hi`:`lo`; all ones if there is none.
+Value first_one(Builder& ir, Value lo, Value hi) {
+    const auto index = [&](Value word) {
+        const Value lowest = ir.and_(word, ir.isub(ir.c32(0), word));
+        return ir.bit_count(ir.isub(lowest, ir.c32(1)));
+    };
+    const Value upper =
+        ir.select(ir.ine(hi, ir.c32(0)), ir.iadd(ir.c32(32), index(hi)), ir.c32(0xffffffffu));
+    return ir.select(ir.ine(lo, ir.c32(0)), index(lo), upper);
+}
+Scalar64Values ff1(Builder& ir, const In& x) {
+    const Value lo = x.s0lo(), hi = x.s0hi();
+    return {first_one(ir, lo, hi), {}};
+}
+Scalar64Values ff0(Builder& ir, const In& x) {
+    const Value lo = ir.not_(x.s0lo()), hi = ir.not_(x.s0hi());
+    return {first_one(ir, lo, hi), {}};
+}
+// S_FLBIT_I32_I64: copies of the sign bit below bit 63, from the top; all ones if every bit is.
+Scalar64Values flbit_signed(Builder& ir, const In& x) {
+    const Value hi = x.s0hi(), sign = ir.ashr(hi, ir.c32(31));
+    const Value lo_rest = ir.xor_(x.s0lo(), sign), hi_rest = ir.xor_(hi, sign);
+    return {
+        ir.select(ir.ine(hi_rest, ir.c32(0)), leading_zeros(ir, hi_rest),
+                  ir.select(ir.ine(lo_rest, ir.c32(0)),
+                            ir.iadd(ir.c32(32), leading_zeros(ir, lo_rest)), ir.c32(0xffffffffu))),
+        {}};
+}
 Scalar64Values equal(Builder& ir, const In& x) {
     return {ir.booland_(ir.ieq(x.s0lo(), x.s1lo()), ir.ieq(x.s0hi(), x.s1hi())), {}};
 }
@@ -71,6 +103,10 @@ Scalar64Values bitreplicate(Builder& ir, const In& x) {
 constexpr ScalarInteger64Def kDefs[] = {
     {F::SOP2, kSop2OpcodeBfeU64, bfe},
     {F::SOP1, kSop1OpcodeBcnt1I32B64, popcount},
+    {F::SOP1, kSop1OpcodeBcnt0I32B64, clear_bits},
+    {F::SOP1, kSop1OpcodeFf0I32B64, ff0},
+    {F::SOP1, kSop1OpcodeFf1I32B64, ff1},
+    {F::SOP1, kSop1OpcodeFlbitI32I64, flbit_signed},
     {F::SOP1, 0x15, flbit_word},
     {F::SOP1, 0x16, flbit},
     {F::SOPC, 0x12, equal},

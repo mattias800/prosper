@@ -112,7 +112,7 @@
     LostScalarWords lost_scalars;   // whose markers `code` may hold
     std::vector<ReadfirstSite> readfirst_sites;   // rdna2_readfirst_route.hpp
     std::unordered_set<uint32_t> linearized_waterfall_reads;   // LinearizedWaterfalls, same file
-    std::unordered_set<uint32_t> own_lane_readfirst;   // exact_own_lane_readfirst, same file
+    std::unordered_map<uint32_t, ReadfirstRoute> own_lane_readfirst;   // exact_own_lane_readfirst, same file
     std::unordered_set<uint32_t> zero_seeded_values;   // loads of a never-written variable
     uint32_t next_id = 1;
     uint32_t stride = 1;

@@ -213,6 +213,18 @@ bool refuse_arbitrary_placeholder_export(SpirvCompute& b, const RegState& rs, co
     }
     return false;
 }
+namespace {
+// A load that fills whole registers in each active lane; the others keep the old word.
+// CONFIDENCE: HIGH -- ISA 70648 MUBUF 0x00-0x03 and 0x08-0x0f; the D16 forms keep half of it.
+bool load_replaces_active_words(const Rdna2Inst& in) {
+    const bool buffer_load = in.fmt == Rdna2Format::MUBUF && !in.mubuf_lds &&
+                             (in.opcode <= 0x03 || (in.opcode >= 0x08 && in.opcode <= 0x0f));
+    return ((buffer_load || in.fmt == Rdna2Format::MIMG) &&
+            vector_write_completes_active_word(in)) ||
+           vector_read_completes_active_word(in);
+}
+}   // namespace
+
 bool refuse_arbitrary_placeholder_old_destination(SpirvCompute& b, const RegState& rs,
                                                   const Rdna2Inst& in, bool& ok) {
     if (!arbitrary_placeholder_retry_active() || b.is_fragment_packet() ||
@@ -227,8 +239,9 @@ bool refuse_arbitrary_placeholder_old_destination(SpirvCompute& b, const RegStat
                            (rdna2_valu_lane_mapped(in.fmt, in.opcode) == Rdna2Answer::Yes ||
                             // V_MOVRELS chooses its source with M0; its VDST is an ordinary one.
                             rdna2_instruction_effects(in).m0_relative == Rdna2M0Relative::Source);
-    const bool inactive_only = (native_interpolation || lane_wise) &&
-                               !vector_write_depends_on_old_word(in, /*full_exec=*/true);
+    const bool inactive_only =
+        (native_interpolation || lane_wise || load_replaces_active_words(in)) &&
+        !vector_write_depends_on_old_word(in, /*full_exec=*/true);
     // Partial words and accumulators consume the old word in active lanes. Pure inactive-lane
     // preservation keeps its existing placeholder and Hard outside-EXEC marks; the later reader
     // must still stay inside the actual complete writer's cohort. It supplies no missing input.

@@ -20,6 +20,48 @@ bool taken_with_exec_empty(const GuestBlock& from, uint32_t to) {
            (from.term == Terminator::CondExecnz && from.succ[0] == to);
 }
 
+// The branch on VCC being zero, where EXEC has just been ANDed with that VCC.
+// CONFIDENCE: HIGH -- ISA 70648 4.3: VCCZ is "VCC == 0".
+bool vccz_says_exec_empty(const GuestBlock& from, uint32_t block, uint32_t to,
+                          std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
+                          uint32_t wave_size) {
+    if (from.succ[0] == from.succ[1] || block >= values.vcc_out.size() ||
+        !((from.term == Terminator::CondVccz && from.succ[1] == to) ||
+          (from.term == Terminator::CondVccnz && from.succ[0] == to)))
+        return false;
+    const uint32_t zero = values.vcc_out[block], exec = values.exec_after[from.last];
+    if (zero == cfg::kNone || exec == cfg::kNone) return false;
+    const cfg::ExecValue& made = values.values[values.representative(exec)];
+    if (made.kind != cfg::ExecValue::Kind::Write || made.inst >= ins.size()) return false;
+    const Rdna2Inst& in = ins[made.inst];
+    if (in.fmt != Rdna2Format::SOP2 || in.opcode != kSop2OpcodeAndB64 - (wave_size == 32 ? 1u : 0u))
+        return false;
+    const auto is_zero = [&](uint32_t mask) {
+        return mask != cfg::kNone && values.representative(mask) == values.representative(zero);
+    };
+    return is_zero(values.operands[made.inst].left) || is_zero(values.operands[made.inst].right);
+}
+
+// v_cndmask_b32 takes SRC1 in the lanes of its condition and SRC0 in the others.
+void narrow_selected_reads(StepProgram& program, std::span<const Rdna2Inst> ins,
+                           const cfg::ExecValues& values, const LaneSets& lanes) {
+    for (size_t i = 0; i < ins.size(); ++i) {
+        const Rdna2Inst& in = ins[i];
+        const bool select = (in.fmt == Rdna2Format::VOP2 && in.opcode == 0x01) ||
+                            (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x101);
+        if (!select || in.src[1].kind != OperandKind::VGPR ||
+            (in.src[0].kind == OperandKind::VGPR && in.src[0].value == in.src[1].value) ||
+            values.operands[i].left == cfg::kNone)
+            continue;
+        const Step& step = program.steps[i];
+        for (WordRead& read : std::span(program.reads).subspan(step.first_read, step.read_count))
+            if (read.word == vgpr_word(in.src[1].value)) {
+                const LaneSet taken = lanes.of(values.operands[i].left);
+                read.taken_in = taken == kNoLanes ? kAllLanes : taken;
+            }
+    }
+}
+
 }   // namespace
 
 WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
@@ -72,18 +114,41 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
           }
           return fact;
       }) {
+    narrow_selected_reads(program_, ins, values, lanes_);
     launch_.reserve(program_.words.size());
     for (size_t i = 0; i < program_.words.size(); ++i)
         launch_.push_back(entry_fact_(program_.words.word(i)));
     if (options_.ablations.loop_written_hard) find_loop_writes();
     find_rewritten();
+    find_edges(ins);
     solve();
+}
+
+// IncomingEdge::exec_empty and JoinTarget::masks, which no round of the solver changes.
+void WordFacts::find_edges(std::span<const Rdna2Inst> ins) {
+    for (uint32_t from = 0; from < cfg_.blocks.size(); ++from) {
+        const GuestBlock& block = cfg_.blocks[from];
+        if (options_.ablations.no_exec_empty_edges || !cfg_.reachable[from]) continue;
+        for (uint32_t to : block.succ)
+            if (to != cfg::kNone &&
+                (taken_with_exec_empty(block, to) ||
+                 vccz_says_exec_empty(block, from, to, ins, values_, options_.wave_size)))
+                exec_empty_edges_.emplace_back(from, to);
+    }
+    std::ranges::sort(exec_empty_edges_);
+    for (const cfg::ExecValues::MaskPhi& phi : values_.mask_phis) {
+        JoinTarget::MaskPhi mask{lanes_.of(phi.value), {}};
+        for (const auto& [from, value] : phi.incoming)
+            mask.incoming.emplace(from, value == cfg::kNone ? kNoLanes : lanes_.of(value));
+        if (mask.value != kNoLanes) mask_phis_[phi.block].push_back(std::move(mask));
+    }
 }
 
 // A hint only: join_lanes_that_left still asks every back edge whether the word is good there.
 void WordFacts::find_rewritten() {
     for (uint32_t header = 0; header < cfg_.blocks.size(); ++header) {
-        if (lanes_.left_loop(header).left == kNoLanes) continue;
+        const auto left = lanes_.left_loops(header);
+        if (left.empty()) continue;
         const LaneSet exec = exec_before(cfg_.blocks[header].first);
         std::vector<bool>& words = rewritten_[header];
         words.assign(program_.words.size(), false);
@@ -97,7 +162,8 @@ void WordFacts::find_rewritten() {
                 const bool all_it_has =
                     exec_before(i) == exec ||
                     std::ranges::any_of(lanes_.partitions(exec_before(i)), [&](const auto& split) {
-                        return split.part == lanes_.left_loop(header).left;
+                        return std::ranges::find(left, split.part, &LaneSets::LoopLeft::left) !=
+                               left.end();
                     });
                 if (!all_it_has) continue;
                 for (const WordWrite& write : program_.writes_of(program_.steps[i])) {
@@ -108,6 +174,11 @@ void WordFacts::find_rewritten() {
             }
         }
     }
+}
+
+bool& record_word_losses() {
+    static bool record = false;
+    return record;
 }
 
 // A round-robin worklist in reverse post-order. Unreached predecessors are left out of a join, so
@@ -136,6 +207,7 @@ void WordFacts::solve() {
                 }
                 if (state == entry_[block]) continue;
             }
+            if (record_word_losses()) note_losses(block, state);
             entry_[block] = state;
             run_block(block, cfg_.blocks[block].last + 1, state);
             ++transfers_;
@@ -147,20 +219,38 @@ void WordFacts::solve() {
     }
 }
 
+void WordFacts::note_losses(uint32_t block, const FactState& state) {
+    const LaneSet exec = exec_before(cfg_.blocks[block].first);
+    const auto had = [&](const FactState& facts, size_t word, LaneSet lanes) {
+        return !facts.empty() && lanes_.validity(facts[word], lanes) == Validity::Defined;
+    };
+    for (size_t i = 0; i < state.size(); ++i) {
+        if (had(state, i, exec)) continue;
+        bool lost = had(entry_[block], i, exec);
+        if (entry_[block].empty())
+            for (uint32_t pred : cfg_.preds[block])
+                lost |= cfg_.reachable[pred] &&
+                        had(exit_[pred], i, lanes_.of(values_.exec_after[cfg_.blocks[pred].last]));
+        if (lost) losses_.push_back({block, program_.words.word(i)});
+    }
+}
+
 FactState WordFacts::join(uint32_t block) const {
     std::vector<IncomingEdge> edges;
     if (block == 0) edges.push_back({&launch_, 0, lanes_.of(0)});
     for (uint32_t pred : cfg_.preds[block]) {
         if (!cfg_.reachable[pred] || exit_[pred].empty()) continue;
         const GuestBlock& from = cfg_.blocks[pred];
-        edges.push_back(
-            {&exit_[pred], pred, lanes_.of(values_.exec_after[from.last]),
-             !options_.ablations.no_exec_empty_edges && taken_with_exec_empty(from, block),
-             lanes_.dominates(block, pred)});
+        edges.push_back({&exit_[pred], pred, lanes_.of(values_.exec_after[from.last]),
+                         std::ranges::binary_search(exec_empty_edges_, std::pair(pred, block)),
+                         lanes_.dominates(block, pred)});
     }
     const auto rewritten = rewritten_.find(block);
+    const auto masks = mask_phis_.find(block);
     const JoinTarget target{block, exec_before(cfg_.blocks[block].first),
-                            rewritten == rewritten_.end() ? nullptr : &rewritten->second};
+                            rewritten == rewritten_.end() ? nullptr : &rewritten->second,
+                            masks == mask_phis_.end() ? std::span<const JoinTarget::MaskPhi>{}
+                                                      : masks->second};
     FactState state(launch_.size());
     if (edges.empty()) return state;
     for (size_t i = 0; i < state.size(); ++i) state[i] = join_word(lanes_, edges, target, i);

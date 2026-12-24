@@ -59,7 +59,12 @@ bool SopkLowering::lower() {
 // s_movk_i32, s_addk_i32, s_mulk_i32 and s_cmpk_*: their IR definitions (ir/ops/scalar_alu.cpp,
 // ir/ops/scalar_compare.cpp). s_addk is the immediate form of s_add_i32 and shares its definition.
 bool SopkLowering::lower_data(const ScalarOpDef& def) {
-    const uint32_t s0 = def.operands == ScalarOperands::SimmSext ? 0 : val(in.dst);
+    if (in.opcode == kSopkOpcodeCmovkI32 && !rs.scc) {   // a mask operation left it unrepresentable
+        ok = false;
+        return true;
+    }
+    const uint32_t s0 =
+        def.operands == ScalarOperands::SimmSext ? 0 : val(destination_as_source(in));
     const uint32_t s1 = b.uconst(scalar_op_simm16(def, in));
     const ScalarOpIds result = emit_scalar_op(b, def, s0, s1, rs.scc);
     if (result.d) {

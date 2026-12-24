@@ -1259,6 +1259,8 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                 b.stage_reject_reason == "saved-mask-copy-words-unavailable";
         }
     };
+    if (b.native_subgroup_size != b.wave_size)   // else every read takes the first lane's value
+        b.own_lane_readfirst = exact_own_lane_readfirst(ins, b.wave_size, /*entry_full=*/true);
     b.whole_body_dispatcher = attempt.through_dispatcher;
     b.without_unused_scalars = attempt.without_unused_scalars;
     if (config.force_exchange_dispatcher) {

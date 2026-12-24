@@ -190,7 +190,7 @@ TEST(IrScalarInteger64ValuesExecution, HandWorkedIsaCasesAreIndependentOfEval) {
     }
 }
 TEST(IrScalarInteger64ValuesExecution, EffectsDomainDoesNotInventScalarOrMaskOperations) {
-    ASSERT_EQ(scalar_integer64_value_defs().size(), 8u);
+    ASSERT_EQ(scalar_integer64_value_defs().size(), 12u);
     std::set<std::pair<Rdna2Format, uint32_t>> seen;
     for (const auto& def : scalar_integer64_value_defs()) {
         const auto& e = rdna2_instruction_effects(def.fmt, def.opcode);
@@ -364,7 +364,7 @@ TEST(IrScalarInteger64ValuesExecution, ExportsAllNumericReadbackAndAliasForms) {
                     }
                     ++count;
                 }
-    EXPECT_EQ(count, 252u);
-    EXPECT_EQ(executed, 246u);
+    EXPECT_EQ(count, 348u);
+    EXPECT_EQ(executed, 342u);
     EXPECT_EQ(strict_zero_boundary, 6u);
 }

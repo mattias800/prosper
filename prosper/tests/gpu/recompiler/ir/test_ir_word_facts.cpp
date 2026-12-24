@@ -15,6 +15,7 @@ using prosper::test::cfg_streams::kExecz;
 using prosper::test::cfg_streams::kNop;
 using prosper::test::cfg_streams::kScc1;
 using prosper::test::cfg_streams::kVccnz;
+using prosper::test::cfg_streams::kVccz;
 using prosper::test::cfg_streams::sopp;
 
 namespace {
@@ -375,6 +376,68 @@ TEST(IrWordFacts, ALoopThatNarrowsItsOwnMaskKnowsAWordInAllOfIt) {
         << "v3 is written in some of the lanes only";
 }
 
+// The ray march of Silent Hill 2's compute program 0x4a010b0000: s[2:3] loses the lanes that give up,
+// before EXEC does; a hit leaves EXEC alone. After the loop EXEC = s[2:3], the lanes with a hit.
+// Nothing is known of v3 and v5 before the loop. v5 is written before any lane leaves, v3 after
+// the first ones have.
+TEST(IrWordFacts, TheLanesALoopKeepsInItsMaskAreKnownAtEveryWayOut) {
+    const std::vector<uint32_t> loop = {s_mov64(4, kExec),   // 0
+                                        s_mov64(2, kExec),
+                                        sopp(kExecz, 12),   // 2, the header: to 15
+                                        v_mov(5, 128),
+                                        v_cmp(v(0), 1),
+                                        s_and_64(2, 2, kVcc),   // 5
+                                        s_and_64(kExec, kExec, kVcc),
+                                        sopp(kVccz, 7),   // to 15
+                                        v_mov(3, 128),
+                                        v_cmpx(v(0), 2),
+                                        sopp(kExecz, 4),   // 10, to 15
+                                        v_cmp(v(0), 1),
+                                        s_andn2_64(kExec, kExec, kVcc),
+                                        s_andn2_64(2, 2, kVcc),
+                                        sopp(kExecnz, -13),   // to 2
+                                        s_mov64(kExec, 2),   // 15
+                                        v_add(4, v(3), 5),
+                                        kEndpgm};
+    const auto read = [&](WordId word, std::initializer_list<std::pair<size_t, uint32_t>> changes) {
+        auto words = loop;
+        for (const auto& [at, with] : changes) words[at] = with;
+        return analyze(words, {{vgpr_word(0), D}, {vgpr_word(1), D}, {vgpr_word(2), D}})
+            ->at(16, word);
+    };
+    EXPECT_EQ(read(vgpr_word(3), {}), D);
+    EXPECT_EQ(read(vgpr_word(5), {}), D);
+    // Either order; and v5 in every lane that entered.
+    EXPECT_EQ(read(vgpr_word(3), {{5, loop[6]}, {6, loop[5]}, {12, loop[13]}, {13, loop[12]}}), D);
+    EXPECT_EQ(read(vgpr_word(5), {{15, s_mov64(kExec, 4)}}), D);
+    EXPECT_EQ(read(vgpr_word(3), {{15, s_mov64(kExec, 4)}}), H);
+    // The mask keeps the lanes that gave up.
+    EXPECT_EQ(read(vgpr_word(3), {{5, kNop}}), H);
+    // It loses other lanes than EXEC does.
+    EXPECT_EQ(read(vgpr_word(3), {{5, s_and_64(2, 2, 4)}}), H);
+    // The loop is left at 7 with lanes on that never wrote v3.
+    EXPECT_EQ(read(vgpr_word(3), {{7, sopp(kVccnz, 7)}}), H);
+    // VCC is zero there, but EXEC was not ANDed with it.
+    EXPECT_EQ(read(vgpr_word(3), {{6, s_and_64(kExec, kExec, 4)}}), H);
+}
+
+// v3 is written in the lanes of the carried mask s[2:3] and read in EXEC's. EXEC lies within the mask
+// while every pass takes the same lanes out of both.
+TEST(IrWordFacts, ExecLiesWithinTheMaskThatLosesTheSameLanes) {
+    const auto read = [](uint32_t last) {
+        return analyze({v_cmp(v(1), 0), s_mov64(6, kVcc), s_mov64(2, kExec),   // 3, the header:
+                        v_cmp(v(0), 1), s_and_64(kExec, kExec, kVcc), s_and_64(2, 2, kVcc),
+                        s_mov64(4, kExec), s_mov64(kExec, 2), v_mov(3, 128), s_mov64(kExec, 4),
+                        v_add(4, v(3), 1),   // 10
+                        v_cmp(v(0), 1), last, s_andn2_64(2, 2, kVcc), sopp(kExecnz, -12), kEndpgm},
+                       {{vgpr_word(0), D}, {vgpr_word(1), D}})
+            ->at(10, vgpr_word(3));
+    };
+    EXPECT_EQ(read(s_andn2_64(kExec, kExec, kVcc)), D);
+    EXPECT_EQ(read(s_andn2_64(kExec, kExec, 6)), H);
+    EXPECT_EQ(read(kNop), H);
+}
+
 TEST(IrWordFacts, OnlyTheLanesThatEnteredTheLoopAreKnownAfterIt) {
     const uint32_t leave = v_cmpx(v(0), 0);
     const auto p = analyze({s_mov64(0, kExec), leave, v_mov(3, 128), leave, sopp(kExecnz, -3),
@@ -425,6 +488,34 @@ TEST(IrWordFacts, TheAllLanesOwnerAblationLosesNothingElse) {
     EXPECT_EQ(read(kMinusOne, vgpr_word(3), true), Validity::Hard);
     EXPECT_EQ(read(kMinusOne, vgpr_word(2), true), Validity::Defined);
     EXPECT_EQ(read(kVcc, vgpr_word(3), true), Validity::Defined);
+}
+
+// How a wave operation starts: every lane goes on, and the lanes that were off give a constant.
+// v3 is written in the lanes of `written`; D = EXEC, EXEC = `source` | ~EXEC (S_ORN2_SAVEEXEC_B64); v5 = v3 in
+// the lanes of VCC, else 0; EXEC = -1; the answer is v5 in every lane. s[10:11] is a launch
+// mask.
+Validity selected_word(uint32_t source, uint32_t saved_to, std::vector<uint32_t> before = {}) {
+    std::vector<uint32_t> words = {v_cmp(v(0), 0), s_and_saveexec(0, kVcc), s_mov64(4, kExec),
+                                   v_mov(3, 128)};
+    words.insert(words.end(), before.begin(), before.end());
+    const std::vector<uint32_t> rest = {sop1(0x28, saved_to, source), v_cndmask(5, 128, 3),
+                                        s_mov64(kExec, 193), v_mov(6, v(5)), kEndpgm};
+    words.insert(words.end(), rest.begin(), rest.end());
+    const auto p = analyze(words, {{vgpr_word(0), D}, {10, D}, {11, D}});
+    return p->at(static_cast<uint32_t>(words.size() - 2), vgpr_word(5));
+}
+
+TEST(IrWordFacts, ASelectReadsItsSecondSourceOnlyInTheLanesOfItsMask) {
+    EXPECT_EQ(selected_word(kExec, kVcc), D);
+    EXPECT_EQ(selected_word(4, kVcc), D);   // s[4:5] is a copy of EXEC
+    EXPECT_EQ(selected_word(0, kVcc), D);   // s[0:1] is the wider EXEC of before
+    // VCC = s[10:11] in any lane: the select takes v3 where nothing wrote it.
+    EXPECT_EQ(selected_word(kExec, 8, {s_and_64(kVcc, 0, 10)}), H);
+}
+
+TEST(IrWordFacts, OrNotExecIsEveryLaneOnlyWhenItsSourceCoversExec) {
+    // s[8:9] = a mask nothing relates to EXEC: lanes outside both stay off, and v5 is not written there.
+    EXPECT_EQ(selected_word(8, kVcc, {s_and_64(8, 4, 10)}), H);
 }
 
 }   // namespace

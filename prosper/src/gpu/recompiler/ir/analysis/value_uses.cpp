@@ -40,6 +40,12 @@ bool resource_operand(const Rdna2Inst& in, uint32_t k) {
     }
 }
 
+// How many words that operand names: a pointer 2, a V# or S# 4, a T# up to 8.
+int resource_words(const Rdna2Inst& in, uint32_t k) {
+    if (in.fmt == Rdna2Format::FLAT || (in.fmt == Rdna2Format::SMEM && in.opcode < 8)) return 2;
+    return in.fmt == Rdna2Format::MIMG && k == 1 ? 8 : 4;
+}
+
 // What an instruction reads when its step does not say: a store, an export, or an instruction
 // without a described row. An unknown operand width counts as two words.
 void add_undescribed(const Rdna2Inst& in, ScalarWords& values) {
@@ -67,6 +73,28 @@ void add_read(const Rdna2Inst& in, const WordRead& read, ScalarWords& values,
 }
 
 }   // namespace
+
+ScalarWords scalar_reads(const Rdna2Inst& in, const StepProgram& program, const Step& step) {
+    ScalarWords words;
+    for (const WordRead& read : program.reads_of(step))
+        for (WordId word : {read.word, read.pair_hi})
+            if (word <= kSccWord) words.set(word);
+    if (rdna2_reads_scc_implicitly(in.fmt, in.opcode) != Rdna2Answer::No) words.set(kSccWord);
+    // A step names no operands for a store, and the others can leave one out.
+    if (memory_format(in) || in.fmt == Rdna2Format::SMEM || step.unknown) {
+        if (in.fmt != Rdna2Format::EXP) words.set(kM0Word);
+        add_undescribed(in, words);
+        for (uint32_t k = 0; k < in.n_src && k < std::size(in.src); ++k)
+            if (in.src[k].kind == OperandKind::SGPR || in.src[k].kind == OperandKind::Special)
+                add_range(words, in.src[k].value,
+                          resource_operand(in, k) ? resource_words(in, k) : 2);
+    }
+    const Rdna2M0Relative relative = rdna2_instruction_effects(in).m0_relative;
+    if (relative != Rdna2M0Relative::None) words.set(kM0Word);
+    if (relative != Rdna2M0Relative::None && in.fmt == Rdna2Format::SOP1)
+        add_range(words, in.src[0].value, kSgprWords - in.src[0].value);
+    return words;
+}
 
 ValueUses::Effect ValueUses::effect_of(const Rdna2Inst& in, const StepProgram& program,
                                        const Step& step) {

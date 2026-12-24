@@ -23,6 +23,10 @@ namespace prosper::gpu::ir::analysis {
 // By word number, 0..kSccWord. VGPRs are not followed: every vector instruction is a use.
 using ScalarWords = std::bitset<kSccWord + 1>;
 
+// Every scalar word one instruction can read, for whatever purpose, descriptors and SCC included.
+// What the step does not describe is answered from the operands, too wide rather than too narrow.
+ScalarWords scalar_reads(const Rdna2Inst& in, const StepProgram& program, const Step& step);
+
 // What makes a word used.
 enum class Use {
     Value,

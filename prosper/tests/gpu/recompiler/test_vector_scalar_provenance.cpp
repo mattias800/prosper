@@ -242,11 +242,11 @@ TEST(VectorScalarProvenance, DispatcherRetainsMemoryMarksAcrossTheVectorReload) 
 }
 
 TEST(VectorScalarProvenance, ImplicitCmpxNarrowingCannotCleanDispatcherVectorMarks) {
-    // After an explicit full EXEC, CMPX narrows it implicitly. The clean moves retain the old
+    // CMPX narrows the launch EXEC implicitly. The clean moves retain the old
     // fabricated words outside active lanes, including when the next block reloads the VGPRs.
     const Words overwrite = {0x7e0c02c1u, 0x7e0e02c1u};
     const Words body =
-        cat({relay(), {0xbefe04c1u, 0x7da80090u}, overwrite, dispatcher(), firstlane(), restore()});
+        cat({relay(), {0x7da80090u}, overwrite, dispatcher(), firstlane(), restore()});
     EXPECT_TRUE(compile(Stage::Fragment, body).empty());
     const std::string reason = terminal_reason;
     EXPECT_NE(reason.find("pc=" + std::to_string(body.size() - 1u) + " "), std::string::npos)

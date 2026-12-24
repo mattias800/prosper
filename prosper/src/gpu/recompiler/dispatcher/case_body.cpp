@@ -21,16 +21,30 @@
 namespace prosper::gpu::dispatcher {
 namespace {
 
+// The scalar V_READFIRSTLANE_B32 just wrote is the wave's in every lane that reads it: broadcast, or
+// this lane's own where that is shown to come to the same (ReadfirstRoute::EqualLanes).
+bool holds_first_lanes_value(const SpirvCompute& b, const RegState& state, const Rdna2Inst& in) {
+    const auto value = state.sreg.find(in.dst.value);
+    if (value == state.sreg.end()) return false;
+    if (!state.lane_local_scalars.contains(value->second)) return true;
+    const auto own = b.own_lane_readfirst.find(in.pc);
+    return own != b.own_lane_readfirst.end() && own->second == ReadfirstRoute::EqualLanes;
+}
+
 ServiceKind select_lane_service(const DispatchEmission& e, const CrossLaneServices& cross_lane,
                                 const RegState& state, const Rdna2Inst& in) {
     auto& b = e.b;
     const auto& services = e.plan.services;
+    const bool takes_word =
+        b.is_fragment_packet() ||
+        (mask_gives_words(b) && !e.plan.validity.at_pc.mbcnt_mask_root.contains(in.pc));
     if (in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x365 || in.opcode == 0x366) &&
         !mbcnt_has_intrinsic_numeric_source(in) &&
-        !(b.is_fragment_packet() && mbcnt_has_scalar_numeric_source(state, in.src[0]))) {
+        !(takes_word && mbcnt_has_scalar_numeric_source(state, in.src[0]))) {
         // Packet load_state MUST-filters scalar words before this decision. A
         // definite DATA word belongs to emit_alu's numeric prefix, not a peer
         // population. The unresolved sibling of an overwritten mask still refuses.
+        // With masks kept as words the same holds of one half that outlived the other.
         return ServiceKind::Mbcnt;
     }
     if (in.fmt == Rdna2Format::DS && (in.opcode == 0x3d || in.opcode == 0x3e))
@@ -285,6 +299,13 @@ bool emit_ordinary(DispatchEmission& e, CrossLaneServices& cross_lane, RegState&
     if (const auto scoped = validity.exec_scalars_after.find(in.pc);
         handled && ok && scoped != validity.exec_scalars_after.end())
         for (const int reg : scoped->second) scope_scalar_to_exec(state, reg);
+    // The marks of the VGPR name one EXEC; the analysis knows every EXEC its lanes were written in.
+    if (handled && ok && validity.at_pc.first_lane_defined.contains(in.pc) &&
+        holds_first_lanes_value(b, state, in)) {
+        state.sreg_merge_placeholder.erase(in.dst.value);
+        state.sreg_loop_blanket.erase(in.dst.value);
+        state.sreg_exec_scopes.erase(in.dst.value);
+    }
     if (handled && ok) {
         cross_lane.raw_masks.expire(state, in);
         cross_lane.raw_masks.stage(b, state, in);

@@ -114,6 +114,8 @@ struct PcValidity {
     std::unordered_set<uint32_t> vcc_pack_pair, vcc_bfe_u64_result;
     // ADDTID reloads whose spill slot holds a genuine word in every lane EXEC enables.
     std::unordered_set<uint32_t> addtid_reload;
+    // v_readfirstlane whose result is Defined for every reader: EXEC is not empty there.
+    std::unordered_set<uint32_t> first_lane_defined;
     ir::analysis::IndexRanges relative_indices;   // WordFactOptions
 };
 

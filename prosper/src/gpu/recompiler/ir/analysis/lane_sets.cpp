@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 namespace prosper::gpu::ir::analysis {
@@ -146,8 +147,50 @@ uint32_t selected_exec(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
 }
 }   // namespace
 
+// Whether `exec` lies within `mask`, given that `header_exec` lies within `header_mask`.
+// CONFIDENCE: HIGH -- A op C lies within B op C where A lies within B, for AND and ANDN2. The two are
+// of one block, so C is the same instance in both.
+struct CarriedInclusion {
+    std::span<const Rdna2Inst> ins;
+    const cfg::ExecValues& values;
+    uint32_t wave_size;
+    uint32_t header_exec, header_mask;   // representatives
+
+    bool holds(uint32_t exec, uint32_t mask, int depth = 0) const {
+        constexpr int kDepth = 64;
+        if (exec == kNone || mask == kNone || depth > kDepth) return false;
+        exec = values.representative(exec);
+        mask = values.representative(mask);
+        if (exec == mask || (exec == header_exec && mask == header_mask)) return true;
+        const uint32_t exec_from = narrowed_from(exec), mask_from = narrowed_from(mask);
+        if (exec_from != kNone && mask_from != kNone) {
+            const uint32_t a = values.values[exec].inst, b = values.values[mask].inst;
+            if (ins[a].opcode == ins[b].opcode &&
+                values.values[exec].block == values.values[mask].block &&
+                values.representative(values.operands[a].right) ==
+                    values.representative(values.operands[b].right) &&
+                holds(exec_from, mask_from, depth + 1))
+                return true;
+        }
+        return holds(values.subset_of[exec], mask, depth + 1);
+    }
+
+private:
+    // The left operand of the AND or ANDN2 that made `mask`, or kNone.
+    uint32_t narrowed_from(uint32_t mask) const {
+        const ExecValue& value = values.values[mask];
+        if (value.kind != ExecValue::Kind::Write || value.inst >= ins.size()) return kNone;
+        const cfg::MaskOperands& operands = values.operands[value.inst];
+        if (operands.right == kNone ||
+            (!mask_operation(ins[value.inst], kSop2OpcodeAndB64, wave_size) &&
+             !mask_operation(ins[value.inst], kSop2OpcodeAndn2B64, wave_size)))
+            return kNone;
+        return operands.left;
+    }
+};
+
 // A waterfall takes the lanes it is about to serve, or those it has served, out of EXEC and of a
-// mask W it carries, one after the other: X = E op C, Y = W op C. W differs between the ways to the
+// mask W it carries, in either order: X = E op C, Y = W op C. W differs between the ways to the
 // header and holds EXEC on each of them.
 LaneSets::LoopLeft LaneSets::carried_mask(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                                           const cfg::ExecValues& values, uint32_t header,
@@ -156,11 +199,16 @@ LaneSets::LoopLeft LaneSets::carried_mask(const cfg::GuestCfg& cfg, std::span<co
         if (phi.block != header) continue;
         LoopLeft loop;
         loop.whole = of(phi.value);
+        const uint32_t exec = values.exec_before[cfg.blocks[header].first];
+        const CarriedInclusion inclusion{ins, values, wave_size, values.representative(exec),
+                                         values.representative(phi.value)};
         const bool holds = std::ranges::all_of(phi.incoming, [&](const auto& way) {
             const LaneSet mask = way.second == kNone ? kNoLanes : of(way.second);
             loop.incoming.emplace(way.first, mask);
+            const uint32_t there = values.exec_after[cfg.blocks[way.first].last];
             return mask != kNoLanes &&
-                   within(of(values.exec_after[cfg.blocks[way.first].last]), mask);
+                   (within(of(there), mask) ||
+                    (dominates(header, way.first) && inclusion.holds(there, way.second)));
         });
         if (holds && find_narrowed(cfg, ins, values, header, wave_size, loop)) return loop;
     }
@@ -177,7 +225,13 @@ bool LaneSets::find_narrowed(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst
     const LaneSet exec = of(values.exec_before[cfg.blocks[header].first]);
     for (uint32_t block = 0; block < cfg.blocks.size(); ++block) {
         if (!cfg.reachable[block] || !dominates(header, block)) continue;
-        uint32_t narrowed = kNone;   // X's instruction
+        uint32_t narrowed = kNone, carried = kNone;   // X's instruction, and Y's
+        const auto same_loss = [&](uint32_t exec_at, uint32_t mask_at) {
+            return exec_at != kNone && mask_at != kNone &&
+                   ins[exec_at].opcode == ins[mask_at].opcode &&
+                   values.representative(values.operands[exec_at].right) ==
+                       values.representative(values.operands[mask_at].right);
+        };
         for (uint32_t i = cfg.blocks[block].first; i <= cfg.blocks[block].last; ++i) {
             const Rdna2Inst& in = ins[i];
             const cfg::MaskOperands& operands = values.operands[i];
@@ -188,12 +242,13 @@ bool LaneSets::find_narrowed(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst
             if (of(selected_exec(cfg, ins, values, *this, operands.left, block, wave_size)) ==
                 exec) {
                 narrowed = i;
-            } else if (narrowed != kNone && in.opcode == ins[narrowed].opcode &&
-                       of(operands.left) == loop.whole &&
-                       values.representative(operands.right) ==
-                           values.representative(values.operands[narrowed].right)) {
-                loop.narrowed.emplace_back(of(written(narrowed)), of(written(i)));
+            } else if (of(operands.left) == loop.whole) {
+                carried = i;
+            } else {
+                continue;
             }
+            if (same_loss(narrowed, carried))
+                loop.narrowed.emplace_back(of(written(narrowed)), of(written(carried)));
         }
     }
     return !loop.narrowed.empty();
@@ -205,33 +260,62 @@ bool LaneSets::find_narrowed(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst
 void LaneSets::name_loop_left(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                               const cfg::ExecValues& values, uint32_t wave_size) {
     for (const auto& [tail, header] : cfg.back_edges) {
-        if (header == 0 || left_loop_.contains(header)) continue;
+        if (header == 0 || left_loops_.contains(header)) continue;
         const LaneSet exec = of(values.exec_before[cfg.blocks[header].first]);
         if (exec >= block_.size() || block_[exec] != header) continue;   // the loop keeps EXEC
-        LoopLeft loop = carried_mask(cfg, ins, values, header, wave_size);
-        if (loop.whole == kNoLanes) loop = entered_mask(cfg, values, header);
-        if (loop.whole == kNoLanes || loop.whole == exec) continue;
-        loop.left = static_cast<LaneSet>(parent_.size());
-        parent_.push_back(loop.whole);
-        partitions_.push_back({{loop.whole, exec}});
-        block_.push_back(header);
-        partitions_[exec].push_back({loop.whole, loop.left});
-        for (const auto& [part, whole] : loop.narrowed)
-            if (part < partitions_.size()) partitions_[part].push_back({whole, loop.left});
-        left_loop_.emplace(header, std::move(loop));
+        LoopLeft entered = entered_mask(cfg, values, header);
+        LoopLeft carried = carried_mask(cfg, ins, values, header, wave_size);
+        if (carried.whole != kNoLanes && !within(carried.whole, entered.whole)) entered = {};
+        LaneSet wider = kNoLanes;
+        std::array both{std::move(entered), std::move(carried)};
+        for (LoopLeft& loop : both) {
+            if (loop.whole == kNoLanes || loop.whole == exec) continue;
+            loop.left = static_cast<LaneSet>(parent_.size());
+            parent_.push_back(loop.whole);
+            partitions_.push_back({{loop.whole, exec}});
+            block_.push_back(header);
+            partitions_[exec].push_back({loop.whole, loop.left});
+            // E lies within W, and so E op C within W op C.
+            const auto record_within = [&](LaneSet inner, LaneSet outer) {
+                if (!within(inner, outer) && !within(outer, inner))
+                    also_within_[inner].push_back(outer);
+            };
+            record_within(exec, loop.whole);
+            for (const auto& [part, whole] : loop.narrowed) {
+                if (part >= partitions_.size()) continue;
+                partitions_[part].push_back({whole, loop.left});
+                record_within(part, whole);
+            }
+            // CONFIDENCE: HIGH -- W & ~E lies within V & ~E where W lies within V.
+            if (wider != kNoLanes) also_within_[loop.left].push_back(wider);
+            wider = loop.left;
+            left_loops_[header].push_back(std::move(loop));
+        }
     }
 }
 
-const LaneSets::LoopLeft& LaneSets::left_loop(uint32_t header) const {
-    static const LoopLeft none;
-    const auto found = left_loop_.find(header);
-    return found == left_loop_.end() ? none : found->second;
+std::span<const LaneSets::LoopLeft> LaneSets::left_loops(uint32_t header) const {
+    const auto found = left_loops_.find(header);
+    return found == left_loops_.end() ? std::span<const LoopLeft>{} : found->second;
 }
 
 bool LaneSets::dominates(uint32_t block, uint32_t other) const {
     return block < dom_in_.size() && other < dom_in_.size() && dom_in_[block] && dom_in_[other] &&
            dom_in_[block] <= dom_in_[other] && dom_out_[other] <= dom_out_[block];
 }
+
+namespace {
+// CONFIDENCE: HIGH -- S_ORN2_SAVEEXEC (ISA 70648 12.3): EXEC = S0 | ~EXEC, every lane when EXEC lies
+// within S0. A wave operation (a prefix sum over the lanes that are on) starts so.
+bool or_not_exec_is_full(const Rdna2Inst& in, const cfg::ExecValues& values, uint32_t inst,
+                         uint32_t wave_size) {
+    const uint32_t opcode =
+        wave_size == 32 ? kSop1OpcodeOrn2SaveexecB32 : kSop1OpcodeOrn2SaveexecB64;
+    const uint32_t mask = values.operands[inst].left, exec = values.exec_before[inst];
+    return in.fmt == Rdna2Format::SOP1 && in.opcode == opcode && mask != kNone && exec != kNone &&
+           values.within(exec, mask);
+}
+}   // namespace
 
 // full_: which representatives enable every lane. A phi does when every incoming value does, a
 // greatest fixpoint over the phis.
@@ -255,8 +339,9 @@ void LaneSets::find_full(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> in
             return entry_full && value.location == cfg::kExecLocation;
         if (value.kind == ExecValue::Kind::Write)
             return value.location == cfg::kExecLocation && value.inst < ins.size() &&
-                   vector_exec_is_full_after_write(
-                       ins[value.inst], full_value(values.exec_before[value.inst]), wave_size);
+                   (or_not_exec_is_full(ins[value.inst], values, value.inst, wave_size) ||
+                    vector_exec_is_full_after_write(
+                        ins[value.inst], full_value(values.exec_before[value.inst]), wave_size));
         if (!is_exec_phi(value)) return false;
         bool all = value.block != 0 || entry_full;
         for (uint32_t pred : cfg.preds[value.block])

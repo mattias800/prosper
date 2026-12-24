@@ -1,6 +1,7 @@
 // rdna2_to_spirv.cpp — see rdna2_to_spirv.hpp. Internal SpirvCompute builder + the VALU translator.
 #include "gpu/recompiler/dispatcher/region_entry.hpp"
 #include "gpu/recompiler/graphics_user_data_entry.hpp"
+#include "gpu/recompiler/rdna2_launch_exec.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "gpu/resources/graphics_user_data.hpp"
@@ -841,12 +842,14 @@ static std::vector<uint32_t> recompile_vertex_impl(
         // v_cmpx is now allowed in the vertex shell (allow_exec_update=true below): a divergent block
         // (v_cmpx … s_mov_b64 exec, saved — DOLL's per-vertex lighting/fog attenuation) predicates its
         // VGPR writes like compute. A vertex MUST still export from full EXEC — the compiled shape
-        // always restores EXEC before its pos/param exports; if one ever arrives narrowed, reject
-        // (fail-visibly) rather than export possibly-inactive-lane values.
+        // always restores EXEC before its pos/param exports, which the dispatcher does not see for
+        // itself; if one ever arrives narrowed, reject (fail-visibly) rather than export
+        // possibly-inactive-lane values.
         const bool terminal_ngg_output = ngg_output_gate_begin != UINT32_MAX &&
             in.pc > ngg_output_gate_begin && in.pc < ngg_output_gate_end;
-        if (state.exec_narrowed && !terminal_ngg_output && (in.exp_target >= 32 ||
-            (in.exp_target >= 12 && in.exp_target <= 16))) {
+        if (state.exec_narrowed && !terminal_ngg_output &&
+            (in.exp_target >= 32 || (in.exp_target >= 12 && in.exp_target <= 16)) &&
+            !exports_under_launch_exec(ins).contains(in.pc)) {
             log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
                                      "vertex export under narrowed exec pc=%u target=%u",
                                      in.pc, in.exp_target);

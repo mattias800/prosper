@@ -88,7 +88,9 @@ std::vector<ReadfirstSite> explain_readfirst_sites(std::vector<ReadfirstSite> si
     for (auto& site : sites) {
         if (site.route != ReadfirstRoute::OwnLane) continue;
         if (!agreement) agreement.emplace(ins, wave_size, entry_full);
-        if (agreement->active_lanes_agree(site.pc, site.src))
+        // Lanes that were off have their own, older value, which only the wave can replace.
+        if (agreement->active_lanes_agree(site.pc, site.src) &&
+            !agreement->read_by_other_lanes(site.pc, site.dst))
             site.route = ReadfirstRoute::EqualLanes;
         else if (readfirst_in_waterfall(ins, site.pc))
             site.route = ReadfirstRoute::Waterfall;
@@ -96,15 +98,15 @@ std::vector<ReadfirstSite> explain_readfirst_sites(std::vector<ReadfirstSite> si
     return sites;
 }
 
-std::unordered_set<uint32_t> exact_own_lane_readfirst(const std::vector<Rdna2Inst>& ins,
-                                                      uint32_t wave_size, bool entry_full) {
+std::unordered_map<uint32_t, ReadfirstRoute>
+exact_own_lane_readfirst(const std::vector<Rdna2Inst>& ins, uint32_t wave_size, bool entry_full) {
     std::vector<ReadfirstSite> sites;
     for (const auto& in : ins)
         if (in.fmt == Rdna2Format::VOP1 && in.opcode == kVop1ReadfirstlaneB32)
             sites.push_back({in.pc, in.dst.value, in.src[0].value});
-    std::unordered_set<uint32_t> exact;
+    std::unordered_map<uint32_t, ReadfirstRoute> exact;
     for (const auto& site : explain_readfirst_sites(std::move(sites), ins, wave_size, entry_full))
-        if (site.route != ReadfirstRoute::OwnLane) exact.insert(site.pc);
+        if (site.route != ReadfirstRoute::OwnLane) exact.emplace(site.pc, site.route);
     return exact;
 }
 

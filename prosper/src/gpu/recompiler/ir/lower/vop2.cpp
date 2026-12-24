@@ -21,7 +21,10 @@ bool Vop2Lowering::lower() {
     integer_sdwa = in.has_sdwa && (in.opcode == 0x09 || in.opcode == 0x0B ||
                                    (in.opcode >= 0x11 && in.opcode <= 0x14) || in.opcode == 0x16 ||
                                    in.opcode == 0x18 || (in.opcode >= 0x1A && in.opcode <= 0x1E) ||
-                                   (in.opcode >= 0x25 && in.opcode <= 0x2A));
+                                   (in.opcode >= 0x25 && in.opcode <= 0x2A) ||
+                                   // v_cndmask_b32 with a selected source and a dword result
+                                   (in.opcode == 0x01 && in.sdwa_dst_sel == 6 &&
+                                    (in.sdwa_src0_sel < 6 || in.sdwa_src1_sel < 6)));
     if (auto routed = stage_source_modifiers()) return *routed;
     uint32_t& d = vreg[in.dst.value];
     if (auto computed = compute(d)) return *computed;

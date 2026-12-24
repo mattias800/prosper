@@ -2905,6 +2905,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_readfirst_route.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_vertex_export_lanes
+    SOURCES tests/gpu/recompiler/test_vertex_export_lanes.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_addtid_spill_cases
     SOURCES tests/gpu/recompiler/test_addtid_spill_cases.cpp
     INCLUDES tests
@@ -4278,6 +4282,16 @@ if(TARGET prosper_core)
         LABELS gpu)
     prosper_add_gtest(test_dispatcher_barrier_gpu
       SOURCES tests/gpu/execute/test_dispatcher_barrier_gpu.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      LABELS gpu)
+    prosper_add_gtest(test_wave_prefix_sum_gpu
+      SOURCES tests/gpu/execute/test_wave_prefix_sum_gpu.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      LABELS gpu)
+    prosper_add_gtest(test_select_sdwa_gpu
+      SOURCES tests/gpu/execute/test_select_sdwa_gpu.cpp
       INCLUDES tests
       LIBRARIES prosper_core Vulkan::Vulkan
       LABELS gpu)

@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -20,7 +21,8 @@ struct SpirvCompute;
 
 enum class ReadfirstRoute : uint8_t {
     Wave,   // the first active lane's value
-    EqualLanes,   // this lane's value, and every active lane holds the same one
+    // This lane's value, and every active lane holds the same one; no lane that was off uses it.
+    EqualLanes,
     Waterfall,   // this lane's value inside an index waterfall: each lane runs the body that hardware
     // runs for the lanes holding its value (waterfall_branches)
     OwnLane,   // this lane's value, and nothing shows that the active lanes agree
@@ -68,10 +70,10 @@ std::vector<ReadfirstSite> explain_readfirst_sites(std::vector<ReadfirstSite> si
                                                    const std::vector<Rdna2Inst>& ins,
                                                    uint32_t wave_size, bool entry_full);
 
-// The pcs of the V_READFIRSTLANE_B32 for which each lane's own value is right: the active lanes agree,
-// or the read opens an index waterfall. `entry_full` as above.
-std::unordered_set<uint32_t> exact_own_lane_readfirst(const std::vector<Rdna2Inst>& ins,
-                                                      uint32_t wave_size, bool entry_full);
+// The V_READFIRSTLANE_B32 for which each lane's own value is right, by pc: the active lanes agree
+// (EqualLanes), or the read opens an index waterfall (Waterfall). `entry_full` as above.
+std::unordered_map<uint32_t, ReadfirstRoute>
+exact_own_lane_readfirst(const std::vector<Rdna2Inst>& ins, uint32_t wave_size, bool entry_full);
 
 // Collects the sites of the modules the outermost compiler requests on this thread return.
 class ReadfirstCapture {

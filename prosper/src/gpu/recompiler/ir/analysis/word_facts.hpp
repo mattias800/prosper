@@ -121,14 +121,25 @@ public:
     Validity source_validity(uint32_t block, uint32_t inst) const;
 
     size_t transfers() const { return transfers_; }   // block transfers until the fixpoint
+    // A word that is not Defined at a block's entry, in the entry's EXEC, though it was at the end of
+    // a block before it, or at this entry in an earlier round. In the order the solver found them:
+    // it starts from the best facts, so the first are the causes and the rest follow round the
+    // loops. Recorded only while record_word_losses() is set.
+    struct Loss {
+        uint32_t block = 0;
+        WordId word = kNoWord;
+    };
+    const std::vector<Loss>& losses() const { return losses_; }
 
 private:
     void solve();
+    void note_losses(uint32_t block, const FactState& state);
     FactState join(uint32_t block) const;
     void join_masks(uint32_t block, std::span<const IncomingEdge> edges, FactState& state) const;
     void run_block(uint32_t block, uint32_t end, FactState& state) const;
     void ablate_entry(uint32_t block, FactState& state) const;
     void find_loop_writes();
+    void find_edges(std::span<const Rdna2Inst> ins);
     void find_rewritten();
 
     const cfg::GuestCfg& cfg_;
@@ -141,8 +152,14 @@ private:
     FactState launch_;
     std::vector<FactState> entry_, exit_;   // per block; empty until it is reached
     std::map<uint32_t, std::vector<bool>> rewritten_;   // JoinTarget::rewritten, by header
+    std::vector<std::pair<uint32_t, uint32_t>> exec_empty_edges_;   // {from, to}, sorted
+    std::map<uint32_t, std::vector<JoinTarget::MaskPhi>> mask_phis_;   // by block
     std::vector<std::vector<bool>> loop_writes_;   // per block; ablation only
+    std::vector<Loss> losses_;
     size_t transfers_ = 0;
 };
+
+// For a tool that explains facts (shader_inspect --why-lost); false everywhere else.
+bool& record_word_losses();
 
 }   // namespace prosper::gpu::ir::analysis

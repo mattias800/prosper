@@ -60,7 +60,7 @@ list anywhere else. A row the table does not describe makes every word Hard.
   lanes that left against W on each edge, and a write under X also covers Y. A fact may name Y before
   the program computes it. `IrWordFactsSoundness.LanesThatLeftALoopThatNarrowsItsOwnMask` generates
   the shape and its near misses; random programs never reach it.
-- **The lanes that left a loop are a set of their own** (`LaneSets::left_loop`): where the loop's
+- **The lanes that left a loop are a set of their own** (`LaneSets::left_loops`): where the loop's
   EXEC only narrows, the entering EXEC minus the header's. A word every pass writes before a lane can
   leave is good in all the lanes that entered once EXEC is restored, and no EXEC value names those
   lanes meanwhile.

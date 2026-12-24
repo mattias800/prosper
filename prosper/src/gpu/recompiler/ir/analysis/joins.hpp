@@ -5,6 +5,7 @@
 #include "gpu/recompiler/ir/analysis/transfer.hpp"
 
 #include <cstdint>
+#include <map>
 #include <span>
 #include <vector>
 
@@ -25,6 +26,13 @@ struct JoinTarget {
     // At a loop's header, by word index: every pass writes the word in all the lanes it has. One
     // fact names one set of lanes, and for these it is the lanes that left the loop.
     const std::vector<bool>* rewritten = nullptr;
+    // The masks the block takes from its predecessors, each way in with its own: the set the block
+    // knows one by, and by predecessor the set it is there.
+    struct MaskPhi {
+        LaneSet value = kNoLanes;
+        std::map<uint32_t, LaneSet> incoming;
+    };
+    std::span<const MaskPhi> masks = {};
 };
 
 // Joins one word. Three things a plain join of the facts would lose are kept:
@@ -33,7 +41,10 @@ struct JoinTarget {
 //  - a fact that covers EXEC on every edge covers the block's own EXEC, whichever value it has
 //    there (the block's phi, whose name no predecessor's fact can use);
 //  - at a loop's header, a word every pass writes in all the lanes it had is known in the lanes
-//    that have left the loop (LaneSets::left_loop), whatever the word was before;
+//    that have left the loop (LaneSets::left_loops), whatever the word was before;
+//  - a word known in no set the block can name, but on every edge in the mask that edge brings, is
+//    known in that mask (JoinTarget::masks): a loop with several exits, each with the lanes it is
+//    leaving with;
 //  - a name whose definition does not dominate the block is dropped (LaneSets::valid_at_entry).
 WordFact join_word(const LaneSets& lanes, std::span<const IncomingEdge> edges,
                    const JoinTarget& target, size_t index);

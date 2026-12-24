@@ -310,13 +310,14 @@ bool emit_dpp_add_row_mask(DispatchEmission& e, RegState& state, const Rdna2Inst
     const int dst = in.dst.value;
     const auto old = state.vreg.find(dst);
     const uint32_t old_value = old == state.vreg.end() ? e.zero : old->second;
+    const uint32_t source_value = vgpr_or_zero(e, state, in, in.src[0].value);
     const uint32_t addend_value = vgpr_or_zero(e, state, in, in.src[1].value);
     const uint32_t lane = b.ibin(Op_BitwiseAnd, b.guest_lane_id(), b.uconst(b.wave_size - 1u));
     const uint32_t row = b.ibin(Op_ShiftRightLogical, lane, b.uconst(4));
     const uint32_t row_bit = b.ibin(Op_ShiftLeftLogical, b.uconst(1), row);
     const uint32_t row_selected =
         b.ucmp(Op_INotEqual, b.ibin(Op_BitwiseAnd, row_bit, b.uconst(in.dpp_row_mask)), e.zero);
-    const uint32_t result = b.ibin(Op_IAdd, old_value, addend_value);
+    const uint32_t result = b.ibin(Op_IAdd, source_value, addend_value);
     state.vreg[dst] = b.sel(b.land(state.exec, row_selected), result, old_value);
     end_lane_slots(e, state, dst);
     return true;

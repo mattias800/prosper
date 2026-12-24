@@ -2,6 +2,7 @@
 
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/resources/descriptor_decline.hpp"
 
 #include <map>
@@ -131,7 +132,7 @@ bool live_mapped_run(uint64_t base, uint64_t window_bytes, BufferWindowCaps caps
     uint64_t run = 0;
     // Cached for every kind of access, so with the largest run any of them may have.
     const bool ok = oversized_window_mapped_run(
-        base, window_bytes, {kPlainBufferBytes, kLargestReadBufferBytes}, live_probe(), run);
+        base, window_bytes, {kPlainBufferBytes, kLargestRawBufferBytes}, live_probe(), run);
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (cache.size() > 256)
@@ -144,7 +145,7 @@ bool live_mapped_run(uint64_t base, uint64_t window_bytes, BufferWindowCaps caps
 
 size_t
 resolve_marked(std::vector<SrtUse>& uses, size_t first, uint64_t program,
-               const LoadTest& only_loads,
+               const AccessTest& raw_access,
                const std::function<bool(const uint32_t*, BufferWindowCaps, uint32_t&)>& clamp) {
     size_t clamped_count = 0;
     size_t write = first;
@@ -152,9 +153,9 @@ resolve_marked(std::vector<SrtUse>& uses, size_t first, uint64_t program,
         SrtUse& use = uses[read];
         if (use.oversize_window) {
             uint32_t records = 0;
-            use.large_read = only_loads && only_loads(use);
-            const BufferWindowCaps caps{kPlainBufferBytes, use.large_read ? kLargestReadBufferBytes
-                                                                          : kPlainBufferBytes};
+            use.large_window = raw_access && raw_access(use);
+            const BufferWindowCaps caps{kPlainBufferBytes, use.large_window ? kLargestRawBufferBytes
+                                                                            : kPlainBufferBytes};
             if (!clamp(use.v4.data(), caps, records)) {   // refused: dropped, as before the mark
                 note_descriptor_decline(program, use.use_pc, use.v4, "buffer-larger-than-256MiB");
                 continue;
@@ -182,9 +183,15 @@ bool clamp_oversized_buffer_window_live(uint64_t base, uint64_t window_bytes, ui
     return true;
 }
 
+bool raw_buffer_access(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::MUBUF &&
+           ((in.opcode >= 0x08 && in.opcode <= 0x0f) || (in.opcode >= 0x18 && in.opcode <= 0x1f) ||
+            (in.opcode >= 0x30 && in.opcode <= 0x60));
+}
+
 size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program,
-                                        const LoadTest& only_loads) {
-    return resolve_marked(uses, first, program, only_loads,
+                                        const AccessTest& raw_access) {
+    return resolve_marked(uses, first, program, raw_access,
                           [](const uint32_t* v, BufferWindowCaps caps, uint32_t& records) {
                               return clamp_descriptor_with(
                                   v,
@@ -196,9 +203,9 @@ size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first,
 }
 
 size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program,
-                                        const LoadTest& only_loads,
+                                        const AccessTest& raw_access,
                                         const MappedMemoryProbe& probe) {
-    return resolve_marked(uses, first, program, only_loads,
+    return resolve_marked(uses, first, program, raw_access,
                           [&probe](const uint32_t* v, BufferWindowCaps caps, uint32_t& records) {
                               return clamp_oversized_buffer_descriptor(v, caps, probe, records);
                           });

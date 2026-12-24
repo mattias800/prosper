@@ -368,6 +368,9 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
          portable_mask_common_pair_is_proven(b, in, pair_compare[1],
                                              masks.contains(pair_compare[1])));
 
+    // The last active lane: both words of EXEC are read as numbers (Sop1Lowering::route_flbit).
+    const bool scans_exec = in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeFlbitI32B64 &&
+                            in.src[0].kind == OperandKind::Special && in.src[0].value == 126;
     // Retain computed DATA independently of relay marks. SCC and mask proofs still
     // require genuine sources; SOPK's implicit old SDST keeps its definite-word check.
     auto source_is_scalar_range = [&](const Operand& source, uint32_t width,
@@ -380,7 +383,8 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         if (source.kind == OperandKind::Special && source.value == 253)
             return width == 1 && definite_scc;
         if (source.kind == OperandKind::Special && (source.value == 126 || source.value == 127))
-            return width == 1 && b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64;
+            return (width == 1 || scans_exec) && b.is_compute && b.wave_size == 64 &&
+                   b.native_subgroup_size == 64;
         for (uint32_t word = 0; word < std::max(width, 1u); ++word) {
             const int reg = source.value + static_cast<int>(word);
             if (value_only ? !holds_word(state.tags, reg) : !definite_word(reg)) return false;
@@ -591,8 +595,11 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             in.opcode == kSop1OpcodeAndn1SaveexecB64 || in.opcode == kSop1OpcodeOrn1SaveexecB64;
         if (packet_wqm || numeric_wqm)
             scalar_scc = true;
-        else if (in.opcode == kSop1OpcodeNotB32 || in.opcode == kSop1OpcodeAbsI32)
+        else if (in.opcode == kSop1OpcodeNotB32 || in.opcode == kSop1OpcodeAbsI32 ||
+                 in.opcode == kSop1OpcodeBcnt0I32B32 || in.opcode == kSop1OpcodeBcnt1I32B32)
             scalar_scc = scalar_alu_result && !wave64_vcc_b32_mask_not;
+        else if (in.opcode == kSop1OpcodeBcnt0I32B64)
+            scalar_scc = scalar_sources;
         else if (in.opcode == kSop1OpcodeBcnt1I32B64)
             scalar_scc = scalar_sources || exact_mask_reduction;
         else if (saveexec)

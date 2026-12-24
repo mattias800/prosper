@@ -4,6 +4,7 @@
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <set>
 #include <string_view>
 #include <tuple>
@@ -193,6 +194,35 @@ std::string fact_origin(const WordFacts& facts, const cfg::GuestCfg& cfg,
                         std::span<const Rdna2Inst> ins, uint32_t inst, bool after, WordId word,
                         Validity wanted) {
     return OriginWalk(facts, cfg, ins, wanted).run(inst, after, word);
+}
+
+std::vector<WordQuestion>& word_questions() {
+    static std::vector<WordQuestion> questions;
+    return questions;
+}
+
+void answer_word_questions(const WordFacts& facts, const cfg::GuestCfg& cfg,
+                           std::span<const Rdna2Inst> ins) {
+    constexpr size_t kMostLosses = 200;
+    for (size_t i = 0; i < std::min(facts.losses().size(), kMostLosses); ++i) {
+        const WordFacts::Loss& loss = facts.losses()[i];
+        std::fprintf(stderr, "why-lost %zu/%zu entry-pc=%u word=%s\n", i + 1, facts.losses().size(),
+                     ins[cfg.blocks[loss.block].first].pc, word_name(loss.word).c_str());
+    }
+    for (const WordQuestion& question : word_questions()) {
+        const auto at = std::ranges::find(ins, question.pc, &Rdna2Inst::pc);
+        if (at == ins.end()) continue;
+        const auto inst = static_cast<uint32_t>(at - ins.begin());
+        const uint32_t block = block_of(cfg, inst);
+        const Validity validity = facts.validity(block, inst, question.word);
+        std::fprintf(stderr, "why-word pc=%u word=%s validity=%s%s%s\n", question.pc,
+                     word_name(question.word).c_str(), validity_name(validity),
+                     validity == Validity::Defined ? "" : " reason=",
+                     validity == Validity::Defined ? ""
+                                                   : fact_origin(facts, cfg, ins, inst, false,
+                                                                 question.word, Validity::Defined)
+                                                         .c_str());
+    }
 }
 
 }   // namespace prosper::gpu::ir::analysis

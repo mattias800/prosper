@@ -11,10 +11,11 @@
 // the leading run (an island), or a leading run that is itself too large, returns "no clamp" and the
 // descriptor stays refused as before.
 //
-// How large a run may be depends on the access. A load may have up to kLargestReadBufferBytes: the
+// How large a run may be depends on the access. A raw one may have up to kLargestRawBufferBytes: the
 // compute buffer cache keeps one copy and uploads the parts that changed, so size costs memory and
-// not time (a Nanite geometry pool is 576 MiB, all of it mapped). A store or an atomic keeps the
-// 256 MiB, because its result is read back whole.
+// not time (a Nanite geometry pool is 576 MiB, all of it mapped). A store's result is compared
+// whole; the programs that do it are few, the ones that stream geometry into that pool, and without
+// them everything that reads the pool sees none.
 //
 // WHERE IT RUNS. Not inside the descriptor fold. `resolve_dynamic_fetch`'s fold routes every
 // environmental read through a FoldReader so a `.prfold` capture replays offline to the same outputs;
@@ -33,8 +34,9 @@
 namespace prosper::gpu {
 
 struct SrtUse;
+struct Rdna2Inst;
 
-constexpr uint64_t kLargestReadBufferBytes = 0x40000000ull;
+constexpr uint64_t kLargestRawBufferBytes = 0x40000000ull;
 
 // Windows up to `window` need no proof; the mapped run of a larger one may have `run` bytes.
 struct BufferWindowCaps {
@@ -88,15 +90,20 @@ bool clamp_oversized_buffer_descriptor(const uint32_t v[4], BufferWindowCaps cap
 bool clamp_oversized_buffer_window_live(uint64_t base, uint64_t window_bytes, uint64_t stride,
                                         BufferWindowCaps caps, uint64_t& clamped_bytes);
 
+// A raw MUBUF load, store or atomic: what may go through a larger run. The formatted
+// loads (0x00-0x03) stay out: their lowering has not been checked against a window this large.
+bool raw_buffer_access(const Rdna2Inst& in);
+
 // Resolve the uses the fold marked `oversize_window` in uses[first..]: each is re-published with
 // NUM_RECORDS clamped to its mapped run under `probe` (the live mapping table when omitted), or
 // removed; the refusal of `program` then names buffer-larger-than-256MiB (descriptor_decline.hpp). Order
-// of the surviving uses is preserved. A use `only_loads` accepts may have a run of
-// kLargestReadBufferBytes and is then marked `large_read`. Returns the number of uses clamped.
-using LoadTest = std::function<bool(const SrtUse&)>;
+// of the surviving uses is preserved. A use `raw_access` accepts may have a run of
+// kLargestRawBufferBytes and is then marked `large_window`. Returns the number of uses clamped.
+using AccessTest = std::function<bool(const SrtUse&)>;
 size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program,
-                                        const LoadTest& only_loads = {});
+                                        const AccessTest& raw_access = {});
 size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program,
-                                        const LoadTest& only_loads, const MappedMemoryProbe& probe);
+                                        const AccessTest& raw_access,
+                                        const MappedMemoryProbe& probe);
 
 }   // namespace prosper::gpu

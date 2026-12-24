@@ -5,11 +5,13 @@
 #include "gpu/recompiler/rdna2_lane_agreement.hpp"
 #include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/resources/shader_resources.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -54,6 +56,92 @@ TEST(LaneAgreement, FollowsValuesOfTheWave) {
     EXPECT_FALSE(agrees({v_mov(6, v(1))}));
     EXPECT_FALSE(agrees({v_mov(7, 12), v_add(6, v(1), 7)}));
     EXPECT_FALSE(agrees({}));   // the launch value
+}
+
+// v6 holds 7 in the lanes VCC lets through, which agree. The first of them reads s8 = v6.
+TEST(ReadfirstRoute, AnAgreedValueIsNotTheWavesForALaneThatWasOff) {
+    const auto route = [](Words after) {
+        Words code{v_cmp(v(1), 0), kNarrow, v_mov(6, kSeven), v_readfirstlane(8, 6)};
+        code.insert(code.end(), after.begin(), after.end());
+        code.push_back(kEnd);
+        return route_of(code);
+    };
+    constexpr auto kSame = ReadfirstRoute::EqualLanes, kOther = ReadfirstRoute::OwnLane;
+    const uint32_t use = v_mov(3, 8);
+    EXPECT_EQ(route({use, kRestore}), kSame);
+    EXPECT_EQ(route({kRestore, use}), kOther);
+    EXPECT_EQ(route({kRestore}), kSame);
+    // A copy or a sum carries it on, also through SCC; another write of s8 ends it.
+    EXPECT_EQ(route({sop2(0x00, 9, 8, kSeven), kRestore, v_mov(3, 9)}), kOther);
+    EXPECT_EQ(route({0xbf068708u, kRestore, sop2(0x0a, 9, kSeven, 128), v_mov(3, 9)}), kOther);
+    EXPECT_EQ(route({sop2(0x00, 8, 12, kSeven), kRestore, use}), kSame);
+    // Fewer lanes than at the read may use it. As a mask it says which lanes are on.
+    EXPECT_EQ(route({v_cmpx(v(0), 1), use}), kSame);
+    EXPECT_EQ(route({sop1(0x04, kExec, 8)}), kOther);
+    // s_cbranch_scc1 on it: the lanes that were off would take their own way.
+    EXPECT_EQ(route({0xbf068708u, kRestore, 0xbf850000u}), kOther);
+    // And before EXEC is whole again: s9 = s8 == 7 ? 2 : 1, by a branch. By s_cselect it is s8's.
+    EXPECT_EQ(route({0xbf008708u, 0xbf850002u, 0xbe890381u, 0xbf820001u, 0xbe890382u, kRestore,
+                     v_mov(3, 9)}),
+              kOther);
+}
+
+TEST(ReadfirstRoute, EveryKindOfReaderCounts) {
+    const auto route = [](Words after) {
+        Words code{v_cmp(v(1), 0), kNarrow, v_mov(6, kSeven), v_readfirstlane(8, 6)};
+        code.insert(code.end(), after.begin(), after.end());
+        code.push_back(kEnd);
+        return route_of(code);
+    };
+    constexpr auto kSame = ReadfirstRoute::EqualLanes, kOther = ReadfirstRoute::OwnLane;
+    // buffer_store_dword v1, off, s[0:3], s8
+    EXPECT_EQ(route({0xe0700000u, 0x08000100u, kRestore}), kSame);
+    EXPECT_EQ(route({kRestore, 0xe0700000u, 0x08000100u}), kOther);
+    // The same with s[8:11] as its descriptor, and s8 = 7 before it.
+    EXPECT_EQ(route({kRestore, 0xe0700000u, 0x80020100u}), kOther);
+    EXPECT_EQ(route({sop1(0x03, 8, kSeven), kRestore, 0xe0700000u, 0x80020100u}), kSame);
+    // v_writelane_b32 v40, s8, 0 and v_readlane_b32 s9, v5, s8 do not ask EXEC.
+    EXPECT_EQ(route({0xd7610028u, 0x00010008u, kRestore}), kOther);
+    EXPECT_EQ(route({0xd7600009u, 0x00001105u, kRestore, v_mov(3, 9)}), kOther);
+    // s_movrels_b32 s9, s8 and, reaching s8 from below, s9, s2
+    EXPECT_EQ(route({0xbe892e08u, kRestore, v_mov(3, 9)}), kOther);
+    EXPECT_EQ(route({0xbe892e02u, kRestore, v_mov(3, 9)}), kOther);
+    // s_cmov_b32 s8, 7 may leave s8 as it was.
+    EXPECT_EQ(route({0xbe880587u, kRestore, v_mov(3, 8)}), kOther);
+}
+
+TEST(ReadfirstRoute, AValueFromAnEarlierRoundOfTheLoopHasOtherLanes) {
+    // loop: use s8; cmpx; v6 = 7; s8 = first v6; exec = s[32:33]; back while SCC1.
+    const auto loop = [](uint32_t use) {
+        return route_of({0xbea0047eu, use, v_cmpx(v(1), 0), v_mov(6, kSeven), v_readfirstlane(8, 6),
+                         v_mov(3, 8), kRestore, 0xbf85fff9u, kEnd});
+    };
+    EXPECT_EQ(loop(0xbf800000u), ReadfirstRoute::EqualLanes);
+    EXPECT_EQ(loop(v_mov(4, 8)), ReadfirstRoute::OwnLane);
+}
+
+// The lanes outside the compare read s0 after EXEC is whole again, in a pixel program that needs the
+// dispatcher (the branch at 6 enters the loop at 7..21 in its middle).
+TEST(ReadfirstRoute, APixelOutsideTheMaskGetsTheBroadcastValue) {
+    const Words code{0xbe82047eu, 0xc8100000u, 0xc8110001u, 0xbe860380u, 0xd404006au, 0x0001e904u,
+                     0xbf87000cu, 0x80068106u, 0xd414007eu, 0x0001e104u, 0xbf880006u,
+                     0x7e120206u,   // 11: v9 = s6
+                     0x7e000509u,   // 12: s0 = first v9
+                     0xbefe0402u, 0x7e040200u, 0x7e060302u, 0xbf820002u, 0xbefe0402u, 0x7e060280u,
+                     0xbefe0402u, 0xbf0a8306u, 0xbf85fff1u, 0xf800180fu, 0x03030303u, kEnd};
+    const auto shuffles = [](const Words& program) {
+        const ShaderResourceTable none;
+        const auto module = recompile_fragment(program.data(), program.size(), &none);
+        EXPECT_FALSE(module.empty());
+        size_t found = 0;
+        for (size_t at = 5; at < module.size() && module[at] >> 16; at += module[at] >> 16)
+            found += (module[at] & 0xffffu) == 345;   // OpGroupNonUniformShuffle
+        return found;
+    };
+    EXPECT_EQ(shuffles(code), 1u);
+    Words inside = code;   // v2 = s0 before EXEC is restored
+    std::swap(inside[13], inside[14]);
+    EXPECT_EQ(shuffles(inside), 0u);
 }
 
 TEST(LaneAgreement, ALaneMaskIsNotOneValue) {

@@ -35,6 +35,8 @@ struct WordRead {
     WordId whole = kNoWord;
     // The half of the VGPR `word` that is all the instruction wants, where halves are tracked.
     WordId half = kNoWord;
+    // The instruction takes the word in these lanes alone, and something else in the others.
+    LaneSet taken_in = kAllLanes;
 };
 
 enum class WriteRule : uint8_t {
