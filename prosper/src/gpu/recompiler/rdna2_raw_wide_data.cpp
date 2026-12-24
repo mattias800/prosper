@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
+#include "gpu/recompiler/rdna2_pc_index.hpp"
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -68,15 +69,14 @@ public:
         if (first + static_cast<int>(words) > 106)
             return blocked(ins[start].pc, "destination-above-s105");
         std::vector<RawWideState> pending;
-        std::unordered_set<uint64_t> visited;
+        VisitedLiveWords visited(ins.size());
         if (start + 1 < ins.size())
             pending.push_back({start + 1, static_cast<uint16_t>((1u << words) - 1u)});
         while (!pending.empty()) {
             const RawWideState state = pending.back();
             pending.pop_back();
             if (!state.live || state.index >= ins.size() || state.index == start) continue;
-            const uint64_t key = (static_cast<uint64_t>(state.index) << 8u) | state.live;
-            if (!visited.insert(key).second) continue;
+            if (!visited.insert(state.index, state.live)) continue;
             const Rdna2Inst& in = ins[state.index];
             // s_movrels_b32 is not in this set: reads_data below sees its source range.
             if (in.fmt == Rdna2Format::Unknown || !in.len_dwords ||
@@ -496,13 +496,12 @@ public:
         if (!loaded_words_at_instructions(loaded_live)) return true;
         std::vector<RawWideState> pending{{entry,
             static_cast<uint16_t>((1u << words) - 1u)}};
-        std::unordered_set<uint64_t> visited;
+        VisitedLiveWords visited(ins.size());
         while (!pending.empty()) {
             const RawWideState state = pending.back();
             pending.pop_back();
             if (!state.live || state.index >= ins.size()) continue;
-            const uint64_t key = (static_cast<uint64_t>(state.index) << 8u) | state.live;
-            if (!visited.insert(key).second) continue;
+            if (!visited.insert(state.index, state.live)) continue;
             if (visited.size() > 8192) return true;
             const Rdna2Inst& in = ins[state.index];
             if (in.fmt == Rdna2Format::Unknown || !in.len_dwords) return true;
@@ -542,13 +541,12 @@ private:
         std::vector<RawWideState> pending;
         if (start + 1 < ins.size())
             pending.push_back({start + 1, static_cast<uint16_t>((1u << words) - 1u)});
-        std::unordered_set<uint64_t> visited;
+        VisitedLiveWords visited(ins.size());
         while (!pending.empty()) {
             const RawWideState state = pending.back();
             pending.pop_back();
             if (!state.live || state.index >= ins.size() || state.index == start) continue;
-            const uint64_t key = (static_cast<uint64_t>(state.index) << 8u) | state.live;
-            if (!visited.insert(key).second) continue;
+            if (!visited.insert(state.index, state.live)) continue;
             if (visited.size() > 8192) return false;
             const Rdna2Inst& in = ins[state.index];
             if (in.fmt == Rdna2Format::Unknown || !in.len_dwords ||
@@ -789,9 +787,7 @@ private:
     }
 };
 
-} // namespace
-
-std::vector<uint32_t> rdna2_raw_wide_data_loads(const std::vector<Rdna2Inst>& ins, bool wave64) {
+std::vector<uint32_t> classify_raw_wide_data_loads(const std::vector<Rdna2Inst>& ins, bool wave64) {
     std::vector<uint32_t> data_loads;
     std::unordered_map<uint32_t, size_t> by_pc;
     for (size_t index = 0; index < ins.size(); ++index)
@@ -821,6 +817,23 @@ std::vector<uint32_t> rdna2_raw_wide_data_loads(const std::vector<Rdna2Inst>& in
             data_loads.push_back(load.pc);
     }
     return data_loads;
+}
+}   // namespace
+
+// The classifiers below each start from this answer, and a program that is compiled more than one way
+// asks all of them again every time. The last program of this thread keeps its answer.
+std::vector<uint32_t> rdna2_raw_wide_data_loads(const std::vector<Rdna2Inst>& ins, bool wave64) {
+    struct Answered {
+        std::vector<Rdna2Inst> program;
+        std::vector<uint32_t> loads;
+    };
+    thread_local std::array<Answered, 2> last;
+    Answered& answer = last[wave64];
+    if (answer.program != ins) {
+        answer.loads = classify_raw_wide_data_loads(ins, wave64);
+        answer.program = ins;
+    }
+    return answer.loads;
 }
 
 // The same two walks as rdna2_raw_wide_data_loads, reporting where each one stopped. One row per

@@ -2,9 +2,9 @@
 #pragma once
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_pc_index.hpp"
 #include <cstddef>
 #include <cstdint>
-#include <unordered_map>
 #include <vector>
 
 namespace prosper::gpu {
@@ -50,58 +50,52 @@ namespace prosper::gpu {
 
 // Forward "must" dataflow over the decoded stream. `fact[i]` is true only when the tracked property
 // holds at entry to ins[i] along EVERY path that reaches it. `gen` re-establishes the property,
-// `kill` destroys it, and anything else passes it through. Optimistic initialization followed by
-// iteration to a fixpoint is the standard greatest-fixpoint formulation, which is what makes the
-// result sound across back-edges. Returns an empty vector when the stream contains an edge this walk
+// `kill` destroys it, and anything else passes it through. Every instruction starts out holding it and
+// loses it once a predecessor does: the greatest fixpoint, which is what makes the result sound across
+// back-edges. Returns an empty vector when the stream contains an edge this walk
 // cannot resolve, so every caller treats "unanalyzable" as "not proved".
 template <typename Gen, typename Kill>
 std::vector<uint8_t> must_fact_at(const std::vector<Rdna2Inst>& ins, Gen&& gen, Kill&& kill,
                                   bool entry_holds) {
     if (ins.empty()) return {};
-    std::unordered_map<uint32_t, size_t> index_of;
-    for (size_t i = 0; i < ins.size(); ++i) index_of[ins[i].pc] = i;
-
-    auto is_branch = [](const Rdna2Inst& in) {
-        return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x02 && in.opcode <= 0x09 &&
-               in.opcode != 0x03;
-    };
-
-    std::vector<std::vector<size_t>> succ(ins.size());
+    constexpr size_t kNone = SIZE_MAX;
+    std::vector<size_t> branch_to(ins.size(), kNone);
     for (size_t i = 0; i < ins.size(); ++i) {
         const Rdna2Inst& in = ins[i];
-        if (in.is_end) continue;
-        if (is_branch(in)) {
-            const uint32_t target = branch_target(in);
-            auto found = index_of.find(target);
-            if (found != index_of.end())
-                succ[i].push_back(found->second);
-            else if (target <= ins.back().pc)
-                return {};   // an edge this walk cannot resolve
-            // A target past the decoded stream is an early-out that terminates the wave; it
-            // contributes no successor inside this function.
-        }
-        if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x02)
-            continue;   // s_branch: no fallthrough
-        if (i + 1 < ins.size()) succ[i].push_back(i + 1);
+        if (in.is_end || in.fmt != Rdna2Format::SOPP || in.opcode < 0x02 || in.opcode > 0x09 ||
+            in.opcode == 0x03)
+            continue;
+        const uint32_t target = branch_target(in);
+        const size_t to = rdna2_index_of_pc(ins, target);
+        if (to < ins.size())
+            branch_to[i] = to;
+        else if (target <= ins.back().pc)
+            return {};   // an edge this walk cannot resolve
+        // A target past the decoded stream is an early-out that terminates the wave; it
+        // contributes no successor inside this function.
     }
 
     std::vector<uint8_t> fact(ins.size(), 1);
-    if (!entry_holds) fact[0] = 0;
-    // Each round can only turn a 1 into a 0, so the fixpoint is reached in at most size()+1 rounds.
-    for (size_t round = 0; round <= ins.size() + 1; ++round) {
-        std::vector<uint8_t> next(ins.size(), 1);
-        if (!entry_holds) next[0] = 0;
-        for (size_t i = 0; i < ins.size(); ++i) {
-            uint8_t out = fact[i];
-            if (gen(ins[i]))
-                out = 1;
-            else if (kill(ins[i]))
-                out = 0;
-            if (out) continue;
-            for (size_t s : succ[i]) next[s] = 0;
-        }
-        if (next == fact) return fact;
-        fact.swap(next);
+    std::vector<size_t> lost;   // the property fails on entry here, and nobody after was told yet
+    const auto lose = [&](size_t at) {
+        if (!fact[at]) return;
+        fact[at] = 0;
+        lost.push_back(at);
+    };
+    const auto lose_after = [&](size_t at) {
+        if (ins[at].is_end) return;
+        if (branch_to[at] != kNone) lose(branch_to[at]);
+        const bool falls_through = ins[at].fmt != Rdna2Format::SOPP || ins[at].opcode != 0x02;
+        if (falls_through && at + 1 < ins.size()) lose(at + 1);
+    };
+    if (!entry_holds) lose(0);
+    for (size_t i = 0; i < ins.size(); ++i)
+        if (kill(ins[i]) && !gen(ins[i])) lose_after(i);
+    // A fact only ever goes from held to lost, so every instruction is visited at most once.
+    while (!lost.empty()) {
+        const size_t at = lost.back();
+        lost.pop_back();
+        if (!gen(ins[at])) lose_after(at);
     }
     return fact;
 }
