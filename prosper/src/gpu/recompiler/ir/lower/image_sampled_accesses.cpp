@@ -14,10 +14,7 @@ std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
     // Cube-processed coordinates encode face selection and a normalized in-face pair;
     // no axis is a plain texel coordinate. FORCE_UNNORMALIZED on this combination has no
     // representable generic meaning, so keep it fail-visible instead of scaling a face.
-    if (normalize_sampler_coordinates) {
-        ok = false;
-        return true;
-    }
+    if (normalize_sampler_coordinates) { return refuse_here(); }
     // CUBE sample (#273 — DOLL's title post PSes sample their reflection probes /
     // skybox with `image_sample_l ..., dim:CUBE`). The compiled coords are the standard
     // AMD cube-processed form (Mesa ac_prepare_cube_coords): vaddr = { sc*rcp(|ma|)+1.5,
@@ -29,8 +26,7 @@ std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
     // The in-face clamp stops bilinear bleed across face seams. CONFIDENCE: MED — the
     // coordinate convention is Mesa-verified; face memory layout is validated visually.
     if (!is_sample && !is_sample_l && !is_sample_lz && !is_sample_b && !is_sample_c_lz) {
-        ok = false;
-        return true;
+        return refuse_here();
     }
     // Modifier-first order: _b carries bias in vaddr0; _c_lz carries DREF there.
     const uint32_t ci = (is_sample_b || is_sample_c_lz) ? 1u : 0u;
@@ -42,13 +38,9 @@ std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
         // samples, with DREF prepended: [dref, x, y, face]. The renderer uploads cube
         // faces as one vertical 2D stack, so compare the transformed face coordinate
         // manually through its ordinary non-compare sampler (#1167/#1169).
-        if (uint_texture || !res->depth_compare) {
-            ok = false;
-            return true;
-        }
+        if (uint_texture || !res->depth_compare) { return refuse_here(); }
         if (!b.declare_texture(res->binding, Dim_2D, false, array_contract.declared_arrayed)) {
-            ok = false;
-            return true;
+            return refuse_here();
         }
         b.image_sample_dref_manual_2d(res->binding, uf, v6, vread(cvg(0)), res->depth_compare_func,
                                       res->mag_filter != 0u, res->addr_uvw[0], res->addr_uvw[1],
@@ -56,8 +48,7 @@ std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
     } else {
         if (!b.declare_texture(res->binding, Dim_2D, uint_texture,
                                array_contract.declared_arrayed)) {
-            ok = false;
-            return true;
+            return refuse_here();
         }
         b.image_sample_lod_2d(res->binding, uf, v6, b.uconst(0), out);
     }
@@ -71,14 +62,8 @@ std::optional<bool> ImageCaseRoutes::sample_volume(uint32_t (&out)[4]) {
     // so a nonzero LOD clamps to the selected level, while a materialized chain
     // addresses each declared level (#4842). Integer FETCH out-of-range semantics
     // stay distinct from sampling clamps.
-    if (!is_sample && !is_sample_l && !is_sample_lz && !is_load) {
-        ok = false;
-        return true;
-    }
-    if (!b.declare_texture(res->binding, Dim_3D, uint_texture)) {
-        ok = false;
-        return true;
-    }
+    if (!is_sample && !is_sample_l && !is_sample_lz && !is_load) { return refuse_here(); }
+    if (!b.declare_texture(res->binding, Dim_3D, uint_texture)) { return refuse_here(); }
     // ir/ops/image_coordinates.cpp; the reader keeps the MIMG source proof per slot.
     const auto coords3 = ir::lower_image_coordinates(b, ok,
                                                      {3,
@@ -117,20 +102,14 @@ std::optional<bool> ImageCaseRoutes::sample_compare(uint32_t (&out)[4]) {
     // Integer views are not legal for this lowering, and a non-shadow S# means the
     // provenance drifted; reject rather than silently turning a comparison sample into
     // an ordinary color read.
-    if (uint_texture || !res->depth_compare) {
-        ok = false;
-        return true;
-    }
+    if (uint_texture || !res->depth_compare) { return refuse_here(); }
     if (in.mimg_dim == 5u) {
         if (b.is_compute) {
             // Compute has a backend-reflected 2D-array path. Preserve [dref,u,v,slice]
             // and perform the comparison manually over an ordinary color sampler, so no
             // compare-sampler/Dref Vulkan contract is required. Astro Bot's world-map
             // visibility shader selects among sixteen depth layers here.
-            if (!b.declare_texture(res->binding, Dim_2D, false, true)) {
-                ok = false;
-                return true;
-            }
+            if (!b.declare_texture(res->binding, Dim_2D, false, true)) { return refuse_here(); }
             b.image_sample_dref_manual_2d(
                 res->binding, normalized_spatial(vread(cvg(1)), res->width),
                 normalized_spatial(vread(cvg(2)), res->height), vread(cvg(0)),
@@ -146,8 +125,7 @@ std::optional<bool> ImageCaseRoutes::sample_compare(uint32_t (&out)[4]) {
             // VUID-vkCmdDraw-viewType-07752 (caught by tools/vkval, not by ctest --
             // validation errors do not fail a test).
             if (!b.declare_texture(res->binding, Dim_2D, false, array_contract.declared_arrayed)) {
-                ok = false;
-                return true;
+                return refuse_here();
             }
             b.image_sample_dref_manual_2d(
                 res->binding, normalized_spatial(vread(cvg(1)), res->width),
@@ -162,39 +140,30 @@ std::optional<bool> ImageCaseRoutes::sample_compare(uint32_t (&out)[4]) {
         // slice: [dref, u, v]. Lowered as a manual compare against the color-sampled
         // shadow map (see image_sample_dref_manual_2d for why not a compare sampler).
         if (!b.declare_texture(res->binding, Dim_2D, false, array_contract.declared_arrayed)) {
-            ok = false;
-            return true;
+            return refuse_here();
         }
         b.image_sample_dref_manual_2d(
             res->binding, normalized_spatial(vread(cvg(1)), res->width),
             normalized_spatial(vread(cvg(2)), res->height), vread(cvg(0)), res->depth_compare_func,
             res->mag_filter != 0u, res->addr_uvw[0], res->addr_uvw[1], res->border_color_type, out);
     } else {
-        ok = false;
-        return true;
+        return refuse_here();
     }
     return std::nullopt;
 }
 
 std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
-    if (is_gather && !(res->declared_mip_levels == 1u || !b.is_fragment)) {
-        ok = false;
-        return true;
-    }
+    if (is_gather && !(res->declared_mip_levels == 1u || !b.is_fragment)) { return refuse_here(); }
     // gather4 dmask selects ONE channel (must be a single bit); the result is always the
     // four texels of that channel, with gather order preserved. D16 changes only the
     // physical VDATA layout: the four fp16 results occupy two consecutive VGPRs. GTA V's
     // FSR1 EASU shaders consume those packed halves with VOP3P; writing four f32 VGPRs
     // clobbers the following temporaries and turns an otherwise intact scene into bands.
     uint32_t dm = in.mimg_dmask;
-    if (dm != 1u && dm != 2u && dm != 4u && dm != 8u) {
-        ok = false;
-        return true;
-    }
+    if (dm != 1u && dm != 2u && dm != 4u && dm != 8u) { return refuse_here(); }
     uint32_t comp = dm == 1u ? 0u : dm == 2u ? 1u : dm == 4u ? 2u : 3u;
     if (!b.declare_texture(res->binding, Dim_2D, uint_texture, array_contract.declared_arrayed)) {
-        ok = false;
-        return true;
+        return refuse_here();
     }
     // Floating-point arrays carry an independent layer after the spatial
     // coordinates. cvg preserves both consecutive and NSA address layouts. The
@@ -212,8 +181,7 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
         if (terms.blends_levels) {
             b.stage_reject_pc = in.pc;
             b.stage_reject_reason = "gather-level-between-sampler-limits";
-            ok = false;
-            return true;
+            return refuse_here();
         }
         b.image_gather_lod_2d(res->binding, coord(vread(cvg(0)), res->width),
                               coord(vread(cvg(1)), res->height), vread(cvg(2)), terms, comp, out);
@@ -222,10 +190,7 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
                           coord(vread(cvg(1)), res->height), comp, out, layer);
     int vd = in.dst.value;
     if (in.mimg_d16) {
-        if (!d16_float_resource) {
-            ok = false;
-            return true;
-        }
+        if (!d16_float_resource) { return refuse_here(); }
         for (uint32_t word = 0; word < 2; ++word) {
             const uint32_t old = vreg_old(b, rs, vd + static_cast<int>(word));
             rs.vreg[vd + static_cast<int>(word)] = ir::lower_image_d16_gather_word(b, out, word);
@@ -264,8 +229,7 @@ std::optional<bool> ImageCaseRoutes::sample_planar(uint32_t (&out)[4]) {
     const bool host_array = load_2d_array || mip_load_2d_array || array_sample || msaa_array_fetch;
     if (!b.declare_texture(res->binding, Dim_2D, uint_texture,
                            host_array || array_contract.declared_arrayed)) {
-        ok = false;
-        return true;
+        return refuse_here();
     }
     ir::ImageOperandCoordinateNormalizer operand_spatial{b, ok, normalize_sampler_coordinates};
     if (msaa_array_fetch || load_2d_array || mip_load_2d_array) {

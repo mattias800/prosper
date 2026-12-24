@@ -84,14 +84,10 @@ TEST(IrLowerVop3Pack16, InlineSourcesSelectTheirActualHalfWidthBusBits) {
     }
 }
 TEST(IrLowerVop3Pack16, ModeledModifierRefusalsPrecedeReadsAndDestinationInsertion) {
-    for (uint32_t flag = 0; flag < 6; ++flag) {
+    for (const bool clamp : {false, true}) {
         LoweringFixture t;
         auto in = instruction();
-        if (flag < 2)
-            in.src_abs[flag] = true;
-        else if (flag < 4)
-            in.src_neg[flag - 2] = true;
-        else if (flag == 4)
+        if (clamp)
             in.clamp = true;
         else
             in.omod = 1;

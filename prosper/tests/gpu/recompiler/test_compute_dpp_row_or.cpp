@@ -345,7 +345,7 @@ TEST(ComputeDppRowOr, NggImageRowsRequireEveryConsecutiveAndNsaAddressWord) {
     }
 }
 
-TEST(ComputeDppRowOr, NggPackedStorageImageRowsCannotHideSecondCoordinateSpills) {
+TEST(ComputeDppRowOr, NggStorageImageRowsCannotHideASpillTheyReadAsACoordinate) {
     ShaderResourceTable resources;
     ShaderResource image{};
     image.cls = ResourceClass::StorageImage;
@@ -359,7 +359,7 @@ TEST(ComputeDppRowOr, NggPackedStorageImageRowsCannotHideSecondCoordinateSpills)
     for (bool barrier : {false, true}) {
         for (uint32_t shape = 0; shape < 4; ++shape) {
             auto words = ngg_row_program(0x25u, false);
-            const bool valid = shape >= 2u;
+            const bool valid = shape != 1u;   // shape 0 packs both coordinates into v5
             if (!valid) words[words.size() - 2u] = 2u;   // independent genuine sink
             std::vector<uint32_t> prefix{shape == 3u ? 0xd7610008u : 0xd7610006u, 0x00010081u};
             if (barrier) prefix.push_back(0xbf8a0000u);

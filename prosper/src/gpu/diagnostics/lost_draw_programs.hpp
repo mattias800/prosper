@@ -17,7 +17,7 @@
 namespace prosper::gpu {
 
 struct LostDrawProgram {
-    std::string stage;   // "es", "ps" or "gs"
+    std::string stage;   // "es", "ps" or "gs"; "cs" in the table of dispatches
     uint64_t program = 0;   // guest address; run-local, join on it within one log
     std::string reason;
     uint64_t draws = 0;
@@ -26,6 +26,8 @@ struct LostDrawProgram {
 class LostDrawTable {
 public:
     static constexpr size_t kMaxPrograms = 256;
+    // `unit` names what is counted, "draws" or "dispatches", in the report.
+    explicit LostDrawTable(const char* unit = "draws") : unit_(unit) {}
     // Returns the draws lost so far, this one included.
     uint64_t note(const char* stage, uint64_t program, const char* reason);
     // Most expensive first; ties by stage, address, reason, so two equal runs print the same order.
@@ -37,6 +39,7 @@ public:
     std::string report(size_t max_rows) const;
 
 private:
+    const char* unit_;
     std::vector<LostDrawProgram> rows_;
     uint64_t total_ = 0;
     uint64_t unlisted_ = 0;
@@ -48,5 +51,10 @@ void note_lost_draw_program(const char* stage, uint64_t program, const char* rea
                             bool report_during_run = false);
 // A copy of that table, for tests.
 LostDrawTable lost_draw_programs();
+
+// The same for dispatches that did not run, whatever the reason: a refused program, resources that do
+// not fit it, an indirect dispatch whose producer was lost, a decline of the compute backend.
+void note_lost_dispatch_program(uint64_t program, const char* reason);
+LostDrawTable lost_dispatch_programs();
 
 }   // namespace prosper::gpu

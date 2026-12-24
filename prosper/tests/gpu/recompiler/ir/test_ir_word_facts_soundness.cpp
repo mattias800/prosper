@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -37,7 +38,7 @@ namespace {
 
 constexpr int kLanes = 4, kVgprs = 5, kSaved = 2;   // s[0:1], s[2:3] hold saved masks
 constexpr uint32_t kFull = (1u << kLanes) - 1;
-constexpr int kScratchSgpr = 8;
+constexpr int kScratchSgpr = 8, kCountSgpr = 9, kLaneSgpr = 10;
 constexpr Validity D = Validity::Defined, A = Validity::Arbitrary, H = Validity::Hard;
 
 struct Mask {
@@ -85,6 +86,9 @@ struct Wave {
     Pair vcc;
     std::array<Pair, kSaved> saved;
     Dword scratch;
+    // s9 and s10, which one_lane_acts() puts the number of a lane of EXEC in
+    uint32_t count = 0, lane = 0;
+    Validity count_validity = H, lane_validity = H;
     Validity scc = D;
     std::map<uint32_t, Dword> lds;   // by address; a dword not in it was never written
     uint32_t m0 = 0;
@@ -690,7 +694,87 @@ std::vector<Op> loop_with_exits(Rng& rng) {
     return ops;
 }
 
+// One lane does the work and hands its result to the others: a lane EXEC is reduced to, or the
+// first or last lane of EXEC, found with a scan. Sometimes it is almost that.
+std::vector<Op> one_lane_acts(Rng& rng, Spills spills) {
+    std::vector<Op> ops;
+    const auto step = [&](const Op& op) {
+        if (rng() % 16) ops.push_back(op);
+        while (rng() % 8 == 0) ops.push_back(random_op(rng, spills));
+    };
+    const auto vgpr = [&] { return static_cast<int>(rng() % kVgprs); };
+    const auto run = [&](uint32_t word, std::function<void(Wave&, Rng&)> body) {
+        Op op;
+        op.word = word;
+        op.run = std::move(body);
+        step(op);
+    };
+    const auto fixed = [&](uint32_t bits) {   // EXEC, or EXEC and a saved mask, cut to `bits`
+        const bool alone = rng() % 4 == 0;
+        run(alone ? s_mov64(kExec, 128 + bits) : s_and_64(kExec, kExec, 128 + bits),
+            [=](Wave& w, Rng&) {
+                w.exec = make_mask(w, alone ? bits & kFull : w.exec.lanes & bits,
+                                   alone ? D : w.exec.validity);
+                if (!alone) w.scc = w.exec.validity;
+            });
+    };
+    const bool scan = rng() % 2, first = rng() % 2;
+    const uint32_t bits = 1 + rng() % 7;
+    const int source = spills == Spills::Lanes ? 3 : vgpr(), a = vgpr(), b = vgpr();
+    if (rng() % 2) run(v_cmpx(v(a), b), [=](Wave& w, Rng& r) { w.exec = compare(w, a, b, r); });
+    if (scan && first) {
+        run(sop1(0x14, kLaneSgpr, kExec), [](Wave& w, Rng&) {
+            w.lane = static_cast<uint32_t>(std::countr_zero(w.exec.lanes)) & 63u;
+            if (!w.exec.lanes) w.lane = 63;
+            w.lane_validity = w.exec.validity;
+        });
+    } else if (scan) {
+        run(sop1(0x16, kCountSgpr, kExec), [](Wave& w, Rng&) {
+            w.count =
+                w.exec.lanes ? 32u + static_cast<uint32_t>(std::countl_zero(w.exec.lanes)) : ~0u;
+            w.count_validity = w.exec.validity;
+        });
+        run(sop2(rng() % 2 ? 0x01 : 0x03, kLaneSgpr, 128 + 63, kCountSgpr), [](Wave& w, Rng&) {
+            w.lane = (63u - w.count) & 63u;
+            w.lane_validity = w.scc = w.count_validity;
+        });
+    } else {
+        fixed(bits);
+    }
+    if (rng() % 2) {
+        ops.push_back(branch(kExecz, [](const Wave& w, Rng&) { return !w.exec.lanes; }));
+        ops.back().target = static_cast<int>(ops.size() + 1 + rng() % 3);
+    }
+    step(random_vector_op(rng, source, vgpr(), vgpr()));
+    if (scan || spills != Spills::Lanes) {
+        Op read;
+        read.word = 0xD7600000u | kScratchSgpr;
+        read.more = {v(source) | kLaneSgpr << 9};
+        read.run = [=](Wave& w, Rng&) {
+            bool scoped = false;
+            // No lane was on: the lane read is past these four, and as good as the worst of them.
+            Validity read_lane = w.lane < kLanes ? w.vgpr[source][w.lane].data() : D;
+            for (const Dword& cell : w.vgpr[source]) {
+                if (w.lane >= kLanes) read_lane = join(read_lane, cell.data());
+                scoped |= cell.data() != D;
+            }
+            w.scratch = {join(w.lane_validity, read_lane), 0, 0, 0, false, scoped};
+        };
+        step(read);
+    } else {
+        const uint32_t lane = rng() % 2;
+        Op read;
+        read.word = 0xD7600000u | kScratchSgpr;
+        read.more = {v(source) | (128 + lane) << 9};
+        read.run = [=](Wave& w, Rng&) { w.scratch = w.vgpr[source][lane]; };
+        ops.push_back(read);
+    }
+    return ops;
+}
+
 struct Tally {
+    size_t scanned = 0;   // s8, read from a lane that a scan found, known while EXEC is not empty
+    size_t one_lane = 0;   // a lane slot known where the VGPR is not
     size_t facts = 0, confined = 0, exact = 0, slots = 0, dwords = 0, pairs = 0, lds = 0, left = 0;
     size_t narrowed = 0;   // left, of a loop that narrows its own mask
     size_t in_mask = 0;   // known in a mask that differs between the ways into a block
@@ -704,7 +788,7 @@ struct Case {
     std::unique_ptr<Program> program;
 };
 
-enum class Shape : uint8_t { Random, NarrowingLoop, LoopWithExits };
+enum class Shape : uint8_t { Random, NarrowingLoop, LoopWithExits, OneLaneActs };
 
 Case random_case(Rng& rng, size_t length, Spills spills, Shape shape) {
     Case out;
@@ -714,6 +798,8 @@ Case random_case(Rng& rng, size_t length, Spills spills, Shape shape) {
         out.ops.back().target = static_cast<int>(back);
     } else if (shape == Shape::LoopWithExits) {
         out.ops = loop_with_exits(rng);
+    } else if (shape == Shape::OneLaneActs) {
+        out.ops = one_lane_acts(rng, spills);
     }
     if (shape != Shape::Random) length = out.ops.size() + 3;
     while (out.ops.size() < length) out.ops.push_back(random_op(rng, spills));
@@ -740,6 +826,7 @@ Case random_case(Rng& rng, size_t length, Spills spills, Shape shape) {
         D;   // usable masks from the first instruction on
     WordFactOptions options;
     options.addtid_is_spill_slot = spills == Spills::Lds;
+    options.lanes_from_zero = true;
     out.program = analyze(out.words, entry, options);
     return out;
 }
@@ -869,7 +956,12 @@ void check(const Case& c, const Wave& w, uint32_t block, uint32_t inst, Tally& t
             tally.pairs += mask && low.truth.half && is_lane_slot(low.word) && high.word < 4;
         }
     }
+    const WordFact scratch = facts.fact(state, kScratchSgpr);
+    tally.scanned += scratch.defined_in != kAllLanes && lanes_of(c, w, scratch.defined_in);
     for (WordId slot : program.words.slots()) {
+        if (is_lane_slot(slot))
+            tally.one_lane += facts.fact(state, slot).defined_in == kAllLanes &&
+                              facts.fact(state, slot_vgpr(slot)).defined_in != kAllLanes;
         if (!is_addtid_slot(slot)) continue;
         Lanes truth;
         for (uint32_t l = 0; l < kLanes; ++l)
@@ -975,6 +1067,13 @@ TEST(IrWordFactsSoundness, LanesALoopStillHasInItsOwnMaskAtEveryWayOut) {
     const Tally tally = run_programs(20260105, 15000, Spills::None, Shape::LoopWithExits);
     EXPECT_GT(tally.narrowed, 20u);
     EXPECT_GT(tally.in_mask, 300u);
+}
+
+TEST(IrWordFactsSoundness, TheLaneThatActsIsTheLaneThatIsRead) {
+    const Tally scans = run_programs(20260106, 20000, Spills::None, Shape::OneLaneActs);
+    EXPECT_GT(scans.scanned, 1000u);
+    const Tally slots = run_programs(20260107, 20000, Spills::Lanes, Shape::OneLaneActs);
+    EXPECT_GT(slots.one_lane, 1000u);
 }
 
 TEST(IrWordFactsSoundness, ALaneSlotHoldsWhatWasSpilled) {

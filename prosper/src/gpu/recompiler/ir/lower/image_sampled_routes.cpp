@@ -92,16 +92,14 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     if (array_contract.graphics_float_array && in.mimg_dim == 5u &&
         (in.mimg_a16 || (!is_load && !is_sample && !is_sample_l && !is_sample_lz &&
                          !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_lz_o))) {
-        ok = false;
-        return true;
+        return refuse_here();
     }
     // Only full-width coordinates and results are admitted here. Cache/status and
     // reserved controls cannot be admitted by widening the array opcode list alone.
     if (array_contract.float_array_gather &&
         (in.mimg_a16 || in.mimg_d16 || in.mimg_r128 || in.mimg_tfe || in.mimg_lwe || in.mimg_dlc ||
          in.mimg_glc || in.mimg_slc || in.mimg_reserved || in.has_modifier)) {
-        ok = false;
-        return true;
+        return refuse_here();
     }
     // #325: supported 2D_ARRAY resources can be uploaded as arrays. BC graphics
     // declarations remain resource-wide; an ordinary instruction on one reads layer 0.
@@ -119,13 +117,9 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
          !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_l && !is_gather_lz_o &&
          !is_sample_lz_o && !is_sample_d && !is_sample_c && !is_sample_o) ||
         (!dim2d && !dim3d && !dimcube && !dim_msaa)) {
-        ok = false;
-        return true;
+        return refuse_here();
     }
-    if (res->cls != ResourceClass::Texture) {
-        ok = false;
-        return true;
-    }
+    if (res->cls != ResourceClass::Texture) { return refuse_here(); }
     return std::nullopt;
 }
 
@@ -266,8 +260,7 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
                 // INSTRUCTION's `mimg_unorm` and is a different thing.
                 (int)prosper::gpu::shader_resource_uses_ordinary_2d_image(*res, true, false, false),
                 res->unnormalized, (unsigned)res->depth_compare, (int)(in.mimg_dim == SQ_DIM_2D));
-        ok = false;
-        return true;
+        return refuse_here();
     }
     return std::nullopt;
 }
@@ -284,10 +277,7 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     msaa_array_fetch = dim_msaa && is_load && msaa_address_shape && !in.mimg_unorm &&
                        !in.has_modifier && res->img_dim == 6u && res->sample_count == 4u &&
                        res->depth == 1u && res->declared_mip_levels == 1u && !res->depth_compare;
-    if (dim_msaa && !msaa_array_fetch) {
-        ok = false;
-        return true;
-    }
+    if (dim_msaa && !msaa_array_fetch) { return refuse_here(); }
     // S# FORCE_UNNORMALIZED makes only the spatial sample coordinates texel-space. Vulkan's
     // native unnormalized sampler cannot represent the guest contract in general (R-Type's
     // live S# combines it with wrap addressing and a nonzero max LOD), so retain the ordinary
@@ -300,10 +290,7 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     // only on loads/stores/atomics — and our fetch paths are already texel-space — but a
     // SAMPLER op with UNRM set would treat texel coords as normalized and sample a wildly
     // wrong location. Reject the sampler forms until a live title exercises one.
-    if (in.mimg_unorm && !is_load) {
-        ok = false;
-        return true;
-    }
+    if (in.mimg_unorm && !is_load) { return refuse_here(); }
     // coords (normalized float for sample, integer texel for load). Non-NSA: consecutive from VADDR.
     // NSA (len>2): coord0 = VADDR, coord k>=1 = byte (k-1) of the extra address dwords words[2..3].
     const bool nsa = in.len_dwords > 2;
@@ -311,11 +298,11 @@ std::optional<bool> ImageCaseRoutes::admit_address_form() {
     // texel coordinates occupy the low/high 16-bit halves of ONE VADDR VGPR (LLVM prints
     // `image_load ..., v0, ... a16 d16`, not `v[0:1]`). Sample-family A16 carries fp16
     // addresses, and NSA/array/MSAA have different operand shapes; retain only the exact
-    // integer-load contract until those forms have independent evidence.
-    if (in.mimg_a16 &&
-        (in.opcode != 0x00 || in.mimg_dim != SQ_DIM_2D || res->img_dim != SQ_DIM_2D || nsa)) {
-        ok = false;
-        return true;
+    // integer-load contract until those forms have independent evidence. The address has the shape
+    // the instruction says: a 2D load of an arrayed image gives x and y, and reads its first slice.
+    const bool planar = res->img_dim == SQ_DIM_2D || res->img_dim == 5u;
+    if (in.mimg_a16 && (in.opcode != 0x00 || in.mimg_dim != SQ_DIM_2D || !planar || nsa)) {
+        return refuse_here();
     }
     return std::nullopt;
 }
@@ -334,10 +321,7 @@ bool ImageCaseRoutes::sampled() {
     if (routed) return *routed;
     // D16 changes the VDATA layout, not the logical image result: selected components are
     // still in dmask order, but two binary16 values share each consecutive VGPR.
-    if (!write_mimg_results(out)) {
-        ok = false;
-        return true;
-    }
+    if (!write_mimg_results(out)) { return refuse_here(); }
     record_native_image_result(rs, in);
     return true;
 }

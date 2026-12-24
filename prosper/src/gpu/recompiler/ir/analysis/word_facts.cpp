@@ -42,6 +42,32 @@ bool vccz_says_exec_empty(const GuestBlock& from, uint32_t block, uint32_t to,
     return is_zero(values.operands[made.inst].left) || is_zero(values.operands[made.inst].right);
 }
 
+// v_readlane_b32 of the first or last lane of an EXEC that the current one is within: like
+// v_readfirstlane_b32 it reads one of those lanes, whenever one is on.
+void read_lanes_of_exec(StepProgram& program, const cfg::GuestCfg& cfg,
+                        std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
+                        const LaneSets& lanes, uint32_t wave_size) {
+    for (uint32_t i = 0; i < ins.size(); ++i) {
+        const Rdna2Inst& in = ins[i];
+        if (in.fmt != Rdna2Format::VOP3 || in.opcode != 0x360 ||
+            in.src[0].kind != OperandKind::VGPR)
+            continue;
+        const uint32_t scanned = exec_lane_operand(cfg, ins, values, i, wave_size);
+        if (scanned == cfg::kNone) continue;
+        const LaneSet of = lanes.of(scanned);
+        if (of == kNoLanes || !lanes.within(lanes.of(values.exec_before[i]), of)) continue;
+        const Step& step = program.steps[i];
+        for (WordRead& read : std::span(program.reads).subspan(step.first_read, step.read_count))
+            if (read.word == vgpr_word(in.src[0].value)) read.every_lane = false;
+        for (WordWrite& write :
+             std::span(program.writes).subspan(step.first_write, step.write_count))
+            if (write.rule == WriteRule::Assign) {
+                write.rule = WriteRule::ScannedLane;
+                write.scanned = of;
+            }
+    }
+}
+
 // v_cndmask_b32 takes SRC1 in the lanes of its condition and SRC0 in the others.
 void narrow_selected_reads(StepProgram& program, std::span<const Rdna2Inst> ins,
                            const cfg::ExecValues& values, const LaneSets& lanes) {
@@ -70,7 +96,8 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
     : cfg_(cfg), values_(values), options_(options),
       lanes_(cfg, ins, values,
              {options.wave_size, options.entry_exec_full, !options.ablations.full_exec_owner_lost,
-              !options.ablations.inverted_exec_unknown, !options.ablations.lane_flags_unread}),
+              !options.ablations.inverted_exec_unknown, !options.ablations.lane_flags_unread,
+              options.lanes_from_zero}),
       addtid_slots_(options.addtid_is_spill_slot ? addtid_slots(cfg, ins) : std::vector<WordId>{}),
       program_(build_steps(
           ins,
@@ -115,6 +142,7 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
           return fact;
       }) {
     narrow_selected_reads(program_, ins, values, lanes_);
+    read_lanes_of_exec(program_, cfg, ins, values, lanes_, options.wave_size);
     launch_.reserve(program_.words.size());
     for (size_t i = 0; i < program_.words.size(); ++i)
         launch_.push_back(entry_fact_(program_.words.word(i)));
@@ -129,13 +157,18 @@ void WordFacts::find_edges(std::span<const Rdna2Inst> ins) {
     for (uint32_t from = 0; from < cfg_.blocks.size(); ++from) {
         const GuestBlock& block = cfg_.blocks[from];
         if (options_.ablations.no_exec_empty_edges || !cfg_.reachable[from]) continue;
+        // CONFIDENCE: HIGH -- every wave has a lane 0; one with fewer lanes can lack the others.
+        const bool lane_on = lanes_.holds_lane(lanes_.of(values_.exec_after[block.last]), 0);
         for (uint32_t to : block.succ)
-            if (to != cfg::kNone &&
-                (taken_with_exec_empty(block, to) ||
-                 vccz_says_exec_empty(block, from, to, ins, values_, options_.wave_size)))
+            if (to != cfg::kNone && lane_on && taken_with_exec_empty(block, to))
+                never_taken_.emplace_back(from, to);
+            else if (to != cfg::kNone &&
+                     (taken_with_exec_empty(block, to) ||
+                      vccz_says_exec_empty(block, from, to, ins, values_, options_.wave_size)))
                 exec_empty_edges_.emplace_back(from, to);
     }
     std::ranges::sort(exec_empty_edges_);
+    std::ranges::sort(never_taken_);
     for (const cfg::ExecValues::MaskPhi& phi : values_.mask_phis) {
         JoinTarget::MaskPhi mask{lanes_.of(phi.value), {}};
         for (const auto& [from, value] : phi.incoming)
@@ -240,6 +273,7 @@ FactState WordFacts::join(uint32_t block) const {
     if (block == 0) edges.push_back({&launch_, 0, lanes_.of(0)});
     for (uint32_t pred : cfg_.preds[block]) {
         if (!cfg_.reachable[pred] || exit_[pred].empty()) continue;
+        if (std::ranges::binary_search(never_taken_, std::pair(pred, block))) continue;
         const GuestBlock& from = cfg_.blocks[pred];
         edges.push_back({&exit_[pred], pred, lanes_.of(values_.exec_after[from.last]),
                          std::ranges::binary_search(exec_empty_edges_, std::pair(pred, block)),
@@ -394,7 +428,7 @@ std::optional<Validity> WordFacts::read_validity(uint32_t block, uint32_t inst, 
     }
     if (!read_it) return std::nullopt;
     return lanes_.validity({sources.defined_in, sources.no_hard_in, Domain::Data, false},
-                           exec_before(inst));
+                           lanes_read(inst));
 }
 
 Validity WordFacts::source_validity(uint32_t block, uint32_t inst) const {
@@ -405,7 +439,13 @@ Validity WordFacts::source_validity(uint32_t block, uint32_t inst) const {
     for (size_t i = program_.steps[inst].lanes_first; i < reads.size(); ++i)
         add_source(sources, program_, lanes_, state, reads[i]);
     const WordFact fact{sources.defined_in, sources.no_hard_in, Domain::Data, false};
-    return lanes_.validity(fact, exec_before(inst));
+    return lanes_.validity(fact, lanes_read(inst));
+}
+
+LaneSet WordFacts::lanes_read(uint32_t inst) const {
+    for (const WordWrite& write : program_.writes_of(program_.steps[inst]))
+        if (write.rule == WriteRule::ScannedLane) return write.scanned;
+    return exec_before(inst);
 }
 
 }   // namespace prosper::gpu::ir::analysis

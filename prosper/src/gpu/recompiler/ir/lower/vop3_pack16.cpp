@@ -24,12 +24,17 @@ uint32_t Vop3Pack16Lowering::packed_half(int k) {
 bool Vop3Pack16Lowering::lower() {
     const auto* def = find_vector_pack16_op(in.fmt, in.opcode);
     if (!def) return false;
-    if (in.src_abs[0] || in.src_abs[1] || in.src_neg[0] || in.src_neg[1] || in.clamp || in.omod) {
+    if (in.clamp || in.omod) {
         ok = false;
         return true;
     }
-    vreg[in.dst.value] = emit_ternary_integer_op(
-        b, *def, [&](uint32_t slot) { return packed_half(static_cast<int>(slot)); });
+    // ABS and NEG act on the sign of the selected half; every other bit is copied.
+    vreg[in.dst.value] = emit_ternary_integer_op(b, *def, [&](uint32_t slot) {
+        uint32_t half = packed_half(static_cast<int>(slot));
+        if (in.src_abs[slot]) half = b.ibin(Op_BitwiseAnd, half, b.uconst(0x7fffu));
+        if (in.src_neg[slot]) half = b.ibin(Op_BitwiseXor, half, b.uconst(0x8000u));
+        return half;
+    });
     return true;
 }
 bool lower_vop3_pack16(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok,

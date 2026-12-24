@@ -162,14 +162,14 @@ TEST(StorageImageCopy, PermutedSelectorStoresTheInverse) {
     EXPECT_EQ(bad, 0u) << "channel c receives the component whose selector names c";
 }
 
-TEST(StorageImageCopy, UnnamedStoredChannelIsRefused) {
-    // Every stored channel of a four-channel format must be named by some selector. W here is
-    // SQ_SEL_1, which supplies nothing on a store, so the store is refused rather than guessed.
+TEST(StorageImageCopy, UnnamedStoredChannelIsRefusedUnlessTheViewReadsAConstantThere) {
     const uint32_t constant_w[4] = {4, 5, 6, 1};
-    EXPECT_TRUE(compile_copy(constant_w, 4).empty());
+    const uint32_t W = 64;
+    const std::vector<uint32_t> src = distinct_texels(W);
+    EXPECT_EQ(prosper::test::run_image_copy(compile_copy(constant_w, 4), W, src), src);
     // The same selector over a three-channel format names every stored channel.
     EXPECT_FALSE(compile_copy(constant_w, 3).empty());
-    // Two selectors naming one channel, and the reserved SQ_SEL 2, are both undecodable.
+    // A repeated selector that leaves Y unnamed, and the reserved SQ_SEL 2, are both undecodable.
     const uint32_t duplicate[4] = {4, 4, 6, 7};
     EXPECT_TRUE(compile_copy(duplicate, 4).empty());
     const uint32_t reserved[4] = {4, 5, 2, 7};

@@ -9,10 +9,12 @@
 #include <vector>
 
 using namespace prosper::test::word_facts;
+using prosper::test::cfg_streams::kBranch;
 using prosper::test::cfg_streams::kEndpgm;
 using prosper::test::cfg_streams::kExecnz;
 using prosper::test::cfg_streams::kExecz;
 using prosper::test::cfg_streams::kNop;
+using prosper::test::cfg_streams::kScc0;
 using prosper::test::cfg_streams::kScc1;
 using prosper::test::cfg_streams::kVccnz;
 using prosper::test::cfg_streams::kVccz;
@@ -516,6 +518,156 @@ TEST(IrWordFacts, ASelectReadsItsSecondSourceOnlyInTheLanesOfItsMask) {
 TEST(IrWordFacts, OrNotExecIsEveryLaneOnlyWhenItsSourceCoversExec) {
     // s[8:9] = a mask nothing relates to EXEC: lanes outside both stay off, and v5 is not written there.
     EXPECT_EQ(selected_word(8, kVcc, {s_and_64(8, 4, 10)}), H);
+}
+
+constexpr uint32_t kActing = 10, kCount = 9;   // s10: a lane's number; s9: S_FLBIT's count
+constexpr uint32_t bit(uint32_t lanes) {
+    return 128 + lanes;   // an inline integer
+}
+std::vector<uint32_t> readlane(uint32_t lane) {   // s8 = v3 of that lane
+    return {0xD7600008u, v(3) | lane << 9};
+}
+
+// v3, unknown before, is written under the EXEC `narrow` leaves, and one lane of it goes to s8.
+Validity broadcast(const std::vector<uint32_t>& narrow, uint32_t lane, bool branch = true,
+                   bool lanes_from_zero = true, uint32_t wave_size = 64) {
+    std::vector<uint32_t> words = narrow;
+    if (branch) words.push_back(sopp(kExecz, 1));
+    words.push_back(v_mov(3, 128));
+    const std::vector<uint32_t> read = readlane(lane);
+    words.insert(words.end(), read.begin(), read.end());
+    if (lane >= bit(0)) words.push_back(s_mov64(kExec, 193));   // read by every lane
+    words.push_back(v_mov(6, 8));
+    words.push_back(kEndpgm);
+    WordFactOptions options;
+    options.lanes_from_zero = lanes_from_zero;
+    options.wave_size = wave_size;
+    const auto p = analyze(words, {{vgpr_word(0), D}, {12, D}, {13, D}}, options);
+    uint32_t at = 0;
+    while (p->ins[at].fmt != Rdna2Format::VOP1 || p->ins[at].dst.value != 6) ++at;
+    return p->at(at, 8);
+}
+
+TEST(IrWordFacts, TheLaneExecIsCutToIsWritten) {
+    EXPECT_EQ(broadcast({s_and_64(kExec, kExec, bit(1))}, bit(0)), D);
+    EXPECT_EQ(broadcast({s_and_64(kExec, bit(5), kExec)}, bit(0)), D);
+    EXPECT_EQ(broadcast({s_and_64(kExec, kExec, bit(5))}, bit(2), false), D);
+    EXPECT_EQ(broadcast({s_mov64(kExec, bit(1))}, bit(0)), D);
+    EXPECT_EQ(broadcast({s_andn2_64(kExec, kExec, bit(2))}, bit(0)), D);
+    EXPECT_EQ(broadcast({s_and_64(0, kExec, bit(1)), s_or_64(kExec, 0, bit(2))}, bit(1)), D);
+    EXPECT_EQ(broadcast({sop2(0x0e, kExec, kExec, bit(1))}, bit(0), true, true, 32), D);
+}
+
+TEST(IrWordFacts, AnotherLaneThanExecIsCutToIsNot) {
+    EXPECT_EQ(broadcast({s_and_64(kExec, kExec, bit(1))}, bit(1)), H);
+    EXPECT_EQ(broadcast({s_and_64(kExec, kExec, bit(4))}, bit(0)), H);
+    EXPECT_EQ(broadcast({s_andn2_64(kExec, kExec, bit(1))}, bit(0)), H);
+    // A wave can be too short for lane 2, and the branch is then taken.
+    EXPECT_EQ(broadcast({s_and_64(kExec, kExec, bit(4))}, bit(2)), H);
+    // Lane 0 may have been off before.
+    EXPECT_EQ(broadcast({v_cmpx(v(0), 0), s_and_64(kExec, kExec, bit(1))}, bit(0)), H);
+    // s[12:13] can be anything.
+    EXPECT_EQ(broadcast({s_or_64(kExec, 12, bit(2))}, bit(0)), H);
+    EXPECT_EQ(
+        broadcast({s_and_64(0, kExec, bit(2)), s_or_64(0, 0, 12), s_andn2_64(kExec, kExec, 0)},
+                  bit(0)),
+        H);
+    // A stage whose lanes need not start at 0.
+    EXPECT_EQ(broadcast({s_and_64(kExec, kExec, bit(1))}, bit(0), true, false), H);
+}
+
+std::vector<uint32_t> first_lane(std::vector<uint32_t> after = {}) {
+    after.insert(after.begin(), {v_cmpx(v(0), 0), sop1(0x14, kActing, kExec)});
+    return after;
+}
+std::vector<uint32_t> last_lane(uint32_t size = 63, uint32_t subtract = 0x01) {
+    return {v_cmpx(v(0), 0), sop1(0x16, kCount, kExec), sop2(subtract, kActing, bit(size), kCount)};
+}
+
+// v6 = s8 is asked for where EXEC is not empty.
+TEST(IrWordFacts, TheFirstOrLastLaneOfExecIsWritten) {
+    EXPECT_EQ(broadcast(first_lane(), kActing, false), D);
+    EXPECT_EQ(broadcast(last_lane(), kActing, false), D);
+    EXPECT_EQ(broadcast(last_lane(63, 0x03), kActing, false), D);
+    EXPECT_EQ(broadcast(first_lane(), kActing, false, false), D);   // any stage
+    const std::vector<uint32_t> through_vcc = {v_cmpx(v(0), 0), sop1(0x16, kVcc, kExec),
+                                               sop2(0x03, kActing, bit(63), kVcc)};
+    EXPECT_EQ(broadcast(through_vcc, kActing, false), D);
+}
+
+TEST(IrWordFacts, ALaneNumberThatIsNotOneOfExecsSaysNothing) {
+    EXPECT_EQ(broadcast(last_lane(62), kActing, false), H);
+    EXPECT_EQ(broadcast(first_lane({sop2(0x00, kActing, kActing, bit(1))}), kActing, false), H);
+    // EXEC narrowed after the scan: the lane may have left it, and v3 is not written there.
+    EXPECT_EQ(broadcast(first_lane({v_cmpx(v(0), 0)}), kActing, false), H);
+    // EXEC widened: the reader's lanes are not those the scan was of.
+    EXPECT_EQ(broadcast(first_lane({s_mov64(kExec, 12)}), kActing, false), H);
+    // A compare writes VCC between the count and the subtraction.
+    EXPECT_EQ(broadcast({v_cmpx(v(0), 0), sop1(0x16, kVcc, kExec), v_cmp(v(0), 0),
+                         sop2(0x03, kActing, bit(63), kVcc)},
+                        kActing, false),
+              H);
+    // The other register.
+    EXPECT_EQ(broadcast(last_lane(), kCount, false), H);
+    // S_MOVRELD_B32 writes the register M0 selects.
+    EXPECT_EQ(broadcast(first_lane({sop1(0x30, 0, bit(1))}), kActing, false), H);
+}
+
+// v3 is written in the lanes the scan is of. `then` comes between that and the read of the lane.
+Validity scanned_word(const std::vector<uint32_t>& then) {
+    std::vector<uint32_t> words = {v_cmpx(v(0), 0), sop1(0x14, kActing, kExec), v_mov(3, 128)};
+    words.insert(words.end(), then.begin(), then.end());
+    const std::vector<uint32_t> read = readlane(kActing);
+    words.insert(words.end(), read.begin(), read.end());
+    words.insert(words.end(), {v_mov(6, 8), kEndpgm});
+    const auto p = analyze(words, {{vgpr_word(0), D}, {12, D}, {13, D}, {kSccWord, D}});
+    return p->at(static_cast<uint32_t>(p->ins.size() - 2), 8);
+}
+
+TEST(IrWordFacts, TheScanIsOfTheExecTheReaderIsWithinAndOnEveryPath) {
+    EXPECT_EQ(scanned_word({}), D);
+    EXPECT_EQ(scanned_word({v_cmpx(v(0), 0)}), D);   // still one of the lanes that wrote v3
+    EXPECT_EQ(scanned_word({sopp(kScc0, 0)}), D);
+    // The scan may have been of no lane at all.
+    EXPECT_EQ(scanned_word({s_mov64(kExec, 193)}), H);
+    // On one of two paths s10 is another number.
+    EXPECT_EQ(scanned_word({sopp(kScc0, 1), s_mov32(kActing, bit(1))}), H);
+    EXPECT_EQ(scanned_word({sopp(kScc0, 2), s_mov32(kActing, bit(1)), sopp(kBranch, 0)}), H);
+}
+
+// The loop's first pass reads the lane s10 had before the program.
+TEST(IrWordFacts, AScanBehindALoopsBackEdgeIsNotTheFirstPasses) {
+    std::vector<uint32_t> words = readlane(kActing);
+    words.insert(words.end(), {v_mov(6, 8), sop1(0x14, kActing, kExec),
+                               sopp(kScc0 + 1, static_cast<uint32_t>(-5) & 0xffffu), kEndpgm});
+    const WordFactOptions region{.entry_exec_full = false};
+    const auto p = analyze(words, {}, region);
+    p->facts = std::make_unique<WordFacts>(
+        p->cfg, p->ins, p->values,
+        [](WordId word) {   // v3 as an earlier part of the program left it: in the region's lanes
+            return word == vgpr_word(3) ? WordFact{kEntryLanes, kEntryLanes}
+                                        : uniform_fact(word < vgpr_word(0) ? D : H);
+        },
+        region);
+    EXPECT_EQ(p->ins[p->ins.size() - 2].simm16, -5);
+    EXPECT_EQ(p->at(1, 8), H);
+}
+
+// s8 = v3 of the lane that wrote it, or of one that did not once EXEC has been narrowed.
+TEST(IrWordFacts, TheLaneReadIsJudgedInTheExecThatWasScanned) {
+    const auto source = [](bool narrowed) {
+        std::vector<uint32_t> words = {v_cmpx(v(0), 0), sop1(0x14, kActing, kExec)};
+        if (narrowed) words.push_back(v_cmpx(v(0), 0));
+        words.push_back(v_mov(3, 128));
+        const std::vector<uint32_t> read = readlane(kActing);
+        words.insert(words.end(), read.begin(), read.end());
+        words.push_back(kEndpgm);
+        const auto p = analyze(words, {{vgpr_word(0), D}, {12, D}, {13, D}});
+        const auto at = static_cast<uint32_t>(p->ins.size() - 2);
+        return p->facts->read_validity(0, at, vgpr_word(3));
+    };
+    EXPECT_EQ(source(false), D);
+    EXPECT_NE(source(true), D);
 }
 
 }   // namespace

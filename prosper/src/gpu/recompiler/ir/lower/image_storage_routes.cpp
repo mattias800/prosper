@@ -1,4 +1,5 @@
 // Pure textual relocation by tools/refactor/extract_case_routes.py; no new image semantics.
+#include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/ir/lower/image_storage_routes.hpp"
 #include "gpu/recompiler/ir/lower/image_store_values_lowering.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -29,8 +30,7 @@ bool ImageStorageRoutes::lower() {
          res->compression_enabled ||
          (in.mimg_dmask == 0xfu &&
           (res->format != DataFormat::Uint8 || res->num_components != 4u)))) {
-        ok = false;
-        return true;
+        return refuse_here();
     }
     // Opcodes verified with llvm-mc; add/positive-control matches the guest's own word0 (#2275).
     uint16_t spirv_atomic = 0;
@@ -48,10 +48,7 @@ bool ImageStorageRoutes::lower() {
         default: break;
     }
     const bool is_atomic = spirv_atomic != 0;
-    if (!is_ld && !is_st && !is_atomic) {
-        ok = false;
-        return true;
-    }
+    if (!is_ld && !is_st && !is_atomic) { return refuse_here(); }
     uint32_t dim, ncoord;
     bool arrayed = false, ms = false;
     switch (
@@ -89,12 +86,9 @@ bool ImageStorageRoutes::lower() {
             arrayed = true;
             ms = true;
             break;   // 2D_MSAA_ARRAY (x,y,layer)+sample
-        default: ok = false; return true;   // cube storage images deferred
+        default: return refuse_here();   // cube storage images deferred
     }
-    if (ms && (is_st || is_atomic)) {
-        ok = false;
-        return true;
-    }
+    if (ms && (is_st || is_atomic)) { return refuse_here(); }
     const uint32_t components = res->num_components ? res->num_components : 1;
     // The live Astro Bot visibility image is an ordinary 2D R32_UINT surface. Keep the
     // first atomic implementation exact and fail-visible for every other image shape;
@@ -131,8 +125,7 @@ bool ImageStorageRoutes::lower() {
             res->img_dim, static_cast<unsigned>(res->cls), static_cast<unsigned>(res->format),
             res->num_components, res->tile_mode, res->compression_enabled, res->in_mip_tail,
             res->depth_compare);
-        ok = false;
-        return true;
+        return refuse_here();
     }
     // Same-binary control for the one-layer 2D descriptor / 2D_ARRAY instruction
     // extension. Sample once per process: changing the mode within a shader-cache
@@ -173,10 +166,7 @@ bool ImageStorageRoutes::lower() {
                                  (b.native_storage_format_support & native_support_bit) != 0);
     const bool compute_atomic_buffer = is_atomic && b.is_compute;
     if (compute_atomic_buffer) {
-        if (!b.declare_compute_atomic_image_buffer(res->binding)) {
-            ok = false;
-            return true;
-        }
+        if (!b.declare_compute_atomic_image_buffer(res->binding)) { return refuse_here(); }
     } else {
         const bool native_r32ui = is_atomic;
         const uint32_t native_uint_format = res->format == DataFormat::Uint32   ? ImgFmt_R32ui
@@ -193,11 +183,15 @@ bool ImageStorageRoutes::lower() {
     }
     // Non-NSA coords follow VADDR; NSA coord0=VADDR, coord k>=1 is byte (k-1) of
     // words[2..3] (dword2=addr1..4, dword3=addr5..8), verified via llvm-mc gfx1010.
-    auto coord_vgpr = [&](uint32_t k) { return mimg_address_vgpr(rs, in, k); };
+    // A16 packs two unsigned 16-bit components into each address word, the first in its low half.
+    const auto address = [&](uint32_t k) {
+        if (!in.mimg_a16) return vread(mimg_address_vgpr(rs, in, k));
+        return emit_select_half(b, vread(mimg_address_vgpr(rs, in, k / 2)), (k & 1u) != 0);
+    };
     uint32_t coords[3] = {0, 0, 0};
-    for (uint32_t k = 0; k < ncoord; k++) coords[k] = vread(coord_vgpr(k));
-    uint32_t sample =
-        ms ? vread(coord_vgpr(ncoord)) : 0;   // MSAA sample index = coord after the spatial ones
+    for (uint32_t k = 0; k < ncoord; k++) coords[k] = address(k);
+    const uint32_t sample =
+        ms ? address(ncoord) : 0;   // MSAA sample index = coord after the spatial ones
     if (is_ld) {
         uint32_t out[4];
         b.image_read(res->binding, dim, arrayed, ncoord, coords, out, ms, sample);
@@ -205,30 +199,24 @@ bool ImageStorageRoutes::lower() {
         int channel[4];
         uint32_t constant[4];
         if (!storage_load_selects(res->swizzle, res->format, channel, constant)) {
-            ok = false;
-            return true;
+            return refuse_here();
         }
         uint32_t routed_out[4];
         ir::lower_image_storage_load_selects(b, out, channel, constant, routed_out);
-        if (!write_mimg_results(routed_out)) {
-            ok = false;
-            return true;
-        }
+        if (!write_mimg_results(routed_out)) { return refuse_here(); }
     } else if (is_st) {
         // image_store: gather the VDATA VGPRs selected by dmask into an RGBA texel (channels
         // absent from dmask store as 0). Under a narrowed EXEC (e.g. a grid-tail bounds check),
         // the write is EXEC-predicated so inactive lanes don't write out-of-range texels.
         uint32_t vals[4] = {b.uconst(0), b.uconst(0), b.uconst(0), b.uconst(0)};
         if (!mimg_store_components(b, in, d16_float_resource, uint_texture, vread, vals)) {
-            ok = false;
-            return true;
+            return refuse_here();
         }
         // T# DST_SEL, inverse (#4120): stored channel c receives the VDATA component whose
         // selector names c. See storage_dst_sel.hpp for the evidence and refusals.
         int source[4];
-        if (!storage_store_sources(res->swizzle, components, source)) {
-            ok = false;
-            return true;
+        if (!storage_store_sources(res->swizzle, components, in.mimg_dmask, source)) {
+            return refuse_here();
         }
         uint32_t routed[4];
         ir::lower_image_storage_store_selects(b, vals, source, routed);

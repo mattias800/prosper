@@ -128,22 +128,30 @@ TEST(IrVectorPack16Execution, HandWorkedIsaHalfOrderZerosSignsAndNanPayloadBits)
 TEST(IrVectorPack16Execution, ExistingModifierRefusalsAndUnusedThirdSourceBitsRemain) {
     for (const auto& def : vector_pack16_defs()) {
         const auto in = lane_inputs(149);
-        for (uint32_t flag = 0; flag < 8; ++flag) {
+        for (uint32_t omod = 0; omod < 4; ++omod) {
             auto code = words(def, 0);
-            if (flag < 2)
-                code[0] |= 1u << (8 + flag);
-            else if (flag < 4)
-                code[1] |= 1u << (27 + flag);
-            else if (flag == 4)
-                code[0] |= 1u << 15;
+            if (!omod)
+                code[0] |= 1u << 15;   // CLAMP
             else
-                code[1] |= (flag - 4) << 27;
+                code[1] |= omod << 27;
             const auto bad = run_vector_op_per_lane(code, in);
             EXPECT_TRUE(bad.d.empty());
             EXPECT_TRUE(bad.error.starts_with("refused:")) << bad.error;
         }
         const auto good = run_vector_op_per_lane(words(def, 0), in);
         ASSERT_TRUE(good.error.empty()) << good.error;
+        // ABS and NEG of S0, then of S1, change that half's sign and nothing else.
+        for (const uint32_t slot : {0u, 1u}) {
+            auto negative = words(def, 0);
+            negative[0] |= 1u << (8 + slot);
+            negative[1] |= 1u << (29 + slot);
+            const auto out = run_vector_op_per_lane(negative, in);
+            ASSERT_EQ(out.d.size(), good.d.size()) << out.error;
+            for (size_t lane = 0; lane < out.d.size(); ++lane) {
+                const uint32_t sign = in.active[lane] ? 0x8000u << (16 * slot) : 0u;
+                EXPECT_EQ(out.d[lane], good.d[lane] | sign) << "slot " << slot << " lane " << lane;
+            }
+        }
         auto code = words(def, 0);
         code[0] |= 1u << 10;
         code[1] |= 1u << 31;

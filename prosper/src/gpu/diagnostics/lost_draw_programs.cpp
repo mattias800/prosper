@@ -7,6 +7,8 @@
 #include <cinttypes>
 #include <cstdio>
 #include <mutex>
+#include <string>
+#include <string_view>
 #include <tuple>
 
 namespace prosper::gpu {
@@ -15,20 +17,26 @@ namespace {
 constexpr size_t kReportedPrograms = 16;
 
 struct Shared {
+    explicit Shared(const char* unit) : table(unit) {}
     std::mutex mutex;
     LostDrawTable table;
 };
 
 // Never destroyed: the exit report can run after other statics are gone.
+Shared* make_shared_table(const char* unit) {
+    auto* created = new Shared(unit);
+    prosper::diagnostics::register_exit_report([created] {
+        const std::scoped_lock lock(created->mutex);
+        std::fputs(created->table.report(kReportedPrograms).c_str(), stderr);
+    });
+    return created;
+}
 Shared& shared() {
-    static Shared* const instance = [] {
-        auto* created = new Shared();
-        prosper::diagnostics::register_exit_report([created] {
-            const std::scoped_lock lock(created->mutex);
-            std::fputs(created->table.report(kReportedPrograms).c_str(), stderr);
-        });
-        return created;
-    }();
+    static Shared* const instance = make_shared_table("draws");
+    return *instance;
+}
+Shared& shared_dispatches() {
+    static Shared* const instance = make_shared_table("dispatches");
     return *instance;
 }
 
@@ -59,11 +67,13 @@ std::vector<LostDrawProgram> LostDrawTable::ranked() const {
 
 std::string LostDrawTable::report(size_t max_rows) const {
     if (total_ == 0) return {};
+    const bool draws = std::string_view(unit_) == "draws";
     char line[256];
-    std::snprintf(line, sizeof line,
-                  "[lost-draws] %" PRIu64 " draws were never drawn because prosper refused their "
-                  "shader; %zu program(s), worst first:\n",
-                  total_, rows_.size());
+    std::snprintf(line, sizeof line, "[lost-%s] %" PRIu64 " %s; %zu program(s), worst first:\n",
+                  unit_, total_,
+                  draws ? "draws were never drawn because prosper refused their shader"
+                        : "dispatches never ran",
+                  rows_.size());
     std::string out = line;
     const std::vector<LostDrawProgram> rows = ranked();
     uint64_t listed = 0;
@@ -71,21 +81,22 @@ std::string LostDrawTable::report(size_t max_rows) const {
         const LostDrawProgram& r = rows[i];
         listed += r.draws;
         std::snprintf(line, sizeof line,
-                      "[lost-draws]   %s=0x%" PRIx64 " reason=%.80s draws=%" PRIu64 " (%.1f%%)\n",
-                      r.stage.c_str(), r.program, r.reason.c_str(), r.draws,
+                      "[lost-%s]   %s=0x%" PRIx64 " reason=%.80s %s=%" PRIu64 " (%.1f%%)\n", unit_,
+                      r.stage.c_str(), r.program, r.reason.c_str(), unit_, r.draws,
                       100.0 * static_cast<double>(r.draws) / static_cast<double>(total_));
         out += line;
     }
     if (listed != total_) {
         std::snprintf(line, sizeof line,
-                      "[lost-draws]   not listed: %" PRIu64 " draws (table-overflow=%" PRIu64 ")\n",
-                      total_ - listed, unlisted_);
+                      "[lost-%s]   not listed: %" PRIu64 " %s (table-overflow=%" PRIu64 ")\n",
+                      unit_, total_ - listed, unit_, unlisted_);
         out += line;
     }
     out +=
-        "[lost-draws]   next: for es and ps rows, the [refused-shader] line with the same address "
-        "has the exact cause and the saved file for `shader_inspect <file>.bin --inputs "
-        "<file>.inputs`\n";
+        std::string("[lost-") + unit_ + "]   next: for " +
+        (draws ? "es and ps rows" : "a refused program") +
+        ", the [refused-shader] line with the same address has the exact cause and the saved file "
+        "for `shader_inspect <file>.bin --inputs <file>.inputs`\n";
     return out;
 }
 
@@ -101,6 +112,19 @@ void note_lost_draw_program(const char* stage, uint64_t program, const char* rea
 
 LostDrawTable lost_draw_programs() {
     Shared& s = shared();
+    const std::scoped_lock lock(s.mutex);
+    return s.table;
+}
+
+void note_lost_dispatch_program(uint64_t program, const char* reason) {
+    if (prosper::diagnostics::perf::thread_dispatch_skip_suppression()) return;
+    Shared& s = shared_dispatches();
+    const std::scoped_lock lock(s.mutex);
+    s.table.note("cs", program, reason);
+}
+
+LostDrawTable lost_dispatch_programs() {
+    Shared& s = shared_dispatches();
     const std::scoped_lock lock(s.mutex);
     return s.table;
 }

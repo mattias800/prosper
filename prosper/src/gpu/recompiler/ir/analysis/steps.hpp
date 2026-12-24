@@ -45,6 +45,7 @@ enum class WriteRule : uint8_t {
     LanePartial,   // every lane in EXEC receives a word that keeps part of the old one
     LaneMask,   // a compare or carry: one bit per lane in EXEC, zero elsewhere
     FirstLane,   // a scalar taken from one active lane
+    ScannedLane,   // a scalar from one lane of WordWrite::scanned, which EXEC is within
     BothHalves,   // a VGPR one half of which was just written: it is as good as both halves are
     OfWhole,   // a half of a VGPR just written with bits that can come from either old half
     MayWrite,   // the word may or may not be written, or one lane of it is, whatever EXEC is
@@ -78,6 +79,7 @@ struct WordWrite {
     Held held = Held::BySource;
     bool also_bool = false;   // where the dwords are kept, the Bool is too
     bool loaded = false;
+    LaneSet scanned = kAllLanes;   // ScannedLane
     // WordFactAblations: a result an older model has only where it is Defined in every lane.
     enum class Lost : uint8_t {
         No,

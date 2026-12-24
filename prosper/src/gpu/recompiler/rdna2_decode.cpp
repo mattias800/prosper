@@ -519,17 +519,20 @@ void decode_operands(Rdna2Inst& i) {
                 // dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:DWORD` and
                 // `7e20a2f9,0005140b` = `v_cvt_f16_i16_sdwa v16, v11 dst_sel:WORD_0
                 // dst_unused:UNUSED_PRESERVE src0_sel:WORD_1`, #2013). DWORD and WORD_0 name the
-                // same operand bits [15:0] for a 16-bit op; WORD_1 names [31:16]. A BYTE source
-                // select or any neg/abs/clamp/omod stays fail-visible: the generic VOP1 modifier
+                // same operand bits [15:0] for a 16-bit op; WORD_1 names [31:16]. An
+                // integer source may be a byte, zero-extended (Dawnwalker, `7e1ca0f9,00031410` =
+                // `v_cvt_f16_u16_sdwa v14, v16 dst_sel:WORD_0 ... src0_sel:BYTE_3`). A byte of an f16
+                // or any neg/abs/clamp/omod stays fail-visible: the generic VOP1 modifier
                 // path would apply the modifier in the f32 domain to the packed dword, which is the
                 // wrong half for an op that reads a 16-bit operand.
                 else if (((w >> 9) & 0xFFu) >= 0x50u && ((w >> 9) & 0xFFu) <= 0x53u) {
                     const uint32_t dsel = (sd >> 8) & 7u, dun = (sd >> 11) & 3u;
                     const uint32_t s0sel = (sd >> 16) & 7u;
+                    const bool from_integer = ((w >> 9) & 0xFFu) <= 0x51u;
                     if ((dsel == 4u || dsel == 5u) && dun == 2u &&
-                        (s0sel >= 4u && s0sel <= 6u) &&
-                        !((sd >> 19) & 0x9u) && !i.clamp && !i.omod &&
-                        !i.src_neg[0] && !i.src_abs[0]) {
+                        ((s0sel >= 4u && s0sel <= 6u) || (from_integer && s0sel <= 3u)) &&
+                        !((sd >> 19) & 0x9u) && !i.clamp && !i.omod && !i.src_neg[0] &&
+                        !i.src_abs[0]) {
                         i.sdwa_dst_sel = static_cast<uint8_t>(dsel);
                         i.sdwa_dst_unused = static_cast<uint8_t>(dun);
                         i.sdwa_src0_sel = static_cast<uint8_t>(s0sel);

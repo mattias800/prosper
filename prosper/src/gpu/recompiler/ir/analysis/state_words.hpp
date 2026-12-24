@@ -55,6 +55,9 @@ constexpr WordId scalar_word(int number) {
     return number >= 0 && number < kSccWord ? static_cast<WordId>(number) : kUnknownWord;
 }
 
+constexpr int slot_lane(WordId slot) {
+    return (slot - kLaneSlots) % 64;
+}
 // The VGPR a lane slot is a lane of.
 constexpr WordId slot_vgpr(WordId slot) {
     return static_cast<WordId>(kVgprWords + (slot - kLaneSlots) / 64);

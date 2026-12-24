@@ -127,12 +127,12 @@ TEST(UintD16Store, SignedAndLoadFormsDoNotGainUnsignedStoreAuthority) {
     expect_site_reject(fixture::program(), fixture::table(DataFormat::Sint32));
     expect_site_reject(fixture::program({.opcode = 0}), fixture::table());
 }
-TEST(UintD16Store, AddressStatusAndCacheModifiersRemainUnmodeled) {
+TEST(UintD16Store, StatusAndCacheModifiersRemainUnmodeled) {
     const auto resources = fixture::table();
     const auto good = fixture::program();
     ASSERT_FALSE(fixture::compile(good, resources).empty());
-    constexpr std::array<std::array<uint32_t, 2>, 10> modifiers{
-        {{1, 30}, {0, 15}, {0, 16}, {0, 17}, {0, 7}, {0, 13}, {0, 25}, {0, 6}, {0, 14}, {1, 26}}};
+    constexpr std::array<std::array<uint32_t, 2>, 9> modifiers{
+        {{0, 15}, {0, 16}, {0, 17}, {0, 7}, {0, 13}, {0, 25}, {0, 6}, {0, 14}, {1, 26}}};
     for (const auto modifier : modifiers) {
         auto bad = good;
         bad.words[bad.image_pc + modifier[0]] |= 1u << modifier[1];

@@ -20,10 +20,12 @@ namespace prosper::gpu {
 
 inline constexpr int kDstSelNoSource = -1;
 
-// Store routing. On success `source[c]` is the VDATA component stored into channel c, or
-// kDstSelNoSource. Refused (false): a reserved selector, two selectors naming one channel, or a
-// channel the format stores (c < components) that no selector names.
-bool storage_store_sources(const uint32_t (&swizzle)[4], uint32_t components, int (&source)[4]);
+// Store routing. On success `source[c]` is the VDATA component stored into channel c -- the first one
+// in `supplied` (the instruction's DMASK) whose selector names it, which is logged where several do -- or kDstSelNoSource. A channel the format
+// stores (c < components) that no selector names gets VDATA component c where selector c is a constant,
+// logged too. Refused (false): any other such channel, and a reserved selector.
+bool storage_store_sources(const uint32_t (&swizzle)[4], uint32_t components, uint32_t supplied,
+                           int (&source)[4]);
 
 // Load routing. On success, for each returned channel k, `channel[k]` is the stored component it
 // takes, or kDstSelNoSource with `constant[k]` holding the raw bits to return instead (the format's
