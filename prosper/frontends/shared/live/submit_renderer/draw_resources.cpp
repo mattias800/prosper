@@ -3,6 +3,7 @@
 
 #include "gpu/resources/graphics_user_data.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
+#include "shared/live/submit_renderer/plain_storage_image.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 
 #include "diagnostics/transfer_pressure.hpp"   // Transfer::DrawBufferStage
@@ -631,51 +632,53 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
               return copy_shader_dcc_metadata(r, dst, n);
           };
           if (image_resource) {
-          ImageBindingContext image_binding{
-              .t = t,
-              .set = set,
-              .shader_identity = shader_identity,
-              .r = r,
-              .reflected_binding = reflected_binding,
-              .texref_census = texref_census,
-              .texref_census_key = texref_census_key,
-              .resource_rtt_hit = resource_rtt_hit,
-              .resource_compute_image_hit = resource_compute_image_hit,
-              .resource_compute_image_candidate = resource_compute_image_candidate,
-              .resource_compute_depth_hybrid = resource_compute_depth_hybrid,
-              .resource_compute_producer_order = resource_compute_producer_order,
-              .resource_compute_depth_overlay_mask = resource_compute_depth_overlay_mask,
-              .resource_local_reuse = resource_local_reuse,
-              .resource_persistent_hit = resource_persistent_hit,
-              .resource_persistent_submit_reuse = resource_persistent_submit_reuse,
-              .resource_persistent_miss = resource_persistent_miss,
-              .resource_persistent_invalidation = resource_persistent_invalidation,
-              .resource_texture_validation_ms = resource_texture_validation_ms,
-              .resource_texture_validated_bytes = resource_texture_validated_bytes,
-              .resource_texture_source_bytes = resource_texture_source_bytes,
-              .resource_texture_submit_query = resource_texture_submit_query,
-              .resource_texture_watch_query = resource_texture_watch_query,
-              .resource_texture_watch_stability = resource_texture_watch_stability,
-              .resource_texture_exact_validation = resource_texture_exact_validation,
-              .resource_texture_watch_active = resource_texture_watch_active,
-              .resource_texture_watch_disabled = resource_texture_watch_disabled,
-              .resource_texture_watch_only = resource_texture_watch_only,
-              .resource_has_live_rtt = resource_has_live_rtt,
-              .resource_has_ds_live = resource_has_ds_live,
-              .resource_persistent_candidate = resource_persistent_candidate,
-              .resource_persistent_source_size = resource_persistent_source_size,
-              .full_resource = full_resource,
-              .normalized_sampling = normalized_sampling,
-              .writable_storage_image = writable_storage_image,
-              .no_direct_texture_source = no_direct_texture_source,
-          };
-          const auto image_status = materialize_image_resource(ctx, image_binding, draw, producer_batch);
-          // reject is a private result store. Image-local destruction now precedes this store;
-          // enclosing resource teardown and the next binding still follow it.
-          if (image_status.disposition == ImageDisposition::Reject)
-              built.reject(image_status.reason);
-          if (image_status.disposition != ImageDisposition::Keep)
-              continue;
+              prosper::gpu::ShaderResource plain;
+              const bool as_plain = plain_storage_image(r, *reflected_binding, plain);
+              ImageBindingContext image_binding{
+                  .t = t,
+                  .set = set,
+                  .shader_identity = shader_identity,
+                  .r = as_plain ? plain : r,
+                  .reflected_binding = reflected_binding,
+                  .texref_census = texref_census,
+                  .texref_census_key = texref_census_key,
+                  .resource_rtt_hit = resource_rtt_hit,
+                  .resource_compute_image_hit = resource_compute_image_hit,
+                  .resource_compute_image_candidate = resource_compute_image_candidate,
+                  .resource_compute_depth_hybrid = resource_compute_depth_hybrid,
+                  .resource_compute_producer_order = resource_compute_producer_order,
+                  .resource_compute_depth_overlay_mask = resource_compute_depth_overlay_mask,
+                  .resource_local_reuse = resource_local_reuse,
+                  .resource_persistent_hit = resource_persistent_hit,
+                  .resource_persistent_submit_reuse = resource_persistent_submit_reuse,
+                  .resource_persistent_miss = resource_persistent_miss,
+                  .resource_persistent_invalidation = resource_persistent_invalidation,
+                  .resource_texture_validation_ms = resource_texture_validation_ms,
+                  .resource_texture_validated_bytes = resource_texture_validated_bytes,
+                  .resource_texture_source_bytes = resource_texture_source_bytes,
+                  .resource_texture_submit_query = resource_texture_submit_query,
+                  .resource_texture_watch_query = resource_texture_watch_query,
+                  .resource_texture_watch_stability = resource_texture_watch_stability,
+                  .resource_texture_exact_validation = resource_texture_exact_validation,
+                  .resource_texture_watch_active = resource_texture_watch_active,
+                  .resource_texture_watch_disabled = resource_texture_watch_disabled,
+                  .resource_texture_watch_only = resource_texture_watch_only,
+                  .resource_has_live_rtt = resource_has_live_rtt,
+                  .resource_has_ds_live = resource_has_ds_live,
+                  .resource_persistent_candidate = resource_persistent_candidate,
+                  .resource_persistent_source_size = resource_persistent_source_size,
+                  .full_resource = full_resource,
+                  .normalized_sampling = normalized_sampling,
+                  .writable_storage_image = writable_storage_image,
+                  .no_direct_texture_source = no_direct_texture_source,
+              };
+              const auto image_status =
+                  materialize_image_resource(ctx, image_binding, draw, producer_batch);
+              // reject is a private result store. Image-local destruction now precedes this store;
+              // enclosing resource teardown and the next binding still follow it.
+              if (image_status.disposition == ImageDisposition::Reject)
+                  built.reject(image_status.reason);
+              if (image_status.disposition != ImageDisposition::Keep) continue;
           } else {
               BufferResourceContext materialize_buffer_resource_ctx{
                   .draw = draw,

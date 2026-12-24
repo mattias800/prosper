@@ -196,6 +196,26 @@ TEST(RenderObjectCreateFailure, Contract) {
         });
     };
 
+    // Only the draw whose resource fails its contract is lost, not the batch it came with.
+    {
+        prosper::test::BackendDraw good;
+        good.vs = vert;
+        good.fs = red_fs;
+        good.ps = arms[0].ps;
+        good.vcount = 3;
+        prosper::test::BackendDraw refused = good;
+        prosper::test::FrameResource image{};
+        image.is_storage_image = true;
+        image.storage_image_contract_valid = false;
+        refused.R.push_back(image);
+        const auto alone = prosper::test::render_draws_rgba({good}, W, H, nullptr, black);
+        CHECK(!alone.empty() &&
+                  prosper::test::render_draws_rgba({refused, good}, W, H, nullptr, black) == alone,
+              "a refused draw takes no other draw of its batch with it");
+        CHECK(prosper::test::render_draws_rgba({refused}, W, H, nullptr, black).empty(),
+              "a batch of refused draws renders nothing");
+    }
+
     for (const Arm& arm : arms) {
         printf("  -- site %s --\n", arm.name);
         char msg[224];
