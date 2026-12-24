@@ -744,7 +744,8 @@ struct Interpreter {
       const auto &i = ins[l.pc];
       const auto &a = i.a;
       const uint32_t op = i.op;
-      if (op == 334 || op == 335 || op == 339 || op == 345 || op == 349 || op == 365 || op == 5111)
+      if (op == 334 || op == 335 || op == 339 || op == 345 || op == 349 || op == 354 || op == 365 ||
+          op == 5111)
           return;
       if (op == 224) {
         if (a.size() != 3 || word(l, a[0]) != 2 || word(l, a[1]) != 2 ||

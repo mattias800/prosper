@@ -45,6 +45,7 @@
 #include "gpu/resources/mip_chain_plan.hpp"  // shader_resource_compute_mip_chain_levels (#3048)
 #include "gpu/pm4/pm4_registers.hpp"      // SPI_SHADER_USER_DATA_* offsets
 #include "gpu/recompiler/rdna2_decode.hpp"       // rdna2_walk (for the vertex-fetch const-eval)
+#include "gpu/recompiler/scalar_offset_form.hpp"
 #include "gpu/recompiler/sopp_cfg.hpp"   // direct-branch CFG helpers
 #include "gpu/execute/skippable_instruction.hpp"   // SkippableInstructionQuery (#4796)
 #include "gpu/execute/split_t8_proof.hpp"      // mapped_split_t8_reaches_use
@@ -1191,7 +1192,7 @@ ShaderCompileKey make_shader_compile_key(
         if (const auto bits = compute_config->choices.get(CompilerChoice::FloatModeSupport))
             key.float_mode_support = static_cast<uint32_t>(*bits);
     key.has_compute_config = stage == ShaderProgramStage::Compute && compute_config;
-    if (key.has_compute_config) populate_compute_shader_key(key, *compute_config);
+    if (key.has_compute_config) populate_compute_shader_key(key, *compute_config, resources);
     // Reuse only the draw-local byte version; ordinary cold callers authenticate their range.
     const SharedShaderAnalysis analysis =
         (stage == ShaderProgramStage::Fragment || checked_graphics_source) && captured_analysis
@@ -1447,7 +1448,7 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
     maybe_dump_successful_shader(stage, key, *spirv, program_address, chain_address);
     const auto end = std::chrono::steady_clock::now();
     note_shader_variant(program_address, key,
-                        std::chrono::duration<double, std::milli>(end - start).count());
+                        std::chrono::duration<double, std::milli>(end - start).count(), *spirv);
     ++cache.stats.misses;
     cache.stats.compile_ms += std::chrono::duration<double, std::milli>(end - start).count();
     // #3891 shader-compile: the same span, into the always-on ledger (the clock reads above
@@ -1523,11 +1524,9 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.depth = (storage_image || normalize_unnormalized) ? resource.depth : 0u;
         compiled.img_dim = (texture || storage_image) ? resource.img_dim : 0u;
         compiled.sample_count = (texture || storage_image) ? resource.sample_count : 1u;
-        compiled.declared_mip_levels =
-            (texture || storage_image) ? resource.declared_mip_levels : 1u;
         compiled.materialized_mip_levels =
             texture ? shader_resource_compute_mip_chain_levels(resource) : 1u;
-        compiled.in_mip_tail = (texture || storage_image) && resource.in_mip_tail;
+        if (texture || storage_image) compiled.set_mip_shape(resource);
         compiled.compression_enabled = (texture || storage_image) && resource.compression_enabled;
         compiled.proven_zero_mip = (texture || storage_image) && resource.proven_zero_mip;
         compiled.binding = resource.binding;
@@ -2103,7 +2102,7 @@ std::vector<uint32_t> recompile_compute_shader_cached(
                                  diagnostic.program_address, 0);
     const auto end = std::chrono::steady_clock::now();
     note_shader_variant(diagnostic.program_address, key,
-                        std::chrono::duration<double, std::milli>(end - start).count());
+                        std::chrono::duration<double, std::milli>(end - start).count(), *spirv);
     ++cache.stats.misses;
     cache.stats.compile_ms += std::chrono::duration<double, std::milli>(end - start).count();
     // #3891 shader-compile: the same span, into the always-on ledger (the clock reads above
@@ -4499,7 +4498,14 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     if (is_buffer && n == 4u && live_sbase_vsharp_known &&
                         valid_reg(sdst) && valid_reg(sdst + 3)) {
                         const DecodedBufferDescriptor& outer = live_sbase_descriptor;
-                        const uint32_t element = in.literal;
+                        // The register holds record * stride, and may add the V#'s place in the record.
+                        const ScalarOffsetForm form = scalar_offset_form(
+                            ins, instruction_index, static_cast<int>(soff_field));
+                        // The emitter picks record SOFFSET / stride, so only the rest is a place in it.
+                        const bool whole_records =
+                            outer.stride && form.multiple % outer.stride == 0u;
+                        const uint32_t element =
+                            in.literal + (whole_records ? form.constant_in(outer.stride) : 0u);
                         const bool bounded_table =
                             outer.base > 0x10000u && outer.stride >= 16u &&
                             outer.size_bytes != 0u &&

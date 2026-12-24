@@ -9,6 +9,24 @@
 
 namespace prosper::gpu::ir {
 constexpr int kM0 = 124;
+
+bool native_fragment_takes_first_lane(const SpirvCompute& b, uint32_t pc) {
+    if (!b.is_fragment || b.is_fragment_packet() || !native_fragment_collective_retry_active())
+        return false;
+    if (b.wave_minimum_pcs.contains(pc)) return true;
+    if (b.linearized_waterfall_reads.contains(pc)) return false;
+    if (!b.local_waterfall_reads) {
+        b.local_waterfall_reads.emplace();
+        std::vector<Rdna2Inst> walked;
+        if (b.saved_mask_liveness_instructions.empty())
+            rdna2_walk(b.saved_mask_original_words.data(), b.saved_mask_original_words.size(),
+                       walked);
+        for (const Rdna2Inst& in : walked.empty() ? b.saved_mask_liveness_instructions : walked)
+            if (scalar_scope_local_index_waterfall(b, in)) b.local_waterfall_reads->insert(in.pc);
+    }
+    return !b.local_waterfall_reads->contains(pc);
+}
+
 uint32_t native_fragment_readfirst(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
                                    uint32_t source) {
     // This service supplies the missing real broadcast; it grants no ordinary input or memory value.
@@ -20,6 +38,12 @@ uint32_t native_fragment_readfirst(SpirvCompute& b, const RegState& rs, const Rd
         (in.dst.value > 107 && in.dst.value != kM0) || in.has_modifier || in.has_sdwa ||
         in.has_dpp || in.src_abs[0] || in.src_neg[0] || in.clamp || in.omod)
         return 0;
+    if (b.wave_minimum_pcs.contains(in.pc)) {
+        require_native_fragment_collectives();
+        return native_fragment_collective_retry_active()
+                   ? fragment_wave_minimum_value(b, source, rs.exec)
+                   : 0;
+    }
     // The existing closed local-index waterfall already has an exact lane-local lowering.
     // Leave its admitted retry modules unchanged as well as strict successful modules.
     if (scalar_scope_local_index_waterfall(b, in)) return 0;

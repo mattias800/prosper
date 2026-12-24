@@ -70,7 +70,12 @@ public:
             full_.store(true, std::memory_order_relaxed);
             return false;
         }
-        if (!seen_.insert(key).second) return false;
+        // The key sorts by program first, so its sites are adjacent.
+        const auto of_program = seen_.lower_bound(Key{program, 0, std::string_view()});
+        size_t sites = 0;
+        for (auto it = of_program; it != seen_.end() && std::get<0>(*it) == program; ++it)
+            if (*it == key || ++sites == kDroppedImageDescriptorMaxPerProgram) return false;
+        seen_.insert(key);
         if (seen_.size() >= kDroppedImageDescriptorMaxReports)
             full_.store(true, std::memory_order_relaxed);
         return true;

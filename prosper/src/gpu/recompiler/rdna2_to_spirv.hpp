@@ -922,6 +922,9 @@ struct ComputeShaderConfig {
 
 // Translate a game compute program without the synthetic binding-0 input / binding-1 output used by
 // recompile_valu. Memory effects come only from the program's actual resource operations.
+// Whether a resource here carries a proof about the threads the dispatch launches. No other compile
+// is told how many groups there are (without_group_counts).
+bool compute_resources_need_group_counts(const ShaderResourceTable*);
 std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
                                         const ShaderResourceTable* rt,
                                         const ComputeShaderConfig& config,

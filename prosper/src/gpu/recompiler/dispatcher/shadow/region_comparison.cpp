@@ -21,7 +21,7 @@ constexpr uint32_t kReadlane = 0x360, kWritelane = 0x361;
 Validity read_validity(const WordFacts& facts, const FactState& state, LaneSet exec,
                        const WordRead& read) {
     SourceFacts source;
-    add_source(source, facts.program(), facts.lanes(), state, read);
+    add_source(source, facts.program(), facts.lanes(), exec, state, read);
     return facts.lanes().validity({source.defined_in, source.no_hard_in, Domain::Data, false},
                                   exec);
 }
@@ -30,7 +30,11 @@ Validity read_validity(const WordFacts& facts, const FactState& state, LaneSet e
 // that a descriptor's words are not read, are rules about the consumer.
 WordRead bare(WordRead read, WordId word, bool half_replaced) {
     read.must_be_defined = read.resource = false;
-    if (half_replaced) return {.word = word, .every_lane = read.every_lane, .any_domain = true};
+    if (half_replaced)
+        return {.word = word,
+                .every_lane = read.every_lane,
+                .any_active_lane = read.any_active_lane,
+                .any_domain = true};
     return read;
 }
 

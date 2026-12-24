@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <cstdio>
+#include <set>
 #include <string>
 
 namespace prosper::gpu {
@@ -44,6 +46,21 @@ private:
     const RegState& rs;
     const Rdna2Inst& in;
     std::string line;   // empty while the trace is off
+};
+
+// The loop-header assumptions (blanket_root) that an instruction is the first to rely on: a refusal
+// "loop-carried v1 was read as lane bits" is about one of these reads.
+class LoopRootTrace {
+public:
+    LoopRootTrace(const std::set<uint64_t>& roots, const Rdna2Inst& in);
+    ~LoopRootTrace();
+    LoopRootTrace(const LoopRootTrace&) = delete;
+    LoopRootTrace& operator=(const LoopRootTrace&) = delete;
+
+private:
+    const std::set<uint64_t>& roots;
+    const Rdna2Inst& in;
+    std::set<uint64_t> before;   // empty while the trace is off
 };
 
 // One line where two paths meet and SGPR `reg` is known less well than before. `before` is what

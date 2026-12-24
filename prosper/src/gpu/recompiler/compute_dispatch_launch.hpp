@@ -44,4 +44,10 @@ bool compute_dispatch_has_complete_groups(const ComputeDispatchLaunchProfile&);
 // Every group the dispatch launches has the whole local extent. Also true for an indirect dispatch,
 // whose group counts are no register words; it says nothing about how many groups there are.
 bool compute_launch_has_complete_local_groups(const ComputeDispatchLaunchProfile&);
+// The launch as the compiler sees it. Where every group is complete, how many there are decides
+// nothing a module contains: one group per axis stands for any number, so a dispatch of another size
+// finds the module it already has. Every other launch comes back as it is. The resources whose proofs
+// do read the counts keep them (compute_resources_need_group_counts).
+ComputeDispatchLaunchProfile without_group_counts(ComputeDispatchLaunchProfile);
+void forget_group_counts(ComputeShaderConfig&);
 } // namespace prosper::gpu

@@ -82,7 +82,7 @@ std::set<std::pair<int, int>> lane_slots_written(const std::vector<Rdna2Inst>& i
 LaneSlotEdge LaneSlotEdge::of(const RegState& rs, uint32_t block) {
     return LaneSlotEdge{
         rs.vgpr_lane_slots, rs.vgpr_lane_mask_slots, rs.invalidated_vgpr_lane_slots, block,
-        rs.lds_addtid,      rs.lds_addtid_marks};
+        rs.lds_addtid,      rs.lds_addtid_marks,     rs.lost_vgpr_lane_spills};
 }
 
 namespace {
@@ -134,6 +134,8 @@ void join_lane_slots(SpirvCompute& b, RegState& rs, const LaneSlotEdge& first,
     rs.vgpr_lane_mask_slots.clear();
     rs.invalidated_vgpr_lane_slots = first.invalidated;
     rs.invalidated_vgpr_lane_slots.insert(second.invalidated.begin(), second.invalidated.end());
+    rs.lost_vgpr_lane_spills = first.lost;
+    rs.lost_vgpr_lane_spills.insert(second.lost.begin(), second.lost.end());
     for (const auto& [vgpr, lane_set] : lanes) {
         // An EMPTY spill array is how a merge says "a spill array whose lanes no slot names": the
         // VGPR's vector value is gone on the slot edge (V_WRITELANE erased it), and the slot values

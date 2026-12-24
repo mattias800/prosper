@@ -208,6 +208,66 @@ TEST(ArbitraryPlaceholderPolicy, AnUnboundedLoopReadRetainsItsStrongObligation) 
 }
 
 namespace {
+// loop: vcc = v6 == v0, with v6 unloaded on the first pass; a buffer load then writes v6.
+std::vector<uint32_t> admit_before_the_load(const std::vector<bool>& emitted) {
+    const std::vector<uint32_t> words{0x7d840106u, 0xe0302000u, 0x80010600u, 0xbf85fffcu,
+                                      0xbf810000u};
+    return recompile_with_arbitrary_placeholders({}, [&]() -> std::vector<uint32_t> {
+        PlaceholderOriginProgram program;
+        rdna2_walk(words.data(), words.size(), program.instructions);
+        program.vectors = compute_launch_vgprs(0);
+        program.supplied_vectors.insert(0);
+        program.entry_full_exec = program.vector_profile_known = program.scalar_profile_known =
+            true;
+        for (int word = 4; word < 8; ++word) program.loaded_scalars.insert(word);
+        program.observations->genuine_resources[1] = true;
+        const auto roots = placeholder_roots_before(program, 0, {{PlaceholderFile::Vector, 6}});
+        SpirvCompute b;
+        if (!admit_arbitrary_placeholder_read(b, 0, ArbitraryPlaceholderRead::FreshMask, roots))
+            return {};
+        for (const bool holds : emitted) settle_memory_contract(1, holds);
+        return {0x07230203u, 0x00010300u, 0u, 1u, 0u};
+    });
+}
+}   // namespace
+
+// The predicate asks about v6 before the load that makes it is emitted, so the module waits for that
+// load's contract.
+TEST(ArbitraryPlaceholderPolicy, ALoadRoundTheBackEdgeIsProvedWhenItIsEmitted) {
+    EXPECT_FALSE(admit_before_the_load({true}).empty());
+    EXPECT_TRUE(admit_before_the_load({false}).empty());
+    EXPECT_TRUE(admit_before_the_load({true, false}).empty());   // on one of its two paths
+    EXPECT_TRUE(admit_before_the_load({}).empty());   // it was never emitted
+}
+
+// A form of the program that was given up says nothing about the form that is returned.
+TEST(ArbitraryPlaceholderPolicy, EachFormOfAProgramProvesItsOwnLoads) {
+    const auto compile = [](bool first, bool second) {
+        int attempt = 0;
+        return recompile_with_arbitrary_placeholders({}, [&]() -> std::vector<uint32_t> {
+            if (++attempt == 1) {   // only this makes the wrapper try again
+                SpirvCompute b;
+                admit_arbitrary_placeholder_read(
+                    b, 0, ArbitraryPlaceholderRead::FreshMask,
+                    {{PlaceholderOrigin::Unloaded, {PlaceholderFile::Vector, 6}, 0}});
+                return {};
+            }
+            const auto form = [](bool holds) {
+                const MemoryContractScope contracts;
+                assume_memory_contract(1);
+                settle_memory_contract(1, holds);
+                return MemoryContractScope::holds({});
+            };
+            EXPECT_EQ(form(first), first);
+            if (!form(second)) return {};
+            return {0x07230203u, 0x00010300u, 0u, 1u, 0u};
+        });
+    };
+    EXPECT_FALSE(compile(false, true).empty());
+    EXPECT_TRUE(compile(true, false).empty());
+}
+
+namespace {
 // An exact host subgroup supplies the whole-wave value, so the retry may publish it.
 void publishes(const std::vector<uint32_t>& words, uint64_t address,
                const std::vector<uint32_t>& expected) {

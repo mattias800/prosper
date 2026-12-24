@@ -2,6 +2,7 @@
 // Relocated verbatim from emit_alu's SOP2 case by tools/refactor/extract_case_routes.py (ADR 0012).
 // These routes still emit SPIR-V directly; they are the mask-domain and proof-carrying shapes the
 // IR does not model yet. Each returns nullopt when the instruction is not its shape.
+#include "gpu/recompiler/ir/analysis/emission_facts.hpp"
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
 
 namespace prosper::gpu::ir {
@@ -317,6 +318,14 @@ std::optional<bool> Sop2Lowering::route_vcc_half_b32_logical() {
             return true;
         }
 
+        b.bool_vcc_halves.insert(in.pc);
+        if (const auto* facts = analysis::EmissionFacts::active();
+            facts && facts->counts_on_dword(in)) {
+            b.stage_reject_pc = in.pc;
+            b.stage_reject_reason = "vcc-half-proved-a-number-but-emitted-as-lanes";
+            ok = false;
+            return true;
+        }
         uint32_t lane = b.guest_lane_id();
         lane = b.ibin(Op_BitwiseAnd, lane, b.uconst(b.wave_size - 1));
         const uint32_t bit = b.ibin(Op_BitwiseAnd, lane, b.uconst(31));

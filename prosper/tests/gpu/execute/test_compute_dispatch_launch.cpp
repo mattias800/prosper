@@ -308,6 +308,82 @@ TEST(ComputeDispatchLaunch, CacheSeparatesAllRawWordsAndPresenceBits) {
     EXPECT_FALSE(a == b);
     EXPECT_NE(hash, ShaderCompileKeyHash::compute(b));
 }
+ShaderCompileKey key_of(const ComputeShaderConfig& config,
+                        const ShaderResourceTable* resources = nullptr) {
+    ShaderCompileKey key;
+    key.has_compute_config = true;
+    populate_compute_shader_key(key, config, resources);
+    return key;
+}
+ComputeShaderConfig with_groups(ComputeShaderConfig config, uint32_t groups) {
+    config.dispatch_launch.dimensions[0] = groups;
+    config.threads_x = groups * config.local_x;
+    return config;
+}
+// How many complete groups a dispatch has decides nothing in a module.
+TEST(ComputeDispatchLaunch, CompleteGroupsOfAnyNumberShareAModule) {
+    const auto few = with_groups(fixture::config(64), 3), many = with_groups(few, 70);
+    ASSERT_TRUE(compute_dispatch_has_complete_groups(few));
+    ASSERT_TRUE(compute_dispatch_has_complete_groups(many));
+    EXPECT_TRUE(key_of(few) == key_of(many));
+    EXPECT_EQ(ShaderCompileKeyHash::compute(key_of(few)),
+              ShaderCompileKeyHash::compute(key_of(many)));
+    ShaderResourceTable proof = fixture::table(64);
+    EXPECT_TRUE(key_of(few, &proof) == key_of(many, &proof));
+    proof.resources[0].selected_sbuffer_soffset = 0;   // proved for these threads
+    EXPECT_FALSE(key_of(few, &proof) == key_of(many, &proof));
+    auto one = few;
+    forget_group_counts(one);
+    EXPECT_TRUE(compute_dispatch_has_complete_groups(one)) << "still the same fact";
+    EXPECT_EQ(one.threads_x, 64u);
+    auto other_local = many;
+    other_local.local_x = 32;
+    EXPECT_FALSE(key_of(few) == key_of(other_local));
+
+    clear_shader_recompile_cache();
+    const auto p = fixture::program(64);
+    const auto resources = fixture::table(64);
+    const auto first = recompile_compute_shader_cached(p.data(), p.size(), &resources, few);
+    ASSERT_FALSE(first.empty());
+    EXPECT_EQ(first, recompile_compute_shader_cached(p.data(), p.size(), &resources, many));
+    EXPECT_EQ(shader_recompile_cache_stats().misses, 1u);
+    clear_shader_recompile_cache();
+}
+// A partial last group, or a launch nobody proved whole, is compiled for its own size.
+TEST(ComputeDispatchLaunch, EveryOtherLaunchKeepsItsSize) {
+    const auto whole = with_groups(fixture::config(64), 3);
+    const auto kept = [](const ComputeShaderConfig& config) {
+        const auto launch = compute_dispatch_launch_profile(config);
+        return without_group_counts(launch) == launch;
+    };
+    EXPECT_FALSE(kept(whole));
+    auto exact = whole;
+    exact.exact_thread_extent = true;
+    EXPECT_TRUE(kept(exact));
+    auto short_of_a_thread = whole;
+    --short_of_a_thread.threads_x;
+    EXPECT_TRUE(kept(short_of_a_thread));
+    auto unknown = whole;
+    unknown.dispatch_launch.known = 0;
+    EXPECT_TRUE(kept(unknown));
+    auto partial_enabled = whole;
+    partial_enabled.dispatch_launch.initiator |= 2;
+    EXPECT_TRUE(kept(partial_enabled));
+}
+TEST(ComputeDispatchLaunch, AnIndirectLaunchForgetsTheArgumentsItRead) {
+    auto indirect = fixture::config(64);
+    using Launch = ComputeDispatchLaunchState;
+    indirect.dispatch_launch.known =
+        Launch::kInitiator | Launch::kNumThreadX | Launch::kNumThreadY | Launch::kNumThreadZ;
+    indirect.dispatch_launch.dimensions = {};
+    auto counted = indirect;
+    indirect.threads_x = indirect.threads_y = indirect.threads_z = 0;
+    counted.threads_x = 5 * counted.local_x;
+    ASSERT_TRUE(compute_launch_has_complete_local_groups(compute_dispatch_launch_profile(counted)));
+    EXPECT_TRUE(key_of(indirect) == key_of(counted));
+    ++counted.threads_x;
+    EXPECT_FALSE(key_of(indirect) == key_of(counted));
+}
 TEST(ComputeDispatchLaunch, WarmCacheCannotReuseFullMaskForChangedRawControl) {
     clear_shader_recompile_cache();
     const auto p = fixture::program(64);

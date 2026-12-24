@@ -662,6 +662,16 @@ refusal. It changes no other successful module.
 Its entry EXEC excludes helpers; full quads and maximal reconvergence make helper participation
 explicit, and native WQM widens the existing mask without adding SCC or physical-word authority.
 
+`fragment_wave_minimum` recognises the guest's WaveActiveMin (a fold over all lanes, then reads of lanes
+31 and 63) before a pixel program is decoded for emission, and turns the two reads into one
+V_READFIRSTLANE that `spirv/fragment_readfirst` emits as a minimum over the active lanes. A draw need not
+fill the wave, and then those two lanes do not exist here.
+
+`rdna2_proved_words` is where the structured emitter's own word marks meet the validity analysis: before
+each instruction of the arbitrary-placeholder retry it clears the marks the analysis refutes. It never
+adds one. `rdna2_readfirst_route` tells the analysis which form each V_READFIRSTLANE_B32 takes, and
+`rdna2_populated_exec` which of them always find a lane on. A form the emitter changes has to change there.
+
 `rdna2_whole_quad_masks` lowers S_WQM on a lane mask: the host's quad operations in a pixel shader, a
 ballot in compute on a native wave. Portable compute knows one lane: the program is compiled again
 through the dispatcher, whose common phase exchanges the lanes, and refused where that cannot hold it. Outside that attempt

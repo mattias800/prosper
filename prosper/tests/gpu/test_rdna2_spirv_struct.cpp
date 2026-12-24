@@ -5521,10 +5521,11 @@ int main() {
     integer_d16_rt.resources[0].format = DataFormat::Uint32;
     if (rcas_store_spv.empty() || !has_opcode(rcas_store_spv, 99u) ||
         !has_glsl_ext_inst(rcas_store_spv, 62u) ||
-        !recompile_valu(gta_rcas_a16_d16_load, std::size(gta_rcas_a16_d16_load),
-                        64, 0, &integer_d16_rt).empty()) {
-        printf("  [FAIL] GTA RCAS D16 store did not unpack fp16 VDATA or admitted D16 of a 32-bit "
-               "integer\n");
+        glsl_ext_inst_count(recompile_valu(gta_rcas_a16_d16_load, std::size(gta_rcas_a16_d16_load),
+                                           64, 0, &integer_d16_rt),
+                            38u) != glsl_ext_inst_count(rcas_load_spv, 38u) + 4) {   // UMin
+        printf("  [FAIL] GTA RCAS D16 store did not unpack fp16 VDATA or a 32-bit integer was not "
+               "clamped\n");
         return 1;
     }
     printf("  [ok]   GTA RCAS A16/D16 load/store preserves packed address and VDATA contracts\n");

@@ -1,4 +1,5 @@
 // A memory result has its own input/safety obligation, independently of its address roots.
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include <cstdint>
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
@@ -48,6 +49,12 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
     const bool genuine_address =
         !source.placeholder && source.blanket_roots.empty() && source.scoped_blanket_roots.empty();
     bool contract = arbitrary_read_form(in) && arbitrary_read_resource_genuine(rs, in);
+    // A buffer atomic that returns the old value (GLC) reads memory as a load does; the data it adds
+    // is no more part of the result than an earlier store's is of a load's. A lost address is refused
+    // where the atomic is lowered.
+    if (in.fmt == Rdna2Format::MUBUF && rdna2_instruction_may_write_memory(in))
+        contract = !in.mubuf_lds && rdna2_vgpr_write_count(in) != 0 && genuine_address &&
+                   arbitrary_read_resource_genuine(rs, in);
     if (in.fmt == Rdna2Format::DS) contract = contract && (b.lds_bounded || genuine_address);
     if (in.fmt == Rdna2Format::FLAT)
         contract = !rdna2_instruction_may_write_memory(in) &&
@@ -55,5 +62,6 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
                     dispatcher_arbitrary_read(in, {}, {}, false, b.indirect_pointer_proof));
     auto [at, inserted] = p->observations->arbitrary_memory_results.emplace(in.pc, contract);
     if (!inserted) at->second = at->second && contract;
+    settle_memory_contract(in.pc, contract);
 }
 } // namespace prosper::gpu

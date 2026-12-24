@@ -25,17 +25,26 @@ void request_native_fragment_collective_retry() {
 void require_native_fragment_collectives() {
     if (current) current->required = true;
 }
+bool skip_to_native_fragment_collectives() {
+    if (!current || current->repair) return false;
+    return current->required = true;
+}
 std::vector<uint32_t>
-recompile_native_fragment_collectives(const std::function<std::vector<uint32_t>()>& compile) {
+recompile_native_fragment_collectives(const std::function<std::vector<uint32_t>()>& compile,
+                                      bool& needed) {
     if (current) return compile();
     Scope scope;
+    if (needed) {
+        scope.state.repair = true;
+        return compile();
+    }
     RecompileDiagnosticAttempt original;
     auto module = compile();
     if (!scope.state.required && (!module.empty() || !scope.state.requested)) {
         original.commit();
         return module;
     }
-    scope.state.repair = true;
+    needed = scope.state.repair = true;
     RecompileDiagnosticAttempt retry;
     module = compile();
     original.replace_with(retry);

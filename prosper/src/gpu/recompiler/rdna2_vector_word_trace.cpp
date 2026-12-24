@@ -2,6 +2,7 @@
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
@@ -74,6 +75,22 @@ ScalarWordTrace::~ScalarWordTrace() {
     if (rdna2_writes_scc(in.fmt, in.opcode) == Rdna2Answer::Yes)
         written += " " + describe_scalar(rs, 253);
     if (!written.empty()) std::fprintf(out, "%s ->%s\n", line.c_str(), written.c_str());
+}
+
+LoopRootTrace::LoopRootTrace(const std::set<uint64_t>& read, const Rdna2Inst& instruction)
+    : roots(read), in(instruction) {
+    if (trace_out.load()) before = roots;
+}
+
+LoopRootTrace::~LoopRootTrace() {
+    std::FILE* out = trace_out.load();
+    if (!out || roots.size() == before.size()) return;
+    std::string line = "word pc=" + std::to_string(in.pc) + " relies on";
+    for (const uint64_t root : roots)
+        if (!before.contains(root))
+            line += " " + blanket_word_name(static_cast<uint16_t>(root)) +
+                    " of loop pc=" + std::to_string(root >> 16);
+    std::fprintf(out, "%s\n", line.c_str());
 }
 
 std::string scalar_word_state(const RegState& rs, int reg) {

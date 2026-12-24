@@ -16,7 +16,12 @@
 #include <unordered_set>
 #include <vector>
 
+namespace prosper::gpu::ir::analysis {
+struct EmittedRoutes;
+}
+
 namespace prosper::gpu {
+struct SpirvCompute;
 struct SpirvCompute;
 
 enum class ReadfirstRoute : uint8_t {
@@ -95,5 +100,8 @@ void report_readfirst_sites(std::span<const ReadfirstSite> sites);
 // Output-only port, implemented in gpu/diagnostics: announces the own-lane sites.
 void observe_readfirst_sites(const char* stage, uint64_t program, uint32_t wave_size,
                              std::span<const ReadfirstSite> sites);
+
+// The same for the validity analysis, while `b` is being emitted (ir/analysis/emission_facts.hpp).
+ir::analysis::EmittedRoutes emitted_routes(const SpirvCompute& b);
 
 }   // namespace prosper::gpu

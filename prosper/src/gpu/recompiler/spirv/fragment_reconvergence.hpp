@@ -12,4 +12,6 @@ struct SpirvCompute;
 uint32_t fragment_collective_entry_exec(SpirvCompute&);
 uint32_t fragment_collective_wqm(SpirvCompute&, uint32_t active);
 uint32_t fragment_readfirst_value(SpirvCompute&, uint32_t source, uint32_t exec_mask);
+// The smallest source of the invocations in `lanes`, all ones when there is none. Any subgroup size.
+uint32_t fragment_wave_minimum_value(SpirvCompute&, uint32_t source, uint32_t lanes);
 } // namespace prosper::gpu

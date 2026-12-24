@@ -778,8 +778,9 @@ TEST(ConditionalWordPublication, AMemoryResultDoesNotPublishAnArithmeticScopedPr
     owes_the_loop(e, check);
 }
 
-// #5518: DPP QUAD_PERM with BOUND_CTRL writes every active lane, from a lane of the same quad that
-// EXEC may have switched off -- so its source must be defined there too.
+// #5518: DPP QUAD_PERM with BOUND_CTRL writes every active lane, from a lane of the same quad. One
+// that EXEC has switched off gives zero (the decoder refuses FI=1), so the source has to be defined
+// in the lanes that are on, whichever of them a lane takes.
 namespace {
 constexpr uint32_t mov8_dpp_v6 = 0x7e1002fau;
 constexpr uint32_t quad_swap = 0xff08b106u;   // v6 quad_perm:[1,0,3,2] row/bank 0xf bound_ctrl
@@ -798,8 +799,11 @@ TEST(QuadPermWord, ACompleteQuadReadDefinesTheActiveLanes) {
         << "the lanes outside EXEC keep a word nothing wrote";
 }
 
-TEST(QuadPermWord, ASourceDefinedOnlyInsideExecIsNotEnough) {
-    EXPECT_FALSE(quad_result_defined({cmpx_a, mov6}, quad_swap));
+TEST(QuadPermWord, ASourceDefinedOnlyInsideExecIsEnoughThere) {
+    EXPECT_TRUE(quad_result_defined({cmpx_a, mov6}, quad_swap));
+    EXPECT_FALSE(quad_result_defined({cmpx_a, mov6}, quad_swap, /*restore=*/true));
+    EXPECT_FALSE(quad_result_defined({cmpx_a, mov6, full_exec}, quad_swap))
+        << "a lane that is on takes the word of one that was off";
 }
 
 TEST(QuadPermWord, WithoutBoundControlOrAFullMaskSomeLanesKeepTheOldWord) {

@@ -97,15 +97,16 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
       lanes_(cfg, ins, values,
              {options.wave_size, options.entry_exec_full, !options.ablations.full_exec_owner_lost,
               !options.ablations.inverted_exec_unknown, !options.ablations.lane_flags_unread,
-              options.lanes_from_zero}),
+              options.lanes_from_zero, options.v0_at_entry}),
       addtid_slots_(options.addtid_is_spill_slot ? addtid_slots(cfg, ins) : std::vector<WordId>{}),
       program_(build_steps(
           ins,
           {options.wave_size, options.native_interpolation, options.guest_words,
            options.followed_slots, options.ablations.unruled_results, options.ablations.whole_vgprs,
            options.ablations.as_good_as_exec, options.ablations.image_address_not_listed,
-           options.lane_write_drops_vgpr, options.vcc_dwords_need_proof,
-           options_.own_lane_readfirsts, addtid_slots_, &options_.relative_indices})),
+           options.lane_write_drops_vgpr, options.vcc_dwords_need_proof, options_.bool_vcc_halves,
+           options_.own_lane_readfirsts, options_.never_empty_readfirsts, addtid_slots_,
+           &options_.relative_indices})),
       entry_fact_([entry, options, lanes = lanes_.of(0)](WordId word) {
           // CONFIDENCE: HIGH -- a region is entered with an EXEC, and the lane sets are stated
           // relative to it. Wave32 ignores the upper half (ISA 70648 2.1).
@@ -242,6 +243,7 @@ void WordFacts::solve() {
             }
             if (record_word_losses()) note_losses(block, state);
             entry_[block] = state;
+            if (record_word_losses()) note_hard_writes(block, state);
             run_block(block, cfg_.blocks[block].last + 1, state);
             ++transfers_;
             if (state == exit_[block]) continue;
@@ -264,7 +266,22 @@ void WordFacts::note_losses(uint32_t block, const FactState& state) {
             for (uint32_t pred : cfg_.preds[block])
                 lost |= cfg_.reachable[pred] &&
                         had(exit_[pred], i, lanes_.of(values_.exec_after[cfg_.blocks[pred].last]));
-        if (lost) losses_.push_back({block, program_.words.word(i)});
+        if (lost) losses_.push_back({block, program_.words.word(i), state[i].defined_in});
+    }
+}
+
+void WordFacts::note_hard_writes(uint32_t block, FactState state) {
+    for (uint32_t inst = cfg_.blocks[block].first; inst <= cfg_.blocks[block].last; ++inst) {
+        run_step(inst, state);
+        for (const WordWrite& write : program_.writes_of(program_.steps[inst])) {
+            if (write.word == kUnknownWord || write.word == kNoWord) continue;
+            const WordFact& fact = state[program_.words.index(write.word)];
+            const auto known = std::ranges::find_if(losses_, [&](const Loss& loss) {
+                return loss.inst == inst && loss.word == write.word;
+            });
+            if (known == losses_.end() && fact.no_hard_in == kNoLanes)
+                losses_.push_back({block, write.word, fact.defined_in, inst});
+        }
     }
 }
 
@@ -326,13 +343,15 @@ void WordFacts::join_masks(uint32_t block, std::span<const IncomingEdge> edges,
     }
 }
 
+void WordFacts::run_step(uint32_t inst, FactState& state) const {
+    apply_step(program_, program_.steps[inst], lanes_, exec_before(inst), state);
+    if (!options_.ablations.one_sided) return;
+    for (WordFact& fact : state)
+        if (fact.defined_in != kNoLanes) fact.no_hard_in = fact.defined_in;
+}
+
 void WordFacts::run_block(uint32_t block, uint32_t end, FactState& state) const {
-    for (uint32_t inst = cfg_.blocks[block].first; inst < end; ++inst) {
-        apply_step(program_, program_.steps[inst], lanes_, exec_before(inst), state);
-        if (!options_.ablations.one_sided) continue;
-        for (WordFact& fact : state)
-            if (fact.defined_in != kNoLanes) fact.no_hard_in = fact.defined_in;
-    }
+    for (uint32_t inst = cfg_.blocks[block].first; inst < end; ++inst) run_step(inst, state);
 }
 
 void WordFacts::ablate_entry(uint32_t block, FactState& state) const {
@@ -416,7 +435,7 @@ std::optional<Validity> WordFacts::read_validity(uint32_t block, uint32_t inst, 
     for (const WordRead& read : program_.reads_of(program_.steps[inst])) {
         if (read.word != word) continue;
         read_it = true;
-        add_source(sources, program_, lanes_, state, read);
+        add_source(sources, program_, lanes_, exec_before(inst), state, read);
     }
     // An accumulator, or a write of part of the word, reads the old one in the lanes it writes.
     for (const WordWrite& write : program_.writes_of(program_.steps[inst])) {
@@ -424,7 +443,7 @@ std::optional<Validity> WordFacts::read_validity(uint32_t block, uint32_t inst, 
             word > (write.last == kNoWord ? write.word : write.last))
             continue;
         read_it = true;
-        add_source(sources, program_, lanes_, state, {.word = word});
+        add_source(sources, program_, lanes_, exec_before(inst), state, {.word = word});
     }
     if (!read_it) return std::nullopt;
     return lanes_.validity({sources.defined_in, sources.no_hard_in, Domain::Data, false},
@@ -437,7 +456,7 @@ Validity WordFacts::source_validity(uint32_t block, uint32_t inst) const {
     SourceFacts sources;
     const auto reads = program_.reads_of(program_.steps[inst]);
     for (size_t i = program_.steps[inst].lanes_first; i < reads.size(); ++i)
-        add_source(sources, program_, lanes_, state, reads[i]);
+        add_source(sources, program_, lanes_, exec_before(inst), state, reads[i]);
     const WordFact fact{sources.defined_in, sources.no_hard_in, Domain::Data, false};
     return lanes_.validity(fact, lanes_read(inst));
 }

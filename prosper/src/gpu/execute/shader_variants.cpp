@@ -1,6 +1,8 @@
 // See shader_variants.hpp.
 #include "gpu/execute/shader_variants.hpp"
 
+#include "diagnostics/exit_census.hpp"
+
 #include "diagnostics/perf/perf_ledger.hpp"
 
 #include <algorithm>
@@ -88,10 +90,21 @@ struct Variants {
     uint64_t count = 0;
     double compile_ms = 0;
     std::map<std::string, uint64_t> changed;
+    std::map<uint64_t, ShaderCompileKey> by_module;   // the last key that gave each module
+};
+struct Total {
+    uint64_t count = 0;
+    double ms = 0;
+    void add(double more) {
+        ++count;
+        ms += more;
+    }
 };
 struct Inventory {
     std::mutex mutex;
     std::map<std::pair<ShaderProgramStage, uint64_t>, Variants> programs;
+    Total compiles, refused, repeats, refused_repeats;
+    std::map<std::string, Total> repeat_fields;   // which fields differed, as one list
 };
 Inventory& inventory() {
     static auto* const value = new Inventory;   // shader threads may outlive static destruction
@@ -120,6 +133,18 @@ std::string describe(ShaderProgramStage stage, uint64_t address, const Variants&
     for (size_t i = 0; i < fields.size() && i < 6; ++i)
         line += (i ? "," : "") + fields[i].first + ":" + std::to_string(fields[i].second);
     return line;
+}
+
+uint64_t module_hash(std::span<const uint32_t> words) {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (const uint32_t word : words) hash = (hash ^ word) * 0x100000001b3ull;
+    return hash;
+}
+
+bool print_compile_report() {
+    const std::string report = shader_compile_report();
+    if (!report.empty()) std::fprintf(stderr, "%s\n", report.c_str());
+    return !report.empty();
 }
 
 bool same_words(const std::shared_ptr<const std::vector<uint32_t>>& a,
@@ -155,8 +180,15 @@ std::vector<std::string> shader_key_differences(const ShaderCompileKey& a,
     return names;
 }
 
-void note_shader_variant(uint64_t program_address, const ShaderCompileKey& key, double compile_ms) {
+void note_shader_variant(uint64_t program_address, const ShaderCompileKey& key, double compile_ms,
+                         std::span<const uint32_t> module) {
     if (!diagnostics::perf::enabled() || !program_address) return;
+    static const bool registered = [] {
+        diagnostics::register_census(nullptr, print_compile_report);
+        return true;
+    }();
+    (void)registered;
+    const uint64_t made = module_hash(module);
     std::string line;
     {
         auto& state = inventory();
@@ -175,6 +207,21 @@ void note_shader_variant(uint64_t program_address, const ShaderCompileKey& key, 
         row.last = key;
         row.last.code.reset();
         row.last.chain_code.reset();
+        state.compiles.add(compile_ms);
+        if (module.empty()) state.refused.add(compile_ms);
+        if (const auto had = row.by_module.find(made); had != row.by_module.end()) {
+            // Code is compared by its hash: neither key keeps its words.
+            std::string fields;
+            for (const auto& name : shader_key_differences(had->second, row.last))
+                fields += (fields.empty() ? "" : "+") + name;
+            if (had->second.code_hash != key.code_hash) fields += "+code";
+            if (fields.empty()) fields = "nothing (the module had left the cache)";
+            (module.empty() ? state.refused_repeats : state.repeats).add(compile_ms);
+            if (state.repeat_fields.size() < 1024 || state.repeat_fields.contains(fields))
+                state.repeat_fields[fields].add(compile_ms);
+        }
+        if (row.by_module.size() < 64 || row.by_module.contains(made))
+            row.by_module[made] = row.last;
         if (row.count == 16 || row.count == 64 || row.count == 256 || row.count == 1024)
             line = describe(key.stage, program_address, row);
     }
@@ -189,10 +236,37 @@ std::string shader_variant_line(uint64_t program_address) {
     return {};
 }
 
+std::string shader_compile_report() {
+    auto& state = inventory();
+    const std::scoped_lock lock(state.mutex);
+    if (!state.compiles.count) return {};
+    char text[400];
+    std::snprintf(text, sizeof text,
+                  "[shader-compiles] %" PRIu64 " compiles of %zu programs took %.0f ms; %" PRIu64
+                  " (%.0f ms) gave a module the program already had; %" PRIu64
+                  " (%.0f ms) were refused, %" PRIu64 " (%.0f ms) of them again",
+                  state.compiles.count, state.programs.size(), state.compiles.ms,
+                  state.repeats.count, state.repeats.ms, state.refused.count, state.refused.ms,
+                  state.refused_repeats.count, state.refused_repeats.ms);
+    std::string report = text;
+    std::vector<std::pair<std::string, Total>> rows(state.repeat_fields.begin(),
+                                                    state.repeat_fields.end());
+    std::ranges::sort(rows, [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+    for (size_t i = 0; i < rows.size() && i < 12; ++i) {
+        std::snprintf(text, sizeof text,
+                      "\n[shader-compiles]   repeated=%" PRIu64 " ms=%.0f only-changed=%.250s",
+                      rows[i].second.count, rows[i].second.ms, rows[i].first.c_str());
+        report += text;
+    }
+    return report;
+}
+
 void reset_shader_variants_for_test() {
     auto& state = inventory();
     const std::scoped_lock lock(state.mutex);
     state.programs.clear();
+    state.compiles = state.refused = state.repeats = state.refused_repeats = {};
+    state.repeat_fields.clear();
 }
 
 }   // namespace prosper::gpu

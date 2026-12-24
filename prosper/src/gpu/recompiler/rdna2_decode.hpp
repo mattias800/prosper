@@ -78,6 +78,7 @@ inline constexpr uint32_t kSop1OpcodeSetpcB64 = 0x20;
 inline constexpr uint32_t kSop1OpcodeSwappcB64 = 0x21;
 inline constexpr uint32_t kSop1OpcodeRfeB64 = 0x22;
 inline constexpr uint32_t kSop1OpcodeAndSaveexecB64 = 0x24;
+inline constexpr uint32_t kSop1OpcodeOrSaveexecB64 = 0x25;
 inline constexpr uint32_t kSop1OpcodeOrn2SaveexecB64 = 0x28;
 inline constexpr uint32_t kSop1OpcodeXnorSaveexecB64 = 0x2b;
 inline constexpr uint32_t kSop1OpcodeQuadmaskB64 = 0x2d;

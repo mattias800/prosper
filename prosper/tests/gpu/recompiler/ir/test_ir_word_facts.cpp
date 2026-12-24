@@ -670,4 +670,103 @@ TEST(IrWordFacts, TheLaneReadIsJudgedInTheExecThatWasScanned) {
     EXPECT_NE(source(true), D);
 }
 
+// The lane whose thread has X = 0 writes v3, and lane 0 of it goes to s8.
+Validity first_thread_word(LaneNumberInV0 v0, uint32_t compare = 0x85, uint32_t save = 0x37,
+                           std::vector<uint32_t> before = {}, bool entry_full = true,
+                           uint32_t number = 0) {
+    std::vector<uint32_t> words = std::move(before);
+    const std::vector<uint32_t> read = readlane(bit(0));
+    words.insert(words.end(), {0x7c000000u | compare << 17 | bit(number), sop1(save, 12, kVcc),
+                               sopp(kExecz, 1), v_mov(3, 128), s_mov64(kExec, 12)});
+    words.insert(words.end(), read.begin(), read.end());
+    words.insert(words.end(), {v_mov(6, 8), kEndpgm});
+    const auto p =
+        analyze(words, {{vgpr_word(0), D}, {kSccWord, D}},
+                {.entry_exec_full = entry_full, .lanes_from_zero = true, .v0_at_entry = v0});
+    return p->at(static_cast<uint32_t>(p->ins.size() - 2), 8);
+}
+
+TEST(IrWordFacts, TheThreadWithXZeroIsLaneZeroOfItsGroup) {
+    EXPECT_EQ(lane_number_in_v0(64, 1, 1, 64), (LaneNumberInV0{64, true}));
+    EXPECT_EQ(lane_number_in_v0(8, 8, 1, 64), (LaneNumberInV0{8, true}));
+    EXPECT_EQ(lane_number_in_v0(128, 2, 1, 64), (LaneNumberInV0{64, false}));
+    EXPECT_EQ(lane_number_in_v0(48, 1, 1, 64), (LaneNumberInV0{64, true}));
+    EXPECT_EQ(lane_number_in_v0(65, 1, 1, 64), (LaneNumberInV0{64, false}));
+    EXPECT_EQ(lane_number_in_v0(48, 2, 1, 64), LaneNumberInV0{});
+
+    constexpr LaneNumberInV0 one_wave{64, true};
+    EXPECT_EQ(first_thread_word({}), H);
+    EXPECT_EQ(first_thread_word(one_wave), D);
+    EXPECT_EQ(first_thread_word(one_wave, 0xc5), D);   // unsigned
+    EXPECT_EQ(first_thread_word(one_wave, 0x82, 0x24), D);   // v0 == 0 and EXEC
+    EXPECT_EQ(first_thread_word(one_wave, 0x82), H);   // the other lanes
+    // The second wave's lane 0 has X = 64, and with 8 columns lane 8 has X = 0 too: the branch
+    // over the write can be taken, or the write says nothing about lane 0 alone.
+    EXPECT_EQ(first_thread_word({64, false}), H);
+    EXPECT_EQ(first_thread_word({8, true}), D);   // lane 0 is still one of them
+    // v0 is another number by then; and lane 0 is not known to be on.
+    EXPECT_EQ(first_thread_word(one_wave, 0x85, 0x37, {v_mov(0, 128)}), H);
+    EXPECT_EQ(first_thread_word(one_wave, 0x85, 0x37, {}, false), H);
+    // v0 == 64 holds in no lane of a row of 64.
+    EXPECT_EQ(first_thread_word(one_wave, 0x82, 0x37, {}, true, 64), D);
+}
+
+// Two loops share the middle: the inner one's branch comes before the write of v0, and only the outer
+// one's brings that write round to the comparison.
+TEST(IrWordFacts, TheLaunchsV0IsGoneAfterAnOverlappingLoopWroteIt) {
+    const auto word = [](uint32_t written) {
+        std::vector<uint32_t> words = {0x7d0a0080u, sop1(0x37, 12, kVcc), v_mov(3, 128),
+                                       s_mov64(kExec, 12)};
+        const std::vector<uint32_t> read = readlane(bit(0));
+        words.insert(words.end(), read.begin(), read.end());
+        const auto back = [&](uint32_t target) {
+            words.push_back(
+                sopp(kScc0 + 1, (target - static_cast<uint32_t>(words.size()) - 1) & 0xffffu));
+        };
+        words.push_back(v_mov(6, 8));   // 6: the outer loop returns here
+        back(0);
+        words.push_back(v_mov(written, 128));
+        back(6);
+        words.push_back(kEndpgm);
+        const auto p = analyze(words, {{vgpr_word(0), D}, {kSccWord, D}},
+                               {.lanes_from_zero = true, .v0_at_entry = {64, true}});
+        return p->at(5, 8);
+    };
+    EXPECT_EQ(word(9), D);
+    EXPECT_EQ(word(0), H);
+}
+
+// A lane that is off compares as 0, so EXEC = vcc need not hold lane 0.
+TEST(IrWordFacts, AComparisonOfTheLaunchsV0UnderAPartialExecShowsNoLaneOn) {
+    const auto word = [](bool full) {
+        std::vector<uint32_t> words = {0x7d040080u, s_mov64(kExec, kVcc), v_mov(3, 128)};
+        const std::vector<uint32_t> read = readlane(bit(0));
+        words.insert(words.end(), read.begin(), read.end());
+        words.push_back(kEndpgm);
+        const auto p =
+            analyze(words, {{vgpr_word(0), D}},
+                    {.entry_exec_full = full, .lanes_from_zero = true, .v0_at_entry = {64, true}});
+        return p->at(static_cast<uint32_t>(p->ins.size() - 1), 8);
+    };
+    EXPECT_EQ(word(true), D);
+    EXPECT_EQ(word(false), H);
+}
+
+// In a loop that writes v0 at its end, only the first pass has the launch's.
+TEST(IrWordFacts, TheLaunchsV0IsGoneAfterALoopWroteIt) {
+    const auto loop = [](uint32_t written) {
+        std::vector<uint32_t> words = {0x7d0a0080u, sop1(0x37, 12, kVcc), v_mov(3, 128),
+                                       s_mov64(kExec, 12)};
+        const std::vector<uint32_t> read = readlane(bit(0));
+        words.insert(words.end(), read.begin(), read.end());
+        words.insert(words.end(), {v_mov(6, 8), v_mov(written, 128),
+                                   sopp(kScc0 + 1, static_cast<uint32_t>(-9) & 0xffffu), kEndpgm});
+        const auto p = analyze(words, {{vgpr_word(0), D}, {kSccWord, D}},
+                               {.lanes_from_zero = true, .v0_at_entry = {64, true}});
+        return p->at(5, 8);
+    };
+    EXPECT_EQ(loop(9), D);
+    EXPECT_EQ(loop(0), H);
+}
+
 }   // namespace

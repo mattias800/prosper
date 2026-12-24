@@ -118,15 +118,16 @@ TEST_F(IrImageD16Execution, PartialAndEmptyExecPreserveEveryDestinationWord) {
                 execute(a, wave, mask, index++);
             }
 }
-TEST(IrImageD16Cases, IntegerD16LoadsStayRefusedWithDwordControl) {
+TEST(IrImageD16Cases, IntegerD16LoadsCompileBesideTheDwordControl) {
     for (bool nsa : {false, true}) {
         const cases::Arm a{0, 15, nsa};
         const auto good = cases::program(a, 64, 0, 0, false, true);
         EXPECT_FALSE(recompile_compute(good.code.data(), good.code.size(), &good.table, good.config)
                          .empty());
-        const auto bad = cases::program(a, 64, 0, 0, true, true);
-        EXPECT_TRUE(
-            recompile_compute(bad.code.data(), bad.code.size(), &bad.table, bad.config).empty());
+        const auto halves = cases::program(a, 64, 0, 0, true, true);
+        EXPECT_FALSE(
+            recompile_compute(halves.code.data(), halves.code.size(), &halves.table, halves.config)
+                .empty());
     }
 }
 TEST(IrImageD16Witness, ExportsEveryExistingForm) {

@@ -685,6 +685,16 @@ bool has_unused_scalars(const uint32_t* code, size_t dwords, uint32_t wave_size)
 }
 }   // namespace
 
+bool compute_resources_need_group_counts(const ShaderResourceTable* table) {
+    return table && std::ranges::any_of(table->resources, [](const ShaderResource& resource) {
+               return is_nullable_raw_buffer_marker_candidate(resource) ||
+                      is_gta5_selected_sbuffer_marker_candidate(resource) ||
+                      is_gta5_packed_pointer_marker_candidate(resource) ||
+                      is_indirect_pointer_relocation_marker_candidate(resource) ||
+                      is_gta5_cf9200_no_backing_marker_candidate(resource);
+           });
+}
+
 std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
                                         const ShaderResourceTable* rt,
                                         const ComputeShaderConfig& config,
@@ -693,9 +703,12 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
                                               config.wave_size))
         return {};
     if (config.allocated_vgprs && dwords > UINT32_MAX) return {};
-    if (!arbitrary_placeholder_attempt_active())
+    if (!arbitrary_placeholder_attempt_active()) {
+        ComputeShaderConfig seen = config;
+        if (!compute_resources_need_group_counts(rt)) forget_group_counts(seen);
         return recompile_with_arbitrary_placeholders(
-            diagnostic, [&] { return recompile_compute(code, dwords, rt, config, diagnostic); });
+            diagnostic, [&] { return recompile_compute(code, dwords, rt, seen, diagnostic); });
+    }
     // ADR 0006: the switch-type choices come from the request, not from the environment. Entries the
     // caller left unset still fall through to their live read until the other stages migrate too.
     CompilerChoiceScope request_choices(config.choices);
@@ -882,6 +895,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                        ComputeConstantFoldAttempt* fold_attempt,
                        std::vector<uint32_t>* store_loop_data_retry) {
     if (!config.float_transport.canonical()) return {};
+    const MemoryContractScope contracts;
     const bool has_null_guarded_raw_store = rt &&
         std::any_of(rt->resources.begin(), rt->resources.end(),
                     is_proven_null_guarded_raw_store);
@@ -962,6 +976,10 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     // only a place to finish the invocation after either guest arm has terminated.
     (void)extend_terminating_if_else(code, dwords, ins);
     if (!allocated_vgpr_inventory_fits(ins, config.allocated_vgprs)) return {};
+    const uint32_t allocated_vgprs =
+        config.allocated_vgprs
+            ? config.allocated_vgprs
+            : compute_relative_allocation(ins, config.compute_pgm_rsrc1, wave_size);
     LdsFminmaxSynchronization lds_fminmax_synchronization;
     if (!prepare_lds_fminmax_synchronization(
             ins, diagnostic, local_count <= wave_size, &lds_fminmax_synchronization))
@@ -1156,7 +1174,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     b.storage_buffer_int64_atomics = config.storage_buffer_int64_atomics;
     b.packed_r11_storage = config.packed_r11_storage;
     b.compute_pgm_rsrc1 = config.compute_pgm_rsrc1;
-    b.allocated_vgprs = config.allocated_vgprs;
+    b.allocated_vgprs = allocated_vgprs;
     b.compute_fp16_overflow = config.fp16_overflow;
     b.begin(1, rt, local_x, local_y, local_z, wave_size,
             static_cast<uint32_t>(config.user_sgprs.size()));
@@ -1232,9 +1250,8 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     // per-invocation scalar inputs and therefore cannot inherit this launch contract.
     b.native_logical_uniform_launch = true;
     b.guest_compute_launch = compute_dispatch_launch_profile(config);
-    if (config.allocated_vgprs) rs.max_vgpr = static_cast<int>(config.allocated_vgprs - 1);
-    seed_vector_word_definedness(rs, ins, false, b.wave_size, &launch_inventory,
-                                 config.allocated_vgprs);
+    if (allocated_vgprs) rs.max_vgpr = static_cast<int>(allocated_vgprs - 1);
+    seed_vector_word_definedness(rs, ins, false, b.wave_size, &launch_inventory, allocated_vgprs);
     configure_compute_placeholder_origins(rs, config);
     b.placeholder_origin_program = rs.placeholder_origin_program;
     b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
@@ -1306,6 +1323,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
             local_x, local_y, local_z);
         return {};
     }
+    if (!MemoryContractScope::holds(b.diagnostic)) return {};
     auto module = b.finish();
     retain_missing_register_reads(b, ins, module);
     return module;

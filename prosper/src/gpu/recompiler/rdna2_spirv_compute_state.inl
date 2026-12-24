@@ -107,6 +107,8 @@
     std::set<int> whole_lane_vgprs;   // find_whole_lane_vgprs; set by the compute and fragment shells
     // The v_writelane_b32 pcs whose slot is not read again (unread_lane_spills).
     std::unordered_set<uint32_t> unread_lane_spill_pcs;
+    std::unordered_set<uint32_t> wave_minimum_pcs;   // fragment_wave_minimum.hpp
+    std::unordered_set<uint32_t> active_lane_reads;   // RegState::active_lane_reads
     // Observation only (rdna2_missing_register_reads.hpp).
     std::vector<MissingRegisterRead> missing_register_reads;
     LostScalarWords lost_scalars;   // whose markers `code` may hold
@@ -367,6 +369,10 @@
     std::set<uint32_t> native_logical_data_beyond_mask_spill_pcs;
     // For each of those logicals, one instruction that reads its DATA. Named when it is refused.
     std::map<uint32_t, uint32_t> native_logical_data_readers;
+    // The 32-bit logical ops on a half of VCC that were emitted as lanes (WordFactOptions).
+    std::set<uint32_t> bool_vcc_halves;
+    // The reads scalar_scope_local_index_waterfall accepts, once somebody has asked.
+    mutable std::optional<std::set<uint32_t>> local_waterfall_reads;
     // Original native MOV-to-VCC generations whose proved Bool has no physical DATA live-out.
     std::set<uint32_t> native_bool_only_vcc_copy_pcs;
     // Invocation-domain fragment copies retain only their existing predicate, never DATA words.

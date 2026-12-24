@@ -3214,6 +3214,22 @@ int main() {
         selected_table_rt, selected_table_shader.data(), selected_table_shader.size(),
         selected_table_seed, std::size(selected_table_seed));
     assign_convention_bindings(selected_table_rt, 2);
+    // The same table with the V#'s place in the record added in the register, not in the load.
+    std::vector<uint32_t> added_table_shader(selected_table_shader.begin(),
+                                             selected_table_shader.end());
+    added_table_shader[3] = 0xd4000000u;
+    added_table_shader.insert(added_table_shader.begin() + 2,
+                              0x816a6a88u);   // s_add_i32 vcc_lo, 8, vcc_lo
+    ShaderResourceTable added_table_rt;
+    add_compute_buffer_resources(added_table_rt, added_table_shader.data(),
+                                 added_table_shader.size(), selected_table_seed,
+                                 std::size(selected_table_seed));
+    const ShaderResource* added_table_resource = added_table_rt.by_fetch_pc(6u);
+    CHECK(added_table_resource && added_table_resource->table_entries.size() == 5u &&
+              added_table_resource->table_entry_stride == 120u &&
+              added_table_resource->table_entries[4].gpu_addr ==
+                  reinterpret_cast<uint64_t>(selected_table_payload[4]),
+          "a selected table finds its V#s where the offset register adds the field's place");
     const ShaderResource* selected_table_resource = selected_table_rt.by_fetch_pc(5u);
     ComputeShaderConfig selected_table_config;
     selected_table_config.user_sgprs.assign(

@@ -1,3 +1,4 @@
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/ir/cfg/guest_cfg.hpp"
@@ -90,10 +91,14 @@ PlaceholderRoots PlaceholderOriginTrace::before(uint32_t pc,
                             in.fmt == Rdna2Format::MIMG || in.fmt == Rdna2Format::SMEM;
         const bool supplied_scalar_load = in.fmt == Rdna2Format::SMEM && program.observations &&
                                           program.observations->native_inputs.contains(in.pc);
-        if (memory && !supplied_scalar_load &&
-            (!program.observations ||
-             !program.observations->arbitrary_memory_results.contains(in.pc) ||
-             !program.observations->arbitrary_memory_results.at(in.pc)))
+        const auto proved = [&] {
+            if (!program.observations) return false;
+            const auto& results = program.observations->arbitrary_memory_results;
+            if (const auto known = results.find(in.pc); known != results.end())
+                return known->second;
+            return in.fmt != Rdna2Format::SMEM && assume_memory_contract(in.pc);
+        };
+        if (memory && !supplied_scalar_load && !proved())
             roots.insert({PlaceholderOrigin::UnprovedMemoryResult, word, in.pc});
         // The legacy read inventory intentionally declines uninventoried image forms and
         // implicit LDS/GDS sources. Name that gap instead of inventing an unloaded root.

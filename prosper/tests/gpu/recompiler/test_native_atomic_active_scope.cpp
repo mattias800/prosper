@@ -233,33 +233,27 @@ TEST(NativeAtomicActiveScope, ExchangeReturnsTheOldWordInsideTheSameCurrentCohor
     for (size_t i = 3; i < returned.size(); ++i) EXPECT_EQ(returned[i], 0xdeadbeefu) << i;
 }
 
-TEST(NativeAtomicActiveScope, MissingAtomicDataAndScalarOffsetStillRefuse) {
-    for (bool offset : {false, true}) {
-        SCOPED_TRACE(offset ? "missing scalar offset"
-                            : "expanded reader of missing inactive VDATA");
-        auto code = program();
-        if (offset)
-            code[18] = 0x3c020007u; // the existing atomic packet with absent s60 as SOFFSET
-        else {
-            // Active GLC returns read memory. Restoring C also exposes inactive lanes'
-            // actual old-VDATA fallback, which the atomic did not replace.
-            code[12] = 0x7e00023cu;
-            code.insert(code.begin() + 20, 0xbefe0406u);
-            const auto back = code.size() - 5;
-            code[back] = 0xbf850000u | static_cast<uint16_t>(11 - static_cast<int>(back) - 1);
-        }
-        const auto c = config();
-        const auto table = resources();
-        const uint64_t address = 0x5497090800ull + offset;
-        EXPECT_TRUE(recompile_compute(code.data(), code.size(), &table, c,
-                                      {RecompileDiagnosticStage::Compute, address})
-                        .empty());
-        if (!offset)
-            EXPECT_NE(
-                last_terminal_reject_reason(address).find("fabricated-fresh-mask-source pc=21 "),
-                std::string::npos)
-                << last_terminal_reject_reason(address);
-    }
+TEST(NativeAtomicActiveScope, AMissingScalarOffsetStillRefuses) {
+    auto code = program();
+    code[18] = 0x3c020007u; // the existing atomic packet with absent s60 as SOFFSET
+    const auto table = resources();
+    EXPECT_TRUE(recompile_compute(code.data(), code.size(), &table, config(),
+                                  {RecompileDiagnosticStage::Compute, 0x5497090801ull})
+                    .empty());
+}
+// The atomic returns what memory held, and the lanes it leaves out keep the unloaded s60. Neither is
+// a value the program lost, so the comparison may read them (ADR 0038).
+TEST(NativeAtomicActiveScope, AComparisonReadsTheReturnedWordBesideTheUnloadedOldOne) {
+    auto code = program();
+    code[12] = 0x7e00023cu;   // v0 = s60, which the atomic adds and then replaces
+    code.insert(code.begin() + 20, 0xbefe0406u);   // EXEC again holds the lanes left out
+    const auto back = code.size() - 5;
+    code[back] = 0xbf850000u | static_cast<uint16_t>(11 - static_cast<int>(back) - 1);
+    const auto table = resources();
+    EXPECT_FALSE(recompile_compute(code.data(), code.size(), &table, config(),
+                                   {RecompileDiagnosticStage::Compute, 0x5497090800ull})
+                     .empty())
+        << last_terminal_reject_reason(0x5497090800ull);
 }
 
 namespace {
@@ -322,16 +316,19 @@ TEST(NativeAtomicActiveScope, APreservedOuterCohortKeepsOnlyCurrentDataDependenc
     for (size_t i = 52; i < returned.size(); ++i) EXPECT_EQ(returned[i], 0xdeadbeefu) << i;
 }
 
-TEST(NativeAtomicActiveScope, AMissingScalarPredicateSiblingStillRefuses) {
+// s36 from s60, which nothing loads: the cached vector cannot supply this word. The compare is only
+// admitted as one of an unloaded word (ADR 0038), never as a known one.
+TEST(NativeAtomicActiveScope, AMissingScalarPredicateSiblingIsAdmittedAsUnloadedOnly) {
     auto code = mixed_cohort_program();
-    code[0] = 0xbea4033cu; // s36 from absent s60; the cached vector cannot supply this word
     const auto c = config();
     const auto table = resources();
     constexpr uint64_t address = 0x5497090a00ull;
-    EXPECT_TRUE(recompile_compute(code.data(), code.size(), &table, c,
-                                  {RecompileDiagnosticStage::Compute, address})
-                    .empty());
-    EXPECT_NE(last_terminal_reject_reason(address).find("fabricated-fresh-mask-source pc=23 "),
-              std::string::npos)
-        << last_terminal_reject_reason(address);
+    const auto known = recompile_compute(code.data(), code.size(), &table, c,
+                                         {RecompileDiagnosticStage::Compute, address});
+    EXPECT_EQ(arbitrary_placeholder_reads(known).fresh_mask, 0u);
+    code[0] = 0xbea4033cu;
+    const auto module = recompile_compute(code.data(), code.size(), &table, c,
+                                          {RecompileDiagnosticStage::Compute, address});
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
+    EXPECT_GT(arbitrary_placeholder_reads(module).fresh_mask, 0u);
 }

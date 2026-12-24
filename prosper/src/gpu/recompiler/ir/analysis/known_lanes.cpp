@@ -2,6 +2,7 @@
 #include "gpu/recompiler/ir/analysis/known_lanes.hpp"
 
 #include "gpu/recompiler/ir/analysis/state_words.hpp"
+#include "gpu/recompiler/rdna2_recompile_shared.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <optional>
@@ -90,6 +91,51 @@ uint32_t last_writer(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins, u
     return kNone;
 }
 
+// No instruction that can have run before `inst` writes v0.
+bool v0_is_the_launchs(std::span<const Rdna2Inst> ins, uint32_t inst) {
+    uint32_t last = inst;   // the last instruction that can run before it
+    for (uint32_t at = inst; at < ins.size(); ++at)
+        if (ins[at].fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(ins[at].opcode) &&
+            branch_target(ins[at]) <= ins[last].pc)
+            last = at;
+    for (uint32_t at = 0; at <= last; ++at)
+        if (writes_vgpr(ins[at], 0)) return false;
+    return true;
+}
+
+// The lanes in which a comparison of the launch's v0 with a constant holds. A lane that is off
+// writes 0, so only a comparison under a full EXEC (`full`) shows a lane to be on.
+// CONFIDENCE: HIGH -- ISA 70648 12.7: per type EQ is F + 2 and NE is F + 5; F is 0x80 for I32 and
+// 0xC0 for U32, and 0x10 more also writes EXEC.
+KnownLanes compared_with_v0(std::span<const Rdna2Inst> ins, uint32_t inst, bool full, uint64_t wave,
+                            LaneNumberInV0 v0) {
+    const Rdna2Inst& in = ins[inst];
+    const bool sdwa_whole = !in.has_sdwa || (in.sdwa_src0_sel == 6 && in.sdwa_src1_sel == 6);
+    if (!v0.modulo || (in.fmt != Rdna2Format::VOPC && in.fmt != Rdna2Format::VOP3) || in.has_dpp ||
+        !sdwa_whole || in.opcode >= 0x100)
+        return {};
+    const uint32_t test = in.opcode & ~0x50u;
+    if (test != 0x82 && test != 0x85) return {};
+    const auto is_v0 = [](const Operand& of) {
+        return of.kind == OperandKind::VGPR && of.value == 0;
+    };
+    const Operand& constant = is_v0(in.src[1]) ? in.src[0] : in.src[1];
+    if ((!is_v0(in.src[0]) && !is_v0(in.src[1])) || constant.kind != OperandKind::InlineInt ||
+        constant.value < 0 || !v0_is_the_launchs(ins, inst))
+        return {};
+    const auto x = static_cast<uint32_t>(constant.value);
+    uint64_t equal = 0;   // the lanes that can have it
+    for (uint32_t lane = 0; lane < 64; ++lane)
+        if (lane % v0.modulo == x % v0.modulo && (!v0.exact || x < v0.modulo))
+            equal |= uint64_t{1} << lane;
+    equal &= wave;
+    KnownLanes known{0, ~equal & wave};
+    if (v0.exact) known.on = equal;
+    if (test == 0x85) known = inverted(known);
+    if (!full) known.on = 0;
+    return known;
+}
+
 int scalar_operand(const Operand& operand) {
     const bool scalar = operand.kind == OperandKind::SGPR || operand.kind == OperandKind::Special;
     return scalar && operand.value <= kVccWord + 1 ? operand.value : -1;
@@ -97,8 +143,20 @@ int scalar_operand(const Operand& operand) {
 
 }   // namespace
 
+// CONFIDENCE: HIGH -- threads are numbered X first, then Y, then Z, and fill the lanes of the
+// group's waves in that order (ISA 70648 3.10; prosper launches its own groups the same way).
+LaneNumberInV0 lane_number_in_v0(uint32_t local_x, uint32_t local_y, uint32_t local_z,
+                                 uint32_t wave_size) {
+    if (!local_x || !local_y || !local_z) return {};
+    if (local_x % wave_size == 0) return {wave_size, local_x == wave_size};
+    if (wave_size % local_x == 0) return {local_x, true};
+    if (local_y * local_z == 1) return {wave_size, local_x < wave_size};
+    return {};
+}
+
 std::vector<KnownLanes> known_lanes(std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
-                                    const std::vector<bool>& full, uint32_t wave_size) {
+                                    const std::vector<bool>& full, uint32_t wave_size,
+                                    LaneNumberInV0 v0) {
     const uint64_t wave = wave_size == 32 ? 0xffffffffull : ~0ull;
     std::vector<KnownLanes> known(values.values.size());
     const auto of = [&](uint32_t id) {
@@ -130,10 +188,13 @@ std::vector<KnownLanes> known_lanes(std::span<const Rdna2Inst> ins, const cfg::E
             case Operation::Kind::NotAnd: return both(inverted(a), b);
             case Operation::Kind::None: break;
         }
+        const uint32_t before = values.exec_before[value.inst];
+        KnownLanes made = compared_with_v0(
+            ins, value.inst, before != kNone && full[values.representative(before)], wave, v0);
         // A subset has no lane its set does not have.
         if (id < values.subset_of.size() && values.subset_of[id] != kNone)
-            return KnownLanes{0, of(values.subset_of[id]).off};
-        return known[id];
+            made.off |= of(values.subset_of[id]).off;
+        return made == KnownLanes{} ? known[id] : made;
     };
     // Nothing is known at first, and each step only adds, from what is already known.
     for (bool changed = true; changed;) {

@@ -122,10 +122,9 @@ TEST(UintD16Store, SparseUnsignedMasksStayRefusedBesideAValidControl) {
     for (uint32_t mask : {0u, 2u, 5u, 9u, 14u})
         expect_site_reject(fixture::program({.mask = mask}), resources);
 }
-TEST(UintD16Store, SignedAndLoadFormsDoNotGainUnsignedStoreAuthority) {
+TEST(UintD16Store, SignedImagesDoNotGainUnsignedStoreAuthority) {
     ASSERT_FALSE(fixture::compile(fixture::program(), fixture::table()).empty());
     expect_site_reject(fixture::program(), fixture::table(DataFormat::Sint32));
-    expect_site_reject(fixture::program({.opcode = 0}), fixture::table());
 }
 TEST(UintD16Store, StatusAndCacheModifiersRemainUnmodeled) {
     const auto resources = fixture::table();

@@ -201,7 +201,7 @@ static bool note_refused_shader_impl(const char* stage, uint64_t address, const 
     for (char& c : reject)
         if (c == '\n' || c == '\r' || c == '"') c = ' ';
     while (!reject.empty() && reject.back() == ' ') reject.pop_back();
-    if (reject.size() > 240) reject.resize(240);
+    if (reject.size() > 600) reject.resize(600);
     if (FILE* index = std::fopen((std::filesystem::path(dir) / "index.txt").string().c_str(), "a")) {
         std::fprintf(index,
                      "%s addr=0x%llx dwords=%zu hash=%016llx first_bad_fmt=%d "

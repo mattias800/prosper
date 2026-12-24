@@ -30,6 +30,9 @@ struct MemoryWriteWord {
 // the resource table answers for them. So is an ADDTID spill, whose slot carries its fact.
 std::vector<MemoryWriteWord> memory_write_words(const Rdna2Inst& in);
 
+// The words `in` sends out of the wave: those, or the VGPRs of an export. A step lists neither.
+std::vector<WordId> sent_words(const Rdna2Inst& in);
+
 struct MemoryWriteInput {
     uint32_t inst = 0, pc = 0;   // the store or atomic
     WriteInput role = WriteInput::Address;

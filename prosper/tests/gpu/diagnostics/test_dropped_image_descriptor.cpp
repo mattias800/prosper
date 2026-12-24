@@ -47,10 +47,15 @@ TEST(DroppedImageDescriptor, OncePerSiteAndBounded) {
         << "a different reason at the same site is a different fact";
     EXPECT_TRUE(note_dropped_image_descriptor(0x2000, 4, 0, kKenaNullShaped, "base-zero"))
         << "the same pc in another program is another site";
-    size_t printed = 3;
-    for (uint32_t pc = 100; pc < 100 + 2 * kDroppedImageDescriptorMaxReports; ++pc)
+    size_t printed = 0;
+    for (uint32_t pc = 100; pc < 120; ++pc)
+        printed += note_dropped_image_descriptor(0x3000, pc, 0, kKenaNullShaped, "bad") ? 1 : 0;
+    EXPECT_EQ(printed, kDroppedImageDescriptorMaxPerProgram)
+        << "one program with a bad table leaves lines for the others";
+    printed += 3;
+    for (uint64_t program = 0; program < 2 * kDroppedImageDescriptorMaxReports; ++program)
         printed +=
-            note_dropped_image_descriptor(0x3000, pc, 0, kKenaNullShaped, "base-zero") ? 1 : 0;
+            note_dropped_image_descriptor(0x4000 + program, 4, 0, kKenaNullShaped, "bad") ? 1 : 0;
     EXPECT_EQ(printed, kDroppedImageDescriptorMaxReports);
 }
 

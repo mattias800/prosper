@@ -1,0 +1,25 @@
+// What a computed scalar byte offset is made of: index * multiple + constant.
+//
+// A guest that picks one record of a table computes the offset as `index * record size`, plus the
+// place of the wanted field in the record. The index is only known on the GPU; the rest is in code.
+#pragma once
+#include "gpu/recompiler/rdna2_decode.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace prosper::gpu {
+struct ScalarOffsetForm {
+    uint32_t multiple = 1;   // 0: the offset is the constant alone
+    uint32_t constant = 0;   // modulo 2^32, as the hardware adds
+    // The constant, which may be negative, as a place in a record of `stride` bytes.
+    uint32_t constant_in(uint32_t stride) const {
+        const int64_t rest = static_cast<int32_t>(constant) % int64_t{stride};
+        return static_cast<uint32_t>(rest < 0 ? rest + stride : rest);
+    }
+    bool operator==(const ScalarOffsetForm&) const = default;
+};
+// The form of scalar register `reg` where instruction `at` reads it. The search stays in that
+// instruction's basic block, so a register written before it is {1, 0}: any value.
+ScalarOffsetForm scalar_offset_form(std::span<const Rdna2Inst> ins, size_t at, int reg);
+}   // namespace prosper::gpu

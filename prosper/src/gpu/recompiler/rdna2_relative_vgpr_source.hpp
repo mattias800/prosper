@@ -17,6 +17,10 @@ void add_allocated_relative_write(const Rdna2Inst&, uint32_t allocation, std::se
 bool allocated_vgpr_inventory_fits(const std::vector<Rdna2Inst>&, uint32_t allocation);
 bool allocated_relative_write_needs_dispatcher(const std::vector<Rdna2Inst>& instructions);
 bool compute_vgpr_allocation_is_canonical(uint32_t words, uint32_t rsrc1, uint32_t wave_size);
+// The bank of a compute program that picks a VGPR by a computed index, from its launch register; 0
+// when the program does not, or the register does not say.
+uint32_t compute_relative_allocation(const std::vector<Rdna2Inst>& instructions, uint32_t rsrc1,
+                                     uint32_t wave_size);
 // The VGPRs a pixel launch gives the program, for a program that reads one through M0; 0 when the
 // launch word is unknown or nothing needs the bound. `unbounded` names why a program that needs it
 // has none.

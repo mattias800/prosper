@@ -67,6 +67,7 @@ TEST(AllocatedMovrels, UserValuesDoNotSpecializeTheRuntimeChoice) {
 TEST(AllocatedMovrels, UnknownAllocationCannotAuthorizeAnUnboundedIndex) {
     auto c = fixture::config(23);
     c.allocated_vgprs = 0;
+    c.compute_pgm_rsrc1 = 0;   // the launch does not tell either
     const auto words = fixture::program();
     const auto resources = prosper::test::arbitrary_placeholder::table();
     EXPECT_TRUE(recompile_compute(words.data(), words.size(), &resources, c).empty());
@@ -83,6 +84,26 @@ TEST(AllocatedMovrels, ADeclaredAllocationCannotSupplyALostCandidate) {
     expect_output(words, resources, c, expected);
     const auto provided = prosper::test::arbitrary_placeholder::relative_after_writelane(false);
     EXPECT_FALSE(recompile_compute(provided.data(), provided.size(), &resources, c).empty());
+}
+// A live dispatch names no allocation; its launch register holds it.
+TEST(AllocatedMovrels, TheLaunchRegisterGivesTheBank) {
+    const auto words = fixture::program();
+    std::vector<Rdna2Inst> ins;
+    rdna2_walk(words.data(), words.size(), ins);
+    const uint32_t rsrc1 = fixture::config(23).compute_pgm_rsrc1;
+    EXPECT_EQ(compute_relative_allocation(ins, rsrc1, 64), 24u);
+    EXPECT_EQ(compute_relative_allocation(ins, 0, 64), 0u);
+    EXPECT_EQ(compute_relative_allocation(ins, UINT32_MAX, 64), 0u);
+    EXPECT_EQ(compute_relative_allocation(ins, kDefaultComputePgmRsrc1, 64), 0u);
+    EXPECT_EQ(compute_relative_allocation(std::vector<Rdna2Inst>{ins.back()}, rsrc1, 64),
+              0u);   // no computed index
+    // The program names registers past a bank of four.
+    EXPECT_EQ(compute_relative_allocation(ins, rsrc1 & ~63u, 64), 0u);
+
+    const auto resources = prosper::test::arbitrary_placeholder::table();
+    auto c = fixture::config(23);
+    c.allocated_vgprs = 0;
+    EXPECT_EQ(recompile_compute(words.data(), words.size(), &resources, c), fixture::compile(23));
 }
 TEST(AllocatedMovrels, AllocationMustAgreeWithRsrc1GranularityAndWaveSize) {
     EXPECT_TRUE(compute_vgpr_allocation_is_canonical(0, UINT32_MAX, 64));

@@ -22,6 +22,26 @@ ShaderCompileKey vertex_key() {
 }
 }   // namespace
 
+// Two mip chains of different lengths give the same module; one level and several do not, and the
+// tail counts where the compiler asks about it.
+TEST(ShaderVariants, AMipChainCountsAsOneLevelOrSeveral) {
+    const auto key = [](ResourceClass cls, uint32_t levels, bool tail) {
+        ShaderResource image;
+        image.cls = cls;
+        image.declared_mip_levels = levels;
+        image.in_mip_tail = tail;
+        ShaderResourceCompileKey compiled;
+        compiled.set_mip_shape(image);
+        return compiled;
+    };
+    constexpr auto kTexture = ResourceClass::Texture, kStorage = ResourceClass::StorageImage;
+    EXPECT_TRUE(key(kTexture, 3, false) == key(kTexture, 12, true));
+    EXPECT_FALSE(key(kTexture, 1, false) == key(kTexture, 2, false));
+    EXPECT_FALSE(key(kTexture, 1, false) == key(kTexture, 1, true));
+    EXPECT_TRUE(key(kStorage, 3, false) == key(kStorage, 12, false));
+    EXPECT_FALSE(key(kStorage, 3, false) == key(kStorage, 3, true));
+}
+
 TEST(ShaderVariants, NamesEveryKindOfDifference) {
     const auto base = vertex_key();
     EXPECT_TRUE(shader_key_differences(base, vertex_key()).empty()) << "equal words, other storage";
@@ -45,13 +65,13 @@ TEST(ShaderVariants, AnnouncesAProgramOnceItReachesSixteen) {
     testing::internal::CaptureStderr();
     for (uint32_t i = 0; i < 15; ++i) {
         key.resources[0].stride = i;
-        note_shader_variant(program, key, 2.0);
+        note_shader_variant(program, key, 2.0, {});
     }
     EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
     testing::internal::CaptureStderr();
     for (uint32_t i = 15; i < 20; ++i) {
         key.resources[0].stride = i;
-        note_shader_variant(program, key, 2.0);
+        note_shader_variant(program, key, 2.0, {});
     }
     EXPECT_EQ(testing::internal::GetCapturedStderr(),
               "[perf-alarm] rule=shader-variants program=0x50d1b50000 stage=vertex variants=16 "
@@ -79,4 +99,26 @@ TEST(ShaderVariants, TheVertexCountIsNoVariant) {
     EXPECT_EQ(identity(3, 2), identity(3000, 2));
     EXPECT_EQ(identity(3, 1), identity(3000, 0)) << "an unknown instance count";
     EXPECT_NE(identity(3, 1), identity(0, 1)) << "without a count nothing is pushed";
+}
+
+TEST(ShaderVariants, TheExitReportNamesTheFieldsOfARepeatedModule) {
+    reset_shader_variants_for_test();
+    EXPECT_EQ(shader_compile_report(), "");
+    const std::vector<uint32_t> first{1, 2, 3}, second{1, 2, 4};
+    auto key = vertex_key();
+    note_shader_variant(0x1000, key, 5.0, first);
+    key.resources[0].stride = 8;
+    note_shader_variant(0x1000, key, 6.0, second);   // the stride matters
+    key.force_position_w = !key.force_position_w;
+    note_shader_variant(0x1000, key, 7.0, second);   // and this does not
+    note_shader_variant(0x2000, key, 1.0, second);   // another program
+    key.resources[0].stride = 12;
+    note_shader_variant(0x1000, key, 9.0, {});
+    key.resources[0].stride = 16;
+    note_shader_variant(0x1000, key, 9.0, {});
+    EXPECT_EQ(shader_compile_report(),
+              "[shader-compiles] 6 compiles of 2 programs took 37 ms; 1 (7 ms) gave a module the "
+              "program already had; 2 (18 ms) were refused, 1 (9 ms) of them again\n"
+              "[shader-compiles]   repeated=1 ms=9 only-changed=resource.stride\n"
+              "[shader-compiles]   repeated=1 ms=7 only-changed=force_position_w");
 }

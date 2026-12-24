@@ -11,7 +11,8 @@
 // for one instruction: v_writelane keeps the lane and drops the VGPR (its slots replace it), and the
 // next merge fills the gap with zero. WordFactOptions::lane_write_drops_vgpr says so in the facts.
 // Some routes give every lane its own value for v_readfirstlane_b32, so whoever asks says which
-// (ReadfirstRoutes), and what such a read writes is unknown (WordFactOptions::own_lane_readfirsts).
+// (EmittedRoutes), and what such a read writes is unknown (WordFactOptions::own_lane_readfirsts).
+// The same goes for a 32-bit logical op on half of VCC, kept as a number or as lanes.
 // The CFG dispatcher also leaves out words its plan calls missing, so nothing is answered there.
 #pragma once
 
@@ -22,15 +23,22 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <unordered_set>
 #include <vector>
 
 namespace prosper::gpu::ir::analysis {
 
-// How the emitter lowers v_readfirstlane_b32 (rdna2_readfirst_route.hpp).
-struct ReadfirstRoutes {
-    std::vector<uint32_t> own_lane;   // pcs already emitted with each lane's own value
-    // Whether one at this pc gets the first active lane's. Unset: none does.
+// What the emitter has made of the instructions whose result depends on the route it took.
+struct EmittedRoutes {
+    // v_readfirstlane_b32 (rdna2_readfirst_route.hpp): pcs already emitted with each lane's own
+    // value, and whether one at this pc gets the first active lane's. Unset: none does.
+    std::vector<uint32_t> own_lane;
     std::function<bool(uint32_t pc)> first_lane;
+    // Null or WordFactOptions::never_empty_readfirsts.
+    const std::unordered_set<uint32_t>* never_empty = nullptr;
+    // WordFactOptions::bool_vcc_halves so far. One emitted later must not become one if an answer
+    // counted on its dword: EmissionFacts::counts_on_dword.
+    std::vector<uint32_t> bool_vcc_halves;
 };
 
 class EmissionFacts final : public cfg::EmissionObserver {
@@ -44,7 +52,18 @@ public:
     void seed(const WordLaunch& launch, bool begins_program);
     // Whether every value `in` reads in this VGPR is Defined in the lanes it reads it from. False
     // for anything the analysis was not told of.
-    bool reads_defined(const Rdna2Inst& in, int vgpr, const ReadfirstRoutes& routes);
+    bool reads_defined(const Rdna2Inst& in, int vgpr, const EmittedRoutes& routes);
+    // Calls `visit` for each VGPR that `in` reads and `wanted` accepts, with what it holds then.
+    struct Held {
+        Validity in_exec = Validity::Hard;   // in the lanes EXEC has on
+        Validity every_lane = Validity::Hard;
+    };
+    void read_vgprs(const Rdna2Inst& in, const EmittedRoutes& routes,
+                    const std::function<bool(int vgpr)>& wanted,
+                    const std::function<void(int vgpr, Held)>& visit);
+    // Whether answers already given took the result of `in`, a 32-bit logical op on a half of VCC,
+    // for a number.
+    bool counts_on_dword(const Rdna2Inst& in) const;
 
 private:
     struct Program {
@@ -60,8 +79,8 @@ private:
     void program(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
                  bool dispatcher) override;
     void instruction(const Rdna2Inst&) override {}
-    static bool begins_with_own_lane_scalars(const Program& program, const ReadfirstRoutes& routes);
-    const WordFacts& solved(Program& program, const ReadfirstRoutes& routes) const;
+    static bool begins_with_own_lane_scalars(const Program& program, const EmittedRoutes& routes);
+    const WordFacts& solved(Program& program, const EmittedRoutes& routes) const;
 
     std::vector<std::unique_ptr<Program>> programs_;   // since the last launch, in order
     WordLaunch launch_;
@@ -71,6 +90,6 @@ private:
 
 // Whether the active facts prove a VGPR read that the marks call hard. The caller has made sure that
 // prosper holds an SSA value for the register.
-bool hard_read_proven(const Rdna2Inst& in, int vgpr, const ReadfirstRoutes& routes);
+bool hard_read_proven(const Rdna2Inst& in, int vgpr, const EmittedRoutes& routes);
 
 }   // namespace prosper::gpu::ir::analysis

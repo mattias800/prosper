@@ -936,7 +936,7 @@ void check(const Case& c, const Wave& w, uint32_t block, uint32_t inst, Tally& t
             (read.pair_hi != kNoWord && program.words.index(read.pair_hi) == kNoWord))
             return false;
         SourceFacts source;
-        add_source(source, program, facts.lanes(), state, read);
+        add_source(source, program, facts.lanes(), facts.exec_before(inst), state, read);
         EXPECT_TRUE(holds_scalar(c, w, source, truth))
             << word_name(read.word) << (read.any_domain ? " bits" : "") << "/"
             << word_name(read.pair_hi) << " at " << inst << " is " << validity_name(truth)

@@ -7,6 +7,7 @@
 #include "gpu/execute/shader_cache_internal.hpp"
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -19,7 +20,13 @@ std::vector<std::string> shader_key_differences(const ShaderCompileKey& a,
 
 // One compiled variant of `program_address`. Announces a program at 16, 64, 256 and 1024 variants
 // ([perf-alarm] rule=shader-variants) with the fields that changed from one variant to the next.
-void note_shader_variant(uint64_t program_address, const ShaderCompileKey& key, double compile_ms);
+// `module` is what the compile gave (empty: refused). A module the program already had is a compile
+// that a smaller key would have saved; the exit report totals those with the fields to blame.
+void note_shader_variant(uint64_t program_address, const ShaderCompileKey& key, double compile_ms,
+                         std::span<const uint32_t> module);
+
+// The exit report, without a trailing newline. Empty when nothing was compiled.
+std::string shader_compile_report();
 
 // The line for one program, for the test. Empty when it has no variants.
 std::string shader_variant_line(uint64_t program_address);

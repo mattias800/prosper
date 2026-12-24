@@ -15,7 +15,9 @@
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
 #include "gpu/recompiler/rdna2_launch_word_use.hpp"
+#include "gpu/recompiler/fragment_wave_minimum.hpp"
 #include "gpu/recompiler/rdna2_native_fragment_collectives.hpp"
+#include "gpu/recompiler/rdna2_populated_exec.hpp"
 #include "gpu/recompiler/rdna2_native_parameter_base.hpp"
 #include "gpu/recompiler/rdna2_fragment_terminal_tail.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
@@ -429,6 +431,18 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         return {};
     std::vector<Rdna2Inst> ins;
     const size_t program_dwords = rdna2_walk(code, dwords, ins);
+    const uint64_t program_hash = shader_program_hash(code, program_dwords);
+    const uint32_t effective_wave_size =
+        effective_fragment_wave_size(wave_size, program_dwords, program_hash);
+    const WaveMinimums minimums = effective_wave_size == 64 && pcrel_dispatch_target == UINT32_MAX
+                                      ? rewrite_wave_minimums(code, dwords)
+                                      : WaveMinimums{};
+    if (!minimums.pcs.empty() && skip_to_native_fragment_collectives()) return {};
+    if (!minimums.code.empty()) {
+        code = minimums.code.data();
+        ins.clear();
+        rdna2_walk(code, dwords, ins);
+    }
     // Preserve every successful original module, including its instruction/id ordering. The
     // guarded retry is where the missing real entry service must replace the legacy fallback.
     const auto parameter_base =
@@ -514,8 +528,6 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                                  "invalid fragment interpolation layout");
         return {};
     }
-    const uint32_t effective_wave_size = effective_fragment_wave_size(
-        wave_size, program_dwords, shader_program_hash(code, program_dwords));
     SpirvCompute b;
     // Specialization may have rewritten the instruction inventory. Such a stream retains its
     // ordinary lowering; it cannot inherit the original program's parameter service.
@@ -534,7 +546,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     b.fragment_float_mode = float_mode;
     b.fragment_float_flags = float_flags;
     b.float_transport = float_transport;
-    b.fragment_program_hash = shader_program_hash(code, program_dwords);
+    b.fragment_program_hash = program_hash;
+    b.wave_minimum_pcs = minimums.pcs;
     b.wave_size = effective_wave_size;
     const char* unbounded = nullptr;
     b.allocated_vgprs =
@@ -746,6 +759,9 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     // cmpx is now ALLOWED (allow_exec_update=true): a fragment divergent-if (v_cmpx ... s_mov exec,saved)
     // is handled by EXEC predication like compute, and the export is guarded above. Memory ops need a
     // resource table. Loops (if any) are reconstructed by emit_body.
+    b.active_lane_reads = readfirst_with_a_lane_on(ins, /*at_entry=*/true);
+    b.active_lane_reads.insert(b.wave_minimum_pcs.begin(), b.wave_minimum_pcs.end());
+    rs.active_lane_reads = &b.active_lane_reads;
     seed_vector_word_definedness(
         rs, ins, /*native_interpolation=*/true, b.wave_size,
         system_inputs && pixel_launch_profile_known(*system_inputs) ? &launch_inventory : nullptr,

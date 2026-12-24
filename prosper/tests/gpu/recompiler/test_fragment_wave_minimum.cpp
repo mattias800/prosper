@@ -1,0 +1,194 @@
+// The guest's WaveActiveMin reads lanes 31 and 63 of a fold over every lane. In a wave the draw does
+// not fill, prosper has no such lanes: the fold's two reads become a minimum over the lanes that are
+// on (fragment_wave_minimum.hpp).
+#include "fixtures/fragment_wave_minimum.hpp"
+#include "fixtures/native_fragment_lane_values.hpp"
+#include "fixtures/native_fragment_readfirst.hpp"
+#include "fixtures/native_pixel_parameter.hpp"
+#include "gpu/recompiler/fragment_wave_minimum.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+namespace fixture = prosper::test::fragment_wave_minimum;
+namespace input = prosper::test::native_pixel_parameter;
+using fixture::Words;
+using prosper::gpu::rewrite_wave_minimums;
+
+bool rewritten(const Words& code) {
+    return !rewrite_wave_minimums(code.data(), code.size()).pcs.empty();
+}
+
+Words with(size_t at, uint32_t word) {
+    Words code = fixture::program();
+    code.at(at) = word;
+    return code;
+}
+
+Words inserted(size_t at, const Words& words) {
+    Words code = fixture::program();
+    code.insert(code.begin() + static_cast<ptrdiff_t>(at), words.begin(), words.end());
+    return code;
+}
+
+auto compile(const Words& code) {
+    return input::compile(code, prosper::test::native_fragment_readfirst::mapping());
+}
+
+TEST(FragmentWaveMinimum, TheReadsBecomeAReadUnderTheMask) {
+    const Words code = fixture::program();
+    const auto result = rewrite_wave_minimums(code.data(), code.size());
+    Words expected = code;
+    expected[fixture::kReadlane] = 0xbefe0404u;   // s_mov_b64 exec, s[4:5]
+    expected[fixture::kReadlane + 1] = 0x7e100501u;   // v_readfirstlane_b32 s8, v1
+    expected[fixture::kReadlane + 2] = 0xbefe0406u;   // s_mov_b64 exec, s[6:7]
+    expected[fixture::kReadlane + 3] = expected[fixture::kMin] = 0xbf800000u;
+    EXPECT_EQ(result.code, expected);
+    EXPECT_EQ(result.pcs.size(), 1u);
+    EXPECT_TRUE(result.pcs.contains(fixture::kReadlane + 1));
+}
+
+TEST(FragmentWaveMinimum, OnlyTheWholeFoldIsOne) {
+    ASSERT_TRUE(rewritten(fixture::program()));
+    // The wait states a compiler puts between them do not count.
+    EXPECT_TRUE(rewritten(inserted(fixture::kFold, {0xbf8cffffu})));
+    const std::pair<const char*, Words> others[] = {
+        {"another step", with(fixture::kFirstMin + 1, 0xff011302u)},
+        {"another opcode", with(fixture::kMin, 0x84080908u)},   // s_max_i32
+        {"another lane", with(fixture::kReadlane + 1, 0x00013d02u)},   // lane 30
+        {"another vector's lane", with(fixture::kReadlane + 1, 0x00013f03u)},
+        {"another EXEC restored", with(fixture::kRestore, 0xbefe0408u)},
+        {"another value folded", with(fixture::kFold + 2, 0x001202c0u)},   // none: 0
+        {"a min of other words", with(fixture::kMin, 0x83880a08u)},
+        {"a result over the saved mask", with(fixture::kMin, 0x83860908u)},
+        {"a use of the fold's inside",
+         inserted(fixture::kRestore, {0x7e0e0302u})},   // v_mov_b32 v7, v2
+    };
+    for (const auto& [what, code] : others) EXPECT_FALSE(rewritten(code)) << what;
+}
+
+TEST(FragmentWaveMinimum, TheMaskHasToBeWithinExec) {
+    EXPECT_FALSE(rewritten(with(fixture::kMaskWrite, 0xbe84046au)));   // s_mov_b64 s[4:5], vcc
+    EXPECT_FALSE(rewritten(with(fixture::kMaskWrite, 0x8784086au)));   // vcc & s[8:9]
+    // EXEC changes between the mask and the fold.
+    EXPECT_FALSE(rewritten(inserted(fixture::kFold, {0xbefe046au})));
+    // s_cbranch_scc1 from the start to the fold, past the mask.
+    EXPECT_FALSE(rewritten(inserted(0, {0xbf850004u})));
+    EXPECT_TRUE(rewritten(inserted(0, {0xbf850002u}))) << "to before the mask is written";
+}
+
+TEST(FragmentWaveMinimum, WhatTheFoldAlsoLeavesBehindMustNotBeRead) {
+    EXPECT_FALSE(rewritten(inserted(fixture::kMin + 1, {0x7e0e0209u})));   // v_mov_b32 v7, s9
+    EXPECT_FALSE(rewritten(inserted(fixture::kMin + 1, {0x85070808u})));   // s_cselect_b32 on SCC
+    EXPECT_TRUE(rewritten(inserted(fixture::kMin + 1, {0xbe890380u, 0x7e0e0209u})))
+        << "s9 written again first";
+}
+
+// Lanes 31 and 63 hold what the fold needs in a full wave; helper lanes are not in EXEC.
+TEST(FragmentWaveMinimum, TheLeastValueOfTheLanesUnderTheMask) {
+    std::vector<float> x(64);
+    for (size_t lane = 0; lane < 64; ++lane) x[lane] = static_cast<float>(63 - lane) + 0.5f;
+    std::vector<bool> helpers(64);
+    helpers[63 - 20] = helpers[63 - 21] = true;
+    const auto result = compile(fixture::program(20));
+    ASSERT_FALSE(result.module.empty()) << result.reason;
+    EXPECT_EQ(prosper::gpu::arbitrary_placeholder_reads(result.module).total(), 0u);
+    for (const bool with_helpers : {false, true}) {
+        const float least = with_helpers ? 22.0f : 20.0f;
+        const auto bits = std::bit_cast<uint32_t>(least / 8.0f);
+        const auto pixels = prosper::test::native_fragment_lane_values(
+            result.module, x, with_helpers ? helpers : std::vector<bool>{});
+        for (size_t lane = 0; lane < 64; ++lane)
+            if (!with_helpers || !helpers[lane])
+                EXPECT_EQ(pixels[lane], (std::array<uint32_t, 4>{bits, bits, bits, 0x3f800000u}));
+    }
+}
+
+// v10 holds a spilled scalar and is an ordinary register again under a narrower EXEC. Prosper's v10
+// has no value in the lanes that leaves out, and whoever reads one of them is refused.
+TEST(FragmentSpillRegister, IsAnOrdinaryWordAgainWhereItWasWritten) {
+    const auto program = [](bool restore) {
+        Words code{
+            0x7e0c0301u,   // v_mov_b32 v6, v1, which nothing loads
+            0x7d840c81u,   // v_cmp_eq_u32 vcc, 1, v6: needs the placeholder retry
+            0xbe820387u,   // s_mov_b32 s2, 7
+            0xd761000au, 0x00010002u,   // v_writelane_b32 v10, s2, 0
+            0x7c0200f4u,   // v_cmp_lt_f32 vcc, 2.0, v0
+            0xbe84246au,   // s_and_saveexec_b64 s[4:5], vcc
+            0x7e140300u,   // v_mov_b32 v10, v0
+        };
+        if (restore) code.push_back(0xbefe0404u);   // s_mov_b64 exec, s[4:5]
+        const Words rest{
+            0x7c0214ffu, 0x40400000u,   // v_cmp_lt_f32 vcc, 3.0, v10
+            0xbefe0404u,   // s_mov_b64 exec, s[4:5]
+            0x02080080u,   // v_cndmask_b32 v4, 0, v0, vcc
+            0x7e0a02f2u,   // v_mov_b32 v5, 1.0
+            0xf800180fu, 0x05040404u, 0xbf810000u,
+        };
+        code.insert(code.end(), rest.begin(), rest.end());
+        return code;
+    };
+    const auto inside = compile(program(false));
+    EXPECT_FALSE(inside.module.empty()) << inside.reason;
+    const auto outside = compile(program(true));
+    EXPECT_TRUE(outside.module.empty());
+    EXPECT_NE(outside.reason.find("hard-placeholder-read pc=9 "), std::string::npos)
+        << outside.reason;
+    EXPECT_NE(outside.reason.find("origin=lost-definition word=v10 at=3"), std::string::npos)
+        << outside.reason;
+}
+
+// The same with a V_READLANE_B32 of the lane that kept the scalar: only the slot had it.
+TEST(FragmentSpillRegister, ALaneReadAfterAnOrdinaryWriteIsRefused) {
+    const auto program = [](bool overwrite, bool placeholder, Words after = {}) {
+        Words code;
+        if (placeholder) code = {0x7e0c0301u, 0x7d840c81u};   // reads v1, which nothing loads
+        const Words spill{
+            0xbe820387u,   // s_mov_b32 s2, 7
+            0x7e140300u,   // v_mov_b32 v10, v0
+            0xd761000au, 0x00010602u,   // v_writelane_b32 v10, s2, 3
+            0x7c0200f4u,   // v_cmp_lt_f32 vcc, 2.0, v0
+            0xbe84246au,   // s_and_saveexec_b64 s[4:5], vcc
+        };
+        const Words rest{
+            0xd7600008u, 0x0001070au,   // v_readlane_b32 s8, v10, 3
+            0x7e080208u,   // v_mov_b32 v4, s8
+            0x7e0a02f2u,   // v_mov_b32 v5, 1.0
+            0xf800180fu, 0x05040404u, 0xbf810000u,
+        };
+        code.insert(code.end(), spill.begin(), spill.end());
+        code.push_back(overwrite ? 0x7e140300u : 0xbf800000u);   // v_mov_b32 v10, v0, or nothing
+        code.push_back(0xbefe0404u);   // s_mov_b64 exec, s[4:5]
+        code.insert(code.end(), after.begin(), after.end());
+        code.insert(code.end(), rest.begin(), rest.end());
+        return code;
+    };
+    for (const bool placeholder : {false, true}) {
+        const auto kept = compile(program(false, placeholder));
+        EXPECT_FALSE(kept.module.empty()) << kept.reason;
+        const auto lost = compile(program(true, placeholder));
+        EXPECT_TRUE(lost.module.empty()) << placeholder;
+        EXPECT_NE(lost.reason.find("lane-read-of-overwritten-spill"), std::string::npos)
+            << lost.reason;
+        const auto replaced = compile(program(true, placeholder, {0x7e140300u}));
+        EXPECT_FALSE(replaced.module.empty()) << "every lane written again: " << replaced.reason;
+    }
+    // Lost on one way only: s_cbranch_scc1 around the narrowed write.
+    Words branch = program(true, false);
+    ASSERT_EQ(branch[6], 0x7e140300u);
+    branch.insert(branch.begin() + 6, {0xbf038002u, 0xbf850001u});   // s_cmp_eq_i32 s2, 0
+    const auto one_way = compile(branch);
+    EXPECT_TRUE(one_way.module.empty());
+}
+
+}   // namespace
