@@ -12,7 +12,7 @@
 namespace prosper::gpu {
 StructuredSavedMaskEdge structured_saved_mask_edge(const SpirvCompute& b, const RegState& rs) {
     StructuredSavedMaskEdge edge{rs.sreg_bool, rs.sreg_bool_b32, {}};
-    if (!ordinary_portable_wave64_masks(b)) return edge;
+    if (!ordinary_portable_wave64_masks(b) && !(b.is_fragment && b.wave_size == 64)) return edge;
     for (const auto& [word, value] : rs.sreg)
         if (value && !rs.unavailable_saved_mask_words.contains(word) &&
             !rs.sreg_loop_blanket.contains(word) && !sreg_word_may_be_fabricated(rs, word))
@@ -48,7 +48,8 @@ bool join_structured_saved_masks(SpirvCompute& b, RegState& current,
             // CONFIDENCE: HIGH -- a genuine complete DATA pair on BOTH predecessors already
             // has its ordinary scalar PHIs. Retire the competing Bool and let its later numeric
             // consumer read those actual words; do not project a Bool, seed a sibling or ballot.
-            // This deliberately covers only ordinary portable Wave64, not B32/mixed-width views.
+            // This deliberately covers only ordinary portable Wave64 and pixel waves of 64, not
+            // B32/mixed-width views.
             const auto both_words = [&](int word) {
                 return other.current_data_words.contains(word) &&
                        here.current_data_words.contains(word);

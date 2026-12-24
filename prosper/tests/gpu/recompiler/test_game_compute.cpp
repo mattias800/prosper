@@ -308,6 +308,11 @@ int main() {
           prosper::frontend::compute_image_cache_default_limit_bytes(UINT64_MAX) ==
               2048ull * 1024ull * 1024ull,
           "image cache limit scales with local memory and retains bounded floor and ceiling");
+    constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+    CHECK(prosper::frontend::compute_buffer_cache_default_limit_bytes(8 * kGiB) == kGiB * 3 / 2 &&
+              prosper::frontend::compute_buffer_cache_default_limit_bytes(16 * kGiB) == 2 * kGiB &&
+              prosper::frontend::compute_buffer_cache_default_limit_bytes(UINT64_MAX) == 6 * kGiB,
+          "buffer cache limit scales with local memory between 1.5 and 6 GiB");
     CHECK(!prosper::frontend::compute_pipeline_is_large(32u * 1024u - 1u) &&
           prosper::frontend::compute_pipeline_is_large(32u * 1024u),
           "large portable compute modules retain an exact diagnostic policy boundary");

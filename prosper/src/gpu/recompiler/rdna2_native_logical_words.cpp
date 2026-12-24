@@ -527,6 +527,17 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
     const bool exec_is_read_in_place = b.is_compute && !b.is_fragment && !b.is_fragment_packet() &&
                                        !b.ngg_workgroup_shell && !b.ngg_one_lane &&
                                        b.wave_size == 64 && b.native_subgroup_size == 64;
+    // CONFIDENCE: HIGH -- S_CBRANCH_VCCZ is taken when both VCC words are zero, so a reader reached
+    // by the taken edge gets its zero from the branch and not from the instruction that wrote VCC.
+    // Beast skips a block that loads a number into VCC_LO and multiplies by VCC_LO after it.
+    // RegionEmitter supplies that zero (define_words_of_empty_vcc); a shape that does not still
+    // has no word there and refuses the read.
+    const auto taken_vccz_edge = [&](size_t from, size_t to) {
+        const auto& in = original[from];
+        return fragment_copy_domain(b) && in.fmt == Rdna2Format::SOPP && in.opcode == 0x06 &&
+               successors[from].size() == 2 && successors[from][0] != successors[from][1] &&
+               to == successors[from][0];
+    };
     const auto liveness = [&](const std::vector<Words>& reads, std::vector<Words>& before,
                               std::vector<Words>& after) {
         std::deque<size_t> pending;
@@ -537,7 +548,14 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
             pending.pop_front();
             queued[i] = false;
             Words out;
-            for (size_t next : successors[i]) out |= before[next];
+            for (size_t next : successors[i]) {
+                Words live = before[next];
+                if (taken_vccz_edge(i, next)) {
+                    live.reset(106);
+                    live.reset(107);
+                }
+                out |= live;
+            }
             if (exec_is_read_in_place) {
                 out.reset(126);
                 out.reset(127);

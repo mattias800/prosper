@@ -365,7 +365,7 @@ static inline uint64_t prosper_host_occupant_end(uint64_t lo, uint64_t hi) {
 // Darwin: a POSIX shm object, unlinked immediately so the fd is the only reference.
 static inline int prosper_memfd_create(const char* name) {
 #ifdef __linux__
-    return (int)syscall(SYS_memfd_create, name, 1 /*MFD_CLOEXEC*/);
+    return (int)syscall(SYS_memfd_create, name, 3 /*MFD_CLOEXEC | MFD_ALLOW_SEALING*/);
 #else
     char nm[64];
     for (unsigned i = 0; i < 64; i++) {

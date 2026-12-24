@@ -1,0 +1,67 @@
+// S_CBRANCH_VCCZ skips when both words of VCC are zero. A pixel program may read those words after
+// the skip as numbers: Beast copies a saved lane mask into VCC, skips a block that loads a constant
+// into VCC_LO, and multiplies by VCC_LO behind it. The skipped path's number is zero, not lost.
+// Each program goes through the check against a 64-lane wave (tools/shader_fuzz).
+#include "shader_fuzz/target.hpp"
+
+#include <gtest/gtest.h>
+
+#include <string>
+
+namespace {
+using namespace prosper::shader_fuzz;
+
+struct Case {
+    const char* name;
+    std::string text;
+    Verdict verdict = Verdict::Pass;
+};
+
+// s[4:5] = the lanes where v0 >= `first`; none of them when `first` is out of reach.
+std::string saved_mask(const char* first) {
+    return std::string("v_cmp_le_u32_e64 s[4:5], ") + first + ", v0\n";
+}
+constexpr const char* kSkippedLoad = "s_mov_b64 vcc, s[4:5]\n"
+                                     "s_cbranch_vccz L1\n"
+                                     "s_mov_b32 vcc_lo, 9\n"
+                                     "s_mov_b32 vcc_hi, 7\n"
+                                     "L1:\n";
+constexpr const char* kReadBoth = "v_add_nc_u32_e32 v3, vcc_lo, v0\n"
+                                  "v_add_nc_u32_e32 v3, vcc_hi, v3\n";
+
+class FragmentEmptyVcc : public testing::TestWithParam<Case> {};
+}   // namespace
+
+TEST_P(FragmentEmptyVcc, WordsAreZeroOnTheSkippedPath) {
+    std::string error;
+    const auto body = parse(GetParam().text, error);
+    if (!body) FAIL() << error;
+    const Outcome out = Harness{}.run(*body, Target::Pixel64);
+    EXPECT_EQ(name(out.verdict), name(GetParam().verdict)) << out.detail;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Programs, FragmentEmptyVcc,
+    testing::Values(
+        Case{"skipped", std::string("v_cmp_gt_u32_e64 s[4:5], 0, v0\n") + kSkippedLoad + kReadBoth},
+        Case{"not_skipped", saved_mask("0") + kSkippedLoad + kReadBoth},
+        Case{"some_lanes", saved_mask("5") + kSkippedLoad + kReadBoth},
+        // The block writes one word only: the other is still the mask's on the path through it.
+        Case{"one_word_written",
+             saved_mask("5") +
+                 "s_mov_b64 vcc, s[4:5]\ns_cbranch_vccz L1\ns_mov_b32 vcc_lo, 9\nL1:\n" +
+                 kReadBoth},
+        // The branch that is taken when VCC is NOT empty proves nothing about its words.
+        Case{"skips_when_set",
+             saved_mask("5") +
+                 "s_mov_b64 vcc, s[4:5]\ns_cbranch_vccnz L1\ns_mov_b32 vcc_lo, 9\n"
+                 "s_mov_b32 vcc_hi, 7\nL1:\n" +
+                 kReadBoth},
+        // The skipped path runs a block of its own, which reads the words.
+        Case{"read_in_an_else_block",
+             saved_mask("5") +
+                 "v_mov_b32_e32 v3, 0\ns_mov_b64 vcc, s[4:5]\ns_cbranch_vccz L1\n"
+                 "v_mov_b32_e32 v3, 4\ns_branch L2\nL1:\n" +
+                 kReadBoth + "L2:\n",
+             Verdict::Refused}),
+    [](const auto& test) { return std::string(test.param.name); });

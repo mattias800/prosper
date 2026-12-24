@@ -11,6 +11,10 @@
 #include "shared/compute/compute_image_borrow_census.hpp"
 #include "shared/compute/compute_fence_wait.hpp"
 #include "shared/compute/kept_guest_inputs.hpp"
+#include "shared/compute/host_image_census.hpp"
+#include "shared/compute/native_bc_compute.hpp"
+#include "shared/compute/in_place_windows.hpp"
+#include "shared/compute/write_watch_settings.hpp"
 #include "shared/compute/storage_materialize_census.hpp"
 #include "shared/compute/compute_timing_selector.hpp"
 #include "diagnostics/exit_census.hpp"
@@ -85,6 +89,7 @@
 #include "gpu/resources/spirv_storage_match.hpp"  // #3204: SPIR-V/guest storage agreement  // #3204: named image-identity predicates
 #include "gpu/texture/tile.hpp"
 #include "gpu/capture/writer_provenance.hpp"
+#include "gpu/memory/guest_memory_import_vk.hpp"
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/gpu_result_read_census.hpp"
 #include "host/memory/guest_write_watch.hpp"
@@ -251,6 +256,7 @@ namespace {
 
 std::atomic<uint64_t> g_buffer_gpu_result_skips{0};
 std::atomic<uint64_t> g_compute_storage_transfer_seeds{0};
+std::atomic<uint64_t> g_in_place_buffers{0};
 std::atomic<uint64_t> g_dcc_post_writeback_promotions{0};
 
 // #3157 alias census (PROSPER_COMPUTE_ALIAS_CENSUS=1, default OFF).
@@ -812,13 +818,22 @@ bool persistent_compute_buffer_result_enabled(uint32_t bytes) {
     return enabled && bytes >= minimum;
 }
 
-VkDeviceSize persistent_compute_buffer_limit() {
-    static const VkDeviceSize limit = []() -> VkDeviceSize {
+VkDeviceSize largest_device_local_heap(const VkPhysicalDeviceMemoryProperties& memory) {
+    VkDeviceSize largest = 0;
+    for (uint32_t index = 0; index < memory.memoryHeapCount; ++index)
+        if (memory.memoryHeaps[index].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            largest = std::max(largest, memory.memoryHeaps[index].size);
+    return largest;
+}
+
+VkDeviceSize persistent_compute_buffer_limit(const VkPhysicalDeviceMemoryProperties& memory) {
+    static const VkDeviceSize limit = [&]() -> VkDeviceSize {
         // A cache CAP: `-1` saturated this to UINT64_MAX, i.e. unbounded, and `1gb` to 1 MiB.
         // Both look deliberate afterwards; neither is (#3267).
         const char* value = std::getenv("PROSPER_COMPUTE_BUFFER_CACHE_MB");
         const uint64_t mib = prosper::diag::env_u64_or_default_capped(
-            "PROSPER_COMPUTE_BUFFER_CACHE_MB", value, 1536ull,   // one 576 MiB pool, and the rest
+            "PROSPER_COMPUTE_BUFFER_CACHE_MB", value,
+            compute_buffer_cache_default_limit_bytes(largest_device_local_heap(memory)) >> 20,
             UINT64_MAX / (1024ull * 1024ull), "MiB");
         return static_cast<VkDeviceSize>(mib) * 1024ull * 1024ull;
     }();
@@ -880,13 +895,7 @@ VkDeviceSize persistent_compute_image_limit(
     }();
     if (override_limit) return *override_limit;
 
-    VkDeviceSize largest_local_heap = 0;
-    for (uint32_t index = 0; index < memory.memoryHeapCount; ++index) {
-        if (memory.memoryHeaps[index].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
-            largest_local_heap = std::max(largest_local_heap,
-                                          memory.memoryHeaps[index].size);
-    }
-    return compute_image_cache_default_limit_bytes(largest_local_heap);
+    return compute_image_cache_default_limit_bytes(largest_device_local_heap(memory));
 }
 
 uint32_t compute_write_watch_promotion_validations() {
@@ -898,63 +907,6 @@ uint32_t compute_write_watch_promotion_validations() {
         return static_cast<uint32_t>(prosper::diag::env_u64_or_default_capped(
             "PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS", text, 3ull, UINT32_MAX,
             "unchanged validations"));
-    }();
-    return value;
-}
-
-// The size half of the promotion policy, which this path has never used.
-//
-// `should_promote_write_watch`'s contract is "promote large sources only after repeated unchanged
-// reuse; smaller sources still arm immediately", and the renderer's texture cache spells that as
-// PROSPER_TEXTURE_WRITE_WATCH_DEFER_MIN_KB (default 8 MiB) -- so a 1-8 MiB texture there arms on
-// first sight. The compute call site has always passed a literal 1, which makes
-// `source_bytes < defer_min_bytes` false for every real source and leaves the stability ladder as
-// the only route to a watch.
-//
-// Whether that asymmetry is deliberate is genuinely open (#3155): a compute source may be a storage
-// RESULT that changes every frame, where arming an unproven watch is wasted mprotect/fault/rearm
-// work, but the same cache also holds ordinary sampled inputs at a 1 MiB crossover -- and #3155
-// measured 87% of this path's compare bytes in 512 KiB-4 MiB sources, exactly the band the renderer
-// exempts. Answering it needs production numbers, so this exists to make the A/B an environment
-// sweep instead of a patch. THE DEFAULT IS THE HISTORICAL LITERAL and changes nothing:
-//   unset  -> 1 byte, i.e. every source must climb the ladder (today's behaviour)
-//   =8192  -> 8 MiB, renderer parity
-//   =0     -> defer nothing; every source arms on first acquisition
-// Pair it with PROSPER_WATCH_PROMOTE_CENSUS, which reports what each setting actually bought.
-size_t compute_write_watch_defer_min_bytes() {
-    static const size_t value = [] {
-        // The historical default is 1 BYTE, not 1 KiB, so it cannot be expressed in this knob's own
-        // units -- hence the explicit unset case rather than a KiB default handed to the helper.
-        constexpr size_t historical_default = 1;
-        const char* text = std::getenv("PROSPER_COMPUTE_WATCH_DEFER_MIN_KB");
-        if (!text || !*text) return historical_default;
-        // #3251 gave this knob a strict parse; #3253 moved that parse into diagnostics/env_numeric
-        // so the whole write-watch family shares one, rather than this one being the exception. The
-        // sentinel it protects: 0 means "defer nothing", i.e. arm every source on first acquisition.
-        uint64_t kib = 0;
-        if (!prosper::diag::parse_u64_strict(text, &kib)) {
-            std::fprintf(stderr,
-                         "[env] PROSPER_COMPUTE_WATCH_DEFER_MIN_KB='%s' is not a plain "
-                         "non-negative integer of KiB -- keeping the default (1 byte) and NOTHING "
-                         "is being A/B'd\n",
-                         text);
-            return historical_default;
-        }
-        return static_cast<size_t>(
-            std::min<uint64_t>(kib, SIZE_MAX / 1024ull) * 1024ull);
-    }();
-    return value;
-}
-
-size_t compute_write_watch_promotion_budget_bytes() {
-    static const size_t value = [] {
-        // 0 here is not "off" either: WriteWatchPromotionBudget::try_consume returns true
-        // unconditionally when the byte limit is 0, i.e. UNBOUNDED arming per submit (#3253).
-        const char* text = std::getenv("PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_MB");
-        const uint64_t mib = prosper::diag::env_u64_or_default_capped(
-            "PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_MB", text, 8ull,
-            SIZE_MAX / (1024ull * 1024ull), "MiB");
-        return static_cast<size_t>(mib * (1024ull * 1024ull));
     }();
     return value;
 }
@@ -1248,6 +1200,8 @@ struct VulkanComputeContext {
     // the feature, rather than asserting that some copy of the code would have.
     prosper::frontend::StorageImageDeviceFeatures storage_image_features{};
     bool storage_image_device_adopted = false;
+    prosper::frontend::ComputeBcFormats bc_formats;
+    prosper::gpu::GuestMemoryImport guest_memory;
     // Stage 1 of the descriptor lift (#2412): true when this compute device can express an indexed
     // descriptor array. Assigned on the own-device path below, and inherited from SharedVulkanContext on
     // the adopt path -- both are real assignments. An earlier revision of this comment claimed the
@@ -1374,6 +1328,7 @@ struct VulkanComputeContext {
         release_cached_buffers();
         release_cached_images();
         release_cached_memory();
+        guest_memory.destroy();
         if (dispatch_fence) vkDestroyFence(device, dispatch_fence, nullptr);
         if (dispatch_timestamp_pool)
             vkDestroyQueryPool(device, dispatch_timestamp_pool, nullptr);
@@ -1784,7 +1739,8 @@ struct VulkanComputeContext {
     }
 
     void begin_write_watch_promotions() {
-        write_watch_promotion_budget.reset(compute_write_watch_promotion_budget_bytes());
+        write_watch_promotion_budget.reset(
+            prosper::frontend::compute_write_watch_promotion_budget_bytes());
         if (!write_watch_census_report_enabled()) return;
         // Report periodically as well as at exit, for the same reason the alias census does: a
         // bounded run is usually stopped with SIGTERM, whose default action skips atexit entirely,
@@ -1829,12 +1785,12 @@ struct VulkanComputeContext {
             stable_validations, true, promotion_validations);
         // The defer minimum defaults to the historical literal 1, which makes the policy's size
         // exemption unreachable and leaves the stability ladder as the only route to a watch. See
-        // compute_write_watch_defer_min_bytes() for why that is an open question rather than an
+        // prosper::frontend::compute_write_watch_defer_min_bytes() for why that is an open question rather than an
         // obvious defect, and do not change its default without production census numbers -- #3155
         // has already retracted one measurement and closed one PR that retuned this mechanism.
         const bool threshold_met = should_promote_write_watch(
-            source_bytes, prospective_stability, compute_write_watch_defer_min_bytes(),
-            promotion_validations);
+            source_bytes, prospective_stability,
+            prosper::frontend::compute_write_watch_defer_min_bytes(), promotion_validations);
         const bool granted =
             threshold_met && write_watch_promotion_budget.try_consume(source_bytes);
         g_write_watch_census.record_promotion_decision(
@@ -1897,7 +1853,7 @@ struct VulkanComputeContext {
     }
 
     bool make_buffer_cache_room(VkDeviceSize bytes, bool idle_only = false) {
-        const VkDeviceSize limit = persistent_compute_buffer_limit();
+        const VkDeviceSize limit = persistent_compute_buffer_limit(this->memory);
         if (bytes > limit) return false;
         if (buffer_cache_bytes <= limit - bytes) return true;
         // A refusal must not destroy reusable entries first. Pins cover both the primary buffer
@@ -2243,7 +2199,7 @@ struct VulkanComputeContext {
         // the complete request fits before reclaiming anything; pinned and recent owners are excluded.
         static const bool reclaim_idle =
             std::getenv("PROSPER_NO_IDLE_COMPUTE_BUFFER_RECLAIM") == nullptr;
-        const VkDeviceSize limit = persistent_compute_buffer_limit();
+        const VkDeviceSize limit = persistent_compute_buffer_limit(this->memory);
         const bool fits = requirements.size <= limit &&
             (buffer_cache_bytes <= limit - requirements.size ||
              (reclaim_idle && make_buffer_cache_room(requirements.size, true)));
@@ -3225,6 +3181,8 @@ struct VulkanComputeContext {
                 shared.image_robustness, shared.storage_image_read_without_format,
                 shared.storage_image_write_without_format);
             storage_image_device_adopted = true;
+            bc_formats.probe(physical, shared.texture_compression_bc);
+            guest_memory.init(physical, device, shared.guest_memory_import);
             image_support = storage_image_features.storage_image_capable();
             mutable_storage_image_device() = {storage_image_features, true, true};
             record_compare_memory_topology(physical);
@@ -3373,6 +3331,8 @@ struct VulkanComputeContext {
         enabled.shaderFloat64 = supported.shaderFloat64;   // binary64 guest ops (#5325)
         // The standalone device must enable the same gather capability as the shared renderer.
         enabled.shaderImageGatherExtended = supported.shaderImageGatherExtended;
+        enabled.textureCompressionBC = supported.textureCompressionBC;
+        bc_formats.probe(physical, supported.textureCompressionBC == VK_TRUE);
         // Image bindings (#590): enable the format-free storage-image features when available. The
         // third term of the contract -- image robustness -- is acquired below, once the
         // VkDeviceCreateInfo exists to chain it into.
@@ -3437,6 +3397,15 @@ struct VulkanComputeContext {
         FloatDeviceFeatures float_features;
         float_transport = float_features.request("compute", physical, kVulkanRuntimeVersion, dci);
         record_compare_memory_topology(physical);
+        std::vector<const char*> import_exts;
+        {
+            uint32_t ne = 0;
+            vkEnumerateDeviceExtensionProperties(physical, nullptr, &ne, nullptr);
+            std::vector<VkExtensionProperties> available(ne);
+            vkEnumerateDeviceExtensionProperties(physical, nullptr, &ne, available.data());
+            import_exts = prosper::gpu::guest_memory_import_extensions(available);
+            dev_exts.insert(dev_exts.end(), import_exts.begin(), import_exts.end());
+        }
 #ifdef __APPLE__
         // Spec-mandated on MoltenVK: enable VK_KHR_portability_subset when advertised (always is).
         { uint32_t ne = 0; vkEnumerateDeviceExtensionProperties(physical, nullptr, &ne, nullptr);
@@ -3478,6 +3447,7 @@ struct VulkanComputeContext {
         dci.enabledExtensionCount = (uint32_t)dev_exts.size();
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
         if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return false;
+        guest_memory.init(physical, device, !import_exts.empty());
         if (prosper::gpu::breadcrumbs_requested())
             prosper::gpu::breadcrumb_arm_device(device, physical, breadcrumb_support,
                                                 breadcrumb_fault_enabled, "compute");
@@ -5457,6 +5427,21 @@ static void notify_unchanged_buffer_for(const KnownFillProof* known_fill, const 
 // the ADR is accepted. Every member is a reference to execute_item's own variable; nothing is
 // copied, so behaviour is unchanged. Designated initializers at the one construction site make a
 // swapped or misordered member a compile error rather than a silently re-bound reference.
+// The bytes are where they belong. Says so to everyone who holds a copy of them.
+static void publish_in_place_output(const prosper::gpu::ComputeItem& item,
+                                    const BoundBuffer& buffer) {
+    const prosper::gpu::ShaderResource& r = *buffer.resource;
+    prosper::gpu::set_guest_gpu_write_origin("compute-writeback(in-place)");
+    notify_output_write(&r, reinterpret_cast<uint8_t*>(r.gpu_addr), buffer.bytes);
+    prosper::gpu::set_guest_gpu_write_origin(nullptr);
+    prosper::host::gpu_result_read_census_publish(r.gpu_addr, buffer.bytes,
+                                                  prosper::host::GpuResultKind::Buffer);
+    if (prosper::gpu::writer_provenance_enabled())
+        prosper::gpu::record_guest_write(prosper::gpu::GuestWriterKind::ComputeBuffer, r.gpu_addr,
+                                         buffer.bytes, item.submit_no, item.dispatch_index,
+                                         item.command_order, item.code_addr);
+}
+
 struct DispatchTailState {
     VulkanComputeContext& ctx;
     const prosper::gpu::ComputeItem& item;
@@ -5820,6 +5805,12 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                        item.submit_no, item.dispatch_index,
                                        item.command_order, item.code_addr);
                 }
+                continue;
+            }
+            if (buffer.in_place) {
+                timing.writeback = "in-place";
+                ComputeBufferCostScope cost(timing.enabled, timing.notify_ms);
+                publish_in_place_output(item, buffer);
                 continue;
             }
             void* mapped = nullptr;
@@ -6365,7 +6356,12 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             pack_ms += std::chrono::duration<double, std::milli>(pack_done - pack_start).count();
             layout_ms += std::chrono::duration<double, std::milli>(layout_done - pack_done).count();
             if (trace) bi.after_hash = fnv1a(guest_layout_bytes, bi.guest_bytes);
-            if (!deferred_bytes) prosper::host::note_eager_guest_writeback(bi.guest_bytes);
+            if (!deferred_bytes) {
+                prosper::host::note_eager_guest_writeback(bi.guest_bytes);
+                prosper::frontend::host_image_census().note("storage-store", *r, bi.guest_bytes,
+                                                            bi.retile_buffer ? "tiled-by-gpu"
+                                                                             : "tiled-by-cpu");
+            }
             const auto notify_start = ComputeClock::now();
             // Name the writer. "a guest write covers this surface" and "prosper's own compute
             // writeback covers this surface" are different facts, and only the second says the
@@ -7511,6 +7507,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 ctx.release_cached_buffer(buffer.cache_key);
                 continue;
             }
+            if (buffer.in_place) continue;
             if (buffer.buffer) vkDestroyBuffer(ctx.device, buffer.buffer, nullptr);
             if (buffer.memory) ctx.release_memory(buffer.memory);
         }
@@ -7597,6 +7594,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             alias_keys[k] = {r.gpu_addr, r.size, reinterpret_cast<uintptr_t>(r.host_data),
                              r.host_data_size, descriptors[buffers[k].descriptor_index].writable};
         }
+        // A recognised fill (a depth or metadata clear) keeps its own buffer: the proof of what it
+        // holds is what tells the renderer to clear, and what skips the fill next time.
+        std::vector<InPlaceBinding> in_place(trace || known_fill ? 0 : buffers.size());
+        for (size_t k = 0; k < in_place.size(); ++k)
+            in_place[k] = in_place_binding(
+                ctx.guest_memory, descriptors[buffers[k].descriptor_index], buffer_resources[k]);
+        drop_overwritten_windows(in_place);
         for (size_t i = 0; i < buffers.size(); i++) {
             const size_t descriptor_index = buffers[i].descriptor_index;
             const SpirvDescriptorBinding& descriptor = descriptors[descriptor_index];
@@ -7704,6 +7708,19 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // ternary that used to stand here were the same expression. The arms converged
                 // when the non-atomic one adopted the bounded call in "gpu: honor scalar buffer
                 // descriptor bounds"; the atomic arm was never changed, so no extent was dropped.
+                if (!in_place.empty() && in_place[i].window) {
+                    // The shader sees the pages themselves, not a result kept elsewhere.
+                    prosper::host::bring_guest_bytes_home(
+                        resource->gpu_addr, buffers[i].bytes,
+                        prosper::host::GuestResultReader::Compute);
+                    buffers[i].buffer = in_place[i].window.buffer;
+                    buffers[i].memory = in_place[i].window.memory;
+                    buffers[i].buffer_offset = in_place[i].window.offset;
+                    buffers[i].in_place = true;
+                    g_in_place_buffers.fetch_add(1, std::memory_order_relaxed);
+                    timing.cache = "in-place";
+                    continue;
+                }
                 const uint8_t* source = resource_bytes_for(resource, buffers[i].guest_bytes);
                 if (buffers[i].atomic_image) {
                     buffers[i].linear_seed.resize(buffers[i].bytes);
@@ -9030,8 +9047,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 r->format == DataFormat::Unorm2_10_10_10 && sampled_components == 4;
             const bool sampled_uint2_10_10_10 =
                 !bi.storage && r->format == DataFormat::Uint2_10_10_10 && sampled_components == 4;
+            const VkFormat native_bc_format =
+                bi.storage || bi.imported || bi.depth_view || dim_1d || query_only_as_1d
+                    ? VK_FORMAT_UNDEFINED
+                    : ctx.bc_formats.sampled_format(*r, dim_3d, dim_cube_stacked);
             const VkFormat image_format =
-                bi.imported_depth ? bi.imported_format
+                native_bc_format != VK_FORMAT_UNDEFINED ? native_bc_format
+                : bi.imported_depth                     ? bi.imported_format
                 : bi.imported
                     ? prosper::frontend::live_target_pixel_format_vk(bi.imported_pixel_format)
                 : bi.unorm_rtt_value_reuse ? VK_FORMAT_R8G8B8A8_UNORM
@@ -9193,7 +9215,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (chain_levels == 1u && chain_need == prosper::frontend::ChainNeed::Sampled)
                 prosper::frontend::announce_base_level_only(*r, item.code_addr,
                                                             renderer_owned || bi.imported);
-            const VkDeviceSize sbytes = volume_texels * texel_bytes + mip_chain_extra_bytes;
+            const VkDeviceSize sbytes = native_bc_format != VK_FORMAT_UNDEFINED
+                                            ? static_cast<VkDeviceSize>((r->width + 3u) / 4u) *
+                                                  ((r->height + 3u) / 4u) *
+                                                  bc_block_bytes(r->format) * sampled_layers
+                                            : volume_texels * texel_bytes + mip_chain_extra_bytes;
             if (!sbytes || sbytes > kMaxComputeImageBytes) {
                 skip_image(r, "expanded image exceeds the 512 MiB backend bound"); break;
             }
@@ -10047,6 +10073,15 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // the write-mask path and nobody counts it at all.
                     {
                         register_storage_materialize_census();
+                        prosper::frontend::host_image_census().note(
+                            "storage-load", *r, static_cast<uint64_t>(texels) * guest_texel,
+                            bi.persistent                             ? "changed-in-guest-memory"
+                            : bi.cache_candidate                      ? "not-in-cache"
+                            : renderer_owned                          ? "renderer-owned"
+                            : bi.storage_write_mask                   ? "partial-write"
+                            : !dcc_cache_safe                         ? "compressed"
+                            : !storage_cache_gates.persistent_enabled ? "small"
+                                                                      : "format-not-exact");
                         auto& c = storage_materialize_counters();
                         if (bi.direct_storage_detile_used) {
                             // detile_surface already reports these CPU bytes under Detile. There
@@ -10525,6 +10560,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     bool mip_chain_levels_written = false;
                     const bool needs_sampled_upload = !bi.upload_skipped &&
                         !bi.compute_transfer_seed_borrowed;
+                    if (needs_sampled_upload && !sampled_dcc_fast_clear)
+                        prosper::frontend::host_image_census().note(
+                            bpb && native_bc_format == VK_FORMAT_UNDEFINED ? "sampled-decode"
+                                                                           : "sampled-load",
+                            *r, need,
+                            bi.persistent        ? "changed-in-guest-memory"
+                            : bi.cache_candidate ? "not-in-cache"
+                                                 : "not-cacheable");
                     if (needs_sampled_upload && sampled_dcc_fast_clear) {
                         // Nothing to upload: `uniform_clear` is recorded as a GPU clear.
                     } else if (needs_sampled_upload && bpb) {        // BCn: (block-detile ->) decode
@@ -10546,17 +10589,25 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             (r->layer_stride_bytes || r->linear_row_pitch_bytes);
                         const bool remap = r->tile_mode || padded_linear || level_offset ||
                             (layered && layer_stride != linear_slice);
+                        const bool native_blocks = native_bc_format != VK_FORMAT_UNDEFINED;
                         const uint8_t* decode_source = src;
-                        if (remap) {
+                        uint8_t* linear_blocks = upload;   // native: the blocks are the upload
+                        if (remap && !native_blocks) {
                             linear.reset(linear_slice * layers,
                                          !prosper::gpu::detile_writes_whole_destination(
                                              r->tile_mode, bpb));
-                            decode_source = linear.get();
+                            linear_blocks = linear.get();
+                            decode_source = linear_blocks;
+                        } else if (remap && !prosper::gpu::detile_writes_whole_destination(
+                                                r->tile_mode, bpb)) {
+                            std::memset(upload, 0, linear_slice * layers);
+                        } else if (!remap && native_blocks) {
+                            std::memcpy(upload, src, linear_slice * layers);
                         }
                         if (remap) {
                             for (uint32_t layer = 0; layer < layers; ++layer) {
                                 const uint8_t* selected = src + layer_stride * layer + level_offset;
-                                uint8_t* linear_layer = linear.get() + linear_slice * layer;
+                                uint8_t* linear_layer = linear_blocks + linear_slice * layer;
                                 if (r->tile_mode && r->in_mip_tail) {
                                     detile_elements_level(
                                         linear_layer, selected, selected_slice,
@@ -10575,7 +10626,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                 }
                             }
                         }
-                        for (uint32_t layer = 0; layer < layers; ++layer) {
+                        for (uint32_t layer = 0; layer < layers && !native_blocks; ++layer) {
                             if (!bc_decode_surface(
                                     upload + static_cast<size_t>(layer) * r->width * r->height * 4u,
                                     decode_source + linear_slice * layer, linear_slice,
@@ -13107,6 +13158,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      .writeback_publish_ms = writeback_publish_ms};
         finish_dispatch_tail(tail_state);
     } while (false);
+    // A dispatch that failed after it reached the GPU has written its in-place outputs all the same.
+    if (submission_entered && !ok)
+        for (const BoundBuffer& buffer : buffers)
+            if (buffer.in_place && buffer.writable) publish_in_place_output(item, buffer);
     // Where the phase chain stopped: equal to the writeback mark (to the clock's resolution) on both
     // success paths, and the end of the truncated phase on every early break.
     const auto phase_loop_exit = ComputeClock::now();
@@ -13287,18 +13342,18 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     }
     if (collect_cache_census) {
         std::fprintf(stderr,
-            "[compute-buffer-cache] submit=%llu dispatch=%llu order=%llu "
-            "code=0x%llx hash=0x%016llx ok=%u phase=before-cleanup "
-            "clock=%llu entries=%zu emitted=%zu complete=%u bytes=%llu limit=%llu "
-            "completion-unproven=%u\n",
-            (unsigned long long)item.submit_no, (unsigned long long)item.dispatch_index,
-            (unsigned long long)item.command_order, (unsigned long long)item.code_addr,
-            (unsigned long long)timing_program_hash, ok ? 1u : 0u,
-            (unsigned long long)cache_census_clock, cache_census_entries, cache_census.size(),
-            cache_census.size() == cache_census_entries ? 1u : 0u,
-            (unsigned long long)cache_census_bytes,
-            (unsigned long long)persistent_compute_buffer_limit(),
-            ctx.completion_unproven ? 1u : 0u);
+                     "[compute-buffer-cache] submit=%llu dispatch=%llu order=%llu "
+                     "code=0x%llx hash=0x%016llx ok=%u phase=before-cleanup "
+                     "clock=%llu entries=%zu emitted=%zu complete=%u bytes=%llu limit=%llu "
+                     "completion-unproven=%u\n",
+                     (unsigned long long)item.submit_no, (unsigned long long)item.dispatch_index,
+                     (unsigned long long)item.command_order, (unsigned long long)item.code_addr,
+                     (unsigned long long)timing_program_hash, ok ? 1u : 0u,
+                     (unsigned long long)cache_census_clock, cache_census_entries,
+                     cache_census.size(), cache_census.size() == cache_census_entries ? 1u : 0u,
+                     (unsigned long long)cache_census_bytes,
+                     (unsigned long long)persistent_compute_buffer_limit(ctx.memory),
+                     ctx.completion_unproven ? 1u : 0u);
         for (const auto& row : cache_census) {
             std::fprintf(stderr,
                 "[compute-buffer-cache-owner] submit=%llu dispatch=%llu order=%llu "
@@ -13337,7 +13392,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 ++aliases;
                 bindings += "," + std::to_string(other.resource->binding);
             }
-            std::fprintf(stderr,
+            std::fprintf(
+                stderr,
                 "[compute-buffer-timing] submit=%llu dispatch=%llu order=%llu "
                 "code=0x%llx hash=0x%016llx ok=%u owner=%u owner-index=%zu "
                 "owner-resolved=%u aliases=%zu bindings=%s addr=0x%llx host-backed=%u "
@@ -13361,24 +13417,22 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 (unsigned long long)r.gpu_addr,
                 r.host_data && r.host_data_size >= buffer.guest_bytes ? 1u : 0u,
                 (unsigned long long)buffer.cache_key.host_data,
-                static_cast<unsigned>(buffer.cache_key.materialization.semantic),
-                r.size, buffer.bytes, buffer.guest_bytes,
-                buffer.writable ? 1u : 0u, buffer.atomic_image ? 1u : 0u,
-                buffer.persistent ? 1u : 0u, buffer.upload_skipped ? 1u : 0u,
-                buffer.dirty_watch_chunks, buffer.total_watch_chunks,
-                (unsigned long long)ctx.buffer_cache_bytes,
-                (unsigned long long)persistent_compute_buffer_limit(),
-                (unsigned long long)primary_charge, (unsigned long long)result_charge,
-                t.cache, t.validation, t.baseline, t.gpu_compare, t.writeback,
+                static_cast<unsigned>(buffer.cache_key.materialization.semantic), r.size,
+                buffer.bytes, buffer.guest_bytes, buffer.writable ? 1u : 0u,
+                buffer.atomic_image ? 1u : 0u, buffer.persistent ? 1u : 0u,
+                buffer.upload_skipped ? 1u : 0u, buffer.dirty_watch_chunks,
+                buffer.total_watch_chunks, (unsigned long long)ctx.buffer_cache_bytes,
+                (unsigned long long)persistent_compute_buffer_limit(ctx.memory),
+                (unsigned long long)primary_charge, (unsigned long long)result_charge, t.cache,
+                t.validation, t.baseline, t.gpu_compare, t.writeback,
                 (unsigned long long)t.compared_bytes, (unsigned long long)t.uploaded_bytes,
                 (unsigned long long)t.result_compared_bytes,
-                (unsigned long long)t.guest_copied_bytes,
-                t.setup_ms, t.validation_ms, t.upload_compare_ms, t.upload_copy_ms,
-                t.upload_map_ms, t.upload_watch_ms, t.writeback_ms, t.result_compare_ms,
-                t.guest_copy_ms, t.guest_layout_ms, t.result_map_ms, t.result_watch_ms,
-                t.baseline_ms, t.notify_ms, t.source_validation_ms, t.provenance_ms,
-                t.diff_observed ? 1u : 0u, (unsigned long long)t.diff_first,
-                (unsigned long long)t.diff_span_bytes);
+                (unsigned long long)t.guest_copied_bytes, t.setup_ms, t.validation_ms,
+                t.upload_compare_ms, t.upload_copy_ms, t.upload_map_ms, t.upload_watch_ms,
+                t.writeback_ms, t.result_compare_ms, t.guest_copy_ms, t.guest_layout_ms,
+                t.result_map_ms, t.result_watch_ms, t.baseline_ms, t.notify_ms,
+                t.source_validation_ms, t.provenance_ms, t.diff_observed ? 1u : 0u,
+                (unsigned long long)t.diff_first, (unsigned long long)t.diff_span_bytes);
         }
     }
     return ok;
@@ -13921,6 +13975,9 @@ uint64_t live_compute_sampled_image_upload_skips() {
     return g_sampled_image_upload_skips.load(std::memory_order_relaxed);
 }
 
+uint64_t live_compute_in_place_buffers() {
+    return g_in_place_buffers.load(std::memory_order_relaxed);
+}
 uint64_t live_compute_storage_transfer_seeds() {
     return g_compute_storage_transfer_seeds.load(std::memory_order_relaxed);
 }

@@ -11,8 +11,10 @@
 #include "gpu/recompiler/structured/regions.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <unordered_map>
+#include <utility>
 
 namespace prosper::gpu::structured {
 
@@ -114,6 +116,19 @@ uint32_t RegionEmitter::branch_condition(const ForwardIf& F) {
     return exec_cond;
 }
 
+// A pixel wave skips by S_CBRANCH_VCCZ when no bit of VCC is set, so on that edge both words are the
+// number zero, whatever the words were before (analyze_logical_data_demand relies on it).
+void RegionEmitter::define_words_of_empty_vcc() {
+    auto& rs = walk.rs;
+    for (int word : {106, 107}) {
+        rs.sreg[word] = walk.b.uconst(0);
+        rs.sreg_merge_placeholder.erase(word);
+        rs.sreg_loop_blanket.erase(word);
+        rs.sreg_memory_pattern.erase(word);
+        rs.unavailable_saved_mask_words.erase(word);
+    }
+}
+
 bool RegionEmitter::leaves_active_loop(const ForwardIf& F) const {
     const DivLoop* L = active_direct_wave_loop_;
     // end_loop_body sends exactly these skipped edges to the loop merge: an execz one with its
@@ -150,7 +165,6 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     auto& rs = walk.rs;
     const uint32_t preblock = b.cur_block;   // block holding the OpBranchConditional
     const LaneSlotEdge pre_slots = LaneSlotEdge::of(rs, preblock);   // skipped edge
-    const auto pre_masks = structured_saved_mask_edge(b, rs);
     std::set<int> ifv, ifs;
     if_join_regs(ins, F, F.target_pc, placement, ifv, ifs);
     walk.omit_promoted_scalar_phis(ifs);
@@ -158,6 +172,13 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     numbers.add_range(F.branch_pc + 1, F.target_pc, ifs);
     std::unordered_map<int, uint32_t> pre_v, pre_s;
     for (int r : ifv) pre_v[r] = walk.vget(r);
+    std::optional<RegState> arm_entry;   // what the arm starts from, when the skipped edge differs
+    if (b.is_fragment && b.wave_size == 64 && F.on_vcc && F.on_scc0 &&
+        (ifs.contains(106) || ifs.contains(107))) {
+        arm_entry = rs;
+        define_words_of_empty_vcc();
+    }
+    const auto pre_masks = structured_saved_mask_edge(b, rs);
     // The lanes on an edge that leaves the loop run no further lap: a word they lost matters to the
     // code after the loop and not to the header.
     const auto lost_on_leaving = [&](int r) {
@@ -177,6 +198,7 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     // The SKIPPED edge keeps the pre-branch bits, so it keeps the pre-branch copy
     // aliases. Anything the arm establishes is true on one edge only (#1773).
     const auto pre_ud_alias = rs.sreg_ud_alias;
+    if (arm_entry) rs = std::move(*arm_entry);
     const uint32_t pre_continue = loop_continue();
     uint32_t thenL = b.id(), mergeL = b.id();
     b.emit_selmerge(mergeL);

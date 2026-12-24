@@ -133,6 +133,38 @@ around `:560-590`) already name `draw-buffer-stage` as a cause.
    BDA is an addressing change that removes descriptor churn; it does not by itself remove a copy.
 7. **Spec rule.** This ADR adds `PERF-P14` (`docs/spec/performance.md`), proposed.
 
+## What the probe showed, and what exists (2026-12-24)
+
+Measured on Linux with RADV on an integrated GPU (Strix Halo):
+
+- **The udmabuf route works.** A dma-buf over the sealed memfd imports as a coherent, host-cached
+  memory type. A shader reads it at about 90 GB/s and writes it at 24-32 GB/s, the same as ordinary
+  memory there. Making a 64 MiB export takes about 3 ms, importing it nothing measurable.
+  `mprotect` on guest views and several views of one page do not disturb it.
+- **Exported Vulkan memory mapped as guest memory works as well** and stays the fallback design for
+  a system without `/dev/udmabuf`. It was not chosen because it moves the whole guest memory backend
+  onto driver allocations.
+
+What is built is stage A for compute buffers, **reads and writes**, on devices that share memory with
+the CPU (`src/gpu/memory/guest_memory_import_vk.hpp`, `src/host/memory/direct_memory_export.cpp`):
+
+- Imports are kept for the life of the device, in 64 MiB steps of *physical* direct memory, so one
+  import serves every view of it and a guest unmap does not end it. Released direct memory that was
+  exported is cleared in place instead of being cut out of the file; the pages stay the same pages.
+- A GPU write lands in the guest's pages while the dispatch runs, as on the console. The notices a
+  copied-back result gives (write watches, the GPU write journal, provenance) are given when the
+  dispatch is complete. This answers the ordering question below.
+- What is lost is "this result did not change": it came from comparing copies. Every range a shader
+  can write now counts as written.
+- A discrete GPU keeps the copies: item 3 needs a measurement there. `PROSPER_GUEST_MEMORY_IMPORT=1`
+  turns the import on for that measurement, `PROSPER_NO_GUEST_MEMORY_IMPORT=1` turns it off anywhere.
+
+*Silent Hill 2*, same route and 150 s: time in buffers fell from 41 s to 11 s and the run completed
+31% more dispatches (43,045 to 56,615).
+
+Still copied: atomic images, buffers that end past mapped memory, images (all of them), and every
+buffer a draw reads.
+
 ## Consequences
 
 - The largest measured CPU cost in the collapsed *Blue Prince* regime, and the `memcpy`/`memcmp`

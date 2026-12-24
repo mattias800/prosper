@@ -121,6 +121,16 @@ constexpr uint64_t compute_image_cache_default_limit_bytes(uint64_t device_local
     return scaled < floor ? floor : (scaled > ceiling ? ceiling : scaled);
 }
 
+// The buffer cache holds the inputs and results of a frame's dispatches. A working set larger than
+// the budget is uploaded and compared in full on every dispatch, so larger devices contribute one
+// eighth of their local heap, up to 6 GiB. The floor holds one 576 MiB geometry pool and the rest.
+constexpr uint64_t compute_buffer_cache_default_limit_bytes(uint64_t device_local_bytes) {
+    constexpr uint64_t floor = 1536ull * 1024ull * 1024ull;
+    constexpr uint64_t ceiling = 6144ull * 1024ull * 1024ull;
+    const uint64_t scaled = device_local_bytes / 8ull;
+    return scaled < floor ? floor : (scaled > ceiling ? ceiling : scaled);
+}
+
 // Pack one raw float32 channel to UNORM8 using the storage-image conversion contract. Kept public
 // so the optimized scalar conversion can be checked directly against the previous lround path.
 uint8_t storage_pack_unorm8(uint32_t float_bits);
@@ -368,6 +378,8 @@ ComputeSampledCacheSpan compute_sampled_cache_span(
 // Monotonic count of sampled 2D/3D images seeded from an exact retained native storage result with a
 // device-local image copy instead of a guest-memory conversion/upload.
 uint64_t live_compute_storage_transfer_seeds();
+// Buffers bound over the guest's own pages instead of through a copy.
+uint64_t live_compute_in_place_buffers();
 // Monotonic count of compressed storage results admitted only after an exact successful writeback
 // published both ordinary base bytes and an all-uncompressed DCC metadata plane.
 uint64_t live_compute_dcc_post_writeback_promotions();
