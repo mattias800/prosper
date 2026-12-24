@@ -4,6 +4,8 @@
 // g_lock works on storage reserved beforehand: no allocation, no stdio, no guest memory access.
 #include "host/memory/deferred_guest_result.hpp"
 
+#include "host/memory/direct_memory_export.hpp"
+
 #include "diagnostics/env_cache.hpp"
 #include "diagnostics/exit_census.hpp"
 #include "host/memory/gpu_result_read_census.hpp"
@@ -72,6 +74,7 @@ struct State {
     Page pages[kMaxBackingPages];   // by physical page; costs memory only where it is touched
     uint64_t backing_bytes = 0, budget = kDefaultBudget, next_version = 1, hidden_pages = 0;
     int backing = -1;
+    uint64_t backing_serial = 0;
     DeferredGuestResultStats stats;
 };
 // Never destroyed: a guest thread may fault during exit. In static storage, because a mapping made
@@ -439,7 +442,29 @@ void deferred_guest_results_set_backing(int fd, uint64_t size) {
     // stay parked: this may be a guest thread, and only the device's own thread may destroy them.
     bring_results_home(s);
     s.backing = usable ? fd : -1;
+    ++s.backing_serial;
     s.backing_bytes = usable ? pages * kPage : 0;
+}
+
+DirectMemoryBacking direct_memory_backing() {
+    const Locked locked;
+    const State& s = state();
+    return {s.backing, s.backing_bytes, s.backing_serial};
+}
+
+bool guest_range_in_direct_memory(uint64_t addr, uint64_t bytes, uint64_t& phys) {
+    if (!kCanHidePages || !addr || !bytes || addr > UINT64_MAX - bytes) return false;
+    const Locked locked;
+    State& s = state();
+    uint64_t cursor = addr;
+    bool one_run = s.backing >= 0 && s.aliases_complete;
+    for_guest_range(s, addr, addr + bytes,
+                    [&](uint64_t at, uint64_t size, uint64_t at_phys, const Alias&) {
+                        if (cursor == addr) phys = at_phys;
+                        one_run = one_run && at == cursor && at_phys == phys + (at - addr);
+                        cursor = at + size;
+                    });
+    return one_run && cursor == addr + bytes && phys + bytes <= s.backing_bytes;
 }
 
 bool deferred_guest_results_enabled() {

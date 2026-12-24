@@ -69,7 +69,7 @@ ComputeItem fill(uint32_t* target, uint32_t records, std::array<uint32_t, 4> pat
 }
 enum class ClearCoverage { Full, PartialPrefix, UntouchedTail };
 void depth_clear(uint32_t* guest, uint32_t extent = bytes, bool cached_fill = false,
-                 ClearCoverage coverage = ClearCoverage::Full) {
+                 ClearCoverage coverage = ClearCoverage::Full, bool has_baseline = true) {
     const bool untouched_tail = coverage == ClearCoverage::UntouchedTail;
     // Guest metadata is already zero, while the renderer owns nonzero depth.
     // A byte-preserving shortcut would incorrectly keep rejecting this consumer.
@@ -129,7 +129,7 @@ void depth_clear(uint32_t* guest, uint32_t extent = bytes, bool cached_fill = fa
           "equal-value metadata clear executes through the selected path");
     check(prosper::frontend::live_compute_cached_fill_dispatches() == reused + cached_fill,
           "depth clear exercises the intended cached or GPU fallback path");
-    const bool gpu_compare = !cached_fill && extent >= (1u << 20);
+    const bool gpu_compare = has_baseline && !cached_fill && extent >= (1u << 20);
     check(prosper::frontend::live_compute_buffer_gpu_result_skips() == compared + gpu_compare,
           "GPU comparator and cached/host comparison depth cases are distinguished");
     check(prosper::frontend::live_compute_queue_submit_attempts() ==
@@ -229,8 +229,11 @@ void cached_fills(uint32_t* guest, uint32_t* alias, uint32_t extent) {
 
     auto zero = fill(guest, extent / 16, {0, 0, 0, 0}, extent);
     zero.cpu_fast_path = ComputeCpuFastPath::None;
+    const auto in_place = prosper::frontend::live_compute_in_place_buffers();
     run(zero, false); // Equal GPU primary/baseline, with no uniform-fill proof.
-    depth_clear(guest, extent, false); // GPU comparator reports unchanged.
+    // An unrecognised fill may write guest memory itself; then there is no result to compare with.
+    const bool copied = prosper::frontend::live_compute_in_place_buffers() == in_place;
+    depth_clear(guest, extent, false, ClearCoverage::Full, copied);   // GPU comparator: unchanged.
     depth_clear(guest, extent, true);  // Existing complete pattern bypasses submission.
     depth_clear(guest, extent, false, ClearCoverage::UntouchedTail);
     depth_clear(guest, extent, false, ClearCoverage::PartialPrefix);
@@ -300,6 +303,7 @@ void overridden_fills(uint32_t* guest, uint32_t extent) {
     std::filesystem::remove(path);
 }
 }
+// NOLINTNEXTLINE(bugprone-exception-escape): an exception ends the test, which is a failure.
 int main(int argc, char** argv) {
     const bool override_mode = argc > 1 && std::strcmp(argv[1], "--cached-override") == 0;
     const size_t mapping_bytes = 4u * 1024u * 1024u;

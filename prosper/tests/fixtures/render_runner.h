@@ -17,6 +17,7 @@
 #include "gpu/resources/device_storage_reads.hpp"   // published at device creation
 #include "color_slot_clear.h"   // what a colour slot above 1 starts from (#4624)
 #include "gpu/capture/gpu_capture.hpp"
+#include "gpu/memory/guest_memory_import_vk.hpp"
 #include "gpu/diagnostics/gpu_memory_budget_vk.hpp"  // #3533: count what we hold on each heap
 #include "gpu/diagnostics/gpu_breadcrumbs_vk.hpp"    // PROSPER_GPU_BREADCRUMBS: where did the GPU stop?
 #include "gpu/diagnostics/gpu_labels_vk.hpp"         // PROSPER_GPU_LABELS: guest-meaningful command labels
@@ -1343,9 +1344,14 @@ inline const RenderVkCtx& render_vk_ctx() {
         prosper::gpu::BreadcrumbDeviceSupport breadcrumb_support;
         VkPhysicalDeviceFaultFeaturesEXT fault_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
         bool breadcrumb_fault_enabled = false;
+        bool guest_memory_import = false;
         { uint32_t ne = 0; vkEnumerateDeviceExtensionProperties(r.phys, nullptr, &ne, nullptr);
           std::vector<VkExtensionProperties> de(ne);
           vkEnumerateDeviceExtensionProperties(r.phys, nullptr, &ne, de.data());
+          for (const char* name : prosper::gpu::guest_memory_import_extensions(de)) {
+              dev_exts.push_back(name);
+              guest_memory_import = true;
+          }
           for (uint32_t i = 0; i < ne; i++) {
               reconvergence_device.note_extension(de[i].extensionName);
               barycentric_device.note_extension(de[i].extensionName);
@@ -1612,6 +1618,8 @@ inline const RenderVkCtx& render_vk_ctx() {
             // declaring a capability the device never enabled.
             shared.storage_image_read_without_format = feats.shaderStorageImageReadWithoutFormat;
             shared.storage_image_write_without_format = feats.shaderStorageImageWriteWithoutFormat;
+            shared.texture_compression_bc = feats.textureCompressionBC == VK_TRUE;
+            shared.guest_memory_import = guest_memory_import;
             // Publish the third term of the storage-image contract (#3531). Same rule as the two
             // above: this is what device creation REQUESTED, so an adopting consumer can refuse the
             // recompiled storage-image path rather than execute out-of-range reads undefined.

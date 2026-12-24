@@ -5227,6 +5227,10 @@ endif()
     SOURCES tests/gpu/recompiler/test_fragment_mask_branches.cpp
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_fragment_empty_vcc_words
+    SOURCES tests/gpu/recompiler/test_fragment_empty_vcc_words.cpp
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_whole_quad_masks
     SOURCES tests/gpu/recompiler/test_whole_quad_masks.cpp
     LIBRARIES prosper_shader_fuzz
@@ -6815,6 +6819,11 @@ endif()
         PROPERTIES TIMEOUT 180)
       # #4625: a compute binding of a renderer-claimed volume publishes it to guest memory first,
       # then runs a real 3D storage dispatch on the published bytes through the live backend.
+      prosper_add_gtest(test_in_place_guest_buffers
+        SOURCES tests/gpu/execute/test_in_place_guest_buffers.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_renderer_volume_publication
         SOURCES tests/gpu/execute/test_renderer_volume_publication.cpp
         INCLUDES src tests frontends
@@ -7422,11 +7431,19 @@ endif()
                  PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS=1
                  PROSPER_COMPUTE_BUFFER_RESULT_MIN_MB=0
                  $<TARGET_FILE:test_cached_compute_fill>)
+        add_test(NAME cached_compute_fill_copied COMMAND ${CMAKE_COMMAND} -E env
+                 PROSPER_NO_GUEST_MEMORY_IMPORT=1
+                 PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS=1
+                 PROSPER_COMPUTE_BUFFER_RESULT_MIN_MB=0
+                 $<TARGET_FILE:test_cached_compute_fill>)
+        # The override runs share the copied buffer with the ordinary fill that follows them.
         add_test(NAME cached_compute_fill_override COMMAND ${CMAKE_COMMAND} -E env
+                 PROSPER_NO_GUEST_MEMORY_IMPORT=1
                  PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS=1
                  PROSPER_COMPUTE_BUFFER_RESULT_MIN_MB=0
                  $<TARGET_FILE:test_cached_compute_fill> --cached-override)
-        set_tests_properties(cached_compute_fill cached_compute_fill_override PROPERTIES TIMEOUT 60)
+        set_tests_properties(cached_compute_fill cached_compute_fill_copied
+                             cached_compute_fill_override PROPERTIES TIMEOUT 60)
       endif()
       set_tests_properties(storage_output_conflicts storage_output_conflicts_unjournaled
                            storage_output_conflicts_overflow storage_output_conflicts_submit_failure PROPERTIES TIMEOUT 60)
@@ -9087,6 +9104,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
     LABELS gpu PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_packed_uint_image_exec
     SOURCES tests/gpu/execute/test_packed_uint_image_exec.cpp
+    INCLUDES frontends tests
+    LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
+    LABELS gpu PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_compute_native_bc_exec
+    SOURCES tests/gpu/execute/test_compute_native_bc_exec.cpp
     INCLUDES frontends tests
     LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan
     LABELS gpu PROPERTIES TIMEOUT 60)

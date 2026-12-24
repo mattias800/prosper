@@ -1,0 +1,197 @@
+// Compute buffers bound over the guest's own pages (gpu/memory/guest_memory_import_vk.hpp): what the
+// guest wrote is what the shader reads, what the shader writes is what the guest reads through every
+// view, and nobody who holds a copy of those bytes is left believing it.
+#include "fixtures/deferred_result_mapping.hpp"
+#include "gpu/execute/gpu_execute.hpp"
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "host/memory/direct_memory_export.hpp"
+#include "shared/compute/in_place_windows.hpp"
+#include "shared/live/live_compute.hpp"
+
+#include <gtest/gtest.h>
+
+#if defined(__linux__)
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <vector>
+#include <vector>
+
+using namespace prosper::gpu;
+namespace host = prosper::host;
+namespace live = prosper::frontend;
+
+namespace {
+constexpr uint32_t kBytes = 4096;
+constexpr uint64_t kSource = 0x10040, kTarget = 0x20080;   // not page-aligned
+constexpr uint64_t kMapped = 0x40000;
+
+// v4 = 0; buffer_load_format_xyzw v[0:3] from s[0:3]; buffer_store_format_xyzw to s[8:11].
+constexpr uint32_t kCopyFourWords[] = {0x7e080280u, 0xe00c2000u, 0x80000004u, 0xbf8c3f70u,
+                                       0xe01c2000u, 0x80020004u, 0xbf810000u};
+
+ShaderResource buffer(uint32_t binding, uint32_t sgpr, const uint8_t* guest) {
+    ShaderResource r{};
+    r.cls = ResourceClass::ConstantBuffer;
+    r.format = DataFormat::Uint32;
+    r.num_components = 4;
+    r.binding = binding;
+    r.sgpr_base = static_cast<int>(sgpr);
+    r.stride = 16;
+    r.gpu_addr = reinterpret_cast<uint64_t>(guest);
+    r.size = kBytes;
+    return r;
+}
+
+ComputeItem copy_item(const uint8_t* from, const uint8_t* to) {
+    ShaderResourceTable table;
+    table.resources = {buffer(0, 0, from), buffer(1, 8, to)};
+    ComputeShaderConfig config;
+    config.local_x = 1;
+    config.user_sgprs.resize(16);
+    ComputeItem item;
+    item.spirv = recompile_compute(kCopyFourWords, std::size(kCopyFourWords), &table, config);
+    item.user_sgprs = config.user_sgprs;
+    item.code_addr = 0x1a11;
+    item.resources = std::make_shared<ShaderResourceTable>(table);
+    item.launch.threads_x = item.launch.threads_y = item.launch.threads_z = 1;
+    item.launch.local_x = item.launch.local_y = item.launch.local_z = 1;
+    item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+    return item;
+}
+
+using Words = std::array<uint32_t, 4>;
+Words words_at(const uint8_t* bytes) {
+    Words words{};
+    std::memcpy(words.data(), bytes, sizeof words);
+    return words;
+}
+
+class InPlaceGuestBuffers : public testing::Test {
+protected:
+    void SetUp() override {
+        if (!host::direct_memory_export_available()) GTEST_SKIP() << "no access to /dev/udmabuf";
+        ASSERT_TRUE(memory.ok());
+        live::execute_live_compute_items({});
+        ASSERT_TRUE(live::live_compute_storage_image_device().initialized);
+        put(kSource, {11, 22, 33, 44});
+        // The first window of a run decides whether this device can import at all.
+        const uint64_t before = live::live_compute_in_place_buffers();
+        ASSERT_TRUE(dispatch());
+        if (live::live_compute_in_place_buffers() == before)
+            GTEST_SKIP() << "this device does not bind guest memory in place";
+        EXPECT_EQ(live::live_compute_in_place_buffers(), before + 2);
+    }
+    uint8_t* at(uint64_t offset, int view = 0) const { return memory.view(view) + offset; }
+    void put(uint64_t offset, const Words& words) const {
+        std::memcpy(at(offset), words.data(), sizeof words);
+    }
+    bool dispatch() const {
+        const ComputeItem item = copy_item(at(kSource), at(kTarget));
+        return !item.spirv.empty() && live::execute_live_compute_items({item});
+    }
+    prosper::test::DeferredResultMapping memory{kMapped};
+};
+}   // namespace
+
+// A copied output puts its whole range back afterwards, over whatever was stored in place there.
+TEST(InPlaceWindows, AnOutputUnderACopiedOneIsCopiedToo) {
+    const GuestMemoryWindow window{reinterpret_cast<VkBuffer>(uint64_t{1}), VK_NULL_HANDLE, 0};
+    const auto kept = [&](std::vector<live::InPlaceBinding> bindings) {
+        live::drop_overwritten_windows(bindings);
+        std::string text;
+        for (const auto& binding : bindings) text += binding.window ? 'w' : '-';
+        return text;
+    };
+    constexpr uint64_t a = 0x10000000, k = 0x1000;
+    EXPECT_EQ(kept({{a, 4 * k, true, {}}, {a + 2 * k, k, true, window}}), "--");
+    EXPECT_EQ(kept({{a + 2 * k, k, true, window}, {a, 4 * k, true, {}}}), "--");
+    // Giving one up can leave another one under a copy.
+    EXPECT_EQ(
+        kept(
+            {{a + 3 * k, 4 * k, true, window}, {a, 4 * k, true, {}}, {a + 6 * k, k, true, window}}),
+        "---");
+    // Side by side, a copied input, and an input in place do no harm.
+    EXPECT_EQ(kept({{a, 4 * k, true, {}}, {a + 4 * k, k, true, window}}), "-w");
+    EXPECT_EQ(kept({{a, 4 * k, false, {}}, {a + 2 * k, k, true, window}}), "-w");
+    EXPECT_EQ(kept({{a, 4 * k, true, {}}, {a + 2 * k, k, false, window}}), "-w");
+    // An input and an output of one range share one buffer.
+    EXPECT_EQ(
+        kept({{a, 4 * k, true, {}}, {a + 2 * k, k, false, window}, {a + 2 * k, k, true, window}}),
+        "---");
+}
+
+// The shader has stored by the time a later step fails. Whoever holds a copy must still hear of it.
+TEST_F(InPlaceGuestBuffers, AFailureAfterTheDispatchStillTells) {
+    const auto snapshot = guest_gpu_write_snapshot();
+    put(kSource, {9, 9, 9, 9});
+    live::live_compute_fail_next_buffer_readback_for_test();
+    EXPECT_FALSE(dispatch());
+    EXPECT_EQ(words_at(at(kTarget)), (Words{9, 9, 9, 9}));
+    EXPECT_NE(guest_gpu_writes_since(snapshot, reinterpret_cast<uint64_t>(at(kTarget)), kBytes),
+              GuestGpuWriteQuery::Unchanged);
+}
+
+TEST_F(InPlaceGuestBuffers, WritesReachEveryView) {
+    EXPECT_EQ(words_at(at(kTarget)), (Words{11, 22, 33, 44}));
+    EXPECT_EQ(words_at(at(kTarget, 1)), (Words{11, 22, 33, 44}));
+    EXPECT_EQ(words_at(at(kTarget + 16)), Words{}) << "a word the shader did not store";
+    put(kSource, {5, 6, 7, 8});   // no notice of any kind: the guest just stores
+    ASSERT_TRUE(dispatch());
+    EXPECT_EQ(words_at(at(kTarget, 1)), (Words{5, 6, 7, 8}));
+}
+
+// A result kept with the GPU is not in the pages yet. The shader has to see it anyway.
+TEST_F(InPlaceGuestBuffers, AShaderReadsAResultThatIsStillKept) {
+    auto kept = std::make_shared<std::vector<uint8_t>>(16 * 4096);
+    const Words words{101, 102, 103, 104};
+    std::memcpy(kept->data() + kSource % 4096, words.data(), sizeof words);
+    const uint64_t page = reinterpret_cast<uint64_t>(at(kSource)) & ~uint64_t{4095};
+    ASSERT_NE(host::defer_guest_result({page, kept->size(), kept->data(), kept, kept->size()}), 0u);
+    ASSERT_TRUE(dispatch());
+    EXPECT_EQ(words_at(at(kTarget)), words);
+}
+
+TEST_F(InPlaceGuestBuffers, AnyoneWatchingTheOutputHearsOfIt) {
+    auto watch = host::GuestWriteWatch::create(reinterpret_cast<uint64_t>(at(kTarget)), kBytes);
+    ASSERT_TRUE(watch);
+    const auto snapshot = guest_gpu_write_snapshot();
+    put(kSource, {1, 2, 3, 4});
+    ASSERT_TRUE(dispatch());
+    EXPECT_NE(watch.query(), host::GuestWriteWatchQuery::Unchanged);
+    EXPECT_NE(guest_gpu_writes_since(snapshot, reinterpret_cast<uint64_t>(at(kTarget)), kBytes),
+              GuestGpuWriteQuery::Unchanged);
+    EXPECT_EQ(words_at(at(kTarget)), (Words{1, 2, 3, 4}));
+}
+
+// Released memory reads zero for its next tenant, and the GPU still works on the tenant's pages.
+TEST_F(InPlaceGuestBuffers, ReleasedMemoryStaysTheSamePages) {
+    uint64_t phys = 0;
+    ASSERT_TRUE(
+        host::guest_range_in_direct_memory(reinterpret_cast<uint64_t>(at(0)), kMapped, phys));
+    EXPECT_EQ(phys, prosper::test::DeferredResultMapping::kPhys);
+    host::zero_direct_memory(host::direct_memory_backing().fd, phys, kMapped);
+    EXPECT_EQ(words_at(at(kTarget)), Words{});
+    ASSERT_TRUE(dispatch());
+    EXPECT_EQ(words_at(at(kTarget)), Words{});
+    put(kSource, {9, 8, 7, 6});
+    ASSERT_TRUE(dispatch());
+    EXPECT_EQ(words_at(at(kTarget)), (Words{9, 8, 7, 6}));
+}
+
+TEST_F(InPlaceGuestBuffers, OnlyOneRunOfDirectMemoryCounts) {
+    uint64_t phys = 0;
+    const auto view = reinterpret_cast<uint64_t>(at(0));
+    EXPECT_FALSE(host::guest_range_in_direct_memory(view + kMapped - 16, 32, phys));
+    std::vector<uint8_t> ordinary(64);
+    EXPECT_FALSE(
+        host::guest_range_in_direct_memory(reinterpret_cast<uint64_t>(ordinary.data()), 64, phys));
+}
+#else
+TEST(InPlaceGuestBuffers, NotOnThisPlatform) {
+    GTEST_SKIP();
+}
+#endif

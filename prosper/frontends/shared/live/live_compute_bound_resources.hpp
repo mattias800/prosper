@@ -41,6 +41,7 @@ struct BoundBuffer {
     size_t atomic_slice_bytes = 0;       // physical guest bytes PER LAYER (tiled slices are padded)
     prosper::frontend::StorageDccPlane dcc;   // of a compressed atomic image
     bool persistent = false;
+    bool in_place = false;   // `buffer` is guest memory itself: nothing to upload or write back
     bool upload_skipped = false;
     VkBuffer result_baseline = VK_NULL_HANDLE;
     size_t compare_flag_index = SIZE_MAX;

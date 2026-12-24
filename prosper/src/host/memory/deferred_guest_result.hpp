@@ -53,6 +53,12 @@ struct DeferredGuestResult {
 // into it. The write watch gives other guest memory a made-up physical address above it; results
 // there have no second way in and are written back at once.
 void deferred_guest_results_set_backing(int fd, uint64_t size);
+// The same descriptor (-1: none), its size and which backing of this process it is.
+struct DirectMemoryBacking {
+    int fd = -1;
+    uint64_t bytes = 0, serial = 0;
+};
+DirectMemoryBacking direct_memory_backing();
 bool deferred_guest_results_enabled();
 
 // Which guest addresses show which physical pages. `protection` is in mmap's PROT_ bits. `map` comes

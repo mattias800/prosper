@@ -62,7 +62,7 @@ getenv|prosper/frontends/shared/device/pipeline_cache_file.hpp 6
 getenv|prosper/frontends/shared/live/cpu_rtt_snapshot_pool.hpp 1
 getenv|prosper/frontends/shared/live/decode_scratch.hpp 2
 getenv|prosper/frontends/shared/live/depth_cube_quantize.hpp 1
-getenv|prosper/frontends/shared/live/live_compute.cpp 104
+getenv|prosper/frontends/shared/live/live_compute.cpp 102
 getenv|prosper/frontends/shared/live/live_renderer.cpp 24
 getenv|prosper/frontends/shared/live/live_renderer_internal.hpp 7
 getenv|prosper/frontends/shared/live/submit_renderer/backend_draws.cpp 1
@@ -319,7 +319,7 @@ platform-ifdef|prosper/src/hle/memory/heap_mutex.hpp 1
 # supplement the same HLE origin proof; the query never commits or repairs guest mappings.
 # #4349: bounded Windows tracking bridge for committed-direct section fault safety; native VM
 # policy lives in a companion. Linux granule proof and unsupported-host refusal remain separate.
-platform-ifdef|prosper/src/hle/memory/hle_kernel_mem.cpp 19
+platform-ifdef|prosper/src/hle/memory/hle_kernel_mem.cpp 18
 platform-ifdef|prosper/src/hle/np/np.cpp 2
 platform-ifdef|prosper/src/hle/service/hle_service.cpp 2
 platform-ifdef|prosper/src/hle/service/service_trace.hpp 1

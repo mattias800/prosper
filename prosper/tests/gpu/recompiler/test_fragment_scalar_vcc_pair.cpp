@@ -315,8 +315,8 @@ std::vector<uint32_t> uniform_branch_vcc_scratch() {
 
 // A live (lane-mask) select inside the arm, followed by an implicit VCC reader at the merge.
 // `redefine_at_merge` puts a VOPC that replaces the whole pair first, which makes the arm's mask
-// dead at the merge; without it the merge reader observes the arm's mask on one edge and only
-// scalar data on the other, which the structured join must still refuse.
+// dead at the merge; without it the merge reader observes both words as numbers on either edge,
+// which are not lanes.
 std::vector<uint32_t> live_select_then_merge(bool redefine_at_merge) {
     std::vector<uint32_t> code{
         0x7e0202f0u,   // v_mov_b32 v1, 0.5
@@ -356,17 +356,16 @@ TEST(FragmentScalarVccPair, ALiveArmMaskDeadAtTheMergeNeedsNoSkipEdgeMask) {
     const auto result = compile(live_select_then_merge(true), 0x51680002u);
     ASSERT_FALSE(result.module.empty()) << result.reason;
     // The in-arm read makes the select a live mask (lane identity) rather than scalar-only data.
-    // That the join then admits it through dead-at-merge liveness is pinned by the refused twin
-    // below, which reaches the same join and differs only in reading VCC after the merge.
+    // Its twin below reaches the same join and reads VCC after the merge.
     EXPECT_EQ(fragment_spirv_required_subgroup_size(result.module), 64u);
     EXPECT_TRUE(fragment_spirv_required_subgroup_reasons(result.module) &
                 kFragmentWaveReasonLaneId);
 }
 
-TEST(FragmentScalarVccPair, AnArmMaskLiveAfterTheMergeStillRequiresEveryEdge) {
+// Both edges hold the words as numbers, so the join itself is sound. The reader is refused: nothing
+// turns joined numbers back into lanes yet.
+TEST(FragmentScalarVccPair, AnArmMaskLiveAfterTheMergeIsRefusedAtItsReader) {
     const auto result = compile(live_select_then_merge(false), 0x51680003u);
     EXPECT_TRUE(result.module.empty());
-    EXPECT_NE(result.reason.find("structured-saved-mask-domain-missing-edge"), std::string::npos)
-        << result.reason;
-    EXPECT_NE(result.reason.find("pc=6 "), std::string::npos) << result.reason;
+    EXPECT_NE(result.reason.find("unresolved-operand pc=14 "), std::string::npos) << result.reason;
 }

@@ -30,3 +30,11 @@ next use — rate-limited, gated on live `VK_EXT_memory_budget` headroom, and ba
 dropped comes back spilled. `memory_type_select`'s `allocate_releasing_pool_on_oom` is the pool side
 of the same story (#3902): a pool frees its idle cache and retries the same type before the fallback
 moves on.
+
+`guest_memory_import_vk` is the one file here that does call Vulkan (header-only, like the other
+`*_vk` headers, because the core library does not link it): the guest's direct memory as buffers the
+GPU works on in place (ADR 0033). It answers "can this range be bound as it is, and where"; the
+caller still owns what a copy would have done on the side, which is telling everyone who holds a copy
+of the bytes that they changed. The pages come from `src/host/memory/direct_memory_export`, and they
+stay the guest's pages because releasing direct memory clears exported pages instead of cutting them
+out of the file. Do not punch holes into the backing file anywhere else.

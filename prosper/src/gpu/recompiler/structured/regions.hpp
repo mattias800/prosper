@@ -53,6 +53,7 @@ private:
     // Whether taking F's skipped edge leaves the loop being emitted, so that its back edge is only
     // reached through F's arm.
     bool leaves_active_loop(const ForwardIf& F) const;
+    void define_words_of_empty_vcc();
 
     // What is known about the SGPR words on the back edge of the loop being emitted, for the words
     // a break's join knows less about: the end of the arm that did not leave.

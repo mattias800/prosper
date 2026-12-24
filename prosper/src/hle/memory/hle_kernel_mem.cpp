@@ -24,6 +24,7 @@
 #include "host/memory/guest_memory_map.hpp"
 #include "host/memory/committed_section.hpp"
 #include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/direct_memory_export.hpp"
 #include "host/memory/kernel_guest_buffer.hpp"
 #include "hle/memory/direct_views.hpp"
 #include "host/memory/guest_write_watch.hpp"
@@ -507,7 +508,6 @@ static uint64_t apr_submit_common(uint64_t a0, uint64_t a1, uint64_t a2, uint64_
 #include <fcntl.h>
 #ifdef __linux__
 #include <linux/futex.h>
-#include <linux/falloc.h>  // FALLOC_FL_PUNCH_HOLE / FALLOC_FL_KEEP_SIZE
 #endif
 #include <climits>
 #include <cerrno>
@@ -1472,14 +1472,7 @@ namespace {
                     (unsigned long long)prosper::diagnostics::diag_now_us(),
                     (unsigned long long)phys, (unsigned long long)sz);
         host::drop_deferred_guest_physical(phys, sz);
-#ifdef __linux__
-        fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)phys, (off_t)sz);
-#else
-        // Darwin shm has no hole punching; zero the range through a scratch mapping. Loses
-        // sparseness but preserves the guest-visible fresh-pages-read-zero contract.
-        void* z = mmap(nullptr, sz, PROT_WRITE, MAP_SHARED, fd, (off_t)phys);
-        if (z != MAP_FAILED) { memset(z, 0, sz); munmap(z, sz); }
-#endif
+        host::zero_direct_memory(fd, phys, sz);
     }
     // Reserve an anonymous span whose returned base satisfies `align`. Linux mmap only promises
     // host-page alignment, while Orbis direct-memory callers can require larger alignment.
