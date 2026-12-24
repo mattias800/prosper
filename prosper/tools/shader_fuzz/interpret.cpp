@@ -12,6 +12,7 @@
 
 namespace prosper::shader_fuzz {
 namespace {
+using bpermute_oracle::CollectiveSite;
 using bpermute_oracle::Interpreter;
 using bpermute_oracle::Lane;
 constexpr uint32_t kOutputBinding = 3;
@@ -20,10 +21,12 @@ constexpr uint32_t kQuadBroadcast = 365;
 
 // One subgroup operation of a pixel module, done by the lanes that are at it. The others have left the
 // loop or the module; a real subgroup operation leaves them out too.
-void collective(Interpreter& vm, std::vector<Lane>& lanes, size_t site) {
-    const auto& inst = vm.ins.at(site);
+void collective(Interpreter& vm, std::vector<Lane>& lanes, const CollectiveSite& site) {
+    const auto& inst = vm.ins.at(site.pc());
     const auto& a = inst.a;
-    const auto here = [&](const Lane& lane) { return !lane.done && lane.pc == site; };
+    std::vector<bool> at_site(lanes.size());
+    for (size_t i = 0; i < lanes.size(); ++i) at_site[i] = site.has(lanes[i]);
+    const auto here = [&](const Lane& lane) { return at_site.at(&lane - lanes.data()); };
     std::vector<Words> results(lanes.size());
     if (inst.op == kShuffle || inst.op == kQuadBroadcast) {
         for (size_t i = 0; i < lanes.size(); ++i) {
@@ -75,11 +78,9 @@ Words run_pixel(const Words& module) {
     }
     for (size_t phase = 0; phase < 20000; ++phase) {
         for (auto& lane : lanes) vm.advance(lane);
-        size_t site = SIZE_MAX;
-        for (const auto& lane : lanes)
-            if (!lane.done) site = std::min(site, lane.pc);
-        if (site == SIZE_MAX) break;
-        const auto op = vm.ins.at(site).op;
+        const CollectiveSite site(lanes);
+        if (site.none()) break;
+        const auto op = vm.ins.at(site.pc()).op;
         if (op != kAll && op != kAny && op != kBallot && op != kShuffle && op != kQuadAny &&
             op != kQuadBroadcast)
             throw std::runtime_error("unsupported pixel barrier " + std::to_string(op));

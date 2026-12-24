@@ -88,6 +88,60 @@ bool draws_fragment_wave64() {
 class AddtidSpillGpu : public testing::TestWithParam<Form> {};
 }   // namespace
 
+// A slot whose only spill is in a loop, on its first trip: the second trip reloads that word (1.0),
+// not what the wave found in the slot's memory.
+Words spill_on_the_first_trip(bool narrowed, bool dispatcher, bool changes) {
+    Words code{0x7e000280u, 0x7e020280u, 0x7e0602f2u,   // v0 = v1 = 0; v3 = 1.0
+               0xbefc0380u, 0x7e0a02f2u, 0xbe940380u,   // m0 = 0; v5 = 1.0; s20 = 0
+               0xbf078014u};   // loop: s_cmp_lg_u32 s20, 0
+    if (narrowed)
+        // s_cselect_b64 s[10:11], 0, -1; s_and_saveexec_b64 s[40:41], s[10:11]; ds_write_addtid_b32
+        // v5; s_mov_b64 exec, s[40:41]
+        code.insert(code.end(), {0x858ac180u, 0xbea8240au, 0xdac00000u, 0x00000500u, 0xbefe0428u});
+    else   // s_cbranch_scc1 +2; ds_write_addtid_b32 v5
+        code.insert(code.end(), {0xbf850002u, 0xdac00000u, 0x00000500u});
+    // ds_read_addtid_b32 v6; v5 = 0.5 or s_nop 0; s20 += 1; s_cmp_lt_u32 s20, 2; s_cbranch_scc1 loop
+    const Words rest{0xdac40000u, 0x06000000u, changes ? 0x7e0a02f0u : 0xbf800000u, 0x80148114u,
+                     0xbf0a8214u};
+    code.insert(code.end(), rest.begin(), rest.end());
+    code.push_back(0xbf850000u | ((6u - static_cast<uint32_t>(code.size()) - 1u) & 0xffffu));
+    if (dispatcher)   // a loop with two entries, which has no structured form
+        for (const uint32_t word : {0x7e100280u, 0x7e120280u, 0x7e140280u, 0x7c021308u, 0xbf860001u,
+                                    0x7e140281u, 0x7d841108u, 0xbf870001u, 0xbf82fffdu})
+            code.push_back(word);
+    code.insert(code.end(), {0xf800180fu, 0x03000106u, 0xbf810000u});   // exp mrt0 v6, v1, v0, v3
+    return code;
+}
+
+TEST(AddtidSpillLoop, ALaterTripReloadsWhatAnEarlierOneSpilled) {
+    unsigned drawn = 0;
+    for (const unsigned form : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u}) {
+        const bool narrowed = form & 1u, dispatcher = form & 2u, changes = form & 4u;
+        SCOPED_TRACE(form);
+        const auto code = spill_on_the_first_trip(narrowed, dispatcher, changes);
+        constexpr uint64_t address = 0x7d2e000000ull;
+        const auto fragment =
+            recompile_fragment(code.data(), code.size(), nullptr, nullptr, UINT32_MAX, nullptr,
+                               false, {RecompileDiagnosticStage::Fragment, address});
+        std::printf("form=%u: %s\n", form,
+                    fragment.empty() ? last_terminal_reject_reason(address).c_str() : "accepted");
+        if (fragment.empty()) continue;   // never the wrong word, but not every form is supported
+        ++drawn;
+        if (!draws_fragment_wave64()) continue;
+        const Words vertex(std::begin(kTriVertSpv), std::end(kTriVertSpv));
+        const auto pixels = prosper::test::render_triangle_rgba(vertex, fragment, kWidth, kHeight);
+        size_t covered = 0, wrong = 0;
+        for (size_t i = 0; i + 3 < pixels.size(); i += 4) {
+            if (pixels[i + 2] != 0) continue;   // the clear colour is blue
+            ++covered;
+            wrong += pixels[i] != 255;
+        }
+        EXPECT_GT(covered, 128u);
+        EXPECT_EQ(wrong, 0u);
+    }
+    EXPECT_GE(drawn, 3u);
+}
+
 TEST_P(AddtidSpillGpu, ALaneThatSkipsTheSecondSpillReloadsTheFirst) {
     const auto code = two_spills_one_slot(GetParam());
     constexpr uint64_t address = 0x7d2d000000ull;
@@ -100,8 +154,9 @@ TEST_P(AddtidSpillGpu, ALaneThatSkipsTheSecondSpillReloadsTheFirst) {
             << last_terminal_reject_reason(address);
         return;
     }
-    ASSERT_NE(GetParam().first, First::None) << "lanes 32..63 reload memory nothing wrote";
     ASSERT_FALSE(fragment.empty()) << last_terminal_reject_reason(address);
+    // Lanes 32..63 reload memory nothing wrote: an arbitrary word, with no picture to expect.
+    if (GetParam().first == First::None) return;
     EXPECT_EQ(prosper::test::uses_dispatcher(fragment), GetParam().dispatcher);
     if (!draws_fragment_wave64()) GTEST_SKIP() << "no fragment subgroup of 64 lanes";
     const Words vertex(std::begin(kTriVertSpv), std::end(kTriVertSpv));

@@ -475,6 +475,31 @@ void union_operand_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other
     union_marks(into, other, nullptr, true);
 }
 
+namespace {
+// The condition of a V_CNDMASK_B32 as the value its lanes were selected with; 0 when it has none.
+uint32_t select_condition(const RegState& rs, const Rdna2Inst& in) {
+    const bool vop2 = in.fmt == Rdna2Format::VOP2 && in.opcode == 0x01;
+    const bool vop3 = in.fmt == Rdna2Format::VOP3 && in.opcode == 0x101;
+    if ((!vop2 && !vop3) || in.has_modifier || in.has_dpp) return 0;
+    const int root = vop2 ? 106 : in.src[2].value;
+    // VCC as its last writer left it: sreg_bool may still hold the mask of an earlier S_MOV.
+    if (root == 106) return rs.sreg_bool_b32.contains(root) ? 0u : rs.vcc;
+    const auto mask = rs.sreg_bool.find(root);
+    return mask == rs.sreg_bool.end() ? 0u : mask->second;
+}
+}   // namespace
+
+bool select_takes_known_word(const RegState& rs, const Rdna2Inst& in) {
+    const uint32_t taken = select_condition(rs, in);
+    if (!taken || in.src[1].kind != OperandKind::VGPR ||
+        (in.src[0].kind == OperandKind::VGPR && in.src[0].value == in.src[1].value))
+        return false;
+    const auto value = rs.vreg.find(in.src[1].value);
+    const auto marks = vector_word(rs, in.src[1].value);
+    return value != rs.vreg.end() && value->second && marks.outside_exec &&
+           exec_within(rs, taken, marks.outside_exec);
+}
+
 ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
     ScalarSourceMarks marks;
     if (vector_write_leaves_old_word(in, rs.vector_native_interpolation) ||
@@ -589,10 +614,19 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
         }
         if (in.fmt != Rdna2Format::DS) return marks;
     }
+    const bool taken_known = select_takes_known_word(rs, in);
     for (uint32_t source = 0; source < in.n_src; ++source)
-        for (uint32_t word = 0; word < vector_provenance_source_span(in, source); ++word)
-            union_marks(marks, vector_word(rs, in.src[source].value + static_cast<int>(word)), &rs,
-                        true);
+        for (uint32_t word = 0; word < vector_provenance_source_span(in, source); ++word) {
+            auto read = vector_word(rs, in.src[source].value + static_cast<int>(word));
+            if (source == 1 && taken_known) {   // the lanes that take it owe what they found there
+                const std::set<uint64_t> owed =
+                    source_roots_in_exec(rs, read, select_condition(rs, in));
+                read = {};
+                read.placeholder = !owed.empty();
+                read.blanket_roots = owed;
+            }
+            union_marks(marks, read, &rs, true);
+        }
     // #5185 decided computed values; #5193 decided loaded ones. Buffer and typed-buffer reads were
     // charged above; a relocated GLOBAL read is admitted by note_memory_address, which holds the
     // relocation proof.
@@ -615,7 +649,7 @@ ScalarSourceMarks vector_source_marks(const RegState& rs, const Rdna2Inst& in) {
 namespace {
 // The marks of a slot spilled under a narrowed EXEC: `spilled` inside it, `held` outside.
 ScalarSourceMarks narrowed_spill_marks(const RegState& rs, const ScalarSourceMarks& spilled,
-                                       const ScalarSourceMarks* held) {
+                                       const ScalarSourceMarks* held, bool never_spilled) {
     if (held) {
         auto both = spilled;
         union_marks(both, *held, &rs);
@@ -636,9 +670,11 @@ ScalarSourceMarks narrowed_spill_marks(const RegState& rs, const ScalarSourceMar
         }
     }
     // CONFIDENCE: HIGH -- the lanes outside never spilled on this path; the model still hands them
-    // the spilled word, which is not what hardware's slot holds.
+    // the spilled word, which is not what hardware's slot holds. Where no other access shares the
+    // memory, what it holds is arbitrary.
     ScalarSourceMarks unwritten;
     unwritten.placeholder = unwritten.hard = true;
+    unwritten.arbitrary = never_spilled && !held;
     unwritten.outside_exec = rs.exec;
     auto marks = spilled;
     union_marks(marks, unwritten, &rs);
@@ -655,24 +691,39 @@ uint32_t widened_spilled_exec(const RegState& rs, uint32_t held) {
 }
 }   // namespace
 
+bool addtid_slots_overlap(const SpirvCompute& b, uint64_t slot, uint64_t other) {
+    const auto m0 = static_cast<uint32_t>(slot >> 32),
+               other_m0 = static_cast<uint32_t>(other >> 32);
+    uint32_t base = 0, other_base = 0;
+    if (other_m0 != m0 &&
+        (!b.uconst_literal(m0, &base) || !b.uconst_literal(other_m0, &other_base)))
+        return true;
+    const uint32_t a = other_base + (static_cast<uint32_t>(other) & 0xffffu);
+    const uint32_t c = base + (static_cast<uint32_t>(slot) & 0xffffu);
+    return std::min(a - c, c - a) < 4u * b.wave_size;
+}
+
+bool addtid_never_spilled(const SpirvCompute& b, uint64_t key) {
+    return b.separate_addtid_spills &&
+           !b.looped_addtid_offsets.contains(static_cast<uint32_t>(key));
+}
+
+ScalarSourceMarks unspilled_addtid_marks() {
+    ScalarSourceMarks marks;
+    marks.placeholder = marks.hard = marks.arbitrary = true;
+    marks.spilled_exec = ScalarSourceMarks::kNoSpilledExec;
+    return marks;
+}
+
 void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, uint32_t m0) {
     const uint64_t key = (static_cast<uint64_t>(m0) << 32) | write.literal;
-    // CONFIDENCE: HIGH -- the address is M0 + offset + 4 * lane, so a slot less than one wave of
-    // dwords away shares memory with this one in some lanes. The model cannot express that; end it.
-    // Two different M0 values are comparable only as constants; otherwise they may overlap.
-    uint32_t m0_constant = 0;
-    const bool constant = b.uconst_literal(m0, &m0_constant);
+    // CONFIDENCE: HIGH -- an overlapping slot holds this value in some lanes. The model cannot
+    // express that; end it.
     const auto overlaps = [&](uint64_t other) {
-        if (other == key) return false;
-        const auto other_m0 = static_cast<uint32_t>(other >> 32);
-        uint32_t other_constant = m0_constant;
-        if (other_m0 != m0 && (!constant || !b.uconst_literal(other_m0, &other_constant)))
-            return true;
-        const uint32_t a = other_constant + (static_cast<uint32_t>(other) & 0xffffu);
-        const uint32_t c = m0_constant + (write.literal & 0xffffu);
-        return std::min(a - c, c - a) < 4u * b.wave_size;
+        return other != key && addtid_slots_overlap(b, key, other);
     };
-    std::erase_if(rs.lds_addtid, [&](const auto& slot) { return overlaps(slot.first); });
+    if (std::erase_if(rs.lds_addtid, [&](const auto& slot) { return overlaps(slot.first); }))
+        b.separate_addtid_spills = false;   // from here on, an absent slot may have been spilled
     std::erase_if(rs.lds_addtid_marks, [&](const auto& slot) { return overlaps(slot.first); });
     auto marks = vector_word(rs, write.src[1].value);
     const auto value = rs.vreg.find(write.src[1].value);
@@ -691,18 +742,23 @@ void record_addtid_spill(SpirvCompute& b, RegState& rs, const Rdna2Inst& write, 
         // CONFIDENCE: HIGH -- a lane outside EXEC does not write its slot, so it keeps what this
         // path spilled there before.
         if (holds && held->second != stored) stored = b.sel(rs.exec, stored, held->second);
-        marks = narrowed_spill_marks(rs, marks, holds ? &held_marks->second : nullptr);
+        // The other lanes may have spilled on an earlier trip, and that word is not at hand. Reloads
+        // then need the proof that their lanes are among these.
+        if (!holds && !addtid_never_spilled(b, key)) b.separate_addtid_spills = false;
+        marks = narrowed_spill_marks(rs, marks, holds ? &held_marks->second : nullptr,
+                                     addtid_never_spilled(b, key));
         marks.spilled_exec = widened_spilled_exec(rs, holds ? held_marks->second.spilled_exec
                                                             : ScalarSourceMarks::kNoSpilledExec);
     }
     rs.lds_addtid[key] = stored;
-    // A stale slot is real LDS content, not an arbitrary value: the meet above made it hard.
     // A spill carries the canonical proof, not a VGPR generation view.
     marks.current_roots.reset();
     rs.lds_addtid_marks[key] = std::move(marks);
 }
 
-bool addtid_reload_is_spilled(const RegState& rs, uint32_t pc, uint64_t key) {
+bool addtid_reload_is_spilled(const SpirvCompute& b, const RegState& rs, uint32_t pc,
+                              uint64_t key) {
+    if (b.separate_addtid_spills) return true;   // the slot's marks answer for the other lanes
     const auto marks = rs.lds_addtid_marks.find(key);
     if (marks == rs.lds_addtid_marks.end() || !marks->second.spilled_exec) return true;
     const uint32_t spilled = marks->second.spilled_exec;

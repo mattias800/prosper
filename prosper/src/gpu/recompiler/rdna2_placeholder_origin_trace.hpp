@@ -14,6 +14,8 @@ struct PlaceholderOriginTrace {
     std::vector<std::vector<uint32_t>> predecessors;
     std::vector<bool> full_exec;
     std::set<int> writelane_destinations;
+    // Every DS access is an ADDTID spill or reload, and no two of their offsets share memory.
+    bool addtid_spills_only = false;
     explicit PlaceholderOriginTrace(const PlaceholderOriginProgram&);
     bool writes(const Rdna2Inst&, PlaceholderWord) const;
     std::set<int> image_addresses(const Rdna2Inst&) const;

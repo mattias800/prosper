@@ -78,6 +78,7 @@ std::string format_placeholder_origins(const PlaceholderRoots& roots) {
             case PlaceholderFile::Vector: out += 'v'; break;
             case PlaceholderFile::Spill: out += "spill-v"; break;
             case PlaceholderFile::Scc: out += "scc"; break;
+            case PlaceholderFile::AddtidSlot: out += "addtid-slot-"; break;
         }
         if (root.word.file != PlaceholderFile::Scc) out += std::to_string(root.word.reg);
         if (root.word.lane >= 0) out += ":" + std::to_string(root.word.lane);

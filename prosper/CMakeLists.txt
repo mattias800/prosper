@@ -2921,6 +2921,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_vertex_export_lanes.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_refused_program_idioms
+    SOURCES tests/gpu/recompiler/test_refused_program_idioms.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_addtid_spill_cases
     SOURCES tests/gpu/recompiler/test_addtid_spill_cases.cpp
     INCLUDES tests
@@ -5759,6 +5763,7 @@ endif()
   prosper_add_gtest(test_agc_submit
     SOURCES tests/gpu/pm4/test_agc_submit.cpp
     LIBRARIES prosper_core)
+
 
   # sceAgcCbBranch is a builder (#4540): packet layout, patchers, condition, and the ordering
   # contract (the target runs inside the buffer that carries the branch).

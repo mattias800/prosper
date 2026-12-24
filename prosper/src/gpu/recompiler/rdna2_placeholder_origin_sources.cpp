@@ -31,6 +31,9 @@ std::set<int> PlaceholderOriginTrace::image_addresses(const Rdna2Inst& in) const
 bool PlaceholderOriginTrace::writes(const Rdna2Inst& in, PlaceholderWord word) const {
     if (word.file == PlaceholderFile::Scc)
         return rdna2_writes_scc(in.fmt, in.opcode) == Rdna2Answer::Yes;
+    if (word.file == PlaceholderFile::AddtidSlot)
+        return in.fmt == Rdna2Format::DS && in.opcode == kDsOpcodeWriteAddtidB32 &&
+               static_cast<int>(in.literal) == word.reg;
     if (word.file == PlaceholderFile::Spill) {
         if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361u)
             return in.dst.value == word.reg &&
@@ -45,6 +48,9 @@ bool PlaceholderOriginTrace::writes(const Rdna2Inst& in, PlaceholderWord word) c
     } else {
         if ((word.reg == 106 || (word.reg == 107 && program.wave_size != 32)) &&
             legacy_valu_writes_vcc(in))
+            found = true;
+        // A V_CMPX and a saveexec name no EXEC destination.
+        if ((word.reg == 126 || word.reg == 127) && rdna2_instruction_may_change_exec(in))
             found = true;
         for_each_scalar_write(
             in,
@@ -122,6 +128,10 @@ std::vector<PlaceholderWord> PlaceholderOriginTrace::sources(const Rdna2Inst& in
     if (effects.implicit_reads & kRdna2ImplicitVcc)
         add(PlaceholderFile::Scalar, 106, program.wave_size == 32 ? 1 : 2);
     if (effects.implicit_reads & kRdna2ImplicitScc) words.push_back({PlaceholderFile::Scc});
+    // Those two write a part of the EXEC they find.
+    if (result.file == PlaceholderFile::Scalar && result.reg >= 126 &&
+        (in.fmt == Rdna2Format::VOPC || (in.fmt == Rdna2Format::SOP1 && in.dst.value < 126)))
+        add(PlaceholderFile::Scalar, 126, 2);
     if (result.file == PlaceholderFile::Scalar || result.file == PlaceholderFile::Scc)
         add(PlaceholderFile::Scalar, in.dst.value, scalar_implicit_destination_read_width(in));
     return words;
@@ -129,6 +139,8 @@ std::vector<PlaceholderWord> PlaceholderOriginTrace::sources(const Rdna2Inst& in
 
 PlaceholderRoots PlaceholderOriginTrace::entry(PlaceholderWord word) const {
     if (word.file == PlaceholderFile::Spill) return {{PlaceholderOrigin::Spill, word}};
+    // Memory this wave has not stored to yet holds what an earlier one left there.
+    if (word.file == PlaceholderFile::AddtidSlot) return {{PlaceholderOrigin::Unloaded, word}};
     if (word.file == PlaceholderFile::Scalar && program.observations &&
         program.observations->supplied_special_words.contains(word.reg))
         return {};

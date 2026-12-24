@@ -262,13 +262,29 @@ TEST(PlaceholderOrigins, AnUnmatchedLoopEdgeDoesNotInferAnUnloadedRootFromTheHea
               "origin=unmodelled-transfer word=s10 at=0");
 }
 
-TEST(PlaceholderOrigins, AnImplicitLdsReadDoesNotInventAnUnloadedAddressRoot) {
-    const auto p = program({0xbefc033cu, 0xdac40000u, 0x06000000u, 0xbf810000u});
-    ASSERT_EQ(p.instructions[1].opcode, 0xb1u);
-    const auto text = roots(p, 3, {PlaceholderFile::Vector, 6});
-    // Legacy memory-state inventory is deliberately not consumed as a new validity proof.
-    EXPECT_NE(text.find("origin=unmodelled-transfer word=v6 at=1"), std::string::npos) << text;
-    EXPECT_NE(text.find("origin=unproved-memory-result word=v6 at=1"), std::string::npos) << text;
+// The LDS of a program that only spills into it: a reload is the lane's last spill, and before one it
+// is what the wave found in its memory.
+TEST(PlaceholderOrigins, AReloadReadsTheSpillsOfItsOwnSlot) {
+    const auto text = [](const std::vector<uint32_t>& code) {
+        const auto p = program(code);
+        return roots(p, p.instructions.back().pc, {PlaceholderFile::Vector, 6});
+    };
+    EXPECT_EQ(text({0xbefc0380u, 0xdac40000u, 0x06000000u, 0xbf810000u}),
+              "origin=unloaded word=addtid-slot-0 at=entry");
+    // A spill under the launch EXEC may leave the slot of a lane that is off, so both answer.
+    const auto spilled = text({0xbefc0380u, 0xdac00100u, 0x00000500u, 0xdac00000u, 0x00000700u,
+                               0xdac40000u, 0x06000000u, 0xbf810000u});
+    EXPECT_NE(spilled.find("word=v7 at=entry"), std::string::npos) << spilled;
+    EXPECT_EQ(spilled.find("word=v5"), std::string::npos) << "another slot: " << spilled;
+    // Another access that reaches the slot: nothing is claimed about its content.
+    for (const uint32_t other : {0xdac00004u, 0xd8340000u}) {   // offset 4; ds_write_b32
+        const auto shared =
+            text({0xbefc0380u, other, 0x00000500u, 0xdac40000u, 0x06000000u, 0xbf810000u});
+        EXPECT_NE(shared.find("origin=unmodelled-transfer word=v6 at=3"), std::string::npos)
+            << shared;
+        EXPECT_NE(shared.find("origin=unproved-memory-result word=v6 at=3"), std::string::npos)
+            << shared;
+    }
 }
 
 TEST(PlaceholderOrigins, AWordBeyondThePhysicalVectorFileIsNotAnUnloadedRegister) {

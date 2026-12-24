@@ -107,6 +107,10 @@
     std::set<int> whole_lane_vgprs;   // find_whole_lane_vgprs; set by the compute and fragment shells
     // The v_writelane_b32 pcs whose slot is not read again (unread_lane_spills).
     std::unordered_set<uint32_t> unread_lane_spill_pcs;
+    std::unordered_set<uint32_t> left_loop_lane_write_pcs;   // lane_writes_in_left_loops
+    // rdna2_cfg_use_proofs.hpp. The first is cleared once the emitter loses track of a slot.
+    bool separate_addtid_spills = false;
+    std::set<uint32_t> looped_addtid_offsets;
     std::unordered_set<uint32_t> wave_minimum_pcs;   // fragment_wave_minimum.hpp
     std::unordered_set<uint32_t> active_lane_reads;   // RegState::active_lane_reads
     // Observation only (rdna2_missing_register_reads.hpp).

@@ -1,4 +1,5 @@
 // Constant-lane V_WRITELANE spill slots across structured joins; see rdna2_lane_slot_carry.hpp.
+#include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -8,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -91,20 +93,38 @@ void join_addtid_slots(SpirvCompute& b, RegState& rs, const LaneSlotEdge& first,
     rs.lds_addtid.clear();
     rs.lds_addtid_marks.clear();
     // CONFIDENCE: HIGH -- a graphics ADDTID reload must select the value of its actual incoming
-    // edge. Keep only slots present on both edges: a missing edge has real, unknown LDS content,
-    // not an arbitrary register value. A later reload of a dropped slot refuses in emit_alu.
+    // edge. A path that never spilled the slot leaves it as the wave found its memory: whatever an
+    // earlier wave stored, like a VGPR the launch does not load. It enters as an arbitrary word,
+    // which a reader has to be proved independent of or admitted for by its origin. That needs a
+    // path that did not write another slot over this one; otherwise the slot is dropped, and a
+    // later reload refuses in emit_alu.
     // Ordered keys keep phi emission deterministic despite the emitter's unordered slot maps.
     std::set<uint64_t> addtid_keys;
-    for (const auto& [key, value] : first.addtid)
-        if (second.addtid.contains(key)) addtid_keys.insert(key);
+    for (const LaneSlotEdge* edge : {&first, &second})
+        for (const auto& [key, value] : edge->addtid) addtid_keys.insert(key);
+    const auto word = [&](const LaneSlotEdge& edge,
+                          uint64_t key) -> std::optional<std::pair<uint32_t, ScalarSourceMarks>> {
+        if (const auto held = edge.addtid.find(key); held != edge.addtid.end()) {
+            const auto marks = edge.addtid_marks.find(key);
+            if (!held->second || marks == edge.addtid_marks.end()) return std::nullopt;
+            return std::pair{held->second, marks->second};
+        }
+        if (!addtid_never_spilled(b, key)) return std::nullopt;
+        for (const auto& [other, value] : edge.addtid)
+            if (addtid_slots_overlap(b, key, other)) return std::nullopt;
+        return std::pair{b.uconst(0), unspilled_addtid_marks()};
+    };
     for (uint64_t key : addtid_keys) {
-        const uint32_t a = first.addtid.at(key), c = second.addtid.at(key);
-        const auto am = first.addtid_marks.find(key), cm = second.addtid_marks.find(key);
-        if (!a || !c || am == first.addtid_marks.end() || cm == second.addtid_marks.end()) continue;
+        auto from_first = word(first, key);
+        const auto from_second = word(second, key);
+        if (!from_first || !from_second) {
+            b.separate_addtid_spills = false;   // absent from here on, though spilled
+            continue;
+        }
+        const uint32_t a = from_first->first, c = from_second->first;
         rs.lds_addtid[key] = a == c ? a : b.emit_phi_2way(b.t_u32, a, first.block, c, second.block);
-        auto marks = am->second;
-        union_source_marks(marks, cm->second);
-        rs.lds_addtid_marks[key] = std::move(marks);
+        union_source_marks(from_first->second, from_second->second);
+        rs.lds_addtid_marks[key] = std::move(from_first->second);
     }
 }
 
@@ -190,6 +210,32 @@ void join_lane_slots(SpirvCompute& b, RegState& rs, const LaneSlotEdge& first,
     }
 }
 
+namespace {
+// Gives the slots that only the loop body spills the word they have before it. A surrounding loop
+// has done this for its whole body, so a slot still absent there is one it could not name.
+void seed_body_spills(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
+                      uint32_t header_pc, uint32_t backedge_pc) {
+    if (!b.separate_addtid_spills || loop_surrounds(ins, header_pc)) return;
+    std::optional<uint32_t> entry;
+    if (const auto m0 = rs.sreg.find(124); m0 != rs.sreg.end())
+        if (uint32_t value = 0; b.uconst_literal(m0->second, &value)) entry = value;
+    const auto m0 = constant_m0_in(ins, header_pc, backedge_pc, entry);
+    if (!m0) return;
+    for (const auto& in : ins) {
+        if (in.pc < header_pc || in.pc >= backedge_pc || in.fmt != Rdna2Format::DS ||
+            in.opcode != kDsOpcodeWriteAddtidB32)
+            continue;
+        const uint64_t key = addtid_slot_key(b.uconst(*m0), in.literal);
+        const bool overlapped = std::ranges::any_of(rs.lds_addtid, [&](const auto& slot) {
+            return addtid_slots_overlap(b, key, slot.first);
+        });
+        if (overlapped) continue;   // held already, or spilled through another M0
+        rs.lds_addtid[key] = b.uconst(0);
+        rs.lds_addtid_marks[key] = unspilled_addtid_marks();
+    }
+}
+}   // namespace
+
 void LaneSlotLoopCarry::open(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
                              uint32_t header_pc, uint32_t backedge_pc, uint32_t preheader) {
     header_pc_ = header_pc;
@@ -197,7 +243,9 @@ void LaneSlotLoopCarry::open(SpirvCompute& b, RegState& rs, const std::vector<Rd
     addtid_slots_.clear();
     // CONFIDENCE: HIGH -- existing graphics spills are loop-carried SSA state, including on a
     // zero-trip exit. Ordered keys keep phi emission deterministic. A slot first written in the
-    // body has no seed and cannot become available on the zero-trip edge.
+    // body enters as what the wave found in its memory; where that is not known to be so, it has no
+    // seed and cannot become available on the zero-trip edge.
+    seed_body_spills(b, rs, ins, header_pc, backedge_pc);
     std::set<uint64_t> addtid_keys;
     for (const auto& [key, value] : rs.lds_addtid) addtid_keys.insert(key);
     for (uint64_t key : addtid_keys) {
@@ -205,6 +253,7 @@ void LaneSlotLoopCarry::open(SpirvCompute& b, RegState& rs, const std::vector<Rd
         if (marks == rs.lds_addtid_marks.end() || !rs.lds_addtid.at(key)) {
             rs.lds_addtid.erase(key);
             rs.lds_addtid_marks.erase(key);
+            b.separate_addtid_spills = false;
             continue;
         }
         size_t patch = 0;

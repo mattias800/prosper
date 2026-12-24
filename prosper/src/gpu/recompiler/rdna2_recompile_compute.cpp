@@ -1256,6 +1256,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     b.placeholder_origin_program = rs.placeholder_origin_program;
     b.whole_lane_vgprs = find_whole_lane_vgprs(ins, b.wave_size);
     b.unread_lane_spill_pcs = unread_lane_spills(ins, b.wave_size, b.whole_lane_vgprs);
+    b.left_loop_lane_write_pcs = lane_writes_in_left_loops(ins, b.whole_lane_vgprs);
 
     auto safe_branches = safe_execz_branches(ins);
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);
@@ -1266,6 +1267,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
             fold_attempt->dispatcher_untried =
                 !b.dispatcher_entered && !config.force_exchange_dispatcher &&
                 (b.stage_reject_reason == kWqmNeedsTheOtherLanes ||
+                 b.stage_reject_reason == kLaneWriteInALeftLoop ||
                  std::ranges::any_of(ins, [](const Rdna2Inst& in) {
                      return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x04 && in.opcode <= 0x09;
                  }));

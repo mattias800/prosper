@@ -39,6 +39,12 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
     // predicate_write.
     // VERIFIED(round-trip llvm-mc gfx1030: 0xd761 v_writelane_b32 / 0xd760 v_readlane_b32).
     if (in.opcode == 0x361) {                                 // v_writelane_b32 vDST, sSRC, lane
+        if (!b.dispatcher_entered && b.left_loop_lane_write_pcs.contains(in.pc)) {
+            b.stage_reject_pc = in.pc;
+            b.stage_reject_reason = kLaneWriteInALeftLoop;
+            ok = false;
+            return true;
+        }
         if (b.is_compute && (b.wave_size == 32 || b.wave_size == 64) &&
             b.native_subgroup_size == b.wave_size &&
             in.src[1].kind != OperandKind::InlineInt) {

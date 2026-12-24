@@ -98,6 +98,13 @@ void StepBuilder::vector(const Rdna2Inst& in, const Rdna2InstructionEffects& row
         read_word(kM0Word);
         for (uint32_t offset = selected->first; offset <= selected->last; ++offset)
             read_word(vgpr_word(in.src[0].value + static_cast<int>(offset)));
+    } else if (row.m0_relative == Rdna2M0Relative::Source && options_.allocated_vgprs) {
+        // CONFIDENCE: HIGH -- ISA 70648 3.6.1: a source index past the allocation selects v0.
+        // lower_allocated_movrels builds the same choice.
+        read_word(kM0Word);
+        read_word(vgpr_word(0));
+        for (int reg = in.src[0].value; reg < static_cast<int>(options_.allocated_vgprs); ++reg)
+            read_word(vgpr_word(reg));
     } else if (row.m0_relative == Rdna2M0Relative::Source ||
                row.m0_relative == Rdna2M0Relative::Both ||
                row.lane_flow == Rdna2LaneFlow::Interpolate) {
@@ -111,6 +118,9 @@ void StepBuilder::vector(const Rdna2Inst& in, const Rdna2InstructionEffects& row
         const bool swaps = row.writes_src0 && in.src[0].kind == OperandKind::VGPR;
         WordId first = vgpr_word(swaps ? std::min(in.dst.value, in.src[0].value) : in.dst.value);
         WordId last = kVgprEnd - 1;
+        // A destination past the allocation is not written (the same section).
+        if (options_.allocated_vgprs > static_cast<uint32_t>(in.dst.value) && !swaps)
+            last = vgpr_word(static_cast<int>(options_.allocated_vgprs) - 1);
         if (row.m0_relative == Rdna2M0Relative::Destination && selected && !swaps) {
             last = static_cast<WordId>(first + selected->last);
             first = static_cast<WordId>(first + selected->first);

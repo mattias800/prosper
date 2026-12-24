@@ -1450,6 +1450,21 @@ inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
         for (uint32_t w = 0; w < width; ++w)
             rs.unavailable_saved_mask_words.erase(base + static_cast<int>(w));
     });
+    // A 64-bit VCC has more records here than rs.vcc: sreg_bool holds it under 106, and under 107
+    // after a write of the high word alone. Most writers only know rs.vcc, and an older mask left in
+    // one of the others would answer for the new one to a reader of its words or lanes.
+    for_each_scalar_write(in, [&](int base, uint32_t width) {
+        if (base > 107 || base + static_cast<int>(width) <= 106) return;
+        for (const int reg : {106, 107}) {
+            const auto copy = rs.sreg_bool.find(reg);
+            if (copy == rs.sreg_bool.end() || rs.sreg_bool_b32.contains(reg)) continue;
+            const bool whole = base <= 106 && base + static_cast<int>(width) >= 108;
+            if (rs.vcc && !(reg == 107 && whole))
+                copy->second = rs.vcc;
+            else
+                rs.sreg_bool.erase(copy);
+        }
+    });
     // VOPC/VOP3 mask destinations live in sreg_bool, but they still overwrite the physical SGPR
     // pair. Drop any scalar-data value or SRT descriptor tag left by that pair's earlier lifetime;
     // keeping either would let a later descriptor use observe the pre-overwrite value.

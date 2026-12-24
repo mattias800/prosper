@@ -641,6 +641,11 @@ Missing/fabricated scalar results cannot terminate a trace. It also retains the 
 slice. An unloaded address does not authorize an atomic, cross-lane result or unproved read;
 `unproved-memory-result` stays Hard. Read contracts observe the existing bounded/actual-address
 lowering and conjoin observations across attempts.
+A stack slot (`DS_*_ADDTID`) of a pixel program is such memory too: before its first spill it holds
+what an earlier wave left, an `Unloaded` root. That is only true while no two slots share bytes and
+nothing else writes the space, which `separate_addtid_spills` checks over the whole program.
+`select_takes_known_word` is the one place an operand is judged by fewer lanes than EXEC:
+`v_cndmask_b32` reads SRC1 only in the lanes its condition names.
 `rdna2_arbitrary_placeholder_loop` retains existing strong address-read obligations: an unloaded
 back edge cannot authorize an unbounded or writing address. The lane-local READFIRST fallback
 also remains Hard as `unmodelled-scalar-publication`: a real whole-wave value is required, and no

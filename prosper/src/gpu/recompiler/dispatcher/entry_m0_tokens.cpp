@@ -1,6 +1,7 @@
 // entry_m0_tokens.cpp -- where a saved, never-written M0 may still sit in an SGPR.
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 
 namespace prosper::gpu::dispatcher {
 namespace {
@@ -28,6 +29,15 @@ std::set<int> may_hold_tokens(const std::vector<Rdna2Inst>& ins) {
         if (in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 &&
             in.src[0].kind == OperandKind::Special && in.src[0].value == 124 && in.dst.value <= 105)
             entry_m0_may_hold.insert(in.dst.value);
+    }
+    // Copies carry a token on, also against program order (around a loop).
+    for (bool grew = !entry_m0_may_hold.empty(); grew;) {
+        grew = false;
+        for (const auto& in : ins) {
+            if (in.is_end) break;
+            if (copies_scalar_word(in) && entry_m0_may_hold.contains(in.src[0].value))
+                grew |= entry_m0_may_hold.insert(in.dst.value).second;
+        }
     }
     return entry_m0_may_hold;
 }
@@ -61,7 +71,8 @@ std::set<int> may_hold_tokens(const std::vector<Rdna2Inst>& ins) {
 //          a rejected one.
 //   LOWER  entry_m0_in[B] contains every register whose token the EMITTER could hold live on
 //          entry to B, for saves inside this region. The only site that ORIGINATES a token is a
-//          save (`rdna2_emit_alu.cpp:1337`); `emit_alu:1354` erases one, and
+//          save (`rdna2_emit_alu.cpp:1337`); a copy of a token's register carries it on, and both
+//          sets here follow copies (`copies_scalar_word`). `emit_alu:1354` erases one, and
 //          `join_entry_m0` (`rdna2_to_spirv_internal.hpp:4957-4964`) both inserts and erases but
 //          only PROPAGATES an existing one across a structured join -- it cannot invent a token
 //          for a register no save ever wrote. A union over every path from every save is
@@ -157,6 +168,8 @@ EntryM0Tokens plan_entry_m0_tokens(const std::vector<Rdna2Inst>& ins, const RegS
                 if (in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 &&
                     in.src[0].kind == OperandKind::Special && in.src[0].value == 124 &&
                     in.dst.value <= 105)
+                    tokens.insert(in.dst.value);
+                else if (copies_scalar_word(in) && tokens.contains(in.src[0].value))
                     tokens.insert(in.dst.value);
             }
             for (const uint32_t successor : blocks.successors[block]) {

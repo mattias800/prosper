@@ -54,6 +54,7 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
     if (options.lanes_from_zero && ins.front().pc == 0)
         options.v0_at_entry = ir::analysis::lane_number_in_v0(x, y, z, b.wave_size);
     options.guest_words = guest_words;
+    options.allocated_vgprs = b.allocated_vgprs;
     options.followed_slots = options.entry_slots;
     for (const auto& in : ins)
         if (const int lane = constant_lane(in, b.wave_size); lane >= 0 && in.opcode == 0x361)

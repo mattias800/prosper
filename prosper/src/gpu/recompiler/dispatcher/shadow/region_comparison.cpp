@@ -5,6 +5,7 @@
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -129,7 +130,7 @@ void RegionComparison::reader(uint32_t block, const EntryReader& reader) {
     const Rdna2Inst& in = region_.ins[reader.inst];
     // Saving and restoring a token M0 reads no value (Wave64BlockFacts::m0_tokens).
     if (plan.field == FactField::EntryM0 && in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 &&
-        (in.dst.value == kM0Word || in.src[0].value == kM0Word))
+        (in.dst.value == kM0Word || in.src[0].value == kM0Word || copies_scalar_word(in)))
         return;
     const bool in_entry_exec =
         plan.defined_in_entry_exec &&

@@ -22,6 +22,7 @@ void note_placeholder_scalar_load(const SpirvCompute& b, const RegState& rs, con
                        (roots == rs.sreg_loop_blanket.end() || roots->second.empty());
         }
     });
+    settle_memory_contract(in.pc, writes && supplied);
     // Called after successful emission and scalar-write bookkeeping. Scalar loads publish
     // resolved resource/embedded-table data; their address is not the loaded word's value.
     const auto* p = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
@@ -48,6 +49,10 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
     // A genuine address without borrowed loop assumptions supplies the existing result.
     const bool genuine_address =
         !source.placeholder && source.blanket_roots.empty() && source.scoped_blanket_roots.empty();
+    // An address that only the lanes about to use it hold is as good for them.
+    const bool address_in_lanes =
+        genuine_address || (vector_word_defined_in_exec(rs, source, rs.exec) &&
+                            source_roots_in_exec(rs, source, rs.exec).empty());
     bool contract = arbitrary_read_form(in) && arbitrary_read_resource_genuine(rs, in);
     // A buffer atomic that returns the old value (GLC) reads memory as a load does; the data it adds
     // is no more part of the result than an earlier store's is of a load's. A lost address is refused
@@ -55,7 +60,12 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
     if (in.fmt == Rdna2Format::MUBUF && rdna2_instruction_may_write_memory(in))
         contract = !in.mubuf_lds && rdna2_vgpr_write_count(in) != 0 && genuine_address &&
                    arbitrary_read_resource_genuine(rs, in);
-    if (in.fmt == Rdna2Format::DS) contract = contract && (b.lds_bounded || genuine_address);
+    // An LDS atomic that returns the old word the same: DS_*_RTN_*32, from ADD to MAX.
+    const bool lds_atomic = in.fmt == Rdna2Format::DS && in.opcode >= 0x20u && in.opcode <= 0x33u;
+    if (lds_atomic)
+        contract = !in.ds_gds && rdna2_vgpr_write_count(in) == 1 && address_in_lanes;
+    else if (in.fmt == Rdna2Format::DS)
+        contract = contract && (b.lds_bounded || genuine_address);
     if (in.fmt == Rdna2Format::FLAT)
         contract = !rdna2_instruction_may_write_memory(in) &&
                    (genuine_address ||

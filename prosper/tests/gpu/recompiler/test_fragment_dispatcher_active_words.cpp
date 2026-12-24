@@ -253,6 +253,12 @@ TEST(FragmentDispatcherActiveWords, AnElseArmThatNeverWroteTheWordIsNotCompleted
     accepted(if_else(0x7e0202f2u));   // v1 = 1.0
 }
 
+// ds_write_addtid_b32 v6 offset:4: another access that reaches a slot at offset 0. Without one, what
+// the slot holds in a lane that never spilled is an arbitrary word (test_addtid_spill_cases.cpp).
+Words shared_slot() {
+    return {0xdac00004u, 0x00000600u};
+}
+
 // DS_WRITE_ADDTID v5, DS_READ_ADDTID v1: in a fragment, a spill slot holding whatever v5 was.
 Words spilled(uint32_t define_v5, Words before_write = {}, Words before_read = {}) {
     return cat({{0x7e040280u, 0x7e0c0280u, define_v5, 0xbefc0380u, kWqm},   // v2 = v6 = 0; m0 = 0
@@ -269,17 +275,19 @@ TEST(FragmentDispatcherActiveWords, AReloadedSpillIsNoMoreGenuineThanTheSpilledW
     refused_at(compile(spilled(kMissingCoordinate)), 12);
     // Spilled under a narrowed EXEC and reloaded after its restore: the other lanes read a slot
     // they never wrote, although v5 itself is genuine everywhere.
-    refused_reload_at(compile(spilled(0x7e0a02f2u, {0x7d840d06u, kSaveExec}, {kRestore})), 10);
+    refused_reload_at(
+        compile(spilled(0x7e0a02f2u, cat({shared_slot(), {0x7d840d06u, kSaveExec}}), {kRestore})),
+        12);
 }
 
 // #5560: the relay facts did not follow the slot, so a reload counted as clean in every lane.
 TEST(FragmentDispatcherActiveWords, AReloadInALaneThatNeverSpilledIsRefused) {
     constexpr uint32_t kOne = 0x7e0a02f2u;   // v5 = 1.0
     // The spill runs under an EXEC v_cmpx may have narrowed; the reload runs in every lane.
-    refused_reload_at(compile(spilled(kOne, {0x7da40d06u}, {kFullExec})),
-                      9);   // v_cmpx_eq_u32 v6, v6
-    refused_reload_at(compile(spilled(kOne, {0x7daa0d06u}, {kFullExec})),
-                      9);   // v_cmpx_ne_u32 v6, v6
+    refused_reload_at(compile(spilled(kOne, cat({shared_slot(), {0x7da40d06u}}), {kFullExec})),
+                      11);   // v_cmpx_eq_u32 v6, v6
+    refused_reload_at(compile(spilled(kOne, cat({shared_slot(), {0x7daa0d06u}}), {kFullExec})),
+                      11);   // v_cmpx_ne_u32 v6, v6
     // An M0 write between them may name another slot.
     EXPECT_TRUE(compile(spilled(kOne, {}, {0xbefc0384u})).module.empty());   // m0 = 4
 }
@@ -343,7 +351,8 @@ TEST(FragmentDispatcherActiveWords, ASpillInEveryLaneOutlivesALaterExec) {
     accepted(spilled(kOne, {kFullExec}, {0x7d840d06u, kSaveExec, kFullExec}));
     refused_at(compile(spilled(kMissingCoordinate, {kFullExec}, {kNop, kNop, kFullExec})), 16);
     // Without the full EXEC before the spill the same reload covers lanes that never spilled.
-    refused_reload_at(compile(spilled(kOne, {0x7da40d06u}, {kNop, kNop, kFullExec})), 11);
+    refused_reload_at(
+        compile(spilled(kOne, cat({shared_slot(), {0x7da40d06u}}), {kNop, kNop, kFullExec})), 13);
 }
 
 // A Wave32 fragment dispatcher follows no active words, but a spill in every lane needs none.
@@ -362,7 +371,8 @@ TEST(FragmentDispatcherActiveWords, AWave32SpillInEveryLaneIsGenuine) {
     const auto full = compile(program(kOne, kFullExecLo, {kNop}), 32, true);
     ASSERT_FALSE(full.module.empty()) << full.reason;
     EXPECT_TRUE(prosper::test::uses_dispatcher(full.module));
-    refused_reload_at(compile(program(kOne, kCmpx, {kNop}), 32, true), 9);
+    // Memory no other access of the program reaches holds an arbitrary word in the other lanes.
+    EXPECT_FALSE(compile(program(kOne, kCmpx, {kNop}), 32, true).module.empty());
     refused_at(compile(program(kMissingCoordinate, kFullExecLo, {kNop}), 32, true), 14);
     // A second spill in fewer lanes: the others keep the first word.
     const auto twice =

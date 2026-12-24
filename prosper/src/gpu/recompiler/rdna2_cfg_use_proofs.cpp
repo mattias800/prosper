@@ -1,8 +1,11 @@
 // Whole-CFG use queries mechanically split from rdna2_emit_cfg.cpp.
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
+#include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -52,6 +55,81 @@ int entry_m0_save_in_range(const std::vector<Rdna2Inst>& ins, uint32_t lo, uint3
             return in.dst.value;
     }
     return -1;
+}
+
+bool separate_addtid_spills(const std::vector<Rdna2Inst>& ins, uint32_t wave_size) {
+    std::set<uint32_t> offsets;
+    for (const auto& in : ins) {
+        if (in.fmt != Rdna2Format::DS) continue;
+        if (in.opcode != kDsOpcodeWriteAddtidB32 && in.opcode != kDsOpcodeReadAddtidB32)
+            return false;
+        offsets.insert(in.literal);
+    }
+    uint32_t end = 0;
+    for (const uint32_t offset : offsets) {
+        if (offset < end) return false;
+        end = offset + 4u * wave_size;
+    }
+    return !offsets.empty();
+}
+
+namespace {
+bool is_branch(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x02 && in.opcode <= 0x09 &&
+           in.opcode != 0x03;
+}
+bool writes_m0(const Rdna2Inst& in) {
+    bool written = false;
+    for_each_scalar_write(in, [&](int base, uint32_t words) {
+        written = written || (base <= 124 && 124 < base + static_cast<int>(words));
+    });
+    return written;
+}
+std::optional<uint32_t> moved_constant(const Rdna2Inst& in) {
+    if (in.fmt == Rdna2Format::SOPK && in.opcode == 0x00)   // s_movk_i32
+        return static_cast<uint32_t>(in.simm16);
+    if (in.fmt != Rdna2Format::SOP1 || in.opcode != 0x03) return std::nullopt;   // s_mov_b32
+    if (in.src[0].kind == OperandKind::InlineInt) return static_cast<uint32_t>(in.src[0].value);
+    if (in.src[0].kind == OperandKind::Literal) return in.literal;
+    return std::nullopt;
+}
+}   // namespace
+
+std::set<uint32_t> addtid_spills_in_loops(const std::vector<Rdna2Inst>& ins) {
+    std::set<uint32_t> offsets;
+    for (const auto& branch : ins) {
+        if (!is_branch(branch) || branch_target(branch) > branch.pc) continue;
+        for (const auto& in : ins)
+            if (in.pc >= branch_target(branch) && in.pc < branch.pc && in.fmt == Rdna2Format::DS &&
+                in.opcode == kDsOpcodeWriteAddtidB32)
+                offsets.insert(in.literal);
+    }
+    return offsets;
+}
+
+bool loop_surrounds(const std::vector<Rdna2Inst>& ins, uint32_t pc) {
+    return std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
+        return is_branch(in) && in.pc >= pc && branch_target(in) < pc;
+    });
+}
+
+std::optional<uint32_t> constant_m0_in(const std::vector<Rdna2Inst>& ins, uint32_t lo, uint32_t hi,
+                                       std::optional<uint32_t> entry) {
+    bool written = false;
+    std::optional<uint32_t> value = entry;
+    for (const auto& in : ins) {
+        if (in.pc < lo || in.pc >= hi || !writes_m0(in)) continue;
+        const auto constant = moved_constant(in);
+        if (!constant || (written && constant != value)) return std::nullopt;
+        value = constant;
+        written = true;
+    }
+    return value;
+}
+
+bool copies_scalar_word(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::SOP1 && in.opcode == 0x03 && in.dst.kind == OperandKind::SGPR &&
+           in.dst.value <= 105 && in.src[0].kind == OperandKind::SGPR && in.src[0].value <= 105;
 }
 
 }   // namespace prosper::gpu

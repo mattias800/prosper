@@ -64,7 +64,8 @@ void note_placeholder_resources(const SpirvCompute& b, const RegState& rs, const
     if (p && p->observations && !p->observations->native_entry_checked) {
         p->observations->native_entry_checked = true;
         // This observes the existing complete-entry theorem, never publishes mask storage.
-        if (native_compute_has_complete_entry(b))
+        // A pixel shader's entry EXEC is the coverage its shell begins with.
+        if (native_compute_has_complete_entry(b) || (b.is_fragment && !b.is_fragment_packet()))
             p->observations->supplied_special_words.insert({126, 127});
     }
     if (p && p->observations) relative_words(b, rs, in, *p->observations);

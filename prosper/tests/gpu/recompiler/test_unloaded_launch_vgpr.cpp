@@ -629,7 +629,10 @@ TEST(UnloadedLaunchVgpr, PublicFragmentAddtidReloadCarriesTheSpilledWord) {
     refused(compile_fragment(cat({{mov8_v1, m0_zero, mov6_v1}, spill_v6, {cmpx_x4_v2}, reload_v8}),
                              8, &kBaryPosX));
     // Spilled under P, reloaded under the restored mask: lanes outside P never wrote their slot.
-    refused(compile_fragment(cat({{mov8_v1, m0_zero, mov6_3, save_exec, cmpx_x4_v2},
+    const Words shared{0xdac00004u, 0x00000600u};   // offset 4: another access of the slot's memory
+    refused(compile_fragment(cat({{mov8_v1, m0_zero, mov6_3},
+                                  shared,
+                                  {save_exec, cmpx_x4_v2},
                                   spill_v6,
                                   {restore_exec},
                                   reload_v8}),

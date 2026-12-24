@@ -108,7 +108,16 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
                 a = source.word;
             }
         } else {
-            if (!fop) { ok = false; return true; }
+            // CONFIDENCE: HIGH -- QUAD_PERM changes where SRC0 comes from and nothing else. When a
+            // host subgroup is the guest wave, all its lanes stand at this instruction, so the
+            // integer operations that write VDST alone need no more than the float ones.
+            const bool integer_op = (in.opcode >= 0x11 && in.opcode <= 0x1e) ||
+                                    (in.opcode >= 0x25 && in.opcode <= 0x27);
+            const bool whole_wave = b.is_compute && b.native_subgroup_size == b.wave_size;
+            if (!fop && !(integer_op && whole_wave)) {
+                ok = false;
+                return true;
+            }
             if (b.is_fragment) {
                 const auto source = emit_dpp_fragment_quad_source(
                     b, a, dpp_quad_source_mask(rs, in), in.dpp_ctrl, in.dpp_bound_ctrl);

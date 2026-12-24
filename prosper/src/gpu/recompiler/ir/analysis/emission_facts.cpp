@@ -80,6 +80,7 @@ const WordFacts& EmissionFacts::solved(Program& program, const EmittedRoutes& ro
             cfg::build_exec_values(program.cfg, program.ins,
                                    {.dispatch_reloads = program.dispatcher,
                                     .ancestor_relations = true,
+                                    .mask_halves = program.launch.options.wave_size == 64,
                                     .wave32_masks = program.launch.options.wave_size == 32});
         const auto entry = [&launch = program.launch](WordId word) {
             return word < launch.words.size() ? launch.words[word] : WordFact{};

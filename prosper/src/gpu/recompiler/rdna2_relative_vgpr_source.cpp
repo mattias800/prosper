@@ -54,7 +54,10 @@ bool allocated_vgpr_inventory_fits(const std::vector<Rdna2Inst>& instructions,
             if (rdna2_instruction_effects(in).describes_sources())
                 span = rdna2_valu_vgpr_source_span(in, source);
             if (in.fmt == Rdna2Format::MIMG && source == 0) {
-                const uint32_t addresses = rdna2_mimg_read_address_count(in);
+                // A store and a store at a mip take the address of the load of that shape.
+                Rdna2Inst load = in;
+                if (in.opcode == 0x08u || in.opcode == 0x09u) load.opcode -= 0x08u;
+                const uint32_t addresses = rdna2_mimg_read_address_count(load);
                 // An unmodelled image-address shape cannot authenticate a complete bank.
                 if (!addresses) return false;
                 for (uint32_t i = 0; i < addresses; ++i)

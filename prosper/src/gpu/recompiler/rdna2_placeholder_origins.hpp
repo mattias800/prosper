@@ -26,7 +26,9 @@ enum class PlaceholderOrigin {
     UnprovedStrongRead,
     UnmodelledScalarPublication
 };
-enum class PlaceholderFile { Scalar, Vector, Spill, Scc };
+// AddtidSlot: the LDS dwords one ds_write_addtid_b32 offset names (reg), in a program whose LDS
+// serves nothing but such spills.
+enum class PlaceholderFile { Scalar, Vector, Spill, Scc, AddtidSlot };
 struct PlaceholderWord {
     PlaceholderFile file = PlaceholderFile::Scalar;
     int reg = 0;

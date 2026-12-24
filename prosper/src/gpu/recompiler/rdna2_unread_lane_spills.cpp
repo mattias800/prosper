@@ -6,6 +6,7 @@
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 
 #include <bitset>
+#include <algorithm>
 #include <map>
 #include <unordered_map>
 #include <utility>
@@ -22,6 +23,31 @@ bool is_lane_access(const Rdna2Inst& in, uint32_t opcode) {
 }
 
 }   // namespace
+
+std::unordered_set<uint32_t> lane_writes_in_left_loops(std::span<const Rdna2Inst> ins,
+                                                       const std::set<int>& whole_lane_vgprs) {
+    std::unordered_set<uint32_t> pcs;
+    const auto within = [](const Rdna2Inst& in, const Rdna2Inst& back) {
+        return in.pc >= scalar_branch_target(back) && in.pc <= back.pc;
+    };
+    for (const Rdna2Inst& back : ins) {
+        if (back.fmt != Rdna2Format::SOPP || !sopp_opcode_is_direct_branch(back.opcode) ||
+            scalar_branch_target(back) > back.pc)
+            continue;
+        // A loop that neither changes EXEC nor branches on a mask keeps every lane to its end.
+        const bool left = std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
+            const bool mask_branch =
+                in.fmt == Rdna2Format::SOPP && in.opcode >= 0x06 && in.opcode <= 0x09;
+            return within(in, back) && (mask_branch || rdna2_instruction_may_change_exec(in));
+        });
+        if (!left) continue;
+        for (const Rdna2Inst& in : ins)
+            if (within(in, back) && is_lane_access(in, 0x361) &&
+                whole_lane_vgprs.contains(in.dst.value) && in.src[1].kind == OperandKind::InlineInt)
+                pcs.insert(in.pc);
+    }
+    return pcs;
+}
 
 std::unordered_set<uint32_t> unread_lane_spills(std::span<const Rdna2Inst> ins, uint32_t wave_size,
                                                 const std::set<int>& whole_lane_vgprs) {

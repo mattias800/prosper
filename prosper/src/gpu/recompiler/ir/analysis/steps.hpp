@@ -123,6 +123,7 @@ struct StepOptions {
     // where they are plain LDS accesses (compute).
     std::span<const WordId> addtid_slots = {};
     const IndexRanges* relative_indices = nullptr;   // WordFactOptions
+    uint32_t allocated_vgprs = 0;   // WordFactOptions
 };
 
 struct StepProgram {
