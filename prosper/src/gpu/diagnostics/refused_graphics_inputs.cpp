@@ -423,7 +423,10 @@ RefusedShaderReplay replay_graphics(const std::vector<uint32_t>& raw,
     const auto& g = *inputs.graphics;
     const auto& c = g.invocation;
     const bool fragment = g.selector == RefusedGraphicsCompiler::Fragment;
-    if (inputs.stage != (fragment ? "ps" : "vs"))
+    if (inputs.stage !=
+        (fragment                                                                        ? "ps"
+         : g.selector == RefusedGraphicsCompiler::NggSubgroup && inputs.stage == "vsngg" ? "vsngg"
+                                                                                         : "vs"))
         replay.incomplete = "recorded compiler/stage mismatch";
     else if (raw != g.raw)
         replay.incomplete = "raw dump does not match producing compiler source association";

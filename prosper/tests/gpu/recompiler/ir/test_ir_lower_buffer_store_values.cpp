@@ -61,8 +61,8 @@ TEST(IrLowerBufferStoreValues, IntegerFieldsReadOnlyTheirComponentAndRetainByteR
             const auto out = run(
                 rows, 3,
                 [=](SpirvCompute& b, const Row& x, const auto& read) {
-                    const auto result =
-                        lower_buffer_store_fields(b, instruction(), x[4], k, bytes, mask, read);
+                    const auto result = lower_buffer_store_fields(b, instruction(), x[4], k, bytes,
+                                                                  BufferStoreKind::Integer, read);
                     return std::vector<uint32_t>{result.index, result.mask, result.value};
                 },
                 reads);
@@ -143,13 +143,12 @@ TEST(IrLowerBufferStoreValues, HalfAndNormalizedDwordsKeepReadOrderAndIndex) {
             const auto out = run(
                 rows, 2,
                 [=](SpirvCompute& b, const Row& x, const auto& read) {
-                    const auto result = lower_buffer_store_packed_dword(
-                        b, instruction(), x[4], d, 4, fmt.bytes, f == 4, f == 6 || f == 8,
-                        f == 5   ? 255.0f
-                        : f == 6 ? 127.0f
-                        : f == 7 ? 65535.0f
-                                 : 32767.0f,
-                        read);
+                    const auto result =
+                        lower_buffer_store_packed_dword(b, instruction(), x[4], d, 4, fmt.bytes,
+                                                        f == 4             ? BufferStoreKind::Half
+                                                        : f == 6 || f == 8 ? BufferStoreKind::Snorm
+                                                                           : BufferStoreKind::Unorm,
+                                                        read);
                     return std::vector<uint32_t>{result.index, result.value};
                 },
                 reads);

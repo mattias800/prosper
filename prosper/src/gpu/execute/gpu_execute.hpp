@@ -471,6 +471,9 @@ struct SrtUse {
     // (oversize_buffer_window.hpp), clamping NUM_RECORDS to the mapped run or dropping the use. Kept
     // out of the fold because the mapping table is not a FoldReader-recorded input.
     bool oversize_window = false;
+    // Set there, after the fold: the consumer only loads, and the clamped window may have up to
+    // kLargestReadBufferBytes instead of 256 MiB.
+    bool large_read = false;
 };
 
 // Materialization half of the IMAGE_*_MIP specialization contract. Kept observable so regression

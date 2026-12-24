@@ -2,6 +2,7 @@
 #include "gpu/recompiler/ngg_subgroup_shell.hpp"
 
 #include "gpu/recompiler/ngg_subgroup_abi.hpp"
+#include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -61,14 +62,13 @@ void atomic_increment(SpirvCompute& b, uint32_t index) {
           {b.t_u32, result, pointer, b.uconst(Scope_Device), b.uconst(0), b.uconst(1)});
 }
 
-}   // namespace
-
-std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t dwords,
-                                             const ShaderResourceTable* resources,
-                                             const NggSubgroupShellConfig& config,
-                                             NggExportRecordLayout* layout_out,
-                                             RecompileDiagnosticContext diagnostic,
-                                             std::string* refusal) {
+// One attempt. `mask_words_by_ballot`: as recompile_compute's attempt of that name, in the dispatcher
+// for the whole body. `missing_mask_words` says a refusal was a read of a mask's dword.
+std::vector<uint32_t>
+recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceTable* resources,
+               const NggSubgroupShellConfig& config, NggExportRecordLayout* layout_out,
+               const RecompileDiagnosticContext& diagnostic, bool mask_words_by_ballot,
+               bool& missing_mask_words, std::string* refusal) {
     if (refusal) refusal->clear();
     if (layout_out) *layout_out = {};
     const uint32_t push_words = config.user_sgprs + (config.user_data_address_known ? 2u : 0u);
@@ -140,6 +140,8 @@ std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t
     b.vertex_float_mode = config.float_mode;
     b.diagnostic = diagnostic;
     b.ngg_workgroup_shell = true;
+    b.mask_words_by_ballot = mask_words_by_ballot;
+    b.whole_body_dispatcher = mask_words_by_ballot;
     b.shell_io_descriptor_set = kNggShellDescriptorSet;
     if (config.rsrc2_gs_lds_size) b.lds_dwords = config.rsrc2_gs_lds_size * kNggLdsGranuleDwords;
     b.native_subgroup_size = config.native_wave64 ? lanes : 0u;
@@ -168,7 +170,7 @@ std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t
     rs.vcc = b.bfalse();
     rs.scc = b.bfalse();
     rs.exec = b.btrue();
-    seed_smem_pointer_provenance(rs, ins);
+    seed_smem_pointer_provenance(rs, ins, b.wave_size);
     // The whole-program raw scalar-data proofs recompile_compute seeds, so an immediate raw load
     // (Kena's ES prolog reads two words at pc 6) resolves through its own fetch-PC resource.
     if (!retain_original_owned_raw_x2_proof(rs, rdna2_owned_raw_x2_chains(ins)) ||
@@ -351,9 +353,11 @@ std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t
                   /*allow_exec_update*/ true, /*allow_smem*/ resources != nullptr, export_record,
                   linked_code, dwords, nullptr, true, 0, force_phases_for_dpp);
     if (!emitted || !saw_export) {
+        missing_mask_words = b.stage_reject_reason == "saved-mask-physical-word-unavailable" ||
+                             b.stage_reject_reason == "saved-mask-copy-words-unavailable";
         std::string detail = emit_refusal.empty() ? std::string() : "cause=" + emit_refusal;
         if (diagnostic.program_address) {
-            const std::string inner = last_terminal_reject_reason(diagnostic.program_address);
+            const std::string inner = pending_reject_reason(diagnostic.program_address);
             if (!inner.empty())
                 detail += (detail.empty() ? "" : " ") + std::string("inner=") + inner;
         }
@@ -365,9 +369,49 @@ std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t
     observe_readfirst_sites("ngg", diagnostic.program_address, b.wave_size,
                             explain_readfirst_sites(b.readfirst_sites, ins, b.wave_size, false));
     auto module = b.finish();
-    if (!module.empty())
+    if (!module.empty()) {
         observe_float_mode("ngg", diagnostic.program_address, b.float_mode_verdict);
+        observe_missing_register_reads("ngg", diagnostic.program_address, facts.unproven_reads);
+    }
     return module;
 }
 
+}   // namespace
+
+std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t dwords,
+                                             const ShaderResourceTable* resources,
+                                             const NggSubgroupShellConfig& config,
+                                             NggExportRecordLayout* layout_out,
+                                             RecompileDiagnosticContext diagnostic,
+                                             std::string* refusal) {
+    bool missing_mask_words = false;
+    const auto attempt = [&](bool mask_words_by_ballot, std::string* why) {
+        return recompile_once(linked_code, dwords, resources, config, layout_out, diagnostic,
+                              mask_words_by_ballot, missing_mask_words, why);
+    };
+    RecompileDiagnosticAttempt first;
+    auto module = attempt(false, refusal);
+    if (!module.empty() || !missing_mask_words || !config.native_wave64 ||
+        config.wave_lanes != 64u) {
+        first.commit();
+        return module;
+    }
+    // Every word a mask is asked for costs a ballot, so only a program refused for one gets them.
+    RecompileDiagnosticAttempt retry;
+    std::string why;
+    module = attempt(true, &why);
+    if (module.empty()) {
+        first.note_failed_retry("mask-words-by-ballot", retry);
+        retry.discard();
+        first.commit();
+        if (refusal) *refusal += " retry=mask-words-by-ballot[" + why + "]";
+        return {};
+    }
+    retry.discard();
+    first.discard();
+    if (refusal) refusal->clear();
+    log_recompile_diagnostic(diagnostic, "ngg-subgroup", nullptr,
+                             "the dispatcher takes the dwords of its masks by ballot");
+    return module;
+}
 }   // namespace prosper::gpu

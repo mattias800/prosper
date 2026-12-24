@@ -130,4 +130,14 @@ std::vector<MemoryWriteInput> memory_write_inputs(const cfg::GuestCfg& cfg,
     return inputs;
 }
 
+bool takes_only_defined(const WordFacts& facts, uint32_t block, uint32_t inst, const Rdna2Inst& in,
+                        WordId word) {
+    // The step lists what decides a result, memory_write_words what a store or atomic takes.
+    const auto read = facts.read_validity(block, inst, word);
+    if (read && *read != Validity::Defined) return false;
+    const bool stored = std::ranges::any_of(
+        memory_write_words(in), [word](const MemoryWriteWord& w) { return w.word == word; });
+    return stored ? facts.validity(block, inst, word) == Validity::Defined : read.has_value();
+}
+
 }   // namespace prosper::gpu::ir::analysis

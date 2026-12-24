@@ -100,6 +100,7 @@ inline constexpr uint32_t kSop1OpcodeMovrelsd2B32 = 0x49;
 inline constexpr uint32_t kSop2OpcodeCselectB64 = 0x0b;
 inline constexpr uint32_t kSop2OpcodeAndB32 = 0x0e;
 inline constexpr uint32_t kSop2OpcodeAndB64 = 0x0f;
+inline constexpr uint32_t kSop2OpcodeAndn2B64 = 0x15;
 inline constexpr uint32_t kSop2OpcodeOrB32 = 0x10;
 inline constexpr uint32_t kSop2OpcodeOrB64 = 0x11;
 inline constexpr uint32_t kSop2OpcodeXorB32 = 0x12;

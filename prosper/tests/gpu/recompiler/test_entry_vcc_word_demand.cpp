@@ -36,7 +36,8 @@ struct Compiled {
     std::vector<std::pair<std::string, std::string>> rejects;
 };
 
-Compiled compile(const std::vector<uint32_t>& words, uint32_t native = 0, bool partial = false) {
+Compiled compile(const std::vector<uint32_t>& words, uint32_t native = 0, bool partial = false,
+                 int data_word = 0) {
     SpirvCompute b;
     static uint64_t next_program = 0x48780000u;
     b.diagnostic = {RecompileDiagnosticStage::Compute, next_program++};
@@ -47,6 +48,10 @@ Compiled compile(const std::vector<uint32_t>& words, uint32_t native = 0, bool p
     state.scc = b.bfalse();
     state.max_vgpr = 0;
     state.sreg_input[0] = b.groupid[0];
+    if (data_word) {   // as the phase ahead of a barrier leaves it
+        state.sreg[data_word] = b.uconst(42u);
+        state.terminal_wave64_scalar_words.insert(data_word);
+    }
     // Start precisely at the gate, with ABSENT VCC; the whole-program wrapper seeds false.
     const uint32_t active = partial ? b.ucmp(Op_ULessThan, b.gidx, b.uconst(32u)) : 0u;
     TerminalRejectCapture capture;
@@ -129,6 +134,29 @@ TEST(EntryVccWordDemand, ProductionDispatcherPreservesTheDefinedWord) {
             vm.run_buffers(64u, {{1u, std::vector<uint32_t>(64u, 0xdeadbeefu)}}, 1u);
         ASSERT_TRUE(vm.error.empty()) << vm.error;
         EXPECT_EQ(output, std::vector<uint32_t>(64u, 341u));   // (42 << 3) + 5, never false/zero
+    }
+}
+
+TEST(EntryVccWordDemand, AWordThatHoldsDataAtEntryServesAOneWordRead) {
+    for (int word : {106, 107}) {
+        SCOPED_TRACE(word);
+        auto words = code(0, word);   // s0 is written instead
+        const auto entry = static_cast<uint8_t>(word == 106 ? 1u : 2u);
+        EXPECT_TRUE(region_defines_vcc_before_any_read(decode(words), entry));
+        EXPECT_FALSE(region_defines_vcc_before_any_read(decode(words), entry ^ 3u));
+        expect_missing(words);
+        const auto result = compile(words, 0u, false, word);
+        ASSERT_FALSE(result.module.empty()) << testing::PrintToString(result.rejects);
+        bpermute_oracle::Interpreter vm(result.module);
+        const auto output =
+            vm.run_buffers(64u, {{1u, std::vector<uint32_t>(64u, 0xdeadbeefu)}}, 1u);
+        ASSERT_TRUE(vm.error.empty()) << vm.error;
+        EXPECT_EQ(output, std::vector<uint32_t>(64u, 341u));
+
+        words[2] = 0xd5010000u;   // v_cndmask_b32_e64 v0, v0, v0, vcc
+        words[3] = 0x01aa0100u;
+        EXPECT_FALSE(region_defines_vcc_before_any_read(decode(words), 3u)) << "a mask";
+        EXPECT_TRUE(compile(words, 0u, false, word).module.empty());
     }
 }
 

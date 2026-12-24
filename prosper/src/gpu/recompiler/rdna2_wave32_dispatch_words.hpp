@@ -21,6 +21,11 @@ struct Wave32DispatchWords {
     bool tracks_active_data = false;
     std::vector<bool> reachable, scalar_scc;
     std::unordered_set<uint32_t> scalar_scc_branches;
+    // Spill slots (VGPR, lane) that hold data on every path, and the words a V_READLANE of any other
+    // slot may have given: those may be a mask, whose data word is a placeholder.
+    std::vector<std::set<std::pair<int, int>>> data_slots;
+    std::vector<std::set<int>> untyped_reloads;
+    std::unordered_set<uint32_t> data_writelanes;   // V_WRITELANE that stores data on every path
     explicit Wave32DispatchWords(std::size_t count);
 };
 // With `guest`, it answers what `marks` and `active_data` answer otherwise, and those stay empty.

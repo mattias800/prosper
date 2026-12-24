@@ -111,8 +111,12 @@ bool ImageStorageRoutes::lower() {
     // two on the single-layer clause, so this lowering emitted a StorageBuffer binding
     // that its own validator then rejected as WrongType and the dispatch was skipped
     // every frame. The INSTRUCTION half stays here, because only this site sees it.
+    // A 64-bit texel is one operand: VDATA holds its low word and the next VGPR its high word. Unreal's
+    // Nanite rasterizes into such an image with IMAGE_ATOMIC_UMAX, depth in the high word.
+    const bool wide_atomic = is_atomic && shader_resource_atomic_texel_bytes(*res) == 8;
     if (is_atomic && ((in.mimg_dim != SQ_DIM_2D && !atomic_2d_array) || ms || in.len_dwords < 2 ||
-                      in.mimg_unorm || in.mimg_d16 || in.mimg_dmask != 1u ||
+                      in.mimg_unorm || in.mimg_d16 || in.mimg_dmask != (wide_atomic ? 3u : 1u) ||
+                      (wide_atomic && !(b.is_compute && b.storage_buffer_int64_atomics)) ||
                       arrayed != (res->img_dim == SQ_DIM_2D_ARRAY) ||
                       // Only the compute backend marks the metadata uncompressed afterwards.
                       (res->compression_enabled && !b.is_compute) ||
@@ -238,6 +242,20 @@ bool ImageStorageRoutes::lower() {
         const uint32_t old = vreg_old(b, rs, vd);
         const uint16_t atomic_op = spirv_atomic;
         uint32_t result;
+        if (wide_atomic) {
+            const uint32_t layers = !arrayed ? 0u : res->depth ? res->depth : 1u;
+            const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers});
+            const uint32_t active =
+                rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds;
+            const uint32_t before = b.cbuf_atomic_x2_rtn(
+                atomic_op, texel.index, b.u64_from_lohi(vread(vd), vread(vd + 1)), res->binding,
+                active, b.u64_from_lohi(old, vreg_old(b, rs, vd + 1)));
+            if (in.mimg_glc) {
+                rs.vreg[vd] = b.u64_lo(before);
+                rs.vreg[vd + 1] = b.u64_hi(before);
+            }
+            return true;
+        }
         if (compute_atomic_buffer) {
             // #2265: the backend stages an arrayed view as layers tightly packed in
             // layer-major order (live_compute.cpp detiles each slice from its physical

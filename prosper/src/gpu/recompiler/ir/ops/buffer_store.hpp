@@ -20,7 +20,8 @@ struct BufferStoreBlock {
     std::vector<uint32_t> inputs;
     std::vector<Value> outputs;
 };
-BufferStoreBlock build_buffer_store_fields(uint32_t component, uint32_t bytes, uint32_t mask);
+BufferStoreBlock build_buffer_store_fields(BufferStoreKind kind, uint32_t component,
+                                           uint32_t bytes);
 BufferStoreBlock build_buffer_store_index(uint32_t component);
 BufferStoreBlock build_buffer_store_word(const BufferStoreShape& shape);
 BufferStoreBlock build_buffer_store_dword(const BufferStoreShape& shape, uint32_t dword);

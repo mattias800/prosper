@@ -18,9 +18,6 @@ namespace prosper::gpu {
 
 namespace {
 
-// The resource layer's per-buffer copy cap, the same 256 MiB the fold's raw-use admission applies.
-constexpr uint64_t kRawBufferCap = 0x10000000ull;
-
 uint64_t round_to_records(uint64_t run, uint64_t stride) {
     if (!stride) stride = 1;
     const uint64_t clamped = run - run % stride;
@@ -35,14 +32,14 @@ uint64_t buffer_descriptor_window_bytes(const uint32_t v[4]) {
     return stride ? records * stride : records;
 }
 
-bool oversized_window_mapped_run(uint64_t base, uint64_t window_bytes, uint64_t cap,
+bool oversized_window_mapped_run(uint64_t base, uint64_t window_bytes, BufferWindowCaps caps,
                                  const MappedMemoryProbe& probe, uint64_t& run_bytes) {
-    if (window_bytes <= cap || window_bytes > kMaxScannedWindow) return false;
+    if (window_bytes <= caps.window || window_bytes > kMaxScannedWindow) return false;
     if (!base || base > UINT64_MAX - window_bytes) return false;
     if (!probe.readable_prefix || !probe.any_mapped) return false;
 
     const uint64_t prefix = probe.readable_prefix(base, window_bytes);
-    if (!prefix || prefix > cap || prefix > window_bytes) return false;
+    if (!prefix || prefix > caps.run || prefix > window_bytes) return false;
 
     // Nothing else in the window may be mapped: an island past the leading run is memory the shader
     // could legitimately read, and clamping would turn it into silent zeros.
@@ -56,10 +53,10 @@ bool oversized_window_mapped_run(uint64_t base, uint64_t window_bytes, uint64_t 
 }
 
 bool clamp_oversized_buffer_window(uint64_t base, uint64_t window_bytes, uint64_t stride,
-                                   uint64_t cap, const MappedMemoryProbe& probe,
+                                   BufferWindowCaps caps, const MappedMemoryProbe& probe,
                                    uint64_t& clamped_bytes) {
     uint64_t run = 0;
-    if (!oversized_window_mapped_run(base, window_bytes, cap, probe, run)) return false;
+    if (!oversized_window_mapped_run(base, window_bytes, caps, probe, run)) return false;
     const uint64_t clamped = round_to_records(run, stride);
     if (!clamped) return false;
     clamped_bytes = clamped;
@@ -85,12 +82,12 @@ bool clamp_descriptor_with(const uint32_t v[4], const RunFinder& find_run,
 
 }   // namespace
 
-bool clamp_oversized_buffer_descriptor(const uint32_t v[4], uint64_t cap,
+bool clamp_oversized_buffer_descriptor(const uint32_t v[4], BufferWindowCaps caps,
                                        const MappedMemoryProbe& probe, uint32_t& clamped_records) {
     return clamp_descriptor_with(
         v,
         [&](uint64_t base, uint64_t window, uint64_t& run) {
-            return oversized_window_mapped_run(base, window, cap, probe, run);
+            return oversized_window_mapped_run(base, window, caps, probe, run);
         },
         clamped_records);
 }
@@ -116,8 +113,9 @@ MappedMemoryProbe live_probe() {
     return probe;
 }
 
-bool live_mapped_run(uint64_t base, uint64_t window_bytes, uint64_t cap, uint64_t& run_bytes) {
-    if (window_bytes <= cap) return false;
+bool live_mapped_run(uint64_t base, uint64_t window_bytes, BufferWindowCaps caps,
+                     uint64_t& run_bytes) {
+    if (window_bytes <= caps.window) return false;
     static std::mutex mutex;
     static std::map<std::pair<uint64_t, uint64_t>, CachedRun> cache;
     const uint64_t generation = prosper_renderer_tracked_mapping_generation();
@@ -127,11 +125,13 @@ bool live_mapped_run(uint64_t base, uint64_t window_bytes, uint64_t cap, uint64_
         const auto found = cache.find(key);
         if (found != cache.end() && found->second.generation == generation) {
             run_bytes = found->second.run;
-            return found->second.ok;
+            return found->second.ok && run_bytes <= caps.run;
         }
     }
     uint64_t run = 0;
-    const bool ok = oversized_window_mapped_run(base, window_bytes, cap, live_probe(), run);
+    // Cached for every kind of access, so with the largest run any of them may have.
+    const bool ok = oversized_window_mapped_run(
+        base, window_bytes, {kPlainBufferBytes, kLargestReadBufferBytes}, live_probe(), run);
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (cache.size() > 256)
@@ -139,18 +139,23 @@ bool live_mapped_run(uint64_t base, uint64_t window_bytes, uint64_t cap, uint64_
         cache[key] = {generation, ok, run};
     }
     if (ok) run_bytes = run;
-    return ok;
+    return ok && run <= caps.run;
 }
 
-size_t resolve_marked(std::vector<SrtUse>& uses, size_t first, uint64_t program,
-                      const std::function<bool(const uint32_t*, uint32_t&)>& clamp) {
+size_t
+resolve_marked(std::vector<SrtUse>& uses, size_t first, uint64_t program,
+               const LoadTest& only_loads,
+               const std::function<bool(const uint32_t*, BufferWindowCaps, uint32_t&)>& clamp) {
     size_t clamped_count = 0;
     size_t write = first;
     for (size_t read = first; read < uses.size(); ++read) {
         SrtUse& use = uses[read];
         if (use.oversize_window) {
             uint32_t records = 0;
-            if (!clamp(use.v4.data(), records)) {   // refused: dropped, as before the mark
+            use.large_read = only_loads && only_loads(use);
+            const BufferWindowCaps caps{kPlainBufferBytes, use.large_read ? kLargestReadBufferBytes
+                                                                          : kPlainBufferBytes};
+            if (!clamp(use.v4.data(), caps, records)) {   // refused: dropped, as before the mark
                 note_descriptor_decline(program, use.use_pc, use.v4, "buffer-larger-than-256MiB");
                 continue;
             }
@@ -168,31 +173,35 @@ size_t resolve_marked(std::vector<SrtUse>& uses, size_t first, uint64_t program,
 }   // namespace
 
 bool clamp_oversized_buffer_window_live(uint64_t base, uint64_t window_bytes, uint64_t stride,
-                                        uint64_t cap, uint64_t& clamped_bytes) {
+                                        BufferWindowCaps caps, uint64_t& clamped_bytes) {
     uint64_t run = 0;
-    if (!live_mapped_run(base, window_bytes, cap, run)) return false;
+    if (!live_mapped_run(base, window_bytes, caps, run)) return false;
     const uint64_t clamped = round_to_records(run, stride);
     if (!clamped) return false;
     clamped_bytes = clamped;
     return true;
 }
 
-size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program) {
-    return resolve_marked(uses, first, program, [](const uint32_t* v, uint32_t& records) {
-        return clamp_descriptor_with(
-            v,
-            [](uint64_t base, uint64_t window, uint64_t& run) {
-                return live_mapped_run(base, window, kRawBufferCap, run);
-            },
-            records);
-    });
+size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program,
+                                        const LoadTest& only_loads) {
+    return resolve_marked(uses, first, program, only_loads,
+                          [](const uint32_t* v, BufferWindowCaps caps, uint32_t& records) {
+                              return clamp_descriptor_with(
+                                  v,
+                                  [caps](uint64_t base, uint64_t window, uint64_t& run) {
+                                      return live_mapped_run(base, window, caps, run);
+                                  },
+                                  records);
+                          });
 }
 
 size_t resolve_oversized_buffer_windows(std::vector<SrtUse>& uses, size_t first, uint64_t program,
+                                        const LoadTest& only_loads,
                                         const MappedMemoryProbe& probe) {
-    return resolve_marked(uses, first, program, [&probe](const uint32_t* v, uint32_t& records) {
-        return clamp_oversized_buffer_descriptor(v, kRawBufferCap, probe, records);
-    });
+    return resolve_marked(uses, first, program, only_loads,
+                          [&probe](const uint32_t* v, BufferWindowCaps caps, uint32_t& records) {
+                              return clamp_oversized_buffer_descriptor(v, caps, probe, records);
+                          });
 }
 
 }   // namespace prosper::gpu

@@ -12,6 +12,19 @@
 namespace prosper::gpu {
 namespace {
 thread_local std::vector<DeferredRecompileDiagnostic>* pending = nullptr;
+
+// The records that log_recompile_diagnostic keeps as the reason of a refusal.
+bool is_reason(const DeferredRecompileDiagnostic& record) {
+    return record.terminal_only || (record.role && *record.role != "consequent");
+}
+}   // namespace
+
+std::string pending_reject_reason(uint64_t program_address) {
+    if (!pending) return last_terminal_reject_reason(program_address);
+    const auto last = std::find_if(pending->rbegin(), pending->rend(), [&](const auto& record) {
+        return is_reason(record) && record.context.program_address == program_address;
+    });
+    return last == pending->rend() ? std::string() : last->tag + " " + last->payload;
 }
 
 RecompileDiagnosticAttempt::RecompileDiagnosticAttempt()
@@ -55,10 +68,6 @@ void RecompileDiagnosticAttempt::replace_with(RecompileDiagnosticAttempt& select
 
 void RecompileDiagnosticAttempt::note_failed_retry(const char* name,
                                                    const RecompileDiagnosticAttempt& retry) {
-    // The records that log_recompile_diagnostic keeps as the reason of a refusal.
-    const auto is_reason = [](const DeferredRecompileDiagnostic& record) {
-        return record.terminal_only || (record.role && *record.role != "consequent");
-    };
     const auto why = std::find_if(retry.records_.rbegin(), retry.records_.rend(), is_reason);
     const auto ours = std::find_if(records_.rbegin(), records_.rend(), is_reason);
     if (why == retry.records_.rend() || ours == records_.rend()) return;

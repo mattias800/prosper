@@ -15,14 +15,9 @@ std::vector<uint32_t> emit(SpirvCompute& b, const BufferStoreBlock& block, const
 }   // namespace
 BufferStoreWord lower_buffer_store_packed_dword(SpirvCompute& b, const Rdna2Inst& in, uint32_t idx,
                                                 uint32_t d, uint32_t store_n, uint32_t comp_bytes,
-                                                bool is_half, bool is_snorm, float norm,
+                                                BufferStoreKind kind,
                                                 const BufferStoreRead& vread) {
-    // norm is the caller's already-resolved standard field maximum; the width defines it exactly.
-    (void)norm;
-    const BufferStoreShape shape{is_half    ? BufferStoreKind::Half
-                                 : is_snorm ? BufferStoreKind::Snorm
-                                            : BufferStoreKind::Unorm,
-                                 store_n, 4, comp_bytes};
+    const BufferStoreShape shape{kind, store_n, 4, comp_bytes};
     const auto ids = emit(b, build_buffer_store_dword(shape, d), in, idx, vread);
     return {ids[0], ids[1]};
 }
@@ -41,9 +36,9 @@ uint32_t lower_buffer_store_index(SpirvCompute& b, uint32_t idx, uint32_t k) {
                                     [&](uint32_t) { return idx; })[0];
 }
 BufferStoreFields lower_buffer_store_fields(SpirvCompute& b, const Rdna2Inst& in, uint32_t addr,
-                                            uint32_t k, uint32_t comp_bytes, uint32_t field_mask,
+                                            uint32_t k, uint32_t comp_bytes, BufferStoreKind kind,
                                             const BufferStoreRead& vread) {
-    const auto ids = emit(b, build_buffer_store_fields(k, comp_bytes, field_mask), in, addr, vread);
+    const auto ids = emit(b, build_buffer_store_fields(kind, k, comp_bytes), in, addr, vread);
     return {ids[0], ids[1], ids[2]};
 }
 }   // namespace prosper::gpu::ir

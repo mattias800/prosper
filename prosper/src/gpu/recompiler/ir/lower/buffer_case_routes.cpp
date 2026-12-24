@@ -230,6 +230,13 @@ bool BufferCaseRoutes::access() {
         ok = false;
         return true;
     }
+    // A larger window is taken only for a load (oversize_buffer_window.hpp), but the same V# may
+    // resolve to it here for a store.
+    if ((is_store || is_atomic) && resolved_buffer && resolved_buffer->size > kPlainBufferBytes) {
+        buf_op.how = "reject-store-to-read-only-window";
+        ok = false;
+        return true;
+    }
     if (is_atomic_x2) {
         if (auto routed = wide_atomic_shape()) return *routed;
     }

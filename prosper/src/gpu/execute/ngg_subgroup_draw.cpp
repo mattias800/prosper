@@ -154,6 +154,8 @@ compile_ngg_subgroup_stages(const NggSubgroupDrawRequest& request, uint32_t wave
     // The ordinary vertex attempt runs first and refuses what only this route can express.
     note_refused_shader_recovered("vs", request.diagnostic.program_address, request.linked_code,
                                   request.dwords, "merged-NGG");
+    note_refused_shader_recovered("vsngg", request.diagnostic.program_address, request.linked_code,
+                                  request.dwords, "merged-NGG");
     return stages;
 }
 

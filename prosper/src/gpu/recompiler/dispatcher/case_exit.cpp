@@ -89,6 +89,7 @@ const char* successor_reject_reason(ServiceKind kind) {
         case ServiceKind::SavedMaskPairCompare: return "saved-mask-pair-compare-successor";
         case ServiceKind::VopcMaskZeroCompare: return "vopc-mask-compare-successor";
         case ServiceKind::B64MaskSccVote: return "b64-mask-scc-successor";
+        case ServiceKind::GuestBarrier: return "barrier-successor";
         default: return "service-successor";
     }
 }

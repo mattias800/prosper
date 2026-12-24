@@ -89,8 +89,13 @@ inline bool entry_block_defines_vcc_before_any_read(const std::vector<Rdna2Inst>
 //     conditional moves -- s_cmov_b32/b64 and s_cmovk_i32 keep the old value on one SCC outcome;
 //   * any control transfer the branch list cannot describe fails closed (#3719): s_setpc/swappc,
 //     s_call and the subvector-loop SOPKs.
+// `entry_data`: the words (1: VCC_LO, 2: VCC_HI) that hold scalar data when the region starts. A
+// one-word read of such a word takes that data; a read of the pair still demands a mask. Silent Hill
+// 2's merged-NGG program 0x45c0ef3300 shifts a count into VCC_LO ahead of a barrier and reads it
+// behind.
 // CONFIDENCE: HIGH for soundness (a missed write only rejects; an over-reported read only rejects).
-inline bool region_defines_vcc_before_any_read(const std::vector<Rdna2Inst>& ins) {
+inline bool region_defines_vcc_before_any_read(const std::vector<Rdna2Inst>& ins,
+                                               uint8_t entry_data = 0) {
     auto may_name_vcc = [](const Operand& operand) {
         if (operand.kind == OperandKind::Special)
             return operand.value == 106 || operand.value == 107;
@@ -139,22 +144,25 @@ inline bool region_defines_vcc_before_any_read(const std::vector<Rdna2Inst>& ins
         const Rdna2Inst& in = ins[i];
         if (in.is_end) continue;
         uint8_t reads = 0u;
+        const auto read = [&](uint8_t words) {
+            reads |= words == 3u ? words : static_cast<uint8_t>(words & ~entry_data);
+        };
         for (uint32_t source = 0; source < std::size(in.src); ++source)
-            reads |= demanded_words(in.src[source], scalar_alu_source_words(in, source));
+            read(demanded_words(in.src[source], scalar_alu_source_words(in, source)));
         if ((in.fmt == Rdna2Format::SOPP && (in.opcode == 0x06 || in.opcode == 0x07)) ||
             (in.fmt == Rdna2Format::VOP2 &&
              (in.opcode == 0x01 || (in.opcode >= 0x28 && in.opcode <= 0x2a))))
-            reads |= 3u;
+            read(3u);
         // Keep this implicit-read inventory in step with entry_block_defines_vcc_before_any_read:
         // when V_DIV_FMAS (which reads VCC implicitly) is lowered, it belongs in BOTH lists.
         const uint32_t implicit = scalar_implicit_destination_read_width(in);
-        if (implicit) reads |= demanded_words(in.dst, implicit);
+        if (implicit) read(demanded_words(in.dst, implicit));
         // A conditional move into VCC keeps the old value on one outcome: that is a read.
         if ((in.fmt == Rdna2Format::SOP1 &&
              (in.opcode == kSop1OpcodeCmovB32 || in.opcode == kSop1OpcodeCmovB64)) ||
             (in.fmt == Rdna2Format::SOPK && in.opcode == kSopkOpcodeCmovkI32))
-            reads |= demanded_words(
-                in.dst, in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeCmovB64 ? 2u : 1u);
+            read(demanded_words(
+                in.dst, in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeCmovB64 ? 2u : 1u));
         if (((reads & 1u) && !lo_defined[i]) || ((reads & 2u) && !hi_defined[i])) return false;
     }
     return true;

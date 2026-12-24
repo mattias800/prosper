@@ -150,9 +150,9 @@ TEST(BufOpCensusDisposition, Contract) {
               "#3579: the [mubuf-badfmt] refusal names itself in the census");
     }
 
-    // --- Arm 3: a packed store whose components are not dword-aligned ---------------------------
+    // --- Arm 3: a store whose halfwords may straddle a dword ---------------------------
     {
-        ShaderResourceTable rt = table_with_format(DataFormat::Unorm8, 4);
+        ShaderResourceTable rt = table_with_format(DataFormat::Unorm16, 4);
         const std::string log = recompile_capturing_stderr(
             store_xyzw_unaligned, std::size(store_xyzw_unaligned), &rt,
             "buf_op_census_unaligned.log");

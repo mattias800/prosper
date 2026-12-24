@@ -51,6 +51,14 @@ NggSubgroupAbiFacts analyze(const std::vector<uint32_t>& code, uint32_t user_sgp
     return analyze_ngg_subgroup_abi(ins, launch);
 }
 
+// Admitted, with every read of an unsupplied VGPR shown to follow its write in every lane, or not.
+bool proven(const NggSubgroupAbiFacts& facts) {
+    return facts.ok() && facts.unproven_reads.empty();
+}
+bool unproven(const NggSubgroupAbiFacts& facts) {
+    return facts.ok() && !facts.unproven_reads.empty();
+}
+
 std::vector<uint32_t> load_words(const char* name) {
     const auto path = prosper::test::tests_root(__FILE__) / "data" / name;
     std::vector<uint32_t> words;
@@ -219,10 +227,39 @@ TEST(NggSubgroupAbi, AVgprWrittenUnderNarrowEXECIsDefinedOnlyWhileEXECStaysNarro
         analyze(program({0xbefe0481u, 0x7e0c0280u, 0xbe940480u, 0x87fe147eu, 0x7e120306u})).ok());
 }
 
+// if (v0 == 0) v6 = 0; else v6 = v1; v9 = v6 -- the second arm runs under `saved & ~exec`, and the
+// two arms together cover every lane. Silent Hill 2's vertex programs do this in v6.
+TEST(NggSubgroupAbi, TwoArmsThatWriteEveryLaneBetweenThemDefineAVgpr) {
+    constexpr uint32_t kSave = 0xbea4047eu;   // s_mov_b64 s[36:37], exec
+    constexpr uint32_t kCmpx = 0x7da40080u;   // v_cmpx_eq_u32 0, v0
+    constexpr uint32_t kElse = 0x8afe7e24u;   // s_andn2_b64 exec, s[36:37], exec
+    constexpr uint32_t kRestore = 0xbefe0424u;   // s_mov_b64 exec, s[36:37]
+    constexpr uint32_t kWrite = 0x7e0c0280u, kOther = 0x7e0c0301u;   // v6 = 0, v6 = v1
+    constexpr uint32_t kRead = 0x7e120306u;   // v_mov_b32 v9, v6
+    const auto both = analyze(program({kSave, kCmpx, kWrite, kElse, kOther, kRestore, kRead}));
+    EXPECT_TRUE(both.ok()) << both.refusal;
+    EXPECT_TRUE(both.unproven_reads.empty());
+}
+
+// v6 is written in the lanes of one mask and read in those of another that data gives. The program
+// must know that the second lies in the first; the read is admitted and reported.
+TEST(NggSubgroupAbi, AReadInLanesThatDataPicksIsReportedWhenEveryPathWroteTheVgpr) {
+    constexpr uint32_t kCmpx = 0x7da40080u;   // v_cmpx_eq_u32 0, v0
+    constexpr uint32_t kCmpxOther = 0x7da40280u;   // v_cmpx_eq_u32 0, v1
+    constexpr uint32_t kWrite = 0x7e0c0280u, kRead = 0x7e120306u;   // v6 = 0; v9 = v6
+    const auto facts = analyze(program({kCmpx, kWrite, kExecAllOnes, kCmpxOther, kRead}));
+    EXPECT_TRUE(facts.ok()) << facts.refusal;
+    ASSERT_EQ(facts.unproven_reads.size(), 1u);
+    EXPECT_EQ(facts.unproven_reads[0].reg, 6);
+    EXPECT_EQ(analyze(program({kCmpx, kExecAllOnes, kCmpxOther, kRead})).reason,
+              "ngg-abi-read-v6-v7")
+        << "nothing wrote it";
+}
+
 // #3135 P6: the compiler's EXEC save/restore idiom. Kena's indexed producer writes v7 under the ES
 // EXEC, saves EXEC with s_mov_b64 s[36:37], exec, changes EXEC, restores it with s_mov_b64 exec,
 // s[36:37] and then stores v7 to LDS. The restored EXEC is the saved one, so v7 is defined on every
-// lane the store reads. Each control is one edit away and must stay refused.
+// lane the store reads. Each control is one edit away and must not count as proven.
 TEST(NggSubgroupAbi, RestoringASavedExecBringsBackItsDefinitions) {
     constexpr uint32_t kExecOne = 0xbefe0481u;   // s_mov_b64 exec, 1 (a narrow launch EXEC)
     constexpr uint32_t kWriteV7 = 0x7e0e0280u;   // v_mov_b32 v7, 0
@@ -233,48 +270,39 @@ TEST(NggSubgroupAbi, RestoringASavedExecBringsBackItsDefinitions) {
     constexpr uint32_t kZero20 = 0xbe940480u;   // s_mov_b64 s[20:21], 0
     constexpr uint32_t kNarrow = 0x87fe147eu;   // s_and_b64 exec, exec, s[20:21]
     constexpr uint32_t kAndSave = 0xbea42414u;   // s_and_saveexec_b64 s[36:37], s[20:21]
-    EXPECT_TRUE(analyze(program({kExecOne, kWriteV7, kSave, kExecAllOnes, kRestore, kReadV7})).ok())
+    EXPECT_TRUE(
+        proven(analyze(program({kExecOne, kWriteV7, kSave, kExecAllOnes, kRestore, kReadV7}))))
         << "the restored EXEC is the one v7 was written under";
     EXPECT_EQ(analyze(program({kExecOne, kWriteV7, kSave, kExecAllOnes, kReadV7})).reason,
               "ngg-abi-read-v6-v7")
         << "control: without the restore the widened EXEC exposes unwritten lanes";
-    EXPECT_EQ(
-        analyze(program({kExecOne, kWriteV7, kSave, kClobber, kExecAllOnes, kRestore, kReadV7}))
-            .reason,
-        "ngg-abi-read-v6-v7")
+    EXPECT_TRUE(unproven(
+        analyze(program({kExecOne, kWriteV7, kSave, kClobber, kExecAllOnes, kRestore, kReadV7}))))
         << "control: the saved pair was overwritten, so the restore is not that EXEC";
-    EXPECT_TRUE(analyze(program({kExecOne, kSave, kWriteV7, kExecAllOnes, kRestore, kReadV7})).ok())
-        << "a write after the save, under the unchanged EXEC, covers the saved lanes too";
-    EXPECT_EQ(analyze(program({kExecOne, kSave, kZero20, kNarrow, kWriteV7, kExecAllOnes, kRestore,
-                               kReadV7}))
-                  .reason,
-              "ngg-abi-read-v6-v7")
-        << "control: written under a narrower EXEC than the one saved";
     EXPECT_TRUE(
-        analyze(program({kExecOne, kWriteV7, kZero20, kAndSave, kExecAllOnes, kRestore, kReadV7}))
-            .ok())
+        proven(analyze(program({kExecOne, kSave, kWriteV7, kExecAllOnes, kRestore, kReadV7}))))
+        << "a write after the save, under the unchanged EXEC, covers the saved lanes too";
+    EXPECT_TRUE(unproven(analyze(
+        program({kExecOne, kSave, kZero20, kNarrow, kWriteV7, kExecAllOnes, kRestore, kReadV7}))))
+        << "control: written under a narrower EXEC than the one saved";
+    EXPECT_TRUE(proven(
+        analyze(program({kExecOne, kWriteV7, kZero20, kAndSave, kExecAllOnes, kRestore, kReadV7}))))
         << "a SAVEEXEC saves the EXEC from before it narrows";
     // #4733 review: s_and_saveexec_b32 s38, s20 changes EXEC_LO implicitly -- its only named
     // destination is s38 -- and with s20 = 0 it leaves no lane on which the v7 write lands.
-    EXPECT_EQ(analyze(program({kExecOne, kSave, kZero20, 0xbea63c14u, kWriteV7, kExecAllOnes,
-                               kRestore, kReadV7}))
-                  .reason,
-              "ngg-abi-read-v6-v7")
+    EXPECT_TRUE(unproven(analyze(program(
+        {kExecOne, kSave, kZero20, 0xbea63c14u, kWriteV7, kExecAllOnes, kRestore, kReadV7}))))
         << "control: an implicit B32 SAVEEXEC EXEC write ends the saved EXEC";
     // s_cbranch_execz +1 skips the save on one path (s[36:37] is written on both, so the restore
     // reads a defined pair): the join has no common saved EXEC.
-    EXPECT_EQ(analyze(program({kExecOne, kWriteV7, kClobber, 0xbf880001u, kSave, kExecAllOnes,
-                               kRestore, kReadV7}))
-                  .reason,
-              "ngg-abi-read-v6-v7")
+    EXPECT_TRUE(unproven(analyze(program(
+        {kExecOne, kWriteV7, kClobber, 0xbf880001u, kSave, kExecAllOnes, kRestore, kReadV7}))))
         << "control: saved on one path only";
     // The same join reached first by the path that KEEPS the save: s_cbranch_execz +1 skips the
     // clobber, so the branch target's first state still holds the pair, and only the meet with the
     // fall-through (which overwrote s[36:37]) can drop it.
-    EXPECT_EQ(analyze(program({kExecOne, kWriteV7, kSave, 0xbf880001u, kClobber, kExecAllOnes,
-                               kRestore, kReadV7}))
-                  .reason,
-              "ngg-abi-read-v6-v7")
+    EXPECT_TRUE(unproven(analyze(program(
+        {kExecOne, kWriteV7, kSave, 0xbf880001u, kClobber, kExecAllOnes, kRestore, kReadV7}))))
         << "control: the pair is overwritten on one path into the join";
 }
 
@@ -294,20 +322,18 @@ TEST(NggSubgroupAbi, NestedSavedExecPairsSurviveALoop) {
     constexpr uint32_t kRestoreOuter = 0xbefe0424u;   // s_mov_b64 exec, s[36:37]
     constexpr uint32_t kCmp = 0xbf068014u;   // s_cmp_eq_u32 s20, 0
     constexpr uint32_t kBack = 0xbf84fff8u;   // s_cbranch_scc0 -> the s_and_saveexec
-    EXPECT_TRUE(analyze(program({kExecOne, kWriteV7, kZero20, kAndSave, kReadV7, kSaveInner,
-                                 kExecAllOnes, kRestoreInner, kRestoreOuter, kCmp, kBack}))
-                    .ok())
+    EXPECT_TRUE(proven(analyze(program({kExecOne, kWriteV7, kZero20, kAndSave, kReadV7, kSaveInner,
+                                        kExecAllOnes, kRestoreInner, kRestoreOuter, kCmp, kBack}))))
         << "both pairs are tracked: the back edge restores the loop EXEC";
-    EXPECT_EQ(analyze(program({kExecOne, kWriteV7, kZero20, kAndSave, kReadV7, kSaveInner,
-                               kRestoreInner, kExecAllOnes, kCmp, kBack, kRestoreOuter}))
-                  .reason,
-              "ngg-abi-read-v6-v7")
+    EXPECT_TRUE(
+        unproven(analyze(program({kExecOne, kWriteV7, kZero20, kAndSave, kReadV7, kSaveInner,
+                                  kRestoreInner, kExecAllOnes, kCmp, kBack, kRestoreOuter}))))
         << "control: the back edge leaves with EXEC widened past the loop EXEC";
 }
 
 // Five nested saves overflow the four slots: the oldest record is dropped, which only forgets
 // definitions. A restore from the newest still brings back v7; one from the dropped oldest pair is
-// no longer recognised and the read is refused (#4735 review).
+// answered by the word facts, which have no such limit (#4735 review).
 TEST(NggSubgroupAbi, AFifthNestedSaveDropsOnlyTheOldest) {
     constexpr uint32_t kExecOne = 0xbefe0481u;   // s_mov_b64 exec, 1
     constexpr uint32_t kWriteV7 = 0x7e0e0280u;   // v_mov_b32 v7, 0
@@ -325,9 +351,9 @@ TEST(NggSubgroupAbi, AFifthNestedSaveDropsOnlyTheOldest) {
         code.push_back(kEnd);
         return analyze(code);
     };
-    EXPECT_TRUE(with(0xbefe042cu).ok()) << "s_mov_b64 exec, s[44:45]: the newest save is kept";
-    EXPECT_EQ(with(0xbefe0424u).reason, "ngg-abi-read-v6-v7")
-        << "s_mov_b64 exec, s[36:37]: the oldest was dropped, so the restore is not recognised";
+    EXPECT_TRUE(proven(with(0xbefe042cu))) << "s_mov_b64 exec, s[44:45]: the newest save is kept";
+    EXPECT_TRUE(proven(with(0xbefe0424u)))
+        << "s_mov_b64 exec, s[36:37]: the slots dropped it; the word facts keep every save";
 }
 
 TEST(NggSubgroupAbi, MemoryEffectsAreRefused) {

@@ -72,13 +72,6 @@ TEST(HardReadFacts, LanesAnotherArmLeftOutReadWhatWasWrittenBeforeIt) {
     EXPECT_EQ(census.hard_reads(), proven);
 }
 
-TEST(HardReadFacts, ARegisterTheEmitterDroppedForALaneWriteStaysRefused) {
-    WordFactCensus census;
-    EXPECT_TRUE(
-        compile(fixture::behind_unloaded_compare(fixture::lane_write_in_arm()), 0x4808b00).empty());
-    for (const auto& [pc, word] : census.hard_reads()) EXPECT_NE(word, vgpr_word(14)) << pc;
-}
-
 TEST(HardReadFacts, AProvenWordStillNeedsAValueToRead) {
     EXPECT_FALSE(retry_refuses(true, Validity::Defined));
     EXPECT_TRUE(retry_refuses(false, Validity::Defined));

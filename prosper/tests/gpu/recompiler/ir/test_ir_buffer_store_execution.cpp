@@ -80,9 +80,9 @@ TEST(IrBufferStoreExecution, ExportsReplaysAndExecutesWitnessWithMatchedRefusals
     }
     attributes.close();
     ASSERT_TRUE(attributes.good());
-    EXPECT_EQ(index, 146u);
-    EXPECT_EQ(accepted, 96u);
-    EXPECT_EQ(refused, 50u);
+    EXPECT_EQ(index, 174u);
+    EXPECT_EQ(accepted, 132u);
+    EXPECT_EQ(refused, 42u);
 }
 TEST(IrBufferStoreExecution, FullFormatsMatchIndependentBytesInBothWaveSizes) {
     size_t index = 0;
@@ -107,7 +107,76 @@ TEST(IrBufferStoreExecution, FullFormatsMatchIndependentBytesInBothWaveSizes) {
         ASSERT_EQ(got, d.expected);
         ++index;
     }
-    EXPECT_EQ(index, 88u);
+    EXPECT_EQ(index, 124u);
+}
+// Elements that do not fill their last dword: packed end to end, so two lanes share a dword, and
+// with room between them, where the bytes no element owns must stay. Silent Hill 2 writes R16F with
+// a stride of two (compute program 0x47c0e99800).
+TEST(IrBufferStoreExecution, NarrowElementsLeaveTheBytesBesideThem) {
+    for (uint32_t f = 0; f < 9; ++f)
+        for (uint32_t components : {1u, 2u, 3u})
+            for (uint32_t room : {0u, 4u}) {
+                const auto& fmt = fixture::formats[f];
+                const uint32_t bytes = components * fmt.bytes;
+                const uint32_t stride = room ? (bytes + 3) / 4 * 4 + room : bytes;
+                const fixture::Case c{f, 32, 0, false};
+                SCOPED_TRACE(::testing::Message() << "fmt=" << f << " components=" << components
+                                                  << " stride=" << stride);
+                auto p = fixture::program(c, 3 + components);
+                p.table.resources[1].num_components = components;
+                p.table.resources[1].stride = stride;
+                const auto module =
+                    recompile_compute(p.code.data(), p.code.size(), &p.table, p.config);
+                ASSERT_FALSE(module.empty());
+                const auto d = fixture::data(c);
+                auto expected = d.initial;
+                for (uint32_t lane = 0; lane < c.wave; ++lane) {
+                    if (!fixture::active(lane, c.wave)) continue;
+                    for (uint32_t byte = 0; byte < bytes; ++byte) {
+                        const uint32_t at = (lane * 7) % c.wave * stride + byte;
+                        const uint32_t value =
+                            fixture::field(c, lane, byte / fmt.bytes) >> (byte % fmt.bytes * 8) &
+                            255u;
+                        const uint32_t shift = at % 4 * 8;
+                        expected[at / 4] = (expected[at / 4] & ~(255u << shift)) | (value << shift);
+                    }
+                }
+                std::vector<uint32_t> got;
+                prosper::test::run_compute(module, std::vector<float>(c.wave), c.wave, c.wave,
+                                           d.input, d.initial, &got, c.wave);
+                ASSERT_EQ(got, expected);
+            }
+}
+// BUFFER_STORE_FORMAT_X to a two-component element of 16-bit fields: the second one shares the dword.
+// It becomes zero, except an integer one, which stays (what the hardware does is not measured).
+TEST(IrBufferStoreExecution, AComponentTheOpcodeLeavesOutIsZeroUnlessItIsAnInteger) {
+    size_t zeroed = 0, kept = 0;
+    for (uint32_t f = 0; f < 9; ++f) {
+        if (fixture::formats[f].bytes != 2) continue;
+        const fixture::Case c{f, 32, 0, false};
+        SCOPED_TRACE(::testing::Message() << "fmt=" << f);
+        auto p = fixture::program(c, 4);
+        p.table.resources[1].num_components = 2;
+        p.table.resources[1].stride = 4;
+        const auto format = p.table.resources[1].format;
+        const bool integer = format == DataFormat::Uint16 || format == DataFormat::Sint16;
+        const auto module = recompile_compute(p.code.data(), p.code.size(), &p.table, p.config);
+        ASSERT_FALSE(module.empty());
+        const auto d = fixture::data(c);
+        auto expected = d.initial;
+        for (uint32_t lane = 0; lane < c.wave; ++lane) {
+            if (!fixture::active(lane, c.wave)) continue;
+            uint32_t& word = expected[(lane * 7) % c.wave];
+            word = (integer ? word & 0xffff0000u : 0u) | (fixture::field(c, lane, 0) & 0xffffu);
+        }
+        ++(integer ? kept : zeroed);
+        std::vector<uint32_t> got;
+        prosper::test::run_compute(module, std::vector<float>(c.wave), c.wave, c.wave, d.input,
+                                   d.initial, &got, c.wave);
+        ASSERT_EQ(got, expected);
+    }
+    EXPECT_GT(zeroed, 0u);
+    EXPECT_GT(kept, 0u);
 }
 TEST(IrBufferStoreExecution, PartialPackedWordAndRoutedStoresRemainRefused) {
     for (uint32_t wave : {32u, 64u})
@@ -124,9 +193,9 @@ TEST(IrBufferStoreExecution, PartialPackedWordAndRoutedStoresRemainRefused) {
         EXPECT_TRUE(recompile_compute(p.code.data(), p.code.size(), &p.table, p.config).empty());
     }
 }
-TEST(IrBufferStoreExecution, MisalignedNonIntegerAndShortFieldsRemainRefused) {
+TEST(IrBufferStoreExecution, MisalignedHalfwordFieldsRemainRefused) {
     for (uint32_t wave : {32u, 64u})
-        for (uint32_t f : {2u, 3u, 4u, 5u, 6u, 7u, 8u})
+        for (uint32_t f : {2u, 3u, 4u, 7u, 8u})
             for (bool typed : {false, true}) {
                 const auto p = fixture::program({f, wave, 1, typed});
                 EXPECT_TRUE(

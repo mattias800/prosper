@@ -28,7 +28,8 @@ bool scalar_is_lane_local(const struct RegState& rs, int sgpr);
 // the CFG dispatcher, so a shader emitted straight-line carried an empty set and its SRT pointer
 // loads reached the constant-buffer path and rejected the shader (#3616).
 struct RegState;
-void seed_smem_pointer_provenance(RegState& rs, const std::vector<Rdna2Inst>& ins);
+void seed_smem_pointer_provenance(RegState& rs, const std::vector<Rdna2Inst>& ins,
+                                  uint32_t wave_size);
 
 struct PlaceholderOriginProgram;
 

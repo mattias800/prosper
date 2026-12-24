@@ -12,6 +12,7 @@ namespace prosper::gpu::ir::analysis {
 
 struct IncomingEdge {
     const FactState* facts = nullptr;
+    uint32_t from = 0;   // the predecessor
     LaneSet exec = kNoLanes;   // what EXEC enables at the end of the predecessor
     // The edge is taken only with EXEC empty: s_cbranch_execz taken, s_cbranch_execnz not taken.
     bool exec_empty = false;

@@ -23,15 +23,27 @@ namespace prosper::gpu::ir::analysis {
 // By word number, 0..kSccWord. VGPRs are not followed: every vector instruction is a use.
 using ScalarWords = std::bitset<kSccWord + 1>;
 
+// What makes a word used.
+enum class Use {
+    Value,
+    ValueOrResource,   // also its place in a descriptor or a base pointer
+    AnyRead,   // also a read by an instruction whose own result reaches no use
+};
+
 class ValueUses {
 public:
-    ValueUses(std::span<const Rdna2Inst> ins, const StepOptions& options);
+    ValueUses(std::span<const Rdna2Inst> ins, const StepOptions& options, Use kind = Use::Value);
 
     // The words whose value at entry can reach a use.
     const ScalarWords& at_entry() const { return entry_; }
     // Whether the value instruction `inst` reads in `word` can reach a use. True for a word the
     // steps do not say it reads.
     bool reads_value(uint32_t inst, WordId word) const;
+    // Whether `inst` does anything but compute scalar words that never reach a use. A loop that
+    // feeds a word only to itself does not use it.
+    bool has_effect(uint32_t inst) const;
+    // Whether `inst` updates a scalar word in place and the new value can reach a use.
+    bool updates_used_word(uint32_t inst) const;
 
 private:
     struct Effect {

@@ -61,8 +61,18 @@ uint32_t WaveVoteService::emit_phase(DispatchEmission& e) const {
     const uint32_t vote_bit = b.sel(b.land(pending, vote_value), b.uconst(1), e.zero);
     const uint32_t active_bit =
         b.sel(b.load_function(b.t_bool, e.vars.active), b.uconst(2), e.zero);
-    b.cfg_scratch_store(b.linear_localid, b.ibin(Op_BitwiseOr, vote_bit, active_bit));
-    b.barrier();
+    uint32_t own_flags = b.ibin(Op_BitwiseOr, vote_bit, active_bit);
+    const uint32_t parked = e.vars.parked ? b.load_function(b.t_bool, e.vars.parked) : 0;
+    if (parked) {   // 4: runs, and is not at a barrier
+        const uint32_t runs =
+            b.land(b.load_function(b.t_bool, e.vars.active), b.logical_not(parked));
+        own_flags = b.ibin(Op_BitwiseOr, own_flags, b.sel(runs, b.uconst(4), e.zero));
+    }
+    b.cfg_scratch_store(b.linear_localid, own_flags);
+    if (parked)
+        b.guest_barrier();   // what a wave stored before s_barrier, wherever it stored it
+    else
+        b.barrier();
 
     const uint32_t wave_shift = b.wave_size == 32 ? 5u : 6u;
     const uint32_t wave_index =
@@ -101,7 +111,8 @@ uint32_t WaveVoteService::emit_phase(DispatchEmission& e) const {
     uint32_t group_flags = e.zero;
     for (uint32_t lane = 0; lane < b.local_count; ++lane) {
         const uint32_t flags = b.cfg_scratch_load(b.uconst(lane));
-        group_flags = b.ibin(Op_BitwiseOr, group_flags, b.ibin(Op_BitwiseAnd, flags, b.uconst(2)));
+        group_flags = b.ibin(Op_BitwiseOr, group_flags,
+                             b.ibin(Op_BitwiseAnd, flags, b.uconst(parked ? 6u : 2u)));
     }
     b.cfg_scratch_store(b.uconst(scratch.group_active_slot), group_flags);
     b.emit_branch(group_reduced);
@@ -109,7 +120,15 @@ uint32_t WaveVoteService::emit_phase(DispatchEmission& e) const {
     b.barrier();
 
     store_outcome(e, pending, wave_index);
-    return b.ucmp(Op_INotEqual, b.cfg_scratch_load(b.uconst(scratch.group_active_slot)), e.zero);
+    const uint32_t group = b.cfg_scratch_load(b.uconst(scratch.group_active_slot));
+    if (!parked) return b.ucmp(Op_INotEqual, group, e.zero);
+    // CONFIDENCE: HIGH -- S_BARRIER synchronizes the waves of a workgroup and waits only for those
+    // that have not ended (ISA 70648 12.5). What the last one wrote is visible to the others: it was
+    // written before the workgroup barrier above.
+    const uint32_t some_run =
+        b.ucmp(Op_INotEqual, b.ibin(Op_BitwiseAnd, group, b.uconst(4)), e.zero);
+    b.store_function(e.vars.parked, b.land(parked, some_run));
+    return b.ucmp(Op_INotEqual, b.ibin(Op_BitwiseAnd, group, b.uconst(2)), e.zero);
 }
 
 void WaveVoteService::store_outcome(DispatchEmission& e, uint32_t pending,

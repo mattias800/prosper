@@ -185,10 +185,6 @@ void put_half(MaskState& state, int storage, int half, uint32_t mask) {
 }
 
 // The two mask operands a relation reads, from the solve's final pass.
-struct Operands {
-    uint32_t left = kNone, right = kNone;
-};
-
 class Builder {
 public:
     Builder(const GuestCfg& cfg, std::span<const Rdna2Inst> ins, const ExecValueOptions& options)
@@ -235,7 +231,6 @@ private:
     std::map<std::pair<uint32_t, int>, uint32_t> writes_;
     std::vector<MaskState> block_out_;
     std::vector<bool> has_out_;
-    std::vector<Operands> operands_;
     std::set<uint32_t> refused_;   // loop headers whose induction failed
     std::vector<std::pair<uint32_t, uint32_t>> assumed_;   // (header block, parent)
     struct AssumedMask {
@@ -404,7 +399,7 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
     out_.exec_before[inst] = before;
     auto& defined = out_.defined[inst];
     defined.clear();
-    Operands operands;
+    MaskOperands operands;
     const auto value_of = [&](const Operand& o) { return lookup(state, forms_.location(o)); };
     const auto define = [&](int location) {
         if (location != kExecLocation) clobber(state, location, forms_.dwords(), forms_.dwords());
@@ -451,6 +446,10 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
             if (source != kNone) state[dst] = source;
         }
     } else {
+        if (options_.ancestor_relations && in.fmt == Rdna2Format::VOP3 && in.opcode == 0x101)
+            operands.left = value_of(in.src[2]);   // v_cndmask_b32: the lanes that take src1
+        if (options_.ancestor_relations && in.fmt == Rdna2Format::VOP2 && in.opcode == 0x01)
+            operands.left = lookup(state, kVccLocation);
         if (options_.mask_halves) move_half(in, state);
         // A carry names no SGPR for the VCC it writes, so the list below leaves it out.
         if (writes_vcc_as_mask(in)) define(kVccLocation);
@@ -463,7 +462,7 @@ void Builder::transfer(uint32_t block, uint32_t inst, MaskState& state) {
         if (exec_written) define(kExecLocation);
     }
     out_.exec_after[inst] = lookup(state, kExecLocation);
-    operands_[inst] = operands;
+    out_.operands[inst] = operands;
 }
 
 bool Builder::solve_pass() {
@@ -594,8 +593,8 @@ void Builder::relate_select(uint32_t inst, uint32_t result) {
         return o.kind == OperandKind::InlineInt && o.value == 0;
     };
     std::vector<uint32_t> values;
-    for (const auto& [source, value] : {std::pair{&ins_[inst].src[0], operands_[inst].left},
-                                        std::pair{&ins_[inst].src[1], operands_[inst].right}}) {
+    for (const auto& [source, value] : {std::pair{&ins_[inst].src[0], out_.operands[inst].left},
+                                        std::pair{&ins_[inst].src[1], out_.operands[inst].right}}) {
         if (empty(*source)) continue;
         if (value == kNone) return;
         values.push_back(value);
@@ -618,7 +617,7 @@ void Builder::relate_whole_quads(uint32_t result, uint32_t source) {
 void Builder::relate_inst(uint32_t inst) {
     const Rdna2Inst& in = ins_[inst];
     const uint32_t before = out_.exec_before[inst];
-    const Operands& ops = operands_[inst];
+    const MaskOperands& ops = out_.operands[inst];
     if (forms_.wqm(in)) {
         if (ops.left != kNone && !out_.defined[inst].empty())
             relate_whole_quads(out_.defined[inst].front().second, ops.left);
@@ -694,7 +693,7 @@ ExecValues Builder::run() {
     out_.exec_before.assign(ins_.size(), kNone);
     out_.exec_after.assign(ins_.size(), kNone);
     out_.defined.assign(ins_.size(), {});
-    operands_.assign(ins_.size(), {});
+    out_.operands.assign(ins_.size(), {});
     phi_.assign(blocks, kNone);
     reload_.assign(blocks, kNone);
     rpo_index_.assign(blocks, kNone);
@@ -711,6 +710,14 @@ ExecValues Builder::run() {
     out_.complement_in.assign(out_.values.size(), {});
     // Each failed round refuses one more loop header.
     for (size_t round = 0; round <= blocks + mask_phi_.size() && !relate_pass(); ++round) {}
+    for (const MaskState& state : block_out_) out_.vcc_out.push_back(lookup(state, kVccLocation));
+    for (const auto& [where, value] : mask_phi_) {
+        ExecValues::MaskPhi phi{where.first, value, {}};
+        for (const uint32_t pred : cfg_.preds[where.first])
+            if (cfg_.reachable[pred] && has_out_[pred])
+                phi.incoming.emplace_back(pred, lookup(block_out_[pred], where.second));
+        out_.mask_phis.push_back(std::move(phi));
+    }
     return std::move(out_);
 }
 

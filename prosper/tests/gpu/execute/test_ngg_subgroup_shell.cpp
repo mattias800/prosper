@@ -393,6 +393,29 @@ TEST(NggSubgroupShell, VertexAndInstanceFetchesUseTheirLaunchIndices) {
     EXPECT_EQ(bad, 0u);
 }
 
+// A lane reads the two dwords of a mask as numbers. Only a ballot of the wave holds them, so the
+// native shell takes a second attempt for this program and the portable one refuses it.
+TEST(NggSubgroupShell, AMaskReadAsTwoNumbersHoldsTheLanesOfItsOwnWave) {
+    auto code = synthetic_program();
+    // v9 = lane; s18 = 37 + 8 * wave index; v_cmp_gt_u32 s[16:17], s18, v9; v3 = s17; v5 = s16 & v9
+    code.insert(code.begin() + 11,
+                {0xd7650009u, 0x000100c1u, 0xd7660009u, 0x000212c1u, 0x9392ff03u, 0x00040018u,
+                 0x8f128312u, 0x8012a512u, 0xd4c40010u, 0x00021212u, 0x7e060211u, 0x360a1210u});
+    NggExportRecordLayout layout;
+    std::string why;
+    EXPECT_TRUE(run_synthetic(code, 2, false, 1, &layout, &why).empty());
+    EXPECT_NE(why.find("pc=21 "), std::string::npos) << why;   // v_mov_b32 v3, s17
+    if (!prosper::test::ngg_native_wave64_supported(2))
+        GTEST_SKIP() << "device cannot require full 64-lane compute subgroups";
+    const auto out = run_synthetic(code, 2, true, 1, &layout, &why);
+    ASSERT_FALSE(out.empty()) << why;
+    for (uint32_t thread = 0; thread < 128; ++thread) {
+        const uint32_t* r = &out[layout.record_offset(2, 0, thread)];
+        EXPECT_EQ(r[5], thread < 64 ? 0x1fu : 0x1fffu) << "thread " << thread;
+        EXPECT_EQ(r[6], thread % 64u) << "thread " << thread;   // the low dword is all ones
+    }
+}
+
 TEST(NggSubgroupShell, NativeWave64MatchesPortableOnTheSyntheticProgram) {
     if (!prosper::test::ngg_native_wave64_supported(2))
         GTEST_SKIP() << "device cannot require full 64-lane compute subgroups";

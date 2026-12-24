@@ -34,30 +34,28 @@ TEST(IrLowerVop3Integer64Shift, ExistingFormsWriteBothDestinationWords) {
         EXPECT_TRUE(t.constant_cached(63));
     }
 }
-TEST(IrLowerVop3Integer64Shift, LshlKeepsItsExactInlineOneAdmission) {
-    for (int value : {0, 2, -1}) {
+// Execution of every accepted kind: SixtyFourBitShiftsTakeEveryKindOfPair (GPU).
+TEST(IrLowerVop3Integer64Shift, OnlyAPairOrAnIntegerConstantIsAWideSource) {
+    const auto accepts = [](bool left, OperandKind kind, int value, bool held) {
         LoweringFixture t;
         sources(t);
-        auto in = instruction(true);
-        in.src[1].value = value;
-        const auto old = t.rs.vreg;
-        const auto before = t.code_words();
-        EXPECT_TRUE(ir::lower_vop3_integer64_shift(t.b, t.rs, in, t.ok));
-        EXPECT_FALSE(t.ok);
-        EXPECT_EQ(t.rs.vreg, old);
-        EXPECT_EQ(t.code_words(), before);
-    }
-}
-TEST(IrLowerVop3Integer64Shift, LshrKeepsItsConsecutiveVgprPairAdmission) {
-    for (auto kind : {OperandKind::SGPR, OperandKind::InlineInt, OperandKind::InlineFloat}) {
-        LoweringFixture t;
-        sources(t);
-        auto in = instruction(false);
+        if (held) t.rs.sreg[value] = t.rs.sreg[value + 1] = t.b.uconst(9);
+        auto in = instruction(left);
         in.src[1].kind = kind;
-        const auto old = t.rs.vreg;
+        in.src[1].value = value;
         EXPECT_TRUE(ir::lower_vop3_integer64_shift(t.b, t.rs, in, t.ok));
-        EXPECT_FALSE(t.ok);
-        EXPECT_EQ(t.rs.vreg, old);
+        return t.ok;
+    };
+    for (const bool left : {false, true}) {
+        EXPECT_TRUE(accepts(left, OperandKind::VGPR, 5, false));
+        EXPECT_TRUE(accepts(left, OperandKind::InlineInt, -3, false));
+        EXPECT_TRUE(accepts(left, OperandKind::SGPR, 20, true));
+        EXPECT_TRUE(accepts(left, OperandKind::Special, 106, true));
+        EXPECT_FALSE(accepts(left, OperandKind::SGPR, 21, true)) << "no pair starts at an odd one";
+        EXPECT_FALSE(accepts(left, OperandKind::Special, 106, false)) << "VCC as a lane mask";
+        EXPECT_FALSE(accepts(left, OperandKind::Special, 124, true)) << "M0 is one word";
+        EXPECT_FALSE(accepts(left, OperandKind::InlineFloat, 242, false));
+        EXPECT_FALSE(accepts(left, OperandKind::Literal, 0, false));
     }
 }
 TEST(IrLowerVop3Integer64Shift, ModifiersAndPairOverflowKeepOldDestinations) {
@@ -113,7 +111,7 @@ TEST(IrLowerVop3Integer64Shift, RequestedArithmeticRightKeepsCanonicalPairBounda
         if (arm == 3) in.has_dpp = true;
         if (arm == 4) in.has_sdwa = true;
         if (arm == 5) in.src[1].value = 255;
-        if (arm == 6) in.src[1].kind = OperandKind::SGPR;
+        if (arm == 6) in.src[1].kind = OperandKind::InlineFloat;
         if (arm == 7) in.dst.value = 255;
         if (arm == 8) in.src_abs[0] = true;
         if (arm == 9) in.src_neg[1] = true;

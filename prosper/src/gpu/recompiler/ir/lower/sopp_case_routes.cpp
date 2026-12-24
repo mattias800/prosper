@@ -40,7 +40,7 @@ bool SoppCaseRoutes::lower() {
             else if (rs.exec_narrowed && (!safe_execz || !safe_execz->count(in.pc))) ok = false;
             break;                                          // forward = no-op (predication covers it)
         case 0x0a:                                          // s_barrier
-            if (b.is_compute || b.ngg_private_lds) b.barrier();
+            if (b.is_compute || b.ngg_private_lds) b.guest_barrier();
             else ok = false;                                // barrier only meaningful in compute
             break;
         case 0x04: case 0x05:                              // s_cbranch_scc0 / scc1

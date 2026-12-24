@@ -2897,16 +2897,17 @@ int main() {
     }
 
     // A scalar produced by V_READFIRSTLANE can differ between guest waves. Feeding it into the same
-    // terminal SCC guard would place the guest barrier under workgroup-divergent control flow, so the
-    // relaxed prefix analysis must remain fail-closed.
+    // terminal SCC guard places the guest barrier under workgroup-divergent control flow, so it must
+    // not take the phased route: only the dispatcher lets one wave wait while another passes by.
     std::vector<uint32_t> lane_guarded_phase(
         std::begin(wave32_compute_vector_prefixed_guarded_phase),
         std::end(wave32_compute_vector_prefixed_guarded_phase));
     lane_guarded_phase[0] = 0x7e000500u;     // v_readfirstlane_b32 s0,v0
     lane_guarded_phase[1] = 0xbf068000u;     // s_cmp_eq_u32 s0,0
-    if (!recompile_compute(lane_guarded_phase.data(), lane_guarded_phase.size(), nullptr,
-                           wave32_compute_config).empty()) {
-        printf("  [FAIL] lane-derived SCC admitted a divergent terminal barrier guard\n");
+    if (!prosper::test::uses_dispatcher(recompile_compute(lane_guarded_phase.data(),
+                                                          lane_guarded_phase.size(), nullptr,
+                                                          wave32_compute_config))) {
+        printf("  [FAIL] a terminal barrier under a lane-derived SCC is not dispatched\n");
         return 1;
     }
 
@@ -2933,10 +2934,10 @@ int main() {
         0x7e080280u,                         // pc16: tail phase
         0xbf810000u,                         // pc17: terminal s_endpgm
     };
-    if (!recompile_compute(conditionally_written_guarded_phase,
-                           std::size(conditionally_written_guarded_phase), nullptr,
-                           wave32_compute_config).empty()) {
-        printf("  [FAIL] barrier guard slice crossed a lane-derived conditional write\n");
+    if (!prosper::test::uses_dispatcher(recompile_compute(
+            conditionally_written_guarded_phase, std::size(conditionally_written_guarded_phase),
+            nullptr, wave32_compute_config))) {
+        printf("  [FAIL] a barrier behind a lane-derived conditional write is not dispatched\n");
         return 1;
     }
     std::vector<uint32_t> fork_guarded_phase(
@@ -2948,7 +2949,8 @@ int main() {
         printf("  [FAIL] barrier guard slice crossed s_cbranch_i_fork\n");
         return 1;
     }
-    printf("  [ok]   barrier guard slicing ignores unrelated VALU but rejects lane-derived SCC\n");
+    printf("  [ok]   barrier guard slicing ignores unrelated VALU; a lane-derived SCC goes to the "
+           "dispatcher\n");
 
     ComputeShaderConfig portable_wave64_compute_config;
     portable_wave64_compute_config.local_x = 128;
@@ -3616,7 +3618,7 @@ int main() {
 
     // The acceptance above must not become a blanket escape hatch for operations whose lowering
     // contains a workgroup/subgroup synchronization phase. Those need the dispatcher's common phase, where
-    // every invocation takes part (executed in test_dispatcher_retry); a guest barrier rejects.
+    // every invocation takes part (executed in test_dispatcher_retry, test_dispatcher_barrier_gpu).
     const uint32_t wave64_compute_vcc_barrier[] = {
         0xBE800380u,   // explicit s0=0; encoded VOPC reads s0,v0
         0x7d840000u,
@@ -3644,15 +3646,13 @@ int main() {
         return !spv.empty() && prosper::test::uses_dispatcher(spv) &&
                has_opcode(spv, 224);   // OpControlBarrier
     };
-    if (!recompile_compute(wave64_compute_vcc_barrier, std::size(wave64_compute_vcc_barrier),
-                           nullptr, portable_wave64_compute_config)
-             .empty() ||
+    if (!in_common_phase(wave64_compute_vcc_barrier) ||
         !in_common_phase(wave64_compute_vcc_mbcnt) ||
         !in_common_phase(wave64_compute_vcc_swizzle)) {
         printf("  [FAIL] synchronized operation escaped through a Wave64 VCC branch\n");
         return 1;
     }
-    printf("  [ok]   Wave64 VCC arms synchronize in the dispatcher's common phase or reject\n");
+    printf("  [ok]   Wave64 VCC arms synchronize in the dispatcher's common phase\n");
 
     // #1554: The Plucky Squire's chapter-one kernel guards a barrier-separated tail with a VCC
     // branch whose mask is built ONLY from launch data over a full EXEC:
@@ -3680,8 +3680,10 @@ int main() {
         recompile_compute(wave64_uniform_vcc_barrier, std::size(wave64_uniform_vcc_barrier),
                           nullptr, uniform_vcc_config);
     if (wave64_uniform_vcc_barrier_spv.empty() ||
-        !has_opcode(wave64_uniform_vcc_barrier_spv, 224) ||  // OpControlBarrier: the guest barrier
-        !has_opcode(wave64_uniform_vcc_barrier_spv, 247) ||  // OpSelectionMerge: retained guest arm
+        prosper::test::uses_dispatcher(wave64_uniform_vcc_barrier_spv) ||
+        !has_opcode(wave64_uniform_vcc_barrier_spv, 224) ||   // OpControlBarrier: the guest barrier
+        !has_opcode(wave64_uniform_vcc_barrier_spv,
+                    247) ||   // OpSelectionMerge: retained guest arm
         !type_result_ids_are_nonzero(wave64_uniform_vcc_barrier_spv, nullptr) ||
         !phi_ids_are_nonzero(wave64_uniform_vcc_barrier_spv)) {
         printf("  [FAIL] launch-uniform VCC branch rejected a barrier it provably enters uniformly\n");
@@ -3690,7 +3692,7 @@ int main() {
     printf("  [ok]   launch-uniform VCC branch admits an in-arm workgroup barrier\n");
 
     // Every obligation of that proof must be independently load-bearing. Each variant below changes
-    // exactly ONE thing about the accepted kernel and must go back to rejecting the barrier.
+    // exactly ONE thing about that kernel and must go to the dispatcher, where waves can wait.
     //
     // (a) EXEC is not provably full: VCCZ is then also true for a wave whose EXEC happens to be
     //     empty, which is a per-wave property no amount of scalar uniformity can recover.
@@ -3745,13 +3747,15 @@ int main() {
     };
     bool uniform_vcc_negatives_held = true;
     for (const auto& negative : uniform_vcc_negatives) {
-        if (recompile_compute(negative.code, negative.words, nullptr, uniform_vcc_config).empty())
+        if (prosper::test::uses_dispatcher(
+                recompile_compute(negative.code, negative.words, nullptr, uniform_vcc_config)))
             continue;
-        printf("  [FAIL] %s still admitted a barrier-spanning VCC branch\n", negative.what);
+        printf("  [FAIL] %s was not sent to the dispatcher\n", negative.what);
         uniform_vcc_negatives_held = false;
     }
     if (!uniform_vcc_negatives_held) return 1;
-    printf("  [ok]   every workgroup-uniformity obligation independently rejects the barrier\n");
+    printf(
+        "  [ok]   every workgroup-uniformity obligation independently requires the dispatcher\n");
 
     wave32_compute_config.wave_size = 64;
     if (!recompile_compute(wave32_compute_masks, std::size(wave32_compute_masks), nullptr,

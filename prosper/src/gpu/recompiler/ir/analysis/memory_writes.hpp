@@ -42,4 +42,9 @@ std::vector<MemoryWriteInput> memory_write_inputs(const cfg::GuestCfg& cfg,
                                                   std::span<const Rdna2Inst> ins,
                                                   const WordFacts& facts);
 
+// Whether everything `in`, instruction `inst` of `block`, takes from `word` is Defined: what its step
+// reads there and what it stores. False when it is not known to take anything from it.
+bool takes_only_defined(const WordFacts& facts, uint32_t block, uint32_t inst, const Rdna2Inst& in,
+                        WordId word);
+
 }   // namespace prosper::gpu::ir::analysis

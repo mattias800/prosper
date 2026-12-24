@@ -62,6 +62,13 @@ void SpirvCompute::barrier() {
         put(code, Op_ControlBarrier, {uconst(Scope_Workgroup), uconst(Scope_Workgroup), uconst(MemSem_WGAcqRel)});
     }
 
+    void SpirvCompute::guest_barrier() {
+        if (ngg_private_lds) return;
+        uses_barrier = true;
+        put(code, Op_ControlBarrier,
+            {uconst(Scope_Workgroup), uconst(Scope_Workgroup), uconst(MemSem_AllAcqRel)});
+    }
+
 uint32_t SpirvCompute::land(uint32_t a, uint32_t b_) {
         uint32_t r = id();
         put(code, Op_LogicalAnd, {t_bool, r, a, b_});

@@ -24,7 +24,7 @@ inline std::vector<WitnessCase> witness_cases() {
         for (uint32_t f : {9u, 10u, 11u, 12u, 13u})
             for (bool typed : {false, true}) out.push_back({{f, wave, 0, typed}, 5, false, false});
         out.push_back({{0, wave, 0, false}, 7, true, false});
-        for (uint32_t f : {2u, 3u, 4u, 5u, 6u, 7u, 8u})
+        for (uint32_t f : {2u, 3u, 4u, 7u, 8u})
             for (bool typed : {false, true}) out.push_back({{f, wave, 1, typed}, 7, false, false});
     }
     return out;

@@ -92,13 +92,7 @@ bool EmissionFacts::reads_defined(const Rdna2Inst& in, int vgpr, const Readfirst
             return false;
         const auto inst = static_cast<uint32_t>(at - held->ins.begin());
         const WordFacts& facts = solved(*held, routes);
-        const uint32_t block = block_of(held->cfg, inst);
-        // The step lists what decides a result, memory_write_words what a store or atomic takes.
-        const auto read = facts.read_validity(block, inst, word);
-        if (read && *read != Validity::Defined) return false;
-        const bool stored = std::ranges::any_of(
-            memory_write_words(in), [word](const MemoryWriteWord& w) { return w.word == word; });
-        return stored ? facts.validity(block, inst, word) == Validity::Defined : read.has_value();
+        return takes_only_defined(facts, block_of(held->cfg, inst), inst, in, word);
     }
     return false;
 }

@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace prosper::gpu::ir::analysis {
 
@@ -102,12 +103,16 @@ ValueUses::Effect ValueUses::effect_of(const Rdna2Inst& in, const StepProgram& p
     return effect;
 }
 
-ValueUses::ValueUses(std::span<const Rdna2Inst> ins, const StepOptions& options) {
+ValueUses::ValueUses(std::span<const Rdna2Inst> ins, const StepOptions& options, Use kind) {
     if (ins.empty()) return;
     const StepProgram program = build_steps(ins, options);
     effects_.reserve(ins.size());
     for (size_t i = 0; i < ins.size(); ++i)
         effects_.push_back(effect_of(ins[i], program, program.steps[i]));
+    if (kind != Use::Value)
+        for (Effect& effect : effects_) effect.values |= std::exchange(effect.resources, {});
+    if (kind == Use::AnyRead)
+        for (Effect& effect : effects_) effect.passes_on = false;
     after_.resize(ins.size());
     solve(ins);
 }
@@ -150,6 +155,16 @@ bool ValueUses::reads_value(uint32_t inst, WordId word) const {
     const Effect& effect = effects_[inst];
     if (!used(effect, after_[inst])) return false;
     return effect.values.test(word) || !effect.resources.test(word);
+}
+
+bool ValueUses::has_effect(uint32_t inst) const {
+    return inst >= effects_.size() || used(effects_[inst], after_[inst]);
+}
+
+bool ValueUses::updates_used_word(uint32_t inst) const {
+    if (inst >= effects_.size()) return true;
+    const Effect& effect = effects_[inst];
+    return (effect.results & effect.values & after_[inst]).any();
 }
 
 }   // namespace prosper::gpu::ir::analysis

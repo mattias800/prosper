@@ -1,0 +1,156 @@
+// IMAGE_ATOMIC_UMAX on an R32G32_UINT image: one 64-bit texel, depth in the high word, as Unreal's
+// Nanite rasterizes. Runs through the live compute backend, so staging, detile and write-back are real.
+#include "gpu/capture/gpu_capture.hpp"
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/resources/shader_resources.hpp"
+#include "gpu/texture/tile.hpp"
+#include "shared/live/live_compute.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace {
+
+using namespace prosper::gpu;
+
+constexpr uint32_t kLanes = 64, kWidth = 32,
+                   kHeight = 2;   // 256-byte rows: linear needs no padding
+
+// Lanes 2i and 2i + 1 meet at texel (i & 15, i >> 4) with {100 - lane, 7 + (lane & 1)}: the odd one
+// is the larger 64-bit value, the even one has the larger low word. Stores what each got back.
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization): runs before main, single-threaded
+const std::vector<uint32_t> kProgram = {
+    0x2c020081u, 0x3604028fu, 0x2c060284u, 0x4c0800ffu, 0x00000064u, 0x360a0081u, 0x4a0a0a87u,
+    0xf05c2308u, 0x00020402u,   // image_atomic_umax v[4:5], v[2:3], s[8:15] dmask:0x3 2D glc
+    0xbf8c3f70u, 0x4a0c00c0u, 0xe0702000u, 0x80000400u, 0xe0702000u, 0x80000506u, 0xbf810000u};
+
+ComputeShaderConfig config(bool int64_atomics) {
+    ComputeShaderConfig c;
+    c.user_sgprs.resize(16);
+    c.local_x = kLanes;
+    c.local_y = c.local_z = 1;
+    c.storage_buffer_int64_atomics = int64_atomics;
+    return c;
+}
+
+ShaderResourceTable table(const std::vector<uint8_t>& image, uint32_t tile_mode,
+                          const std::vector<uint32_t>& out) {
+    ShaderResource buffer{};
+    buffer.cls = ResourceClass::ConstantBuffer;
+    buffer.binding = 2;
+    buffer.sgpr_base = 0;
+    buffer.format = DataFormat::Uint32;
+    buffer.num_components = 1;
+    buffer.stride = 4;
+    buffer.gpu_addr = reinterpret_cast<uint64_t>(out.data());
+    buffer.size = static_cast<uint32_t>(out.size() * sizeof(uint32_t));
+    ShaderResource target{};
+    target.cls = ResourceClass::StorageImage;
+    target.binding = 5;
+    target.sgpr_base = 8;
+    target.img_dim = 1;
+    target.format = DataFormat::Uint32;
+    target.num_components = 2;
+    target.width = kWidth;
+    target.height = kHeight;
+    target.depth = target.declared_mip_levels = 1;
+    target.tile_mode = tile_mode;
+    target.gpu_addr = reinterpret_cast<uint64_t>(image.data());
+    target.size = kWidth * kHeight * 8;
+    for (uint32_t c = 0; c < 4; ++c) target.swizzle[c] = 4u + c;
+    ShaderResourceTable resources;
+    resources.resources = {buffer, target};
+    return resources;
+}
+
+uint64_t lane_value(uint32_t lane) {
+    return uint64_t{7u + (lane & 1u)} << 32u | (100u - lane);
+}
+
+// Some texels hold less than either lane's value, some more, some equal in the high word.
+uint64_t initial_value(uint32_t x, uint32_t y) {
+    constexpr uint64_t values[] = {0, 5, uint64_t{9} << 32u, uint64_t{8} << 32u | 1000u};
+    return values[(x + y) % 4];
+}
+
+TEST(ImageAtomic64, TheHighWordDecidesAndTheTexelReturnsWhole) {
+    for (const uint32_t tile_mode : {0u, 27u}) {
+        SCOPED_TRACE(tile_mode);
+        std::vector<uint64_t> texels(size_t{kWidth} * kHeight);
+        for (uint32_t y = 0; y < kHeight; ++y)
+            for (uint32_t x = 0; x < kWidth; ++x)
+                texels[size_t{y} * kWidth + x] = initial_value(x, y);
+        static std::vector<std::unique_ptr<std::vector<uint8_t>>> alive;   // no address reuse
+        const size_t bytes =
+            tile_mode ? tiled_surface_bytes(kWidth, kHeight, tile_mode, 0, 8) : texels.size() * 8;
+        std::vector<uint8_t>& guest =
+            *alive.emplace_back(std::make_unique<std::vector<uint8_t>>(bytes));
+        const auto* linear = reinterpret_cast<const uint8_t*>(texels.data());
+        if (tile_mode)
+            tile_surface(guest.data(), linear, kWidth, kHeight, tile_mode, 0, 8);
+        else
+            std::memcpy(guest.data(), linear, guest.size());
+
+        std::vector<uint32_t> returned(size_t{2} * kLanes, 0xdeadbeefu);
+        const ShaderResourceTable resources = table(guest, tile_mode, returned);
+        const ComputeShaderConfig launch = config(true);
+        ComputeItem item;
+        item.spirv = recompile_compute(kProgram.data(), kProgram.size(), &resources, launch);
+        ASSERT_FALSE(item.spirv.empty());
+        item.user_sgprs = launch.user_sgprs;
+        item.resources = std::make_shared<ShaderResourceTable>(resources);
+        item.code_addr = 0x30640000u + tile_mode * 0x100u;
+        item.launch.threads_x = item.launch.local_x = kLanes;
+        item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.local_y = item.launch.local_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+
+        std::vector<uint64_t> result(texels.size());
+        if (tile_mode)
+            detile_surface(reinterpret_cast<uint8_t*>(result.data()), guest.data(), kWidth, kHeight,
+                           tile_mode, 0, 8);
+        else
+            std::memcpy(result.data(), guest.data(), guest.size());
+        for (uint32_t pair = 0; pair < kLanes / 2; ++pair) {
+            const uint32_t x = pair & 15u, y = pair >> 4u, even = 2 * pair, odd = even + 1;
+            const uint64_t before = initial_value(x, y);
+            texels[size_t{y} * kWidth + x] = std::max({before, lane_value(even), lane_value(odd)});
+            const auto got = [&](uint32_t lane) {
+                return uint64_t{returned[lane + kLanes]} << 32u | returned[lane];
+            };
+            const bool even_first =
+                got(even) == before && got(odd) == std::max(before, lane_value(even));
+            const bool odd_first =
+                got(odd) == before && got(even) == std::max(before, lane_value(odd));
+            EXPECT_TRUE(even_first || odd_first) << "texel " << x << ", " << y;
+        }
+        EXPECT_EQ(result, texels);
+    }
+}
+
+TEST(ImageAtomic64, NeedsTheDeviceFeatureAndBothWords) {
+    const std::vector<uint8_t> image(size_t{kWidth} * kHeight * 8);
+    const std::vector<uint32_t> out(size_t{2} * kLanes);
+    const ShaderResourceTable resources = table(image, 0, out);
+    const auto compiles = [&](const std::vector<uint32_t>& words, const ShaderResourceTable& with,
+                              bool feature) {
+        return !recompile_compute(words.data(), words.size(), &with, config(feature)).empty();
+    };
+    EXPECT_TRUE(compiles(kProgram, resources, true));
+    EXPECT_FALSE(compiles(kProgram, resources, false));
+    auto one_word = kProgram;
+    one_word[7] = 0xf05c2108u;   // dmask:0x1
+    EXPECT_FALSE(compiles(one_word, resources, true));
+    auto narrow = resources;
+    narrow.resources[1].num_components = 1;
+    EXPECT_FALSE(compiles(kProgram, narrow, true)) << "two words into a 32-bit texel";
+}
+
+}   // namespace

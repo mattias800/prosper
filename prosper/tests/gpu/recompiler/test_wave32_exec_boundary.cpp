@@ -97,7 +97,8 @@ std::vector<uint32_t> compile(const std::vector<uint32_t>& code, bool original, 
     }
     return module;
 }
-void observes(const std::vector<uint32_t>& code, uint32_t expected, uint64_t address) {
+void observes(const std::vector<uint32_t>& code, const std::vector<uint32_t>& expected,
+              uint64_t address) {
     const auto module = compile(code, false, address);
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     EXPECT_TRUE(prosper::test::uses_dispatcher(module))
@@ -112,7 +113,10 @@ void observes(const std::vector<uint32_t>& code, uint32_t expected, uint64_t add
         ASSERT_TRUE(vm.error.empty()) << vm.error;
     }
     ASSERT_EQ(result.size(), 64u);
-    for (uint32_t lane = 0; lane < 64; ++lane) EXPECT_EQ(result[lane], expected) << "lane=" << lane;
+    EXPECT_EQ(result, expected);
+}
+void observes(const std::vector<uint32_t>& code, uint32_t expected, uint64_t address) {
+    observes(code, std::vector<uint32_t>(64, expected), address);
 }
 }   // namespace
 TEST(Wave32ExecBoundary, TheOriginalFixtureKeepsItsBytesAndLaunchFields) {
@@ -323,7 +327,7 @@ namespace {
 std::vector<uint32_t> scalar_relay_loop(bool readfirst) {
     auto code = store_code(false);
     // Keep the actual CFG loop/transport, but enable a genuine nonempty subset instead of
-    // the empty-prefix fixture. READFIRST has no exact native32 service on this route.
+    // the empty-prefix fixture. READFIRST is exact in one native subgroup per wave.
     std::fill(code.begin() + 2, code.begin() + 9, 0xbf800000u);
     code[2] = readfirst ? 0x7e400500u : 0xbea00381u;   // s32 = selected first / genuine1
     code[3] = 0x7daa0080u;   // EXEC &= local-ID !=0
@@ -336,8 +340,12 @@ std::vector<uint32_t> scalar_relay_loop(bool readfirst) {
     return code;
 }
 }   // namespace
-TEST(Wave32ExecBoundary, AnApproximateScalarRelayCannotAuthenticateANonemptyCurrentWord) {
-    missing(hard_old_v1(scalar_relay_loop(true)), 0x5138000302ull);
+TEST(Wave32ExecBoundary, AReadfirstRelayIsExactInTheRetryWithNativeSubgroups) {
+    // s32 is the first lane's local ID: 0 in the first wave, 32 in the second. Only the first wave
+    // finds s0 == v1, in every lane but local ID 0, and stores.
+    std::vector<uint32_t> expected(64, 0xdeadbeefu);
+    std::fill(expected.begin() + 1, expected.begin() + 32, 37u);
+    observes(hard_old_v1(scalar_relay_loop(true)), expected, 0x5138000302ull);
 }
 TEST(Wave32ExecBoundary, TheMatchedRealScalarValueProducesTheActualEmptySink) {
     observes(scalar_relay_loop(false), 0xdeadbeefu, 0x5138000303ull);

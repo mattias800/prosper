@@ -12,6 +12,7 @@
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
+#include "gpu/recompiler/dispatcher/unused_scalars.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
@@ -460,7 +461,7 @@ std::vector<uint32_t> recompile_valu(const uint32_t* code, size_t dwords,
         !original_has_waterfall;
     b.declare_guest_scratch(scratch);
     RegState rs; rs.vcc = b.bfalse(); rs.scc = b.bfalse(); rs.exec = b.btrue();
-    seed_smem_pointer_provenance(rs, ins);   // SRT pointer-load provenance (#3616)
+    seed_smem_pointer_provenance(rs, ins, b.wave_size);   // SRT pointer-load provenance (#3616)
     if (!retain_original_owned_raw_x2_proof(rs, original_owned_raw_x2)) return {};
     if (!retain_original_owned_raw_wide_proof(rs, original_owned_raw_wide_data)) return {};
     rs.smem_raw_x2_data_loads.insert(original_raw_x2_data.begin(),
@@ -571,7 +572,7 @@ std::vector<uint32_t> recompile_ngg_exports_for_test(
     }
     b.declare_guest_scratch(analyze_static_scratch(ins));
     RegState rs; rs.vcc = b.bfalse(); rs.scc = b.bfalse(); rs.exec = b.btrue();
-    seed_smem_pointer_provenance(rs, ins);
+    seed_smem_pointer_provenance(rs, ins, b.wave_size);
     for (uint32_t k = 0; k < (full_four_wave_launch_inputs ? 9u : num_inputs); ++k)
         rs.vreg[static_cast<int>(k)] = b.load_input(k);
     if (vertices_per_instance) {
@@ -656,6 +657,7 @@ struct ComputeAttempt {
     bool portable_wave32_readfirstlane = false;
     bool through_dispatcher = false;
     bool mask_words_by_ballot = false;
+    bool without_unused_scalars = false;
 };
 constexpr ComputeAttempt kMaskWordsByBallot{
     .fold_constants = false, .through_dispatcher = true, .mask_words_by_ballot = true};
@@ -676,6 +678,11 @@ std::vector<uint32_t> recompile_compute_original_routes(
     const uint32_t* code, size_t dwords, const ShaderResourceTable* rt,
     const ComputeShaderConfig& config, const RecompileDiagnosticContext& diagnostic,
     const PortableEntryExecRoot& entry, ComputeConstantFoldAttempt& fold_attempt);
+bool has_unused_scalars(const uint32_t* code, size_t dwords, uint32_t wave_size) {
+    std::vector<Rdna2Inst> ins;
+    rdna2_walk(code, dwords, ins);
+    return dispatcher::without_unused_scalars(ins, wave_size).has_value();
+}
 }   // namespace
 
 std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
@@ -715,7 +722,7 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
                                      "the dispatcher holds what the structured emitter refused");
         }
     }
-    // Last: every word a mask is asked for costs a ballot. Same rule, only for a refused program.
+    // Every word a mask is asked for costs a ballot. Same rule, only for a refused program.
     if (module.empty() && config.dispatcher_retry && config.mask_words_retry &&
         config.wave_size == 64 && config.native_subgroup_size == 64 &&
         !config.force_exchange_dispatcher) {
@@ -728,6 +735,22 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
             refusal.discard();
             log_recompile_diagnostic(diagnostic, "compute-cfg", nullptr,
                                      "the dispatcher takes the dwords of its masks by ballot");
+        }
+    }
+    // Last, because the proofs that compare the stream with the guest's words fail without the
+    // instructions this leaves out.
+    if (module.empty() && config.dispatcher_retry && !config.force_exchange_dispatcher &&
+        has_unused_scalars(code, dwords, config.wave_size)) {
+        RecompileDiagnosticAttempt retry;
+        module =
+            recompile_compute_once(code, dwords, rt, config, diagnostic, entry,
+                                   {.through_dispatcher = true, .without_unused_scalars = true});
+        if (module.empty()) refusal.note_failed_retry("without-unused-scalars", retry);
+        retry.discard();
+        if (!module.empty()) {
+            refusal.discard();
+            log_recompile_diagnostic(diagnostic, "compute-cfg", nullptr,
+                                     "the dispatcher leaves out scalar work that nothing uses");
         }
     }
     refusal.commit();
@@ -1156,7 +1179,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     rs.vcc = b.bfalse();
     rs.scc = b.bfalse();
     rs.exec = b.btrue();
-    seed_smem_pointer_provenance(rs, ins);   // SRT pointer-load provenance (#3616)
+    seed_smem_pointer_provenance(rs, ins, b.wave_size);   // SRT pointer-load provenance (#3616)
     if (!retain_original_owned_raw_x2_proof(rs, original_owned_raw_x2)) return {};
     if (!retain_original_owned_raw_wide_proof(rs, original_owned_raw_wide_data)) {
         log_recompile_diagnostic(diagnostic, "compute-recompile-reject", "terminal",
@@ -1226,14 +1249,9 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
             fold_attempt->dispatcher_untried =
                 !b.dispatcher_entered && !config.force_exchange_dispatcher &&
                 (b.stage_reject_reason == kWqmNeedsTheOtherLanes ||
-                 std::ranges::any_of(ins,
-                                     [](const Rdna2Inst& in) {
-                                         return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x04 &&
-                                                in.opcode <= 0x09;
-                                     })) &&
-                std::ranges::none_of(ins, [](const Rdna2Inst& in) {
-                    return in.fmt == Rdna2Format::SOPP && in.opcode == 0x0a;   // s_barrier
-                });
+                 std::ranges::any_of(ins, [](const Rdna2Inst& in) {
+                     return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x04 && in.opcode <= 0x09;
+                 }));
             fold_attempt->missing_scalar_publication =
                 b.stage_reject_reason == "unmodelled-scalar-publication";
             fold_attempt->missing_mask_words =
@@ -1242,6 +1260,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         }
     };
     b.whole_body_dispatcher = attempt.through_dispatcher;
+    b.without_unused_scalars = attempt.without_unused_scalars;
     if (config.force_exchange_dispatcher) {
         // ADR 0028 route 3 retry: every invocation of the workgroup runs the same persistent
         // dispatcher, so each cross-lane service (readlane, readfirstlane, mask reductions,
@@ -1317,7 +1336,7 @@ RecompileCoverage recompile_coverage(const uint32_t* code, size_t dwords,
     // No launch state is seeded here, for any stage, so an SGPR this census never saw written may
     // be real launch data (a VS's s3, a fragment's user data): it is not a fabricated word (#4714).
     rs.absent_sgpr_reads_fabricated_zero = false;
-    seed_smem_pointer_provenance(rs, ins);   // SRT pointer-load provenance (#3616)
+    seed_smem_pointer_provenance(rs, ins, b.wave_size);   // SRT pointer-load provenance (#3616)
     auto safe_branches = safe_execz_branches(ins);
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);   // readfirstlane waterfalls (#273)
     // emit_alu is a per-instruction check and rejects control-flow branches, but the whole-stream emit_body

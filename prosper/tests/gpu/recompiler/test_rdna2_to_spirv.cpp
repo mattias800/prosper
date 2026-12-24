@@ -15,6 +15,7 @@
 #include "gpu/resources/shader_resources.hpp"
 #include "fixtures/checked_compute_launch.hpp"
 #include "fixtures/compute_runner.h"
+#include "fixtures/dispatcher_route.hpp"
 #include "fixtures/gta5_compute_cfg_fixture.hpp"
 #include "fixtures/native_execution_launch.hpp"
 #include <algorithm>
@@ -13614,9 +13615,10 @@ int main() {
           "#2481: indirect PC changes remain incompatible with barrier phase splitting");
     std::vector<uint32_t> gtaConditionalBarrier = gta205BarrierPhases;
     gtaConditionalBarrier[97] = 0xBF880000u | static_cast<uint16_t>(154 - 98);
-    CHECK(recompile_compute(gtaConditionalBarrier.data(), gtaConditionalBarrier.size(), nullptr,
-                            gtaBarrierPhaseConfig).empty(),
-          "#2481: mutating the captured pc97 edge around pc153 keeps a conditional barrier rejected");
+    CHECK(prosper::test::uses_dispatcher(recompile_compute(gtaConditionalBarrier.data(),
+                                                           gtaConditionalBarrier.size(), nullptr,
+                                                           gtaBarrierPhaseConfig)),
+          "#2481: an edge around the pc153 barrier needs the dispatcher, where waves wait");
     std::vector<uint32_t> gtaTrapBeforeBarrier = gta205BarrierPhases;
     gtaTrapBeforeBarrier[120] = 0xBF920000u; // s_trap 0
     CHECK(recompile_compute(gtaTrapBeforeBarrier.data(), gtaTrapBeforeBarrier.size(), nullptr,

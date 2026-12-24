@@ -47,4 +47,39 @@ bool compute_dispatch_has_complete_groups(const ComputeDispatchLaunchProfile& c)
     const uint64_t xy = uint64_t{local[0]} * local[1];
     return xy <= std::numeric_limits<uint32_t>::max() / local[2];
 }
+
+namespace {
+bool complete_indirect_local_groups(const ComputeDispatchLaunchProfile& c) {
+    // CONFIDENCE: HIGH. AMD NUM_THREAD_FULL applies independently of group count when
+    // PARTIAL_TG_EN is disabled. With USE_THREAD_DIMENSIONS clear, unknown counts can launch no
+    // work, but every launched group has this authentic local extent. This grants no global bound.
+    // Require the executor's own indirect profile, not a direct profile with a lost field.
+    const auto& launch = c.launch;
+    constexpr uint32_t local_words =
+        ComputeDispatchLaunchState::kInitiator | ComputeDispatchLaunchState::kNumThreadX |
+        ComputeDispatchLaunchState::kNumThreadY | ComputeDispatchLaunchState::kNumThreadZ;
+    constexpr std::array<uint32_t, 3> absent{};
+    // Ordinary controls and the wave width. Partial groups, thread dimensions, tunnel, restore,
+    // reserved fields and every upper flag stay excluded.
+    constexpr uint64_t ordinary_controls = 0x0c5du, wave32 = 1u << 15u;
+    if (launch.known != local_words || launch.dimensions != absent || c.exact_thread_extent ||
+        launch.initiator > UINT32_MAX || !(launch.initiator & 1u) ||
+        (launch.initiator & ~(ordinary_controls | wave32)) ||
+        c.wave_size != ((launch.initiator & wave32) ? 32u : 64u))
+        return false;
+    // The extent is absent, or whole groups counted by arguments the executor has read.
+    const bool counted = c.threads != absent;
+    for (size_t axis = 0; axis < c.local.size(); ++axis) {
+        const uint32_t full = launch.num_thread[axis] & 0xffffu;
+        if (!full || full != c.local[axis]) return false;
+        if (counted && (!c.threads[axis] || c.threads[axis] % full != 0)) return false;
+    }
+    const uint64_t xy = uint64_t{c.local[0]} * c.local[1];
+    return xy <= std::numeric_limits<uint32_t>::max() / c.local[2];
+}
+}   // namespace
+
+bool compute_launch_has_complete_local_groups(const ComputeDispatchLaunchProfile& c) {
+    return compute_dispatch_has_complete_groups(c) || complete_indirect_local_groups(c);
+}
 }   // namespace prosper::gpu

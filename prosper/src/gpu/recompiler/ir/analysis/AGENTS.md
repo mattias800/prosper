@@ -15,6 +15,7 @@ with the emitter; EXEC identities and their subset relations come from `ir/cfg/e
 | --- | --- |
 | `word_fact.hpp` | the lattice: `Validity`, `Domain`, `WordFact`, their joins |
 | `lane_sets.hpp/.cpp` | the order on lane sets: subset, meet, the partition rule, which names a block entry may use |
+| `lane_flags.hpp/.cpp` | more subset relations, from a bool kept in a VGPR: it is zero in the lanes that skipped a branch, so testing it later selects only lanes that ran it |
 | `state_words.hpp` | the word numbering and the dense index over the words a program names |
 | `steps.hpp` | `Step`: one instruction as reads and writes. The only thing the transfer sees |
 | `step_scalar.cpp`, `step_vector.cpp`, `step_memory.cpp`, `step_spill.cpp` | the builders, per format family and one for spills; `step_builder.hpp` is their shared, internal half |
@@ -54,6 +55,11 @@ list anywhere else. A row the table does not describe makes every word Hard.
   (ADR 0027's provenance owns them). At an Arbitrary address the bound comes from the descriptor, so
   then it must be Defined (#5193).
 - **A native V_INTERP_P1 is nothing when its P2 overwrites it unseen**; the lowering folds P1 into P2.
+- **A loop may narrow a mask it carries along with EXEC.** A waterfall takes the lanes it served out
+  of both (`X = E op C`, `Y = W op C`) and restores EXEC from the mask. `LoopLeft` then measures the
+  lanes that left against W on each edge, and a write under X also covers Y. A fact may name Y before
+  the program computes it. `IrWordFactsSoundness.LanesThatLeftALoopThatNarrowsItsOwnMask` generates
+  the shape and its near misses; random programs never reach it.
 - **The lanes that left a loop are a set of their own** (`LaneSets::left_loop`): where the loop's
   EXEC only narrows, the entering EXEC minus the header's. A word every pass writes before a lane can
   leave is good in all the lanes that entered once EXEC is restored, and no EXEC value names those

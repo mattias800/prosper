@@ -20,8 +20,9 @@ Value field(Builder& ir, BufferStoreKind kind, uint32_t width, const std::functi
     return ir.pack_normalized_field(read(), width, kind == BufferStoreKind::Snorm);
 }
 }   // namespace
-BufferStoreBlock build_buffer_store_fields(uint32_t component, uint32_t bytes,
-                                           uint32_t field_mask) {
+BufferStoreBlock build_buffer_store_fields(BufferStoreKind kind, uint32_t component,
+                                           uint32_t bytes) {
+    const uint32_t field_mask = (1u << (bytes * 8)) - 1;
     BufferStoreBlock out;
     Builder ir(out.block);
     const Value addr = input(out, ir, 4);
@@ -29,7 +30,8 @@ BufferStoreBlock build_buffer_store_fields(uint32_t component, uint32_t bytes,
     const Value cidx = ir.lshr(caddr, ir.c32(2));
     const Value bitpos = ir.shl(ir.and_(caddr, ir.c32(3)), ir.c32(3));
     const Value mask = ir.shl(ir.c32(field_mask), bitpos);
-    const Value value = ir.shl(ir.and_(input(out, ir, component), ir.c32(field_mask)), bitpos);
+    const Value value =
+        ir.shl(field(ir, kind, bytes * 8, [&] { return input(out, ir, component); }), bitpos);
     out.outputs = {cidx, mask, value};
     return out;
 }

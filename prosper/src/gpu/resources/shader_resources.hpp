@@ -256,6 +256,10 @@ uint16_t float_to_f10(float f);   // negative clamps to zero; round-to-nearest-e
 // GFX10_FORMAT_2_10_10_10_UNORM packed texel -> RGBA8, with nearest UNORM scaling. Pure + testable.
 void unorm2_10_10_10_to_rgba8(uint32_t packed, uint8_t rgba[4]);
 
+// A buffer window up to this size may be stored to; a larger one is taken only for loads
+// (gpu/execute/oversize_buffer_window.hpp).
+constexpr uint64_t kPlainBufferBytes = 0x10000000ull;
+
 enum class ResourceClass : uint32_t {
     ConstantBuffer,  // read by s_buffer_load_* (scalar, uniform across the wave)
     VertexBuffer,    // read by buffer_load_format_* (per-lane attribute fetch)
@@ -817,12 +821,17 @@ constexpr bool shader_resource_has_one_dcc_plane(const ShaderResource& resource)
 }
 constexpr bool shader_resource_supports_atomic_image_buffer(const ShaderResource& resource) {
     return resource.cls == ResourceClass::StorageImage && resource.format == DataFormat::Uint32 &&
-           (resource.num_components ? resource.num_components : 1u) == 1u &&
+           resource.num_components <= 2u &&
            (resource.img_dim == 1u ? resource.depth == 1u
                                    : (resource.img_dim == 5u && resource.depth >= 1u)) &&
            !resource.depth_compare && !resource.in_mip_tail &&
            (!resource.compression_enabled || shader_resource_has_one_dcc_plane(resource)) &&
            resource.width && resource.height;
+}
+
+// One texel is one atomic operand: R32_UINT, or R32G32_UINT as one 64-bit value (red is the low word).
+constexpr uint32_t shader_resource_atomic_texel_bytes(const ShaderResource& resource) {
+    return resource.num_components == 2u ? 8u : 4u;
 }
 
 // Layer count to stage for such a resource: an arrayed view carries `depth` layers, a plain 2D one

@@ -9,6 +9,7 @@
 #include "gpu/recompiler/rdna2_dpp_row_ror8.hpp"
 #include "gpu/recompiler/rdna2_dpp_row_shr.hpp"
 #include "gpu/recompiler/rdna2_packet_raw_masks.hpp"
+#include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <utility>
@@ -16,81 +17,72 @@
 namespace prosper::gpu::dispatcher {
 namespace {
 
-// A Wave32 B32 logical writes SCC=any(result mask). The ordinary lane-local emitter poisons
-// that SCC because it cannot reduce a guest wave by itself. Inside an exact native dispatcher,
-// however, every lane reaches the same switch case and an immediately consuming SCC branch can
-// use one exact subgroup vote. Restrict the vote to the last architectural SCC writer before
-// the branch; generated traversal kernels often chain several mask intersections and only the
-// final result is live, so voting after every intermediate AND would add needless hot-loop work.
-void find_native_b32_scc_votes(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
-                               const DispatchShape& shape, ServicePlan& services) {
-    if (b.native_subgroup_size && shape.proven_wave32_masks) {
-        for (size_t i = 0; i + 1 < ins.size(); ++i) {
-            const Rdna2Inst& producer = ins[i];
-            const Rdna2Inst& consumer = ins[i + 1];
-            if (producer.fmt == Rdna2Format::SOP2 && sop2_is_b32_logical(producer.opcode) &&
-                consumer.fmt == Rdna2Format::SOPP &&
-                (consumer.opcode == 0x04 || consumer.opcode == 0x05) &&
-                producer.pc + producer.len_dwords == consumer.pc)
-                services.native_b32_mask_scc_vote_pcs.insert(producer.pc);
-        }
-    }
-}
-
-bool preserves_scc(const Rdna2Inst& candidate) {
-    return candidate.fmt == Rdna2Format::VOP1 || candidate.fmt == Rdna2Format::VOP2 ||
-           candidate.fmt == Rdna2Format::VOP3 || candidate.fmt == Rdna2Format::VOP3P ||
-           candidate.fmt == Rdna2Format::VOPC || candidate.fmt == Rdna2Format::SMEM ||
-           candidate.fmt == Rdna2Format::MUBUF || candidate.fmt == Rdna2Format::MTBUF ||
-           candidate.fmt == Rdna2Format::MIMG || candidate.fmt == Rdna2Format::DS ||
-           candidate.fmt == Rdna2Format::FLAT || candidate.fmt == Rdna2Format::EXP ||
-           candidate.fmt == Rdna2Format::VINTRP ||
-           (candidate.fmt == Rdna2Format::SOP1 && candidate.opcode == kSop1OpcodeMovB64) ||
-           sopp_is_noop(candidate);
-}
-
-// A B64 mask logical writes SCC=(result mask != 0). Find the producer only when that SCC is
-// actually consumed by a later scalar branch, walking backwards across instructions that are
-// architecturally SCC-preserving. This avoids a synchronized vote after every intermediate
-// mask operation in branch-heavy kernels while retaining fail-closed behavior across another
-// scalar ALU/control-flow instruction whose SCC effect is not proven here.
-void find_b64_scc_votes(const std::vector<Rdna2Inst>& ins, const DispatchShape& shape,
-                        const ServiceRecognizers& recognize, const PacketRawMasks& packet_raw_masks,
-                        ServicePlan& services) {
-    std::unordered_set<uint32_t> scalar_block_starts{ins.front().pc};
+// Calls `found` with the mask logical that decides SCC for each scalar branch on it, walking back
+// over instructions that leave SCC alone. SCC at a block's entry can come from several
+// predecessors, so the walk ends there.
+template <typename IsLogical, typename Found>
+void for_each_scc_branch_logical(const std::vector<Rdna2Inst>& ins, const DispatchShape& shape,
+                                 const ServiceRecognizers& recognize, const IsLogical& is_logical,
+                                 const Found& found) {
+    std::unordered_set<uint32_t> block_starts{ins.front().pc};
     for (size_t i = 0; i < ins.size(); ++i) {
         const Rdna2Inst& terminator = ins[i];
         if (!recognize.cfg_terminator(terminator)) continue;
         if (terminator.fmt == Rdna2Format::SOPP && terminator.opcode >= 0x02 &&
             terminator.opcode <= 0x09 && terminator.opcode != 0x03) {
             const uint32_t target = scalar_branch_target(terminator);
-            if (target <= shape.end_pc) scalar_block_starts.insert(target);
+            if (target <= shape.end_pc) block_starts.insert(target);
         }
-        if (i + 1 < ins.size() && ins[i + 1].pc <= shape.end_pc)
-            scalar_block_starts.insert(ins[i + 1].pc);
+        if (i + 1 < ins.size() && ins[i + 1].pc <= shape.end_pc) block_starts.insert(ins[i + 1].pc);
     }
-    // Newly admitted packet SOP1 masks need real SCC even across a preserving MOV/dispatcher.
-    services.b64_mask_scc_vote_pcs.insert(packet_raw_masks.scc_sites.begin(),
-                                          packet_raw_masks.scc_sites.end());
     for (size_t i = 0; i < ins.size(); ++i) {
         const Rdna2Inst& consumer = ins[i];
         if (consumer.is_end) break;
         if (consumer.fmt != Rdna2Format::SOPP ||
             (consumer.opcode != 0x04 && consumer.opcode != 0x05))
             continue;
-        // SCC at a block entry may come from more than one predecessor. Do not associate a linear
-        // producer across that join: this narrow proof owns only the branch's current basic block.
         size_t block_begin = i;
-        while (block_begin > 0 && !scalar_block_starts.contains(ins[block_begin].pc)) --block_begin;
+        while (block_begin > 0 && !block_starts.contains(ins[block_begin].pc)) --block_begin;
         for (size_t j = i; j-- > block_begin;) {
-            const Rdna2Inst& candidate = ins[j];
-            if (recognize.b64_mask_logical_opcode(candidate)) {
-                services.b64_mask_scc_vote_pcs.insert(candidate.pc);
+            if (is_logical(ins[j])) {
+                found(ins[j].pc);
                 break;
             }
-            if (!preserves_scc(candidate)) break;
+            if (!scalar_instruction_preserves_scc(ins[j])) break;
         }
     }
+}
+
+// A Wave32 B32 logical writes SCC=any(result mask). The ordinary lane-local emitter poisons
+// that SCC because it cannot reduce a guest wave by itself. Inside an exact native dispatcher,
+// however, every lane reaches the same switch case, and one exact subgroup vote at the logical
+// gives a later branch its SCC. Only the last SCC writer before the branch votes; generated
+// traversal kernels often chain several mask intersections and only the final result is live.
+void find_native_b32_scc_votes(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
+                               const DispatchShape& shape, const ServiceRecognizers& recognize,
+                               ServicePlan& services) {
+    if (!b.native_subgroup_size || !shape.proven_wave32_masks) return;
+    for_each_scc_branch_logical(
+        ins, shape, recognize,
+        [](const Rdna2Inst& in) {
+            return in.fmt == Rdna2Format::SOP2 && sop2_is_b32_logical(in.opcode);
+        },
+        [&](uint32_t pc) { services.native_b32_mask_scc_vote_pcs.insert(pc); });
+}
+
+// A B64 mask logical writes SCC=(result mask != 0). It votes only when that SCC is consumed by a
+// later scalar branch, which avoids a synchronized vote after every intermediate mask operation in
+// branch-heavy kernels.
+void find_b64_scc_votes(const std::vector<Rdna2Inst>& ins, const DispatchShape& shape,
+                        const ServiceRecognizers& recognize, const PacketRawMasks& packet_raw_masks,
+                        ServicePlan& services) {
+    // Newly admitted packet SOP1 masks need real SCC even across a preserving MOV/dispatcher.
+    services.b64_mask_scc_vote_pcs.insert(packet_raw_masks.scc_sites.begin(),
+                                          packet_raw_masks.scc_sites.end());
+    for_each_scc_branch_logical(
+        ins, shape, recognize,
+        [&](const Rdna2Inst& in) { return recognize.b64_mask_logical_opcode(in); },
+        [&](uint32_t pc) { services.b64_mask_scc_vote_pcs.insert(pc); });
 }
 
 // Assigns events while the walk visits instructions in program order: event ids are 1-based and
@@ -293,6 +285,7 @@ bool ServiceDiscovery::run() {
     }
     for (size_t i = 0; i < ins.size(); ++i) {
         if (ins[i].is_end) break;
+        if (shape.has_guest_barrier && is_guest_barrier(ins[i])) split_service(i);
         if (!lane_shuffles(i)) return false;
         dpp_rows(i);
         portable_masks(i);
@@ -309,7 +302,7 @@ bool plan_services(const SpirvCompute& b, const DispatchRequest& request,
                    const ComputeDppQuadOrService& quad_or, const PacketRawMasks& packet_raw_masks,
                    ServicePlan& services) {
     const auto& ins = request.ins;
-    find_native_b32_scc_votes(b, ins, shape, services);
+    find_native_b32_scc_votes(b, ins, shape, recognize, services);
     find_b64_scc_votes(ins, shape, recognize, packet_raw_masks, services);
     // Split at every branch target/fallthrough and around every cross-lane operation. Case values are
     // dense block indices, not guest PCs. A cross-lane op must end its block so the common synchronized

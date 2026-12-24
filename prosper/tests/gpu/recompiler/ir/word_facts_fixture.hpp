@@ -107,7 +107,8 @@ inline std::unique_ptr<Program> analyze(const std::vector<uint32_t>& words, cons
     auto out = std::make_unique<Program>();
     out->ins = cfg_streams::walk(words);
     out->cfg = cfg::build_guest_cfg(out->ins, cfg::SplitPolicy{});
-    out->values = cfg::build_exec_values(out->cfg, out->ins, {.ancestor_relations = true});
+    out->values = cfg::build_exec_values(
+        out->cfg, out->ins, {.ancestor_relations = true, .wave32_masks = options.wave_size == 32});
     out->facts = std::make_unique<WordFacts>(
         out->cfg, out->ins, out->values,
         [entry](WordId word) {

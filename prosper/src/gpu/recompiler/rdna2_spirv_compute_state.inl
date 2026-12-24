@@ -199,6 +199,8 @@
     mutable std::string dispatcher_refusal;
     // The next emit_body hands its whole region to the dispatcher (recompile_compute's last retry).
     bool whole_body_dispatcher = false;
+    // The dispatcher skips scalar work that nothing uses (dispatcher/unused_scalars.hpp).
+    bool without_unused_scalars = false;
     // Whether this module was offered to the dispatcher at all.
     bool dispatcher_entered = false;
     // Private attempt result, never an admission fact: the original closed store loop may retry

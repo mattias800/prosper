@@ -41,4 +41,7 @@ ComputeDispatchLaunchProfile compute_dispatch_launch_profile(const ComputeShader
 // current host participation. Unknown/partial/thread-dimension launches remain outside this scope.
 bool compute_dispatch_has_complete_groups(const ComputeShaderConfig&);
 bool compute_dispatch_has_complete_groups(const ComputeDispatchLaunchProfile&);
+// Every group the dispatch launches has the whole local extent. Also true for an indirect dispatch,
+// whose group counts are no register words; it says nothing about how many groups there are.
+bool compute_launch_has_complete_local_groups(const ComputeDispatchLaunchProfile&);
 } // namespace prosper::gpu

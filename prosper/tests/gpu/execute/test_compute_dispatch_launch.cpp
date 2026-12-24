@@ -173,6 +173,66 @@ TEST(ComputeDispatchLaunch, AUserDataRangeThatStartsAboveZeroDoesNotMoveTheRegis
     EXPECT_NE(std::ranges::find(addresses, reinterpret_cast<uint64_t>(input)), addresses.end());
     EXPECT_NE(std::ranges::find(addresses, reinterpret_cast<uint64_t>(output)), addresses.end());
 }
+// A Wave32 waterfall that ends on the SCC of its lane mask, two waves to a group. The portable lowering
+// has no vote of one wave; on a device with exact subgroups the program runs all the same.
+TEST(ComputeDispatchLaunch, AProgramThePortableLoweringRefusesGetsExactSubgroups) {
+    alignas(256) static const uint32_t code[] = {
+        0x7e0c0280u, 0xbe94037eu, 0xbe95037eu,   // v6 = 0; s20 = s21 = exec_lo
+        0x7e0a0500u, 0x7da40005u, 0x4a0c0c05u,   // lanes with the first lane's v0: v6 += v0
+        0x8a157e15u, 0xbefe0315u, 0xbf85fffau,   // s21 &= ~exec_lo; exec_lo = s21; again if any
+        0xbefe0314u, 0xe0702000u, 0x80010600u, 0xbf810000u};   // store v6
+    static uint32_t output[64];
+    static ComputeShaderBlob blob;
+    ASSERT_TRUE(register_compute(code, std::size(code), blob));
+
+    namespace P = prosper::agc::Pm4;
+    auto d = packet();
+    d.modifier |= 1u << P::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN_SHIFT;
+    d.threads_x = 1;
+    auto producing = std::make_shared<GpuState>(*d.state);
+    for (const auto& reg : blob.registers) producing->sh[reg.offset] = reg.value;
+    producing->sh[P::COMPUTE_NUM_THREAD_X] = 64;
+    producing->sh[P::COMPUTE_PGM_RSRC2] = 8u << P::COMPUTE_PGM_RSRC2_USER_SGPR_SHIFT;
+    const auto base = reinterpret_cast<uint64_t>(output);
+    const std::array<uint32_t, 4> stored = {static_cast<uint32_t>(base),
+                                            static_cast<uint32_t>(base >> 32u) | 4u << 16u, 64u,
+                                            0x00014facu};
+    for (uint32_t word = 0; word < 4; ++word)
+        producing->sh[P::COMPUTE_USER_DATA_0 + 4 + word] = stored[word];
+    d.state = producing;
+    GpuState state;
+    state.dispatches.push_back(d);
+
+    // Only the selection reads it: nothing is executed.
+    static int handle;
+    SharedVulkanContext device;
+    device.instance = device.physical = device.device = device.queue = &handle;
+    device.queue_family = 0;
+    device.compute_queue_supported = true;
+    device.storage_image_read_without_format = device.storage_image_write_without_format = true;
+    device.compute_full_subgroups = device.compute_subgroup_vote = true;
+    device.compute_subgroup_arithmetic = true;
+    device.min_compute_subgroup_size = 32;
+    device.max_compute_subgroup_size = 64;
+    device.max_compute_workgroup_subgroups = 32;
+    device.max_compute_workgroup_size_x = device.max_compute_workgroup_invocations = 1024;
+    const SharedVulkanContext before = shared_vulkan_context();
+    for (const bool exact : {false, true}) {
+        device.compute_subgroup_size_control = exact;
+        set_shared_vulkan_context(device);
+        clear_shader_recompile_cache();
+        const auto items = realize_compute_dispatches(state, 1);
+        const bool compiled = !items.empty() && !items[0].spirv.empty();
+        EXPECT_EQ(compiled, exact);
+        if (compiled) {
+            EXPECT_EQ(items[0].required_subgroup_size, 32u);
+            EXPECT_EQ(items[0].recompile_config.native_subgroup_size, 32u);
+        }
+    }
+    set_shared_vulkan_context(before);
+    clear_shader_recompile_cache();
+}
+
 TEST(ComputeDispatchLaunch, UnresolvedAndResolvedIndirectArgumentsRemainUntrusted) {
     auto d = packet(true);
     for (bool resolved : {false, true}) {

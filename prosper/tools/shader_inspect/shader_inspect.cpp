@@ -258,11 +258,39 @@ std::string printable(std::string text) {
 // answers -- what the live recompile said, what a replay on the recorded inputs says, and what the
 // historical table-less recompile says -- so a disagreement between the last two is visible as the
 // thing the sidecar fixed, and one between the first two as a replay gap to investigate.
+// What a live run of this build supplies and an older recording may lack: a resource of the right
+// shape, without bytes, for every register-offset table load the recompiler can prove, and the user
+// data address in s0:s1 of a merged-NGG wave. The number of resources added.
+size_t assume_live_supplies(RefusedGraphicsInputs& graphics) {
+    std::vector<Rdna2Inst> program;
+    rdna2_walk(graphics.invocation.code.data(), graphics.invocation.code.size(), program);
+    ShaderResourceTable& table = graphics.invocation.resources;
+    graphics.shell.user_data_address_known = true;
+    size_t added = 0;
+    for (uint32_t pc : rdna2_proven_raw_register_wide_data_loads(program, nullptr, true)) {
+        if (const ShaderResource* bound = table.by_fetch_pc(pc); bound && bound->fetch_pc == pc)
+            continue;
+        const auto load = std::ranges::find(program, pc, &Rdna2Inst::pc);
+        ShaderResource resource;
+        resource.cls = ResourceClass::ConstantBuffer;
+        resource.format = DataFormat::Uint32;
+        resource.num_components = 1;
+        resource.gpu_addr = 0x20000;
+        resource.size = load->opcode == 0x2u ? 16u : 32u;
+        resource.fetch_pc = pc;
+        resource.raw_register_snapshot = true;
+        table.resources.push_back(resource);
+        graphics.invocation.backing.emplace_back();
+        ++added;
+    }
+    return added;
+}
+
 int replay_recorded_inputs(const std::string& code_path, const std::string& inputs_path,
                            const std::vector<uint32_t>& words, const std::string& spirv_out,
                            bool assume_front_face, bool assume_one_sample, bool assume_float_mode,
                            bool assume_barycentrics, bool missing_reads, bool analysis_validity,
-                           bool supply_user_data) {
+                           bool supply_user_data, bool supply_live) {
     RefusedShaderInputs inputs;
     try {
         inputs = read_refused_shader_inputs(inputs_path);
@@ -279,8 +307,20 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
         std::printf("inputs-assumed barycentrics=device\n");
     if (assume_float_mode && assume_usual_float_mode(inputs))
         std::printf("inputs-assumed float-mode=c0 ieee=0\n");
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): the tool has one thread here
+    if (const char* native = std::getenv("PROSPER_SHADER_INSPECT_NATIVE_SUBGROUP");
+        native && !inputs.graphics) {
+        inputs.compute.native_subgroup_size =
+            static_cast<uint32_t>(std::strtoul(native, nullptr, 0));
+        std::printf("inputs-assumed native-subgroup=%u\n", inputs.compute.native_subgroup_size);
+    }
     const bool supplied_user_data =
         supply_user_data && prosper::tools::supply_recorded_user_data(inputs);
+    if (supply_live && inputs.graphics) {
+        auto graphics = std::make_shared<RefusedGraphicsInputs>(*inputs.graphics);
+        std::printf("inputs-assumed raw-loads=%zu\n", assume_live_supplies(*graphics));
+        inputs.graphics = std::move(graphics);
+    }
     std::string sets = "unrecorded";
     {
         std::filesystem::path counter = inputs_path;
@@ -356,6 +396,19 @@ int replay_recorded_inputs(const std::string& code_path, const std::string& inpu
             launch_vgprs(compute_launch_vgprs(inputs.compute.tidig_comp_cnt), false).c_str());
     }
     prosper::tools::print_user_data(inputs, supplied_user_data);
+    // What each instruction is bound to. A load with no row here had no resource in the live run.
+    const auto& bound = inputs.graphics ? inputs.graphics->invocation.resources : inputs.resources;
+    for (const ShaderResource& r : bound.resources) {
+        constexpr const char* kClass[] = {"constant-buffer", "vertex-buffer", "texture", "sampler",
+                                          "storage-image"};
+        const auto cls = static_cast<size_t>(r.cls);
+        const auto number = [](uint32_t value) {
+            return value == UINT32_MAX ? std::string("-") : std::to_string(value);
+        };
+        std::printf("inputs-resource class=%s pc=%s sgpr=%s table_offset=%s bytes=%u\n",
+                    cls < std::size(kClass) ? kClass[cls] : "unknown", number(r.fetch_pc).c_str(),
+                    number(r.sgpr_base).c_str(), number(r.srt_offset).c_str(), r.size);
+    }
     const auto line = [](const char* label, const RefusedShaderReplay& r) {
         const char* status = !r.incomplete.empty() ? "incomplete" : r.produced ? "ok" : "rejected";
         std::printf("%s status=%s reject=\"%s\"%s%s spirv_dwords=%zu\n", label, status,
@@ -604,6 +657,7 @@ int main(int argc, char** argv) {
     bool cfg_dispatch_facts = false;
     bool missing_reads = false;
     bool supply_user_data = false;
+    bool supply_live = false;
     bool analysis_validity = false;
     bool dispatch_form = false;
     bool readfirst = false;
@@ -654,6 +708,8 @@ int main(int argc, char** argv) {
             missing_reads = true;
         } else if (arg == "--supply-user-data") {
             supply_user_data = true;
+        } else if (arg == "--supply-live") {
+            supply_live = true;
         } else if (arg == "--dispatch-validity=analysis") {
             analysis_validity = true;
         } else if (arg == "--trace-words") {
@@ -697,7 +753,7 @@ int main(int argc, char** argv) {
          ((!stage.empty() && stage != "compute") || mimg_sites || skippable_mimg || wave_reasons ||
           raw_wide_proof || synthetic_table)) ||
         ((assume_front_face || assume_one_sample || assume_float_mode || assume_barycentrics ||
-          missing_reads || analysis_validity || float_mode || supply_user_data) &&
+          missing_reads || analysis_validity || float_mode || supply_user_data || supply_live) &&
          inputs_path.empty()) ||
         (cfg_regions && (stage.empty() || mimg_sites || skippable_mimg || wave_reasons ||
                          raw_wide_proof || synthetic_table || !inputs_path.empty())) ||
@@ -719,7 +775,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "       %s <stage_*.bin> --inputs <stage_*.inputs> [--spirv-out FILE] "
                      "[--assume-front-face] [--assume-single-sample] [--assume-float-mode] "
-                     "[--assume-barycentrics] [--supply-user-data]\n",
+                     "[--assume-barycentrics] [--supply-user-data] [--supply-live]\n",
                      argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --mimg-sites\n", argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --skippable-mimg\n", argv[0]);
@@ -869,6 +925,8 @@ int main(int argc, char** argv) {
             "--assume-barycentrics replays a pixel record that was offered no BaryCoordKHR "
             "(#5519)\n"
             "as a device that has it would.\n"
+            "PROSPER_SHADER_INSPECT_NATIVE_SUBGROUP=32|64|0 replays a compute record with that\n"
+            "required subgroup size instead of the recorded one.\n"
             "\n"
             "Exit: 0 ok, 1 genuine defect, 2 usage/IO error, 3 undetermined (no resource "
             "table), 4 synthetic-table compile passed, 5 synthetic-table compile refused,\n"
@@ -930,7 +988,8 @@ int main(int argc, char** argv) {
     if (!inputs_path.empty())
         return replay_recorded_inputs(input_path, inputs_path, words, spirv_out, assume_front_face,
                                       assume_one_sample, assume_float_mode, assume_barycentrics,
-                                      missing_reads, analysis_validity, supply_user_data);
+                                      missing_reads, analysis_validity, supply_user_data,
+                                      supply_live);
     std::vector<Rdna2Inst> instructions;
     const size_t consumed = rdna2_walk(words.data(), words.size(), instructions);
     if (cfg_regions) return print_cfg_regions(instructions, stage, words);
@@ -1000,8 +1059,9 @@ int main(int argc, char** argv) {
         const auto diagnoses = rdna2_raw_wide_data_load_diagnoses(instructions, wave64);
         // The register proof's own entry stage (pointer lifetime ends at the load), so the column
         // never reports a blocker that proof no longer applies.
-        const auto entry = rdna2_proven_raw_register_wide_entry_loads(instructions);
-        const auto registered = rdna2_proven_raw_register_wide_data_loads(instructions);
+        const auto entry = rdna2_proven_raw_register_wide_entry_loads(instructions, wave64);
+        const auto registered =
+            rdna2_proven_raw_register_wide_data_loads(instructions, nullptr, wave64);
         const auto snapshots = rdna2_owned_raw_wide_data_loads(instructions);
         const auto waves = rdna2_raw_wave_wide_data_loads(instructions, wave64);
         const auto has = [](const std::vector<uint32_t>& set, uint32_t pc) {

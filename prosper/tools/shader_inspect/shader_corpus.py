@@ -31,7 +31,8 @@ from rdna2_ref import decode as rdna2_decode  # noqa: E402
 
 CORPUS_FORMAT = "prosper-shader-corpus/1"
 RESULTS_FORMAT = "prosper-shader-corpus-results/1"
-PREFIX_STAGE = {"cs": "compute", "ps": "fragment", "vs": "vertex", "vsmain": "vertex"}
+PREFIX_STAGE = {"cs": "compute", "ps": "fragment", "vs": "vertex", "vsmain": "vertex",
+                "vsngg": "vertex"}
 DUMP_DIR = re.compile(r"^(?:refused_shaders|recorded_compiles)_(\d{8})-(\d{6})Z")
 DUMP_FILE = re.compile(r"^(cs|ps|vsmain|vs)_([0-9a-f]+)_([0-9a-f]+)\.bin$")
 TITLE = re.compile(r"(?<![A-Z0-9])((?:PPSA|CUSA)\d{5})(?![0-9])")

@@ -7,6 +7,8 @@
 #include "gpu/recompiler/rdna2_portable_mask_slots.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <climits>
+
 namespace prosper::gpu::dispatcher {
 namespace {
 
@@ -59,40 +61,55 @@ void classify_lane_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& in
 // that compile-time type state: saving an erased slot as zero and reconstructing it in the next
 // dispatcher case would turn an invalid lifetime into a valid scalar zero. Conservatively reject
 // any CFG path on which an ordinary VGPR write can invalidate a spill array before v_readlane;
-// a later v_writelane starts a fresh lifetime and clears the tombstone, matching emit_alu.
+// a later v_writelane starts a fresh lifetime of its own lane and clears that lane's tombstone.
 bool solve_lane_slot_invalidation(const SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
                                   const RegState& initial, const DispatchPlan& plan,
                                   MaskStorage& storage) {
     const auto& shape = plan.shape;
     const auto& blocks = plan.blocks;
     const auto& registers = plan.registers;
-    std::vector<std::set<int>> invalidated_in(blocks.starts.size());
+    using Slot = std::pair<int, int>;   // (VGPR, lane)
+    std::set<Slot> slots = storage.lane_slots;
+    slots.insert(storage.mask_lane_slots.begin(), storage.mask_lane_slots.end());
+    const auto invalidate = [&](std::set<Slot>& ended, int vgpr) {
+        for (auto slot = slots.lower_bound({vgpr, INT_MIN});
+             slot != slots.end() && slot->first == vgpr; ++slot)
+            ended.insert(*slot);
+    };
+    // A lane without a slot of its own, or one only the guest knows, reads as any of them.
+    const auto reads_ended = [&](const std::set<Slot>& ended, const Rdna2Inst& read) {
+        const Slot slot{read.src[0].value, read.src[1].value};
+        if (read.src[1].kind == OperandKind::InlineInt && slots.contains(slot))
+            return ended.contains(slot);
+        const auto any = ended.lower_bound({slot.first, INT_MIN});
+        return any != ended.end() && any->first == slot.first;
+    };
+    std::vector<std::set<Slot>> invalidated_in(blocks.starts.size());
     std::vector<bool> invalidated_reachable(blocks.starts.size(), false);
-    invalidated_in.front().insert(initial.invalidated_vgpr_lane_slots.begin(),
-                                  initial.invalidated_vgpr_lane_slots.end());
+    for (const int vgpr : initial.invalidated_vgpr_lane_slots)
+        invalidate(invalidated_in.front(), vgpr);
     invalidated_reachable.front() = true;
     std::vector<uint32_t> pending{0};
     while (!pending.empty()) {
         const uint32_t block = pending.back();
         pending.pop_back();
-        std::set<int> invalidated = invalidated_in[block];
+        std::set<Slot> invalidated = invalidated_in[block];
         const uint32_t lo = blocks.starts[block];
         const uint32_t hi =
             block + 1 < blocks.starts.size() ? blocks.starts[block + 1] : UINT32_MAX;
         for (const auto& in : ins) {
             if (in.pc < lo || in.pc >= hi || in.is_end) continue;
             if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361) {
-                invalidated.erase(in.dst.value);
+                if (in.src[1].kind == OperandKind::InlineInt)
+                    invalidated.erase({in.dst.value, in.src[1].value});
                 continue;
             }
-            if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360 &&
-                invalidated.contains(in.src[0].value))
+            if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360 && reads_ended(invalidated, in))
                 return reject_cfg(b, in.pc, "invalidated-vgpr-lane-slot");
-            for_each_possible_vector_write(in, registers.max_observable_vgpr, [&](int reg) {
-                if (storage.spill_vgprs.contains(reg)) invalidated.insert(reg);
-            });
+            for_each_possible_vector_write(in, registers.max_observable_vgpr,
+                                           [&](int reg) { invalidate(invalidated, reg); });
             const int tfe_status = rdna2_tfe_status_vgpr(in);
-            if (storage.spill_vgprs.contains(tfe_status)) invalidated.insert(tfe_status);
+            invalidate(invalidated, tfe_status);
         }
         for (uint32_t successor : blocks.successors[block]) {
             if (!invalidated_reachable[successor]) {
@@ -107,9 +124,12 @@ bool solve_lane_slot_invalidation(const SpirvCompute& b, const std::vector<Rdna2
         }
     }
     if (const auto terminal = blocks.block_for_pc.find(shape.end_pc);
-        terminal != blocks.block_for_pc.end() && invalidated_reachable[terminal->second])
-        storage.terminal_invalidated_vgpr_lane_slots = {invalidated_in[terminal->second].begin(),
-                                                        invalidated_in[terminal->second].end()};
+        terminal != blocks.block_for_pc.end() && invalidated_reachable[terminal->second]) {
+        storage.terminal_invalidated_vgpr_lane_slots.clear();
+        for (const auto& [vgpr, lane] : invalidated_in[terminal->second])
+            storage.terminal_invalidated_vgpr_lane_slots.insert(vgpr);
+    }
+    storage.ended_spills = std::move(invalidated_in);
     return true;
 }
 

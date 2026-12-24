@@ -17,6 +17,10 @@ it, and `PROSPER_DISPATCH_SWITCH=1` selects the switch everywhere, to compare th
 **The form never decides whether a program compiles.** Both run `emit_group` over the same groups in
 the same order, with the same plan and proofs; `test_region_form` holds them to that. So a region
 with unreachable groups keeps the switch, which alone compiles those.
+**`s_barrier` is a service** (`GuestBarrier`) when the group has more than one wave: the case parks
+the wave, which takes no further case until every wave of the workgroup that has not ended is parked
+too (`WaveVoteService::emit_phase`). That needs all invocations in one loop, so such a program always
+keeps the switch.
 **No form bounds a guest loop** unless `PROSPER_CFG_TRIP_BOUND` is armed, which selects the switch.
 
 | part | files |
@@ -91,6 +95,13 @@ fallback of a region the analysis cannot take. These rules hold:
 - So the facts are about the guest's words alone (`WordFactOptions::guest_words`): that prosper holds
   a pair as one Bool per lane is the tags' answer. A lane slot no tag types is genuine all the same;
   only where it has both variables is it lost (`EntryValidity::untyped_slots`).
+- In the retry of a refused compute program, scalar instructions that only update their own word, round
+  a loop, are `s_nop`s before any of this looks at them (`unused_scalars.hpp`): what they read needs
+  no type.
+- In Wave32 only data slots are typed (`SpillWords`): a slot that also holds a mask, reloaded in
+  another block, is refused. A lane slot that an ordinary write of its VGPR may have ended is gone at
+  the block entry (`MaskStorage::ended_spills`) until that lane is written again, in every wave size;
+  a read of it is refused.
 - A phase hands its last state to the next as values, with no marks. What the analysis proved there
   goes along by id (`RegState::phase_end_proof`), so a later value in the same place has no proof.
 - A fragment packet supplies VCC and SCC at its first instruction. No other region's launch does.

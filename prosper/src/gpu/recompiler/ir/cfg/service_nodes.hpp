@@ -14,7 +14,7 @@
 
 namespace prosper::gpu::ir::cfg {
 
-// The dispatcher's 21 block-ending selections, in the order of its block_* declarations.
+// The dispatcher's 22 block-ending selections, in the order of its block_* declarations.
 // Auxiliary PacketRawMasks publication is not a block-ending selection.
 enum class ServiceKind : uint8_t {
     Mbcnt,
@@ -38,6 +38,7 @@ enum class ServiceKind : uint8_t {
     SavedMaskPairCompare,
     VopcMaskZeroCompare,
     B64MaskSccVote,
+    GuestBarrier,
     Count,
 };
 

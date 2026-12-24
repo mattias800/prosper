@@ -61,7 +61,7 @@ void prepare_body_proofs(SpirvCompute& b, RegState& rs, const std::vector<Rdna2I
         rs.smem_x16_descriptor_loads = proven_smem_x16_descriptor_loads(ins, rt, b.wave_size);
         rs.smem_x16_descriptor_analysis_done = true;
     }
-    seed_smem_pointer_provenance(rs, ins);
+    seed_smem_pointer_provenance(rs, ins, b.wave_size);
     if (!rs.smem_x2_descriptor_fragment_analysis_done) {
         rs.smem_x2_descriptor_fragment_loads =
             proven_smem_x2_descriptor_fragment_loads(ins, rt, b.wave_size);

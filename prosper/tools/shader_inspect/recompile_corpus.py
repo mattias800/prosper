@@ -53,7 +53,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import shader_corpus  # noqa: E402
 
-STAGES = {"cs": "compute", "ps": "fragment", "vs": "vertex", "vsmain": "vertex"}
+STAGES = {"cs": "compute", "ps": "fragment", "vs": "vertex", "vsmain": "vertex",
+          "vsngg": "vertex"}
 VERDICT_PREFIXES = ("stage-recompile stage=", "[recompile-reject]")
 
 

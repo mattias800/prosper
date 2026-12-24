@@ -342,6 +342,39 @@ TEST(IrWordFacts, AWordGoodInOtherLanesBeforeTheLoopIsKnownAfterIt) {
     EXPECT_EQ(run(kNop), H);
 }
 
+// A waterfall that takes the lanes it is done with out of EXEC and out of a mask it carries, s23,
+// and puts EXEC back to s23 before the pass ends (Silent Hill 2's compute program 0x4a41102600).
+// v3 is unknown before the loop. Lanes that fail the last compare leave EXEC but stay in s23.
+TEST(IrWordFacts, ALoopThatNarrowsItsOwnMaskKnowsAWordInAllOfIt) {
+    const std::vector<uint32_t> loop = {
+        0xbe830380u, 0xbe97037eu,   // s3 = 0; s23 = exec_lo
+        0xbf0a8603u, 0x8500807eu, 0xbeea0300u, 0xbefe0300u, 0xbf86000cu,   // while s3 < 6
+        0xd4c20002u, 0x00020203u,   // s2 = lanes where v1 == s3
+        0x8a7e0200u, 0x8a170217u, 0xbf880007u,   // exec_lo = s0 & ~s2; s23 &= ~s2
+        0x4a060203u, 0x7daa0685u,   // v3 = s3 + v1; v_cmpx_ne_u32 5, v3
+        0xbefe0317u, 0x7daa0687u,   // exec_lo = s23; v_cmpx_ne_u32 7, v3
+        0xbf880002u, 0x81038103u, 0xbf82ffefu, kNop,        kEndpgm};
+    constexpr uint32_t kLastCompare = 14;
+    const auto last_read = [&](std::initializer_list<std::pair<size_t, uint32_t>> changes) {
+        auto words = loop;
+        for (const auto& [at, word] : changes) words[at] = word;
+        WordFactOptions options;
+        options.wave_size = 32;
+        return analyze(words,
+                       {{vgpr_word(1), Validity::Defined},
+                        {kExecWord, Validity::Defined},
+                        {kExecWord + 1, Validity::Defined}},
+                       options)
+            ->at(kLastCompare, vgpr_word(3));
+    };
+    EXPECT_EQ(last_read({}), Validity::Defined);
+    EXPECT_EQ(last_read({{10, 0x8a170417u}}), Validity::Hard) << "s23 loses other lanes than EXEC";
+    EXPECT_EQ(last_read({{10, 0x87170217u}}), Validity::Hard) << "s23 keeps what EXEC loses";
+    EXPECT_EQ(last_read({{1, 0xbe970305u}}), Validity::Hard) << "s23 need not hold EXEC at first";
+    EXPECT_EQ(last_read({{12, 0x7daa0285u}, {13, 0x4a060203u}}), Validity::Hard)
+        << "v3 is written in some of the lanes only";
+}
+
 TEST(IrWordFacts, OnlyTheLanesThatEnteredTheLoopAreKnownAfterIt) {
     const uint32_t leave = v_cmpx(v(0), 0);
     const auto p = analyze({s_mov64(0, kExec), leave, v_mov(3, 128), leave, sopp(kExecnz, -3),
