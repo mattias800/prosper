@@ -437,86 +437,62 @@ TEST(AgcDcb, Contract) {
         auto dma_build = Hle::lookup("WmAc2MEj6Io");
         CHECK(dma_build != nullptr, "sceAgcDcbDmaData registered for address-source ABI coverage");
         if (dma_build) {
-            alignas(16) uint8_t source[64] = {};
+            // Argument order and selector values as a console encodes them
+            // (tests/data/console_oracle/agcbuild.golden.tsv): the source select is a5, and a7 is
+            // the source whether it is an address, a GDS offset or an immediate.
+            auto acb_build = Hle::lookup("-RnpfpxIhec");   // sceAgcAcbDmaData
+            CHECK(acb_build != nullptr, "sceAgcAcbDmaData registered");
             uint32_t buf[16] = {};
             Dcb d{}; d.bottom = buf; d.top = buf + 16; d.cursor_up = buf; d.cursor_down = buf + 16;
             constexpr uint64_t dst = 0x2012340000ull;
-            const uint64_t src = (uint64_t)(uintptr_t)source;
-            auto* packet = (uint32_t*)(uintptr_t)
-                ((uint64_t(*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,
-                              uint64_t,uint64_t,uint64_t))dma_build)(
-                    (uint64_t)(uintptr_t)&d,
-                    /*srcImmediateOrOffset*/0, /*dstSel*/3, /*srcSel*/3, dst,
-                    /*policy*/3, /*sourceKind*/2, src, sizeof source);
-            CHECK(packet == buf && packet[0] == PM4(7, IT_NOP, R_DMA_DATA),
-                  "address-source DmaData call emits the ordinary seven-dword packet");
-            CHECK(packet[1] == (uint32_t)dst && packet[2] == (uint32_t)(dst >> 32u),
-                  "address-source DmaData preserves the destination address");
-            CHECK(packet[3] == (uint32_t)src && packet[4] == (uint32_t)(src >> 32u) &&
-                      packet[5] == sizeof source,
-                  "sourceKind=2 selects the stack source instead of immediate zero");
-            CHECK((packet[6] & gpu::kDmaDataAddressSource) != 0,
-                  "address-source DmaData preserves the asserted source form in packet metadata");
+            constexpr uint64_t src = 0x2056780000ull;
+            using Build9 = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                        uint64_t, uint64_t, uint64_t);
+            const auto dcb = [&](uint64_t dst_sel, uint64_t dst_policy, uint64_t to,
+                                 uint64_t src_sel, uint64_t src_policy, uint64_t from) {
+                d.cursor_up = buf;
+                std::memset(buf, 0, sizeof buf);
+                return reinterpret_cast<uint32_t*>(
+                    ((Build9)dma_build)((uint64_t)(uintptr_t)&d, /*engine*/ 0, dst_sel, dst_policy,
+                                        to, src_sel, src_policy, from, 4));
+            };
+            const auto from = [](const uint32_t* p) { return p[3] | (uint64_t)p[4] << 32; };
+            const auto to = [](const uint32_t* p) { return p[1] | (uint64_t)p[2] << 32; };
+            constexpr uint32_t kRead = gpu::kDmaDataAddressSource;
 
-            // The other ABI arm. It is NOT independent of a7 -- the third shape below shows a7
-            // selecting the source when no immediate is given -- so what this pins is the other
-            // half of the discriminator: an immediate that is PRESENT wins, however tempting the
-            // address in a7 looks. This keeps the historical fill path intact.
-            constexpr uint64_t immediate = 0x12345678ull;
-            d.cursor_up = buf;
-            packet = (uint32_t*)(uintptr_t)
-                ((uint64_t(*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,
-                              uint64_t,uint64_t,uint64_t))dma_build)(
-                    (uint64_t)(uintptr_t)&d,
-                    immediate, /*dstSel*/3, /*srcSel*/0, dst,
-                    /*policy*/2, /*sourceKind*/0, src, sizeof source);
-            CHECK(packet == buf && packet[0] == PM4(7, IT_NOP, R_DMA_DATA),
-                  "immediate-source DmaData call emits the ordinary seven-dword packet");
-            CHECK(packet[3] == (uint32_t)immediate && packet[4] == 0 &&
-                      packet[5] == sizeof source,
-                  "sourceKind=0 preserves a1 even when stack source looks addressable");
-            CHECK((packet[6] & gpu::kDmaDataAddressSource) == 0,
-                  "immediate-source DmaData does not acquire address-form metadata");
+            const uint32_t* packet = dcb(3, 3, dst, 3, 2, src);
+            CHECK(packet == buf && packet[0] == PM4(7, IT_NOP, R_DMA_DATA) && packet[5] == 4,
+                  "a DmaData call emits the seven-dword packet");
+            CHECK(to(packet) == dst && from(packet) == src && packet[6] == (3u | 3u << 8 | kRead),
+                  "source select 3 copies from the address in a7");
+            // Unity's fence: the label becomes 1. This was a copy from address 1 and got dropped.
+            packet = dcb(3, 3, dst, 2, 3, 1);
+            CHECK(from(packet) == 1 && packet[6] == (3u | 2u << 8),
+                  "source select 2 writes the immediate in a7");
+            packet = dcb(3, 3, dst, 2, 2, 0xdeadbeef00000007ull);
+            CHECK(from(packet) == 7, "an immediate is 32 bits wide");
+            // Unity's append counter: memory to GDS before the dispatch, and back after it.
+            packet = dcb(1, 3, 0x2dc, 3, 2, src);
+            CHECK(to(packet) == 0x2dc && packet[6] == (1u | 3u << 8 | kRead),
+                  "destination select 1 is a GDS offset");
+            packet = dcb(3, 3, dst, 1, 2, 0x2dc);
+            CHECK(from(packet) == 0x2dc && packet[6] == (3u | 1u << 8 | kRead),
+                  "source select 1 is a GDS offset, read in order with the work around it");
+            // Uncharted: Legacy of Thieves (PPSA05684, #3616) prefetches its shaders into L2.
+            packet = dcb(2, 0, src, 0, 0, src);
+            CHECK(from(packet) == src && packet[6] == (2u | 3u << 8 | kRead),
+                  "select 0 reads memory, and destination select 2 is nowhere");
+            // The fields are two bits wide.
+            packet = dcb(0x22222222, 0x33333333, dst, 0x55555555, 0, 0x40);
+            CHECK(packet[6] == (2u | 1u << 8 | kRead), "only the low two bits select");
 
-            // Uncharted: Legacy of Thieves (PPSA05684) is the third call shape: sourceKind=0 with
-            // NO immediate and a real pointer in a7. Its shader upload issues this against the
-            // shader's own code range -- dst == src, numBytes == shader_size -- which is a copy
-            // through L2, i.e. cache maintenance whose effect on memory is nothing. Read as an
-            // immediate it fills the code with a1=0, and prosper zeroed every graphics program in
-            // the title; every shader then decoded as VOP2 opcode 0 and no draw could render
-            // (#3616). The arm above and this one together pin the discriminator from BOTH halves
-            // of the recorded contract: a1 present means immediate, a1 absent with a pointer in a7
-            // means address. Mutating either half of `a6 == 2 || (a7 != 0 && a1 == 0)` reddens one
-            // of the two.
             d.cursor_up = buf;
-            packet = (uint32_t*)(uintptr_t)
-                ((uint64_t(*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,
-                              uint64_t,uint64_t,uint64_t))dma_build)(
-                    (uint64_t)(uintptr_t)&d,
-                    /*srcImmediateOrOffset*/0, /*dstSel*/2, /*srcSel*/0, src,
-                    /*policy*/0, /*sourceKind*/0, src, sizeof source);
-            CHECK(packet[3] == (uint32_t)src && packet[4] == (uint32_t)(src >> 32u) &&
-                      packet[5] == sizeof source,
-                  "sourceKind=0 with no immediate takes the stack source address, not a zero fill");
-            CHECK((packet[6] & gpu::kDmaDataAddressSource) != 0,
-                  "that shape is recorded as an address source in the packet metadata");
-
-            // An asserted address form must not degrade into an immediate fill merely because the
-            // address is malformed or currently unmapped. The executor owns validation and will
-            // reject this address visibly; the builder's only job is to retain the selected form.
-            // Deliberately keep this below UINT32_MAX. Numeric width used to be the executor's only
-            // discriminator, so this exact asserted address degraded into a 0x4000 fill.
-            constexpr uint64_t invalid_source = 0x4000ull;
-            d.cursor_up = buf;
-            packet = (uint32_t*)(uintptr_t)
-                ((uint64_t(*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,
-                              uint64_t,uint64_t,uint64_t))dma_build)(
-                    (uint64_t)(uintptr_t)&d,
-                    immediate, /*dstSel*/3, /*srcSel*/3, dst,
-                    /*policy*/3, /*sourceKind*/2, invalid_source, sizeof source);
-            CHECK(packet[3] == (uint32_t)invalid_source &&
-                      packet[4] == 0 && (packet[6] & gpu::kDmaDataAddressSource) != 0,
-                  "sourceKind=2 retains an invalid address instead of silently filling from a1");
+            packet = reinterpret_cast<uint32_t*>(((Build9)acb_build)(
+                (uint64_t)(uintptr_t)&d, /*dst_sel*/ 3, /*dst_policy*/ 3, dst, /*src_sel*/ 2,
+                /*src_policy*/ 3, 1, 4, 0));
+            CHECK(to(packet) == dst && from(packet) == 1 && packet[5] == 4 &&
+                      packet[6] == (3u | 2u << 8),
+                  "the compute-queue builder has every argument one place earlier");
         }
     }
 

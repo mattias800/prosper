@@ -300,20 +300,15 @@ bool collect_intervals(const std::vector<DrawItem>& draws, const std::vector<Com
     for (const auto& copy : dma_copies) {
         const bool destination_gds = captured_dma_destination_is_gds(copy.sels);
         const bool source_gds = captured_dma_source_is_gds(copy.sels);
-        if ((!destination_gds && !copy.dst) || !copy.src || !copy.bytes ||
-            (!destination_gds &&
-             copy.dst > std::numeric_limits<uint64_t>::max() - copy.bytes) ||
+        if ((!destination_gds && !copy.dst) || (!source_gds && !copy.src) || !copy.bytes ||
+            (!destination_gds && copy.dst > std::numeric_limits<uint64_t>::max() - copy.bytes) ||
             copy.src > std::numeric_limits<uint64_t>::max() - copy.bytes) {
             error = "ordered DMA capture range is invalid";
             return false;
         }
-        if (source_gds) {
-            error = "ordered DMA capture has an unsupported GDS source";
-            return false;
-        }
         if (!destination_gds)
             intervals.push_back({copy.dst, copy.dst + copy.bytes});
-        intervals.push_back({copy.src, copy.src + copy.bytes});
+        if (!source_gds) intervals.push_back({copy.src, copy.src + copy.bytes});
     }
     std::sort(intervals.begin(), intervals.end(), [](auto a, auto b) { return a.begin < b.begin; });
     std::vector<Interval> merged;
@@ -872,10 +867,11 @@ bool capture_submit_items(const std::vector<DrawItem>& draws,
         out.computes.push_back(std::move(c));
     }
     uint32_t gds_snapshot_blob_index = 0xFFFFFFFFu;
-    if (include_resource_data && std::any_of(
-            dma_copies.begin(), dma_copies.end(), [](const GpuState::DmaCopy& copy) {
-                return captured_dma_destination_is_gds(copy.sels);
-            })) {
+    if (include_resource_data &&
+        std::any_of(dma_copies.begin(), dma_copies.end(), [](const GpuState::DmaCopy& copy) {
+            return captured_dma_destination_is_gds(copy.sels) ||
+                   captured_dma_source_is_gds(copy.sels);
+        })) {
         const uint8_t* snapshot = pre_submit_compute_gds_bytes
             ? pre_submit_compute_gds : nullptr;
         size_t snapshot_bytes = pre_submit_compute_gds_bytes;
@@ -897,7 +893,7 @@ bool capture_submit_items(const std::vector<DrawItem>& draws,
         for (const auto& compute : out.computes)
             find_internal_snapshot(compute.resources);
         if (!snapshot || snapshot_bytes != 64u * 1024u) {
-            error = "memory-to-GDS capture has no complete pre-submit GDS snapshot";
+            error = "GDS DMA capture has no complete pre-submit GDS snapshot";
             return false;
         }
         for (const auto& compute : out.computes) {
@@ -927,18 +923,25 @@ bool capture_submit_items(const std::vector<DrawItem>& draws,
         captured.sels = copy.sels; captured.command_order = copy.command_order;
         captured.packet_addr = copy.packet_addr;
         const bool destination_gds = captured_dma_destination_is_gds(copy.sels);
+        const bool source_gds = captured_dma_source_is_gds(copy.sels);
         if (include_resource_data && destination_gds) {
             captured.destination_blob_index = gds_snapshot_blob_index;
             captured.destination_blob_offset = copy.dst;
         }
+        if (include_resource_data && source_gds) {
+            captured.source_blob_index = gds_snapshot_blob_index;
+            captured.source_blob_offset = copy.src;
+        }
         if (include_resource_data &&
-            ((!destination_gds && !assign_blob_range(intervals, copy.dst, copy.bytes,
-                                captured.destination_blob_index,
-                                captured.destination_blob_offset,
-                                "ordered DMA destination was not assigned to a capture blob", error)) ||
-             !assign_blob_range(intervals, copy.src, copy.bytes,
-                                captured.source_blob_index, captured.source_blob_offset,
-                                "ordered DMA source was not assigned to a capture blob", error)))
+            ((!destination_gds &&
+              !assign_blob_range(intervals, copy.dst, copy.bytes, captured.destination_blob_index,
+                                 captured.destination_blob_offset,
+                                 "ordered DMA destination was not assigned to a capture blob",
+                                 error)) ||
+             (!source_gds &&
+              !assign_blob_range(intervals, copy.src, copy.bytes, captured.source_blob_index,
+                                 captured.source_blob_offset,
+                                 "ordered DMA source was not assigned to a capture blob", error))))
             return false;
         out.dma_copies.push_back(captured);
     }

@@ -2,6 +2,7 @@
 #include "gpu/pm4/scalar_pending_write_overlay.hpp"
 #include "gpu/diagnostics/wait_producer_trace.hpp"
 #include "gpu/pm4/command_processor.hpp"
+#include "gpu/pm4/submit_scheduler.hpp"
 #include "gpu/pm4/cond_indirect_buffer.hpp"   // #4540
 #include "gpu/pm4/wait_regmem_sample.hpp"
 #include "gpu/pm4/pending_write_snapshot.hpp"
@@ -2546,37 +2547,16 @@ static void honor_event_write(const Pm4Command& c) {
 // DOLL uses two immediate-fill instances: the 4-byte per-segment label init above, and 64 KiB
 // zero-fills of freshly allocated 64 KiB-aligned command-stream chunks. Issue #189 completes the
 // address-backed sibling: a selected address source is copied only when the whole source and
-// destination spans are mapped. Raw selector arguments do not distinguish the forms: the title's
-// captured immediate-zero call passes 3/3, values which overlap the memory/L2 vocabulary. New HLE
-// packets therefore preserve sourceKind in kDmaDataAddressSource; historical packets retain the
-// established >32-bit address fallback. GDS offsets and malformed/unmapped endpoints fail closed.
+// destination spans are mapped. kDmaDataAddressSource marks it; historical packets retain the
+// established >32-bit address fallback. Malformed and unmapped endpoints fail closed.
 // CONFIDENCE: HIGH on immediate fill and mapped address-copy behavior; MED on the large-fill form.
 enum class DmaDataForm { Invalid, Immediate, Copy, GdsImmediate, MemoryToGds };
 
-// The destination selector occupies the LOW byte of the packed `dd_sels` word: the HLE builder writes
-// `(a2 & 0xff) | ((a3 & 0xff) << 8)`, and a2 is the argument that tracks the destination DOMAIN. This
-// resolves the `srcSel?`/`dstSel?` question the HLE prototype left open at CONFIDENCE: MED — the two
-// names are transposed. `agc_acb_dma_data` packs the FIRST of its two selector arguments into the low
-// byte as well, so one rule covers both builders; `Pm4Command::queue_origin` can split them if a title
-// ever forces it.
-//
-// Evidence, all of it title evidence rather than a hardware table:
-//  - Across a routed Astro Bot run the low byte partitions destinations with no overlap: 1 appears
-//    only with GDS-sized offsets (0x4, 0x24, 0xc64, 0xc68, 0xc6c, 0xc70, 0xc74, 0xc78, 0xc7c) and 3
-//    only with full 64-bit guest addresses.
-//  - Sony's parameter is `dstAddressOrOffset` (export `sceAgcDmaDataPatchSetDstAddressOrOffset`), so
-//    an offset domain exists; GDS is the only offset domain DMA_DATA has, and `sceAgcDcbAtomicGds` /
-//    `sceAgcAcbAtomicGds` / `sceAgcDriverRegisterGdsResource` are published exports.
-//  - DOLL's #312 packet (immediate zero into a memory label) passes 3 in the low byte, consistent
-//    with 3 meaning a memory destination.
-//
-// Do NOT read these values as PM4's: that same DOLL packet passes 3 in the HIGH byte for a source
-// that is demonstrably an immediate, where PM4 encodes DATA as 2. The AGC enum is its own vocabulary,
-// so the specific value 1 is pinned by prosper's title evidence above and by nothing else.
-// CONFIDENCE: MED on dst_sel==1 meaning GDS — the partition is clean and the API naming corroborates
-// it, but the sample is a handful of call sites, and no shader has yet been shown to READ these
-// offsets. The guards below keep every unrecognised form fail-closed.
+// `dd_sels` holds DST_SEL in its low byte and SRC_SEL in the next one, in the hardware's encoding
+// (hle_agc.cpp, sceAgcDcbDmaData: recorded on a console). Captures recorded before 2026-12 hold a
+// cache policy in the source byte; the address mark and the range checks below keep those sound.
 static constexpr uint32_t kDmaSelGds = 1;
+static constexpr uint32_t kDmaSelNowhere = 2;   // destination only: a prefetch into L2
 static constexpr uint32_t kDmaSelMemory = 3;
 static uint32_t dma_data_dst_sel(const Pm4Command& c) { return c.dd_sels & 0xffu; }
 static uint32_t dma_data_src_sel(const Pm4Command& c) { return (c.dd_sels >> 8) & 0xffu; }
@@ -2599,11 +2579,14 @@ static DmaDataForm dma_data_form(const Pm4Command& c, bool source_materialized =
     // sibling too: dstSel=1/srcSel=3/sourceKind=2 copies four bytes from guest memory into GDS+0x24.
     // Keep that contract narrow; GDS-to-memory and every unrecognised selector direction stay
     // fail-closed.
-    // A GDS SOURCE would make `dd_src` a small offset, which the immediate path below cannot tell from
-    // a 32-bit fill value — it would write the offset itself into guest memory. There is no title
-    // evidence for that form, so reject it rather than mis-execute it. (This is a behaviour change
-    // only for a packet whose high selector byte is 1, which no observed title emits.)
-    if (dma_data_src_sel(c) == kDmaSelGds) return DmaDataForm::Invalid;
+    if (dma_data_src_sel(c) == kDmaSelGds) {
+        const size_t gds_size = compute_gds_size();
+        const bool in_range = c.dd_src < gds_size && c.dd_bytes <= gds_size - c.dd_src;
+        const bool to_memory = dma_data_dst_sel(c) != kDmaSelGds && c.dd_dst >= 0x10000 &&
+                               (guest_writable(c.dd_dst, c.dd_bytes) ||
+                                prosper::guest_memory_gpu_write_supported(c.dd_dst, c.dd_bytes));
+        return in_range && to_memory ? DmaDataForm::Copy : DmaDataForm::Invalid;
+    }
     if (dma_data_dst_sel(c) == kDmaSelGds) {
         const size_t gds_size = compute_gds_size();
         const bool in_range = c.dd_dst < gds_size && c.dd_bytes <= gds_size - c.dd_dst;
@@ -2649,6 +2632,9 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
     if (eop_writes_disabled() || !c.dd_valid) return false;
     const uint64_t packet_addr = retained_packet_addr ? retained_packet_addr : pkt_addr(c);
     const DmaDataForm form = dma_data_form(c, authoritative_source != nullptr);
+    // An append counter on its way back to memory. Shaders write the same backing.
+    if (form == DmaDataForm::Copy && dma_data_src_sel(c) == kDmaSelGds)
+        authoritative_source = compute_gds_backing() + c.dd_src;
     // #1124 (gated): trace every DMA that targets a specific guest region — used to find whether a
     // texture's backing is (or should be) written by a CP-DMA the fold might drop/mis-form.
     if (const char* w = getenv("PROSPER_DMA_WATCH_DST")) {
@@ -3746,6 +3732,16 @@ void execute_ordered_memory_effect(const GpuState::MemoryEffect& effect) {
     apply_deferred_effect(effect.cmd);
 }
 
+bool wait_defer_model_enabled() {
+    return defer_enabled();
+}
+
+bool parked_wait_satisfied(const Pm4Command& wait) {
+    // The predicate reads queued completion writes too, so nothing is drained: a drain waits for the
+    // submit calls in progress, and those wait for the lock the caller holds.
+    return evaluate_wait_regmem_predicate(wait).satisfied;
+}
+
 bool last_fold_deferred() { return g_fold_deferring; }
 bool deferred_pending()   { return !g_deferred.empty(); }
 
@@ -4246,21 +4242,7 @@ static void diagnose_ordered_wait_acceptance(
 // that reads a retained DMA's destination) so the dependent command sees the DMA-written data —
 // in-order execution, matching real hardware where there is no "rejection", only ordering.
 void apply_retained_dma_copies(std::vector<GpuState::DmaCopy>& copies) {
-    for (const auto& copy : copies) {
-        if (!copy.dst || !copy.src || !copy.bytes) continue;
-        if (!guest_readable(copy.src, copy.bytes) || !guest_readable(copy.dst, copy.bytes)) {
-            static std::atomic<int> n{0};
-            if (n.fetch_add(1) < 8)
-                fprintf(stderr, "[agc] apply_retained_dma_copies: skipping unmapped DMA "
-                        "dst=0x%llx src=0x%llx bytes=%llu\n",
-                        (unsigned long long)copy.dst, (unsigned long long)copy.src,
-                        (unsigned long long)copy.bytes);
-            continue;
-        }
-        memmove(reinterpret_cast<void*>(uintptr_t(copy.dst)),
-                reinterpret_cast<const void*>(uintptr_t(copy.src)),
-                copy.bytes);
-    }
+    for (const auto& copy : copies) execute_ordered_dma_copy(copy, nullptr);
     copies.clear();
 }
 
@@ -4806,6 +4788,7 @@ void GpuState::apply(const Pm4Command& c) {
                     dma_data_records_truncated = true;
                 }
             }
+            if (dma_data_dst_sel(c) == kDmaSelNowhere) break;   // memory is not changed
             // Address-backed copies are ordinary in-stream producers: retain them beside draws and
             // dispatches so the ordered executor exposes old bytes to earlier consumers and copied
             // bytes to later consumers (#189). Immediate fills keep their established completion-
@@ -4891,6 +4874,11 @@ void GpuState::apply(const Pm4Command& c) {
             if (ordered_wait_satisfied)
                 diagnose_ordered_wait_acceptance(
                     c, ordered_memory_effects, ordered_base_value, ordered_overlay);
+            // The effects this wait needs belong after the work already folded. Stop here, so that the
+            // executor runs both in order; the fold is taken up again at this wait.
+            if ((wait_overlaps_dma || (wait_overlaps_effect && !ordered_wait_satisfied)) &&
+                pause_at_wait(c))
+                break;
             if (wait_overlaps_dma) {
                 // In-order execution (#2975): apply the retained DMAs so the wait observes the
                 // copied bytes. Real hardware has no "rejection" — the DMA engine writes, then
@@ -4933,6 +4921,7 @@ void GpuState::apply(const Pm4Command& c) {
                     const WaitRegMemPredicateSample decision = evaluate_wait_regmem_predicate(c);
                     diagnostics::perf::note_wait_regmem_direct_evaluation(
                         decision.readable, decision.comparison_supported, decision.satisfied);
+                    if (!decision.satisfied && pause_at_wait(c)) break;
                     if (!decision.satisfied) {
                         // Barrier model (#312), opt-in via PROSPER_WAIT_DEFER=1: pause the queue —
                         // everything downstream defers until the condition holds (see the model
@@ -5426,7 +5415,16 @@ static size_t run_command_buffer_segment(const uint32_t* buf, size_t dwords, Gpu
     for (auto& c : ops) {
         c.stream_order = st.command_order + 1;
         c.queue_origin = g_fold_origin;   // #1226: retained by deferred/pended effects
+        if (submit_queue_log_enabled()) log_queue_packet(c);
         st.apply(c);
+        if (st.wait_pause && st.wait_pause->wait) {
+            // The wait is folded again when the queue resumes; an enclosing jump is not.
+            const uint32_t* packet = c.payload - 1;
+            const uint32_t* next = c.kind == Pm4Command::Kind::WaitRegMem ? packet : packet + c.len;
+            if (next < buf + consumed)
+                st.wait_pause->rest.push_back({next, static_cast<size_t>(buf + consumed - next)});
+            break;
+        }
     }
     // PROSPER_BINDTRACE (#305): per-top-level-fold census. A stream that issues draws but contains
     // no shader-program bind of its own is running on the register state a PREVIOUS submit left —
@@ -5522,10 +5520,19 @@ size_t run_command_buffer(const uint32_t* buf, size_t dwords, GpuState& st,
 size_t run_command_buffers(const CommandBuffer* buffers, size_t buffer_count, GpuState& st,
                            size_t* consumed_dwords) {
     size_t packets = 0;
-    for (size_t i = 0; i < buffer_count; ++i)
+    for (size_t i = 0; i < buffer_count; ++i) {
         packets += run_command_buffer_segment(buffers[i].data, buffers[i].dwords, st,
                                                consumed_dwords ? &consumed_dwords[i] : nullptr,
                                                i == 0);
+        if (st.wait_pause && st.wait_pause->wait) {
+            st.wait_pause->rest.insert(st.wait_pause->rest.end(), buffers + i + 1,
+                                       buffers + buffer_count);
+            if (consumed_dwords)
+                for (size_t j = i + 1; j < buffer_count; ++j)
+                    consumed_dwords[j] = buffers[j].dwords;
+            break;
+        }
+    }
     return packets;
 }
 

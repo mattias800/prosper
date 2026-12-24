@@ -856,21 +856,45 @@ TEST(EopWrite, Contract) {
               "a low destination without the GDS selector is not routed into GDS");
     }
 
-    // A GDS SOURCE (high selector byte) makes dd_src a small offset, which the immediate path cannot
-    // distinguish from a 32-bit fill value — it would write the offset itself into guest memory.
-    // No title emits this form, so it must be rejected rather than mis-executed.
+    // An append counter goes back to memory: the source is a GDS offset, never a value or an address.
     {
-        alignas(4) uint32_t target = 0xDEADBEEFu;
-        const uint64_t dst = (uint64_t)(uintptr_t)&target;
+        uint8_t* gds = compute_gds_backing();
+        const uint32_t counter = 0x00012345u;
+        std::memcpy(gds + 0xc68, &counter, sizeof counter);
+        alignas(8) uint32_t target[2] = {0xDEADBEEFu, 0xDEADBEEFu};
+        const auto copy = [&](uint32_t offset) {
+            const uint64_t dst = (uint64_t)(uintptr_t)&target[0];
+            uint32_t dma[7] = {};
+            dma[0] = PM4(7, IT_NOP, R_DMA_DATA);
+            dma[1] = (uint32_t)dst;
+            dma[2] = (uint32_t)(dst >> 32);
+            dma[3] = offset;
+            dma[5] = 4;
+            dma[6] = 3u | (1u << 8) | kDmaDataAddressSource;
+            GpuState st;
+            run_cb(dma, 7, st);
+            CHECK(st.dma_copies.size() == 1, "a GDS source is kept in order with the draws");
+            for (const auto& c : st.dma_copies) execute_ordered_dma_copy(c, nullptr);
+        };
+        copy(0xc68);
+        CHECK(target[0] == counter && target[1] == 0xDEADBEEFu,
+              "a GDS source copies the counter's value to memory");
+        copy(uint32_t(compute_gds_size()) - 2u);
+        CHECK(target[0] == counter, "a GDS source that leaves the share copies nothing");
+    }
+
+    // Destination select 2 is "nowhere": a prefetch. The bytes named as destination stay as they are.
+    {
+        alignas(8) uint32_t target[2] = {0xDEADBEEFu, 0xDEADBEEFu};
+        const uint64_t dst = (uint64_t)(uintptr_t)&target[0];
         uint32_t dma[7] = {};
         dma[0] = PM4(7, IT_NOP, R_DMA_DATA);
         dma[1] = (uint32_t)dst; dma[2] = (uint32_t)(dst >> 32);
-        dma[3] = 0xc68;         dma[4] = 0;     // a GDS offset masquerading as a 32-bit immediate
         dma[5] = 4;
-        dma[6] = 3 | (1u << 8);                 // dst_sel = memory, src_sel = GDS
+        dma[6] = 2u | (2u << 8);
         GpuState st; run_cb(dma, 7, st);
-        CHECK(target == 0xDEADBEEFu,
-              "a GDS source is rejected, not written as immediate data");
+        CHECK(target[0] == 0xDEADBEEFu && st.dma_copies.empty(),
+              "a DMA to nowhere changes no memory");
     }
 
     // The alignment guards were both deletable with every case green. The byte-count one matters:

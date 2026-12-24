@@ -722,42 +722,39 @@ inline bool validate_dma_copies(const GpuCaptureFile& capture, std::string& erro
     for (const auto& copy : capture.dma_copies) {
         const bool destination_gds = captured_dma_destination_is_gds(copy.sels);
         const bool source_gds = captured_dma_source_is_gds(copy.sels);
-        if (source_gds) {
-            error = "unsupported ordered DMA GDS source selector";
-            return false;
-        }
         if (destination_gds && !captured_dma_memory_to_gds_is_supported(copy)) {
             error = "unsupported ordered DMA memory-to-GDS selector form";
             return false;
         }
-        const bool gds_destination_valid = !destination_gds ||
-            (captured_dma_memory_to_gds_is_supported(copy) &&
-             copy.dst < 64u * 1024u && copy.bytes <= 64u * 1024u - copy.dst &&
-             !(copy.dst & 3u) && !(copy.bytes & 3u) &&
-             ((copy.destination_blob_index == 0xFFFFFFFFu &&
-               copy.destination_blob_offset == 0 &&
-               (capture_is_metadata_only(capture) ||
-                capture_has_internal_gds_descriptor(capture))) ||
-              (copy.destination_blob_index != 0xFFFFFFFFu &&
-               copy.destination_blob_offset == copy.dst)));
-        if (destination_gds && copy.destination_blob_index != 0xFFFFFFFFu) {
-            if (copy.destination_blob_index >= capture.blobs.size()) {
-                error = "ordered DMA GDS destination references an invalid capture blob";
+        // Which bytes of the 64 KiB GDS one end of the copy names, and where the capture keeps them.
+        const auto gds_end_valid = [&](uint64_t offset, uint32_t blob_index, uint64_t blob_offset) {
+            if (offset >= 65536u || copy.bytes > 65536u - offset || (offset & 3u) ||
+                (copy.bytes & 3u))
+                return false;
+            if (blob_index == 0xFFFFFFFFu)
+                return blob_offset == 0 && (capture_is_metadata_only(capture) ||
+                                            capture_has_internal_gds_descriptor(capture));
+            if (blob_index >= capture.blobs.size()) {
+                error = "ordered DMA GDS range references an invalid capture blob";
                 return false;
             }
-            const auto& blob = capture.blobs[copy.destination_blob_index];
+            const auto& blob = capture.blobs[blob_index];
             if (blob.guest_addr != 0 ||
                 (!capture_blob_payload_omitted(blob) &&
-                 (blob.bytes.size() != 64u * 1024u ||
-                  blob.bytes_read != blob.bytes.size()))) {
-                error = "ordered DMA GDS destination has an invalid pre-submit snapshot";
+                 (blob.bytes.size() != 65536u || blob.bytes_read != blob.bytes.size()))) {
+                error = "ordered DMA GDS range has an invalid pre-submit snapshot";
                 return false;
             }
-        }
-        if ((!destination_gds && !copy.dst) || !copy.src || !copy.bytes ||
-            copy.bytes > max_blob_bytes() || !gds_destination_valid ||
-            (!destination_gds &&
-             copy.dst > std::numeric_limits<uint64_t>::max() - copy.bytes) ||
+            return blob_offset == offset;
+        };
+        const bool gds_ends_valid =
+            (!destination_gds ||
+             gds_end_valid(copy.dst, copy.destination_blob_index, copy.destination_blob_offset)) &&
+            (!source_gds ||
+             gds_end_valid(copy.src, copy.source_blob_index, copy.source_blob_offset));
+        if ((!destination_gds && !copy.dst) || (!source_gds && !copy.src) || !copy.bytes ||
+            copy.bytes > max_blob_bytes() || !gds_ends_valid ||
+            (!destination_gds && copy.dst > std::numeric_limits<uint64_t>::max() - copy.bytes) ||
             copy.src > std::numeric_limits<uint64_t>::max() - copy.bytes ||
             !validate_blob(copy.destination_blob_index, copy.destination_blob_offset, copy.bytes,
                            "ordered DMA destination references an invalid capture blob",

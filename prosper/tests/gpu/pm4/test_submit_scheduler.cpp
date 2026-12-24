@@ -1,0 +1,270 @@
+// The guest's queues wait for each other (submit_scheduler.hpp): real packets, folded for real, with
+// the clock in the test's hand.
+#include "gpu/pm4/submit_scheduler.hpp"
+
+#include "gpu/execute/gpu_execute.hpp"
+#include "gpu/pm4/command_processor.hpp"
+#include "gpu/pm4/pm4_decode.hpp"
+#include "hle/dispatch/dispatch.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <vector>
+
+namespace {
+using namespace prosper::gpu;
+using Words = std::vector<uint32_t>;
+
+constexpr uint64_t kGraphics = 0, kCompute = 0x100, kOther = 0x200;
+
+uint32_t header(uint32_t length, uint32_t kind) {
+    return 0xC0000000u | ((length - 2u) << 16u) | (IT_NOP << 8u) | (kind << 2u);
+}
+uint32_t low(const uint64_t* address) {
+    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(address));
+}
+uint32_t high(const uint64_t* address) {
+    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(address) >> 32u);
+}
+
+// A command buffer: labels it writes and labels it waits for.
+struct Buffer {
+    Words words;
+    Buffer& write(const uint64_t* label, uint32_t value) {
+        words.insert(words.end(),
+                     {header(7, R_RELEASE_MEM), low(label), high(label), 1u, value, 0u, 0x2du});
+        return *this;
+    }
+    Buffer& wait(const uint64_t* label, uint32_t value) {
+        words.insert(words.end(), {header(8, R_WAIT_MEM_64), low(label), high(label), 0xffffffffu,
+                                   0u, value, 0u, 3u});
+        return *this;
+    }
+    // DMA_DATA of four bytes, memory to memory.
+    Buffer& copy(const uint64_t* to, const uint64_t* from) {
+        words.insert(words.end(), {header(7, R_DMA_DATA), low(to), high(to), low(from), high(from),
+                                   4u, kDmaDataAddressSource});
+        return *this;
+    }
+};
+
+// A jump runs `target` and then goes on behind itself.
+Buffer& jump(Buffer& from, const Buffer& target) {
+    const auto* words = reinterpret_cast<const uint64_t*>(target.words.data());
+    from.words.insert(from.words.end(), {header(4, R_JUMP), low(words), high(words),
+                                         static_cast<uint32_t>(target.words.size())});
+    return from;
+}
+
+class SubmitSchedulerTest : public testing::Test {
+protected:
+    // What the guest sees: a label is written once the queued completion writes are out.
+    void submit(uint64_t queue, const std::vector<const Buffer*>& buffers) {
+        SubmitStream stream;
+        stream.queue = queue;
+        stream.entry = "test";
+        for (const Buffer* buffer : buffers)
+            stream.rest.push_back({buffer->words.data(), buffer->words.size()});
+        scheduler.submit(std::move(stream), now);
+        prosper_gpu_drain_completion_writes();
+    }
+    void poll_at(uint64_t ms) {
+        now = ms;
+        scheduler.poll(now);
+        prosper_gpu_drain_completion_writes();
+    }
+    void run(SubmitStream& stream, WaitPause& pause) {
+        ASSERT_LT(++pieces, 1000) << "the scheduler runs the same piece for ever";
+        GpuState& state = states[stream.queue];
+        state.wait_pause = &pause;
+        run_command_buffers(stream.rest.data(), stream.rest.size(), state);
+        state.wait_pause = nullptr;
+    }
+
+    std::map<uint64_t, GpuState> states;
+    int pieces = 0;
+    uint64_t now = 1000;
+    SubmitScheduler scheduler{
+        [this](SubmitStream& stream, WaitPause& pause) { run(stream, pause); },
+        [](const Pm4Command& wait) { return parked_wait_satisfied(wait); },
+        {.idle_ms = 250, .parked_ms = 2000, .give_up_after = 3, .give_up_ms = 5000}};
+    alignas(8) uint64_t a = 0, b = 0, c = 0;
+};
+
+TEST_F(SubmitSchedulerTest, AWaitThatHoldsStopsNothing) {
+    a = 1;
+    const auto buffer = Buffer{}.wait(&a, 1).write(&b, 1);
+    submit(kGraphics, {&buffer});
+    EXPECT_EQ(b, 1u);
+    EXPECT_FALSE(scheduler.parked());
+    EXPECT_EQ(scheduler.resumed(), 0u);
+}
+
+// Graphics writes A, waits for compute's answer B, and only then writes C; compute waits for A. Each
+// has work on both sides of the other's.
+TEST_F(SubmitSchedulerTest, TwoQueuesThatWaitForEachOtherRunInTheirOrder) {
+    const auto graphics = Buffer{}.write(&a, 1).wait(&b, 1).write(&c, 1);
+    const auto compute = Buffer{}.wait(&a, 1).write(&c, 7).write(&b, 1);
+    submit(kGraphics, {&graphics});
+    EXPECT_EQ(a, 1u);
+    EXPECT_EQ(c, 0u) << "graphics ran past its wait";
+    EXPECT_TRUE(scheduler.parked());
+    submit(kCompute, {&compute});
+    EXPECT_FALSE(scheduler.parked());
+    EXPECT_EQ(b, 1u);
+    EXPECT_EQ(c, 1u) << "compute's write came last";
+    EXPECT_EQ(scheduler.resumed(), 1u);
+    EXPECT_EQ(scheduler.timeouts(), 0u);
+}
+
+TEST_F(SubmitSchedulerTest, ALaterSubmissionOfAParkedQueueStaysBehindIt) {
+    const auto first = Buffer{}.wait(&a, 1).write(&b, 1);
+    const auto second = Buffer{}.write(&b, 2);
+    const auto writer = Buffer{}.write(&a, 1);
+    submit(kGraphics, {&first});
+    submit(kGraphics, {&second});
+    EXPECT_EQ(b, 0u);
+    submit(kCompute, {&writer});
+    EXPECT_EQ(b, 2u) << "the first submission ran last";
+    EXPECT_FALSE(scheduler.parked());
+}
+
+TEST_F(SubmitSchedulerTest, TheBuffersAfterTheWaitingOneAreKept) {
+    const auto first = Buffer{}.write(&c, 1).wait(&a, 1);
+    const auto second = Buffer{}.write(&b, 5);
+    submit(kGraphics, {&first, &second});
+    EXPECT_EQ(c, 1u);
+    EXPECT_EQ(b, 0u);
+    a = 1;   // the CPU writes labels too
+    poll_at(now + 1);
+    EXPECT_EQ(b, 5u);
+    EXPECT_EQ(scheduler.timeouts(), 0u);
+}
+
+// What follows the wait inside the jump's target runs before what follows the jump.
+TEST_F(SubmitSchedulerTest, AWaitInsideAJumpResumesThereAndThenReturns) {
+    const auto inner = Buffer{}.write(&c, 1).wait(&a, 1).write(&b, 3);
+    Buffer outer;
+    jump(outer, inner).wait(&b, 3).write(&b, 4);
+    submit(kGraphics, {&outer});
+    EXPECT_EQ(c, 1u);
+    EXPECT_EQ(b, 0u);
+    c = 0;
+    a = 1;
+    poll_at(now + 1);
+    EXPECT_EQ(b, 4u);
+    EXPECT_EQ(c, 0u) << "the work before the wait ran twice";
+}
+
+TEST_F(SubmitSchedulerTest, OneSubmissionMayStopAtSeveralWaits) {
+    const auto graphics = Buffer{}.wait(&a, 1).write(&b, 1).wait(&a, 2).write(&b, 2);
+    const auto one = Buffer{}.write(&a, 1), two = Buffer{}.write(&a, 2);
+    submit(kGraphics, {&graphics});
+    submit(kCompute, {&one});
+    EXPECT_EQ(b, 1u);
+    EXPECT_TRUE(scheduler.parked());
+    submit(kOther, {&two});
+    EXPECT_EQ(b, 2u);
+    EXPECT_FALSE(scheduler.parked());
+}
+
+// What the first part of a submission decides holds for the rest of it, and for no other.
+TEST(SubmitScheduler, ASubmissionKeepsItsDecisionsAcrossAWait) {
+    alignas(8) static uint64_t label = 0;
+    label = 0;
+    std::vector<std::optional<bool>> seen;
+    prosper::gpu::GpuState state;
+    prosper::gpu::SubmitScheduler scheduler(
+        [&](prosper::gpu::SubmitStream& stream, prosper::gpu::WaitPause& pause) {
+            seen.push_back(stream.sampled_in);
+            stream.sampled_in = false;
+            state.wait_pause = &pause;
+            prosper::gpu::run_command_buffers(stream.rest.data(), stream.rest.size(), state,
+                                              nullptr);
+            state.wait_pause = nullptr;
+        },
+        prosper::gpu::parked_wait_satisfied);
+    const auto waits = Buffer{}.wait(&label, 1), plain = Buffer{}.wait(&label, 1);
+    for (const Buffer* buffer : {&waits, &plain})
+        scheduler.submit({.rest = {{buffer->words.data(), buffer->words.size()}}}, 0);
+    label = 1;
+    scheduler.poll(1);
+    EXPECT_FALSE(scheduler.parked());
+    EXPECT_EQ(seen, (std::vector<std::optional<bool>>{std::nullopt, false, std::nullopt}));
+}
+
+// Through the driver's own entry, whose executor runs the copy: it is still unordered with the pipe
+// when the wait on its destination is reached.
+TEST(SubmitSchedulerDriver, AQueueCanWaitForItsOwnCopy) {
+    prosper::register_builtin_hle();
+    const auto submit =
+        reinterpret_cast<uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(
+            prosper::Hle::lookup("UglJIZjGssM"));   // sceAgcDriverSubmitDcb
+    ASSERT_NE(submit, nullptr);
+    alignas(8) static uint64_t from = 1, to = 0, after = 0;
+    const auto buffer = Buffer{}.copy(&to, &from).wait(&to, 1).write(&after, 1);
+    struct {
+        const uint32_t* address;
+        uint32_t dwords, pad;
+    } const packet{buffer.words.data(), static_cast<uint32_t>(buffer.words.size()), 0};
+    submit(reinterpret_cast<uintptr_t>(&packet), 0, 0, 0, 0, 0);
+    prosper_gpu_drain_completion_writes();
+    EXPECT_EQ(to, 1u);
+    EXPECT_EQ(after, 1u) << "the submission stood at a wait its own copy satisfies";
+}
+
+TEST_F(SubmitSchedulerTest, AWaitNothingSatisfiesIsPassedAfterAWhile) {
+    const auto buffer = Buffer{}.wait(&a, 1).write(&b, 1).wait(&a, 1).write(&c, 1);
+    submit(kGraphics, {&buffer});
+    poll_at(now + 249);
+    EXPECT_EQ(b, 0u);
+    poll_at(now + 1);
+    EXPECT_EQ(b, 1u);
+    EXPECT_EQ(c, 0u) << "only the wait that ran out is passed";
+    EXPECT_EQ(scheduler.timeouts(), 1u);
+    poll_at(now + 250);
+    EXPECT_EQ(c, 1u);
+    EXPECT_FALSE(scheduler.parked());
+}
+
+// While other queues run, theirs may be the write this one waits for.
+TEST_F(SubmitSchedulerTest, ABusyMachineIsGivenLongerThanAnIdleOne) {
+    const auto stuck = Buffer{}.wait(&a, 1).write(&b, 1);
+    const auto busy = Buffer{}.write(&c, 1);
+    submit(kGraphics, {&stuck});
+    for (int i = 0; i < 19; ++i) {
+        now += 100;
+        submit(kCompute, {&busy});
+    }
+    EXPECT_EQ(b, 0u);
+    EXPECT_EQ(scheduler.timeouts(), 0u);
+    now += 100;
+    submit(kCompute, {&busy});
+    EXPECT_EQ(b, 1u);
+    EXPECT_EQ(scheduler.timeouts(), 1u);
+}
+
+// Labels prosper never writes must cost a title a few waits, not one per frame.
+TEST_F(SubmitSchedulerTest, AQueueWhoseWaitsKeepRunningOutIsNotStoppedForAWhile) {
+    const auto buffer = Buffer{}.wait(&a, 1).write(&b, 1);
+    for (int i = 0; i < 3; ++i) {
+        b = 0;
+        submit(kGraphics, {&buffer});
+        EXPECT_EQ(b, 0u);
+        poll_at(now + 250);
+        EXPECT_EQ(b, 1u);
+    }
+    EXPECT_EQ(scheduler.timeouts(), 3u);
+    b = 0;
+    submit(kGraphics, {&buffer});
+    EXPECT_EQ(b, 1u) << "the fourth is not stopped";
+    now += 5001;
+    b = 0;
+    submit(kGraphics, {&buffer});
+    EXPECT_EQ(b, 0u) << "and later it is again";
+}
+}   // namespace
