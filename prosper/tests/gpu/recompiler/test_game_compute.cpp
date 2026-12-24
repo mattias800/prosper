@@ -6374,8 +6374,10 @@ int main() {
                       DataFormat::Float32, 1) &&
                       prosper::frontend::compute_native_2d_transfer_format_compatible(
                           DataFormat::Float10_11_11, 3) &&
+                      prosper::frontend::compute_native_2d_transfer_format_compatible(
+                          DataFormat::Float16, 1) &&
                       !prosper::frontend::compute_native_2d_transfer_format_compatible(
-                          DataFormat::Float16, 1),
+                          DataFormat::Unorm16, 1),
                   "native 2D transfer admits exact formats and packed R11 bit-copy compatibility");
             {
                 prosper::gpu::ShaderResource single_level{};

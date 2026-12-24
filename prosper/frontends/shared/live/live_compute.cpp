@@ -21,6 +21,7 @@
 #include "diagnostics/transfer_pressure.hpp"
 #include "shared/compute/buffer_arena_registry.hpp"
 #include "shared/compute/compute_transfer_gate_stats.hpp"
+#include "shared/compute/image_handoff.hpp"
 #include "shared/compute/gpu_retile_census.hpp"
 #include "shared/compute/parent_scan.hpp"
 #include "shared/compute/compute_phase_attribution.hpp"
@@ -781,14 +782,7 @@ struct CachedComputeImage {
     VkDeviceSize result_bytes = 0;
 };
 
-enum class ComputeTransferBorrowResult : uint8_t {
-    NotAttempted,
-    Hit,
-    NoCache,
-    InvalidCache,
-    AuthorityChanged,
-    MetadataUnproven,
-};
+using prosper::frontend::ComputeTransferBorrowResult;
 
 bool persistent_compute_buffer_enabled(uint32_t bytes) {
     static const bool enabled =
@@ -3773,18 +3767,6 @@ const char* compute_transfer_gate_role_name(ComputeTransferGateRole role) {
     return "none";
 }
 
-const char* compute_transfer_borrow_result_name(ComputeTransferBorrowResult result) {
-    switch (result) {
-        case ComputeTransferBorrowResult::NotAttempted: return "not-attempted";
-        case ComputeTransferBorrowResult::Hit: return "hit";
-        case ComputeTransferBorrowResult::NoCache: return "no-cache";
-        case ComputeTransferBorrowResult::InvalidCache: return "invalid-cache";
-        case ComputeTransferBorrowResult::AuthorityChanged: return "authority-changed";
-        case ComputeTransferBorrowResult::MetadataUnproven: return "metadata-unproven";
-    }
-    return "unknown";
-}
-
 void increment_gate_counter(uint64_t& value, bool condition = true) {
     if (condition) value = saturating_increment(value);
 }
@@ -3936,10 +3918,9 @@ public:
                          static_cast<unsigned long long>(resource.gpu_addr),
                          cache_candidate ? 1u : 0u, persistent_setup ? 1u : 0u,
                          ordinary_2d ? 1u : 0u, format_compatible ? 1u : 0u,
-                         transfer_dimension ? 1u : 0u, hostless ? 1u : 0u,
-                         format_match ? 1u : 0u, validation_enabled ? 1u : 0u,
-                         native_defined ? 1u : 0u,
-                         compute_transfer_borrow_result_name(borrow_result));
+                         transfer_dimension ? 1u : 0u, hostless ? 1u : 0u, format_match ? 1u : 0u,
+                         validation_enabled ? 1u : 0u, native_defined ? 1u : 0u,
+                         prosper::frontend::compute_transfer_borrow_result_name(borrow_result));
         }
     }
 
@@ -9526,8 +9507,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         r->format, sampled_components);
                 const bool native_transfer_dimension =
                     (dim_3d && native_3d_transfer_enabled()) ||
-                    (ordinary_2d_view && native_2d_transfer_enabled() &&
-                     transfer_format_compatible);
+                    // One layer is the same copy whichever way the shader declares its view. Unity
+                    // samples every screen texture as a one-layer array.
+                    ((ordinary_2d_view || (one_layer_2d_array_view && !r->depth_compare)) &&
+                     native_2d_transfer_enabled() && transfer_format_compatible);
                 const bool transfer_hostless = !r->host_data;
                 const bool transfer_format_match =
                     compute_transfer_vk_formats_bit_compatible(
@@ -9619,6 +9602,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                              bi.binding,
                                              (unsigned long long)r->gpu_addr);
                         }
+                        if (!borrowed) {
+                            if (transfer_borrow_result == ComputeTransferBorrowResult::NoCache) {
+                                prosper::frontend::ComputeImageBorrowObservation seen;
+                                ctx.scan_image_cache_for_near_miss(storage_key, seen);
+                                prosper::frontend::report_image_handoff_near_miss(
+                                    storage_key.gpu_addr, storage_key.width, storage_key.height,
+                                    seen);
+                            }
+                            bi.handoff_refusal =
+                                prosper::frontend::image_handoff_refusal(transfer_borrow_result);
+                        }
                         if (borrowed) {
                             bi.compute_transfer_seed_key = storage_key;
                             bi.compute_transfer_seed_borrowed = true;
@@ -9631,6 +9625,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                              dim_3d ? "3D" : "2D", bi.binding,
                                              (unsigned long long)r->gpu_addr);
                         }
+                    } else {
+                        bi.handoff_refusal = prosper::frontend::image_handoff_refusal(
+                            bi.mip_levels, native_transfer_dimension, transfer_format_match);
                     }
                     bi.persistent = ctx.acquire_cached_image(
                         bi.cache_key,
@@ -10567,7 +10564,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             bpb && native_bc_format == VK_FORMAT_UNDEFINED ? "sampled-decode"
                                                                            : "sampled-load",
                             *r, need,
-                            bi.persistent        ? "changed-in-guest-memory"
+                            bi.persistent        ? bi.handoff_refusal
                             : bi.cache_candidate ? "not-in-cache"
                                                  : "not-cacheable");
                     if (needs_sampled_upload && sampled_dcc_fast_clear) {
@@ -13672,7 +13669,8 @@ bool storage_image_writeback_raw_uvec4(const uint32_t* channels, size_t channel_
 bool compute_native_2d_transfer_format_compatible(prosper::gpu::DataFormat format,
                                                   uint32_t components) {
     // Keep this intentionally narrower than every format the sampled uploader can materialize.
-    // Ordinary 2D FP16 is deliberately converted to RGBA8 on the sampled side. Packed R11 is the
+    // The caller also compares the two images' formats, which keeps out an FP16 texture the sampled
+    // side converts to RGBA8. Packed R11 is the
     // one cross-format exception: exact storage uses R32_UINT and sampling uses B10G11R11, whose
     // equal four-byte texels are copied bit-for-bit. Other admitted formats use one native VkFormat.
     using prosper::gpu::DataFormat;
@@ -13680,8 +13678,8 @@ bool compute_native_2d_transfer_format_compatible(prosper::gpu::DataFormat forma
         format == DataFormat::Float10_11_11 && components == 3;
     const bool unorm2_10 =
         format == DataFormat::Unorm2_10_10_10 && components == 4;
-    const bool float_or_unorm = format == DataFormat::Float32 ||
-        format == DataFormat::Unorm8 || packed_r11 || unorm2_10;
+    const bool float_or_unorm = format == DataFormat::Float32 || format == DataFormat::Float16 ||
+                                format == DataFormat::Unorm8 || packed_r11 || unorm2_10;
     const bool exact_uint = native_uint_storage_image(format, components, false);
     if (!float_or_unorm && !exact_uint) return false;
     if (!packed_r11 && !exact_uint &&
