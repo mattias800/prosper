@@ -4,11 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include "gpu/recompiler/rdna2_cfg_scalar_merge_routes.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_pc_index.hpp"
 #include <optional>
 
 namespace prosper::gpu {
@@ -39,11 +39,9 @@ bool sgpr_dead_at_merge(const std::vector<Rdna2Inst>& ins, uint32_t target, int 
     // scan used to reject that safe shape merely because it encountered the second branch. Explore
     // BOTH successors of every recognized conditional branch; a read on either path fails the proof,
     // while a redefinition/end terminates only that path. The visited set also bounds back-edges.
-    std::unordered_map<uint32_t, size_t> pc_to_index;
-    for (size_t i = 0; i < ins.size(); ++i) pc_to_index.emplace(ins[i].pc, i);
-    const auto start = pc_to_index.find(target);
-    if (start == pc_to_index.end()) return false;
-    std::vector<size_t> pending{start->second};
+    const size_t start = rdna2_index_of_pc(ins, target);
+    if (start == ins.size()) return false;
+    std::vector<size_t> pending{start};
     std::vector<uint8_t> visited(ins.size(), 0);
     while (!pending.empty()) {
         size_t index = pending.back();
@@ -54,8 +52,8 @@ bool sgpr_dead_at_merge(const std::vector<Rdna2Inst>& ins, uint32_t target, int 
         if (in.is_end) continue;   // this path ends without a read
         // NOLINTNEXTLINE(bugprone-optional-value-conversion): engagement ends this worklist path.
         if (auto result =
-                detail::CfgScalarMergeRoutes{in, R, data_read_ok, std::cref(block), pc_to_index,
-                                             pending, index, ins, mask_widths, vopc_sgpr_pair_kills}
+                detail::CfgScalarMergeRoutes{in, R, data_read_ok, std::cref(block), pending, index,
+                                             ins, mask_widths, vopc_sgpr_pair_kills}
                     .step()) {
             if (!*result) return false;
             continue;

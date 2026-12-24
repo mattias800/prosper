@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
-#include <unordered_map>
 #include <vector>
 
 namespace prosper::gpu::detail {
@@ -14,7 +13,6 @@ struct CfgScalarMergeRoutes {
     int& R;
     const bool& data_read_ok;
     const std::function<bool(const Rdna2Inst&, const char*)>& block;
-    std::unordered_map<uint32_t, std::size_t>& pc_to_index;
     std::vector<std::size_t>& pending;
     std::size_t& index;
     const std::vector<Rdna2Inst>& ins;

@@ -1,4 +1,5 @@
 // Original scalar CFG case groups; native path exits are retained.
+#include "gpu/recompiler/rdna2_pc_index.hpp"
 #include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include <cstdint>
 #include "gpu/recompiler/rdna2_cfg_scalar_merge_routes.hpp"
@@ -101,11 +102,11 @@ std::optional<bool> CfgScalarMergeRoutes::sopp() {
                 if (in.opcode == 0x02 || (in.opcode >= 0x04 && in.opcode <= 0x09)) {
                     const int64_t branch_pc =
                         static_cast<int64_t>(in.pc) + in.len_dwords + in.simm16;
-                    const auto branch = branch_pc >= 0
-                                            ? pc_to_index.find(static_cast<uint32_t>(branch_pc))
-                                            : pc_to_index.end();
-                    if (branch == pc_to_index.end()) return false;
-                    pending.push_back(branch->second);
+                    const size_t branch =
+                        branch_pc >= 0 ? rdna2_index_of_pc(ins, static_cast<uint32_t>(branch_pc))
+                                       : ins.size();
+                    if (branch == ins.size()) return false;
+                    pending.push_back(branch);
                     if (in.opcode != 0x02) {
                         if (index + 1 >= ins.size()) return false;
                         pending.push_back(index + 1);

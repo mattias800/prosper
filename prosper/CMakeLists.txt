@@ -2859,6 +2859,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_fragment_wave_minimum.cpp
     INCLUDES src tests tests/gpu/recompiler
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_cfg_must_dataflow
+    SOURCES tests/gpu/recompiler/test_cfg_must_dataflow.cpp
+    INCLUDES src tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_populated_exec
     SOURCES tests/gpu/recompiler/test_populated_exec.cpp
     INCLUDES src tests tests/gpu/recompiler
