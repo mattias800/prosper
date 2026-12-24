@@ -39,6 +39,8 @@ inline std::vector<uint32_t> expected(Options options = {}) {
     auto result = input();
     for (uint32_t lane = 0; lane < lanes; ++lane) {
         const uint32_t wave = lane / 64u, base = wave * 64u;
+        if (options.unsafe == Unsafe::CrossingEdge && options.loop && !trips[wave]) continue;
+        if (options.unsafe == Unsafe::NonuniformGuard && !wave) continue;
         const uint32_t peer = options.differing_peers && wave % 2u ? 63u : 31u;
         const uint32_t added = options.loop ? trips[wave] : 0u;
         result[lanes * 3u + lane] = data(lane) + added + data(base + peer) + added +

@@ -42,6 +42,8 @@ private:
     bool active_ = true;
 };
 
+// The last refusal of this program in the attempt that is open, or the one on record without one.
+std::string pending_reject_reason(uint64_t program_address);
 bool defer_recompile_diagnostic(const RecompileDiagnosticContext&, const char* tag,
                                 const char* role, const char* payload);
 bool defer_terminal_reject_reason(uint64_t program_address, const char* tag, const char* payload);

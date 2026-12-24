@@ -242,6 +242,34 @@ TEST(NativeComputeLaunch, CompleteGroupsAreSeparateFromCompleteGuestWaves) {
     e.prove(prefix_program());
     expect_no_physical_sites(e);
 }
+// An indirect dispatch counts groups, so its groups are whole although their number is unknown.
+TEST(NativeComputeLaunch, AnIndirectLaunchHasCompleteLocalGroups) {
+    using Launch = ComputeDispatchLaunchState;
+    for (const uint32_t wave : {32u, 64u}) {
+        ComputeShaderConfig indirect;
+        indirect.local_x = 64;
+        indirect.wave_size = wave;
+        prosper::test::complete_compute_launch(indirect);
+        indirect.threads_x = indirect.threads_y = indirect.threads_z = 0;
+        indirect.dispatch_launch.known &= ~(Launch::kDimX | Launch::kDimY | Launch::kDimZ);
+        indirect.dispatch_launch.dimensions = {};
+        EXPECT_FALSE(compute_dispatch_has_complete_groups(indirect));
+        EXPECT_TRUE(
+            compute_launch_has_complete_local_groups(compute_dispatch_launch_profile(indirect)));
+        auto partial = indirect;
+        partial.dispatch_launch.initiator |= 2;   // PARTIAL_TG_EN
+        EXPECT_FALSE(
+            compute_launch_has_complete_local_groups(compute_dispatch_launch_profile(partial)));
+        auto unknown = indirect;
+        unknown.dispatch_launch.known &= ~Launch::kInitiator;
+        EXPECT_FALSE(
+            compute_launch_has_complete_local_groups(compute_dispatch_launch_profile(unknown)));
+        auto other_size = indirect;
+        other_size.local_x = 32;
+        EXPECT_FALSE(
+            compute_launch_has_complete_local_groups(compute_dispatch_launch_profile(other_size)));
+    }
+}
 TEST(NativeComputeLaunch, MatchingThreeDimensionalCompleteWaveKeepsAuthority) {
     Emitter e;
     e.config.local_x = 2;

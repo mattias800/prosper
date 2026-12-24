@@ -22,7 +22,7 @@ inline std::vector<uint32_t> module() {
             emit_buffer_store_values(b, built, [&](uint32_t slot) { return inputs[slot]; });
         outputs.insert(outputs.end(), ids.begin(), ids.end());
     };
-    append(build_buffer_store_fields(3, 2, 65535));
+    append(build_buffer_store_fields(BufferStoreKind::Integer, 3, 2));
     append(build_buffer_store_index(3));
     for (auto kind : {BufferStoreKind::Integer, BufferStoreKind::Unorm, BufferStoreKind::Snorm,
                       BufferStoreKind::Ufloat})

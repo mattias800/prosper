@@ -57,6 +57,9 @@ struct DispatchShape {
     bool compute_scalar_vcc_bridge = false;
     bool has_synchronized_lds_store = false;
     bool has_synchronized_lds_fminmax = false;
+    // s_barrier parks a wave until every wave of the workgroup that still runs is parked. False
+    // where one case holds the whole workgroup, and in a phase between two barriers.
+    bool has_guest_barrier = false;
     bool direct_dispatch = false;   // no synchronized common phases after the switch
     uint32_t end_pc = UINT32_MAX;
     uint32_t wave_count = 0;
@@ -173,6 +176,9 @@ struct MaskStorage {
     std::set<std::pair<int, int>> lane_slots, mask_lane_slots;   // (VGPR, lane)
     std::set<int> spill_vgprs;
     std::unordered_set<int> terminal_invalidated_vgpr_lane_slots;
+    // By block: the lane slots that an ordinary write of their VGPR may have ended since the last
+    // V_WRITELANE of that lane. Nothing reads one before the next.
+    std::vector<std::set<std::pair<int, int>>> ended_spills;
 };
 
 // ADDTID spill slots of a Wave64 pixel shader that a case may reload after another case, or an
@@ -201,6 +207,10 @@ struct DispatchPlan {
     MaskStorage storage;
     AddtidSlots addtid_slots;
 };
+
+inline bool is_guest_barrier(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::SOPP && in.opcode == 0x0a;
+}
 
 // Logs the terminal diagnostic of a refused region. Always returns false.
 bool reject_cfg(const SpirvCompute& b, uint32_t pc, const char* reason);

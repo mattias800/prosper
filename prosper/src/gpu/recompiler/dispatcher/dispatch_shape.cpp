@@ -43,12 +43,17 @@ bool plan_shape(const SpirvCompute& b, const DispatchRequest& request, bool quad
     // on the common dispatcher path so lane zero's ordinary initializer stores are published before
     // the first CAS and the final CAS completes before the later gather. Admission limits this
     // synthesized ordering to one guest wave, so ended/trapped lanes can safely remain participants.
-    shape.direct_dispatch = (shape.graphics || b.native_subgroup_size) &&
-                            !shape.has_synchronized_lds_store &&
-                            !shape.has_synchronized_lds_fminmax && !quad_or_present;
-    shape.compute_scalar_vcc_bridge = allows_compute_scalar_vcc_bridge(b);
     shape.wave_count =
         b.has_workgroup_execution() ? (b.local_count + b.wave_size - 1) / b.wave_size : 0;
+    const bool one_case_holds_the_group =
+        b.native_subgroup_size && shape.wave_count == 1 && !request.initial_active;
+    shape.has_guest_barrier = b.is_compute && b.has_workgroup_execution() && !b.ngg_private_lds &&
+                              !one_case_holds_the_group &&
+                              std::ranges::any_of(ins, is_guest_barrier);
+    shape.direct_dispatch = (shape.graphics || b.native_subgroup_size) &&
+                            !shape.has_guest_barrier && !shape.has_synchronized_lds_store &&
+                            !shape.has_synchronized_lds_fminmax && !quad_or_present;
+    shape.compute_scalar_vcc_bridge = allows_compute_scalar_vcc_bridge(b);
     shape.padded_lanes = shape.wave_count * b.wave_size;
     return true;
 }

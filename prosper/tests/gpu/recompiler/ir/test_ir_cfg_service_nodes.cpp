@@ -57,13 +57,13 @@ TEST(IrCfgServices, ProjectsEveryKindOntoItsOwnServiceBlockEnd) {
         oracle.push_back({k, {k, kind}});
         names.insert(service_kind_name(kind));
     }
-    EXPECT_EQ(kServiceKindCount, 21u);
-    EXPECT_EQ(names.size(), 21u);
+    EXPECT_EQ(kServiceKindCount, 22u);
+    EXPECT_EQ(names.size(), 22u);
     EXPECT_FALSE(names.contains("invalid"));
     const auto cfg = build_guest_cfg(ins, {true, &sites, nullptr});
     const ServiceNodes model = build_service_nodes(cfg, ins, selected);
     EXPECT_TRUE(model.difference.empty()) << model.difference;
-    ASSERT_EQ(model.nodes.size(), 21u);
+    ASSERT_EQ(model.nodes.size(), 22u);
     for (size_t k = 0; k < model.nodes.size(); ++k) EXPECT_EQ(model.nodes[k].block, k);
     EXPECT_TRUE(service_nodes_difference(model, oracle).empty());
 }
@@ -133,7 +133,7 @@ TEST(IrCfgServices, CapturesEachPointerSlotAndRestoresNestedObservers) {
             observation.group(0, selected);
             observation.complete();
         }
-        ASSERT_EQ(inner.records().size(), 21u);
+        ASSERT_EQ(inner.records().size(), 22u);
         for (size_t k = 0; k < inner.records().size(); ++k) {
             const auto& record = inner.records()[k];
             ASSERT_EQ(record.model.nodes.size(), 1u);

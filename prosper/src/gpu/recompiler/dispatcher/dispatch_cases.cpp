@@ -54,6 +54,9 @@ bool publish_service(DispatchEmission& e, CrossLaneServices& cross_lane, RegStat
             return emit_vopc_mask_zero_compare(e, cross_lane.votes, state, in);
         case ServiceKind::B64MaskSccVote:
             return emit_b64_mask_scc_vote(e, cross_lane.votes, state, in);
+        case ServiceKind::GuestBarrier:
+            e.b.store_function(e.vars.parked, e.yes);   // WaveVoteService::emit_phase releases it
+            return true;
         case ServiceKind::Count: break;
     }
     return false;

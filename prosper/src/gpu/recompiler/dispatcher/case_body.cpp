@@ -170,6 +170,7 @@ ServiceKind select_mask_compare(const DispatchEmission& e, const RegState& state
 // The first service that `in` needs, in the order the dispatcher has always asked, or Count.
 ServiceKind select_service(const DispatchEmission& e, const CrossLaneServices& cross_lane,
                            const RegState& state, const Rdna2Inst& in) {
+    if (e.plan.shape.has_guest_barrier && is_guest_barrier(in)) return ServiceKind::GuestBarrier;
     ServiceKind kind = select_lane_service(e, cross_lane, state, in);
     if (kind == ServiceKind::Count) kind = select_wave_scalar(e, state, in);
     if (kind == ServiceKind::Count) kind = select_mask_compare(e, state, in);

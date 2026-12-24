@@ -4123,6 +4123,7 @@ if(TARGET prosper_core)
           ir_memory_writes
           ir_word_facts_partial
           ir_word_facts_soundness
+          ir_lane_flags
           ir_word_facts_spill
           ir_word_facts_transfer
           ir_word_fact_census
@@ -4275,6 +4276,16 @@ if(TARGET prosper_core)
         INCLUDES tests
         LIBRARIES prosper_core Vulkan::Vulkan
         LABELS gpu)
+    prosper_add_gtest(test_dispatcher_barrier_gpu
+      SOURCES tests/gpu/execute/test_dispatcher_barrier_gpu.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      LABELS gpu)
+    prosper_add_gtest(test_narrowed_mask_loop_gpu
+      SOURCES tests/gpu/execute/test_narrowed_mask_loop_gpu.cpp
+      INCLUDES tests
+      LIBRARIES prosper_core Vulkan::Vulkan
+      LABELS gpu)
     prosper_add_gtest(test_compute_f32_mad_rounding
       SOURCES tests/gpu/execute/test_compute_f32_mad_rounding.cpp
       INCLUDES tests
@@ -4578,6 +4589,11 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_native_loop_exec_data.cpp
     INCLUDES tests tests/gpu/recompiler
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_wave32_spill_words
+    SOURCES tests/gpu/recompiler/test_wave32_spill_words.cpp
+    INCLUDES tests
+    LIBRARIES prosper_core
+    LABELS unit)
   prosper_add_gtest(test_dispatcher_retry
     SOURCES tests/gpu/recompiler/test_dispatcher_retry.cpp
     INCLUDES tests tests/gpu/recompiler
@@ -7428,6 +7444,11 @@ endif()
                $<TARGET_FILE:test_compute_transfer_mip_chain>)
       set_tests_properties(compute_transfer_mip_chain PROPERTIES TIMEOUT 60)
 
+      prosper_add_gtest(test_image_atomic_64_exec
+        SOURCES tests/gpu/execute/test_image_atomic_64_exec.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 60)
       # Live dispatches over a padded linear 2D image (sampled upload, sampled span, compute ->
       # compute transfer borrow) and a compute pass naming a renderer target's DCC plane.
       prosper_add_gtest(test_compute_linear_row_pitch

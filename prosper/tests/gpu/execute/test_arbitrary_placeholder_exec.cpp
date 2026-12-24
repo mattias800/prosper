@@ -294,6 +294,9 @@ TEST(ArbitraryPlaceholderGpu, TheyKeepTheirWordWhenALaneOfItsRegisterIsWritten) 
     namespace two_arms = prosper::test::two_arm_reads;
     execute_two_arms(two_arms::lane_write_in_arm(), 0, 0x5497b05200ull);
     execute_two_arms(two_arms::lane_write_in_loop(), 0, 0x5497b05300ull);
+    // The dispatcher runs this one, where a lane write keeps the register's other lanes.
+    execute_two_arms(two_arms::behind_unloaded_compare(two_arms::lane_write_in_arm()), 0,
+                     0x5497b05280ull);
 }
 
 // The last pass adds the field the pass before it left in VCC_LO: the low four bits of 10.
@@ -313,4 +316,38 @@ TEST(ArbitraryPlaceholderGpu, ALaneMaskSelectReachesItsFirstLaneReadInTheDispatc
              0x87fe6a7eu, 0xbf880002u, 0x4a080881u, 0xbf82fff3u, 0xbefe0404u, 0xe0702000u,
              0x80020102u, 0xbf810000u},
             expected, 0x5497b05500ull);
+}
+
+// v_lshrrev_b64, v_lshlrev_b64 and v_ashrrev_i64 of SGPR and VGPR pairs, VCC and inline constants. The
+// store is (sum of the low words) + 3 * (xor of the high words, 24 bits).
+TEST(ArbitraryPlaceholderGpu, SixtyFourBitShiftsTakeEveryKindOfPair) {
+    constexpr uint64_t scalar = 0x0123456789abcdefull, vcc = 0xfeedbeef0badf00dull;
+    fixture::Words expected(64);
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+        const uint64_t values[] = {scalar >> lane,
+                                   vcc >> lane,
+                                   (~uint64_t{1}) >> lane,
+                                   scalar << lane,
+                                   static_cast<uint64_t>(static_cast<int64_t>(vcc) >> lane),
+                                   uint64_t{7} << lane};
+        uint32_t low = 0, high = 0;
+        for (const uint64_t value : values) {
+            low += static_cast<uint32_t>(value);
+            high ^= static_cast<uint32_t>(value >> 32);
+        }
+        expected[lane] = low + 3u * (high & 0xffffffu);
+    }
+    execute({0xbe9403ffu, 0x89abcdefu, 0xbe9503ffu, 0x01234567u,   // s[20:21]
+             0xbeea03ffu, 0x0badf00du, 0xbeeb03ffu, 0xfeedbeefu,   // vcc
+             0xd7000002u, 0x00002900u,   // v_lshrrev_b64 v[2:3], v0, s[20:21]
+             0xd7000004u, 0x0000d500u,   // v_lshrrev_b64 v[4:5], v0, vcc
+             0xd7000006u, 0x00018500u,   // v_lshrrev_b64 v[6:7], v0, -2
+             0x7e100214u, 0x7e120215u,   // v[8:9] = s[20:21]
+             0xd6ff0008u, 0x00021100u,   // v_lshlrev_b64 v[8:9], v0, v[8:9]
+             0xd701000au, 0x0000d500u,   // v_ashrrev_i64 v[10:11], v0, vcc
+             0xd6ff000cu, 0x00010f00u,   // v_lshlrev_b64 v[12:13], v0, 7
+             0x3a060b03u, 0x3a060f03u, 0x3a061303u, 0x3a061703u, 0x3a061b03u,
+             0x16060683u, 0x4a040902u, 0x4a040d02u, 0x4a041102u, 0x4a041502u,
+             0x4a041902u, 0x4a040702u, 0xe0702000u, 0x80020200u, 0xbf810000u},
+            expected, 0x5497b05600ull);
 }

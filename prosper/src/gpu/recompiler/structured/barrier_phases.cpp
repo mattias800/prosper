@@ -162,7 +162,7 @@ bool emit_barrier_phases(SpirvCompute& b, RegState& rs, const BodyRequest& q,
                 return false;
             }
         }
-        b.barrier();
+        b.guest_barrier();
         phase_begin = barrier_index + 1;
     }
     std::vector<Rdna2Inst> tail(q.ins.begin() + phase_begin, q.ins.end());

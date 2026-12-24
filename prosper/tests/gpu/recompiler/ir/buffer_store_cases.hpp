@@ -43,7 +43,7 @@ inline std::vector<Case> cases() {
         for (uint32_t f = 0; f < formats.size(); ++f)
             for (bool typed : {false, true}) {
                 const auto& fmt = formats[f];
-                const uint32_t offsets = fmt.kind == Kind::Integer && fmt.bytes ? 4 / fmt.bytes : 1;
+                const uint32_t offsets = fmt.bytes ? 4 / fmt.bytes : 1;
                 for (uint32_t o = 0; o < offsets; ++o)
                     out.push_back({f, wave, o * fmt.bytes, typed});
             }

@@ -232,7 +232,7 @@ std::vector<uint32_t> observe_ngg_shader_attempt(const NggSubgroupDrawRequest& r
     } catch (const std::exception&) { return compile(); }
     if (!analysis) return compile();
     const RefusedShaderSource source{{analysis, &analysis->code}, &analysis->refused_shader_memo};
-    if (!compile_recording_on() && !refused_shader_inputs_needed("vs", source)) return compile();
+    if (!compile_recording_on() && !refused_shader_inputs_needed("vsngg", source)) return compile();
     RefusedGraphicsInputs g;
     // Pin the actual compiler's trip settings while copying its diagnostic inputs.
     const TripBoundOperation trip;
@@ -247,8 +247,8 @@ std::vector<uint32_t> observe_ngg_shader_attempt(const NggSubgroupDrawRequest& r
             g.incomplete = "compile source exceeds diagnostic budget";
     } catch (const std::exception&) { return compile(); }
     // NGG's public compiler returns its named refusal directly. Do not invent terminal records.
-    return observe_refused_graphics_compile("vs", source, std::move(g), request.resources, compile,
-                                            refusal);
+    return observe_refused_graphics_compile("vsngg", source, std::move(g), request.resources,
+                                            compile, refusal);
 }
 
 void note_unavailable_graphics_inputs(const char* stage, uint64_t address,

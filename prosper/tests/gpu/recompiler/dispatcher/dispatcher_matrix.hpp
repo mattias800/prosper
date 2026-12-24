@@ -83,6 +83,7 @@ inline std::vector<Body> bodies() {
         {"VopcMaskZeroEq", K::VopcMaskZeroCompare, {0xd4e2006au, 0x0001006au}},
         {"MaskSccVote", K::B64MaskSccVote, {0x878c6a08u, 0xbf840000u}},
         {"MaskSccVoteWord", K::Count, {0x870c6a08u, 0xbf850000u}},
+        {"GuestBarrier", K::GuestBarrier, {0xbf8a0000u}},
         {"Trap", K::Count, {0xbf870001u, 0xbf920001u, 0xbf800000u}},
         {"Writelane",
          K::Count,

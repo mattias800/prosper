@@ -28,6 +28,8 @@ struct RegisterVariables {
     uint32_t scc = 0, vcc = 0, exec = 0;
     uint32_t pc = 0;   // the next switch case, NOT a guest pc
     uint32_t active = 0;   // false once this invocation's wave has ended
+    uint32_t parked =
+        0;   // the wave waits at a barrier; 0 without DispatchShape::has_guest_barrier
 
     void declare(DispatchEmission& e);
     // Refuses when the caller has no entry VCC and a read could observe that.

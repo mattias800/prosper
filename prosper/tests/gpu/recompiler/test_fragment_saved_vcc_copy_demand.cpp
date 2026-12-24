@@ -410,6 +410,56 @@ TEST(FragmentSavedVccCopyDemand, ProductionPartialPhysicalReadRefusesAtExactCopy
     EXPECT_NE(last_terminal_reject_reason(address).find("pc=9 "), std::string::npos);
 }
 
+// Silent Hill 2's alpha test: a copy stands between the mask op and its branch, and the exit for a wave
+// without live pixels is behind the first s_endpgm, where rdna2_walk stops.
+std::vector<uint32_t> alpha_test_with_exit(uint32_t copy, uint32_t first_of_exit) {
+    return {mov(106, 129, true),
+            mov(28, 106),   // an older VCC is read as a number
+            0x7e000281u,
+            0x7e020280u,   // v0 = 1; v1 = 0
+            0xd4010024u,
+            0x00020300u,   // v_cmp_lt_f32_e64 s[36:37], v0, v1
+            0xbe9e047eu,   // s_mov_b64 s[30:31], exec
+            0x8a9e241eu,   // s_andn2_b64 s[30:31], s[30:31], s[36:37]
+            copy,
+            0xbf840006u,   // s_cbranch_scc0 exit
+            0xbefe0a1eu,   // s_wqm_b64 exec, s[30:31]
+            0x02040300u,   // v_cndmask_b32 v2, v0, v1, vcc
+            0xbefe041eu,   // s_mov_b64 exec, s[30:31]
+            0xf800180fu,
+            0x02020202u,   // exp mrt0 v2, v2, v2, v2 done vm
+            end,
+            first_of_exit,   // exit:
+            0xbefe0480u,   // s_mov_b64 exec, 0
+            0xf8001890u,
+            0x00000000u,   // exp null off, off, off, off done vm
+            end};
+}
+
+TEST(FragmentSavedVccCopyDemand, AnExitBehindTheEndIsReadForItsDemand) {
+    const uint32_t copy = mov(106, 36, true);
+    const auto compiles = [](const std::vector<uint32_t>& code) {
+        return !recompile_fragment(code.data(), code.size()).empty();
+    };
+    EXPECT_TRUE(compiles(alpha_test_with_exit(copy, 0xbf800000u)));
+    EXPECT_FALSE(compiles(alpha_test_with_exit(copy, mov(0, 107)))) << "the exit reads VCC_HI";
+    EXPECT_FALSE(compiles(alpha_test_with_exit(copy, 0xffffffffu))) << "the exit does not decode";
+}
+
+TEST(FragmentSavedVccCopyDemand, OnlyACopyToOtherRegistersMayFollowTheMaskTest) {
+    const auto linearized = [](uint32_t copy) {
+        const auto code = alpha_test_with_exit(copy, 0xbf800000u);
+        return mask_test_branches_for_test(code.data(), code.size(), false).size();
+    };
+    EXPECT_EQ(linearized(mov(106, 36, true)), 1u);
+    EXPECT_EQ(linearized(mov(29, 36)), 1u);
+    EXPECT_EQ(linearized(mov(30, 36, true)), 0u) << "the tested mask itself";
+    EXPECT_EQ(linearized(mov(29, 36, true)), 0u) << "its low dword";
+    EXPECT_EQ(linearized(mov(31, 36)), 0u) << "its high dword";
+    EXPECT_EQ(linearized(mov(126, 36, true)), 0u) << "EXEC";
+    EXPECT_EQ(linearized(0xbeea0824u), 0u) << "s_not_b64 writes SCC";
+}
+
 TEST(FragmentSavedVccCopyDemand, ChangedExecutionDomainCannotReuseCachedProof) {
     for (int domain = 0; domain < 4; ++domain) {
         Emitter e;

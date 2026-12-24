@@ -90,16 +90,13 @@ TEST(DispatcherRetry, ASwizzleInsideAConditionalArm) {
     }
 }
 
-TEST(DispatcherRetry, ABarrierInAConditionalArmIsNotRetried) {
+// The one wave of the group takes the arm or skips it; either way nobody is left waiting.
+TEST(DispatcherRetry, ABarrierInAConditionalArm) {
     const auto code = cross_lane_arm(0xbf8a0000u, 0xbf800000u);   // s_barrier; s_nop
-    const auto c = config(40);
-    const auto table = output();
-    constexpr uint64_t address = 0x5810120200ull;
-    EXPECT_TRUE(recompile_compute(code.data(), code.size(), &table, c,
-                                  {RecompileDiagnosticStage::Compute, address})
-                    .empty());
-    EXPECT_EQ(last_terminal_reject_reason(address).find("retry=dispatcher"), std::string::npos)
-        << last_terminal_reject_reason(address);
+    const auto taken = run(code, 40), skipped = run(code, 0);
+    ASSERT_EQ(taken.size(), 64u);
+    ASSERT_EQ(skipped.size(), 64u);
+    for (uint32_t lane = 0; lane < 64; ++lane) EXPECT_EQ(skipped[lane], 7u) << lane;
 }
 
 TEST(DispatcherRetry, ARefusalNamesBothReasons) {

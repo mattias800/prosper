@@ -305,10 +305,18 @@ enum : uint32_t {
     BI_BaryCoordNoPerspKHR = 5287,
 };
 enum : uint32_t {
-    Cap_Shader=1, Cap_Geometry=2, Cap_Int64=11, Cap_Int64Atomics=12,
-    Cap_GroupNonUniform=61, Cap_GroupNonUniformVote=62,
-    Cap_GroupNonUniformArithmetic=63, Cap_GroupNonUniformBallot=64, Cap_GroupNonUniformShuffle=65, Cap_GroupNonUniformQuad=68,
-    Cap_TransformFeedback=53,   // VK_EXT_transform_feedback (geometry-probe capture of gl_Position, gated)
+    Cap_Shader = 1,
+    Cap_Geometry = 2,
+    Cap_Int64 = 11,
+    Cap_Int64Atomics = 12,
+    Cap_GroupNonUniform = 61,
+    Cap_GroupNonUniformVote = 62,
+    Cap_GroupNonUniformArithmetic = 63,
+    Cap_GroupNonUniformBallot = 64,
+    Cap_GroupNonUniformShuffle = 65,
+    Cap_GroupNonUniformQuad = 68,
+    Cap_TransformFeedback =
+        53,   // VK_EXT_transform_feedback (geometry-probe capture of gl_Position, gated)
     // Descriptor indexing (#2412 stage 4b). These are CORE only from SPIR-V 1.5; this emitter writes
     // 1.3, so they additionally require OpExtension "SPV_EXT_descriptor_indexing" -- emitted together
     // by declare_descriptor_indexing() and only when an indexed binding actually exists.
@@ -317,7 +325,7 @@ enum : uint32_t {
     // operations that merely share the word; `grep -c NonUniform` on this file returns 45 hits and every
     // one of them is a GroupNonUniform op, which reads exactly like descriptor indexing is already
     // supported. It was not.
-    Cap_ShaderNonUniform=5301,
+    Cap_ShaderNonUniform = 5301,
     // SPV_KHR_float_controls. Declared by declare_float_controls() for every guest module, on a
     // device that has been MEASURED to accept it; see the comment there (#3479, gated in #3561).
     // The five capabilities of that extension are CONSECUTIVE and easy to take one off by:
@@ -325,49 +333,105 @@ enum : uint32_t {
     // 4467 RoundingModeRTE, 4468 RoundingModeRTZ. The first draft of this line said 4467, and
     // NVIDIA honoured the execution mode anyway while emitting an invalid module -- only
     // `spv_validate` (spirv-val, an instrument that does not share this header) reported it.
-    Cap_SignedZeroInfNanPreserve=4466,
-    Cap_FloatControls2=6029,
-    Cap_StorageBufferArrayNonUniformIndexing=5308,
-    Addr_Logical=0, Mem_GLSL450=1, Exec_Vertex=0, Exec_Geometry=3, Exec_Fragment=4, Exec_GLCompute=5,
-    EM_Invocations=0, EM_OriginUpperLeft=7, EM_DepthReplacing=12, EM_LocalSize=17, EM_Triangles=22,
-    EM_OutputVertices=26, EM_OutputTriangleStrip=29, EM_Xfb=11,   // transform-feedback execution mode
-    EM_SignedZeroInfNanPreserve=4461,
-    SC_Input=1, SC_UniformConstant=0, SC_Output=3, SC_Function=7, SC_PushConstant=9,
-    SC_Image=11, SC_StorageBuffer=12, FC_None=0,
-    Dim_1D=0, Dim_2D=1, Dim_3D=2, Dim_Cube=3,   // SPIR-V Dim. (2D coincides with the SQ_RSRC 2D dim value, but distinct.)
-    Cap_Sampled1D=43, Cap_Image1D=44,   // Dim=1D needs Sampled1D; a 1D STORAGE image (read/write) also needs Image1D
-    Cap_StorageImageMultisample=27,      // MS=1 storage image (read/write a multisampled image)
-    Cap_ImageMSArray=48,                 // MS=1 AND Arrayed=1 image (2D_MSAA_ARRAY)
-    Cap_StorageImageExtendedFormats=49,  // typed formats outside the core R32/RGBA32 set
-    Cap_StorageImageReadWithoutFormat=55, Cap_StorageImageWriteWithoutFormat=56,  // for Format=Unknown storage images
-    Cap_ImageGatherExtended=25,          // dynamic (non-const) Offset image operand on OpImageGather
-    Cap_ImageQuery=50,                   // OpImageQuerySizeLod (the sample_*_o texel->UV offset fold)
-    ImgOp_Offset=0x10,                   // ImageOperands bit: dynamic texel offset (needs ImageGatherExtended)
-    Img_Sampled_Storage=2,   // OpTypeImage "Sampled" operand: 2 = used WITHOUT a sampler (read/write storage image)
-    ImgFmt_Unknown=0,        // OpTypeImage "Image Format": Unknown (runtime view format; needs the caps above)
-    ImgFmt_R32ui=kSpirvImageFormatR32ui, // exact uint32 storage image format required by image atomics
-    ImgFmt_Rgba8ui=kSpirvImageFormatRgba8ui, // exact four-byte RGBA unsigned storage image
-    ImgFmt_R16ui=kSpirvImageFormatR16ui, // exact halfword-width unsigned storage image
-    ImgFmt_R8ui=kSpirvImageFormatR8ui,   // exact byte-width unsigned storage image
-    ImgOp_Bias=1, ImgOp_Lod=2, ImgOp_Grad=4, ImgOp_Sample=0x40,   // ImageOperands bits.
-    SC_Workgroup=4, Scope_Device=1, Scope_Workgroup=2, Scope_Subgroup=3,
-    MemSem_UniformAcquire=0x42, MemSem_UniformRelease=0x44,
-    MemSem_UniformAcqRel=0x48, MemSem_WGAcquire=0x102,   // memory class + ordering
-    MemSem_WGAcqRel=0x108,                              // storage-buffer/LDS AcquireRelease semantics
-    MemSem_ImageAcqRel=0x808,                            // AcquireRelease | ImageMemory
-    MemAccess_Volatile=0x1,
-    Dec_Block=2, Dec_ArrayStride=6, Dec_BuiltIn=11, Dec_NoPerspective=13, Dec_Flat=14,
-    Dec_Centroid=16, Dec_Sample=17, Dec_Aliased=20, Dec_Coherent=23,
-    Dec_Location=30, Dec_Binding=33,
-    Dec_DescriptorSet=34, Dec_Offset=35, Dec_XfbBuffer=36, Dec_XfbStride=37,
-    Dec_FPFastMathMode=40,
+    Cap_SignedZeroInfNanPreserve = 4466,
+    Cap_FloatControls2 = 6029,
+    Cap_StorageBufferArrayNonUniformIndexing = 5308,
+    Addr_Logical = 0,
+    Mem_GLSL450 = 1,
+    Exec_Vertex = 0,
+    Exec_Geometry = 3,
+    Exec_Fragment = 4,
+    Exec_GLCompute = 5,
+    EM_Invocations = 0,
+    EM_OriginUpperLeft = 7,
+    EM_DepthReplacing = 12,
+    EM_LocalSize = 17,
+    EM_Triangles = 22,
+    EM_OutputVertices = 26,
+    EM_OutputTriangleStrip = 29,
+    EM_Xfb = 11,   // transform-feedback execution mode
+    EM_SignedZeroInfNanPreserve = 4461,
+    SC_Input = 1,
+    SC_UniformConstant = 0,
+    SC_Output = 3,
+    SC_Function = 7,
+    SC_PushConstant = 9,
+    SC_Image = 11,
+    SC_StorageBuffer = 12,
+    FC_None = 0,
+    Dim_1D = 0,
+    Dim_2D = 1,
+    Dim_3D = 2,
+    Dim_Cube = 3,   // SPIR-V Dim. (2D coincides with the SQ_RSRC 2D dim value, but distinct.)
+    Cap_Sampled1D = 43,
+    Cap_Image1D =
+        44,   // Dim=1D needs Sampled1D; a 1D STORAGE image (read/write) also needs Image1D
+    Cap_StorageImageMultisample = 27,   // MS=1 storage image (read/write a multisampled image)
+    Cap_ImageMSArray = 48,   // MS=1 AND Arrayed=1 image (2D_MSAA_ARRAY)
+    Cap_StorageImageExtendedFormats = 49,   // typed formats outside the core R32/RGBA32 set
+    Cap_StorageImageReadWithoutFormat = 55,
+    Cap_StorageImageWriteWithoutFormat = 56,   // for Format=Unknown storage images
+    Cap_ImageGatherExtended = 25,   // dynamic (non-const) Offset image operand on OpImageGather
+    Cap_ImageQuery = 50,   // OpImageQuerySizeLod (the sample_*_o texel->UV offset fold)
+    ImgOp_Offset = 0x10,   // ImageOperands bit: dynamic texel offset (needs ImageGatherExtended)
+    Img_Sampled_Storage =
+        2,   // OpTypeImage "Sampled" operand: 2 = used WITHOUT a sampler (read/write storage image)
+    ImgFmt_Unknown =
+        0,   // OpTypeImage "Image Format": Unknown (runtime view format; needs the caps above)
+    ImgFmt_R32ui =
+        kSpirvImageFormatR32ui,   // exact uint32 storage image format required by image atomics
+    ImgFmt_Rgba8ui = kSpirvImageFormatRgba8ui,   // exact four-byte RGBA unsigned storage image
+    ImgFmt_R16ui = kSpirvImageFormatR16ui,   // exact halfword-width unsigned storage image
+    ImgFmt_R8ui = kSpirvImageFormatR8ui,   // exact byte-width unsigned storage image
+    ImgOp_Bias = 1,
+    ImgOp_Lod = 2,
+    ImgOp_Grad = 4,
+    ImgOp_Sample = 0x40,   // ImageOperands bits.
+    SC_Workgroup = 4,
+    Scope_Device = 1,
+    Scope_Workgroup = 2,
+    Scope_Subgroup = 3,
+    MemSem_UniformAcquire = 0x42,
+    MemSem_UniformRelease = 0x44,
+    MemSem_UniformAcqRel = 0x48,
+    MemSem_WGAcquire = 0x102,   // memory class + ordering
+    MemSem_WGAcqRel = 0x108,   // storage-buffer/LDS AcquireRelease semantics
+    MemSem_AllAcqRel = 0x948,   // AcquireRelease | buffers, LDS and images
+    MemSem_ImageAcqRel = 0x808,   // AcquireRelease | ImageMemory
+    MemAccess_Volatile = 0x1,
+    Dec_Block = 2,
+    Dec_ArrayStride = 6,
+    Dec_BuiltIn = 11,
+    Dec_NoPerspective = 13,
+    Dec_Flat = 14,
+    Dec_Centroid = 16,
+    Dec_Sample = 17,
+    Dec_Aliased = 20,
+    Dec_Coherent = 23,
+    Dec_Location = 30,
+    Dec_Binding = 33,
+    Dec_DescriptorSet = 34,
+    Dec_Offset = 35,
+    Dec_XfbBuffer = 36,
+    Dec_XfbStride = 37,
+    Dec_FPFastMathMode = 40,
     // Decoration 5300 -- descriptor indexing's NonUniform, unrelated to the GroupNonUniform ops.
-    Dec_NonUniform=5300,
-    BI_Position=0, BI_Layer=9, BI_FragCoord=15, BI_SampleMask=20, BI_FragDepth=22, BI_HelperInvocation=23,
-    BI_WorkgroupId=26, BI_LocalInvocationId=27,
-    BI_GlobalInvocationId=28, BI_SubgroupId=40, BI_SubgroupLocalInvocationId=41,
-    BI_VertexIndex=42, BI_InstanceIndex=43,
-    GroupOp_Reduce=0, GroupOp_ExclusiveScan=2,
+    Dec_NonUniform = 5300,
+    BI_Position = 0,
+    BI_Layer = 9,
+    BI_FragCoord = 15,
+    BI_SampleMask = 20,
+    BI_FragDepth = 22,
+    BI_HelperInvocation = 23,
+    BI_WorkgroupId = 26,
+    BI_LocalInvocationId = 27,
+    BI_GlobalInvocationId = 28,
+    BI_SubgroupId = 40,
+    BI_SubgroupLocalInvocationId = 41,
+    BI_VertexIndex = 42,
+    BI_InstanceIndex = 43,
+    GroupOp_Reduce = 0,
+    GroupOp_ExclusiveScan = 2,
 };
 enum : uint32_t { Op_Unreachable = 255 };
 inline constexpr uint16_t kOpGroupNonUniformQuadBroadcast = 365;

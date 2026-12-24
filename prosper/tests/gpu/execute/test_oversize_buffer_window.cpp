@@ -41,7 +41,7 @@ using namespace prosper::gpu;
 namespace {
 
 constexpr uint64_t kMiB = 1ull << 20;
-constexpr uint64_t kCap = 256 * kMiB;
+constexpr prosper::gpu::BufferWindowCaps kCap{};   // 256 MiB for both
 constexpr uint64_t kBase = 0x103dc00000ull;
 
 // A table of mapped [begin, end) ranges standing in for the guest mapping registry.
@@ -198,7 +198,7 @@ TEST(OversizeBufferWindow, ResolveClampsProvenMarksAndDropsTheRest) {
     std::copy(refused.begin(), refused.end(), uses[2].v4.begin());
     uses[3].use_pc = 3;   // an unmarked use after it keeps its place
     constexpr uint64_t kProgram = 0x5f77000000;
-    EXPECT_EQ(resolve_oversized_buffer_windows(uses, 1, kProgram, map.probe()), 1u);
+    EXPECT_EQ(resolve_oversized_buffer_windows(uses, 1, kProgram, {}, map.probe()), 1u);
     EXPECT_NE(prosper::gpu::descriptor_decline_text(kProgram, 2).find("buffer-larger-than-256MiB"),
               std::string::npos);
     EXPECT_NE(prosper::gpu::descriptor_decline_text(kProgram, 1).find("no record"),
@@ -209,6 +209,27 @@ TEST(OversizeBufferWindow, ResolveClampsProvenMarksAndDropsTheRest) {
     EXPECT_FALSE(uses[1].oversize_window) << "a resolved mark never reaches a consumer";
     EXPECT_EQ(uses[1].v4[2], 12 * kMiB / 4);
     EXPECT_EQ(uses[2].use_pc, 3u);
+}
+
+// Silent Hill 2's Nanite geometry pool: 576 MiB, every page of it mapped, only ever loaded from by
+// the programs that cull and draw it.
+TEST(OversizeBufferWindow, ALoadMayHaveALargerRunThanAStore) {
+    const auto resolve = [](uint64_t mapped_mib, uint64_t window_mib, bool loads) {
+        FakeMap map{{{kBase, kBase + mapped_mib * kMiB}}};
+        std::vector<SrtUse> uses(1);
+        uses[0].oversize_window = true;
+        const auto v = raw_v(kBase, 4, static_cast<uint32_t>(window_mib * kMiB / 4));
+        std::copy(v.begin(), v.end(), uses[0].v4.begin());
+        resolve_oversized_buffer_windows(
+            uses, 0, 0x5f78000000, [&](const SrtUse&) { return loads; }, map.probe());
+        return uses.empty() ? uint64_t{0} : uint64_t{uses[0].v4[2]} * 4 / kMiB;
+    };
+    EXPECT_EQ(resolve(576, 576, true), 576u);
+    EXPECT_EQ(resolve(576, 2048, true), 576u);
+    EXPECT_EQ(resolve(1024, 1024, true), 1024u);
+    EXPECT_EQ(resolve(1025, 1100, true), 0u) << "past the largest run a load may have";
+    EXPECT_EQ(resolve(576, 576, false), 0u) << "a store is read back whole";
+    EXPECT_EQ(resolve(12, 576, false), 12u);
 }
 
 TEST(OversizeBufferWindow, FoldReplayDoesNotReadTheMappingTable) {

@@ -169,4 +169,25 @@ TEST(IrValueUses, AnswersForOneInstructionToo) {
     EXPECT_TRUE(uses.reads_value(2, 40)) << "a read the steps do not know of counts";
 }
 
+TEST(IrValueUses, AnInstructionHasAnEffectWhenAResultIsUsed) {
+    // loop: s9 = s9; s8 = s2; s10 = s3; while (s20 == 0); v0 = s10
+    const auto ins = walk(program({{s_mov32(9, 9), s_mov32(8, 2), s_mov32(10, 3), s_cmp_eq(20, 128),
+                                    sopp(kScc0, -5), v_mov(0, 10)}}));
+    const ValueUses uses(ins, {});
+    EXPECT_FALSE(uses.has_effect(0)) << "it feeds itself only";
+    EXPECT_FALSE(uses.has_effect(1));
+    for (uint32_t i = 2; i < ins.size(); ++i) EXPECT_TRUE(uses.has_effect(i)) << i;
+    EXPECT_TRUE(uses.has_effect(static_cast<uint32_t>(ins.size())));
+    const ValueUses reads(ins, {}, Use::AnyRead);
+    EXPECT_TRUE(reads.updates_used_word(0));
+    EXPECT_FALSE(reads.updates_used_word(2)) << "not in place";
+    EXPECT_FALSE(uses.updates_used_word(0)) << "only by itself";
+}
+
+TEST(IrValueUses, AWordOfADescriptorIsAUseWhenAskedFor) {
+    const auto ins = walk(program({{s_mov32(8, 2)}, sample(8, 16)}));
+    EXPECT_FALSE(ValueUses(ins, {}).has_effect(0));
+    EXPECT_TRUE(ValueUses(ins, {}, Use::ValueOrResource).has_effect(0));
+}
+
 }   // namespace

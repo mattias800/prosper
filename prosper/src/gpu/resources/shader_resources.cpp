@@ -1459,7 +1459,7 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
         SpirvDescriptorKind actual = resource_kind(r);
         // #2265: the shape test is shared with the lowering gate and the backend materialization so
         // the three cannot drift again -- see shader_resource_supports_atomic_image_buffer. The size
-        // bound is LOGICAL (width*height*layers*4): a descriptor's `size` is the linear extent, not
+        // bound is LOGICAL (width*height*layers*texel): a descriptor's `size` is the linear extent, not
         // the tiled physical footprint, which is larger. Measured on CrossWorlds' 3840x2160x2 R32
         // image: size = 66,355,200 = w*h*depth*4 exactly, while the tiled footprint is 66,846,720.
         const bool atomic_image_buffer =
@@ -1467,8 +1467,9 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
             d.kind == SpirvDescriptorKind::StorageBuffer && d.atomic_access &&
             actual == SpirvDescriptorKind::StorageImage &&
             shader_resource_supports_atomic_image_buffer(r) &&
-            static_cast<uint64_t>(r.width) * r.height *
-                    shader_resource_atomic_image_layers(r) * sizeof(uint32_t) <= r.size;
+            static_cast<uint64_t>(r.width) * r.height * shader_resource_atomic_image_layers(r) *
+                    shader_resource_atomic_texel_bytes(r) <=
+                r.size;
         if (actual != d.kind && !atomic_image_buffer) {
             report.issues.push_back({DescriptorIssueCode::WrongType, true, d.set, d.binding,
                                      d.kind, actual, d.required_bytes, r.size});

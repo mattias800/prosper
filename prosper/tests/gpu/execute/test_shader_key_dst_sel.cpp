@@ -64,3 +64,27 @@ TEST(ShaderKeyDstSel, KeysDifferingOnlyInDstSelAreDistinct) {
               ShaderCompileKeyHash::compute_impl<false>(b));
     EXPECT_TRUE(a == key_with(identity));
 }
+
+// The staging buffer of an image atomic is indexed with the extents the module was compiled for, so
+// two sizes must not share a module, whether a texel is 32 or 64 bits.
+TEST(ShaderKeyDstSel, AtomicImageExtentsSplitModules) {
+    const auto code =
+        std::make_shared<const std::vector<uint32_t>>(std::initializer_list<uint32_t>{0xbf810000u});
+    for (const uint32_t components : {1u, 2u}) {
+        std::vector<ShaderResourceCompileKey> keys;
+        for (const uint32_t width : {1920u, 1280u}) {
+            ShaderResourceTable table;
+            ShaderResource image = resource(ResourceClass::StorageImage, {4, 5, 6, 7});
+            image.format = DataFormat::Uint32;
+            image.num_components = components;
+            image.img_dim = 1;
+            image.depth = 1;
+            image.width = width;
+            image.height = 720;
+            table.resources.push_back(image);
+            append_shader_resource_compile_keys(ShaderProgramStage::Compute, table, code, keys);
+        }
+        ASSERT_EQ(keys.size(), 2u);
+        EXPECT_FALSE(keys[0] == keys[1]) << components << " components";
+    }
+}

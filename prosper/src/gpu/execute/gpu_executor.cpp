@@ -52,6 +52,7 @@
 #include "gpu/recompiler/gta5/rdna2_gta5_compute_contracts.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
+#include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"     // recompile_compute
 #include "gpu/capture/writer_provenance.hpp"
 #include "host/memory/deferred_guest_result.hpp"
@@ -1511,8 +1512,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         const bool storage_image = resource.cls == ResourceClass::StorageImage;
         const bool manual_compare = texture && resource.depth_compare;
         const bool normalize_unnormalized = texture && resource.unnormalized && !no_normalize;
-        const bool atomic_extent =
-            storage_image && resource.format == DataFormat::Uint32 && resource.num_components == 1;
+        const bool atomic_extent = shader_resource_supports_atomic_image_buffer(resource);
         ShaderResourceCompileKey compiled;
         compiled.cls = static_cast<uint32_t>(resource.cls);
         compiled.format = static_cast<uint32_t>(resource.format);
@@ -2861,6 +2861,11 @@ static uint32_t exact_atomic_x2_record_count(
     return exact ? descriptor.num_records : 0u;
 }
 
+// For compute, whose buffer cache uploads what changed. A draw's upload has a ceiling of its own.
+static uint64_t largest_buffer_bytes(const SrtUse& use) {
+    return use.large_read ? kLargestReadBufferBytes : kPlainBufferBytes;
+}
+
 static bool gta_optional_null_descriptor_shape(
         const DecodedBufferDescriptor& descriptor, const uint32_t words[4]) {
     return words[0] == 0u && words[1] == kGtaOptionalBufferStrideWord &&
@@ -2898,7 +2903,13 @@ resolve_dynamic_fetch(const uint32_t* code, size_t dwords, const uint32_t* user_
     // After the fold, never inside it: the mapping table is not a FoldReader-recorded input, so a
     // clamp decided inside the fold would make a `.prfold` replay disagree with its capture.
     if (srt_uses)
-        resolve_oversized_buffer_windows(*srt_uses, srt_before, uint64_t(uintptr_t(code)));
+        resolve_oversized_buffer_windows(
+            *srt_uses, srt_before, uint64_t(uintptr_t(code)), [&](const SrtUse& use) {
+                // buffer_load_dword, _x2, _x4 and _x3.
+                if (use.use_pc >= dwords) return false;
+                const Rdna2Inst in = rdna2_decode_one(code + use.use_pc, dwords - use.use_pc);
+                return in.fmt == Rdna2Format::MUBUF && in.opcode >= 0x0c && in.opcode <= 0x0f;
+            });
     return out;
 }
 
@@ -6716,7 +6727,7 @@ std::vector<SrtUse> add_compute_buffer_resources(
             table.resources.push_back(r);
             continue;
         }
-        if (d.base <= 0x10000 || d.size_bytes > 0x10000000u) continue;
+        if (d.base <= 0x10000 || d.size_bytes > largest_buffer_bytes(u)) continue;
         const uint32_t scalar_buffer_dwords = validated_scalar_buffer_dword_count(
             u, d, code, dwords);
         if (u.scalar_buffer_dword_count && !scalar_buffer_dwords) continue;
@@ -9150,9 +9161,32 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // resolved from guest memory, so sample that memory NOW, before anything else runs.
         compute_memprobe_at_fold(code_addr, dispatch_index, config.user_sgprs);
         bool compiled_trip_witness = false;
-        item.spirv = recompile_compute_shader_cached(
-            (const uint32_t*)(uintptr_t)code_addr, 0x10000, table.get(), config, nullptr,
-            recompile_diagnostic, program_uses_guest_gds_for_item ? nullptr : &compiled_trip_witness);
+        const auto compile = [&](const ComputeShaderConfig& with) {
+            return recompile_compute_shader_cached(
+                (const uint32_t*)(uintptr_t)code_addr, 0x10000, table.get(), with, nullptr,
+                recompile_diagnostic,
+                program_uses_guest_gds_for_item ? nullptr : &compiled_trip_witness);
+        };
+        RecompileDiagnosticAttempt portable_attempt;
+        item.spirv = compile(config);
+        // A group of several waves gets the portable lowering unless its program is known to gain
+        // from exact subgroups. What that lowering refuses may still have an exact one: it cannot
+        // reduce a Wave32 lane mask to SCC, for one. No module accepted today changes.
+        ComputeShaderConfig exact = config;
+        if (item.spirv.empty() && !config.native_subgroup_size && !config.wave64_exchange_width)
+            exact.native_subgroup_size = select_native_compute_subgroup_size(
+                shared_vulkan, config, true, native_subgroup_disabled || native_multiwave_disabled);
+        if (exact.native_subgroup_size != config.native_subgroup_size) {
+            RecompileDiagnosticAttempt exact_attempt;
+            item.spirv = compile(exact);
+            if (item.spirv.empty()) {
+                portable_attempt.note_failed_retry("exact-subgroups", exact_attempt);
+            } else {
+                config = std::move(exact);
+                portable_attempt.replace_with(exact_attempt);
+            }
+        }
+        portable_attempt.commit();
         item.user_sgprs = config.user_sgprs;
         item.required_subgroup_size = config.native_subgroup_size;
         item.code_dwords = static_cast<uint32_t>(shader_dwords);

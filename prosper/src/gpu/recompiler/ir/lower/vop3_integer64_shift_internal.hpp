@@ -12,7 +12,8 @@ struct Vop3Integer64ShiftLowering {
     bool& ok;
     decltype(RegState::vreg)& vreg;
     uint32_t val(const Operand& source) { return operand_bits(b, rs, in, source, &ok); }
-    void lshl();
-    void lshr();
+    static bool is_wide_source(const Operand& source);
+    uint32_t wide_word(Operand source, uint32_t half);
+    void shift();
 };
 }   // namespace prosper::gpu::ir

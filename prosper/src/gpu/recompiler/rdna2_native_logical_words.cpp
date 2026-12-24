@@ -216,9 +216,40 @@ struct LogicalDataDemand {
     std::set<uint32_t> fragment_saved_masks, ngg_copies;
 };
 
+// The program and the code its branches reach behind the first s_endpgm, where rdna2_walk stops: a
+// pixel program's exit for a wave without live pixels is there. A stretch that does not decode, or
+// that runs into code already listed, is left out, and a branch to it demands every word.
+std::vector<Rdna2Inst> with_exits(std::span<const uint32_t> code, std::vector<Rdna2Inst> program) {
+    if (program.empty() || !program.back().is_end) return program;
+    std::set<uint32_t> known;
+    for (const auto& in : program) known.insert(in.pc);
+    for (size_t i = 0; i < program.size(); ++i) {
+        const auto& branch = program[i];
+        if (branch.fmt != Rdna2Format::SOPP ||
+            !(branch.opcode == 0x02 || (branch.opcode >= 0x04 && branch.opcode <= 0x09)))
+            continue;
+        const int64_t target = int64_t{branch.pc} + branch.len_dwords + branch.simm16;
+        if (target < 0 || known.contains(static_cast<uint32_t>(target))) continue;
+        std::vector<Rdna2Inst> exit;
+        for (auto at = static_cast<size_t>(target); at < code.size();) {
+            Rdna2Inst in = rdna2_decode_one(code.data() + at, code.size() - at);
+            in.pc = static_cast<uint32_t>(at);
+            if (in.fmt == Rdna2Format::Unknown || !in.len_dwords || known.contains(in.pc)) break;
+            exit.push_back(in);
+            if (in.is_end) break;
+            at += in.len_dwords;
+        }
+        if (exit.empty() || !exit.back().is_end) continue;
+        for (const auto& in : exit) known.insert(in.pc);
+        program.insert(program.end(), exit.begin(), exit.end());
+    }
+    return program;
+}
+
 LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
-                                              const std::vector<Rdna2Inst>& original,
+                                              const std::vector<Rdna2Inst>& instructions,
                                               const RegState* initial) {
+    const std::vector<Rdna2Inst> original = with_exits(b.saved_mask_original_words, instructions);
     // Backward MAY liveness follows physical word generations. A later use after a definite
     // overwrite cannot certify an earlier Bool-only logical, and either branch/loop successor
     // can demand the current generation. The finite lattice has 128 bits per instruction.

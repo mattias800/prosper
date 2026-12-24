@@ -7,6 +7,7 @@
 #include <bitset>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -878,7 +879,8 @@ rdna2_raw_wide_data_load_diagnoses(const std::vector<Rdna2Inst>& ins, bool wave6
 // at pc 982 after reading its wide constants at pc 37 (hash 5006269a9073860b).
 static std::vector<uint32_t> proven_immediate_wide_data_loads(const std::vector<Rdna2Inst>& ins,
                                                               bool owned_read_point,
-                                                              bool pointer_until_read = false) {
+                                                              bool pointer_until_read = false,
+                                                              bool wave64 = false) {
     std::vector<uint32_t> proven;
     if (ins.empty()) return proven;
     std::unordered_map<uint32_t, size_t> by_pc;
@@ -917,6 +919,9 @@ static std::vector<uint32_t> proven_immediate_wide_data_loads(const std::vector<
             continue;
         bool stable_entry_pointer = true;
         const RawWideLifetime lifetime(ins, by_pc, i, words);
+        std::optional<RawWideLifetime> wave64_lifetime;
+        if (wave64) wave64_lifetime.emplace(ins, by_pc, i, words, true);
+        const RawWideLifetime& bypassed = wave64_lifetime ? *wave64_lifetime : lifetime;
         for (const Rdna2Inst& in : ins) {
             // Forward-only control into the prefix (the loop floor above) permits a textual
             // prefix scan: any earlier global/image store might alias the raw source after the
@@ -931,7 +936,7 @@ static std::vector<uint32_t> proven_immediate_wide_data_loads(const std::vector<
                 const int64_t target = static_cast<int64_t>(in.pc) +
                     in.len_dwords + in.simm16;
                 if (target > static_cast<int64_t>(load.pc) &&
-                    lifetime.has_reader_after_bypassed_load(
+                    bypassed.has_reader_after_bypassed_load(
                         by_pc.at(static_cast<uint32_t>(target))))
                     stable_entry_pointer = false;
             }
@@ -954,8 +959,8 @@ std::vector<uint32_t> rdna2_proven_raw_immediate_wide_data_loads(
     return proven_immediate_wide_data_loads(ins, false);
 }
 
-std::vector<uint32_t>
-rdna2_proven_raw_register_wide_entry_loads(const std::vector<Rdna2Inst>& ins) {
+std::vector<uint32_t> rdna2_proven_raw_register_wide_entry_loads(const std::vector<Rdna2Inst>& ins,
+                                                                 bool wave64) {
     // Reuse the entry-pointer, forward-CFG, bypass-reader and guest-write proofs. Only the
     // candidate's addressing mode changes here; its loaded-word lifetime is unchanged.
     auto immediate = ins;
@@ -963,14 +968,14 @@ rdna2_proven_raw_register_wide_entry_loads(const std::vector<Rdna2Inst>& ins) {
         if (load.fmt == Rdna2Format::SMEM &&
             (load.opcode == 0x2u || load.opcode == 0x3u))
             load.src[1] = {OperandKind::Special, 125};
-    return proven_immediate_wide_data_loads(immediate, false, true);
+    return proven_immediate_wide_data_loads(immediate, false, true, wave64);
 }
 
 std::vector<uint32_t>
 rdna2_proven_raw_register_wide_data_loads(const std::vector<Rdna2Inst>& ins,
-                                          std::vector<uint32_t>* scalar_source_pcs) {
+                                          std::vector<uint32_t>* scalar_source_pcs, bool wave64) {
     if (scalar_source_pcs) scalar_source_pcs->clear();
-    const auto entry_proven = rdna2_proven_raw_register_wide_entry_loads(ins);
+    const auto entry_proven = rdna2_proven_raw_register_wide_entry_loads(ins, wave64);
     const auto owned_parents = proven_immediate_wide_data_loads(ins, true);
     std::vector<uint32_t> proven;
     for (size_t i = 0; i < ins.size(); ++i) {

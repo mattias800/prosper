@@ -239,8 +239,11 @@ std::vector<uint32_t> rdna2_proven_raw_immediate_wide_data_loads(
     const std::vector<Rdna2Inst>& instructions);
 // The entry-pointer stage of the register-offset proof: each x4/x8 load evaluated with SOFFSET
 // nulled, its entry pointer required only UNTIL the load (it reads a per-PC snapshot afterwards).
+// `wave64` as for rdna2_raw_wide_data_loads: a compare into a recycled pair ends both words, so the
+// 64-lane answer is a superset of the default one.
 std::vector<uint32_t>
-rdna2_proven_raw_register_wide_entry_loads(const std::vector<Rdna2Inst>& instructions);
+rdna2_proven_raw_register_wide_entry_loads(const std::vector<Rdna2Inst>& instructions,
+                                           bool wave64 = false);
 // Exact immediate x4/x8 read points requiring an owned same-fold observation: entry pointers
 // may change after the fetch, or the fetched words select a proven register-offset child.
 std::vector<uint32_t> rdna2_owned_raw_wide_data_loads(
@@ -249,9 +252,10 @@ std::vector<uint32_t> rdna2_owned_raw_wide_data_loads(
 // and lifetime proof as immediate loads. Immediate-zero raw x1 dependencies authenticate their
 // source pointer only through that read; realization owns the observed scalar bytes. Explicit
 // scalar-defined VCC is data at either wave size, with implicit VALU clobbers excluded.
-std::vector<uint32_t> rdna2_proven_raw_register_wide_data_loads(
-    const std::vector<Rdna2Inst>& instructions,
-    std::vector<uint32_t>* scalar_source_pcs = nullptr);
+std::vector<uint32_t>
+rdna2_proven_raw_register_wide_data_loads(const std::vector<Rdna2Inst>& instructions,
+                                          std::vector<uint32_t>* scalar_source_pcs = nullptr,
+                                          bool wave64 = false);
 // A code-only certificate for a bounded wave-uniform register-offset raw numeric load.
 // It does NOT grant memory, input initialization, or guest-wave membership authority. Consumers
 // rederive this from the full original program, then require an owned logical-wave event service

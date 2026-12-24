@@ -52,6 +52,11 @@ struct ExecComplement {
     bool present() const { return whole != kNone; }
 };
 
+// The two mask operands of an instruction, kNone where it reads no known mask.
+struct MaskOperands {
+    uint32_t left = kNone, right = kNone;
+};
+
 struct ExecValues {
     std::vector<ExecValue> values;
     // Per instruction index: the value in EXEC before and after it. kNone outside the graph.
@@ -63,6 +68,17 @@ struct ExecValues {
     // Per value: what s_wqm_b64 made of it. Each is a superset of the value.
     std::vector<std::vector<uint32_t>> whole_quads_of;
     std::vector<ExecComplement> complement_in;   // per value
+    // Per instruction: the masks a logical operation, a copy with an s_wqm or a select reads.
+    // v_cndmask_b32 has its condition in `left`.
+    std::vector<MaskOperands> operands;
+    // Per block: the mask in VCC (VCC_LO in Wave32) at its end.
+    std::vector<uint32_t> vcc_out;
+    // The masks other than EXEC that differ between the ways into a block (ancestor_relations).
+    struct MaskPhi {
+        uint32_t block = 0, value = kNone;
+        std::vector<std::pair<uint32_t, uint32_t>> incoming;   // {predecessor, its value}
+    };
+    std::vector<MaskPhi> mask_phis;
 
     // Follows same_as to the value a copy chain names.
     uint32_t representative(uint32_t value) const;

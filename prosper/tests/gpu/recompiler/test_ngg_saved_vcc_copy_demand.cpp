@@ -166,13 +166,17 @@ TEST(NggSavedVccCopyDemand, PublicNggCompilerLowersTheSdwaMaskCopyAndBarrier) {
     }
 }
 
-TEST(NggSavedVccCopyDemand, CurrentGenerationLowAndHighDataStillRefuse) {
+TEST(NggSavedVccCopyDemand, CurrentGenerationLowAndHighDataNeedTheBallotAttempt) {
     for (uint32_t word : {106u, 107u}) {
         Emitter e;
         EXPECT_FALSE(e.copy(program({fixture::mov(31, word)})));
         e.expect_refusal();
     }
-    EXPECT_TRUE(compile(fixture::program(true, true)).empty());
+    // The shell's second attempt takes the word by ballot
+    // (NggSubgroupShell.AMaskReadAsTwoNumbersHoldsTheLanesOfItsOwnWave executes one).
+    std::string refusal;
+    EXPECT_FALSE(compile(fixture::program(true, true), &refusal).empty()) << refusal;
+    EXPECT_TRUE(refusal.empty());
 }
 
 TEST(NggSavedVccCopyDemand, GenuineCurrentPhysicalWordsRemainUsable) {

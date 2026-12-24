@@ -95,7 +95,8 @@ TEST(IrBufferStoreValues, AtomicFieldIndicesMasksAndPayloadsKeepEveryByteAndWrap
                     const uint32_t addr = row[4] + k * bytes, shift = (addr % 4) * 8;
                     expected.push_back({addr / 4, mask << shift, (row[k] & mask) << shift});
                 }
-                check(build_buffer_store_fields(k, bytes, mask), rows, expected);
+                check(build_buffer_store_fields(BufferStoreKind::Integer, k, bytes), rows,
+                      expected);
             }
 }
 TEST(IrBufferStoreValues, DwordComponentOffsetsAreModuloU32) {

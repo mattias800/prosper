@@ -16,7 +16,8 @@ namespace prosper::gpu {
 namespace {
 
 std::vector<uint32_t> store(DataFormat format, uint32_t stride = 4u, uint32_t first = 0xe0102000u,
-                            uint32_t second = 0x80020100u, bool routed = false) {
+                            uint32_t second = 0x80020100u, bool routed = false,
+                            uint32_t size = 64) {
     ShaderResourceTable table;
     ShaderResource resource;
     resource.cls = ResourceClass::ConstantBuffer;
@@ -24,7 +25,7 @@ std::vector<uint32_t> store(DataFormat format, uint32_t stride = 4u, uint32_t fi
     resource.num_components = 1;
     resource.binding = 3;
     resource.stride = stride;
-    resource.size = 64;
+    resource.size = size;
     resource.sgpr_base = 8;
     resource.fetch_pc = 2;
     if (routed) resource.swizzle[0] = 5;
@@ -106,6 +107,16 @@ TEST(IntegerFormatStore, PerLaneByteOffsetRefuses) {
 
 TEST(IntegerFormatStore, RoutedMubufStoreRefuses) {
     EXPECT_TRUE(store(DataFormat::Uint16, 4, 0xe0102000u, 0x80020100u, true).empty());
+}
+
+// A window above kPlainBufferBytes is taken for loads only; a store that finds it by the same V# must
+// not write through it.
+TEST(IntegerFormatStore, AStoreToAWindowTakenForLoadsRefuses) {
+    const auto of_size = [](uint32_t size) {
+        return store(DataFormat::Uint32, 4, 0xe0102000u, 0x80020100u, false, size);
+    };
+    EXPECT_FALSE(of_size(kPlainBufferBytes).empty());
+    EXPECT_TRUE(of_size(kPlainBufferBytes + 4).empty());
 }
 
 } // namespace

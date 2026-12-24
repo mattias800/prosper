@@ -56,8 +56,10 @@
     // atomic result, so the predicated form joins the old destination fallback through OpPhi.
     uint32_t lds_atomic_rtn(uint32_t op, uint32_t idx, uint32_t value,
                             bool predicated, uint32_t pred, uint32_t fallback);
-    // s_barrier: workgroup execution + memory barrier (OpControlBarrier).
+    // Workgroup execution barrier that orders Workgroup memory (OpControlBarrier).
     void barrier();
+    // s_barrier: also orders what the waves stored to buffers and images.
+    void guest_barrier();
 
     // Dispatcher-only scratch. Unlike guest LDS, this is private recompiler state: one flag slot per
     // padded hardware-wave lane, one result per wave, and one whole-workgroup liveness result.

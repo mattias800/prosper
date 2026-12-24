@@ -51,7 +51,7 @@ inline constexpr uint32_t kRefusedShaderInputsSchema = 9;
 
 struct RefusedGraphicsInputs;
 struct RefusedShaderInputs {
-    std::string stage;   // "cs", "vs", "ps"
+    std::string stage;   // "cs", "vs", "vsngg" (the merged-NGG compile), "ps"
     std::shared_ptr<const RefusedGraphicsInputs> graphics;   // graphics schemas 2/3
     uint64_t program_address = 0;
     std::string live_reject;           // the recompiler's terminal reject, "" if none recorded

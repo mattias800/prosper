@@ -1062,14 +1062,15 @@ int main(int argc, char** argv) {
     // testing this case the first time the proof grows -- silently, which is the failure mode this
     // whole file exists to prevent.
     static const uint32_t kExactWaveBarrierReject[] = {
-        0x7c020300u, // 0: v_cmp_lt_f32 vcc, v0, v1
-        0xbf860001u, // 1: s_cbranch_vccz +1 -> pc3 (exact guest-wave branch)
-        0x7e040281u, // 2: v_mov_b32 v2, 1
-        0xbf06006au, // 3: s_cmp_eq_u32 vcc_lo, s0  (lane mask: never workgroup-uniform)
-        0xbf840002u, // 4: s_cbranch_scc0 +2 -> pc7
-        0xbf8a0000u, // 5: s_barrier nested in the scalar arm
-        0x7e040282u, // 6: v_mov_b32 v2, 2
-        0xbf810000u, // 7: s_endpgm
+        0x7c020300u,   // 0: v_cmp_lt_f32 vcc, v0, v1
+        0xbf860001u,   // 1: s_cbranch_vccz +1 -> pc3 (exact guest-wave branch)
+        0x7e040281u,   // 2: v_mov_b32 v2, 1
+        0xbf06006au,   // 3: s_cmp_eq_u32 vcc_lo, s0  (never workgroup-uniform; s0 has no value,
+        //    which is what the dispatcher, where waves can wait, refuses)
+        0xbf840002u,   // 4: s_cbranch_scc0 +2 -> pc7
+        0xbf8a0000u,   // 5: s_barrier nested in the scalar arm
+        0x7e040282u,   // 6: v_mov_b32 v2, 2
+        0xbf810000u,   // 7: s_endpgm
     };
 
     // The same program with the ORIGINAL `s_cmp_eq_u32 s0, s0`, kept deliberately: it is the only
@@ -1195,11 +1196,13 @@ int main(int argc, char** argv) {
     CHECK(count_occurrences(
               final_reject_log,
               "[compute-cfg-reject] reason=exact-wave-dispatcher-unsafe guest-barrier=1 "
-              "stage=compute program=0x1234567800004455 role=terminal\n") == 1 &&
-              final_reject_log.find(
-              "reason=exact-wave-dispatcher-unsafe guest-barrier=1 stage=compute "
-              "program=0xabcdef120000dd55 role=terminal") == std::string::npos,
-          "exact-wave guest-barrier rejection is terminal at the compiler site and not replayed by a cache hit");
+              "retry=dispatcher[cfg-recompile-reject mode=unresolved-operand pc=3 ") == 1 &&
+              count_occurrences(final_reject_log, "program=0x1234567800004455 role=terminal\n") ==
+                  1 &&
+              final_reject_log.find("program=0xabcdef120000dd55 role=terminal") ==
+                  std::string::npos,
+          "exact-wave guest-barrier rejection is terminal at the compiler site and not replayed by "
+          "a cache hit");
     CHECK(count_occurrences(
               final_reject_log,
               "[compute-recompile-reject] reason=empty-result dispatch-skipped") == 2 &&

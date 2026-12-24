@@ -25,6 +25,7 @@ void RegisterVariables::declare(DispatchEmission& e) {
     exec = e.bool_var();
     pc = e.word_var();
     active = e.bool_var();
+    if (e.plan.shape.has_guest_barrier) parked = e.bool_var();
 }
 
 bool RegisterVariables::initialize(DispatchEmission& e) {
@@ -86,13 +87,18 @@ bool RegisterVariables::initialize(DispatchEmission& e) {
     // backstop but no live case, and every other stage has neither, so all of them keep the old
     // contract. A partial-workgroup extent is excluded as well: its padded invocations never
     // dispatch block 0, so they would keep the placeholder instead of the caller's value.
+    const auto entry_data = [&](int word) {
+        return initial.terminal_wave64_scalar_words.contains(word) && initial.sreg.contains(word);
+    };
+    const auto data_words =
+        static_cast<uint8_t>((entry_data(106) ? 1u : 0u) | (entry_data(107) ? 2u : 0u));
     const bool entry_vcc_dead =
         !initial.vcc && !shape.proven_wave32_masks && b.is_compute && b.wave_size == 64 &&
         !request.initial_active &&
         (entry_block_defines_vcc_before_any_read(ins, blocks.starts.front(),
                                                  blocks.starts.size() > 1 ? blocks.starts[1]
                                                                           : UINT32_MAX) ||
-         region_defines_vcc_before_any_read(ins) ||
+         region_defines_vcc_before_any_read(ins, data_words) ||
          (request.packet_masks && !(request.packet_masks->demanded & kPacketInitialVcc)));
     if (!initial.vcc && !shape.proven_wave32_masks && !entry_vcc_dead) {
         if (diagnostics_enabled())
@@ -113,6 +119,7 @@ bool RegisterVariables::initialize(DispatchEmission& e) {
     b.store_function(exec, request.packet_masks && !initial.exec ? e.no : initial.exec);
     b.store_function(pc, b.uconst(0));
     b.store_function(active, request.initial_active ? request.initial_active : e.yes);
+    if (parked) b.store_function(parked, e.no);
     return true;
 }
 

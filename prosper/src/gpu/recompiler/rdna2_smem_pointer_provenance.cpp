@@ -8,7 +8,8 @@
 
 namespace prosper::gpu {
 
-void seed_smem_pointer_provenance(RegState& rs, const std::vector<Rdna2Inst>& ins) {
+void seed_smem_pointer_provenance(RegState& rs, const std::vector<Rdna2Inst>& ins,
+                                  uint32_t wave_size) {
     if (rs.smem_pointer_analysis_done) return;
     rs.smem_pointer_loads = rdna2_proven_smem_pointer_loads(ins);
     rs.smem_owned_raw_x2_chains = rdna2_owned_raw_x2_chains(ins);
@@ -25,7 +26,7 @@ void seed_smem_pointer_provenance(RegState& rs, const std::vector<Rdna2Inst>& in
     rs.smem_raw_owned_wide_data_loads.insert(owned_wide_data.begin(), owned_wide_data.end());
     std::vector<uint32_t> raw_offset_scalar_sources;
     const auto raw_register_wide_data =
-        rdna2_proven_raw_register_wide_data_loads(ins, &raw_offset_scalar_sources);
+        rdna2_proven_raw_register_wide_data_loads(ins, &raw_offset_scalar_sources, wave_size == 64);
     rs.smem_raw_offset_scalar_source_pcs.insert(raw_offset_scalar_sources.begin(),
                                                 raw_offset_scalar_sources.end());
     rs.smem_raw_register_wide_data_loads.insert(raw_register_wide_data.begin(),

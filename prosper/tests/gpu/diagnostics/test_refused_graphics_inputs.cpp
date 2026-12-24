@@ -443,6 +443,13 @@ TEST(RefusedGraphicsInputs, ShippingNggShellRetainsActualLinkedCompilerSource) {
     request.limits.wave_lanes = 64;
     request.shell.user_sgprs = 24;
     request.shell.rsrc2_gs_lds_size = 2;
+    // The per-vertex route refused the same program first. Its record must not take this one's place.
+    const auto analysis = acquire_shader_analysis(linked.data(), linked.size());
+    ASSERT_TRUE(analysis);
+    ASSERT_TRUE(note_refused_shader("vs", request.diagnostic.program_address,
+                                    {{analysis, &analysis->code}, &analysis->refused_shader_memo},
+                                    "per-vertex refusal"));
+    ASSERT_TRUE(sidecar().empty());
     std::string why;
     const auto result = compile_ngg_subgroup_stages(request, 0, &why);
     ASSERT_FALSE(result);
@@ -450,6 +457,7 @@ TEST(RefusedGraphicsInputs, ShippingNggShellRetainsActualLinkedCompilerSource) {
     ASSERT_FALSE(sidecar().empty());
     const auto inputs = read_refused_shader_inputs(sidecar());
     ASSERT_TRUE(inputs.graphics);
+    EXPECT_EQ(inputs.stage, "vsngg");
     EXPECT_EQ(inputs.graphics->selector, RefusedGraphicsCompiler::NggSubgroup);
     EXPECT_EQ(inputs.graphics->invocation.code, linked);
     EXPECT_EQ(inputs.graphics->shell.waves, 0u);

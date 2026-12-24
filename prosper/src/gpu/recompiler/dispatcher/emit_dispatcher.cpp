@@ -2,6 +2,7 @@
 //
 // Plan first, then emit: a loop around a switch, one case per dispatch group, and after the switch
 // the common phases that need every lane.
+#include "gpu/recompiler/dispatcher/unused_scalars.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_case.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_emission.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
@@ -186,10 +187,21 @@ bool emit_loop(DispatchEmission& e, CrossLaneServices& services, const TripBound
     b.emit_loopmerge(loop_merge, loop_continue);
     b.emit_branch(switch_header);
     b.emit_label(switch_header);
-    const uint32_t selector = b.sel(b.load_function(b.t_bool, e.vars.active),
-                                    b.load_function(b.t_u32, e.vars.pc), b.uconst(UINT32_MAX));
+    // A parked wave takes no case either, but stays active: the default case ends an invocation.
+    const uint32_t parked_case = e.vars.parked ? b.id() : 0;
+    if (parked_case) switch_cases.emplace_back(static_cast<uint32_t>(case_count), parked_case);
+    uint32_t next = b.load_function(b.t_u32, e.vars.pc);
+    if (parked_case)
+        next = b.sel(b.load_function(b.t_bool, e.vars.parked),
+                     b.uconst(static_cast<uint32_t>(case_count)), next);
+    const uint32_t selector =
+        b.sel(b.load_function(b.t_bool, e.vars.active), next, b.uconst(UINT32_MAX));
     b.emit_selmerge(switch_merge);
     b.emit_switch(selector, fallback, switch_cases);
+    if (parked_case) {
+        b.emit_label(parked_case);
+        b.emit_branch(switch_merge);
+    }
 
     if (!emit_cases(e, services, observation, labels, switch_merge)) return false;
     b.emit_label(fallback);
@@ -221,7 +233,7 @@ bool emit_loop(DispatchEmission& e, CrossLaneServices& services, const TripBound
 namespace prosper::gpu {
 
 bool emit_cfg_state_machine(
-    SpirvCompute& b, RegState& initial, const std::vector<Rdna2Inst>& ins,
+    SpirvCompute& b, RegState& initial, const std::vector<Rdna2Inst>& guest_ins,
     const std::unordered_set<uint32_t>& safe, const ShaderResourceTable* rt, bool allow_exec_update,
     bool allow_smem, const std::function<bool(RegState&, const Rdna2Inst&)>& exp_fn,
     const uint32_t* code, size_t dwords, uint32_t initial_active, bool synchronize_lds_fminmax,
@@ -229,6 +241,10 @@ bool emit_cfg_state_machine(
     PacketVgprDefinedness* packet_definedness, const FragmentPacketMaskRequirements* packet_masks,
     NativeBarrierHalfProof* barrier_halves) {
     b.dispatcher_entered = true;
+    const auto useful = b.without_unused_scalars
+                            ? dispatcher::without_unused_scalars(guest_ins, b.wave_size)
+                            : std::nullopt;
+    const std::vector<Rdna2Inst>& ins = useful ? *useful : guest_ins;
     ir::cfg::ExecRelationScope exec_relations(b);
     const LinearizedWaterfalls none(b);
     prepare_ngg_row_source_proof(b, initial, ins);

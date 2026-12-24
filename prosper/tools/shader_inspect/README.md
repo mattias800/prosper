@@ -265,6 +265,12 @@ from the launch registers of the recording (`source=recorded-registers`). A reco
 supplies nothing and prints `inputs-user-data-not-supplied`: a live vertex stage then uses the range
 that its header declares, which a recording does not hold.
 
+`--inputs` also prints one `inputs-resource` line per bound resource, with the instruction or the
+register it is bound to. A load without a line had no resource in the live run. `--supply-live` adds
+what a live run of this build would supply and an older recording lacks: a resource without bytes for
+each register-offset table load that the recompiler can prove, and the user data address in `s0:s1`
+of a merged-NGG wave.
+
 ## `--cfg-dispatch-facts`: the dispatcher's plan against the same analysis
 
 ```bash

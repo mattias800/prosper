@@ -158,6 +158,16 @@ inline bool shader_reads_scc(const std::vector<Rdna2Inst>& ins) {
     return rdna2_program_reads_scc(ins);
 }
 
+// s_mov_b32/b64 that leaves EXEC and what `test` wrote alone, SCC included.
+inline bool copies_past(const Rdna2Inst& in, const Rdna2Inst& test) {
+    if (in.fmt != Rdna2Format::SOP1 ||
+        (in.opcode != kSop1OpcodeMovB32 && in.opcode != kSop1OpcodeMovB64))
+        return false;
+    const int first = in.dst.value, last = first + (in.opcode == kSop1OpcodeMovB64 ? 1 : 0);
+    const bool tested = first <= test.dst.value + 1 && last >= test.dst.value;
+    return first >= 0 && last < 126 && !tested;
+}
+
 // FRAGMENT alpha-test / clip() discard via a SCALAR BRANCH. A per-lane condition (v_cmp -> VCC) is folded
 // into a saved-EXEC survivor mask by a 64-bit wave-mask op (s_and/s_andn2_b64 sDST,sDST,vcc — which on HW
 // sets SCC = "any lane survives"), then `s_cbranch_scc0 <fwd>` skips the shading when NO lane survives; the
@@ -165,7 +175,7 @@ inline bool shader_reads_scc(const std::vector<Rdna2Inst>& ins) {
 // lanes. Per-invocation the wave early-out is a pure optimization — running the block for a lane that will
 // be OpKill'd at export is harmless — so the branch is safe to LINEARIZE (drop it, run the block straight-
 // line) exactly like a forward s_cbranch_execz. Recognize it by the mask op IMMEDIATELY preceding the
-// branch (hints ignored) and by what it skips (fragment_mask_skips.hpp). Any other branch is a real one
+// branch (hints and copies to other registers ignored) and by what it skips (fragment_mask_skips.hpp). Any other branch is a real one
 // and takes the wave's vote. Returns the pc of each such branch.
 // This is the shape of every Unity cutout / text draw; rejecting the branch dropped all of them (The Messenger's missing cutscene text, #102).
 std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2Inst>& ins,
@@ -307,6 +317,8 @@ std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2
         if (block_entries.contains(in.pc)) prev = nullptr;
         if (in.is_end) break;
         if (sopp_is_noop(in)) continue;                         // hints don't break the mask->branch pairing
+        // Nor does a copy to other registers: s_mov writes no SCC.
+        if (prev && copies_past(in, *prev)) continue;
         if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x04 && in.simm16 > 0) {
             // scc0 FORWARD branch out of the program whose SCC was set by a 64-bit wave-mask op: SOP2
             // s_and_b64(0x0f) / s_or_b64(0x11) / s_xor_b64(0x13) / s_andn2_b64(0x15), or SOP1 s_and/or_saveexec_b64 (0x24/0x25),
@@ -575,7 +587,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     // Which S_LOAD_DWORDX2 loads are descriptor-table POINTERS rather than data. Seeded here, not
     // only in the CFG dispatcher: a shader emitted straight-line otherwise carries an empty set and
     // its SRT pointer load reaches the constant-buffer path and rejects the whole shader (#3616).
-    seed_smem_pointer_provenance(rs, ins);
+    seed_smem_pointer_provenance(rs, ins, b.wave_size);
     load_graphics_user_data(b, rs, ins, rt);
     rt = guest_resources(rt);
     if (!retain_original_owned_nested_wide_proof(rs, original_owned_nested_wide)) {

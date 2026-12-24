@@ -1,6 +1,7 @@
 // ngg_subgroup_abi.cpp -- see ngg_subgroup_abi.hpp.
 #include "gpu/recompiler/ngg_subgroup_abi.hpp"
 
+#include "gpu/recompiler/ngg_launch_vgprs.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
@@ -68,6 +69,9 @@ struct State {
     bool exec_full = false;   // EXEC is all-ones on every path
     uint8_t vall = 0;   // tracked VGPRs written for all 64 lanes on every path
     uint8_t vcur = 0;   // tracked VGPRs written for every lane active in the current EXEC
+    // MAY: tracked VGPRs written on some path, in whatever lanes. A path without the write is often
+    // one that branched past it because no lane was on.
+    uint8_t written = 0;
     std::array<uint64_t, 3> lane_slots{};   // named peers written on EVERY reaching path
     // MAY: a named-slot lifetime occurred without a later all-lane ordinary overwrite. This
     // prevents partial ordinary writes from laundering an unwritten peer into the new route.
@@ -100,6 +104,7 @@ struct State {
         exec_full = exec_full && o.exec_full;
         vall &= o.vall;
         vcur &= o.vcur;
+        written |= o.written;
         for (size_t k = 0; k < lane_slots.size(); ++k) lane_slots[k] &= o.lane_slots[k];
         named_lifetime |= o.named_lifetime;
         // A pair saved on both paths keeps the definitions both paths had; any other is dropped.
@@ -119,8 +124,8 @@ struct State {
     bool operator==(const State& o) const {
         return sdef == o.sdef && s3_overwritten == o.s3_overwritten &&
                s2_overwritten == o.s2_overwritten && exec_full == o.exec_full && vall == o.vall &&
-               vcur == o.vcur && lane_slots == o.lane_slots && named_lifetime == o.named_lifetime &&
-               scc == o.scc && saved == o.saved;
+               vcur == o.vcur && written == o.written && lane_slots == o.lane_slots &&
+               named_lifetime == o.named_lifetime && scc == o.scc && saved == o.saved;
     }
 };
 
@@ -553,6 +558,7 @@ void transfer(State& s, const Rdna2Inst& in, bool wave32) {
         for (uint32_t w = 0; w < results; ++w) {
             const uint8_t bit = tracked_bit(in.dst.value + static_cast<int>(w));
             s.vcur |= bit;
+            s.written |= bit;
             if (s.exec_full) {
                 s.vall |= bit;
                 s.named_lifetime &= static_cast<uint8_t>(~bit);
@@ -801,6 +807,8 @@ NggSubgroupAbiFacts analyze_ngg_subgroup_abi(const std::vector<Rdna2Inst>& ins,
         }
     }
 
+    NggLaunchVgprs launch_vgprs(ins, launch.wave32,
+                                {kTrackedVgpr[0], kTrackedVgpr[1], kTrackedVgpr[2]});
     for (size_t i = 0; i < ins.size(); ++i) {
         if (!reached[i]) continue;
         const Rdna2Inst& in = ins[i];
@@ -853,6 +861,13 @@ NggSubgroupAbiFacts analyze_ngg_subgroup_abi(const std::vector<Rdna2Inst>& ins,
                     const int k = tracked_index(reg);
                     if (lane >= 0 && (s.lane_slots[static_cast<size_t>(k)] & (uint64_t{1} << lane)))
                         defined = true;
+                }
+            } else if (bit && !defined) {
+                defined = launch_vgprs.reads_written(static_cast<uint32_t>(i), reg);
+                if (!defined && !s.exec_full && (s.written & bit)) {
+                    defined = true;
+                    facts.unproven_reads.push_back(
+                        {in.pc, PlaceholderFile::Vector, reg, MissingReadCause::LaunchUnsupplied});
                 }
             }
             if (bit && !defined) {

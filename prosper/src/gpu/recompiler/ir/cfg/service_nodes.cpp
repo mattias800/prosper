@@ -35,6 +35,7 @@ const char* service_kind_name(ServiceKind kind) {
         "saved-mask-pair-compare",
         "vopc-mask-zero-compare",
         "b64-mask-scc-vote",
+        "guest-barrier",
     };
     static_assert(std::size(names) == kServiceKindCount);
     const size_t index = static_cast<size_t>(kind);

@@ -239,8 +239,9 @@ production backend without a frontend or a game dump.
 
 ## Measuring buffer setup and writeback
 
-The persistent buffer budget defaults to 512 MiB and charges primary allocations and optional
+The persistent buffer budget defaults to 1536 MiB and charges primary allocations and optional
 exact-result baselines. `PROSPER_COMPUTE_BUFFER_CACHE_MB` overrides it; zero disables retention.
+The default holds one 576 MiB geometry pool (Silent Hill 2) beside the rest.
 Primary admission first proves that enough unpinned storage can be reclaimed, then drops unpinned
 baselines before evicting primary entries. Baseline admission uses spare capacity or owners that
 have been unused for at least 256 cache insertions/acquisitions; it proves enough eligible capacity

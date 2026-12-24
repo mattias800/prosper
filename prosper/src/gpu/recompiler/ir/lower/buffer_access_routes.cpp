@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -33,9 +34,9 @@ bool BufferAccessRoutes::lower() {
     bool dyn_half = false;   // Float16 components at an arbitrary runtime byte address
     bool dyn_int = false;   // integer sub-dword FORMAT component at a runtime (unaligned) byte addr
     bool dyn_norm = false;   // normalized sub-dword FORMAT component at an arbitrary byte addr
-    bool dyn_int_store = false;   // integer sub-dword FORMAT store via race-free atomic clear+set
+    bool base_aligned = true;
+    bool field_store = false;   // sub-dword FORMAT store whose fields never straddle a dword
     if (packed && !raw_subword) {
-        bool base_aligned;
         if (folded_vfetch) {
             // The dyn_vfetch address path (below) is exactly gl_VertexIndex*stride and DROPS the
             // shader's inst-offset / offen / SOFFSET — the resolved V# base already folds in this
@@ -51,25 +52,23 @@ bool BufferAccessRoutes::lower() {
             base_aligned =
                 ((offset & 3u) == 0) && !offen && (!idxen || (stride & 3u) == 0) && soff_zero;
         }
-        // An integer sub-dword FORMAT STORE writes ONE lane's disjoint bit field of the
+        // A sub-dword FORMAT STORE writes ONE lane's disjoint bit field of the
         // containing dword. A plain masked read-modify-write would race (adjacent lanes' fields
         // share a dword), but atomicAnd(clear field)+atomicOr(set field) COMMUTE across lanes
         // writing DISJOINT fields, so the store is race-free. Requires the field to lie within
         // a single dword: address comp_bytes-aligned, no runtime per-lane byte offset.
         bool soff_zero = (in.src[2].kind == OperandKind::Special && in.src[2].value == 125) ||
                          (in.src[2].kind == OperandKind::InlineInt && in.src[2].value == 0);
-        if (is_store && int_subword && !offen && !dyn_vfetch && (offset % comp_bytes) == 0 &&
+        if (is_store && !packed_word && !offen && !dyn_vfetch && (offset % comp_bytes) == 0 &&
             (!idxen || (stride % comp_bytes) == 0) && soff_zero)
-            dyn_int_store = true;
+            field_store = true;
         if (!base_aligned) {
             // Float16 format loads use the complete runtime byte address for every requested
             // component. This covers both the stride-2 single-half path (#273) and Astro's
-            // Float16x4 vertex record with a register SOFFSET. Loads only: packed half stores
-            // remain fail-visible until their race-free sub-dword write contract is modeled.
+            // Float16x4 vertex record with a register SOFFSET. Loads only.
             dyn_half = !packed_word && !is_store && is_half;
             // An integer sub-dword FORMAT load extracts each component at its runtime byte
             // address (join the straddled dwords, then bfe), so it needs no static alignment.
-            // Only LOADS: the packed store path still rejects sub-dword ints (they don't pack).
             if (!dyn_half) dyn_int = int_subword && !is_store;
             // UNORM/SNORM 8/16 loads use the same runtime extraction, followed by the format's
             // normalization. Astro's world-map VS fetches SNORM16x3 with a shader-computed
@@ -77,7 +76,7 @@ bool BufferAccessRoutes::lower() {
             if (!dyn_half && !dyn_int)
                 dyn_norm = !packed_word && !is_store && norm != 0.0f &&
                            (comp_bytes == 1 || comp_bytes == 2);
-            if (!dyn_half && !dyn_int && !dyn_norm && !dyn_int_store) {
+            if (!dyn_half && !dyn_int && !dyn_norm && !field_store) {
                 if (getenv("PROSPER_DBG"))
                     fprintf(stderr,
                             "[mubuf-unaligned] pc=%u fmt=%u off=%u offen=%d idxen=%d stride=%u\n",
@@ -178,35 +177,49 @@ bool BufferAccessRoutes::lower() {
         // is UE4's typed-buffer clear and Kena's distance-field AO cone buffer. Raw stores
         // leave `fmt_ncomp` at 0 and keep the opcode's width.
         const uint32_t store_n = is_format && fmt_ncomp && fmt_ncomp < n ? fmt_ncomp : n;
-        if (dyn_int_store) {
-            // Integer sub-dword store: clear then set THIS lane's disjoint field of the containing
-            // dword with two atomics. Disjoint fields commute (And clears only this field's bits,
-            // Or sets only this field's bits), so no read-modify-write lock is needed; EXEC
-            // predication keeps inactive lanes from writing (like cbuf_store). CONFIDENCE: HIGH —
-            // this diverges from a hardware byte-enable store ONLY in already-UB situations: two
-            // lanes storing to the SAME element OR-merge instead of one-winner, and a racing reader
-            // could observe the transient post-And zero. Both require a data race a well-formed
-            // shader never has. A straddling field (excluded by the alignment guard above) is the
-            // one shape this can't express and stays deferred.
-            const uint32_t field_mask = comp_bytes == 2 ? 0xffffu : 0xffu;
-            for (uint32_t k = 0; k < store_n; k++) {
-                const auto fields = ir::lower_buffer_store_fields(b, in, addr, k, comp_bytes,
-                                                                  field_mask, std::cref(vread));
-                const uint32_t cidx = fields.index, mask = fields.mask, v = fields.value;
-                b.cbuf_atomic_rtn(Op_AtomicAnd, cidx, b.iun(Op_Not, mask), binding,
-                                  rs.exec_narrowed, rs.exec, b.uconst(0));
-                b.cbuf_atomic_rtn(Op_AtomicOr, cidx, v, binding, rs.exec_narrowed, rs.exec,
-                                  b.uconst(0));
+        const ir::BufferStoreKind field_kind = is_uint || is_sint ? ir::BufferStoreKind::Integer
+                                               : is_half          ? ir::BufferStoreKind::Half
+                                               : is_snorm         ? ir::BufferStoreKind::Snorm
+                                                                  : ir::BufferStoreKind::Unorm;
+        if (packed && !packed_word) {
+            // A component of the format that a narrower opcode leaves out is stored as zero when it
+            // shares a dword with one that is stored ("X000" in Table 31); an integer one is left.
+            // CONFIDENCE: LOW for both: no title shows which one the hardware does.
+            const uint32_t touched = (store_n * comp_bytes + 3) / 4 * 4 / comp_bytes;
+            const uint32_t element_n =
+                is_uint || is_sint ? store_n : std::max(store_n, std::min(fmt_ncomp, touched));
+            const auto component = [&](int r) {
+                return r < in.dst.value + static_cast<int>(store_n) ? vread(r) : b.uconst(0);
+            };
+            // Whole dwords of the element first, as plain stores: no other element shares them.
+            const uint32_t whole = base_aligned ? element_n * comp_bytes / 4 : 0;
+            const uint32_t first_field = whole * 4 / comp_bytes;
+            if (first_field < element_n && !field_store) {
+                buf_op.how = "reject-subword-store";
+                ok = false;
+                return true;
             }
-            return true;
-        }
-        // Store the VDATA VGPRs (in.dst..+n-1). Integer sub-dword formats reach the atomic path
-        // above when in-dword-provable; a sub-dword integer field that could STRADDLE a dword
-        // boundary still rejects rather than mis-store. The packed-word formats are
-        // implemented below (#3575).
-        if (packed && !packed_word && (is_uint || is_sint)) {
-            buf_op.how = "reject-subword-int-store";
-            ok = false;
+            for (uint32_t d = 0; d < whole; d++) {
+                const auto packed_dword = ir::lower_buffer_store_packed_dword(
+                    b, in, idx, d, element_n, comp_bytes, field_kind, std::cref(component));
+                store_dword(packed_dword.index, packed_dword.value);
+            }
+            // Then THIS lane's disjoint fields of a dword it may share with other elements: clear,
+            // then set, with two atomics. Disjoint fields commute (And clears only this field's
+            // bits, Or sets only this field's bits), so no read-modify-write lock is needed; EXEC
+            // predication keeps inactive lanes from writing (like cbuf_store). CONFIDENCE: HIGH —
+            // this diverges from a hardware byte-enable store only in a data race: two lanes that store
+            // DIFFERENT values to the same element OR-merge instead of one winning, and a racing
+            // reader could observe the transient post-And zero. A straddling field (excluded by the alignment guard above) is the
+            // one shape this can't express and stays deferred.
+            for (uint32_t k = first_field; k < element_n; k++) {
+                const auto fields = ir::lower_buffer_store_fields(b, in, addr, k, comp_bytes,
+                                                                  field_kind, std::cref(component));
+                b.cbuf_atomic_rtn(Op_AtomicAnd, fields.index, b.iun(Op_Not, fields.mask), binding,
+                                  rs.exec_narrowed, rs.exec, b.uconst(0));
+                b.cbuf_atomic_rtn(Op_AtomicOr, fields.index, fields.value, binding,
+                                  rs.exec_narrowed, rs.exec, b.uconst(0));
+            }
             return true;
         }
         // The identity claim the code below makes is settled rather than assumed: RDNA2 ISA
@@ -220,7 +233,7 @@ bool BufferAccessRoutes::lower() {
                 const uint32_t kidx = ir::lower_buffer_store_index(b, idx, k);
                 store_dword(kidx, vread(in.dst.value + (int)k));
             }
-        } else if (packed_word) {
+        } else {
             // #3575: every component shares ONE dword. This is the exact inverse of the
             // packed_word LOAD in ir::lower_buffer_packed_field. Its field table and the
             // table in ir::build_buffer_store_word are RESTATED independently (#3600).
@@ -229,9 +242,8 @@ bool BufferAccessRoutes::lower() {
             // prosper's own reload, which is the cheapest way for this to be wrong and go
             // unnoticed. If you edit either table, edit both.
             //
-            // `comp_bytes` is 0 for these formats (data_format_bytes has no case for them),
-            // so the generic packed loop below would compute dwords=0 and silently write
-            // NOTHING. That is why this is its own branch rather than a wider `comp_bytes`.
+            // `comp_bytes` is 0 for these formats (data_format_bytes has no case for them), so the
+            // sub-dword branch above cannot hold them.
             //
             // The component count comes from the FORMAT, not from the opcode: a
             // buffer_store_format_xyzw through a 3-component 10_11_11 must not write a fourth
@@ -266,16 +278,6 @@ bool BufferAccessRoutes::lower() {
                 b, in, store_n, packed_word_ncomp, packed_10_11_11, is_uint, is_sint, is_snorm,
                 std::cref(vread));
             store_dword(idx, acc);
-        } else {
-            // Packed UNORM/SNORM/Float16: pack the components tightly into ceil(n*bytes/4) dwords
-            // (inverse of the packed load). Each dword ORs together the fields that land in it.
-            const uint32_t dwords = (store_n * comp_bytes + 3) / 4;
-            for (uint32_t d = 0; d < dwords; d++) {
-                const auto packed_dword = ir::lower_buffer_store_packed_dword(
-                    b, in, idx, d, store_n, comp_bytes, is_half, is_snorm, norm, std::cref(vread));
-                const uint32_t did = packed_dword.index, acc = packed_dword.value;
-                store_dword(did, acc);
-            }
         }
         return true;
     }

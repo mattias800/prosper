@@ -535,8 +535,12 @@ void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in)
 }
 
 bool mask_gives_words(const SpirvCompute& b) {
-    return b.mask_words_by_ballot && b.is_compute && b.dispatcher_holds_whole_wave &&
-           uses_native_saved_mask_words(b) && saved_mask_physical_launch_matches_original(b);
+    if (!b.mask_words_by_ballot || !b.is_compute || !b.dispatcher_holds_whole_wave ||
+        !uses_native_saved_mask_words(b))
+        return false;
+    // The merged-NGG shell dispatches whole waves of its own making, one native subgroup each.
+    return (b.ngg_workgroup_shell && b.local_count && b.local_count % 64 == 0) ||
+           saved_mask_physical_launch_matches_original(b);
 }
 
 uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word) {

@@ -52,6 +52,21 @@ void refuse(fixture::Unsafe unsafe,
     const auto reason = last_terminal_reject_reason(address);
     EXPECT_NE(reason.find(expected_reason), std::string::npos) << reason;
 }
+
+void execute_in_dispatcher(fixture::Unsafe unsafe) {
+    const fixture::Options options{.unsafe = unsafe};
+    const auto p = fixture::program(options);
+    std::vector<Rdna2Inst> instructions;
+    ASSERT_EQ(rdna2_walk(p.words.data(), p.words.size(), instructions), p.words.size());
+    EXPECT_FALSE(can_retry_readlane_barrier_phases(instructions, {}));
+    const auto address = fixture::address();
+    const auto module = fixture::compile(p, fixture::table(), address);
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
+    bpermute_oracle::Interpreter vm(module);
+    const auto actual = vm.run_buffers(fixture::lanes, {{3u, fixture::input()}}, 3u);
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    EXPECT_EQ(actual, fixture::expected(options));
+}
 } // namespace
 
 TEST(ReadlaneBarrier, BalancedPeerValuesCrossGuestLdsAndRegisterBoundary) {
@@ -69,13 +84,13 @@ TEST(ReadlaneBarrier, InactiveSelectedPeersStillSupplyActualValues) {
 TEST(ReadlaneBarrier, ExistingBarrierFreeReadlaneRouteIsUnchanged) {
     execute({.barrier = false});
 }
-TEST(ReadlaneBarrier, CrossingEdgeRemainsRefused) {
-    // The terminal edge is rejected by the counted-loop prelude before the READLANE route.
-    // Pin that actual production refusal in addition to the failed phase-proof assertion.
-    refuse(fixture::Unsafe::CrossingEdge, "counted-loop prelude cfg");
+// An edge around the barrier: a wave that takes it ends, and the others wait for the rest only. The
+// phase route cannot split such a program; the dispatcher holds the waves at the barrier.
+TEST(ReadlaneBarrier, WavesThatEndBeforeTheBarrierDoNotHoldTheOthers) {
+    execute_in_dispatcher(fixture::Unsafe::CrossingEdge);
 }
-TEST(ReadlaneBarrier, NonuniformTerminalGuardRemainsRefused) {
-    refuse(fixture::Unsafe::NonuniformGuard);
+TEST(ReadlaneBarrier, AGuardThatVariesBetweenWavesLeavesOneWaveOut) {
+    execute_in_dispatcher(fixture::Unsafe::NonuniformGuard);
 }
 TEST(ReadlaneBarrier, PartialExtentDoesNotAuthorizeNonuniformOuterGuard) {
     const auto p = fixture::program({.unsafe = fixture::Unsafe::NonuniformGuard});
@@ -98,8 +113,8 @@ TEST(ReadlaneBarrier, IndirectPcRemainsRefused) {
 TEST(ReadlaneBarrier, OpaqueM0CannotBecomeAValidZeroAtNextPhase) {
     refuse(fixture::Unsafe::M0);
 }
-TEST(ReadlaneBarrier, MixedWritelaneServiceIsOutsideTheNewRetry) {
-    refuse(fixture::Unsafe::Writelane);
+TEST(ReadlaneBarrier, MixedWritelaneServiceRunsInTheDispatcher) {
+    execute_in_dispatcher(fixture::Unsafe::Writelane);
 }
 TEST(ReadlaneBarrier, IncomingOpaqueTokenIsNotPhaseAuthority) {
     const auto p = fixture::program();

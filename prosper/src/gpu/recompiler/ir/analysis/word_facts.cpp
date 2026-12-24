@@ -28,7 +28,7 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
     : cfg_(cfg), values_(values), options_(options),
       lanes_(cfg, ins, values,
              {options.wave_size, options.entry_exec_full, !options.ablations.full_exec_owner_lost,
-              !options.ablations.inverted_exec_unknown}),
+              !options.ablations.inverted_exec_unknown, !options.ablations.lane_flags_unread}),
       addtid_slots_(options.addtid_is_spill_slot ? addtid_slots(cfg, ins) : std::vector<WordId>{}),
       program_(build_steps(
           ins,
@@ -94,7 +94,12 @@ void WordFacts::find_rewritten() {
                 });
             if (!every_pass || !lanes_.dominates(header, block)) continue;
             for (uint32_t i = cfg_.blocks[block].first; i <= cfg_.blocks[block].last; ++i) {
-                if (exec_before(i) != exec) continue;
+                const bool all_it_has =
+                    exec_before(i) == exec ||
+                    std::ranges::any_of(lanes_.partitions(exec_before(i)), [&](const auto& split) {
+                        return split.part == lanes_.left_loop(header).left;
+                    });
+                if (!all_it_has) continue;
                 for (const WordWrite& write : program_.writes_of(program_.steps[i])) {
                     const uint16_t index = program_.words.index(write.word);
                     if (write.rule == WriteRule::LaneComplete && index != kNoWord)
@@ -144,12 +149,12 @@ void WordFacts::solve() {
 
 FactState WordFacts::join(uint32_t block) const {
     std::vector<IncomingEdge> edges;
-    if (block == 0) edges.push_back({&launch_, lanes_.of(0)});
+    if (block == 0) edges.push_back({&launch_, 0, lanes_.of(0)});
     for (uint32_t pred : cfg_.preds[block]) {
         if (!cfg_.reachable[pred] || exit_[pred].empty()) continue;
         const GuestBlock& from = cfg_.blocks[pred];
         edges.push_back(
-            {&exit_[pred], lanes_.of(values_.exec_after[from.last]),
+            {&exit_[pred], pred, lanes_.of(values_.exec_after[from.last]),
              !options_.ablations.no_exec_empty_edges && taken_with_exec_empty(from, block),
              lanes_.dominates(block, pred)});
     }

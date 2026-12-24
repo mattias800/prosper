@@ -818,7 +818,7 @@ VkDeviceSize persistent_compute_buffer_limit() {
         // Both look deliberate afterwards; neither is (#3267).
         const char* value = std::getenv("PROSPER_COMPUTE_BUFFER_CACHE_MB");
         const uint64_t mib = prosper::diag::env_u64_or_default_capped(
-            "PROSPER_COMPUTE_BUFFER_CACHE_MB", value, 512ull,
+            "PROSPER_COMPUTE_BUFFER_CACHE_MB", value, 1536ull,   // one 576 MiB pool, and the rest
             UINT64_MAX / (1024ull * 1024ull), "MiB");
         return static_cast<VkDeviceSize>(mib) * 1024ull * 1024ull;
     }();
@@ -5850,8 +5850,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                         reinterpret_cast<uintptr_t>(destination), buffer.guest_bytes);
                 }
                 // #2265: mirror of the upload -- per-layer 2D retile at the physical slice stride.
-                const size_t layer_linear_bytes =
-                    static_cast<size_t>(buffer.resource->width) * buffer.resource->height * 4u;
+                const uint32_t texel_bytes = shader_resource_atomic_texel_bytes(*buffer.resource);
+                const size_t layer_linear_bytes = static_cast<size_t>(buffer.resource->width) *
+                                                  buffer.resource->height * texel_bytes;
                 {
                     ComputeBufferCostScope cost(timing.enabled, timing.guest_layout_ms);
                     for (uint32_t layer = 0; layer < buffer.atomic_layers; ++layer) {
@@ -5859,9 +5860,10 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                         const uint8_t* src = result + layer * layer_linear_bytes;
                         if (buffer.resource->tile_mode) {
                             tile_surface(dst, src, buffer.resource->width, buffer.resource->height,
-                                         buffer.resource->tile_mode, 0, sizeof(uint32_t));
+                                         buffer.resource->tile_mode, 0, texel_bytes);
                         } else {
-                            const size_t tight_pitch = static_cast<size_t>(buffer.resource->width) * 4u;
+                            const size_t tight_pitch =
+                                static_cast<size_t>(buffer.resource->width) * texel_bytes;
                             const size_t destination_pitch = buffer.resource->linear_row_pitch_bytes
                                 ? buffer.resource->linear_row_pitch_bytes : tight_pitch;
                             for (uint32_t y = 0; y < buffer.resource->height; ++y)
@@ -7078,6 +7080,19 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                          ctx.max_compute_workgroup_count[2]);
         return decline("workgroup-count-limit");
     }
+    if (resources)
+        for (const auto& r : resources->resources) {
+            if ((r.cls != ResourceClass::ConstantBuffer && r.cls != ResourceClass::VertexBuffer) ||
+                r.size <= ctx.max_storage_buffer_range)
+                continue;
+            std::fprintf(
+                stderr,
+                "[compute] skip program 0x%llx: binding %u has %llu bytes, the device binds "
+                "at most %u\n",
+                static_cast<unsigned long long>(item.code_addr), r.binding,
+                static_cast<unsigned long long>(r.size), ctx.max_storage_buffer_range);
+            return decline("buffer-larger-than-device-limit");
+        }
     const uint64_t image_validation_epoch = ++ctx.image_validation_clock;
     const uint32_t min_subgroup = compute_spirv_min_subgroup_size(item.spirv);
     const uint32_t effective_subgroup = item.required_subgroup_size
@@ -7697,16 +7712,18 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // texture, where Z participates in the mode-27 pipe-XOR swizzle. A 2D_ARRAY's
                     // slices are independently tiled 2D surfaces separated by a stride, so using
                     // the volume path here would compile, run, and produce plausible garbage.
+                    const uint32_t texel_bytes = shader_resource_atomic_texel_bytes(*resource);
                     const size_t layer_linear_bytes =
-                        static_cast<size_t>(resource->width) * resource->height * 4u;
+                        static_cast<size_t>(resource->width) * resource->height * texel_bytes;
                     for (uint32_t layer = 0; layer < buffers[i].atomic_layers; ++layer) {
                         uint8_t* dst = buffers[i].linear_seed.data() + layer * layer_linear_bytes;
                         const uint8_t* src = source + layer * buffers[i].atomic_slice_bytes;
                         if (resource->tile_mode) {
                             detile_surface(dst, src, resource->width, resource->height,
-                                           resource->tile_mode, 0, sizeof(uint32_t));
+                                           resource->tile_mode, 0, texel_bytes);
                         } else {
-                            const size_t tight_pitch = static_cast<size_t>(resource->width) * 4u;
+                            const size_t tight_pitch =
+                                static_cast<size_t>(resource->width) * texel_bytes;
                             const size_t source_pitch = resource->linear_row_pitch_bytes
                                 ? resource->linear_row_pitch_bytes : tight_pitch;
                             for (uint32_t y = 0; y < resource->height; ++y)

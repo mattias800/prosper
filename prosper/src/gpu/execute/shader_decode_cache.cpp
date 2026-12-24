@@ -150,8 +150,10 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         result->raw_x2_data_load_pcs = rdna2_proven_raw_x2_data_loads(decoded);
         result->raw_immediate_wide_data_load_pcs =
             rdna2_proven_raw_immediate_wide_data_loads(decoded);
+        // The wave size is not known here. The 64-lane answer is the larger one: a Wave32 program
+        // that needs one of its loads is refused by the recompiler, which asks with the real size.
         result->raw_register_wide_data_load_pcs = rdna2_proven_raw_register_wide_data_loads(
-            decoded, &result->raw_offset_scalar_source_pcs);
+            decoded, &result->raw_offset_scalar_source_pcs, /*wave64*/ true);
         result->raw_owned_wide_data_load_pcs = rdna2_owned_raw_wide_data_loads(decoded);
         result->raw_nested_wide_data_load_pcs = rdna2_proven_raw_nested_wide_data_loads(decoded);
         result->owned_nested_wide_chains = rdna2_owned_nested_wide_chains(decoded);

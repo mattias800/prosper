@@ -89,6 +89,24 @@ TEST(RawWideDisjointPaths, SameWordAtARealJoinRemainsRefused) {
     EXPECT_TRUE(rdna2_proven_raw_register_wide_entry_loads(decode(words)).empty());
 }
 
+// Silent Hill 2's vertex program 0x45c0ef3300: the pair a loaded descriptor had is compared into and
+// read back as a mask after the join.
+TEST(RawWideDisjointPaths, ACompareIntoThePairEndsBothWordsInSixtyFourLanesOnly) {
+    auto words = code(kRegisterOffset);
+    words[8] = 0xd4c20010u;   // v_cmp_eq_u32_e64 s[16:17], v0, v0
+    words[9] = 0x00020100u;
+    words[10] = 0x87901010u;   // s_and_b64 s[16:17], s[16:17], s[16:17]
+    const auto instructions = decode(words);
+    EXPECT_EQ(rdna2_proven_raw_register_wide_entry_loads(instructions, /*wave64*/ true),
+              std::vector<uint32_t>{kLoadPc});
+    EXPECT_TRUE(rdna2_proven_raw_register_wide_entry_loads(instructions).empty())
+        << "32 lanes leave s17 as each path had it";
+    words[7] = 0x7e020211u;   // the bypass still may read what it had before
+    EXPECT_FALSE(rdna2_proven_raw_register_wide_entry_loads(decode(words), true).empty());
+    words[6] = 0xbf820000u;   // and the load path may not reach that read
+    EXPECT_TRUE(rdna2_proven_raw_register_wide_entry_loads(decode(words), true).empty());
+}
+
 TEST(RawWideDisjointPaths, LoadedArmOverwriteBeforeAJoinEndsOnlyThatWord) {
     auto words = code();
     words[6] = 0xbe910387u; // load path replaces s17 with 7; its s16 remains loaded data
