@@ -809,14 +809,20 @@ constexpr bool shader_resource_uses_native_uint_2d_storage_image(
 // dim 5 is SQ 2D_ARRAY. A layered resource additionally requires the caller to stage every layer --
 // see shader_resource_atomic_image_layers below, and note that the slice stride is NOT
 // width*height*bpe for a tiled surface.
+// A compressed image is written as plain texels and its metadata marked uncompressed, which is known
+// only for the metadata of a single 2D level (gpu_capture_dcc_metadata_footprint).
+constexpr bool shader_resource_has_one_dcc_plane(const ShaderResource& resource) {
+    return resource.metadata_addr && resource.img_dim == 1u && resource.depth == 1u &&
+           resource.sample_count <= 1u && resource.declared_mip_levels <= 1u;
+}
 constexpr bool shader_resource_supports_atomic_image_buffer(const ShaderResource& resource) {
-    return resource.cls == ResourceClass::StorageImage &&
-           resource.format == DataFormat::Uint32 &&
+    return resource.cls == ResourceClass::StorageImage && resource.format == DataFormat::Uint32 &&
            (resource.num_components ? resource.num_components : 1u) == 1u &&
            (resource.img_dim == 1u ? resource.depth == 1u
                                    : (resource.img_dim == 5u && resource.depth >= 1u)) &&
            !resource.depth_compare && !resource.in_mip_tail &&
-           !resource.compression_enabled && resource.width && resource.height;
+           (!resource.compression_enabled || shader_resource_has_one_dcc_plane(resource)) &&
+           resource.width && resource.height;
 }
 
 // Layer count to stage for such a resource: an arrayed view carries `depth` layers, a plain 2D one

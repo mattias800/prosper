@@ -17,7 +17,9 @@ public:
         return covered_[word] != kNoLanes && lanes_.within(exec, covered_[word]);
     }
     void write(const WordWrite& write, LaneSet exec) {
-        if (write.rule == WriteRule::MayWrite || write.word >= kWordIds) return;
+        if (write.rule == WriteRule::MayWrite || write.rule == WriteRule::LaneMayWrite ||
+            write.word >= kWordIds)
+            return;
         LaneSet& covered = covered_[write.word];
         covered = write.word < kVgprWords ? kAllLanes : lanes_.unite(covered, exec);
     }

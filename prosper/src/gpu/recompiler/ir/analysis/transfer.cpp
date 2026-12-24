@@ -46,6 +46,7 @@ LaneSet written_lanes(const LaneSets& lanes, WriteRule rule, LaneSet old, LaneSe
             if (exec != kNoLanes && source != kNoLanes && lanes.within(source, exec)) return source;
             return lanes.meet(old, source);
         case WriteRule::BothHalves:   // both_halves() raises it to what the halves are
+        case WriteRule::LaneMayWrite:
         case WriteRule::LanePartial:
             if (exec != kNoLanes && lanes.within(exec, source)) return old;
             return lanes.meet(old, source);
@@ -102,7 +103,8 @@ uint32_t written_mask(const Step& step, WordId word) {
 // CONFIDENCE: HIGH -- a Hard EXEC never gets here.
 bool defined_under_any_exec(const WordWrite& write, const SourceFacts& source,
                             const LaneSets& lanes, LaneSet exec, const WordFact& old) {
-    const bool keeps = write.rule == WriteRule::LanePartial || write.rule == WriteRule::BothHalves;
+    const bool keeps = write.rule == WriteRule::LanePartial ||
+                       write.rule == WriteRule::LaneMayWrite || write.rule == WriteRule::BothHalves;
     return source.exec_arbitrary && exec != kNoLanes &&
            (keeps || write.rule == WriteRule::LaneComplete) &&
            lanes.within(exec, source.own_defined_in) &&
@@ -141,6 +143,7 @@ void write_word(const WordWrite& write, const Step& step, const SourceFacts& sou
     fact.mask = holds_dword(fact.domain) ? kNoMask : written_mask(step, write.word);
     // The word may still hold what it held: a VGPR's lanes are data, but a slot's lane need not be.
     const bool may_be_old = write.rule == WriteRule::MayWrite ||
+                            write.rule == WriteRule::LaneMayWrite ||
                             write.rule == WriteRule::SlotLanePartial ||
                             (write.rule == WriteRule::SlotLane && exec != kAllLanes);
     if (!may_be_old) return;
@@ -172,6 +175,7 @@ bool keeps_old_value(WriteRule rule) {
         case WriteRule::BothHalves:
         case WriteRule::OfWhole:
         case WriteRule::MayWrite:
+        case WriteRule::LaneMayWrite:
         case WriteRule::SlotLane:
         case WriteRule::SlotLanePartial: return true;
         default: return false;

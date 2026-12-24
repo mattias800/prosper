@@ -329,6 +329,8 @@
     // dispatcher, the sreg variables can contain fabricated zero placeholders, so only the
     // MUST-scalar source proof permits retaining its complete scalar result.
     std::unordered_set<uint32_t> vcc_bfe_u64_scalar_result_pcs;
+    // What M0 can be at a relative VGPR access, by pc, where the dispatcher's facts bound it.
+    ir::analysis::IndexRanges relative_indices;
     // A scalar halfword pack into VCC_LO restores its complete predicate only when both
     // sources and the untouched VCC_HI word are MUST-scalar at this dispatcher PC.
     std::unordered_set<uint32_t> vcc_pack_scalar_pair_pcs;

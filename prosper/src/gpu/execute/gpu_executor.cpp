@@ -8,6 +8,7 @@
 #include "gpu/resources/fold_control_plan.hpp"
 #include "build_revision.hpp"
 #include "gpu/capture/fold_capture.hpp"
+#include "gpu/execute/producer_taint.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/draw_realization_pool.hpp"
 #include "gpu/execute/dma_span_authority.hpp"
@@ -3002,8 +3003,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
 
     uint32_t read_pc = UINT32_MAX;
     auto readable = [&](uint64_t addr, uint32_t bytes, FoldProbe kind = FoldProbe::Raw) {
-        if (!profile_fold) return reader ? reader->probe(kind, read_pc, addr, bytes)
-                                         : guest_readable(addr, bytes);
+        GuestReadLog::note(addr, bytes);
+        if (!profile_fold)
+            return reader ? reader->probe(kind, read_pc, addr, bytes) : guest_readable(addr, bytes);
         const auto start = FoldClock::now();
         const bool result = reader ? reader->probe(kind, read_pc, addr, bytes)
                                    : guest_readable(addr, bytes);
@@ -8386,7 +8388,8 @@ std::vector<ComputeItem>
 realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                            std::vector<OperationRealizationFailure>* failures,
                            std::unique_ptr<GuestMappingLease>* mapping_lease,
-                           const GraphicsRawSnapshotContext* raw_context) {
+                           const GraphicsRawSnapshotContext* raw_context,
+                           DispatchWriteProbe* write_probe) {
     if (failures) failures->clear();
     if (st.dispatches.empty()) return {};
     const host::GpuResultReaderScope result_reader(host::GpuResultReader::Compute);
@@ -9134,6 +9137,14 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                         r.width, r.height, r.binding);
             }
         }
+        const auto note_refused_writes = [&] {
+            if (write_probe && facts)
+                write_probe->writes = possible_dispatch_writes(facts->decoded, compute_srt_uses);
+        };
+        if (write_probe && write_probe->only) {
+            note_refused_writes();
+            continue;
+        }
         ComputeItem item;
         // Fold-time half of the paired read: the descriptors this dispatch will use were just
         // resolved from guest memory, so sample that memory NOW, before anything else runs.
@@ -9389,6 +9400,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                                         launch.groups_z, launch.local_x, launch.local_y);
             prosper::diagnostics::perf::skip_dispatch(
                 prosper::diagnostics::perf::DispatchSkip::ShaderRecompile);
+            note_refused_writes();
             continue;
         }
         const DescriptorValidationReport report = validate_spirv_descriptor_interface(
@@ -9445,6 +9457,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             prosper::diagnostics::perf::skip_dispatch(
                 prosper::diagnostics::perf::DispatchSkip::DescriptorContract);
             report_compute_binding_watch(code_addr, item.resources.get(), ComputeBindOutcome::SkippedDescriptors);
+            note_refused_writes();
             continue;
         }
         // Image bindings (sampled textures + storage images) execute through the live backend's
@@ -10563,7 +10576,8 @@ realize_retained_compute(const GpuState& st, size_t index,
                          const GpuState::Dispatch& resolved_dispatch, uint64_t submit_no,
                          ComputeItem& item, OperationRealizationFailure* failure = nullptr,
                          std::unique_ptr<GuestMappingLease>* mapping_lease = nullptr,
-                         const GraphicsRawSnapshotContext* raw_context = nullptr) {
+                         const GraphicsRawSnapshotContext* raw_context = nullptr,
+                         DispatchWriteProbe* write_probe = nullptr) {
     if (index >= st.dispatches.size()) return RetainedComputeRealization::Failed;
     // DMA-bearing submits are uncommon. A one-dispatch state keeps the mature realization path
     // intact while ensuring it runs only after every preceding ordered producer has landed.
@@ -10572,7 +10586,7 @@ realize_retained_compute(const GpuState& st, size_t index,
     one.dispatches.push_back(resolved_dispatch);
     std::vector<OperationRealizationFailure> failures;
     std::vector<ComputeItem> realized = realize_compute_dispatches(
-        one, submit_no, failure ? &failures : nullptr, mapping_lease, raw_context);
+        one, submit_no, failure ? &failures : nullptr, mapping_lease, raw_context, write_probe);
     if (realized.empty()) {
         if (failure && !failures.empty()) {
             *failure = std::move(failures.front());
@@ -10584,6 +10598,17 @@ realize_retained_compute(const GpuState& st, size_t index,
     item = std::move(realized.front());
     item.dispatch_index = index;
     return RetainedComputeRealization::Realized;
+}
+
+// What a dispatch that will not run would have written.
+static DispatchWrites writes_of_skipped_dispatch(const GpuState& st, size_t index,
+                                                 uint64_t submit_no) {
+    DispatchWriteProbe probe{.only = true, .writes = {}};
+    ComputeItem unused;
+    const prosper::diagnostics::perf::SuppressDispatchSkipCounting probing;
+    realize_retained_compute(st, index, st.dispatches[index], submit_no, unused, nullptr, nullptr,
+                             nullptr, &probe);
+    return std::move(probe.writes);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -11171,6 +11196,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     const float scale_y = full_height ? static_cast<float>(height) / full_height : 1.0f;
     OrderedSubmitResult result;
     bool producer_epoch_ok = true;
+    // The same failures by the guest bytes they concern: what decides about an indirect launch.
+    ProducerTaint producer_taint;
     // The retained memory-effect ABI has no success result. Do not borrow the legacy epoch's
     // reset at a parser stall as proof that an unknown prior effect completed successfully.
     bool read_point_dependencies_ok = true;
@@ -11454,7 +11481,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 }
                 if (!render) break;
                 if (st.draws[operation.index].indirect &&
-                    (!indirect_dependencies_ok || !producer_epoch_ok)) {
+                    producer_taint.may_be_stale(st.draws[operation.index].indirect_args_addr,
+                                                5u * sizeof(uint32_t))) {
                     // The indirect latch drops this draw SILENTLY on an ordinary run -- the failure
                     // is recorded only when a capture trace happens to be active. On a title whose
                     // world is GPU-driven that is the difference between "the world is missing" and
@@ -11464,16 +11492,9 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // Counted always, printed at powers of two so the volume stays bounded on a
                     // title that does this every frame. The count is the point: an absent world with
                     // zero dropped indirect draws and one with thousands are different problems.
-                    static std::atomic<uint64_t> latched_draws{0};
-                    const uint64_t dropped = latched_draws.fetch_add(1) + 1;
-                    if ((dropped & (dropped - 1)) == 0)
-                        std::fprintf(stderr,
-                                     "[agc] indirect DRAW dropped by the dependency latch "
-                                     "(count=%llu, submit=%llu, deps-ok=%u producer-ok=%u)\n",
-                                     (unsigned long long)dropped,
-                                     (unsigned long long)submit_no,
-                                     indirect_dependencies_ok ? 1u : 0u,
-                                     producer_epoch_ok ? 1u : 0u);
+                    note_indirect_launch_skipped(producer_taint,
+                                                 st.draws[operation.index].indirect_args_addr, true,
+                                                 submit_no);
                     if (capture_trace) {
                         capture_trace->failures.push_back({
                             SubmitOperationKind::Draw, operation.index,
@@ -11664,7 +11685,15 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 const uint64_t current_compute_code = compute_dispatch_code_addr(
                     st, st.dispatches[operation.index]);
                 const bool indirect = st.dispatches[operation.index].indirect;
-                if (indirect && (!indirect_dependencies_ok || !producer_epoch_ok)) {
+                if (indirect &&
+                    producer_taint.may_be_stale(st.dispatches[operation.index].indirect_args_addr,
+                                                3u * sizeof(uint32_t))) {
+                    const uint64_t arguments = st.dispatches[operation.index].indirect_args_addr;
+                    note_indirect_launch_skipped(producer_taint, arguments, false, submit_no);
+                    if (!producer_taint.unknown())
+                        producer_taint.failed(
+                            writes_of_skipped_dispatch(st, operation.index, submit_no),
+                            *producer_taint.stale_origin(arguments, 12u));
                     notify_compute_authority_unknown(
                         ComputeAuthorityBoundaryKind::Compute,
                         submit_no, operation.command_order);
@@ -11706,6 +11735,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 // counts unknown, and is kept only if it proves launch-free; otherwise everything
                 // it produced is discarded and the unchanged ordered CPU copy below runs.
                 bool device_resolved = false;
+                std::optional<GuestReadLog> folded;   // its reads matter once something is stale
+                if (!producer_taint.empty() && !producer_taint.unknown()) folded.emplace();
                 if (indirect && compute &&
                     gpu_indirect_dispatch_candidate(
                         st.dispatches[operation.index],
@@ -11772,6 +11803,9 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                             operation.command_order,
                             RealizationFailureReason::IndirectArguments});
                     }
+                    producer_taint.failed(
+                        writes_of_skipped_dispatch(st, operation.index, submit_no),
+                        {current_compute_code});
                     producer_epoch_ok = false;
                     previous_compute_code = current_compute_code;
                     previous_compute_realized = false;
@@ -11791,12 +11825,14 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                             operation.command_order,
                             RealizationFailureReason::ComputeBackendUnavailable});
                     }
+                    producer_taint.failed_unknown({current_compute_code});
                     producer_epoch_ok = false;
                     previous_compute_code = current_compute_code;
                     previous_compute_realized = false;
                     previous_compute_executed = false;
                     break;
                 }
+                DispatchWriteProbe refused;
                 if (!device_resolved)
                     realization = realize_retained_compute(
                         st, operation.index, resolved_dispatch, submit_no, item,
@@ -11805,7 +11841,9 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                         // bridge establishes backend ordering, but a CPU snapshot taken during
                         // realization bypasses that bridge. Keep this opt-in mode on the existing
                         // unresolved path until such a snapshot can await the precise producer.
-                        defer_graphics_wait ? nullptr : &mapping_lease, &raw_context);
+                        defer_graphics_wait ? nullptr : &mapping_lease, &raw_context, &refused);
+                if (realization != RetainedComputeRealization::Realized)
+                    producer_taint.failed(refused.writes, {current_compute_code});
                 if (realization == RetainedComputeRealization::Realized) {
                     // `resolved_dispatch.indirect` is false after its argument dwords were read.
                     // Preserve the source form beside the resolved dimensions for bounded F8
@@ -11929,6 +11967,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                                 operation.command_order,
                                 RealizationFailureReason::SuspiciousDispatchSkipped});
                         }
+                        producer_taint.failed_unknown({current_compute_code});
                         producer_epoch_ok = false;
                         epoch_broken_deliberately = true;
                         previous_compute_code = current_compute_code;
@@ -12000,6 +12039,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     const prosper::diagnostics::perf::BackendDispatchOutcome outcome;
                     // `item` may be moved into the backend below; keep what a decline dumps.
                     const uint32_t declined_dwords = item.code_dwords;
+                    const std::shared_ptr<const ShaderResourceTable> bound = item.resources;
                     set_compute_decline_reason(nullptr);
                     const bool executed = capture_trace
                         ? compute({item}) : compute({std::move(item)});
@@ -12030,6 +12070,13 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     }
                     result.compute_executed |= executed;
                     producer_epoch_ok &= executed;
+                    if (executed)
+                        producer_taint.executed(
+                            bound.get(), folded ? folded->ranges : std::vector<GuestByteRange>{});
+                    else
+                        producer_taint.failed(bound ? possible_dispatch_writes(*bound)
+                                                    : DispatchWrites{},
+                                              {current_compute_code});
                     previous_compute_code = current_compute_code;
                     previous_compute_realized = true;
                     previous_compute_executed = executed;
@@ -12077,8 +12124,15 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 std::vector<uint8_t> current_source;
                 const LiveTargetByteReadResult source_result = read_live_render_target_bytes(
                     copy.src, copy.bytes, current_source);
+                const auto note_failed_copy = [&] {
+                    if (destination_gds)
+                        producer_taint.failed({{}, true, true}, {});
+                    else
+                        producer_taint.failed_range(copy.dst, copy.bytes);
+                };
                 if (source_result == LiveTargetByteReadResult::InvalidRange) {
                     report_dropped_copy(copy);
+                    note_failed_copy();
                     producer_epoch_ok = false;
                     notify_compute_authority_unknown(
                         ComputeAuthorityBoundaryKind::Dma, submit_no,
@@ -12089,6 +12143,11 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     copy, source_result == LiveTargetByteReadResult::Success
                               ? current_source.data() : nullptr);
                 producer_epoch_ok &= executed;
+                if (executed)
+                    producer_taint.copied(copy.src, copy.dst, copy.bytes, source_gds,
+                                          destination_gds);
+                else
+                    note_failed_copy();
                 if (!executed)
                     notify_compute_authority_unknown(
                         ComputeAuthorityBoundaryKind::Dma, submit_no,

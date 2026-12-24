@@ -123,11 +123,13 @@ void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const DispatchPla
         b.vcc_b32_scalar_result_pcs.erase(in.pc);
         b.vcc_b32_scalar_pair_pcs.erase(in.pc);
         b.vcc_bfe_u64_scalar_result_pcs.erase(in.pc);
+        b.relative_indices.erase(in.pc);
     }
     const auto add = [](auto& to, const auto& from) { to.insert(from.begin(), from.end()); };
     const auto& proofs = plan.validity.at_pc;
     const auto& tags = plan.tags;
     add(b.vcc_b32_scalar_result_pcs, proofs.vcc_b32_result);
+    add(b.relative_indices, proofs.relative_indices);
     add(b.vcc_b32_scalar_pair_pcs, proofs.vcc_b32_pair);
     add(b.vcc_pack_scalar_pair_pcs, proofs.vcc_pack_pair);
     add(b.vcc_bfe_u64_scalar_result_pcs, proofs.vcc_bfe_u64_result);

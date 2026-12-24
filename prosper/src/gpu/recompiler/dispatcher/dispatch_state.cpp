@@ -9,6 +9,7 @@
 #include "gpu/recompiler/rdna2_dpp_row_shr.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_slots.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
+#include "gpu/recompiler/rdna2_scalar_exec_scopes.hpp"
 
 #include <map>
 #include <set>
@@ -45,7 +46,7 @@ private:
     void withdraw_absent_scalars();
     void mark_all_scalars_unproven();
     void enter_wave32_masks();
-    void restore_active_vectors();
+    void restore_active_words();
 
     bool slot_holds(const std::pair<int, int>& slot, bool mask) const;
     void mark_missing_wave32_words();
@@ -328,9 +329,10 @@ void CaseReload::load_addtid_slots() {
     }
 }
 
-void CaseReload::restore_active_vectors() {
-    if (e.plan.validity.tracks_exec_vectors && dispatch_ != kTerminalState && known_)
-        restore_active_vector_words(known_->exec_vectors, state);
+void CaseReload::restore_active_words() {
+    if (!e.plan.validity.tracks_exec_vectors || dispatch_ == kTerminalState || !known_) return;
+    restore_active_vector_words(known_->exec_vectors, state);
+    for (const int reg : known_->exec_scalars) scope_scalar_to_exec(state, reg);
 }
 
 // Wave32 keeps every loaded word and marks the ones that are not a value: a word whose variable
@@ -374,7 +376,7 @@ RegState CaseReload::run() {
     if (!filters_wave64_ && tags_) enter_wave32_masks();
     state.exec_narrowed = true;   // state-machine joins may carry a narrowed EXEC edge
     load_addtid_slots();
-    restore_active_vectors();
+    restore_active_words();
     if (b.ngg_workgroup_shell)
         restore_ngg_row_source_state(b, state, b.ngg_ordinary_row_sources, e.plan.blocks.starts,
                                      e.plan.groups.blocks, dispatch_, e.plan.shape.end_pc,

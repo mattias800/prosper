@@ -3,7 +3,11 @@
 
 #include "gpu/recompiler/dispatcher/region_entry.hpp"
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
+#include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+
+#include <algorithm>
+#include <utility>
 
 namespace prosper::gpu::dispatcher {
 
@@ -13,9 +17,11 @@ namespace {
 
 ir::cfg::ExecValues dispatcher_exec_values(const ir::cfg::GuestCfg& cfg,
                                            std::span<const Rdna2Inst> ins, uint32_t wave_size) {
-    return ir::cfg::build_exec_values(
-        cfg, ins,
-        {.dispatch_reloads = true, .ancestor_relations = true, .mask_halves = wave_size == 64});
+    return ir::cfg::build_exec_values(cfg, ins,
+                                      {.dispatch_reloads = true,
+                                       .ancestor_relations = true,
+                                       .mask_halves = wave_size == 64,
+                                       .wave32_masks = wave_size == 32});
 }
 
 // CONFIDENCE: HIGH -- recompile_fragment_packet loads VCC and SCC from the packet where the packet
@@ -48,6 +54,24 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
         if (const int lane = constant_lane(in, b.wave_size); lane >= 0 && in.opcode == 0x361)
             options.followed_slots.insert(lane_slot(in.dst.value, lane));
     entry = from.fact();
+    facts = solve({});
+    bound_relative_accesses(b.allocated_vgprs);
+}
+
+// The bounds follow from the EXEC relations alone, so one more solve is enough to use them.
+void RegionFacts::bound_relative_accesses(uint32_t allocated_vgprs) {
+    IndexRanges ranges = relative_index_ranges(cfg, ins, *facts);
+    // CONFIDENCE: HIGH -- a source past the allocation is VGPR0 and a destination there is none
+    // (ISA 70648 3.6.1): neither is the register this names.
+    std::erase_if(ranges, [&](const auto& known) {
+        const auto in = std::ranges::find(ins, known.first, &Rdna2Inst::pc);
+        const bool reads = rdna2_instruction_effects(*in).m0_relative == Rdna2M0Relative::Source;
+        const int base = reads ? in->src[0].value : in->dst.value;
+        return allocated_vgprs &&
+               static_cast<uint32_t>(base) + known.second.last >= allocated_vgprs;
+    });
+    if (ranges.empty()) return;
+    options.relative_indices = std::move(ranges);
     facts = solve({});
 }
 

@@ -14,4 +14,7 @@ bool scalar_scope_local_index_waterfall(const SpirvCompute& b, const Rdna2Inst& 
 void record_scalar_exec_scope(RegState& rs, const Rdna2Inst& in, int reg, bool ballot,
                               const ScalarSourceMarks& source, bool first_agrees = false,
                               bool local_index = false);
+// Gives a word held in `rs`, and marked missing, the view "known while the current EXEC enables a
+// lane". The caller has the proof.
+void scope_scalar_to_exec(RegState& rs, int reg);
 } // namespace prosper::gpu

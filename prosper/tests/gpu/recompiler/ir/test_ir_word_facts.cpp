@@ -119,6 +119,22 @@ TEST(IrWordFacts, OneArmLeavesTheOtherLanesHard) {
     EXPECT_EQ(p->at(4, vgpr_word(3)), H);
 }
 
+// v_movreld_b32 v3, v1 below an EXEC that lost lanes: M0 picks the register, so any from v3 up may
+// have v1 in the active lanes, and every other lane keeps what it had. A light loop of Silent Hill
+// 2's compute program 0x48c0f3c800 (pc 954) stores into an array of registers this way.
+TEST(IrWordFacts, ARelativeWriteKeepsTheLanesItCannotReach) {
+    constexpr uint32_t kMovreldV3V1 = 0x7E068501u;
+    for (const bool known : {true, false}) {
+        const auto p =
+            analyze({v_mov(3, 128), v_mov(4, 128), s_mov64(0, kExec), v_cmpx(v(0), 0),
+                     known ? v_mov(1, 128) : kNop, kMovreldV3V1, s_mov64(kExec, 0), kNop, kEndpgm},
+                    {{vgpr_word(0), D}, {kM0Word, D}});
+        // v1 unknown in the active lanes: so may be every register from v3 up.
+        EXPECT_EQ(p->at(6, vgpr_word(4)), known ? D : H);
+        EXPECT_EQ(p->at(7, vgpr_word(4)), known ? D : H) << "all lanes on again";
+    }
+}
+
 // Two-sided: defined inside the owner, arbitrary outside it (#5202 gap 2).
 TEST(IrWordFacts, ANarrowedWriteOverAnArbitraryWordIsTwoSided) {
     const std::vector<uint32_t> words = {

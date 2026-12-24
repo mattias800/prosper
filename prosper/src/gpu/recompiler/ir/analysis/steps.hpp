@@ -6,6 +6,7 @@
 // looking at an opcode.
 #pragma once
 
+#include "gpu/recompiler/ir/analysis/index_ranges.hpp"
 #include "gpu/recompiler/ir/analysis/state_words.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -45,6 +46,7 @@ enum class WriteRule : uint8_t {
     BothHalves,   // a VGPR one half of which was just written: it is as good as both halves are
     OfWhole,   // a half of a VGPR just written with bits that can come from either old half
     MayWrite,   // the word may or may not be written, or one lane of it is, whatever EXEC is
+    LaneMayWrite,   // every lane in EXEC keeps its word or receives a whole new one
     Copy,   // the step's first read, whatever it holds: half a lane mask stays one
     // The lane slot of a VGPR written lane by lane: whether EXEC enables that lane is not known.
     SlotLane,   // the VGPR's write is LaneComplete
@@ -105,9 +107,13 @@ struct StepOptions {
     // Of the same names in WordFactAblations.
     bool unruled_results = false, whole_vgprs = false, as_good_as_exec = false;
     bool image_address_not_listed = false;
+    bool lane_write_drops_vgpr = false;   // WordFactOptions
+    bool vcc_dwords_need_proof = false;   // WordFactOptions
+    std::span<const uint32_t> own_lane_readfirsts = {};   // WordFactOptions
     // Per instruction, the slot a graphics stage's ds_*_addtid_b32 names or kUnknownWord. Empty
     // where they are plain LDS accesses (compute).
     std::span<const WordId> addtid_slots = {};
+    const IndexRanges* relative_indices = nullptr;   // WordFactOptions
 };
 
 struct StepProgram {

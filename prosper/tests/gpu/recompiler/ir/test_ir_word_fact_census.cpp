@@ -197,7 +197,7 @@ Validity behind_phase(Words first, uint32_t gap) {
         for (Rdna2Inst& in : ins) in.pc += pc;
         WordFactOptions options;
         options.entry_exec_full = launch;
-        census.seed(words, options, pc, launch);
+        census.seed({words, options, pc}, launch);
         observer.program(cfg::build_guest_cfg(ins, cfg::SplitPolicy{}), ins, false);
         return ins.back().pc;
     };

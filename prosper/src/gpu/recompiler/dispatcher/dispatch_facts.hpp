@@ -9,6 +9,7 @@
 // wrote, and a defined word can be in a variable that the reader does not look at.
 #pragma once
 
+#include "gpu/recompiler/ir/analysis/index_ranges.hpp"
 #include "gpu/recompiler/rdna2_barrier_mask_halves.hpp"
 #include "gpu/recompiler/rdna2_spill_slot_domain.hpp"
 #include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
@@ -83,6 +84,9 @@ struct EntryValidity {
     std::set<int> hard_vectors;   // of those: a missing lane may be one whose value hardware knows
     // VGPRs, and ADDTID slots (addtid_spill_word), that are genuine in every lane EXEC enables here.
     std::set<int> exec_vectors;
+    // SGPRs among missing_scalars that are genuine while EXEC enables a lane here, as the result of
+    // v_readfirstlane_b32 is. A reader that uses the word in EXEC's lanes alone may have it.
+    std::set<int> exec_scalars;
     std::set<int> full_addtid_slots;   // genuine in every lane
     std::set<std::pair<int, int>> defined_slots;   // (VGPR, lane)
     // Of those: nothing says which of its two variables, if it has two, holds the value.
@@ -110,6 +114,7 @@ struct PcValidity {
     std::unordered_set<uint32_t> vcc_pack_pair, vcc_bfe_u64_result;
     // ADDTID reloads whose spill slot holds a genuine word in every lane EXEC enables.
     std::unordered_set<uint32_t> addtid_reload;
+    ir::analysis::IndexRanges relative_indices;   // WordFactOptions
 };
 
 // The one place emission, the services and the storage plan ask whether a value is genuine. It is
@@ -123,6 +128,8 @@ struct DispatchValidity {
     PcValidity at_pc;
     // EntryValidity::exec_vectors after an instruction, by pc.
     std::map<uint32_t, std::set<int>> exec_vectors_after;
+    // EntryValidity::exec_scalars that an instruction wrote, by pc.
+    std::map<uint32_t, std::set<int>> exec_scalars_after;
     // What the next phase of a native barrier program starts from.
     std::optional<SpilledMaskHalves> barrier_handoff;
     bool from_analysis = false;   // GuestValidity filled this

@@ -2,6 +2,7 @@
 #include "shared/live/compute_image_result.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/output_write_notify.hpp"
+#include "shared/live/storage_dcc_plane.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"   // #3891: shader-compile alarm
 #include "diagnostics/perf/wave64_refusal.hpp"
 #include "shared/compute/storage_write_mask_spirv.hpp"
@@ -5889,6 +5890,8 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                        item.submit_no, item.dispatch_index,
                                        item.command_order, item.code_addr);
                 }
+                prosper::frontend::publish_uncompressed_storage_dcc(
+                    *buffer.resource, buffer.dcc, item, buffer.resource->binding, trace);
                 continue;
             }
             bool changed;
@@ -6378,38 +6381,14 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                    item.submit_no, item.dispatch_index,
                                    item.command_order, item.code_addr);
             if (bi.dcc_metadata && bi.dcc_metadata_bytes) {
-                const bool leave_compressed_for_test =
-                    g_leave_next_dcc_metadata_compressed_for_test.exchange(
-                        false, std::memory_order_acq_rel);
-                if (!leave_compressed_for_test) {
-                    prosper::host::guest_write_watch_notify_host_write(
-                        reinterpret_cast<uintptr_t>(bi.dcc_metadata), bi.dcc_metadata_bytes);
-                    std::memset(bi.dcc_metadata, 0xff, bi.dcc_metadata_bytes);
-                    // This announcement lands on `metadata_addr`, which for a DEPTH surface is its
-                    // HTILE base -- and the DS cache treats an HTILE overlap as "may describe both
-                    // aspects" and invalidates depth as well as stencil. So this reset can discard a
-                    // retained depth image. Tagged so that consequence is attributable rather than
-                    // appearing as an anonymous `gpu` write; whether it SHOULD invalidate is a
-                    // separate question that needs the operation's real HTILE semantics proven.
-                    set_guest_gpu_write_origin("compute-writeback(metadata-reset)");
-                    notify_metadata_output_write(r, bi.dcc_metadata, bi.dcc_metadata_bytes);
-                    set_guest_gpu_write_origin(nullptr);
-                    if (!r->dcc_metadata_host_data && writer_provenance_enabled())
-                        record_guest_write(GuestWriterKind::ComputeBuffer,
-                                           r->metadata_addr, bi.dcc_metadata_bytes,
-                                           item.submit_no, item.dispatch_index,
-                                           item.command_order, item.code_addr);
-                    if (trace)
-                        std::fprintf(stderr,
-                                     "[compute]   DCC uncompressed binding=%u meta=0x%llx "
-                                     "bytes=%zu code=0xff\n",
-                                     bi.binding, (unsigned long long)r->metadata_addr,
-                                     bi.dcc_metadata_bytes);
-                } else if (trace) {
+                if (!g_leave_next_dcc_metadata_compressed_for_test.exchange(
+                        false, std::memory_order_acq_rel))
+                    prosper::frontend::publish_uncompressed_storage_dcc(
+                        *r, {bi.dcc_metadata, bi.dcc_metadata_bytes}, item, bi.binding, trace);
+                else if (trace)
                     std::fprintf(stderr,
                                  "[compute]   injected unresolved DCC writeback binding=%u\n",
                                  bi.binding);
-                }
             }
             if (bi.mirror_destination_recorded) {
                 // Authority is restored after ALL image writebacks, including the unchanged-result
@@ -7656,6 +7635,16 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // binding -- the source pointer's bound, the write-back notification -- asks with
                 // it, which is why those sites need no atomic_image special case.
                 buffers[i].guest_bytes = staging.guest_bytes;
+                if (const char* why =
+                        prosper::frontend::resolve_storage_dcc_plane(*resource, buffers[i].dcc)) {
+                    skip_buffer(descriptor.binding, resource, why);
+                    break;
+                }
+                if (prosper::frontend::storage_dcc_plane_is_colour_clear(buffers[i].dcc)) {
+                    skip_buffer(descriptor.binding, resource,
+                                "atomic image is fast-cleared to a colour");
+                    break;
+                }
             }
             buffers[i].bytes = buffers[i].atomic_image
                 ? static_cast<size_t>(staging.linear_bytes)
@@ -7675,6 +7664,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     prior->host_data != resource->host_data ||
                     prior->host_data_size != resource->host_data_size)
                     continue;
+                // The owner's seed and its plane speak for every alias, and its seed is already read.
+                if (buffers[j].dcc != buffers[i].dcc) {
+                    skip_buffer(descriptor.binding, resource,
+                                "views of one atomic image disagree about its DCC metadata");
+                    break;
+                }
                 buffers[i].alias_of = buffers[j].alias_of == SIZE_MAX ? j : buffers[j].alias_of;
                 const BoundBuffer& owner = buffers[buffers[i].alias_of];
                 buffers[i].buffer = owner.buffer;
@@ -7683,6 +7678,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 buffers[buffers[i].alias_of].writable |= buffers[i].writable;
                 break;
             }
+            if (buffer_setup_failure_reported) break;
             buffers[i].timing.owner_resolved = true;
             if (buffers[i].alias_of == SIZE_MAX) {
                 auto& timing = buffers[i].timing;
@@ -7718,6 +7714,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                             src + y * source_pitch, tight_pitch);
                         }
                     }
+                    if (prosper::frontend::storage_dcc_plane_is_zero_clear(buffers[i].dcc))
+                        std::fill(buffers[i].linear_seed.begin(), buffers[i].linear_seed.end(), 0);
+                    else
+                        prosper::frontend::announce_unproven_compressed_source(*resource,
+                                                                               item.code_addr);
                     source = buffers[i].linear_seed.data();
                     if (trace)
                         std::fprintf(stderr,
@@ -8246,24 +8247,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // The backend writes an ordinary tiled base allocation, not hardware-compressed blocks.
             // A compressed U# therefore also needs writable DCC metadata so successful writeback can
             // publish the hardware's 0xff (uncompressed) state before a later sampled descriptor sees it.
-            if (bi.storage && r->compression_enabled) {
-                const uint64_t metadata_bytes = gpu_capture_dcc_metadata_footprint(*r);
-                if (!r->metadata_addr || !metadata_bytes || metadata_bytes > SIZE_MAX ||
-                    metadata_bytes > UINT32_MAX) {
-                    skip_image(r, "DCC metadata extent is unsupported"); break;
+            if (bi.storage) {
+                prosper::frontend::StorageDccPlane plane;
+                if (const char* why = prosper::frontend::resolve_storage_dcc_plane(*r, plane)) {
+                    skip_image(r, why);
+                    break;
                 }
-                bi.dcc_metadata_bytes = static_cast<size_t>(metadata_bytes);
-                if (r->dcc_metadata_host_data) {
-                    if (r->dcc_metadata_host_data_size < metadata_bytes) {
-                        skip_image(r, "replay DCC metadata backing is truncated"); break;
-                    }
-                    bi.dcc_metadata = r->dcc_metadata_host_data;
-                } else {
-                    if (!guest_readable(r->metadata_addr, static_cast<uint32_t>(metadata_bytes))) {
-                        skip_image(r, "live DCC metadata backing is unreadable"); break;
-                    }
-                    bi.dcc_metadata = reinterpret_cast<uint8_t*>(uintptr_t(r->metadata_addr));
-                }
+                bi.dcc_metadata = plane.data;
+                bi.dcc_metadata_bytes = plane.bytes;
             }
             // A renderer-owned target's current pixels are not in raw guest memory. Sampled
             // descriptors may borrow its Vulkan image directly; storage descriptors use the CPU
@@ -11071,9 +11062,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             }
             for (const auto& buffer : buffers) {
                 if (!buffer.writable || buffer.alias_of != SIZE_MAX || !buffer.resource) continue;
-                if ((buffer.resource->gpu_addr && conflicts(buffer.resource->gpu_addr, buffer.guest_bytes)) ||
-                    conflicts(reinterpret_cast<uintptr_t>(resource_bytes_for(
-                        buffer.resource, buffer.guest_bytes)), buffer.guest_bytes)) {
+                if ((buffer.resource->gpu_addr &&
+                     conflicts(buffer.resource->gpu_addr, buffer.guest_bytes)) ||
+                    conflicts(reinterpret_cast<uintptr_t>(
+                                  resource_bytes_for(buffer.resource, buffer.guest_bytes)),
+                              buffer.guest_bytes) ||
+                    conflicts(reinterpret_cast<uintptr_t>(buffer.dcc.data), buffer.dcc.bytes)) {
                     if (image.storage_writeback) image.prior_output_conflict = true;
                     else image.final_output_conflict = true;
                 }

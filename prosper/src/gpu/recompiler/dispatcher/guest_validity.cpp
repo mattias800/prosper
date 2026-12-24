@@ -122,6 +122,11 @@ bool GuestValidity::scalar_defined(const WordFact& fact, uint32_t block) const {
            });
 }
 
+bool GuestValidity::scalar_scoped(const WordFact& fact, uint32_t block, LaneSet exec) const {
+    return !scalar_defined(fact, block) && holds_dword(fact.domain) && exec != kNoLanes &&
+           region_.facts->lanes().validity(fact, exec) == Validity::Defined;
+}
+
 bool GuestValidity::defined(const Rdna2Inst& in, int word) const {
     const auto inst = static_cast<size_t>(&in - ins_.data());
     return inst < before_.size() && word >= 0 && word < 256 &&
@@ -163,6 +168,9 @@ void GuestValidity::replay_block(uint32_t block) {
         };
         for (const WordWrite& write : program.writes_of(step)) {
             scalars |= write.word <= kSccWord;
+            if (before == after && write.word < kVccWord &&
+                scalar_scoped(state[program.words.index(write.word)], block, after))
+                exec_scalars_after_[ins_[inst].pc].insert(register_number(write.word));
             if (before != after || vector_number(write.word) < 0) continue;
             if (is_addtid_slot(write.word)) {
                 consider(program.words.index(write.word));
@@ -192,7 +200,11 @@ EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
     result.exec_full = exec == kAllLanes;
     const auto scalar = [&](int reg) {
         const WordFact fact = facts.fact(state, scalar_word(reg));
-        if (!scalar_defined(fact, block)) result.missing_scalars.insert(reg);
+        if (!scalar_defined(fact, block)) {
+            result.missing_scalars.insert(reg);
+            if (tags.scalar_words.contains(reg) && scalar_scoped(fact, block, exec))
+                result.exec_scalars.insert(reg);
+        }
         if (fact.loaded) result.loaded_scalars.insert(reg);
     };
     for (int reg : tags.scalar_words) scalar(reg);
@@ -256,7 +268,9 @@ void GuestValidity::publish(DispatchPlan& plan) const {
     auto& validity = plan.validity;
     validity.from_analysis = validity.tracks_exec_vectors = true;
     validity.exec_vectors_after = exec_vectors_after_;
+    validity.exec_scalars_after = exec_scalars_after_;
     validity.at_pc.addtid_reload = addtid_reloads_;
+    validity.at_pc.relative_indices = region_.options.relative_indices;
     validity.addtid_m0 = addtid_m0_;
     for (uint32_t block = 0; block < validity.in.size(); ++block) {
         const BlockTags* tags = plan.tags.at(block);

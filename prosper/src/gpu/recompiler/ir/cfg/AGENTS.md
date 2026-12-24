@@ -314,7 +314,11 @@ is where the emitter phis EXEC.
 | `LoopPhis::open_masks` with `loop_only_clears_mask` | in a fragment loop, a header phi of a mask pair the loop only clears lanes from, within the mask it entered with | not derived |
 | `make_narrowing_loop_exec_phi` / `LoopExecSubset` | the header phi within its forward value, assumed and then checked at the back edges; a failed check refuses that header | at every loop, not only the admitted ones (see `CONFIDENCE` in `exec_values.cpp`) |
 
-The 32-bit forms record nothing in the emitter and nothing here. `within` follows `same_as` and
+With `wave32_masks` (a Wave32 program) a mask is one dword: `s_mov_b32`, `s_and_b32`,
+`s_and_saveexec_b32` and the rest are the mask operations, VCC_HI is a mask location of its own like
+an SGPR, and a write ends only the masks whose one dword it covers. A 64-bit operation covers two
+masks there and is not followed. Without the option the 32-bit forms record nothing here; they
+record nothing in the emitter either way. `within` follows `same_as` and
 `subset_of`, so a copy or a reload proves what its source proves.
 
 **The census.** `ExecValueCensus` (thread-local, RAII) is fed by hooks that only observe: the

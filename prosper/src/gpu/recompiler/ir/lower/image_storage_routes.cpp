@@ -114,7 +114,19 @@ bool ImageStorageRoutes::lower() {
     if (is_atomic && ((in.mimg_dim != SQ_DIM_2D && !atomic_2d_array) || ms || in.len_dwords < 2 ||
                       in.mimg_unorm || in.mimg_d16 || in.mimg_dmask != 1u ||
                       arrayed != (res->img_dim == SQ_DIM_2D_ARRAY) ||
+                      // Only the compute backend marks the metadata uncompressed afterwards.
+                      (res->compression_enabled && !b.is_compute) ||
                       !shader_resource_supports_atomic_image_buffer(*res))) {
+        log_recompile_diagnostic(
+            b.diagnostic, "atomic-image-refused", "alu",
+            "pc=%u instruction{dim=%u dmask=0x%x unorm=%d d16=%d len=%u} image{addr=0x%llx "
+            "%ux%ux%u "
+            "dim=%u class=%u fmt=%u comps=%u tile=%u compressed=%d mip-tail=%d depth=%d}",
+            in.pc, in.mimg_dim, in.mimg_dmask, in.mimg_unorm, in.mimg_d16, in.len_dwords,
+            static_cast<unsigned long long>(res->gpu_addr), res->width, res->height, res->depth,
+            res->img_dim, static_cast<unsigned>(res->cls), static_cast<unsigned>(res->format),
+            res->num_components, res->tile_mode, res->compression_enabled, res->in_mip_tail,
+            res->depth_compare);
         ok = false;
         return true;
     }

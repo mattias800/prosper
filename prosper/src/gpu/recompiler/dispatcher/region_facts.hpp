@@ -24,6 +24,9 @@ struct RegionFacts {
     ir::analysis::WordFacts::EntryFact entry;
     ir::analysis::WordFactOptions options;
     std::unique_ptr<ir::analysis::WordFacts> facts;   // null: plan_blocks kept a graph of its own
+
+private:
+    void bound_relative_accesses(uint32_t allocated_vgprs);
 };
 
 }   // namespace prosper::gpu::dispatcher

@@ -416,6 +416,22 @@ TEST(IrWordFactsTransfer, AccessesWithSideEffectsNeedADefinedAddress) {
     EXPECT_EQ(run({0xE0701000u, 0x80020301u}, inputs({{v3, A}}))[v3], A);
 }
 
+// Silent Hill 2's compute program 0x49c10b6800 (pc 1142) counts with what an image atomic returns.
+TEST(IrWordFactsTransfer, AnImageAtomicReturnsAWordAtADefinedAddress) {
+    const Words atomic = {0xF0442108u, 0x00020301u};   // image_atomic_add v3, v[1:2] 2d glc
+    const Entry all = inputs({{vgpr_word(2), D}, {v3, D}});
+    EXPECT_EQ(run(atomic, all)[v3], D);
+    for (const WordId word : {vgpr_word(1), vgpr_word(2), v3}) {
+        Entry one_bad = all;
+        one_bad[word] = A;
+        EXPECT_EQ(run(atomic, one_bad)[v3], H) << word;
+    }
+    // Without GLC the sum stays in memory and VDATA keeps its fact.
+    EXPECT_EQ(run({0xF0440108u, 0x00020301u}, inputs({{v3, A}}))[v3], A);
+    // A compare-and-swap reads two words and returns one, which nobody has described.
+    EXPECT_EQ(run({0xF0402308u, 0x00020301u}, all)[v3], H);
+}
+
 TEST(IrWordFactsTransfer, UnmodelledMemoryFormsAreHard) {
     EXPECT_EQ(run({0xF0880108u, 0x00820301u})[v3], H);   // image_sample_d
     EXPECT_EQ(run({0xD8F80000u, 0x03000000u}, inputs({{scalar_word(kM0), A}}))[v3], H);   // append

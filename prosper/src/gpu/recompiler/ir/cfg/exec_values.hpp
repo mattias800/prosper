@@ -85,6 +85,10 @@ struct ExecValueOptions {
     // Follow a mask that is moved or spilled one half at a time. For Wave64 only: a Wave32 mask is
     // one dword, and its lanes 5 and 37 are the same storage.
     bool mask_halves = false;
+    // A Wave32 program: a lane mask is one dword, and the 32-bit forms (s_and_b32, s_mov_b32,
+    // s_and_saveexec_b32, ...) are its mask operations. VCC_HI is a mask of its own, like an SGPR,
+    // and EXEC_HI holds none. A 64-bit operation covers two masks and is not followed.
+    bool wave32_masks = false;
 };
 
 // `ins` is the instruction vector `cfg` was built from.

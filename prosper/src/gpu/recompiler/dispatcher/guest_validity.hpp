@@ -42,6 +42,9 @@ private:
     void add_slots(const ir::analysis::FactState& state, uint32_t block, const BlockTags& tags,
                    EntryValidity& result) const;
     bool scalar_defined(const ir::analysis::WordFact& fact, uint32_t block) const;
+    // Whether only a reader in the lanes of `exec` may have it (EntryValidity::exec_scalars).
+    bool scalar_scoped(const ir::analysis::WordFact& fact, uint32_t block,
+                       ir::analysis::LaneSet exec) const;
     void update_scalars(uint32_t block, const ir::analysis::FactState& state, Scalars& known) const;
 
     const std::vector<Rdna2Inst>& ins_;
@@ -51,7 +54,7 @@ private:
     // Per block: the lane sets that a branch above it proved not empty.
     std::vector<std::vector<ir::analysis::LaneSet>> nonempty_;
     std::vector<Scalars> before_;   // per instruction
-    std::map<uint32_t, std::set<int>> exec_vectors_after_;
+    std::map<uint32_t, std::set<int>> exec_vectors_after_, exec_scalars_after_;
     // The one constant M0 of every ADDTID access. Without one, no slot is named.
     std::optional<uint32_t> addtid_m0_;
     std::unordered_set<uint32_t> addtid_reloads_;   // PcValidity::addtid_reload

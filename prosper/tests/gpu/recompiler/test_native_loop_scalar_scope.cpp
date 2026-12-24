@@ -402,18 +402,17 @@ TEST(NativeLoopScalarScope, LaneMaskReadfirstlaneStillNeedsABroadcast) {
     const auto c = config();
     const auto table = resources();
     const uint64_t address = 0x5497200400ull;
-    ASSERT_FALSE(recompile_compute(program.data(), program.size(), &table, c,
-                                   {RecompileDiagnosticStage::Compute, address})
-                     .empty())
-        << last_terminal_reject_reason(address);
+    const auto native = recompile_compute(program.data(), program.size(), &table, c,
+                                          {RecompileDiagnosticStage::Compute, address});
+    ASSERT_FALSE(native.empty()) << last_terminal_reject_reason(address);
+    EXPECT_EQ(prosper::test::dispatcher_regions(native).total(), 0u);
     program[6] =
         0x02000080u;   // v_cndmask v0, 0, v0: equal explicit inputs do not prove VCC agrees
-    EXPECT_TRUE(recompile_compute(program.data(), program.size(), &table, c,
-                                  {RecompileDiagnosticStage::Compute, address + 1})
-                    .empty());
-    EXPECT_NE(last_terminal_reject_reason(address + 1).find("loop-carried v0 is fabricated"),
-              std::string::npos)
-        << last_terminal_reject_reason(address + 1);
+    // Not in the native loop, then: the dispatcher takes it, which reads the first lane by broadcast.
+    const auto module = recompile_compute(program.data(), program.size(), &table, c,
+                                          {RecompileDiagnosticStage::Compute, address + 1});
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address + 1);
+    EXPECT_GT(prosper::test::dispatcher_regions(module).total(), 0u);
 }
 
 TEST(NativeLoopScalarScope, AgreementProofReusesRepeatedSourceSubproblems) {

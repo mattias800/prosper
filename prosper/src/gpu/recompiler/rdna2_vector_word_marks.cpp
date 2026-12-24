@@ -1,6 +1,7 @@
 #include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
+#include "gpu/recompiler/rdna2_scalar_exec_scopes.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/rdna2_current_word_roots.hpp"
@@ -433,7 +434,7 @@ void seed_vector_word_definedness(RegState& rs, const std::vector<Rdna2Inst>& in
         mark.blanket_roots.clear();
         mark.arbitrary = launch && !loaded.contains(reg);
     }
-    ir::analysis::word_census_seed(rs, instructions, native_interpolation);
+    ir::analysis::seed_word_launch(rs, instructions, native_interpolation);
 }
 
 void union_source_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other) {
@@ -812,19 +813,27 @@ std::string describe_exec_chain(const RegState& rs, uint32_t mask) {
 
 std::string describe_undefined_mask_sources(const RegState& rs, const Rdna2Inst& in) {
     std::string text;
+    const auto name_word = [&](const char* file, int reg, uint32_t owner) {
+        text += file + std::to_string(reg);
+        if (!owner) {
+            text += "=undefined in some lane, no EXEC known to hold it;";
+            return;
+        }
+        text += "=known in EXEC %" + std::to_string(owner) + ", read under" +
+                describe_exec_chain(rs, rs.exec) + (rs.exec_narrowed ? ";" : " (whole wave);");
+    };
     for (uint32_t source = 0; source < in.n_src; ++source) {
+        const int reg = in.src[source].value;
+        if (in.src[source].kind == OperandKind::SGPR && sreg_word_may_be_fabricated(rs, reg) &&
+            !sreg_word_blanket_only(rs, reg)) {
+            const auto* scope = current_scalar_exec_scope(rs, reg);
+            name_word(" s", reg, scope ? scope->outside_exec : 0u);
+        }
         if (in.src[source].kind != OperandKind::VGPR) continue;
         for (uint32_t word = 0; word < vector_provenance_source_span(in, source); ++word) {
-            const int reg = in.src[source].value + static_cast<int>(word);
-            const auto marks = vector_word(rs, reg);
+            const auto marks = vector_word(rs, reg + static_cast<int>(word));
             if (!marks.placeholder || (!marks.hard && !marks.blanket_roots.empty())) continue;
-            text += " v" + std::to_string(reg);
-            if (!marks.outside_exec) {
-                text += "=undefined in some lane, no EXEC known to hold it;";
-                continue;
-            }
-            text += "=known in EXEC %" + std::to_string(marks.outside_exec) + ", read under" +
-                    describe_exec_chain(rs, rs.exec) + (rs.exec_narrowed ? ";" : " (whole wave);");
+            name_word(" v", reg + static_cast<int>(word), marks.outside_exec);
         }
     }
     return text;

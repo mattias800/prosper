@@ -1454,6 +1454,48 @@ int main() {
                   "world-map tiled image-atomic dispatch publishes its atomic result");
             CHECK(atomic_notified_bytes == atomic_guest_bytes,
                   "world-map tiled image-atomic write invalidates the full physical backing");
+
+            // Silent Hill 2's tile map (compute program 0x49c10b6800) is such an image with DCC. The
+            // texels in memory count only where the metadata does not say "cleared to zero", and
+            // the result is plain texels, so the metadata has to say uncompressed afterwards.
+            // 0xc0 everywhere is a fast clear to a colour, which nothing here decodes: refused, and
+            // neither the image nor its metadata changes.
+            for (const uint8_t code : {uint8_t{0x00}, uint8_t{0xff}, uint8_t{0xc0}}) {
+                ShaderResource compressed = atomic_image;
+                compressed.compression_enabled = true;
+                std::vector<uint8_t> metadata(1u << 20, code);
+                compressed.metadata_addr = reinterpret_cast<uint64_t>(metadata.data());
+                compressed.dcc_metadata_host_data = metadata.data();
+                compressed.dcc_metadata_host_data_size = metadata.size();
+                std::vector<uint32_t> before(atomic_guest.size() / sizeof(uint32_t), 40);
+                tile_surface(atomic_guest.data(), reinterpret_cast<const uint8_t*>(before.data()),
+                             atomic_width, atomic_height, atomic_tile, 0, sizeof(uint32_t));
+                ShaderResourceTable compressed_rt;
+                compressed_rt.resources.push_back(compressed);
+                atomic_item.spirv = recompile_compute(image_atomic_add, std::size(image_atomic_add),
+                                                      &compressed_rt, atomic_config);
+                atomic_item.resources = std::make_shared<ShaderResourceTable>(compressed_rt);
+                CHECK(!atomic_item.spirv.empty(), "compressed image-atomic kernel recompiles");
+                const auto original = atomic_guest;
+                const bool ran = prosper::frontend::execute_live_compute_items({atomic_item});
+                if (code == 0xc0) {
+                    CHECK(!ran && atomic_guest == original &&
+                              std::ranges::all_of(metadata, [&](uint8_t b) { return b == code; }),
+                          "an image atomic on a colour-cleared image is refused");
+                    continue;
+                }
+                CHECK(ran, "compressed image-atomic dispatch runs");
+                detile_surface(reinterpret_cast<uint8_t*>(atomic_linear.data()),
+                               atomic_guest.data(), atomic_width, atomic_height, atomic_tile, 0,
+                               sizeof(uint32_t));
+                const uint32_t untouched = code ? 40u : 0u;
+                CHECK(atomic_linear[0] == untouched + 1u && atomic_linear[1] == untouched,
+                      "compressed image atomic starts from what the metadata says");
+                const size_t plane = gpu_capture_dcc_metadata_footprint(compressed);
+                CHECK(plane && std::all_of(metadata.begin(), metadata.begin() + plane,
+                                           [](uint8_t byte) { return byte == 0xff; }),
+                      "compressed image atomic marks its metadata uncompressed");
+            }
         }
     }
 

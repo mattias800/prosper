@@ -2855,6 +2855,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_native_fragment_readfirst.cpp
     INCLUDES src tests tests/gpu/recompiler
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_hard_read_facts
+    SOURCES tests/gpu/recompiler/test_hard_read_facts.cpp
+    INCLUDES src tests tests/gpu/recompiler
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_inactive_old_word
     SOURCES tests/gpu/recompiler/test_inactive_old_word.cpp
     INCLUDES src tests tests/gpu/recompiler
@@ -3482,6 +3486,9 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/execute/test_nested_wide_data_admission.cpp
     LIBRARIES prosper_core)
   # #4439: which ordered DMA copies need the pending span's authoritative readback.
+  prosper_add_gtest(test_producer_taint
+    SOURCES tests/gpu/execute/test_producer_taint.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_dma_span_authority
     SOURCES tests/gpu/execute/test_dma_span_authority.cpp
     LIBRARIES prosper_core)
@@ -4110,7 +4117,9 @@ if(TARGET prosper_core)
           ir_cfg_service_witnesses
           ir_cfg_exec_values
           ir_cfg_exec_relation_consumer
+          ir_emission_facts
           ir_word_facts
+          ir_index_ranges
           ir_memory_writes
           ir_word_facts_partial
           ir_word_facts_soundness
@@ -5846,6 +5855,7 @@ endif()
                                                frontends/shared/live/submit_renderer/final_span_present.cpp
                                                frontends/shared/live/live_compute.cpp
                                                frontends/shared/live/output_write_notify.cpp
+                                               frontends/shared/live/storage_dcc_plane.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
@@ -6272,6 +6282,7 @@ endif()
                                                frontends/shared/live/submit_renderer/final_span_present.cpp
                                                frontends/shared/live/live_compute.cpp
                                                frontends/shared/live/output_write_notify.cpp
+                                               frontends/shared/live/storage_dcc_plane.cpp
                                                frontends/shared/live/live_target_r11g11b10.cpp
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
