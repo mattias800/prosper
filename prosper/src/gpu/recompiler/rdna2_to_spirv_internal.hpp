@@ -14,7 +14,6 @@
 #include "gpu/recompiler/compiler_resource_access.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/rdna2_vector_word_trace.hpp"
-#include "gpu/recompiler/rdna2_accumulator_cohort.hpp"
 #include "gpu/recompiler/rdna2_loop_arbitrary_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
@@ -50,6 +49,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <utility>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -750,6 +750,7 @@ struct MergeEdgeMarks {
     std::set<int> fabricated;   // registers this edge may hold as a fabricated zero
     // ...of which only by a loop header's blanket mark, with its assumptions (sreg_loop_blanket)
     std::map<int, std::set<uint64_t>> blanket;
+    std::map<int, ScalarScopeJoin> scopes;   // where a fabricated one is known all the same
     std::set<int> memory;   // this edge's memory-pattern marks
     std::set<int> unavailable_saved_mask_words;
     bool scc = false;   // this edge's SCC is marked or poisoned (merges as bfalse)
@@ -772,6 +773,8 @@ MergeEdgeMarks merge_edge_marks(const RegState& rs, const Registers& registers,
         if (merge_edge_word_fabricated(rs, r)) {
             marks.fabricated.insert(r);
             if (sreg_word_blanket_only(rs, r)) marks.blanket[r] = rs.sreg_loop_blanket.at(r);
+            if (ScalarScopeJoin scope; add_scalar_scope_edge(rs, r, true, scope))
+                marks.scopes.emplace(r, std::move(scope));
         }
     marks.memory = rs.sreg_memory_pattern;
     marks.unavailable_saved_mask_words = rs.unavailable_saved_mask_words;
@@ -786,9 +789,15 @@ MergeEdgeMarks merge_edge_marks(const RegState& rs, const Registers& registers,
     return marks;
 }
 // Join register `r` at a two-edge merge: `rs` is one edge, `other` the captured other edge.
-inline void join_merge_edge(RegState& rs, int r, const MergeEdgeMarks& other) {
+// `scopes` collects the words to publish_scalar_scope_join once EXEC is merged too.
+inline void join_merge_edge(RegState& rs, int r, const MergeEdgeMarks& other,
+                            std::vector<ScalarScopeJoin>& scopes) {
     const bool here = merge_edge_word_fabricated(rs, r);
     const bool there = other.fabricated.contains(r);
+    if ((here || there) && (!there || other.scopes.contains(r))) {
+        ScalarScopeJoin scope = there ? other.scopes.at(r) : ScalarScopeJoin{};
+        if (add_scalar_scope_edge(rs, r, here, scope)) scopes.push_back(std::move(scope));
+    }
     const bool blanket_only =
         (!here || sreg_word_blanket_only(rs, r)) && (!there || other.blanket.contains(r));
     std::set<uint64_t> roots;
@@ -895,6 +904,8 @@ struct LoopBlanketCheck {
         const LoopRootVerdicts verdict = loop_root_verdicts(b, rs, header_pc, carried, owners,
                                                             arbitrary, weak_allowed, backedge);
         const std::set<uint64_t>& violated = verdict.violated;
+        for (const uint64_t root : violated)
+            if (root >> 16u == header_pc) trace_broken_loop_root(rs, root);
         std::vector<int> diagnostic_words;
         int read_word = -1;
         for (const auto& entry : carried)
@@ -1047,6 +1058,7 @@ struct SavedB64MaskSnapshot {
     bool scalar_first_lane_agrees = false;
     // Closed, once-through fragment local-index route; no general broadcast authority.
     bool scalar_local_index_waterfall = false;
+    bool scalar_broadcast = false;   // a pixel V_READFIRSTLANE that asks the whole wave
     // (root, Bool id). At most a few entries: only the roots this one instruction can overwrite.
     std::vector<std::pair<int, uint32_t>> entries;
     // The instruction's input marks, taken before emission with the masks (#4706).
@@ -1354,8 +1366,9 @@ inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
                                         const ScalarSourceMarks& condition_marks,
                                         bool scalar_first_lane_agrees = false,
                                         bool scalar_local_index_waterfall = false,
+                                        bool scalar_broadcast = false,
                                         const RelativeBankPublication& relative_bank = {}) {
-    record_vector_word_marks_preserving_cohort(rs, in, marks);
+    record_vector_word_marks(rs, in, marks);
     if (relative_bank.cohort) publish_relative_bank_word(rs, in, marks, relative_bank);
     if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361) {
         if (in.dst.kind != OperandKind::VGPR || in.src[1].kind != OperandKind::InlineInt) return;
@@ -1399,7 +1412,7 @@ inline void propagate_merge_placeholder(RegState& rs, const Rdna2Inst& in,
             else
                 rs.sreg_memory_pattern.erase(r);
             record_scalar_exec_scope(rs, in, r, ballot, marks, scalar_first_lane_agrees,
-                                     scalar_local_index_waterfall);
+                                     scalar_local_index_waterfall, scalar_broadcast);
         }
     });
     retire_vcc_marks_of_compare(rs, in);
@@ -1428,11 +1441,11 @@ inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
                          bool allow_compute_scalar_vcc_bridge,
                          const SavedB64MaskSnapshot& saved_b64_masks_before) {
     const ScalarWordTrace trace(rs, in);
-    propagate_merge_placeholder(rs, in, saved_b64_masks_before.source_marks,
-                                saved_b64_masks_before.condition_marks,
-                                saved_b64_masks_before.scalar_first_lane_agrees,
-                                saved_b64_masks_before.scalar_local_index_waterfall,
-                                saved_b64_masks_before.relative_bank_publication);
+    propagate_merge_placeholder(
+        rs, in, saved_b64_masks_before.source_marks, saved_b64_masks_before.condition_marks,
+        saved_b64_masks_before.scalar_first_lane_agrees,
+        saved_b64_masks_before.scalar_local_index_waterfall,
+        saved_b64_masks_before.scalar_broadcast, saved_b64_masks_before.relative_bank_publication);
     for_each_scalar_write(in, [&](int base, uint32_t width) {
         for (uint32_t w = 0; w < width; ++w)
             rs.unavailable_saved_mask_words.erase(base + static_cast<int>(w));
@@ -1599,6 +1612,16 @@ inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
         }
 
     if (ud_alias_dst >= 0) rs.sreg_ud_alias[ud_alias_dst] = ud_alias_origin;
+}
+
+// After record_scalar_write(): the write of either half ends the pair's old mask. When `in` reloaded
+// the last half of a parked mask, the pair is that mask from here on.
+inline void publish_parked_reload(const SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
+    const uint32_t mask = std::exchange(rs.parked_reload, 0u);
+    const auto pair = b.fragment_parked_reload_roots.find(in.pc);
+    if (pair == b.fragment_parked_reload_roots.end() || !mask) return;   // the lane held its word
+    rs.sreg_bool[pair->second] = mask;
+    rs.sreg_bool_narrowed[pair->second] = true;
 }
 
 // Exact-PC complete owned windows are a separate admission from resource-table SMEM.

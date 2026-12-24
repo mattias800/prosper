@@ -48,7 +48,9 @@ void classify_lane_slots(const SpirvCompute& b, const std::vector<Rdna2Inst>& in
                  (in.src[0].kind == OperandKind::SGPR &&
                   (registers.static_mask_keys.count(in.src[0].value) ||
                    plan.tags.writelane_alias_pcs.contains(in.pc))));
-            (is_mask ? storage.mask_lane_slots : storage.lane_slots).insert(slot);
+            // A lane that keeps the mask itself (fragment_parked_mask_pcs) has no word to store.
+            const bool parked = b.fragment_parked_mask_pcs.contains(in.pc);
+            (is_mask || parked ? storage.mask_lane_slots : storage.lane_slots).insert(slot);
         }
     }
     for (const auto& vg : initial.vgpr_lane_slots)

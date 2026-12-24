@@ -14,6 +14,16 @@
 #include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 
 namespace prosper::gpu::ir {
+namespace {
+// The mask that `in` parks half of, if no reload of it needs that half's word; otherwise 0.
+uint32_t parked_fragment_mask(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+    const int root = in.src[0].value & ~1;
+    if (root == 126) return rs.exec;
+    if (root == 106) return rs.vcc;
+    const auto mask = rs.sreg_bool.find(root);
+    return mask == rs.sreg_bool.end() || rs.sreg_bool_b32.contains(root) ? 0 : mask->second;
+}
+}   // namespace
 
 std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
     // SCALAR-SPILL lane slots (#273): v_writelane_b32 (0x361) / v_readlane_b32 (0x360) with a
@@ -98,6 +108,16 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
             }
             mask_value = saved->second;
             mask_source = true;
+        } else if (b.fragment_parked_mask_pcs.contains(in.pc)) {
+            // Nobody asked the mask's producer for its words, so there is only the mask to keep.
+            mask_value = parked_fragment_mask(b, rs, in);
+            mask_source = true;
+            if (!mask_value) {
+                b.stage_reject_pc = in.pc;
+                b.stage_reject_reason = "parked-mask-unavailable";
+                ok = false;
+                return true;
+            }
         } else if (in.src[0].value == 126 || in.src[0].value == 127) {
             mask_value = rs.exec; mask_source = true;
         } else if ((in.src[0].value == 106 || in.src[0].value == 107) &&
@@ -271,8 +291,17 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
                     }
                     rs.sreg_wave64_mask_half.erase(in.dst.value);
                     rs.sreg_wave64_mask_half_index.erase(in.dst.value);
-                    rs.sreg_bool[in.dst.value] = sit->second;
-                    rs.sreg_bool_narrowed[in.dst.value] = true;
+                    if (b.is_fragment && b.wave_size == 64) {
+                        // One half is no mask. The reload that completes the pair publishes it
+                        // (publish_parked_reload); any other reader finds nothing here.
+                        rs.sreg_bool.erase(in.dst.value);
+                        rs.sreg_bool_narrowed.erase(in.dst.value);
+                        if (b.fragment_parked_reload_roots.contains(in.pc))
+                            rs.parked_reload = sit->second;
+                    } else {
+                        rs.sreg_bool[in.dst.value] = sit->second;
+                        rs.sreg_bool_narrowed[in.dst.value] = true;
+                    }
                 }
                 if (proven_half == b.wave64_mask_readlane_half_for_pc.end() &&
                     vit != rs.vgpr_lane_slots.end()) {

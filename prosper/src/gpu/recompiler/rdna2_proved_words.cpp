@@ -3,11 +3,13 @@
 
 #include "gpu/recompiler/ir/analysis/emission_facts.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
+#include "gpu/recompiler/rdna2_current_word_roots.hpp"
 #include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 namespace prosper::gpu {
@@ -36,6 +38,20 @@ void refresh_proved_words(const SpirvCompute& b, RegState& rs, const Rdna2Inst& 
             }
             if (held.in_exec != Validity::Defined) return;
             auto& mark = rs.vreg_source_marks.at(reg);
+            if (mark.hard && mark.outside_exec && mark.outside_exec != rs.exec &&
+                exec_within(rs, rs.exec, mark.outside_exec)) {
+                // Its owner names more lanes than this proof. Those keep what they owe; the lanes
+                // of this EXEC owe nothing.
+                if (!mark.scoped_complete_word) {
+                    mark.scoped_complete_word = true;
+                    mark.scoped_blanket_roots = mark.blanket_roots;
+                    std::erase_if(mark.scoped_blanket_roots, arbitrary_outside_root);
+                }
+                auto view = std::make_shared<CurrentWordRoots>();
+                view->exec = rs.exec;
+                mark.current_roots = std::move(view);
+                return;
+            }
             ScalarSourceMarks proved;
             proved.placeholder = proved.hard = true;
             proved.outside_exec = rs.exec;

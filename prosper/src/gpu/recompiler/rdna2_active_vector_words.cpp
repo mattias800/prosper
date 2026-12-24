@@ -212,7 +212,10 @@ void restore_active_vector_words(const std::set<int>& current, RegState& state) 
         const auto mark = state.vreg_source_marks.find(word);
         if (value == state.vreg.end() || !value->second || mark == state.vreg_source_marks.end())
             continue;
-        if (mark->second.placeholder && mark->second.hard) mark->second.outside_exec = state.exec;
+        if (mark->second.placeholder && mark->second.hard &&
+            !vector_word_defined_in_exec(state, mark->second,
+                                         state.exec))   // or it names more lanes
+            mark->second.outside_exec = state.exec;
     }
     const auto m0 = state.sreg.find(kM0);
     if (m0 == state.sreg.end()) return;

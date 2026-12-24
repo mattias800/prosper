@@ -24,8 +24,8 @@
 
 namespace prosper::gpu {
 namespace {
-bool reject_input(SpirvCompute& b, const Rdna2Inst& in, const PlaceholderWord& read,
-                  const PlaceholderRoots& roots, bool* ok) {
+bool reject_input(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,
+                  const PlaceholderWord& read, const PlaceholderRoots& roots, bool* ok) {
     b.diagnostic.placeholder_origins =
         std::make_shared<const std::string>(format_placeholder_origins(roots));
     b.stage_reject_pc = in.pc;
@@ -34,10 +34,17 @@ bool reject_input(SpirvCompute& b, const Rdna2Inst& in, const PlaceholderWord& r
                        : read.file == PlaceholderFile::Vector ? "v"
                        : read.file == PlaceholderFile::Spill  ? "spill-v"
                                                               : "scc";
+    std::string known;
+    if (const auto mark = rs.vreg_source_marks.find(read.reg);
+        read.file == PlaceholderFile::Vector && mark != rs.vreg_source_marks.end())
+        known = " known in" +
+                (mark->second.outside_exec ? describe_exec_chain(rs, mark->second.outside_exec)
+                                           : std::string(" no EXEC")) +
+                ", read under" + describe_exec_chain(rs, rs.exec);
     log_recompile_diagnostic(
         b.diagnostic, "hard-placeholder-read", "alu",
-        "pc=%u read=%s%s an arbitrary retry still requires every real input", in.pc, file,
-        read.file == PlaceholderFile::Scc ? "" : std::to_string(read.reg).c_str());
+        "pc=%u read=%s%s%s an arbitrary retry still requires every real input", in.pc, file,
+        read.file == PlaceholderFile::Scc ? "" : std::to_string(read.reg).c_str(), known.c_str());
     if (ok) *ok = false;
     return true;
 }
@@ -219,7 +226,7 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
         ir::analysis::word_census_hard_read(in.pc, operand.value);
         return false;
     }
-    return reject_input(b, in, word, roots, ok);
+    return reject_input(b, rs, in, word, roots, ok);
 }
 
 bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
@@ -244,7 +251,7 @@ bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,
         roots.insert({PlaceholderOrigin::UnknownLaunch, word});
     }
     if (placeholder_roots_are_unloaded(roots)) return false;
-    return reject_input(b, in, word, roots, &ok);
+    return reject_input(b, rs, in, word, roots, &ok);
 }
 
 bool refuse_arbitrary_placeholder_export(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in,

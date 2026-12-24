@@ -63,6 +63,7 @@ private:
     std::optional<bool> route_exec_half_from_vcc_half();
     std::optional<bool> route_exec_half_immediate();
     std::optional<bool> route_mov_b32_mask();
+    std::optional<bool> route_mov_b32_parked_half();
     std::optional<bool> route_mov_b32_exec_lo_full();
     std::optional<bool> route_saveexec_b32();
     std::optional<bool> route_wqm_b32();

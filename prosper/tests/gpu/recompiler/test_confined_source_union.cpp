@@ -737,7 +737,8 @@ TEST(ConditionalWordPublication, ANewSoftHeaderCannotReuseThePriorWritersScopedG
     EXPECT_EQ(e.rs.vreg_source_marks.at(6).outside_exec, 0u);
     ASSERT_TRUE(e.emit({mov8, fmac6_from8}));
     // Defined only through the new header's root, never the prior writer's domain.
-    EXPECT_FALSE(e.rs.vreg_source_marks.at(6).scoped_complete_word);
+    EXPECT_TRUE(e.rs.vreg_source_marks.at(6).scoped_blanket_roots.contains(
+        blanket_root(10, kVectorBlanketBase + 6)));
     EXPECT_TRUE(e.defined(compare6));
     EXPECT_TRUE(e.b.loop_blanket_roots_read.contains(blanket_root(10, kVectorBlanketBase + 6)));
 }

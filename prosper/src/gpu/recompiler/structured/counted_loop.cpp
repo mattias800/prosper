@@ -179,9 +179,10 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
             rs.vreg[reg] =
                 b.emit_phi_2way(b.t_u32, then_v[reg], then_block, else_value, else_block);
     }
+    std::vector<ScalarScopeJoin> scopes;
     for (int reg : written_s) {
         const uint32_t else_value = else_s[reg];
-        join_merge_edge(rs, reg, then_marks);
+        join_merge_edge(rs, reg, then_marks, scopes);
         // `rs` is the else edge here; skip the phi entirely when the token decides (#3133).
         if (!join_entry_m0(rs, reg, then_entry_m0.count(reg) != 0)) continue;
         if (then_s[reg] != else_value)
@@ -198,6 +199,7 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
                      : b.emit_phi_2way(b.t_bool, then_vcc, then_block, rs.vcc, else_block);
     if (then_exec != rs.exec)
         rs.exec = b.emit_phi_2way(b.t_bool, then_exec, then_block, rs.exec, else_block);
+    for (const ScalarScopeJoin& scope : scopes) publish_scalar_scope_join(rs, scope);
     numbers.leave_if(rs);
     join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, else_block), F.branch_pc);
     rs.exec_narrowed = then_narrowed || rs.exec_narrowed;

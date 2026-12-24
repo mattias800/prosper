@@ -258,6 +258,9 @@ struct RegState {
     // EXEC = EXEC & cmp). Each entry is a fact about one immutable SSA value, so it holds on every
     // path that reaches that value.
     std::map<uint32_t, uint32_t> exec_subset_of;
+    // More masks that hold it: the other operand of an AND, and a loop's header phi that is always
+    // the value it entered with.
+    std::map<uint32_t, std::set<uint32_t>> exec_also_subset_of;
     // mask -> what s_wqm_b64 made of it, a superset of the mask (rdna2_whole_quad_masks).
     std::map<uint32_t, std::set<uint32_t>> exec_whole_quads_of;
     // Complement facts about EXEC SSA values: child -> {whole, part} when the child was computed as
@@ -288,6 +291,7 @@ struct RegState {
     std::unordered_map<int, std::unordered_map<int, uint32_t>> vgpr_lane_slots;
     // EXEC/VCC/saved-mask spills use the same fixed lanes but remain bool-domain values.
     std::unordered_map<int, std::unordered_map<int, uint32_t>> vgpr_lane_mask_slots;
+    uint32_t parked_reload = 0;   // from a V_READLANE's lowering to publish_parked_reload()
     // An ordinary VALU write ends a spill-array lifetime. Keep a tombstone so a later static
     // v_readlane cannot reinterpret the recycled per-lane VGPR as a generic subgroup shuffle.
     // A new v_writelane starts a fresh spill lifetime and clears the tombstone.

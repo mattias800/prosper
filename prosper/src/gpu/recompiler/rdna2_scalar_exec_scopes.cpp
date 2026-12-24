@@ -181,9 +181,45 @@ void scope_scalar_to_exec(RegState& rs, int reg) {
     rs.sreg_exec_scopes.insert_or_assign(reg, RegState::ScalarExecScope{value->second, source});
 }
 
+bool add_scalar_scope_edge(const RegState& rs, int reg, bool marked, ScalarScopeJoin& join) {
+    join.reg = reg;
+    if (!marked) return true;
+    const ScalarSourceMarks* scope = current_scalar_exec_scope(rs, reg);
+    if (!scope) {
+        // Without a view it can still rest on loop assumptions alone, in whatever lane asks.
+        if (!sreg_word_blanket_only(rs, reg)) return false;
+        const auto& roots = rs.sreg_loop_blanket.at(reg);
+        join.roots.insert(roots.begin(), roots.end());
+        return true;
+    }
+    const auto& roots = source_roots_in_exec(rs, *scope, scope->outside_exec);
+    join.owners.push_back(scope->outside_exec);
+    join.roots.insert(roots.begin(), roots.end());
+    return true;
+}
+
+void publish_scalar_scope_join(RegState& rs, const ScalarScopeJoin& join) {
+    const auto value = rs.sreg.find(join.reg);
+    if (!rs.exec || value == rs.sreg.end() || !value->second ||
+        !rs.sreg_merge_placeholder.contains(join.reg) ||
+        !std::ranges::all_of(join.owners,
+                             [&](uint32_t owner) { return exec_within(rs, rs.exec, owner); }))
+        return;
+    const auto roots = rs.sreg_loop_blanket.find(join.reg);
+    ScalarSourceMarks source;
+    source.placeholder = source.scoped_complete_word = true;
+    source.hard = roots == rs.sreg_loop_blanket.end();
+    if (!source.hard) source.blanket_roots = roots->second;
+    source.scoped_blanket_roots = join.roots;
+    source.outside_exec = rs.exec;
+    source.memory = rs.sreg_memory_pattern.contains(join.reg);
+    rs.sreg_exec_scopes.insert_or_assign(join.reg,
+                                         RegState::ScalarExecScope{value->second, source});
+}
+
 void record_scalar_exec_scope(RegState& rs, const Rdna2Inst& in, int reg, bool ballot,
-                              const ScalarSourceMarks& source, bool first_agrees,
-                              bool local_index) {
+                              const ScalarSourceMarks& source, bool first_agrees, bool local_index,
+                              bool broadcast) {
     // READFIRSTLANE consumes the active cohort. READLANE's selected peer can lie outside it;
     // spills and mask outputs retain their existing independent lifetime rules.
     const bool first_lane = in.fmt == Rdna2Format::VOP1 && rdna2_lane_read_writes_sgpr(in);
@@ -196,9 +232,10 @@ void record_scalar_exec_scope(RegState& rs, const Rdna2Inst& in, int reg, bool b
                           in.dst.value == 124;
     const auto value = rs.sreg.find(reg);
     if ((rs.vector_wave_size != 32 && rs.vector_wave_size != 64) || ballot ||
-        (!first_lane && !scalar_alu) || (first_lane && !(first_agrees || local_index)) ||
-        value == rs.sreg.end() || !value->second || !source.placeholder ||
-        (source.hard && !(first_lane && local_index) && !local_m0) ||
+        (!first_lane && !scalar_alu) ||
+        (first_lane && !(first_agrees || local_index || broadcast)) || value == rs.sreg.end() ||
+        !value->second || !source.placeholder ||
+        (source.hard && !(first_lane && (local_index || broadcast)) && !local_m0) ||
         !source.scoped_complete_word || (!source.hard && source.blanket_roots.empty()) ||
         !source.outside_exec || !rs.exec || !exec_within(rs, rs.exec, source.outside_exec)) {
         rs.sreg_exec_scopes.erase(reg);

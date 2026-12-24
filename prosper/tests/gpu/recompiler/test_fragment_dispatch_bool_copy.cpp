@@ -28,12 +28,16 @@ std::string joined(const Rejects& records) {
 }
 // The early-out is refused as a branch of the wave, or the copy for its words: both keep a program
 // whose skipped lanes would show something from compiling.
+// The reason may name the reader that needs the words in front of the copy's own address.
+bool names_refused_copy(const std::string& text, uint32_t copy_pc) {
+    const size_t reason = text.find("saved-mask-copy-words-unavailable");
+    return reason != std::string::npos &&
+           text.find(" pc=" + std::to_string(copy_pc) + " ", reason) != std::string::npos;
+}
 bool refuses_early_out_or_copy(const std::vector<uint32_t>& code, const Rejects& records,
                                uint32_t copy_pc) {
     const std::string text = joined(records);
-    if (text.find("saved-mask-copy-words-unavailable pc=" + std::to_string(copy_pc)) !=
-        std::string::npos)
-        return true;
+    if (names_refused_copy(text, copy_pc)) return true;
     return std::ranges::any_of(decode(code), [&](const Rdna2Inst& in) {
         const std::string pc = "pc=" + std::to_string(in.pc) + " ";
         return in.fmt == Rdna2Format::SOPP && in.opcode == 0x04 &&
@@ -215,9 +219,7 @@ TEST(FragmentDispatchBoolCopy, ZeroSurvivorCannotEnterANonterminatingInteriorLoo
     EXPECT_TRUE(compile(code).empty());
     const auto records = rejection.take();
     ASSERT_EQ(records.size(), 1u);
-    EXPECT_NE(
-        records[0].second.find("saved-mask-copy-words-unavailable pc=" + std::to_string(copy->pc)),
-        std::string::npos);
+    EXPECT_TRUE(names_refused_copy(records[0].second, copy->pc));
 }
 
 TEST(FragmentDispatchBoolCopy, OverflowWrongSignAndReplacedInductionCannotGrantContinuation) {
@@ -241,9 +243,7 @@ TEST(FragmentDispatchBoolCopy, OverflowWrongSignAndReplacedInductionCannotGrantC
         EXPECT_TRUE(compile(code).empty());
         const auto records = rejection.take();
         ASSERT_EQ(records.size(), 1u);
-        EXPECT_NE(records[0].second.find("saved-mask-copy-words-unavailable pc=" +
-                                         std::to_string(copy->pc)),
-                  std::string::npos);
+        EXPECT_TRUE(names_refused_copy(records[0].second, copy->pc));
     }
 }
 
@@ -398,7 +398,7 @@ TEST(FragmentDispatchBoolCopy, OriginalSetpcDemandSurvivesRemovedSetupAndAlterna
     EXPECT_TRUE(compile(code, 25).empty());
     const auto records = rejection.take();
     ASSERT_EQ(records.size(), 1u);
-    EXPECT_NE(records[0].second.find("saved-mask-copy-words-unavailable pc=6"), std::string::npos);
+    EXPECT_TRUE(names_refused_copy(records[0].second, 6)) << records[0].second;
     // Same dispatch/alternate-entry shape with real physical source words is supported.
     EXPECT_FALSE(compile(fixture::retained_copy_before_dispatch(true), 25).empty());
 }
@@ -417,9 +417,7 @@ TEST(FragmentDispatchBoolCopy, NumericRelayAndOneArmReplacementStillRequireWords
                    in.dst.value == 106 && in.src[0].value == 20;
         });
         ASSERT_NE(copy, ins.end());
-        EXPECT_NE(records[0].second.find("saved-mask-copy-words-unavailable pc=" +
-                                         std::to_string(copy->pc)),
-                  std::string::npos);
+        EXPECT_TRUE(names_refused_copy(records[0].second, copy->pc));
     }
 }
 
@@ -452,7 +450,8 @@ TEST(FragmentDispatchBoolCopy, PublicSelectedVectorCannotManufactureThePrivateLi
     });
     ASSERT_NE(copy, selected.end());
     EXPECT_EQ(b.stage_reject_pc, copy->pc);
-    EXPECT_EQ(b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+    EXPECT_TRUE(b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"))
+        << b.stage_reject_reason;
     EXPECT_TRUE(b.fragment_bool_only_vcc_copy_pcs.empty());
 }
 

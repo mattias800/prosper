@@ -133,14 +133,23 @@ bool quad_perm_completes_active_word(const RegState& rs, const Rdna2Inst& in) {
 namespace {
 
 bool exec_within_by_id(const RegState& rs, uint32_t reader, uint32_t owner) {
-    uint32_t current = reader;
-    for (int hop = 0; hop < 64 && current != 0; ++hop) {
+    // Every mask here holds the reader. The newest is asked first: its supersets are older, so a
+    // chain is walked as before and a mask is seldom met twice.
+    std::vector<uint32_t> open{reader};
+    std::set<uint32_t> seen;
+    while (!open.empty() && seen.size() < 64) {
+        const uint32_t current = open.back();
+        open.pop_back();
+        if (current == 0 || !seen.insert(current).second) continue;
         if (current == owner) return true;
-        const auto quads = rs.exec_whole_quads_of.find(current);
-        if (quads != rs.exec_whole_quads_of.end() && quads->second.contains(owner)) return true;
-        const auto parent = rs.exec_subset_of.find(current);
-        if (parent == rs.exec_subset_of.end()) return false;
-        current = parent->second;
+        if (const auto quads = rs.exec_whole_quads_of.find(current);
+            quads != rs.exec_whole_quads_of.end())
+            open.insert(open.end(), quads->second.begin(), quads->second.end());
+        if (const auto also = rs.exec_also_subset_of.find(current);
+            also != rs.exec_also_subset_of.end())
+            open.insert(open.end(), also->second.begin(), also->second.end());
+        if (const auto parent = rs.exec_subset_of.find(current); parent != rs.exec_subset_of.end())
+            open.push_back(parent->second);
     }
     return false;
 }
@@ -244,6 +253,11 @@ void union_marks(ScalarSourceMarks& into, const ScalarSourceMarks& other,
                 owner = into_side;
             else if (exec_within(*current, other_side, into_side))
                 owner = other_side;
+            // Two operands of one instruction, each known within a mask of its own. The lanes this
+            // instruction runs in lie within both.
+            else if (explicit_sources && exec_within(*current, current->exec, into_side) &&
+                     exec_within(*current, current->exec, other_side))
+                owner = current->exec;
         }
         // CONFIDENCE: HIGH -- a soft side with roots has a global proof that covers every lane:
         // its placeholder is only the loop-header assumption those blanket_roots name, which the
@@ -381,6 +395,12 @@ void record_exec_select_subset(RegState& rs, uint32_t result, const Operand& fir
     if (parent && result && result != parent) rs.exec_subset_of.try_emplace(result, parent);
 }
 
+void record_exec_equal(RegState& rs, uint32_t phi, uint32_t entry) {
+    if (!phi || !entry || phi == entry) return;
+    rs.exec_subset_of.try_emplace(phi, entry);
+    rs.exec_also_subset_of[entry].insert(phi);
+}
+
 void record_exec_mask_subset(RegState& rs, uint32_t result, uint32_t left, uint32_t right,
                              uint32_t opcode, uint32_t previous_exec) {
     // CONFIDENCE: HIGH -- A&B is a subset of each operand; A&~B is a subset of A.
@@ -394,6 +414,10 @@ void record_exec_mask_subset(RegState& rs, uint32_t result, uint32_t left, uint3
     else if (opcode == 0x11)
         record_exec_join(rs, result, left, right);
     if (parent && result && result != parent) rs.exec_subset_of[result] = parent;
+    if (const uint32_t other = parent == left ? right : left; opcode == 0x0f && result && other &&
+                                                              result != other && other != parent &&
+                                                              !exec_within(rs, parent, other))
+        rs.exec_also_subset_of[result].insert(other);
     // CONFIDENCE: HIGH -- when B is a proved subset of A, A&~B and B partition A: their union is
     // exactly A. An if/else lowering's second arm (S_ANDN2 EXEC, saved, EXEC) runs under this.
     if (opcode == 0x15 && result && result != left && result != right && left != right &&
@@ -968,7 +992,21 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
             set_word(rs.vreg_source_marks, reg, with_loop_roots(old, *indexed_roots));
             continue;
         }
-        ScalarSourceMarks result = source;
+        // CONFIDENCE: HIGH -- an accumulating or partial lane-mapped write computes each lane it
+        // executes from that lane's sources and that lane's old word. With the old word as one more
+        // source it is a complete write: what the lanes outside EXEC owe does not enter it.
+        ScalarSourceMarks read = source;
+        bool whole = complete;
+        if (!complete && rs.exec_narrowed && !relative && !rdna2_instruction_may_change_exec(in) &&
+            !memory_result(in) && lane_mapped_vector_write(in)) {
+            ScalarSourceMarks with_old = source;
+            union_marks(with_old, old, &rs, true);
+            if (vector_word_defined_in_exec(rs, with_old, rs.exec)) {
+                read = std::move(with_old);
+                whole = true;
+            }
+        }
+        ScalarSourceMarks result = read;
         result.current_roots.reset();
         // CONFIDENCE: HIGH -- RDNA2 70648's ordinary VALU writes retain inactive lanes; WRITELANE
         // replaces one selected lane regardless of EXEC. Partial/relative writes retain old bits.
@@ -981,7 +1019,7 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
         // M0-relative write gives each word of its range the source or the old word, so the same
         // meet covers it -- but only while M0 is genuine: these marks do not carry M0, and a
         // fabricated one replaces a different word than hardware did. Loaded lanes are defined
-        // when their address is (a clean source), and arbitrary only from a bounded read at an
+        // when their address is (a clean read), and arbitrary only from a bounded read at an
         // address with arbitrary lanes (#5193): the source marks say so for buffer, LDS and
         // relocated GLOBAL reads (vector_source_marks, note_memory_address), and an image read's
         // address is its source proof, its source marks being address-blind. Inactive lanes keep
@@ -990,8 +1028,8 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
             relative && (!rs.sreg.contains(124) || sreg_word_may_be_fabricated(rs, 124));
         const bool loaded_arbitrary = in.fmt == Rdna2Format::MIMG
                                           ? mimg_result_may_be_arbitrary(rs, in)
-                                          : !source.placeholder || source.arbitrary ||
-                                                (!source.hard && !source.blanket_roots.empty());
+                                          : !read.placeholder || read.arbitrary ||
+                                                (!read.hard && !read.blanket_roots.empty());
         // CONFIDENCE: HIGH -- a pixel module keeps the lane V_WRITELANE writes in a slot of its own
         // (RegState::vgpr_lane_slots) and not in the register's word, which then misses a real value.
         const bool lane_kept_apart =
@@ -1005,13 +1043,13 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
         // the existing meet of source and old-word confinement; selected-lane, relative and
         // cross-lane writes cannot retain that proof.
         const bool narrowed_write = rs.exec_narrowed && !rdna2_instruction_may_change_exec(in);
-        if (!complete && !lane_mapped_vector_write(in)) {
+        if (!whole && !lane_mapped_vector_write(in)) {
             result.outside_exec = 0;
-        } else if (narrowed_write && complete) {
+        } else if (narrowed_write && whole) {
             // Outside EXEC the old word survives; inside it the result is the source relayed.
             const bool image_proof = in.fmt == Rdna2Format::MIMG && result.hard;
             const bool defined_inside =
-                vector_word_defined_in_exec(rs, source, rs.exec) &&
+                vector_word_defined_in_exec(rs, read, rs.exec) &&
                 (!image_proof || (rs.mimg_sources.pc == in.pc && rs.mimg_sources.enabled &&
                                   rs.mimg_sources.defined));
             result.outside_exec = defined_inside ? rs.exec : 0u;
@@ -1019,9 +1057,22 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                 defined_inside &&
                 ((lane_mapped_vector_write(in) && !memory_result(in)) || quad_perm ||
                  (in.fmt == Rdna2Format::MUBUF &&
-                  (arbitrary_read_form(in) || current_roots.atomic_result)));
+                  (arbitrary_read_form(in) || current_roots.atomic_result)) ||
+                 (in.fmt == Rdna2Format::MIMG && !current_roots.atomic_result &&
+                  rs.mimg_sources.pc == in.pc && rs.mimg_sources.enabled &&
+                  rs.mimg_sources.defined));
+            // What a source assumes about the lanes outside its owner is about lanes this write
+            // does not read.
+            const auto roots_read = [&] {
+                auto roots = source_roots_in_exec(rs, read, rs.exec);
+                std::erase_if(roots, arbitrary_outside_root);
+                return roots;
+            };
             if (result.scoped_complete_word) {
-                result.scoped_blanket_roots = source_roots_in_exec(rs, source, rs.exec);
+                result.scoped_blanket_roots = roots_read();
+                if (in.fmt == Rdna2Format::MIMG)
+                    result.scoped_blanket_roots.insert(rs.mimg_sources.roots.begin(),
+                                                       rs.mimg_sources.roots.end());
                 // A GLC return's predicated fallback still reads its old VDATA.
                 if (current_roots.atomic_result)
                     result.scoped_blanket_roots.insert(current_roots.view.roots.begin(),
@@ -1035,7 +1086,7 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                 const bool keep_wider = old_owner && old.outside_exec != 0 &&
                                         old.outside_exec != rs.exec &&
                                         exec_within(rs, rs.exec, old.outside_exec);
-                result.blanket_roots = source_roots_in_exec(rs, source, rs.exec);
+                result.blanket_roots = roots_read();
                 if (current_roots.atomic_result)
                     result.blanket_roots.insert(current_roots.view.roots.begin(),
                                                 current_roots.view.roots.end());
@@ -1054,9 +1105,11 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                     result.outside_exec = keep_wider ? old.outside_exec : partition->first;
                     result.blanket_roots.insert(old.blanket_roots.begin(), old.blanket_roots.end());
                     if (result.scoped_complete_word) {
-                        const auto& prior =
-                            old.scoped_complete_word ? old.scoped_blanket_roots : old.blanket_roots;
-                        result.scoped_blanket_roots.insert(prior.begin(), prior.end());
+                        for (const uint64_t root : old.scoped_complete_word
+                                                       ? old.scoped_blanket_roots
+                                                       : old.blanket_roots)
+                            if (!arbitrary_outside_root(root))
+                                result.scoped_blanket_roots.insert(root);
                     }
                 }
                 // A hard word can also have an independent active proof. Its retained
@@ -1100,13 +1153,13 @@ void record_vector_word_marks(RegState& rs, const Rdna2Inst& in,
                    (!old.placeholder || (!old.hard && !old.blanket_roots.empty())) &&
                    std::none_of(old.blanket_roots.begin(), old.blanket_roots.end(),
                                 arbitrary_outside_root) &&
-                   vector_word_defined_in_exec(rs, source, rs.exec)) {
+                   vector_word_defined_in_exec(rs, read, rs.exec)) {
             // CONFIDENCE: HIGH -- the same proof for an accumulating or partial lane-wise write:
             // inside EXEC each lane combines its defined sources with its own old word, outside
             // EXEC the old word survives, and the old word is defined or soft in every lane. Kena
             // ps 0x5006bd0000 pc365 (a v_mac under the cmpx owner over a word written clean before
             // it) lost this, and GTA V's v_fmac over a word its parallax loop leaves soft.
-            result.blanket_roots = source_roots_in_exec(rs, source, rs.exec);
+            result.blanket_roots = source_roots_in_exec(rs, read, rs.exec);
             std::erase_if(result.blanket_roots, arbitrary_outside_root);
             result.blanket_roots.insert(old.blanket_roots.begin(), old.blanket_roots.end());
             arbitrary = result.hard = false;
@@ -1230,7 +1283,8 @@ void record_mimg_source_word(RegState& rs, int reg) {
     // arbitrary, not hard; any other undefined word is a hard lane.
     const bool arbitrary_word = marks.placeholder && marks.hard && marks.arbitrary;
     if (reg < 0 || reg > 255 || (!arbitrary_word && !defined)) proof.no_hard = false;
-    proof.roots.insert(marks.blanket_roots.begin(), marks.blanket_roots.end());
+    for (const uint64_t root : source_roots_in_exec(rs, marks, rs.exec))
+        if (!defined || !arbitrary_outside_root(root)) proof.roots.insert(root);
 }
 
 void record_mimg_address_operand(RegState& rs, const Rdna2Inst& in, uint32_t index) {

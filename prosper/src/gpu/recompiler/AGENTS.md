@@ -175,9 +175,9 @@ If the retry still refuses, its actual later cause replaces the now-admitted unl
 Its output-only observation port is declared here and implemented beside compiler callers in
 `gpu/diagnostics`; the compiler includes neither that implementation nor performance observers.
 
-`rdna2_accumulator_cohort` runs the ordinary vector-word transfer once, then retains a
-broader existing cohort across a narrower, plain same-lane accumulation. It changes only the
-owner of an already scoped proof; root planes, flags, physical words and EXEC stay unchanged.
+`rdna2_parked_mask_reloads` says where a pixel program gets a lane mask back that it parked in
+V_WRITELANE lanes, half by half, by naming the value every register and lane holds. The mask then
+stays a Bool: nobody has to ask the subgroup for its 64 bits.
 
 `rdna2_loop_exec_data` proves a preheader EXEC bound over the authentic native Wave64
 SCC loop's original instructions. Saved pairs meet every CFG path and back edge; only header EXEC

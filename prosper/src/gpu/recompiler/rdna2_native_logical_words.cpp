@@ -2,6 +2,8 @@
 #include "gpu/recompiler/rdna2_native_entry_exec_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_native_launch.hpp"
+#include "gpu/recompiler/rdna2_parked_mask_reloads.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_spilled_mask_halves.hpp"
 #include <bitset>
@@ -214,6 +216,9 @@ struct LogicalDataDemand {
     // One instruction that reads the DATA of each logical in logical_data, for the refusal message.
     std::map<uint32_t, uint32_t> data_reader;
     std::set<uint32_t> fragment_saved_masks, ngg_copies;
+    std::set<uint32_t> parked_masks;   // see SpirvCompute::fragment_parked_mask_pcs
+    std::set<uint32_t> mask_compares;   // see SpirvCompute::fragment_mask_compare_pcs
+    std::map<uint32_t, int> parked_reloads;   // see SpirvCompute::fragment_parked_reload_roots
 };
 
 // The program and the code its branches reach behind the first s_endpgm, where rdna2_walk stops: a
@@ -246,14 +251,23 @@ std::vector<Rdna2Inst> with_exits(std::span<const uint32_t> code, std::vector<Rd
     return program;
 }
 
+// V_CMP_EQ_U64 and V_CMP_NE_U64, plain.
+bool compares_equality_of_u64(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::VOPC && (in.opcode == 0xe2 || in.opcode == 0xe5) &&
+           !in.has_sdwa && !in.has_dpp && !in.clamp && !in.omod && !in.src_abs[0] &&
+           !in.src_abs[1] && !in.src_neg[0] && !in.src_neg[1];
+}
+
 LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                                               const std::vector<Rdna2Inst>& instructions,
                                               const RegState* initial) {
     const std::vector<Rdna2Inst> original = with_exits(b.saved_mask_original_words, instructions);
     // Backward MAY liveness follows physical word generations. A later use after a definite
     // overwrite cannot certify an earlier Bool-only logical, and either branch/loop successor
-    // can demand the current generation. The finite lattice has 128 bits per instruction.
-    using Words = std::bitset<128>;
+    // can demand the current generation. The finite lattice has 128 bits per instruction, and one
+    // for each of the first lanes that a pixel program parks masks in.
+    constexpr size_t registers = 128, lanes = 128;
+    using Words = std::bitset<registers + lanes>;
     LogicalDataDemand result;
     const size_t count = original.size();
     std::map<uint32_t, size_t> at_pc;
@@ -339,8 +353,11 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                                                in.opcode == kSop1OpcodeAndn1SaveexecB64 ||
                                                in.opcode == kSop1OpcodeOrn1SaveexecB64);
     };
+    const std::vector<ParkedMaskReload> reloaded = fragment_copy_domain(b)
+                                                       ? parked_mask_reloads(original, successors)
+                                                       : std::vector<ParkedMaskReload>(count);
     for (size_t i = 0; i < count; ++i)
-        if (reachable[i]) masks_after[i].set();
+        if (reachable[i]) masks_after[i].set(), masks_before[i].set();
     bool masks_changed = true;
     while (masks_changed) {
         masks_changed = false;
@@ -392,6 +409,10 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
             if (in.fmt == Rdna2Format::VOPC && !vopc_is_cmpx(in.opcode))
                 root = in.dst.kind == OperandKind::SGPR ? in.dst.value : 106;
             if (vop3_writes_mask_sdst(in)) root = in.sdst.value;
+            if (const ParkedMaskReload& pair = reloaded[i];
+                pair.root >= 0 &&
+                (pair.joined ? masks_before : masks_after)[pair.producer].test(pair.source))
+                root = pair.root;
             if (root >= 0 && root < 128 &&
                 (!closed_copy_domain(b) || root <= 104 || root == 106 || root == 126))
                 value.set(root);
@@ -404,6 +425,38 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
             }
         }
     }
+    // CONFIDENCE: HIGH -- parking half of a mask in a lane, or copying it to a pair that gets it back, reads no
+    // word of it as such. The word is needed when the copy is read as a number; the lanes have bits
+    // of their own to tell. copy_bit[i] is where instruction i puts the half.
+    std::vector<int> lane_bit(count, -1);
+    std::map<std::pair<int, int>, int> lane_slots;
+    if (fragment_copy_domain(b)) {
+        const std::set<int> whole = find_whole_lane_vgprs(original, b.wave_size);
+        for (size_t i = 0; i < count; ++i) {
+            const auto lane = fixed_lane(original[i]);
+            if (!lane || !writes_lane(original[i]) || whole.contains(lane->first)) continue;
+            if (lane_slots.size() < lanes)
+                lane_slots.emplace(*lane, static_cast<int>(registers + lane_slots.size()));
+        }
+        for (size_t i = 0; i < count; ++i)
+            if (const auto lane = fixed_lane(original[i]); lane && lane_slots.contains(*lane))
+                lane_bit[i] = lane_slots.at(*lane);
+    }
+    std::set<int> reloaded_pairs;   // the registers that a reload gives a mask back in
+    for (const ParkedMaskReload& pair : reloaded)
+        if (pair.root >= 0) reloaded_pairs.insert(pair.root);
+    const auto copy_bit = [&](size_t i) {
+        if (writes_lane(original[i])) return lane_bit[i];
+        return moves_word(original[i]) && reloaded_pairs.contains(original[i].dst.value & ~1)
+                   ? original[i].dst.value
+                   : -1;
+    };
+    const auto parks_mask = [&](size_t i) {
+        const Operand& word = original[i].src[0];
+        return copy_bit(i) >= 0 &&
+               (word.kind == OperandKind::SGPR || word.kind == OperandKind::Special) &&
+               word.value >= 0 && word.value < 128 && masks_before[i].test(word.value & ~1);
+    };
     std::vector<int> spill_read(count, -1);
     for (size_t i = 0; i < count; ++i) {
         const auto& in = original[i];
@@ -448,7 +501,18 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
         const bool mask_compare = fragment_copy_domain(b) && in.fmt == Rdna2Format::SOPC &&
                                   (in.opcode == kSopcOpcodeCmpEqU64 || in.opcode == 0x13) &&
                                   source_mask && mask_source(masks_before[i], in.src[1], in);
-        if (relays[i] || mask_reduction || mask_compare) continue;
+        // V_CMP_{EQ,NE}_U64 of two masks asks the same question for every active lane.
+        const bool lane_mask_compare = fragment_copy_domain(b) && compares_equality_of_u64(in) &&
+                                       source_mask && mask_source(masks_before[i], in.src[1], in);
+        // A pair that is not a mask on every path is two words to the logical, whatever becomes of
+        // its result. A lane that holds half of a mask would otherwise not learn of this reader.
+        if (bool_logical && (!lane_slots.empty() || !reloaded_pairs.empty()))
+            for (uint32_t source = 0; source < in.n_src; ++source)
+                if (const Operand& pair = in.src[source];
+                    (pair.kind == OperandKind::SGPR || pair.kind == OperandKind::Special) &&
+                    !mask_source(masks_before[i], pair, in))
+                    mark(reads[i], pair.value, 2);
+        if (relays[i] || mask_reduction || mask_compare || lane_mask_compare) continue;
         // Canonical MBCNT halves consume the saved Bool view, just like the emitter's
         // mbcnt_source_bit route. Its accumulator remains numeric DATA. A mismatched half
         // or a source without an all-path mask root supplies no such exemption.
@@ -496,6 +560,8 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
              (in.src[0].value >= 1 && in.src[0].value <= 105 &&
               masks_before[i].test(in.src[0].value - 1)));
         if (mask_half_spill) spill_read[i] = in.src[0].value;
+        if (lane_bit[i] >= 0 && writes_lane(in)) kills[i].set(static_cast<size_t>(lane_bit[i]));
+        if (parks_mask(i)) continue;
         for (uint32_t source = 0; source < in.n_src; ++source) {
             if ((source == 0 && mbcnt_mask) || (source == 2 && (cndmask_mask || carry_mask)))
                 continue;
@@ -574,6 +640,10 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                             mark(value, operand.value, 2);
                     }
             }
+            if (lane_bit[i] >= 0 && reads_lane(in) && out.test(static_cast<size_t>(in.dst.value)))
+                value.set(static_cast<size_t>(lane_bit[i]));
+            if (parks_mask(i) && out.test(static_cast<size_t>(copy_bit(i))))
+                value.set(static_cast<size_t>(in.src[0].value));
             if (value == before[i]) continue;
             before[i] = value;
             for (size_t previous : predecessors[i])
@@ -627,7 +697,12 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                             mark(sources, operand.value, 2);
                 if ((sources & words).any()) next |= after[i] & kills[i];
             }
-            push(i, next);
+            if (lane_bit[i] >= 0 && reads_lane(original[i]) &&
+                words.test(static_cast<size_t>(lane_bit[i])))
+                next.set(static_cast<size_t>(original[i].dst.value));
+            if (parks_mask(i) && words.test(static_cast<size_t>(original[i].src[0].value)))
+                next.set(static_cast<size_t>(copy_bit(i)));
+            push(i, next & after[i]);
         }
         return std::nullopt;
     };
@@ -642,6 +717,15 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                     result.fragment_saved_masks.insert(original[i].pc);
             });
         const auto& in = original[i];
+        if (reachable[i] && parks_mask(i) && !after[i].test(static_cast<size_t>(copy_bit(i))))
+            result.parked_masks.insert(in.pc);
+        if (reachable[i] && fragment_copy_domain(b) && compares_equality_of_u64(in) &&
+            mask_source(masks_before[i], in.src[0], in) &&
+            mask_source(masks_before[i], in.src[1], in))
+            result.mask_compares.insert(in.pc);
+        if (const int root = reloaded[i].root;
+            reachable[i] && root >= 0 && masks_after[i].test(static_cast<size_t>(root)))
+            result.parked_reloads.emplace(in.pc, root);
         if (reachable[i] && fragment_copy_domain(b) && in.fmt == Rdna2Format::SOP2 &&
             in.opcode == 0x15 && in.dst.kind == OperandKind::SGPR && in.dst.value >= 0 &&
             in.dst.value <= 104 && in.src[0].kind == OperandKind::SGPR &&
@@ -662,6 +746,8 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
             result.fragment_copies.insert(original[i].pc);
         else if (ngg_vcc_copy(b, original[i]) && relays[i] && !(after[i] & kills[i]).any())
             result.ngg_copies.insert(original[i].pc);
+        else if (fragment_vcc_copy(b, original[i]))
+            if (const auto reader = find_reader(i)) result.data_reader[original[i].pc] = *reader;
     }
     return result;
 }
@@ -672,6 +758,9 @@ void initialize_native_logical_data_demand(SpirvCompute& b, const std::vector<Rd
     b.native_bool_only_vcc_copy_pcs.clear();
     b.fragment_bool_only_vcc_copy_pcs.clear();
     b.fragment_bool_only_saved_mask_pcs.clear();
+    b.fragment_parked_mask_pcs.clear();
+    b.fragment_mask_compare_pcs.clear();
+    b.fragment_parked_reload_roots.clear();
     b.ngg_bool_only_vcc_copy_pcs.clear();
     b.native_vcc_copy_entry_domain = copy_entry_domain(b);
     b.native_vcc_copy_entry_masks = copy_entry_masks(initial);
@@ -687,6 +776,9 @@ void initialize_native_logical_data_demand(SpirvCompute& b, const std::vector<Rd
     b.fragment_bool_only_vcc_copy_pcs = result.fragment_copies;
     b.fragment_bool_only_saved_mask_pcs = result.fragment_saved_masks;
     b.ngg_bool_only_vcc_copy_pcs = result.ngg_copies;
+    b.fragment_parked_mask_pcs = result.parked_masks;
+    b.fragment_mask_compare_pcs = result.mask_compares;
+    b.fragment_parked_reload_roots = result.parked_reloads;
 }
 
 void retain_fragment_copy_demand_intersection(SpirvCompute& b,
@@ -694,6 +786,9 @@ void retain_fragment_copy_demand_intersection(SpirvCompute& b,
                                               const RegState* original_entry) {
     if (!fragment_copy_domain(b) || !native_vcc_copy_entry_masks_match(b, original_entry)) {
         b.fragment_bool_only_vcc_copy_pcs.clear();
+        b.fragment_parked_mask_pcs.clear();
+        b.fragment_mask_compare_pcs.clear();
+        b.fragment_parked_reload_roots.clear();
         return;
     }
     // Specialization removes setup, alternatives and some edges. Its current generation must
@@ -703,6 +798,15 @@ void retain_fragment_copy_demand_intersection(SpirvCompute& b,
     const auto selected_demand = analyze_logical_data_demand(b, selected, original_entry);
     std::erase_if(b.fragment_bool_only_vcc_copy_pcs,
                   [&](uint32_t pc) { return !selected_demand.fragment_copies.contains(pc); });
+    std::erase_if(b.fragment_parked_mask_pcs,
+                  [&](uint32_t pc) { return !selected_demand.parked_masks.contains(pc); });
+    std::erase_if(b.fragment_mask_compare_pcs,
+                  [&](uint32_t pc) { return !selected_demand.mask_compares.contains(pc); });
+    std::erase_if(b.fragment_parked_reload_roots, [&](const auto& reload) {
+        const auto selected_root = selected_demand.parked_reloads.find(reload.first);
+        return selected_root == selected_demand.parked_reloads.end() ||
+               selected_root->second != reload.second;
+    });
 }
 
 std::set<uint32_t> fragment_survivor_mask_producers(const SpirvCompute& b,

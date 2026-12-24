@@ -697,8 +697,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         // exec,saved -> shade -> export): the surviving lanes are the ones that passed the test. (When EXEC
         // was never narrowed this is a no-op — the common sRGB/tonemap restore-then-export path.)
         if (state.exec_narrowed) {
+            // The mask is true for every lane that is left, and keeps what is known of those lanes.
             b.discard_unless(state.exec);
-            state.exec = b.btrue();
             state.exec_narrowed = false;
         }
         // MRTZ (target 8): EN bit 0 exports depth from VSRC0 and bit 2 exports sample coverage from

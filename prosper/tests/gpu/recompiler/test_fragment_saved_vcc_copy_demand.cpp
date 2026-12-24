@@ -83,7 +83,8 @@ struct Emitter {
         return emit(decode(code)[1]);
     }
     void expect_copy_refusal() const {
-        EXPECT_EQ(b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+        EXPECT_TRUE(b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"))
+            << b.stage_reject_reason;
         EXPECT_EQ(b.stage_reject_pc, 1u);
         EXPECT_EQ(ballots(b), 0u);
     }
@@ -502,7 +503,8 @@ TEST(FragmentSavedVccCopyDemand, OneArmSourceOverwriteCannotBorrowDynamicBool) {
     code.insert(code.begin() + 1, {0xbf840001u, mov(20, 129)});
     e.prove(code);
     EXPECT_FALSE(e.emit(decode(code)[3]));
-    EXPECT_EQ(e.b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+    EXPECT_TRUE(e.b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"))
+        << e.b.stage_reject_reason;
 }
 
 TEST(FragmentSavedVccCopyDemand, LoopSourceOverwriteCannotBorrowDynamicBool) {
@@ -511,6 +513,7 @@ TEST(FragmentSavedVccCopyDemand, LoopSourceOverwriteCannotBorrowDynamicBool) {
     code.insert(code.begin() + 1, {mov(20, 129), 0xbf85ffffu});
     e.prove(code);
     EXPECT_FALSE(e.emit(decode(code)[3]));
-    EXPECT_EQ(e.b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+    EXPECT_TRUE(e.b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"))
+        << e.b.stage_reject_reason;
 }
 }   // namespace prosper::gpu

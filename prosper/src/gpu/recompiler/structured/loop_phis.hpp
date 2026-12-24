@@ -33,7 +33,7 @@ struct LoopPhi {
 class LoopPhis {
 public:
     LoopPhis(RangeEmitter& walk, uint32_t preheader, uint32_t header_pc)
-        : walk_(walk), preheader_(preheader), header_pc_(header_pc) {}
+        : walk_(walk), preheader_(preheader), header_pc_(header_pc), entry_exec_(walk.rs.exec) {}
 
     // Ahead of the branch to the header. The ballot that may stand in for a lost word belongs in the
     // preheader: nothing but phis may come before the header's phis.
@@ -68,6 +68,7 @@ private:
 
     RangeEmitter& walk_;
     uint32_t preheader_, header_pc_;
+    uint32_t entry_exec_;
     std::vector<LoopPhi> phis_;
     std::unordered_map<int, uint32_t> lost_words_;
 };
