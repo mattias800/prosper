@@ -189,6 +189,8 @@ struct BoundImage {
     VkImage compute_transfer_seed = VK_NULL_HANDLE;
     ComputeImageCacheKey compute_transfer_seed_key{};
     bool compute_transfer_seed_borrowed = false;
+    // Why an earlier dispatch's result was not copied into this sampled image on the GPU.
+    const char* handoff_refusal = "changed-in-guest-memory";
     std::vector<uint8_t> cache_source_snapshot; // first-use source captured before the transfer
     size_t seed_from_imported = SIZE_MAX; // renderer image copied on-device into this partial-write target
     // Standalone source-only pin: no sampled sibling is needed to preserve current RTT inputs.
