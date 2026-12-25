@@ -9995,6 +9995,21 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // the original two, and why the remainder is reported signed.
     double res_buffer_acquire_ms = 0.0;
     double res_buffer_copy_ms = 0.0;
+    // The submit's own copy of a guest range, if it may have one; else `upload` stays as it is.
+    const auto take_submit_copy = [&](uint64_t address, VkDeviceSize bytes,
+                                      SharedBufferUpload& upload) {
+        if (bytes < SubmitBufferCopies::kMinBytes || !use_buffer_arena || buffer_verify_enabled ||
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+            PROSPER_ENV_ON("PROSPER_NO_SUBMIT_BUFFER_REUSE") || !pass_only_reads_buffers())
+            return;
+        const ResourcePhaseTimer phase_copy(timing_enabled, &res_buffer_copy_ms);
+        upload.resident = submit_buffer_copies().find_or_copy(
+            ctx, address, bytes, storage_buffer_alignment, upload.offset);
+        if (!upload.resident) return;
+        upload.buffer = upload.resident->storage.buffer;
+        upload.mapped = upload.resident->storage.mapped;
+        upload.range = bytes;
+    };
     double res_buffer_resident_ms = 0.0;
     double res_buffer_watch_ms = 0.0;
     double res_buffer_create_ms = 0.0;
@@ -11251,7 +11266,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             auto& owner = buffer_range_uploads[group_index];
                             if (!owner.attempted) {
                                 owner.attempted = true;
-                                {
+                                take_submit_copy(group.address, group.bytes, owner.upload);
+                                if (!owner.upload.resident) {
                                     const ResourcePhaseTimer phase_acquire(timing_enabled,
                                         &res_buffer_acquire_ms);
                                     acquire_buffer_arena_slice(group.bytes, owner.upload);
@@ -11278,7 +11294,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                 }
                             }
                             const VkDeviceSize delta = direct_guest_addr - group.address;
-                            if (owner.upload.arena && owner.upload.offset <= UINT64_MAX - delta) {
+                            if ((owner.upload.arena || owner.upload.resident) &&
+                                owner.upload.offset <= UINT64_MAX - delta) {
                                 upload = owner.upload;
                                 upload.offset += delta;
                                 upload.range = bytes; // Preserve descriptor bounds, including robust OOB.
@@ -11288,22 +11305,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             }
                         }
                     }
-                    if (!upload.resident && !range_shared && shareable && use_buffer_arena &&
-                        bytes >= SubmitBufferCopies::kMinBytes && direct_guest_addr &&
-                        identity == direct_guest_addr && !buffer_verify_enabled &&
-                        reinterpret_cast<uintptr_t>(words) == direct_guest_addr &&
-                        // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
-                        !PROSPER_ENV_ON("PROSPER_NO_SUBMIT_BUFFER_REUSE") &&
-                        pass_only_reads_buffers()) {
-                        const ResourcePhaseTimer phase_copy(timing_enabled, &res_buffer_copy_ms);
-                        upload.resident = submit_buffer_copies().find_or_copy(
-                            ctx, direct_guest_addr, bytes, storage_buffer_alignment, upload.offset);
-                        if (upload.resident) {
-                            upload.buffer = upload.resident->storage.buffer;
-                            upload.mapped = upload.resident->storage.mapped;
-                            upload.range = bytes;
-                        }
-                    }
+                    if (!upload.resident && !range_shared && shareable && direct_guest_addr &&
+                        identity == direct_guest_addr &&
+                        reinterpret_cast<uintptr_t>(words) == direct_guest_addr)
+                        take_submit_copy(direct_guest_addr, bytes, upload);
                     if (!upload.resident && !range_shared && use_buffer_arena) {
                         const ResourcePhaseTimer phase_acquire(timing_enabled,
                                                                &res_buffer_acquire_ms);

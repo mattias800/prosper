@@ -17,6 +17,17 @@
 #include <unordered_map>
 
 namespace prosper::gpu {
+namespace {
+// Extension instructions that neither read nor write memory: the ways a pixel leaves the program,
+// the helper query, and votes over a quad. Any other one leaves the write proof open.
+bool extension_touches_no_memory(uint32_t opcode) {
+    return opcode == 4416u /* OpTerminateInvocation */ ||
+           opcode == 5110u /* OpGroupNonUniformQuadAllKHR */ ||
+           opcode == 5111u /* OpGroupNonUniformQuadAnyKHR */ ||
+           opcode == 5380u /* OpDemoteToHelperInvocation */ ||
+           opcode == 5381u /* OpIsHelperInvocationEXT */;
+}
+}   // namespace
 
 uint32_t data_format_bytes(DataFormat f) {
     switch (f) {
@@ -1107,7 +1118,8 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
                 if (n < 6) report.storage_buffer_writes_complete = false;
                 else prove_buffer_write(word(in, 5));
             }
-        } else if (in.opcode == 259u /* OpGroupAsyncCopy */ || in.opcode >= 4096u) {
+        } else if (in.opcode == 259u /* OpGroupAsyncCopy */ ||
+                   (in.opcode >= 4096u && !extension_touches_no_memory(in.opcode))) {
             // Unmodelled extended/cooperative memory operations retain ordinary upload behavior.
             report.storage_buffer_writes_complete = false;
         }
