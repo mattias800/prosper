@@ -15,15 +15,16 @@
 
 namespace prosper::frontend {
 
-// The single-level, single-layer 2D colour view every sampled clear decode covers.
+// The colour views every sampled clear decode covers: one level of one 2D layer, or a whole volume of
+// one level. The metadata then describes exactly the texels of the view.
 inline bool compute_sampled_dcc_clear_shape(const prosper::gpu::ShaderResource& resource) {
     return resource.cls == prosper::gpu::ResourceClass::Texture &&
            (resource.format == prosper::gpu::DataFormat::Float16 ||
             resource.format == prosper::gpu::DataFormat::Unorm8) &&
-           resource.img_dim == 1u && resource.depth == 1u && resource.declared_mip_levels == 1u &&
-           !resource.in_mip_tail && !resource.layer_stride_bytes &&
-           !resource.layer_mip_offset_bytes && !resource.srgb && !resource.depth_compare &&
-           resource.compression_enabled && resource.metadata_addr;
+           ((resource.img_dim == 1u && resource.depth == 1u) || resource.img_dim == 2u) &&
+           resource.declared_mip_levels == 1u && !resource.in_mip_tail &&
+           !resource.layer_stride_bytes && !resource.layer_mip_offset_bytes && !resource.srgb &&
+           !resource.depth_compare && resource.compression_enabled && resource.metadata_addr;
 }
 
 inline bool compute_sampled_dcc_fast_clear_rgba8(const prosper::gpu::ShaderResource& resource,

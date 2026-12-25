@@ -1354,9 +1354,10 @@ enum class LiveTargetPixelFormat : uint8_t {
     R16Unorm,
     Rg16Unorm,
     Rgba16Unorm,
+    Rg32Float,
 };
 inline constexpr size_t kLiveTargetPixelFormatCount =
-    static_cast<size_t>(LiveTargetPixelFormat::Rgba16Unorm) + 1;
+    static_cast<size_t>(LiveTargetPixelFormat::Rg32Float) + 1;
 struct LiveTargetSnapshot {
     uint32_t width = 0, height = 0;
     LiveTargetPixelFormat format = LiveTargetPixelFormat::Rgba8Unorm;

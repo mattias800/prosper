@@ -8766,10 +8766,22 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             }
             if (renderer_owned && !bi.imported && !bi.color_bits_source &&
                 !bi.packed10_source && !bi.has_renderer_seed()) {
-                if (dim_3d || r->depth != 1 ||
-                    !read_live_render_target(r->gpu_addr, live_target) || !live_target.pixels) {
+                const bool flat = !dim_3d && r->depth == 1;
+                const bool snapshot =
+                    flat && read_live_render_target(r->gpu_addr, live_target) && live_target.pixels;
+                // The renderer can hold a volume here whose memory this flat image reuses. The bytes
+                // are then in guest memory, once the volume is published.
+                const bool volume_here =
+                    !snapshot && flat && overlaps_unpublished_renderer_volume(r->gpu_addr, 1);
+                if (volume_here &&
+                    !compute_renderer_volume_refusal(r->gpu_addr, resource_bytes, true)) {
+                    renderer_owned = false;
+                } else if (!snapshot) {
                     skip_image(r, "renderer-owned RTT has no readable snapshot"); break;
                 }
+            }
+            if (renderer_owned && !bi.imported && !bi.color_bits_source && !bi.packed10_source &&
+                !bi.has_renderer_seed()) {
                 prosper::frontend::report_renderer_image_cpu_copy(
                     *r, live_target, item.code_addr, bi.storage,
                     bi.storage ? bi.standalone_seed_decision : bi.sampled_import_decision);
@@ -10229,11 +10241,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool source_integer = source_layout == LiveTargetSourceLayout::Integer;
                     const bool source_f32 = source_layout == LiveTargetSourceLayout::Float32x1;
                     const bool source_f32x4 = source_layout == LiveTargetSourceLayout::Float32x4;
+                    const bool source_f32x2 = source_layout == LiveTargetSourceLayout::Float32x2;
                     const bool source_f16x2 = source_layout == LiveTargetSourceLayout::Float16x2;
                     const bool source_f16x1 = source_layout == LiveTargetSourceLayout::Float16x1;
                     // A layout the numeric conversions below cannot read: byte for byte or not.
                     const bool source_exact_only = source_integer || source_f32 || source_f32x4 ||
-                                                   source_f16x2 || source_f16x1;
+                                                   source_f32x2 || source_f16x2 || source_f16x1;
                     const bool exact_narrow_layout =
                         (source_r8 && (r8 || (sampled_uint8_native && sampled_components == 1))) ||
                         (source_rg8 &&

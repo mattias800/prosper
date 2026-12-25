@@ -98,3 +98,24 @@ TEST(DeferredM0Prefix, M0MayTakeTheIndexRegisterOnceItHoldsAnotherValue) {
     // s4 = readfirstlane(v20); M0 = s3: still this waterfall's index.
     EXPECT_FALSE(deferred_waterfall_m0_retirement(instructions({0x7e080514u, 0xbefc0303u}), 0, 3));
 }
+
+TEST(DeferredM0Prefix, EveryPathMustReplaceM0OrEnd) {
+    // s_cbranch_execz over `skipped`; then `after`; s_endpgm.
+    const auto retired = [](uint32_t skipped, uint32_t after) {
+        return deferred_waterfall_m0_retirement(
+            instructions({0xbf880001u, skipped, after, 0xbf810000u}), 0, 3);
+    };
+    constexpr uint32_t nop = 0xbf800000u, kill = 0xbefc0380u;
+    constexpr uint32_t relative = 0x7e0e8701u;   // v7 = VGPR[1 + M0]
+    EXPECT_TRUE(retired(nop, nop));
+    EXPECT_TRUE(retired(kill, kill));
+    EXPECT_TRUE(retired(kill, nop));
+    EXPECT_FALSE(retired(relative, kill));
+    EXPECT_FALSE(retired(kill, relative)) << "the branch goes round the overwrite";
+    EXPECT_FALSE(retired(0x7e060514u, 0xbefc0303u)) << "s3 is the old index on the other path";
+    // A loop that reads M0 on its second pass; a branch out of the listing.
+    EXPECT_FALSE(deferred_waterfall_m0_retirement(
+        instructions({relative, nop, 0xbf85fffdu, 0xbf810000u}), 1, 3));
+    EXPECT_FALSE(
+        deferred_waterfall_m0_retirement(instructions({0xbf880007u, kill, 0xbf810000u}), 0, 3));
+}

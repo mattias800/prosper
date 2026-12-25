@@ -413,13 +413,12 @@ TEST(RelativeBankSource, DeferredM0RequiresAnIndependentUnconditionalOverwrite) 
         EXPECT_EQ(local_index_waterfall_latch(ins, 11), UINT32_MAX) << reason;
     }
 }
-TEST(RelativeBankSource, DeferredM0DoesNotCrossABranchOrAnUnboundedTail) {
-    for (bool branch : {false, true}) {
-        auto code = deferred_m0_program();
-        if (branch)
-            code[19] = 0xbf820001u;
-        else
-            code.insert(code.begin() + 19, 80, 0xbf800000u);
-        EXPECT_TRUE(compile(code, 0x54970c0500ull + branch).empty());
-    }
+TEST(RelativeBankSource, DeferredM0CrossesALongTailButNotAnUnplacedBranch) {
+    auto tail = deferred_m0_program();
+    tail.insert(tail.begin() + 19, 80, 0xbf800000u);
+    EXPECT_FALSE(compile(tail, 0x54970c0500ull).empty())
+        << last_terminal_reject_reason(0x54970c0500ull);
+    auto branch = deferred_m0_program();
+    branch[19] = 0xbf820001u;   // no region holds it
+    EXPECT_TRUE(compile(branch, 0x54970c0501ull).empty());
 }

@@ -21,6 +21,11 @@ void append_unproved_loop_reads(PlaceholderRoots&, const SpirvCompute&, uint32_t
                                 const std::vector<int>& words);
 bool arbitrary_placeholder_attempt_active();
 bool arbitrary_placeholder_retry_active();
+// A refused compute program can go through the block dispatcher, whose module can be many times
+// slower. Should it wait, because reading an unloaded word may let the structured form through? Asked
+// only where that detour is next; true ends this pass without a module. The program comes back with
+// the answer false when the structured form is refused either way.
+bool defer_dispatcher_retry();
 // A load round a back edge is asked about before it is emitted, so its contract is not known yet. The
 // attempt may assume it holds: a module is returned only if every such load was then emitted under
 // that contract, each time. False outside an attempt.

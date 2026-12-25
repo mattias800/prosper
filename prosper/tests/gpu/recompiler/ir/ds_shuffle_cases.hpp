@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace prosper::test::ir::ds_shuffle {
-enum class Kind { Bpermute, Quad, Mask };
+enum class Kind { Bpermute, Quad, Mask, Rotate, Fft };
 enum class Exec { Partial, Full, Empty, Unmasked };
 struct Case {
     uint32_t wave;
@@ -31,6 +31,12 @@ inline std::vector<Case> cases() {
                 for (uint32_t dst : {1u, 2u})
                     out.push_back(
                         {wave, control & 0x8000u ? Kind::Quad : Kind::Mask, control, 0, exec, dst});
+        for (uint32_t control :
+             {0xc000u, 0xc020u, 0xc420u, 0xc0a0u, 0xc7e0u, 0xe000u, 0xe010u, 0xe003u, 0xe01fu})
+            for (Exec exec : {Exec::Partial, Exec::Full, Exec::Empty, Exec::Unmasked})
+                for (uint32_t dst : {1u, 2u})
+                    out.push_back({wave, control < 0xe000u ? Kind::Rotate : Kind::Fft, control, 0,
+                                   exec, dst});
     }
     return out;
 }
@@ -76,6 +82,19 @@ inline uint32_t peer(const Case& c, const LaneInputs& in, uint32_t lane) {
     }
     // AMD70648 12.13.1: four two-bit selectors, or group32 AND/OR/XOR masks.
     if (c.kind == Kind::Quad) return (lane / 4) * 4 + (c.control >> ((lane % 4) * 2)) % 4;
+    if (c.kind == Kind::Rotate) {
+        const uint32_t amount = (c.control / 32) % 32;
+        const uint32_t moved = c.control & 0x400u ? lane + 32 - amount : lane + amount;
+        return (lane / 32) * 32 + moved % 32;
+    }
+    if (c.kind == Kind::Fft) {
+        uint32_t reversed = 0, ones = 0;
+        for (uint32_t bit = 0; bit < 5; ++bit) {
+            reversed |= ((lane >> bit) & 1u) << (4 - bit);
+            ones += (c.control >> bit) & 1u;
+        }
+        return (lane / 32) * 32 + ((reversed >> ones) | (lane & c.control & 31u));
+    }
     const uint32_t selected =
         (((lane % 32) & (c.control % 32)) | ((c.control / 32) % 32)) ^ ((c.control / 1024) % 32);
     return (lane / 32) * 32 + selected;

@@ -344,6 +344,7 @@ bool walk_block(DispatchEmission& e, CrossLaneServices& cross_lane, RegState& st
         block + 1 < e.plan.blocks.starts.size() ? e.plan.blocks.starts[block + 1] : UINT32_MAX;
     for (const auto& in : ins) {
         if (in.pc < lo || in.pc >= hi) continue;
+        b.dispatcher_pc = in.pc;
         if (const char* gap = prepare_portable_mask_common_sources(
                 b, state, in, b.portable_mask_common_partial_entry))
             return reject_cfg(b, in.pc, gap);

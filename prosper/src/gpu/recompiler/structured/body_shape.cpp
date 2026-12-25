@@ -262,8 +262,20 @@ BodyShape describe_body(const SpirvCompute& b, const BodyRequest& q) {
             if (pc >= loop.header_pc && pc <= loop.backedge_pc) return false;
         return true;
     };
+    // An exact native subgroup is the guest wave: whole waves take a branch, on the host as on the
+    // console, and the barrier inside stands where the guest's does. A wave that goes past it is
+    // the guest program's own affair, and compilers allow a barrier only where all waves agree.
+    // A loop keeps the rule: its lanes may leave one at a time.
+    // CONFIDENCE: HIGH -- ISA 70648 4.3 (S_BARRIER waits for the waves still running).
+    const auto whole_waves_reach = [&](uint32_t pc) {
+        return b.native_subgroup_size == b.wave_size && !shape.detector_refused &&
+               std::ranges::none_of(shape.loops, [&](const DivLoop& loop) {
+                   return pc >= loop.header_pc && pc <= loop.backedge_pc;
+               });
+    };
     shape.barriers_are_top_level = std::all_of(ins.begin(), ins.end(), [&](const Rdna2Inst& in) {
-        return in.fmt != Rdna2Format::SOPP || in.opcode != 0x0a || top_level_pc(in.pc);
+        return in.fmt != Rdna2Format::SOPP || in.opcode != 0x0a || top_level_pc(in.pc) ||
+               whole_waves_reach(in.pc);
     });
     shape.has_cross_lane_mbcnt = std::any_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
         return in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x365 || in.opcode == 0x366) &&

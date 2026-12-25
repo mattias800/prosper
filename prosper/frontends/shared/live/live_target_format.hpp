@@ -87,6 +87,7 @@ enum class LiveTargetSourceLayout : uint8_t {
     Float32x1,
     Unorm8x2,
     Float32x4,
+    Float32x2,
     Float16x2,
     Float16x1,
 };
@@ -131,6 +132,8 @@ constexpr LiveTargetSourceLayout live_target_source_layout(
             return LiveTargetSourceLayout::Unorm8x2;
         case prosper::gpu::LiveTargetPixelFormat::Rgba32Float:
             return LiveTargetSourceLayout::Float32x4;
+        case prosper::gpu::LiveTargetPixelFormat::Rg32Float:
+            return LiveTargetSourceLayout::Float32x2;
         case prosper::gpu::LiveTargetPixelFormat::Rg16Float:
             return LiveTargetSourceLayout::Float16x2;
         case prosper::gpu::LiveTargetPixelFormat::R16Float:
@@ -160,6 +163,7 @@ constexpr VkFormat live_target_pixel_format_vk(prosper::gpu::LiveTargetPixelForm
             return VK_FORMAT_R8G8_UNORM;
         case prosper::gpu::LiveTargetPixelFormat::Rgba32Float:
             return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case prosper::gpu::LiveTargetPixelFormat::Rg32Float: return VK_FORMAT_R32G32_SFLOAT;
         case prosper::gpu::LiveTargetPixelFormat::Rg16Float:
             return VK_FORMAT_R16G16_SFLOAT;
         case prosper::gpu::LiveTargetPixelFormat::R16Float:
@@ -375,6 +379,8 @@ storage_target_format(const prosper::gpu::ShaderResource& r) {
         return prosper::gpu::LiveTargetPixelFormat::Rgba16Float;
     if (r.format == prosper::gpu::DataFormat::Float32 && components == 4)
         return prosper::gpu::LiveTargetPixelFormat::Rgba32Float;
+    if (r.format == prosper::gpu::DataFormat::Float32 && components == 2)
+        return prosper::gpu::LiveTargetPixelFormat::Rg32Float;
     if (r.format == prosper::gpu::DataFormat::Float10_11_11 && (components == 3 || components == 4))
         return prosper::gpu::LiveTargetPixelFormat::R11G11B10Float;
     if (r.format == prosper::gpu::DataFormat::Unorm8 && components == 1)

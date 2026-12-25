@@ -20,19 +20,25 @@ StructuredSavedMaskEdge structured_saved_mask_edge(const SpirvCompute& b, const 
     return edge;
 }
 
+ScalarMergeMaskWriteWidths structured_mask_widths(const SpirvCompute& b) {
+    const bool carry_pair =
+        !(b.allow_b32_masks && (b.is_fragment || (b.is_compute && b.wave_size == 32)));
+    return {carry_pair, b.wave_size != 32, !b.allow_b32_masks};
+}
+
 bool join_structured_saved_masks(SpirvCompute& b, RegState& current,
                                  const StructuredSavedMaskEdge& other,
                                  const StructuredSavedMaskEdge& here, uint32_t other_block,
                                  uint32_t current_block, const std::vector<Rdna2Inst>& ins,
                                  uint32_t branch_pc, uint32_t merge_pc) {
-    const bool carry_pair =
-        !(b.allow_b32_masks && (b.is_fragment || (b.is_compute && b.wave_size == 32)));
-    const ScalarMergeMaskWriteWidths widths{carry_pair, b.wave_size != 32, !b.allow_b32_masks};
+    const ScalarMergeMaskWriteWidths widths = structured_mask_widths(b);
     const auto& liveness =
         b.saved_mask_liveness_instructions.empty() ? ins : b.saved_mask_liveness_instructions;
+    ScalarMergeBlocker reader;   // of the last word that is not dead
     const auto dead = [&](int word) {
-        return sgpr_dead_at_merge(liveness, merge_pc, word, ScalarMergeProof::AnyRead, nullptr,
-                                  carry_pair, widths);
+        reader = {};
+        return sgpr_dead_at_merge(liveness, merge_pc, word, ScalarMergeProof::AnyRead, &reader,
+                                  widths.carry_pair, widths);
     };
     std::set<int> keys;
     for (const auto& entry : other.predicates) keys.insert(entry.first);
@@ -68,8 +74,9 @@ bool join_structured_saved_masks(SpirvCompute& b, RegState& current,
                 b.stage_reject_reason = "structured-saved-mask-domain-missing-edge";
                 log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
                                          "reason=structured-saved-mask-domain-missing-edge "
-                                         "pc=%u merge=%u s%d",
-                                         branch_pc, merge_pc, key);
+                                         "pc=%u merge=%u s%d read-at=%d (%s)",
+                                         branch_pc, merge_pc, key, static_cast<int>(reader.pc),
+                                         reader.kind);
                 return false;
             }
             // Genuine current DATA or a complete later replacement needs no old predicate phi.

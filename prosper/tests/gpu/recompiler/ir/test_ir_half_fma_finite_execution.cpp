@@ -1,6 +1,8 @@
 // #5225: actual guest-module half FMA results, source selectors and EXEC publication.
 // Runtime ineligible arithmetic keeps the original graph; statically ineligible MODEs
 // are also exported for an immutable-BASE byte comparison outside this test.
+#include <algorithm>
+#include <random>
 #include <vector>
 #include "fixtures/half_fma_reference.hpp"
 #include <ios>
@@ -115,6 +117,45 @@ TEST(IrHalfFmaFiniteExecution, ClampAppliesToTheOnceRoundedHalf) {
             for (uint32_t offset : {0u, 64u}) check(kind, s, wave, offset);
     }
 }
+// The VOP2 forms: V_FMAC_F16 (0x36), V_FMAMK_F16 (0x37) and V_FMAAK_F16 (0x38).
+TEST(IrHalfFmaFiniteExecution, TheTwoSourceFormsPlaceTheirConstantAndKeepTheHighHalf) {
+    constexpr uint16_t kConstant = 0x3a01;   // about 0.75; the high half of the literal is not read
+    const auto in = inputs(Kind::PackedMac);
+    for (uint32_t op : {0x36u, 0x37u, 0x38u})
+        for (uint32_t src0 : {256u + kVsrc0, 242u})   // a register, and 1.0
+            for (uint32_t wave : {32u, 64u}) {
+                SCOPED_TRACE(::testing::Message() << op << " src0=" << src0 << " wave=" << wave);
+                std::vector<uint32_t> code = {vop2(op, kVdst, src0)};
+                if (op != 0x36u) code.push_back(0x45670000u | kConstant);
+                auto p = lane_program(code, 64, wave, false);
+                p.config.compute_pgm_rsrc1 = 0xc0000;
+                const auto module =
+                    recompile_compute(p.code.data(), p.code.size(), &p.table, p.config);
+                ASSERT_FALSE(module.empty());
+                std::string error;
+                const auto out = execute(module, in, error);
+                ASSERT_TRUE(error.empty()) << error;
+                ASSERT_EQ(out.size(), 64u);
+                size_t compared = 0;
+                for (size_t lane = 0; lane < in.lanes(); ++lane) {
+                    const uint32_t old = in.old_d[lane];
+                    if (!in.active[lane]) {
+                        EXPECT_EQ(out[lane], old) << "lane=" << lane;
+                        continue;
+                    }
+                    EXPECT_EQ(out[lane] >> 16, old >> 16) << "lane=" << lane;
+                    const auto s0 = src0 == 242u ? uint16_t(0x3c00) : uint16_t(in.s0[lane]);
+                    const auto s1 = uint16_t(in.s1[lane]);
+                    const auto want = op == 0x36u   ? reference(s0, s1, uint16_t(old))
+                                      : op == 0x37u ? reference(s0, kConstant, s1)
+                                                    : reference(s0, s1, kConstant);
+                    if (!want.eligible) continue;
+                    EXPECT_EQ(out[lane] & 0xffffu, want.bits) << "lane=" << lane;
+                    ++compared;
+                }
+                EXPECT_GT(compared, 8u);
+            }
+}
 TEST(IrHalfFmaFiniteExecution, VaryingLanesBothWavesAndInactiveDestinationsUseIndependentAnswers) {
     for (Kind kind : kKinds)
         for (uint32_t wave : {32u, 64u})
@@ -163,6 +204,51 @@ TEST(IrHalfFmaFiniteExecution, PackedRuntimeEligibilityIsSelectedSeparatelyForEa
             for (size_t lane = 0; lane < in.lanes(); ++lane)
                 EXPECT_EQ(out[lane], expected(kind, {}, in, lane, old[lane]));
         }
+}
+// Random triples, with exponents drawn close together half of the time: that is where a product and
+// an addend cancel, carry and leave a residue below the rounding position.
+TEST(IrHalfFmaFiniteExecution, RandomHalvesMatchTheExactOracle) {
+    const auto module = compile(Kind::Packed, {}, 64);
+    ASSERT_FALSE(module.empty());
+    const auto old = compile(Kind::Packed, {}, 64, legacy_mode(0xc0000));
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): a failure must be reproducible.
+    std::mt19937 random(5686);
+    size_t inexact = 0;
+    for (int round = 0; round < 256; ++round) {
+        auto in = inputs(Kind::Packed);
+        for (size_t lane = 0; lane < in.lanes(); ++lane) {
+            in.active[lane] = true;
+            uint32_t word[3] = {};
+            for (uint32_t half = 0; half < 2; ++half) {
+                const uint32_t bits = random(), bits2 = random();
+                uint16_t a = bits & 0xffff, b = bits >> 16, c = bits2 & 0xffff;
+                if (bits2 & 0x10000) {
+                    const int near = ((a >> 10) & 31) + ((b >> 10) & 31) - 15 +
+                                     static_cast<int>((bits2 >> 20) % 27) - 13;
+                    c = (c & 0x83ff) | static_cast<uint16_t>(std::clamp(near, 0, 30) << 10);
+                }
+                for (uint16_t* source : {&a, &b, &c})   // finite
+                    if (((*source >> 10) & 31) == 31) *source &= 0xfbff;
+                word[0] |= uint32_t(a) << (16 * half);
+                word[1] |= uint32_t(b) << (16 * half);
+                word[2] |= uint32_t(c) << (16 * half);
+            }
+            in.s0[lane] = word[0];
+            in.s1[lane] = word[1];
+            in.s2[lane] = word[2];
+        }
+        std::string error;
+        const auto out = execute(module, in, error);
+        ASSERT_TRUE(error.empty()) << error;
+        const auto fallback = execute(old, in, error);
+        ASSERT_TRUE(error.empty()) << error;
+        for (size_t lane = 0; lane < in.lanes(); ++lane) {
+            ASSERT_EQ(out[lane], expected(Kind::Packed, {}, in, lane, fallback[lane]))
+                << std::hex << in.s0[lane] << " " << in.s1[lane] << " " << in.s2[lane];
+            inexact += out[lane] != fallback[lane];
+        }
+    }
+    EXPECT_GT(inexact, 0u) << "no triple tells one rounding from two";
 }
 TEST(IrHalfFmaFiniteExecution, ExportsReplayedWitnessesAndExecutesThoseExactModules) {
     namespace fs = std::filesystem;

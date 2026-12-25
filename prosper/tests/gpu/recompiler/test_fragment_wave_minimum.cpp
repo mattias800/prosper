@@ -7,6 +7,7 @@
 #include "fixtures/native_pixel_parameter.hpp"
 #include "gpu/recompiler/fragment_wave_minimum.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 
 #include <gtest/gtest.h>
 
@@ -114,8 +115,9 @@ TEST(FragmentWaveMinimum, TheLeastValueOfTheLanesUnderTheMask) {
     }
 }
 
-// v10 holds a spilled scalar and is an ordinary register again under a narrower EXEC. Prosper's v10
-// has no value in the lanes that leaves out, and whoever reads one of them is refused.
+// v10 holds a spilled scalar and is an ordinary register again under a narrower EXEC. The lanes that
+// leaves out keep what they had: the scalar in lane 0 and what nobody loaded in the rest. Where the
+// module does not hold the register whole, whoever reads one of them is refused.
 TEST(FragmentSpillRegister, IsAnOrdinaryWordAgainWhereItWasWritten) {
     const auto program = [](bool restore) {
         Words code{
@@ -140,6 +142,15 @@ TEST(FragmentSpillRegister, IsAnOrdinaryWordAgainWhereItWasWritten) {
     };
     const auto inside = compile(program(false));
     EXPECT_FALSE(inside.module.empty()) << inside.reason;
+    const auto whole = compile(program(true));
+    ASSERT_FALSE(whole.module.empty()) << whole.reason;
+    std::vector<float> x(64);
+    for (size_t lane = 0; lane < 64; ++lane) x[lane] = static_cast<float>(lane) / 8.0f;
+    const auto pixels = prosper::test::native_fragment_lane_values(whole.module, x, {});
+    for (size_t lane = 0; lane < 64; ++lane)   // 7 as a float is below 3 too
+        EXPECT_EQ(pixels[lane][0], std::bit_cast<uint32_t>(x[lane] > 3.0f ? x[lane] : 0.0f))
+            << lane;
+    const prosper::gpu::WholeLaneWithholdForTest lost;
     const auto outside = compile(program(true));
     EXPECT_TRUE(outside.module.empty());
     EXPECT_NE(outside.reason.find("hard-placeholder-read pc=9 "), std::string::npos)

@@ -1,6 +1,7 @@
 // Generated move, not new code: `SpirvCompute`'s method bodies, lifted out of
 // gpu/recompiler/rdna2_to_spirv_internal.hpp. outline_methods.py checked each body byte for byte.
 
+#include "gpu/recompiler/ir/ops/ds_shuffle.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <cstdint>
 
@@ -390,8 +391,11 @@ uint32_t SpirvCompute::subgroup_shuffle(uint32_t value, uint32_t lane) {
 bool SpirvCompute::ds_swizzle_source_lane(uint32_t offset, uint32_t* source_lane) {
         // RDNA2 ISA 12.13.1: the two basic DS_SWIZZLE modes precede rotate/FFT. The quad form
         // (10xx...) carries four two-bit selectors; the group32 form carries AND/OR/XOR masks.
-        // Rotate and FFT remain fail-closed until their distinct mappings are implemented.
-        if (!source_lane || offset >= 0xc000u) return false;
+        if (!source_lane || !ir::ds_swizzle_supported(offset)) return false;
+        if (ir::ds_swizzle_is_rotate_or_fft(offset)) {
+            *source_lane = ir::emit_ds_swizzle_rotate_fft_peer(*this, offset);
+            return true;
+        }
         const uint32_t lane = subgroup_local_id();
         if (offset & 0x8000u) {
             const uint32_t quad_lane = ibin(Op_BitwiseAnd, lane, uconst(3));

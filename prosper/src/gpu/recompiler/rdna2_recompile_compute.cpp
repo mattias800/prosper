@@ -720,6 +720,9 @@ std::vector<uint32_t> recompile_compute(const uint32_t* code, size_t dwords,
     RecompileDiagnosticAttempt refusal;
     std::vector<uint32_t> module = recompile_compute_original_routes(
         code, dwords, rt, config, diagnostic, entry, fold_attempt);
+    if (module.empty() && config.dispatcher_retry && !config.force_exchange_dispatcher &&
+        defer_dispatcher_retry())
+        return module;
     // The dispatcher proves every input, mask and vote on its own and holds state the structured
     // emitter cannot join. Only a refused program gets here, so no accepted module changes.
     if (module.empty() && config.dispatcher_retry && fold_attempt.dispatcher_untried &&

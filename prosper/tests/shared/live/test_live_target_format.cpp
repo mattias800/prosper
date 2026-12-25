@@ -175,6 +175,8 @@ TEST(LiveTargetFormat, Contract) {
          VK_FORMAT_R32G32_UINT, 8, "rg32ui"},
         {prosper::gpu::GpuCaptureColorFormat::R16Uint, LiveTargetPixelFormat::R16Uint,
          VK_FORMAT_R16_UINT, 2, "r16ui"},
+        {prosper::gpu::GpuCaptureColorFormat::Rg32Float, LiveTargetPixelFormat::Rg32Float,
+         VK_FORMAT_R32G32_SFLOAT, 8, "rg32f"},
     };
     uint64_t base = 0x2110310000ull;
     for (const FormatCase& c : cases) {

@@ -490,18 +490,27 @@ inline uint32_t operand_bits(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
             // reject into working code; no shader that already compiled changes.
             const bool reads_vcc = o.value == 106 || o.value == 107;
             const bool reads_exec = o.value == 126 || o.value == 127;
-            const uint32_t mask = reads_vcc ? rs.vcc : reads_exec ? rs.exec : 0;
+            // VCC_HI is a register of its own in a wave of 32 lanes (ISA 70648 3.9): the mask it may
+            // hold is not the upper half of VCC, and its 32 lanes are its whole dword.
+            const bool own_mask = o.value == 107 && b.wave_size == 32;
+            const auto held = own_mask && rs.sreg_bool_b32.contains(107) ? rs.sreg_bool.find(107)
+                                                                         : rs.sreg_bool.end();
+            const uint32_t mask = own_mask     ? (held != rs.sreg_bool.end() ? held->second : 0)
+                                  : reads_vcc  ? rs.vcc
+                                  : reads_exec ? rs.exec
+                                               : 0;
             // Host width alone does not authenticate guest entry lanes. Keep ordinary native64
             // scalar fallback under the same raw original-launch premise as producer retention.
             if (mask && b.is_compute && !b.is_fragment && b.wave_size == 64 &&
                 b.native_subgroup_size == 64 && !saved_mask_physical_launch_matches_original(b))
                 return refuse_unavailable_saved_mask_word(b, in, ok);
+            if (own_mask && !mask && b.native_subgroup_size == b.wave_size)
+                return refuse_unavailable_saved_mask_word(b, in, ok);
             if (mask && b.native_subgroup_size && b.native_subgroup_size == b.wave_size) {
-                if (reads_vcc && !vcc_ballot_is_guest_word(b, rs, in))
+                if (reads_vcc && !own_mask && !vcc_ballot_is_guest_word(b, rs, in))
                     return refuse_unavailable_saved_mask_word(b, in, ok);
-                const uint32_t half =
-                    b.native_wave_ballot_half(mask,
-                        (o.value == 106 || o.value == 126) ? 0u : 1u);
+                const uint32_t half = b.native_wave_ballot_half(
+                    mask, (o.value == 106 || o.value == 126 || own_mask) ? 0u : 1u);
                 if (half) return half;
             }
             // A half of VCC that nothing wrote on this path is an unwritten register like an SGPR.

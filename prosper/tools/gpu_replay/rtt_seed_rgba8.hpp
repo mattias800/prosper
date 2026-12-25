@@ -168,6 +168,13 @@ inline std::vector<uint8_t> rtt_seed_to_rgba8(const prosper::gpu::GpuCaptureRttS
                 for (uint32_t channel = 0; channel < 4; ++channel)
                     rgba[texel * 4 + channel] = rtt_unit_to_byte(f32_at(texel, channel));
             return rgba;
+        case F::Rg32Float:
+            for (size_t texel = 0; texel < texels; ++texel) {
+                rgba[texel * 4] = rtt_unit_to_byte(f32_at(texel, 0));
+                rgba[texel * 4 + 1] = rtt_unit_to_byte(f32_at(texel, 1));
+                rgba[texel * 4 + 3] = 255;
+            }
+            return rgba;
         case F::Rg16Float:
             for (size_t texel = 0; texel < texels; ++texel) {
                 rgba[texel * 4] = rtt_unit_to_byte(half_at(texel, 0));

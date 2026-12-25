@@ -63,6 +63,32 @@ TEST(IrWordFactsPartial, OneHalfIsReadAlone) {
     EXPECT_EQ(after(join({low, mov_half(4, 3, kWhole, 2)}), kGood, v4), H);
 }
 
+// Only the named half of v3 is known, in turn the low and the high one.
+TEST(IrWordFactsPartial, ASixteenBitSourceReadsTheHalfItNames) {
+    const Words low = mov_half(3, 1, kLow, kLow), high = mov_half(3, 1, kHigh, kLow);
+    const Entry good = {{v1, D}, {v2, D}, {v4, D}};
+    const auto reads = [&](const Words& op, bool low_half, bool high_half) {
+        EXPECT_EQ(after(join({low, op}), good, v4), low_half ? D : H) << std::hex << op[0];
+        EXPECT_EQ(after(join({high, op}), good, v4), high_half ? D : H) << std::hex << op[0];
+    };
+    reads({0x64080501u + 2}, true, false);   // v_add_f16_e32 v4, v3, v2
+    reads({0x7E081703u}, true, false);   // v_cvt_f32_f16_e32 v4, v3
+    reads({0x7E081503u}, false, false);   // v_cvt_f16_f32_e32 v4, v3
+    reads({0xD7030004u, 0x00020503u}, true, false);   // v_add_nc_u16 v4, v3, v2
+    reads({0xD7030804u, 0x00020503u}, false, true);   // the same, op_sel:[1,0,0]
+    reads({0xD7031004u, 0x00020702u}, false, true);   // v2 + v3, op_sel:[0,1,0]
+    reads({0xD74B2004u, 0x040E0501u}, false, true);   // v_fma_f16 v4, v1, v2, v3 op_sel:[0,0,1,0]
+    reads({0xD74B0004u, 0x040E0501u}, true, false);
+    reads({0xD54B0004u, 0x040E0501u}, false, false);   // v_fma_f32
+    // v_add_f16_sdwa and v_add_f32_sdwa v4, v3, v2 with both selectors DWORD.
+    reads({0x640804F9u, 0x06060603u}, true, false);
+    reads({0x060804F9u, 0x06060603u}, false, false);
+    // v_pk_add_f16 v4, v3, v2: both halves, then the low and the high one for both results.
+    reads({0xCC0F0004u, 0x18020503u}, false, false);
+    reads({0xCC0F0004u, 0x10020503u}, true, false);
+    reads({0xCC0F0804u, 0x18020503u}, false, true);
+}
+
 TEST(IrWordFactsPartial, AWholeWriteReplacesBothHalves) {
     const Words low = mov_half(3, 1, kLow, kLow), read = mov_half(4, 3, kWhole, kLow);
     EXPECT_EQ(after(join({low, {v_mov(3, v(2))}, read}), {{v1, D}}, v4), H);

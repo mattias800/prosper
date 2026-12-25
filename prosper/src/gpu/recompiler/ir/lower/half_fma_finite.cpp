@@ -1,6 +1,9 @@
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include "gpu/recompiler/float_mode_support.hpp"
 #include "gpu/recompiler/ir/lower/half_fma_finite.hpp"
+#include "gpu/recompiler/ir/lower/launch_float_mode.hpp"
 #include "gpu/recompiler/ir/ops/half_fma_finite.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -36,10 +39,26 @@ uint32_t source_bits(SpirvCompute& b, const Operand& operand, uint32_t raw, uint
     if (inline_16bit_operand_dword(operand, inline_dword)) raw = b.uconst(inline_dword);
     return emit_f16_source(b, half_bits(b, raw, component), absolute, negate);
 }
+// Will the finished module round f32 results and conversions to half as RDNA2 does here?
+bool rounds_floats_to_even(const SpirvCompute& b) {
+    const uint32_t support = requested_float_mode_support();
+    const LaunchFloatMode launch = launch_float_mode(b);
+    if (!launch.mode_available || (support & kFloatConvert16) == 0) return false;
+    FloatModeRequest request;
+    request.available = true;
+    request.mode = launch.mode;
+    request.uses32 = request.uses16 = request.converts_to_half = true;
+    const auto declared = plan_float_mode(request, support).declarations;
+    const auto has = [&](uint32_t mode, uint32_t width) {
+        return std::ranges::find(declared, FloatModeDeclaration{mode, width}) != declared.end();
+    };
+    return has(kModeRoundingRte, 32) && has(kModeRoundingRte, 16) && has(kModeDenormPreserve, 16);
+}
 // `fallback` already has CLAMP applied by its own route.
 uint32_t select_exact(SpirvCompute& b, const std::array<uint32_t, 3>& raw, bool clamp,
                       uint32_t fallback) {
-    const auto out = emit_half_fma_finite(b, raw[0], raw[1], raw[2], clamp);
+    const auto out =
+        emit_half_fma_finite(b, raw[0], raw[1], raw[2], clamp, rounds_floats_to_even(b));
     return b.sel(out[1], out[0], fallback);
 }
 uint32_t join(SpirvCompute& b, uint32_t low, uint32_t high) {
@@ -53,6 +72,12 @@ uint32_t emit_native_half_fma_finite(SpirvCompute& b, const Rdna2Inst& in,
         halves[k] = source_bits(b, in.src[k], raw[k], (in.vop3p_opsel >> k) & 1, in.src_abs[k],
                                 in.src_neg[k]);
     return select_exact(b, halves, in.clamp, fallback);
+}
+uint32_t emit_low_half_fma_finite(SpirvCompute& b, const std::array<uint32_t, 3>& raw,
+                                  uint32_t fallback) {
+    return select_exact(b,
+                        {half_bits(b, raw[0], 0), half_bits(b, raw[1], 0), half_bits(b, raw[2], 0)},
+                        false, half_bits(b, fallback, 0));
 }
 uint32_t emit_packed_half_fma_finite(SpirvCompute& b, const Rdna2Inst& in,
                                      const std::array<std::array<uint32_t, 3>, 2>& raw,

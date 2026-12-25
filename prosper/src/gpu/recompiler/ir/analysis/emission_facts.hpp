@@ -54,7 +54,8 @@ public:
     // Whether every value `in` reads in this VGPR is Defined in the lanes it reads it from. False
     // for anything the analysis was not told of.
     bool reads_defined(const Rdna2Inst& in, int vgpr, const EmittedRoutes& routes);
-    // Calls `visit` for each VGPR that `in` reads and `wanted` accepts, with what it holds then.
+    // Calls `visit` for each VGPR that `in` reads, or writes only a part of, and `wanted` accepts,
+    // with what it holds then.
     struct Held {
         Validity in_exec = Validity::Hard;   // in the lanes EXEC has on
         Validity every_lane = Validity::Hard;

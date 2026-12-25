@@ -12,7 +12,8 @@ bool CfgScalarMergeRoutes::implicit_reads() {
     // cndmask ops (0x01, 0x28-0x2A) and the vccz/vccnz branches. Flag those as reads up front so
     // the redef checks below are sound for VCC too (which the s_mov carve-out excludes, but the
     // SMEM carve-out needs — compilers love `s_buffer_load_dword vcc_lo, …` scratch loads).
-    if (R == 106 || R == 107) {
+    // A wave of 32 lanes takes nothing from VCC_HI, in the ALU or in VCCZ (ISA 70648 3.9).
+    if (R == 106 || (R == 107 && mask_widths.implicit_vcc_pair)) {
         if (in.fmt == Rdna2Format::VOP2 &&
             (in.opcode == 0x01 || (in.opcode >= 0x28 && in.opcode <= 0x2A)))
             return block(in, "vop2-implicit-vcc");

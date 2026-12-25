@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <vector>
 
 namespace {
 using namespace prosper::frontend;
@@ -61,6 +62,28 @@ TEST_F(VolumeMemoryReuse, AGuestWriteTakesItsRangeAndNoMore) {
     EXPECT_TRUE(blocks(kReused - 1, kReusedBytes));
     EXPECT_TRUE(blocks(kReused, kReusedBytes + 1));
     EXPECT_TRUE(blocks(kVolume, kVolumeBytes)) << "the volume itself is still incomplete in memory";
+}
+
+// A game clears a volume through its compression metadata. That leaves the colour bytes as they are,
+// so a texture placed on part of them can still be given them (Sonic Racing: CrossWorlds lost 4,900
+// dispatches and 4,700 draws a run).
+TEST_F(VolumeMemoryReuse, AMetadataWriteKeepsTheVolumesBytesForOthers) {
+    std::vector<uint8_t> memory(2 * kVolumeBytes);
+    const uint64_t base = (reinterpret_cast<uint64_t>(memory.data()) + 0xffff) & ~uint64_t{0xffff};
+    RttSurf& volume = cache_[base];
+    volume.w = volume.h = volume.volume_depth = 64;
+    volume.format = volume.guest_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    volume.volume_layout = {64, 64, 64, 27, 8};
+    volume.gpu_valid = true;
+    settle_volume_guest_footprint(base, volume, true,
+                                  prosper::gpu::tiled_volume_bytes(64, 64, 64, 27, 8), true);
+    // Directly: whether heap memory aliases the volume physically is not known, and that comes first.
+    invalidate_cpu_rtt_entry(cache_, cache_.find(base), LiveRttGuestWriteEffect::dcc_metadata,
+                             nullptr);
+    ASSERT_TRUE(cache_.contains(base));
+    EXPECT_FALSE(volume.gpu_valid) << "the volume itself no longer reads as its old texels";
+    EXPECT_EQ(prosper::gpu::plan_volume_publication(volume_publication_source(base, volume)),
+              prosper::gpu::VolumePublication::Published);
 }
 
 TEST_F(VolumeMemoryReuse, ANewVolumeVersionTakesTheBytesBack) {

@@ -63,6 +63,21 @@ TEST(SampledDccFastClear, Unorm8x4ClearIsMaterialized) {
     EXPECT_EQ(pixel[3], 0);
 }
 
+// A volume's metadata describes all of its slices, so one code clears all of it.
+TEST(SampledDccFastClear, AWholeVolumeIsCleared) {
+    ShaderResource r = compressed_rgba8();
+    r.img_dim = 2;
+    r.depth = 32;
+    const auto meta = plane(r, 0xc0);
+    ASSERT_GT(meta.size(), plane(compressed_rgba8(), 0xc0).size());
+    uint8_t pixel[4] = {};
+    ASSERT_TRUE(decode(r, meta, pixel));
+    EXPECT_EQ(pixel[0], 255);
+    auto one_slice_differs = meta;
+    one_slice_differs.back() = 0xff;
+    EXPECT_FALSE(decode(r, one_slice_differs, pixel));
+}
+
 TEST(SampledDccFastClear, ClearCodesMapToTheirColours) {
     const ShaderResource r = compressed_rgba8();
     struct Case {

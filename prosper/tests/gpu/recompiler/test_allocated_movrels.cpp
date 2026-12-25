@@ -331,10 +331,10 @@ std::vector<uint32_t> compile_pixel(const std::vector<uint32_t>& code, FragmentL
                               launch);
 }
 constexpr FragmentLaunchRsrc1 kSixteenVgprs{.available = true, .value = 3};
-float pixel_value(const std::vector<uint32_t>& module) {
+float pixel_value(const std::vector<uint32_t>& module, size_t lane = 37) {
     const std::vector<float> zero(64);
     return std::bit_cast<float>(
-        prosper::test::inactive_old_word::values(module, zero, zero, false).at(37)[0]);
+        prosper::test::inactive_old_word::values(module, zero, zero, false).at(lane)[0]);
 }
 }   // namespace
 
@@ -356,6 +356,21 @@ TEST(AllocatedMovrels, APixelIndexStaysUnboundedWithoutTheLaunchWord) {
     EXPECT_TRUE(
         compile_pixel(array_loop(0x81, 0x83), {.available = true, .value = 2}, 0x50d0760013ull)
             .empty());
+}
+
+// Sonic Racing: CrossWorlds' colour table program (0x4b40504000) keeps scalars in the lanes of a VGPR
+// its index could name. The module holds that register whole: the lane the spill names has the
+// scalar, and the others hold what nobody loaded.
+TEST(AllocatedMovrels, APixelIndexMayNameARegisterThatHoldsASpill) {
+    auto code = array_loop(0x81, 0x84);   // v8 to v11
+    const std::vector<uint32_t> spill{0xbe9603f0u, 0xd761000bu, 0x00010616u};   // s22 = 0.5, to
+    code.insert(code.begin() + 9, spill.begin(), spill.end());   // lane 3 of v11
+    const auto module = compile_pixel(code, kSixteenVgprs, 0x50d0760017ull);
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x50d0760017ull);
+    EXPECT_FLOAT_EQ(pixel_value(module, 3), 1.75f);
+    EXPECT_FLOAT_EQ(pixel_value(module), 1.25f);
+    const WholeLaneWithholdForTest lost;
+    EXPECT_TRUE(compile_pixel(code, kSixteenVgprs, 0x50d0760018ull).empty());
 }
 
 // The index is supplied on the first lap only: the loop counts in s21 and reloads s20 from a register

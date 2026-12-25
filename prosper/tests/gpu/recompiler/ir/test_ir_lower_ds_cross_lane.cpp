@@ -105,8 +105,8 @@ TEST(IrLowerDsCrossLane, SwizzleRetainsComputeAndFragmentStageAdmission) {
     }
 }
 
-TEST(IrLowerDsCrossLane, RotateAndFftSwizzlesRemainRefusedBeforePublication) {
-    for (uint32_t offset : {0xc000u, 0xe000u, 0xffffu}) {
+TEST(IrLowerDsCrossLane, AMaskedRotateIsRefusedBeforePublication) {
+    for (uint32_t offset : {0xc001u, 0xc43fu, 0xdfffu}) {
         LoweringFixture t;
         t.rs.vreg[1] = t.b.uconst(0xabcdef01);
         const auto old = t.rs.vreg.at(1);

@@ -49,6 +49,7 @@ private:
     std::optional<bool> compute_cndmask(const VectorCndmaskDef& def, uint32_t& d);
     std::optional<bool> compute_carry(const VectorCarryDef& def, uint32_t& d);
     bool compute_float(uint32_t& d);
+    bool compute_half_fma(uint32_t& d);
     bool compute_f16(uint32_t& d);
     uint32_t half_source(uint32_t raw, const Operand& operand, uint8_t sel, int k);
     std::optional<bool> stage_sdwa_destination(uint32_t& d);

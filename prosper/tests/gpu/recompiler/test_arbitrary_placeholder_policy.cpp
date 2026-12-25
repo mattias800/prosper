@@ -72,6 +72,27 @@ TEST(ArbitraryPlaceholderPolicy, OnlyTheSelectedRetryPublishesReadMetadata) {
     EXPECT_EQ(arbitrary_placeholder_reads(result).fresh_mask, 1u);
 }
 
+// The dispatcher would take the program at once, but its module can be many times slower.
+TEST(ArbitraryPlaceholderPolicy, TheStructuredRetryComesBeforeTheDispatcher) {
+    std::vector<uint32_t> structured{1}, dispatcher{2}, dispatcher_retry{3};
+    for (const bool structured_works : {true, false}) {
+        std::string order;
+        const auto result = recompile_with_arbitrary_placeholders({}, [&] {
+            SpirvCompute b;
+            const bool allowed = admit_arbitrary_placeholder_read(
+                b, 7, ArbitraryPlaceholderRead::FreshMask, roots(PlaceholderOrigin::Unloaded));
+            order += allowed ? 'S' : 's';
+            if (allowed && structured_works) return structured;
+            if (defer_dispatcher_retry()) return std::vector<uint32_t>{};
+            order += allowed ? 'D' : 'd';
+            return allowed ? dispatcher_retry : dispatcher;
+        });
+        EXPECT_EQ(result, structured_works ? structured : dispatcher);
+        EXPECT_EQ(order, structured_works ? "sS" : "sSsd");
+    }
+    EXPECT_FALSE(defer_dispatcher_retry());
+}
+
 TEST(ArbitraryPlaceholderPolicy, OneChangedLaunchOrSpillRootKeepsTheReadRefused) {
     for (auto kind : {PlaceholderOrigin::LaunchInput, PlaceholderOrigin::Spill}) {
         unsigned attempts = 0;

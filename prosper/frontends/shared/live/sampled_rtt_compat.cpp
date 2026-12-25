@@ -61,13 +61,12 @@ bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint3
     if (format == DataFormat::Unorm2_10_10_10 && components == 4) {
         return held && prosper::gpu::color_target_keeps_bytes(*held) && held->bytes == 4;
     }
-    // The formats that compute uploads in the guest's own texel layout. One-channel UNORM8 and
-    // four-channel FLOAT16 are left out: those are widened or narrowed to RGBA8 on the way.
+    // The formats that compute uploads in the guest's own texel layout. One-channel UNORM8 is left
+    // out: it is widened to RGBA8 on the way.
     const bool uploaded_as_it_is = format == DataFormat::Uint8 || format == DataFormat::Uint16 ||
                                    format == DataFormat::Uint32 || format == DataFormat::Float32 ||
-                                   format == DataFormat::Unorm16 ||
-                                   (format == DataFormat::Unorm8 && components != 1) ||
-                                   (format == DataFormat::Float16 && components != 4);
+                                   format == DataFormat::Unorm16 || format == DataFormat::Float16 ||
+                                   (format == DataFormat::Unorm8 && components != 1);
     if (format == DataFormat::Float10_11_11 && components == 3)
         return prosper::frontend::target_bytes_match(target_format, format, components);
     if (uploaded_as_it_is && components != 3 &&
@@ -77,6 +76,8 @@ bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint3
             target_format == LiveTargetPixelFormat::R32Float) ||
            (components == 4 && (format == DataFormat::Float32 || format == DataFormat::Uint32) &&
             target_format == LiveTargetPixelFormat::Rgba32Float) ||
+           (components == 2 && (format == DataFormat::Float32 || format == DataFormat::Uint32) &&
+            target_format == LiveTargetPixelFormat::Rg32Float) ||
            (components == 2 && format == DataFormat::Float16 &&
             target_format == LiveTargetPixelFormat::Rg16Float) ||
            (components == 1 && format == DataFormat::Float16 &&

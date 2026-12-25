@@ -57,7 +57,7 @@ std::optional<bool> DsCrossLaneLowering::route_swizzle() {
             ok = false;
             return true;
         }
-        if (in.literal >= 0xc000u) {
+        if (!ir::ds_swizzle_supported(in.literal)) {
             ok = false;
             return true;
         }

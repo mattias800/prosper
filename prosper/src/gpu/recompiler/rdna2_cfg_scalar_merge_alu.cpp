@@ -21,7 +21,9 @@ bool CfgScalarMergeRoutes::alu_reads() {
         // Operand does not carry B32/B64 width. Use the shared opcode inventory so a
         // physical low-half read (notably GTA's CSELECT_B32 -> V_ADD3 chain) cannot
         // falsely keep the sibling live, while unlisted VOP3 sources remain pairs.
-        const uint32_t words = scalar_alu_source_words(in, k);
+        // A mask of a 32-lane wave is one word, for a VALU source as for VCC.
+        const uint32_t words =
+            scalar_alu_source_words(in, k, mask_widths.implicit_vcc_pair ? 64u : 32u);
         if (words == UINT32_MAX) continue;
         if (R >= in.src[k].value && R < in.src[k].value + static_cast<int>(words)) {
             // A one-dword source is a scalar-data read. Anything wider reads the pair,

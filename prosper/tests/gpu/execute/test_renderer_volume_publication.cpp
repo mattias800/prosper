@@ -30,6 +30,7 @@
 #include <map>
 #include <memory>
 #include <utility>
+#include <span>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -680,6 +681,83 @@ TEST(RendererVolumePublication, ClaimedVolumeIsPublishedThenTheDispatchReadsIt) 
         << "the row must come from the renderer's volume, not the stale guest bytes";
     EXPECT_FALSE(std::equal(result.begin(), result.begin() + row, stale.begin()));
     EXPECT_EQ(result, expected) << "every voxel outside the copied row is preserved";
+}
+
+// The game clears a volume through its metadata and a program then reads it. The colour bytes in guest
+// memory are those from before the clear, also after the renderer published them.
+TEST(RendererVolumePublication, AVolumeClearedByItsMetadataReadsAsCleared) {
+    HookReset reset;
+    // As above: one row of the first volume goes to the second.
+    static const uint32_t image_copy_3d[] = {
+        0x7E080300u, 0x7E0A0280u, 0x7E0C0280u, 0xF0000F10u, 0x00000004u,
+        0xBF8C3F70u, 0xF0200F10u, 0x00020004u, 0xBF810000u,
+    };
+    std::vector<uint32_t> lane_index(kW);
+    for (uint32_t i = 0; i < kW; ++i) lane_index[i] = i;
+    std::vector<uint32_t> dummy(4, 0);
+    const auto old_texels = pattern(linear_bytes(), 101u, 3u);
+    std::vector<uint8_t> src(tiled_bytes()), dst(tiled_bytes());
+    ASSERT_TRUE(tile_volume(src.data(), src.size(), old_texels.data(), kW, kH, kD, kMode, kBpe));
+    ShaderResourceTable table;
+    const auto add_buffer = [&](uint32_t binding, void* data, uint32_t size) {
+        ShaderResource b{};
+        b.cls = ResourceClass::ConstantBuffer;
+        b.binding = binding;
+        b.gpu_addr = reinterpret_cast<uint64_t>(data);
+        b.size = size;
+        table.resources.push_back(b);
+    };
+    add_buffer(0, lane_index.data(), kW * sizeof(uint32_t));
+    for (uint32_t binding = 1; binding <= 3; ++binding) add_buffer(binding, dummy.data(), 16);
+    const auto add_volume = [&](uint32_t binding, uint32_t sgpr, std::vector<uint8_t>& data) {
+        ShaderResource im{};
+        im.cls = ResourceClass::StorageImage;
+        im.img_dim = 2;
+        im.binding = binding;
+        im.sgpr_base = sgpr;
+        im.format = DataFormat::Unorm16;
+        im.num_components = 4;
+        im.width = kW, im.height = kH, im.depth = kD;
+        im.declared_mip_levels = 1;
+        im.tile_mode = kMode;
+        im.gpu_addr = reinterpret_cast<uint64_t>(data.data());
+        im.size = static_cast<uint32_t>(data.size());
+        table.resources.push_back(im);
+    };
+    add_volume(4, 0, src);
+    add_volume(5, 8, dst);
+    ShaderResource& cleared = table.resources[4];
+    cleared.compression_enabled = true;
+    cleared.metadata_addr = 1;
+    std::vector<uint8_t> metadata(
+        static_cast<size_t>(prosper::gpu::gpu_capture_dcc_metadata_footprint(cleared)));
+    ASSERT_FALSE(metadata.empty());
+    cleared.metadata_addr = reinterpret_cast<uint64_t>(metadata.data());
+    ComputeItem item;
+    item.spirv = recompile_valu(image_copy_3d, std::size(image_copy_3d), 1, 0, &table);
+    ASSERT_FALSE(item.spirv.empty());
+    item.resources = std::make_shared<ShaderResourceTable>(table);
+    item.launch.threads_x = kW;
+    item.launch.threads_y = item.launch.threads_z = 1;
+    item.launch.local_x = 64;
+    item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+    item.launch.local_y = item.launch.local_z = 1;
+    item.code_addr = 0x4625000100ull;
+    std::vector<uint8_t> result(linear_bytes());
+    const size_t row = static_cast<size_t>(kW) * kBpe;
+    const auto copied_row = [&](uint8_t code) {
+        std::ranges::fill(metadata, code);
+        std::ranges::fill(dst, uint8_t{0x5a});
+        prosper::gpu::notify_guest_gpu_write(cleared.metadata_addr, metadata.size());
+        prosper::gpu::notify_guest_gpu_write(reinterpret_cast<uint64_t>(dst.data()), dst.size());
+        if (!prosper::frontend::execute_live_compute_items({item})) return std::vector<uint8_t>{};
+        EXPECT_TRUE(detile_volume(result.data(), dst.data(), dst.size(), kW, kH, kD, kMode, kBpe));
+        return std::vector<uint8_t>(result.begin(), result.begin() + row);
+    };
+    const auto uncompressed = copied_row(0xff);
+    if (uncompressed.empty()) GTEST_SKIP() << "no live compute device";
+    EXPECT_TRUE(std::ranges::equal(uncompressed, std::span(old_texels).first(row)));
+    EXPECT_EQ(copied_row(0x00), std::vector<uint8_t>(row, 0));
 }
 
 // A volume clear binds a volume whose guest bytes are out of date and that the renderer cannot
