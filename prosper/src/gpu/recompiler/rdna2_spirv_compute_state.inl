@@ -203,6 +203,7 @@
     // Why the dispatcher last refused a region (reject_cfg), for the refusal of the branch that then
     // has no region. Log text only.
     mutable std::string dispatcher_refusal;
+    uint32_t dispatcher_pc = 0;   // the instruction the dispatcher emits, for a refusal without a reason
     // The next emit_body hands its whole region to the dispatcher (recompile_compute's last retry).
     bool whole_body_dispatcher = false;
     // The dispatcher skips scalar work that nothing uses (dispatcher/unused_scalars.hpp).

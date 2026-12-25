@@ -401,6 +401,23 @@ TEST(IrWordFactsTransfer, ADescriptorOnlyMattersAtAnArbitraryAddress) {
     EXPECT_EQ(run({0xF4900500u, 0u})[s20], H);   // s_memtime
 }
 
+// D16 packs two components into each VGPR. An odd count leaves the upper half of the last one alone.
+TEST(IrWordFactsTransfer, AHalfWidthImageLoadKeepsTheHalfItDoesNotWrite) {
+    const WordId v4 = vgpr_word(4);
+    // image_load v3, v[1:2] d16, with the component mask in DMASK.
+    const auto load = [](uint32_t dmask) { return Words{0xF0000008u | dmask << 8, 0x80020301u}; };
+    const Entry old = inputs({{v3, H}, {v4, H}});
+    EXPECT_EQ(run(load(0x1), old)[v3], H) << "one component: v3's upper half is the old one";
+    EXPECT_EQ(run(load(0x1), inputs({{v3, D}}))[v3], D);
+    EXPECT_EQ(run(load(0x3), old)[v3], D);
+    EXPECT_EQ(run(load(0x3), old)[v4], H) << "two components fit in v3";
+    EXPECT_EQ(run(load(0x7), old)[v3], D);
+    EXPECT_EQ(run(load(0x7), old)[v4], H);
+    EXPECT_EQ(run(load(0xf), old)[v4], D);
+    // image_gather4_lz v3, v[1:2] dmask:0x1 d16: the mask picks the channel, four texels return.
+    EXPECT_EQ(run({0xF11C0108u, 0x80820301u}, old)[v4], D);
+}
+
 TEST(IrWordFactsTransfer, AccessesWithSideEffectsNeedADefinedAddress) {
     const Words atomic = {0xE0C85000u, 0x80020301u};   // buffer_atomic_add v3, v1 glc
     EXPECT_EQ(run(atomic, inputs({{v3, D}}))[v3], D);

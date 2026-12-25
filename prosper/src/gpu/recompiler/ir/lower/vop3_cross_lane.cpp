@@ -135,7 +135,17 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
                 // analysis, persisting this spill could resurrect a false Bool placeholder.
                 ok = false; return true;
             }
-            mask_value = rs.vcc; mask_source = true;
+            mask_value = rs.vcc;
+            if (in.src[0].value == 107 && b.wave_size == 32) {
+                // VCC_HI is a register of its own there, with its own mask or none.
+                const auto own = rs.sreg_bool.find(107);
+                if (own == rs.sreg_bool.end() || !rs.sreg_bool_b32.contains(107)) {
+                    ok = false;
+                    return true;
+                }
+                mask_value = own->second;
+            }
+            mask_source = true;
         } else if (in.src[0].kind == OperandKind::SGPR &&
                    !saved_mask_spill_uses_data(rs, in.src[0].value) &&
                    !(b.is_fragment && b.wave_size == 64 &&

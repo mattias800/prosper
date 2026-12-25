@@ -85,6 +85,8 @@ inline constexpr std::array kColorTargetFormats = std::to_array<ColorTargetForma
      "rg16"},
     {LiveTargetPixelFormat::Rgba16Unorm, GpuCaptureColorFormat::Rgba16Unorm, DataFormat::Unorm16, 4,
      8, "rgba16"},
+    {LiveTargetPixelFormat::Rg32Float, GpuCaptureColorFormat::Rg32Float, DataFormat::Float32, 2, 8,
+     "rg32f"},
 });
 
 // The row of a format, or null for a value outside the enum.

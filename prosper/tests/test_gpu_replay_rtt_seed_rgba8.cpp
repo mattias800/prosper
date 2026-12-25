@@ -52,13 +52,13 @@ static bool pixel_is(const std::vector<uint8_t>& rgba, size_t texel,
 int main() {
     std::printf("gpu_replay RTT seed -> RGBA8\n");
 
-    const F all[] = {F::Rgba8Unorm, F::Rgba16Float, F::R11G11B10Float, F::R8Unorm,    F::R32Uint,
-                     F::R32Float,   F::Rg8Unorm,    F::Rgba32Float,    F::Rg16Float,  F::R16Float,
-                     F::R8Uint,     F::Rg8Uint,     F::Rgba8Uint,      F::R16Uint,    F::Rg16Uint,
-                     F::Rgba16Uint, F::Rg32Uint,    F::Rgba32Uint,     F::R8Sint,     F::Rg8Sint,
-                     F::Rgba8Sint,  F::R16Sint,     F::Rg16Sint,       F::Rgba16Sint, F::R32Sint,
-                     F::Rg32Sint,   F::Rgba32Sint,  F::Rgb10a2Uint,    F::R16Unorm,   F::Rg16Unorm,
-                     F::Rgba16Unorm};
+    const F all[] = {F::Rgba8Unorm,  F::Rgba16Float, F::R11G11B10Float, F::R8Unorm,    F::R32Uint,
+                     F::R32Float,    F::Rg8Unorm,    F::Rgba32Float,    F::Rg16Float,  F::R16Float,
+                     F::R8Uint,      F::Rg8Uint,     F::Rgba8Uint,      F::R16Uint,    F::Rg16Uint,
+                     F::Rgba16Uint,  F::Rg32Uint,    F::Rgba32Uint,     F::R8Sint,     F::Rg8Sint,
+                     F::Rgba8Sint,   F::R16Sint,     F::Rg16Sint,       F::Rgba16Sint, F::R32Sint,
+                     F::Rg32Sint,    F::Rgba32Sint,  F::Rgb10a2Uint,    F::R16Unorm,   F::Rg16Unorm,
+                     F::Rgba16Unorm, F::Rg32Float};
 
     // 1. THE REGRESSION: every member converts. A 3x2 extent so a stride bug cannot hide.
     {

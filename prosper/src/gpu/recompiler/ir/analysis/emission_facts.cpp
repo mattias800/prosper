@@ -4,6 +4,7 @@
 #include "gpu/recompiler/ir/analysis/index_ranges.hpp"
 #include "gpu/recompiler/ir/analysis/memory_writes.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
+#include "gpu/recompiler/rdna2_vector_old_word.hpp"
 
 #include <algorithm>
 #include <ranges>
@@ -133,6 +134,10 @@ void EmissionFacts::read_vgprs(const Rdna2Inst& in, const EmittedRoutes& routes,
         for (const WordRead& read : facts.program().reads_of(facts.program().steps[inst]))
             words.insert(read.word);
         for (const WordId sent : sent_words(in)) words.insert(sent);
+        // The step states a kept part of the destination as the rule of its write, not as a read.
+        if (in.dst.kind == OperandKind::VGPR && vector_write_depends_on_old_word(in, true))
+            for (uint32_t i = 0; i < rdna2_vgpr_write_count(in); ++i)
+                words.insert(vgpr_word(in.dst.value + static_cast<int>(i)));
         std::erase_if(words, [&](WordId word) {
             return word < kVgprWords || word >= kVgprEnd || !wanted(word - kVgprWords);
         });

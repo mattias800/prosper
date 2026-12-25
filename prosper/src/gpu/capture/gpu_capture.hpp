@@ -381,9 +381,10 @@ enum class GpuCaptureColorFormat : uint32_t {
     R16Unorm = 29,
     Rg16Unorm = 30,
     Rgba16Unorm = 31,
+    Rg32Float = 32,
 };
 inline constexpr size_t kGpuCaptureColorFormatCount =
-    static_cast<size_t>(GpuCaptureColorFormat::Rgba16Unorm);
+    static_cast<size_t>(GpuCaptureColorFormat::Rg32Float);
 
 struct GpuCaptureRttSeed {
     uint64_t guest_addr = 0;

@@ -87,7 +87,9 @@ inline std::string native_texel_line(prosper::gpu::LiveTargetPixelFormat format,
                 decoded += native_float_text(prosper::gpu::half_to_float(h));
                 break;
             }
-            case F::R32Float: case F::Rgba32Float: {
+            case F::R32Float:
+            case F::Rg32Float:
+            case F::Rgba32Float: {
                 uint32_t u = 0; std::memcpy(&u, p + c * 4, sizeof u);
                 float f = 0.0f; std::memcpy(&f, &u, sizeof f);
                 std::snprintf(piece, sizeof piece, "%08x", u);

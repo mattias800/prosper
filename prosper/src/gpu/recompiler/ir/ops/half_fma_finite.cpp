@@ -150,6 +150,28 @@ HalfFmaFiniteResult build_half_fma_finite(Builder& ir, Value raw_a, Value raw_b,
         ir.select(same_sign, product_sign, ir.select(product_less, c.sign, product_sign));
     return k.finish(magnitude, sign, ir.booland_(a.finite, ir.booland_(b.finite, c.finite)));
 }
+HalfFmaFiniteResult build_half_fma_round_to_odd(Builder& ir, Value raw_a, Value raw_b,
+                                                Value raw_c) {
+    const auto sum = [&](Value x, Value y) { return ir.f32add_no_contraction(x, y); };
+    const auto minus = [&](Value x) { return ir.xor_(x, ir.c32(0x80000000u)); };
+    const auto product =
+        ir.f32mul_no_contraction(ir.unpack_half(raw_a, 0), ir.unpack_half(raw_b, 0));
+    const auto addend = ir.unpack_half(raw_c, 0);
+    const auto nearest = sum(product, addend);
+    // Knuth's TwoSum. Every value here is a multiple of 2^-48, so none is an f32 denormal.
+    const auto addend_part = sum(nearest, minus(product));
+    const auto product_part = sum(nearest, minus(addend_part));
+    const auto error = sum(sum(product, minus(product_part)), sum(addend, minus(addend_part)));
+    // Inexact and even: the odd neighbour on the side of the error is the other one it lies between.
+    const auto even = ir.ieq(ir.and_(nearest, ir.c32(1)), ir.c32(0));
+    const auto inexact = ir.f32lg(error, ir.c32(0));   // false for the NaN an infinity leaves
+    const auto outward = ir.ult(ir.xor_(error, nearest), ir.c32(0x80000000u));
+    const auto step = ir.select(outward, ir.c32(1), ir.c32(0xffffffffu));
+    const auto odd = ir.iadd(nearest, ir.select(ir.booland_(even, inexact), step, ir.c32(0)));
+    const auto bits = ir.pack_half_lo(odd);
+    const auto magnitude = ir.and_(bits, ir.c32(0x7fff));
+    return {bits, ir.ult(ir.isub(magnitude, ir.c32(1)), ir.c32(0x7bff))};
+}
 Value clamp_finite_half(Builder& ir, Value bits) {
     // AMD 70648, CLAMP: "clamp output to [0.0, 1.0]". It applies to the rounded result. Both bounds
     // are halves and rounding is monotonic, so no second rounding is involved. Positive finite
@@ -166,11 +188,12 @@ std::array<Known, 2> eval_half_fma_finite(Known a, Known b, Known c) {
     return {values[out.bits.index], values[out.eligible.index]};
 }
 std::array<uint32_t, 2> emit_half_fma_finite(SpirvCompute& b, uint32_t a, uint32_t c, uint32_t d,
-                                             bool clamp) {
+                                             bool clamp, bool float_modes) {
     Block block;
     Builder ir(block);
     const auto x = ir.input(Type::U32), y = ir.input(Type::U32), z = ir.input(Type::U32);
-    const auto out = build_half_fma_finite(ir, x, y, z);
+    const auto out =
+        float_modes ? build_half_fma_round_to_odd(ir, x, y, z) : build_half_fma_finite(ir, x, y, z);
     const auto bits = clamp ? clamp_finite_half(ir, out.bits) : out.bits;
     const auto values = emit_spirv(b, block, std::array<uint32_t, 3>{a, c, d});
     return {values[bits.index], values[out.eligible.index]};

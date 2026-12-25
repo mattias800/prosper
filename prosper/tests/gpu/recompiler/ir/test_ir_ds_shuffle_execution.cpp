@@ -63,8 +63,9 @@ void check_definition(const ds::Case& c, const LaneInputs& in) {
     } else {
         const DsSwizzleInputs inputs{[&] { return ir.input(Type::U32); },
                                      [&] { return ir.input(Type::Bool); }};
-        d = c.kind == ds::Kind::Quad ? ds_swizzle_quad_b32(ir, c.control, inputs)
-                                     : ds_swizzle_mask_b32(ir, c.control, inputs);
+        d = c.kind == ds::Kind::Quad   ? ds_swizzle_quad_b32(ir, c.control, inputs)
+            : c.kind == ds::Kind::Mask ? ds_swizzle_mask_b32(ir, c.control, inputs)
+                                       : ds_swizzle_rotate_fft_b32(ir, c.control, inputs);
         for (uint32_t lane = 0; lane < c.wave; ++lane)
             rows.push_back({in.s0[lane], in.active[lane] ? 1u : 0u});
     }
@@ -112,6 +113,22 @@ TEST(IrDsShuffleExecution, NativeBpermuteMatchesIsaAndDefinitionIncludingAliases
         check_case(c, compile(c, lane_harness_address()));
     }
 }
+// The manual's own lists, for the lane that each output reads.
+TEST(IrDsShuffleExecution, RotateAndFftFollowTheManualsExamples) {
+    const auto peers = [](uint32_t control) {
+        const ds::Case c{
+            32, control < 0xe000u ? ds::Kind::Rotate : ds::Kind::Fft, control, 0, ds::Exec::Full,
+            1};
+        std::vector<uint32_t> out(8);
+        for (uint32_t lane = 0; lane < 8; ++lane) out[lane] = ds::peer(c, {}, lane) + 1;
+        return out;
+    };
+    using Lanes = std::vector<uint32_t>;
+    EXPECT_EQ(peers(0xc020u), (Lanes{2, 3, 4, 5, 6, 7, 8, 9}));
+    EXPECT_EQ(peers(0xc420u), (Lanes{0x20, 1, 2, 3, 4, 5, 6, 7}));
+    EXPECT_EQ(peers(0xe000u), (Lanes{1, 0x11, 9, 0x19, 5, 0x15, 0xd, 0x1d}));
+    EXPECT_EQ(peers(0xe010u), (Lanes{1, 9, 5, 0xd, 3, 0xb, 7, 0xf}));
+}
 TEST(IrDsShuffleExecution, BasicSwizzlesMatchIsaAndDefinitionWithInactiveSourcesAndDestinations) {
     for (const auto& c : ds::cases()) {
         if (c.kind == ds::Kind::Bpermute) continue;
@@ -120,14 +137,14 @@ TEST(IrDsShuffleExecution, BasicSwizzlesMatchIsaAndDefinitionWithInactiveSources
         check_case(c, compile(c, lane_harness_address()));
     }
 }
-TEST(IrDsShuffleExecution, GdsAndUnimplementedRotateFftKeepTheirRefusals) {
+TEST(IrDsShuffleExecution, GdsAndAMaskedRotateKeepTheirRefusals) {
     for (uint32_t wave : {32u, 64u})
         for (uint32_t arm = 0; arm < 4; ++arm) {
             ds::Case c{wave,
                        arm < 2 ? ds::Kind::Bpermute : ds::Kind::Mask,
                        arm < 2    ? 0u
-                       : arm == 2 ? 0xc000u
-                                  : 0xe000u,
+                       : arm == 2 ? 0xc021u
+                                  : 0xc43fu,
                        0,
                        ds::Exec::Full,
                        1};
@@ -190,6 +207,6 @@ TEST(IrDsShuffleExecution, ExportsReplayableWitnessPrograms) {
     }
     attributes.close();
     EXPECT_TRUE(attributes.good());
-    EXPECT_EQ(index, 464u);
+    EXPECT_EQ(index, 608u);
 }
 }   // namespace

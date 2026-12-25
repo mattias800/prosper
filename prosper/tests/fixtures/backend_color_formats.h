@@ -93,6 +93,8 @@ inline VkFormat backend_color_format(VkFormat format) {
     if (format == VK_FORMAT_R8_UNORM) return VK_FORMAT_R8_UNORM;
     if (format == VK_FORMAT_R8G8_UNORM) return VK_FORMAT_R8G8_UNORM;
     if (format == VK_FORMAT_R32G32B32A32_SFLOAT) return VK_FORMAT_R32G32B32A32_SFLOAT;
+    // Unity's 1x1 exposure texture: both channels leave 0..1.
+    if (format == VK_FORMAT_R32G32_SFLOAT) return VK_FORMAT_R32G32_SFLOAT;
     if (format == VK_FORMAT_R32_SFLOAT) return VK_FORMAT_R32_SFLOAT;
     return VK_FORMAT_R8G8B8A8_UNORM;
 }
@@ -125,6 +127,7 @@ inline uint32_t backend_color_bytes_per_pixel(VkFormat format) {
         case VK_FORMAT_R16G16B16A16_UNORM:
         case VK_FORMAT_R16G16B16A16_UINT:
         case VK_FORMAT_R16G16B16A16_SINT:
+        case VK_FORMAT_R32G32_SFLOAT:
         case VK_FORMAT_R32G32_UINT:
         case VK_FORMAT_R32G32_SINT: return 8u;
         case VK_FORMAT_R16_SFLOAT:
@@ -208,6 +211,7 @@ inline prosper::gpu::SpirvImageNumericClass backend_image_numeric_class(VkFormat
         case VK_FORMAT_R16G16_SFLOAT:
         case VK_FORMAT_R16G16B16A16_SFLOAT:
         case VK_FORMAT_R32G32B32A32_SFLOAT:
+        case VK_FORMAT_R32G32_SFLOAT:
         case VK_FORMAT_R32_SFLOAT:
         case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return NumericClass::Float;
         default: return NumericClass::Unknown;

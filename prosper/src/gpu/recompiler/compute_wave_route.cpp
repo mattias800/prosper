@@ -1,4 +1,5 @@
 // Compute Wave64 route selection -- see compute_wave_route.hpp and ADR 0028.
+#include "gpu/recompiler/ir/ops/ds_shuffle.hpp"
 #include "gpu/recompiler/compute_wave_route.hpp"
 
 #include "diagnostics/env_cache.hpp"
@@ -167,7 +168,11 @@ ComputeWaveOpFacts analyze_compute_wave_ops(const std::vector<Rdna2Inst>& ins, c
                 break;
             case Rdna2Format::DS:
                 if (in.opcode == 0x35)
-                    add(in, ComputeCrossLaneKind::DsSwizzle, (in.literal & 0x8000u) ? 4u : 32u);
+                    add(in, ComputeCrossLaneKind::DsSwizzle,
+                        (in.literal & 0x8000u) &&
+                                !ir::ds_swizzle_is_rotate_or_fft(in.literal & 0xffffu)
+                            ? 4u
+                            : 32u);
                 else if (in.opcode == kDsOpcodeBpermuteB32)
                     add(in, ComputeCrossLaneKind::DsBpermute, 0);
                 else if (in.opcode == 0x3d || in.opcode == 0x3e)

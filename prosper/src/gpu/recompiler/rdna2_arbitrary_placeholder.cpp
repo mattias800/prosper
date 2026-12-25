@@ -22,6 +22,7 @@ struct Attempt {
     // The marks refused a read whose word was not simply never written: they may only have forgotten
     // what the validity analysis, which the retry can ask, still proves.
     bool doubted = false;
+    bool structured_first = false, deferred = false;   // defer_dispatcher_retry
     std::set<uint32_t> assumed;   // loads by pc
     std::map<uint32_t, bool> contracts;   // whether each emission of it had the contract
 
@@ -51,6 +52,14 @@ bool arbitrary_placeholder_attempt_active() {
 
 bool arbitrary_placeholder_retry_active() {
     return current && current->allow;
+}
+
+bool defer_dispatcher_retry() {
+    if (!current || !current->structured_first ||
+        !(current->allow || current->eligible || current->doubted))
+        return false;
+    current->deferred = true;
+    return true;
 }
 
 bool assume_memory_contract(uint32_t pc) {
@@ -91,12 +100,14 @@ bool MemoryContractScope::holds(const RecompileDiagnosticContext& diagnostic) {
     return !pc;
 }
 
-std::vector<uint32_t>
-recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnostic,
-                                      const std::function<std::vector<uint32_t>()>& compile) {
-    if (current) return compile();
-    observe_arbitrary_placeholder_check();
+namespace {
+// Without a module and with `deferred` set, nothing was said about the program: ask again without
+// `structured_first`.
+std::vector<uint32_t> attempt(const RecompileDiagnosticContext& diagnostic,
+                              const std::function<std::vector<uint32_t>()>& compile,
+                              bool structured_first, bool& deferred) {
     Scope scope;
+    scope.state.structured_first = structured_first;
     const MissingRegisterReadSelection missing_reads;
     RecompileDiagnosticAttempt original;
     bool native_collectives = false;
@@ -112,6 +123,12 @@ recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnost
     const ir::analysis::EmissionFacts facts;
     module = recompile_native_fragment_collectives(compile, native_collectives);
     if (!module.empty() && !MemoryContractScope::holds(diagnostic)) module.clear();
+    if (module.empty() && scope.state.deferred) {
+        retry.discard();
+        original.discard();
+        deferred = true;
+        return module;
+    }
     if (module.empty()) {
         // The retry's own refusal explains a program only if the first attempt called for it.
         if (scope.state.eligible) {
@@ -129,6 +146,17 @@ recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnost
                                             reads.loop_carry);
     missing_reads.selected(diagnostic, module);
     return module;
+}
+}   // namespace
+
+std::vector<uint32_t>
+recompile_with_arbitrary_placeholders(const RecompileDiagnosticContext& diagnostic,
+                                      const std::function<std::vector<uint32_t>()>& compile) {
+    if (current) return compile();
+    observe_arbitrary_placeholder_check();
+    bool deferred = false;
+    auto module = attempt(diagnostic, compile, true, deferred);
+    return deferred ? attempt(diagnostic, compile, false, deferred) : module;
 }
 
 bool admit_arbitrary_placeholder_read(SpirvCompute& b, uint32_t pc, ArbitraryPlaceholderRead kind,

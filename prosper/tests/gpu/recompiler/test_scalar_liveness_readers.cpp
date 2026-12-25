@@ -43,6 +43,30 @@ TEST(ScalarLivenessReaders, AnImmediateOperationReadsItsOwnRegisterOnly) {
     EXPECT_FALSE(dead({0xb994f801u}, 40)) << "s_setreg_b32 stays unknown";
 }
 
+// ISA 70648 3.9: a wave of 32 lanes uses the lower half of VCC only, and VCCZ follows it.
+TEST(ScalarLivenessReaders, AWaveOf32LanesReadsNothingFromVccHi) {
+    const auto dead_in = [](const Words& instruction, int reg, bool pair) {
+        Words code = instruction;
+        code.push_back(fixture::end);
+        std::vector<Rdna2Inst> ins;
+        EXPECT_EQ(rdna2_walk(code.data(), code.size(), ins), code.size());
+        return sgpr_dead_at_merge(ins, 0, reg, ScalarMergeProof::AnyRead, nullptr, pair,
+                                  {pair, pair, pair});
+    };
+    // v_cndmask_b32_e32 v0, v0, v0; v_add_co_ci_u32_e32 v0, v0, v0; s_cbranch_vccz +0
+    for (const uint32_t word : {0x02000100u, 0x50000100u, 0xbf860000u}) {
+        EXPECT_FALSE(dead_in({word}, 106, true)) << std::hex << word;
+        EXPECT_FALSE(dead_in({word}, 107, true)) << std::hex << word;
+        EXPECT_FALSE(dead_in({word}, 106, false)) << std::hex << word;
+        EXPECT_TRUE(dead_in({word}, 107, false)) << std::hex << word;
+    }
+    const Words select{0xd5010013u, 0x00164680u};   // v_cndmask_b32_e64 v19, 0, v35, s5 (or s[5:6])
+    EXPECT_FALSE(dead_in(select, 5, true));
+    EXPECT_FALSE(dead_in(select, 6, true));
+    EXPECT_FALSE(dead_in(select, 5, false));
+    EXPECT_TRUE(dead_in(select, 6, false));
+}
+
 TEST(ScalarLivenessReaders, AnImageAccessWithoutASamplerReadsNoSampler) {
     for (const uint32_t word : kNoSampler) {
         for (const int sampler : {0, 3, 7, 16})

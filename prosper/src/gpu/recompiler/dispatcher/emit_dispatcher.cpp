@@ -3,6 +3,7 @@
 // Plan first, then emit: a loop around a switch, one case per dispatch group, and after the switch
 // the common phases that need every lane.
 #include "gpu/recompiler/dispatcher/unused_scalars.hpp"
+#include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_case.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_emission.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
@@ -227,6 +228,27 @@ bool emit_loop(DispatchEmission& e, CrossLaneServices& services, const TripBound
     return true;
 }
 
+// Every refusal has a name: the step that returns false without one is reported with the instruction
+// it had reached (the first of the region when no case was being emitted).
+class NamedRefusal {
+public:
+    NamedRefusal(SpirvCompute& b, const std::vector<Rdna2Inst>& ins)
+        : b_(b), before_(pending_reject_reason(b.diagnostic.program_address)) {
+        b.dispatcher_pc = ins.empty() ? 0u : ins.front().pc;
+    }
+    NamedRefusal(const NamedRefusal&) = delete;
+    NamedRefusal& operator=(const NamedRefusal&) = delete;
+    ~NamedRefusal() {
+        if (!emitted && pending_reject_reason(b_.diagnostic.program_address) == before_)
+            reject_cfg(b_, b_.dispatcher_pc, "no-reason-given");
+    }
+    bool emitted = false;
+
+private:
+    SpirvCompute& b_;
+    std::string before_;
+};
+
 }   // namespace
 }   // namespace prosper::gpu::dispatcher
 
@@ -241,6 +263,7 @@ bool emit_cfg_state_machine(
     PacketVgprDefinedness* packet_definedness, const FragmentPacketMaskRequirements* packet_masks,
     NativeBarrierHalfProof* barrier_halves) {
     b.dispatcher_entered = true;
+    dispatcher::NamedRefusal refusal(b, guest_ins);
     const auto useful = b.without_unused_scalars
                             ? dispatcher::without_unused_scalars(guest_ins, b.wave_size)
                             : std::nullopt;
@@ -323,6 +346,7 @@ bool emit_cfg_state_machine(
     if (!dispatcher::emit_loop(e, services, trip_bound, observation)) return false;
     b.lost_scalars.dispatchers.back().end = b.code.size() - b.function_var_insert;
     dispatcher::publish_terminal_state(e);
+    refusal.emitted = true;
     return true;
 }
 

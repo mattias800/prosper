@@ -128,7 +128,7 @@ void retain_dropped_definition(PlaceholderRoots& roots, const detail::Placeholde
 // The first V_WRITELANE of `reg` found walking back from `pc`, through writes that may have left lanes
 // alone; UINT32_MAX when none reaches it. Prosper keeps such a lane apart from the register's SSA word
 // (RegState::vgpr_lane_slots), so a lane no later write covered does not hold the guest's value.
-// (A compute module keeps the whole register: rdna2_whole_lane_vgprs.hpp.)
+// Not to be asked of a register whose lanes the module keeps whole (rdna2_whole_lane_vgprs.hpp).
 uint32_t reaching_lane_write(const detail::PlaceholderOriginTrace& trace,
                              const std::vector<Rdna2Inst>& program, uint32_t pc, int reg) {
     if (!trace.writelane_destinations.contains(reg)) return UINT32_MAX;
@@ -217,7 +217,8 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
         roots = trace.before(in.pc, {word});
         if (missing && placeholder_roots_are_unloaded(roots))
             retain_dropped_definition(roots, trace, in.pc, word);
-        if (b.is_fragment && !proven && word.file == PlaceholderFile::Vector)
+        if (b.is_fragment && !proven && word.file == PlaceholderFile::Vector &&
+            !(b.whole_lane_vgprs.contains(word.reg) && rs.vreg.contains(word.reg)))
             if (const uint32_t pc =
                     reaching_lane_write(trace, program->instructions, in.pc, word.reg);
                 pc != UINT32_MAX)

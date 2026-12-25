@@ -20,6 +20,11 @@ struct StructuredSavedMaskEdge {
 // separate predecessor fact; an old launch spelling or the merged register map is not one.
 StructuredSavedMaskEdge structured_saved_mask_edge(const SpirvCompute& b, const RegState& rs);
 
+// How many words of a mask the emitter's compares, carries and VCC readers touch, for
+// sgpr_dead_at_merge: what a wave of 32 lanes leaves alone stays what it was.
+struct ScalarMergeMaskWriteWidths;
+ScalarMergeMaskWriteWidths structured_mask_widths(const SpirvCompute& b);
+
 // A structured join can carry a predicate only when both predecessors have its current
 // Bool spelling. An absent spelling is not the physical pair's value on that predecessor.
 bool join_structured_saved_masks(SpirvCompute& b, RegState& current,

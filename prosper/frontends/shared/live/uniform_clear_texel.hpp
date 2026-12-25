@@ -53,6 +53,7 @@ inline ClearTexel uniform_clear_texel(VkFormat format, const std::array<float, 4
         case VK_FORMAT_R16G16_SFLOAT: fill(2, half); break;
         case VK_FORMAT_R16G16B16A16_SFLOAT: fill(4, half); break;
         case VK_FORMAT_R32_SFLOAT: fill(1, full); break;
+        case VK_FORMAT_R32G32_SFLOAT: fill(2, full); break;
         case VK_FORMAT_R32G32B32A32_SFLOAT: fill(4, full); break;
         case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
             texel.append(static_cast<uint32_t>(prosper::gpu::float_to_f11(color[0])) |

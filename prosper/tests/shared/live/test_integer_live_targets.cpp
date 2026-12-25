@@ -3,6 +3,7 @@
 #include "fixtures/backend_color_formats.h"
 #include "fixtures/compute_row_copy.hpp"
 #include "gpu/capture/color_target_formats.hpp"
+#include "gpu/execute/renderer_volume_publication.hpp"
 #include "shared/live/live_target_format.hpp"
 #include <limits>
 #include <gtest/gtest.h>
@@ -385,6 +386,54 @@ TEST(IntegerLiveTargets, AViewOfA16BitUnormTargetReadsTheGuestsTexels) {
         own(stale, c.held, held, c.guest);
         EXPECT_TRUE(copy_row_zero(image(4, c.view, c.components, stale),
                                   image(5, c.view, c.components, output)));
+        EXPECT_TRUE(std::equal(output.begin(), output.begin() + row, held.begin()));
+    }
+}
+
+// A flat image that starts where a volume of the renderer starts reuses its memory. The renderer has
+// no flat snapshot there: the volume's bytes go to guest memory first and the program reads those.
+TEST(IntegerLiveTargets, AFlatImageOnAVolumesMemoryReadsThePublishedBytes) {
+    const Hooks hooks;
+    const size_t bytes = size_t{kWidth} * kHeight * 4, row = size_t{kWidth} * 4;
+    std::vector<uint8_t> guest(bytes, 0), output(bytes, 0xee);
+    std::vector<uint8_t> held(bytes);
+    for (size_t i = 0; i < bytes; ++i) held[i] = static_cast<uint8_t>(i * 7 + 3);
+    const uint64_t address = reinterpret_cast<uint64_t>(guest.data());
+    bool claimed = true;
+    set_live_target_query([&](uint64_t addr) { return claimed && addr == address; });
+    set_live_target_reader([](uint64_t, LiveTargetSnapshot&) { return false; });
+    prosper::gpu::set_unpublished_volume_query([&](uint64_t addr, uint64_t size) {
+        return claimed && addr < address + bytes && address < addr + size;
+    });
+    prosper::gpu::set_renderer_volume_publisher([&](uint64_t, uint64_t) {
+        std::copy(held.begin(), held.end(), guest.begin());
+        claimed = false;
+        return prosper::gpu::VolumePublication::Published;
+    });
+    EXPECT_TRUE(copy_row_zero(image(4, DataFormat::Uint32, 1, guest),
+                              image(5, DataFormat::Uint32, 1, output)));
+    EXPECT_FALSE(claimed);
+    EXPECT_TRUE(std::equal(output.begin(), output.begin() + row, held.begin()));
+    prosper::gpu::set_unpublished_volume_query({});
+    prosper::gpu::set_renderer_volume_publisher({});
+}
+
+// Unity's exposure is a 1x1 target of two 32-bit floats. Kept as RGBA8 it was clamped to 0..1, and a
+// compute program that read it was dropped (The House of the Dead 2, three dispatches a frame).
+TEST(IntegerLiveTargets, ATwoChannelFloatTargetKeepsItsValues) {
+    const Hooks hooks;
+    EXPECT_EQ(prosper::test::backend_color_format(VK_FORMAT_R32G32_SFLOAT),
+              VK_FORMAT_R32G32_SFLOAT);
+    const size_t bytes = size_t{kWidth} * kHeight * 8, row = size_t{kWidth} * 8;
+    std::vector<float> values(bytes / 4);
+    for (size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i) * 0.75f - 100.0f;
+    std::vector<uint8_t> held(bytes);
+    std::memcpy(held.data(), values.data(), bytes);
+    for (const DataFormat view : {DataFormat::Float32, DataFormat::Uint32}) {
+        SCOPED_TRACE(static_cast<int>(view));
+        std::vector<uint8_t> stale(bytes, 0), output(bytes, 0xee);
+        own(stale, LiveTargetPixelFormat::Rg32Float, held, VK_FORMAT_R32G32_SFLOAT);
+        EXPECT_TRUE(copy_row_zero(image(4, view, 2, stale), image(5, view, 2, output)));
         EXPECT_TRUE(std::equal(output.begin(), output.begin() + row, held.begin()));
     }
 }

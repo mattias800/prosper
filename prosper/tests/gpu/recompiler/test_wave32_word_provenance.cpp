@@ -267,6 +267,23 @@ TEST(Wave32WordProvenance, AbsentHighVccWordIsNotTheCurrentLowPredicate) {
 TEST(Wave32WordProvenance, GenuineHighVccWordRemainsCurrentData) {
     values({0xbeeb0380u, 0x7e0c026bu, 0xbf880000u, 0x7e580506u}, 0);
 }
+TEST(Wave32WordProvenance, AMaskInVccHiIsReadAsItsOwnBallot) {
+    // v_cmp_gt_u32 vcc_hi, 5, v0; v_mov_b32 v6, vcc_hi; v_cmp_eq_u32 s44, v6, 31
+    values({0xd4c4006bu, 0x00020085u, 0x7e0c026bu, 0xd4c2002cu, 0x00013f06u}, ~0u);
+}
+TEST(Wave32WordProvenance, ASpillOfVccHiKeepsItsOwnMask) {
+    // v_cmp_gt_u32 vcc_hi, 5, v0; v_cmp_ne_u32 vcc, 0, v0; v_writelane_b32 v30, vcc_hi, 0;
+    // v_readlane_b32 s40, v30, 0; v_cndmask_b32 v6, 0, 1, s40; v_cmp_ne_u32 s44, v6, 0
+    values({0xd4c4006bu, 0x00020085u, 0x7d8a0080u, 0xd761001eu, 0x0001006bu, 0xd7600028u,
+            0x0001011eu, 0xd5010006u, 0x00a10280u, 0xd4c5002cu, 0x00010106u},
+           0x1fu);
+}
+TEST(Wave32WordProvenance, TwoHalfWritesFillARegisterThatNothingLoaded) {
+    // v_fma_f16 v40.l, then .h, of the lane number; v_readfirstlane_b32 s40, v40; s_mov_b32 s44, 0
+    // under the retry that a compare of s60, which nothing loads, asks for.
+    admitted({0x7e28023cu, 0x7d842914u, 0xd74b0028u, 0x04020100u, 0xd74b4028u, 0x04020100u,
+              0x7e500528u, 0xbeac0380u});
+}
 TEST(Wave32WordProvenance, AbsentHighVccWordAcrossEdgeIsNotTheCurrentLowPredicate) {
     refused({0x7e0c026bu, 0xbf880000u, 0x7e580506u});
 }

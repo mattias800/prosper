@@ -6,6 +6,7 @@
 
 // live_renderer.cpp — see live_renderer.hpp. Extracted from boot_trace's PROSPER_RENDER lambda
 // (behavior-preserving); Vulkan-backed, so this unit links Vulkan::Vulkan.
+#include "shared/live/folded_target_bits.hpp"
 #include "shared/live/uniform_clear_texel.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "diagnostics/env_cache.hpp"   // PROSPER_ENV_ON / _VALUE: cached reads on per-draw paths
@@ -180,6 +181,7 @@ struct RttSurf {
     // Every write to the target goes through written_as(), so that a draw ends this.
     bool guest_memory_current = false;
     void written_as(VkFormat guest, bool memory_current = false) {
+        if (guest_format != guest) prosper::frontend::announce_folded_target(guest);
         guest_format = guest;
         guest_memory_current = memory_current;
         pixels_replaced();
@@ -596,9 +598,10 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
             ++census->rtt_dcc;
             census->dcc_color_visits += prosper::test::persistent_color_target_cache().size();
         }
+        // The colour plane is untouched, so another resource placed on the volume's memory still finds
+        // the bytes that the volume's own image holds.
+        prosper::frontend::keep_overwritten_volume(it->first, it->second, nullptr);
         prosper::test::invalidate_persistent_color_target(it->first);
-        prosper::frontend::keep_overwritten_volume(it->first, it->second,
-                                                   "a write to its compression metadata");
         it->second.rgba.reset();
         it->second.has_uniform_color = false;
         it->second.gpu_valid = false;
@@ -925,12 +928,16 @@ inline std::vector<uint8_t> inspection_rgba8(const std::vector<uint8_t>& pixels,
         }
         return rgba;
     }
-    if (format == VK_FORMAT_R32G32B32A32_SFLOAT && pixels.size() == texels * 16) {
+    const uint32_t floats = format == VK_FORMAT_R32G32B32A32_SFLOAT ? 4
+                            : format == VK_FORMAT_R32G32_SFLOAT     ? 2
+                                                                    : 0;
+    if (floats && pixels.size() == texels * floats * 4) {
         std::vector<uint8_t> rgba(texels * 4);
         for (size_t texel = 0; texel < texels; ++texel) {
-            for (uint32_t channel = 0; channel < 4; ++channel) {
+            rgba[texel * 4 + 3] = 255;
+            for (uint32_t channel = 0; channel < floats; ++channel) {
                 float value = 0.0f;
-                std::memcpy(&value, pixels.data() + texel * 16 + channel * 4, sizeof(value));
+                std::memcpy(&value, pixels.data() + (texel * floats + channel) * 4, sizeof(value));
                 rgba[texel * 4 + channel] = !std::isfinite(value) || value <= 0.0f ? 0
                     : value >= 1.0f ? 255 : static_cast<uint8_t>(value * 255.0f + 0.5f);
             }

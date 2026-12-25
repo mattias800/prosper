@@ -209,6 +209,15 @@ bool p1_is_overwritten(std::span<const Rdna2Inst> rest) {
     return false;
 }
 
+// A D16 image result packs two components in each VGPR, so an odd count leaves the last one half
+// written. A gather returns four whatever DMASK says, which shows in the number of VGPRs.
+// CONFIDENCE: HIGH -- ISA 70648 8.2.2 (DMASK, D16).
+bool d16_image_ends_in_half(const Rdna2Inst& in, uint32_t vgprs) {
+    if (in.fmt != Rdna2Format::MIMG || !in.mimg_d16) return false;
+    const auto components = static_cast<uint32_t>(std::popcount(in.mimg_dmask & 0xfu));
+    return components % 2 != 0 && vgprs <= (components + 1) / 2;
+}
+
 }   // namespace
 
 void StepBuilder::interpolate(const Rdna2Inst& in, const Rdna2MemoryEffects& row) {
@@ -247,8 +256,8 @@ void StepBuilder::memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row
     if (effects.access == Rdna2MemoryAccess::Interpolate) return interpolate(in, effects);
     memory_addresses(in, effects, arbitrary_read_form(in));
     memory_data(in, effects);
-    const bool partial = effects.result_half != Rdna2MemoryHalf::Full || in.mimg_d16 ||
-                         vector_write_depends_on_old_word(in, true);
+    const bool partial =
+        effects.result_half != Rdna2MemoryHalf::Full || vector_write_depends_on_old_word(in, true);
     const WriteRule rule = partial ? WriteRule::LanePartial : WriteRule::LaneComplete;
     // The decoder counts DMASK and format components; the table counts the fixed widths, and the
     // returning forms the decoder leaves out.
@@ -262,7 +271,9 @@ void StepBuilder::memory(const Rdna2Inst& in, const Rdna2InstructionEffects& row
         return write_half(first, half, /*loaded=*/true);
     if (!to_lds) {
         const size_t before = program_.writes.size();
-        write_vgprs(first, width, rule, /*loaded=*/true);
+        const uint32_t whole = width - (width && d16_image_ends_in_half(in, width) ? 1u : 0u);
+        write_vgprs(first, whole, rule, /*loaded=*/true);
+        write_vgprs(first + static_cast<int>(whole), width - whole, WriteRule::LanePartial, true);
         auto lost = WordWrite::Lost::No;
         if (options_.unruled_results && old_model_has_no_rule(in)) lost = WordWrite::Lost::Narrowed;
         if (options_.image_address_not_listed && in.fmt == Rdna2Format::MIMG)

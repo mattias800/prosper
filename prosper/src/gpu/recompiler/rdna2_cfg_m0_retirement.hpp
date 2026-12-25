@@ -4,7 +4,8 @@
 #include <cstddef>
 #include <vector>
 namespace prosper::gpu {
-// Proves no M0 observation before an independent unconditional overwrite.
+// Proves that on every path from `first` nothing observes M0 before an independent overwrite or the
+// end of the program.
 // Supplies no source value and grants no control-flow route permission.
 bool deferred_waterfall_m0_retirement(const std::vector<Rdna2Inst>& ins, std::size_t first,
                                       int index);

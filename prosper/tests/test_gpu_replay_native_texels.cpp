@@ -209,7 +209,7 @@ TEST(GpuReplayNativeTexels, Contract) {
                          F::Rg32Uint,   F::Rgba32Uint,  F::R8Sint,         F::Rg8Sint,
                          F::Rgba8Sint,  F::R16Sint,     F::Rg16Sint,       F::Rgba16Sint,
                          F::R32Sint,    F::Rg32Sint,    F::Rgba32Sint,     F::Rgb10a2Uint,
-                         F::R16Unorm,   F::Rg16Unorm,   F::Rgba16Unorm};
+                         F::R16Unorm,   F::Rg16Unorm,   F::Rgba16Unorm,    F::Rg32Float};
         // Calling the formatter, not just reading the layout table: a loop that only checks
         // `layout.bytes != 0` reads like format coverage and exercises none of the decode --
         // the same "looks like coverage" shape already caught one level up in this file.

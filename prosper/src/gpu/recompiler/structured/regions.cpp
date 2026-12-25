@@ -235,13 +235,21 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
     // A branch to the discard behind the first END is part of the program too.
     const auto& whole =
         b.saved_mask_liveness_instructions.empty() ? ins : b.saved_mask_liveness_instructions;
-    const bool dead_domain_difference =
-        std::all_of(dead_b32_at_merge.begin(), dead_b32_at_merge.end(),
-                    [&](int reg) { return sgpr_dead_at_merge(whole, F.target_pc, reg); });
-    if (!dead_domain_difference) {
+    const ScalarMergeMaskWriteWidths widths = structured_mask_widths(b);
+    ScalarMergeBlocker reader;
+    const auto live_domain = std::ranges::find_if(dead_b32_at_merge, [&](int reg) {
+        reader = {};
+        return !sgpr_dead_at_merge(whole, F.target_pc, reg, ScalarMergeProof::AnyRead, &reader,
+                                   widths.carry_pair, widths);
+    });
+    if (live_domain != dead_b32_at_merge.end()) {
+        b.stage_reject_pc = F.branch_pc;
+        b.stage_reject_reason = "structured-saved-mask-domain-missing-edge";
         log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
-                                 "live b32 mask domain differs across branch pc=%u merge=%u",
-                                 F.branch_pc, F.target_pc);
+                                 "live b32 mask domain differs across branch pc=%u merge=%u s%d "
+                                 "read-at=%d (%s)",
+                                 F.branch_pc, F.target_pc, *live_domain,
+                                 static_cast<int>(reader.pc), reader.kind);
         return false;
     }
     b.emit_branch(mergeL);

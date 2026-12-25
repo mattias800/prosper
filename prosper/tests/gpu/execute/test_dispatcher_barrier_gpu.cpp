@@ -3,6 +3,7 @@
 // program 0x47c0e99800: a loop with two barriers under a branch).
 #include "fixtures/allocated_movrels.hpp"
 #include "fixtures/compute_runner.h"
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 
 #include <gtest/gtest.h>
@@ -66,6 +67,40 @@ TEST(DispatcherBarrierGpu, WavesWithTheirOwnRoutesMeetAtEveryBarrier) {
                 ASSERT_EQ(output, expected(lanes, neighbour));
             }
         }
+}
+
+// The same exchange under a branch that every wave of the group takes. With whole waves the
+// structured form keeps it: Unreal's temporal upscaler has 84 barriers like this, and its dispatcher
+// module ran for two seconds and lost the GPU.
+TEST(DispatcherBarrierGpu, ABarrierUnderAScalarBranchNeedsNoDispatcherForWholeWaves) {
+    if (!prosper::test::default_compute_required_subgroup_supported(32, 64))
+        GTEST_SKIP() << "native Wave32 compute unavailable";
+    // v7 = lane, by a select between equal values on v20, written half by half into a register that
+    // nothing loaded: the structured form takes that only when it is asked a second time.
+    // LDS[lane] = 100 + lane; if (wave index < 8) { barrier; v6 += LDS[lane ^ 32]; }. Then all lanes
+    // add v7, under a branch on VCC. Stores v6.
+    const std::vector<uint32_t> program = {
+        0xd74b0014u, 0x04020100u, 0xd74b4014u, 0x04020100u, 0x7d842914u, 0x020e0100u,
+        0x2c020085u, 0x7e040501u, 0xbefc03c1u, 0x7e0c0280u, 0x34040082u, 0x3a0600a0u,
+        0x34060682u, 0xbe8603ffu, 0x00000064u, 0x4a080006u, 0xd8340000u, 0x00000402u,
+        0xbf0a8802u, 0xbf840004u, 0xbf8a0000u, 0xd8d80000u, 0x05000003u, 0x4a0c0b06u,
+        0x7d8a0080u, 0xbf860001u, 0x4a0c0f06u, 0xe0702000u, 0x80020600u, 0xbf810000u};
+    const auto resources = prosper::test::arbitrary_placeholder::table();
+    auto config = fixture::config(0, 32);
+    config.local_x = 64;
+    config.native_subgroup_size = 32;
+    config.lds_bytes = 256;
+    prosper::test::complete_compute_launch(config);
+    const auto module =
+        prosper::gpu::recompile_compute(program.data(), program.size(), &resources, config);
+    ASSERT_FALSE(module.empty());
+    EXPECT_FALSE(prosper::test::uses_dispatcher(module));
+    std::vector<uint32_t> output, want(64);
+    for (uint32_t lane = 0; lane < 64; ++lane) want[lane] = 100 + (lane ^ 32) + lane;
+    prosper::test::run_compute(module, {0.0f}, 64, 1, {}, std::vector<uint32_t>(64, 0xdeadbeefu),
+                               &output, 64, nullptr, nullptr, nullptr, 32, nullptr,
+                               config.user_sgprs);
+    EXPECT_EQ(output, want);
 }
 
 // A VGPR that is a spill store in one part of a loop and a vector in the next, and a spilled word whose

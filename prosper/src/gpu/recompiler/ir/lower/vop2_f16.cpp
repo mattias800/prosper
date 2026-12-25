@@ -9,6 +9,7 @@
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
+#include <array>
 #include <cstdint>
 namespace prosper::gpu::ir {
 uint32_t Vop2Lowering::half_source(uint32_t raw, const Operand& operand, uint8_t sel, int k) {
@@ -25,7 +26,25 @@ uint32_t Vop2Lowering::half_source(uint32_t raw, const Operand& operand, uint8_t
     v = emit_f32_source(b, v, in.src_abs[k], in.src_neg[k]);
     return v;
 }
+// v_fmac_f16 (D = S0*S1 + D), v_fmamk_f16 (D = S0*K + S1) and v_fmaak_f16 (D = S0*S1 + K). They use
+// the low halves, write the low half of D and keep its high half. K sits in the literal's low half.
+bool Vop2Lowering::compute_half_fma(uint32_t& d) {
+    if (in.opcode < 0x36 || in.opcode > 0x38 || in.has_sdwa || in.omod || in.clamp) return false;
+    const uint32_t k = b.uconst(in.literal & 0xffffu);
+    uint32_t dword = 0;
+    const uint32_t first = inline_16bit_operand_dword(in.src[0], dword) ? b.uconst(dword) : a;
+    const std::array<uint32_t, 3> raw = in.opcode == 0x36 ? std::array<uint32_t, 3>{first, c, old_d}
+                                        : in.opcode == 0x37 ? std::array<uint32_t, 3>{first, k, c}
+                                                            : std::array<uint32_t, 3>{first, c, k};
+    const auto half = [&](uint32_t source) { return b.unpack_half(source, 0); };
+    uint32_t r16 =
+        b.pack_half_lo(b.fbin(Op_FAdd, b.fbin(Op_FMul, half(raw[0]), half(raw[1])), half(raw[2])));
+    if (ok && use_half_fma_finite(b, in)) r16 = emit_low_half_fma_finite(b, raw, r16);
+    d = emit_place_half(b, old_d, r16, false);
+    return true;
+}
 bool Vop2Lowering::compute_f16(uint32_t& d) {
+    if (compute_half_fma(d)) return true;
     if (const HalfOpDef* def = find_vector_half_op(in.fmt, in.opcode)) {
         if (!rdna2_instruction_effects(in.fmt, in.opcode).vdst_half) {
             d = emit_half_op(b, *def, a, c);

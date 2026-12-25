@@ -385,6 +385,9 @@ TEST(ComputeWaveRoute, EveryDecodedKindIsInventoried) {
     const auto group = analyze({0xd8d4001fu, 0x02000000u /* ds_swizzle group32 form */, kEnd});
     ASSERT_TRUE(has_kind(group, ComputeCrossLaneKind::DsSwizzle));
     EXPECT_EQ(group.ops[0].native_lanes, 32u);
+    const auto rotate = analyze({0xd8d4c020u, 0x02000000u /* ds_swizzle rotate form */, kEnd});
+    ASSERT_TRUE(has_kind(rotate, ComputeCrossLaneKind::DsSwizzle));
+    EXPECT_EQ(rotate.ops[0].native_lanes, 32u);
 }
 
 TEST(ComputeWaveRoute, DppOperationsReportTheirShuffleDomain) {

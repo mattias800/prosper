@@ -79,10 +79,12 @@ enum class StorageClear : uint8_t {
 };
 inline StorageClear record_storage_clear(BoundImage& bi, const prosper::gpu::ShaderResource& r,
                                          bool from_renderer) {
-    // One level of one 2D layer: the metadata of any other view also describes texels outside it.
+    // One level of one 2D layer, or a whole volume: the metadata of any other view also describes
+    // texels outside it.
     if (from_renderer || !bi.storage || bi.imported || !r.compression_enabled ||
-        (r.img_dim != 1u && r.img_dim != 5u) || r.depth != 1u || r.declared_mip_levels != 1u ||
-        r.in_mip_tail || r.layer_stride_bytes || r.layer_mip_offset_bytes ||
+        !(r.img_dim == 2u || ((r.img_dim == 1u || r.img_dim == 5u) && r.depth == 1u)) ||
+        r.declared_mip_levels != 1u || r.in_mip_tail || r.layer_stride_bytes ||
+        r.layer_mip_offset_bytes ||
         !storage_dcc_plane_is_zero_clear({bi.dcc_metadata, bi.dcc_metadata_bytes}) ||
         prosper::gpu::classify_compression_metadata_kind(prosper::gpu::MetadataKindRequest{
             r.metadata_addr, r.gpu_addr, r.format, r.num_components, r.img_dim}) ==
