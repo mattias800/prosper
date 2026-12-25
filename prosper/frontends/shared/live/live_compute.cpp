@@ -3,6 +3,7 @@
 #include "shared/live/live_compute.hpp"
 #include "shared/live/output_write_notify.hpp"
 #include "shared/live/storage_dcc_plane.hpp"
+#include "shared/live/storage_load_census.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"   // #3891: shader-compile alarm
 #include "diagnostics/perf/wave64_refusal.hpp"
 #include "shared/compute/storage_write_mask_spirv.hpp"
@@ -8140,6 +8141,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                   image_alias_plan.groups[image_alias_plan.group_for_image[i]].read_only());
             bi.native_float_storage = spirv_native_float_storage;
             bi.native_uint_storage = spirv_native_uint_storage;
+            if (bi.storage && !spirv_native_storage && !bi.packed_r11_storage)
+                prosper::frontend::report_raw_storage_image(
+                    item.code_addr, item.recompile_config.wave_size, *r, image_descriptors[i],
+                    native_storage_format != VK_FORMAT_UNDEFINED,
+                    item.recompile_config.native_storage_format_support);
             const VkFormat query_storage_format = bi.packed_r11_storage
                 ? VK_FORMAT_R32_UINT : native_storage_format;
             bi.graphics_sampled_usage =
@@ -8630,7 +8636,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     r->depth == 1 && bi.array_layers == 1 && bi.texel_depth == 1 &&
                     shader_resource_compute_mip_chain_levels(*r) == 1 && !r->mip_chain_base_level &&
                     !r->layer_mip_offset_bytes && !r->in_mip_tail;
-                bi.standalone_seed_decision = "view-ineligible";
+                bi.standalone_seed_decision =
+                    !bi.native_float_storage && !bi.packed_r11_storage ? "view-raw-integer-module"
+                    : !(exact_rgba8 || exact_rgba16 || exact_r8 || exact_packed_r11) ? "view-format"
+                    : bi.storage_write_mask ? "view-partial-write-mask"
+                                            : "view-shape";
                 if (exact_view) {
                     static const bool disabled =
                         std::getenv("PROSPER_NO_STANDALONE_RTT_SEED") != nullptr;
@@ -9939,12 +9949,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     bi.cache_source_snapshot.assign(src, src + guest_bytes);
                 if (!prepare_staging()) { images_ready = false; break; }
                 upload = static_cast<uint8_t*>(upload_mapping.data);
-                if (!(bi.persistent && bi.upload_skipped)) {
+                const auto clear = prosper::frontend::record_storage_clear(
+                    bi, *r, renderer_owned || bi.has_renderer_seed() ||
+                                (bi.persistent && bi.upload_skipped));
+                if (clear != prosper::frontend::StorageClear::Image &&
+                    !(bi.persistent && bi.upload_skipped)) {
+                const bool zero_texels = clear == prosper::frontend::StorageClear::Texels;
                 const size_t linear_size = bi.has_renderer_seed()
                     ? size_t{0} : static_cast<size_t>(linear_guest_bytes);
                 const bool direct_storage_detile_enabled =
                     !PROSPER_ENV_ON("PROSPER_NO_DIRECT_STORAGE_DETILE");
-                const bool direct_storage_detile = direct_storage_detile_enabled && upload &&
+                const bool direct_storage_detile = direct_storage_detile_enabled && upload && !zero_texels &&
                     !renderer_owned && !bi.has_renderer_seed() &&
                     bi.exact_storage_bytes() && !bi.storage_write_mask && r->tile_mode &&
                     !r->in_mip_tail && !dim_3d && !dim_2d_array && r->depth == 1 &&
@@ -9959,7 +9974,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // materializer; see decode_scratch.hpp for the zero contract.
                 prosper::frontend::ScratchBuffer linear;
                 if (linear_size && !renderer_owned && !direct_storage_detile &&
-                    (r->tile_mode || (dim_2d_array && r->depth > 1) || storage_row_pitch)) {
+                    (zero_texels || r->tile_mode || (dim_2d_array && r->depth > 1) || storage_row_pitch)) {
                     // Two ways the branch chain below can leave part of `linear_size` unwritten,
                     // and both must take the zero because a fresh mapping used to supply it. First,
                     // a 64 KiB detile whose element size the pattern tables do not cover falls back
@@ -9969,7 +9984,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool one_branch_fills_the_extent =
                         dim_3d || dim_2d_array || sampled_layers == 1u;
                     linear.reset(linear_size,
-                                 !one_branch_fills_the_extent ||
+                                 zero_texels || !one_branch_fills_the_extent ||
                                  !prosper::gpu::detile_writes_whole_destination(
                                      r->tile_mode, static_cast<uint32_t>(guest_texel)));
                 }
@@ -9989,6 +10004,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      prosper::frontend::live_target_pixel_format_name(
                                          live_target.format));
                     }
+                } else if (zero_texels) {
+                    unpack_source = linear.get();
                 } else if (r->tile_mode && dim_3d && r->depth > 1) {
                     if (trace) bi.before_hash = fnv1a(src, guest_bytes);
                     if (!detile_volume(linear.get(), src, guest_bytes, r->width, r->height,
@@ -10061,112 +10078,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     unpack_source = src;
                 }
                 if (!bi.has_renderer_seed()) {
-                    // Which of the two host-side materialisation paths a storage binding takes,
-                    // and how many bytes each moves. The expensive one is the per-texel unpack to
-                    // RGBA32; the cheap one is a straight copy. live_compute.cpp already prices an
-                    // image-bearing dispatch at ~56 ms against 0.39 ms of actual GPU dispatch, and
-                    // compute-item execution is 74.9% of wall on a slow title -- but nothing said
-                    // how the population splits between the two, so "teach the cheap path more
-                    // formats" and "stop materialising at all" could not be ranked against each
-                    // other. The seed copy is counted separately because it is unconditional on
-                    // the write-mask path and nobody counts it at all.
-                    {
-                        register_storage_materialize_census();
-                        prosper::frontend::host_image_census().note(
-                            "storage-load", *r, static_cast<uint64_t>(texels) * guest_texel,
-                            bi.persistent                             ? "changed-in-guest-memory"
-                            : bi.cache_candidate                      ? "not-in-cache"
-                            : renderer_owned                          ? "renderer-owned"
-                            : bi.storage_write_mask                   ? "partial-write"
-                            : !dcc_cache_safe                         ? "compressed"
-                            : !storage_cache_gates.persistent_enabled ? "small"
-                                                                      : "format-not-exact");
-                        auto& c = storage_materialize_counters();
-                        if (bi.direct_storage_detile_used) {
-                            // detile_surface already reports these CPU bytes under Detile. There
-                            // is no second scratch-to-staging copy to charge or count here.
-                            c.direct_n.fetch_add(1);
-                            c.direct_b.fetch_add(linear_guest_bytes);
-                        }
-                        if (bi.storage_write_mask) {
-                            c.seed_n.fetch_add(1, std::memory_order_relaxed);
-                            c.seed_b.fetch_add(linear_guest_bytes, std::memory_order_relaxed);
-                        }
-                        if (!bi.direct_storage_detile_used)
-                            prosper::diagnostics::note_transfer(
-                                prosper::diagnostics::Transfer::StorageMaterialize,
-                                static_cast<uint64_t>(texels) * guest_texel);
-                        // How much of this copying is REPEAT copying of the same source. The copy
-                        // is legitimate the first time a guest-owned image is materialised; every
-                        // later copy of an unchanged source is pure waste, and nothing here has a
-                        // write-watch to tell the difference (the buffer path reports
-                        // total-watch-chunks=0 on every binding). Distinct (address, size) pairs
-                        // against total copies sizes the headroom without paying for a hash.
-                        {
-                            auto& d = storage_materialize_counters();
-                            std::lock_guard<std::mutex> lock(d.distinct_mutex);
-                            if (d.distinct.size() < 200000)
-                                d.distinct.insert({r->gpu_addr,
-                                                   static_cast<uint64_t>(texels) * guest_texel});
-                        }
-                        // WHY the cache did not skip this copy. The guard above is
-                        // `!(bi.persistent && bi.upload_skipped)`, and those two terms have
-                        // completely different fixes: not-persistent is a cache-admission problem
-                        // (key, eligibility, capacity), while persistent-but-not-skipped is a
-                        // write-watch problem (the watch says dirty or unknown for data that has
-                        // not changed). 8,993 copies from 84 distinct sources means ~99% of this
-                        // traffic is repeat copying, so which of the two terms fails decides the
-                        // entire fix.
-                        {
-                            auto& d = storage_materialize_counters();
-                            if (!bi.persistent) {
-                                d.not_persistent.fetch_add(1, std::memory_order_relaxed);
-                                // Split the 76%: never asked (an eligibility predicate refused
-                                // before the cache was consulted) against asked-and-refused (the
-                                // cache did not hold it, or held it unusably). These have
-                                // different fixes -- widen a predicate, or raise capacity / fix a
-                                // key -- and the aggregate cannot tell them apart.
-                                if (!bi.cache_candidate) {
-                                    d.not_candidate.fetch_add(1, std::memory_order_relaxed);
-                                    // `!renderer_owned` is one of the candidate gate's six terms,
-                                    // and the gate census says it is the one that refuses most
-                                    // often. Counting it HERE, at the copy, is what turns that
-                                    // into a claim about the traffic: the gate census evaluates
-                                    // every binding, while only some of them reach a copy. This
-                                    // arm is reached from inside `!bi.has_renderer_seed()`, so a
-                                    // hit means the renderer owns the image and supplied no seed
-                                    // -- excluded from the compute cache on the assumption the
-                                    // renderer would provide it, then copied from guest memory
-                                    // anyway, every dispatch.
-                                    if (renderer_owned) {
-                                        d.not_candidate_owned.fetch_add(1, std::memory_order_relaxed);
-                                        // Name the condition. This arm is renderer-owned WITHOUT a
-                                        // renderer seed, so the bytes below came off a CPU render
-                                        // target snapshot and are about to be uploaded back to the
-                                        // same device they were read from. `standalone_seed_decision`
-                                        // says which term of the GPU seed path refused to keep them
-                                        // there.
-                                        seed_refusal_census().note(
-                                            bi.standalone_seed_decision,
-                                            static_cast<uint64_t>(texels) * guest_texel);
-                                    }
-                                } else {
-                                    d.candidate_refused.fetch_add(1, std::memory_order_relaxed);
-                                }
-                            } else {
-                                d.persistent_not_skipped.fetch_add(1, std::memory_order_relaxed);
-                            }
-                        }
-                        if (bi.exact_storage_bytes() && !bi.direct_storage_detile_used) {
-                            c.exact_n.fetch_add(1, std::memory_order_relaxed);
-                            c.exact_b.fetch_add(static_cast<uint64_t>(texels) * guest_texel,
-                                                std::memory_order_relaxed);
-                        } else if (!bi.exact_storage_bytes()) {
-                            c.unpack_n.fetch_add(1, std::memory_order_relaxed);
-                            c.unpack_b.fetch_add(static_cast<uint64_t>(texels) * guest_texel,
-                                                 std::memory_order_relaxed);
-                        }
-                    }
+                    prosper::frontend::note_storage_load(
+                        bi, *r,
+                        {.guest_bytes = linear_guest_bytes,
+                         .renderer_owned = renderer_owned,
+                         .dcc_cache_safe = dcc_cache_safe,
+                         .cache_enabled = storage_cache_gates.persistent_enabled});
+                    if (!dcc_cache_safe && !zero_texels && !renderer_owned)
+                        prosper::frontend::announce_unproven_compressed_source(*r, item.code_addr);
                     if (bi.storage_write_mask)
                         bi.untouched_seed.assign(unpack_source, unpack_source + linear_guest_bytes);
                     if (bi.exact_storage_bytes() && !bi.direct_storage_detile_used) {
@@ -11218,6 +11137,12 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     decline(GpuRetileDecline::UnsupportedShape, r, 0);
                     continue;
                 }
+                // A linear image needs no shader, only its own buffer: with one, the result waits
+                // for a reader like a tiled one does. A result without 16 whole pages is never deferred.
+                static const bool linear_disabled = PROSPER_ENV_ON("PROSPER_NO_GPU_LINEAR_RESULT");
+                const bool linear = !linear_disabled && !r->tile_mode && !array &&
+                                    !bi.guest_row_pitch && bi.guest_bytes >= 17 * 4096 &&
+                                    bi.guest_bytes == staging_bytes[i];
                 // One-layer array descriptors use the same physical 2D tiling,
                 // with either an ordinary or a reflected one-layer array view.
                 const uint32_t bpe = prosper::gpu::packed_image_texel_bytes(r->format)
@@ -11226,7 +11151,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                (r->num_components ? r->num_components : 1u);
                 // Packed byte/halfword words require tight, single-mip ordinary planes.
                 // Ambiguous views/strides retain the established CPU layout path.
-                const bool packed = !volume && bpe < 4;
+                const bool packed = !linear && !volume && bpe < 4;
                 if (bpe < 4 && packed_extension_disabled &&
                     !(array && bpe == 2 && r->tile_mode == 24)) {
                     decline(GpuRetileDecline::PackedDisabled, r, bpe);
@@ -11237,14 +11162,16 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     decline(GpuRetileDecline::PackedUnsupported, r, bpe);
                     continue;
                 }
-                const bool layout_ok = packed
-                    ? bi.retile_parameters.initialize_packed_array(r->width, r->height, array ? r->depth : 1u,
-                        bpe, r->tile_mode, properties.limits)
+                const bool layout_ok =
+                    linear   ? bi.retile_parameters.initialize_linear(bi.guest_bytes)
+                    : packed ? bi.retile_parameters.initialize_packed_array(
+                                   r->width, r->height, array ? r->depth : 1u, bpe, r->tile_mode,
+                                   properties.limits)
                     : volume
-                    ? bi.retile_parameters.initialize_volume(r->width, r->height, r->depth,
-                        bpe, r->tile_mode, properties.limits)
-                    : bi.retile_parameters.initialize(r->width, r->height, bpe,
-                        r->tile_mode, properties.limits);
+                        ? bi.retile_parameters.initialize_volume(r->width, r->height, r->depth, bpe,
+                                                                 r->tile_mode, properties.limits)
+                        : bi.retile_parameters.initialize(r->width, r->height, bpe, r->tile_mode,
+                                                          properties.limits);
                 if (!layout_ok ||
                     bi.retile_parameters.tiled_bytes != bi.guest_bytes ||
                     bi.retile_parameters.linear_bytes != staging_bytes[i] ||
@@ -11257,13 +11184,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // current and future baseline consumers and all existing seed/padding gates.
                 const auto image_source = bi.materialized_format == VK_FORMAT_R8G8B8A8_UINT
                     ? RetileImageSource::Rgba8Uint : RetileImageSource::R32Uint;
-                bi.direct_retile = direct_retile_enabled && !packed && !volume && !array && bpe == 4 &&
+                bi.direct_retile =
+                    direct_retile_enabled && !linear && !packed && !volume && !array && bpe == 4 &&
                     (bi.native_uint_storage || bi.packed_r11_storage) &&
                     (bi.materialized_format == VK_FORMAT_R32_UINT ||
                      bi.materialized_format == VK_FORMAT_R8G8B8A8_UINT) &&
                     bi.mip_levels == 1 && r->sample_count == 1 && r->declared_mip_levels == 1 &&
-                    !r->mip_chain_base_level && !r->mip_chain_max_level && !r->linear_row_pitch_bytes &&
-                    !r->mip_tail_bytes && !r->mip_tail_offset;
+                    !r->mip_chain_base_level && !r->mip_chain_max_level &&
+                    !r->linear_row_pitch_bytes && !r->mip_tail_bytes && !r->mip_tail_offset;
                 bi.image_retile_index = (image_source == RetileImageSource::Rgba8Uint ? 2u : 0u) +
                     (bi.arrayed_2d ? 1u : 0u);
                 auto& retile = bi.direct_retile
@@ -11275,8 +11203,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // lock (the packed-RTT conversion above, and the two dispatch pipelines); this
                     // one did not, and the shutdown snapshot is now a real concurrent reader of the
                     // same handle rather than only a destructor that runs when nothing else can.
-                    bool retile_ready = false;
-                    {
+                    bool retile_ready = linear;
+                    if (!linear) {
                         std::lock_guard<std::timed_mutex> cache_lock(ctx.pipeline_cache_mutex);
                         retile_ready = vk_soft_ok(
                             retile.initialize(ctx.device, ctx.pipeline_cache,
@@ -11299,6 +11227,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         !vk_soft_handle_ok(bi.retile_memory, "retile-memory-handle") ||
                         !vk_soft_ok(vkBindBufferMemory(ctx.device, bi.retile_buffer,
                             bi.retile_memory, 0), "retile-bind")) return false;
+                    if (linear) return true;
                     bi.retile_device_output.prepare(ctx, compute_memory_is_discrete(),
                                                     requirements.memoryTypeBits, ci.size);
                     // Delay only a potential fused binding until the shared comparison flags exist.
@@ -12741,7 +12670,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 prosper::gpu::record_host_read_barrier(command, staging[i]);
                 storage_timestamp();
                 if (perf_gpu_timing) storage_timestamp_spans.emplace_back(transfer_start, false);
-                if (bi.retile_buffer) {
+                if (bi.retile_parameters.linear_copy && bi.retile_buffer) {
+                    prosper::frontend::record_linear_result(command, bi.image, bi.retile_buffer,
+                                                            region);
+                } else if (bi.retile_buffer) {
                     const uint32_t retile_start = storage_timestamp();
                     (bi.fused_retile ? *bi.fused_retile
                                      : ctx.retile_pipelines[size_t(bi.retile_parameters.kind)])

@@ -443,6 +443,15 @@ public:
         return true;
     }
 
+    // The compute halves of the expanded draws read the same guest buffers as the draws themselves.
+    bool only_reads_guest_buffers() const {
+        return std::ranges::all_of(preludes_, [](const Prelude& prelude) {
+            return std::ranges::all_of(prelude.ngg->groups, [](const auto& group) {
+                return module_only_reads_guest_buffers(*group.stages->shell, group.stages->shell);
+            });
+        });
+    }
+
     uint32_t additional_sets() const {
         uint32_t sets = 0;
         for (const Prelude& prelude : preludes_)

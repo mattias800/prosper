@@ -7987,6 +7987,10 @@ if(TARGET prosper_core AND TARGET Vulkan::Vulkan)
     --unset=PROSPER_NO_BACKEND_PERSISTENT_COLOR_TARGETS
     $<TARGET_FILE:test_compute_overwrite_eviction>)
   set_tests_properties(compute_overwrite_eviction PROPERTIES SKIP_RETURN_CODE 77)
+  prosper_add_gtest(test_submit_buffer_copies
+    SOURCES tests/gpu/state/test_submit_buffer_copies.cpp
+    LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+    INCLUDES src tests frontends)
   add_executable(test_render_buffer_residency tests/gpu/state/test_render_buffer_residency.cpp)
   target_include_directories(test_render_buffer_residency PRIVATE tests frontends)
   target_link_libraries(test_render_buffer_residency PRIVATE prosper_core Vulkan::Vulkan)
