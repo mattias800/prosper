@@ -66,16 +66,7 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
 
 // The bounds follow from the EXEC relations alone, so one more solve is enough to use them.
 void RegionFacts::bound_relative_accesses(uint32_t allocated_vgprs) {
-    IndexRanges ranges = relative_index_ranges(cfg, ins, *facts);
-    // CONFIDENCE: HIGH -- a source past the allocation is VGPR0 and a destination there is none
-    // (ISA 70648 3.6.1): neither is the register this names.
-    std::erase_if(ranges, [&](const auto& known) {
-        const auto in = std::ranges::find(ins, known.first, &Rdna2Inst::pc);
-        const bool reads = rdna2_instruction_effects(*in).m0_relative == Rdna2M0Relative::Source;
-        const int base = reads ? in->src[0].value : in->dst.value;
-        return allocated_vgprs &&
-               static_cast<uint32_t>(base) + known.second.last >= allocated_vgprs;
-    });
+    IndexRanges ranges = relative_index_ranges(cfg, ins, *facts, allocated_vgprs);
     if (ranges.empty()) return;
     options.relative_indices = std::move(ranges);
     facts = solve({});

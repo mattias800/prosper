@@ -13,6 +13,7 @@
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_proved_words.hpp"
 #include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 #include <algorithm>
@@ -204,6 +205,10 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
     const bool proven = !missing && operand.kind == OperandKind::VGPR &&
                         ir::analysis::hard_read_proven(in, operand.value, emitted_routes(b));
     if (proven && !ir::analysis::WordFactCensus::active()) return false;
+    // The trace below asks what any lane may hold. The analysis asks it of the lanes that are read.
+    if (!proven && !missing && operand.kind == OperandKind::VGPR &&
+        arbitrary_at_worst(b, rs, in).contains(operand.value))
+        return false;
     const auto* program = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
                                                         : b.placeholder_origin_program.get();
     PlaceholderRoots roots;

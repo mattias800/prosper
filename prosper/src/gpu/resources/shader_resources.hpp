@@ -997,6 +997,9 @@ struct ShaderResourceTable {
     // submitted number of vertices per instance. Zero keeps standalone shader fixtures compatible.
     uint32_t vertices_per_instance = 0;
     uint32_t instances = 0;   // the draw's instance count; 0 when unknown
+    // The draw launches its vertex waves with 64 lanes. A compare then writes two mask words, which
+    // decides which loaded words a vertex compile may take as plain data. False: 32 lanes or not known.
+    bool vertex_wave64 = false;
     // What a vertex module multiplies the instance index by to number its invocations. The draw
     // pushes it (push constant word 0 of the vertex stage) and it is no part of the module: Hi-Fi
     // Rush draws one program with hundreds of counts, and each was a compile and a pipeline. With

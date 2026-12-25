@@ -4789,6 +4789,9 @@ if(TARGET prosper_core)
     tests/gpu/recompiler/test_raw_wide_mask_lifetime.cpp)
   target_link_libraries(test_raw_wide_mask_lifetime PRIVATE prosper_core)
   add_test(NAME raw_wide_mask_lifetime COMMAND test_raw_wide_mask_lifetime)
+  prosper_add_gtest(test_raw_nested_numeric_width
+    SOURCES tests/gpu/recompiler/test_raw_nested_numeric_width.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_owned_raw_x2
     SOURCES tests/gpu/execute/test_owned_raw_x2.cpp
     LIBRARIES prosper_core)
@@ -5922,6 +5925,7 @@ endif()
                                                frontends/shared/live/submit_renderer/callback_prelude.cpp
                                                frontends/shared/live/submit_renderer/rtt_dcc_capture.cpp
                                                frontends/shared/live/submit_renderer/dcc_write_content.cpp
+                                               frontends/shared/live/submit_renderer/depth_array_color_overlap.cpp
                                                frontends/shared/live/output_write_content.cpp
                                                frontends/shared/live/submit_renderer/callback_diagnostics.cpp
                                                frontends/shared/live/submit_renderer/single_framebuffer.cpp
@@ -6349,6 +6353,7 @@ endif()
                                                frontends/shared/live/submit_renderer/callback_prelude.cpp
                                                frontends/shared/live/submit_renderer/rtt_dcc_capture.cpp
                                                frontends/shared/live/submit_renderer/dcc_write_content.cpp
+                                               frontends/shared/live/submit_renderer/depth_array_color_overlap.cpp
                                                frontends/shared/live/output_write_content.cpp
                                                frontends/shared/live/submit_renderer/callback_diagnostics.cpp
                                                frontends/shared/live/submit_renderer/single_framebuffer.cpp
@@ -6691,6 +6696,10 @@ endif()
         PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_dcc_clear_render_target
         SOURCES tests/shared/live/test_dcc_clear_render_target.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_live_renderer)
+      prosper_add_gtest(test_depth_array_color_overlap
+        SOURCES tests/shared/live/test_depth_array_color_overlap.cpp
         INCLUDES tests frontends
         LIBRARIES prosper_live_renderer)
       prosper_add_gtest(test_target_byte_reader

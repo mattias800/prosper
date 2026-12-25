@@ -605,11 +605,24 @@ bool rdna2_mimg_zero_mip_shape(const Rdna2Inst& in, uint32_t* mip_vgpr = nullptr
 // operand can select.
 bool rdna2_mimg_dynamic_mip_shape(const Rdna2Inst& in, uint32_t* mip_vgpr = nullptr);
 
+// IMAGE_BVH_INTERSECT_RAY and IMAGE_BVH64_INTERSECT_RAY.
+constexpr uint32_t kMimgOpcodeBvhIntersectRay = 0xe6u, kMimgOpcodeBvh64IntersectRay = 0xe7u;
+constexpr bool rdna2_mimg_is_bvh(const Rdna2Inst& in) {
+    return in.fmt == Rdna2Format::MIMG &&
+           (in.opcode == kMimgOpcodeBvhIntersectRay || in.opcode == kMimgOpcodeBvh64IntersectRay);
+}
+// The SGPRs an image instruction's resource takes: four for R128 and for a ray instruction's
+// acceleration structure, else eight.
+constexpr uint32_t rdna2_mimg_resource_words(const Rdna2Inst& in) {
+    return in.mimg_r128 || rdna2_mimg_is_bvh(in) ? 4u : 8u;
+}
+
 // The address VGPRs an ordinary image READ consumes, in RDNA2 ISA 70648 MIMG address order:
 // [offset] [bias] [z-compare] body coordinates [lod | clamp | mip]. Covers IMAGE_LOAD and
 // IMAGE_LOAD_MIP over every dimension, and the sample/gather families (0x20-0x5F) without
-// derivatives over the non-MSAA dimensions, all with 32-bit addresses. Returns 0 for anything
-// else (A16, derivative/CD forms, get_lod, msaa_load, resinfo, BVH, packed loads, stores and
+// derivatives over the non-MSAA dimensions, all with 32-bit addresses, and the operands of the two
+// ray instructions (ISA 70648 8.2.10). Returns 0 for anything
+// else (A16, derivative/CD forms, get_lod, msaa_load, resinfo, packed loads, stores and
 // atomics), and for an NSA packet whose extra dwords do not carry exactly that many addresses
 // with zero padding. CONFIDENCE: HIGH -- every shape was checked against the vaddr range llvm-mc
 // gfx1030 prints for the consecutive encoding (test_rdna2_decode).

@@ -30,9 +30,14 @@ std::string joined(const Rejects& records) {
 // whose skipped lanes would show something from compiling.
 // The reason may name the reader that needs the words in front of the copy's own address.
 bool names_refused_copy(const std::string& text, uint32_t copy_pc) {
+    const std::string pc = " pc=" + std::to_string(copy_pc) + " ";
     const size_t reason = text.find("saved-mask-copy-words-unavailable");
-    return reason != std::string::npos &&
-           text.find(" pc=" + std::to_string(copy_pc) + " ", reason) != std::string::npos;
+    if (reason == std::string::npos) return false;
+    if (text.find(pc, reason) != std::string::npos) return true;
+    // The general route's line names the instruction first and the reason last.
+    const size_t line = text.rfind('\n', reason) + 1;   // npos + 1 is the start
+    return text.substr(line, reason - line).find("mode=unresolved-operand" + pc) !=
+           std::string::npos;
 }
 bool refuses_early_out_or_copy(const std::vector<uint32_t>& code, const Rejects& records,
                                uint32_t copy_pc) {
@@ -313,23 +318,21 @@ TEST(FragmentDispatchBoolCopy, BranchPolarityAndSurvivorGenerationCannotGrantLin
 }
 
 // S_CBRANCH_SCC1 leaves the program when a lane survives. It is a branch of the wave, not the early-out
-// that may be dropped, so it is refused itself, before any question about the copy's lineage.
-TEST(FragmentDispatchBoolCopy, ABranchTakenByASurvivorIsRefusedAsABranch) {
+// that may be dropped. The dispatcher can take it to the kill at its target, and the copy, whose lineage
+// needs the early-out, is what is refused.
+TEST(FragmentDispatchBoolCopy, ABranchTakenByASurvivorProvesNoLineage) {
     const auto code =
         fixture::program(fixture::Tail::Bool, false, 3, true, fixture::EarlyOut::Scc1);
     const auto instructions = decode(code);
-    const auto branch = std::find_if(instructions.begin(), instructions.end(), [](const auto& in) {
-        return in.fmt == Rdna2Format::SOPP && in.opcode == 0x05;
+    const auto copy = std::find_if(instructions.begin(), instructions.end(), [](const auto& in) {
+        return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64 &&
+               in.dst.value == 106 && in.src[0].value == 20;
     });
-    ASSERT_NE(branch, instructions.end());
+    ASSERT_NE(copy, instructions.end());
     TerminalRejectCapture rejection;
     EXPECT_TRUE(compile(code).empty());
     const auto records = rejection.take();
-    ASSERT_FALSE(records.empty());
-    EXPECT_NE(
-        records.back().second.find("pc=" + std::to_string(branch->pc) + " reason=branch-target"),
-        std::string::npos)
-        << records.back().second;
+    EXPECT_TRUE(names_refused_copy(joined(records), copy->pc)) << joined(records);
 }
 
 TEST(FragmentDispatchBoolCopy, RawTailReentryAndPhysicalWordDemandAreNotTerminalKills) {

@@ -284,7 +284,7 @@ bool active_vector_sources_defined(const ActiveVectorWords& state, const Rdna2In
     if (in.fmt == Rdna2Format::MIMG) {
         const uint32_t addresses = rdna2_mimg_read_address_count(in);
         if (!addresses || !vector_write_completes_active_word(in) ||
-            !scalar_range(in.src[1], in.mimg_r128 ? 4u : 8u) ||
+            !scalar_range(in.src[1], rdna2_mimg_resource_words(in)) ||
             (rdna2_mimg_reads_sampler(in) && !scalar_range(in.src[2], 4u)))
             return false;
         for (uint32_t index = 0; index < addresses; ++index) {

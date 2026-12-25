@@ -127,6 +127,7 @@ ir::analysis::EmittedRoutes emitted_routes(const SpirvCompute& b) {
         if (site.route != ReadfirstRoute::Wave) routes.own_lane.push_back(site.pc);
     routes.never_empty = &b.active_lane_reads;
     routes.bool_vcc_halves.assign(b.bool_vcc_halves.begin(), b.bool_vcc_halves.end());
+    routes.allocated_vgprs = b.allocated_vgprs;
     routes.first_lane = [&b](uint32_t pc) {
         return ir::native_compute_takes_first_lane(b, pc) ||
                ir::native_fragment_takes_first_lane(b, pc);

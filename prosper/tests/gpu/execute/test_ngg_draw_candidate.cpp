@@ -61,6 +61,28 @@ TEST(NggDrawCandidate, AVertexProgramWithoutAGsMayBeItsOwnPrimitiveShader) {
     EXPECT_EQ(why(facts), "tried");
 }
 
+TEST(NggDrawCandidate, AMergedProgramThatHoldsBothHalvesIsTriedAlone) {
+    NggCandidateFacts facts = merged();
+    facts.chained = facts.names_back_half = false;
+    EXPECT_EQ(why(facts), "ngg-no-back-half");
+    facts.whole_program = true;
+    EXPECT_EQ(why(facts), "tried");
+    facts.fused = true;
+    EXPECT_NE(why(facts), "tried") << "another program follows it";
+
+    const uint32_t store[] = {0xd8340000u, 0x00000001u};   // ds_write_b32 v1, v0
+    const uint32_t load[] = {0xd8d80000u, 0x04000001u};    // ds_read_b32 v4, v1
+    const uint32_t alloc = 0xbf900009u, end = 0xbf810000u;
+    const uint32_t prim[] = {0xf8000941u, 0x00000009u};
+    const auto whole = [](std::vector<uint32_t> code) {
+        return ngg_program_is_whole(code.data(), code.size());
+    };
+    EXPECT_TRUE(whole({store[0], store[1], load[0], load[1], alloc, prim[0], prim[1], end}));
+    EXPECT_FALSE(whole({load[0], load[1], alloc, prim[0], prim[1], end})) << "a geometry half";
+    EXPECT_FALSE(whole({store[0], store[1], end})) << "a vertex half";
+    EXPECT_FALSE(whole({store[0], store[1], alloc, end})) << "no primitive export";
+}
+
 TEST(NggDrawCandidate, TheOtherReasonsAreNamedOneByOne) {
     NggCandidateFacts facts = merged();
     facts.dcc_decompress = true;

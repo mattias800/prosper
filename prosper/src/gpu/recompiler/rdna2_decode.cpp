@@ -118,7 +118,7 @@ bool rdna2_mimg_reads_sampler(const Rdna2Inst& in) {
     if (in.fmt != Rdna2Format::MIMG) return false;
     const bool storage_only = in.opcode == 0x08 || in.opcode == 0x09 || in.opcode == 0x0f ||
                               (in.opcode >= 0x11 && in.opcode <= 0x1a && in.opcode != 0x13);
-    return !(in.opcode == 0x00 || in.opcode == 0x01 || in.opcode == 0x0e || in.opcode == 0xe6 ||
+    return !(in.opcode == 0x00 || in.opcode == 0x01 || in.opcode == 0x0e || rdna2_mimg_is_bvh(in) ||
              storage_only);
 }
 
@@ -1486,6 +1486,9 @@ uint32_t rdna2_mimg_read_address_count(const Rdna2Inst& in) {
         const uint32_t bias = variant == 5u || variant == 6u ? 1u : 0u;
         const uint32_t level = variant == 1u || variant == 4u || variant == 6u ? 1u : 0u;
         count = offset + bias + compare + body + level;
+    } else if (rdna2_mimg_is_bvh(in)) {
+        // Node pointer (two dwords for BVH64), extent, origin, direction and inverse direction.
+        count = in.opcode == kMimgOpcodeBvhIntersectRay ? 11u : 12u;
     } else {
         return 0;
     }

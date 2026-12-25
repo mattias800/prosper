@@ -35,19 +35,20 @@ bool same_layout(const NggExportRecordLayout& a, const NggExportRecordLayout& b)
 
 bool ngg_shell_guest_bindings(const std::vector<uint32_t>& spirv, std::vector<uint32_t>* bindings) {
     // SPIR-V opcodes, decorations and storage classes read below.
-    constexpr uint32_t kOpTypeImage = 25, kOpTypeSampler = 26, kOpTypeSampledImage = 27;
+    constexpr uint32_t kOpTypeImage = 25, kOpTypeSampledImage = 27;
     constexpr uint32_t kOpTypeArray = 28, kOpTypeRuntimeArray = 29, kOpTypePointer = 32;
     constexpr uint32_t kOpVariable = 59, kOpDecorate = 71;
     constexpr uint32_t kDecBinding = 33, kDecSet = 34;
-    constexpr uint32_t kStorageBuffer = 12;
+    constexpr uint32_t kUniformConstant = 0, kStorageBuffer = 12;
     std::map<uint32_t, uint32_t> set_of, binding_of, pointee_of, variable_type, variable_class;
-    std::set<uint32_t> arrays;
+    std::set<uint32_t> arrays, textures;
     if (spirv.size() < 5) return false;
     for (size_t word = 5; word < spirv.size();) {
         const uint32_t count = spirv[word] >> 16, opcode = spirv[word] & 0xffffu;
         if (!count || word + count > spirv.size()) return false;
-        if (opcode == kOpTypeImage || opcode == kOpTypeSampler || opcode == kOpTypeSampledImage)
-            return false;
+        // A storage image (Sampled 2) is written by the shell, which nothing here orders.
+        if (opcode == kOpTypeImage && (count < 8 || spirv[word + 7] != 1u)) return false;
+        if (opcode == kOpTypeSampledImage && count >= 3) textures.insert(spirv[word + 1]);
         if (opcode == kOpDecorate && count >= 4) {
             if (spirv[word + 2] == kDecSet) set_of[spirv[word + 1]] = spirv[word + 3];
             if (spirv[word + 2] == kDecBinding) binding_of[spirv[word + 1]] = spirv[word + 3];
@@ -67,13 +68,16 @@ bool ngg_shell_guest_bindings(const std::vector<uint32_t>& spirv, std::vector<ui
         const auto storage = variable_class.find(id);
         if (binding == binding_of.end() || storage == variable_class.end()) return false;
         // A plain storage buffer: a StorageBuffer-class variable that is not a descriptor array.
-        // A Uniform or UniformConstant resource (a UBO, an image, a sampler) is not one.
-        if (storage->second != kStorageBuffer) return false;
+        // A texture: a UniformConstant variable holding an image and its sampler. Neither is a
+        // uniform block, a separate image or a separate sampler.
         const auto pointee = pointee_of.find(variable_type[id]);
         if (pointee == pointee_of.end() || arrays.contains(pointee->second)) return false;
+        const bool texture =
+            storage->second == kUniformConstant && textures.contains(pointee->second);
+        if (!texture && storage->second != kStorageBuffer) return false;
         if (set == kNggShellDescriptorSet) continue;   // the shell's own I/O
         if (set != 0) return false;
-        out.push_back(binding->second);
+        out.push_back(binding->second | (texture ? kNggGuestTexture : 0u));
     }
     std::sort(out.begin(), out.end());
     if (std::adjacent_find(out.begin(), out.end()) != out.end()) return false;
@@ -123,8 +127,9 @@ compile_ngg_subgroup_stages(const NggSubgroupDrawRequest& request, uint32_t wave
     const DescriptorValidationReport used =
         validate_spirv_descriptor_interface(module, nullptr, 0, SpirvShaderStage::Compute, false);
     for (uint32_t binding : declared)
-        if (std::any_of(used.descriptors.begin(), used.descriptors.end(),
-                        [&](const auto& d) { return d.set == 0 && d.binding == binding; }))
+        if (std::any_of(used.descriptors.begin(), used.descriptors.end(), [&](const auto& d) {
+                return d.set == 0 && d.binding == (binding & ~kNggGuestTexture);
+            }))
             stages->guest_bindings.push_back(binding);
     stages->shell_hash = ngg_words_hash(module);
     stages->shell = std::make_shared<const std::vector<uint32_t>>(std::move(module));

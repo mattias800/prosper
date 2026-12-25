@@ -94,4 +94,15 @@ TEST(IrIndexRanges, RegistersPastTheLastOneAreNotNamed) {
     EXPECT_EQ(range_at(words, 4), std::nullopt);
 }
 
+TEST(IrIndexRanges, ABitFieldTimesTheRowLengthIsBounded) {
+    // s14 = three bits of s3, times five, times two; m0 = s14
+    std::vector<uint32_t> words = {0x938EFF03u, 0x0003000Fu,  0x930E850Eu, 0x8F0E810Eu,
+                                   kMovM0S14,   kMovrelsV8V0, kEndpgm};
+    EXPECT_EQ(range_at(words, 5), (IndexRange{0, 70}));
+    words[1] = 0x0020000Fu;   // the field is the whole word
+    EXPECT_EQ(range_at(words, 5), std::nullopt);
+    words[1] = 0x0008000Fu;   // 255 * 5 * 2 is no register
+    EXPECT_EQ(range_at(words, 5), std::nullopt);
+}
+
 }   // namespace

@@ -210,6 +210,13 @@ bool spirv_writes_trip_witness(const std::vector<uint32_t>& spirv);
 struct ShaderResourceTable;   // resource-binding contract (shader_resources.hpp); optional to recompile_valu
 struct Rdna2Inst;
 
+// How many lanes a program is known to launch with. Unknown answers for either width: a compare may
+// write only one word of its register pair, and a mask operand may read both.
+enum class WaveWidth : uint8_t { Unknown, Wave32, Wave64 };
+constexpr WaveWidth wave_width(uint32_t lanes) {
+    return lanes == 32 ? WaveWidth::Wave32 : lanes == 64 ? WaveWidth::Wave64 : WaveWidth::Unknown;
+}
+
 // PCs of immediate raw S_LOAD_DWORDX2 instructions whose two words are directly read by
 // supported B32 scalar operations before control transfer. This proves that the emitted
 // shader needs actual current bytes; it does not classify all later derived values.
@@ -221,7 +228,7 @@ std::vector<uint32_t> rdna2_proven_raw_x2_data_loads(const std::vector<Rdna2Inst
 // no longer assumed to hold what was loaded (#4555). `false` is unknown or 32 lanes. The 64-lane
 // answer is always a subset of the default one.
 std::vector<uint32_t> rdna2_raw_wide_data_loads(const std::vector<Rdna2Inst>& instructions,
-                                                bool wave64 = false);
+                                                WaveWidth width = WaveWidth::Unknown);
 // WHY each of those loads is classified as numeric data: the first instruction that stopped the
 // "may the words be replaced by a descriptor placeholder" walk, and the first that stopped the
 // "is there a numeric reader or an uncertain path" walk. Diagnostics only (#4499) -- it runs the
@@ -234,7 +241,8 @@ struct RawWideLoadDiagnosis {
     const char* numeric_kind = "none";
 };
 std::vector<RawWideLoadDiagnosis>
-rdna2_raw_wide_data_load_diagnoses(const std::vector<Rdna2Inst>& instructions, bool wave64 = false);
+rdna2_raw_wide_data_load_diagnoses(const std::vector<Rdna2Inst>& instructions,
+                                   WaveWidth width = WaveWidth::Unknown);
 std::vector<uint32_t> rdna2_proven_raw_immediate_wide_data_loads(
     const std::vector<Rdna2Inst>& instructions);
 // The entry-pointer stage of the register-offset proof: each x4/x8 load evaluated with SOFFSET
@@ -243,7 +251,7 @@ std::vector<uint32_t> rdna2_proven_raw_immediate_wide_data_loads(
 // 64-lane answer is a superset of the default one.
 std::vector<uint32_t>
 rdna2_proven_raw_register_wide_entry_loads(const std::vector<Rdna2Inst>& instructions,
-                                           bool wave64 = false);
+                                           WaveWidth width = WaveWidth::Unknown);
 // Exact immediate x4/x8 read points requiring an owned same-fold observation: entry pointers
 // may change after the fetch, or the fetched words select a proven register-offset child.
 std::vector<uint32_t> rdna2_owned_raw_wide_data_loads(
@@ -255,7 +263,7 @@ std::vector<uint32_t> rdna2_owned_raw_wide_data_loads(
 std::vector<uint32_t>
 rdna2_proven_raw_register_wide_data_loads(const std::vector<Rdna2Inst>& instructions,
                                           std::vector<uint32_t>* scalar_source_pcs = nullptr,
-                                          bool wave64 = false);
+                                          WaveWidth width = WaveWidth::Unknown);
 // A code-only certificate for a bounded wave-uniform register-offset raw numeric load.
 // It does NOT grant memory, input initialization, or guest-wave membership authority. Consumers
 // rederive this from the full original program, then require an owned logical-wave event service
@@ -275,7 +283,7 @@ rdna2_raw_wave_wide_certificates(const std::vector<Rdna2Inst>& original);
 // is the width the stage compiler will use (rdna2_fragment_compiles_wave64); every site that
 // asks this question about one draw has to pass the same value.
 std::vector<uint32_t> rdna2_raw_wave_wide_data_loads(const std::vector<Rdna2Inst>& original,
-                                                     bool wave64 = false);
+                                                     WaveWidth width = WaveWidth::Unknown);
 // One-hop raw x4/x8 data loads through a pointer from an earlier proven immediate load.
 // A dispatch must additionally own the parent/child bytes and exclude writable aliases.
 std::vector<uint32_t> rdna2_proven_raw_nested_wide_data_loads(
@@ -296,7 +304,8 @@ std::vector<RawNestedWideChain>
 rdna2_owned_raw_x2_chains(const std::vector<Rdna2Inst>& instructions);
 // Refusal census only: numeric immediate x4/x8 loads whose pointer words may be written by
 // earlier code. This conservative set confers no reaching-definition or ownership authority.
-std::vector<uint32_t> rdna2_raw_nested_numeric_loads(const std::vector<Rdna2Inst>& ins);
+std::vector<uint32_t> rdna2_raw_nested_numeric_loads(const std::vector<Rdna2Inst>& ins,
+                                                     WaveWidth width = WaveWidth::Unknown);
 bool rdna2_may_write_guest_memory(const Rdna2Inst& instruction);
 
 // Per-invocation provenance for fail-visible shader diagnostics. This is observation-only metadata:

@@ -268,7 +268,10 @@ TEST(RelativeBankSource, RangeQueryUsesOnlyExistingCohortFactsAndStaysBounded) {
     EXPECT_EQ(relative_index_values(f.b, f.rs, poisoned, f.cohort),
               (std::optional<std::set<uint32_t>>{{0, 4}}));
     EXPECT_FALSE(relative_index_values(f.b, f.rs, poisoned, f.b.btrue()));
-    const auto unknown = f.b.ibin(Op_IAdd, f.index, f.b.uconst(1));
+    const auto shifted = f.b.ibin(Op_IAdd, f.index, f.b.uconst(1));
+    EXPECT_EQ(relative_index_values(f.b, f.rs, shifted, f.cohort),
+              (std::optional<std::set<uint32_t>>{{1, 5}}));
+    const auto unknown = f.b.ibin(Op_IAdd, f.index, f.b.localid_comp[0]);
     EXPECT_FALSE(relative_index_values(f.b, f.rs, unknown, f.cohort));
     const auto wide = f.b.ibin(Op_BitwiseAnd, f.b.localid_comp[0], f.b.uconst(63));
     EXPECT_FALSE(relative_index_values(f.b, f.rs, wide, f.cohort));

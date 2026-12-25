@@ -267,7 +267,8 @@ size_t assume_live_supplies(RefusedGraphicsInputs& graphics) {
     ShaderResourceTable& table = graphics.invocation.resources;
     graphics.shell.user_data_address_known = true;
     size_t added = 0;
-    for (uint32_t pc : rdna2_proven_raw_register_wide_data_loads(program, nullptr, true)) {
+    for (uint32_t pc :
+         rdna2_proven_raw_register_wide_data_loads(program, nullptr, WaveWidth::Wave64)) {
         if (const ShaderResource* bound = table.by_fetch_pc(pc); bound && bound->fetch_pc == pc)
             continue;
         const auto load = std::ranges::find(program, pc, &Rdna2Inst::pc);
@@ -667,7 +668,7 @@ int main(int argc, char** argv) {
     bool skippable_mimg = false;
     bool wave_reasons = false;
     bool raw_wide_proof = false;
-    bool wave64 = false;
+    WaveWidth width = WaveWidth::Unknown;
     bool synthetic_table = false;
     bool cfg_regions = false;
     bool cfg_placement = false;
@@ -703,7 +704,9 @@ int main(int argc, char** argv) {
         } else if (arg == "--raw-wide-proof") {
             raw_wide_proof = true;
         } else if (arg == "--wave64") {
-            wave64 = true;
+            width = WaveWidth::Wave64;
+        } else if (arg == "--wave32") {
+            width = WaveWidth::Wave32;
         } else if (arg == "--synthetic-table") {
             synthetic_table = true;
         } else if (arg == "--cfg-regions") {
@@ -769,7 +772,7 @@ int main(int argc, char** argv) {
     if (input_path.empty() || bad_usage || (mimg_sites && !stage.empty()) ||
         (wave_reasons && !stage.empty()) || (wave_reasons && mimg_sites) ||
         (raw_wide_proof && (!stage.empty() || mimg_sites || wave_reasons)) ||
-        (wave64 && !raw_wide_proof) ||
+        (width != WaveWidth::Unknown && !raw_wide_proof) ||
         (synthetic_table && stage != "vertex" && stage != "fragment") ||
         (!spirv_out.empty() && !synthetic_table && inputs_path.empty()) ||
         (skippable_mimg && (!stage.empty() || mimg_sites || wave_reasons || raw_wide_proof)) ||
@@ -804,7 +807,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --mimg-sites\n", argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --skippable-mimg\n", argv[0]);
         std::fprintf(stderr, "       %s <raw-rdna2.bin> --wave-reasons\n", argv[0]);
-        std::fprintf(stderr, "       %s <raw-rdna2.bin> --raw-wide-proof [--wave64]\n", argv[0]);
+        std::fprintf(stderr, "       %s <raw-rdna2.bin> --raw-wide-proof [--wave32|--wave64]\n",
+                     argv[0]);
         std::fprintf(stderr,
                      "       %s <raw-rdna2.bin> --cfg-regions --stage vertex|fragment|compute\n",
                      argv[0]);
@@ -851,7 +855,8 @@ int main(int argc, char** argv) {
             "scalar load: needs-backing, entry-proven and register-proven per load, then a\n"
             "`raw-wide-proof-end` sentinel. These proofs read code only, so a raw dump answers "
             "them.\n"
-            "With --wave64, needs-backing and its blockers are the answer for a program known to "
+            "With --wave32 or --wave64, needs-backing and its blockers are the answer for a "
+            "program known to "
             "run\n"
             "64 lanes wide (a compare into a register pair writes both words); the default is the\n"
             "answer for an unknown or 32-lane width. The dump does not say which the title uses.\n"
@@ -1082,15 +1087,15 @@ int main(int argc, char** argv) {
     // three stages a load passes: needs-backing, entry-proven (the same load with SOFFSET
     // nulled, as the register proof itself evaluates it) and register-proven.
     if (raw_wide_proof) {
-        const auto needs = rdna2_raw_wide_data_loads(instructions, wave64);
-        const auto diagnoses = rdna2_raw_wide_data_load_diagnoses(instructions, wave64);
+        const auto needs = rdna2_raw_wide_data_loads(instructions, width);
+        const auto diagnoses = rdna2_raw_wide_data_load_diagnoses(instructions, width);
         // The register proof's own entry stage (pointer lifetime ends at the load), so the column
         // never reports a blocker that proof no longer applies.
-        const auto entry = rdna2_proven_raw_register_wide_entry_loads(instructions, wave64);
+        const auto entry = rdna2_proven_raw_register_wide_entry_loads(instructions, width);
         const auto registered =
-            rdna2_proven_raw_register_wide_data_loads(instructions, nullptr, wave64);
+            rdna2_proven_raw_register_wide_data_loads(instructions, nullptr, width);
         const auto snapshots = rdna2_owned_raw_wide_data_loads(instructions);
-        const auto waves = rdna2_raw_wave_wide_data_loads(instructions, wave64);
+        const auto waves = rdna2_raw_wave_wide_data_loads(instructions, width);
         const auto has = [](const std::vector<uint32_t>& set, uint32_t pc) {
             return std::find(set.begin(), set.end(), pc) != set.end();
         };
@@ -1117,7 +1122,9 @@ int main(int argc, char** argv) {
         }
         // The width is on the sentinel only when asked for, so the default output is unchanged.
         std::printf("raw-wide-proof-end instructions=%zu loads=%zu%s\n", instructions.size(), loads,
-                    wave64 ? " wave64=1" : "");
+                    width == WaveWidth::Wave64   ? " wave64=1"
+                    : width == WaveWidth::Wave32 ? " wave32=1"
+                                                 : "");
         return 0;
     }
 

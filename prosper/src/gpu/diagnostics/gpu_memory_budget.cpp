@@ -1,5 +1,6 @@
 #include "gpu/diagnostics/gpu_memory_budget.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,7 @@ namespace {
 // from an allocation path that must not itself allocate.
 constexpr uint32_t kMaxHeaps = 16;
 
+std::atomic<uint64_t> g_imported[kMaxHeaps];  // the part of g_held that is imported
 std::atomic<uint64_t> g_held[kMaxHeaps];      // bytes prosper currently holds, per heap
 std::atomic<uint64_t> g_peak[kMaxHeaps];      // high-water mark, so a freed spike still shows
 std::atomic<uint64_t> g_next_step[kMaxHeaps]; // next held-bytes threshold that prints
@@ -22,7 +24,11 @@ std::atomic<uint64_t> g_next_step[kMaxHeaps]; // next held-bytes threshold that 
 // hold only a VkDeviceMemory; making each one carry the size and heap would be several places to
 // get wrong instead of one. A map and a mutex are affordable here because these sit on
 // vkAllocateMemory, not on a draw.
-struct LiveAlloc { uint64_t bytes; uint32_t heap; };
+struct LiveAlloc {
+    uint64_t bytes;
+    uint32_t heap;
+    bool imported;
+};
 std::mutex g_live_mx;
 std::unordered_map<uint64_t, LiveAlloc> g_live;
 
@@ -100,7 +106,17 @@ void set_device_heaps(const uint32_t* type_heap_index, uint32_t type_count,
     g_heap_count = heaps;
 }
 
-void note_device_alloc(uint64_t handle, uint32_t memory_type, uint64_t bytes) {
+bool device_allocation_fits(uint32_t memory_type, uint64_t bytes) {
+    const std::lock_guard<std::mutex> lk(g_layout_mx);
+    if (memory_type >= g_type_count) return true;
+    const uint32_t heap = g_type_heap[memory_type];
+    if (heap >= g_heap_count || heap >= kMaxHeaps) return true;
+    const uint64_t all = g_held[heap].load(std::memory_order_relaxed);
+    const uint64_t held = all - std::min(all, g_imported[heap].load(std::memory_order_relaxed));
+    return held <= g_heap_size[heap] && bytes <= g_heap_size[heap] - held;
+}
+
+void note_device_alloc(uint64_t handle, uint32_t memory_type, uint64_t bytes, bool imported) {
     if (!bytes || !handle) return;
     uint32_t heap = 0;
     uint64_t heap_size = 0;
@@ -120,8 +136,9 @@ void note_device_alloc(uint64_t handle, uint32_t memory_type, uint64_t bytes) {
         // Overwrite rather than insert: a driver is free to hand back a handle value it has already
         // freed, and a stale entry would make the matching free subtract the wrong size from the
         // wrong heap.
-        g_live[handle] = LiveAlloc{bytes, heap};
+        g_live[handle] = LiveAlloc{bytes, heap, imported};
     }
+    if (imported) g_imported[heap].fetch_add(bytes, std::memory_order_relaxed);
     const uint64_t held = g_held[heap].fetch_add(bytes, std::memory_order_relaxed) + bytes;
 
     // Peak is a max, not a store: a run that allocates 3 GiB and frees it has still demanded 3 GiB
@@ -166,6 +183,7 @@ void note_device_free(uint64_t handle) {
         rec = found->second;
         g_live.erase(found);
     }
+    if (rec.imported) g_imported[rec.heap].fetch_sub(rec.bytes, std::memory_order_relaxed);
     if (rec.heap >= kMaxHeaps) return;
     uint64_t held = g_held[rec.heap].load(std::memory_order_relaxed);
     // Never wrap. Clamping to zero keeps the number readable instead of printing 16 exabytes if the

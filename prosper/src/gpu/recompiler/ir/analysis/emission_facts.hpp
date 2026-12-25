@@ -39,6 +39,7 @@ struct EmittedRoutes {
     // WordFactOptions::bool_vcc_halves so far. One emitted later must not become one if an answer
     // counted on its dword: EmissionFacts::counts_on_dword.
     std::vector<uint32_t> bool_vcc_halves;
+    uint32_t allocated_vgprs = 0;   // WordFactOptions::allocated_vgprs
 };
 
 class EmissionFacts final : public cfg::EmissionObserver {

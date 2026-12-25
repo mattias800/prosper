@@ -338,7 +338,7 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
                                  const uint32_t* user_sgprs, uint32_t nsgpr,
                                  uint32_t user_sgpr_base,
                                  const std::vector<ImageWriteExtent>& image_writes,
-                                 SplitT8ProofCache* cache) {
+                                 SplitT8ProofCache* cache, std::span<const uint32_t> system_sgprs) {
     // With a cache the CFG analysis is paid once per program version and consumer, so the bound is
     // a memory guard rather than a per-dispatch cost guard.
     if (!code || !user_sgprs || dwords > kSplitT8MaxDwords || tbase < 0 || tbase + 7 >= kSgprs)
@@ -369,12 +369,16 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
     // Each word the fold read must be the word of its producer that reaches the use on every path.
     for (int lane = 0; lane < 8; ++lane) {
         const SplitT8Structure::Lane& l = structure->lanes[static_cast<size_t>(lane)];
-        if (l.base_reg < static_cast<int>(user_sgpr_base) ||
-            l.base_reg + 1 >= static_cast<int>(user_sgpr_base + nsgpr) || l.base_reg + 1 >= kSgprs)
-            return false;
-        const auto seed = static_cast<size_t>(l.base_reg - static_cast<int>(user_sgpr_base));
-        const uint64_t base = static_cast<uint64_t>(user_sgprs[seed]) |
-                              (static_cast<uint64_t>(user_sgprs[seed + 1]) << 32u);
+        // The launch values the fold was given: s0.. from the system words, then the user words.
+        const uint32_t* pair = nullptr;
+        if (l.base_reg >= 0 && static_cast<size_t>(l.base_reg) + 1 < system_sgprs.size())
+            pair = system_sgprs.data() + l.base_reg;
+        else if (l.base_reg >= static_cast<int>(user_sgpr_base) &&
+                 l.base_reg + 1 < static_cast<int>(user_sgpr_base + nsgpr) &&
+                 l.base_reg + 1 < kSgprs)
+            pair = user_sgprs + (l.base_reg - static_cast<int>(user_sgpr_base));
+        if (!pair) return false;
+        const uint64_t base = uint64_t{pair[0]} | (uint64_t{pair[1]} << 32u);
         if (base > UINT64_MAX - l.literal) return false;
         const uint64_t first_addr = base + l.literal;
         const uint64_t addr = source_addr[static_cast<size_t>(lane)];

@@ -50,6 +50,11 @@ IndexRange sum(IndexRange a, IndexRange b) {
     return {a.first + b.first, a.last + b.last};
 }
 
+IndexRange product(IndexRange a, IndexRange b) {
+    if (uint64_t{a.last} * b.last > UINT32_MAX) return {};
+    return {a.first * b.first, a.last * b.last};
+}
+
 class Ranges {
 public:
     Ranges(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins, const WordFacts& facts)
@@ -187,6 +192,19 @@ private:
                 case 0x02: return sum(from(0), from(1));   // s_add_i32
                 case 0x07:   // s_min_u32
                 case 0x0e: return lower_of();   // s_and_b32
+                case 0x1e: {   // s_lshl_b32
+                    const IndexRange by = from(1);
+                    if (by.first != by.last) return {};
+                    const uint32_t scale = 1u << (by.first & 31u);
+                    return product(from(0), {scale, scale});
+                }
+                case 0x26: return product(from(0), from(1));   // s_mul_i32
+                case 0x27: {   // s_bfe_u32: S1[22:16] bits of S0
+                    const IndexRange field = from(1);
+                    const uint32_t bits = field.first >> 16 & 0x7fu;
+                    if (field.first != field.last || bits >= 32) return {};
+                    return {0, (1u << bits) - 1u};
+                }
                 default: return {};
             }
         // v_mov_b32 and v_readfirstlane_b32: a value some lane of `lanes` has.
@@ -209,7 +227,10 @@ private:
 }   // namespace
 
 IndexRanges relative_index_ranges(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
-                                  const WordFacts& facts) {
+                                  const WordFacts& facts, uint32_t allocated_vgprs) {
+    // CONFIDENCE: HIGH -- a source past the allocation is VGPR0 and a destination there is none
+    // (ISA 70648 3.6.1): neither is the register this names.
+    const uint32_t registers = allocated_vgprs ? std::min(allocated_vgprs, kVgprs) : kVgprs;
     IndexRanges found;
     const Ranges ranges(cfg, ins, facts);
     for (uint32_t block = 0; block < cfg.blocks.size(); ++block) {
@@ -226,7 +247,7 @@ IndexRanges relative_index_ranges(const cfg::GuestCfg& cfg, std::span<const Rdna
             const LaneSet lanes = facts.exec_before(inst);
             if (lanes == kNoLanes) continue;
             const IndexRange range = ranges.at(inst, kM0Word, lanes);
-            if (uint64_t{range.last} + static_cast<uint32_t>(base.value) < kVgprs)
+            if (uint64_t{range.last} + static_cast<uint32_t>(base.value) < registers)
                 found.emplace(in.pc, range);
         }
     }

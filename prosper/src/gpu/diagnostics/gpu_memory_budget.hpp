@@ -59,8 +59,15 @@ void set_device_heaps(const uint32_t* type_heap_index, uint32_t type_count,
 // POOLED REUSE MUST NOT BE COUNTED. prosper recycles device allocations through its own pools, so
 // only call these where the DRIVER is really allocating or really freeing. Counting a pool hit would
 // measure prosper's churn rather than its footprint, which is the opposite of the question.
-void note_device_alloc(uint64_t handle, uint32_t memory_type, uint64_t bytes);
+// An import (`imported`) is counted as held and not against what still fits: its pages are the guest's.
+void note_device_alloc(uint64_t handle, uint32_t memory_type, uint64_t bytes,
+                       bool imported = false);
 void note_device_free(uint64_t handle);
+
+// Whether `bytes` more of `memory_type` still fit its heap. Drivers for memory shared with the CPU
+// do not check: RADV let a leak take 73 GiB of a 43 GiB heap, and the kernel then killed other
+// programs of the desktop. An unknown layout or type answers yes.
+bool device_allocation_fits(uint32_t memory_type, uint64_t bytes);
 
 // Bytes prosper currently holds on `heap`, for a caller that wants the number rather than the line.
 uint64_t device_bytes_held(uint32_t heap);

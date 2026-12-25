@@ -65,6 +65,12 @@ template<class Action> static std::string capture_stderr(Action action) {
 }
 
 int main(int argc, char** argv) {
+    check(retained_depth_array_fits(1536, 1536, 16, /*cpu_snapshot*/ false),
+          "a sixteen-layer cascade is gathered on the GPU");
+    check(!retained_depth_array_fits(1536, 1536, 16, /*cpu_snapshot*/ true),
+          "the same cascade is too large for a CPU snapshot");
+    check(!retained_depth_array_fits(4096, 4096, 16, /*cpu_snapshot*/ false),
+          "the GPU gather is bounded too");
     bool per_draw_control = false, expanded_control = false, gpu_route = false;
     bool texture_path_census_budget = false;
     bool texture_path_census_empty = false;
@@ -1347,6 +1353,13 @@ int main(int argc, char** argv) {
         const auto overlapped = capture_stderr([&] { (void)render_submit_items({live_draw}, W, H); });
         check(overlapped.find("overlaps a live color target") != std::string::npos,
               "a guest layer overlapping a live colour target keeps the refusal");
+        // The guest reuses a dead target's memory for a shadow array: the array is written as depth
+        // after the target was last drawn, so its unwritten layers are the array's own bytes.
+        if (!seed_layer(1, 0.75f)) return 1;
+        live_draw.color0_base += 0x10000;
+        const auto reused = capture_stderr([&] { (void)render_submit_items({live_draw}, W, H); });
+        check(reused.find("[render-array-reject]") == std::string::npos,
+              "a depth write newer than the colour target ends the target's claim on the layer");
     }
 
     const auto gpu_stats = depth_array_gpu_copy_stats();

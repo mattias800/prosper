@@ -384,3 +384,59 @@ TEST(AllocatedMovrels, APixelProgramThatAlsoWritesThroughM0HasNoBound) {
     code[17] = 0xbf85fff7u;   // s_cbranch_scc1 loop
     EXPECT_TRUE(compile_pixel(code, kSixteenVgprs, 0x50d0760016ull).empty());
 }
+
+// Astro Bot picks a row of attributes by a bit field of its material word, multiplied out. v0 and v1
+// hold barycentrics that prosper has no value for, and v13 is a register nobody loaded: what the
+// compare sees is one of two words, never v0, although the launch allows more registers.
+namespace {
+std::vector<uint32_t> row_by_field(uint32_t field_source) {
+    return {
+        0xbe8e03ffu,
+        field_source,   // s14
+        0x938eff0eu,
+        0x00010000u,   // s14 = bit 0 of s14
+        0x930e850eu,   // s14 *= 5
+        0xbefc030eu,   // m0 = s14
+        0x7e1002ffu,
+        0x3e800000u,   // v8 = 0.25
+        0x7e1e0280u,   // v15 = 0
+        0x7e188708u,   // v12 = v[8 + m0]
+        0xbe90047eu,   // s[16:17] = exec
+        0x7c260480u,   // exec = 0 <= v2, the position
+        0x100218f4u,   // v1 = 2 * v12, over the barycentric
+        0x7c020280u,   // vcc = 0 < v1
+        0x021e0280u,   // v15 = vcc ? v1 : 0
+        0xbefe0410u,   // exec = s[16:17]
+        0xf800180fu,
+        0x0f0f0f0fu,   // export v15
+        0xbf810000u,
+    };
+}
+std::vector<uint32_t> compile_barycentric_pixel(const std::vector<uint32_t>& code,
+                                                uint64_t address) {
+    PixelSystemInputMapping inputs;
+    inputs.ena = inputs.addr = 1u << 1 | 1u << 8;   // v0, v1 = PERSP_CENTER; v2 = position
+    return recompile_fragment(code.data(), code.size(), nullptr, &inputs, UINT32_MAX, nullptr,
+                              false, {RecompileDiagnosticStage::Fragment, address}, {}, {}, {}, {},
+                              kSixteenVgprs);
+}
+}   // namespace
+
+TEST(AllocatedMovrels, APixelIndexFromABitFieldReachesOnlyItsRows) {
+    auto module = compile_barycentric_pixel(row_by_field(0xa4), 0x50d0760017ull);
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x50d0760017ull);
+    EXPECT_FLOAT_EQ(pixel_value(module), 0.5f);
+    module = compile_barycentric_pixel(row_by_field(0xa5), 0x50d0760018ull);
+    ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(0x50d0760018ull);
+    EXPECT_FLOAT_EQ(pixel_value(module), 0.0f);
+}
+
+TEST(AllocatedMovrels, AMaskOfAWordOnlyOtherLanesOweIsStillRefusedForThoseLanes) {
+    auto code = row_by_field(0xa4);
+    std::swap(code[13], code[15]);   // every lane is back before the compare reads v1
+    const uint64_t address = 0x50d0760019ull;
+    EXPECT_TRUE(compile_barycentric_pixel(code, address).empty());
+    EXPECT_NE(last_terminal_reject_reason(address).find("origin=launch-input word=v1"),
+              std::string::npos)
+        << last_terminal_reject_reason(address);
+}

@@ -84,7 +84,9 @@ TEST(HardReadFacts, AProvenWordStillNeedsAValueToRead) {
 }
 
 TEST(HardReadFacts, AHeldValueStillNeedsAProof) {
-    EXPECT_TRUE(retry_refuses(true, Validity::Arbitrary));
+    // At worst what an unloaded register holds: the guest reads that too.
+    EXPECT_FALSE(retry_refuses(true, Validity::Arbitrary));
+    EXPECT_TRUE(retry_refuses(false, Validity::Arbitrary)) << "no value is held";
     EXPECT_TRUE(retry_refuses(true, Validity::Hard));
 }
 

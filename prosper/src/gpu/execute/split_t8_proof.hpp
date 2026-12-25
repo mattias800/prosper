@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace prosper::gpu {
@@ -43,6 +44,7 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
                                  const uint32_t* user_sgprs, uint32_t nsgpr,
                                  uint32_t user_sgpr_base,
                                  const std::vector<ImageWriteExtent>& image_writes = {},
-                                 SplitT8ProofCache* cache = nullptr);
+                                 SplitT8ProofCache* cache = nullptr,
+                                 std::span<const uint32_t> system_sgprs = {});
 
 } // namespace prosper::gpu

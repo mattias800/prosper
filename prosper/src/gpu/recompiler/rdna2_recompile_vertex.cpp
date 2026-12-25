@@ -534,8 +534,9 @@ static std::vector<uint32_t> recompile_vertex_impl(
     b.begin_vertex(rt);
     b.declare_guest_scratch(scratch);
     RegState rs; rs.vcc = b.bfalse(); rs.scc = b.bfalse(); rs.exec = b.btrue();
-    // The wave size is not set here, and the 32-lane answer is the one that holds for either.
-    seed_smem_pointer_provenance(rs, ins, 32);   // SRT pointer-load provenance (#3616)
+    // SRT pointer-load provenance (#3616). Where 64 lanes are not established the width is unknown,
+    // and a compare may leave the second word of its pair loaded.
+    seed_smem_pointer_provenance(rs, ins, rt && rt->vertex_wave64 ? 64u : 0u);
     load_graphics_user_data(b, rs, ins, rt);
     rt = guest_resources(rt);
     auto safe_branches = safe_execz_branches(ins);

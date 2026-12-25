@@ -212,6 +212,18 @@ TEST(PlaceholderOrigins, AWorkLimitReportsAnIncompleteTraceInsteadOfUnloaded) {
     EXPECT_EQ(text, "origin=trace-budget word=s10 at=0");
 }
 
+TEST(PlaceholderOrigins, TheRootThatRefusesIsNamedBeforeManyUnloadedOnes) {
+    PlaceholderRoots many;
+    for (int reg = 0; reg < 20; ++reg)
+        many.insert({PlaceholderOrigin::Unloaded, {PlaceholderFile::Vector, reg}, UINT32_MAX});
+    many.insert({PlaceholderOrigin::UnprovedMemoryResult, {PlaceholderFile::Vector, 99}, 7});
+    const std::string text = format_placeholder_origins(many);
+    EXPECT_TRUE(
+        text.starts_with("origin=unproved-memory-result word=v99 at=7;origin=unloaded word=v0"))
+        << text;
+    EXPECT_TRUE(text.ends_with("word=v7 at=entry;unloaded-more=12")) << text;
+}
+
 TEST(PlaceholderOrigins, AMissingInstructionIsNamedInsteadOfInventingALaunchRoot) {
     const auto p = program({0xbf810000u});
     EXPECT_EQ(roots(p, 99, {PlaceholderFile::Scalar, 10}), "origin=unreachable word=s10 at=99");

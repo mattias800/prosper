@@ -1,4 +1,8 @@
 // ngg_subgroup_shell.cpp -- see ngg_subgroup_shell.hpp.
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_launch_vgprs.hpp"
+#include "gpu/recompiler/rdna2_placeholder_origins.hpp"
+#include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/ngg_subgroup_shell.hpp"
 
 #include "gpu/recompiler/ngg_subgroup_abi.hpp"
@@ -15,6 +19,7 @@
 #include <cstdio>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu {
@@ -179,7 +184,8 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
         return {};
     }
     for (uint32_t pc : rdna2_proven_raw_x2_data_loads(ins)) rs.smem_raw_x2_data_loads.insert(pc);
-    for (uint32_t pc : rdna2_raw_wide_data_loads(ins)) rs.smem_raw_wide_data_loads.insert(pc);
+    for (uint32_t pc : rdna2_raw_wide_data_loads(ins, wave_width(b.wave_size)))
+        rs.smem_raw_wide_data_loads.insert(pc);
     for (uint32_t pc : rdna2_proven_raw_immediate_wide_data_loads(ins))
         rs.smem_raw_immediate_wide_data_loads.insert(pc);
     for (uint32_t pc : rdna2_proven_raw_nested_wide_data_loads(ins))
@@ -239,6 +245,25 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
             b.ibin(Op_ShiftLeftLogical, b.ibin(Op_BitwiseAnd, gs, b.uconst(0x1ffu)), b.uconst(22)));
     }
 
+    // Hardware loads v0-v8 of a merged wave and no other VGPR (analyze_ngg_subgroup_abi has refused a
+    // read of one of the nine the shell cannot supply). The second attempt follows every word that was
+    // never loaded; the first only names them, so it compiles what it compiled before. Both read the
+    // launch SGPRs above, so this follows all of them.
+    {
+        std::vector<LaunchVgpr> loaded;
+        loaded.reserve(9);
+        for (uint32_t reg = 0; reg < 9u; ++reg)
+            loaded.push_back({reg, reg, 0, LaunchVgprState::Supplied});
+        if (arbitrary_placeholder_retry_active()) {
+            seed_vector_word_definedness(rs, ins, false, b.wave_size, &loaded);
+        } else {
+            const auto width = std::exchange(rs.vector_wave_size, b.wave_size);
+            seed_placeholder_origins(rs, ins, &loaded, false);
+            rs.vector_wave_size = width;
+        }
+        b.placeholder_origin_program =
+            rs.placeholder_origin_program;   // for the dispatcher's cases
+    }
     // store_output_word indexes gidx * words_per_lane + word, where gidx = group * local + thread.
     // Adding group * header + header places thread t of workgroup g at its block's record t.
     b.packet_output_base =
@@ -378,12 +403,13 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
 
 }   // namespace
 
-std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t dwords,
-                                             const ShaderResourceTable* resources,
-                                             const NggSubgroupShellConfig& config,
-                                             NggExportRecordLayout* layout_out,
-                                             RecompileDiagnosticContext diagnostic,
-                                             std::string* refusal) {
+namespace {
+std::vector<uint32_t> recompile_with_mask_words(const uint32_t* linked_code, size_t dwords,
+                                                const ShaderResourceTable* resources,
+                                                const NggSubgroupShellConfig& config,
+                                                NggExportRecordLayout* layout_out,
+                                                RecompileDiagnosticContext diagnostic,
+                                                std::string* refusal) {
     bool missing_mask_words = false;
     const auto attempt = [&](bool mask_words_by_ballot, std::string* why) {
         return recompile_once(linked_code, dwords, resources, config, layout_out, diagnostic,
@@ -413,5 +439,18 @@ std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t
     log_recompile_diagnostic(diagnostic, "ngg-subgroup", nullptr,
                              "the dispatcher takes the dwords of its masks by ballot");
     return module;
+}
+}   // namespace
+
+std::vector<uint32_t> recompile_ngg_subgroup(const uint32_t* linked_code, size_t dwords,
+                                             const ShaderResourceTable* resources,
+                                             const NggSubgroupShellConfig& config,
+                                             NggExportRecordLayout* layout_out,
+                                             RecompileDiagnosticContext diagnostic,
+                                             std::string* refusal) {
+    return recompile_with_arbitrary_placeholders(diagnostic, [&] {
+        return recompile_with_mask_words(linked_code, dwords, resources, config, layout_out,
+                                         diagnostic, refusal);
+    });
 }
 }   // namespace prosper::gpu

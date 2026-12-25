@@ -304,6 +304,7 @@ struct DepthArraySnapshot {
     // a command buffer queued in this callback's ordered batch; see
     // tests/fixtures/retained_depth_array_gpu.h.
     std::shared_ptr<prosper::test::PersistentDsDepthArrayGpuImage> gpu;
+    size_t bytes = 0;
 };
 struct DepthArraySnapshotCensus {
     bool enabled;
@@ -318,7 +319,21 @@ struct DepthArraySnapshotCensus {
     }
 };
 constexpr size_t kDepthArraySnapshotEntries = 16;
-constexpr size_t kDepthArraySnapshotBytes = 128u * 1024u * 1024u;
+// What the draws of one pass sample together: a 1536x1536x16 cascade takes 288 MiB as Float32 and
+// 864 MiB expanded. A copy costs device memory only while it is used.
+constexpr size_t kDepthArraySnapshotBytes = size_t{1536} * 1024u * 1024u;
+// Keeps `snapshot`, dropping the oldest ones that no longer fit. The newest always stays, however
+// large: a shadow array above the budget is otherwise copied again for every binding of every draw.
+inline void keep_depth_array_snapshot(std::vector<DepthArraySnapshot>& kept, size_t& kept_bytes,
+                                      DepthArraySnapshot snapshot) {
+    while (!kept.empty() && (kept.size() >= kDepthArraySnapshotEntries ||
+                             kept_bytes + snapshot.bytes > kDepthArraySnapshotBytes)) {
+        kept_bytes -= kept.front().bytes;
+        kept.erase(kept.begin());
+    }
+    kept_bytes += snapshot.bytes;
+    kept.push_back(std::move(snapshot));
+}
 struct DepthCubeGpuSnapshot {
     uint64_t base;
     uint32_t width, height;

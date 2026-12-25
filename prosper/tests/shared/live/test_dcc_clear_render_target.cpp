@@ -229,8 +229,12 @@ TEST_F(DccClearRenderTarget, EveryKeptFormatTakesTheClearAndHoldsItsTexels) {
         for (const auto& [code, texel] :
              {std::pair{kClear0001, c.clear}, std::pair{kClear1111, c.white}}) {
             fast_clear(code);
+            cache_.at(kTarget).written_depth_generation = UINT64_MAX;
             ASSERT_EQ(span(draw_to(kTarget, 0xf)), 1u);
             EXPECT_TRUE(surface().has_uniform_color);
+            EXPECT_EQ(surface().written_depth_generation,
+                      prosper::frontend::depth_write_generation())
+                << "a clear by metadata is a write";
             RttSurf read = surface();
             ASSERT_TRUE(prosper::frontend::materialize_uniform_rtt(read));
             EXPECT_EQ(*read.rgba, times(texel, size_t{kWidth} * kHeight));

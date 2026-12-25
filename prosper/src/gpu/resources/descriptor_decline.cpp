@@ -36,11 +36,27 @@ uint64_t key_of(uint64_t program, uint32_t pc) {
 Slot& slot_of(uint64_t key) {
     return slots()[(key * 0x9E3779B97F4A7C15ull) >> 52];
 }
+thread_local uint64_t folded_program = 0, asked_program = 0;
 }   // namespace
+
+DescriptorDeclineAlias::DescriptorDeclineAlias(uint64_t folded, uint64_t asked)
+    : folded_(folded_program), asked_(asked_program) {
+    folded_program = folded;
+    asked_program = asked;
+}
+DescriptorDeclineAlias::~DescriptorDeclineAlias() {
+    folded_program = folded_;
+    asked_program = asked_;
+}
+
+uint64_t descriptor_program_name(uint64_t program) {
+    return program && program == folded_program ? asked_program : program;
+}
 
 void note_descriptor_decline(uint64_t program, uint32_t pc, std::span<const uint32_t> words,
                              const char* reason) {
     if (!program || pc > kMaxPc || !reason) return;
+    program = descriptor_program_name(program);
     const uint64_t key = key_of(program, pc);
     Slot& slot = slot_of(key);
     if (slot.key.load(std::memory_order_relaxed) != key) slot.key.store(0);

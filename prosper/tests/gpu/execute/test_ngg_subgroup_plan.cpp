@@ -72,6 +72,34 @@ TEST(NggSubgroupPlan, KenaLutStripIsOneSubgroupPerInstance) {
     for (uint32_t r = 0; r < 9u; ++r) EXPECT_EQ(lane9.v[r], 0u) << "v" << r << " of an idle lane";
 }
 
+// Astro Bot's particles: each point is one ES vertex and one GS thread, and the thread finds its
+// vertex's offset alone in v0[15:0].
+TEST(NggSubgroupPlan, APointIsOneVertexAndOnePrimitive) {
+    NggDrawShape draw;
+    draw.topology = NggInputTopology::PointList;
+    draw.vertex_count = 70;
+    const NggSubgroupPlan plan = plan_ngg_subgroups(draw, kena_limits());
+    ASSERT_TRUE(plan.ok()) << plan.refusal;
+    ASSERT_EQ(plan.subgroups.size(), 2u) << "64 points, then 6";
+    const NggSubgroup& s = plan.subgroups[1];
+    EXPECT_EQ(s.first_prim, 64u);
+    EXPECT_EQ(s.es_threads(), 6u);
+    EXPECT_EQ(s.gs_threads(), 6u);
+    const NggLaneLaunch lane = ngg_lane_launch(s, kena_limits(), 0, 2);
+    EXPECT_EQ(lane.v[0], 8u) << "slot 2 x ITEMSIZE 4, no second vertex";
+    EXPECT_EQ(lane.v[1], 0u) << "no third vertex";
+    EXPECT_EQ(lane.v[2], 66u) << "PrimitiveID";
+    EXPECT_EQ(lane.v[5], 66u) << "VertexID";
+    // An index buffer names the vertex; a repeated one runs on one ES lane.
+    draw.vertex_count = 3;
+    draw.indices = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{9, 4, 9});
+    const NggSubgroupPlan indexed = plan_ngg_subgroups(draw, kena_limits());
+    ASSERT_TRUE(indexed.ok()) << indexed.refusal;
+    ASSERT_EQ(indexed.subgroups.size(), 1u);
+    EXPECT_EQ(indexed.subgroups[0].es_vertex, (std::vector<uint32_t>{9, 4}));
+    EXPECT_EQ(indexed.subgroups[0].prim_slot, (std::vector<uint32_t>{0, 0, 0, 1, 0, 0, 0, 0, 0}));
+}
+
 TEST(NggSubgroupPlan, EveryInputPrimitiveAppearsOnceInOrderWithinLimits) {
     NggDrawShape draw;
     draw.vertex_count = 3000;   // a 1,000-triangle list

@@ -202,9 +202,10 @@ struct NggDrawAdmission {
 //   ngg-passthrough-gs            PRIMGEN_PASSTHRU_EN with a GS stage: the passthrough launch
 //                                 (v0 = the packed primitive) is modelled for an NGG VS only
 //   ngg-gs-instancing             VGT_GS_INSTANCE_CNT enabled with a count above 1 (P6)
-//   ngg-input-topology            anything but a triangle list, a strip, or a VS-only RectList
-//                                 (adjacency, quad, fan, points, lines, patches; a RectList with a
-//                                 GS)
+//   ngg-input-topology            anything but a triangle list, a strip, points with a GS, or a
+//                                 VS-only RectList
+//                                 (adjacency, quad, fan, lines, patches; points without a GS; a
+//                                 RectList with a GS)
 //   ngg-output-topology           VGT_GS_OUT_PRIM_TYPE points or rect list (merged ES+GS only: a
 //                                 VS-only draw exports its input triangles, CONFIDENCE: MED)
 //   ngg-index-unavailable         an indexed draw whose index buffer was not read: no address or

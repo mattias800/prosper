@@ -115,9 +115,9 @@ bool arbitrary_read_resource_genuine(const RegState& rs, const Rdna2Inst& in) {
         }
         case Rdna2Format::MIMG:
             if (in.src[1].kind != OperandKind::SGPR ||
-                !scalar_words_genuine(rs, in.src[1].value, in.mimg_r128 ? 4 : 8))
+                !scalar_words_genuine(rs, in.src[1].value, rdna2_mimg_resource_words(in)))
                 return false;
-            return in.opcode < kMimgFirstSamplerOpcode ||
+            return in.opcode < kMimgFirstSamplerOpcode || rdna2_mimg_is_bvh(in) ||
                    (in.src[2].kind == OperandKind::SGPR &&
                     scalar_words_genuine(rs, in.src[2].value, 4));
         default: return false;

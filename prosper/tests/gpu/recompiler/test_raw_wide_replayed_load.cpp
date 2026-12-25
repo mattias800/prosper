@@ -80,8 +80,8 @@ const Rdna2Inst& at(const std::vector<Rdna2Inst>& instructions, uint32_t pc) {
 
 // The single diagnosis row for the load, or an empty kind when the classifier cleared it.
 std::string numeric_blocker(const std::vector<Rdna2Inst>& instructions, uint32_t* pc = nullptr,
-                            bool wave64 = false) {
-    for (const RawWideLoadDiagnosis& row : rdna2_raw_wide_data_load_diagnoses(instructions, wave64))
+                            WaveWidth width = WaveWidth::Unknown) {
+    for (const RawWideLoadDiagnosis& row : rdna2_raw_wide_data_load_diagnoses(instructions, width))
         if (row.load_pc == kLoadPc) {
             if (pc) *pc = row.numeric_pc;
             return row.numeric_kind;
@@ -100,8 +100,8 @@ RawWideLoadDiagnosis diagnosis(const std::vector<Rdna2Inst>& instructions, bool*
     return {};
 }
 
-bool flagged(const std::vector<Rdna2Inst>& instructions, bool wave64 = false) {
-    const auto loads = rdna2_raw_wide_data_loads(instructions, wave64);
+bool flagged(const std::vector<Rdna2Inst>& instructions, WaveWidth width = WaveWidth::Unknown) {
+    const auto loads = rdna2_raw_wide_data_loads(instructions, width);
     return std::find(loads.begin(), loads.end(), kLoadPc) != loads.end();
 }
 
@@ -907,11 +907,12 @@ TEST(RawWideReplayedLoad, AtSixtyFourLanesACompareReplacesBothWordsOfThePair) {
     EXPECT_TRUE(flagged(mouse));
     EXPECT_EQ(numeric_blocker(mouse, &pc), "scc-branch-on-derived-value");
     EXPECT_EQ(pc, 9u);
-    EXPECT_FALSE(flagged(mouse, /*wave64*/ true)) << numeric_blocker(mouse, nullptr, true);
+    EXPECT_FALSE(flagged(mouse, WaveWidth::Wave64))
+        << numeric_blocker(mouse, nullptr, WaveWidth::Wave64);
     // The obligation that sends a draw to the owned-wave path follows: this program has a
     // v_readfirstlane, so by default the load needs logical-wave admission, and at 64 lanes not.
     EXPECT_EQ(rdna2_raw_wave_wide_data_loads(mouse), std::vector<uint32_t>{kLoadPc});
-    EXPECT_TRUE(rdna2_raw_wave_wide_data_loads(mouse, /*wave64*/ true).empty());
+    EXPECT_TRUE(rdna2_raw_wave_wide_data_loads(mouse, WaveWidth::Wave64).empty());
 
     // The same for a compare into VCC itself, whose destination no writer inventory names:
     //   5  s_mov_b64 vcc, s[18:19]            VCC holds two loaded words
@@ -924,8 +925,8 @@ TEST(RawWideReplayedLoad, AtSixtyFourLanesACompareReplacesBothWordsOfThePair) {
     ASSERT_EQ(at(through_vcc, 7).src[0].value, 106);
     EXPECT_EQ(numeric_blocker(through_vcc, &pc), "scc-branch-on-derived-value");
     EXPECT_EQ(pc, 8u);
-    EXPECT_FALSE(flagged(through_vcc, /*wave64*/ true))
-        << numeric_blocker(through_vcc, nullptr, true);
+    EXPECT_FALSE(flagged(through_vcc, WaveWidth::Wave64))
+        << numeric_blocker(through_vcc, nullptr, WaveWidth::Wave64);
 
     // In the first program above the cheaper walk clears the load at 64 lanes by itself, since
     // nothing else reads a loaded word. (In the second it stops at the copy into VCC at any
@@ -938,7 +939,8 @@ TEST(RawWideReplayedLoad, AtSixtyFourLanesACompareReplacesBothWordsOfThePair) {
     ASSERT_EQ(at(held, 5).src[0].value, 18);
     EXPECT_EQ(numeric_blocker(held, &pc), "scc-branch-on-derived-value");
     EXPECT_EQ(pc, 10u);
-    EXPECT_FALSE(flagged(held, /*wave64*/ true)) << numeric_blocker(held, nullptr, true);
+    EXPECT_FALSE(flagged(held, WaveWidth::Wave64))
+        << numeric_blocker(held, nullptr, WaveWidth::Wave64);
 
     // The cheaper walk makes the same assumption, and it is the binding one here: this load has
     // a register offset inside a loop, so the numeric walk answers "re-executed" at any width,
@@ -947,7 +949,7 @@ TEST(RawWideReplayedLoad, AtSixtyFourLanesACompareReplacesBothWordsOfThePair) {
     const auto replayed = program({.load_offset_word = 0x28000000u});
     EXPECT_TRUE(flagged(replayed));
     EXPECT_EQ(numeric_blocker(replayed), "load-re-executed");
-    EXPECT_FALSE(flagged(replayed, /*wave64*/ true));
+    EXPECT_FALSE(flagged(replayed, WaveWidth::Wave64));
     // A carry-out is a mask write too, and the cheaper walk treats it the same way: the pair is
     // recycled by v_addc_co_u32 v3, s[16:17], 0, v3, vcc instead of by a compare.
     const auto carried = program(
@@ -957,7 +959,7 @@ TEST(RawWideReplayedLoad, AtSixtyFourLanesACompareReplacesBothWordsOfThePair) {
     ASSERT_EQ(at(carried, 5).sdst.value, 16);
     ASSERT_EQ(at(carried, 5).src[2].value, 106);
     EXPECT_TRUE(flagged(carried));
-    EXPECT_FALSE(flagged(carried, /*wave64*/ true));
+    EXPECT_FALSE(flagged(carried, WaveWidth::Wave64));
 
     // The move into EXEC of a pair a not-fresh compare recycled (the case above that stops at
     // pc 8 "right at 32 lanes and conservative at 64") is the same assumption, and clears too.
@@ -966,7 +968,8 @@ TEST(RawWideReplayedLoad, AtSixtyFourLanesACompareReplacesBothWordsOfThePair) {
                  .move_mask_to_vcc = false,
                  .after_mask = {0xbefe0410u, 0xbefe04c1u, 0xbe900480u, 0xbe920480u}});
     EXPECT_TRUE(flagged(not_fresh));
-    EXPECT_FALSE(flagged(not_fresh, /*wave64*/ true)) << numeric_blocker(not_fresh, nullptr, true);
+    EXPECT_FALSE(flagged(not_fresh, WaveWidth::Wave64))
+        << numeric_blocker(not_fresh, nullptr, WaveWidth::Wave64);
 }
 
 TEST(RawWideReplayedLoad, TheSixtyFourLaneAnswerIsNeverLargerAndKeepsRealReaders) {
@@ -974,14 +977,14 @@ TEST(RawWideReplayedLoad, TheSixtyFourLaneAnswerIsNeverLargerAndKeepsRealReaders
     // with a reader that has nothing to do with a recycled pair stays numeric at any width:
     //   5  v_mov_b32 v0, s18
     const auto reader = program({.in_loop = {0x7e000212u}});
-    EXPECT_TRUE(flagged(reader, /*wave64*/ true));
+    EXPECT_TRUE(flagged(reader, WaveWidth::Wave64));
     uint32_t pc = 0;
-    EXPECT_EQ(numeric_blocker(reader, &pc, true), "numeric-reader");
+    EXPECT_EQ(numeric_blocker(reader, &pc, WaveWidth::Wave64), "numeric-reader");
     EXPECT_EQ(pc, 5u);
-    EXPECT_FALSE(rdna2_raw_wave_wide_data_loads(reader, true).empty());
+    EXPECT_FALSE(rdna2_raw_wave_wide_data_loads(reader, WaveWidth::Wave64).empty());
     // And a plain copy of loaded words into EXEC is one at any width (#4574).
     const auto copied = program({.in_loop = {0xbefe0412u, 0x7e000301u, 0xbefe04c1u}});
-    EXPECT_EQ(numeric_blocker(copied, &pc, true), "derived-value-enters-exec");
+    EXPECT_EQ(numeric_blocker(copied, &pc, WaveWidth::Wave64), "derived-value-enters-exec");
     // Over every shape this file builds a few of, the 64-lane set is a subset of the default.
     const std::vector<Shape> shapes{
         {},
@@ -997,7 +1000,7 @@ TEST(RawWideReplayedLoad, TheSixtyFourLaneAnswerIsNeverLargerAndKeepsRealReaders
     };
     for (size_t index = 0; index < shapes.size(); ++index) {
         const auto instructions = program(shapes[index]);
-        const auto narrow = rdna2_raw_wide_data_loads(instructions, true);
+        const auto narrow = rdna2_raw_wide_data_loads(instructions, WaveWidth::Wave64);
         const auto wide = rdna2_raw_wide_data_loads(instructions);
         EXPECT_TRUE(std::includes(wide.begin(), wide.end(), narrow.begin(), narrow.end()))
             << "shape " << index;

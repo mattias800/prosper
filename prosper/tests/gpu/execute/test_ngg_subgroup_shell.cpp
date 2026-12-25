@@ -416,6 +416,37 @@ TEST(NggSubgroupShell, AMaskReadAsTwoNumbersHoldsTheLanesOfItsOwnWave) {
     }
 }
 
+// Astro Bot's lens sprites compare registers that one path never wrote. Hardware loads v0-v8 only, so
+// the guest reads whatever an earlier wave left there and the program is compiled (ADR 0038).
+TEST(NggSubgroupShell, ACompareOfAVgprHardwareNeverLoadsIsArbitraryNotARefusal) {
+    // Alone, and added to a user SGPR, which is a launch input like any other.
+    for (const uint32_t with_user_sgpr : {0xbf800000u, 0x4a3c3c0bu}) {   // s_nop; v30 += s11
+        SCOPED_TRACE(with_user_sgpr);
+        auto code = synthetic_program();
+        code.insert(code.begin() + 11,
+                    {0xd7650009u, 0x000100c1u, 0xd7660009u, 0x000212c1u,   // v9 = lane
+                     0xd4c40010u, 0x000212a5u,   // v_cmp_gt_u32 s[16:17], 37, v9
+                     0x7e060210u,   // v_mov_b32 v3, s16: a mask's dword, so the dispatcher
+                     0xbefe0410u,   // s_mov_b64 exec, s[16:17]
+                     0x7e3c0280u,   // v_mov_b32 v30, 0, in those lanes only
+                     0xbefe04c1u,   // s_mov_b64 exec, -1
+                     with_user_sgpr,
+                     // A loop only the dispatcher expresses, so the compare is in another case.
+                     0x7d8812a5u, 0xbf860001u, 0x7e3e0281u, 0x7d841309u, 0xbf870001u, 0xbf82fffdu,
+                     0x7da8131eu, 0xbefe04c1u});   // v_cmpx_gt_u32 v30, v9; s_mov_b64 exec, -1
+        const auto table = synthetic_resources();
+        NggSubgroupShellConfig config;
+        config.waves = 2;
+        config.user_sgprs = 4;
+        config.native_wave64 = true;
+        std::string why;
+        const auto module =
+            recompile_ngg_subgroup(code.data(), code.size(), &table, config, nullptr,
+                                   {RecompileDiagnosticStage::Vertex, 0x5a5a0100ull}, &why);
+        EXPECT_FALSE(module.empty()) << why;
+    }
+}
+
 TEST(NggSubgroupShell, NativeWave64MatchesPortableOnTheSyntheticProgram) {
     if (!prosper::test::ngg_native_wave64_supported(2))
         GTEST_SKIP() << "device cannot require full 64-lane compute subgroups";

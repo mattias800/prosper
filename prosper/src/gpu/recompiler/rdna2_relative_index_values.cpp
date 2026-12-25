@@ -49,6 +49,25 @@ class IndexQuery {
         return result;
     }
 
+    // Every value of a field that is at most `counts` bits wide, whatever it is taken from.
+    Answer fields(const Values& counts) {
+        const uint32_t widest = counts.empty() ? 32u : *counts.rbegin();
+        return widest > 5 ? std::nullopt : subsets(Values{(1u << widest) - 1u});
+    }
+
+    static std::optional<uint32_t> apply(uint32_t opcode, uint32_t a, uint32_t c) {
+        switch (opcode) {
+            case Op_BitwiseAnd: return a & c;
+            case Op_IAdd: return a + c;
+            case Op_ISub: return a - c;
+            case Op_IMul: return a * c;
+            case Op_ExtInst: return std::min(a, c);   // GLSL UMin, the only one collected
+            case Op_ShiftLeftLogical: return c < 32 ? std::optional(a << c) : std::nullopt;
+            case Op_ShiftRightLogical: return c < 32 ? std::optional(a >> c) : std::nullopt;
+            default: return std::nullopt;
+        }
+    }
+
     Answer binary(const Definition& definition, unsigned depth) {
         const auto left = query(definition.arguments[0], depth + 1);
         const auto right = query(definition.arguments[1], depth + 1);
@@ -62,9 +81,8 @@ class IndexQuery {
         Values result;
         for (uint32_t a : *left) {
             for (uint32_t c : *right) {
-                if (definition.opcode == Op_ShiftLeftLogical && c >= 32) return std::nullopt;
-                const uint32_t value = definition.opcode == Op_BitwiseAnd ? a & c : a << c;
-                if (!insert(result, value)) return std::nullopt;
+                const auto value = apply(definition.opcode, a, c);
+                if (!value || !insert(result, *value)) return std::nullopt;
             }
         }
         return result;
@@ -77,6 +95,10 @@ class IndexQuery {
         if (found == definitions.end()) return std::nullopt;
         const auto& definition = found->second;
         if (definition.opcode == Op_Bitcast) return query(definition.arguments[0], depth + 1);
+        if (definition.opcode == Op_BitFieldUExtract) {
+            const auto counts = query(definition.arguments[2], depth + 1);
+            return counts ? fields(*counts) : std::nullopt;
+        }
         if (definition.opcode != Op_Select) return binary(definition, depth);
         // Predicated VGPR storage retains inactive bits. Existing immutable EXEC ancestry
         // proves which arm is read in this cohort, without claiming anything about DATA.
@@ -91,6 +113,23 @@ class IndexQuery {
         return result;
     }
 
+    // The length of the instructions followed, 0 for any other.
+    static uint32_t width_of(uint32_t opcode) {
+        switch (opcode) {
+            case Op_Bitcast: return 4;
+            case Op_BitwiseAnd:
+            case Op_IAdd:
+            case Op_ISub:
+            case Op_IMul:
+            case Op_ShiftLeftLogical:
+            case Op_ShiftRightLogical: return 5;
+            case Op_Select:
+            case Op_BitFieldUExtract: return 6;
+            case Op_ExtInst: return 7;
+            default: return 0;
+        }
+    }
+
 public:
     IndexQuery(const SpirvCompute& b, const RegState& rs, uint32_t exec)
         : builder(b), state(rs), owner(exec) {
@@ -101,18 +140,18 @@ public:
                 break;
             }
             const uint32_t opcode = b.code[at] & 65535u;
-            const uint32_t expected = opcode == Op_Bitcast  ? 4u
-                                      : opcode == Op_Select ? 6u
-                                      : opcode == Op_BitwiseAnd || opcode == Op_ShiftLeftLogical
-                                          ? 5u
-                                          : 0u;
-            if (expected && width >= 3 && b.code[at + 1] == b.t_u32) {
+            const uint32_t expected = width_of(opcode);
+            // An extended instruction names its set and its number before the operands.
+            const uint32_t first = opcode == Op_ExtInst ? 5u : 3u;
+            const bool other_function = opcode == Op_ExtInst && width >= 5 &&
+                                        (b.code[at + 3] != b.glsl || b.code[at + 4] != Glsl_UMin);
+            if (expected && width >= 3 && b.code[at + 1] == b.t_u32 && !other_function) {
                 if (width != expected ||
                     !definitions
                          .emplace(
                              b.code[at + 2],
                              Definition{opcode,
-                                        {b.code.begin() + static_cast<std::ptrdiff_t>(at + 3),
+                                        {b.code.begin() + static_cast<std::ptrdiff_t>(at + first),
                                          b.code.begin() + static_cast<std::ptrdiff_t>(at + width)}})
                          .second) {
                     valid = false;

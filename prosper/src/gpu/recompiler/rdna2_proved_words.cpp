@@ -4,6 +4,7 @@
 #include "gpu/recompiler/ir/analysis/emission_facts.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_census.hpp"
 #include "gpu/recompiler/rdna2_current_word_roots.hpp"
+#include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
@@ -13,6 +14,29 @@
 #include <utility>
 
 namespace prosper::gpu {
+namespace {
+// The analysis answers for the guest's word; prosper has that word where it holds an SSA value.
+bool holds_guest_word(const RegState& rs, int reg) {
+    const auto value = rs.vreg.find(reg);
+    return value != rs.vreg.end() && value->second && !rs.vgpr_lane_slots.contains(reg) &&
+           !rs.vgpr_lane_mask_slots.contains(reg);
+}
+}   // namespace
+
+std::set<int> arbitrary_at_worst(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+    std::set<int> found;
+    const auto flow = rdna2_instruction_effects(in).lane_flow;
+    const bool own_lane = flow != Rdna2LaneFlow::ReadLane && flow != Rdna2LaneFlow::WriteLane &&
+                          flow != Rdna2LaneFlow::CrossLane;
+    if (auto* const facts = ir::analysis::EmissionFacts::active())
+        facts->read_vgprs(
+            in, emitted_routes(b), [&](int reg) { return holds_guest_word(rs, reg); },
+            [&](int reg, ir::analysis::EmissionFacts::Held held) {
+                const auto read = own_lane ? held.in_exec : held.every_lane;
+                if (read != ir::analysis::Validity::Hard) found.insert(reg);
+            });
+    return found;
+}
 
 void refresh_proved_words(const SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     using ir::analysis::Validity;
@@ -21,13 +45,10 @@ void refresh_proved_words(const SpirvCompute& b, RegState& rs, const Rdna2Inst& 
             return mark.second.placeholder;
         }))
         return;
-    // The fact is about the guest's word; prosper has that word where it holds an SSA value.
     const auto doubted = [&](int reg) {
         const auto mark = rs.vreg_source_marks.find(reg);
         if (mark == rs.vreg_source_marks.end() || !mark->second.placeholder) return false;
-        const auto value = rs.vreg.find(reg);
-        return value != rs.vreg.end() && value->second && !rs.vgpr_lane_slots.contains(reg) &&
-               !rs.vgpr_lane_mask_slots.contains(reg);
+        return holds_guest_word(rs, reg);
     };
     facts->read_vgprs(
         in, emitted_routes(b), doubted, [&](int reg, ir::analysis::EmissionFacts::Held held) {

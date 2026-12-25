@@ -78,8 +78,11 @@ void note_placeholder_memory_contract(const SpirvCompute&, const RegState&, cons
 PlaceholderRoots placeholder_roots_before(const PlaceholderOriginProgram&, uint32_t pc,
                                           const std::vector<PlaceholderWord>&);
 std::string format_placeholder_origins(const PlaceholderRoots&);
+// `not_hard`: VGPRs for which something better than this walk has shown that the lanes `in` reads hold
+// at worst what a register that was never loaded holds. Each is its own unloaded root.
 PlaceholderRoots fresh_placeholder_roots(const RegState&, const Rdna2Inst&,
-                                         const PlaceholderOriginProgram* fallback = nullptr);
+                                         const PlaceholderOriginProgram* fallback = nullptr,
+                                         const std::set<int>& not_hard = {});
 PlaceholderRoots loop_placeholder_roots(const RegState&, uint32_t header,
                                         const std::vector<int>& words,
                                         const PlaceholderOriginProgram* fallback = nullptr);

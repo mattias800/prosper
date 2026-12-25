@@ -7143,6 +7143,15 @@ inline int& depth_array_readback_failure_after_layers() {
     return count;
 }
 
+// Whether a retained depth array of this size may be taken. A CPU snapshot is one Float32 array in host
+// memory plus at most one layer of staging; the frontend's expanded sampling payload is a separate
+// owner. A GPU gather holds no host memory: its bound is above a sixteen-layer 1536x1536 cascade.
+constexpr bool retained_depth_array_fits(uint32_t width, uint32_t height, uint32_t layers,
+                                         bool cpu_snapshot) {
+    const uint64_t max_values = (uint64_t{cpu_snapshot ? 64u : 256u} << 20u) / sizeof(float);
+    return width && height && layers && width <= max_values / height / layers;
+}
+
 // Selection half of the retained depth-array bridge, shared by the CPU snapshot below and the
 // GPU-resident copy (tests/fixtures/retained_depth_array_gpu.h) so the two can never disagree about
 // which retained images a binding names or when it must be refused. The caller holds
@@ -7179,10 +7188,7 @@ inline PersistentDsDepthArrayStatus select_persistent_ds_depth_array(
     if (width > limits.maxImageDimension2D || height > limits.maxImageDimension2D ||
         first_layer >= max_layers || layer_count > max_layers - first_layer)
         return unavailable("retained depth array exceeds device extent or layer limits");
-    // One Float32 CPU snapshot, plus at most one layer of temporary staging. Bound allocation
-    // before multiplying extents; the frontend's expanded sampling payload is a separate owner.
-    constexpr size_t max_values = (64u << 20) / sizeof(float);
-    if (width > max_values / height / layer_count)
+    if (!retained_depth_array_fits(width, height, layer_count, flush_producer))
         return unavailable("retained depth array exceeds snapshot byte limit");
     if (backend_has_unproven_submission())
         return unavailable("Vulkan submission completion is unproven");
@@ -10050,6 +10056,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     }
     if (ngg_batch) descriptor_sets += ngg_batch->additional_sets();
     if (ngg_batch) storage_buffers += ngg_batch->additional_storage_descriptors();
+    if (ngg_batch) sampled_images += ngg_batch->additional_textures();
     const bool descriptor_pool_counts_fit =
         descriptor_sets <= UINT32_MAX && storage_buffers <= UINT32_MAX &&
         sampled_images <= UINT32_MAX && storage_images <= UINT32_MAX;

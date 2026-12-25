@@ -22,6 +22,21 @@ struct DecodedBufferDescriptor;
 void note_descriptor_decline(uint64_t program, uint32_t pc, std::span<const uint32_t> words,
                              const char* reason);
 
+// While it lives, declines this thread records for `folded` are filed under `asked`: a linked vertex
+// program is folded from a host copy of its words, and the compiler asks with its guest address.
+class DescriptorDeclineAlias {
+public:
+    DescriptorDeclineAlias(uint64_t folded, uint64_t asked);
+    ~DescriptorDeclineAlias();
+    DescriptorDeclineAlias(const DescriptorDeclineAlias&) = delete;
+    DescriptorDeclineAlias& operator=(const DescriptorDeclineAlias&) = delete;
+
+private:
+    uint64_t folded_, asked_;
+};
+// The address a program is known by: `asked` for the thread's `folded` program, else `program` itself.
+uint64_t descriptor_program_name(uint64_t program);
+
 // " (front end: <reason>, words ...)", or that the front end has no record of this use.
 std::string descriptor_decline_text(uint64_t program, uint32_t pc);
 

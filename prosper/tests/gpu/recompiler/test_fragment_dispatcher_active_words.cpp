@@ -172,6 +172,40 @@ TEST(FragmentDispatcherActiveWords, WideningExecKeepsTheSampleWhenEveryPixelTook
     refused_at(compile(sampled({0x7e0c0280u /* v6 = 0 */, kCmpxV6}, kFullExec)), 13);
 }
 
+// Astro Bot's lens sprites test alpha first. When no pixel of the wave survives they branch past the
+// program's end, to code that clears EXEC and signs off without a colour: those pixels are discarded.
+TEST(FragmentDispatcherActiveWords, ABranchToAKillPastTheEndDiscardsThePixels) {
+    const uint32_t clear = 0xbefe0480u;   // s_mov_b64 exec, 0
+    const uint32_t end = 0xbf810000u;
+    const auto killing = [&](const Words& kill) {
+        const Words test = {0xbea8047eu,   // s_mov_b64 s[40:41], exec
+                            kP1X, kP2X, 0x7c080880u,   // v_cmp_gt_f32 vcc, 0, v4
+                            0x8aa86a28u};   // s_andn2_b64 s[40:41], s[40:41], vcc
+        const Words rest = tail();
+        const uint32_t skip = static_cast<uint32_t>(rest.size());
+        return cat({test, {0xbf840000u | skip /* s_cbranch_scc0 past the end */}, rest, kill});
+    };
+    const auto kills = [](const Words& module) {
+        size_t count = 0;
+        for (size_t at = 5; at < module.size() && (module[at] >> 16); at += module[at] >> 16)
+            count += (module[at] & 0xffffu) == 252u;   // OpKill
+        return count;
+    };
+    // The export, compressed or not, needs DONE and VM; without VM the pixels keep the old mask.
+    const auto killed = compile(killing({clear, 0xf8001800u, 0u, end}));
+    ASSERT_FALSE(killed.module.empty()) << killed.reason;
+    EXPECT_TRUE(prosper::test::uses_dispatcher(killed.module));
+    const auto plain = compile(killing({end}));
+    ASSERT_FALSE(plain.module.empty()) << plain.reason;
+    EXPECT_EQ(kills(killed.module), kills(plain.module) + 1u);
+    for (const Words& other : {Words{clear, 0xf8000800u, 0u, end}, Words{0xf8001800u, 0u, end},
+                               Words{0xbefe0380u /* exec_lo only */, 0xf8001800u, 0u, end}}) {
+        const auto result = compile(killing(other));
+        EXPECT_TRUE(result.module.empty());
+        EXPECT_NE(result.reason.find("branch-target"), std::string::npos) << result.reason;
+    }
+}
+
 // The sample itself is refused (test_image_sampler_words), so no word depends on it.
 void refused_at_the_sample(const Result& result, uint32_t pc) {
     EXPECT_TRUE(result.module.empty());

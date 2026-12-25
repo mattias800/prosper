@@ -391,8 +391,16 @@ TEST(NggSubgroupBackend, ShellGuestBindingReflection) {
     EXPECT_FALSE(ngg_shell_guest_bindings(buffer(1, 5, false, 12), nullptr)) << "set 1";
     EXPECT_FALSE(ngg_shell_guest_bindings(buffer(0, 5, true, 12), nullptr)) << "descriptor array";
     EXPECT_FALSE(ngg_shell_guest_bindings(buffer(0, 5, false, 2), nullptr)) << "uniform block";
-    EXPECT_FALSE(ngg_shell_guest_bindings(module({op(25, {9, 2, 1, 0, 0, 0, 1, 0})}), nullptr))
-        << "an image";
+    // %9 = image, %11 = the image with its sampler, %12 its UniformConstant pointer, %13 the variable.
+    const auto texture = [&](uint32_t sampled, uint32_t pointee) {
+        return module({op(71, {13, 34, 0}), op(71, {13, 33, 7}), op(22, {2, 32}),
+                       op(25, {9, 2, 1, 0, 0, 0, sampled, 0}), op(27, {11, 9}),
+                       op(32, {12, 0, pointee}), op(59, {12, 13, 0})});
+    };
+    ASSERT_TRUE(ngg_shell_guest_bindings(texture(1, 11), &bindings));
+    EXPECT_EQ(bindings, std::vector<uint32_t>{7u | kNggGuestTexture});
+    EXPECT_FALSE(ngg_shell_guest_bindings(texture(2, 11), nullptr)) << "a storage image";
+    EXPECT_FALSE(ngg_shell_guest_bindings(texture(1, 9), nullptr)) << "an image without a sampler";
 }
 
 // ---- Kena end to end ------------------------------------------------------------------------------
@@ -1165,12 +1173,15 @@ NggSubgroupLimits vs_only_limits() {
 std::shared_ptr<const NggSubgroupDraw>
 vs_only_draw(std::vector<uint32_t> indices, std::string* why,
              std::span<const uint32_t> program = kVsOnlyPrimitiveShader,
-             const RenderVkCtx* layered = nullptr) {
+             const RenderVkCtx* layered = nullptr, const ShaderResourceTable* resources = nullptr,
+             uint32_t user_sgprs = 0) {
     static const ShaderResourceTable none;
     NggSubgroupDrawRequest request;
     request.linked_code = program.data();
     request.dwords = program.size();
-    request.resources = &none;
+    request.resources = resources ? resources : &none;
+    request.shell.user_sgprs = user_sgprs;
+    request.push_constants.assign(user_sgprs, 0u);
     request.limits = vs_only_limits();
     request.shape.topology = NggInputTopology::TriangleList;
     request.shape.vertex_count = static_cast<uint32_t>(indices.size());
@@ -1242,6 +1253,55 @@ TEST(NggSubgroupBackend, VsOnlyPrimitiveShaderDrawsItsTriangleIntoA2DTarget) {
     triangle.vertex_count = 3;
     EXPECT_EQ(plan_ngg_subgroups(triangle, merged).refusal, "ngg-limits-unusable")
         << "control: the same registers read as merged cannot be planned";
+}
+
+// The shell samples a texture (Astro Bot's particles): PARAM0.x is a texel instead of 0.25.
+TEST(NggSubgroupBackend, ThePrimitiveShaderSamplesATexture) {
+    const RenderVkCtx* ctx = backend();
+    if (!ctx) GTEST_SKIP() << "no backend device";
+    std::vector<uint32_t> code(std::begin(kVsOnlyPrimitiveShader),
+                               std::end(kVsOnlyPrimitiveShader));
+    const auto quarter = std::find(code.begin(), code.end(), 0x7E2202FFu);
+    ASSERT_NE(quarter, code.end()) << "v_mov_b32 v17, 0.25";
+    const auto pc = static_cast<uint32_t>(quarter - code.begin());
+    // image_sample_lz v17, v[15:16], s[8:15], s[16:19] dmask:0x1 ; s_waitcnt vmcnt(0)
+    const auto after_mov = code.erase(quarter, quarter + 2);
+    const std::array<uint32_t, 3> sample{0xf09c0108u, 0x0082110fu, 0xbf8c3f70u};
+    code.insert(after_mov, sample.begin(), sample.end());
+    ShaderResourceTable table;
+    ShaderResource texture;
+    texture.cls = ResourceClass::Texture;
+    texture.fetch_pc = pc;
+    texture.binding = 5;
+    texture.img_dim = 1;
+    table.resources.push_back(texture);
+    std::string why;
+    const auto ngg =
+        vs_only_draw({1, 3, 2}, &why, code, nullptr, &table, /*user_sgprs, s[8:19]*/ 12u);
+    ASSERT_TRUE(ngg) << why;
+    EXPECT_EQ(ngg->guest_bindings, std::vector<uint32_t>{5u | kNggGuestTexture});
+    const ResolvedPipelineState state = flipped_state();
+    const std::array<uint8_t, 4> pixel{204, 0, 0, 255};
+    BackendDraw draw;
+    draw.ngg_subgroup = ngg;
+    draw.fs = ngg_param_fragment(0, false);
+    draw.ps = &state;
+    FrameResource image;
+    image.binding = 5;
+    image.set = 0;
+    image.tw = image.th = 1;
+    image.tex_rgba = pixel.data();
+    draw.R.push_back(image);
+    BackendColorTarget target;
+    target.persistent_id = 0x4e4747340071ull;
+    target.load_existing = false;
+    target.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    const auto bytes = render_draws_rgba({draw}, kSize, kSize, nullptr, kClear, true, &target);
+    ASSERT_EQ(bytes.size(), static_cast<size_t>(kSize) * kSize * 16u);
+    const float* covered = texel(bytes, 0, kSize - 1, 0);
+    EXPECT_NEAR(covered[0], 0.8f, 0.005f) << "the texel the shell sampled";
+    EXPECT_EQ(covered[1], 0.5f);
+    EXPECT_EQ(texel(bytes, 0, 0, kSize - 1)[0], -1.0f) << "the uncovered half";
 }
 
 // #4808: a RectList through the live producer. Three corners of the screen, in each order that puts

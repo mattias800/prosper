@@ -105,6 +105,22 @@ TEST(SplitT8Cache, CacheHitStillChecksTheWordRead) {
     EXPECT_TRUE(proves(code, inputs(), cache.get())) << "and the right words still prove";
 }
 
+TEST(SplitT8Cache, ASystemPairIsAKnownBaseWhereTheFoldWasGivenIt) {
+    // A merged geometry program's table pointer arrives in s[0:1], below its user data.
+    const auto code = program(8);
+    const Inputs in = inputs();
+    const auto cache = make_split_t8_proof_cache();
+    const auto proves_with = [&](std::span<const uint32_t> system) {
+        const std::array<uint32_t, 4> user{};
+        return mapped_split_t8_reaches_use(code.data(), code.size(), 5u, 8, in.source_pc,
+                                           in.source_addr, user.data(), 4u, 8u, {}, cache.get(),
+                                           system);
+    };
+    EXPECT_TRUE(proves_with(in.user));
+    EXPECT_FALSE(proves_with({})) << "s[2:3] is neither user data nor a supplied system pair";
+    EXPECT_FALSE(proves_with(std::span(in.user).first(3))) << "half of the pair is not supplied";
+}
+
 TEST(SplitT8Cache, ProgramPastTheMemoryGuardIsRefused) {
     const auto code = program(kSplitT8MaxDwords);
     ASSERT_GT(code.size(), kSplitT8MaxDwords);

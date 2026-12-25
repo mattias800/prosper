@@ -251,6 +251,7 @@ void resolve_pass(ResolvePassContext& ctx) {
         if (retained_destination) resolved.guest_origins.merge(retained_destination->guest_origins);
         else resolved.guest_origins.observe(rdst, destination_bytes);
         resolved.guest_memory_current = false;   // the source's memory, not this one's
+        resolved.pixels_replaced();
         g_rtt[rdst] = std::move(resolved);    // dest inherits src content/extent/format
         // The one whole-entry copy into the cache: it may carry a footprint.
         if (g_rtt[rdst].volume_guest_bytes) g_volume_targets.note(rdst);

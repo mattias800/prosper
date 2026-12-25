@@ -136,11 +136,14 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         // stream first: the compact fold stream intentionally omits most VALU, including implicit
         // VCC writers that must invalidate a scalar-data proof through s106:s107.
         result->raw_wave_wide_data_load_pcs = rdna2_raw_wave_wide_data_loads(decoded);
-        // The 64-lane answer is a subset of the default one, so an empty default needs no second
-        // classification, and that is nearly every program.
-        if (!result->raw_wave_wide_data_load_pcs.empty())
+        // The answer for a known width is a subset of the default one, so an empty default needs no
+        // second classification, and that is nearly every program.
+        if (!result->raw_wave_wide_data_load_pcs.empty()) {
             result->raw_wave_wide_data_load_pcs_wave64 =
-                rdna2_raw_wave_wide_data_loads(decoded, /*wave64*/ true);
+                rdna2_raw_wave_wide_data_loads(decoded, WaveWidth::Wave64);
+            result->raw_wave_wide_data_load_pcs_wave32 =
+                rdna2_raw_wave_wide_data_loads(decoded, WaveWidth::Wave32);
+        }
         result->fragment_compiles_wave64 =
             rdna2_fragment_compiles_wave64(result->code.data(), result->code.size());
         result->gathers_at_lod =
@@ -150,10 +153,10 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         result->raw_x2_data_load_pcs = rdna2_proven_raw_x2_data_loads(decoded);
         result->raw_immediate_wide_data_load_pcs =
             rdna2_proven_raw_immediate_wide_data_loads(decoded);
-        // The wave size is not known here. The 64-lane answer is the larger one: a Wave32 program
-        // that needs one of its loads is refused by the recompiler, which asks with the real size.
+        // The wave size is not known here. The recompiler asks again with the real one and refuses a
+        // program that needs a load this answer leaves out.
         result->raw_register_wide_data_load_pcs = rdna2_proven_raw_register_wide_data_loads(
-            decoded, &result->raw_offset_scalar_source_pcs, /*wave64*/ true);
+            decoded, &result->raw_offset_scalar_source_pcs, WaveWidth::Wave64);
         result->raw_owned_wide_data_load_pcs = rdna2_owned_raw_wide_data_loads(decoded);
         result->raw_nested_wide_data_load_pcs = rdna2_proven_raw_nested_wide_data_loads(decoded);
         result->owned_nested_wide_chains = rdna2_owned_nested_wide_chains(decoded);
@@ -162,6 +165,12 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
             result->owned_raw_x2_write_plan =
                 raw_snapshot_write_plan(decoded, result->owned_raw_x2_chains);
         result->raw_nested_numeric_load_pcs = rdna2_raw_nested_numeric_loads(decoded);
+        if (!result->raw_nested_numeric_load_pcs.empty()) {
+            result->raw_nested_numeric_load_pcs_wave64 =
+                rdna2_raw_nested_numeric_loads(decoded, WaveWidth::Wave64);
+            result->raw_nested_numeric_load_pcs_wave32 =
+                rdna2_raw_nested_numeric_loads(decoded, WaveWidth::Wave32);
+        }
         retain_fold_instructions(decoded, result->instructions);
         if (!decoded.empty() && decoded.back().is_end) {
             result->fold_tail.end_pc = decoded.back().pc + decoded.back().len_dwords;
@@ -206,6 +215,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
              result->raw_owned_wide_data_load_pcs.capacity() +
              result->raw_nested_wide_data_load_pcs.capacity() +
              result->raw_nested_numeric_load_pcs.capacity() +
+             result->raw_nested_numeric_load_pcs_wave64.capacity() +
              result->owned_raw_x2_write_plan.descriptor_pcs.capacity() +
              result->owned_raw_x2_write_plan.storage_write_pcs.capacity()) *
                 sizeof(uint32_t) +

@@ -1162,6 +1162,8 @@ ShaderCompileKey make_shader_compile_key(
         ? std::min(vertex_lds_dwords, 16384u) : 0u;
     key.numbers_invocations =
         stage == ShaderProgramStage::Vertex && resources && resources->vertices_per_instance;
+    key.vertex_wave64 =
+        key.stage == ShaderProgramStage::Vertex && resources && resources->vertex_wave64;
     key.has_resource_table = resources != nullptr;
     // #2395: also once, not per key. make_shader_compile_key is 4.52% of total CPU in Blue
     // Prince gameplay and runs per draw per stage.
@@ -3043,7 +3045,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     bool trc = !reader && (g_dyntrace_force || PROSPER_ENV_ON("PROSPER_DYNTRACE"));
     if (trc && !g_dyntrace_force)
         if (const char* fa = PROSPER_ENV_VALUE("PROSPER_DYNTRACE_ADDR"))
-            trc = strtoull(fa, nullptr, 16) == (uint64_t)(uintptr_t)code;
+            trc = strtoull(fa, nullptr, 16) ==
+                  descriptor_program_name(reinterpret_cast<uintptr_t>(code));
     // A full scalar-fold trace is intentionally verbose. Live shaders can rebuild their stage table
     // thousands of times per scene, so permit a targeted diagnostic run to capture the first matching
     // fold without turning every subsequent frame into gigabytes of duplicate logging.
@@ -5189,7 +5192,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                 std::min<size_t>(rdna2_recompile_code_span(code, dwords),
                                                  kSplitT8MaxDwords),
                                 in.pc, tbase, mapped_t8_pcs, mapped_t8_addrs, user_sgprs, nsgpr,
-                                user_sgpr_base, image_writes, decoded->split_t8_cache.get());
+                                user_sgpr_base, image_writes, decoded->split_t8_cache.get(),
+                                {system_sgprs, system_sgprs ? nsystem_sgprs : 0u});
                     }
                     // The admission predicate lives in fold_t8_decline_reason so every decline
                     // names its gate in the [t8-dropped] witness (#4700).
@@ -6910,32 +6914,6 @@ void assign_convention_bindings(ShaderResourceTable& t, uint32_t first) {
         }
 }
 
-std::shared_ptr<ShaderResourceTable> merge_vertex_chain_resource_tables(
-        const std::shared_ptr<ShaderResourceTable>& prolog,
-        const std::shared_ptr<ShaderResourceTable>& main,
-        uint32_t main_pc_offset) {
-    if (!prolog && !main) return nullptr;
-    auto merged = std::make_shared<ShaderResourceTable>();
-    if (prolog) {
-        merged->resources = prolog->resources;
-        merged->vertices_per_instance = prolog->vertices_per_instance;
-    }
-    if (main) {
-        if (!merged->vertices_per_instance)
-            merged->vertices_per_instance = main->vertices_per_instance;
-        merged->resources.reserve(merged->resources.size() + main->resources.size());
-        for (ShaderResource resource : main->resources) {
-            if (resource.fetch_pc != 0xFFFFFFFFu) {
-                if (resource.fetch_pc > UINT32_MAX - main_pc_offset) return nullptr;
-                resource.fetch_pc += main_pc_offset;
-            }
-            merged->resources.push_back(std::move(resource));
-        }
-    }
-    assign_convention_bindings(*merged, 2u);
-    return merged;
-}
-
 GraphicsReadSource registered_graphics_read_source(uint64_t address) {
     const auto* header =
         static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code(address));
@@ -6973,6 +6951,8 @@ OwnedSnapshotNeeds owned_snapshot_needs(const GpuState& state,
                                               render.ps_addr);
     for (const auto [address, fragment] :
          {std::pair{render.es_addr, false}, std::pair{render.ps_addr, true}}) {
+        const LaunchWidth width =
+            fragment ? fragment_launch_width(render.ps_wave32) : vertex_launch_width(state);
         bool waves = false;
         if (captured_draw) {
             const auto decoded = captured->decoded_source(address);
@@ -6980,10 +6960,10 @@ OwnedSnapshotNeeds owned_snapshot_needs(const GpuState& state,
                 needs.other = true;
                 continue;
             }
-            waves = decoded->requires_owned_waves(fragment && !render.ps_wave32);
+            waves = decoded->requires_owned_waves(width);
             needs.other |= !decoded->owned_nested_wide_chains.empty();
         } else {
-            waves = graphics_program_requires_owned_waves(address, fragment && !render.ps_wave32);
+            waves = graphics_program_requires_owned_waves(address, width);
             const auto* header = static_cast<const AgcShaderHeader*>(
                 prosper_agc_shader_header_for_code(address));
             const auto words = header ? registered_shader_dwords(*header, address) : 0;
@@ -7028,6 +7008,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     // A linked merged-NGG chain (#3135 P5) folds the prolog+main words under the prolog's header.
     const auto* code =
         linked.empty() ? reinterpret_cast<const uint32_t*>(uintptr_t(code_addr)) : linked.data();
+    const DescriptorDeclineAlias declines_named(
+        linked.empty() ? 0u : reinterpret_cast<uintptr_t>(linked.data()), code_addr);
     const auto stage = is_ps ? ShaderProgramStage::Fragment : ShaderProgramStage::Vertex;
     if (checked_source && !checked_source->belongs_to(st, code_addr, draw_command_order, stage))
         return std::make_shared<ShaderResourceTable>();
@@ -7058,8 +7040,10 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             checked_source ? checked_source->source() : coupled_graphics_read_source(full_source);
         if (!checked_source) original_source->registered_header = hdr;
     }
-    if (std::any_of(full_source->raw_nested_numeric_load_pcs.begin(),
-                    full_source->raw_nested_numeric_load_pcs.end(), [&](uint32_t pc) {
+    const auto& nested_numeric = full_source->nested_numeric_loads(
+        is_ps ? fragment_launch_width(extract_render_state(st).ps_wave32)
+              : vertex_launch_width(st));
+    if (std::any_of(nested_numeric.begin(), nested_numeric.end(), [&](uint32_t pc) {
             return std::none_of(full_source->owned_nested_wide_chains.begin(),
                 full_source->owned_nested_wide_chains.end(),
                 [pc](const auto& chain) { return chain.child_pc == pc; });
@@ -7702,11 +7686,11 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         // by_srt_offset, and two DIFFERENT tables reusing one immediate would be ambiguous anyway).
         {
             // One publication per key, or per consuming pc: see srt_publication_dedupe.hpp.
-            SrtPublicationDedupe dedupe;
+            SrtPublicationDedupe dedupe(!linked.empty());
             for (const auto& u : srt_uses) {
                 if (!dedupe.admit(u)) continue;
                 const bool exact_mtbuf = u.kind == 1 && u.instruction_format != UINT32_MAX;
-                bool clash = exact_mtbuf || u.key == 0xFFFFFFFFu;
+                bool clash = exact_mtbuf || dedupe.keyless(u);
                 if (!clash)
                     for (const auto& r0 : t.resources) if (r0.srt_offset == u.key) { clash = true; break; }
                 if (clash && !exact_mtbuf) dedupe.note_clash(u);   // a real holder of the key
@@ -8099,6 +8083,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         if (nested_reader) nested_reader->publish(t);
         if (t.resources.empty() && !nested_reader) continue;
         t.vertices_per_instance = is_ps ? 0u : draw_vertex_count;
+        t.vertex_wave64 = !is_ps && vertex_launch_width(st) == LaunchWidth::Vertex64;
         assign_convention_bindings(t, is_ps ? kPsBindingBase : 2u);
         if (log) {
             fprintf(stderr, "[restab] %s code=0x%llx base=0x%x -> %zu resources:\n",

@@ -75,7 +75,18 @@ struct DepthArrayGpuSlot {
     // never recycled, so the next snapshot of this shape tries device-local memory again.
     bool off_device = false;
 
+    // Bytes of every slot alive: free in the pool, kept by a snapshot, or pinned by a batch.
+    static std::atomic<VkDeviceSize>& live_bytes() {
+        static std::atomic<VkDeviceSize> total{0};
+        return total;
+    }
+    void add_bytes(VkDeviceSize more) {
+        bytes += more;
+        live_bytes() += more;
+    }
+
     ~DepthArrayGpuSlot() {
+        live_bytes() -= bytes;
         if (!device) return;
         if (image) vkDestroyImage(device, image, nullptr);
         if (staging) vkDestroyImage(device, staging, nullptr);
@@ -92,6 +103,21 @@ struct DepthArrayGpuPool {
     VkDeviceSize free_bytes = 0;
     static constexpr size_t kMaxFreeSlots = 16;
     static constexpr VkDeviceSize kMaxFreeBytes = 256ull << 20;
+    // A caller about to pass kCompleteBatchBytes completes the batch first, which frees the copies
+    // nothing uses any more. The draws of the pass being built keep theirs, so that is no limit;
+    // kMaxLiveBytes is, and past it no slot is made and the draw is refused.
+    static constexpr VkDeviceSize kCompleteBatchBytes = 2ull << 30;
+    static constexpr VkDeviceSize kMaxLiveBytes = 4ull << 30;
+
+    // Oldest first, until `bytes` more fit. The newest slot always stays, however large, or an array
+    // above the budget would be allocated anew for every copy.
+    void make_room(VkDeviceSize bytes) {
+        while (!free.empty() &&
+               (free.size() >= kMaxFreeSlots || free_bytes + bytes > kMaxFreeBytes)) {
+            free_bytes -= free.front()->bytes;
+            free.erase(free.begin());
+        }
+    }
 };
 inline DepthArrayGpuPool& depth_array_gpu_pool() {
     // Deliberately leaked: the device may already be gone at static destruction. Free slots are
@@ -121,8 +147,8 @@ struct PersistentDsDepthArrayGpuImage {
         std::lock_guard lock(pool.mutex);
         // A snapshot whose batch failed has undefined contents and possibly an unknown layout;
         // the slot is reinitialised from UNDEFINED on reuse, so recycling it is still correct.
-        if (!slot->off_device && pool.free.size() < DepthArrayGpuPool::kMaxFreeSlots &&
-            slot->bytes <= DepthArrayGpuPool::kMaxFreeBytes - pool.free_bytes) {
+        if (!slot->off_device) {
+            pool.make_room(slot->bytes);
             pool.free_bytes += slot->bytes;
             pool.free.push_back(std::move(slot));
         }
@@ -147,6 +173,22 @@ inline bool depth_array_gpu_allocate(const RenderVkCtx& ctx, VkMemoryRequirement
     return true;
 }
 
+// Whether one more slot of this shape would pass `limit`. A single slot is always allowed.
+inline bool depth_array_gpu_copy_exceeds(VkDeviceSize limit, VkFormat format, uint32_t width,
+                                         uint32_t height, uint32_t layers) {
+    const VkDeviceSize texels = static_cast<VkDeviceSize>(width) * height * layers;
+    const VkDeviceSize wanted = texels * (format == VK_FORMAT_R32_SFLOAT ? 4u + 4u : 16u + 4u + 4u);
+    const VkDeviceSize live = DepthArrayGpuSlot::live_bytes().load();
+    return live && live + wanted > limit;
+}
+
+// Whether the batch should complete before a copy of this shape is recorded into it.
+inline bool depth_array_gpu_batch_is_due(VkFormat format, uint32_t width, uint32_t height,
+                                         uint32_t layers) {
+    return depth_array_gpu_copy_exceeds(DepthArrayGpuPool::kCompleteBatchBytes, format, width,
+                                        height, layers);
+}
+
 inline std::unique_ptr<DepthArrayGpuSlot> depth_array_gpu_slot(
         const RenderVkCtx& ctx, VkFormat format, uint32_t width, uint32_t height,
         uint32_t layers) {
@@ -167,11 +209,23 @@ inline std::unique_ptr<DepthArrayGpuSlot> depth_array_gpu_slot(
         }
     }
     ++depth_array_gpu_copy_stats().pool_misses;
+    {   // free slots of other shapes give way first
+        std::lock_guard lock(pool.mutex);
+        while (!pool.free.empty() &&
+               depth_array_gpu_copy_exceeds(DepthArrayGpuPool::kCompleteBatchBytes, format, width,
+                                            height, layers)) {
+            pool.free_bytes -= pool.free.front()->bytes;
+            pool.free.erase(pool.free.begin());
+        }
+    }
+    if (depth_array_gpu_copy_exceeds(DepthArrayGpuPool::kMaxLiveBytes, format, width, height,
+                                     layers))
+        return nullptr;
+    const bool expanded = format != VK_FORMAT_R32_SFLOAT;
     auto slot = std::make_unique<DepthArrayGpuSlot>();
     slot->device = ctx.dev;
     slot->format = format;
     slot->width = width; slot->height = height; slot->layers = layers;
-    const bool expanded = format != VK_FORMAT_R32_SFLOAT;
     auto make_image = [&](VkFormat image_format, VkImageUsageFlags usage, VkImage& image,
                           VkDeviceMemory& memory) {
         VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -190,7 +244,7 @@ inline std::unique_ptr<DepthArrayGpuSlot> depth_array_gpu_slot(
         VkMemoryRequirements requirements{};
         vkGetImageMemoryRequirements(ctx.dev, image, &requirements);
         if (!depth_array_gpu_allocate(ctx, requirements, memory, slot->off_device)) return false;
-        slot->bytes += requirements.size;
+        slot->add_bytes(requirements.size);
         return vkBindImageMemory(ctx.dev, image, memory, 0) == VK_SUCCESS;
     };
     if (!make_image(format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -213,7 +267,7 @@ inline std::unique_ptr<DepthArrayGpuSlot> depth_array_gpu_slot(
     vkGetBufferMemoryRequirements(ctx.dev, slot->buffer, &buffer_requirements);
     if (!depth_array_gpu_allocate(ctx, buffer_requirements, slot->buffer_memory,
                                   slot->off_device)) return nullptr;
-    slot->bytes += buffer_requirements.size;
+    slot->add_bytes(buffer_requirements.size);
     if (vkBindBufferMemory(ctx.dev, slot->buffer, slot->buffer_memory, 0) != VK_SUCCESS)
         return nullptr;
     return slot;

@@ -21,7 +21,7 @@
 // with firstVertex = first_block * LW * K over that W's region.
 //
 // SET-0 RESOURCES. The shell reads its guest resources through set 0, at the bindings listed in
-// `guest_bindings` (storage buffers only; a shell declaring an image, sampler or uniform block is
+// `guest_bindings` (storage buffers and sampled textures; a shell declaring anything else is
 // refused here). The draw carrying this description supplies them as its own set-0 resources.
 #pragma once
 
@@ -86,7 +86,7 @@ struct NggSubgroupDraw {
     uint32_t lds_bytes = 0;   // the shell's workgroup LDS (RSRC2_GS.LDS_SIZE), for device admission
     std::vector<NggSubgroupWaveGroup> groups;   // ascending W: the dispatch order
     std::vector<NggSubgroupRun> runs;   // plan order: the draw order
-    std::vector<uint32_t> guest_bindings;   // set-0 storage-buffer bindings the shells read
+    std::vector<uint32_t> guest_bindings;   // set-0 bindings the shells read (kNggGuestTexture)
     std::vector<uint32_t> push_constants;   // s8.. (then s0:s1 when the address is known)
 };
 
@@ -114,8 +114,8 @@ struct NggSubgroupDrawRequest {
 // Plans, compiles and lays out the draw. Returns null with `refusal` set ("reason=<name> ...") on
 // any refusal of its parts, or: ngg-draw-plan (the planner refused; its reason follows),
 // ngg-draw-empty (no subgroups), ngg-draw-layout-varies (the shells' record layouts differ by W),
-// ngg-draw-guest-resource-unsupported (a shell declares an image, sampler or non-storage block, or
-// a set other than 0 and 2), ngg-draw-geometry-unavailable (the route needs a geometry stage that
+// ngg-draw-guest-resource-unsupported (a shell declares a storage image, a uniform block,
+// a descriptor array, or a set other than 0 and 2), ngg-draw-geometry-unavailable (the route needs a geometry stage that
 // could not be built), ngg-draw-push-constants (the words disagree with the shell configuration),
 // ngg-interpolation-geometry-needs-triangles (an interpolation stage for a line list).
 std::shared_ptr<const NggSubgroupDraw>
@@ -143,8 +143,12 @@ assemble_ngg_subgroup_draw(const NggSubgroupDrawRequest& request,
 // FNV-1a over 32-bit words (the shell pipeline key).
 uint64_t ngg_words_hash(const std::vector<uint32_t>& words);
 
-// The set-0 bindings a shell module declares, or false when it declares anything the backend
-// cannot bind as a plain storage buffer (see ngg-draw-guest-resource-unsupported).
+// Set in a guest binding that is a sampled texture (a combined image and sampler); otherwise the binding
+// is a plain storage buffer.
+inline constexpr uint32_t kNggGuestTexture = 1u << 31;
+
+// The set-0 bindings a shell module declares, ascending within each kind, or false when it declares
+// anything the backend cannot bind as one of those two (see ngg-draw-guest-resource-unsupported).
 bool ngg_shell_guest_bindings(const std::vector<uint32_t>& spirv, std::vector<uint32_t>* bindings);
 
 }   // namespace prosper::gpu

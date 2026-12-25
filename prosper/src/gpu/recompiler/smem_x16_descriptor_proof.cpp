@@ -115,6 +115,24 @@ bool smem_x16_branch_lifetime_is_descriptors(const std::vector<Rdna2Inst>& ins,
                 image_source = true;
             }
         }
+        // A V# in one of the four quarters (Astro Bot's particles load a T# and two V#s at once),
+        // read by an instruction that has its own exact-PC buffer.
+        const bool reads_buffer =
+            in.fmt == Rdna2Format::MUBUF || (in.fmt == Rdna2Format::SMEM && in.opcode >= 8u);
+        const uint32_t descriptor_source = in.fmt == Rdna2Format::SMEM ? 0u : 1u;
+        if (reads_buffer && in.src[descriptor_source].kind == OperandKind::SGPR &&
+            overlaps(state.live, in.src[descriptor_source].value, 4)) {
+            const int word = in.src[descriptor_source].value - base;
+            const ShaderResource* resource = rt.by_fetch_pc(in.pc);
+            const auto mask = static_cast<uint16_t>(word < 0 || word > 12 ? 0u : 0xfu << word);
+            if (!mask || (word & 3) || (state.live & mask) != mask || !resource ||
+                resource->fetch_pc != in.pc ||
+                (resource->cls != ResourceClass::ConstantBuffer &&
+                 (in.fmt == Rdna2Format::SMEM || resource->cls != ResourceClass::VertexBuffer)))
+                return false;
+            consumed[word / 8] = true;
+            consumer_indices.insert(state.index);
+        }
         if (scalar_implicit_destination_read_width(in) &&
             overlaps(state.live, in.dst.value, scalar_implicit_destination_read_width(in)))
             return false;
@@ -128,6 +146,7 @@ bool smem_x16_branch_lifetime_is_descriptors(const std::vector<Rdna2Inst>& ins,
                   operand.value <= 124))
                 continue;
             if (image_source && source == 1) continue;
+            if (reads_buffer && source == descriptor_source) continue;
             uint32_t width = 1;
             if (in.fmt == Rdna2Format::MIMG && source == 2) {
                 if (!rdna2_mimg_reads_sampler(in)) continue;
