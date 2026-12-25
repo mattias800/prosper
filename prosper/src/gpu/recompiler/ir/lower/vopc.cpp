@@ -5,9 +5,17 @@
 #include "gpu/recompiler/ir/lower/vopc_mask_write.hpp"
 #include "gpu/recompiler/ir/ops/vector_subword.hpp"
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 
 namespace prosper::gpu::ir {
+
+namespace {
+// Of the compares vopc_mask_zero_compare_source knows (and ==, !=): true when no lane differs.
+bool equal_to_zero(const Rdna2Inst& in) {
+    return in.opcode == 0xe2 || in.opcode == 0xe3 || in.opcode == 0xe6;
+}
+}   // namespace
 
 bool lower_vopc(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok, bool allow_wave,
                 bool allow_exec_update) {
@@ -16,11 +24,26 @@ bool lower_vopc(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, bool& ok, bo
 
 bool VopcLowering::lower() {
     // V_CMP_{EQ,NE}_U64 of two lane masks: their words are not needed to tell whether they differ.
+    // Against zero the ordered forms ask the same (vopc_mask_zero_compare_source): mask <= 0 and
+    // 0 >= mask are "equal", mask > 0 and 0 < mask are not.
     if (allow_wave && b.fragment_mask_compare_pcs.contains(in.pc))
         if (const uint32_t different = fragment_masks_differ(b, rs, in)) {
-            write_vopc_mask(b, rs, in, in.opcode == 0xe2 ? b.logical_not(different) : different,
+            write_vopc_mask(b, rs, in, equal_to_zero(in) ? b.logical_not(different) : different,
                             false);
             return true;
+        }
+    if (allow_wave && b.is_compute && !b.ngg_workgroup_shell && b.wave_size == 64)
+        if (const int source = vopc_mask_zero_compare_source(in); source >= 0) {
+            const auto held = rs.sreg_bool.find(source);
+            const uint32_t mask = source == 106                ? rs.vcc
+                                  : held != rs.sreg_bool.end() ? held->second
+                                                               : 0;
+            if (const uint32_t any = !mask                    ? 0
+                                     : b.native_subgroup_size ? b.native_wave_any(mask)
+                                                              : b.guest_wave_any(mask)) {
+                write_vopc_mask(b, rs, in, equal_to_zero(in) ? b.logical_not(any) : any, false);
+                return true;
+            }
         }
     ra = val(in.src[0]);   // raw bits (f16 compares re-derive)
     rc = val(in.src[1]);

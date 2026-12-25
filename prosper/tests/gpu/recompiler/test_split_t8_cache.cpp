@@ -231,3 +231,28 @@ TEST(SplitT8Cache, SameLengthEditIsReanalysed) {
     code[4] = 0xBE88246Au;   // s_and_saveexec_b64 s[8:9], vcc
     EXPECT_FALSE(ask()) << "same length, different bytes: the cached proof must not be reused";
 }
+
+// The proof is about the program's own bytes; what follows them in guest memory is not analysed, and
+// a kept proof does not decode the program again to find out where it ends.
+TEST(SplitT8Cache, WordsAfterTheProgramDoNotChangeTheAnswer) {
+    auto code = program(8);
+    const auto alone = prosper::gpu::test::split_t8_uses_for(code);
+    ASSERT_EQ(alone.size(), 1u);
+    for (const uint32_t trailing : {0xBF800000u, 0xffffffffu}) {
+        code.insert(code.end(), 64, trailing);
+        for (int time = 0; time < 2; ++time)
+            EXPECT_EQ(prosper::gpu::test::split_t8_uses_for(code).size(), 1u);
+    }
+}
+
+// s_load_dwordx8 s[8:15], s[2:3], 0; image_load / image_sample_lz with SSAMP naming s[0:3].
+TEST(ImageUse, OnlyAnInstructionThatSamplesHasASampler) {
+    const auto sampled = [](uint32_t image) {
+        const auto uses = prosper::gpu::test::split_t8_uses_for(
+            {0xF40C0201u, 0xFA000000u, image, 0x00020009u, 0xBF810000u});
+        EXPECT_EQ(uses.size(), 1u);
+        return !uses.empty() && uses[0].has_samp;
+    };
+    EXPECT_TRUE(sampled(0xF09C0108u));
+    EXPECT_FALSE(sampled(0xF0000108u)) << "s[0:3] are user data, not a sampler";
+}

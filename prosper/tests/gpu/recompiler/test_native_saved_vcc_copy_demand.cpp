@@ -2,9 +2,11 @@
 // to reconstruct departed lanes. Current-generation DATA, aliases and unproved paths
 // still refuse at the copy; original bytes and the entry Bool domains own that proof.
 #include "bpermute_spirv_oracle.hpp"
+#include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 
 namespace prosper::gpu {
 namespace {
@@ -78,7 +80,7 @@ struct Emitter {
         return emit(decode(code)[1]);
     }
     void expect_copy_refusal() const {
-        EXPECT_EQ(b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+        EXPECT_TRUE(b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"));
         EXPECT_EQ(b.stage_reject_pc, 1u);
         EXPECT_EQ(ballots(b), 0u);
     }
@@ -371,4 +373,59 @@ TEST(NativeSavedVccCopyDemand, ProductionNumericCndmaskInputStillRefuses) {
               std::string::npos);
     EXPECT_NE(last_terminal_reject_reason(address).find("pc=7 "), std::string::npos);
 }
+
+// Launch data settles a branch, and the arm it skips is not translated.
+TEST(NativeSavedVccCopyDemand, AProgramWithoutItsSettledArmKeepsTheProof) {
+    const auto code = program({0xbf840001u, 0xbf800000u});   // s_cbranch_scc0 over an s_nop
+    auto shortened = decode(code);
+    const auto branch = std::ranges::find(shortened, Rdna2Format::SOPP, &Rdna2Inst::fmt);
+    ASSERT_NE(branch, shortened.end());
+    branch->opcode = 0x02;
+    shortened.erase(branch + 1);
+    {
+        Emitter e;
+        e.prove(code, nullptr, &shortened);
+        EXPECT_TRUE(e.emit(shortened[1]));
+        // The dispatcher asks again for the same program; another one is not covered.
+        initialize_saved_mask_word_proof(e.b, shortened, code.data(), code.size(), e.b.btrue(),
+                                         &e.rs);
+        EXPECT_TRUE(native_vcc_copy_is_bool_only(e.b, shortened[1]));
+        auto other = shortened;
+        other.pop_back();
+        initialize_saved_mask_word_proof(e.b, other, code.data(), code.size(), e.b.btrue(), &e.rs);
+        EXPECT_FALSE(native_vcc_copy_is_bool_only(e.b, shortened[1]));
+    }
+    // Not a part of the guest's program: an instruction differs, or the entry is missing.
+    auto altered = shortened;
+    altered[0].src[0].value = 107;
+    const std::vector<Rdna2Inst> late(shortened.begin() + 1, shortened.end());
+    for (const auto& foreign : {altered, late}) {
+        Emitter e;
+        e.prove(code, nullptr, &foreign);
+        EXPECT_FALSE(native_vcc_copy_is_bool_only(e.b, shortened[1]));
+    }
+}
+
+// Whether the mask that s_or_b64 forms at pc 0 is wanted as a number.
+bool or_is_data(uint32_t dst, const std::vector<uint32_t>& reader) {
+    Emitter e;
+    e.rs.sreg_bool[22] = e.b.btrue();
+    std::vector<uint32_t> code{0x88801614u | (dst << 16u)};
+    code.insert(code.end(), reader.begin(), reader.end());
+    code.push_back(end);
+    e.prove(code);
+    return e.b.native_logical_data_demand_pcs.contains(0);
+}
+
+TEST(NativeLogicalDataDemand, AskingWhetherAnyLaneIsSetReadsNoWord) {
+    EXPECT_FALSE(or_is_data(106, {0xd4e4006au, 0x0001006au}));   // v_cmp_gt_u64 vcc, vcc, 0
+    EXPECT_TRUE(or_is_data(106, {0xd4e4006au, 0x0001026au}));   // v_cmp_gt_u64 vcc, vcc, 1
+}
+
+TEST(NativeLogicalDataDemand, AnImageLoadReadsNoSampler) {
+    EXPECT_FALSE(or_is_data(0, {0xf0000108u, 0x00020100u}));   // image_load, SSAMP field s[0:3]
+    EXPECT_TRUE(or_is_data(0, {0xf09c0108u, 0x00020100u}));   // image_sample_lz reads them
+    EXPECT_TRUE(or_is_data(8, {0xf0000108u, 0x00020100u})) << "the descriptor is still read";
+}
+
 }   // namespace prosper::gpu

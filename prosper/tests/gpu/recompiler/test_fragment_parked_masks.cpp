@@ -115,3 +115,25 @@ TEST_P(FragmentParkedMask, ComesBackAsTheMaskItWas) {
 
 INSTANTIATE_TEST_SUITE_P(Programs, FragmentParkedMask, testing::ValuesIn(cases()),
                          [](const auto& test) { return std::string(test.param.name); });
+
+// v_cmp_*_u64 vcc, mask, 0: which lanes the mask holds is lost, whether it holds one is not. The mask
+// has a bit in some lanes, in none, or in lane 40 alone, and only some lanes ask.
+TEST(MaskAgainstZero, IsTheAnswerOfAWholeWave) {
+    const std::string kStart = "v_mov_b32_e32 v3, 0\n";
+    for (const Target target : kTargets)
+        for (const char* set :
+             {"v_cmp_le_u32_e64 s[4:5], 5, v0\n", "v_cmp_gt_u32_e64 s[4:5], 0, v0\n",
+              "v_cmp_eq_u32_e64 s[4:5], 40, v0\n"})
+            for (const char* ask : {"lt_u64_e64 vcc, 0, s[4:5]", "eq_u64_e64 vcc, s[4:5], 0",
+                                    "le_u64_e64 vcc, s[4:5], 0", "gt_u64_e64 vcc, s[4:5], 0",
+                                    "ne_u64_e64 vcc, 0, s[4:5]", "ge_u64_e64 vcc, 0, s[4:5]"}) {
+                std::string error;
+                const std::string text = kStart + set + "s_and_b64 s[4:5], s[4:5], s[4:5]\nv_cmp_" +
+                                         ask + "\nv_cndmask_b32_e64 v3, 1, 2, vcc\n";
+                const auto body = parse(text, error);
+                if (!body) FAIL() << error << text;
+                const Outcome out = Harness{}.run(*body, target);
+                EXPECT_EQ(name(out.verdict), name(Verdict::Pass))
+                    << name(target) << " " << set << ask << ": " << out.detail;
+            }
+}

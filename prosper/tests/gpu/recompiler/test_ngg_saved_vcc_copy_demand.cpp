@@ -98,7 +98,7 @@ struct Emitter {
                          nullptr, true, active, true);
     }
     void expect_refusal(uint32_t pc = 1) const {
-        EXPECT_EQ(b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+        EXPECT_TRUE(b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"));
         EXPECT_EQ(b.stage_reject_pc, pc);
         EXPECT_EQ(ballots(b), 0u);
     }
@@ -306,7 +306,7 @@ TEST(NggSavedVccCopyDemand, IndependentHighWordMoveAndSelectCannotBecomeWholeRoo
         e.prove(code);
         ASSERT_TRUE(e.emit(decode(code)[1]));
         EXPECT_FALSE(e.emit(decode(code)[2]));
-        EXPECT_EQ(e.b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+        EXPECT_TRUE(e.b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"));
         EXPECT_EQ(ballots(e.b), 0u);
     }
 }
@@ -462,7 +462,7 @@ TEST(NggSavedVccCopyDemand, ExceptionClosesTheOwnedPhaseAndCannotRestoreRevokedA
     initialize_saved_mask_word_proof(e.b, public_prefix, code.data(), code.size(), 0, &e.rs);
     e.prove(code);
     EXPECT_FALSE(e.emit(decode(code)[2]));
-    EXPECT_EQ(e.b.stage_reject_reason, "saved-mask-copy-words-unavailable");
+    EXPECT_TRUE(e.b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"));
 }
 
 namespace {

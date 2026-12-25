@@ -18,6 +18,11 @@ void initialize_native_logical_data_demand(SpirvCompute& b, const std::vector<Rd
 // Narrow an existing original fragment proof; never establish selected-entry authority.
 void retain_fragment_copy_demand_intersection(SpirvCompute&, const std::vector<Rdna2Inst>& selected,
                                               const RegState* original_entry);
+// The same for a compute program without the branches its launch data settles. False, with nothing
+// changed, when `selected` is not such a part of `original`, entered at its first instruction.
+bool retain_selected_compute_copies(SpirvCompute&, const std::vector<Rdna2Inst>& original,
+                                    const std::vector<Rdna2Inst>& selected,
+                                    const RegState* original_entry);
 // Pure MUST provenance; it grants no emitter permit or physical-word authority.
 std::set<uint32_t> fragment_survivor_mask_producers(const SpirvCompute&,
                                                     const std::vector<Rdna2Inst>&,
@@ -27,6 +32,8 @@ void initialize_native_logical_uniform_entry_proof(SpirvCompute& b,
                                                    const RegState* initial);
 bool native_logical_producer_has_full_participation(const SpirvCompute& b, const Rdna2Inst& in);
 bool native_logical_data_demanded(const SpirvCompute& b, const Rdna2Inst& in);
+// The SGPR of the mask that a V_CMP_*_U64 into VCC compares with zero ("is any lane set"), or -1.
+int vopc_mask_zero_compare_source(const Rdna2Inst& in);
 bool native_vcc_copy_entry_masks_match(const SpirvCompute& b, const RegState* initial);
 bool native_vcc_copy_execution_domain_matches(const SpirvCompute& b);
 bool native_vcc_copy_is_bool_only(const SpirvCompute& b, const Rdna2Inst& in);

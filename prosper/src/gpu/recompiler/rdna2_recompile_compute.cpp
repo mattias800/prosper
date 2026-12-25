@@ -1275,7 +1275,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                 b.stage_reject_reason == "unmodelled-scalar-publication";
             fold_attempt->missing_mask_words =
                 b.stage_reject_reason == "saved-mask-physical-word-unavailable" ||
-                b.stage_reject_reason == "saved-mask-copy-words-unavailable";
+                b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable");
         }
     };
     if (b.native_subgroup_size != b.wave_size)   // else every read takes the first lane's value

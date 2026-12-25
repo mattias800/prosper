@@ -1,4 +1,5 @@
 // service_recognizers.cpp -- which instruction is a candidate for which dispatcher service.
+#include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -130,30 +131,8 @@ bool ServiceRecognizers::compute_dpp_add_row_mask(const Rdna2Inst& in) const {
     return b.is_compute && is_vadd_nc_u32_dpp_partial_row(in);
 }
 
-// VOPC e64 can compare a complete 64-bit scalar mask as integer data. Generated Wave64 code
-// uses `v_cmp_gt_u64 vcc,vcc,0` to broadcast (old VCC != 0) back into every active VCC lane.
-// The per-invocation mask representation has no 64-bit scalar payload, but the comparison is
-// exactly one guest-wave ANY vote. Keep the admission deliberately narrow: unsigned B64,
-// architectural VCC destination, one proven mask source, literal zero, and predicates whose
-// result is either ANY or !ANY. Other B64 arithmetic comparisons remain fail-visible.
 int ServiceRecognizers::vopc_mask_zero_compare_source(const Rdna2Inst& in) const {
-    if (in.fmt != Rdna2Format::VOPC || vopc_is_cmpx(in.opcode) ||
-        in.dst.kind != OperandKind::SGPR || in.dst.value != 106 || in.src_abs[0] || in.src_abs[1] ||
-        in.src_neg[0] || in.src_neg[1])
-        return -1;
-    auto zero = [](const Operand& operand) {
-        return operand.kind == OperandKind::InlineInt && operand.value == 0;
-    };
-    auto possible_mask = [](const Operand& operand) {
-        return operand.kind == OperandKind::SGPR || operand.kind == OperandKind::Special;
-    };
-    const bool mask_first =
-        in.opcode == 0xe2 || in.opcode == 0xe3 || in.opcode == 0xe4 || in.opcode == 0xe5;
-    const bool mask_second =
-        in.opcode == 0xe1 || in.opcode == 0xe2 || in.opcode == 0xe5 || in.opcode == 0xe6;
-    if (mask_first && possible_mask(in.src[0]) && zero(in.src[1])) return in.src[0].value;
-    if (mask_second && zero(in.src[0]) && possible_mask(in.src[1])) return in.src[1].value;
-    return -1;
+    return prosper::gpu::vopc_mask_zero_compare_source(in);
 }
 
 bool ServiceRecognizers::vopc_mask_zero_compare_inverts(const Rdna2Inst& in) const {

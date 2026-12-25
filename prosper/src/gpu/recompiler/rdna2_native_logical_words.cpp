@@ -12,6 +12,32 @@
 #include <optional>
 
 namespace prosper::gpu {
+
+// VOPC e64 can compare a complete 64-bit scalar mask as integer data. Generated Wave64 code
+// uses `v_cmp_gt_u64 vcc,vcc,0` to broadcast (old VCC != 0) back into every active VCC lane.
+// The per-invocation mask representation has no 64-bit scalar payload, but the comparison is
+// exactly one guest-wave ANY vote. Keep the admission deliberately narrow: unsigned B64,
+// architectural VCC destination, one proven mask source, literal zero, and predicates whose
+// result is either ANY or !ANY. Other B64 arithmetic comparisons remain fail-visible.
+int vopc_mask_zero_compare_source(const Rdna2Inst& in) {
+    if (in.fmt != Rdna2Format::VOPC || vopc_is_cmpx(in.opcode) ||
+        in.dst.kind != OperandKind::SGPR || in.dst.value != 106 || in.src_abs[0] || in.src_abs[1] ||
+        in.src_neg[0] || in.src_neg[1])
+        return -1;
+    auto zero = [](const Operand& operand) {
+        return operand.kind == OperandKind::InlineInt && operand.value == 0;
+    };
+    auto possible_mask = [](const Operand& operand) {
+        return operand.kind == OperandKind::SGPR || operand.kind == OperandKind::Special;
+    };
+    const bool mask_first =
+        in.opcode == 0xe2 || in.opcode == 0xe3 || in.opcode == 0xe4 || in.opcode == 0xe5;
+    const bool mask_second =
+        in.opcode == 0xe1 || in.opcode == 0xe2 || in.opcode == 0xe5 || in.opcode == 0xe6;
+    if (mask_first && possible_mask(in.src[0]) && zero(in.src[1])) return in.src[0].value;
+    if (mask_second && zero(in.src[0]) && possible_mask(in.src[1])) return in.src[1].value;
+    return -1;
+}
 namespace {
 std::set<int> copy_entry_masks(const RegState* initial) {
     std::set<int> roots{126, 127};
@@ -512,7 +538,15 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                     (pair.kind == OperandKind::SGPR || pair.kind == OperandKind::Special) &&
                     !mask_source(masks_before[i], pair, in))
                     mark(reads[i], pair.value, 2);
-        if (relays[i] || mask_reduction || mask_compare || lane_mask_compare) continue;
+        // V_CMP_GT_U64 vcc, mask, 0 asks whether any lane is set (emit_vopc_mask_zero_compare), which
+        // is a vote and reads no word either.
+        const int zero_compared = vopc_mask_zero_compare_source(in);
+        const bool any_lane_compare =
+            zero_compared >= 0 &&
+            (fragment_copy_domain(b) || (b.is_compute && !b.ngg_workgroup_shell)) &&
+            mask_source(masks_before[i], in.src[in.src[0].kind == OperandKind::InlineInt], in);
+        if (relays[i] || mask_reduction || mask_compare || lane_mask_compare || any_lane_compare)
+            continue;
         // Canonical MBCNT halves consume the saved Bool view, just like the emitter's
         // mbcnt_source_bit route. Its accumulator remains numeric DATA. A mismatched half
         // or a source without an all-path mask root supplies no such exemption.
@@ -578,7 +612,10 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                 width = source == 0 ? (in.opcode >= 0x08 ? 4u : 2u) : 1u;
             if (in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF)
                 width = source == 1 ? 4u : 1u;
-            if (in.fmt == Rdna2Format::MIMG) width = source == 1 ? 8u : (source == 2 ? 4u : 1u);
+            if (in.fmt == Rdna2Format::MIMG) {
+                if (source == 2 && !rdna2_mimg_reads_sampler(in)) continue;   // SSAMP is unused
+                width = source == 1 ? rdna2_mimg_resource_words(in) : (source == 2 ? 4u : 1u);
+            }
             if (width == UINT32_MAX) continue;   // the shared inventory says this field is not read
             if (!width) width = 128;
             mark(reads[i], operand.value, width);
@@ -719,7 +756,8 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
         const auto& in = original[i];
         if (reachable[i] && parks_mask(i) && !after[i].test(static_cast<size_t>(copy_bit(i))))
             result.parked_masks.insert(in.pc);
-        if (reachable[i] && fragment_copy_domain(b) && compares_equality_of_u64(in) &&
+        if (reachable[i] && fragment_copy_domain(b) &&
+            (compares_equality_of_u64(in) || vopc_mask_zero_compare_source(in) >= 0) &&
             mask_source(masks_before[i], in.src[0], in) &&
             mask_source(masks_before[i], in.src[1], in))
             result.mask_compares.insert(in.pc);
@@ -746,7 +784,8 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
             result.fragment_copies.insert(original[i].pc);
         else if (ngg_vcc_copy(b, original[i]) && relays[i] && !(after[i] & kills[i]).any())
             result.ngg_copies.insert(original[i].pc);
-        else if (fragment_vcc_copy(b, original[i]))
+        else if (fragment_vcc_copy(b, original[i]) ||
+                 (native_vcc_copy(b, original[i]) && relays[i]))
             if (const auto reader = find_reader(i)) result.data_reader[original[i].pc] = *reader;
     }
     return result;
@@ -779,6 +818,32 @@ void initialize_native_logical_data_demand(SpirvCompute& b, const std::vector<Rd
     b.fragment_parked_mask_pcs = result.parked_masks;
     b.fragment_mask_compare_pcs = result.mask_compares;
     b.fragment_parked_reload_roots = result.parked_reloads;
+}
+
+bool retain_selected_compute_copies(SpirvCompute& b, const std::vector<Rdna2Inst>& original,
+                                    const std::vector<Rdna2Inst>& selected,
+                                    const RegState* original_entry) {
+    if (!b.is_compute || b.is_fragment_packet() || b.ngg_workgroup_shell || selected.empty() ||
+        original.empty() || selected.front().pc != original.front().pc ||
+        !native_vcc_copy_entry_masks_match(b, original_entry))
+        return false;
+    // In program order, and only branches rewritten.
+    auto at = original.begin();
+    for (const auto& in : selected) {
+        at = std::find_if(at, original.end(), [&](const auto& other) { return other.pc == in.pc; });
+        if (at == original.end()) return false;
+        const bool branch =
+            at->fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(at->opcode);
+        if (!branch && (in.synthetic_terminator || !(in == *at))) return false;
+        ++at;
+    }
+    // CONFIDENCE: HIGH -- as for a pixel program below: a copy that no path of either program reads
+    // as DATA is a copy of the predicate alone.
+    const auto demand = analyze_logical_data_demand(b, selected, original_entry);
+    std::erase_if(b.native_bool_only_vcc_copy_pcs,
+                  [&](uint32_t pc) { return !demand.native_copies.contains(pc); });
+    b.saved_mask_selected_program = selected;
+    return true;
 }
 
 void retain_fragment_copy_demand_intersection(SpirvCompute& b,
