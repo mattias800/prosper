@@ -12649,6 +12649,21 @@ GuestGpuWriteQuery guest_gpu_writes_since(const GuestGpuWriteSnapshot& snapshot,
     }
     return GuestGpuWriteQuery::Unchanged;
 }
+GuestGpuWriteQuery guest_gpu_memory_writes_since(GuestGpuWriteSnapshot& snapshot, uint64_t addr,
+                                                 uint64_t size) {
+    const GuestGpuWriteQuery numeric = guest_gpu_writes_since(snapshot, addr, size);
+    if (numeric != GuestGpuWriteQuery::Unchanged) return numeric;
+    const auto& writes = g_guest_gpu_writes.writes;
+    // Memory the mapping table does not know has no second guest address.
+    const bool may_have_alias =
+        snapshot.write_count < writes.size() && guest_virtual_address_tracked(addr);
+    for (size_t i = snapshot.write_count; may_have_alias && i < writes.size(); ++i)
+        if (guest_memory_topology_relation(addr, size, writes[i].addr, writes[i].size) !=
+            GuestMemoryTopologyRelation::Disjoint)
+            return GuestGpuWriteQuery::Overlap;
+    snapshot.write_count = writes.size();
+    return GuestGpuWriteQuery::Unchanged;
+}
 LiveRenderPhase live_render_phase()       { return g_live_phase; }
 void set_ordered_operation_observer(OrderedOperationObserver observer) {
     g_ordered_operation_observer.store(observer, std::memory_order_relaxed);

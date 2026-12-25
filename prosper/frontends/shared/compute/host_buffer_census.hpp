@@ -17,7 +17,8 @@ namespace prosper::frontend {
 
 struct HostBufferCensus {
     static constexpr size_t kMaxRows = 4096, kShown = 16;
-    static constexpr uint64_t kMinBytes = 64 * 1024;   // smaller copies are counted together
+    static constexpr uint64_t kMinBytes =
+        uint64_t{64} * 1024;   // smaller copies are counted together
     struct Row {
         uint64_t count = 0, bytes = 0, largest = 0;
     };
@@ -30,8 +31,10 @@ struct HostBufferCensus {
         Row* row = &rest;
         if (bytes >= kMinBytes) {
             const auto found = rows.find(address);
-            if (found != rows.end()) row = &found->second;
-            else if (rows.size() < kMaxRows) row = &rows[address];
+            if (found != rows.end())
+                row = &found->second;
+            else if (rows.size() < kMaxRows)
+                row = &rows[address];
         }
         ++row->count;
         row->bytes += bytes;

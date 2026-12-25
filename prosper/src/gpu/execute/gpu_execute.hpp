@@ -1221,6 +1221,12 @@ enum class GuestGpuWriteQuery {
 GuestGpuWriteSnapshot guest_gpu_write_snapshot();
 GuestGpuWriteQuery guest_gpu_writes_since(const GuestGpuWriteSnapshot& snapshot,
                                            uint64_t addr, uint64_t size);
+// The same question about the memory behind the range: the guest may map one physical range twice
+// and write it through the other address. A write the mapping table cannot place counts as Overlap
+// when the range itself is tracked guest memory. Unchanged moves the snapshot forward, so no write
+// is compared twice for one keeper.
+GuestGpuWriteQuery guest_gpu_memory_writes_since(GuestGpuWriteSnapshot& snapshot, uint64_t addr,
+                                                 uint64_t size);
 
 // Whether the per-submit write journal is armed ON THIS THREAD (#2289). Diagnostic only.
 //

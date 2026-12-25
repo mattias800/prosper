@@ -17,6 +17,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -267,12 +268,28 @@ std::shared_ptr<const std::vector<uint32_t>> ngg_linked_chain(const uint32_t* pr
                                                               size_t main_dwords) {
     // No prolog: an NGG VS that is its own primitive shader runs as one program (#3135 P7).
     if (!prolog != !prefix_dwords || !main || !main_dwords) return nullptr;
+    static std::mutex mutex;
+    // A few programs draw nearly everything, and finding where one ends decodes all of it. The same
+    // words need that once: these hold everything the answer below was made from.
+    struct Recent {
+        std::vector<uint32_t> prefix, main;
+        std::shared_ptr<const std::vector<uint32_t>> chain;
+    };
+    static std::deque<Recent> recent;
+    const auto same = [](const std::vector<uint32_t>& kept, const uint32_t* now, size_t dwords) {
+        return kept.size() == dwords && std::equal(kept.begin(), kept.end(), now);
+    };
+    {
+        const std::lock_guard lock(mutex);
+        for (const Recent& r : recent)
+            if (same(r.main, main, main_dwords) && same(r.prefix, prolog, prefix_dwords))
+                return r.chain;
+    }
     const size_t main_span = rdna2_recompile_code_span(main, main_dwords);
     if (!main_span) return nullptr;
     std::vector<uint32_t> words;
     if (prolog) words.assign(prolog, prolog + prefix_dwords);
     words.insert(words.end(), main, main + main_span);
-    static std::mutex mutex;
     static std::map<std::vector<uint32_t>,
                     std::pair<std::shared_ptr<const std::vector<uint32_t>>, uint64_t>>
         chains;
@@ -287,7 +304,12 @@ std::shared_ptr<const std::vector<uint32_t>> ngg_linked_chain(const uint32_t* pr
             if (it->second.second < oldest->second.second) oldest = it;
         chains.erase(oldest);
     }
-    return chains[words].first;
+    const auto chain = chains[words].first;
+    if (recent.size() >= 16u) recent.pop_back();
+    recent.push_front(
+        {prolog ? std::vector<uint32_t>(prolog, prolog + prefix_dwords) : std::vector<uint32_t>{},
+         std::vector<uint32_t>(main, main + main_dwords), chain});
+    return chain;
 }
 
 bool read_ngg_user_data(const GpuState& state, uint32_t count, std::vector<uint32_t>* words) {

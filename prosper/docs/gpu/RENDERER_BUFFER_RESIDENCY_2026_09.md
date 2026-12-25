@@ -59,6 +59,22 @@ its additional pass write proof; use nonzero allowances to compare populations w
 keeping that proof active. Changing this allowance also changes reuse opportunities,
 so it does not isolate driver allocation costs by itself.
 
+## One copy per submit (December 2026)
+
+Retention across submits is off by default, so each pass copied the guest buffers it reads. A title
+that draws from the same few multi-megabyte arenas in about 80 passes a frame then copied 1.5 TB in
+200 s (*Astro Bot*, `[host-buffers]`). `tests/fixtures/submit_buffer_copies.h` lets the passes of one
+ordered submit share one copy of a range of at least 64 KiB:
+
+- the submit's write journal (`guest_gpu_memory_writes_since`) must say the memory behind the range
+  is unchanged since it was copied, also through another mapping; anything else makes a new copy;
+- every program of the pass, and the compute half of its NGG draws, must provably write no guest
+  buffer. prosper's own NGG export and counter buffers (descriptor set 2) do not count;
+- another submit never reuses a copy, because the guest may have written anything before it.
+
+`PROSPER_NO_SUBMIT_BUFFER_REUSE=1` is the control arm. `[host-buffers]`, printed at exit, lists what
+draws still copy, worst first.
+
 ## Measurements and their limits
 
 These same-binary captures use `ae90fca570e3d08e8b0076d5a3c6ded3f815ded5`, before the live-owner

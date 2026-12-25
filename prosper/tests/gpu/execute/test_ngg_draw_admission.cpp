@@ -471,6 +471,16 @@ TEST_F(NggLiveDraw, LinkedChainIsTheHardwareOrderAndStable) {
     EXPECT_EQ(ngg_linked_chain(p.prolog.data(), p.prefix, p.main.data(), p.main.size()), linked)
         << "a repeated chain keeps one stable copy (the fold's decode cache keys by address)";
     EXPECT_FALSE(ngg_linked_chain(p.prolog.data(), p.prefix, nullptr, 0));
+    // The game loads another program at the same address, or runs this one without its prolog.
+    std::vector<uint32_t> main = p.main;
+    ASSERT_EQ(ngg_linked_chain(p.prolog.data(), p.prefix, main.data(), main.size()), linked);
+    main[0] = 0xbf800000u;   // s_nop 0
+    const auto replaced = ngg_linked_chain(p.prolog.data(), p.prefix, main.data(), main.size());
+    ASSERT_TRUE(replaced);
+    EXPECT_EQ((*replaced)[p.prefix], 0xbf800000u);
+    const auto alone = ngg_linked_chain(nullptr, 0, main.data(), main.size());
+    ASSERT_TRUE(alone);
+    EXPECT_EQ(alone->front(), 0xbf800000u);
     auto in = kena_input();
     in.linked.reset();
     EXPECT_STREQ(realize_ngg_live_draw(in, radv()).refusal, "ngg-program-unavailable");

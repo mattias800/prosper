@@ -43,15 +43,22 @@ inline std::atomic<bool>& gpu_retile_poison_output_for_test() {
     return enabled;
 }
 
+// A result buffer's memory is pooled, so any earlier command may have written it as another buffer.
+inline void record_recycled_output_barrier(VkCommandBuffer command, VkPipelineStageFlags stage,
+                                           VkAccessFlags access) {
+    VkMemoryBarrier recycled{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    recycled.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    recycled.dstAccessMask = access;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, stage, 0, 1, &recycled, 0,
+                         nullptr, 0, nullptr);
+}
+
 // A linear guest image's bytes, straight from the finished image (TRANSFER_SRC_OPTIMAL) into the
 // buffer that holds a result until the guest reads it. `output` may be recycled memory.
 inline void record_linear_result(VkCommandBuffer command, VkImage image, VkBuffer output,
                                  const VkBufferImageCopy& region) {
-    VkMemoryBarrier recycled{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    recycled.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    recycled.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &recycled, 0, nullptr, 0, nullptr);
+    record_recycled_output_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   VK_ACCESS_TRANSFER_WRITE_BIT);
     vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output, 1,
                            &region);
     prosper::gpu::record_host_read_barrier(command, output);
@@ -342,19 +349,14 @@ struct GpuRetilePipeline {
         }
         // A pooled allocation can have a previous device writer under a different
         // buffer handle. Every output word, including padding, is shader-written.
-        VkMemoryBarrier recycled{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        recycled.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-        recycled.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         if (gpu_retile_poison_output_for_test().load(std::memory_order_relaxed)) {
             // Dirty padding makes a missing shader store fail even on fresh memory.
-            VkMemoryBarrier before_poison = recycled;
-            before_poison.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before_poison, 0, nullptr, 0, nullptr);
+            record_recycled_output_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                           VK_ACCESS_TRANSFER_WRITE_BIT);
             vkCmdFillBuffer(command, written, 0, p.tiled_bytes, 0xa5a5a5a5u);
         }
-        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &recycled, 0, nullptr, 0, nullptr);
+        record_recycled_output_barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                       VK_ACCESS_SHADER_WRITE_BIT);
         if (from_image) {
             VkImageMemoryBarrier before{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
             before.srcQueueFamilyIndex = before.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;

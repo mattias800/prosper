@@ -72,10 +72,10 @@ inline bool record_uniform_clear(BoundImage& bi, const std::optional<std::array<
 // guest memory are what was there before the clear, so a program that reads it, or that leaves some
 // texels unwritten, must not see them.
 enum class StorageClear : uint8_t {
-    None,       // the metadata does not say so: guest memory holds the texels
-    Image,      // recorded in `bi`: the GPU clears the image, nothing is uploaded
-    Texels,     // the image does not hold the guest's own texels, or only some results go back:
-                // convert zero texels like any other source
+    None,   // the metadata does not say so: guest memory holds the texels
+    Image,   // recorded in `bi`: the GPU clears the image, nothing is uploaded
+    Texels,   // the image does not hold the guest's own texels, or only some results go back:
+    // convert zero texels like any other source
 };
 inline StorageClear record_storage_clear(BoundImage& bi, const prosper::gpu::ShaderResource& r,
                                          bool from_renderer) {
