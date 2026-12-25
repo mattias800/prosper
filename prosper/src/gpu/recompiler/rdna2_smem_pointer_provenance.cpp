@@ -25,8 +25,8 @@ void seed_smem_pointer_provenance(RegState& rs, const std::vector<Rdna2Inst>& in
     const auto owned_wide_data = rdna2_owned_raw_wide_data_loads(ins);
     rs.smem_raw_owned_wide_data_loads.insert(owned_wide_data.begin(), owned_wide_data.end());
     std::vector<uint32_t> raw_offset_scalar_sources;
-    const auto raw_register_wide_data =
-        rdna2_proven_raw_register_wide_data_loads(ins, &raw_offset_scalar_sources, wave_size == 64);
+    const auto raw_register_wide_data = rdna2_proven_raw_register_wide_data_loads(
+        ins, &raw_offset_scalar_sources, wave_width(wave_size));
     rs.smem_raw_offset_scalar_source_pcs.insert(raw_offset_scalar_sources.begin(),
                                                 raw_offset_scalar_sources.end());
     rs.smem_raw_register_wide_data_loads.insert(raw_register_wide_data.begin(),
@@ -35,7 +35,7 @@ void seed_smem_pointer_provenance(RegState& rs, const std::vector<Rdna2Inst>& in
     rs.smem_owned_nested_wide_chains = rdna2_owned_nested_wide_chains(ins);
     rs.smem_raw_nested_wide_data_loads.insert(raw_nested_wide_data.begin(),
                                               raw_nested_wide_data.end());
-    const auto raw_wide_data = rdna2_raw_wide_data_loads(ins);
+    const auto raw_wide_data = rdna2_raw_wide_data_loads(ins, wave_width(wave_size));
     rs.smem_raw_wide_data_loads.insert(raw_wide_data.begin(), raw_wide_data.end());
     rs.smem_pointer_analysis_done = true;
 }

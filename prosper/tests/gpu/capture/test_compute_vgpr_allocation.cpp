@@ -111,6 +111,19 @@ TEST(ComputeVgprAllocation, UnknownContractsRetainTheirOlderWriterFormat) {
     ASSERT_TRUE(deserialize_gpu_capture(encode(c), back, error)) << error;
     EXPECT_LT(back.format_version, 80u);
 }
+TEST(ComputeVgprAllocation, AVertexLaunchWidthIsPartOfTheKey) {
+    ShaderCompileKey narrow, wide;
+    narrow.stage = wide.stage = ShaderProgramStage::Vertex;
+    narrow.code = wide.code = std::make_shared<const std::vector<uint32_t>>(fixture::program());
+    narrow.code_hash = wide.code_hash = hash_shader_code(*narrow.code);
+    EXPECT_TRUE(narrow == wide);
+    wide.vertex_wave64 = true;
+    EXPECT_FALSE(narrow == wide);
+    EXPECT_NE(ShaderCompileKeyHash::compute_impl<true>(narrow),
+              ShaderCompileKeyHash::compute_impl<true>(wide));
+    EXPECT_NE(ShaderCompileKeyHash::compute_impl<false>(narrow),
+              ShaderCompileKeyHash::compute_impl<false>(wide));
+}
 TEST(ComputeVgprAllocation, CacheKeysAndSidecarsDistinguishTheAllocationContract) {
     auto known = fixture::config(23);
     auto unknown = known;

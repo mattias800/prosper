@@ -624,7 +624,16 @@ bool draw_requires_original_scalar_bank(const GpuState& state);
 // Can this draw be given an ordered scalar read point at all? Such a point depends on the draws queued
 // before it; false means issue_scalar refuses it whatever they are.
 bool draw_can_take_scalar_read_point(const GpuState& state);
-bool graphics_program_requires_owned_waves(uint64_t address, bool fragment_launch_wave64 = false);
+// How many lanes a graphics launch runs, as far as its registers say: whether a compare into a register
+// pair wrote both words, and a mask operand read both, depends on it. Fragment64 counts only for a program the fragment compiler
+// also runs 64 lanes wide.
+enum class LaunchWidth : uint8_t { Unknown, Vertex64, Fragment64, Wave32 };
+LaunchWidth vertex_launch_width(const GpuState& state);   // VGT_SHADER_STAGES_EN.GS_W32_EN
+inline LaunchWidth fragment_launch_width(bool ps_wave32) {
+    return ps_wave32 ? LaunchWidth::Wave32 : LaunchWidth::Fragment64;
+}
+bool graphics_program_requires_owned_waves(uint64_t address,
+                                           LaunchWidth width = LaunchWidth::Unknown);
 // The owned-wave refusal decided by register state alone (fragment launch, output and depth
 // extents), or null. No producer publication can change it, so prepare_draw_owned_waves asks it
 // before the producer check and the executor asks it before an authoritative flush.
@@ -779,7 +788,7 @@ checked_graphics_source(std::shared_ptr<const OrderedScalarBankReadPoint>, const
 SharedShaderAnalysis checked_graphics_source_analysis(const CheckedGraphicsSource*);
 bool checked_graphics_source_current(const CheckedGraphicsSource*);
 bool checked_graphics_source_requires_owned_waves(const CheckedGraphicsSource*,
-                                                  bool fragment_launch_wave64 = false);
+                                                  LaunchWidth width = LaunchWidth::Unknown);
 GraphicsReadSource checked_graphics_source_observation(const CheckedGraphicsSource*);
 std::shared_ptr<const OriginalFragmentDrawProducer>
 seal_original_fragment_draw_producer(const OrderedScalarBankReadPoint&, const GpuState&,
@@ -2332,20 +2341,20 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             prosper::diagnostics::perf::DropReason::ShaderSourceWindow);
         return false;
     }
+    // A launch names its wave width, and whether a wide load is read as a number can depend on it:
+    // at 64 lanes a compare into a register pair replaces both loaded words. The fragment compiler
+    // below is handed the same rs.ps_wave32 (#4555).
+    const LaunchWidth vertex_width = vertex_launch_width(ds);
     const bool owned_vertex =
-        checked_vertex ? checked_graphics_source_requires_owned_waves(checked_vertex.get())
-                       : graphics_program_requires_owned_waves(vs_program_addr);
-    // A fragment launch names its wave width, and whether a wide load is read as a number can
-    // depend on it: at 64 lanes a compare into a register pair replaces both loaded words. The
-    // fragment compiler below is handed the same rs.ps_wave32 (#4555). The vertex launch width
-    // is not plumbed, so the vertex stage keeps the width-agnostic answer.
-    const bool fragment_launch_wave64 = !rs.ps_wave32;
+        checked_vertex
+            ? checked_graphics_source_requires_owned_waves(checked_vertex.get(), vertex_width)
+            : graphics_program_requires_owned_waves(vs_program_addr, vertex_width);
+    const LaunchWidth fragment_width = fragment_launch_width(rs.ps_wave32);
     const bool owned_fragment =
         !pixel_shader_unused &&
         (checked_fragment
-             ? checked_graphics_source_requires_owned_waves(checked_fragment.get(),
-                                                            fragment_launch_wave64)
-             : graphics_program_requires_owned_waves(rs.ps_addr, fragment_launch_wave64));
+             ? checked_graphics_source_requires_owned_waves(checked_fragment.get(), fragment_width)
+             : graphics_program_requires_owned_waves(rs.ps_addr, fragment_width));
     std::shared_ptr<const GraphicsOwnedWaveDraw> owned_waves;
     std::vector<uint32_t> owned_indices;
     if (owned_vertex || owned_fragment) {
@@ -2751,6 +2760,10 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     candidate_facts.chained = vertex_chain;
     candidate_facts.fused = vs_program_addr != rs.es_addr;
     candidate_facts.names_back_half = chain_addr != 0;
+    candidate_facts.whole_program =
+        candidate_facts.vertex_failed && !vertex_chain && !candidate_facts.fused &&
+        ngg_program_is_whole(reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(rs.es_addr)),
+                             vs_program_dwords);
     candidate_facts.link_refusal = !vertex_dwords         ? "ngg-front-no-source"
                                    : !vertex_prolog.valid ? vertex_prolog.refusal
                                    : !chain_dwords        ? "ngg-main-no-source"

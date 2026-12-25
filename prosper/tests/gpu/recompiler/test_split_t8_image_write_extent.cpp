@@ -283,6 +283,41 @@ TEST(SplitT8ImageWriteExtent, X16ProofAdmitsTwoStoresDespiteUnusedSamplerField) 
         << "an image_store has no sampler, so its SSAMP field must not count as reading s0";
 }
 
+// Astro Bot's particles: one load brings a T# in s[8:15] and two V#s in s[16:19] and s[20:23].
+TEST(SplitT8ImageWriteExtent, X16ProofAdmitsATextureAndTwoBuffers) {
+    // clang-format off: one line per instruction
+    const std::vector<uint32_t> code = {
+        0xf4100200u, 0xfa000000u,   // pc0 s_load_dwordx16 s[8:23], s[0:1]
+        0xf09c0f08u, 0x01020400u,   // pc2 image_sample_lz s[8:15], s[32:35]
+        0xe0302000u, 0x80040800u,   // pc4 buffer_load_dword s[16:19]
+        0xf4200a0au, 0xfa000000u,   // pc6 s_buffer_load_dword s[20:23]
+        0xbf840000u,                // pc8 s_cbranch_scc0: the proof of a branched program
+        0xbf810000u,
+    };
+    // clang-format on
+    const auto admitted = [](const std::vector<uint32_t>& words,
+                             const std::vector<uint32_t>& buffers) {
+        std::vector<Rdna2Inst> ins;
+        rdna2_walk(words.data(), words.size(), ins);
+        ShaderResourceTable table;
+        const auto add = [&](ResourceClass cls, uint32_t pc) {
+            ShaderResource resource;
+            resource.cls = cls;
+            resource.fetch_pc = pc;
+            table.resources.push_back(resource);
+        };
+        add(ResourceClass::Texture, 2u);
+        for (uint32_t pc : buffers) add(ResourceClass::ConstantBuffer, pc);
+        return proven_smem_x16_descriptor_loads(ins, &table, 64).contains(0u);
+    };
+    EXPECT_TRUE(admitted(code, {4u, 6u}));
+    EXPECT_FALSE(admitted(code, {4u})) << "the constant read has no buffer of its own";
+    EXPECT_FALSE(admitted(code, {6u})) << "the buffer load has no buffer of its own";
+    auto astride = code;
+    astride[6] = 0xf4200a09u;   // sbase s[18:21]: across the two V#s
+    EXPECT_FALSE(admitted(astride, {4u, 6u}));
+}
+
 TEST(SplitT8ImageWriteExtent, ThreeConsecutiveStoresAfterDominatingLoads) {
     // Synthetic branchy x16/x8 fixture: the loads dominate every path that reaches a store.
     // The first mip-chain writer must preserve the second descriptor only when disjoint.

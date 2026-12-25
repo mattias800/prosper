@@ -106,3 +106,15 @@ TEST(DescriptorDecline, ATableLoadedThroughANullPointerKeepsThatCause) {
     EXPECT_STREQ(lost.load_cause(0, false, true, 0), "words-unknown");
     EXPECT_STREQ(lost.load_cause(2, true, false, 8), "loaded-at-unknown-offset");
 }
+
+TEST(DescriptorDecline, ALinkedProgramIsFiledUnderTheAddressTheCompilerAsksWith) {
+    constexpr uint64_t kHostCopy = 0x7f0000001000, kGuest = 0x500000100;
+    {
+        const DescriptorDeclineAlias alias(kHostCopy, kGuest);
+        EXPECT_EQ(descriptor_program_name(kHostCopy), kGuest);
+        EXPECT_EQ(descriptor_program_name(0x1234), 0x1234u) << "another program keeps its name";
+        note_descriptor_decline(kHostCopy, 67, {}, "words-unknown");
+    }
+    EXPECT_EQ(descriptor_program_name(kHostCopy), kHostCopy) << "the alias ends with its scope";
+    EXPECT_EQ(descriptor_decline_text(kGuest, 67), " (front end: words-unknown)");
+}

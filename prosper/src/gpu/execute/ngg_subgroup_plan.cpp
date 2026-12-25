@@ -28,18 +28,22 @@ NggSubgroupLimits decode_ngg_subgroup_limits(uint32_t vgt_gs_onchip_cntl, uint32
 namespace {
 
 uint32_t prims_per_instance(const NggDrawShape& draw) {
+    if (draw.topology == NggInputTopology::PointList) return draw.vertex_count;
     if (draw.topology == NggInputTopology::TriangleList) return draw.vertex_count / 3u;
     return draw.vertex_count >= 3u ? draw.vertex_count - 2u : 0u;
 }
 
-// The three input vertices of instance-local primitive `p`, in input order: positions in the
+// The input vertices of instance-local primitive `p`, in input order: positions in the
 // vertex stream, mapped through the index buffer for an indexed draw. A strip's odd triangles are
 // kept in natural order (p, p+1, p+2); whether the hardware swaps them for the GS is open question 3
 // on #3135, so admission accepts strips only where the order cannot matter.
+// A point names its vertex three times.
 std::array<uint32_t, 3> prim_vertices(const NggDrawShape& draw, uint32_t p) {
-    std::array<uint32_t, 3> at = draw.topology == NggInputTopology::TriangleList
-                                     ? std::array<uint32_t, 3>{3u * p, 3u * p + 1u, 3u * p + 2u}
-                                     : std::array<uint32_t, 3>{p, p + 1u, p + 2u};
+    std::array<uint32_t, 3> at{p, p, p};
+    if (draw.topology == NggInputTopology::TriangleList)
+        at = {3u * p, 3u * p + 1u, 3u * p + 2u};
+    else if (draw.topology == NggInputTopology::TriangleStrip)
+        at = {p, p + 1u, p + 2u};
     if (draw.indices)
         for (uint32_t& v : at) v = (*draw.indices)[v];
     return at;
@@ -66,6 +70,7 @@ NggSubgroupPlan plan_ngg_subgroups(const NggDrawShape& draw, const NggSubgroupLi
                             : std::min(limits.es_verts_per_subgroup, limits.vert_group_size);
     // Without a GS the exported vertices are the ES vertices themselves.
     if (limits.vs_only) es_limit = std::min(es_limit, limits.max_out_verts_per_subgroup);
+    const bool points = draw.topology == NggInputTopology::PointList;
     const uint32_t lanes = limits.wave_lanes;
     const uint32_t max_waves = std::min(
         lanes == 32u ? budget.max_waves_per_subgroup * 2u : budget.max_waves_per_subgroup, 15u);
@@ -76,7 +81,8 @@ NggSubgroupPlan plan_ngg_subgroups(const NggDrawShape& draw, const NggSubgroupLi
     const bool offsets_fit =
         limits.passthrough ||
         (limits.esgs_item_size != 0 && (es_limit - 1u) * limits.esgs_item_size <= 0xffffu);
-    if ((lanes != 32u && lanes != 64u) || prim_limit == 0 || es_limit < 3u || !offsets_fit) {
+    if ((lanes != 32u && lanes != 64u) || prim_limit == 0 || es_limit < (points ? 1u : 3u) ||
+        !offsets_fit) {
         plan.refusal = "ngg-limits-unusable";
         return plan;
     }
@@ -133,6 +139,7 @@ NggSubgroupPlan plan_ngg_subgroups(const NggDrawShape& draw, const NggSubgroupLi
             }
             current.prim_slot.push_back(static_cast<uint32_t>(it - current.es_vertex.begin()));
         }
+        if (points) std::fill(current.prim_slot.end() - 2, current.prim_slot.end(), 0u);
     }
     if (!close()) return plan;
 

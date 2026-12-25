@@ -1,6 +1,7 @@
 // emission_facts.cpp -- see emission_facts.hpp.
 #include "gpu/recompiler/ir/analysis/emission_facts.hpp"
 
+#include "gpu/recompiler/ir/analysis/index_ranges.hpp"
 #include "gpu/recompiler/ir/analysis/memory_writes.hpp"
 #include "gpu/recompiler/ir/analysis/word_fact_origin.hpp"
 
@@ -72,10 +73,13 @@ const WordFacts& EmissionFacts::solved(Program& program, const EmittedRoutes& ro
     auto& options = program.launch.options;
     if (!program.facts || own != options.own_lane_readfirsts ||
         sure != options.never_empty_readfirsts ||
-        routes.bool_vcc_halves != options.bool_vcc_halves) {
+        routes.bool_vcc_halves != options.bool_vcc_halves ||
+        routes.allocated_vgprs != options.allocated_vgprs) {
         options.own_lane_readfirsts = std::move(own);
         options.never_empty_readfirsts = std::move(sure);
         options.bool_vcc_halves = routes.bool_vcc_halves;
+        options.allocated_vgprs = routes.allocated_vgprs;
+        options.relative_indices.clear();
         program.values =
             cfg::build_exec_values(program.cfg, program.ins,
                                    {.dispatch_reloads = program.dispatcher,
@@ -85,8 +89,15 @@ const WordFacts& EmissionFacts::solved(Program& program, const EmittedRoutes& ro
         const auto entry = [&launch = program.launch](WordId word) {
             return word < launch.words.size() ? launch.words[word] : WordFact{};
         };
-        program.facts = std::make_unique<WordFacts>(program.cfg, program.ins, program.values, entry,
-                                                    program.launch.options);
+        const auto solve = [&] {
+            program.facts = std::make_unique<WordFacts>(program.cfg, program.ins, program.values,
+                                                        entry, options);
+        };
+        solve();
+        // The bounds follow from the EXEC relations alone, so one more solve is enough to use them.
+        options.relative_indices = relative_index_ranges(program.cfg, program.ins, *program.facts,
+                                                         options.allocated_vgprs);
+        if (!options.relative_indices.empty()) solve();
         answer_word_questions(*program.facts, program.cfg, program.ins);
     }
     return *program.facts;

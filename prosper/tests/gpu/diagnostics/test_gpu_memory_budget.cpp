@@ -275,5 +275,18 @@ TEST(GpuMemoryBudget, Contract) {
         std::remove(capture_path);
     }
 
+    // Last, because it moves the marks the lines above were counted by.
+    const uint64_t left = 32 * kMiB - device_bytes_held(1);
+    CHECK(device_allocation_fits(1, left), "a heap takes an allocation of exactly what is left");
+    CHECK(!device_allocation_fits(1, left + 1), "and nothing larger");
+    note_device_alloc(0x900, 1, left);
+    CHECK(!device_allocation_fits(5, 1), "a full heap is full through every type that names it");
+    note_device_free(0x900);
+    note_device_alloc(0x901, 1, left, /*imported=*/true);
+    CHECK(device_allocation_fits(1, left), "an import takes nothing from what is left");
+    note_device_free(0x901);
+    CHECK(device_allocation_fits(7, 1ull << 40) && device_allocation_fits(31, 1ull << 40),
+          "a type or heap this layout does not know is left to the driver");
+
     EXPECT_EQ(fails, 0);
 }

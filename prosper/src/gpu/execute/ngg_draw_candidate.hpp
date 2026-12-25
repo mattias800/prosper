@@ -7,6 +7,7 @@
 // was compiled as its GS half alone, refused there, and listed as a bare "recompile".
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace prosper::gpu {
@@ -21,6 +22,7 @@ struct NggCandidateFacts {
     bool names_back_half = false;
     // Why the two halves are not linked (VertexPrologInfo::refusal, or a missing source window).
     const char* link_refusal = nullptr;
+    bool whole_program = false;   // ngg_program_is_whole of the bound program
     bool owned_fragment = false;
     bool scalar_bank = false;
     bool fragment_refused = false;
@@ -35,6 +37,11 @@ struct NggCandidate {
 };
 
 NggCandidate classify_ngg_candidate(const NggCandidateFacts& facts);
+
+// Both halves of a merged program compiled as one (Astro Bot's lens sprites): it allocates and exports
+// its primitives itself, and any group-shared word it reads it can have written itself. A geometry half
+// alone reads what an ES half stored.
+bool ngg_program_is_whole(const uint32_t* code, size_t dwords);
 
 // True the first time this (program, rule) pair is reported, at most 32 pairs per process.
 bool first_ngg_refusal_report(uint64_t program, const char* rule);

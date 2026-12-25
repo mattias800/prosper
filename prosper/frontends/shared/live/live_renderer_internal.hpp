@@ -140,6 +140,16 @@ inline uint64_t raw_snapshot_color_footprint(const prosper::gpu::DrawItem& draw,
 // short upload is reported (#1427). PROSPER_MAX_BUFFER_UPLOAD_MB can lower it for an A/B.
 constexpr uint32_t kMaxBufferUploadBytes = 64u << 20;
 
+// Counts every depth-stencil write; what was written at a higher count is newer.
+inline uint64_t depth_write_generation() {
+    return prosper::test::persistent_ds_write_generation();
+}
+
+// Zero for a format without a texel size.
+inline uint32_t color_texel_bytes(VkFormat format) {
+    return prosper::test::backend_color_bytes_per_pixel(format);
+}
+
 struct RttSurf {
     std::shared_ptr<const std::vector<uint8_t>> rgba;
     // Uniform DCC fast-clears remain compact until a consumer genuinely needs CPU bytes. Graphics
@@ -172,7 +182,12 @@ struct RttSurf {
     void written_as(VkFormat guest, bool memory_current = false) {
         guest_format = guest;
         guest_memory_current = memory_current;
+        pixels_replaced();
     }
+    // For the writers that change the pixels and keep the format: a resolve, a clear by metadata.
+    void pixels_replaced() { written_depth_generation = depth_write_generation(); }
+    // The depth-write generation at the last write here: a depth target written later is newer.
+    uint64_t written_depth_generation = 0;
     bool gpu_valid = false;
     // A color target can be cleared by a compute write to its DCC metadata rather than by a
     // color-plane write. Remember the sampled descriptor's metadata range so that write can
@@ -543,8 +558,7 @@ struct PreparedRttGuestWrite {
 inline uint64_t cpu_rtt_guest_write_bytes(const RttSurf& surface, GuestWriteDrainCensus* census) {
     if (census) ++census->rtt_footprints;
     const uint64_t current_bytes = prosper::frontend::live_rtt_color_footprint_bytes(
-        surface.w, surface.h, surface.volume_depth,
-        prosper::test::backend_color_bytes_per_pixel(surface.format));
+        surface.w, surface.h, surface.volume_depth, color_texel_bytes(surface.format));
     return std::max(current_bytes, surface.volume_guest_bytes);
 }
 
@@ -1296,7 +1310,7 @@ inline void settle_volume_guest_footprint(uint64_t base, RttSurf& surface, bool 
     if (surface.volume_depth) {
         surface.volume_superseded.clear();   // the volume is the newest version of its bytes again
         surface.overwritten_volume = {};
-        surface.volume_claim_depth_generation = prosper::test::persistent_ds_write_generation();
+        surface.volume_claim_depth_generation = depth_write_generation();
     }
     if (surface.volume_guest_bytes) g_volume_targets.note(base);
 }

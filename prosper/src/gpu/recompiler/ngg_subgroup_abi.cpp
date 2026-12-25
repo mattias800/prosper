@@ -499,7 +499,7 @@ Reads instruction_reads(const Rdna2Inst& in, bool wave32) {
             for (uint32_t k = 0; k < in.mimg_nsa && k < 3; ++k)
                 for (uint32_t b = 0; b < 4; ++b)
                     reads.vgpr.push_back(static_cast<int>((in.words[2 + k] >> (8 * b)) & 0xffu));
-            add_scalar(reads, in, in.src[1], in.mimg_r128 ? 4u : 8u, 1);
+            add_scalar(reads, in, in.src[1], rdna2_mimg_resource_words(in), 1);
             if ((in.opcode >= 0x20 && in.opcode <= 0x6f) || in.opcode == kMimgOpcodeSampleA0)
                 add_scalar(reads, in, in.src[2], 4, 2);
             if (rdna2_instruction_may_write_memory(in) || in.mimg_d16)
@@ -651,10 +651,12 @@ const char* sgpr_reason(int reg) {
     return "ngg-abi-read-undefined-sgpr";
 }
 
+// s_cbranch_cdbgsys (0x17) is left out: no system debugger is ever attached, so it falls through, and
+// its target is the debugger's code past the program's end.
 bool is_branch(const Rdna2Inst& in) {
     return in.fmt == Rdna2Format::SOPP &&
            ((in.opcode >= 0x02 && in.opcode <= 0x09 && in.opcode != 0x03) ||
-            (in.opcode >= 0x17 && in.opcode <= 0x1a));
+            (in.opcode >= 0x18 && in.opcode <= 0x1a));
 }
 
 void refuse(NggSubgroupAbiFacts& facts, const char* reason, uint32_t pc, const char* fmt = nullptr,

@@ -5,6 +5,9 @@
 #include <string>
 #include <cstdint>
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
+
+#include <algorithm>
+#include <vector>
 #include "gpu/recompiler/rdna2_reg_state.hpp"
 #include <memory>
 
@@ -67,8 +70,17 @@ std::string format_placeholder_origins(const PlaceholderRoots& roots) {
                                             "unproved-memory-result",
                                             "unproved-strong-read",
                                             "unmodelled-scalar-publication"};
+    // The roots that refuse a program come first: a relative read names a hundred registers, and the
+    // log cuts the line long before the one that matters.
+    std::vector<PlaceholderRoot> ordered(roots.begin(), roots.end());
+    const auto unloaded = std::ranges::stable_partition(ordered, [](const PlaceholderRoot& root) {
+        return root.origin != PlaceholderOrigin::Unloaded;
+    });
+    constexpr std::ptrdiff_t kUnloadedShown = 8;
+    const std::ptrdiff_t hidden = std::ranges::ssize(unloaded) - kUnloadedShown;
+    if (hidden > 0) ordered.resize(ordered.size() - static_cast<size_t>(hidden));
     std::string out;
-    for (const auto& root : roots) {
+    for (const auto& root : ordered) {
         if (!out.empty()) out += ';';
         out += "origin=";
         out += names[static_cast<unsigned>(root.origin)];
@@ -84,6 +96,7 @@ std::string format_placeholder_origins(const PlaceholderRoots& roots) {
         if (root.word.lane >= 0) out += ":" + std::to_string(root.word.lane);
         out += root.pc == UINT32_MAX ? " at=entry" : " at=" + std::to_string(root.pc);
     }
+    if (hidden > 0) out += ";unloaded-more=" + std::to_string(hidden);
     return out;
 }
 } // namespace prosper::gpu

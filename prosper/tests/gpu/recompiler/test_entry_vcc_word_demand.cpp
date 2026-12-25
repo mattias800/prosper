@@ -245,8 +245,6 @@ TEST(EntryVccWordDemand, UnclassifiedWideReadersKeepThePairDemand) {
     words[2] = 0xd7ff0000u;
     ASSERT_EQ(scalar_alu_source_words(decode(words)[2], 0u), 2u);
     EXPECT_FALSE(region_defines_vcc_before_any_read(decode(words)));
-    const std::vector<uint32_t> unknown{0xbeea03aau, 0xf4000504u, 0xd4000000u, 0xbf810000u};
-    EXPECT_FALSE(region_defines_vcc_before_any_read(decode(unknown)));
 }
 
 TEST(EntryVccWordDemand, PartialWorkgroupsKeepTheMissingEntryGate) {
@@ -255,3 +253,14 @@ TEST(EntryVccWordDemand, PartialWorkgroupsKeepTheMissingEntryGate) {
 }
 
 }   // namespace
+
+TEST(EntryVccWordDemand, AScalarLoadOffsetDemandsOneWord) {
+    // s_mov_b32 <word>, s58; branch; s_buffer_load_dword s40, s[16:19], vcc_lo.
+    const auto offset_read = [](uint32_t written) {
+        return std::vector<uint32_t>{0xbe8003aau | (written << 16u), 0xbf820000u, 0xf4200a08u,
+                                     0xd4000000u, 0xbf810000u};
+    };
+    EXPECT_TRUE(region_defines_vcc_before_any_read(decode(offset_read(106))));
+    EXPECT_FALSE(region_defines_vcc_before_any_read(decode(offset_read(107))))
+        << "the other half does not define the offset";
+}

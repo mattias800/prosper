@@ -148,7 +148,10 @@ inline bool region_defines_vcc_before_any_read(const std::vector<Rdna2Inst>& ins
             reads |= words == 3u ? words : static_cast<uint8_t>(words & ~entry_data);
         };
         for (uint32_t source = 0; source < std::size(in.src); ++source)
-            read(demanded_words(in.src[source], scalar_alu_source_words(in, source)));
+            // A scalar load's SOFFSET is one word (Astro Bot's particles index their constants by VCC_LO).
+            read(demanded_words(in.src[source], in.fmt == Rdna2Format::SMEM && source == 1u
+                                                    ? 1u
+                                                    : scalar_alu_source_words(in, source)));
         if ((in.fmt == Rdna2Format::SOPP && (in.opcode == 0x06 || in.opcode == 0x07)) ||
             (in.fmt == Rdna2Format::VOP2 &&
              (in.opcode == 0x01 || (in.opcode >= 0x28 && in.opcode <= 0x2a))))

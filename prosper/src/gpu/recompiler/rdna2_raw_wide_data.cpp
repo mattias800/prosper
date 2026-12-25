@@ -50,16 +50,16 @@ public:
     const Blocker& backing_blocker() const { return backing_blocker_; }
     const Blocker& numeric_blocker() const { return numeric_blocker_; }
 
-    // `wave64`: the caller knows the program runs 64 lanes wide. A compare or a carry-out into a
-    // register pair then writes both words. Unknown, or 32 lanes, is `false`: it may write only
-    // the low word, so the high word of a recycled pair has to be assumed to still hold what was
-    // loaded. That one assumption is all the width changes here, and it only ever removes marks,
-    // so a load the 64-lane walk calls numeric is numeric at any width.
+    // `width`: what the caller knows of the launch. With 64 lanes a compare or a carry-out into a
+    // register pair writes both words; otherwise it may write only the low word, so the high word of a
+    // recycled pair has to be assumed to still hold what was loaded. With 32 lanes a mask operand
+    // reads one word; otherwise it may read two. Both only ever remove marks, so a load a known
+    // width calls numeric is numeric at an unknown one.
     RawWideLifetime(const std::vector<Rdna2Inst>& instructions,
                     const std::unordered_map<uint32_t, size_t>& pc_indices, size_t load_index,
-                    uint32_t word_count, bool wave64 = false)
+                    uint32_t word_count, WaveWidth width = WaveWidth::Unknown)
         : ins(instructions), by_pc(pc_indices), start(load_index),
-          first(instructions[load_index].dst.value), words(word_count), wave64_(wave64) {}
+          first(instructions[load_index].dst.value), words(word_count), width_(width) {}
 
     bool requires_backing() const {
         const auto blocked = [&](uint32_t pc, const char* kind) {
@@ -403,10 +403,10 @@ public:
                             produced.set(static_cast<size_t>(reg));
                     }
                 },
-                /*wave32_one_word_masks*/ !wave64_);
+                /*wave32_one_word_masks*/ width_ != WaveWidth::Wave64);
             if (in.fmt == Rdna2Format::VOPC && in.dst.value == 106 && !vopc_is_cmpx(in.opcode)) {
                 state.regs.reset(106);   // the guaranteed VCC low word at any width
-                if (wave64_) state.regs.reset(107);
+                if (width_ == WaveWidth::Wave64) state.regs.reset(107);
             }
             state.regs |= produced;
             // The load itself, reached again round a back-edge, reading the same bytes as before
@@ -529,7 +529,7 @@ private:
     size_t start;
     int first;
     uint32_t words;
-    bool wave64_;
+    WaveWidth width_;
     mutable Blocker backing_blocker_, numeric_blocker_;
 
     // MAY live words at each instruction BEFORE its reads/writes. Each state names physical
@@ -700,7 +700,7 @@ private:
         return false;
     }
 
-    static uint32_t source_width(const Rdna2Inst& in, uint32_t source) {
+    uint32_t source_width(const Rdna2Inst& in, uint32_t source) const {
         if (in.fmt == Rdna2Format::MIMG) {
             if (source == 1) return 8;
             if (source == 2) return 4;
@@ -712,8 +712,9 @@ private:
         if (in.fmt == Rdna2Format::SOP1 || in.fmt == Rdna2Format::SOP2 ||
             in.fmt == Rdna2Format::SOPC || in.fmt == Rdna2Format::VOP3 ||
             in.fmt == Rdna2Format::VOPC) {
-            const uint32_t width = scalar_alu_source_words(in, source);
-            return width == UINT32_MAX ? 0u : width;
+            const uint32_t read =
+                scalar_alu_source_words(in, source, width_ == WaveWidth::Wave32 ? 32u : 64u);
+            return read == UINT32_MAX ? 0u : read;
         }
         return 1;
     }
@@ -756,7 +757,7 @@ private:
                         first + static_cast<int>(word) < base + static_cast<int>(width))
                         live &= static_cast<uint16_t>(~(1u << word));
             },
-            /*wave32_one_word_masks*/ !wave64_);
+            /*wave32_one_word_masks*/ width_ != WaveWidth::Wave64);
         return live;
     }
 
@@ -787,7 +788,8 @@ private:
     }
 };
 
-std::vector<uint32_t> classify_raw_wide_data_loads(const std::vector<Rdna2Inst>& ins, bool wave64) {
+std::vector<uint32_t> classify_raw_wide_data_loads(const std::vector<Rdna2Inst>& ins,
+                                                   WaveWidth width) {
     std::vector<uint32_t> data_loads;
     std::unordered_map<uint32_t, size_t> by_pc;
     for (size_t index = 0; index < ins.size(); ++index)
@@ -802,7 +804,7 @@ std::vector<uint32_t> classify_raw_wide_data_loads(const std::vector<Rdna2Inst>&
             load.dst.value + (load.opcode == 0x2u ? 4 : 8) > 128)
             continue;
         const uint32_t words = load.opcode == 0x2u ? 4u : 8u;
-        const RawWideLifetime lifetime(ins, by_pc, index, words, wave64);
+        const RawWideLifetime lifetime(ins, by_pc, index, words, width);
         const bool register_offset = load.src[1].kind != OperandKind::Special ||
             load.src[1].value != 125;
         // Scalar arithmetic may assemble a descriptor even when SOFFSET is a register.
@@ -822,15 +824,16 @@ std::vector<uint32_t> classify_raw_wide_data_loads(const std::vector<Rdna2Inst>&
 
 // The classifiers below each start from this answer, and a program that is compiled more than one way
 // asks all of them again every time. The last program of this thread keeps its answer.
-std::vector<uint32_t> rdna2_raw_wide_data_loads(const std::vector<Rdna2Inst>& ins, bool wave64) {
+std::vector<uint32_t> rdna2_raw_wide_data_loads(const std::vector<Rdna2Inst>& ins,
+                                                WaveWidth width) {
     struct Answered {
         std::vector<Rdna2Inst> program;
         std::vector<uint32_t> loads;
     };
-    thread_local std::array<Answered, 2> last;
-    Answered& answer = last[wave64];
+    thread_local std::array<Answered, 3> last;
+    Answered& answer = last[static_cast<size_t>(width)];
     if (answer.program != ins) {
-        answer.loads = classify_raw_wide_data_loads(ins, wave64);
+        answer.loads = classify_raw_wide_data_loads(ins, width);
         answer.program = ins;
     }
     return answer.loads;
@@ -839,7 +842,7 @@ std::vector<uint32_t> rdna2_raw_wide_data_loads(const std::vector<Rdna2Inst>& in
 // The same two walks as rdna2_raw_wide_data_loads, reporting where each one stopped. One row per
 // load the classifier calls numeric data; a load it clears has no row. Diagnostics only.
 std::vector<RawWideLoadDiagnosis>
-rdna2_raw_wide_data_load_diagnoses(const std::vector<Rdna2Inst>& ins, bool wave64) {
+rdna2_raw_wide_data_load_diagnoses(const std::vector<Rdna2Inst>& ins, WaveWidth width) {
     std::vector<RawWideLoadDiagnosis> rows;
     std::unordered_map<uint32_t, size_t> by_pc;
     for (size_t index = 0; index < ins.size(); ++index) by_pc.emplace(ins[index].pc, index);
@@ -850,7 +853,7 @@ rdna2_raw_wide_data_load_diagnoses(const std::vector<Rdna2Inst>& ins, bool wave6
             load.dst.kind != OperandKind::SGPR || load.dst.value < 0 ||
             load.dst.value + (load.opcode == 0x2u ? 4 : 8) > 128)
             continue;
-        const RawWideLifetime lifetime(ins, by_pc, index, load.opcode == 0x2u ? 4u : 8u, wave64);
+        const RawWideLifetime lifetime(ins, by_pc, index, load.opcode == 0x2u ? 4u : 8u, width);
         if (!lifetime.requires_backing()) continue;
         const bool numeric = lifetime.has_numeric_reader_or_uncertain_path();
         const bool register_offset =
@@ -890,10 +893,10 @@ rdna2_raw_wide_data_load_diagnoses(const std::vector<Rdna2Inst>& ins, bool wave6
 // the lifetime walks already follow back edges to a fixed point. A load at or above the floor may
 // run again after code that follows it textually, and stays refused. The Pathless's NGG GS loops
 // at pc 982 after reading its wide constants at pc 37 (hash 5006269a9073860b).
-static std::vector<uint32_t> proven_immediate_wide_data_loads(const std::vector<Rdna2Inst>& ins,
-                                                              bool owned_read_point,
-                                                              bool pointer_until_read = false,
-                                                              bool wave64 = false) {
+static std::vector<uint32_t>
+proven_immediate_wide_data_loads(const std::vector<Rdna2Inst>& ins, bool owned_read_point,
+                                 bool pointer_until_read = false,
+                                 WaveWidth width = WaveWidth::Unknown) {
     std::vector<uint32_t> proven;
     if (ins.empty()) return proven;
     std::unordered_map<uint32_t, size_t> by_pc;
@@ -932,9 +935,9 @@ static std::vector<uint32_t> proven_immediate_wide_data_loads(const std::vector<
             continue;
         bool stable_entry_pointer = true;
         const RawWideLifetime lifetime(ins, by_pc, i, words);
-        std::optional<RawWideLifetime> wave64_lifetime;
-        if (wave64) wave64_lifetime.emplace(ins, by_pc, i, words, true);
-        const RawWideLifetime& bypassed = wave64_lifetime ? *wave64_lifetime : lifetime;
+        std::optional<RawWideLifetime> known_lifetime;
+        if (width != WaveWidth::Unknown) known_lifetime.emplace(ins, by_pc, i, words, width);
+        const RawWideLifetime& bypassed = known_lifetime ? *known_lifetime : lifetime;
         for (const Rdna2Inst& in : ins) {
             // Forward-only control into the prefix (the loop floor above) permits a textual
             // prefix scan: any earlier global/image store might alias the raw source after the
@@ -973,7 +976,7 @@ std::vector<uint32_t> rdna2_proven_raw_immediate_wide_data_loads(
 }
 
 std::vector<uint32_t> rdna2_proven_raw_register_wide_entry_loads(const std::vector<Rdna2Inst>& ins,
-                                                                 bool wave64) {
+                                                                 WaveWidth width) {
     // Reuse the entry-pointer, forward-CFG, bypass-reader and guest-write proofs. Only the
     // candidate's addressing mode changes here; its loaded-word lifetime is unchanged.
     auto immediate = ins;
@@ -981,14 +984,13 @@ std::vector<uint32_t> rdna2_proven_raw_register_wide_entry_loads(const std::vect
         if (load.fmt == Rdna2Format::SMEM &&
             (load.opcode == 0x2u || load.opcode == 0x3u))
             load.src[1] = {OperandKind::Special, 125};
-    return proven_immediate_wide_data_loads(immediate, false, true, wave64);
+    return proven_immediate_wide_data_loads(immediate, false, true, width);
 }
 
-std::vector<uint32_t>
-rdna2_proven_raw_register_wide_data_loads(const std::vector<Rdna2Inst>& ins,
-                                          std::vector<uint32_t>* scalar_source_pcs, bool wave64) {
+std::vector<uint32_t> rdna2_proven_raw_register_wide_data_loads(
+    const std::vector<Rdna2Inst>& ins, std::vector<uint32_t>* scalar_source_pcs, WaveWidth width) {
     if (scalar_source_pcs) scalar_source_pcs->clear();
-    const auto entry_proven = rdna2_proven_raw_register_wide_entry_loads(ins, wave64);
+    const auto entry_proven = rdna2_proven_raw_register_wide_entry_loads(ins, width);
     const auto owned_parents = proven_immediate_wide_data_loads(ins, true);
     std::vector<uint32_t> proven;
     for (size_t i = 0; i < ins.size(); ++i) {
@@ -1175,7 +1177,7 @@ std::vector<uint32_t> rdna2_owned_raw_wide_data_loads(const std::vector<Rdna2Ins
 }
 
 std::vector<uint32_t> rdna2_raw_wave_wide_data_loads(const std::vector<Rdna2Inst>& ins,
-                                                     bool wave64) {
+                                                     WaveWidth width) {
     if (std::none_of(ins.begin(), ins.end(), [](const Rdna2Inst& in) {
             return in.fmt == Rdna2Format::VOP1 && in.opcode == 2u;
         }))
@@ -1183,7 +1185,7 @@ std::vector<uint32_t> rdna2_raw_wave_wide_data_loads(const std::vector<Rdna2Inst
     // Only the numeric set takes the width. The four proofs below decide which loads get real
     // bytes on the ordinary path, and the front half and the emitter both read them without a
     // width; a load they own is not in this obligation at either width.
-    const auto numeric = rdna2_raw_wide_data_loads(ins, wave64);
+    const auto numeric = rdna2_raw_wide_data_loads(ins, width);
     if (numeric.empty()) return {};
     const auto immediate = rdna2_proven_raw_immediate_wide_data_loads(ins);
     const auto ordinary = rdna2_proven_raw_register_wide_data_loads(ins);
@@ -1578,8 +1580,9 @@ std::vector<uint32_t> rdna2_proven_raw_nested_wide_data_loads(
     return proven;
 }
 
-std::vector<uint32_t> rdna2_raw_nested_numeric_loads(const std::vector<Rdna2Inst>& ins) {
-    const auto numeric = rdna2_raw_wide_data_loads(ins);
+std::vector<uint32_t> rdna2_raw_nested_numeric_loads(const std::vector<Rdna2Inst>& ins,
+                                                     WaveWidth width) {
+    const auto numeric = rdna2_raw_wide_data_loads(ins, width);
     std::vector<uint32_t> result;
     for (size_t index = 0; index < ins.size(); ++index) {
         const auto& load = ins[index];

@@ -31,8 +31,10 @@ PlaceholderRoots describe(const PlaceholderOriginProgram* program, uint32_t pc,
 } // namespace
 
 PlaceholderRoots fresh_placeholder_roots(const RegState& rs, const Rdna2Inst& in,
-                                         const PlaceholderOriginProgram* fallback) {
+                                         const PlaceholderOriginProgram* fallback,
+                                         const std::set<int>& not_hard) {
     std::vector<PlaceholderWord> words;
+    PlaceholderRoots known;
     for (uint32_t k = 0; k < in.n_src; ++k) {
         const auto& source = in.src[k];
         if (source.kind == OperandKind::VGPR) {
@@ -41,8 +43,13 @@ PlaceholderRoots fresh_placeholder_roots(const RegState& rs, const Rdna2Inst& in
                 const int reg = source.value + static_cast<int>(n);
                 const auto mark = rs.vreg_source_marks.find(reg);
                 if (!rs.vreg.contains(reg) ||
-                    (mark != rs.vreg_source_marks.end() && mark->second.placeholder))
-                    words.push_back({PlaceholderFile::Vector, reg});
+                    (mark != rs.vreg_source_marks.end() && mark->second.placeholder)) {
+                    const PlaceholderWord word{PlaceholderFile::Vector, reg};
+                    if (not_hard.contains(reg))
+                        known.insert({PlaceholderOrigin::Unloaded, word, in.pc});
+                    else
+                        words.push_back(word);
+                }
             }
         } else if (source.kind == OperandKind::SGPR ||
                    (source.kind == OperandKind::Special && source.value <= 124)) {
@@ -65,12 +72,16 @@ PlaceholderRoots fresh_placeholder_roots(const RegState& rs, const Rdna2Inst& in
                 words.push_back({PlaceholderFile::Scalar, reg});
     if ((effects.implicit_reads & kRdna2ImplicitScc) && (!rs.scc || rs.scc_merge_placeholder))
         words.push_back({PlaceholderFile::Scc});
+    if (words.empty() && !known.empty()) return known;
     if (words.empty())
         return {{PlaceholderOrigin::UnmodelledTransfer,
                  {PlaceholderFile::Vector, in.dst.value},
                  in.pc}};
-    return describe(rs.placeholder_origin_program ? rs.placeholder_origin_program.get() : fallback,
-                    in.pc, words);
+    auto roots =
+        describe(rs.placeholder_origin_program ? rs.placeholder_origin_program.get() : fallback,
+                 in.pc, words);
+    roots.merge(known);
+    return roots;
 }
 
 PlaceholderRoots loop_placeholder_roots(const RegState& rs, uint32_t header,

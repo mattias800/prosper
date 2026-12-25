@@ -30,8 +30,9 @@ struct IndexRange {
 };
 using IndexRanges = std::map<uint32_t, IndexRange>;   // by pc
 
-// The M0 of every relative VGPR access whose selected registers all exist. The rest are left out.
+// The M0 of every relative VGPR access whose selected registers all exist: below 256 and, when it is
+// not 0, below `allocated_vgprs`. The rest are left out.
 IndexRanges relative_index_ranges(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
-                                  const WordFacts& facts);
+                                  const WordFacts& facts, uint32_t allocated_vgprs = 0);
 
 }   // namespace prosper::gpu::ir::analysis

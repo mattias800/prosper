@@ -422,6 +422,8 @@ TEST(NggSubgroupAbi, AnExportInsideALoopIsRefused) {
 TEST(NggSubgroupAbi, IndirectControlAndUnresolvedTargetsAreRefused) {
     EXPECT_EQ(analyze(program({0xbe802008u}), 2).reason, "ngg-abi-control-transfer");   // s_setpc
     EXPECT_EQ(analyze(program({0xbf820010u})).reason, "ngg-abi-cfg-unresolved");   // s_branch
+    EXPECT_TRUE(analyze(program({0xbf970010u})).ok())
+        << "s_cbranch_cdbgsys: no debugger is attached, so the same target is never reached";
 }
 
 TEST(NggSubgroupAbi, CapturedKenaChainNeedsItsEightUserSgprs) {

@@ -5,10 +5,18 @@
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
+#include "gpu/pm4/vgt_shader_stages.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "hle/memory/guest_memory_topology.hpp"
 #include "diagnostics/env_cache.hpp"
+
+#include <cstdio>
+#include <mutex>
+#include <set>
+#include <string>
+#include <utility>
+
 extern "C" const void* prosper_agc_shader_header_for_code(uint64_t code_addr);
 namespace prosper::gpu {
 // Registered AGC headers publish the shader blob size in bytes. Dynamic descriptor folding used to
@@ -36,7 +44,16 @@ size_t registered_shader_dwords(const AgcShaderHeader& header, uint64_t code_add
 // field checked_graphics_source_requires_owned_waves reads). Re-walking and re-running the
 // dataflow here on every call cost GTA V ~70% of its bank-scene frame rate (9.0 -> 3.0 flips/s
 // at #4270). PROSPER_OWNED_WAVE_CLASSIFY_RECOMPUTE=1 restores the re-derivation as the A/B control.
-bool graphics_program_requires_owned_waves(uint64_t address, bool fragment_launch_wave64) {
+LaunchWidth vertex_launch_width(const GpuState& state) {
+    const auto stages = state.cx.find(prosper::agc::Pm4::VGT_SHADER_STAGES_EN);
+    if (stages == state.cx.end()) return LaunchWidth::Unknown;
+    const VgtShaderStages decoded{stages->second};
+    const bool wave32 = decoded.primgen_enabled() || decoded.gs_enabled() ? decoded.gs_wave32()
+                                                                          : decoded.vs_wave32();
+    return wave32 ? LaunchWidth::Wave32 : LaunchWidth::Vertex64;
+}
+
+bool graphics_program_requires_owned_waves(uint64_t address, LaunchWidth width) {
     const auto* header =
         static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code(address));
     if (!header) return false;
@@ -45,12 +62,15 @@ bool graphics_program_requires_owned_waves(uint64_t address, bool fragment_launc
     if (PROSPER_ENV_ON("PROSPER_OWNED_WAVE_CLASSIFY_RECOMPUTE")) {
         std::vector<Rdna2Inst> original;
         const size_t consumed = rdna2_walk(source.words->data(), source.words->size(), original);
-        return !rdna2_raw_wave_wide_data_loads(
-                    original, fragment_launch_wave64 &&
-                                  rdna2_fragment_compiles_wave64(source.words->data(), consumed))
-                    .empty();
+        const bool wave64 = width == LaunchWidth::Vertex64 ||
+                            (width == LaunchWidth::Fragment64 &&
+                             rdna2_fragment_compiles_wave64(source.words->data(), consumed));
+        const WaveWidth lanes = wave64                         ? WaveWidth::Wave64
+                                : width == LaunchWidth::Wave32 ? WaveWidth::Wave32
+                                                               : WaveWidth::Unknown;
+        return !rdna2_raw_wave_wide_data_loads(original, lanes).empty();
     }
-    return source.decoded->requires_owned_waves(fragment_launch_wave64);
+    return source.decoded->requires_owned_waves(width);
 }
 
 const char* owned_wave_draw_state_refusal(const GpuState& state, bool fragment) {
@@ -91,6 +111,37 @@ const char* owned_wave_draw_state_refusal(const GpuState& state, bool fragment) 
     return nullptr;
 }
 
+namespace {
+// Which of a refused draw's two programs asked for whole waves, and for which loads: the refusal
+// itself is filed under the vertex program. Once for each pair.
+void log_owned_wave_refusal(uint64_t vertex, LaunchWidth vertex_width, uint64_t fragment,
+                            LaunchWidth fragment_width, const char* reason) {
+    static std::mutex mutex;
+    static std::set<std::pair<uint64_t, uint64_t>> seen;
+    {
+        const std::scoped_lock lock(mutex);
+        if (seen.size() >= 256 || !seen.emplace(vertex, fragment).second) return;
+    }
+    const auto loads = [](uint64_t address, LaunchWidth width) {
+        std::string text;
+        const auto source = registered_graphics_read_source(address);
+        if (!source.decoded) return text;
+        for (const uint32_t pc : source.decoded->wave_wide_loads(width))
+            text += (text.empty() ? "" : ",") + std::to_string(pc);
+        return text;
+    };
+    const auto lanes = [](LaunchWidth width) {
+        return width == LaunchWidth::Unknown ? "?" : width == LaunchWidth::Wave32 ? "32" : "64";
+    };
+    std::fprintf(stderr,
+                 "[owned-wave-draw] refused es=0x%llx ps=0x%llx reason=%s "
+                 "vertex-lanes=%s vertex-loads=[%s] fragment-lanes=%s fragment-loads=[%s]\n",
+                 static_cast<unsigned long long>(vertex), static_cast<unsigned long long>(fragment),
+                 reason, lanes(vertex_width), loads(vertex, vertex_width).c_str(),
+                 lanes(fragment_width), loads(fragment, fragment_width).c_str());
+}
+}   // namespace
+
 bool prepare_draw_owned_waves(const GpuState& state, const GpuState::Draw* draw,
                               uint64_t vertex_address, uint64_t fragment_address,
                               uint32_t vertex_count, FloatTransportConfig profile,
@@ -100,14 +151,17 @@ bool prepare_draw_owned_waves(const GpuState& state, const GpuState::Draw* draw,
     owned.reset();
     indices.clear();
     refusal.clear();
+    // The same widths the caller routed this draw by (realize_draw_item, #4555).
+    const LaunchWidth vertex_width = vertex_launch_width(state);
+    const LaunchWidth fragment_width = fragment_launch_width(extract_render_state(state).ps_wave32);
+    const bool vertex = graphics_program_requires_owned_waves(vertex_address, vertex_width);
+    const bool fragment = graphics_program_requires_owned_waves(fragment_address, fragment_width);
     const auto reject = [&](const char* reason) {
         refusal = reason;
+        log_owned_wave_refusal(vertex_address, vertex_width, fragment_address, fragment_width,
+                               reason);
         return false;
     };
-    const bool vertex = graphics_program_requires_owned_waves(vertex_address);
-    // The same width the caller routed this draw by (realize_draw_item, #4555).
-    const bool fragment = graphics_program_requires_owned_waves(
-        fragment_address, !extract_render_state(state).ps_wave32);
     if (!vertex && !fragment) return true;
     // Register-state refusals first: no producer publication can change them, and the executor
     // relies on that order to skip a futile authoritative flush (gpu_executor.cpp).

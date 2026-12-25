@@ -71,7 +71,9 @@ NggSubgroupLimits decode_ngg_subgroup_limits(uint32_t vgt_gs_onchip_cntl, uint32
                                              uint32_t vgt_esgs_ring_itemsize);
 
 // Input topologies the planner models. Anything else is refused.
-enum class NggInputTopology : uint8_t { TriangleList, TriangleStrip };
+// A point is a primitive of one vertex: its GS thread gets that vertex's offset in v0[15:0] and zeros for
+// the offsets it has no vertices for.
+enum class NggInputTopology : uint8_t { PointList, TriangleList, TriangleStrip };
 
 // The draw. Input vertex k of an instance (k < vertex_count) is vertex k for a non-indexed draw and
 // vertex indices[k] for an indexed one (#3135 P6). Either way VertexID (v5) = first_vertex + that
@@ -103,7 +105,7 @@ struct NggSubgroup {
     // Unique input vertices (VertexID before first_vertex: the index VALUE for an indexed draw), in
     // first-use order: ES lane e runs es_vertex[e].
     std::vector<uint32_t> es_vertex;
-    // Per primitive, the ES lanes of its three vertices in input order.
+    // Per primitive, the ES lanes of its three vertices in input order; of a point, {lane, 0, 0}.
     std::vector<uint32_t> prim_slot;   // 3 per primitive
     uint32_t waves = 0;
     uint32_t es_threads() const { return static_cast<uint32_t>(es_vertex.size()); }

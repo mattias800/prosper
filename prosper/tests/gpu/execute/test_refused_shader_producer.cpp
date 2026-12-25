@@ -531,7 +531,7 @@ TEST_F(RefusedShaderProducer, AFragmentLaunchWidthDecidesTheRouteOfAWidthSensiti
         std::vector<Rdna2Inst> decoded;
         ASSERT_EQ(rdna2_walk(fragment, std::size(fragment), decoded), std::size(fragment));
         ASSERT_EQ(rdna2_raw_wave_wide_data_loads(decoded), std::vector<uint32_t>{1u});
-        ASSERT_TRUE(rdna2_raw_wave_wide_data_loads(decoded, /*wave64*/ true).empty());
+        ASSERT_TRUE(rdna2_raw_wave_wide_data_loads(decoded, WaveWidth::Wave64).empty());
     }
     static ComputeShaderBlob blob;
     {
@@ -557,7 +557,15 @@ TEST_F(RefusedShaderProducer, AFragmentLaunchWidthDecidesTheRouteOfAWidthSensiti
     }
     const auto address = reinterpret_cast<uint64_t>(fragment);
     EXPECT_TRUE(graphics_program_requires_owned_waves(address));
-    EXPECT_FALSE(graphics_program_requires_owned_waves(address, /*fragment_launch_wave64*/ true));
+    EXPECT_FALSE(graphics_program_requires_owned_waves(address, LaunchWidth::Fragment64));
+    EXPECT_FALSE(graphics_program_requires_owned_waves(address, LaunchWidth::Vertex64));
+    // VGT_SHADER_STAGES_EN: GS_EN is bit 5, GS_W32_EN bit 22.
+    GpuState stages;
+    EXPECT_EQ(vertex_launch_width(stages), LaunchWidth::Unknown) << "register never written";
+    stages.cx[P::VGT_SHADER_STAGES_EN] = 0x00002030u;
+    EXPECT_EQ(vertex_launch_width(stages), LaunchWidth::Vertex64);
+    stages.cx[P::VGT_SHADER_STAGES_EN] = 0x00402030u;
+    EXPECT_EQ(vertex_launch_width(stages), LaunchWidth::Wave32);
 
     const auto gate_refusals = [] {
         std::ifstream index(fs::path(refused_shader_dump_directory()) / "index.txt");

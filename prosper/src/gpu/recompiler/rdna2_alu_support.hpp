@@ -5,6 +5,7 @@
 #pragma once
 #include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
 #include "gpu/recompiler/rdna2_native_launch.hpp"
+#include "gpu/recompiler/rdna2_proved_words.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/rdna2_scalar_vcc_retirement.hpp"
@@ -655,7 +656,8 @@ inline bool refuse_mask_write(SpirvCompute& b, const RegState& rs, const Rdna2In
         return true;
     }
     if (!fresh_mask_sources_defined(b, rs, in)) {
-        const auto roots = fresh_placeholder_roots(rs, in, b.placeholder_origin_program.get());
+        const auto roots = fresh_placeholder_roots(rs, in, b.placeholder_origin_program.get(),
+                                                   arbitrary_at_worst(b, rs, in));
         if (!admit_arbitrary_placeholder_read(b, in.pc, ArbitraryPlaceholderRead::FreshMask,
                                               roots)) {
             b.diagnostic.placeholder_origins =

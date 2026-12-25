@@ -21,6 +21,7 @@ NggHostCapabilities& host_slot() {
     return capabilities;
 }
 
+constexpr uint32_t kPrimPointList = 1;
 constexpr uint32_t kPrimTriangleList = 4;
 constexpr uint32_t kPrimTriangleStrip = 6;
 // Both encodings the ordinary draw path synthesizes a rectangle for (needs_rect_list_synthesis).
@@ -44,7 +45,10 @@ const char* ngg_barycentric_refusal(const NggDrawRegisters& registers) {
     const VgtShaderStages stages{registers.vgt_shader_stages_en};
     if (!stages.primgen_enabled()) return nullptr;
     if (registers.primitive_type == kPrimTriangleStrip) return "ngg-strip-order-visible";
-    if (registers.primitive_type != kPrimTriangleList) return "ngg-barycentric-primitive";
+    // What a GS makes of points is rasterized in the order it emits, as with a list of triangles.
+    const bool gs_points = stages.gs_enabled() && registers.primitive_type == kPrimPointList;
+    if (registers.primitive_type != kPrimTriangleList && !gs_points)
+        return "ngg-barycentric-primitive";
     if ((registers.pa_su_sc_mode_cntl >> 19) & 1u) return "ngg-barycentric-provoking-last";
     if (stages.gs_enabled() &&
         ngg_output_topology(registers.vgt_gs_out_prim_type) != NggOutputTopology::TriangleList)
@@ -82,6 +86,11 @@ NggDrawAdmission admit_ngg_draw(const NggDrawRegisters& registers, const NggDraw
         admission.shape.topology = NggInputTopology::TriangleList;
     else if (registers.primitive_type == kPrimTriangleStrip)
         admission.shape.topology = NggInputTopology::TriangleStrip;
+    else if (registers.primitive_type == kPrimPointList && !admission.vs_only)
+        // CONFIDENCE: HIGH -- Astro Bot's particles: its GS masks v0 with 0xfffc and reads the one
+        // vertex there. Without a GS the points themselves would be rasterized, which nothing here
+        // does.
+        admission.shape.topology = NggInputTopology::PointList;
     else if (admission.vs_only && (registers.primitive_type == kPrimRectListLegacy ||
                                    registers.primitive_type == kPrimRectList)) {
         // A rectangle is three vertices, so it is partitioned and launched like a list triangle and

@@ -39,12 +39,20 @@ inline void set_device_heaps(const VkPhysicalDeviceMemoryProperties& props) {
 // number, which is precisely the #3533 scenario the whole thing exists for.
 inline VkResult allocate_device_memory(VkDevice device, const VkMemoryAllocateInfo* info,
                                        VkDeviceMemory* out) {
-    const VkResult status = vkAllocateMemory(device, info, nullptr, out);
+    bool imported = false;   // takes no new memory
+    if (info)
+        for (auto* next = static_cast<const VkBaseInStructure*>(info->pNext); next;
+             next = next->pNext)
+            imported = imported || next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
+    const bool fits = !info || imported ||
+                      device_allocation_fits(info->memoryTypeIndex, (uint64_t)info->allocationSize);
+    const VkResult status =
+        fits ? vkAllocateMemory(device, info, nullptr, out) : VK_ERROR_OUT_OF_DEVICE_MEMORY;
     if (status == VK_SUCCESS) {
         prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::DeviceAllocations);
         if (info)
-            note_device_alloc((uint64_t)*out, info->memoryTypeIndex,
-                              (uint64_t)info->allocationSize);
+            note_device_alloc((uint64_t)*out, info->memoryTypeIndex, (uint64_t)info->allocationSize,
+                              imported);
         report_device_memory_periodically();
         return status;
     }

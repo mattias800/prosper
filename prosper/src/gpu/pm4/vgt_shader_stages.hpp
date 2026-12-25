@@ -18,6 +18,7 @@ struct VgtShaderStages {
     bool gs_enabled() const { return (raw >> 5) & 1u; }
     bool primgen_enabled() const { return (raw >> 13) & 1u; }   // NGG primitive generation
     bool gs_wave32() const { return (raw >> 22) & 1u; }
+    bool vs_wave32() const { return (raw >> 23) & 1u; }   // the VS without NGG
     bool primgen_passthrough() const { return (raw >> 25) & 1u; }
     uint32_t es_stage() const { return (raw >> 3) & 3u; }
 };

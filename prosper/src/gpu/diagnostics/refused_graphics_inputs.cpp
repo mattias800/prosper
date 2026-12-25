@@ -126,7 +126,8 @@ std::vector<uint8_t> encode(const std::string& stage, const RefusedGraphicsInput
     o.bytes.insert(o.bytes.end(), std::begin(kMagic), std::end(kMagic));
     const bool has_overflow = g.vertex_float_mode.fp16_overflow != Fp16OverflowMode{} ||
                               g.shell.float_mode.fp16_overflow != Fp16OverflowMode{};
-    const uint32_t schema = has_overflow ? kRefusedGraphicsInputsSchema
+    const uint32_t schema = g.invocation.resources.vertex_wave64 ? kRefusedGraphicsInputsSchema
+                            : has_overflow                       ? 6u
                             : g.vertex_float_mode != GraphicsFloatMode{} ||
                                     g.shell.float_mode != GraphicsFloatMode{} ||
                                     g.launch.rsrc1_available != 0
@@ -166,6 +167,7 @@ std::vector<uint8_t> encode(const std::string& stage, const RefusedGraphicsInput
             o.num<uint8_t>(mode.saturate);
         }
     }
+    if (schema >= 10) o.num<uint8_t>(g.invocation.resources.vertex_wave64);
     require(o.bytes.size() <= kMaxFile - 8, "graphics-input file budget");
     o.num(hash(o.bytes));
     return std::move(o.bytes);
@@ -225,7 +227,8 @@ RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>& b
             "graphics-input checksum");
     In in{std::span(bytes).first(bytes.size() - 8), sizeof kMagic};
     const auto schema = in.num<uint32_t>();
-    require(schema == 2 || schema == 3 || schema == 5 || schema == kRefusedGraphicsInputsSchema,
+    require(schema == 2 || schema == 3 || schema == 5 || schema == 6 ||
+                schema == kRefusedGraphicsInputsSchema,
             "graphics-input schema");
     RefusedShaderInputs result;
     result.stage = in.text();
@@ -265,6 +268,7 @@ RefusedShaderInputs decode_refused_graphics_inputs(const std::vector<uint8_t>& b
             require(mode->canonical(), "graphics-input half overflow mode");
         }
     }
+    if (schema >= 10) g->invocation.resources.vertex_wave64 = in.flag();
     require(in.at == in.bytes.size() && !g->invocation.complete,
             "graphics-input trailing data or complete carrier");
     require(g->invocation.program_address == result.program_address &&

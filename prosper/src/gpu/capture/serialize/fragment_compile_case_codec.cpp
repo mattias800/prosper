@@ -197,6 +197,7 @@ uint64_t compile_case_resource_metadata_identity(const ShaderResourceTable* tabl
     h.value(table != nullptr);
     if (table) {
         h.value(table->vertices_per_instance);
+        h.value(table->vertex_wave64);
         h.sequence(table->resources, kCompileCaseMaxResources);
         for (const auto& requirements : {&table->owned_raw_snapshot_requirements,
                                          &table->owned_nested_snapshot_requirements}) {

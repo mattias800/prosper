@@ -195,6 +195,8 @@ TEST(DispatcherEntryActiveWords, ImageAddressCountsMatchTheRangesTheAssemblerReq
         {{0xf000010au, 0x00040800u, 0x00000014u}, 2u},   // [v0, v20]
         {{0xf0fc0f0au, 0x00c40804u, 0x00030201u}, 4u},   // c_lz_o [v4, v1, v2, v3]
         {{0xf0f80f14u, 0x00c40804u, 0x05030201u, 0x00000706u}, 7u},   // c_b_cl_o 3D, two dwords
+        // image_bvh_intersect_ray [v3, v63, v78, v79, v9, v14..v19]
+        {{0xf1989f07u, 0x00010303u, 0x094f4e3fu, 0x11100f0eu, 0x00001312u}, 11u},
     };
     for (const auto& [words, count] : cases)
         EXPECT_EQ(rdna2_mimg_read_address_count(decode(words)), count) << std::hex << words[0];

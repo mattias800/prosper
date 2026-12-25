@@ -28,6 +28,40 @@ bool proven_exit_target(const DispatchEmission& e, uint32_t target) {
     return false;
 }
 
+// True when `target`, past this region's end, throws the pixels that reach it away: it clears EXEC and
+// signs off with a null export whose valid-mask bit takes that EXEC, `exp ... off done vm`. Compilers
+// put it after the program's end for a wave that has no pixel left.
+bool kill_exit_target(const DispatchEmission& e, uint32_t target) {
+    const auto& request = e.request;
+    if (!e.b.is_fragment || target <= e.plan.shape.end_pc || !request.code ||
+        target >= request.dwords)
+        return false;
+    std::vector<Rdna2Inst> tail;
+    rdna2_walk(request.code + target, request.dwords - target, tail);
+    bool cleared = false, signed_off = false;
+    for (const auto& in : tail) {
+        if (in.is_end) return signed_off;
+        if (in.fmt == Rdna2Format::SOPP && in.opcode == 0x00) continue;
+        if (signed_off) return false;
+        if (!cleared) {
+            const bool whole_exec = in.opcode == kSop1OpcodeMovB64 ||
+                                    (in.opcode == kSop1OpcodeMovB32 && e.b.wave_size == 32);
+            if (in.fmt != Rdna2Format::SOP1 || !whole_exec || in.dst.value != 126 ||
+                in.src[0].kind != OperandKind::InlineInt || in.src[0].value != 0)
+                return false;
+            cleared = true;
+            continue;
+        }
+        constexpr uint32_t kDone = 1u << 11, kValidMask = 1u << 12;
+        const uint32_t word = request.code[target + in.pc];
+        if (in.fmt != Rdna2Format::EXP || in.exp_en ||
+            (word & (kDone | kValidMask)) != (kDone | kValidMask))
+            return false;
+        signed_off = true;
+    }
+    return false;
+}
+
 void report_missing_successor(const DispatchEmission& e, uint32_t pc) {
     auto& b = e.b;
     const auto& shape = e.plan.shape;
@@ -55,7 +89,10 @@ bool set_next(DispatchEmission& e, uint32_t pc) {
     const auto& groups = e.plan.groups;
     auto found = blocks.block_for_pc.find(pc);
     if (pc > shape.end_pc) {
-        if (!proven_exit_target(e, pc)) return false;
+        if (kill_exit_target(e, pc))
+            b.discard_unless(e.no);
+        else if (!proven_exit_target(e, pc))
+            return false;
         b.store_function(e.vars.active, e.no);
     } else if (found == blocks.block_for_pc.end()) {
         if (diagnostics_enabled()) report_missing_successor(e, pc);
@@ -254,7 +291,8 @@ bool emit_conditional_branch(DispatchEmission& e, const CrossLaneServices& cross
     const uint32_t target = branch_target(in);
     const uint32_t fallthrough = in.pc + in.len_dwords;
     auto taken = blocks.block_for_pc.find(target), next = blocks.block_for_pc.find(fallthrough);
-    const bool taken_exit = target > shape.end_pc && proven_exit_target(e, target);
+    const bool taken_kill = kill_exit_target(e, target);
+    const bool taken_exit = taken_kill || (target > shape.end_pc && proven_exit_target(e, target));
     const bool next_exit = fallthrough > shape.end_pc && proven_exit_target(e, fallthrough);
     if ((!taken_exit && taken == blocks.block_for_pc.end()) ||
         (!next_exit && next == blocks.block_for_pc.end()))
@@ -266,6 +304,7 @@ bool emit_conditional_branch(DispatchEmission& e, const CrossLaneServices& cross
     if (taken_dispatch == UINT32_MAX || next_dispatch == UINT32_MAX)
         return reject_cfg(b, in.pc, "branch-target");
     auto route = [&](uint32_t branch_condition) {
+        if (taken_kill) b.discard_unless(b.logical_not(branch_condition));
         if (taken_exit || next_exit) {
             const uint32_t remains_active =
                 taken_exit ? b.logical_not(branch_condition) : branch_condition;

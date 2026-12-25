@@ -38,6 +38,28 @@ TEST(SrtPublicationDedupe, AClashedKeyIsPublishedPerConsumer) {
         << "an unclashed key keeps per-key publication";
 }
 
+// One load of eight words brings in two V#s under one key (Astro Bot's particles, s[24:31]).
+TEST(SrtPublicationDedupe, AnotherBufferUnderTheSameKeyIsPublishedPerConsumer) {
+    SrtPublicationDedupe d;
+    SrtUse first = use(1, 0x40, 160), second = use(1, 0x40, 182);
+    first.v4 = {0x0103c380u, 0x02c00004u, 0x4000u, 0x5204u};
+    second.v4 = {0x00bec340u, 0x01140004u, 0x4000u, 0x5204u};
+    ASSERT_TRUE(d.admit(first));
+    EXPECT_FALSE(d.keyless(first)) << "the first buffer keeps the key";
+    EXPECT_TRUE(d.admit(second)) << "another buffer, not a second consumer of the first";
+    EXPECT_TRUE(d.keyless(second)) << "and must not claim the key";
+    second.use_pc = 184;
+    EXPECT_TRUE(d.admit(second)) << "its next consumer needs an entry too";
+}
+
+TEST(SrtPublicationDedupe, ByInstructionPublishesEveryConsumer) {
+    SrtPublicationDedupe d(/*by_instruction*/ true);
+    EXPECT_TRUE(d.admit(use(1, 0x40, 5)));
+    EXPECT_TRUE(d.admit(use(1, 0x40, 7)));
+    EXPECT_FALSE(d.admit(use(1, 0x40, 7)));
+    EXPECT_TRUE(d.keyless(use(1, 0x40, 7)));
+}
+
 TEST(SrtPublicationDedupe, PerInstructionUsesAreUnchanged) {
     SrtPublicationDedupe d;
     EXPECT_TRUE(d.admit(use(0, 0x20, 3)));

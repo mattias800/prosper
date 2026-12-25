@@ -111,10 +111,10 @@ std::vector<PlaceholderWord> PlaceholderOriginTrace::sources(const Rdna2Inst& in
             if (width == UINT32_MAX) continue;
             // Legacy scalar descriptor accounting, shared with CFG merge-deadness. These
             // format fields are scalar reads even though the ALU-width query returns zero.
-            if (in.fmt == Rdna2Format::MIMG && k == 1) width = in.mimg_r128 ? 4 : 8;
+            if (in.fmt == Rdna2Format::MIMG && k == 1) width = rdna2_mimg_resource_words(in);
             if (in.fmt == Rdna2Format::MIMG && k == 2)
                 // The existing resource check uses the legacy MIMG sampler boundary.
-                width = in.opcode >= 0x20u ? 4 : 0;
+                width = in.opcode >= 0x20u && !rdna2_mimg_is_bvh(in) ? 4 : 0;
             if ((in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) && k == 1) width = 4;
             if ((in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) && k == 2) width = 1;
             if (in.fmt == Rdna2Format::FLAT && k == 1) width = 2;

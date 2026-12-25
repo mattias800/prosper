@@ -529,7 +529,7 @@ public:
     }
     bool restore_nested_inputs(const std::shared_ptr<ShaderResourceTable>& resources,
                                const GpuCapturedTable& captured_table, uint32_t raw_index,
-                               bool compute_x2 = false) {
+                               WaveWidth width, bool compute_x2 = false) {
         const bool marked = resources && std::any_of(resources->resources.begin(),
             resources->resources.end(), [](const auto& resource) {
                 return resource.owned_nested_snapshot_bytes != 0u;
@@ -547,7 +547,7 @@ public:
         const auto chains = compute_x2 ? rdna2_owned_raw_x2_chains(decoded)
                                        : rdna2_owned_nested_wide_chains(decoded);
         const auto numeric =
-            compute_x2 ? std::vector<uint32_t>{} : rdna2_raw_nested_numeric_loads(decoded);
+            compute_x2 ? std::vector<uint32_t>{} : rdna2_raw_nested_numeric_loads(decoded, width);
         if (std::any_of(numeric.begin(), numeric.end(), [&](uint32_t pc) {
                 return std::none_of(chains.begin(), chains.end(),
                     [pc](const auto& chain) { return chain.child_pc == pc; });
@@ -695,8 +695,17 @@ public:
         }
         if (!restore_owned_raw_inputs(d.vrt, x.vrt, x.vs_raw_shader_index) ||
             !restore_owned_raw_inputs(d.prt, x.prt, x.fs_raw_shader_index)) return false;
-        if (!restore_nested_inputs(d.vrt, x.vrt, x.vs_raw_shader_index) ||
-            !restore_nested_inputs(d.prt, x.prt, x.fs_raw_shader_index)) return false;
+        // A geometry draw records its width. A vertex launch's is not recorded (#5677): the 64-lane
+        // answer demands less than the unknown one, and realization has already refused a draw that
+        // needed more.
+        if (!restore_nested_inputs(d.vrt, x.vrt, x.vs_raw_shader_index,
+                                   ngg ? wave_width(x.ngg_subgroup->wave_lanes)
+                                       : WaveWidth::Wave64) ||
+            !restore_nested_inputs(d.prt, x.prt, x.fs_raw_shader_index,
+                                   !x.fragment_wave_config_available ? WaveWidth::Unknown
+                                   : x.ps_wave32                     ? WaveWidth::Wave32
+                                                                     : WaveWidth::Wave64))
+            return false;
         if (x.vs_chain_raw_shader_index != UINT32_MAX && d.vrt &&
             !d.vrt->owned_nested_snapshot_requirements.empty()) {
             error = "owned nested replay requires a direct vertex stage"; return false;
@@ -780,13 +789,19 @@ public:
             // The width the live draw was routed by (realize_draw_item): a fragment launch that
             // recorded its wave configuration and asked for 64 lanes, compiled at 64. Anything
             // else, including a capture too old to have recorded it, keeps the default answer.
-            bool wave64 = false;
+            // A capture does not record the vertex launch's width. The 64-lane answer is the weaker
+            // demand, and realization has already refused a draw that needed the stronger one.
+            bool wave64 = vertex;
             if (!vertex && x.fragment_wave_config_available && !x.ps_wave32) {
                 std::vector<Rdna2Inst> walked;
                 const size_t consumed = rdna2_walk(code.data(), code.size(), walked);
                 wave64 = rdna2_fragment_compiles_wave64(code.data(), consumed);
             }
-            const auto required = rdna2_raw_wave_wide_data_loads(decoded, wave64);
+            const auto required = rdna2_raw_wave_wide_data_loads(
+                decoded, wave64 ? WaveWidth::Wave64
+                         : !vertex && x.fragment_wave_config_available && x.ps_wave32
+                             ? WaveWidth::Wave32
+                             : WaveWidth::Unknown);
             if (!required.empty()) pc = required.front();
             return true;
         };
@@ -971,7 +986,8 @@ public:
                         captured_resource_has_indirect_pointer_state);
         if (!table(x.resources, true, compute.resources)) return false;
         if (!restore_owned_raw_inputs(compute.resources, x.resources, x.raw_shader_index) ||
-            !restore_nested_inputs(compute.resources, x.resources, x.raw_shader_index, true))
+            !restore_nested_inputs(compute.resources, x.resources, x.raw_shader_index,
+                                   WaveWidth::Unknown, true))
             return false;
         const bool has_cf9200_no_backing =
             captured_compute_has_gta5_cf9200_no_backing(x);

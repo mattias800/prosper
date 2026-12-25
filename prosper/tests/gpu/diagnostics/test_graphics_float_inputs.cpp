@@ -75,6 +75,19 @@ TEST(GraphicsFloatInputs, NewSchemaRetainsEveryCarrierAndProducingIdentity) {
         }
     EXPECT_EQ(identities.size(), modes.size() * modes.size());
 }
+TEST(GraphicsFloatInputs, TheVertexWaveWidthSurvivesAndNeedsItsOwnSchema) {
+    auto g = input(RefusedGraphicsCompiler::Vertex);
+    g.invocation.has_resources = true;
+    const uint64_t narrow = refused_graphics_inputs_identity(g);
+    EXPECT_LT(schema(encode(g)), kRefusedGraphicsInputsSchema);
+    g.invocation.resources.vertex_wave64 = true;
+    const auto bytes = encode(g);
+    EXPECT_EQ(schema(bytes), kRefusedGraphicsInputsSchema);
+    const auto decoded = decode_refused_shader_inputs(bytes);
+    ASSERT_TRUE(decoded.graphics);
+    EXPECT_TRUE(decoded.graphics->invocation.resources.vertex_wave64);
+    EXPECT_NE(refused_graphics_inputs_identity(g), narrow);
+}
 TEST(GraphicsFloatInputs, LegacyGsWordIsAuthoritativeOnlyForNggAndOnlyWhenObserved) {
     for (const auto selector :
          {RefusedGraphicsCompiler::Vertex, RefusedGraphicsCompiler::VertexChain,

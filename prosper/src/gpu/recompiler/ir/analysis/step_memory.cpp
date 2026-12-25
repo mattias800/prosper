@@ -96,13 +96,11 @@ void StepBuilder::image_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects&
                                   bool bounded) {
     const uint32_t count =
         row.address == Rdna2MemoryAddress::ImageResinfo ? 1u : image_address_count(in, row);
-    // Zero: an address shape the decoder does not describe (A16 samples, BVH, compare-and-swap).
+    // Zero: an address shape the decoder does not describe (A16 samples and rays, compare-and-swap).
     if (!count) read_word(kUnknownWord);
     for (uint32_t i = 0; i < count; ++i)
         read({.word = vgpr_word(rdna2_mimg_address_vgpr(in, i)), .must_be_defined = !bounded});
-    const bool bvh = row.address == Rdna2MemoryAddress::ImageBvh32 ||
-                     row.address == Rdna2MemoryAddress::ImageBvh64;
-    read_resource(scalar_word(in.src[1].value), bvh || in.mimg_r128 ? 4 : 8);
+    read_resource(scalar_word(in.src[1].value), rdna2_mimg_resource_words(in));
     if (row.image_sampler) read_resource(scalar_word(in.src[2].value), 4);
 }
 

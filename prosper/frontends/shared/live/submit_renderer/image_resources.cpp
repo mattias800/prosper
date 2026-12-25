@@ -3,6 +3,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "gpu/resources/volume_chain_upload.hpp"
 #include "shared/compute/kept_guest_inputs.hpp"
+#include "shared/live/submit_renderer/depth_array_color_overlap.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/submit_renderer/integer_sampled_upload.hpp"
@@ -987,39 +988,28 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           depth_array_guest_scan_epoch = scan_epoch;
                       }
                       // A guest-sourced layer whose bytes overlap a live COLOR target
-                      // has renderer-owned pixels its guest bytes do not show. The
-                      // footprint is an upper bound -- extent padded to whole 256x256
-                      // texels (covers any 64 KiB swizzle block), 16 bytes per texel for
-                      // a format without a per-texel size, or the proven volume span --
-                      // so an uncertain overlap keeps the old refusal.
+                      // has renderer-owned pixels its guest bytes do not show.
+                      const SampledDepthArray sampled_array{
+                          r.gpu_addr, r.layer_stride_bytes, tw, th, [&] {
+                              const prosper::test::BackendPersistentResourceGuard guard;
+                              return newest_depth_write_in_array(r.gpu_addr, tw, th, r.depth);
+                          }()};
                       const std::function<bool(uint64_t, size_t)> overlaps_color_target =
                           [&](uint64_t addr, size_t bytes) {
-                              for (const auto& [color_base, surf] : g_rtt) {
-                                  uint32_t bpp = prosper::test::backend_color_bytes_per_pixel(
-                                      surf.format);
-                                  if (!bpp) bpp = 16u;
-                                  // An unresolved MSAA target stores every sample
-                                  // in guest memory (#3906).
-                                  const uint64_t padded =
-                                      ((static_cast<uint64_t>(surf.w) + 255u) & ~255ull) *
-                                      ((static_cast<uint64_t>(surf.h) + 255u) & ~255ull) * bpp *
-                                      std::max(surf.samples, 1u);
-                                  const uint64_t span =
-                                      std::max<uint64_t>(padded, surf.volume_guest_bytes);
-                                  if (color_base < addr + bytes &&
-                                      addr < color_base + std::max<uint64_t>(span, 1))
-                                      return true;
-                              }
-                              return false;
+                              return std::ranges::any_of(g_rtt, [&](const auto& target) {
+                                  return color_target_hides_guest_bytes(target.first, target.second,
+                                                                        addr, bytes, sampled_array);
+                              });
                           };
                       prosper::test::DepthArrayGuestSource guest_source_storage{
                           r.tile_mode, r.layer_stride_bytes, r.linear_row_pitch_bytes,
                           r.host_data, static_cast<size_t>(r.host_data_size),
                           &depth_array_guest_scans, &overlaps_color_target};
-                      const prosper::test::DepthArrayGuestSource* guest_source =
-                          retained_exact && !r.compression_enabled && r.layer_stride_bytes &&
-                              !disable_guest_depth_layers
-                              ? &guest_source_storage : nullptr;
+                      const auto* guest_source = retained_exact && !r.compression_enabled &&
+                                                         r.layer_stride_bytes &&
+                                                         !disable_guest_depth_layers
+                                                     ? &guest_source_storage
+                                                     : nullptr;
                       const auto source_identity = [&] {
                           const prosper::test::BackendPersistentResourceGuard guard;
                           std::vector<DepthPlaneIdentity> planes;
@@ -1085,6 +1075,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       bool gpu_fallback = !gpu_route;
                       if (!snapshot_reused && gpu_route) {
                           using GpuResult = prosper::test::DepthArrayGpuResult;
+                          // The batch pins every copy recorded into it. Completing it
+                          // hands back those that neither the cache nor a draw of this
+                          // pass still uses.
+                          if (prosper::test::depth_array_gpu_batch_is_due(
+                                  retained_depth_array_format, tw, th, r.depth) &&
+                              producer_batch->pending()) {
+                              (void)prosper::frontend::complete_batch(producer_batch);
+                          }
                           const GpuResult result =
                               prosper::test::copy_persistent_ds_depth_array_gpu(
                                   r.gpu_addr, tw, th, 0u, r.depth,
@@ -1135,13 +1133,12 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           // snapshot's real device allocation against the byte budget.
                           const size_t gpu_bytes = static_cast<size_t>(
                               retained_depth_array_gpu->slot->bytes);
-                          if (!planes.empty() && planes == source_identity() &&
-                              depth_array_snapshots.size() < kDepthArraySnapshotEntries &&
-                              gpu_bytes <= kDepthArraySnapshotBytes - depth_array_snapshot_bytes) {
-                              depth_array_snapshot_bytes += gpu_bytes;
-                              depth_array_snapshots.push_back({r.gpu_addr, r.layer_stride_bytes,
-                                  tw, th, r.depth, retained_depth_array_format,
-                                  std::move(planes), nullptr, retained_depth_array_gpu});
+                          if (!planes.empty() && planes == source_identity()) {
+                              keep_depth_array_snapshot(
+                                  depth_array_snapshots, depth_array_snapshot_bytes,
+                                  {r.gpu_addr, r.layer_stride_bytes, tw, th, r.depth,
+                                   retained_depth_array_format, std::move(planes), nullptr,
+                                   retained_depth_array_gpu, gpu_bytes});
                               depth_array_snapshot_admitted = true;
                           }
                       }
@@ -1168,14 +1165,12 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           // A concurrent writer may have changed the selection while the
                           // synchronous read was in progress. Such a result can serve this
                           // binding but must not be cached under a later source identity.
-                          if (!planes.empty() && planes == source_identity() &&
-                              depth_array_snapshots.size() < kDepthArraySnapshotEntries &&
-                              retained_depth_array->size() <=
-                                  kDepthArraySnapshotBytes - depth_array_snapshot_bytes) {
-                              depth_array_snapshot_bytes += retained_depth_array->size();
-                              depth_array_snapshots.push_back({r.gpu_addr, r.layer_stride_bytes,
-                                  tw, th, r.depth, retained_depth_array_format,
-                                  std::move(planes), retained_depth_array, nullptr});
+                          if (!planes.empty() && planes == source_identity()) {
+                              keep_depth_array_snapshot(
+                                  depth_array_snapshots, depth_array_snapshot_bytes,
+                                  {r.gpu_addr, r.layer_stride_bytes, tw, th, r.depth,
+                                   retained_depth_array_format, std::move(planes),
+                                   retained_depth_array, nullptr, retained_depth_array->size()});
                               depth_array_snapshot_admitted = true;
                           }
                       }

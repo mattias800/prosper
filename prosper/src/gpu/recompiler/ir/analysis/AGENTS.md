@@ -116,7 +116,7 @@ list anywhere else. A row the table does not describe makes every word Hard.
   and the address needs one constant M0. In compute it is LDS every lane and wave can reach, so it
   is an ordinary load whose contents the store answers for.
 - **Gaps, all answered Hard or Arbitrary and never Defined:** an ADDTID slot under an M0 that is not
-  constant; `v_movrels` and `v_movreld` whose index has no bound (below); BVH, G16 and A16 sample addresses; every opcode without a table row; a
+  constant; `v_movrels` and `v_movreld` whose index has no bound (below); G16 and A16 addresses of samples and rays; every opcode without a table row; a
   16-bit operand without an SDWA selector (`v_mul_f16`, an OP_SEL source), read as the whole dword
   because the effects table has no source width; a lane mask computed under an Arbitrary EXEC and read
   lane by lane under the same one (`v_cndmask`); a word both arms know under an Arbitrary EXEC, since

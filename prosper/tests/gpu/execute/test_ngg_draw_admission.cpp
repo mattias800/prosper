@@ -1009,6 +1009,18 @@ TEST(NggDrawAdmission, AVsOnlyRectListIsPlannedAsAListAndDrawnThroughTheRectStag
     EXPECT_FALSE(triangle.rect_list) << "control: a list";
 }
 
+// Points a geometry shader turns into something else are its input primitives (Astro Bot's particles).
+TEST(NggDrawAdmission, PointsWithAGeometryShaderAreAdmitted) {
+    NggDrawRegisters r = kena_registers();
+    r.primitive_type = 1u;
+    r.vgt_gs_out_prim_type = 2u;
+    const NggDrawAdmission a = admit_ngg_draw(r, kena_facts(), radv());
+    ASSERT_TRUE(a.ok()) << a.refusal;
+    EXPECT_EQ(a.shape.topology, NggInputTopology::PointList);
+    EXPECT_EQ(a.topology, NggOutputTopology::TriangleList);
+    EXPECT_EQ(ngg_barycentric_refusal(r), nullptr);
+}
+
 // A VS-only draw whose input the shell cannot represent is refused by name, not admitted as
 // triangles.
 TEST(NggDrawAdmission, AVsOnlyDrawRefusesInputsItCannotRepresent) {

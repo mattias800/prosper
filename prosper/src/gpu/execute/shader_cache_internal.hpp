@@ -249,6 +249,7 @@ struct ShaderCompileKey {
     CompilerChoiceSet compute_choices{};   // ADR 0006: request-carried switches, part of the module
     uint32_t vertex_lds_dwords = 0;
     bool numbers_invocations = false;   // the vertex module reads the pushed count
+    bool vertex_wave64 = false;   // ShaderResourceTable::vertex_wave64
     // Aliases ShaderCodeAnalysis::code and keeps that immutable analysis alive. Warm lookups used to
     // copy and re-hash the complete raw program for every draw before reaching the shader cache.
     std::shared_ptr<const std::vector<uint32_t>> code;
@@ -328,8 +329,9 @@ struct ShaderCompileKey {
                compute_packed_r11_storage == other.compute_packed_r11_storage &&
                compute_choices == other.compute_choices &&
                vertex_lds_dwords == other.vertex_lds_dwords &&
-               numbers_invocations == other.numbers_invocations && resources == other.resources &&
-               same_code && same_chain_code;
+               numbers_invocations == other.numbers_invocations &&
+               vertex_wave64 == other.vertex_wave64 && resources == other.resources && same_code &&
+               same_chain_code;
     }
 };
 
@@ -455,6 +457,7 @@ struct ShaderCompileKeyHash {
         }
         hash = hash_mix(hash, key.vertex_lds_dwords);
         hash = hash_mix(hash, key.numbers_invocations);
+        hash = hash_mix(hash, key.vertex_wave64);
         hash = hash_mix(hash, key.code ? key.code->size() : 0u);
         hash = hash_mix(hash, key.code_hash);
         hash = hash_mix(hash, key.chain_code ? key.chain_code->size() : 0u);
@@ -620,23 +623,30 @@ inline bool fold_control_cache_enabled() {
 
 struct DecodedShader {
     // Full ORIGINAL stream classification, derived cold before fold compaction: the numeric wide
-    // loads that put a draw on the owned-wave path. There are two answers, because the
+    // loads that put a draw on the owned-wave path. There are three answers, because the
     // classification depends on whether a compare into a register pair writes one word or both
-    // (#4555): the default, for a launch of unknown or 32-lane width, and the one for a fragment
-    // launch the compiler will run 64 lanes wide. The second is always a subset of the first.
+    // (#4555) and a mask operand reads one or both: the default, for a launch of unknown width, and one
+    // for each known width (LaunchWidth). Those are always subsets of the default.
     // Ask through requires_owned_waves(); every site deciding this for one draw must agree.
     std::vector<uint32_t> raw_wave_wide_data_load_pcs;
     std::vector<uint32_t> raw_wave_wide_data_load_pcs_wave64;
+    std::vector<uint32_t> raw_wave_wide_data_load_pcs_wave32;
     bool fragment_compiles_wave64 = false;   // rdna2_fragment_compiles_wave64 of this version
-    // `fragment_launch_wave64`: the stage asked about is the fragment stage and its launch state
-    // asks for 64 lanes (SPI_PS_IN_CONTROL.PS_W32_EN clear). Vertex launches pass false: their
-    // width is not plumbed.
-    bool requires_owned_waves(bool fragment_launch_wave64) const {
-        return !(fragment_launch_wave64 && fragment_compiles_wave64
-                     ? raw_wave_wide_data_load_pcs_wave64
-                     : raw_wave_wide_data_load_pcs)
-                    .empty();
+    bool runs_wave64(LaunchWidth width) const {
+        return width == LaunchWidth::Vertex64 ||
+               (width == LaunchWidth::Fragment64 && fragment_compiles_wave64);
     }
+    const std::vector<uint32_t>& wave_wide_loads(LaunchWidth width) const {
+        return runs_wave64(width)             ? raw_wave_wide_data_load_pcs_wave64
+               : width == LaunchWidth::Wave32 ? raw_wave_wide_data_load_pcs_wave32
+                                              : raw_wave_wide_data_load_pcs;
+    }
+    const std::vector<uint32_t>& nested_numeric_loads(LaunchWidth width) const {
+        return runs_wave64(width)             ? raw_nested_numeric_load_pcs_wave64
+               : width == LaunchWidth::Wave32 ? raw_nested_numeric_load_pcs_wave32
+                                              : raw_nested_numeric_load_pcs;
+    }
+    bool requires_owned_waves(LaunchWidth width) const { return !wave_wide_loads(width).empty(); }
     FoldControlPlan control_plan;
     FoldControlPlan shader_constant_control_plan;
     // Code-only split-T# proof results for this byte version (split_t8_proof.hpp).
@@ -664,6 +674,8 @@ struct DecodedShader {
     std::vector<RawNestedWideChain> owned_raw_x2_chains;
     RawSnapshotWritePlan owned_raw_x2_write_plan;
     std::vector<uint32_t> raw_nested_numeric_load_pcs;
+    std::vector<uint32_t> raw_nested_numeric_load_pcs_wave64;   // for a launch 64 lanes wide
+    std::vector<uint32_t> raw_nested_numeric_load_pcs_wave32;
     // Full-stream inventory: specialization may remove a spill but cannot introduce one.
     std::bitset<256> scalar_spill_written_vgprs;
     size_t source_dwords = 0;

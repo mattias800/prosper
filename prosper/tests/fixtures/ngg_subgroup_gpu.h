@@ -39,9 +39,10 @@
 // SET 0 travels on the FIRST run draw only: the shell reads it through that draw's descriptor
 // writes, and the pass-through and pixel stages never read set 0.
 //
-// IMAGES. The shell reads plain storage buffers only (ngg-draw-guest-resource-unsupported refuses
-// anything else), so of the pass's image barriers only the texture-upload one names COMPUTE. A
-// change that admits shell images must audit the detile-restore and compute-image barriers too.
+// IMAGES. The shell samples textures and never writes one (ngg-draw-guest-resource-unsupported). Every
+// barrier that brings a texture of the pass into its sampled layout is recorded before record(), and
+// names the vertex and fragment stages. record()'s first barrier waits on those stages and makes
+// what they could see visible to COMPUTE, so it extends each of them to the shell.
 #pragma once
 
 // ---- Statistics ---------------------------------------------------------------------------------
@@ -303,8 +304,11 @@ ngg_shell_pipeline(const RenderVkCtx& ctx, const prosper::gpu::NggSubgroupStages
         std::vector<VkDescriptorSetLayoutBinding> entries;
         entries.reserve(bindings.size());
         for (uint32_t binding : bindings)
-            entries.push_back({binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                               VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+            entries.push_back({binding & ~prosper::gpu::kNggGuestTexture,
+                               binding & prosper::gpu::kNggGuestTexture
+                                   ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                                   : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                               1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
         VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         info.bindingCount = static_cast<uint32_t>(entries.size());
         info.pBindings = entries.empty() ? nullptr : entries.data();
@@ -362,30 +366,34 @@ ngg_shell_pipeline(const RenderVkCtx& ctx, const prosper::gpu::NggSubgroupStages
 }
 
 // Whether `draw`, an NGG draw, has the shape and resources the backend can expand: a plain draw,
-// exactly one plain buffer per guest binding of set 0, and set 2 free for the export and counter
+// exactly one plain buffer or sampled texture per guest binding of set 0, and set 2 free for the export and counter
 // views. Null when it does. Asked before the batch is split as well as at expansion, so a
 // refusal never lands inside a segment (where it would lose that segment's clear).
 inline const char* ngg_backend_draw_structure_refusal(const BackendDraw& draw) {
     if (draw.mesh_draw || draw.owned_waves || draw.fragment_draw_inputs || draw.raster_quads ||
         draw.index_count())
         return "ngg-backend-draw-shape";
-    const auto plain_buffers = [&](uint32_t binding) {
+    const auto bindable = [&](uint32_t guest) {
+        const uint32_t binding = guest & ~prosper::gpu::kNggGuestTexture;
+        const bool texture = guest & prosper::gpu::kNggGuestTexture;
         uint32_t count = 0;
-        bool buffer = false;
+        bool found = false;
         for (const FrameResource& r : draw.R)
             if (r.set == 0 && r.binding == binding) {
                 ++count;
-                buffer = !r.is_texture() && r.table_entries.empty() && !r.is_internal_gds;
+                found = r.is_texture() == texture && !r.is_storage_image &&
+                        r.table_entries.empty() && !r.is_internal_gds;
             }
         for (const FrameBufferResource& r : draw.B)
             if (r.set == 0 && r.binding == binding) {
                 ++count;
-                buffer = r.table_entries.empty() && !r.is_internal_gds && !r.fragment_draw_buffer;
+                found = !texture && r.table_entries.empty() && !r.is_internal_gds &&
+                        !r.fragment_draw_buffer;
             }
-        return count == 1 && buffer;
+        return count == 1 && found;
     };
     for (uint32_t binding : draw.ngg_subgroup->guest_bindings)
-        if (!plain_buffers(binding)) return "ngg-backend-guest-binding";
+        if (!bindable(binding)) return "ngg-backend-guest-binding";
     for (const FrameResource& r : draw.R)
         if (r.set == prosper::gpu::kNggRasterDescriptorSet) return "ngg-backend-set2-taken";
     for (const FrameBufferResource& r : draw.B)
@@ -446,6 +454,13 @@ public:
         for (const Prelude& prelude : preludes_)
             count += static_cast<uint32_t>(prelude.ngg->guest_bindings.size() +
                                            2u * prelude.ngg->groups.size());
+        return count - additional_textures();
+    }
+    uint32_t additional_textures() const {
+        uint32_t count = 0;
+        for (const Prelude& prelude : preludes_)
+            for (uint32_t binding : prelude.ngg->guest_bindings)
+                count += binding & prosper::gpu::kNggGuestTexture ? 1u : 0u;
         return count;
     }
 
@@ -472,12 +487,17 @@ public:
         std::vector<VkWriteDescriptorSet> out;
         std::vector<VkDescriptorBufferInfo> infos;
         infos.reserve(2u * prelude.pipelines.size());
-        for (uint32_t binding : prelude.ngg->guest_bindings) {
+        for (uint32_t guest : prelude.ngg->guest_bindings) {
+            const uint32_t binding = guest & ~prosper::gpu::kNggGuestTexture;
+            const bool texture = guest & prosper::gpu::kNggGuestTexture;
             const auto found = std::find_if(writes.begin(), writes.end(), [&](const auto& w) {
                 return w.dstSet == set0 && w.dstBinding == binding;
             });
-            if (found == writes.end() || found->descriptorCount != 1 || !found->pBufferInfo ||
-                found->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+            if (found == writes.end() || found->descriptorCount != 1 ||
+                (texture ? !found->pImageInfo ||
+                               found->descriptorType != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                         : !found->pBufferInfo ||
+                               found->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER))
                 return fail_capture(prelude, "guest-binding");
             VkWriteDescriptorSet write = *found;
             write.dstSet = sets[0];
@@ -527,6 +547,7 @@ public:
         const VkPipelineStageFlags graphics =
             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
             (ctx_.geometry_shader_enabled ? VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT : 0u);
         const VkPipelineStageFlags raster_stages =
             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
@@ -537,7 +558,8 @@ public:
             // Earlier segments of this submission may have written what the shell reads.
             VkMemoryBarrier prior{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
             prior.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
-                                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             prior.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
             vkCmdPipelineBarrier(
                 cmd,
