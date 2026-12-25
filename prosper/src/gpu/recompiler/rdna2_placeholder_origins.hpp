@@ -52,6 +52,9 @@ struct PlaceholderOriginObservations {
     std::set<uint32_t> unbounded_relative;
     std::map<uint32_t, bool> arbitrary_memory_results;
 };
+namespace detail {
+struct PlaceholderTraceShape;
+}
 struct PlaceholderOriginProgram {
     std::vector<Rdna2Inst> instructions;
     std::vector<LaunchVgpr> vectors;
@@ -63,6 +66,9 @@ struct PlaceholderOriginProgram {
     // Observations of existing publications, not new validity or resource facts.
     std::shared_ptr<PlaceholderOriginObservations> observations =
         std::make_shared<PlaceholderOriginObservations>();
+    // Built by the first trace and rebuilt when it no longer describes this program (a copy). A
+    // program belongs to one compile, so to one thread.
+    mutable std::shared_ptr<const detail::PlaceholderTraceShape> trace_shape;
 };
 void seed_placeholder_origins(RegState&, const std::vector<Rdna2Inst>&,
                               const std::vector<LaunchVgpr>*, bool native_interpolation);

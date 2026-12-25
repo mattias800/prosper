@@ -336,6 +336,52 @@ TEST(PlaceholderOrigins, AReturningBufferAtomicHasALoadsContract) {
     EXPECT_TRUE(contract(0xe0302000u, true, false));
 }
 
+// A V# built with s_getpc_b64 has no captured words, and a table folded into the program needs none.
+TEST(PlaceholderOrigins, ALoadFromATableInsideTheProgramHasNoDescriptor) {
+    const auto contract = [](uint32_t table_pc) {
+        auto p = std::make_shared<PlaceholderOriginProgram>(
+            program({0xe0302000u, 0x80010600u, 0xbf810000u}));
+        RegState rs;
+        rs.placeholder_origin_program = p;
+        for (int reg = 4; reg < 8; ++reg) rs.sreg_merge_placeholder.insert(reg);
+        rs.mubuf_pcrel_tables[table_pc] = {1, 2, 3};
+        note_placeholder_memory_contract(SpirvCompute{}, rs, p->instructions.front(), {});
+        return p->observations->arbitrary_memory_results.at(0);
+    };
+    EXPECT_TRUE(contract(0));
+    EXPECT_FALSE(contract(8));
+}
+
+// ds_read_b32 v6, v0: the lanes that load hold the address; what the others hold does not matter.
+TEST(PlaceholderOrigins, AnLdsReadNeedsItsAddressInTheReadingLanes) {
+    const auto contract = [](uint32_t written_under) {
+        auto p = std::make_shared<PlaceholderOriginProgram>(
+            program({0xd8d80000u, 0x06000000u, 0xbf810000u}));
+        RegState rs;
+        rs.placeholder_origin_program = p;
+        rs.exec = 7;
+        ScalarSourceMarks address;
+        address.placeholder = address.hard = true;
+        address.outside_exec = written_under;
+        note_placeholder_memory_contract(SpirvCompute{}, rs, p->instructions.front(), address);
+        return p->observations->arbitrary_memory_results.at(0);
+    };
+    EXPECT_TRUE(contract(7));
+    EXPECT_FALSE(contract(8));
+    EXPECT_FALSE(contract(0));
+}
+
+// The parts of a trace that do not change are kept with the program, for as long as they describe it.
+TEST(PlaceholderOrigins, AProgramLaunchedWithOtherLanesIsTracedAnew) {
+    auto p = program({0x7e0c0280u, 0x7d840d06u, 0xbf810000u});   // v_mov_b32 v6, 0
+    const PlaceholderWord word{PlaceholderFile::Vector, 6};
+    for (const bool full : {true, false, true}) {
+        p.entry_full_exec = full;
+        EXPECT_EQ(roots(p, 1, word), full ? "origin=lost-definition word=v6 at=1"
+                                          : "origin=unloaded word=v6 at=entry");
+    }
+}
+
 TEST(PlaceholderOrigins, ABufferBindingDoesNotSupplyItsScalarOffset) {
     auto p = program({0xe0302000u, 0x00030604u, 0x7d840d06u, 0xbf810000u});
     p.observations->genuine_resources[0] = true;

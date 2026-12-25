@@ -379,6 +379,9 @@
     mutable std::optional<std::set<uint32_t>> local_waterfall_reads;
     // Original native MOV-to-VCC generations whose proved Bool has no physical DATA live-out.
     std::set<uint32_t> native_bool_only_vcc_copy_pcs;
+    // The program as emitted, when launch data removed branches of a compute program: the copy
+    // proof above then holds for both (retain_selected_compute_copies).
+    std::vector<Rdna2Inst> saved_mask_selected_program;
     // Invocation-domain fragment copies retain only their existing predicate, never DATA words.
     std::set<uint32_t> fragment_bool_only_vcc_copy_pcs;
     // Original invocation-domain fragment mask generations with no physical DATA live-out.

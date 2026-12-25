@@ -23,6 +23,8 @@ struct SpirvCompute;
 // the plain per-lane LDS reads, whose index lds_index_inside_if_noted() bounds. Stores, atomics,
 // GDS, LDS-mode buffer loads, FLAT, ADDTID and the cross-lane LDS forms are not among them.
 bool arbitrary_read_form(const Rdna2Inst& in);
+// A buffer load from a constant table inside the program itself (PC-relative, detect_pcrel_tables).
+bool reads_embedded_table(const RegState& rs, const Rdna2Inst& in);
 // Condition 1 of the decision: no descriptor word (V#, T#, the S# of a sampling form) and no
 // scalar address input of `in` may be fabricated. LDS reads have none.
 bool arbitrary_read_resource_genuine(const RegState& rs, const Rdna2Inst& in);

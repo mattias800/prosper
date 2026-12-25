@@ -96,11 +96,21 @@ bool arbitrary_read_form(const Rdna2Inst& in) {
     }
 }
 
+bool reads_embedded_table(const RegState& rs, const Rdna2Inst& in) {
+    if (!arbitrary_read_form(in)) return false;
+    return in.fmt == Rdna2Format::MUBUF
+               ? rs.mubuf_pcrel_tables.contains(in.pc)
+               : in.fmt == Rdna2Format::MTBUF && rs.mtbuf_pcrel_tables.contains(in.pc);
+}
+
 bool arbitrary_read_resource_genuine(const RegState& rs, const Rdna2Inst& in) {
     switch (in.fmt) {
         case Rdna2Format::DS: return true;   // LDS has no descriptor and no scalar address input
         case Rdna2Format::MUBUF:
         case Rdna2Format::MTBUF: {
+            // CONFIDENCE: HIGH -- a table inside the program is folded by pc
+            // (BufferCaseRoutes::embedded_table), so no descriptor or scalar offset is read.
+            if (reads_embedded_table(rs, in)) return true;
             if (in.src[1].kind != OperandKind::SGPR ||
                 !scalar_words_genuine(rs, in.src[1].value, 4))
                 return false;

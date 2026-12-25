@@ -176,10 +176,24 @@ private:
         }
     }
 
+    static bool compare_wide(Op op, uint64_t a, uint64_t b) {
+        switch (op) {
+            case Op::VCmpLtU64: return a < b;
+            case Op::VCmpEqU64: return a == b;
+            case Op::VCmpLeU64: return a <= b;
+            case Op::VCmpGtU64: return a > b;
+            case Op::VCmpNeU64: return a != b;
+            default: return a >= b;
+        }
+    }
+
     // A compare writes 0 for the lanes EXEC excludes.
     void compare_step(const Inst& inst, const OpInfo& op) {
         uint64_t mask = 0;
-        for (uint32_t lane = 0; lane < kLanes; ++lane)
+        // Two pairs of SGPRs give every lane the same answer.
+        if (op.a == 2 && compare_wide(inst.op, wide(inst.a, 2, inst), wide(inst.b, 2, inst)))
+            mask = wide(kExecLo, 2, inst);
+        for (uint32_t lane = 0; lane < kLanes && op.a == 1; ++lane)
             if (active(lane) &&
                 eval_compare(inst.op, source(inst.a, inst, lane), source(inst.b, inst, lane)))
                 mask |= uint64_t{1} << lane;

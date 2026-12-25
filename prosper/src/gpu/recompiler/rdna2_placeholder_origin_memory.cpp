@@ -65,7 +65,7 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
     if (lds_atomic)
         contract = !in.ds_gds && rdna2_vgpr_write_count(in) == 1 && address_in_lanes;
     else if (in.fmt == Rdna2Format::DS)
-        contract = contract && (b.lds_bounded || genuine_address);
+        contract = contract && (b.lds_bounded || address_in_lanes);
     if (in.fmt == Rdna2Format::FLAT)
         contract = !rdna2_instruction_may_write_memory(in) &&
                    (genuine_address ||

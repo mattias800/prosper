@@ -95,9 +95,9 @@ PlaceholderRoots loop_placeholder_roots(const RegState& rs, uint32_t header,
     if (program) {
         const detail::PlaceholderOriginTrace trace(*program);
         PlaceholderRoots roots;
-        for (const auto& [from, to] : trace.cfg.back_edges) {
-            if (trace.cfg.blocks[to].pc != header) continue;
-            const auto pc = program->instructions[trace.cfg.blocks[from].last].pc;
+        for (const auto& [from, to] : trace.shape->cfg.back_edges) {
+            if (trace.shape->cfg.blocks[to].pc != header) continue;
+            const auto pc = program->instructions[trace.shape->cfg.blocks[from].last].pc;
             for (auto word : words) {
                 const auto incoming = trace.before(pc, {word});
                 roots.insert(incoming.begin(), incoming.end());

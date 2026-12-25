@@ -412,7 +412,10 @@ SavedMaskCopyBodyScope::SavedMaskCopyBodyScope(SpirvCompute& b, RegState& rs,
     origin->native_copies = b.native_bool_only_vcc_copy_pcs;
     origin->fragment_copies = b.fragment_bool_only_vcc_copy_pcs;
     origin->ngg_copies = b.ngg_bool_only_vcc_copy_pcs;
-    rdna2_walk(origin->words.data(), origin->words.size(), origin->instructions);
+    if (b.saved_mask_selected_program.empty())
+        rdna2_walk(origin->words.data(), origin->words.size(), origin->instructions);
+    else
+        origin->instructions = b.saved_mask_selected_program;
     if (!origin->ngg_copies.empty())
         origin->barrier_phases = analyze_barrier_phased_compute(origin->instructions);
     if (ins.size() != origin->instructions.size() ||

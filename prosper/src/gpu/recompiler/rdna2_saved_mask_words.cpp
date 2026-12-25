@@ -187,6 +187,7 @@ bool validate_saved_mask_copy_words(SpirvCompute& b, const RegState& rs, const R
         return true;
     b.stage_reject_pc = in.pc;
     b.stage_reject_reason = "saved-mask-copy-words-unavailable";
+    if (rs.sreg_bool_b32.contains(in.src[0].value)) b.stage_reject_reason += " source=half-mask";
     if (const auto reader = b.native_logical_data_readers.find(in.pc);
         reader != b.native_logical_data_readers.end())
         b.stage_reject_reason += " read-at=" + std::to_string(reader->second);
@@ -278,6 +279,8 @@ void initialize_saved_mask_word_proof(SpirvCompute& b, const std::vector<Rdna2In
         bool same_stream = code && dwords == b.saved_mask_original_words.size() &&
                            std::equal(b.saved_mask_original_words.begin(),
                                       b.saved_mask_original_words.end(), code);
+        const bool same_selection = same_stream && !b.saved_mask_selected_program.empty() &&
+                                    b.saved_mask_selected_program == ins;
         if (same_stream) {
             std::vector<Rdna2Inst> original;
             rdna2_walk(b.saved_mask_original_words.data(), b.saved_mask_original_words.size(),
@@ -286,7 +289,7 @@ void initialize_saved_mask_word_proof(SpirvCompute& b, const std::vector<Rdna2In
             for (size_t i = 0; same_stream && i < ins.size(); ++i)
                 same_stream = same_original_instruction(ins[i], original[i]);
         }
-        if ((!same_stream || !native_vcc_copy_entry_masks_match(b, initial)) &&
+        if ((!(same_stream || same_selection) || !native_vcc_copy_entry_masks_match(b, initial)) &&
             !consume_saved_mask_copy_continuation(b, ins, code, dwords, initial_active, initial))
             revoke_saved_mask_copy_proof(b);
         if (!same_stream ||
@@ -320,7 +323,8 @@ void initialize_saved_mask_word_proof(SpirvCompute& b, const std::vector<Rdna2In
     // happens to contain the same MOV PC. A later reinitialization may invalidate, never reseed.
     if (ins.size() != original.size() ||
         !std::equal(ins.begin(), ins.end(), original.begin(), same_original_instruction)) {
-        revoke_saved_mask_copy_proof(b);
+        if (!retain_selected_compute_copies(b, original, ins, initial))
+            revoke_saved_mask_copy_proof(b);
     }
     // Physical reads and partial replacements require retained words. Mask-only saves keep their
     // existing subgroup-width contract; a shader which never observes DATA needs no new ballot.

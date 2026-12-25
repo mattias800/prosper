@@ -5186,14 +5186,11 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                 }
                             }
                         mapped_t8 =
-                            same_code &&
-                            mapped_split_t8_reaches_use(
-                                code,
-                                std::min<size_t>(rdna2_recompile_code_span(code, dwords),
-                                                 kSplitT8MaxDwords),
-                                in.pc, tbase, mapped_t8_pcs, mapped_t8_addrs, user_sgprs, nsgpr,
-                                user_sgpr_base, image_writes, decoded->split_t8_cache.get(),
-                                {system_sgprs, system_sgprs ? nsystem_sgprs : 0u});
+                            same_code && mapped_split_t8_reaches_use(
+                                             code, dwords, in.pc, tbase, mapped_t8_pcs,
+                                             mapped_t8_addrs, user_sgprs, nsgpr, user_sgpr_base,
+                                             image_writes, decoded->split_t8_cache.get(),
+                                             {system_sgprs, system_sgprs ? nsystem_sgprs : 0u});
                     }
                     // The admission predicate lives in fold_t8_decline_reason so every decline
                     // names its gate in the [t8-dropped] witness (#4700).
@@ -5261,13 +5258,16 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         u.is_depth_compare = (in.opcode >= 0x28 && in.opcode <= 0x2f) ||
                                              (in.opcode >= 0x38 && in.opcode <= 0x3f) ||
                                              (in.opcode >= 0x58 && in.opcode <= 0x5f);
+                        // A load, store or atomic has no S#: its SSAMP bits are 0, which would name
+                        // s0..s3, and whatever those hold became the resource's sampler state.
+                        const bool samples = rdna2_mimg_reads_sampler(in);
                         const bool have_s4 = valid_reg(samp_base) &&
                                              descr_known.test((size_t)samp_base);
                         const bool seed_s4 = !have_s4 && untouched_seed_range(samp_base, 4);
                         bool live_s4_known = true;
                         for (int k = 0; k < 4; ++k)
                             live_s4_known &= known(samp_base + k, u.s4[(size_t)k]);
-                        if (live_s4_known && (have_s4 || seed_s4)) {
+                        if (samples && live_s4_known && (have_s4 || seed_s4)) {
                             // Like the T#, sampler words are read live. This avoids retaining a stale
                             // x16 load snapshot if scalar code patches or invalidates the paired S#.
                             u.has_samp = true;

@@ -379,7 +379,7 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
                   linked_code, dwords, nullptr, true, 0, force_phases_for_dpp);
     if (!emitted || !saw_export) {
         missing_mask_words = b.stage_reject_reason == "saved-mask-physical-word-unavailable" ||
-                             b.stage_reject_reason == "saved-mask-copy-words-unavailable";
+                             b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable");
         std::string detail = emit_refusal.empty() ? std::string() : "cause=" + emit_refusal;
         if (diagnostic.program_address) {
             const std::string inner = pending_reject_reason(diagnostic.program_address);

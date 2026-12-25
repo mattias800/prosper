@@ -2,6 +2,7 @@
 #include "gpu/execute/split_t8_proof.hpp"
 #include "gpu/agc/agc_shader_layout.hpp"
 
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/sopp_cfg.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/texture/tile.hpp"
@@ -341,8 +342,12 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
                                  SplitT8ProofCache* cache, std::span<const uint32_t> system_sgprs) {
     // With a cache the CFG analysis is paid once per program version and consumer, so the bound is
     // a memory guard rather than a per-dispatch cost guard.
-    if (!code || !user_sgprs || dwords > kSplitT8MaxDwords || tbase < 0 || tbase + 7 >= kSgprs)
-        return false;
+    if (!code || !user_sgprs || tbase < 0 || tbase + 7 >= kSgprs) return false;
+    // Only the bytes that belong to the program. Decoding them again takes a quarter of a busy frame
+    // (Astro Bot), so a kept proof is matched first: it holds for its own bytes whatever follows.
+    const auto program_dwords = [&] {
+        return std::min<size_t>(rdna2_recompile_code_span(code, dwords), kSplitT8MaxDwords);
+    };
     std::shared_ptr<const SplitT8Structure> structure;
     if (cache) {
         const SplitT8ProofCache::Key key{use_pc, tbase, source_pc};
@@ -351,18 +356,23 @@ bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t u
             const auto found = cache->entries.find(key);
             if (found != cache->entries.end()) structure = found->second;
         }
+        const auto same_bytes = [&](size_t size) {
+            return structure->analysed.size() == size &&
+                   std::equal(structure->analysed.begin(), structure->analysed.end(), code);
+        };
         // Same body, different tail: the live bytes are no longer the ones the entry describes.
         if (structure &&
-            (structure->analysed.size() != dwords ||
-             !std::equal(structure->analysed.begin(), structure->analysed.end(), code)))
+            !(structure->ok && structure->analysed.size() <= dwords &&
+              same_bytes(structure->analysed.size())) &&
+            !same_bytes(program_dwords()))
             structure.reset();
         if (!structure) {
-            structure = analyze_split_t8(code, dwords, use_pc, tbase, source_pc);
+            structure = analyze_split_t8(code, program_dwords(), use_pc, tbase, source_pc);
             std::scoped_lock lock(cache->mutex);
             cache->entries.insert_or_assign(key, structure);
         }
     } else {
-        structure = analyze_split_t8(code, dwords, use_pc, tbase, source_pc);
+        structure = analyze_split_t8(code, program_dwords(), use_pc, tbase, source_pc);
     }
     if (!structure || !structure->ok) return false;
 

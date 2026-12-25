@@ -36,6 +36,7 @@ std::shared_ptr<SplitT8ProofCache> make_split_t8_proof_cache();
 // The largest program the proof analyses. A memory guard: with a cache the cost is paid once.
 inline constexpr size_t kSplitT8MaxDwords = 16384;
 
+// `dwords` may run past the program: only its own bytes are read.
 // `image_writes` lists the earlier storage-image uses whose extents are known. A write through one of
 // them that cannot reach the descriptor bytes does not revoke the proof; any other writer still does.
 bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t use_pc, int tbase,

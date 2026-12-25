@@ -182,7 +182,7 @@ bool InterpolationWordUse::reads_entry_word(uint32_t vgpr, Lanes lanes) const {
     };
     const PlaceholderWord word{PlaceholderFile::Vector, static_cast<int>(vgpr)};
     if (lanes == Observed) {
-        if (!launch_word_is_read(code, flow_->trace->cfg,
+        if (!launch_word_is_read(code, flow_->trace->shape->cfg,
                                  [&](uint32_t i) { return flow_->access(i, word); }))
             return false;
     } else {
