@@ -7,6 +7,7 @@
 #include "host/memory/guest_write_watch.hpp"   // VA->phys for the #2932 target census
 #include "host/memory/guest_memory_map.hpp"    // mapping generation for opt-in range census
 #include "hle/memory/guest_memory_topology.hpp" // authoritative physical aliases for DS invalidation
+#include "shared/compute/host_buffer_census.hpp"
 #include "shared/rtt/mrt_extent.hpp"
 #include <vulkan/vulkan.h>
 #include "gpu_detile_upload.h"
@@ -7799,6 +7800,7 @@ inline bool backend_module_has_readonly_buffers(const std::vector<uint32_t>& wor
     return readonly;
 }
 
+#include "fixtures/submit_buffer_copies.h"   // IWYU pragma: export
 #include "fixtures/backend_resource_order_check.h"
 
 // `submission_batch` is an explicit live-renderer ownership scope. Calls with no requested CPU
@@ -9935,6 +9937,12 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             }
         }
     }
+    auto pass_only_reads_buffers = [&, proof = std::optional<bool>{}]() mutable {
+        if (!proof)
+            proof = std::ranges::all_of(draws, draw_only_reads_guest_buffers) &&
+                    (!ngg_batch || ngg_batch->only_reads_guest_buffers());
+        return *proof;
+    };
     const bool readonly_buffer_watch =
         // NOLINTNEXTLINE(concurrency-mt-unsafe): per-submit sample (env_submit.hpp)
         !PROSPER_ENV_ON_PER_SUBMIT("PROSPER_NO_BACKEND_BUFFER_WRITE_WATCH");
@@ -11274,6 +11282,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                         parallel_render_memcpy(destination, source,
                                                                static_cast<size_t>(group.bytes));
                                     }
+                                    prosper::frontend::host_buffer_census().note(group.address,
+                                                                                 group.bytes);
                                     ++resource_reuse_stats.buffer_range_uploads;
                                     resource_reuse_stats.buffer_range_upload_bytes += group.bytes;
                                     resource_reuse_stats.buffer_upload_bytes += group.bytes;
@@ -11288,6 +11298,21 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                 ++resource_reuse_stats.buffer_range_bindings;
                                 resource_reuse_stats.buffer_range_bound_bytes += bytes;
                             }
+                        }
+                    }
+                    if (!upload.resident && !range_shared && shareable && use_buffer_arena &&
+                        bytes >= SubmitBufferCopies::kMinBytes && direct_guest_addr &&
+                        identity == direct_guest_addr && !buffer_verify_enabled &&
+                        reinterpret_cast<uintptr_t>(words) == direct_guest_addr &&
+                        !PROSPER_ENV_ON("PROSPER_NO_SUBMIT_BUFFER_REUSE") &&
+                        pass_only_reads_buffers()) {
+                        const ResourcePhaseTimer phase_copy(timing_enabled, &res_buffer_copy_ms);
+                        upload.resident = submit_buffer_copies().find_or_copy(
+                            ctx, direct_guest_addr, bytes, storage_buffer_alignment, upload.offset);
+                        if (upload.resident) {
+                            upload.buffer = upload.resident->storage.buffer;
+                            upload.mapped = upload.resident->storage.mapped;
+                            upload.range = bytes;
                         }
                     }
                     if (!upload.resident && !range_shared && use_buffer_arena) {
@@ -11349,6 +11374,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         const ResourcePhaseTimer phase_copy(timing_enabled,
                                                             &res_buffer_copy_ms);
                         resource_reuse_stats.buffer_upload_bytes += static_cast<uint64_t>(bytes);
+                        prosper::frontend::host_buffer_census().note(direct_guest_addr, bytes);
                         parallel_render_memcpy(static_cast<uint8_t*>(upload.mapped) + upload.offset,
                                                words, static_cast<size_t>(bytes));
                         upload.range = bytes;

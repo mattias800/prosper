@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <numeric>
@@ -46,7 +47,7 @@ ShaderResource image(uint8_t* at, uint32_t binding, uint32_t sgpr) {
 }
 
 ComputeItem dispatch(const std::vector<uint32_t>& code, std::vector<ShaderResource> images,
-                     uint64_t code_addr) {
+                     uint64_t code_addr, bool typed = true) {
     ShaderResourceTable table;
     table.resources = std::move(images);
     ComputeShaderConfig config;
@@ -55,7 +56,9 @@ ComputeItem dispatch(const std::vector<uint32_t>& code, std::vector<ShaderResour
     config.local_y = kLocalY;
     config.local_z = 1;
     config.tidig_comp_cnt = 1;
-    config.native_storage_format_support = native_storage_format_support_bit(DataFormat::Uint32, 1);
+    if (typed)
+        config.native_storage_format_support =
+            native_storage_format_support_bit(DataFormat::Uint32, 1);
     ComputeItem item;
     item.spirv = recompile_compute(code.data(), code.size(), &table, config);
     item.user_sgprs = config.user_sgprs;
@@ -146,6 +149,66 @@ TEST_F(LiveComputeDeferredResult, TheGuestReadsTheTiledResultThroughEveryView) {
     const auto expected = tiled(0x11110000u);
     EXPECT_EQ(std::memcmp(mapping_.view(1), expected.data(), kBytes), 0);
     EXPECT_EQ(std::memcmp(mapping_.view(0), expected.data(), kBytes), 0);
+}
+
+// The same for an image without tiling, which may start in the middle of a page.
+TEST_F(LiveComputeDeferredResult, ALinearResultWaitsForItsReaderToo) {
+    constexpr size_t kStart = 0x800, kRow = kSide * 4;
+    std::memset(mapping_.view(0), 0xee, kBytes * 4);
+    const auto linear = [](ComputeItem item) {
+        for (auto& r : item.resources->resources) {
+            r.tile_mode = 0;
+            r.height += kLocalY;   // rows that no thread stores
+            r.size += kLocalY * kRow;
+        }
+        return item;
+    };
+    std::vector<uint32_t> expected;
+    for (uint32_t y = 0; y < kSide; ++y)
+        for (uint32_t x = 0; x < kSide; ++x) expected.push_back(texel(x, y, 0x33330000u));
+    expected.resize(expected.size() + size_t{kLocalY} * kSide, 0xeeeeeeeeu);
+    const size_t bytes = expected.size() * 4;
+    run(linear(writer(mapping_.view(0) + kStart, 0x33330000u)));
+    ASSERT_EQ(since().deferred_results, 1u) << "the result was written back at once";
+    EXPECT_EQ(mapping_.backing(0x3000), 0xee) << "nothing asked for these bytes yet";
+    run(linear(copier(mapping_.view(0) + kStart, mapping_.view(0) + kBytes * 2)));
+    EXPECT_EQ(std::memcmp(mapping_.view(1) + kBytes * 2, expected.data(), bytes), 0);
+    EXPECT_EQ(std::memcmp(mapping_.view(1) + kStart, expected.data(), bytes), 0);
+    EXPECT_EQ(mapping_.view(0)[kStart - 1], 0xee) << "the bytes before the image";
+}
+
+// Metadata that is zero everywhere says the game cleared the image: the texels in guest memory are
+// what was there before. A program that stores 8 of the 128 rows leaves zero in the others.
+TEST_F(LiveComputeDeferredResult, AnImageClearedToZeroStartsAtZero) {
+    for (const bool typed : {true, false}) {
+        for (const uint8_t code : {uint8_t{0x00}, uint8_t{0xff}}) {
+            SCOPED_TRACE(::testing::Message() << "typed " << typed << " code " << int{code});
+            uint8_t* const at = mapping_.view(0);
+            std::memset(at, 0xc7, kBytes);
+            ShaderResource target = image(at, 5, 8);
+            target.compression_enabled = target.write_compress_enabled = true;
+            target.meta_pipe_aligned = true;
+            target.metadata_addr = target.gpu_addr;   // the footprint only needs an address
+            std::vector<uint8_t> metadata(gpu_capture_dcc_metadata_footprint(target), code);
+            ASSERT_FALSE(metadata.empty());
+            target.metadata_addr = reinterpret_cast<uint64_t>(metadata.data());
+            target.dcc_metadata_size = metadata.size();
+            const ComputeItem item = dispatch({0x7e080300u, 0x7e0a0301u,   // v4 = x, v5 = y
+                                               0x7e0402ffu, 0x12345678u,   // v2
+                                               0xf0200108u, 0x00020204u,   // image_store v2
+                                               0xbf810000u},
+                                              {target}, 0x5eed2001u + typed, typed);
+            run(item);
+            std::vector<uint8_t> linear(kBytes);
+            detile_surface(linear.data(), mapping_.view(1), kSide, kSide, target.tile_mode, 0, 4);
+            uint32_t stored = 0, untouched = 0;
+            std::memcpy(&stored, linear.data() + (size_t{kLocalY} * kSide - 1) * 4, 4);
+            std::memcpy(&untouched, linear.data() + size_t{kLocalY} * kSide * 4, 4);
+            EXPECT_EQ(stored, 0x12345678u);
+            EXPECT_EQ(untouched, code ? 0xc7c7c7c7u : 0u);
+            EXPECT_TRUE(std::ranges::all_of(metadata, [](uint8_t m) { return m == 0xff; }));
+        }
+    }
 }
 
 TEST_F(LiveComputeDeferredResult, AReplacedResultIsNeverCopied) {

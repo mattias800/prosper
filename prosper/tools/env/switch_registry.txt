@@ -641,6 +641,7 @@ PROSPER_NO_GPU_DETILE_2D  unclassified
 PROSPER_NO_GPU_DETILE_INPUT_REUSE  unclassified
 PROSPER_NO_GPU_INDIRECT_DISPATCH  unclassified
 PROSPER_NO_GPU_PACKED_RTT  unclassified
+PROSPER_NO_GPU_LINEAR_RESULT  host-capability  # linear compute results are written back on the CPU at once
 PROSPER_NO_GPU_RETILE  unclassified
 PROSPER_NO_GPU_RETILE_PACKED_EXTENSION  unclassified
 PROSPER_NO_GPU_TIME_COMPENSATION  unclassified
@@ -652,6 +653,7 @@ PROSPER_NO_GUEST_RESULT_CENSUS  diagnostic
 PROSPER_NO_GUEST_WRITABLE_QUERY  unclassified
 PROSPER_NO_GUEST_WRITE_CACHE  unclassified
 PROSPER_NO_HALF_QUANTIZATION  unclassified
+PROSPER_NO_HOST_BUFFER_CENSUS  diagnostic  # guest buffers that draws copy on the CPU, worst first
 PROSPER_NO_HOST_IMAGE_CENSUS  diagnostic  # host cost of compute images, by reason
 PROSPER_NO_IDLE_COMPUTE_BUFFER_RECLAIM  unclassified
 PROSPER_NO_IMPORTED_IMAGE_GUEST_BYPASS  unclassified
@@ -727,6 +729,7 @@ PROSPER_NO_STENCIL  unclassified
 PROSPER_NO_STORAGE_MATERIALIZE_CENSUS  unclassified
 PROSPER_NO_SUBGROUP_SCAN_MEMO  unclassified
 PROSPER_NO_SUBMIT_DEPTH_ARRAY_SNAPSHOT_REUSE  unclassified
+PROSPER_NO_SUBMIT_BUFFER_REUSE  host-capability  # every pass copies its large guest buffers again
 PROSPER_NO_SUBMIT_PARKING  selector  #5671  # fold past an unsatisfied WAIT_REG_MEM instead of letting the other queues run
 PROSPER_NO_SUBMIT_TEXTURE_DECODE_SCOPE  unclassified
 PROSPER_NO_SUBMIT_TEXTURE_VALIDATION_REUSE  unclassified

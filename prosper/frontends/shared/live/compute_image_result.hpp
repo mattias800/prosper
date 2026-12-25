@@ -12,6 +12,7 @@
 #include "gpu/resources/shader_resources.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
 #include "shared/live/live_target_format.hpp"
+#include "shared/live/storage_dcc_plane.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -65,6 +66,31 @@ inline bool record_uniform_clear(BoundImage& bi, const std::optional<std::array<
     bi.uniform_clear.emplace();
     std::ranges::copy(*clear, bi.uniform_clear->float32);
     return true;
+}
+
+// How a storage image starts out when its metadata says the game cleared it to zero. Its texels in
+// guest memory are what was there before the clear, so a program that reads it, or that leaves some
+// texels unwritten, must not see them.
+enum class StorageClear : uint8_t {
+    None,       // the metadata does not say so: guest memory holds the texels
+    Image,      // recorded in `bi`: the GPU clears the image, nothing is uploaded
+    Texels,     // the image does not hold the guest's own texels, or only some results go back:
+                // convert zero texels like any other source
+};
+inline StorageClear record_storage_clear(BoundImage& bi, const prosper::gpu::ShaderResource& r,
+                                         bool from_renderer) {
+    // One level of one 2D layer: the metadata of any other view also describes texels outside it.
+    if (from_renderer || !bi.storage || bi.imported || !r.compression_enabled ||
+        (r.img_dim != 1u && r.img_dim != 5u) || r.depth != 1u || r.declared_mip_levels != 1u ||
+        r.in_mip_tail || r.layer_stride_bytes || r.layer_mip_offset_bytes ||
+        !storage_dcc_plane_is_zero_clear({bi.dcc_metadata, bi.dcc_metadata_bytes}) ||
+        prosper::gpu::classify_compression_metadata_kind(prosper::gpu::MetadataKindRequest{
+            r.metadata_addr, r.gpu_addr, r.format, r.num_components, r.img_dim}) ==
+            prosper::gpu::CompressionMetadataKind::Htile)
+        return StorageClear::None;
+    if (!bi.exact_storage_bytes() || bi.storage_write_mask) return StorageClear::Texels;
+    bi.uniform_clear.emplace();   // all-zero bits: zero in every format
+    return StorageClear::Image;
 }
 
 // The whole, exact, single-level 2D result of this dispatch for one guest address: the shape proof

@@ -43,6 +43,20 @@ inline std::atomic<bool>& gpu_retile_poison_output_for_test() {
     return enabled;
 }
 
+// A linear guest image's bytes, straight from the finished image (TRANSFER_SRC_OPTIMAL) into the
+// buffer that holds a result until the guest reads it. `output` may be recycled memory.
+inline void record_linear_result(VkCommandBuffer command, VkImage image, VkBuffer output,
+                                 const VkBufferImageCopy& region) {
+    VkMemoryBarrier recycled{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    recycled.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    recycled.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &recycled, 0, nullptr, 0, nullptr);
+    vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output, 1,
+                           &region);
+    prosper::gpu::record_host_read_barrier(command, output);
+}
+
 // Descriptor-only admission for packed byte/halfword planes. Dimensionality, selected-layer offset,
 // exact backend representation and byte/stride bounds are checked by the caller.
 // Keep this separate from layout math: a valid base-level fallback does not prove
@@ -64,6 +78,14 @@ struct GpuRetileParameters {
     uint64_t linear_bytes = 0, tiled_bytes = 0;
     uint32_t groups_x = 0, groups_y = 0, groups_z = 1;
     prosper::gpu::RetileShaderKind kind = prosper::gpu::RetileShaderKind::Words2D;
+    bool linear_copy = false;   // the guest layout is the row-major one: no shader, one copy
+
+    bool initialize_linear(uint64_t bytes) {
+        *this = {};
+        linear_copy = true;
+        linear_bytes = tiled_bytes = bytes;
+        return bytes != 0;
+    }
 
     bool initialize(uint32_t width, uint32_t height, uint32_t bpe, uint32_t mode,
                     const VkPhysicalDeviceLimits& limits) {
