@@ -2567,6 +2567,9 @@ int main(int argc, char** argv) {
          "build_compute_detile_float16");
     dump(dir, "builder_detile_raw_rgba16f", build_compute_detile_float16(4, Float16DetileOutput::RawUvec4),
          "build_compute_detile_float16");
+    for (uint32_t kind = 0; kind < kRetileShaderKinds; ++kind)
+        dump(dir, ("builder_detile_words_" + std::to_string(kind)).c_str(),
+             build_compute_detile_words(RetileShaderKind(kind)), "build_compute_detile_words");
     dump(dir, "builder_retile_words", build_compute_retile_words(),
          "build_compute_retile_words");
     dump(dir, "builder_retile_packed_subword_array", build_compute_retile_words(RetileShaderKind::PackedSubwordArray),

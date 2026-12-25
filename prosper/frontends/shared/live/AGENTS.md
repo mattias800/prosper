@@ -58,6 +58,9 @@ found Vulkan.
   `fused_compare_recorded` is a cumulative command-recording count, not completed dispatches.
   `PROSPER_NO_GPU_RETILE_PACKED_EXTENSION` restores the prior mode-24 multilayer-only packed scope
   for comparable runs while leaving ordinary word and volume GPU tiling enabled.
+  `gpu_detile_seed.hpp` is the other direction: what a dispatch reads leaves guest tiling on the GPU,
+  without a copy where the bytes are in an earlier result's buffer or in importable guest pages.
+  `PROSPER_NO_GPU_DETILE` puts that back on the CPU (and the draws' GPU detile with it).
   `PROSPER_GPU_RETILE_CENSUS=1` reports, per dispatching program, how many storage images this
   admission accepted and how many it declined **for which named reason**, with one representative
   shape per reason. The admission has a dozen `continue`s; before the census, "the CPU layout path is

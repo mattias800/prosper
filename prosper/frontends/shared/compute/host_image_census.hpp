@@ -3,6 +3,7 @@
 #include "diagnostics/exit_census.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
+#include <atomic>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -17,6 +18,18 @@
 // [transfer-pressure] say how much; this names the surfaces, worst first, because one or two of them
 // are usually the whole amount.
 namespace prosper::frontend {
+
+// Images whose texels the GPU read out of guest tiling, by where the tiled bytes were.
+struct GpuDetileCounters {
+    std::atomic<uint64_t> kept{0};   // an earlier result that never went back to guest memory
+    std::atomic<uint64_t> in_place{0};   // the guest's own pages
+    std::atomic<uint64_t> copied{0};   // a copy of them
+    uint64_t total() const { return kept + in_place + copied; }
+};
+inline GpuDetileCounters& gpu_detile_counters() {
+    static GpuDetileCounters counters;
+    return counters;
+}
 
 struct HostImageCensus {
     static constexpr size_t kMaxRows = 4096, kShown = 24;
@@ -63,6 +76,15 @@ struct HostImageCensus {
         std::ranges::sort(
             sorted, [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
         constexpr double kMiB = 1024.0 * 1024.0;
+        const auto& detiled = gpu_detile_counters();
+        std::fprintf(
+            stderr,
+            "[host-images] the GPU read %llu images out of guest tiling: %llu from earlier "
+            "results, %llu in place, %llu from a copy\n",
+            static_cast<unsigned long long>(detiled.total()),
+            static_cast<unsigned long long>(detiled.kept.load()),
+            static_cast<unsigned long long>(detiled.in_place.load()),
+            static_cast<unsigned long long>(detiled.copied.load()));
         std::fprintf(stderr,
                      "[host-images] %llu guest images were prepared or stored on the CPU, "
                      "%.0f MiB, %zu distinct; worst first:\n",

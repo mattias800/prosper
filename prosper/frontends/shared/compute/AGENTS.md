@@ -52,3 +52,5 @@ it reports, so its answer must stay exact, never approximate.
 
 `compute_fence_wait.hpp` is what one dispatch's fence wait tells the diagnostics: the wait cost, the
 `[compute] SLOW fence wait` line and the wait history that names the work behind a `gpu-lost` alarm.
+`stalled_dispatch_dump.hpp` keeps what a dispatch that took over a second was given (user data and
+buffer bytes), so a hang that happens once can be studied afterwards.

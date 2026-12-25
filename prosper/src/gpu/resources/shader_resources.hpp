@@ -158,6 +158,50 @@ constexpr bool native_float_storage_image_supported(DataFormat format, uint32_t 
     return storage_image_feature && native_float_storage_image(format, components, srgb);
 }
 
+// SPIR-V Image Format operands. Public so that the recompiler, reflection, the live backend and
+// their contract tests cannot drift through magic values. R32ui is also the exact one-word storage
+// fallback's.
+constexpr uint32_t kSpirvImageFormatRgba32ui = 30;
+constexpr uint32_t kSpirvImageFormatRgba16ui = 31;
+constexpr uint32_t kSpirvImageFormatRgba8ui = 32;
+constexpr uint32_t kSpirvImageFormatR32ui = 33;
+constexpr uint32_t kSpirvImageFormatRgb10a2ui = 34;
+constexpr uint32_t kSpirvImageFormatRg32ui = 35;
+constexpr uint32_t kSpirvImageFormatRg16ui = 36;
+constexpr uint32_t kSpirvImageFormatRg8ui = 37;
+constexpr uint32_t kSpirvImageFormatR16ui = 38;
+constexpr uint32_t kSpirvImageFormatR8ui = 39;
+
+// The storage format that holds exactly the texels of an unsigned integer image; 0 when none does.
+constexpr uint32_t native_uint_spirv_format(DataFormat format, uint32_t components) {
+    if (format == DataFormat::Uint2_10_10_10)
+        return components == 4 ? kSpirvImageFormatRgb10a2ui : 0u;
+    const auto pick = [components](uint32_t one, uint32_t two, uint32_t four) {
+        return components == 1 ? one : components == 2 ? two : components == 4 ? four : 0u;
+    };
+    if (format == DataFormat::Uint8)
+        return pick(kSpirvImageFormatR8ui, kSpirvImageFormatRg8ui, kSpirvImageFormatRgba8ui);
+    if (format == DataFormat::Uint16)
+        return pick(kSpirvImageFormatR16ui, kSpirvImageFormatRg16ui, kSpirvImageFormatRgba16ui);
+    if (format == DataFormat::Uint32)
+        return pick(kSpirvImageFormatR32ui, kSpirvImageFormatRg32ui, kSpirvImageFormatRgba32ui);
+    return 0u;
+}
+
+// The bits a channel of such a format keeps; 0 when it keeps all 32. Alpha of Rgb10a2ui keeps two.
+constexpr uint32_t native_uint_channel_mask(uint32_t spirv_format) {
+    switch (spirv_format) {
+        case kSpirvImageFormatR8ui:
+        case kSpirvImageFormatRg8ui:
+        case kSpirvImageFormatRgba8ui: return 0xffu;
+        case kSpirvImageFormatR16ui:
+        case kSpirvImageFormatRg16ui:
+        case kSpirvImageFormatRgba16ui: return 0xffffu;
+        case kSpirvImageFormatRgb10a2ui: return 0x3ffu;
+        default: return 0u;
+    }
+}
+
 // Narrow unsigned integer storage has the same exact byte contract as the guest surface:
 // Vulkan zero-extends narrow texels on load and discards the high bits on store. Keeping these
 // images typed avoids the portable RGBA32_UINT interchange representation (16 bytes per texel)
@@ -167,11 +211,7 @@ constexpr bool native_float_storage_image_supported(DataFormat format, uint32_t 
 // target from 33 MiB to 127 MiB. Keep integer 3D separate so no unqueried dimensional contract is
 // implied.
 constexpr bool native_uint_storage_image(DataFormat format, uint32_t components, bool srgb) {
-    return !srgb &&
-           ((components == 1 && (format == DataFormat::Uint32 || format == DataFormat::Uint16 ||
-                                 format == DataFormat::Uint8)) ||
-            (components == 4 &&
-             (format == DataFormat::Uint8 || format == DataFormat::Uint2_10_10_10)));
+    return !srgb && native_uint_spirv_format(format, components) != 0;
 }
 
 constexpr bool native_uint_storage_image_supported(DataFormat format, uint32_t components,
@@ -205,6 +245,8 @@ constexpr uint32_t native_storage_format_support_bit(DataFormat format, uint32_t
     // No bit is left for 3D, so a 16-bit UNORM volume keeps the raw path.
     if (format == DataFormat::Unorm16 && (components == 1 || components == 2 || components == 4))
         return 1u << 30;
+    // Likewise one bit for every other integer format of one, two or four channels.
+    if (native_uint_spirv_format(format, components)) return 1u << 31;
     return 0;
 }
 
@@ -221,7 +263,7 @@ constexpr uint32_t native_storage_3d_format_support_bit(DataFormat format,
     return (format_bit & (0xfu << 20)) ? format_bit << 5 : 0u;
 }
 
-constexpr uint32_t kNativeStorageFormatSupportMask = (1u << 31) - 1u;
+constexpr uint32_t kNativeStorageFormatSupportMask = ~0u;
 
 // IEEE-754 binary16 -> binary32 (handles subnormals, +/-inf, NaN). Used by the texture upload path to
 // convert a sampled Float16 surface to the RGBA8 the backend uploads (#290). Pure + testable.
@@ -764,40 +806,18 @@ constexpr bool shader_resource_uses_ordinary_2d_image(
            (resource.img_dim == 1 || resource.img_dim == 5);
 }
 
-// Vulkan permits a VK_IMAGE_VIEW_TYPE_2D_ARRAY view with one array layer. A one-layer guest surface
-// may be declared as either 2D or 2D_ARRAY while its storage instruction retains an array coordinate.
-// Its sole subresource has the same texel bytes and transfer extent as the ordinary 2D base slice.
-// Admit this only for native typed STORAGE: the backend creates the reflected array view, while a
-// later ordinary sampled image may receive the exact result through a distinct one-layer copy.
-// Multi-layer, MSAA, depth, and other descriptor/view mismatches remain unsupported.
-constexpr bool shader_resource_uses_native_2d_storage_image(
-    const ShaderResource& resource,
-    bool shader_2d,
-    bool shader_arrayed,
-    bool shader_multisampled) {
-    return shader_resource_uses_ordinary_2d_image(
-               resource, shader_2d, shader_arrayed, shader_multisampled) ||
-           (shader_2d && shader_arrayed && !shader_multisampled &&
-            (resource.img_dim == 1 || resource.img_dim == 5) &&
-            resource.depth == 1 &&
-            !resource.depth_compare);
-}
-
-// Exact unsigned integer storage also admits a real multi-layer 2D-array view. The live backend
-// already stages every physical slice independently and creates an array image with the reflected
-// layer count; keeping this separate from the float predicate prevents an unrelated format from
-// silently broadening its dimensional contract. A shader-declared non-arrayed view still uses the
-// ordinary/base-slice rule above.
-constexpr bool shader_resource_uses_native_uint_2d_storage_image(
-    const ShaderResource& resource,
-    bool shader_2d,
-    bool shader_arrayed,
-    bool shader_multisampled) {
-    return shader_resource_uses_native_2d_storage_image(
-               resource, shader_2d, shader_arrayed, shader_multisampled) ||
-           (shader_2d && shader_arrayed && !shader_multisampled &&
-            resource.img_dim == 5 && resource.depth >= 1 &&
-            !resource.depth_compare);
+// Which 2D storage images may have the guest's own format. The backend creates the array view the
+// shader declares, with the resource's layers, and stages every layer on its own. A one-layer surface
+// may be described as plain 2D while its storage instruction keeps an array coordinate. MSAA, depth
+// and other mismatches of descriptor and view stay unsupported.
+constexpr bool shader_resource_uses_native_2d_storage_image(const ShaderResource& resource,
+                                                            bool shader_2d, bool shader_arrayed,
+                                                            bool shader_multisampled) {
+    return shader_resource_uses_ordinary_2d_image(resource, shader_2d, shader_arrayed,
+                                                  shader_multisampled) ||
+           (shader_2d && shader_arrayed && !shader_multisampled && !resource.depth_compare &&
+            ((resource.img_dim == 1 && resource.depth == 1) ||
+             (resource.img_dim == 5 && resource.depth >= 1)));
 }
 
 // The RESOURCE half of "may this R32_UINT storage image be lowered to a detiled linear atomic SSBO"
@@ -1134,14 +1154,6 @@ enum class StorageBufferTailSemantic : uint32_t {
     Uint16,
     Float16,
 };
-
-// SPIR-V Image Format operand used by the exact one-word storage fallback. Keep this public so the
-// recompiler, reflection, live backend, and their contract tests cannot drift through magic values.
-constexpr uint32_t kSpirvImageFormatR32ui = 33;
-constexpr uint32_t kSpirvImageFormatRgba8ui = 32;
-constexpr uint32_t kSpirvImageFormatRgb10a2ui = 34;
-constexpr uint32_t kSpirvImageFormatR16ui = 38;
-constexpr uint32_t kSpirvImageFormatR8ui = 39;
 
 // A declared descriptor-array length that reflection could not read (#2412). Distinct from 0, which
 // means exactly `OpTypeRuntimeArray` -- a length deliberately supplied at bind time and therefore

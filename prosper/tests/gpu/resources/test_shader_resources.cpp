@@ -808,7 +808,10 @@ TEST(ShaderResources, Contract) {
               native_uint_storage_image_supported(DataFormat::Uint8, 4, false, true) &&
               native_uint_storage_image_supported(DataFormat::Uint2_10_10_10, 4, false, true) &&
               !native_uint_storage_image_supported(DataFormat::Uint2_10_10_10, 4, false, false) &&
-              !native_uint_storage_image_supported(DataFormat::Uint16, 4, false, true) &&
+              native_uint_storage_image_supported(DataFormat::Uint16, 4, false, true) &&
+              native_uint_storage_image_supported(DataFormat::Uint8, 2, false, true) &&
+              native_uint_storage_image_supported(DataFormat::Uint32, 4, false, true) &&
+              !native_uint_storage_image_supported(DataFormat::Uint16, 3, false, true) &&
               !native_uint_storage_image_supported(DataFormat::Uint8, 1, true, true),
           "native unsigned storage accepts exact scalar, RGBA8 and packed RGB10A2 linear formats");
     const uint32_t r8_storage =

@@ -53,6 +53,12 @@ void parallel_compute_texels(size_t count, size_t work_bytes, Body&& body,
     prosper::host::run_shared_ranges(count, threads, body);
 }
 
+inline void copy_bytes_parallel(uint8_t* to, const uint8_t* from, size_t bytes) {
+    parallel_compute_texels(bytes, bytes * 2, [&](size_t begin, size_t end) {
+        std::memcpy(to + begin, from + begin, end - begin);
+    });
+}
+
 inline bool compute_buffers_equal(const void* lhs, const void* rhs, size_t bytes) {
     // glibc's vectorized memcmp is excellent for ordinary bindings. A 32 MiB persistent SSBO still
     // costs several milliseconds on one core, though, and the common maintenance-kernel result is

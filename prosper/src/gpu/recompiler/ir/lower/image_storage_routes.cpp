@@ -139,9 +139,6 @@ bool ImageStorageRoutes::lower() {
     const bool native_2d_storage =
         shader_resource_uses_native_2d_storage_image(*res, dim == Dim_2D, arrayed, ms) &&
         single_layer_array_native_allowed;
-    const bool native_uint_2d_storage =
-        shader_resource_uses_native_uint_2d_storage_image(*res, dim == Dim_2D, arrayed, ms) &&
-        single_layer_array_native_allowed;
     const bool ordinary_3d = in.mimg_dim == SQ_DIM_3D && res->img_dim == 2 && res->depth &&
                              !arrayed && !ms && !res->depth_compare;
     const uint32_t native_support_bit =
@@ -160,7 +157,7 @@ bool ImageStorageRoutes::lower() {
                                   res->format, components, res->srgb,
                                   (b.native_storage_format_support & native_support_bit) != 0);
     const bool native_uint = !packed_r11 && !is_atomic &&
-                             (native_uint_2d_storage || (ordinary_3d && res->sample_count == 1)) &&
+                             (native_2d_storage || (ordinary_3d && res->sample_count == 1)) &&
                              native_uint_storage_image_supported(
                                  res->format, components, res->srgb,
                                  (b.native_storage_format_support & native_support_bit) != 0);
@@ -169,16 +166,10 @@ bool ImageStorageRoutes::lower() {
         if (!b.declare_compute_atomic_image_buffer(res->binding)) { return refuse_here(); }
     } else {
         const bool native_r32ui = is_atomic;
-        const uint32_t native_uint_format = res->format == DataFormat::Uint32   ? ImgFmt_R32ui
-                                            : res->format == DataFormat::Uint16 ? ImgFmt_R16ui
-                                            : res->format == DataFormat::Uint2_10_10_10
-                                                ? kSpirvImageFormatRgb10a2ui
-                                            : components == 4 ? ImgFmt_Rgba8ui
-                                                              : ImgFmt_R8ui;
         b.declare_storage_image(res->binding, dim, arrayed, ms, native_float,
                                 (native_r32ui || packed_r11) ? ImgFmt_R32ui
-                                : native_uint                ? native_uint_format
-                                                             : ImgFmt_Unknown,
+                                : native_uint ? native_uint_spirv_format(res->format, components)
+                                              : ImgFmt_Unknown,
                                 packed_r11);
     }
     // Non-NSA coords follow VADDR; NSA coord0=VADDR, coord k>=1 is byte (k-1) of

@@ -17,9 +17,9 @@ void SpirvCompute::declare_storage_image(uint32_t binding, uint32_t dim, bool ar
         put(caps, Op_Capability, {Cap_ImageMSArray});
         declared_msarray = true;
     }
-    if ((image_format == ImgFmt_R8ui || image_format == ImgFmt_R16ui ||
-         image_format == ImgFmt_Rgba8ui || image_format == kSpirvImageFormatRgb10a2ui) &&
-        !declared_storage_extended) {
+    // R32ui and the wider four-channel formats need no capability.
+    if (image_format >= kSpirvImageFormatRgba8ui && image_format <= kSpirvImageFormatR8ui &&
+        image_format != kSpirvImageFormatR32ui && !declared_storage_extended) {
         put(caps, Op_Capability, {Cap_StorageImageExtendedFormats});
         declared_storage_extended = true;
     }
@@ -105,10 +105,7 @@ void SpirvCompute::image_write(uint32_t binding, uint32_t dim, bool arrayed, uin
         // for arbitrary shader values, not only values loaded from another narrow surface.
         const uint32_t format = stg_img_format[binding];
         const bool packed_10 = format == kSpirvImageFormatRgb10a2ui;
-        const uint32_t width_mask = (format == ImgFmt_R8ui || format == ImgFmt_Rgba8ui) ? 0xffu
-                                    : format == ImgFmt_R16ui                            ? 0xffffu
-                                    : packed_10                                         ? 0x3ffu
-                                                                                        : 0u;
+        const uint32_t width_mask = native_uint_channel_mask(format);
         uint32_t narrowed[4] = {vals[0], vals[1], vals[2], vals[3]};
         if (width_mask)
             for (uint32_t c = 0; c < 4; ++c)

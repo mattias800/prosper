@@ -141,7 +141,7 @@ TEST_P(PackedUintImage, AShaderReadsTheRawFieldValues) {
     const ComputeItem item = row_item(kCopyRowZero, image(4, kPacked, 4, source),
                                       image(5, DataFormat::Uint32, 4, output), native());
     ASSERT_FALSE(item.spirv.empty());
-    expect_unsigned(item, 0u);   // a 4 x 32-bit store has no native unsigned form
+    expect_unsigned(item, native() ? kSpirvImageFormatRgba32ui : 0u);
     ASSERT_TRUE(live::execute_live_compute_items({item}));
     for (uint32_t x = 0; x < kWidth; ++x) {
         std::array<uint32_t, 4> read{};

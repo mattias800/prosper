@@ -476,6 +476,8 @@ VkFormat native_storage_vk_format(prosper::gpu::DataFormat format, uint32_t comp
         break;
     case DataFormat::Uint32:
         if (components == 1) return VK_FORMAT_R32_UINT;
+        if (components == 2) return VK_FORMAT_R32G32_UINT;
+        if (components == 4) return VK_FORMAT_R32G32B32A32_UINT;
         break;
     case DataFormat::Uint16:
         if (components == 1) return VK_FORMAT_R16_UINT;
@@ -484,6 +486,7 @@ VkFormat native_storage_vk_format(prosper::gpu::DataFormat format, uint32_t comp
         break;
     case DataFormat::Uint8:
         if (components == 1) return VK_FORMAT_R8_UINT;
+        if (components == 2) return VK_FORMAT_R8G8_UINT;
         if (components == 4) return VK_FORMAT_R8G8B8A8_UINT;
         break;
     default:
@@ -764,6 +767,7 @@ struct CachedComputeImage {
     prosper::gpu::GuestGpuWriteSnapshot compute_transfer_snapshot;
     bool compute_transfer_valid = false;
     prosper::frontend::ImageLayerWatches layer_watches;
+    bool equals_guest_memory = false;   // see VulkanComputeContext::equals_guest_memory
     std::vector<uint8_t> source_snapshot;
     // Exact row-major bytes produced by the last storage dispatch. Full-overwrite post-processes
     // commonly reproduce the same large target on successive frames. Retaining the result lets a
@@ -783,6 +787,7 @@ struct CachedComputeImage {
 };
 
 using prosper::frontend::ComputeTransferBorrowResult;
+using prosper::frontend::copy_bytes_parallel;
 
 bool persistent_compute_buffer_enabled(uint32_t bytes) {
     static const bool enabled =
@@ -1169,8 +1174,8 @@ struct VulkanComputeContext {
     VkBuffer indirect_scratch = VK_NULL_HANDLE;
     VkDeviceMemory indirect_scratch_memory = VK_NULL_HANDLE;
     bool indirect_scratch_attempted = false;
-    std::array<GpuRetilePipeline, prosper::gpu::kRetileShaderKinds>
-        retile_pipelines;   // by RetileShaderKind
+    std::array<GpuRetilePipeline, prosper::gpu::kRetileShaderKinds> retile_pipelines,
+        detile_pipelines;   // by RetileShaderKind
     GpuRetilePipeline compare_retile_pipeline;
     std::array<GpuRetilePipeline, 4> compare_image_retile_pipelines;
     std::array<GpuRetilePipeline, 4> image_retile_pipelines; // R32/RGBA8, ordinary/one-layer array
@@ -1326,6 +1331,7 @@ struct VulkanComputeContext {
         if (descriptor_pool) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
         if (compare_pool) vkDestroyDescriptorPool(device, compare_pool, nullptr);
         for (auto& pipeline : retile_pipelines) pipeline.destroy();
+        for (auto& pipeline : detile_pipelines) pipeline.destroy();
         for (auto& pipeline : image_retile_pipelines) pipeline.destroy();
         compare_retile_pipeline.destroy();
         for (auto& pipeline : compare_image_retile_pipelines) pipeline.destroy();
@@ -2272,6 +2278,7 @@ struct VulkanComputeContext {
         CachedComputeImage& cached = found->second;
         cached.last_use = ++image_cache_clock;
         ++cached.pins;
+        cached.equals_guest_memory = false;
         image = cached.image;
         memory = cached.memory;
         if (!key.host_data && validation_epoch && cached.validation_epoch == validation_epoch) {
@@ -2343,6 +2350,7 @@ struct VulkanComputeContext {
             version_unchanged || submit_unchanged || watch_unchanged || exact_unchanged;
         cached.validation_epoch = validation_epoch;
         cached.validation_result = upload_skipped;
+        cached.equals_guest_memory = exact_unchanged;
         // The newest copy of the same bytes is kept, so the older one can be reused.
         if (!version_unchanged && kept.bytes && source)
             cached.content = std::move(kept);
@@ -2488,26 +2496,34 @@ struct VulkanComputeContext {
                              const prosper::gpu::ShaderResource& consumer, VkFormat native_format,
                              std::vector<BoundImage::LayerSeed>& seeds) {
         const auto layers = prosper::frontend::separate_image_layers(consumer, key.guest_bytes);
-        if (!layers || native_format == VK_FORMAT_UNDEFINED) return false;
+        if (!layers || native_format == VK_FORMAT_UNDEFINED) {
+            prosper::frontend::report_layers_from_guest_memory(consumer, " no separate layers");
+            return false;
+        }
         const auto array = image_cache.find(key);
         const bool array_valid = array != image_cache.end() && array->second.content_valid;
         seeds.assign(layers->count, {});
         bool complete = true;
+        std::string words;
         for (uint32_t l = 0; l < layers->count; ++l) {
             const uint64_t address = consumer.gpu_addr + l * layers->stride;
+            ComputeTransferBorrowResult result = ComputeTransferBorrowResult::NoCache;
             for (const auto& [stored, unused] : image_cache) {
                 if (!prosper::frontend::stores_layer_of(stored, consumer, address,
                                                         static_cast<uint32_t>(native_format)))
                     continue;
                 seeds[l].key = stored;
-                if (borrow_cached_image_for_compute_transfer(stored, consumer, seeds[l].image))
+                if (borrow_cached_image_for_compute_transfer(stored, consumer, seeds[l].image,
+                                                             false, &result))
                     break;
             }
-            if (!seeds[l].image && (array == image_cache.end() ||
-                                    !array->second.layer_watches.kept(l, *layers, array_valid)))
-                complete = false;
+            const bool kept = !seeds[l].image && array != image_cache.end() &&
+                              array->second.layer_watches.kept(l, *layers, array_valid);
+            words.append(" ").append(kept ? "kept" : compute_transfer_borrow_result_name(result));
+            complete = complete && (kept || seeds[l].image);
         }
         if (complete) return true;
+        if (array_valid) prosper::frontend::report_layers_from_guest_memory(consumer, words);
         // The upload that follows makes the array provable next time. Watch before it reads memory.
         if (array != image_cache.end()) array->second.layer_watches.arm(*layers, consumer.gpu_addr);
         for (const auto& seed : seeds)
@@ -2515,7 +2531,14 @@ struct VulkanComputeContext {
         seeds.clear();
         return false;
     }
-    // The array image was not filled from guest memory after its layers' watches were armed.
+    // The last acquire compared the image with memory as it is now. The submit's journal cannot say
+    // that, for it does not see the CPU's writes; nor can the page watch, for it is armed after an
+    // upload completes and a write during the upload is lost to it.
+    bool equals_guest_memory(const ComputeImageCacheKey& key) const {
+        const auto found = image_cache.find(key);
+        return found != image_cache.end() && found->second.equals_guest_memory;
+    }
+    // Nothing shows that the array image holds what its layers held once their watches were armed.
     void forget_image_layers(const ComputeImageCacheKey& key) {
         const auto found = image_cache.find(key);
         if (found != image_cache.end()) found->second.layer_watches.watches.clear();
@@ -3624,6 +3647,12 @@ struct BorrowedComputeImageLease {
 
 // Image conversion writes straight into the host-visible Vulkan staging allocation. Keep the map
 // scoped so every validation/error exit unmaps it before cleanup releases the pooled memory.
+bool gpu_detile_disabled() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+    static const bool disabled = PROSPER_ENV_ON("PROSPER_NO_GPU_DETILE");
+    return disabled;
+}
+
 struct ScopedMappedMemory {
     explicit ScopedMappedMemory(VulkanComputeContext& c) : context(c) {}
     ~ScopedMappedMemory() { unmap(); }
@@ -5506,7 +5535,8 @@ struct DeferredRetileOwner {
     VkBuffer buffer;
     VkDeviceMemory memory;
     ~DeferredRetileOwner() {
-        if (!memory) return;
+        // A lost submission may still be reading the buffer.
+        if (!memory || context.completion_unproven) return;
         context.unmap_memory(memory);
         vkDestroyBuffer(context.device, buffer, nullptr);
         context.release_memory(memory);
@@ -7559,6 +7589,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (images[i].memory) ctx.release_memory(images[i].memory);
             }
             ctx.release_retile_output(images[i]);
+            images[i].detile_seed.release(ctx);
             if (staging[i]) vkDestroyBuffer(ctx.device, staging[i], nullptr);
             if (staging_memory[i]) ctx.release_memory(staging_memory[i]);
         }
@@ -8096,11 +8127,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const bool spirv_native_float_storage =
                 bi.storage && prosper::gpu::spirv_native_float_storage(storage_decl);
             const bool spirv_native_uint_storage =
-                bi.storage &&
-                prosper::gpu::spirv_native_uint_storage(
-                    storage_decl, r->format, descriptor_components, kSpirvImageFormatR32ui,
-                    kSpirvImageFormatR16ui, kSpirvImageFormatR8ui, kSpirvImageFormatRgba8ui,
-                    prosper::gpu::kSpirvImageFormatRgb10a2ui);
+                bi.storage && prosper::gpu::spirv_native_uint_storage(storage_decl, r->format,
+                                                                      descriptor_components);
             const bool spirv_native_storage =
                 spirv_native_float_storage || spirv_native_uint_storage;
             bi.packed_r11_storage = bi.storage && !spirv_native_storage &&
@@ -8111,16 +8139,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 *r, image_descriptors[i].image_dim == 1u,
                 image_descriptors[i].image_arrayed,
                 image_descriptors[i].image_multisampled);
-            const bool native_2d_storage = bi.storage &&
-                (shader_resource_uses_native_2d_storage_image(
-                     *r, image_descriptors[i].image_dim == 1u,
-                     image_descriptors[i].image_arrayed,
-                     image_descriptors[i].image_multisampled) ||
-                 (spirv_native_uint_storage &&
-                  shader_resource_uses_native_uint_2d_storage_image(
-                      *r, image_descriptors[i].image_dim == 1u,
-                      image_descriptors[i].image_arrayed,
-                      image_descriptors[i].image_multisampled)));
+            const bool native_2d_storage =
+                bi.storage &&
+                shader_resource_uses_native_2d_storage_image(
+                    *r, image_descriptors[i].image_dim == 1u, image_descriptors[i].image_arrayed,
+                    image_descriptors[i].image_multisampled);
             const bool ordinary_3d_storage = r->img_dim == 2 && r->depth &&
                                              !r->depth_compare;
             const VkImageType native_storage_type = ordinary_3d_storage
@@ -9002,8 +9025,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                 prosper::frontend::sample_float16_natively(
                                                     {sampled_components, renderer_owned,
                                                      renderer_same_float16, bi.imported || dim_3d});
-            const bool sampled_unorm8x2 = !bi.storage && r->format == DataFormat::Unorm8 &&
-                                          sampled_components == 2;
+            const bool sampled_unorm8_native = !bi.storage && r->format == DataFormat::Unorm8 &&
+                                               (sampled_components == 1 || sampled_components == 2);
             const bool sampled_unorm16_native = !bi.storage && r->format == DataFormat::Unorm16 &&
                                                 (sampled_components == 1 || sampled_components == 2 ||
                                                  sampled_components == 4);
@@ -9045,7 +9068,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          : sampled_uint16_native    ? sampled_components * 2u
                                          : sampled_unorm16_native   ? sampled_components * 2u
                                          : sampled_uint8_native     ? sampled_components
-                                         : sampled_unorm8x2         ? 2u
+                                         : sampled_unorm8_native    ? sampled_components
                                                                     : 4u;
             const bool sampled_r11g11b10 = !bi.storage &&
                 r->format == DataFormat::Float10_11_11 && sampled_components == 3;
@@ -9091,7 +9114,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 : sampled_unorm2_10_10_10 ? VK_FORMAT_A2B10G10R10_UNORM_PACK32
                 : sampled_uint2_10_10_10  ? VK_FORMAT_A2B10G10R10_UINT_PACK32
                 : sampled_uint10_11_11    ? VK_FORMAT_R16G16B16A16_UINT
-                : sampled_unorm8x2        ? VK_FORMAT_R8G8_UNORM
+                : sampled_unorm8_native
+                    ? (sampled_components == 1 ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8_UNORM)
                 : sampled_unorm16_native
                     ? (sampled_components == 1   ? VK_FORMAT_R16_UNORM
                        : sampled_components == 2 ? VK_FORMAT_R16G16_UNORM
@@ -9127,13 +9151,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 const uint64_t chain_texels =
                     volume_chain ? static_cast<uint64_t>(r->width) * r->height * r->depth
                                  : static_cast<uint64_t>(r->width) * r->height;
-                // Native chains retain width identity; proven volume tails additionally admit
-                // the exact R8 broadcast reproduced by every level's uploader.
                 const bool chain_width_agrees =
                     volume_chain ? prosper::gpu::volume_chain_backend_width_agrees(
-                                       mip_chain, r->mip_chain_bytes_per_block, texel_bytes,
-                                       prosper::gpu::volume_chain_r8_broadcast_shape(
-                                           r->format, r->num_components))
+                                       mip_chain, r->mip_chain_bytes_per_block, texel_bytes, false)
                                  : texel_bytes == r->mip_chain_bytes_per_block;
                 const bool chain_binding_shape =
                     mip_chain.valid && mip_chain.level_count == declared_chain_levels &&
@@ -9283,7 +9303,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         sampled_guest_need = slice;
                     }
                 } else if (sampled_rgba8 || sampled_uint8 || sampled_r8 || sampled_f16 ||
-                           sampled_f32 || sampled_r11g11b10 || sampled_unorm8x2 ||
+                           sampled_f32 || sampled_r11g11b10 || sampled_unorm8_native ||
                            sampled_unorm2_10_10_10 || sampled_uint2_10_10_10 ||
                            sampled_uint10_11_11 || sampled_unorm16_native || sampled_uint8_native ||
                            sampled_uint16_native || sampled_uint32_native || sampled_depth) {
@@ -9521,7 +9541,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     (dim_3d && native_3d_transfer_enabled()) ||
                     // One layer is the same copy whichever way the shader declares its view. Unity
                     // samples every screen texture as a one-layer array.
-                    ((ordinary_2d_view || (one_layer_2d_array_view && !r->depth_compare)) &&
+                    ((ordinary_2d_view || (dim_2d_array && !r->depth_compare)) &&
                      native_2d_transfer_enabled() && transfer_format_compatible);
                 const bool transfer_hostless = !r->host_data;
                 const bool transfer_format_match =
@@ -9614,7 +9634,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                              bi.binding,
                                              (unsigned long long)r->gpu_addr);
                         }
-                        if (!borrowed) {
+                        // No kept image is the whole array: each layer may have one of its own.
+                        if (!borrowed && several_layers_2d && transfer_format_compatible &&
+                            ctx.borrow_image_layers(bi.cache_key, *r, transfer_native_format,
+                                                    bi.layer_seeds)) {
+                            bi.compute_transfer_seed_borrowed = true;
+                            g_compute_storage_transfer_seeds.fetch_add(1,
+                                                                       std::memory_order_relaxed);
+                        } else if (!borrowed) {
                             if (transfer_borrow_result == ComputeTransferBorrowResult::NoCache) {
                                 prosper::frontend::ComputeImageBorrowObservation seen;
                                 ctx.scan_image_cache_for_near_miss(storage_key, seen);
@@ -9637,13 +9664,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                              dim_3d ? "3D" : "2D", bi.binding,
                                              (unsigned long long)r->gpu_addr);
                         }
-                    } else if (several_layers_2d && bi.mip_levels == 1u &&
-                               native_2d_transfer_enabled() && transfer_validation_enabled &&
-                               transfer_format_compatible && transfer_format_match &&
-                               ctx.borrow_image_layers(bi.cache_key, *r, transfer_native_format,
-                                                       bi.layer_seeds)) {
-                        bi.compute_transfer_seed_borrowed = true;
-                        g_compute_storage_transfer_seeds.fetch_add(1, std::memory_order_relaxed);
                     } else {
                         bi.handoff_refusal = prosper::frontend::image_handoff_refusal(
                             bi.mip_levels, native_transfer_dimension, transfer_format_match);
@@ -9657,7 +9677,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         g_sampled_image_upload_skips.fetch_add(1, std::memory_order_relaxed);
                     // `input` was read before the watches were armed.
                     if (several_layers_2d && bi.persistent && !bi.compute_transfer_seed_borrowed &&
-                        (bi.upload_skipped || bi.input.version))
+                        ((bi.upload_skipped && !ctx.equals_guest_memory(bi.cache_key)) ||
+                         bi.input.version))
                         ctx.forget_image_layers(bi.cache_key);
                     // `compressed`/`dcc-safe` are here so this line can answer "did a surface that
                     // only #3149 admits actually reach the cache on this route?".  Without them a
@@ -9876,10 +9897,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     std::getenv("PROSPER_NO_RENDERER_SEEDED_RESULT_CACHE") == nullptr;
                 bi.renderer_seeded_result_candidate =
                     bi.storage_writeback && renderer_seeded_result_cache_enabled &&
-                    renderer_owned && bi.standalone_seed.valid() && bi.native_float_storage &&
-                    (r->format == DataFormat::Unorm8 || r->format == DataFormat::Float16) &&
-                    descriptor_components == 4 && storage_cache_gates.persistent_enabled &&
-                    !bi.storage_write_mask && bi.alias_of == SIZE_MAX && !r->host_data;
+                    renderer_owned &&
+                    (bi.native_float_storage || bi.native_uint_storage || bi.packed_r11_storage) &&
+                    storage_cache_gates.persistent_enabled && !bi.storage_write_mask &&
+                    bi.alias_of == SIZE_MAX && !r->host_data;
                 if (storage_gate_census_enabled()) {
                     // Report periodically as well as at exit: a bounded run ends in SIGTERM, whose
                     // default action skips atexit handlers entirely.
@@ -9988,7 +10009,23 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     // proof classified PARTIAL. Same reasoning and the same pool as #3309's texture
                     // materializer; see decode_scratch.hpp for the zero contract.
                     prosper::frontend::ScratchBuffer linear;
-                    if (linear_size && !renderer_owned && !direct_storage_detile &&
+                    const bool on_gpu = !gpu_detile_disabled() && !trace && !zero_texels &&
+                                        !renderer_owned && !bi.has_renderer_seed() &&
+                                        bi.exact_storage_bytes() && !bi.storage_write_mask &&
+                                        sampled_layers == (dim_2d_array ? r->depth : 1u) &&
+                                        bi.detile_seed.prepare(
+                                            ctx,
+                                            {.resource = r,
+                                             .bytes = src,
+                                             .kept = &bi.input,
+                                             .guest_bytes = guest_bytes,
+                                             .linear_bytes = linear_guest_bytes,
+                                             .bytes_per_texel = static_cast<uint32_t>(guest_texel),
+                                             .array = dim_2d_array && r->depth > 1,
+                                             .volume = dim_3d && r->depth > 1,
+                                             .discrete = compute_memory_is_discrete()},
+                                            staging[i], copy_bytes_parallel);
+                    if (linear_size && !renderer_owned && !direct_storage_detile && !on_gpu &&
                         (zero_texels || r->tile_mode || (dim_2d_array && r->depth > 1) ||
                          storage_row_pitch)) {
                         // Two ways the branch chain below can leave part of `linear_size` unwritten,
@@ -10008,6 +10045,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     if (bi.has_renderer_seed()) {
                         // The command buffer copies the renderer's exact native image into this target.
                         // Staging remains allocated because the result still has to be read back below.
+                    } else if (on_gpu) {
+                        if (!dcc_cache_safe)
+                            prosper::frontend::announce_unproven_compressed_source(*r,
+                                                                                   item.code_addr);
                     } else if (renderer_owned) {
                         unpack_source = live_target.pixels->data();
                         if (trace) {
@@ -10097,7 +10138,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         // Decode it in place instead of copying the complete surface to a temporary first.
                         unpack_source = src;
                     }
-                    if (!bi.has_renderer_seed()) {
+                    if (!bi.has_renderer_seed() && !on_gpu) {
                         prosper::frontend::note_storage_load(
                             bi, *r,
                             {.guest_bytes = linear_guest_bytes,
@@ -10164,7 +10205,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 const uint32_t nc = sampled_nc;
                 const bool rgba8 = sampled_rgba8;
                 const bool uint8 = sampled_uint8;
-                const bool r8 = sampled_r8;
                 const bool f16 = sampled_f16;
                 const bool f32 = sampled_f32;
                 const bool r11g11b10 = sampled_r11g11b10;
@@ -10199,9 +10239,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     const bool source_exact_only = source_integer || source_f32 || source_f32x4 ||
                                                    source_f32x2 || source_f16x2 || source_f16x1;
                     const bool exact_narrow_layout =
-                        (source_r8 && (r8 || (sampled_uint8_native && sampled_components == 1))) ||
-                        (source_rg8 &&
-                         (sampled_unorm8x2 || (sampled_uint8_native && sampled_components == 2))) ||
+                        (source_r8 && sampled_components == 1 &&
+                         (sampled_unorm8_native || sampled_uint8_native)) ||
+                        (source_rg8 && sampled_components == 2 &&
+                         (sampled_unorm8_native || sampled_uint8_native)) ||
                         ((source_exact_only || sampled_uint2_10_10_10 || sampled_uint10_11_11) &&
                          sampled_rtt_snapshot_byte_compatible(r->format, sampled_components,
                                                               live_target.format));
@@ -10299,7 +10340,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             }
                         }
                             });
-                    } else if (sampled_unorm8x2) {
+                    } else if (sampled_unorm8_native) {
                         const size_t texels = static_cast<size_t>(volume_texels);
                         // #3407: per-texel and independent -- every write is upload[t*n+c],
                         // disjoint across t -- so this is the same shape as the arm below that
@@ -10309,19 +10350,20 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         parallel_compute_texels(
                             texels, texels * 16u, [&](size_t begin, size_t end) {
                         for (size_t t = begin; t < end; ++t) {
-                            for (uint32_t c = 0; c < 2; ++c) {
-                                if (source_rg8) {
-                                    upload[t * 2 + c] = pixels[t * 2 + c];
+                            for (uint32_t c = 0; c < sampled_components; ++c) {
+                                if (source_rg8 || source_r8) {
+                                    upload[t * sampled_components + c] =
+                                        pixels[t * sampled_components + c];
                                 } else if (source_unorm8) {
-                                    upload[t * 2 + c] = pixels[t * 4 + c];
+                                    upload[t * sampled_components + c] = pixels[t * 4 + c];
                                 } else {
                                     uint16_t half = 0;
                                     std::memcpy(&half, pixels.data() + t * 8 + c * 2, sizeof(half));
                                     float value = half_to_float(half);
                                     if (!std::isfinite(value) || value <= 0.0f) value = 0.0f;
                                     else if (value >= 1.0f) value = 1.0f;
-                                    upload[t * 2 + c] = static_cast<uint8_t>(
-                                        std::lround(value * 255.0f));
+                                    upload[t * sampled_components + c] =
+                                        static_cast<uint8_t>(std::lround(value * 255.0f));
                                 }
                             }
                         }
@@ -10379,23 +10421,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                     &value, sizeof(value));
                                     }
                                 }
-                            });
-                    } else if (source_r8 && r8) {
-                        const size_t texels = static_cast<size_t>(volume_texels);
-                        // #3407: per-texel and independent -- every write is upload[t*n+c],
-                        // disjoint across t -- so this is the same shape as the arm below that
-                        // already uses the helper. Leaving it scalar is why a 4K conversion took
-                        // 25 ms on one core while 31 others idled. work_bytes is an upper bound
-                        // on bytes touched per texel; the helper uses it only to size the pool.
-                        parallel_compute_texels(
-                            texels, texels * 16u, [&](size_t begin, size_t end) {
-                        for (size_t t = begin; t < end; ++t) {
-                            const uint8_t value = pixels[t];
-                            upload[t * 4 + 0] = value;
-                            upload[t * 4 + 1] = value;
-                            upload[t * 4 + 2] = value;
-                            upload[t * 4 + 3] = value;
-                        }
                             });
                     } else if (source_unorm8) {
                         if (!copy_snapshot_exact()) {
@@ -10470,7 +10495,31 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     bool mip_chain_levels_written = false;
                     const bool needs_sampled_upload = !bi.upload_skipped &&
                         !bi.compute_transfer_seed_borrowed;
-                    if (needs_sampled_upload && !sampled_dcc_fast_clear)
+                    const bool native_texels =
+                        rgba8 || uint8 || r11g11b10 || unorm2_10_10_10 || sampled_uint2_10_10_10 ||
+                        sampled_unorm8_native || sampled_unorm16_native || sampled_uint8_native ||
+                        sampled_uint16_native || sampled_uint32_native || sampled_float32_native ||
+                        sampled_float16_native || sampled_depth;
+                    const bool sampled_array = dim_2d_array && sampled_layers > 1;
+                    const bool on_gpu =
+                        needs_sampled_upload && !sampled_dcc_fast_clear && !bpb && !trace &&
+                        native_texels && bi.mip_levels == 1 && !dim_cube_stacked &&
+                        !native_cube_sampled && !cube_face_as_2d && !bi.guest_row_pitch &&
+                        !gpu_detile_disabled() &&
+                        bi.detile_seed.prepare(
+                            ctx,
+                            {.resource = r,
+                             .bytes = src,
+                             .kept = &bi.input,
+                             .guest_bytes = need,
+                             .linear_bytes = static_cast<uint64_t>(volume_texels) * texel_bytes,
+                             .bytes_per_texel = texel_bytes,
+                             .array = sampled_array,
+                             .volume = !sampled_array &&
+                                       prosper::gpu::volume_layout_applies(*r, texel_bytes),
+                             .discrete = compute_memory_is_discrete()},
+                            staging[i], copy_bytes_parallel);
+                    if (needs_sampled_upload && !sampled_dcc_fast_clear && !on_gpu)
                         prosper::frontend::host_image_census().note(
                             bpb && native_bc_format == VK_FORMAT_UNDEFINED ? "sampled-decode"
                                                                            : "sampled-load",
@@ -10478,9 +10527,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             bi.persistent        ? bi.handoff_refusal
                             : bi.cache_candidate ? "not-in-cache"
                                                  : "not-cacheable");
-                    if (needs_sampled_upload && sampled_dcc_fast_clear) {
-                        // Nothing to upload: `uniform_clear` is recorded as a GPU clear.
-                    } else if (needs_sampled_upload && bpb) {        // BCn: (block-detile ->) decode
+                    if (on_gpu || (needs_sampled_upload && sampled_dcc_fast_clear)) {
+                        // Nothing to upload: the GPU detiles, or records `uniform_clear`.
+                    } else if (needs_sampled_upload && bpb) {   // BCn: (block-detile ->) decode
                         const uint32_t bw = (r->width + 3) / 4, bh = (r->height + 3) / 4;
                         const size_t linear_slice = static_cast<size_t>(bw) * bh * bpb;
                         const uint32_t layers = sampled_layers;
@@ -10653,11 +10702,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                              r->height);
                         }
                         const size_t texels = (size_t)volume_texels;
-                        if (rgba8 || uint8 || r11g11b10 || unorm2_10_10_10 ||
-                            sampled_uint2_10_10_10 || sampled_unorm8x2 || sampled_unorm16_native ||
-                            sampled_uint8_native || sampled_uint16_native ||
-                            sampled_uint32_native || sampled_float32_native ||
-                            sampled_float16_native || sampled_depth) {   // Native sampled texels
+                        if (native_texels) {
                             std::memcpy(upload, sampled_source, linear_bytes);
                             if (bi.mip_levels > 1u) {
                                 if (prosper::gpu::mip_chain_plan_is_volume(mip_chain)) {
@@ -10699,29 +10744,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                         }
                                     }
                                 });
-                        } else if (r8) {   // R8: broadcast coverage to RGBA
-                            parallel_compute_texels(texels, linear_bytes + texels * 4u,
-                                [&](size_t begin, size_t end) {
-                                    for (size_t t = begin; t < end; ++t) {
-                                        const uint8_t v = sampled_source[t];
-                                        upload[t * 4 + 0] = v; upload[t * 4 + 1] = v;
-                                        upload[t * 4 + 2] = v; upload[t * 4 + 3] = v;
-                                    }
-                                });
-                            if (bi.mip_levels > 1u &&
-                                prosper::gpu::mip_chain_plan_is_volume(mip_chain)) {
-                                // The same 1-to-4 broadcast, repeated per level through
-                                // each level's own tail origin. The flag re-derives the
-                                // proven shape rather than trusting the arm: divergence
-                                // refuses instead of converting wrongly.
-                                mip_chain_levels_written = prosper::gpu::upload_volume_chain_levels(
-                                    mip_chain, src - mip_chain.levels[0].byte_offset,
-                                    mip_chain.allocation_bytes, r->tile_mode, bpt, texel_bytes,
-                                    prosper::gpu::volume_chain_r8_broadcast_shape(
-                                        r->format, r->num_components),
-                                    upload, upload_size, bi.mip_staging_offsets.data(),
-                                    bi.mip_staging_offsets.size());
-                            }
                         } else {   // Float16: half -> UNORM8 + default fill
                             sampled_float16_to_unorm8_range(
                                 sampled_source, nc, texels, upload);
@@ -10759,10 +10781,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // mutable lets the graphics backend request the consumer view later; all resource
             // identity and write-authority checks still happen in the cache importer.
             if (bi.storage && bi.native_uint_storage && bi.graphics_sampled_usage &&
-                ((r->format == DataFormat::Uint8 &&
-                  (descriptor_components == 1 || descriptor_components == 4)) ||
-                 (r->format == DataFormat::Uint16 && descriptor_components == 1) ||
-                 (r->format == DataFormat::Uint32 && descriptor_components == 1)))
+                r->format != DataFormat::Uint2_10_10_10)
                 ici.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
             if (bi.storage && bi.packed_r11_storage && bi.graphics_sampled_usage)
                 ici.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
@@ -11144,21 +11163,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     decline(GpuRetileDecline::PackedDisabled, r, bpe);
                     continue;
                 }
-                if ((array && !packed) ||
-                    (packed && !gpu_retile_packed_descriptor_supported(*r, bpe, bi.mip_levels))) {
+                if ((packed && !gpu_retile_packed_descriptor_supported(*r, bpe, bi.mip_levels))) {
                     decline(GpuRetileDecline::PackedUnsupported, r, bpe);
                     continue;
                 }
                 const bool layout_ok =
-                    linear   ? bi.retile_parameters.initialize_linear(bi.guest_bytes)
-                    : packed ? bi.retile_parameters.initialize_packed_array(
-                                   r->width, r->height, array ? r->depth : 1u, bpe, r->tile_mode,
-                                   properties.limits)
-                    : volume
-                        ? bi.retile_parameters.initialize_volume(r->width, r->height, r->depth, bpe,
-                                                                 r->tile_mode, properties.limits)
-                        : bi.retile_parameters.initialize(r->width, r->height, bpe, r->tile_mode,
-                                                          properties.limits);
+                    linear ? bi.retile_parameters.initialize_linear(bi.guest_bytes)
+                           : bi.retile_parameters.initialize_tiled(*r, bpe, array, volume,
+                                                                   properties.limits);
                 if (!layout_ok ||
                     bi.retile_parameters.tiled_bytes != bi.guest_bytes ||
                     bi.retile_parameters.linear_bytes != staging_bytes[i] ||
@@ -12426,6 +12438,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             live_target_pixel_format_bytes(bi.standalone_seed.format));
                 continue;
             }
+            if (bi.detile_seed.ready) bi.detile_seed.record(command);
             VkImageMemoryBarrier to_dst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
             to_dst.srcAccessMask = bi.persistent ? VK_ACCESS_SHADER_READ_BIT : 0;
             to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -12465,10 +12478,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 vkCmdClearColorImage(command, bi.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                      cleared, 1, &to_dst.subresourceRange);
             } else if (!bi.query_only_shape) {
-                vkCmdCopyBufferToImage(command, staging[i], bi.image,
-                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                       static_cast<uint32_t>(mip_regions.size()),
-                                       mip_regions.data());
+                vkCmdCopyBufferToImage(
+                    command, bi.detile_seed.ready ? bi.detile_seed.linear : staging[i], bi.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(mip_regions.size()),
+                    mip_regions.data());
             }
             VkImageMemoryBarrier to_general = to_dst;
             to_general.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -13529,7 +13542,8 @@ bool compute_native_2d_transfer_format_compatible(prosper::gpu::DataFormat forma
     const bool unorm2_10 =
         format == DataFormat::Unorm2_10_10_10 && components == 4;
     const bool float_or_unorm = format == DataFormat::Float32 || format == DataFormat::Float16 ||
-                                format == DataFormat::Unorm8 || packed_r11 || unorm2_10;
+                                format == DataFormat::Unorm8 || format == DataFormat::Unorm16 ||
+                                packed_r11 || unorm2_10;
     const bool exact_uint = native_uint_storage_image(format, components, false);
     if (!float_or_unorm && !exact_uint) return false;
     if (!packed_r11 && !exact_uint &&

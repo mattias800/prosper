@@ -6378,8 +6378,10 @@ int main() {
                           DataFormat::Float10_11_11, 3) &&
                       prosper::frontend::compute_native_2d_transfer_format_compatible(
                           DataFormat::Float16, 1) &&
+                      prosper::frontend::compute_native_2d_transfer_format_compatible(
+                          DataFormat::Unorm16, 1) &&
                       !prosper::frontend::compute_native_2d_transfer_format_compatible(
-                          DataFormat::Unorm16, 1),
+                          DataFormat::Snorm16, 1),
                   "native 2D transfer admits exact formats and packed R11 bit-copy compatibility");
             {
                 prosper::gpu::ShaderResource single_level{};
@@ -6529,21 +6531,23 @@ int main() {
             transfer_multilayer.depth = 2;
             ShaderResource transfer_plain_2d = transfer_producer_dst;
             transfer_plain_2d.img_dim = 1;
-            CHECK(shader_resource_uses_ordinary_2d_image(
-                      transfer_producer_dst, true, false, false) &&
-                      !shader_resource_uses_ordinary_2d_image(
-                          transfer_producer_dst, true, true, false) &&
-                      shader_resource_uses_native_2d_storage_image(
-                          transfer_producer_dst, true, true, false) &&
-                      shader_resource_uses_native_2d_storage_image(
-                          transfer_plain_2d, true, true, false) &&
-                      !shader_resource_uses_ordinary_2d_image(
-                          transfer_producer_dst, true, false, true) &&
-                      !shader_resource_uses_native_2d_storage_image(
-                          transfer_producer_dst, true, true, true) &&
-                      !shader_resource_uses_native_2d_storage_image(
-                          transfer_multilayer, true, true, false),
-                  "single-layer 2D-array native storage requires one reflected array layer");
+            CHECK(
+                shader_resource_uses_ordinary_2d_image(transfer_producer_dst, true, false, false) &&
+                    !shader_resource_uses_ordinary_2d_image(transfer_producer_dst, true, true,
+                                                            false) &&
+                    shader_resource_uses_native_2d_storage_image(transfer_producer_dst, true, true,
+                                                                 false) &&
+                    shader_resource_uses_native_2d_storage_image(transfer_plain_2d, true, true,
+                                                                 false) &&
+                    !shader_resource_uses_ordinary_2d_image(transfer_producer_dst, true, false,
+                                                            true) &&
+                    !shader_resource_uses_native_2d_storage_image(transfer_producer_dst, true, true,
+                                                                  true) &&
+                    shader_resource_uses_native_2d_storage_image(transfer_multilayer, true, true,
+                                                                 false) &&
+                    !shader_resource_uses_native_2d_storage_image(transfer_multilayer, true, false,
+                                                                  false),
+                "native array storage requires a view that declares its layers");
             ShaderResourceTable transfer_producer_rt;
             transfer_producer_rt.resources.push_back(transfer_producer_dst);
             ComputeShaderConfig transfer_config;

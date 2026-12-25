@@ -59,10 +59,10 @@ ComputeItem item_of(const std::vector<uint32_t>& code, std::vector<ShaderResourc
 
 class ComputeArrayViewHandoff : public testing::TestWithParam<Shape> {};
 
-TEST_P(ComputeArrayViewHandoff, AOneLayerViewIsFilledOnTheGpu) {
+// The dispatch stores `layers` layers of an array and the next one samples the last of them.
+void stored_array_is_filled_on_the_gpu(const Shape& shape, uint32_t layers) {
     if (!prosper::test::render_vk_ctx().ok) GTEST_SKIP() << "no Vulkan device";
-    const Shape shape = GetParam();
-    std::vector<uint8_t> memory(size_t{256} * 4 * kHeight, 0);
+    std::vector<uint8_t> memory(size_t{256} * 4 * kHeight * layers, 0);
     ShaderResource stored{};
     stored.cls = ResourceClass::StorageImage;
     stored.binding = 5;
@@ -72,10 +72,13 @@ TEST_P(ComputeArrayViewHandoff, AOneLayerViewIsFilledOnTheGpu) {
     stored.num_components = shape.components;
     stored.width = kWidth;
     stored.height = kHeight;
-    stored.depth = 1;
+    stored.depth = layers;
     stored.gpu_addr = reinterpret_cast<uint64_t>(memory.data());
-    stored.linear_row_pitch_bytes = 256 * ((kWidth * shape.bytes + 255) / 256);
-    stored.size = stored.linear_row_pitch_bytes * kHeight;
+    // Rows of 256 bytes for one layer; an array here has none of that padding.
+    const uint32_t row =
+        layers == 1 ? 256 * ((kWidth * shape.bytes + 255) / 256) : kWidth * shape.bytes;
+    stored.linear_row_pitch_bytes = layers == 1 ? row : 0;
+    stored.size = row * kHeight * layers;
     for (uint32_t c = 0; c < 4; ++c) stored.swizzle[c] = 4u + c;
     ShaderResource sampled = stored;
     sampled.cls = ResourceClass::Texture;
@@ -90,13 +93,16 @@ TEST_P(ComputeArrayViewHandoff, AOneLayerViewIsFilledOnTheGpu) {
     output.gpu_addr = reinterpret_cast<uint64_t>(read.data());
     output.size = kWidth * 4;
 
-    // v4 = x, v5 = row, v6 = layer 0; image_store v0 at v[4:6], s[8:15] 2d_array
-    std::vector<uint32_t> writer{0x7e080300u, 0x7e0002f0u, 0x7e0202f0u, 0x7e0c0280u};
-    for (uint32_t row = 0; row < kHeight; ++row)
-        writer.insert(writer.end(), {0x7e0a0280u + row, 0xf0200128u, 0x00020004u});
+    // v4 = x, v5 = row, v6 = layer; image_store v0 at v[4:6], s[8:15] 2d_array
+    std::vector<uint32_t> writer{0x7e080300u, 0x7e0002f0u, 0x7e0202f0u};
+    for (uint32_t layer = 0; layer < layers; ++layer) {
+        writer.push_back(0x7e0c0280u + layer);
+        for (uint32_t row = 0; row < kHeight; ++row)
+            writer.insert(writer.end(), {0x7e0a0280u + row, 0xf0200128u, 0x00020004u});
+    }
     writer.push_back(0xbf810000u);
     // image_load v8 at v[4:6], s[8:15] 2d_array; buffer_store_dword v8, v4 idxen, s[0:3]
-    const std::vector<uint32_t> reader{0x7e080300u, 0x7e0a0280u, 0x7e0c0280u,
+    const std::vector<uint32_t> reader{0x7e080300u, 0x7e0a0280u, 0x7e0c0280u + layers - 1,
                                        0xf0000128u, 0x00020804u, 0xbf8c3f70u,
                                        0xe0702000u, 0x80000804u, 0xbf810000u};
     const std::vector<ComputeItem> items{item_of(writer, {stored}, 1),
@@ -118,8 +124,15 @@ TEST_P(ComputeArrayViewHandoff, AOneLayerViewIsFilledOnTheGpu) {
     EXPECT_EQ(prosper::frontend::live_compute_storage_transfer_seeds(), before + 1);
     EXPECT_EQ(read, std::vector<uint32_t>(kWidth, 0x3f000000u));
     uint32_t first = 0;
-    memcpy(&first, memory.data(), shape.bytes);
+    memcpy(&first, memory.data() + size_t{stored.size} / layers * (layers - 1), shape.bytes);
     EXPECT_EQ(first, shape.stored);
+}
+
+TEST_P(ComputeArrayViewHandoff, AOneLayerViewIsFilledOnTheGpu) {
+    stored_array_is_filled_on_the_gpu(GetParam(), 1);
+}
+TEST_P(ComputeArrayViewHandoff, AnArrayStoredWholeIsFilledOnTheGpu) {
+    stored_array_is_filled_on_the_gpu(GetParam(), 3);
 }
 
 // Astro Bot fills layer 0 of a two-layer array through a one-layer view every frame and then samples
@@ -221,6 +234,8 @@ TEST(ComputeLayeredHandoff, AStoredLayerIsCopiedAndTheOtherStaysWithTheGuest) {
     EXPECT_EQ(frame(kOne, 1.0f, 0.25f), 1u);
     guest_fills_layer_one(8.0f);
     EXPECT_EQ(frame(kHalf, 0.5f, 8.0f), 0u) << "layer 1 changed: the array is read from memory";
+    guest_fills_layer_one(8.0f);
+    EXPECT_EQ(frame(kHalf, 0.5f, 8.0f), 0u) << "written again, so memory is compared";
     EXPECT_EQ(frame(kOne, 1.0f, 8.0f), 1u);
     // A write that races a submit may miss that submit, but not the next one.
     frame(kHalf, 0.5f, 8.0f, 16.0f);

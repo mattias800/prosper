@@ -162,6 +162,16 @@ struct GpuRetileParameters {
         kind = prosper::gpu::RetileShaderKind::PackedSubwordArray;
         return true;
     }
+    // The layout of a whole tiled plane, array or volume, as its T# gives it.
+    bool initialize_tiled(const prosper::gpu::ShaderResource& r, uint32_t bpe, bool array,
+                          bool volume, const VkPhysicalDeviceLimits& limits) {
+        if (volume) return initialize_volume(r.width, r.height, r.depth, bpe, r.tile_mode, limits);
+        if (bpe < 4)
+            return initialize_packed_array(r.width, r.height, array ? r.depth : 1u, bpe,
+                                           r.tile_mode, limits);
+        return array ? initialize_word_array(r.width, r.height, r.depth, bpe, r.tile_mode, limits)
+                     : initialize(r.width, r.height, bpe, r.tile_mode, limits);
+    }
     bool initialize_volume(uint32_t width, uint32_t height, uint32_t depth,
                            uint32_t bpe, uint32_t mode, const VkPhysicalDeviceLimits& limits) {
         *this = {};
@@ -175,6 +185,34 @@ struct GpuRetileParameters {
                       width % (4 / bpe)
                 : !prosper::gpu::tile_volume_word_equation(mode, bpe, equation, bw, bh, bd, bits))
             return false;
+        return initialize_blocks(width, height, depth, bpe, equation, {bw, bh, bd, bits}, packed,
+                                 limits);
+    }
+    // The layers of an array of whole words: slices one texel deep, each tiled as a plane.
+    bool initialize_word_array(uint32_t width, uint32_t height, uint32_t layers, uint32_t bpe,
+                               uint32_t mode, const VkPhysicalDeviceLimits& limits) {
+        *this = {};
+        std::array<uint32_t, 16> equation{};
+        uint32_t bw = 0, bh = 0;
+        if (!width || !height || !layers ||
+            !prosper::gpu::tile64_word_equation(mode, bpe, equation, bw, bh))
+            return false;
+        for (uint32_t& bit : equation) {   // x and y are 16 bits each there, 8 bits here
+            if (bit & 0xff00ff00u) return false;
+            bit = (bit & 0xffu) | (bit >> 8);
+        }
+        return initialize_blocks(width, height, layers, bpe, equation, {bw, bh, 1, 16}, false,
+                                 limits);
+    }
+
+private:
+    struct Block {
+        uint32_t width, height, depth, bits;
+    };
+    bool initialize_blocks(uint32_t width, uint32_t height, uint32_t depth, uint32_t bpe,
+                           const std::array<uint32_t, 16>& equation, const Block& block,
+                           bool packed, const VkPhysicalDeviceLimits& limits) {
+        const auto [bw, bh, bd, bits] = block;
         if (!std::has_single_bit(bw) || !std::has_single_bit(bh) || !std::has_single_bit(bd))
             return false;
         const uint64_t row_words = uint64_t(width) * bpe / 4;
@@ -219,6 +257,7 @@ struct GpuRetilePipeline {
     prosper::gpu::RetileImageSource image_source = prosper::gpu::RetileImageSource::LinearBuffer;
     bool compare_result = false;
     bool attempted = false;
+    bool detile = false;   // set before initialize: tiled words to row-major ones
     VkResult setup_result = VK_ERROR_INITIALIZATION_FAILED;
     void destroy() {
         if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
@@ -261,7 +300,9 @@ struct GpuRetilePipeline {
         lci.pushConstantRangeCount = 1; lci.pPushConstantRanges = &push;
         setup_result = vkCreatePipelineLayout(device, &lci, nullptr, &layout);
         if (setup_result != VK_SUCCESS) { destroy(); return setup_result; }
-        const auto words = prosper::gpu::build_compute_retile_words(kind, source_kind, image_arrayed, compare_result);
+        const auto words = detile ? prosper::gpu::build_compute_detile_words(kind)
+                                  : prosper::gpu::build_compute_retile_words(
+                                        kind, source_kind, image_arrayed, compare_result);
         VkShaderModuleCreateInfo sci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         sci.codeSize = words.size() * sizeof(uint32_t); sci.pCode = words.data();
         VkShaderModule shader = VK_NULL_HANDLE;
@@ -281,9 +322,9 @@ struct GpuRetilePipeline {
     }
     VkResult bind(VkBuffer source, VkBuffer output, const GpuRetileParameters& p,
                   VkDescriptorPool& pool, VkDescriptorSet& set,
-                  VkImageView image_view = VK_NULL_HANDLE,
-                  VkBuffer baseline = VK_NULL_HANDLE, VkBuffer flag = VK_NULL_HANDLE,
-                  VkDeviceSize flag_offset = 0) const {
+                  VkImageView image_view = VK_NULL_HANDLE, VkBuffer baseline = VK_NULL_HANDLE,
+                  VkBuffer flag = VK_NULL_HANDLE, VkDeviceSize flag_offset = 0,
+                  VkDeviceSize output_offset = 0) const {
         const bool from_image = image_source != prosper::gpu::RetileImageSource::LinearBuffer;
         if (from_image && (!image_view || p.kind != prosper::gpu::RetileShaderKind::Words2D || p.words[2]))
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -304,9 +345,10 @@ struct GpuRetilePipeline {
         ai.descriptorPool = pool; ai.descriptorSetCount = 1; ai.pSetLayouts = &descriptors;
         result = vkAllocateDescriptorSets(device, &ai, &set);
         if (result != VK_SUCCESS) return result; // caller releases the partial binding
-        const VkDescriptorBufferInfo infos[]{
-            {source, 0, p.linear_bytes}, {output, 0, p.tiled_bytes},
-            {baseline, 0, p.linear_bytes}, {flag, flag_offset, sizeof(uint32_t)}};
+        const VkDescriptorBufferInfo infos[]{{source, 0, p.linear_bytes},
+                                             {output, output_offset, p.tiled_bytes},
+                                             {baseline, 0, p.linear_bytes},
+                                             {flag, flag_offset, sizeof(uint32_t)}};
         VkWriteDescriptorSet writes[5]{};
         const uint32_t buffers = compare_result ? 4 : 2;
         for (uint32_t i = 0; i < buffers; ++i) {

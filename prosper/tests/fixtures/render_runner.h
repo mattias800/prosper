@@ -1613,15 +1613,15 @@ inline const RenderVkCtx& render_vk_ctx() {
             shared.max_compute_subgroup_size = r.max_subgroup_size;
             shared.max_compute_workgroup_subgroups = r.max_compute_workgroup_subgroups;
             shared.max_compute_workgroup_size_x = r.max_compute_workgroup_size_x;
-            shared.max_compute_workgroup_invocations =
-                r.max_compute_workgroup_invocations;
+            shared.max_compute_workgroup_invocations = r.max_compute_workgroup_invocations;
             shared.compute_queue_supported = r.queue_supports_compute;
+            constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT |
+                                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                VK_IMAGE_USAGE_TRANSFER_DST_BIT;
             const auto add_native_storage_format = [&](prosper::gpu::DataFormat format,
                                                        uint32_t components,
                                                        VkFormat vk_format) {
                 VkImageFormatProperties properties{};
-                constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT |
-                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
                 if (vkGetPhysicalDeviceImageFormatProperties(
                         r.phys, vk_format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
                         usage, 0, &properties) == VK_SUCCESS)
@@ -1642,35 +1642,35 @@ inline const RenderVkCtx& render_vk_ctx() {
             add_native_storage_format(prosper::gpu::DataFormat::Float32, 1, VK_FORMAT_R32_SFLOAT);
             add_native_storage_format(prosper::gpu::DataFormat::Float32, 2, VK_FORMAT_R32G32_SFLOAT);
             add_native_storage_format(prosper::gpu::DataFormat::Float32, 4, VK_FORMAT_R32G32B32A32_SFLOAT);
-            add_native_storage_format(
-                prosper::gpu::DataFormat::Float10_11_11, 3,
-                VK_FORMAT_B10G11R11_UFLOAT_PACK32);
-            add_native_storage_format(
-                prosper::gpu::DataFormat::Uint32, 1, VK_FORMAT_R32_UINT);
-            add_native_storage_format(
-                prosper::gpu::DataFormat::Uint8, 1, VK_FORMAT_R8_UINT);
-            add_native_storage_format(
-                prosper::gpu::DataFormat::Uint8, 4, VK_FORMAT_R8G8B8A8_UINT);
-            add_native_storage_format(
-                prosper::gpu::DataFormat::Uint16, 1, VK_FORMAT_R16_UINT);
+            add_native_storage_format(prosper::gpu::DataFormat::Float10_11_11, 3,
+                                      VK_FORMAT_B10G11R11_UFLOAT_PACK32);
+            add_native_storage_format(prosper::gpu::DataFormat::Uint32, 1, VK_FORMAT_R32_UINT);
+            add_native_storage_format(prosper::gpu::DataFormat::Uint8, 1, VK_FORMAT_R8_UINT);
+            add_native_storage_format(prosper::gpu::DataFormat::Uint8, 4, VK_FORMAT_R8G8B8A8_UINT);
+            add_native_storage_format(prosper::gpu::DataFormat::Uint16, 1, VK_FORMAT_R16_UINT);
             add_native_storage_format(
                 prosper::gpu::DataFormat::Unorm2_10_10_10, 4,
                 VK_FORMAT_A2B10G10R10_UNORM_PACK32);
             add_native_storage_format(prosper::gpu::DataFormat::Uint2_10_10_10, 4,
                                       VK_FORMAT_A2B10G10R10_UINT_PACK32);
-            const auto unorm16_works = [&](VkFormat format) {
-                VkImageFormatProperties properties{};
-                return vkGetPhysicalDeviceImageFormatProperties(
-                           r.phys, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
-                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                               VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                           0, &properties) == VK_SUCCESS;
+            // One capability bit for several formats: all of them must work.
+            const auto add_together = [&](uint32_t bit, std::initializer_list<VkFormat> formats) {
+                for (const VkFormat format : formats) {
+                    VkImageFormatProperties properties{};
+                    if (vkGetPhysicalDeviceImageFormatProperties(r.phys, format, VK_IMAGE_TYPE_2D,
+                                                                 VK_IMAGE_TILING_OPTIMAL, usage, 0,
+                                                                 &properties) != VK_SUCCESS)
+                        return;
+                }
+                shared.native_storage_format_support |= bit;
             };
-            if (unorm16_works(VK_FORMAT_R16_UNORM) && unorm16_works(VK_FORMAT_R16G16_UNORM) &&
-                unorm16_works(VK_FORMAT_R16G16B16A16_UNORM))
-                shared.native_storage_format_support |=
-                    prosper::gpu::native_storage_format_support_bit(
-                        prosper::gpu::DataFormat::Unorm16, 4);
+            using prosper::gpu::DataFormat, prosper::gpu::native_storage_format_support_bit;
+            add_together(
+                native_storage_format_support_bit(DataFormat::Unorm16, 4),
+                {VK_FORMAT_R16_UNORM, VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16B16A16_UNORM});
+            add_together(native_storage_format_support_bit(DataFormat::Uint8, 2),
+                         {VK_FORMAT_R8G8_UINT, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16B16A16_UINT,
+                          VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32A32_UINT});
             // Present unification (#1270): advertise present adoption only when the instance is
             // surface-capable AND the device enabled VK_KHR_swapchain AND a present queue was resolved.
             shared.present_capable = r.present_surface_capable && r.present_swapchain_capable &&
