@@ -138,7 +138,7 @@ bool draw_reads_guest_memory_instead(VkFormat held, bool guest_memory_current,
     prosper::gpu::LiveTargetPixelFormat format{};
     return guest_memory_current && binding.image_numeric_class == NumericClass::Uint &&
            prosper::frontend::live_target_pixel_format_from_vk(held, format) &&
-           prosper::frontend::live_target_is_unorm16(format);
+           prosper::frontend::live_target_is_wide_unorm(format);
 }
 
 bool report_sampled_class_mismatch(const ShaderResource& r,

@@ -8,6 +8,7 @@
 // (behavior-preserving); Vulkan-backed, so this unit links Vulkan::Vulkan.
 #include "shared/live/folded_target_bits.hpp"
 #include "shared/live/uniform_clear_texel.hpp"
+#include "shared/live/unorm10_to_rgba8.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "diagnostics/env_cache.hpp"   // PROSPER_ENV_ON / _VALUE: cached reads on per-draw paths
 #include "diagnostics/env_numeric.hpp" // #3253: a typo must not select a different setting
@@ -207,6 +208,22 @@ struct RttSurf {
     prosper::test::BackendGuestProducerOrigins guest_origins;
     prosper::test::BackendGuestProducerOrigins dcc_guest_origins;
 };
+
+// A pass that keeps a target's content finds it held in another format, so it starts from its clear
+// colour instead: what was there is lost. Said once per target.
+inline void announce_load_in_another_format(uint64_t addr, const RttSurf& held, uint32_t w,
+                                            uint32_t h, VkFormat pass_format) {
+    if (held.w != w || held.h != h || held.format == pass_format) return;
+    static std::mutex mx;
+    static std::set<uint64_t> seen;
+    const std::lock_guard<std::mutex> lock(mx);
+    if (seen.insert(addr).second)
+        std::fprintf(stderr,
+                     "[rtt] content lost target=0x%llx %ux%u: a pass loads it as VkFormat %d, but "
+                     "it is held as %d\n",
+                     static_cast<unsigned long long>(addr), w, h, static_cast<int>(pass_format),
+                     static_cast<int>(held.format));
+}
 
 // Can this cached target serve a sampled descriptor of this extent and per-texel size? (#4197)
 // A refusal is logged (first 32, then powers of two) so a cross-title false refusal is visible.
@@ -843,6 +860,11 @@ inline std::vector<uint8_t> inspection_rgba8(const std::vector<uint8_t>& pixels,
     }
     if (format == VK_FORMAT_R8G8B8A8_UNORM && pixels.size() == texels * 4)
         return pixels;
+    if (format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && pixels.size() == texels * 4) {
+        std::vector<uint8_t> rgba(texels * 4);
+        prosper::frontend::unpack_unorm10_words_to_rgba8(pixels.data(), texels, rgba.data());
+        return rgba;
+    }
     if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && pixels.size() == texels * 4) {
         std::vector<uint8_t> rgba(texels * 4);
         for (size_t texel = 0; texel < texels; ++texel) {
@@ -1247,6 +1269,18 @@ inline DiagnosticAddressSelector parse_diagnostic_address_selector(const char* e
                      env_name, selector.addresses.size());
     }
     return selector;
+}
+
+// The CPU present path shows a render target of these formats: what a display buffer can be.
+inline bool cpu_scanout_format(VkFormat format) {
+    return format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+}
+// Its pixels as RGBA8, which every presenter expects.
+inline std::shared_ptr<const std::vector<uint8_t>>
+cpu_scanout_pixels(VkFormat format, const std::shared_ptr<const std::vector<uint8_t>>& pixels) {
+    return format == VK_FORMAT_A2B10G10R10_UNORM_PACK32
+               ? prosper::frontend::unorm10_picture_rgba8(pixels)
+               : pixels;
 }
 
 inline const DiagnosticAddressSelector& native_r11_sampled_selector() {

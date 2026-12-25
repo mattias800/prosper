@@ -46,8 +46,7 @@ found Vulkan.
   now a shader write, including for host availability, comparison and baseline-copy dependencies.
   Image mirroring and borrowed-image layout restoration remain independent obligations.
   The exact-result mirror reaches the borrowed renderer image by a bit copy from staging
-  (`staging_mirror_copy.hpp`) when the encodings match, and by an exact integer conversion pass when they do not:
-  packed R10G10B10A2 results land in the RGBA8 image graphics keeps for that format (`unorm10_mirror.hpp`).
+  (`staging_mirror_copy.hpp`).
   Eligible retained 2D word outputs also compare/adopt their exact **linear** baseline inside
   retile. Padding is written deterministically but excluded from equality. Shared flags clear
   before retile, and fused targets omit the separate comparison dispatch. The control
@@ -63,9 +62,8 @@ found Vulkan.
   admission accepted and how many it declined **for which named reason**, with one representative
   shape per reason. The admission has a dozen `continue`s; before the census, "the CPU layout path is
   hot" and "which condition sent it there" were separate questions with only the first answerable.
-- `packed_rtt_conversion.hpp` — device-owned RGBA8→packed-10-bit sampled conversion.
-  Records transfers and conversion into the guest compute submission; setup failures retain their
-  `VkResult` so optional fallback cannot hide device loss.
+- `unorm10_to_rgba8.hpp` — the eight-bit picture of a 10:10:10:2 target, for screenshots and the CPU
+  present path only. The renderer and compute keep such a target at ten bits.
 - `bgra_seed_scratch.hpp` — device seed of a storage binding from a BGRA render target the renderer
   holds as canonical RGBA8: blit into a B8G8R8A8 scratch, copy its bytes raw, so compute reads
   guest order without a CPU snapshot (#4291's contract). `PROSPER_NO_BGRA_STANDALONE_SEED=1`

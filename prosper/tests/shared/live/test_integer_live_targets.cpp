@@ -36,6 +36,8 @@ struct Hooks {
     }
 };
 
+constexpr VkFormat kRedLow = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+
 struct Extent {
     uint32_t width = kWidth, height = kHeight;
 };
@@ -242,10 +244,13 @@ TEST(IntegerLiveTargets, APackedTenBitViewReadsAWordAndNothingElse) {
     EXPECT_NEAR(output[800], 800.0f / 1023.0f, 1e-5f);
     EXPECT_NEAR(output[801], 823.0f / 1023.0f, 1e-5f);
     EXPECT_EQ(output[803], 1.0f);
-    // Fewer or more bytes per texel hold no such word. The narrow one used to be read past its end.
-    EXPECT_FALSE(sampled(LiveTargetPixelFormat::R8Uint, pattern(texels, 1), output));
-    EXPECT_FALSE(sampled(LiveTargetPixelFormat::Rg32Uint, pattern(texels * 8, 1), output));
-    EXPECT_FALSE(sampled(LiveTargetPixelFormat::R16Float, pattern(texels * 2, 1), output));
+    // Fewer or more bytes per texel hold no such word: the view reads guest memory, which is zero.
+    for (const auto& [format, bytes] : {std::pair{LiveTargetPixelFormat::R8Uint, 1u},
+                                        std::pair{LiveTargetPixelFormat::Rg32Uint, 8u},
+                                        std::pair{LiveTargetPixelFormat::R16Float, 2u}}) {
+        ASSERT_TRUE(sampled(format, pattern(texels * bytes, 1), output));
+        EXPECT_TRUE(std::all_of(output.begin(), output.end(), [](float v) { return v == 0.0f; }));
+    }
 }
 
 TEST(IntegerLiveTargets, AnUnsignedViewOfAFloatTargetReadsItsBits) {
@@ -377,7 +382,11 @@ TEST(IntegerLiveTargets, AViewOfA16BitUnormTargetReadsTheGuestsTexels) {
           Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Uint32, 1, 4},
           Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Uint2_10_10_10, 4, 4},
           Case{F::Rgba16Unorm, VK_FORMAT_R16G16B16A16_UNORM, DataFormat::Unorm16, 4, 8},
-          Case{F::Rgba16Unorm, VK_FORMAT_R16G16B16A16_UNORM, DataFormat::Uint32, 2, 8}}) {
+          Case{F::Rgba16Unorm, VK_FORMAT_R16G16B16A16_UNORM, DataFormat::Uint32, 2, 8},
+          Case{F::Rgb10a2Unorm, kRedLow, DataFormat::Unorm2_10_10_10, 4, 4},
+          Case{F::Rgb10a2Unorm, kRedLow, DataFormat::Uint2_10_10_10, 4, 4},
+          Case{F::Rgb10a2Unorm, kRedLow, DataFormat::Uint32, 1, 4},
+          Case{F::Rgb10a2Unorm, kRedLow, DataFormat::Unorm8, 4, 4}}) {
         SCOPED_TRACE(testing::Message() << "target " << c.guest << " view "
                                         << static_cast<int>(c.view) << " x" << c.components);
         const size_t bytes = size_t{kWidth} * kHeight * c.bytes, row = size_t{kWidth} * c.bytes;
@@ -500,7 +509,9 @@ TEST(IntegerLiveTargets, APartialStoreOverA16BitUnormTargetKeepsTheOtherTexels) 
           Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Unorm16, 2, 4},
           Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Uint16, 2, 4},
           Case{F::Rg16Unorm, VK_FORMAT_R16G16_UNORM, DataFormat::Uint32, 1, 4},
-          Case{F::Rgba16Unorm, VK_FORMAT_R16G16B16A16_UNORM, DataFormat::Unorm16, 4, 8}}) {
+          Case{F::Rgba16Unorm, VK_FORMAT_R16G16B16A16_UNORM, DataFormat::Unorm16, 4, 8},
+          Case{F::Rgb10a2Unorm, kRedLow, DataFormat::Unorm2_10_10_10, 4, 4},
+          Case{F::Rgb10a2Unorm, kRedLow, DataFormat::Uint32, 1, 4}}) {
         SCOPED_TRACE(testing::Message() << "target " << c.guest << " view "
                                         << static_cast<int>(c.view) << " x" << c.components);
         const size_t bytes = size_t{kWidth} * kHeight * c.bytes, row = size_t{kWidth} * c.bytes;
@@ -698,12 +709,53 @@ TEST(IntegerLiveTargets, APartialStoreInTheTargetsOwnFormatKeepsTheDrawnTexels) 
         if (c.view != DataFormat::Unorm2_10_10_10) continue;
         ASSERT_EQ(writes.size(), 1u);
         ASSERT_TRUE(writes[0].linear_pixels);
-        EXPECT_TRUE(std::equal(held.begin() + ptrdiff_t{kWidth} * 4, held.end(),
-                               writes[0].linear_pixels->begin() + ptrdiff_t{kWidth} * 4));
+        EXPECT_EQ(writes[0].format, LiveTargetPixelFormat::Rgb10a2Unorm);
+        EXPECT_EQ(*writes[0].linear_pixels, expected);
     }
 }
 
-// After a store by compute the guest's memory is exact, while the renderer's copy is narrowed.
+// The guest keeps blue in the low bits and the renderer red. Compute reads and writes the guest's words.
+TEST(IntegerLiveTargets, ASwappedTenBitTargetIsReadAndWrittenInTheGuestsOrder) {
+    const Hooks hooks;
+    const size_t bytes = size_t{kWidth} * kHeight * 4, row = size_t{kWidth} * 4;
+    const auto held = pattern(bytes, 91);
+    auto guest_words = held;
+    for (size_t i = 0; i < bytes; i += 4) {
+        uint32_t w = 0;
+        std::memcpy(&w, &held[i], sizeof(w));
+        w = (w & 0xc0000000u) | (w >> 20 & 0x3ffu) | (w & 0xffc00u) | (w & 0x3ffu) << 20;
+        std::memcpy(&guest_words[i], &w, sizeof(w));
+    }
+    std::vector<uint8_t> source(bytes, 0x21), target(bytes, 0), output(bytes, 0xee);
+    const auto address = reinterpret_cast<uint64_t>(target.data());
+    set_live_target_query([address](uint64_t addr) { return addr == address; });
+    set_live_target_reader([&](uint64_t addr, LiveTargetSnapshot& snapshot) {
+        if (addr != address) return false;
+        snapshot.width = kWidth;
+        snapshot.height = kHeight;
+        snapshot.format = LiveTargetPixelFormat::Rgb10a2Unorm;
+        snapshot.guest_format = VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+        snapshot.component_order_bgra = fe::live_target_component_order_bgra(
+            VK_FORMAT_A2R10G10B10_UNORM_PACK32, fe::live_target_pixel_format_vk(snapshot.format));
+        snapshot.pixels = std::make_shared<const std::vector<uint8_t>>(held);
+        return true;
+    });
+    for (const auto& [view, components] :
+         {std::pair{DataFormat::Unorm2_10_10_10, 4u}, std::pair{DataFormat::Uint32, 1u}}) {
+        SCOPED_TRACE(static_cast<int>(view));
+        ASSERT_TRUE(
+            copy_row_zero(image(4, view, components, target), image(5, view, components, output)));
+        EXPECT_TRUE(std::equal(output.begin(), output.begin() + static_cast<ptrdiff_t>(row),
+                               guest_words.begin()));
+    }
+    ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Unorm2_10_10_10, 4, source),
+                              image(5, DataFormat::Unorm2_10_10_10, 4, target)));
+    auto expected = guest_words;
+    std::fill_n(expected.begin(), row, uint8_t{0x21});
+    EXPECT_EQ(target, expected);
+}
+
+// After a store by compute the guest's memory is exact, and the renderer's copy says so.
 TEST(IntegerLiveTargets, AfterAComputeStoreGuestMemoryIsTheSourceOfTheBits) {
     const Hooks hooks;
     const size_t bytes = size_t{kWidth} * kHeight * 4;
@@ -712,8 +764,8 @@ TEST(IntegerLiveTargets, AfterAComputeStoreGuestMemoryIsTheSourceOfTheBits) {
     auto expected = target;
     set_live_target_image_written_notifier([&](const LiveTargetImageWrite& write) {
         ASSERT_TRUE(write.linear_pixels);
-        own(target, write.format, *write.linear_pixels, static_cast<VkFormat>(write.guest_format),
-            {}, write.guest_memory_current);
+        own(target, write.format, *write.linear_pixels, VK_FORMAT_UNDEFINED, {},
+            write.guest_memory_current);
     });
     ASSERT_TRUE(copy_row_zero(image(4, DataFormat::Unorm2_10_10_10, 4, source),
                               image(5, DataFormat::Unorm2_10_10_10, 4, target)));
@@ -846,10 +898,9 @@ TEST(IntegerLiveTargets, ARefusedViewNamesWhatTheTargetHolds) {
         const char* name;
     };
     size_t next = 0;
-    for (const Case& c :
-         {Case{LiveTargetPixelFormat::Rg16Float, DataFormat::Unorm8, "rg16f"},
-          Case{LiveTargetPixelFormat::Rg32Uint, DataFormat::Unorm2_10_10_10, "rg32ui"},
-          Case{LiveTargetPixelFormat::R32Float, DataFormat::Unorm2_10_10_10, "r32f"}}) {
+    for (const Case& c : {Case{LiveTargetPixelFormat::Rg16Float, DataFormat::Unorm8, "rg16f"},
+                          Case{LiveTargetPixelFormat::Rg32Uint, DataFormat::Unorm8, "rg32ui"},
+                          Case{LiveTargetPixelFormat::R32Float, DataFormat::Unorm8, "r32f"}}) {
         std::vector<uint8_t>& stale = refused_targets[next++];
         std::vector<uint8_t> output(texels * 4, 0xee);
         own(stale, c.held, pattern(texels * color_target_format(c.held)->bytes, 3));

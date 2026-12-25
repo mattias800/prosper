@@ -87,6 +87,8 @@ inline constexpr std::array kColorTargetFormats = std::to_array<ColorTargetForma
      8, "rgba16"},
     {LiveTargetPixelFormat::Rg32Float, GpuCaptureColorFormat::Rg32Float, DataFormat::Float32, 2, 8,
      "rg32f"},
+    {LiveTargetPixelFormat::Rgb10a2Unorm, GpuCaptureColorFormat::Rgb10a2Unorm,
+     DataFormat::Unorm2_10_10_10, 4, 4, "rgb10a2"},
 });
 
 // The row of a format, or null for a value outside the enum.
@@ -113,7 +115,8 @@ constexpr bool color_target_is_integer(const ColorTargetFormat& f) {
 
 // The renderer holds the guest's own texel bytes, for a view of any format of the same size.
 constexpr bool color_target_keeps_bytes(const ColorTargetFormat& f) {
-    return color_target_is_integer(f) || f.view == DataFormat::Unorm16;
+    return color_target_is_integer(f) || f.view == DataFormat::Unorm16 ||
+           f.view == DataFormat::Unorm2_10_10_10;
 }
 
 // One channel of an integer target's texel, zero-extended, with its width in bits.
@@ -124,7 +127,7 @@ struct ColorTargetChannel {
 inline ColorTargetChannel integer_target_channel(const ColorTargetFormat& f, const uint8_t* texel,
                                                  uint32_t channel) {
     uint32_t value = 0;
-    if (f.view == DataFormat::Uint2_10_10_10) {
+    if (f.view == DataFormat::Uint2_10_10_10 || f.view == DataFormat::Unorm2_10_10_10) {
         std::memcpy(&value, texel, sizeof(value));
         const uint32_t bits = channel == 3 ? 2u : 10u;
         return {(value >> (channel * 10)) & ((1u << bits) - 1u), bits};

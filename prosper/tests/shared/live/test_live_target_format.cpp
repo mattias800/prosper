@@ -347,6 +347,23 @@ TEST(LiveTargetComponentOrder, DmaRangeTakesEachByteFromItsGuestAddress) {
         << "ending on the surface's last byte: guest R(3), A(3), never the guard";
 }
 
+// The packed form of the same: guest word (B in the low ten bits) from the canonical one (R there).
+TEST(LiveTargetComponentOrder, ATenBitDmaRangeIsTakenFromTheGuestsWord) {
+    const std::array<uint32_t, 2> canonical{0x40000000u | 0x111u | 0x222u << 10 | 0x333u << 20,
+                                            0x80000000u | 0x001u | 0x002u << 10 | 0x003u << 20};
+    const std::array<uint32_t, 2> guest{0x40000000u | 0x333u | 0x222u << 10 | 0x111u << 20,
+                                        0x80000000u | 0x003u | 0x002u << 10 | 0x001u << 20};
+    std::array<uint8_t, 8> bytes{};
+    std::memcpy(bytes.data(), guest.data(), bytes.size());
+    for (const auto& [offset, count] : {std::pair{0u, 8u}, std::pair{3u, 2u}, std::pair{6u, 2u}}) {
+        std::vector<uint8_t> out;
+        prosper::frontend::copy_canonical_rgb10a2_range_swapped(
+            reinterpret_cast<const uint8_t*>(canonical.data()), offset, count, out);
+        EXPECT_TRUE(std::equal(out.begin(), out.end(), bytes.begin() + offset)) << offset;
+        EXPECT_EQ(out.size(), count);
+    }
+}
+
 // The graphics sampled path keeps its own copy of the composition. Pin the two to one answer, so
 // a change to either cannot leave compute and graphics reading a BGRA target differently.
 TEST(LiveTargetComponentOrder, GraphicsAndComputeCompositionsAgree) {
@@ -434,23 +451,23 @@ TEST(LiveTargetFormat, UnsetGuestFormatAdmitsAWiderView) {
                                               VK_FORMAT_UNDEFINED, 0u, 16u));
 }
 
-// The renderer keeps a packed 10-bit result as RGBA8; readers must learn which bits memory holds.
-TEST(LiveTargetFormat, APublishedResultKeepsTheGuestFormatItWasFoldedFrom) {
+// A published result names its own format: its readers take it for the guest's bits.
+TEST(LiveTargetFormat, APublishedTenBitResultIsHeldAsItIs) {
     using namespace prosper::gpu;
     prosper::frontend::register_live_renderer(std::string(), false);
     constexpr uint64_t base = 0x2112310000ull;
-    for (const uint32_t guest : {uint32_t{VK_FORMAT_A2B10G10R10_UNORM_PACK32}, 0u}) {
-        notify_live_render_target_image_written(
-            {.gpu_addr = base,
-             .width = 8,
-             .height = 4,
-             .format = LiveTargetPixelFormat::Rgba8Unorm,
-             .linear_pixels = std::make_shared<const std::vector<uint8_t>>(8 * 4 * 4, 7),
-             .guest_format = guest});
-        LiveTargetSnapshot snapshot;
-        ASSERT_TRUE(read_live_render_target(base, snapshot));
-        EXPECT_EQ(snapshot.guest_format, guest ? guest : uint32_t{VK_FORMAT_R8G8B8A8_UNORM});
-    }
+    notify_live_render_target_image_written(
+        {.gpu_addr = base,
+         .width = 8,
+         .height = 4,
+         .format = LiveTargetPixelFormat::Rgb10a2Unorm,
+         .linear_pixels = std::make_shared<const std::vector<uint8_t>>(8 * 4 * 4, 7)});
+    LiveTargetSnapshot snapshot;
+    ASSERT_TRUE(read_live_render_target(base, snapshot));
+    EXPECT_EQ(snapshot.format, LiveTargetPixelFormat::Rgb10a2Unorm);
+    EXPECT_EQ(snapshot.guest_format, uint32_t{VK_FORMAT_A2B10G10R10_UNORM_PACK32});
+    ASSERT_TRUE(snapshot.pixels);
+    EXPECT_EQ(*snapshot.pixels, std::vector<uint8_t>(size_t{8} * 4 * 4, 7));
 }
 
 // #4713: a compute write into an integer target leaves the renderer holding the whole result in the
@@ -473,6 +490,8 @@ TEST(LiveTargetFormat, AnIntegerTargetKeepsItsFormatAndPixelsAcrossAComputeWrite
           Case{GpuCaptureColorFormat::Rgba16Uint, DataFormat::Uint32, 2, 8},
           Case{GpuCaptureColorFormat::Rgba8Uint, DataFormat::Unorm8, 4, 4},
           Case{GpuCaptureColorFormat::Rgb10a2Uint, DataFormat::Uint2_10_10_10, 4, 4},
+          Case{GpuCaptureColorFormat::Rgb10a2Unorm, DataFormat::Unorm2_10_10_10, 4, 4},
+          Case{GpuCaptureColorFormat::Rgb10a2Unorm, DataFormat::Uint32, 1, 4},
           Case{GpuCaptureColorFormat::Rg16Unorm, DataFormat::Unorm16, 2, 4},
           Case{GpuCaptureColorFormat::Rgba16Unorm, DataFormat::Uint16, 4, 8},
           Case{GpuCaptureColorFormat::R32Uint, DataFormat::Uint32, 1, 4}}) {

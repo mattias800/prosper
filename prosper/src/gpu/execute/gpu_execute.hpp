@@ -1355,9 +1355,10 @@ enum class LiveTargetPixelFormat : uint8_t {
     Rg16Unorm,
     Rgba16Unorm,
     Rg32Float,
+    Rgb10a2Unorm,   // one word: red in bits 0..9, alpha in bits 30..31
 };
 inline constexpr size_t kLiveTargetPixelFormatCount =
-    static_cast<size_t>(LiveTargetPixelFormat::Rg32Float) + 1;
+    static_cast<size_t>(LiveTargetPixelFormat::Rgb10a2Unorm) + 1;
 struct LiveTargetSnapshot {
     uint32_t width = 0, height = 0;
     LiveTargetPixelFormat format = LiveTargetPixelFormat::Rgba8Unorm;
@@ -1533,10 +1534,7 @@ struct LiveTargetImageWrite {
     // Successful full overwrite of an image initially in UNDEFINED. The exact-image check in the
     // renderer still applies before it grants the newly initialized image read authority.
     bool fresh_uninitialized = false;
-    // The guest format the result has in memory when `format` folds it (a VkFormat), or 0.
-    uint32_t guest_format = 0;
-    // The same dispatch wrote its exact texels to guest memory: for a folded result, and for one in a
-    // 16-bit UNORM target.
+    // The same dispatch wrote its exact texels to guest memory: for one in a wide UNORM target.
     bool guest_memory_current = false;
     bool valid() const { return gpu_addr && width && height; }
 };

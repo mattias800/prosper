@@ -88,8 +88,10 @@ inline VkFormat backend_color_format(VkFormat format) {
         return format;
     // Kept at the guest's precision: UE4 renders its motion vectors into R16G16_UNORM.
     if (format == VK_FORMAT_R16_UNORM || format == VK_FORMAT_R16G16_UNORM ||
-        format == VK_FORMAT_R16G16B16A16_UNORM)
+        format == VK_FORMAT_R16G16B16A16_UNORM || format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
         return format;
+    // Its red and blue are exchanged, like those of B8G8R8A8.
+    if (format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     if (format == VK_FORMAT_R8_UNORM) return VK_FORMAT_R8_UNORM;
     if (format == VK_FORMAT_R8G8_UNORM) return VK_FORMAT_R8G8_UNORM;
     if (format == VK_FORMAT_R32G32B32A32_SFLOAT) return VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -103,7 +105,8 @@ inline VkFormat backend_color_format(VkFormat format) {
 inline bool backend_generates_mips_in(VkPhysicalDevice device, VkFormat format) {
     if (format == VK_FORMAT_R8G8B8A8_UNORM) return true;
     if (format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && format != VK_FORMAT_R16_UNORM &&
-        format != VK_FORMAT_R16G16_UNORM && format != VK_FORMAT_R16G16B16A16_UNORM)
+        format != VK_FORMAT_R16G16_UNORM && format != VK_FORMAT_R16G16B16A16_UNORM &&
+        format != VK_FORMAT_A2B10G10R10_UNORM_PACK32)
         return false;
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(device, format, &properties);
@@ -207,6 +210,7 @@ inline prosper::gpu::SpirvImageNumericClass backend_image_numeric_class(VkFormat
         case VK_FORMAT_R16_UNORM:
         case VK_FORMAT_R16G16_UNORM:
         case VK_FORMAT_R16G16B16A16_UNORM:
+        case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
         case VK_FORMAT_R16_SFLOAT:
         case VK_FORMAT_R16G16_SFLOAT:
         case VK_FORMAT_R16G16B16A16_SFLOAT:

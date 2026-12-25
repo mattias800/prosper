@@ -8965,11 +8965,11 @@ if(TARGET prosper_live_renderer AND TARGET prosper_core)
     INCLUDES frontends src tests
     LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
 
-  # An RGB10A2 compute result is narrowed to the RGBA8 renderer target (Black Flag's flip buffer).
-  prosper_add_gtest(test_unorm10_snapshot
-    SOURCES tests/shared/live/test_unorm10_snapshot.cpp
+  # The RGBA8 picture of an RGB10A2 target, for screenshots and CPU present.
+  prosper_add_gtest(test_unorm10_to_rgba8
+    SOURCES tests/shared/live/test_unorm10_to_rgba8.cpp
     INCLUDES frontends src tests
-    LIBRARIES prosper_core)
+    LIBRARIES Vulkan::Vulkan)
 
   # Overlapping windows of a read-only buffer share one resident arena (interim; not ADR 0010).
   prosper_add_gtest(test_buffer_arena_plan

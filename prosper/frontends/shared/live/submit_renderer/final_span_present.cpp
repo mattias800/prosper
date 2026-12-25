@@ -65,8 +65,7 @@ void select_final_span_present(FinalSpanPresentContext& ctx) {
     auto cached_scanout = [&](uint64_t addr) -> const RttSurf* {
         auto it = g_rtt.find(addr);
         if (it == g_rtt.end() || it->second.w != w || it->second.h != h ||
-            it->second.format != VK_FORMAT_R8G8B8A8_UNORM ||
-            it->second.volume_depth)
+            !cpu_scanout_format(it->second.format) || it->second.volume_depth)
             return nullptr;
         RttSurf& surface = it->second;
         const size_t expected = static_cast<size_t>(w) * h * 4;
@@ -196,11 +195,10 @@ void select_final_span_present(FinalSpanPresentContext& ctx) {
         bool renderer_scanout = false;
         for (int i = 0; i < prosper_vo_buffer_count() && !renderer_scanout; ++i) {
             auto it = g_rtt.find(prosper_vo_buffer_addr(i));
-            renderer_scanout = it != g_rtt.end() && it->second.w == w &&
-                it->second.h == h && it->second.format == VK_FORMAT_R8G8B8A8_UNORM &&
-                !it->second.volume_depth &&
-                ((it->second.rgba && it->second.rgba->size() == scanout_bytes) ||
-                 it->second.has_uniform_color || it->second.gpu_valid);
+            renderer_scanout = it != g_rtt.end() && it->second.w == w && it->second.h == h &&
+                               cpu_scanout_format(it->second.format) && !it->second.volume_depth &&
+                               ((it->second.rgba && it->second.rgba->size() == scanout_bytes) ||
+                                it->second.has_uniform_color || it->second.gpu_valid);
         }
         prosper::frontend::ComputeScanoutPresentInputs renderer_inputs;
         renderer_inputs.have_selected_pixels = static_cast<bool>(selected_pixels);
@@ -279,7 +277,7 @@ void select_final_span_present(FinalSpanPresentContext& ctx) {
     if (scanout) {
         const auto prior_selected_pixels = selected_pixels;
         const uint64_t prior_source_submit = selected_source_submit;
-        selected_pixels = scanout->rgba;
+        selected_pixels = cpu_scanout_pixels(scanout->format, scanout->rgba);
         // Only the same immutable allocation from this callback's completed pass
         // inherits its submit. A cached/materialized surface with the same address but
         // different storage has no source proof here.

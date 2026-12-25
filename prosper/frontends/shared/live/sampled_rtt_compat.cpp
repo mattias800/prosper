@@ -58,9 +58,10 @@ bool sampled_rtt_snapshot_byte_compatible(prosper::gpu::DataFormat format, uint3
         prosper::gpu::data_format_bytes(format) * components == held->bytes)
         return true;
     // A packed 10-bit texel is one word, which such a four-byte target holds as it is.
-    if (format == DataFormat::Unorm2_10_10_10 && components == 4) {
-        return held && prosper::gpu::color_target_keeps_bytes(*held) && held->bytes == 4;
-    }
+    if (format == DataFormat::Unorm2_10_10_10 && components == 4)
+        return held && held->bytes == 4 &&
+               (keeps_float_bits || held->view == DataFormat::Unorm8 ||
+                prosper::gpu::color_target_keeps_bytes(*held));
     // The formats that compute uploads in the guest's own texel layout. One-channel UNORM8 is left
     // out: it is widened to RGBA8 on the way.
     const bool uploaded_as_it_is = format == DataFormat::Uint8 || format == DataFormat::Uint16 ||

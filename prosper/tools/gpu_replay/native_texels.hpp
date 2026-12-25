@@ -128,6 +128,18 @@ inline std::string native_texel_line(prosper::gpu::LiveTargetPixelFormat format,
                                      : std::to_string(u);
                 break;
             }
+            case F::Rgb10a2Unorm: {
+                const auto& row = *prosper::gpu::color_target_format(format);
+                const auto [u, bits] = prosper::gpu::integer_target_channel(row, p, c);
+                std::snprintf(piece, sizeof piece, "%0*x", static_cast<int>((bits + 3) / 4), u);
+                raw += (c ? "," : "");
+                raw += piece;
+                std::snprintf(piece, sizeof piece, "%.6g",
+                              static_cast<double>(u) / ((1u << bits) - 1u));
+                decoded += (c ? "," : "");
+                decoded += piece;
+                break;
+            }
             case F::R11G11B10Float: {
                 // One `raw=` for the whole packed word, deliberately: the three channels
                 // share a single 32-bit texel, so per-component raw fields would invent a

@@ -1,12 +1,9 @@
 #pragma once
 // staging_mirror_copy.hpp -- copy a compute result's canonical staging bytes into a borrowed renderer image.
 //
-// The exact-result mirror (live_compute.cpp) reaches the renderer image in one of two ways. When the
-// staging buffer already holds the destination's own texel encoding (RGBA8, RGBA16F, R8, packed R11) a
-// buffer-to-image copy moves the bits unchanged, even when the private storage image was typed differently
-// (R11 is stored as R32_UINT). A result whose encoding differs from the destination's goes through a
-// conversion pass instead (unorm10_mirror.hpp). These helpers hold the first path's two commands so the
-// caller reads as the choice between the two, plus the bit copy back into a seeding import.
+// The staging buffer holds the destination's own texel encoding, so a buffer-to-image copy moves the bits
+// unchanged, even when the private storage image was typed differently (R11 is stored as R32_UINT). The
+// second helper is the bit copy back into a seeding import.
 #include <cstdint>
 
 #include <vulkan/vulkan.h>

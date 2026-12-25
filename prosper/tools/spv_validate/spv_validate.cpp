@@ -2586,10 +2586,6 @@ int main(int argc, char** argv) {
                  build_compute_retile_words(RetileShaderKind::Words2D, source, arrayed, true),
                  "build_compute_retile_words");
         }
-    dump(dir, "builder_rgba8_to_packed10", build_compute_rgba8_to_packed10(),
-         "build_compute_rgba8_to_packed10");
-    dump(dir, "builder_packed10_to_rgba8_append", build_compute_packed10_to_rgba8_append(),
-         "build_compute_packed10_to_rgba8_append");
     dump(dir, "builder_depth_to_rgba8", build_compute_depth_to_rgba8(),
          "build_compute_depth_to_rgba8");
     dump(dir, "builder_indirect_dispatch_validate", build_compute_indirect_dispatch_validate(),

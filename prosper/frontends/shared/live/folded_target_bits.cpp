@@ -5,7 +5,6 @@
 #include "shared/compute/compute_buffer_bytes.hpp"
 #include "shared/live/cpu_rtt_snapshot_pool.hpp"
 #include "shared/live/live_target_format.hpp"
-#include "shared/live/unorm10_snapshot.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -22,8 +21,6 @@ namespace {
 
 using prosper::gpu::DataFormat;
 using prosper::gpu::LiveTargetPixelFormat;
-
-static_assert(kUnorm10GuestFormat == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
 
 // The nearest `max` + 1 level step to an eight-bit UNORM value.
 constexpr uint32_t requantize(uint8_t value, uint32_t max) {
@@ -93,14 +90,15 @@ CpuRttSnapshotPoolStats& pool_stats() {
 
 bool reads_bits(DataFormat view) {
     return view == DataFormat::Uint8 || view == DataFormat::Uint16 || view == DataFormat::Uint32 ||
-           view == DataFormat::Uint2_10_10_10 || view == DataFormat::Uint10_11_11 ||
-           view == DataFormat::Float32;
+           view == DataFormat::Uint2_10_10_10 || view == DataFormat::Unorm2_10_10_10 ||
+           view == DataFormat::Uint10_11_11 || view == DataFormat::Float32;
 }
 
 }   // namespace
 
 bool live_target_holds_guest_bits(VkFormat guest_format, VkFormat host_format) {
     return guest_format == VK_FORMAT_UNDEFINED || guest_format == host_format ||
+           live_target_component_order_bgra(guest_format, host_format) ||
            (host_format == VK_FORMAT_R8G8B8A8_UNORM &&
             (guest_format == VK_FORMAT_R8G8B8A8_SRGB || guest_format == VK_FORMAT_B8G8R8A8_UNORM ||
              guest_format == VK_FORMAT_B8G8R8A8_SRGB));
@@ -109,7 +107,7 @@ bool live_target_holds_guest_bits(VkFormat guest_format, VkFormat host_format) {
 void announce_folded_target(VkFormat guest) {
     LiveTargetPixelFormat kept{};
     if (live_target_pixel_format_from_vk(guest, kept) || guest_format_is_bgra_integer(guest) ||
-        guest == VK_FORMAT_A2R10G10B10_UINT_PACK32 ||
+        guest == VK_FORMAT_A2R10G10B10_UINT_PACK32 || guest == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ||
         live_target_holds_guest_bits(guest, VK_FORMAT_R8G8B8A8_UNORM))
         return;
     static std::array<std::atomic<bool>, 256> reported{};
