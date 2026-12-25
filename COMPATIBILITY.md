@@ -594,7 +594,7 @@ The route [`prosper/scripts/talesgraces/reach-gameplay.pad`](prosper/scripts/tal
 
 ## Astro Bot — `PPSA21564`
 
-<p align="center"><img src="assets/screenshots/astro-bot-title.webp" alt="Astro Bot — title screen"></p>
+<p align="center"><img src="assets/screenshots/astro-bot-title-20261225.webp" alt="Astro Bot — title screen"></p>
 <p align="center"><img src="assets/screenshots/astro-bot-opening-cinematic.webp" alt="Astro Bot — opening sequence"></p>
 <p align="center"><img src="assets/screenshots/astro-bot-worldmap-background.webp" alt="Astro Bot — world-map backdrop"></p>
 

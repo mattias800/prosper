@@ -2369,14 +2369,16 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               }
               if (texref_census)
                   texref_census->mark(prosper::frontend::TextureReferenceCensus::kLookup);
-              // PROSPER_BIND_LOG=<min-cb>: log every sampled-resource binding decision for
-              // 3 final callbacks (same ordinal as PROSPER_PASS_LOG) — which path serves
+              // PROSPER_BIND_LOG=<min-cb>[,<count>]: log every sampled-resource binding decision for
+              // <count> (3) final callbacks (same ordinal as PROSPER_PASS_LOG) — which path serves
               // each guest address, so a black consumer input can be attributed.
               static const char* const bind_log = getenv("PROSPER_BIND_LOG");
               if (bind_log) {
                   const uint64_t at = g_pass_log_submit.load(std::memory_order_relaxed);
-                  const uint64_t bl_min = std::strtoull(bind_log, nullptr, 0);
-                  if (at >= bl_min && at < bl_min + 3u)
+                  char* rest = nullptr;
+                  const uint64_t bl_min = std::strtoull(bind_log, &rest, 0);
+                  const uint64_t count = *rest == ',' ? std::strtoull(rest + 1, nullptr, 0) : 3u;
+                  if (at >= bl_min && at - bl_min < count)
                       fprintf(stderr,
                               "[bind] cb=%llu addr=0x%llx %ux%u dim=%u fmt=%u path=%s "
                               "rtt(w=%u h=%u gpu=%d rgba=%d)\n",

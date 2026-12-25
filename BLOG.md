@@ -19,6 +19,24 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-25
+
+### Astro Bot's title logo flies in without flicker
+
+*Astro Bot* plays its opening from the PlayStation Studios logo to the title at 4K; before today every other
+frame of the logo lost its background. It still runs slowly, and the ship and "press any button" have not
+appeared yet ([tracker](https://github.com/mattias800/prosper/issues/1809)).
+
+![Astro Bot: the title](assets/screenshots/astro-bot-title-20261225.webp)
+
+![Astro Bot: the letters flying in](assets/screenshots/astro-bot-letters-20261225.webp)
+
+![Astro Bot: the logo lights up](assets/screenshots/astro-bot-logo-flash-20261225.webp)
+
+![Astro Bot: the PlayStation symbols](assets/screenshots/astro-bot-symbols-20261225.webp)
+
+![Astro Bot: the opening sequence](assets/screenshots/astro-bot-opening-20261225.webp)
+
 ## 2026-12-24
 
 ### Syberia's hotel lobby is lit, and its menu shows the whole scene

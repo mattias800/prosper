@@ -558,7 +558,15 @@ This is the fastest first-order triage for "why did this draw render nothing/wro
 `--through-operation` bisection with a single glance. Localised GTA V's menu black-wedge defect (a stencil-
 counting clip whose first mask draw came back `GEOMETRY-VANISH`) in one run. Requires the device to advertise
 `pipelineStatisticsQuery`; inert (no output, no cost, byte-identical rendering) when the env var is unset.
-Works on both `gpu_replay` and the live app because it lives in the shared render path.
+Works on both `gpu_replay` and the live app because it lives in the shared render path. While it is set every
+pass is submitted on its own, so it answers for every draw of a live frame; the line also names the draw's
+colour target, its depth surface and its depth state (test/write/compare).
+
+**When the depth test kills draws it should not, `PROSPER_DS_VALUES=0x<depth base>[,<seconds>]` finds who
+ruined the depth.** Beside `PROSPER_DRAW_STATS` it reads the retained depth image back after each pass that
+may write it and before each dispatch that reads it, and prints its range and how much of it is far or near.
+`<seconds>` starts it late, because the readbacks slow the run a lot. Astro Bot's flicker was a single
+`[ds-values] after a pass: ... min=0.5 max=0.5` line.
 
 ## Per-draw geometry probe — `PROSPER_GEOM_PROBE=N` (where did draw N's vertices actually land?)
 

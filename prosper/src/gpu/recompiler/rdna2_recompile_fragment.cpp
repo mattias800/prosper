@@ -536,7 +536,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
         b.native_parameter_base = parameter_base;
     if (pcrel_dispatch_target == UINT32_MAX) {
         const auto tails = rdna2_fragment_terminal_tail(code, dwords, ins);
-        if (!tails.instructions.empty()) {
+        if (!tails.instructions.empty() && (!tails.wave32_only || effective_wave_size == 32)) {
             b.saved_mask_liveness_instructions = ins;
             b.saved_mask_liveness_instructions.insert(b.saved_mask_liveness_instructions.end(),
                                                       tails.instructions.begin(),

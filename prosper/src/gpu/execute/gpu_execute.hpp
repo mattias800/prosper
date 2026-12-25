@@ -2265,19 +2265,29 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         vs_program_dwords != 0 && !helper_eliminate &&
         is_agc_decompress_htile_operation(rs.cb_color_control, rs.db_render_control, helper_vs,
                                           vs_program_dwords, helper_shape);
-    if ((helper_eliminate || helper_decompress) &&
+    // Rebuilds the depth metadata from the depth: no effect at all here, whatever depth state the
+    // draw inherited.
+    const bool helper_resummarize =
+        vs_program_dwords != 0 &&
+        is_agc_resummarize_htile_operation(
+            rs.db_render_control, preexport_color_effect && !helper_eliminate && !helper_decompress,
+            helper_vs, vs_program_dwords, helper_shape);
+    const char* const helper_operation = helper_resummarize ? "resummarize-htile"
+                                         : helper_eliminate ? "eliminate-fast-clear"
+                                                            : "decompress-htile";
+    if ((helper_eliminate || helper_decompress || helper_resummarize) &&
         !is_agc_efc_rect_exact_program(helper_vs, vs_program_dwords))
         report_agc_rect_family_match(vs_program_addr, vs_program_dwords, rs.cb_color_control,
-                                     helper_eliminate ? "eliminate-fast-clear"
-                                                      : "decompress-htile");
+                                     helper_operation);
     // The same two diagnostic overrides as the early no-effect gate above.
     // NOLINTNEXTLINE(concurrency-mt-unsafe): one-shot cached diagnostic switch
     const bool helper_force_colorwrite = PROSPER_ENV_ON("PROSPER_FORCE_COLORWRITE");
     // NOLINTNEXTLINE(concurrency-mt-unsafe): one-shot cached diagnostic switch
     const bool helper_no_early_no_effect = PROSPER_ENV_ON("PROSPER_NO_EARLY_NO_EFFECT");
     const bool helper_force_draw = helper_force_colorwrite || helper_no_early_no_effect;
-    if ((helper_eliminate || helper_decompress) &&
-        !has_depth_stencil_side_effect(resolved_pipeline) && !helper_force_draw) {
+    if ((helper_resummarize || ((helper_eliminate || helper_decompress) &&
+                                !has_depth_stencil_side_effect(resolved_pipeline))) &&
+        !helper_force_draw) {
         report_dropped_draw_target(rs.color0_base, "no-effect(agc-helper)", rs.cb_target_mask,
                                    rs.cb_shader_mask);
         if (failure) {
@@ -2289,8 +2299,8 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             fprintf(stderr,
                     "[exec] skip draw early: AGC %s helper has no depth/stencil effect "
                     "es=0x%llx ps=0x%llx order=%llu\n",
-                    helper_eliminate ? "eliminate-fast-clear" : "decompress-htile",
-                    (unsigned long long)rs.es_addr, (unsigned long long)rs.ps_addr,
+                    helper_operation, (unsigned long long)rs.es_addr,
+                    (unsigned long long)rs.ps_addr,
                     (unsigned long long)(draw ? draw->command_order : 0));
         return false;
     }

@@ -1100,11 +1100,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // not evicted, and compute runs in ordered submit execution, so unlike the bounded color
             // cache this path needs no pin.
             if (request.depth_texel_bytes && request.width && request.height) {
-                const prosper::test::PersistentDsSampled sampled =
-                    prosper::test::find_persistent_ds_sampled(
-                        addr, request.width, request.height,
-                        request.render_scale ? request.render_scale : 1u,
-                        request.normalized_sampling);
+                const auto sampled = prosper::test::find_persistent_ds_sampled(
+                    addr, request.width, request.height,
+                    request.render_scale ? request.render_scale : 1u, request.normalized_sampling);
                 const prosper::test::RenderVkCtx& ctx = prosper::test::render_vk_ctx();
                 const bool plane_admits = request.stencil_plane
                                               ? sampled.aspect == VK_IMAGE_ASPECT_STENCIL_BIT
@@ -1114,6 +1112,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                                                         sampled.image->guest_depth_texel_bytes,
                                                         request.depth_texel_bytes);
                 if (sampled.image && ctx.ok && plane_admits) {
+                    prosper::test::report_dispatch_ds_values(*sampled.image);
                     import.width = sampled.width;
                     import.height = sampled.height;
                     import.kind = prosper::gpu::LiveTargetImageImport::Kind::Depth;

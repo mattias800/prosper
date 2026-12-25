@@ -109,6 +109,28 @@ TEST_F(FragmentTerminalTail, ExecutableInventoryIncludesActualTerminalInstructio
     EXPECT_TRUE(sgpr_dead_at_merge(inventory, 4, 3));
 }
 
+// Astro Bot 0x500694000: a Wave32 program clears EXEC_LO, which is its whole EXEC.
+TEST_F(FragmentTerminalTail, AWave32DiscardIsPartOfTheProgram) {
+    auto code = program();
+    code[11] = 0xbefe0380u;   // s_mov_b32 exec_lo, 0
+    EXPECT_EQ(proof(code).retained_dwords, 15u);
+    EXPECT_TRUE(proof(code).wave32_only);
+    code.resize(15);
+    std::vector<Rdna2Inst> instructions;
+    uint32_t unavailable = 0;
+    EXPECT_TRUE(rdna2_recompile_executable_instructions(code.data(), code.size(), instructions,
+                                                        unavailable));
+    // The whole program over 32-bit masks, compiled for a Wave32 pixel stage.
+    code[3] = 0xbe82037eu;   // s_mov_b32 s2, exec_lo: dead behind the join, on both ways out
+    code[4] = 0x87187e7eu;   // s_and_b32 s24, exec_lo, exec_lo
+    code[6] = 0xbefe0318u;   // s_mov_b32 exec_lo, s24
+    EXPECT_FALSE(recompile_fragment_wave32_for_test(code.data(), code.size()).empty());
+    code[11] = 0xbefe0381u;   // ... 1 leaves a pixel
+    EXPECT_TRUE(recompile_fragment_wave32_for_test(code.data(), code.size()).empty());
+    EXPECT_FALSE(rdna2_recompile_executable_instructions(code.data(), code.size(), instructions,
+                                                         unavailable));
+}
+
 TEST_F(FragmentTerminalTail, EmptyUncompressedDepthExportCompletesTheDeadPredicateJoin) {
     auto code = program();
     code[12] = 0xf8001880u;   // depth, EN0, uncompressed, DONE and VM
@@ -172,11 +194,14 @@ TEST_F(FragmentTerminalTail, DepthTailRequiresTheCompleteZeroExecResetAndOrigina
     auto code = program();
     code[12] = 0xf8001880u;
     ASSERT_EQ(proof(code).retained_dwords, 15u);
-    for (uint32_t reset : {kNop, 0xbefe0481u, 0xbefe0380u}) {
-        code[11] = reset;   // absent, nonzero or LOW-only EXEC replacement
+    for (uint32_t reset : {kNop, 0xbefe0481u}) {
+        code[11] = reset;   // absent or nonzero EXEC replacement
         EXPECT_TRUE(proof(code).instructions.empty()) << std::hex << reset;
         EXPECT_TRUE(compile(code, 0x50984000ull + reset).empty());
     }
+    code[11] = 0xbefe0380u;   // EXEC_LO only: the upper half of a Wave64 wave lives on
+    EXPECT_TRUE(proof(code).wave32_only);
+    EXPECT_TRUE(compile(code, 0x50984380u).empty());
     code[11] = kClearExec;
     for (size_t count : {11u, 12u, 13u, 14u}) {
         const auto partial = std::span(code).first(count);
