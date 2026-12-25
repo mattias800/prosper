@@ -1,6 +1,7 @@
 // Execute guest storage writes through the production backend, then compare every
 // tiled byte (including padding and untouched texels) to the established CPU walk.
 #include "shared/live/discrete_compute_memory.hpp"
+#include "shared/live/gpu_detile_seed.hpp"
 #include "shared/live/gpu_retile.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/perf/performance_capture.hpp"
@@ -121,6 +122,9 @@ int run_case(int argc, char** argv) {
               "buffer-only GPU work executes across timestamp pool growth");
     };
     gpu_retile_poison_output_for_test().store(!cpu && !clean);
+    // Every load too, except where something is made to fail: that is meant for the retile.
+    const bool loads_on_gpu = !cpu && !fault_mode && !compare_transfer;
+    gpu_detile_fewest_bytes().store(loads_on_gpu ? 0 : UINT64_MAX);
     auto& capture = prosper::perf::interactive_performance_capture();
     const uint64_t capture_start = prosper::perf::monotonic_now_ns();
     const std::filesystem::path capture_directory = "gpu_retile_capture";
@@ -269,11 +273,21 @@ int run_case(int argc, char** argv) {
           !params.initialize_packed_array(260, 131, 1, 0, 27, limits),
           "partial byte words and invalid element sizes retain fallback without unsafe division");
     struct Format { DataFormat format; uint32_t components, bpe; };
-    const std::vector<Format> formats = subword ? std::vector<Format>{{DataFormat::Unorm8, 1, 1},
-        {DataFormat::Uint8, 1, 1}, {DataFormat::Unorm8, 2, 2},
-        {DataFormat::Uint16, 1, 2}, {DataFormat::Float16, 1, 2}} : array16 ? std::vector<Format>{{DataFormat::Uint16, 1, 2},
-        {DataFormat::Unorm8, 2, 2}, {DataFormat::Float16, 1, 2}} : std::vector<Format>{ {DataFormat::Uint32, 1, 4}, {DataFormat::Uint8, 4, 4},
-        {DataFormat::Unorm8, 4, 4}, {DataFormat::Float16, 4, 8}, {DataFormat::Float32, 4, 16} };
+    const std::vector<Format> formats =
+        subword   ? std::vector<Format>{{DataFormat::Unorm8, 1, 1}, {DataFormat::Uint8, 1, 1},
+                                        {DataFormat::Unorm8, 2, 2}, {DataFormat::Uint16, 1, 2},
+                                        {DataFormat::Uint8, 2, 2},  {DataFormat::Float16, 1, 2}}
+        : array16 ? std::vector<Format>{{DataFormat::Uint16, 1, 2},  {DataFormat::Unorm8, 2, 2},
+                                        {DataFormat::Float16, 1, 2}, {DataFormat::Uint32, 1, 4},
+                                        {DataFormat::Unorm8, 4, 4},  {DataFormat::Float16, 4, 8},
+                                        {DataFormat::Uint16, 2, 4},  {DataFormat::Uint16, 4, 8},
+                                        {DataFormat::Uint32, 2, 8},  {DataFormat::Uint32, 4, 16},
+                                        {DataFormat::Float32, 4, 16}}
+                  : std::vector<Format>{{DataFormat::Uint32, 1, 4},
+                                        {DataFormat::Uint8, 4, 4},
+                                        {DataFormat::Unorm8, 4, 4},
+                                        {DataFormat::Float16, 4, 8},
+                                        {DataFormat::Float32, 4, 16}};
     check(params.initialize_volume(64, 64, 128, 8, 9, limits) &&
               params.linear_bytes == 4194304 && params.tiled_bytes == 4194304 &&
               params.groups_z == 128, "representative 4 MiB standard 3D RGBA16F volume is admitted");
@@ -331,15 +345,15 @@ int run_case(int argc, char** argv) {
         // two-byte texels are packed on the GPU as well (--volume-subword).
         const bool native_volume = native_storage_3d_format_support_bit(
             format.format, format.components) != 0;
-        // Multi-layer native float storage is not admitted by the existing recompiler.
-        // Keep RG8/R16F arrays as raw CPU fallback coverage, without widening codegen.
-        const bool native_array = !array16 || format.format == DataFormat::Uint16;
         const bool packed_row = !subword ||
             (width % (4 / format.bpe) == 0 && !(mode == 24 && format.bpe == 1));
         const bool single_layer_array_native_disabled =
             std::getenv("PROSPER_NO_NATIVE_SINGLE_LAYER_ARRAY_STORAGE") != nullptr;
-        const bool gpu = !cpu && !shape_refusal && packed_row && native_array &&
-            (!volume || native_volume) && !(view == 3 && single_layer_array_native_disabled);
+        // An odd width ends inside a word only for texels narrower than one; the even extent has a
+        // padded layer stride.
+        const bool refused = shape_refusal && (!(width & 1) || format.bpe < 4);
+        const bool gpu = !cpu && !refused && packed_row && (!volume || native_volume) &&
+                         !(view == 3 && single_layer_array_native_disabled);
         if (fault_mode && !gpu) continue;
         // A one-layer array descriptor may be consumed through either a plain
         // 2D instruction or an array instruction retaining its layer coordinate.
@@ -481,16 +495,20 @@ int run_case(int argc, char** argv) {
                           "one-layer array control changes both integer storage formats");
             }
             if (array16) {
+                const uint32_t declared =
+                    native_uint_spirv_format(format.format, format.components);
+                const bool integer = declared != 0;
                 size_t matching_formats = 0;
                 for (const auto& descriptor : reflection.descriptors)
                     if (descriptor.kind == SpirvDescriptorKind::StorageImage &&
                         (descriptor.binding == 4 || descriptor.binding == 5) &&
-                        descriptor.image_numeric_class == SpirvImageNumericClass::Uint &&
-                        descriptor.storage_image_format == (native_array ? kSpirvImageFormatR16ui : 0u))
+                        descriptor.image_numeric_class == (integer
+                                                               ? SpirvImageNumericClass::Uint
+                                                               : SpirvImageNumericClass::Float) &&
+                        descriptor.storage_image_format == declared)
                         ++matching_formats;
                 check(reflection.ok() && matching_formats == 2,
-                      native_array ? "R16 array source and destination reflect exact native R16ui storage"
-                                   : "RG8/R16F arrays explicitly retain raw unsigned interchange storage");
+                      "array source and destination have the guest's own format");
             }
             const auto* source_access = find_spirv_descriptor_binding(reflection, 0, 4);
             const auto* destination_access = find_spirv_descriptor_binding(reflection, 0, 5);
@@ -537,6 +555,7 @@ int run_case(int argc, char** argv) {
             const auto retile_before = gpu_retile_recordings().load();
             const bool inject = fault_mode && code == 0x34070000 && round == 0;
             const auto submits_before = live_compute_queue_submit_attempts();
+            const auto detiled_before = gpu_detile_counters().total();
             const auto guest_before = destination;
             if (inject) live_compute_fail_next_retile_memory_for_test(mapping, loss);
             const bool transfer_failure = compare_transfer && !compare_fault_exercised && round == 1 && direct_format && !(linear_bytes & 15);
@@ -565,6 +584,8 @@ int run_case(int argc, char** argv) {
                 return failures ? 1 : 0;
             }
             check(executed, "partial guest image copy executes through live Vulkan");
+            check((gpu_detile_counters().total() > detiled_before) == (gpu && loads_on_gpu),
+                  "the changed source leaves guest tiling on the selected side");
             live_compute_set_image_readback_observer_for_test({});
             if (direct_format) {
                 check(linear_reads > 0, "changed direct output reaches the real linear readback observer");

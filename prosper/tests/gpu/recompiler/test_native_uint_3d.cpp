@@ -93,14 +93,17 @@ TEST(NativeUint3dContract, CapabilitiesPreserveCaptureBitsAndSeparateDimensions)
     EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Uint2_10_10_10, 4), 0u);
     const uint32_t unorm16 = native_storage_format_support_bit(DataFormat::Unorm16, 4);
     EXPECT_EQ(unorm16, 1u << 30);
-    EXPECT_EQ(seen | packed | unorm16, kNativeStorageFormatSupportMask);
+    const uint32_t wide = native_storage_format_support_bit(DataFormat::Uint8, 2);
+    EXPECT_EQ(wide, 1u << 31);
+    EXPECT_EQ(native_storage_format_support_bit(DataFormat::Uint32, 4), wide);
+    EXPECT_EQ(native_storage_format_support_bit(DataFormat::Uint16, 3), 0u);
+    EXPECT_EQ(seen | packed | unorm16 | wide, kNativeStorageFormatSupportMask);
     EXPECT_EQ(native_storage_format_support_bit(DataFormat::Unorm2_10_10_10, 4), 1u << 24);
     EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Float16, 4), 1u << 15);
     EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Uint16, 4), 0u);
     EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Uint8, 2), 0u);
     EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Unorm2_10_10_10, 4), 0u);
     EXPECT_EQ(native_storage_3d_format_support_bit(DataFormat::Unorm16, 4), 0u);
-    EXPECT_EQ(kNativeStorageFormatSupportMask & (1u << 31), 0u);
 }
 
 TEST(NativeUint3dContract, InstructionsReallyUseThreeCoordinates) {

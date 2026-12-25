@@ -6,7 +6,10 @@
 #include "gpu/resources/shader_resources.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include <cstdint>
+#include <cstdio>
 #include <optional>
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace prosper::frontend {
@@ -37,6 +40,16 @@ bool stores_layer_of(const Key& key, const prosper::gpu::ShaderResource& r, uint
            key.components == (r.num_components ? r.num_components : 1u) &&
            key.linear_row_pitch == r.linear_row_pitch_bytes && key.srgb == r.srgb &&
            !key.in_mip_tail && !key.depth_compare && key.vk_format == native_format;
+}
+
+// Once per array: why its layers were read from guest memory. `layers` has one word per layer.
+inline void report_layers_from_guest_memory(const prosper::gpu::ShaderResource& r,
+                                            const std::string& layers) {
+    static std::unordered_set<uint64_t> reported;
+    if (reported.size() >= 32 || !reported.insert(r.gpu_addr).second) return;
+    std::fprintf(stderr, "[image-handoff] array 0x%llx %ux%ux%u%s is read from guest memory:%s\n",
+                 static_cast<unsigned long long>(r.gpu_addr), r.width, r.height, r.depth,
+                 r.compression_enabled ? " compressed" : "", layers.c_str());
 }
 
 // Per layer, whether guest memory changed since the array image was last filled from it.

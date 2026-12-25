@@ -479,9 +479,9 @@ std::vector<uint32_t> build_compute_detile_float16(uint32_t components, Float16D
   return e.assemble();
 }
 
-std::vector<uint32_t> build_compute_retile_words(RetileShaderKind kind,
-                                               RetileImageSource source_kind, bool image_arrayed,
-                                               bool compare_result) {
+static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
+                                                RetileImageSource source_kind, bool image_arrayed,
+                                                bool compare_result, bool detile) {
     const bool image_source = source_kind != RetileImageSource::LinearBuffer;
     if (image_source && kind != RetileShaderKind::Words2D) return {};
     const bool volume =
@@ -706,7 +706,12 @@ std::vector<uint32_t> build_compute_retile_words(RetileShaderKind kind,
         Emitter::put(e.code, Op_AccessChain, {word_ptr, linear_output, source, constant(0), linear});
         Emitter::put(e.code, Op_Store, {linear_output, loaded});
     } else {
-        loaded = load(source, word_ptr, linear);
+        loaded = detile ? load(output, word_ptr, address) : load(source, word_ptr, linear);
+    }
+    if (detile) {
+        const auto texel = e.id();
+        Emitter::put(e.code, Op_AccessChain, {word_ptr, texel, source, constant(0), linear});
+        Emitter::put(e.code, Op_Store, {texel, loaded});
     }
     uint32_t pixel_predecessor = read_pixel;
     if (compare_result) {
@@ -729,15 +734,27 @@ std::vector<uint32_t> build_compute_retile_words(RetileShaderKind kind,
     }
     Emitter::put(e.code, Op_Branch, {pixel_done});
     Emitter::put(e.code, Op_Label, {pixel_done});
-    const auto value = e.id(), destination = e.id();
-    Emitter::put(e.code, Op_Phi, {uint_t, value, loaded, pixel_predecessor, constant(0), body});
-    Emitter::put(e.code, Op_AccessChain, {word_ptr, destination, output, constant(0), address});
-    Emitter::put(e.code, Op_Store, {destination, value});
+    if (!detile) {
+        const auto value = e.id(), destination = e.id();
+        Emitter::put(e.code, Op_Phi, {uint_t, value, loaded, pixel_predecessor, constant(0), body});
+        Emitter::put(e.code, Op_AccessChain, {word_ptr, destination, output, constant(0), address});
+        Emitter::put(e.code, Op_Store, {destination, value});
+    }
     Emitter::put(e.code, Op_Branch, {done});
     Emitter::put(e.code, Op_Label, {done});
     Emitter::put(e.code, Op_Return, {});
     Emitter::put(e.code, Op_FunctionEnd, {});
     return e.assemble();
+}
+
+std::vector<uint32_t> build_compute_retile_words(RetileShaderKind kind,
+                                                 RetileImageSource source_kind, bool image_arrayed,
+                                                 bool compare_result) {
+    return build_tiling_words(kind, source_kind, image_arrayed, compare_result, false);
+}
+
+std::vector<uint32_t> build_compute_detile_words(RetileShaderKind kind) {
+    return build_tiling_words(kind, RetileImageSource::LinearBuffer, false, false, true);
 }
 
 // Both in-place word converters use the same one-buffer compute module prelude. Keep its

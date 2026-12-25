@@ -170,6 +170,13 @@ By measured bytes, largest first, as the census reports them:
    on Linux by wiring the existing write watch (ADR 0010 / `PERF-P9`) into the storage path, on
    Windows once ADR 0032's primitive exists. This removes most of the `storage-materialize` site.
 
+**Progress, 2026-12-25 (the owner has delegated GPU design decisions).** Compute bindings are done:
+an exact storage or natively sampled image is detiled by a dispatch in the same command buffer
+(`frontends/shared/live/gpu_detile_seed.hpp`), from the buffer of an earlier result, from the
+guest's own pages where the device can import them, or from a copy. *Sonic Racing: CrossWorlds*
+went from 213,529 to 30,800 MiB of images prepared on the CPU over the same route. Draws still
+detile on the CPU outside `gpu_detile_shape`; mip chains and block-compressed images do everywhere.
+
 ## Open questions
 
 - Does Black Flag's 3.16 MiB/call detile come from a few re-decoded surfaces (a cache problem) or

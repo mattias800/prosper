@@ -113,6 +113,9 @@ struct RefusedShaderDumpStats {
 RefusedShaderDumpStats refused_shader_dump_stats();
 void note_refused_graphics_source_copy(size_t dwords);
 
+// The run's dump directory, made now if nothing was dumped yet; "" when it cannot be.
+std::string open_refused_shader_dump_directory();
+
 // Test hooks: where the current run writes, and a quiescent reset with a new root. Production never
 // resets the observation epoch while workers run.
 std::string refused_shader_dump_directory();

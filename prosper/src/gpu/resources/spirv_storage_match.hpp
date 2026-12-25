@@ -25,9 +25,6 @@ struct SpirvStorageDeclaration {
     uint32_t storage_image_format = 0;    // the SPIR-V Image Format operand
 };
 
-// The SPIR-V Image Format operand values are passed IN by the caller rather than restated here.
-// Duplicating them would create a second source of truth for constants this header has no way
-// to verify, and a wrong one would silently reclassify a binding as native.
 // A float storage image binds natively on the module's word alone: the float paths agree on element
 // width by construction, so there is no format pair to enumerate.
 inline bool spirv_native_float_storage(const SpirvStorageDeclaration& decl) {
@@ -37,24 +34,12 @@ inline bool spirv_native_float_storage(const SpirvStorageDeclaration& decl) {
 // A uint storage image must additionally match the guest's format AND component count, because the
 // uint vocabulary distinguishes widths the float one does not.
 inline bool spirv_native_uint_storage(const SpirvStorageDeclaration& decl, DataFormat guest_format,
-                                      uint32_t components, uint32_t fmt_r32ui, uint32_t fmt_r16ui,
-                                      uint32_t fmt_r8ui, uint32_t fmt_rgba8ui,
-                                      uint32_t fmt_rgb10a2ui) {
-    if (!decl.numeric_class_is_uint) return false;
+                                      uint32_t components) {
     // Atomics are served by a linear SSBO view, never a native storage image, so a native match
     // here would bind the wrong thing however well the formats agree.
-    if (decl.atomic_access) return false;
-    if (guest_format == DataFormat::Uint32 && components == 1)
-        return decl.storage_image_format == fmt_r32ui;
-    if (guest_format == DataFormat::Uint8 && components == 1)
-        return decl.storage_image_format == fmt_r8ui;
-    if (guest_format == DataFormat::Uint8 && components == 4)
-        return decl.storage_image_format == fmt_rgba8ui;
-    if (guest_format == DataFormat::Uint2_10_10_10 && components == 4)
-        return decl.storage_image_format == fmt_rgb10a2ui;
-    if (guest_format == DataFormat::Uint16 && components == 1)
-        return decl.storage_image_format == fmt_r16ui;
-    return false;
+    if (!decl.numeric_class_is_uint || decl.atomic_access) return false;
+    const uint32_t format = native_uint_spirv_format(guest_format, components);
+    return format && decl.storage_image_format == format;
 }
 
 }  // namespace prosper::gpu

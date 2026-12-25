@@ -4,6 +4,7 @@
 #include "diagnostics/perf/gpu_loss.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "shared/compute/stalled_dispatch_dump.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -29,6 +30,7 @@ inline void note_compute_fence_wait(const gpu::ComputeItem& item, std::chrono::n
                                 static_cast<uint64_t>(waited.count()));
     const double ms = std::chrono::duration<double, std::milli>(waited).count();
     diagnostics::perf::note_gpu_wait(gpu_work(item), ms, vk_result == 0);
+    note_stalled_dispatch(item, waited);
     if (ms < 100.0) return;
     static std::atomic<int> slow{0};
     const int n = slow.fetch_add(1);

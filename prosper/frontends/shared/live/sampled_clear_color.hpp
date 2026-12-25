@@ -28,7 +28,7 @@ namespace prosper::frontend {
 using ClearColor = std::array<float, 4>;
 
 // The same conversions the backend's ordinary guest-backed upload makes for these formats: RG8 and
-// one and two FP16 channels keep their values, R8 is broadcast, RGBA16F is sampled as RGBA8.
+// one and two FP16 channels keep their values, R8 keeps its one channel, RGBA16F is sampled as RGBA8.
 inline ClearColor clear_color_of_texel(const prosper::gpu::ShaderResource& r,
                                        const uint8_t* texel) {
     const uint32_t components = r.num_components ? r.num_components : 1u;

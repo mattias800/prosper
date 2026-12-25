@@ -386,6 +386,12 @@ std::string refused_shader_dump_directory() {
     return s.directory;
 }
 
+std::string open_refused_shader_dump_directory() {
+    DumpState& s = state();
+    std::lock_guard lock(s.mutex);
+    return make_directory(s);
+}
+
 void reset_refused_shader_dump_for_test(const std::string& root) {
     DumpState& s = state();
     std::lock_guard lock(s.mutex);

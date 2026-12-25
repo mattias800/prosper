@@ -73,5 +73,7 @@ enum class RetileImageSource { LinearBuffer, R32Uint, Rgba8Uint };
 std::vector<uint32_t> build_compute_retile_words(RetileShaderKind kind = RetileShaderKind::Words2D,
     RetileImageSource source = RetileImageSource::LinearBuffer, bool image_arrayed = false,
     bool compare_result = false);
+// The inverse with the same bindings, push words and dispatch: tiled words (1) -> row-major (0).
+std::vector<uint32_t> build_compute_detile_words(RetileShaderKind kind = RetileShaderKind::Words2D);
 
 } // namespace prosper::gpu

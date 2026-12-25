@@ -282,6 +282,11 @@ add_executable(test_storage_write_mask_spirv frontends/shared/tests/test_storage
 target_include_directories(test_storage_write_mask_spirv PRIVATE frontends)
 add_test(NAME storage_write_mask_spirv COMMAND test_storage_write_mask_spirv)
 
+prosper_add_gtest(test_stalled_dispatch_dump
+  SOURCES tests/shared/compute/test_stalled_dispatch_dump.cpp
+  INCLUDES src frontends
+  LIBRARIES prosper_core)
+
 add_executable(test_compute_timing_selector tests/shared/compute/test_compute_timing_selector.cpp)
 target_include_directories(test_compute_timing_selector PRIVATE frontends)
 add_test(NAME compute_timing_selector_policy COMMAND test_compute_timing_selector)
@@ -6855,6 +6860,13 @@ endif()
         SOURCES tests/gpu/execute/test_in_place_guest_buffers.cpp
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
+      # The image caches would hand the earlier results over before anything is read.
+      prosper_add_gtest(test_gpu_detile_seed
+        SOURCES tests/gpu/execute/test_gpu_detile_seed.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        ENVIRONMENT PROSPER_COMPUTE_IMAGE_CACHE_MIN_KB=100000 PROSPER_COMPUTE_STORAGE_IMAGE_CACHE_MIN_KB=100000
         PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_renderer_volume_publication
         SOURCES tests/gpu/execute/test_renderer_volume_publication.cpp

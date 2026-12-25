@@ -478,9 +478,6 @@ enum : uint32_t {
         0,   // OpTypeImage "Image Format": Unknown (runtime view format; needs the caps above)
     ImgFmt_R32ui =
         kSpirvImageFormatR32ui,   // exact uint32 storage image format required by image atomics
-    ImgFmt_Rgba8ui = kSpirvImageFormatRgba8ui,   // exact four-byte RGBA unsigned storage image
-    ImgFmt_R16ui = kSpirvImageFormatR16ui,   // exact halfword-width unsigned storage image
-    ImgFmt_R8ui = kSpirvImageFormatR8ui,   // exact byte-width unsigned storage image
     ImgOp_Bias = 1,
     ImgOp_Lod = 2,
     ImgOp_Grad = 4,
