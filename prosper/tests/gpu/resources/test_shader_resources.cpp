@@ -180,6 +180,22 @@ static void check_buffer_write_completeness() {
     emit(unknown, 12, {1, 29, 28, 38, 10, 6});
     CHECK(!reflect(unknown).storage_buffer_writes_complete,
           "unknown extended import cannot supply a negative buffer-write proof");
+    // prosper's own pixel programs vote over a quad, end a pixel and ask for helper lanes. None of
+    // these reaches memory, so a large program that has one is still proved to write no buffer.
+    for (const uint16_t harmless :
+         {uint16_t{4416}, uint16_t{5110}, uint16_t{5111}, uint16_t{5380}, uint16_t{5381}}) {
+        auto extended = base;
+        if (harmless == 5110 || harmless == 5111)
+            emit(extended, harmless, {28, 40, 41});
+        else if (harmless == 5381)
+            emit(extended, harmless, {28, 40});
+        else
+            emit(extended, harmless, {});
+        CHECK(reflect(extended).storage_buffer_writes_complete,
+              "an extension instruction without memory access keeps the negative-write proof");
+        emit(extended, 62, {9, 6});
+        CHECK(reflect(extended).descriptors[0].writable, "a real store beside it is still seen");
+    }
     auto vendor = base;
     emit(vendor, 6035, {1, 29, 9, 6, 6, 6});
     CHECK(!reflect(vendor).storage_buffer_writes_complete,

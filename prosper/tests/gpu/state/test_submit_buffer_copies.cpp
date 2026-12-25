@@ -76,7 +76,14 @@ protected:
         draw.R.push_back(std::move(r));
         draw.R.insert(draw.R.end(), fragment_resources_.begin(), fragment_resources_.end());
         const float blue[4]{0, 0, 1, 1};
-        const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, blue);
+        std::vector<BackendDraw> draws{draw};
+        if (second_window_) {   // the same pass also reads an overlapping window
+            auto& other = draws.emplace_back(draw).R[0];
+            other.dwords_view = guest_.data() + second_window_;
+            other.buffer_identity = other.direct_guest_buffer_addr =
+                reinterpret_cast<uint64_t>(other.dwords_view);
+        }
+        const auto image = render_draws_rgba(draws, kSide, kSide, nullptr, blue);
         EXPECT_EQ(image.size(), size_t{kSide} * kSide * 4);
         return !image.empty() && image[1] > 247 && image[2] < 8;
     }
@@ -100,6 +107,7 @@ protected:
     std::vector<uint32_t> guest_ = std::vector<uint32_t>(kWords * 2);
     std::vector<uint32_t> vs_, fs_;
     std::vector<FrameResource> fragment_resources_;
+    size_t second_window_ = 0;
     ResolvedPipelineState state_;
     SubmitBufferCopies::Stats before_;
 };
@@ -189,6 +197,24 @@ TEST_F(SubmitBufferCopiesTest, AScannedDepthLayerIsReadAgainOnlyAfterAWrite) {
     std::ranges::fill(guest_, 0x3f000000u);
     submit([&] { scan(0x3f000000u); });
     EXPECT_EQ(memo.scans, 5u);
+}
+
+// A pass that reads overlapping windows of an arena copies their union; the next pass takes it too.
+TEST_F(SubmitBufferCopiesTest, OverlappingWindowsOfOnePassAreOneCopy) {
+    second_window_ = kWords / 2;
+    show(false, 0);
+    show(true, second_window_);
+    submit([&] {
+        EXPECT_TRUE(green()) << "the second window has the visible quad";
+        EXPECT_EQ(copied(), 1u);
+        EXPECT_TRUE(green());
+        EXPECT_EQ(copied(), 1u);
+        EXPECT_EQ(reused(), 1u);
+        show(false, second_window_);
+        notify_guest_gpu_write(reinterpret_cast<uint64_t>(guest_.data() + second_window_), 64);
+        EXPECT_FALSE(green());
+        EXPECT_EQ(copied(), 2u);
+    });
 }
 
 // The pass that writes a buffer gets copies of its own: its store must not land in the copy the other
