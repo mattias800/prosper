@@ -37,7 +37,7 @@ bool native_wave32_vote_launch(const SpirvCompute& b) {
 Wave32DispatchWords::Wave32DispatchWords(std::size_t count)
     : masks(count), ambiguous(count), pairs(count), ambiguous_pairs(count), scalar_words(count),
       marks(count), active_data(count), reachable(count, false), scalar_scc(count, false),
-      data_slots(count), untyped_reloads(count) {}
+      data_slots(count), mask_slots(count), untyped_reloads(count) {}
 bool analyze_wave32_dispatch_words(
     const SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const RegState& initial,
     const std::vector<uint32_t>& starts, const std::vector<std::vector<uint32_t>>& successors,
@@ -129,7 +129,8 @@ bool analyze_wave32_dispatch_words(
             auto scalar_words = words.scalar_words[block];
             auto marks = words.marks[block];
             auto active_data = words.active_data[block];
-            SpillWords spills{words.data_slots[block], words.untyped_reloads[block]};
+            SpillWords spills{words.data_slots[block], words.mask_slots[block],
+                              words.untyped_reloads[block]};
             bool scalar_scc = words.scalar_scc[block];
             const uint32_t lo = starts[block];
             const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
@@ -206,7 +207,11 @@ bool analyze_wave32_dispatch_words(
                 }
 
                 bool reads_ambiguous = false;
+                // An image operation without a sampler leaves that operand's field at s0.
+                const bool no_sampler =
+                    in.fmt == Rdna2Format::MIMG && !rdna2_mimg_reads_sampler(in);
                 for (uint32_t source = 0; source < in.n_src; ++source) {
+                    if (source == 2 && no_sampler) continue;
                     if ((in.src[source].kind == OperandKind::SGPR ||
                          in.src[source].kind == OperandKind::Special)) {
                         const int reg = in.src[source].value;
@@ -275,6 +280,7 @@ bool analyze_wave32_dispatch_words(
                     in.opcode <= 0x1d && (in.opcode & 1u) == 1 && source_mask(in.src[0]) &&
                     source_mask(in.src[1]);
                 if (wave32_b64_vcc_mask_write) b32_write_reg = 106;
+                if (track_words && spills.reloads_mask(in)) b32_write_reg = in.dst.value;
                 if (in.fmt == Rdna2Format::VOP3 && in.opcode >= 0x128 && in.opcode <= 0x12a &&
                     in.sdst.kind == OperandKind::SGPR) {
                     const Operand& carry_in = in.src[2];
@@ -390,7 +396,10 @@ bool analyze_wave32_dispatch_words(
                         return scalar_words.contains(reg) && !masks.contains(reg) &&
                                !ambiguous.contains(reg) && !pair(b64_masks) && !pair(b64_ambiguous);
                     };
-                    if (spills.advance(in, is_data, scalar_writes, vector_writes))
+                    const auto is_mask = [&](int reg) {
+                        return reg == 126 || (masks.contains(reg) && !ambiguous.contains(reg));
+                    };
+                    if (spills.advance(in, is_data, is_mask, scalar_writes, vector_writes))
                         words.data_writelanes.insert(in.pc);
                     else
                         words.data_writelanes.erase(in.pc);
@@ -433,6 +442,7 @@ bool analyze_wave32_dispatch_words(
                     words.active_data[successor] = active_data;
                     words.scalar_scc[successor] = scalar_scc;
                     words.data_slots[successor] = spills.data_slots;
+                    words.mask_slots[successor] = spills.mask_slots;
                     words.untyped_reloads[successor] = spills.untyped_reloads;
                     b32_mask_reachable[successor] = true;
                     b32_mask_in[successor] = masks;
@@ -473,6 +483,7 @@ bool analyze_wave32_dispatch_words(
                     meet_spilled_mask_halves(joined_marks, marks);
                     const bool joined_scc = words.scalar_scc[successor] && scalar_scc;
                     const SpillWords before{words.data_slots[successor],
+                                            words.mask_slots[successor],
                                             words.untyped_reloads[successor]};
                     SpillWords joined_spills = before;
                     joined_spills.meet(spills);
@@ -489,6 +500,7 @@ bool analyze_wave32_dispatch_words(
                         words.active_data[successor] = std::move(joined_active);
                         words.scalar_scc[successor] = joined_scc;
                         words.data_slots[successor] = std::move(joined_spills.data_slots);
+                        words.mask_slots[successor] = std::move(joined_spills.mask_slots);
                         words.untyped_reloads[successor] = std::move(joined_spills.untyped_reloads);
                         b32_mask_in[successor] = std::move(joined_masks);
                         b32_mask_ambiguous_in[successor] = std::move(joined_ambiguous);

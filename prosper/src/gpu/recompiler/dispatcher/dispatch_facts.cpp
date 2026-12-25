@@ -48,9 +48,12 @@ void publish_wave32(Wave32DispatchWords words, DispatchPlan& plan) {
                                         .ambiguous_words = std::move(words.ambiguous[block]),
                                         .scalar_words = std::move(words.scalar_words[block]),
                                         .scalar_scc = words.scalar_scc[block]};
-        if (auto& tags = plan.tags.in[block])
+        if (auto& tags = plan.tags.in[block]) {
             for (const auto& slot : words.data_slots[block])
                 tags->slot_domains.emplace(slot, SpillSlotDomain::Data);
+            for (const auto& slot : words.mask_slots[block])
+                tags->slot_domains.emplace(slot, SpillSlotDomain::MaskLo);
+        }
         if (validity.tracked)
             validity.in[block] = entry_validity(std::move(words.marks[block]),
                                                 std::move(words.active_data[block].current));

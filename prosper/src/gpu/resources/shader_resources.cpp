@@ -1496,7 +1496,6 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
         // the whole point: the pre-stage-3 code compared an array against a scalar and said nothing.
         const uint32_t shader_count  = d.descriptor_count;
         const uint32_t runtime_count = r.table_index_count;
-        const bool shader_is_array  = shader_count != 1;
         const bool runtime_is_array = runtime_count != 0;
         // An unread array length is a mismatch whatever the table supplies -- tested FIRST and named,
         // rather than left to fall out of the comparison below. The arithmetic would reject it today
@@ -1504,8 +1503,11 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
         // the sentinel would stop rejecting the moment someone changed the comparison, and nothing in
         // the expression would show that a decode failure was ever meant to be caught here.
         const bool shader_arity_unknown = shader_count == kDescriptorArityUnknown;
-        if (shader_arity_unknown || shader_is_array != runtime_is_array ||
-            (shader_is_array && shader_count != 0 && shader_count != runtime_count)) {
+        // A table of one record is an array of one, whose count reads the same as a scalar's. A count of
+        // zero is a runtime-sized array.
+        const bool arity_agrees =
+            shader_count == 0 ? runtime_is_array : shader_count == std::max(runtime_count, 1u);
+        if (shader_arity_unknown || !arity_agrees) {
             // The counts go in their own fields and the byte slots stay zero. An earlier revision rode
             // them in `required_bytes`/`available_bytes` on the belief that nothing rendered those --
             // false: `gpu_executor.cpp` prints both for every issue in the `[descriptor]` and

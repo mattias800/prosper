@@ -128,8 +128,10 @@ TEST(EfcHelperProgram, TheFamilyIsTheRectangleAndNothingNear) {
 TEST(EfcHelperProgram, TheFamilyBranchNeedsTheHelperDrawShape) {
     const auto kena = with_metadata(kKenaRect, std::size(kKenaRect));
     const auto exact = with_metadata(kAgcEfcRectVertexA, std::size(kAgcEfcRectVertexA));
-    const AgcHelperDrawShape helper{7u, 3u, false};
-    EXPECT_TRUE(is_agc_efc_rect_vertex_program(kena.data(), kena.size(), helper));
+    // Both encodings of a RectList: Little Nightmares II draws the helper with 17.
+    for (const uint32_t rect_list : {7u, 17u})
+        EXPECT_TRUE(
+            is_agc_efc_rect_vertex_program(kena.data(), kena.size(), {rect_list, 3u, false}));
     for (const AgcHelperDrawShape other : {AgcHelperDrawShape{4u, 3u, false},    // triangle list
                                            AgcHelperDrawShape{5u, 4u, false},    // triangle strip
                                            AgcHelperDrawShape{7u, 4u, false},    // 4 vertices

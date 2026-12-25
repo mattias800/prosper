@@ -20,7 +20,7 @@ struct FoldInputs {
     std::vector<uint32_t> code, user, system;
     uint32_t user_base = 0, absent_system_count = 0;
     bool user_present = true, system_present = false, srt_requested = false;
-    bool dispatch_present = false, branch_exclusive_disabled = false;
+    bool dispatch_present = false, branch_exclusive_disabled = false, wave32 = false;
     uint32_t dispatch_target = UINT32_MAX;
     PcrelDispatchInfo dispatch;
 };
@@ -65,9 +65,10 @@ FoldCapture decode_fold_capture(std::span<const uint8_t> bytes);
 // Called by the production evaluator only when the capture environment switch is enabled.
 // False means no evaluation occurred and the caller should take its normal path. Once evaluated,
 // recording/I/O failure cannot cause a retry or publish a replacement empty result.
-bool try_capture_live_fold(const uint32_t* code, size_t dwords,
-    const uint32_t* user, uint32_t nuser, uint32_t user_base, std::vector<SrtUse>* uses,
-    uint32_t target, const PcrelDispatchInfo* dispatch,
-    const uint32_t* system, uint32_t nsystem, std::vector<DynFetch>& result);
+bool try_capture_live_fold(const uint32_t* code, size_t dwords, const uint32_t* user,
+                           uint32_t nuser, uint32_t user_base, std::vector<SrtUse>* uses,
+                           uint32_t target, const PcrelDispatchInfo* dispatch,
+                           const uint32_t* system, uint32_t nsystem, bool wave32,
+                           std::vector<DynFetch>& result);
 
 } // namespace prosper::gpu

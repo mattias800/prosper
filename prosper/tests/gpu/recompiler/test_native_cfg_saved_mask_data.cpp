@@ -289,8 +289,11 @@ TEST(NativeCfgSavedMaskData, ACurrentDefiniteSlotWriteEndsMissingArmProvenance) 
 TEST(NativeCfgSavedMaskData, AbsentScalarInputCannotEstablishDispatcherScc) {
     const auto p = scalar_scc_program(false);
     const auto t = table();
+    EXPECT_FALSE(recompile_compute(p.data(), p.size(), &t, config()).empty());   // not loaded
     TerminalRejectCapture capture;
-    EXPECT_TRUE(recompile_compute(p.data(), p.size(), &t, config()).empty());
+    auto unknown_launch = config();
+    unknown_launch.dispatch_launch = {};
+    EXPECT_TRUE(recompile_compute(p.data(), p.size(), &t, unknown_launch).empty());
     std::string reason;
     for (const auto& [tag, payload] : capture.take()) reason += tag + payload;
     EXPECT_NE(reason.find("poisoned-scc"), std::string::npos) << reason;

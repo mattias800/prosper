@@ -38,6 +38,7 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include "gpu/recompiler/rdna2_table_load_reach.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -983,6 +984,11 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         config.allocated_vgprs
             ? config.allocated_vgprs
             : compute_relative_allocation(ins, config.compute_pgm_rsrc1, wave_size);
+    if (!chosen_buffers_have_one_load(ins, rt, wave_size == 32)) {
+        log_recompile_diagnostic(diagnostic, "compute-recompile-reject", "terminal",
+                                 "reason=chosen-buffer-of-several-loads");
+        return {};
+    }
     LdsFminmaxSynchronization lds_fminmax_synchronization;
     if (!prepare_lds_fminmax_synchronization(
             ins, diagnostic, local_count <= wave_size, &lds_fminmax_synchronization))
@@ -1246,8 +1252,15 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     if (config.tgid_x_en) rs.sreg[system_sgpr++] = b.groupid[0];
     if (config.tgid_y_en) rs.sreg[system_sgpr++] = b.groupid[1];
     if (config.tgid_z_en) rs.sreg[system_sgpr++] = b.groupid[2];
-    if (config.tg_size_en)
-        rs.sreg[system_sgpr] = b.uconst(local_x * local_y * local_z);
+    if (config.tg_size_en) rs.sreg[system_sgpr++] = b.uconst(local_x * local_y * local_z);
+    // CONFIDENCE: HIGH -- RDNA2 ISA 70648, compute SGPR launch state: the wave's scratch offset comes
+    // last, and a program can only use scratch when it is given one. prosper's lanes have scratch
+    // memory of their own, in which every wave begins at 0.
+    constexpr uint32_t kScratchSegment = 1;
+    if (std::ranges::any_of(ins, [](const Rdna2Inst& in) {
+            return in.fmt == Rdna2Format::FLAT && in.flat_segment == kScratchSegment;
+        }))
+        rs.sreg[system_sgpr] = b.uconst(0);
 
     // Bind the uniform-prefix theorem to this producing boundary. NGG/VALU probes may load
     // per-invocation scalar inputs and therefore cannot inherit this launch contract.

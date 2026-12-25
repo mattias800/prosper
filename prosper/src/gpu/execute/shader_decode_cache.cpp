@@ -1,5 +1,6 @@
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "gpu/execute/shader_source_window.hpp"
+#include "gpu/recompiler/rdna2_vector_scalar_results.hpp"
 
 #include <algorithm>
 
@@ -82,6 +83,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         auto retain_fold_instructions = [&](const std::vector<Rdna2Inst>& source,
                                             std::vector<Rdna2Inst>& retained) {
             retained.reserve(source.size());
+            const ScalarValueRegisters values(source);
             for (const Rdna2Inst& instruction : source) {
                 if (instruction.is_end) break;
                 const bool scalar_spill =
@@ -127,7 +129,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                 if (fold_format || rdna2_instruction_may_change_exec(instruction) || scalar_spill ||
                     vector_index_select || fetch_vaddr_write || scalar_spill_invalidation ||
                     zero_mip_definition || zero_mip_intervening_write ||
-                    instruction.dst.kind == OperandKind::SGPR)
+                    instruction.dst.kind == OperandKind::SGPR || values.replaced_by(instruction))
                     retained.push_back(instruction);
             }
         };

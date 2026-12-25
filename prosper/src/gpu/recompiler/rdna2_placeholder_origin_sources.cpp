@@ -138,7 +138,12 @@ std::vector<PlaceholderWord> PlaceholderOriginTrace::sources(const Rdna2Inst& in
 }
 
 PlaceholderRoots PlaceholderOriginTrace::entry(PlaceholderWord word) const {
-    if (word.file == PlaceholderFile::Spill) return {{PlaceholderOrigin::Spill, word}};
+    if (word.file == PlaceholderFile::Spill) {
+        // A compiler does not read a constant lane it never wrote: a store was lost. A lane picked at
+        // run time may be any, so what the register held at launch always looks readable.
+        if (word.lane >= 0) return {{PlaceholderOrigin::Spill, word}};
+        return entry({PlaceholderFile::Vector, word.reg});
+    }
     // Memory this wave has not stored to yet holds what an earlier one left there.
     if (word.file == PlaceholderFile::AddtidSlot) return {{PlaceholderOrigin::Unloaded, word}};
     if (word.file == PlaceholderFile::Scalar && program.observations &&
@@ -161,7 +166,8 @@ PlaceholderRoots PlaceholderOriginTrace::entry(PlaceholderWord word) const {
         return {};
     if (word.file == PlaceholderFile::Scalar && program.loaded_scalars.contains(word.reg))
         return {{PlaceholderOrigin::LaunchInput, word}};
-    // The compute request records the enabled user/system prefix, but not SCRATCH_EN.
+    // The compute request records the enabled user/system prefix, but not SCRATCH_EN; a program that
+    // uses scratch gets the offset from the shell all the same (rdna2_recompile_compute.cpp).
     // Hardware can append one scratch-offset SGPR (RDNA2 ISA 3.12.2); that word remains
     // unknown. The prefix also says nothing about special-register initialization.
     const int possible_scratch =

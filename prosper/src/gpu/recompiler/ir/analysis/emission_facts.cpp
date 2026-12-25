@@ -80,6 +80,7 @@ const WordFacts& EmissionFacts::solved(Program& program, const EmittedRoutes& ro
         options.never_empty_readfirsts = std::move(sure);
         options.bool_vcc_halves = routes.bool_vcc_halves;
         options.allocated_vgprs = routes.allocated_vgprs;
+        options.chosen_buffer_reads = routes.chosen_buffer_reads;
         options.relative_indices.clear();
         program.values =
             cfg::build_exec_values(program.cfg, program.ins,

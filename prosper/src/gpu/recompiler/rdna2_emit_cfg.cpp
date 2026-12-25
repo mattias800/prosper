@@ -67,6 +67,7 @@ void prepare_body_proofs(SpirvCompute& b, RegState& rs, const std::vector<Rdna2I
             proven_smem_x2_descriptor_fragment_loads(ins, rt, b.wave_size);
         rs.smem_x2_descriptor_fragment_analysis_done = true;
     }
+    rs.chosen_buffer_reads = b.chosen_buffer_reads;
     // Fold PC-relative embedded-table loads (s_getpc_b64-built V#s) before the walk — emit_alu's
     // SMEM/MUBUF/SOP1 handlers consult the proven table maps (#273/#1054).
     if (code) {

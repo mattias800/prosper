@@ -380,12 +380,18 @@ struct RttMirrorCounter {
 struct RttDestinationCensus {
     RttMirrorCounter candidates, borrowed, recorded, published, failed;
     RttMirrorCounter r11_source_seed_recorded, rgba16_source_seed_recorded, bgra_source_seed_recorded;
-    RttMirrorCounter r8_source_seed_recorded;
+    RttMirrorCounter r8_source_seed_recorded, raw_source_seed_recorded;
     LiveComputeRttDestinationMirrorCounters snapshot() const {
-        return {candidates.value(), borrowed.value(), recorded.value(), published.value(),
-                failed.value(), r11_source_seed_recorded.value(),
-                rgba16_source_seed_recorded.value(), bgra_source_seed_recorded.value(),
-                r8_source_seed_recorded.value()};
+        return {candidates.value(),
+                borrowed.value(),
+                recorded.value(),
+                published.value(),
+                failed.value(),
+                r11_source_seed_recorded.value(),
+                rgba16_source_seed_recorded.value(),
+                bgra_source_seed_recorded.value(),
+                r8_source_seed_recorded.value(),
+                raw_source_seed_recorded.value()};
     }
 };
 RttDestinationCensus& rtt_destination_census() {
@@ -3698,8 +3704,9 @@ bool trace_compute_item(const prosper::gpu::ComputeItem& item) {
     if ((!code_env || !*code_env) && (!size_env || !*size_env)) return false;
     if (code_env && *code_env) {
         char* end = nullptr;
-        const uint64_t wanted = std::strtoull(code_env, &end, 0);
-        if (!end || *end || item.code_addr != wanted) return false;
+        const uint64_t first = std::strtoull(code_env, &end, 0);   // one program, or FIRST-LAST
+        const uint64_t last = end && *end == '-' ? std::strtoull(end + 1, &end, 0) : first;
+        if (!end || *end || item.code_addr < first || item.code_addr > last) return false;
     }
     if (size_env && *size_env) {
         char* end = nullptr;
@@ -7619,10 +7626,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         auto skip_buffer = [&](uint32_t binding, const ShaderResource* resource, const char* why) {
             prosper::gpu::set_compute_decline_reason(why);   // `why` is always a literal
             buffer_setup_failure_reported = true;
-            if (!trace) return;
+            static std::set<uint64_t> reported;   // under the compute lock; one line per program
+            if (!reported.insert(item.code_addr).second && !trace) return;
             std::fprintf(stderr,
-                         "[compute]   buffer setup failed binding=%u addr=0x%llx size=%u: %s\n",
-                         binding,
+                         "[compute]   buffer setup failed program=0x%llx order=%llu binding=%u "
+                         "pc=%d addr=0x%llx size=%u: %s\n",
+                         static_cast<unsigned long long>(item.code_addr),
+                         static_cast<unsigned long long>(item.command_order), binding,
+                         resource ? static_cast<int>(resource->fetch_pc) : -1,
                          (unsigned long long)(resource ? resource->gpu_addr : 0),
                          resource ? resource->size : 0, why);
         };
@@ -8642,25 +8653,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 const bool exact_rgba8 = bi.native_float_storage &&
                     r->format == DataFormat::Unorm8 && descriptor_components == 4 &&
                     native_storage_format == VK_FORMAT_R8G8B8A8_UNORM;
-                // A single-channel R8 result is the same shape as RGBA8: the shader writes a native
-                // R8_UNORM storage image, so the renderer's R8_UNORM image seeds it by an exact copy.
-                const bool exact_r8 = bi.native_float_storage &&
-                    r->format == DataFormat::Unorm8 && descriptor_components == 1 &&
-                    native_storage_format == VK_FORMAT_R8_UNORM;
-                const bool exact_rgba16 = bi.native_float_storage &&
-                    r->format == DataFormat::Float16 && descriptor_components == 4 &&
-                    native_storage_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
-                    !rgba16_compute_rtt_mirror_disabled;
-                const bool exact_rgb10a2 =
-                    bi.native_float_storage && r->format == DataFormat::Unorm2_10_10_10 &&
-                    native_storage_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-                // R11 is represented as exact packed words in a private R32_UINT image. Vulkan
-                // forbids an image copy across those formats; the transfer buffer below preserves
-                // each 32-bit word without numeric conversion.
                 const bool exact_packed_r11 = bi.packed_r11_storage &&
                     r->format == DataFormat::Float10_11_11 && descriptor_components == 3;
                 const bool exact_format =
-                    exact_rgba8 || exact_rgba16 || exact_r8 || exact_rgb10a2 || exact_packed_r11;
+                    exact_packed_r11 || bi.native_uint_storage ||
+                    (bi.native_float_storage &&
+                     !(rgba16_compute_rtt_mirror_disabled &&
+                       native_storage_format == VK_FORMAT_R16G16B16A16_SFLOAT));
                 const bool exact_view =
                     exact_format && !bi.storage_write_mask && image_descriptors[i].image_dim == 1 &&
                     (!image_descriptors[i].image_arrayed || one_layer_2d_array_view) &&
@@ -8668,11 +8667,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     r->depth == 1 && bi.array_layers == 1 && bi.texel_depth == 1 &&
                     shader_resource_compute_mip_chain_levels(*r) == 1 && !r->mip_chain_base_level &&
                     !r->layer_mip_offset_bytes && !r->in_mip_tail;
-                bi.standalone_seed_decision = !bi.native_float_storage && !bi.packed_r11_storage
-                                                  ? "view-raw-integer-module"
-                                              : !exact_format         ? "view-format"
-                                              : bi.storage_write_mask ? "view-partial-write-mask"
-                                                                      : "view-shape";
+                bi.standalone_seed_decision = !bi.exact_storage_bytes() ? "view-raw-integer-module"
+                                              : !exact_format           ? "view-format"
+                                              : bi.storage_write_mask   ? "view-partial-write-mask"
+                                                                        : "view-shape";
                 if (exact_view) {
                     static const bool disabled =
                         std::getenv("PROSPER_NO_STANDALONE_RTT_SEED") != nullptr;
@@ -8702,20 +8700,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                 : source.kind != LiveTargetImageImport::Kind::Color ? "not-color"
                                 : source.device != static_cast<void*>(ctx.device)
                                     ? "device-mismatch"
-                                : !((exact_rgba8 &&
-                                     source.format == LiveTargetPixelFormat::Rgba8Unorm &&
-                                     source.native_format == VK_FORMAT_R8G8B8A8_UNORM) ||
-                                    (exact_rgba16 &&
-                                     source.format == LiveTargetPixelFormat::Rgba16Float &&
-                                     source.native_format == VK_FORMAT_R16G16B16A16_SFLOAT) ||
-                                    (exact_r8 && source.format == LiveTargetPixelFormat::R8Unorm &&
-                                     source.native_format == VK_FORMAT_R8_UNORM) ||
-                                    (exact_rgb10a2 &&
-                                     source.format == LiveTargetPixelFormat::Rgb10a2Unorm &&
-                                     source.native_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) ||
-                                    (exact_packed_r11 &&
-                                     source.format == LiveTargetPixelFormat::R11G11B10Float &&
-                                     source.native_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32))
+                                : source.native_format !=
+                                            static_cast<uint32_t>(
+                                                live_target_pixel_format_vk(source.format)) ||
+                                        !prosper::frontend::copies_renderer_texels(
+                                            bi, native_storage_format, source.format)
                                     ? "format-mismatch"
                                 : !source.transfer_src ? "no-transfer-src"
                                 : !rtt_gpu_seed_import_extent_compatible(
@@ -8736,6 +8725,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             if (std::strcmp(reason, "admitted") == 0) {
                                 bi.standalone_seed = source;
                                 bi.standalone_seed_swap_rb = source.component_order_bgra;
+                                prosper::frontend::hold_target_bytes(bi, *r, source.format);
                             } else {
                                 release_live_render_target_image(r->gpu_addr);
                             }
@@ -11819,31 +11809,17 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 prosper::diagnostics::perf::note_exact_result(why);
             };
             LiveTargetPixelFormat format{};
-            if (!prosper::frontend::renderer_result_format(*r, format)) {
-                decline(ExactResultDecline::FormatUnmapped);
+            bool mapped = false;
+            const VkFormat storage_format =
+                native_storage_vk_format(r->format, r->num_components ? r->num_components : 1u);
+            if (!prosper::frontend::renderer_result_format(bi, *r, storage_format, format,
+                                                           mapped)) {
+                decline(mapped ? ExactResultDecline::FormatNotNative
+                               : ExactResultDecline::FormatUnmapped);
                 continue;
             }
-            // An integer target takes its result back through the CPU publication, in its own format.
-            if (bi.holds_target_bytes()) {
-                decline(ExactResultDecline::FormatNoSeedPath);
-                continue;
-            }
-            // A GPU-authoritative result must remain readable by the next partial writer.
-            // Only these exact formats currently have a renderer-image storage seed path.
-            if (format != LiveTargetPixelFormat::Rgba8Unorm &&
-                format != LiveTargetPixelFormat::Rgba16Float &&
-                format != LiveTargetPixelFormat::R8Unorm &&
-                format != LiveTargetPixelFormat::Rgb10a2Unorm &&
-                format != LiveTargetPixelFormat::R11G11B10Float) {
-                decline(ExactResultDecline::FormatNoSeedPath);
-                continue;
-            }
-            if ((format == LiveTargetPixelFormat::Rgba16Float &&
-                 (!bi.native_float_storage || rgba16_compute_rtt_mirror_disabled)) ||
-                ((format == LiveTargetPixelFormat::R8Unorm ||
-                  format == LiveTargetPixelFormat::Rgb10a2Unorm) &&
-                 !bi.native_float_storage) ||
-                (format == LiveTargetPixelFormat::R11G11B10Float && !bi.packed_r11_storage)) {
+            if (format == LiveTargetPixelFormat::Rgba16Float &&
+                rgba16_compute_rtt_mirror_disabled) {
                 decline(ExactResultDecline::FormatNotNative);
                 continue;
             }
@@ -11910,17 +11886,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // target, then copy its completed result back into that SAME target. Keep two leases:
             // the source pin protects old pixels until the seed copy, and the destination pin
             // protects the allocation until guest writeback and final publication complete.
-            // Only exact native RGBA and packed R11 self-seeds are admitted here. Read-only
+            // Only the exact image that seeded this one is admitted here. Read-only
             // sampled imports, including duplicate descriptors folded onto an earlier sampled
             // import, can share the destination when they name this same allocation. Their
             // reads end with the dispatch before the result copy below; each import owns a pin.
             const bool own_seed_destination =
-                (format == LiveTargetPixelFormat::Rgba8Unorm ||
-                 format == LiveTargetPixelFormat::Rgba16Float ||
-                 ((format == LiveTargetPixelFormat::R8Unorm ||
-                   format == LiveTargetPixelFormat::Rgb10a2Unorm) &&
-                  bi.native_float_storage) ||
-                 (format == LiveTargetPixelFormat::R11G11B10Float && bi.packed_r11_storage)) &&
                 bi.standalone_seed.valid() && bi.standalone_seed.image == destination.image &&
                 bi.standalone_seed.device == destination.device &&
                 bi.standalone_seed.width == destination.width &&
@@ -12404,6 +12374,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     copy.extent = {r->width, r->height, r->depth};
                     vkCmdCopyImage(command, source_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    bi.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                    if (standalone) rtt_destination_census().raw_source_seed_recorded.add();
                     if (standalone &&
                         bi.standalone_seed.format == LiveTargetPixelFormat::Rgba16Float)
                         rtt_destination_census().rgba16_source_seed_recorded.add();

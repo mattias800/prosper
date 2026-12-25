@@ -40,6 +40,7 @@ struct EmittedRoutes {
     // counted on its dword: EmissionFacts::counts_on_dword.
     std::vector<uint32_t> bool_vcc_halves;
     uint32_t allocated_vgprs = 0;   // WordFactOptions::allocated_vgprs
+    std::vector<uint32_t> chosen_buffer_reads;   // WordFactOptions::chosen_buffer_reads
 };
 
 class EmissionFacts final : public cfg::EmissionObserver {

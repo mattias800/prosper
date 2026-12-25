@@ -115,8 +115,7 @@ inline FoldControlPlan build_fold_control_plan(const std::vector<Rdna2Inst>& ins
         const auto& prev = ins[k - 1];
         if (prev.fmt != Rdna2Format::SOPP || prev.opcode != 0x02) continue;
         // `ins` is the COMPACTED stream: straight-line instructions the fold does not model are
-        // dropped (VOP3B carry-outs that write an SGPR are among them -- #4737), but every control
-        // transfer is kept (all SOPP, SOP1, SOPK). So the code
+        // dropped, but every control transfer is kept (all SOPP, SOP1, SOPK). So the code
         // between the unconditional s_branch and this retained instruction -- the gap -- falls
         // through to it and is entered only by branches that land in it. The rule: exactly one
         // edge into [gap, pc], and it is forward. A gap no edge reaches is dead code; a single

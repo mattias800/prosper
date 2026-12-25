@@ -178,7 +178,7 @@ TEST(ComputeDispatchLaunch, AUserDataRangeThatStartsAboveZeroDoesNotMoveTheRegis
 TEST(ComputeDispatchLaunch, AProgramThePortableLoweringRefusesGetsExactSubgroups) {
     alignas(256) static const uint32_t code[] = {
         0x7e0c0280u, 0xbe94037eu, 0xbe95037eu,   // v6 = 0; s20 = s21 = exec_lo
-        0x7e0a0500u, 0x7da40005u, 0x4a0c0c05u,   // lanes with the first lane's v0: v6 += v0
+        0x7e2c0500u, 0x7da40016u, 0x4a0c0c16u,   // lanes with the first lane's v0: v6 += v0
         0x8a157e15u, 0xbefe0315u, 0xbf85fffau,   // s21 &= ~exec_lo; exec_lo = s21; again if any
         0xbefe0314u, 0xe0702000u, 0x80010600u, 0xbf810000u};   // store v6
     static uint32_t output[64];

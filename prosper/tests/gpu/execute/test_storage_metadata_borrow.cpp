@@ -203,7 +203,9 @@ struct Fixture {
         borrow(unsupported, false, "same-key selected mip cannot borrow base-level DCC proof");
         unsupported = r; unsupported.metadata_addr = 0;
         borrow(unsupported, false, "missing metadata address refuses same pixel cache key");
-        unsupported = r; unsupported.img_dim = 2; unsupported.depth = 2;
+        unsupported = r;
+        unsupported.img_dim = 5;
+        unsupported.depth = 2;
         borrow(unsupported, false, "unsupported compressed shape cannot authorize retained image");
         borrow(r, true, "failed metadata checks do not consume or invalidate the valid lease");
     }

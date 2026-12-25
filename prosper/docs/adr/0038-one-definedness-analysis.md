@@ -769,3 +769,13 @@ ADR on that authority. What the measurements changed:
   total recompile time. The analysis adds no work to a frame, but it runs when a shader is first seen.
 - **Staged:** 8b lands in shadow, then step 9, then step 10. Each is a separate change with its own
   census and witnesses, and either of the last two can wait without leaving the tree worse.
+
+**Consumers admitted since (2026-12-25).** All need roots that are registers the launch does not load:
+
+- A dispatcher branch on an SCC computed from such a register.
+- A spill lane picked at run time: it may be one the program never stores, so it counts as what the
+  register held at launch. A constant lane without a store is still a lost store, and Hard.
+- The value a buffer atomic returns, when every address the program computes is Defined and only lanes
+  that EXEC left out could hold another. A lost or never-written address stays Hard.
+- A load from a buffer chosen at run time among a table's records does not ask for its descriptor words
+  again where it reads: the choice was checked where the descriptor was loaded.

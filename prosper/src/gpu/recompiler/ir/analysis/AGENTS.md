@@ -204,7 +204,8 @@ the dropped dword reads as zero) and `own_lane_readfirsts` (the reads for which 
 value, `rdna2_readfirst_route.hpp`). Native compute gives the first active lane's, and those results
 are proven from their source; `native_compute_takes_first_lane` is the one predicate for the lowering
 and the facts. The shadow census still takes every one for the first active lane's. A new lowering that drops or changes a guest value needs such an option
-before it is used there. The VCC one is needed today (`vcc_dword_carried` compiled and stored wrong
+before it is used there. `chosen_buffer_reads` names the loads whose buffer was chosen where the descriptor was loaded: they do
+not depend on the descriptor words any more. The VCC one is needed today (`vcc_dword_carried` compiled and stored wrong
 values without it); the other two are a second line, behind refusals of the retry that stop the
 programs tried for them first. The program is solved the first time it is asked about, so a
 compile that needs no retry pays nothing; in the retry it saves the root trace of each proven read,

@@ -126,7 +126,8 @@ void StepBuilder::memory_addresses(const Rdna2Inst& in, const Rdna2MemoryEffects
         }
         case Rdna2MemoryAddress::Buffer: {
             lane_words(in.src[0].value, rdna2_vgpr_source_span(in, 0), false);
-            read_resource(scalar_word(in.src[1].value), 4);
+            if (!std::ranges::binary_search(options_.chosen_buffer_reads, in.pc))
+                read_resource(scalar_word(in.src[1].value), 4);
             const size_t before = program_.reads.size();
             read_scalar_operand(in.src[2], 1);
             for (size_t i = before; i < program_.reads.size(); ++i)

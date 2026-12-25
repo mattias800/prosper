@@ -80,6 +80,9 @@ struct WordFactOptions {
     // The pcs, ascending, of each other one that leaves a number whatever EXEC is: some lane is always
     // on, or the emitter's form of it says what no lane gives (fragment_wave_minimum.hpp).
     std::vector<uint32_t> never_empty_readfirsts;
+    // The pcs, ascending, of each load from a buffer the program chooses among those of a table
+    // (SpirvCompute::chosen_buffer_reads): its descriptor words are no hazard.
+    std::vector<uint32_t> chosen_buffer_reads;
     IndexRanges relative_indices;   // what M0 can be at a relative access; one left out: anything
     uint32_t allocated_vgprs = 0;   // the registers a relative access can reach; 0: not known
     WordFactAblations ablations;

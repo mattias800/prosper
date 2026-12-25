@@ -383,9 +383,9 @@ bool SmemCaseRoutes::memory(uint32_t n) {
                 resource.table_load_pc != in.pc || resource.table_index_count == 0u ||
                 resource.table_entry_stride == 0u)
                 continue;
-            b.cbuf_table_selector_value[resource.binding] =
-                ir::lower_smem_table_selector(b, soff_bits, resource.table_entry_stride);
-            b.cbuf_table_selector_block[resource.binding] = b.cur_block;
+            b.choose_table_element(
+                resource.binding,
+                ir::lower_smem_table_selector(b, soff_bits, resource.table_entry_stride));
             if (getenv("PROSPER_DBG"))
                 fprintf(stderr, "[selected-table] producer pc=%u binding=%u stride=%u arity=%u\n",
                         in.pc, resource.binding, resource.table_entry_stride,
