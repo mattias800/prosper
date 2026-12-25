@@ -4,6 +4,7 @@
 #include "fixtures/compute_row_copy.hpp"
 #include "gpu/capture/color_target_formats.hpp"
 #include "shared/live/live_target_format.hpp"
+#include <limits>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
@@ -385,6 +386,54 @@ TEST(IntegerLiveTargets, AViewOfA16BitUnormTargetReadsTheGuestsTexels) {
         EXPECT_TRUE(copy_row_zero(image(4, c.view, c.components, stale),
                                   image(5, c.view, c.components, output)));
         EXPECT_TRUE(std::equal(output.begin(), output.begin() + row, held.begin()));
+    }
+}
+
+// A 16-bit UNORM storage image has its own Vulkan format. The GPU's conversion of a stored float must
+// give the same guest bytes as the conversion on the CPU that the raw path uses.
+TEST(IntegerLiveTargets, ATypedStoreOf16BitUnormConvertsLikeTheRawOne) {
+    const Hooks hooks;
+    for (const uint32_t components : {1u, 2u, 4u}) {
+        SCOPED_TRACE(components);
+        std::vector<float> values(size_t{kWidth} * kHeight * components);
+        for (size_t i = 0; i < values.size(); ++i)   // on, beside and between the 65,536 steps
+            values[i] = static_cast<float>(
+                (static_cast<double>(i * 6007 % 65536) + static_cast<double>(i % 5) * 0.249) /
+                65535.0);
+        const std::array special{-1.0f,
+                                 -0.0f,
+                                 1.0f,
+                                 1.5f,
+                                 std::numeric_limits<float>::infinity(),
+                                 -std::numeric_limits<float>::infinity(),
+                                 std::numeric_limits<float>::quiet_NaN(),
+                                 std::numeric_limits<float>::denorm_min()};
+        std::ranges::copy(special, values.begin());
+        std::vector<uint8_t> source(values.size() * 4);
+        std::memcpy(source.data(), values.data(), source.size());
+        std::vector<std::vector<uint8_t>> stored;
+        for (const bool typed : {true, false}) {
+            std::vector<uint8_t> target(values.size() * 2, 0xee);
+            const ComputeItem item =
+                row_item(kCopyRowZero, image(4, DataFormat::Float32, components, source),
+                         image(5, DataFormat::Unorm16, components, target), typed);
+            ASSERT_FALSE(item.spirv.empty());
+            const auto report = validate_spirv_descriptor_interface(item.spirv, nullptr, 0,
+                                                                    SpirvShaderStage::Compute);
+            for (const auto& d : report.descriptors)
+                if (d.binding == 5)
+                    EXPECT_EQ(d.image_numeric_class == SpirvImageNumericClass::Float, typed);
+            ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+            stored.push_back(target);
+        }
+        for (size_t i = 0; i < size_t{kWidth} * components; ++i) {
+            uint16_t gpu = 0, cpu = 0;
+            std::memcpy(&gpu, &stored[0][i * 2], 2);
+            std::memcpy(&cpu, &stored[1][i * 2], 2);
+            EXPECT_EQ(gpu, cpu) << "value " << static_cast<double>(values[i]) * 65535.0;
+        }
+        EXPECT_NE(stored[0][0], 0xee) << "row 0 was stored";
+        EXPECT_EQ(stored[0].back(), 0xee) << "row 1 was not";
     }
 }
 

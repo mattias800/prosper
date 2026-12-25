@@ -7,26 +7,17 @@
 using prosper::frontend::sample_float16_natively;
 using prosper::frontend::SampledFloat16Source;
 
-TEST(SampledFloat16View, GuestBackedNarrowFloat16IsNative) {
-    // Signed data such as a DOF circle of confusion: the conversion would clamp it to [0, 1].
-    EXPECT_TRUE(sample_float16_natively({1, false, false, false, false}));
-    EXPECT_TRUE(sample_float16_natively({2, false, false, false, false}));
+TEST(SampledFloat16View, GuestMemoryKeepsItsFormat) {
+    for (const uint32_t components : {1u, 2u, 4u})
+        EXPECT_TRUE(sample_float16_natively({.components = components})) << components;
+    EXPECT_FALSE(sample_float16_natively({.components = 3}));
 }
 
-TEST(SampledFloat16View, GuestBackedRgba16fKeepsTheConversion) {
-    EXPECT_FALSE(sample_float16_natively({4, false, false, false, false}));
-    EXPECT_FALSE(sample_float16_natively({3, false, false, false, false}));
-    EXPECT_TRUE(sample_float16_natively({4, false, false, false, true}));   // a volume
-    EXPECT_TRUE(sample_float16_natively({4, true, false, true, false}));    // a renderer import
-}
-
-TEST(SampledFloat16View, AMipChainOfRgba16fIsNative) {
-    EXPECT_TRUE(sample_float16_natively({.components = 4, .mip_chain = true}));
-    EXPECT_FALSE(sample_float16_natively({.components = 3, .mip_chain = true}));
-}
-
-TEST(SampledFloat16View, RendererOwnedNarrowNeedsTheRendererToHoldItNarrow) {
-    EXPECT_TRUE(sample_float16_natively({2, true, true, false, false}));
-    EXPECT_FALSE(sample_float16_natively({2, true, false, false, false}));
-    EXPECT_FALSE(sample_float16_natively({1, true, false, false, false}));
+TEST(SampledFloat16View, RendererPixelsMustBeInThatFormat) {
+    for (const uint32_t components : {1u, 2u, 4u}) {
+        EXPECT_TRUE(sample_float16_natively({components, true, true})) << components;
+        EXPECT_FALSE(sample_float16_natively({components, true, false})) << components;
+    }
+    EXPECT_TRUE(sample_float16_natively({4, true, false, true}));
+    EXPECT_FALSE(sample_float16_natively({2, true, false, true}));
 }

@@ -189,6 +189,21 @@ struct BoundImage {
     VkImage compute_transfer_seed = VK_NULL_HANDLE;
     ComputeImageCacheKey compute_transfer_seed_key{};
     bool compute_transfer_seed_borrowed = false;
+    // One entry per array layer when separate stores filled the layers; `compute_transfer_seed` is
+    // then null. A null image here is a layer this image already holds.
+    struct LayerSeed {
+        VkImage image = VK_NULL_HANDLE;
+        ComputeImageCacheKey key{};
+    };
+    std::vector<LayerSeed> layer_seeds;
+    // Calls `use(key)` for every kept image borrowed to fill this one.
+    template <class Use>
+    void each_borrowed_seed(const Use& use) const {
+        if (!compute_transfer_seed_borrowed) return;
+        if (layer_seeds.empty()) use(compute_transfer_seed_key);
+        for (const LayerSeed& seed : layer_seeds)
+            if (seed.image) use(seed.key);
+    }
     // Why an earlier dispatch's result was not copied into this sampled image on the GPU.
     const char* handoff_refusal = "changed-in-guest-memory";
     std::vector<uint8_t> cache_source_snapshot; // first-use source captured before the transfer

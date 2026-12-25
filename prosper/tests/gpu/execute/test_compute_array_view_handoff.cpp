@@ -5,13 +5,19 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "fixtures/render_runner.h"
 #include "gpu/execute/gpu_execute.hpp"
+#include "fixtures/deferred_result_mapping.hpp"
+#include "hle/dispatch/dispatch.hpp"
+#include "host/memory/guest_write_watch.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <bit>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -114,6 +120,112 @@ TEST_P(ComputeArrayViewHandoff, AOneLayerViewIsFilledOnTheGpu) {
     uint32_t first = 0;
     memcpy(&first, memory.data(), shape.bytes);
     EXPECT_EQ(first, shape.stored);
+}
+
+// Astro Bot fills layer 0 of a two-layer array through a one-layer view every frame and then samples
+// the whole array. Layer 1 stays in guest memory, so it must follow the guest when that changes.
+TEST(ComputeLayeredHandoff, AStoredLayerIsCopiedAndTheOtherStaysWithTheGuest) {
+    if (!prosper::test::render_vk_ctx().ok) GTEST_SKIP() << "no Vulkan device";
+    constexpr uint64_t kLayer = uint64_t{256} * 1024;   // whole pages: a write watch works on pages
+    const prosper::test::GuestFaultHandler faults;
+    ASSERT_TRUE(faults.ok());
+    prosper::register_builtin_hle();
+    const auto allocate = prosper::Hle::lookup(prosper::nid_hash("sceKernelAllocateDirectMemory"));
+    const auto map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapDirectMemory"));
+    ASSERT_TRUE(allocate && map);
+    uint64_t physical = 0, guest = 0;
+    ASSERT_EQ(
+        allocate(0, 0x200000000ull, kLayer * 2, 0x10000, 0, reinterpret_cast<uint64_t>(&physical)),
+        0);
+    ASSERT_EQ(map(reinterpret_cast<uint64_t>(&guest), kLayer * 2, 2, 0, physical, 0x10000), 0);
+    if (!prosper::host::GuestWriteWatch::create(guest, kLayer))
+        GTEST_SKIP() << "page-protection write watches are unavailable here";
+    ShaderResource array{};
+    array.cls = ResourceClass::Texture;
+    array.binding = 5;
+    array.sgpr_base = 8;
+    array.img_dim = 5;
+    array.format = DataFormat::Float32;
+    array.num_components = 1;
+    array.width = kWidth;
+    array.height = static_cast<uint32_t>(kLayer / 256);
+    array.depth = 2;
+    array.gpu_addr = guest;
+    array.linear_row_pitch_bytes = 256;
+    array.layer_stride_bytes = static_cast<uint32_t>(kLayer);
+    array.size = static_cast<uint32_t>(kLayer * 2);
+    for (uint32_t c = 0; c < 4; ++c) array.swizzle[c] = 4u + c;
+    ShaderResource layer = array;
+    layer.cls = ResourceClass::StorageImage;
+    layer.depth = 1;
+    layer.layer_stride_bytes = 0;
+    layer.size = static_cast<uint32_t>(kLayer);
+    std::vector<uint32_t> read(size_t{kWidth} * 2, 0);
+    ShaderResource output{};
+    output.cls = ResourceClass::ConstantBuffer;
+    output.binding = 2;
+    output.sgpr_base = 0;
+    output.format = DataFormat::Uint32;
+    output.num_components = 1;
+    output.stride = 4;
+    output.gpu_addr = reinterpret_cast<uint64_t>(read.data());
+    output.size = kWidth * 8;
+
+    // Row 0 of layer 0 into the first half of the buffer, row 0 of layer 1 into the second.
+    const std::vector<uint32_t> reader{
+        0x7e080300u, 0x7e0a0280u, 0x7e0c0280u, 0xf0000128u, 0x00020804u, 0x7e0c0281u, 0xf0000128u,
+        0x00020904u, 0xbf8c3f70u, 0xe0702000u, 0x80000804u, 0xe0702100u, 0x80000904u, 0xbf810000u};
+    const auto guest_fills_layer_one = [&](float value) {
+        prosper::host::guest_write_watch_notify_host_write(guest + kLayer, kLayer);
+        std::fill_n(reinterpret_cast<float*>(guest + kLayer), kLayer / 4, value);
+        prosper::host::guest_write_watch_notify_host_write_done(guest + kLayer, kLayer);
+    };
+    // One submit: store the inline constant `source` in layer 0, then read both layers. Returns how
+    // many images were filled by a copy on the GPU. With `cpu_write`, the guest writes that value to
+    // layer 1 while the submit runs and the submit then samples the array again.
+    const auto frame = [&](uint32_t source, float stored, float other,
+                           std::optional<float> cpu_write = std::nullopt) {
+        const std::vector<uint32_t> writer{0x7e080300u, 0x7e000200u + source, 0x7e0a0280u,
+                                           0x7e0c0280u, 0xf0200128u,          0x00020004u,
+                                           0xbf810000u};
+        std::vector<ComputeItem> items{item_of(writer, {layer}, 1),
+                                       item_of(reader, {output, array}, 2)};
+        if (cpu_write) items.push_back(item_of(reader, {output, array}, 3));
+        std::vector<SubmitOperation> operations;
+        operations.reserve(items.size());
+        for (const auto& item : items)
+            operations.push_back(
+                {SubmitOperationKind::Dispatch, item.dispatch_index, item.command_order});
+        const auto before = prosper::frontend::live_compute_storage_transfer_seeds();
+        execute_ordered_items(
+            operations, {}, items,
+            [](const std::vector<DrawItem>&, uint32_t, uint32_t) { return RenderedFrame{}; },
+            [&](const std::vector<ComputeItem>& batch) {
+                for (const ComputeItem& item : batch) {
+                    if (item.dispatch_index == 3) guest_fills_layer_one(*cpu_write);
+                    if (!prosper::frontend::execute_live_compute_items({item})) return false;
+                }
+                return true;
+            },
+            1, 1);
+        std::vector<uint32_t> expected(kWidth, std::bit_cast<uint32_t>(stored));
+        expected.resize(size_t{kWidth} * 2, std::bit_cast<uint32_t>(other));
+        if (!cpu_write) EXPECT_EQ(read, expected);
+        return prosper::frontend::live_compute_storage_transfer_seeds() - before;
+    };
+    constexpr uint32_t kHalf = 0xf0, kOne = 0xf2;
+    guest_fills_layer_one(0.25f);
+    frame(kHalf, 0.5f, 0.25f);   // no array image yet
+    frame(kOne, 1.0f, 0.25f);   // filled from memory; layer 1 is watched from here on
+    EXPECT_EQ(frame(kHalf, 0.5f, 0.25f), 1u);
+    EXPECT_EQ(frame(kOne, 1.0f, 0.25f), 1u);
+    guest_fills_layer_one(8.0f);
+    EXPECT_EQ(frame(kHalf, 0.5f, 8.0f), 0u) << "layer 1 changed: the array is read from memory";
+    EXPECT_EQ(frame(kOne, 1.0f, 8.0f), 1u);
+    // A write that races a submit may miss that submit, but not the next one.
+    frame(kHalf, 0.5f, 8.0f, 16.0f);
+    frame(kOne, 1.0f, 16.0f);
+    EXPECT_EQ(frame(kHalf, 0.5f, 16.0f), 1u);
 }
 
 TEST(ComputeArrayViewDraw, ADrawBindsTheImageComputeStored) {

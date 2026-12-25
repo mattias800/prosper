@@ -339,8 +339,8 @@ indicative only.
     The DOF tiles keep the foreground CoC, which is negative, in RG16F. Converted, every tile read
     "no blur" and every gather took its skip arm.
   - One- and two-channel FP16 now samples natively (`shared/compute/sampled_float16_view.hpp`).
-    Guest-backed RGBA16F keeps the conversion, which avoids the 7× native cost measured on
-    Astro Bot but still clamps HDR or signed RGBA16F data (#4738).
+    Four-channel FP16 followed on 2026-12-25 (#4738): the 7× native cost once measured on Astro Bot
+    is gone (5.4 against 5.5 fps there, one run each).
   - Alone, this fix ran the gathers against the wrong input and left black tile holes (1.38% of
     pixels). With fix 1 the holes are gone and the foreground and the cat statues blur as on PS5.
 - **Exposure: open, and it matters (the frame is 66.7 against the oracle's 44.4).**

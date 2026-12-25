@@ -143,12 +143,11 @@ constexpr uint32_t packed_image_texel_bytes(DataFormat format) {
 // at their native byte width. Three-channel optimal images are deliberately limited to packed
 // R11G11B10 because ordinary RGB8/RGB16/RGB32 storage support is not portable.
 constexpr bool native_float_storage_image(DataFormat format, uint32_t components, bool srgb) {
-    return !srgb &&
-           (((components == 1 || components == 2 || components == 4) &&
-             (format == DataFormat::Unorm8 || format == DataFormat::Float16 ||
-              format == DataFormat::Float32)) ||
-            (components == 3 && format == DataFormat::Float10_11_11) ||
-            (components == 4 && format == DataFormat::Unorm2_10_10_10));
+    return !srgb && (((components == 1 || components == 2 || components == 4) &&
+                      (format == DataFormat::Unorm8 || format == DataFormat::Unorm16 ||
+                       format == DataFormat::Float16 || format == DataFormat::Float32)) ||
+                     (components == 3 && format == DataFormat::Float10_11_11) ||
+                     (components == 4 && format == DataFormat::Unorm2_10_10_10));
 }
 
 // Native typed storage is only valid when the physical device advertises storage-image support
@@ -202,6 +201,10 @@ constexpr uint32_t native_storage_format_support_bit(DataFormat format, uint32_t
     if (format == DataFormat::Unorm2_10_10_10 && components == 4) return 1u << 24;
     // Bits 25..28 are the 3D mirrors of bits 20..23.
     if (format == DataFormat::Uint2_10_10_10 && components == 4) return 1u << 29;
+    // One bit for one, two and four channels: the device query sets it only when all three work.
+    // No bit is left for 3D, so a 16-bit UNORM volume keeps the raw path.
+    if (format == DataFormat::Unorm16 && (components == 1 || components == 2 || components == 4))
+        return 1u << 30;
     return 0;
 }
 
@@ -218,7 +221,7 @@ constexpr uint32_t native_storage_3d_format_support_bit(DataFormat format,
     return (format_bit & (0xfu << 20)) ? format_bit << 5 : 0u;
 }
 
-constexpr uint32_t kNativeStorageFormatSupportMask = (1u << 30) - 1u;
+constexpr uint32_t kNativeStorageFormatSupportMask = (1u << 31) - 1u;
 
 // IEEE-754 binary16 -> binary32 (handles subnormals, +/-inf, NaN). Used by the texture upload path to
 // convert a sampled Float16 surface to the RGBA8 the backend uploads (#290). Pure + testable.
