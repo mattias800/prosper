@@ -1745,12 +1745,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       r.format, r.num_components));
               // A cube decoder's ordinary source span covers one face, while its retained
               // Uint16 2D-array producer is keyed by all six. Keep that exception beside
-              // the importer; ordinary decoded formats continue to use the exact span the
-              // persistent cache validates.
-              const bool compute_image_shape =
-                  (r.img_dim == 1u && r.depth == 1u) ||
-                  (r.img_dim == 2u && r.depth != 0u) ||
-                  (r.img_dim == 3u && r.depth == 6u);
+              // the importer; ordinary decoded formats use the span the persistent cache validates.
+              const bool compute_image_shape =   // 5: a one-layer 2D array (Unity's screen buffers)
+                  ((r.img_dim == 1u || r.img_dim == 5u) && r.depth == 1u) ||
+                  (r.img_dim == 2u && r.depth != 0u) || (r.img_dim == 3u && r.depth == 6u);
               const bool compute_image_import_eligible =
                   !PROSPER_ENV_VALUE("PROSPER_NO_DIRECT_COMPUTE_IMAGE_BIND") &&
                   !has_live_rtt && !has_ds_live && r.cls == RC::Texture &&
@@ -2540,6 +2538,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   fr.td = compute_image_import.vertical_stack_layers
                       ? 1u : compute_image_import.depth;
                   fr.img_dim = r.img_dim;
+                  if (r.img_dim == 5u) fr.guest_array = reflected_binding->image_arrayed;
                   fr.texture_format = compute_image_format;
               } else if (retained_depth_array_gpu) {
                   // GPU-resident snapshot of every requested layer, filled by a command

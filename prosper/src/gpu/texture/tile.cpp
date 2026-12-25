@@ -3,6 +3,7 @@
 #include "diagnostics/worker_spawn_census.hpp"
 #include "diagnostics/transfer_pressure.hpp"
 #include "gpu/texture/tile.hpp"
+#include "host/platform/shared_workers.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <array>
 #include <cstring>
@@ -16,7 +17,6 @@
 #include <mutex>
 #include <set>
 #include <thread>
-#include <system_error>
 #include <vector>
 
 #if (defined(__x86_64__) || defined(__i386__)) && \
@@ -599,8 +599,7 @@ size_t sw64kb_tiled_bytes(uint32_t ew, uint32_t eh, uint32_t pitch, uint32_t bpe
 // Row-parallelism for the tiled<->linear walk (#1177). The walk is row-independent: for detile each
 // output row writes a disjoint linear span and only reads (read-only) tiled bytes; for tile the layout
 // is a bijection so every (y,x) writes a distinct tiled offset. So splitting the row range across
-// threads is race-free. Uses per-call std::thread (not a pool): this gates on large surfaces where the
-// spawn cost is amortized by the 4K detile work, and it avoids any pool-reuse synchronization hazard.
+// threads is race-free.
 // Small surfaces and PROSPER_DETILE_SINGLE_THREADED / PROSPER_DETILE_THREADS=1 stay single-threaded;
 // detiling is memory-bandwidth-bound, so the auto thread count is capped at 16. Astro Bot's 4K
 // surfaces improve from 8 to 16 workers on a 16-core Strix Halo, while 32 regresses.
@@ -619,41 +618,17 @@ inline unsigned detile_row_threads(size_t work_bytes, uint32_t eh) {
     return std::max(1u, std::min(want, by_rows));
 }
 
-// body(row_begin, row_end) must not throw: it runs on worker threads that are only join()ed, so an
-// escaping exception would std::terminate. The only caller is the memcpy/memset detile loop (noexcept).
+// body(row_begin, row_end) must not throw. The only caller is the memcpy/memset detile loop (noexcept).
 template <class Body>
 inline void parallel_rows(uint32_t eh, unsigned nthreads, Body&& body) {
     if (nthreads <= 1 || eh == 0) { if (eh) body(0u, eh); return; }
     {
-        // Volume only. Per-call thread creation here was measured and found NOT to cost
-        // measurably -- see the status doc's "Ruled out". Kept because the volume is the input to
-        // any future batching question, not because the spawn is known to be a problem.
         static prosper::diagnostics::WorkerSpawnSite site("detile-rows");
         site.note(nthreads, uint64_t{eh});
     }
-    const uint32_t chunk = (eh + nthreads - 1) / nthreads;
-    // Auto-joining workers keep a partially-created set safe when the OS refuses another thread.
-    // Any ranges that could not get a worker are completed synchronously below.
-    std::vector<std::jthread> workers;
-    workers.reserve(nthreads - 1);
-    unsigned next_worker = 1;
-    try {
-        for (; next_worker < nthreads; ++next_worker) {
-            const uint32_t begin = next_worker * chunk;
-            const uint32_t end = std::min(eh, begin + chunk);
-            if (begin >= end) break;
-            workers.emplace_back([&body, begin, end] { body(begin, end); });
-        }
-    } catch (const std::system_error&) {
-        // Fall through: ranges that did not get a worker run synchronously below.
-    }
-    body(0u, std::min(eh, chunk));
-    for (; next_worker < nthreads; ++next_worker) {
-        const uint32_t begin = next_worker * chunk;
-        const uint32_t end = std::min(eh, begin + chunk);
-        if (begin >= end) break;
-        body(begin, end);
-    }
+    prosper::host::run_shared_ranges(eh, nthreads, [&](size_t begin, size_t end) {
+        body(static_cast<uint32_t>(begin), static_cast<uint32_t>(end));
+    });
 }
 
 inline void copy_swizzled_element(uint8_t* dst, const uint8_t* src, uint32_t bpe) {

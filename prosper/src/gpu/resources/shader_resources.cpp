@@ -1,5 +1,6 @@
 // shader_resources.cpp — see shader_resources.hpp. Pure lookups + format sizing; no Vulkan, no state.
 #include "gpu/resources/shader_resources.hpp"
+#include "gpu/resources/word_hash.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/texture/bc_decode.hpp"   // guest_texture_is_uploaded_array (#3588)
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
@@ -634,15 +635,6 @@ DescriptorReflectionCache& descriptor_reflection_cache() {
     return cache;
 }
 
-uint64_t spirv_reflection_hash(const std::vector<uint32_t>& spirv) {
-    uint64_t hash = 1469598103934665603ull;
-    for (uint32_t word : spirv) {
-        hash ^= word;
-        hash *= 1099511628211ull;
-    }
-    return hash;
-}
-
 uint64_t reflection_entry_bytes(const DescriptorReflectionCacheEntry& entry) {
     return static_cast<uint64_t>(entry.spirv.size()) * sizeof(uint32_t) +
            static_cast<uint64_t>(entry.reflection.descriptors.size()) *
@@ -845,7 +837,7 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
     bool report_unused) {
     DescriptorValidationReport report;
     SpirvShaderStage stage = SpirvShaderStage::Unknown;
-    const uint64_t reflection_hash = spirv_reflection_hash(spirv);
+    const uint64_t reflection_hash = hash_buffer_words(spirv.data(), spirv.size());
     bool reflection_cached = false;
     {
         DescriptorReflectionCache& cache = descriptor_reflection_cache();

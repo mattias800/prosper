@@ -11,6 +11,7 @@
 #include "diagnostics/exit_reports.hpp"
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -998,10 +999,10 @@ RenderState extract_render_state_uncached(const GpuState& st) {
 // MOUSE: P.I. For Hire (1,350 draws a frame) the extraction was the largest single symbol of the
 // whole process, 6.9% of its CPU samples, ahead of the allocator.
 //
-// So keep the last few answers per thread, named by the register files' content ids
-// (RegisterFile, CONTENT IDENTITY): equal ids mean equal registers, hence an equal answer. A few
-// entries rather than one, because callers interleave a draw's state with the state of the draw
-// whose output it reads.
+// So keep answers per thread, named by the register files' content ids (RegisterFile, CONTENT
+// IDENTITY): equal ids mean equal registers, hence an equal answer. As many as a submit has draws,
+// because the passes that ask each go over all of its draws: with four, every pass computed every
+// state again (Syberia's hotel lobby, 5% of the submit thread, 2026-12-25).
 //
 // Off, and every call computes, when:
 //   - PROSPER_NO_RENDER_STATE_MEMO is set -- the control arm of the A/B that justified this;
@@ -1025,12 +1026,21 @@ RenderState extract_render_state(const GpuState& st) {
         uint64_t cx = UINT64_MAX, sh = UINT64_MAX, uc = UINT64_MAX;   // an id no file ever has
         RenderState state;
     };
-    thread_local std::array<Remembered, 4> remembered;
-    thread_local uint32_t oldest = 0;
+    struct Set {
+        std::array<std::unique_ptr<Remembered>, 4> entries;
+        uint32_t oldest = 0;
+    };
+    thread_local std::array<Set, 256> remembered;
     const uint64_t cx = st.cx.content_id(), sh = st.sh.content_id(), uc = st.uc.content_id();
-    for (const auto& entry : remembered)
-        if (entry.cx == cx && entry.sh == sh && entry.uc == uc) return entry.state;
-    Remembered& entry = remembered[oldest++ % remembered.size()];
+    // Draws write a regular number of registers, so their ids step regularly: mix them.
+    const uint64_t mixed =
+        ((cx * 0x9e3779b97f4a7c15ull ^ sh) * 0xbf58476d1ce4e5b9ull ^ uc) * 0x94d049bb133111ebull;
+    Set& set = remembered[mixed >> 56];
+    for (const auto& entry : set.entries)
+        if (entry && entry->cx == cx && entry->sh == sh && entry->uc == uc) return entry->state;
+    std::unique_ptr<Remembered>& slot = set.entries[set.oldest++ % set.entries.size()];
+    if (!slot) slot = std::make_unique<Remembered>();
+    Remembered& entry = *slot;
     entry.cx = entry.sh = entry.uc = UINT64_MAX;   // not a hit for anybody while it is being filled
     entry.state = extract_render_state_uncached(st);
     entry.cx = cx;

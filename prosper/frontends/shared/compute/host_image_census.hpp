@@ -12,13 +12,14 @@
 #include <utility>
 #include <vector>
 
-// Which guest images compute dispatches prepare or store back on the CPU, and why the image cache did
-// not answer. The totals of [storage-materialize] and [transfer-pressure] say how much; this names the
-// surfaces, worst first, because one or two of them are usually the whole amount.
+// Which guest images are prepared or stored back on the CPU, for compute dispatches and for draws,
+// and why the image cache did not answer. The totals of [storage-materialize] and
+// [transfer-pressure] say how much; this names the surfaces, worst first, because one or two of them
+// are usually the whole amount.
 namespace prosper::frontend {
 
 struct HostImageCensus {
-    static constexpr size_t kMaxRows = 4096, kShown = 12;
+    static constexpr size_t kMaxRows = 4096, kShown = 24;
     // What was done, address, width, height, depth, format, tile mode, reason.
     using Key = std::tuple<const char*, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
                            const char*>;
@@ -62,12 +63,11 @@ struct HostImageCensus {
         std::ranges::sort(
             sorted, [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
         constexpr double kMiB = 1024.0 * 1024.0;
-        std::fprintf(
-            stderr,
-            "[host-images] %llu guest images were prepared or stored on the CPU for compute, "
-            "%.0f MiB, %zu distinct; worst first:\n",
-            static_cast<unsigned long long>(all.count), static_cast<double>(all.bytes) / kMiB,
-            sorted.size());
+        std::fprintf(stderr,
+                     "[host-images] %llu guest images were prepared or stored on the CPU, "
+                     "%.0f MiB, %zu distinct; worst first:\n",
+                     static_cast<unsigned long long>(all.count),
+                     static_cast<double>(all.bytes) / kMiB, sorted.size());
         for (size_t i = 0; i < std::min(sorted.size(), kShown); ++i) {
             const auto& [what, addr, w, h, d, format, tile, reason] = sorted[i].first;
             const Row& row = sorted[i].second;

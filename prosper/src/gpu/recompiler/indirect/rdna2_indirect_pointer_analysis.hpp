@@ -106,11 +106,13 @@ bool analyze_rdna2_static_pointer_footprint(
 
 // Prove that every GLOBAL access of a program is a load through one pointer that each record of a
 // structured buffer holds, at constant offsets (rdna2_indirect_pointer_record_footprint.cpp). No
-// packet of the program is fixed.
+// packet of the program is fixed. `decoded`, here and below: rdna2_walk(code, dwords) when the caller
+// already has it.
 bool analyze_rdna2_record_pointer_footprint(const uint32_t* code, size_t dwords,
                                             const ComputeShaderConfig& config,
                                             const ShaderResourceTable& resources,
-                                            IndirectPointerRelocationProof& proof);
+                                            IndirectPointerRelocationProof& proof,
+                                            const std::vector<Rdna2Inst>* decoded = nullptr);
 
 // Fingerprints a finished static-footprint candidate and derives its witness words.
 void seal_static_pointer_footprint(IndirectPointerRelocationProof& candidate);
@@ -126,10 +128,10 @@ bool analyze_rdna2_descriptor_pointer_range(
 
 // Materialize or remint the generic v2 relocation binding, then independently re-establish its
 // shader/data proof. Optional outputs let the final emitter consume only freshly validated state.
-bool discover_rdna2_indirect_pointer_relocations(
-    const uint32_t* code, size_t dwords,
-    const ComputeShaderConfig& config,
-    ShaderResourceTable& resources);
+bool discover_rdna2_indirect_pointer_relocations(const uint32_t* code, size_t dwords,
+                                                 const ComputeShaderConfig& config,
+                                                 ShaderResourceTable& resources,
+                                                 const std::vector<Rdna2Inst>* decoded = nullptr);
 
 bool validate_rdna2_indirect_pointer_relocations(
     const uint32_t* code, size_t dwords,

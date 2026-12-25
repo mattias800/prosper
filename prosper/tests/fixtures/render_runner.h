@@ -3,8 +3,7 @@
 // pixels. Used to verify recompiled shaders end-to-end (render -> readback -> pixel asserts). The
 // including test links Vulkan::Vulkan.
 #pragma once
-#include <system_error>   // #3407: the catch in parallel_render_memcpy
-#include <thread>         // #3407: parallel_render_memcpy
+#include <thread>
 #include "host/memory/guest_write_watch.hpp"   // VA->phys for the #2932 target census
 #include "host/memory/guest_memory_map.hpp"    // mapping generation for opt-in range census
 #include "hle/memory/guest_memory_topology.hpp" // authoritative physical aliases for DS invalidation
@@ -37,6 +36,8 @@
 #include "render_reconvergence_device.hpp"
 #include "render_reconvergence_shader.hpp"
 #include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
+#include "gpu/resources/word_hash.hpp"
+#include "host/platform/shared_workers.hpp"
 #include "gpu/recompiler/raster_quad_collector.hpp"
 #include "gpu/recompiler/original_fragment_producer.hpp"
 #include "gpu/recompiler/original_graphics_draw_effects.hpp"
@@ -113,38 +114,7 @@ namespace prosper::test {
 // A texture to bind for a recompiled shader's image_sample: `rgba` points to w*h*4 RGBA8 bytes,
 // bound as a COMBINED_IMAGE_SAMPLER (nearest filter, clamp) at descriptor-set 0, `binding`.
 
-inline uint64_t hash_buffer_words(const uint32_t* words, size_t count) {
-    if (!words || !count) return 0;
-    uint64_t h0 = 1469598103934665603ull;
-    uint64_t h1 = 0xcbf29ce484222325ull;
-    uint64_t h2 = 0x100000001b3ull;
-    uint64_t h3 = 0x9e3779b97f4a7c15ull;
-    constexpr uint64_t prime = 1099511628211ull;
-
-    const size_t qcount = count / 2;
-    size_t i = 0;
-    for (; i + 4 <= qcount; i += 4) {
-        uint64_t w0, w1, w2, w3;
-        std::memcpy(&w0, words + (i + 0) * 2, sizeof(uint64_t));
-        std::memcpy(&w1, words + (i + 1) * 2, sizeof(uint64_t));
-        std::memcpy(&w2, words + (i + 2) * 2, sizeof(uint64_t));
-        std::memcpy(&w3, words + (i + 3) * 2, sizeof(uint64_t));
-        h0 = (h0 ^ w0) * prime;
-        h1 = (h1 ^ w1) * prime;
-        h2 = (h2 ^ w2) * prime;
-        h3 = (h3 ^ w3) * prime;
-    }
-    uint64_t hash = h0 ^ (h1 * prime) ^ (h2 * 0x9e3779b97f4a7c15ull) ^ (h3 * 0x517cc1b727220a95ull);
-    for (; i < qcount; ++i) {
-        uint64_t w;
-        std::memcpy(&w, words + i * 2, sizeof(uint64_t));
-        hash = (hash ^ w) * prime;
-    }
-    if (count & 1) {
-        hash = (hash ^ words[count - 1]) * prime;
-    }
-    return hash;
-}
+using prosper::gpu::hash_buffer_words;
 
 struct BackendColorTargetStats {
     uint64_t writes = 0;
@@ -3434,40 +3404,10 @@ inline void parallel_render_memcpy(void* dst, const void* src, size_t bytes) {
     const unsigned threads = static_cast<unsigned>(
         std::min<size_t>(wanted, bytes / (1u << 20)));
     if (threads <= 1) { std::memcpy(dst, src, bytes); return; }
-    const size_t chunk = (bytes + threads - 1) / threads;
-
-    // jthread plus a synchronous tail, mirroring parallel_compute_texels. Two failures have to be
-    // survived and they pull in opposite directions: if pthread_create fails, a plain
-    // std::vector<std::thread> would destroy a joinable thread while unwinding and call
-    // std::terminate() -- in the LIVE RENDERER, on a path whose predecessor (a bare memcpy) could
-    // not fail at all. But merely catching would be worse than aborting: the ranges that never got
-    // a worker would go uncopied and the texture would be silently wrong. So every range that did
-    // not get a thread is copied on this thread below, and transient resource pressure degrades to
-    // less parallelism instead of either a crash or corruption.
-    std::vector<std::jthread> workers;
-    workers.reserve(threads - 1);
-    unsigned next_worker = 1;
-    try {
-        for (; next_worker < threads; ++next_worker) {
-            const size_t begin = std::min(bytes, static_cast<size_t>(next_worker) * chunk);
-            const size_t end = std::min(bytes, begin + chunk);
-            if (begin >= end) break;
-            workers.emplace_back([dst, src, begin, end] {
-                std::memcpy(static_cast<uint8_t*>(dst) + begin,
-                            static_cast<const uint8_t*>(src) + begin, end - begin);
-            });
-        }
-    } catch (const std::system_error&) {
-        // Fall through: ranges that did not get a worker are copied synchronously below.
-    }
-    std::memcpy(dst, src, std::min(bytes, chunk));   // this thread takes the first chunk
-    for (; next_worker < threads; ++next_worker) {
-        const size_t begin = std::min(bytes, static_cast<size_t>(next_worker) * chunk);
-        const size_t end = std::min(bytes, begin + chunk);
-        if (begin >= end) break;
-        std::memcpy(static_cast<uint8_t*>(dst) + begin,
-                    static_cast<const uint8_t*>(src) + begin, end - begin);
-    }
+    prosper::host::run_shared_ranges(bytes, threads, [&](size_t begin, size_t end) {
+        std::memcpy(static_cast<uint8_t*>(dst) + begin, static_cast<const uint8_t*>(src) + begin,
+                    end - begin);
+    });
 }
 
 struct RenderCopySpan {
@@ -3484,8 +3424,7 @@ struct RenderCopySpan {
 //
 // Callers retain every source and destination until return. Sources may overlap because they are
 // read only; destinations must be disjoint and must not alias a source. Logical 1 MiB tasks split
-// large spans without allocating a second task vector. If worker creation fails, the workers already
-// started and this thread drain the same atomic counter, so no span is left partially copied.
+// large spans without allocating a second task vector.
 inline void parallel_render_memcpy_batch(std::span<const RenderCopySpan> spans) {
     constexpr size_t kMinParallelBytes = 2u << 20;
     constexpr size_t kTaskBytes = 1u << 20;
@@ -3516,11 +3455,10 @@ inline void parallel_render_memcpy_batch(std::span<const RenderCopySpan> spans) 
         return;
     }
 
+    // `threads` takers, not one per task: more of them than that is only contention for memory.
     std::atomic<size_t> next_task{0};
-    auto worker = [&] {
-        for (;;) {
-            size_t task = next_task.fetch_add(1, std::memory_order_relaxed);
-            if (task >= task_count) return;
+    prosper::host::run_shared_tasks(threads, [&](unsigned) {
+        for (size_t task; (task = next_task.fetch_add(1)) < task_count;) {
             for (const RenderCopySpan& span : spans) {
                 if (!span.bytes) continue;
                 const size_t span_tasks = (span.bytes - 1) / kTaskBytes + 1;
@@ -3529,22 +3467,13 @@ inline void parallel_render_memcpy_batch(std::span<const RenderCopySpan> spans) 
                     continue;
                 }
                 const size_t offset = task * kTaskBytes;
-                const size_t bytes = std::min(kTaskBytes, span.bytes - offset);
                 std::memcpy(static_cast<uint8_t*>(span.destination) + offset,
-                            static_cast<const uint8_t*>(span.source) + offset, bytes);
+                            static_cast<const uint8_t*>(span.source) + offset,
+                            std::min(kTaskBytes, span.bytes - offset));
                 break;
             }
         }
-    };
-    std::array<std::jthread, 31> workers;
-    unsigned started = 0;
-    try {
-        for (; started + 1 < threads; ++started) workers[started] = std::jthread(worker);
-    } catch (...) {
-        // Existing workers remain joinable. Together with this thread they drain every task.
-    }
-    worker();
-    for (unsigned i = 0; i < started; ++i) workers[i].join();
+    });
 }
 
 inline bool render_memory_pool_enabled() {

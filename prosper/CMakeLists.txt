@@ -326,6 +326,7 @@ target_link_libraries(bench_block_sync PRIVATE prosper_core)
 prosper_add_gtest(test_compute_buffer_diff_span
   SOURCES tests/shared/compute/test_compute_buffer_diff_span.cpp
           src/diagnostics/worker_spawn_census.cpp
+          src/host/platform/shared_workers.cpp
           src/diagnostics/exit_census.cpp
           src/diagnostics/transfer_pressure.cpp
           src/diagnostics/exit_reports.cpp
@@ -1221,6 +1222,11 @@ if(TARGET prosper_core)
   # the guest run-loop down on window-close. Pure, no deps.
   prosper_add_gtest(test_lifecycle
     SOURCES tests/host/platform/test_lifecycle.cpp
+    LIBRARIES prosper_core)
+
+  # The helper threads that copies and conversions share: every part runs once, callers may overlap.
+  prosper_add_gtest(test_shared_workers
+    SOURCES tests/host/platform/test_shared_workers.cpp
     LIBRARIES prosper_core)
 
   # GPU submit gate (#3225): the counted region + bounded drain prosper-app runs before std::_Exit,
@@ -2460,6 +2466,7 @@ if(TARGET prosper_core)
     src/diagnostics/exit_reports.cpp)
   target_include_directories(test_cpu_rtt_snapshot_pool PRIVATE frontends src)
   target_sources(test_cpu_rtt_snapshot_pool PRIVATE src/diagnostics/worker_spawn_census.cpp
+                 src/host/platform/shared_workers.cpp
                                                     src/diagnostics/exit_census.cpp
                                                     src/diagnostics/transfer_pressure.cpp)
   target_link_libraries(test_cpu_rtt_snapshot_pool PRIVATE Threads::Threads)

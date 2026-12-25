@@ -12,6 +12,7 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <span>
 #include <vector>
 
 namespace prosper::gpu {
@@ -621,5 +622,6 @@ int rdna2_mimg_address_vgpr(const Rdna2Inst& in, uint32_t index);
 // `sgpr_base`. Unlike s_buffer_load, s_load consumes an address pair rather than a bounded V#; callers
 // use this to size pointer-backed user-data tables from the shader's actual accesses.
 uint32_t rdna2_sload_required_bytes(const uint32_t* code, size_t dwords, uint32_t sgpr_base);
+uint32_t rdna2_sload_required_bytes(std::span<const Rdna2Inst> instructions, uint32_t sgpr_base);
 
 } // namespace prosper::gpu

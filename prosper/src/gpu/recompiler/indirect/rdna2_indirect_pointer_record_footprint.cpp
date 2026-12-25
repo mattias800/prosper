@@ -240,11 +240,13 @@ void report_partly_mapped(uint32_t load_pc, uint32_t records, uint64_t first, ui
 bool analyze_rdna2_record_pointer_footprint(const uint32_t* code, size_t dwords,
                                             const ComputeShaderConfig& config,
                                             const ShaderResourceTable& resources,
-                                            IndirectPointerRelocationProof& proof) {
+                                            IndirectPointerRelocationProof& proof,
+                                            const std::vector<Rdna2Inst>* decoded) {
     proof = {};
     if (!code || !dwords || (config.wave_size != 32u && config.wave_size != 64u)) return false;
-    std::vector<Rdna2Inst> ins;
-    rdna2_walk(code, dwords, ins);
+    std::vector<Rdna2Inst> walked;
+    if (!decoded) rdna2_walk(code, dwords, walked);
+    const std::vector<Rdna2Inst>& ins = decoded ? *decoded : walked;
     const auto consumers = find_consumers(ins);
     if (!consumers) return false;
     const auto source_index = pointer_source(ins, *consumers, config.wave_size);
