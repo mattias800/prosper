@@ -585,16 +585,33 @@ void print_user_sgprs(uint64_t program_addr, const char* realized,
     }
 }
 
+struct CapturedBytes {
+    size_t nonzero = 0;
+    uint64_t hash = 0;
+};
+
+// The draws of a frame bind the same few large images hundreds of times, and the capture keeps one
+// copy of each: every copy is counted and hashed once, not once per binding.
+CapturedBytes captured_bytes(const uint8_t* data, uint64_t size) {
+    if (!data) return {};
+    static std::map<std::pair<const uint8_t*, uint64_t>, CapturedBytes> known;
+    const auto [entry, fresh] = known.try_emplace({data, size});
+    if (fresh) {
+        const auto bytes = static_cast<size_t>(size);
+        entry->second.nonzero =
+            bytes - static_cast<size_t>(std::count(data, data + bytes, uint8_t{0}));
+        entry->second.hash = prosper::gpu::gpu_capture_hash(data, bytes);
+    }
+    return entry->second;
+}
+
 void inspect_table(const char* stage, const prosper::gpu::ShaderResourceTable* table,
                    const std::vector<prosper::gpu::GpuCaptureRttSeed>& seeds) {
     if (!table) { std::printf("  %s: none\n", stage); return; }
     for (const auto& r : table->resources) {
-        size_t nz = 0; uint32_t first = 0;
-        if (r.host_data) {
-            for (uint64_t i = 0; i < r.host_data_size; ++i) nz += r.host_data[i] != 0;
-            if (r.host_data_size >= 4) std::memcpy(&first, r.host_data, 4);
-        }
-        uint64_t hash = r.host_data ? prosper::gpu::gpu_capture_hash(r.host_data, static_cast<size_t>(r.host_data_size)) : 0;
+        const auto [nz, hash] = captured_bytes(r.host_data, r.host_data_size);
+        uint32_t first = 0;
+        if (r.host_data && r.host_data_size >= 4) std::memcpy(&first, r.host_data, 4);
         size_t metadata_nz = 0, metadata_unique = 0;
         size_t metadata_histogram[256] = {};
         uint32_t metadata_first = 0;

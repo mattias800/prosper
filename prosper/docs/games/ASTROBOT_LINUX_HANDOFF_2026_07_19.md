@@ -1219,3 +1219,11 @@ than re-deriving a dead answer at full cost.
   function entry, so the gate was refusing a whole full-screen lighting consumer for a value that is
   dead. Relaxed for exactly that shape in #3231; the refusal stands for every entry block that reads
   VCC first, writes only half the pair, or leaves the define to a successor block.
+- **"The title logo's background flickers because a depth clear is lost, or depth is read from stale
+  guest bytes, or the temporal pass samples an old copy."** False, all three (2026-12-25). Every frame's
+  HTILE clear is delivered, the lighting pass reads the retained depth image, and every target the
+  temporal pass samples is the live GPU image; turning off in-place guest memory and submit parking did
+  not help either. In the bad frames the title splits its geometry pass over two command buffers and
+  ends one with AGC's rectangle under `DB_RENDER_CONTROL.RESUMMARIZE_ENABLE` (0x10). prosper drew it
+  with the inherited depth state, so its constant 0.5 replaced the whole depth image and every later
+  depth-tested draw failed. It is a depth-metadata operation and is no longer drawn.

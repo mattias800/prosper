@@ -8,6 +8,8 @@
 
 #include <gtest/gtest.h>
 
+#include <numeric>
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -129,6 +131,19 @@ TEST(NggSubgroupCodec, MalformedRecordsAreRefused) {
     altered->groups.clear();
     Writer empty;
     EXPECT_FALSE(write_ngg_subgroup_draw(empty, altered)) << "a description with no group";
+}
+
+// Astro Bot's title draws bind more than 64 resources. What cannot be read back is not written.
+TEST(NggSubgroupCodec, ManyBindingsComeBackAndTooManyAreNotWritten) {
+    auto draw = std::make_shared<NggSubgroupDraw>(*kena(4, 4));
+    draw->guest_bindings.resize(200);
+    std::iota(draw->guest_bindings.begin(), draw->guest_bindings.end(), 2u);
+    std::shared_ptr<const NggSubgroupDraw> back;
+    ASSERT_TRUE(decode(encode(draw), back));
+    EXPECT_EQ(back->guest_bindings, draw->guest_bindings);
+    draw->guest_bindings.resize(kNggCodecMaxBindings + 1u);
+    Writer w;
+    EXPECT_FALSE(write_ngg_subgroup_draw(w, draw));
 }
 
 // #4808: a Wave32 description (wave_lanes 32) round-trips its width through flags bit 2, with its

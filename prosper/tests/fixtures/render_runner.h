@@ -6911,6 +6911,48 @@ inline bool read_persistent_ds_depth(PersistentDsImage& image, uint32_t width, u
     return true;
 }
 
+// PROSPER_DS_VALUES=0x<depth base>[,<seconds>]: what the retained depth image of that plane holds
+// after each pass that may write it, after the first pass behind a dispatch that read it, and before
+// each such dispatch; from <seconds> into the run. Needs the passes flushed (PROSPER_DRAW_STATS).
+inline void report_ds_values(const PersistentDsKey& key, PersistentDsImage& image, const char* when,
+                             bool changed) {
+    static uint64_t wanted = 0;
+    static const auto from = [] {
+        char* rest = nullptr;
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): one-shot cached diagnostic switch
+        const char* spec = PROSPER_ENV_VALUE("PROSPER_DS_VALUES");
+        if (spec) wanted = std::strtoull(spec, &rest, 16);
+        const long seconds = rest && *rest == ',' ? std::strtol(rest + 1, nullptr, 10) : 0;
+        return std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    }();
+    static bool reported_change = true;
+    if (!wanted || (key.dr != wanted && key.dw != wanted) || !(changed || reported_change) ||
+        std::chrono::steady_clock::now() < from)
+        return;
+    reported_change = changed;
+    const VkImageAspectFlags aspects =
+        VK_IMAGE_ASPECT_DEPTH_BIT |
+        (key.fmt == VK_FORMAT_D32_SFLOAT_S8_UINT ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
+    std::vector<float> depth;
+    std::string error;
+    if (!read_persistent_ds_depth(image, key.w, key.h, aspects, depth, error)) {
+        fprintf(stderr, "[ds-values] %s: %s\n", when, error.c_str());
+        return;
+    }
+    const auto [low, high] = std::minmax_element(depth.begin(), depth.end());
+    fprintf(stderr, "[ds-values] %s: dr=0x%llx valid=%d min=%g max=%g far=%zu near=%zu of %zu\n",
+            when, (unsigned long long)key.dr, (int)image.depth_valid, *low, *high,
+            static_cast<size_t>(std::count(depth.begin(), depth.end(), 1.0f)),
+            static_cast<size_t>(std::count(depth.begin(), depth.end(), 0.0f)), depth.size());
+}
+
+inline void report_dispatch_ds_values(const PersistentDsImage& read) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one-shot cached diagnostic switch
+    if (!PROSPER_ENV_ON("PROSPER_DS_VALUES")) return;
+    for (auto& [key, image] : persistent_ds_cache())
+        if (&image == &read) report_ds_values(key, image, "a dispatch reads it", true);
+}
+
 enum class PersistentDsDepthArrayStatus { NoIdentity, Ready, Unavailable };
 
 // Guest-authoritative layers of a retained depth array (#3893).
@@ -13008,8 +13050,12 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         });
     const bool synchronous_results_requested =
         readback_requested || storage_writeback_requested;
+    // The fragment funnel below reads its queries back in this call, so it needs every pass flushed;
+    // without that it answers only for the few passes that happened to end a batch.
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one-shot cached diagnostic switch
+    const bool measures_every_pass = PROSPER_ENV_ON("PROSPER_DRAW_STATS");
     const bool flush_now = !submission_batch || synchronous_results_requested ||
-                           flush_submission_batch;
+                           flush_submission_batch || measures_every_pass;
     if (fragment_draw_batch && flush_now)
         fragment_draw_batch->prepare_completed_observations(std::span<const DV>(dv));
     // Attributed in the same order the condition above evaluates, so exactly one bucket is charged
@@ -14721,6 +14767,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     if (fragment_draw_batch && flush_now && batch_completed)
         fragment_draw_batch->report_completed_observations();
 
+    if (cached_ds && flush_now && batch_completed)
+        report_ds_values(ds_key, *cached_ds, "after a pass", depth_may_be_written);
     // Fragment-funnel readback (PROSPER_DRAW_STATS): one line per realized draw showing where its
     // pixels vanished. ds_active implies flush_now (the pool-creation gate above uses the same flush
     // condition), so `cmd` has completed and the results are ready. Pools are destroyed unconditionally.
@@ -14752,11 +14800,17 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                    "NO-RASTER(cull/scissor/zero-area)";
                 const uint64_t draw_index = draws[i].draw_index != UINT64_MAX
                     ? draws[i].draw_index : i;
+                const prosper::gpu::ResolvedPipelineState* ps = draws[i].ps;
                 fprintf(stderr,
-                        "[draw-stats] draw=%llu verts=%llu prims=%llu after_clip=%llu fs_inv=%llu samples=%llu %s\n",
-                        (unsigned long long)draw_index,
-                        (unsigned long long)verts, (unsigned long long)prims,
-                        (unsigned long long)clip, (unsigned long long)fs, (unsigned long long)samp, tag);
+                        "[draw-stats] draw=%llu verts=%llu prims=%llu after_clip=%llu fs_inv=%llu "
+                        "samples=%llu %s target=0x%llx ds=0x%llx depth=%d/%d/%d stencil=%d\n",
+                        (unsigned long long)draw_index, (unsigned long long)verts,
+                        (unsigned long long)prims, (unsigned long long)clip, (unsigned long long)fs,
+                        (unsigned long long)samp, tag,
+                        (unsigned long long)(color_target ? color_target->persistent_id : 0),
+                        (unsigned long long)(use_ds ? ds_key.dw : 0),
+                        ps ? (int)ps->depth_test_enable : -1, ps ? (int)ps->depth_write_enable : -1,
+                        ps ? (int)ps->depth_compare_op : -1, ps ? (int)ps->stencil_enable : -1);
             }
         }
     }

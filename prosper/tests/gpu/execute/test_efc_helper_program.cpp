@@ -400,6 +400,39 @@ TEST(EfcHelperProgram, AStencilWritingHelperStillCompilesItsShader) {
         << "a stencil-writing helper has an effect, so its shader is still compiled";
 }
 
+// Astro Bot's resummarize rectangle carries the geometry pass's depth state, with the depth write on.
+// It rebuilds metadata and leaves the depth alone, so it is no draw at all; the same rectangle
+// without the bit, and an ordinary draw under a latched bit, still are.
+TEST(EfcHelperProgram, AResummarizeRectangleDoesNotWriteDepth) {
+    constexpr uint32_t kRectList = 7, kTriangleList = 4, kResummarize = 0x10;
+    std::fill(std::begin(kHelperBlock), std::end(kHelperBlock), 0u);
+    std::copy(std::begin(kKenaRect), std::end(kKenaRect), kHelperBlock);
+    const auto writes_depth = [](GpuState st, uint32_t render_control) {
+        st.cx[P::DB_RENDER_CONTROL] = render_control;
+        st.cx[P::DB_DEPTH_CONTROL] = (1u << P::DB_DEPTH_CONTROL_Z_ENABLE_SHIFT) |
+                                     (1u << P::DB_DEPTH_CONTROL_Z_WRITE_ENABLE_SHIFT) |
+                                     (3u << P::DB_DEPTH_CONTROL_ZFUNC_SHIFT);
+        return realize(st);
+    };
+    const GpuState eliminate =
+        state(kHelperBlock, kRectList, P::CB_COLOR_CONTROL_MODE_ELIMINATE_FAST_CLEAR);
+    const GpuState colour = state(kHelperBlock, kRectList, P::CB_COLOR_CONTROL_MODE_NORMAL);
+    GpuState no_colour = colour;
+    no_colour.cx[P::CB_TARGET_MASK] = 0;
+    for (const GpuState* rectangle : {&eliminate, static_cast<const GpuState*>(&no_colour)}) {
+        const Realized helper = writes_depth(*rectangle, kResummarize);
+        EXPECT_FALSE(helper.made);
+        EXPECT_EQ(helper.reason, RealizationFailureReason::NoEffect);
+        EXPECT_TRUE(writes_depth(*rectangle, 0).made);
+        EXPECT_TRUE(writes_depth(*rectangle, kResummarize | 1u).made) << "a depth clear";
+        EXPECT_TRUE(writes_depth(*rectangle, kResummarize | 2u).made) << "a stencil clear";
+    }
+    EXPECT_TRUE(writes_depth(colour, kResummarize).made) << "it writes colour";
+    EXPECT_TRUE(
+        writes_depth(state(kVs, kTriangleList, P::CB_COLOR_CONTROL_MODE_NORMAL), kResummarize)
+            .made);
+}
+
 // The census names the early exit: a reader of [dropped-draw] lines must be able to tell helpers
 // skipped as no-effect from draws lost to a refused shader. The census prints at powers of two from
 // 256, so 512 realizations cross at least one report whatever earlier arms already counted.

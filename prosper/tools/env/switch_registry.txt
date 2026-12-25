@@ -256,6 +256,7 @@ PROSPER_DS_HTILE_INVALIDATE  unclassified
 PROSPER_DS_SLICE_CENSUS  unclassified
 PROSPER_DS_UNBRIDGED_FAR  unclassified
 PROSPER_DS_UNBRIDGED_FILL  unclassified
+PROSPER_DS_VALUES  diagnostic  # range of a retained depth image after each pass that may write it
 PROSPER_DS_UNBRIDGED_FILL_F32  unclassified
 PROSPER_DUMPAT  unclassified
 PROSPER_DUMPCODE  unclassified

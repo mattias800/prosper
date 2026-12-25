@@ -37,6 +37,7 @@ Rdna2FragmentTerminalTail rdna2_fragment_terminal_tail(const uint32_t* code, siz
         std::vector<Rdna2Inst> tail;
         size_t pc = target;
         bool cleared_exec = false, exported = false, closed = false;
+        bool low_only = false;
         // A terminal idiom is small. Bound work even when many body branches aim into one
         // very long NOP suffix; the existing NOP/END span service handles unlimited padding.
         while (pc < dwords && pc - target < 256) {
@@ -47,8 +48,10 @@ Rdna2FragmentTerminalTail rdna2_fragment_terminal_tail(const uint32_t* code, siz
                 // Architectural NOP, including its immediate, is transparent.
             } else if ((word & 0xffff0000u) == 0xbf810000u) {
                 closed = !cleared_exec || exported;
-            } else if (!cleared_exec && word == 0xbefe0480u) {
-                cleared_exec = true;   // S_MOV_B64 EXEC, inline integer zero; preserves SCC.
+            } else if (!cleared_exec && (word == 0xbefe0480u || word == 0xbefe0380u)) {
+                // S_MOV_B64 EXEC, 0, or S_MOV_B32 EXEC_LO, 0; both preserve SCC.
+                cleared_exec = true;
+                low_only = word == 0xbefe0380u;
             } else if (cleared_exec && !exported && (word & 0xffffe00fu) == 0xf8000000u &&
                        (((word >> 4) & 0x3fu) < 8u || ((word >> 4) & 0x3fu) == 9u ||
                         (((word >> 4) & 0x3fu) == 8u && !(word & (1u << 10))))) {
@@ -76,6 +79,7 @@ Rdna2FragmentTerminalTail rdna2_fragment_terminal_tail(const uint32_t* code, siz
         result.source_limit_required |= pc == dwords && !closed;
         if (!closed) continue;
         result.retained_dwords = std::max(result.retained_dwords, pc);
+        result.wave32_only |= low_only;
         for (const auto& instruction : tail) tails.emplace(instruction.pc, instruction);
     }
     // Two accepted targets must agree on instruction boundaries. An EXP's second word cannot

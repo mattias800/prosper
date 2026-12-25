@@ -232,9 +232,12 @@ bool RegionEmitter::emit_one_arm(const ForwardIf& F, uint32_t exec_cond) {
         if (!pre_masks.b32.contains(reg)) dead_b32_at_merge.insert(reg);
     for (int reg : pre_masks.b32)
         if (!rs.sreg_bool_b32.contains(reg)) dead_b32_at_merge.insert(reg);
+    // A branch to the discard behind the first END is part of the program too.
+    const auto& whole =
+        b.saved_mask_liveness_instructions.empty() ? ins : b.saved_mask_liveness_instructions;
     const bool dead_domain_difference =
         std::all_of(dead_b32_at_merge.begin(), dead_b32_at_merge.end(),
-                    [&](int reg) { return sgpr_dead_at_merge(ins, F.target_pc, reg); });
+                    [&](int reg) { return sgpr_dead_at_merge(whole, F.target_pc, reg); });
     if (!dead_domain_difference) {
         log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
                                  "live b32 mask domain differs across branch pc=%u merge=%u",

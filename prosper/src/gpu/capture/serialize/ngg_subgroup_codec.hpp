@@ -26,7 +26,8 @@ namespace prosper::gpu {
 
 inline constexpr uint32_t kNggCodecMaxGroups = 8;   // W 1..4 for Wave64, 1..8 for Wave32
 inline constexpr uint32_t kNggCodecMaxRuns = 1u << 20;
-inline constexpr uint32_t kNggCodecMaxSmall = 64;   // bindings, push words, PARAM targets
+inline constexpr uint32_t kNggCodecMaxSmall = 64;   // push words, PARAM targets
+inline constexpr uint32_t kNggCodecMaxBindings = 4096;   // Astro Bot binds more than 64
 
 inline void write_ngg_layout(Writer& w, const NggExportRecordLayout& layout) {
     w.u32(layout.words_per_lane);
@@ -56,7 +57,9 @@ inline bool write_ngg_subgroup_draw(Writer& w, const std::shared_ptr<const NggSu
         return true;
     }
     if (draw->groups.empty() || draw->groups.size() > kNggCodecMaxGroups ||
-        draw->runs.size() > kNggCodecMaxRuns)
+        draw->runs.size() > kNggCodecMaxRuns ||
+        draw->guest_bindings.size() > kNggCodecMaxBindings ||
+        draw->push_constants.size() > kNggCodecMaxSmall)
         return false;
     w.u8(1u);
     write_ngg_layout(w, draw->layout);
@@ -99,7 +102,7 @@ inline bool read_ngg_subgroup_draw(Reader& r, std::shared_ptr<const NggSubgroupD
     uint32_t groups = 0, runs = 0;
     if (!read_ngg_layout(r, draw->layout) || !r.u8(topology) || !r.u8(route) ||
         !r.u32(draw->vertices_per_primitive) || !r.u8(flags) || !r.u32(draw->lds_bytes) ||
-        !r.words_bounded(draw->guest_bindings, kNggCodecMaxSmall, "invalid NGG bindings") ||
+        !r.words_bounded(draw->guest_bindings, kNggCodecMaxBindings, "invalid NGG bindings") ||
         !r.words_bounded(draw->push_constants, kNggCodecMaxSmall, "invalid NGG push words") ||
         !r.u32(groups) || !groups || groups > kNggCodecMaxGroups)
         return false;

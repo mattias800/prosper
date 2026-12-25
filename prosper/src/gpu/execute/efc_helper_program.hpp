@@ -226,4 +226,35 @@ inline bool is_agc_decompress_htile_operation(uint32_t cb_color_control, uint32_
            is_agc_efc_rect_vertex_program(vertex_code, vertex_dwords, shape);
 }
 
+// The draw is AGC's rectangle under DB_RENDER_CONTROL.RESUMMARIZE_ENABLE: the depth block rebuilds its
+// per-tile HTILE summary from the depth and stencil the surface already holds. prosper keeps no such
+// summary, so there is nothing to do; and it must not run as a draw, because the rectangle comes with
+// the depth state of whatever preceded it. Astro Bot (PPSA21564) ends the first half of a geometry
+// pass it splits over two command buffers this way, under the pass's own state: Z test LESS_EQUAL, Z
+// write on, stencil compare mask 0, no colour output. Drawn literally, the rectangle's constant 0.5
+// replaced the frame's whole depth image, and everything drawn after it failed the depth test.
+//
+// Keyed on the rectangle as well as on the bit, like the operations above, since titles leave
+// DB_RENDER_CONTROL latched on ordinary draws; MODE does not matter, the operation is the depth
+// block's. A clear bit beside it is a clear, which does change the depth, and `writes_colour` (a colour
+// mask left open, outside the metadata modes above) is an ordinary draw under a latched bit: neither
+// is this operation. CONFIDENCE: HIGH that the surface keeps its contents (the title's own later draws test
+// against the depth from before it).
+inline bool
+is_agc_resummarize_htile_operation(uint32_t db_render_control, bool writes_colour,
+                                   const uint32_t* vertex_code, size_t vertex_dwords,
+                                   const AgcHelperDrawShape& shape = kAgcHelperRectDraw) {
+    namespace P = prosper::agc::Pm4;
+    const auto set = [&](uint32_t shift, uint32_t mask) {
+        return ((db_render_control >> shift) & mask) != 0;
+    };
+    return set(P::DB_RENDER_CONTROL_RESUMMARIZE_ENABLE_SHIFT,
+               P::DB_RENDER_CONTROL_RESUMMARIZE_ENABLE_MASK) &&
+           !set(P::DB_RENDER_CONTROL_DEPTH_CLEAR_ENABLE_SHIFT,
+                P::DB_RENDER_CONTROL_DEPTH_CLEAR_ENABLE_MASK) &&
+           !set(P::DB_RENDER_CONTROL_STENCIL_CLEAR_ENABLE_SHIFT,
+                P::DB_RENDER_CONTROL_STENCIL_CLEAR_ENABLE_MASK) &&
+           !writes_colour && is_agc_efc_rect_vertex_program(vertex_code, vertex_dwords, shape);
+}
+
 }   // namespace prosper::gpu
