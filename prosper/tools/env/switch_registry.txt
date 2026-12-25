@@ -640,7 +640,6 @@ PROSPER_NO_GPU_DETILE  unclassified
 PROSPER_NO_GPU_DETILE_2D  unclassified
 PROSPER_NO_GPU_DETILE_INPUT_REUSE  unclassified
 PROSPER_NO_GPU_INDIRECT_DISPATCH  unclassified
-PROSPER_NO_GPU_PACKED_RTT  unclassified
 PROSPER_NO_GPU_LINEAR_RESULT  host-capability  # linear compute results are written back on the CPU at once
 PROSPER_NO_GPU_RETILE  unclassified
 PROSPER_NO_GPU_RETILE_PACKED_EXTENSION  unclassified

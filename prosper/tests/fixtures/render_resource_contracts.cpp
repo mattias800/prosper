@@ -53,7 +53,7 @@ std::array<uint32_t, 4> backend_sampled_component_swizzle(
     if (((guest == VK_FORMAT_B8G8R8A8_UNORM || guest == VK_FORMAT_B8G8R8A8_SRGB) &&
          backend_color_format(guest) == VK_FORMAT_R8G8B8A8_UNORM) ||
         guest == VK_FORMAT_B8G8R8A8_UINT || guest == VK_FORMAT_B8G8R8A8_SINT ||
-        guest == VK_FORMAT_A2R10G10B10_UINT_PACK32) {
+        guest == VK_FORMAT_A2R10G10B10_UINT_PACK32 || guest == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
         for (uint32_t& selector : result) {
             if (selector == 4u) selector = 6u;
             else if (selector == 6u) selector = 4u;

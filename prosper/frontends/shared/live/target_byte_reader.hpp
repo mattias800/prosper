@@ -72,8 +72,11 @@ read_target_bytes(RttCache& cache, uint64_t addr, uint32_t bytes, std::vector<ui
             return Result::InvalidRange;
         // A DMA copy reads GUEST memory: a CB_COLOR ALT target holds BGRA there, while the
         // renderer keeps it as canonical RGBA8 (#4291). Hand over the guest's order (#4686 N1).
-        if (bpp == 4u && (live_target_component_order_bgra(surface.guest_format, format) ||
-                          guest_format_is_bgra_integer(surface.guest_format)))
+        if (format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+            live_target_component_order_bgra(surface.guest_format, format))
+            copy_canonical_rgb10a2_range_swapped(surface.rgba->data(), offset, bytes, output);
+        else if (bpp == 4u && (live_target_component_order_bgra(surface.guest_format, format) ||
+                               guest_format_is_bgra_integer(surface.guest_format)))
             copy_canonical_rgba8_range_as_bgra(surface.rgba->data(), offset, bytes, output);
         else
             output.assign(surface.rgba->begin() + static_cast<size_t>(offset),

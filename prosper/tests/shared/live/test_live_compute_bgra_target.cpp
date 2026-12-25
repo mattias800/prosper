@@ -1,6 +1,6 @@
 // #4291: a CB_COLOR ALT (BGRA) render target is kept by the renderer as canonical RGBA8. Compute
 // must still observe the GUEST's component order through every handoff the live renderer offers:
-// the CPU snapshot, the in-place sampled view, the exact-bits and packed-10 copies and the storage
+// the CPU snapshot, the in-place sampled view, the exact-bits copy, ten-bit views and the storage
 // seeds -- while the snapshot itself stays the canonical picture for replay dumps. Drives the
 // real live renderer and live compute backend, so each arm reaches the production path; the
 // mutation that removes each path's order handling turns its arm red.
@@ -161,23 +161,48 @@ TEST(LiveComputeBgraTarget, ComputeObservesGuestComponentOrder) {
         EXPECT_EQ(output, guest_order) << arm.name << ": compute observes the guest's BGRA order";
     }
 
-    // Packed-10 view: the GPU conversion reads the renderer image's components in place, so it
-    // must decline and let the CPU reconstruct from the guest-order snapshot. Observed as FLOAT32.
+    // Ten-bit view: the guest's bytes, blue in the lowest one, taken as one word. Observed as FLOAT32.
+    const auto sample_tenbit = [&] {
+        std::vector<float> floats(size_t(Width) * 4, -99.0f);
+        const ComputeItem item =
+            copy_item(color, ResourceClass::Texture, DataFormat::Unorm2_10_10_10,
+                      DataFormat::Float32, floats.data(), indices, dummy);
+        EXPECT_FALSE(item.spirv.empty());
+        EXPECT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+        return floats;
+    };
     {
         produce();
-        std::vector<float> floats(size_t(Width) * 4, -99.0f);
-        ComputeItem item = copy_item(color, ResourceClass::Texture, DataFormat::Unorm2_10_10_10,
-                                     DataFormat::Float32, floats.data(), indices, dummy);
-        ASSERT_FALSE(item.spirv.empty());
-        ASSERT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+        const std::vector<float> floats = sample_tenbit();
         bool all = true;
-        for (size_t i = 0; i < floats.size(); ++i) {
-            const uint32_t scale = i % 4 == 3 ? 3u : 1023u;
-            const uint32_t q = (guest_order[i] * scale + 127u) / 255u;
-            all = all && floats[i] == float(q) / float(scale);
+        for (size_t t = 0; t < Width; ++t) {
+            uint32_t word = 0;
+            std::memcpy(&word, &guest_order[t * 4], sizeof(word));
+            for (uint32_t c = 0; c < 4; ++c) {
+                const uint32_t maximum = c == 3 ? 3u : 1023u;
+                all = all &&
+                      floats[t * 4 + c] == float((word >> (c * 10)) & maximum) / float(maximum);
+            }
         }
-        EXPECT_TRUE(all) << "packed-10 view observes the guest's BGRA order; texel 0 = "
-                         << floats[0] << "," << floats[1] << "," << floats[2] << "," << floats[3];
+        EXPECT_TRUE(all) << "texel 0 = " << floats[0] << "," << floats[1] << "," << floats[2] << ","
+                         << floats[3];
+    }
+    // A target of the swapped ten-bit format: drawn at ten bits, and read with blue first. The half is
+    // 512/1023 or 511/1023 there, which no eight-bit value is.
+    {
+        producer.ps.color_targets[0].format = VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+        produce();
+        const std::vector<float> floats = sample_tenbit();
+        EXPECT_EQ(floats[0], 0.0f);
+        EXPECT_EQ(floats[2], 1.0f);
+        EXPECT_EQ(floats[3], 1.0f);
+        EXPECT_NEAR(floats[1], 0.5f, 0.0005f);
+        LiveTargetSnapshot snapshot;
+        ASSERT_TRUE(read_live_render_target(color, snapshot) && snapshot.pixels);
+        EXPECT_EQ(snapshot.format, LiveTargetPixelFormat::Rgb10a2Unorm);
+        EXPECT_TRUE(snapshot.component_order_bgra);
+        EXPECT_EQ(sample_tenbit(), floats) << "the CPU snapshot gives the same numbers";
+        producer.ps.color_targets[0].format = VK_FORMAT_B8G8R8A8_UNORM;
     }
 
     // Native RGBA8 storage READ of the whole target: the exact-view standalone seed. The identity

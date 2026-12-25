@@ -143,6 +143,8 @@ bool sampled_msaa_fetch_shape_supported(const prosper::gpu::ShaderResource& reso
 // first exact path deliberately narrow; compressed, sRGB, array/cube/volume, and storage images retain
 // their existing materialization until those shapes have their own upload contracts.
 bool native_r11_sampled_upload_supported(const prosper::gpu::ShaderResource& resource);
+// The same for a 10:10:10:2 UNORM texture in guest memory: uploaded as it is, not cut to eight bits.
+bool native_rgb10a2_sampled_upload_supported(const prosper::gpu::ShaderResource& resource);
 
 // Native BCn sampled upload (#3873): the Vulkan format (as its numeric VkFormat value) a guest BCn
 // texture of this SHAPE uploads as when the device can sample it, or 0 when it keeps the CPU

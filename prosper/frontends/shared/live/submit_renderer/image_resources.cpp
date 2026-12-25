@@ -1423,6 +1423,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool native_r11_sampled = native_r11_eligible &&
                   PROSPER_ENV_VALUE("PROSPER_NO_NATIVE_R11_SAMPLED") == nullptr &&
                   native_r11_sampled_selector().includes(r.gpu_addr);
+              const bool native_rgb10a2_sampled = native_rgb10a2_sampled_upload_supported(r);
               if (native_r11_eligible &&
                   PROSPER_ENV_VALUE("PROSPER_NATIVE_R11_SAMPLED_LOG") != nullptr) {
                   static std::set<uint64_t> logged_native_r11;
@@ -1594,6 +1595,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   : native_r8_sampled          ? VK_FORMAT_R8_UNORM
                   : native_rg8_sampled         ? VK_FORMAT_R8G8_UNORM
                   : native_r11_sampled         ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
+                  : native_rgb10a2_sampled     ? VK_FORMAT_A2B10G10R10_UNORM_PACK32
                   : native_bc_sampled          ? native_bc_format
                   : sampled_source_f32         ? VK_FORMAT_R16G16B16A16_SFLOAT
                                                : VK_FORMAT_R8G8B8A8_UNORM;
@@ -4784,10 +4786,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       tp[t * 4 + 3] = 255;
                   }
               }
-              // Packed R10G10B10A2 UNORM (GFX10 IMG_FMT 50 / "2_10_10_10_UNORM"):
-              // the generic 4-B read and detile above preserve packed texels; normalize each
+              // Packed R10G10B10A2 UNORM (GFX10 IMG_FMT 50 / "2_10_10_10_UNORM") of a shape
+              // outside the native upload above: the generic 4-B read and detile above preserve packed texels; normalize each
               // field to the RGBA8 image format used by this renderer before sampling.
               if (!rtt_hit && !dcc_fast_clear_done && !portable_raw_uvec4_storage &&
+                  !native_rgb10a2_sampled &&
                   r.format == prosper::gpu::DataFormat::Unorm2_10_10_10) {
                   uint8_t* tp = texture_pixels.data();
                   const size_t decoded_texels =

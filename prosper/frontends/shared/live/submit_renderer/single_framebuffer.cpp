@@ -63,7 +63,15 @@ void render_single_framebuffer(SingleFramebufferContext& ctx) {
     }
     // RTT (#167): cache these rendered pixels under this submit's render-target base, so a later
     // composite pass that samples that address gets the scene we drew (not empty guest memory).
-    selected_pixels = std::make_shared<const std::vector<uint8_t>>(std::move(rendered));
+    // This path keeps and shows eight-bit pictures only.
+    const auto guest_format =
+        items.empty() ? VK_FORMAT_R8G8B8A8_UNORM
+                      : static_cast<VkFormat>(prosper::frontend::mrt_raw_format(items.front(), 0));
+    const bool ten_bit = guest_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+                         guest_format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+    selected_pixels =
+        cpu_scanout_pixels(ten_bit ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM,
+                           std::make_shared<const std::vector<uint8_t>>(std::move(rendered)));
     selected_source_submit = !items.empty() ? phase.source_submit : 0;
 }
 

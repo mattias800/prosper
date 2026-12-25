@@ -18,6 +18,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <cstring>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -33,8 +35,10 @@ namespace prosper::frontend {
 // #4291: a CB_COLOR ALT target holds BGRA guest bytes, and the renderer keeps it as canonical RGBA8.
 // True exactly when that translation is in effect for (guest format, host image format).
 constexpr bool live_target_component_order_bgra(VkFormat guest_format, VkFormat host_format) {
-    return (guest_format == VK_FORMAT_B8G8R8A8_UNORM || guest_format == VK_FORMAT_B8G8R8A8_SRGB) &&
-           host_format == VK_FORMAT_R8G8B8A8_UNORM;
+    return ((guest_format == VK_FORMAT_B8G8R8A8_UNORM || guest_format == VK_FORMAT_B8G8R8A8_SRGB) &&
+            host_format == VK_FORMAT_R8G8B8A8_UNORM) ||
+           (guest_format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 &&
+            host_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
 }
 
 // The integer form of the same swap. Compute and captures refuse such a target; a DMA copy undoes it.
@@ -50,10 +54,9 @@ constexpr uint32_t live_target_host_selector(uint32_t selector, bool component_o
     return selector == 4u ? 6u : selector == 6u ? 4u : selector;
 }
 
-// A raw bit copy, the packed-10 conversion and a storage seed all move components in the order
-// they sit in, so a BGRA-as-RGBA target would arrive with R and B exchanged. The bit copy and the
-// packed-10 conversion decline and take the CPU snapshot, which live compute swaps into guest
-// order (below). An RGBA8 storage seed is instead recorded through BgraSeedScratch (#4428). Only a
+// A raw bit copy and a storage seed move components in the order they sit in, so a BGRA-as-RGBA
+// target would arrive with R and B exchanged. The bit copy declines and takes the CPU snapshot,
+// which live compute swaps into guest order (below). An RGBA8 storage seed is instead recorded through BgraSeedScratch (#4428). Only a
 // sampled view can compose the swap into its selector (above).
 
 // Copies the guest byte range [offset, offset + bytes) of a BGRA target held as canonical RGBA8:
@@ -75,6 +78,44 @@ inline void swap_rgba8_red_blue(std::vector<uint8_t>& pixels) {
     for (size_t i = 0; i + 3 < pixels.size(); i += 4) std::swap(pixels[i], pixels[i + 2]);
 }
 
+// Exchanges the two outer ten-bit fields of every packed word: A2R10G10B10 <-> A2B10G10R10.
+inline uint32_t swap_rgb10a2_red_blue(uint32_t word) {
+    return (word & 0xc00ffc00u) | ((word & 0x3ffu) << 20) | ((word >> 20) & 0x3ffu);
+}
+inline void swap_rgb10a2_red_blue(std::vector<uint8_t>& pixels) {
+    for (size_t i = 0; i + 3 < pixels.size(); i += 4) {
+        uint32_t word = 0;
+        std::memcpy(&word, pixels.data() + i, sizeof(word));
+        word = swap_rgb10a2_red_blue(word);
+        std::memcpy(pixels.data() + i, &word, sizeof(word));
+    }
+}
+
+// copy_canonical_rgba8_range_as_bgra for a target the guest keeps as A2R10G10B10.
+inline void copy_canonical_rgb10a2_range_swapped(const uint8_t* canonical, uint64_t offset,
+                                                 uint32_t bytes, std::vector<uint8_t>& out) {
+    out.resize(bytes);
+    for (uint32_t k = 0; k < bytes; ++k) {
+        const uint64_t i = offset + k;
+        uint32_t word = 0;
+        std::memcpy(&word, canonical + (i & ~uint64_t{3}), sizeof(word));
+        out[k] = static_cast<uint8_t>(swap_rgb10a2_red_blue(word) >> ((i & 3u) * 8u));
+    }
+}
+
+// Gives a CPU snapshot of a target held in canonical order (above) the guest's own component order.
+inline void restore_guest_component_order(prosper::gpu::LiveTargetSnapshot& snapshot) {
+    if (!snapshot.component_order_bgra || !snapshot.pixels) return;
+    const bool packed = snapshot.format == prosper::gpu::LiveTargetPixelFormat::Rgb10a2Unorm;
+    if (!packed && snapshot.format != prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm) return;
+    auto guest_order = std::make_shared<std::vector<uint8_t>>(*snapshot.pixels);
+    if (packed)
+        swap_rgb10a2_red_blue(*guest_order);
+    else
+        swap_rgba8_red_blue(*guest_order);
+    snapshot.pixels = std::move(guest_order);
+}
+
 // How one texel of the renderer's CPU snapshot is laid out. Conversion loops that implement a
 // subset of the layouts branch on THIS rather than on "is it RGBA8, else assume FP16", so a new
 // pixel format must be classified explicitly before it can reach a decoder that cannot read it.
@@ -83,7 +124,7 @@ enum class LiveTargetSourceLayout : uint8_t {
     Float16x4,
     PackedR11G11B10,
     Unorm8x1,
-    Integer,   // the guest's own integer or 16-bit UNORM texels, usable only byte for byte
+    Integer,   // the guest's own integer or wide UNORM texels, usable only byte for byte
     Float32x1,
     Unorm8x2,
     Float32x4,
@@ -125,6 +166,7 @@ constexpr LiveTargetSourceLayout live_target_source_layout(
         case prosper::gpu::LiveTargetPixelFormat::R16Unorm:
         case prosper::gpu::LiveTargetPixelFormat::Rg16Unorm:
         case prosper::gpu::LiveTargetPixelFormat::Rgba16Unorm:
+        case prosper::gpu::LiveTargetPixelFormat::Rgb10a2Unorm:
             return LiveTargetSourceLayout::Integer;
         case prosper::gpu::LiveTargetPixelFormat::R32Float:
             return LiveTargetSourceLayout::Float32x1;
@@ -190,6 +232,8 @@ constexpr VkFormat live_target_pixel_format_vk(prosper::gpu::LiveTargetPixelForm
         case prosper::gpu::LiveTargetPixelFormat::R16Unorm: return VK_FORMAT_R16_UNORM;
         case prosper::gpu::LiveTargetPixelFormat::Rg16Unorm: return VK_FORMAT_R16G16_UNORM;
         case prosper::gpu::LiveTargetPixelFormat::Rgba16Unorm: return VK_FORMAT_R16G16B16A16_UNORM;
+        case prosper::gpu::LiveTargetPixelFormat::Rgb10a2Unorm:
+            return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -238,10 +282,11 @@ inline uint32_t guest_view_texel_bytes(prosper::gpu::DataFormat view, uint32_t c
     return packed ? packed : prosper::gpu::data_format_bytes(view) * (components ? components : 1u);
 }
 
-// The renderer keeps this target as the guest's 16-bit UNORM texels.
-inline bool live_target_is_unorm16(prosper::gpu::LiveTargetPixelFormat target) {
+// The renderer keeps this target as the guest's own UNORM texels of more than eight bits a channel.
+inline bool live_target_is_wide_unorm(prosper::gpu::LiveTargetPixelFormat target) {
     const auto* row = prosper::gpu::color_target_format(target);
-    return row && row->view == prosper::gpu::DataFormat::Unorm16;
+    return row && (row->view == prosper::gpu::DataFormat::Unorm16 ||
+                   row->view == prosper::gpu::DataFormat::Unorm2_10_10_10);
 }
 
 // Vulkan leaves rendering to, and blending in, some formats the renderer keeps up to the device. Names
@@ -267,7 +312,7 @@ inline uint32_t report_unrenderable_target_formats(VkPhysicalDevice device) {
     return missing;
 }
 
-// The guest view covers exactly the bytes of one texel of an integer or 16-bit UNORM target. The
+// The guest view covers exactly the bytes of one texel of an integer or wide UNORM target. The
 // renderer keeps such a target as the guest's own texel bytes, so any view of the same size reads
 // them as they are.
 inline bool target_bytes_match(prosper::gpu::LiveTargetPixelFormat target,
@@ -286,8 +331,8 @@ constexpr uint32_t live_target_vk_format_bytes(VkFormat vk_format) {
 }
 
 // Bytes per texel of a GUEST colour-target format (the raw CB format, not the renderer's canonical
-// host storage). Host storage keeps the float formats on a short list, the 16-bit UNORM formats and
-// every integer format (#4703), and folds the rest -- the SNORM and 2_10_10_10 UNORM formats among
+// host storage). Host storage keeps the float formats on a short list, the wide UNORM formats and
+// every integer format (#4703), and folds the rest -- the SNORM formats among
 // them -- into RGBA8 (tests/fixtures/backend_color_formats.h). Zero for packed or unrecognised
 // formats: unknown is never grounds to refuse.
 constexpr uint32_t live_target_guest_format_bytes(VkFormat format) {
@@ -385,6 +430,8 @@ storage_target_format(const prosper::gpu::ShaderResource& r) {
         return prosper::gpu::LiveTargetPixelFormat::R11G11B10Float;
     if (r.format == prosper::gpu::DataFormat::Unorm8 && components == 1)
         return prosper::gpu::LiveTargetPixelFormat::R8Unorm;
+    if (r.format == prosper::gpu::DataFormat::Unorm2_10_10_10 && components == 4)
+        return prosper::gpu::LiveTargetPixelFormat::Rgb10a2Unorm;
     return std::nullopt;
 }
 } // namespace prosper::frontend

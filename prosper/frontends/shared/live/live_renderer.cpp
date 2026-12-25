@@ -293,6 +293,12 @@ bool native_r11_sampled_upload_supported(const prosper::gpu::ShaderResource& res
         resource.num_components == 3u && !resource.compression_enabled && !resource.srgb;
 }
 
+bool native_rgb10a2_sampled_upload_supported(const prosper::gpu::ShaderResource& resource) {
+    return resource.cls == prosper::gpu::ResourceClass::Texture && resource.img_dim == 1u &&
+           resource.depth == 1u && resource.format == prosper::gpu::DataFormat::Unorm2_10_10_10 &&
+           resource.num_components == 4u && !resource.compression_enabled && !resource.srgb;
+}
+
 // BC6H is HDR. Uploaded natively it samples values above 1.0, which is what hardware returns --
 // but this renderer works in gamma space end to end (NOTE(#263) in render_runner.h): an sRGB
 // albedo is sampled without linearisation and nothing re-encodes on output. A baked lightmap
@@ -1395,9 +1401,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 published.h = write.height;
                 published.volume_depth = 0;
                 published.format = format;
-                published.written_as(write.guest_format ? static_cast<VkFormat>(write.guest_format)
-                                                        : format,
-                                     write.guest_memory_current);
+                published.written_as(format, write.guest_memory_current);
                 published.gpu_valid = false;
                 if (trace_write)
                     std::fprintf(stderr,
@@ -1428,9 +1432,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             published.h = write.height;
             published.volume_depth = 0;
             published.format = format;
-            published.written_as(write.guest_format ? static_cast<VkFormat>(write.guest_format)
-                                                    : format,
-                                 write.guest_memory_current);
+            published.written_as(format, write.guest_memory_current);
             published.gpu_valid = true;
             if (trace_write)
                 std::fprintf(stderr,

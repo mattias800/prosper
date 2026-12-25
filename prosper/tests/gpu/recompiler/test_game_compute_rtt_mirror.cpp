@@ -5,7 +5,6 @@
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "shared/live/gpu_retile.hpp"
-#include "shared/live/unorm10_snapshot.hpp"
 #include "shared/compute/storage_image_alias_plan.hpp"
 #include "fixtures/render_runner.h"
 #include "gpu/texture/tile.hpp"
@@ -1596,14 +1595,10 @@ static int run_destination_mirror_regression() {
                   "control: the 2D-only shape rule keeps one-layer arrays on CPU publication");
         }
     }
-    // Packed R10G10B10A2 UNORM: graphics holds this guest colour format as an RGBA8 image, while
-    // compute stores it natively as A2B10G10R10. The exact-result mirror converts on the GPU with the
-    // CPU path's integer rounding (PackedRttConversion::record_packed10_to_rgba8) instead of unpacking
-    // every texel on the CPU (publish_unorm10_as_rgba8). Before it these results were declined as
-    // "format-unmapped". Every 10-bit value appears once per channel -- a DIFFERENT permutation in each
-    // colour channel (R = t, G = t ^ 0x155, B = 1023 - t), so a channel swap cannot pass -- and every
-    // alpha value in a row. Each output byte is compared with the CPU table: a float conversion (a
-    // blit) rounds 48 of the 1,024 values one step low on RADV, which a single-value check cannot see.
+    // Packed R10G10B10A2 UNORM: graphics and compute both keep it as A2B10G10R10, so the result reaches
+    // the renderer image as the bits that were stored. Every 10-bit value appears once per channel -- a
+    // DIFFERENT permutation in each colour channel (R = t, G = t ^ 0x155, B = 1023 - t), so a channel swap
+    // cannot pass -- and every alpha value in a row.
     {
         constexpr uint32_t PW = 256, PH = 4;
         std::vector<uint8_t> p10_guest(size_t{PW} * PH * 4, 0x5a);
@@ -1696,11 +1691,9 @@ static int run_destination_mirror_regression() {
         p10_request.height = PH;
         LiveTargetImageImport p10_import;
         CHECK(import_live_render_target_image(p10_address, p10_request, p10_import) &&
-                  p10_import.valid() && p10_import.format == LiveTargetPixelFormat::Rgba8Unorm &&
-                  p10_import.native_format == VK_FORMAT_R8G8B8A8_UNORM,
-              "completed R10G10B10A2 mirror leaves a readable RGBA8 renderer image");
-        CHECK(p10_import.guest_format == prosper::frontend::kUnorm10GuestFormat,
-              "the mirrored image is recorded as a folded 2_10_10_10 target");
+                  p10_import.valid() && p10_import.format == LiveTargetPixelFormat::Rgb10a2Unorm &&
+                  p10_import.native_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+              "completed R10G10B10A2 mirror leaves a readable 10-bit renderer image");
         LiveTargetSnapshot p10_snapshot;
         CHECK(read_live_render_target(p10_address, p10_snapshot) &&
                   p10_snapshot.guest_memory_current,
@@ -1708,36 +1701,19 @@ static int run_destination_mirror_regression() {
         release_live_render_target_image(p10_address);
         std::vector<uint8_t> p10_pixels;
         std::string p10_error;
-        const bool read = prosper::test::readback_persistent_color_target(p10_address, PW, PH,
-                                                                          VK_FORMAT_R8G8B8A8_UNORM,
-                                                                          p10_pixels, p10_error) &&
-                          p10_pixels.size() == size_t{PW} * PH * 4;
-        size_t mismatches[4] = {};
-        for (size_t t = 0; read && t < p10_words.size(); ++t) {
-            const uint32_t w = p10_words[t];
-            const uint8_t* px = p10_pixels.data() + t * 4;
-            mismatches[0] += px[0] != prosper::frontend::kUnorm10To8[w & 0x3ffu];
-            mismatches[1] += px[1] != prosper::frontend::kUnorm10To8[(w >> 10) & 0x3ffu];
-            mismatches[2] += px[2] != prosper::frontend::kUnorm10To8[(w >> 20) & 0x3ffu];
-            mismatches[3] += px[3] != prosper::frontend::kUnorm2To8[w >> 30];
-        }
-        if (mismatches[0] || mismatches[1] || mismatches[2] || mismatches[3])
-            std::fprintf(stderr, "R10G10B10A2 mismatches R=%zu G=%zu B=%zu A=%zu of %zu\n",
-                         mismatches[0], mismatches[1], mismatches[2], mismatches[3],
-                         p10_words.size());
-        CHECK(read && !mismatches[0] && !mismatches[1] && !mismatches[2] && !mismatches[3],
-              "R10G10B10A2 renderer image equals the CPU path's conversion byte for byte");
+        CHECK(prosper::test::readback_persistent_color_target(
+                  p10_address, PW, PH, VK_FORMAT_A2B10G10R10_UNORM_PACK32, p10_pixels, p10_error) &&
+                  p10_pixels == p10_guest,
+              "the renderer image holds the stored words");
         CHECK(!render_submit_items({p10_producer}, PW, PH).empty() &&
                   read_live_render_target(p10_address, p10_snapshot) &&
                   !p10_snapshot.guest_memory_current,
               "a draw over the target ends that");
-        // A packed-10 sampled binding is never a raw import of the RGBA8 renderer image, so the
-        // raw-copy seed and result mirror (seed_from_imported) can never reach this format.
-        CHECK(!prosper::frontend::direct_sampled_rtt_compatible(
-                  DataFormat::Unorm2_10_10_10, 4, LiveTargetPixelFormat::Rgba8Unorm, true) &&
+        CHECK(prosper::frontend::direct_sampled_rtt_compatible(
+                  DataFormat::Unorm2_10_10_10, 4, LiveTargetPixelFormat::Rgb10a2Unorm, true) &&
                   !prosper::frontend::direct_sampled_rtt_compatible(
-                      DataFormat::Unorm2_10_10_10, 4, LiveTargetPixelFormat::Rgba8Unorm, false),
-              "packed R10G10B10A2 never imports the RGBA8 renderer image raw");
+                      DataFormat::Unorm2_10_10_10, 4, LiveTargetPixelFormat::Rgba8Unorm, true),
+              "a packed 10-bit view binds the 10-bit image, never an RGBA8 one");
     }
     // R8Unorm (one 8-bit channel) is the same destination-mirror shape as RGBA8: the shader writes a
     // native R8_UNORM storage image and the renderer's R8_UNORM image seeds and receives it by an

@@ -430,8 +430,6 @@ void live_compute_fail_next_buffer_readback_for_test();
 // Consumed only by a device-resolved indirect dispatch after its fence proves completion.
 void live_compute_fail_next_indirect_readback_for_test();
 bool live_compute_indirect_readback_fault_pending_for_test();
-// Inject an optional conversion-admission result; does not fail an actual driver call.
-void live_compute_fail_next_packed_rtt_setup_for_test(bool device_lost);
 // One-shot failure at retile's actual allocation/eager-map driver boundary.
 void live_compute_fail_next_retile_memory_for_test(bool mapping, bool device_lost);
 bool live_compute_retile_memory_fault_pending_for_test();

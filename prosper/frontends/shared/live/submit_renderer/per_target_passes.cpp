@@ -895,6 +895,8 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
             // content but silently falls back to its clear color erases everything the
             // earlier pass produced (an opaque-black clear wipes a transparent UI RT —
             // #320's dialogue overlay). Make the decision and its reason visible.
+            if (!seed && !gpu_seed_available && !retained_uniform_clear && sit != g_rtt.end())
+                announce_load_in_another_format(base, sit->second, gw, gh, pass_format);
             if (rtt_log && !seed && !gpu_seed_available) {
                 if (sit == g_rtt.end())
                     fprintf(stderr, "[rtt] seed miss target=0x%llx reason=no-entry\n",
@@ -1430,27 +1432,32 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
         if (timing_enabled && !pass.empty() && pass.front()->ps.color0_format == 0)
             ++pending_timing.publish_candidate_fmt0;
         if (!explicit_depth_extent && !rendered_pixels.empty() &&
-            pass_format == VK_FORMAT_R8G8B8A8_UNORM) {
+            (pass_format == VK_FORMAT_R8G8B8A8_UNORM ||
+             (cpu_scanout_format(pass_format) && base && (base == front_va || is_vo)))) {
+            const auto picture = cpu_scanout_pixels(pass_format, pass_pixels);
             // Recorded alongside each candidate rather than re-derived at selection
             // time: by then the pass loop has moved on and `pass` no longer refers to
             // the pass that produced these pixels (#2283).
             const uint32_t candidate_fmt =
                 pass.empty() ? kNoPassFormat : pass.front()->ps.color0_format;
             if (base && base == front_va) {                          // the flipped buffer
-                px_front = pass_pixels; px_front_w = gw; px_front_h = gh;
+                px_front = picture;
+                px_front_w = gw;
+                px_front_h = gh;
                 px_front_base = base; px_front_fmt = candidate_fmt;
                 px_front_source_submit = pass_source_submit;
             }
             if (is_vo) {                                            // any registered scanout
-                px_vo = pass_pixels; px_vo_w = gw; px_vo_h = gh;
+                px_vo = picture;
+                px_vo_w = gw;
+                px_vo_h = gh;
                 px_vo_base = base; px_vo_fmt = candidate_fmt;
                 px_vo_source_submit = pass_source_submit;
             }
-            px_last = pass_pixels;                                  // last non-empty (fallback)
+            px_last = picture;   // last non-empty (fallback)
             px_last_w = gw; px_last_h = gh; px_last_base = base; px_last_fmt = candidate_fmt;
             px_last_source_submit = pass_source_submit;
-        } else if (!explicit_depth_extent && !rendered_pixels.empty() &&
-                   prefix_inspect_publish()) {
+        } else if (!explicit_depth_extent && !rendered_pixels.empty() && prefix_inspect_publish()) {
             PrefixInspectionContext publish_prefix_inspection_ctx{
                 .rendered_pixels = rendered_pixels,
                 .gw = gw,

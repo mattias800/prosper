@@ -34,15 +34,16 @@ inline bool snapshot_result_format(const BoundImage& bi, const prosper::gpu::Sha
 
 // Guest memory holds the published result too, as the same bytes, and a reader that cannot use the
 // UNORM16 image may take it from there (see draw_reads_guest_memory_instead).
-inline bool result_is_also_in_guest_memory(const BoundImage& bi) {
-    return bi.held_bytes_target && live_target_is_unorm16(*bi.held_bytes_target);
+inline bool result_is_also_in_guest_memory(const BoundImage& bi,
+                                           const prosper::gpu::ShaderResource& r) {
+    const auto format = bi.held_bytes_target ? bi.held_bytes_target : storage_target_format(r);
+    return format && live_target_is_wide_unorm(*format);
 }
 
 // The format of the renderer image that can take the result of `r` on the GPU. False: none can.
-inline bool renderer_result_format(const prosper::gpu::ShaderResource& r, bool unorm10_convert,
+inline bool renderer_result_format(const prosper::gpu::ShaderResource& r,
                                    prosper::gpu::LiveTargetPixelFormat& format) {
-    const auto found = unorm10_convert ? prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm
-                                       : storage_target_format(r);
+    const auto found = storage_target_format(r);
     if (found) format = *found;
     return found.has_value();
 }
@@ -50,13 +51,13 @@ inline bool renderer_result_format(const prosper::gpu::ShaderResource& r, bool u
 // `bi`, a store through the view `r`, was seeded from a renderer target of `format`: remember one
 // that keeps the guest's bytes, so the result goes back into it in that format (#4713).
 //
-// A 16-bit UNORM target does not take back the result of a view that has a renderer format of its
-// own: the next reader has a view of that kind, and a UNORM16 image would give it other numbers.
+// A wide UNORM target does not take back the result of a view that has a renderer format of its
+// own: the next reader has a view of that kind, and the wide image would give it other numbers.
 inline void hold_target_bytes(BoundImage& bi, const prosper::gpu::ShaderResource& r,
                               prosper::gpu::LiveTargetPixelFormat format) {
     const auto* native = prosper::gpu::color_target_format(format);
     if (!native || !prosper::gpu::color_target_keeps_bytes(*native)) return;
-    if (native->view == prosper::gpu::DataFormat::Unorm16 && storage_target_format(r)) return;
+    if (live_target_is_wide_unorm(format) && storage_target_format(r)) return;
     bi.held_bytes_target = format;
 }
 

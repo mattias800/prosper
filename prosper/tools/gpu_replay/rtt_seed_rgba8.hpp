@@ -139,6 +139,16 @@ inline std::vector<uint8_t> rtt_seed_to_rgba8(const prosper::gpu::GpuCaptureRttS
         case F::Rgb10a2Uint:
             write_integer_rgba8(seed, *prosper::gpu::color_target_format(seed.format), rgba);
             return rgba;
+        case F::Rgb10a2Unorm:
+            for (size_t texel = 0; texel < texels; ++texel)
+                for (uint32_t channel = 0; channel < 4; ++channel) {
+                    const auto [value, bits] = prosper::gpu::integer_target_channel(
+                        *prosper::gpu::color_target_format(seed.format), src + texel * 4, channel);
+                    const uint32_t maximum = (1u << bits) - 1u;
+                    rgba[texel * 4 + channel] =
+                        static_cast<uint8_t>((value * 255u + maximum / 2u) / maximum);
+                }
+            return rgba;
         case F::R16Unorm:
         case F::Rg16Unorm:
         case F::Rgba16Unorm: {

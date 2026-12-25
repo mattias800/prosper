@@ -74,11 +74,7 @@ RendererLevel copy_renderer_level(const ShaderResource& resource, const MipChain
     if (resource.format == DataFormat::Float10_11_11)
         return pack_live_target_r11g11b10(held, destination, bytes) ? RendererLevel::Copied
                                                                     : RendererLevel::Unusable;
-    if (held.component_order_bgra && held.format == LiveTargetPixelFormat::Rgba8Unorm) {
-        auto guest_order = std::make_shared<std::vector<uint8_t>>(*held.pixels);
-        swap_rgba8_red_blue(*guest_order);
-        held.pixels = std::move(guest_order);
-    }
+    restore_guest_component_order(held);
     // The level is copied as bits, so a normalized view is asked for as the integers it is made of.
     const DataFormat bits = resource.format == DataFormat::Unorm16 ? DataFormat::Uint16
                             : resource.format == DataFormat::Unorm2_10_10_10
