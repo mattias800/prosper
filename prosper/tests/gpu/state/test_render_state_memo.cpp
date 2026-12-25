@@ -294,3 +294,22 @@ TEST(RenderStateMemo, TwoAlternatingStatesAreEachComputedOnce) {
     }
     EXPECT_EQ(render_state_computations() - before, 2u);
 }
+
+// Each pass over a submit asks for the state of every draw in turn. With only a few answers kept,
+// every pass computes all of them again; so it does when draws that each write the same number of
+// registers all land on the same few entries.
+TEST(RenderStateMemo, ASecondPassOverManyDrawsComputesNearlyNothing) {
+    for (const uint32_t writes : {1u, 16u, 64u}) {
+        std::vector<GpuState> draws;
+        draws.reserve(400);
+        GpuState state = with_color0(0x3000u);
+        for (uint32_t i = 0; i < 400; ++i) {
+            for (uint32_t n = 0; n < writes; ++n) state.sh.set(0x200u + n, i + n);
+            draws.push_back(state);
+        }
+        for (const GpuState& draw : draws) (void)extract_render_state(draw);
+        const uint64_t before = render_state_computations();
+        for (const GpuState& draw : draws) (void)extract_render_state(draw);
+        EXPECT_LT(render_state_computations() - before, 80u) << writes << " writes per draw";
+    }
+}

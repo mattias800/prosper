@@ -8763,6 +8763,13 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 }
             }
         }
+        // Decode, the native-multiwave probe and the GDS scan depend only on the program's bytes;
+        // compute_program_facts memoizes them per exact program (see its header).
+        const RecompileDiagnosticContext recompile_diagnostic{RecompileDiagnosticStage::Compute,
+                                                              code_addr};
+        const std::shared_ptr<const ComputeProgramFacts> facts = compute_program_facts(
+            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)), shader_dwords,
+            recompile_diagnostic);
         // A direct compute "constant buffer" can actually be an SRT address pair consumed by
         // s_load_dword[xN]. Its adjacent SGPRs are not V# NUM_RECORDS/format words, so decoding them
         // as a four-dword V# can produce a nonsense one-byte bound. Size these pointer-backed tables
@@ -8771,9 +8778,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             if (resource.cls != ResourceClass::ConstantBuffer ||
                 resource.sgpr_base == 0xFFFFFFFFu || !resource.gpu_addr)
                 continue;
-            const uint32_t required = rdna2_sload_required_bytes(
-                reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-                shader_dwords, resource.sgpr_base);
+            const uint32_t required =
+                rdna2_sload_required_bytes(facts->decoded, resource.sgpr_base);
             if (required > resource.size && required <= 0x10000000u &&
                 guest_readable(resource.gpu_addr, required)) {
                 if (std::getenv("PROSPER_DBG"))
@@ -8799,9 +8805,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 (rd(ds.sh, P::COMPUTE_PGM_RSRC2) >> P::COMPUTE_PGM_RSRC2_USER_SGPR_SHIFT) &
                     P::COMPUTE_PGM_RSRC2_USER_SGPR_MASK,
                 kUserSgprs);
-            const FlatLoadAnalysis fla = analyze_flat_loads(
-                reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-                shader_dwords, fw_user_count);
+            const FlatLoadAnalysis fla = analyze_flat_loads(facts->decoded, fw_user_count);
             // 256 MiB cap on the per-dispatch copy. TODO(#1183): the decode loop reads only base..base+N;
             // size the window from that access footprint (or the destination image extent) once the loop
             // executes, instead of the whole containing-allocation remainder.
@@ -8827,15 +8831,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             }
         }
         bool native_multiwave_wave_work = false;
-        std::shared_ptr<const ComputeProgramFacts> facts;
-        const RecompileDiagnosticContext recompile_diagnostic{
-            RecompileDiagnosticStage::Compute, code_addr};
         {
-            // Decode, the native-multiwave probe and the GDS scan depend only on the program's
-            // bytes; compute_program_facts memoizes them per exact program (see its header).
-            facts = compute_program_facts(
-                reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)), shader_dwords,
-                recompile_diagnostic);
             // The fold already resolved each child's exact current pointer. Only the ordered
             // live path carries a mapping lease; offline realization remains fail-closed. The
             // admission helper freezes parent/child bytes and rejects any possible write alias.
@@ -9106,8 +9102,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // command-ordered realization point as the fixed-slot predecessor: preceding GPU producers
         // are complete, and convention bindings have not yet hidden fetch provenance.
         const bool indirect_pointer_valid = discover_rdna2_indirect_pointer_relocations(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)),
-            shader_dwords, config, *table);
+            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)), shader_dwords,
+            config, *table, &facts->decoded);
         // Report the DECLINE as well as the success, and name the program in both. Printing only
         // successes made a declined proof indistinguishable from a program the analyzers were never
         // offered, and the line carried no address, so a run's several hundred records could not be
@@ -9237,8 +9233,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
         // a module with no witness, and a cache hit returns whichever module the key selected.
         item.trip_witness_instrumented = !program_uses_guest_gds_for_item &&
             compiled_trip_witness;
-        item.terminator_only_program_validated = rdna2_program_is_terminator_only(
-            reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(code_addr)), shader_dwords);
+        item.terminator_only_program_validated =
+            facts->decoded.size() == 1u && facts->decoded.front().is_end;
         item.gta5_cf9200_no_backing_validated = item.spirv.size() &&
             table && std::any_of(table->resources.begin(), table->resources.end(),
                                  is_proven_gta5_cf9200_no_backing) &&

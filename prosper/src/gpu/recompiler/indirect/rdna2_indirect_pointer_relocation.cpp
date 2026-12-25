@@ -81,16 +81,16 @@ const IndirectBufferRelocationLayout* layout_for_serialized_resource(
     return nullptr;
 }
 
-bool analyze_indirect_pointer_relocations(
-        const uint32_t* code, size_t dwords,
-        const ComputeShaderConfig& config,
-        const ShaderResourceTable& resources,
-        IndirectPointerRelocationProof& proof) {
+bool analyze_indirect_pointer_relocations(const uint32_t* code, size_t dwords,
+                                          const ComputeShaderConfig& config,
+                                          const ShaderResourceTable& resources,
+                                          IndirectPointerRelocationProof& proof,
+                                          const std::vector<Rdna2Inst>* decoded = nullptr) {
     if (analyze_rdna2_static_pointer_footprint(
             code, dwords, config, resources, proof))
         return true;
     if (analyze_rdna2_descriptor_pointer_range(code, dwords, config, resources, proof)) return true;
-    return analyze_rdna2_record_pointer_footprint(code, dwords, config, resources, proof);
+    return analyze_rdna2_record_pointer_footprint(code, dwords, config, resources, proof, decoded);
 }
 
 ShaderResource* unique_resource_at(ShaderResourceTable& resources, uint32_t fetch_pc) {
@@ -226,15 +226,14 @@ bool validate_rdna2_indirect_pointer_relocations(
     return true;
 }
 
-bool discover_rdna2_indirect_pointer_relocations(
-        const uint32_t* code, size_t dwords,
-        const ComputeShaderConfig& config,
-        ShaderResourceTable& resources) {
+bool discover_rdna2_indirect_pointer_relocations(const uint32_t* code, size_t dwords,
+                                                 const ComputeShaderConfig& config,
+                                                 ShaderResourceTable& resources,
+                                                 const std::vector<Rdna2Inst>* decoded) {
     for (ShaderResource& resource : resources.resources) clear_marker(resource);
 
     IndirectPointerRelocationProof proof;
-    if (!analyze_indirect_pointer_relocations(
-            code, dwords, config, resources, proof))
+    if (!analyze_indirect_pointer_relocations(code, dwords, config, resources, proof, decoded))
         return false;
     const IndirectBufferRelocationLayout* layout = layout_for_proof(proof);
     if (!layout) return false;

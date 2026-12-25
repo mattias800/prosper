@@ -451,6 +451,10 @@ bool compute_shader_prefers_native_multiwave(const uint32_t* code, size_t dwords
 FlatLoadAnalysis analyze_flat_loads(const uint32_t* code, size_t dwords, uint32_t user_sgpr_count) {
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code, dwords, ins);
+    return analyze_flat_loads(ins, user_sgpr_count);
+}
+
+FlatLoadAnalysis analyze_flat_loads(const std::vector<Rdna2Inst>& ins, uint32_t user_sgpr_count) {
     FlatLoadAnalysis out;
 
     auto writes_vgpr = [](const Rdna2Inst& d, uint32_t reg) {

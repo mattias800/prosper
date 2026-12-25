@@ -3,6 +3,7 @@
 
 #include "gpu/resources/graphics_user_data.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
+#include "shared/compute/host_image_census.hpp"
 #include "shared/live/submit_renderer/plain_storage_image.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 
@@ -701,6 +702,19 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
                                               direct_resource_start) == ResourceOutcome::Skip)
                   continue;
           }
+          // Pixels a draw got from the CPU this time, in the same report as compute's images.
+          if (image_resource && full_resource && full_resource->tex_rgba && !resource_rtt_hit &&
+              !resource_local_reuse && !resource_persistent_hit &&
+              !resource_persistent_submit_reuse)
+              prosper::frontend::host_image_census().note(
+                  full_resource->is_storage_image ? "draw-storage" : "draw-sampled", r,
+                  std::max(full_resource->tex_byte_size, resource_persistent_source_size),
+                  resource_has_live_rtt || resource_has_ds_live ? "renderer-owned"
+                  : resource_persistent_invalidation            ? "changed-in-guest-memory"
+                  : resource_persistent_miss                    ? "not-in-cache"
+                  : resource_compute_image_candidate            ? "no-compute-result-to-bind"
+                  : resource_persistent_candidate               ? "cached-otherwise"
+                                                                : "not-cacheable");
           if (texref_census && full_resource) {
               using Census = prosper::frontend::TextureReferenceCensus;
               const auto& image = *full_resource;

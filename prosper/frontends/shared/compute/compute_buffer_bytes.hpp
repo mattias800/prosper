@@ -13,9 +13,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <system_error>
 #include <thread>
 #include "diagnostics/worker_spawn_census.hpp"
+#include "host/platform/shared_workers.hpp"
 
 #include <vector>
 
@@ -47,35 +47,10 @@ void parallel_compute_texels(size_t count, size_t work_bytes, Body&& body,
         return;
     }
     {
-        // Volume only; the per-call spawn was measured and is not a measurable cost. See the
-        // status doc's "Ruled out".
         static prosper::diagnostics::WorkerSpawnSite site("compute-texels");
         site.note(threads, work_bytes);
     }
-    const size_t chunk = (count + threads - 1) / threads;
-    // jthread makes a partially-created set exception-safe: if the next OS thread cannot be
-    // created, already-started workers are still joined. Finish the unspawned ranges on this
-    // thread so transient resource pressure degrades to less parallelism instead of aborting.
-    std::vector<std::jthread> workers;
-    workers.reserve(threads - 1);
-    unsigned next_worker = 1;
-    try {
-        for (; next_worker < threads; ++next_worker) {
-            const size_t begin = static_cast<size_t>(next_worker) * chunk;
-            const size_t end = std::min(count, begin + chunk);
-            if (begin >= end) break;
-            workers.emplace_back([&body, begin, end] { body(begin, end); });
-        }
-    } catch (const std::system_error&) {
-        // Fall through: ranges that did not get a worker run synchronously below.
-    }
-    body(size_t{0}, std::min(count, chunk));
-    for (; next_worker < threads; ++next_worker) {
-        const size_t begin = static_cast<size_t>(next_worker) * chunk;
-        const size_t end = std::min(count, begin + chunk);
-        if (begin >= end) break;
-        body(begin, end);
-    }
+    prosper::host::run_shared_ranges(count, threads, body);
 }
 
 inline bool compute_buffers_equal(const void* lhs, const void* rhs, size_t bytes) {

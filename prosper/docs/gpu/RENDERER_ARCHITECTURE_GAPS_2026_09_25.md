@@ -429,6 +429,11 @@ windows). GTA's unannounced index buffers are most likely genuinely 32-bit, whic
 either way. Not shipped. #3873.
 
 **RULED OUT: replacing per-call worker-thread creation with a persistent pool.**
+*Reopened 2026-12-25 with new evidence.* The pool measured below woke its helpers one by one; one
+whose helpers wake each other in a tree does pay. The caller of a copy split sixteen ways, 12 MiB:
+217 us with new threads, 95 us with the pool (8 MiB in eight: 104 and 70 us), and its own CPU time
+falls by a factor of three. `src/host/platform/shared_workers.hpp`; a frame-rate gain was not claimed.
+
 `parallel_compute_texels` and `parallel_rows` each create a fresh set of `std::jthread`s per call
 and join them. Measured volume on Astro Bot: **19,738 calls creating 200,809 OS threads** in ~120 s,
 with `pthread_create` at 11.4% of the busiest thread's non-idle samples and `mmap`/`munmap`
