@@ -192,7 +192,8 @@ blocking-sync|prosper/frontends/prosper-app/library_ui.cpp|vkWaitForFences 1
 blocking-sync|prosper/frontends/prosper-app/main.cpp|vkDeviceWaitIdle 3
 blocking-sync|prosper/frontends/prosper-app/main.cpp|vkWaitForFences 4
 blocking-sync|prosper/frontends/shared/live/gpu_retile.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2
-blocking-sync|prosper/frontends/shared/live/live_compute.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 11
+blocking-sync|prosper/frontends/shared/live/borrowed_seed_copy.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 1  # note: moved out of live_compute.cpp; the kept image may last have been read by any stage
+blocking-sync|prosper/frontends/shared/live/live_compute.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 10
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkQueueWaitIdle 1
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkWaitForFences 1
 blocking-sync|prosper/frontends/shared/live/packed_rtt_conversion.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2

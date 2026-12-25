@@ -1,0 +1,59 @@
+#pragma once
+// A sampled 2D array whose layers were stored one at a time. Each store saw a one-layer image at the
+// layer's own address, so no kept image matches the array, yet its layers may all be on the GPU.
+// One layer comes from the kept image that stored it; any other must still hold what the array image
+// was last filled with. When a layer is neither, the whole array is read from guest memory as before.
+#include "gpu/resources/shader_resources.hpp"
+#include "host/memory/guest_write_watch.hpp"
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace prosper::frontend {
+struct ImageLayers {
+    uint32_t count = 0;
+    uint64_t stride = 0;
+};
+
+// The layers of `r` when each is a whole one-layer image of its own in guest memory.
+inline std::optional<ImageLayers> separate_image_layers(const prosper::gpu::ShaderResource& r,
+                                                        uint64_t guest_bytes) {
+    if (r.img_dim != 5 || r.depth < 2 || r.host_data || r.depth_compare || r.compression_enabled ||
+        r.in_mip_tail || r.layer_mip_offset_bytes)
+        return std::nullopt;
+    const uint64_t stride = r.layer_stride_bytes ? r.layer_stride_bytes : guest_bytes / r.depth;
+    if (!stride || stride > guest_bytes || guest_bytes > stride * r.depth) return std::nullopt;
+    return ImageLayers{r.depth, stride};
+}
+
+// True when the image stored under `key` is one layer of `r`, at `address`.
+template <class Key>
+bool stores_layer_of(const Key& key, const prosper::gpu::ShaderResource& r, uint64_t address,
+                     uint32_t native_format) {
+    return key.storage && key.gpu_addr == address && !key.host_data &&
+           (key.img_dim == 1 || key.img_dim == 5) && key.depth == 1 && key.mip_levels == 1 &&
+           key.width == r.width && key.height == r.height && key.tile_mode == r.tile_mode &&
+           key.format == static_cast<uint32_t>(r.format) &&
+           key.components == (r.num_components ? r.num_components : 1u) &&
+           key.linear_row_pitch == r.linear_row_pitch_bytes && key.srgb == r.srgb &&
+           !key.in_mip_tail && !key.depth_compare && key.vk_format == native_format;
+}
+
+// Per layer, whether guest memory changed since the array image was last filled from it.
+struct ImageLayerWatches {
+    std::vector<prosper::host::GuestWriteWatch> watches;
+
+    bool kept(uint32_t layer, const ImageLayers& layers, bool image_valid) const {
+        return image_valid && watches.size() == layers.count && watches[layer] &&
+               watches[layer].query() == prosper::host::GuestWriteWatchQuery::Unchanged;
+    }
+    // Only for a fill that follows: a rearmed watch forgets the change it saw.
+    void arm(const ImageLayers& layers, uint64_t address) {
+        watches.resize(layers.count);
+        for (uint32_t l = 0; l < layers.count; ++l)
+            if (!watches[l] || !watches[l].rearm())
+                watches[l] = prosper::host::GuestWriteWatch::create(address + l * layers.stride,
+                                                                    layers.stride);
+    }
+};
+}   // namespace prosper::frontend

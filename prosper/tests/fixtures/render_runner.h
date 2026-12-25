@@ -1658,6 +1658,19 @@ inline const RenderVkCtx& render_vk_ctx() {
                 VK_FORMAT_A2B10G10R10_UNORM_PACK32);
             add_native_storage_format(prosper::gpu::DataFormat::Uint2_10_10_10, 4,
                                       VK_FORMAT_A2B10G10R10_UINT_PACK32);
+            const auto unorm16_works = [&](VkFormat format) {
+                VkImageFormatProperties properties{};
+                return vkGetPhysicalDeviceImageFormatProperties(
+                           r.phys, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                               VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                           0, &properties) == VK_SUCCESS;
+            };
+            if (unorm16_works(VK_FORMAT_R16_UNORM) && unorm16_works(VK_FORMAT_R16G16_UNORM) &&
+                unorm16_works(VK_FORMAT_R16G16B16A16_UNORM))
+                shared.native_storage_format_support |=
+                    prosper::gpu::native_storage_format_support_bit(
+                        prosper::gpu::DataFormat::Unorm16, 4);
             // Present unification (#1270): advertise present adoption only when the instance is
             // surface-capable AND the device enabled VK_KHR_swapchain AND a present queue was resolved.
             shared.present_capable = r.present_surface_capable && r.present_swapchain_capable &&

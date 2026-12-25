@@ -804,7 +804,9 @@ int main() {
         std::memcpy(&value, &bits, sizeof(value));
         if (std::isnan(value)) value = 0.0f;
         value = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
-        return static_cast<uint16_t>(std::lround(value * 65535.0f));
+        // The exact product: a float one rounds k + 0.4985 up to k + 1, which the GPU's own UNORM16
+        // store does not do (IntegerLiveTargets.ATypedStoreOf16BitUnormConvertsLikeTheRawOne).
+        return static_cast<uint16_t>(std::lround(static_cast<double>(value) * 65535.0));
     };
     bool unorm16_matches = true;
     for (uint32_t raw = 0; raw <= 0xffffu; ++raw) {

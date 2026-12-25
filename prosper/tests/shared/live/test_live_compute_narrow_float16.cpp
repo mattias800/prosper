@@ -1,9 +1,9 @@
-// Live compute must sample a guest-backed one- or two-channel FP16 texture with its values intact.
+// Live compute must sample a guest-backed FP16 texture with its values intact.
 // The historical RGBA8 conversion clamps to [0, 1]: a negative circle of confusion became 0, and
 // UE4's depth of field then found no blur anywhere (Kena, KENA_STATUS.md).
 //
 // Mutation that turns both arms red: make sample_float16_natively() return false for guest-backed
-// one/two-channel FP16 (shared/compute/sampled_float16_view.hpp) -- the dispatch then reads the
+// FP16 (shared/compute/sampled_float16_view.hpp) -- the dispatch then reads the
 // clamped values (0 for negatives, 1 above one).
 #include "fixtures/render_runner.h"
 #include <gtest/gtest.h>
@@ -70,9 +70,9 @@ ComputeItem load_item(uint64_t source, uint32_t components, float* output, const
     texture.size = tile_mode ? 0x10000u : Width * height * components * 2;
     // GCN's view of a narrow format: X, Y (or 0), 0, 1.
     texture.swizzle[0] = 4;
-    texture.swizzle[1] = components == 2 ? 5 : 0;
-    texture.swizzle[2] = 0;
-    texture.swizzle[3] = 1;
+    texture.swizzle[1] = components >= 2 ? 5 : 0;
+    texture.swizzle[2] = components == 4 ? 6 : 0;
+    texture.swizzle[3] = components == 4 ? 7 : 1;
     resources.resources.push_back(texture);
     ShaderResource out{};
     out.cls = ResourceClass::StorageImage;
@@ -125,12 +125,16 @@ TEST(LiveComputeNarrowFloat16, GuestBackedFloat16KeepsSignedAndHdrValues) {
     auto red = [](uint32_t x) { return -0.5f * float(x + 1); };
     auto green = [](uint32_t x) { return 1.25f * float(x + 1); };
 
-    for (const uint32_t components : {2u, 1u}) {
+    for (const uint32_t components : {4u, 2u, 1u}) {
         const uint64_t texture = guest.base + uint64_t(components) * 0x10000;
         auto* texels = reinterpret_cast<uint16_t*>(texture);
         for (uint32_t x = 0; x < Width; ++x) {
             texels[size_t(x) * components] = to_half(red(x));
-            if (components == 2) texels[size_t(x) * 2 + 1] = to_half(green(x));
+            if (components >= 2) texels[size_t(x) * components + 1] = to_half(green(x));
+            if (components == 4) {
+                texels[size_t(x) * 4 + 2] = to_half(-green(x));
+                texels[size_t(x) * 4 + 3] = to_half(-red(x));
+            }
         }
         for (uint32_t i = 0; i < Width * 4; ++i) output[i] = -99.0f;
         ComputeItem item = load_item(texture, components, output, indices, dummy);
@@ -139,12 +143,14 @@ TEST(LiveComputeNarrowFloat16, GuestBackedFloat16KeepsSignedAndHdrValues) {
         bool all = true;
         for (uint32_t x = 0; x < Width; ++x) {
             const float* t = output + size_t(x) * 4;
-            all = all && t[0] == red(x) && t[1] == (components == 2 ? green(x) : 0.0f) &&
-                  t[2] == 0.0f && t[3] == 1.0f;
+            all = all && t[0] == red(x) && t[1] == (components >= 2 ? green(x) : 0.0f) &&
+                  t[2] == (components == 4 ? -green(x) : 0.0f) &&
+                  t[3] == (components == 4 ? -red(x) : 1.0f);
         }
         EXPECT_TRUE(all) << components << "-channel FP16: texel 0 = (" << output[0] << ", "
-                         << output[1] << ", " << output[2] << ", " << output[3] << "), expected ("
-                         << red(0) << ", " << (components == 2 ? green(0) : 0.0f) << ", 0, 1)";
+                         << output[1] << ", " << output[2] << ", " << output[3]
+                         << "), expected red " << red(0) << ", green "
+                         << (components >= 2 ? green(0) : 0.0f);
     }
 
     // A tiled RG16F surface, in the 64 KiB render-target swizzle Kena's DOF tiles use (tile mode
