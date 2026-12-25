@@ -49,6 +49,8 @@ void SpirvCompute::declare_additional_cbufs(const ShaderResourceTable*& rt, uint
                 declare_external_storage_buffer(arr_ptr, v);
                 cbuf_var[r.binding] = v;
                 cbuf_table_arity[r.binding] = r.table_index_count;
+                if (r.table_selector_mode == BufferTableSelectorMode::DynamicSbufferByteOffset)
+                    chosen_buffer_reads.insert(r.fetch_pc);
                 if (r.table_index_sgpr != 0xFFFFFFFFu)
                     cbuf_table_index_sgpr[r.binding] = r.table_index_sgpr;
                 continue;

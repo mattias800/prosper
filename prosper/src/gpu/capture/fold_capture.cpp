@@ -115,7 +115,7 @@ std::vector<DynFetch> evaluate(const FoldInputs& in, FoldReader& reader, std::ve
         in.code.data(), in.code.size(), user, static_cast<uint32_t>(in.user.size()), in.user_base,
         uses, in.dispatch_target, in.dispatch_present ? &in.dispatch : nullptr, system,
         in.system_present ? static_cast<uint32_t>(in.system.size()) : in.absent_system_count,
-        &reader);
+        &reader, nullptr, in.wave32);
 }
 void finish_capture(FoldCapture& c, const FoldReader& reader) {
     c.evaluated_instructions = reader.evaluated_instructions;
@@ -182,10 +182,11 @@ FoldReplayResult replay_fold(const FoldCapture& c, bool compare_outputs) {
     return {std::move(fetches), std::move(uses), reader.evaluated_instructions};
 }
 
-bool try_capture_live_fold(const uint32_t* code, size_t dwords,
-        const uint32_t* user, uint32_t nuser, uint32_t user_base, std::vector<SrtUse>* uses,
-        uint32_t target, const PcrelDispatchInfo* dispatch,
-        const uint32_t* system, uint32_t nsystem, std::vector<DynFetch>& result) {
+bool try_capture_live_fold(const uint32_t* code, size_t dwords, const uint32_t* user,
+                           uint32_t nuser, uint32_t user_base, std::vector<SrtUse>* uses,
+                           uint32_t target, const PcrelDispatchInfo* dispatch,
+                           const uint32_t* system, uint32_t nsystem, bool wave32,
+                           std::vector<DynFetch>& result) {
     struct Settings {
         const char* directory = nullptr;
         uint64_t limit = 16, skip = 0;
@@ -237,6 +238,7 @@ bool try_capture_live_fold(const uint32_t* code, size_t dwords,
             in.dispatch = *dispatch;
         }
         if (!system) in.absent_system_count = nsystem;
+        in.wave32 = wave32;
         in.branch_exclusive_disabled = std::getenv("PROSPER_NO_BRANCH_EXCLUSIVE") != nullptr;
         validate_inputs(in);
     } catch (const std::exception& error) {

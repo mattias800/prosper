@@ -124,6 +124,7 @@ struct StepOptions {
     std::span<const WordId> addtid_slots = {};
     const IndexRanges* relative_indices = nullptr;   // WordFactOptions
     uint32_t allocated_vgprs = 0;   // WordFactOptions
+    std::span<const uint32_t> chosen_buffer_reads = {};   // WordFactOptions
 };
 
 struct StepProgram {

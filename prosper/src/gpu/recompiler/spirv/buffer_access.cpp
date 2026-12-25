@@ -3,6 +3,15 @@
 #include <cstdint>
 
 namespace prosper::gpu {
+void SpirvCompute::choose_table_element(uint32_t binding, uint32_t value) {
+    cbuf_table_selector_value[binding] = value;
+    cbuf_table_selector_block[binding] = cur_block;
+    if (!saved_mask_in_dispatcher) return;
+    uint32_t& held = cbuf_table_selector_var[binding];
+    if (!held) held = function_var(t_u32, t_ptr_fn_selector);
+    put(code, Op_Store, {held, value});
+}
+
 uint32_t SpirvCompute::cbuf_element_ptr(uint32_t buf, uint32_t binding, uint32_t idx,
                                         uint32_t* array_valid) {
     if (array_valid) *array_valid = 0;
@@ -15,16 +24,20 @@ uint32_t SpirvCompute::cbuf_element_ptr(uint32_t buf, uint32_t binding, uint32_t
         // A live GPU-computed selector takes precedence over the user-SGPR convention: the two
         // are different contracts, and a table whose index the guest derives on the GPU has no
         // push-constant home at all.
-        const bool have_live_selector =
-            is_compute && arity->second <= 4096u &&
+        const bool selector_here =
             live_selector != cbuf_table_selector_value.end() && live_selector->second != 0 &&
-            // Dominance, see cbuf_table_selector_block. Failing this leaves `have_live_selector`
-            // false and, since this mode never sets `table_index_sgpr`, drops through to
+            // Dominance, see cbuf_table_selector_block. Failing this, without a variable that holds
+            // the choice, leaves `have_live_selector` false and, since this mode never sets `table_index_sgpr`, drops through to
             // `invalid_cbuf_array_access` below -- the module is discarded. That is exactly what
             // the same shader does WITHOUT this feature (its MUBUF cannot resolve), so the guard
             // cannot regress anything: it can only decline a case that was never sound.
             selector_block != cbuf_table_selector_block.end() &&
             selector_block->second == cur_block;
+        const auto held = cbuf_table_selector_var.find(binding);
+        const bool selector_held =
+            saved_mask_in_dispatcher && held != cbuf_table_selector_var.end();
+        const bool have_live_selector =
+            is_compute && arity->second <= 4096u && (selector_here || selector_held);
         // Only the compute shell declares the user-SGPR push-constant block. Graphics paths do
         // not currently have a runtime source for this selector, so emitting an access there
         // would manufacture type/variable id zero and an invalid module.
@@ -35,8 +48,15 @@ uint32_t SpirvCompute::cbuf_element_ptr(uint32_t buf, uint32_t binding, uint32_t
             putv(code, Op_AccessChain, {t_ptr_sb_u32, ptr, buf, uconst(0), uconst(0), idx});
             return ptr;
         }
-        const uint32_t selector =
-            have_live_selector ? live_selector->second : load_push_constant(index_sgpr->second);
+        uint32_t selector;
+        if (!have_live_selector) {
+            selector = load_push_constant(index_sgpr->second);
+        } else if (selector_here) {
+            selector = live_selector->second;
+        } else {
+            selector = id();
+            put(code, Op_Load, {t_u32, selector, held->second});
+        }
         const uint32_t valid = ucmp(Op_ULessThan, selector, uconst(arity->second));
         const uint32_t safe_selector = sel(valid, selector, uconst(0));
         if (array_valid) *array_valid = valid;

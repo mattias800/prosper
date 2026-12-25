@@ -8,12 +8,21 @@
 #include <vector>
 namespace prosper::gpu {
 struct SpillWords {
-    std::set<std::pair<int, int>> data_slots;
+    // The slots that hold data, and those that hold a one-word mask, on every path here.
+    std::set<std::pair<int, int>> data_slots, mask_slots;
     std::set<int> untyped_reloads;
 
-    // `is_data`: the SGPR holds data, and no mask, on every path here.
-    // Returns whether `in` is a V_WRITELANE that stores data.
+    // Whether `in` is a V_READLANE that brings such a mask back.
+    bool reloads_mask(const Rdna2Inst& in) const {
+        return in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360 &&
+               in.src[1].kind == OperandKind::InlineInt &&
+               mask_slots.contains({in.src[0].value, in.src[1].value});
+    }
+
+    // `is_data`, `is_mask`: the scalar register holds data and no mask, or a one-word mask, on every
+    // path here. Returns whether `in` is a V_WRITELANE that stores data.
     bool advance(const Rdna2Inst& in, const std::function<bool(int)>& is_data,
+                 const std::function<bool(int)>& is_mask,
                  const std::vector<std::pair<int, uint32_t>>& scalar_writes,
                  const std::vector<int>& vector_writes) {
         const bool lane_op =
@@ -32,6 +41,13 @@ struct SpillWords {
                               (source.kind == OperandKind::SGPR && source.value <= 105 &&
                                !untyped_reloads.contains(source.value) && is_data(source.value));
             const std::pair slot{in.dst.value, in.src[1].value};
+            const bool mask =
+                (source.kind == OperandKind::SGPR || source.kind == OperandKind::Special) &&
+                is_mask(source.value);
+            if (mask)
+                mask_slots.insert(slot);
+            else
+                mask_slots.erase(slot);
             if (data)
                 data_slots.insert(slot);
             else
@@ -39,8 +55,8 @@ struct SpillWords {
             return data;
         }
         for (int vgpr : vector_writes) forget(vgpr);
-        bool untyped =
-            lane_op && !(constant_lane && data_slots.contains({in.src[0].value, in.src[1].value}));
+        bool untyped = lane_op && !reloads_mask(in) &&
+                       !(constant_lane && data_slots.contains({in.src[0].value, in.src[1].value}));
         // A copy of such a word, or a pair with one half of it, is no better known.
         for (uint32_t k = 0; k < in.n_src && !lane_op; ++k)
             for (int word = 0; word < 2; ++word)
@@ -58,13 +74,16 @@ struct SpillWords {
     void meet(const SpillWords& other) {
         std::erase_if(data_slots,
                       [&](const auto& slot) { return !other.data_slots.contains(slot); });
+        std::erase_if(mask_slots,
+                      [&](const auto& slot) { return !other.mask_slots.contains(slot); });
         untyped_reloads.insert(other.untyped_reloads.begin(), other.untyped_reloads.end());
     }
     bool operator==(const SpillWords&) const = default;
 
 private:
     void forget(int vgpr) {
-        std::erase_if(data_slots, [&](const auto& slot) { return slot.first == vgpr; });
+        for (auto* slots : {&data_slots, &mask_slots})
+            std::erase_if(*slots, [&](const auto& slot) { return slot.first == vgpr; });
     }
 };
 } // namespace prosper::gpu

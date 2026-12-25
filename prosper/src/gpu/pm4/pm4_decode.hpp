@@ -297,6 +297,10 @@ struct Pm4Command {
     uint32_t flip_mode = 0;              // Flip: flip mode
     int64_t  flip_arg = 0;               // Flip: the game's 64-bit flip argument
     bool     flip_valid = false;         // Flip: payload was long enough to carry the fields
+
+    // ReleaseMem / EventWrite: the GPU clock when the write was queued. It lands later, and what
+    // reads it before then must see the same value. 0: not queued, the clock is read at the store.
+    uint64_t queued_clock = 0;
 };
 
 // Decode `dwords` dwords starting at `buf` into `out` (appended). Returns the number of dwords

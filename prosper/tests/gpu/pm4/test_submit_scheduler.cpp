@@ -197,6 +197,28 @@ TEST(SubmitScheduler, ASubmissionKeepsItsDecisionsAcrossAWait) {
     EXPECT_EQ(seen, (std::vector<std::optional<bool>>{std::nullopt, false, std::nullopt}));
 }
 
+// The worker takes a write out of the queue before it lands. It must not be missed in between.
+TEST(SubmitScheduler, AQueuedLabelIsSeenWhileTheWorkerWritesIt) {
+    alignas(8) static uint64_t label = 0;
+    label = 0;
+    prosper::gpu::GpuState state;
+    int missed = 0;
+    for (uint32_t value = 1; value <= 20000; ++value) {
+        const auto write = Buffer{}.write(&label, value);
+        prosper::gpu::run_command_buffer(write.words.data(), write.words.size(), state);
+        prosper::gpu::Pm4Command wait{};
+        wait.kind = prosper::gpu::Pm4Command::Kind::WaitRegMem;
+        wait.wm_valid = true;
+        wait.wm_addr = reinterpret_cast<uintptr_t>(&label);
+        wait.wm_mask = 0xffffffffu;
+        wait.wm_ref = value;
+        wait.wm_func = 3;
+        for (int n = 0; n < 4; ++n) missed += !prosper::gpu::parked_wait_satisfied(wait);
+    }
+    prosper_gpu_drain_completion_writes();
+    EXPECT_EQ(missed, 0);
+}
+
 // Through the driver's own entry, whose executor runs the copy: it is still unordered with the pipe
 // when the wait on its destination is reached.
 TEST(SubmitSchedulerDriver, AQueueCanWaitForItsOwnCopy) {
@@ -212,6 +234,7 @@ TEST(SubmitSchedulerDriver, AQueueCanWaitForItsOwnCopy) {
         uint32_t dwords, pad;
     } const packet{buffer.words.data(), static_cast<uint32_t>(buffer.words.size()), 0};
     submit(reinterpret_cast<uintptr_t>(&packet), 0, 0, 0, 0, 0);
+    prosper::Hle::return_hook_of("UglJIZjGssM")();   // the import's return: its writes may come out
     prosper_gpu_drain_completion_writes();
     EXPECT_EQ(to, 1u);
     EXPECT_EQ(after, 1u) << "the submission stood at a wait its own copy satisfies";

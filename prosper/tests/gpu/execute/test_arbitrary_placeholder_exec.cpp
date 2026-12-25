@@ -26,8 +26,8 @@ void execute_with(const fixture::Words& code, const fixture::Words& expected,
     ASSERT_TRUE(prosper::test::render_vk_ctx().ok);
     const auto shared = shared_vulkan_context();
     ASSERT_TRUE(shared.valid());
-    if (select_native_compute_subgroup_size(shared, launch, false, false) != 64)
-        GTEST_SKIP() << "enabled exact64 subgroup contract unavailable";
+    if (select_native_compute_subgroup_size(shared, launch, true, false) != launch.wave_size)
+        GTEST_SKIP() << "enabled exact subgroup contract unavailable";
     live::execute_live_compute_items({});
     const auto device = live::live_compute_storage_image_device();
     ASSERT_TRUE(device.initialized);
@@ -37,7 +37,7 @@ void execute_with(const fixture::Words& code, const fixture::Words& expected,
     item.spirv = recompile_compute(code.data(), code.size(), &resources, launch,
                                    {RecompileDiagnosticStage::Compute, item.code_addr});
     ASSERT_FALSE(item.spirv.empty()) << last_terminal_reject_reason(item.code_addr);
-    item.required_subgroup_size = 64;
+    item.required_subgroup_size = launch.wave_size;
     item.resources = std::make_shared<ShaderResourceTable>(resources);
     item.user_sgprs = launch.user_sgprs;
     item.recompile_config_available = true;
@@ -375,4 +375,84 @@ TEST(ArbitraryPlaceholderGpu, AMaskWordReadInsideALoopHasTheLanesStillInIt) {
         exec &= stays;
     }
     execute(code, expected, 0x5497b03c00ull);
+}
+
+// s20 = v5 of lane 1, a register the lanes from 48 on never loaded, and s[4:7] = the V# in record s20
+// of a table. The load through it is a block further on, in a program that only the dispatcher takes.
+TEST(ArbitraryPlaceholderGpu, ALoadFromAChosenBufferFollowsTheChoiceIntoALaterBlock) {
+    alignas(16) static uint32_t payload[2][64];
+    alignas(16) static uint32_t records[2][30];   // the V# is at +8 of a 120-byte record
+    const auto describe = [](uint32_t* words, const void* data, uint32_t stride, uint32_t count) {
+        const auto address = reinterpret_cast<uint64_t>(data);
+        words[0] = static_cast<uint32_t>(address);
+        words[1] = static_cast<uint32_t>(address >> 32) | stride << 16;
+        words[2] = count;
+        words[3] = 0xfacu | (20u << 12u);
+    };
+    fixture::Words expected(64, 5), output(64, 0xdeadbeefu);
+    for (uint32_t record = 0; record < 2; ++record) {
+        for (uint32_t lane = 0; lane < 64; ++lane) payload[record][lane] = 100 * record + lane + 1;
+        describe(&records[record][2], payload[record], 4, 64);
+    }
+    for (uint32_t lane = 0; lane < 32; ++lane) expected[lane] = payload[1][lane];
+    const fixture::Words code{
+        // Three blocks no structured form takes.
+        0x7e020296u, 0x7c020300u, 0xbf860001u, 0x7e040281u, 0x7d840300u,
+        0xbf870001u, 0xbf82fffdu, 0x7d8800b0u, 0xbe8c246au,   // the lanes below 48:
+        0x360a0081u, 0xbefe040cu,   //   v5 = lane & 1
+        0x7e020280u, 0xd7600014u, 0x00010305u,   // v1 = 0; s20 = v5[1]
+        0x936aff14u, 0x00000078u,   // vcc_lo = 120 * s20
+        0xf4280100u, 0xd4000008u,   // s[4:7] = s_buffer_load_dwordx4 s[0:3], vcc_lo + 8
+        0x7d8800a0u, 0xbe8e246au, 0xbf880002u,   // the lanes below 32:
+        0xe0302000u, 0x80010100u,   //   v1 = buffer_load_dword v0, s[4:7] idxen
+        0xbefe040eu, 0x7d8a0280u, 0x02020285u,   // v1 = v1 ? v1 : 5
+        0xe0702000u, 0x80020100u, 0xbf810000u,
+    };
+    auto launch = fixture::config();
+    describe(launch.user_sgprs.data(), records, 120, 2);
+    describe(launch.user_sgprs.data() + 8, output.data(), 4, 64);
+    ShaderResourceTable resources;
+    add_compute_buffer_resources(resources, code.data(), code.size(), launch.user_sgprs.data(),
+                                 launch.user_sgprs.size());
+    assign_convention_bindings(resources, 2);
+    ASSERT_TRUE(resources.by_fetch_pc(21) && resources.by_fetch_pc(21)->table_entries.size() == 2);
+    execute_with(code, expected, output, resources, 0x5497b05700ull, launch);
+}
+
+// A ray traversal keeps its stack in the lanes of a register it never loads as a whole, and branches
+// on what it reads back. Lane 1 of v5 was loaded, lane 60 was not: its word equals itself all the same.
+TEST(ArbitraryPlaceholderGpu, TheDispatcherBranchesOnALaneOfAPartlyLoadedRegister) {
+    execute({0x7e020296u, 0x7c020300u, 0xbf860001u, 0x7e040281u, 0x7d840300u, 0xbf870001u,
+             0xbf82fffdu,   // only the dispatcher takes this
+             0x7d8800b0u, 0xbe8c246au, 0x360a0081u, 0xbefe040cu,   // v5 = lane & 1 below 48
+             0x7e020280u, 0xd7600014u, 0x00010305u,   // s20 = v5[1]
+             0xbf068114u, 0xbf840001u, 0x7e020287u,   // if (s20 == 1) v1 = 7
+             0xd7600014u, 0x00017905u,   // s20 = v5[60]
+             0xbf061414u, 0xbf850001u, 0x7e020289u,   // if (s20 != s20) v1 = 9
+             0xe0702000u, 0x80020100u, 0xbf810000u},
+            fixture::Words(64, 7), 0x5497b05800ull);
+}
+
+// v22[0] holds the number 5, then the lanes that were on before a branch. Those, read back two blocks
+// later, are ANDed with the lanes above 8.
+TEST(ArbitraryPlaceholderGpu, AWave32SlotGivesBackTheMaskThatFollowedANumber) {
+    ComputeShaderConfig launch;
+    launch.mask_words_retry = false;
+    launch.local_x = 64;
+    launch.wave_size = launch.native_subgroup_size = 32;
+    launch.user_sgprs.resize(12);
+    prosper::test::complete_compute_launch(launch);
+    fixture::Words expected(64, 0);
+    for (uint32_t lane = 0; lane < 64; lane += 2) expected[lane] = lane > 8 ? 7 : 3;
+    execute({0x7e020296u, 0x7c020300u, 0xbf860001u, 0x7e040281u, 0x7d840300u, 0xbf870001u,
+             0xbf82fffdu,   // only the dispatcher takes this
+             0xbe900385u, 0xd7610016u, 0x00010010u,   // v22[0] = 5
+             0x7e020280u, 0x7e060287u, 0x36040081u, 0x7d840480u, 0xbe8c3c6au,   // the even lanes:
+             0x7d8800a8u, 0xbe803c6au,   //   those below 40:
+             0xd7610016u, 0x00010000u,   //     v22[0] = the even lanes
+             0xbf880001u, 0x7e020283u, 0xbefe030cu,   //     v1 = 3
+             0x7d820088u, 0xd7600001u, 0x00010116u, 0x876a6a01u,   // vcc = v22[0] & (lane > 8)
+             0xbf860001u, 0x02020701u,   // if (vcc) v1 = vcc ? 7 : v1
+             0xe0702000u, 0x80020100u, 0xbf810000u},
+            expected, 0x5497b05900ull, launch);
 }

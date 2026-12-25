@@ -1,0 +1,76 @@
+// The CPU-side descriptor walk drops what an SGPR held once a vector instruction has written it.
+// Little Nightmares 2's 0x417e64800 loaded a V# at `s12 * 120` with s12 fresh from a lane read; the
+// walk used s12's older number and published an empty buffer.
+#include "gpu/execute/gpu_execute.hpp"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace {
+using namespace prosper::gpu;
+
+alignas(16) std::array<uint32_t, 64> table{};
+constexpr uint32_t kSmovVccLo = 0xbeea0384u, kSmovVccHi = 0xbeeb0384u;   // = 4
+
+struct Load {
+    uint32_t word0 = 0xf4200180u, soffset = 0;
+};   // s_buffer_load_dword s6, s[0:3], sN
+constexpr Load kAtS4{0xf4200180u, 0x08000000u}, kAtS5{0xf4200180u, 0x0a000000u},
+    kAtVccLo{0xf4200180u, 0xd4000000u}, kAtVccHi{0xf4200180u, 0xd6000000u};
+
+// Did the walk know the load's offset (always 4) after `writer` ran?
+bool offset_known(std::span<const uint32_t> writer, Load load, bool wave32) {
+    const auto base = reinterpret_cast<uint64_t>(table.data());
+    const std::array<uint32_t, 6> user{static_cast<uint32_t>(base),
+                                       static_cast<uint32_t>(base >> 32),
+                                       sizeof(table),
+                                       0x20000fffu,
+                                       4,
+                                       4};
+    std::vector<uint32_t> code{kSmovVccLo, kSmovVccHi};
+    code.insert(code.end(), writer.begin(), writer.end());
+    const auto pc = static_cast<uint32_t>(code.size());
+    code.insert(code.end(), {load.word0, load.soffset, 0xbf810000u});
+    std::vector<SrtUse> uses;
+    resolve_dynamic_fetch(code.data(), code.size(), user.data(), user.size(), 0, &uses, UINT32_MAX,
+                          nullptr, nullptr, 0, nullptr, nullptr, wave32);
+    for (const auto& use : uses)
+        if (use.use_pc == pc) return use.required_size == 8;
+    ADD_FAILURE() << "the load was not recorded";
+    return false;
+}
+
+constexpr std::array<uint32_t, 0> kNothing{};
+constexpr std::array kReadFirstLaneS4{0x7e080500u}, kCompareVcc{0x7d820300u}, kMoveV4{0x7e080300u};
+constexpr std::array kCompareS4{0xd4c10004u, 0x00020300u}, kCarryS4{0xd70f0402u, 0x00020300u};
+
+TEST(FoldVectorScalarResults, AnUntouchedRegisterKeepsItsNumber) {
+    for (const bool wave32 : {false, true})
+        for (const Load load : {kAtS4, kAtS5, kAtVccLo, kAtVccHi}) {
+            EXPECT_TRUE(offset_known(kNothing, load, wave32));
+            EXPECT_TRUE(offset_known(kMoveV4, load, wave32));   // v4, not s4
+        }
+}
+
+TEST(FoldVectorScalarResults, ALaneReadReplacesOneRegister) {
+    for (const bool wave32 : {false, true}) {
+        EXPECT_FALSE(offset_known(kReadFirstLaneS4, kAtS4, wave32));
+        EXPECT_TRUE(offset_known(kReadFirstLaneS4, kAtS5, wave32));
+    }
+}
+
+TEST(FoldVectorScalarResults, AMaskReplacesAsManyRegistersAsTheWaveHasWords) {
+    for (const bool wave32 : {false, true}) {
+        for (const auto& writer : {kCompareS4, kCarryS4}) {
+            EXPECT_FALSE(offset_known(writer, kAtS4, wave32));
+            EXPECT_EQ(offset_known(writer, kAtS5, wave32), wave32);
+        }
+        EXPECT_FALSE(offset_known(kCompareVcc, kAtVccLo, wave32));
+        EXPECT_EQ(offset_known(kCompareVcc, kAtVccHi, wave32), wave32);
+    }
+}
+}   // namespace

@@ -162,6 +162,8 @@
     // a live SSA value instead of a push constant. Absent means no producer has executed on this
     // path yet, which must keep failing visibly rather than silently selecting element zero.
     std::map<uint32_t, uint32_t> cbuf_table_selector_value;
+    // Keeps `value` for the reads of `binding` that follow.
+    void choose_table_element(uint32_t binding, uint32_t value);
     // Label id of the block that emitted each selector above. A raw SSA id is only usable where the
     // producer DOMINATES the consumer, and nothing here guarantees that: the CFG dispatcher emits
     // one switch case per guest block, and sibling switch cases do not dominate one another (a
@@ -169,9 +171,14 @@
     // OpAccessChain against an id outside its dominance region -- malformed SPIR-V that `spirv-val`
     // does not catch here for want of a representative module, surfacing instead as a dropped
     // dispatch. Requiring producer and consumer to be the SAME block is the conservative subset
-    // that is always sound; carrying the value through a Function variable would lift the
-    // restriction and is the right long-term shape.
+    // that is always sound. The dispatcher runs every lane through each case its wave
+    // takes, so there the value also goes into a Function variable, which later cases read.
     std::map<uint32_t, uint32_t> cbuf_table_selector_block;
+    std::map<uint32_t, uint32_t> cbuf_table_selector_var;
+    uint32_t t_ptr_fn_selector = 0;
+    // The loads, by pc, from a buffer that is chosen like this among those of a table. The binding has
+    // all of them and keeps the choice among them, so no value of the descriptor words is a hazard.
+    std::set<uint32_t> chosen_buffer_reads;
     // binding -> user SGPR holding the descriptor index, when one is available.
     std::map<uint32_t, uint32_t> cbuf_table_index_sgpr;
     // Set when an array access cannot be represented exactly. The backend already refuses writable

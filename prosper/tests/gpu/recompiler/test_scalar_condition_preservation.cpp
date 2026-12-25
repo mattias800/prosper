@@ -124,7 +124,8 @@ struct SopkCompilation {
     uint32_t branch_pc = 0;
 };
 
-SopkCompilation compile_sopk(uint32_t instruction, bool old_destination, bool old_scc) {
+SopkCompilation compile_sopk(uint32_t instruction, bool old_destination, bool old_scc,
+                             bool launch_known = true) {
     std::vector<uint32_t> code;
     code.reserve(16);
     code.push_back(0x7e020280u); // genuine v1 used by the original irreducible tail
@@ -142,6 +143,7 @@ SopkCompilation compile_sopk(uint32_t instruction, bool old_destination, bool ol
     config.dispatch_launch.initiator = 1;
     config.dispatch_launch.num_thread = {64, 1, 1};
     config.dispatch_launch.dimensions = {1, 1, 1};
+    if (!launch_known) config.dispatch_launch = {};
     static uint64_t next_address = 0x5041001000ull;
     const uint64_t address = next_address++;
     auto module = recompile_compute(code.data(), code.size(), nullptr, config,
@@ -149,7 +151,12 @@ SopkCompilation compile_sopk(uint32_t instruction, bool old_destination, bool ol
     return {std::move(module), last_terminal_reject_reason(address), branch_pc};
 }
 
-void poisoned_sopk_branch(const SopkCompilation& result) {
+// A register nothing wrote may send the branch either way when the launch says that it is not
+// loaded (ADR 0038); without that, its writer may have been lost.
+void poisoned_sopk_branch(uint32_t instruction, bool old_destination, bool old_scc) {
+    const auto unloaded = compile_sopk(instruction, old_destination, old_scc);
+    EXPECT_FALSE(unloaded.module.empty()) << unloaded.reason;
+    const auto result = compile_sopk(instruction, old_destination, old_scc, false);
     EXPECT_TRUE(result.module.empty());
     EXPECT_NE(result.reason.find("poisoned-scc"), std::string::npos) << result.reason;
     EXPECT_NE(result.reason.find("pc=" + std::to_string(result.branch_pc) + " "), std::string::npos)
@@ -164,7 +171,7 @@ TEST(ScalarConditionPreservation, AddkRequiresItsImplicitOldDestinationAtTheSccB
     ASSERT_FALSE(genuine.module.empty()) << genuine.reason;
     ASSERT_TRUE(prosper::test::uses_dispatcher(genuine.module))
         << "the real CFG route must own the condition";
-    poisoned_sopk_branch(compile_sopk(0xb78c0001u, false, false));
+    poisoned_sopk_branch(0xb78c0001u, false, false);
 }
 
 TEST(ScalarConditionPreservation, MulkCannotRepairTheEarlierCondition) {
@@ -175,6 +182,6 @@ TEST(ScalarConditionPreservation, MulkCannotRepairTheEarlierCondition) {
     const auto unobserved_missing_data = compile_sopk(0xb80c0001u, false, true);
     ASSERT_FALSE(unobserved_missing_data.module.empty()) << unobserved_missing_data.reason;
     ASSERT_TRUE(prosper::test::uses_dispatcher(unobserved_missing_data.module));
-    poisoned_sopk_branch(compile_sopk(0xb80c0001u, true, false));
-    poisoned_sopk_branch(compile_sopk(0xb80c0001u, false, false));
+    poisoned_sopk_branch(0xb80c0001u, true, false);
+    poisoned_sopk_branch(0xb80c0001u, false, false);
 }

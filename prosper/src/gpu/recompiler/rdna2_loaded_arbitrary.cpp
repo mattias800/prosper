@@ -13,11 +13,6 @@
 namespace prosper::gpu {
 namespace {
 
-// MIMG opcodes below 0x20 (loads, stores, atomics, GET_RESINFO) take no sampler; the SAMPLE,
-// GATHER4 and GET_LOD families from 0x20 up read their S# (ISA 70648 MIMG opcode table).
-// CONFIDENCE: HIGH.
-constexpr uint32_t kMimgFirstSamplerOpcode = 0x20;
-
 // CONFIDENCE: MED -- a resource is fabricated when one of its words carries a mark: merged with an
 // edge that never wrote it, relayed from fabricated data, or a saved-mask half that cannot be
 // rebuilt. A word with no mark is the driver's own data: the emitter resolves the descriptor
@@ -111,8 +106,9 @@ bool arbitrary_read_resource_genuine(const RegState& rs, const Rdna2Inst& in) {
             // CONFIDENCE: HIGH -- a table inside the program is folded by pc
             // (BufferCaseRoutes::embedded_table), so no descriptor or scalar offset is read.
             if (reads_embedded_table(rs, in)) return true;
-            if (in.src[1].kind != OperandKind::SGPR ||
-                !scalar_words_genuine(rs, in.src[1].value, 4))
+            if (!rs.chosen_buffer_reads.contains(in.pc) &&
+                (in.src[1].kind != OperandKind::SGPR ||
+                 !scalar_words_genuine(rs, in.src[1].value, 4)))
                 return false;
             const auto& offset = in.src[2];
             if (offset.kind == OperandKind::SGPR ||
@@ -127,9 +123,8 @@ bool arbitrary_read_resource_genuine(const RegState& rs, const Rdna2Inst& in) {
             if (in.src[1].kind != OperandKind::SGPR ||
                 !scalar_words_genuine(rs, in.src[1].value, rdna2_mimg_resource_words(in)))
                 return false;
-            return in.opcode < kMimgFirstSamplerOpcode || rdna2_mimg_is_bvh(in) ||
-                   (in.src[2].kind == OperandKind::SGPR &&
-                    scalar_words_genuine(rs, in.src[2].value, 4));
+            return !rdna2_mimg_reads_sampler(in) || (in.src[2].kind == OperandKind::SGPR &&
+                                                     scalar_words_genuine(rs, in.src[2].value, 4));
         default: return false;
     }
 }

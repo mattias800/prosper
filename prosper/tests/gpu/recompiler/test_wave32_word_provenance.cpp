@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,8 @@ constexpr uint32_t user_word_count = 4;
 std::atomic<uint64_t> next_address{0xa4964001};
 thread_local std::string reason;
 thread_local std::string artifact_stem;
+thread_local bool launch_known = true;
+constexpr uint32_t kImageLoad = 0xf0000108u;   // image_load, one component of a 2D image
 Words compile(const Words& body, bool values = false, int project = 44) {
     Words code{0xbefe04c1u};
     if (values) code.push_back(0x7e060280u); // genuine output v3=0
@@ -43,11 +46,24 @@ Words compile(const Words& body, bool values = false, int project = 44) {
     output.stride = 4;
     output.sgpr_base = 8;
     table.resources.push_back(output);
+    if (std::ranges::find(body, kImageLoad) != body.end()) {
+        ShaderResource image;
+        image.cls = ResourceClass::StorageImage;
+        image.format = DataFormat::Uint32;
+        image.num_components = 1;
+        image.binding = 5;
+        image.sgpr_base = 16;
+        image.img_dim = 1;
+        image.width = image.height = 4;
+        image.declared_mip_levels = 1;
+        table.resources.push_back(image);
+    }
     ComputeShaderConfig config;
     config.local_x = config.wave_size = config.native_subgroup_size = 32;
     prosper::test::complete_compute_launch(config, 2);
     config.user_sgprs.resize(user_word_count);
     config.tgid_x_en = true;
+    if (!launch_known) config.dispatch_launch = {};
     const uint64_t address = next_address.fetch_add(1, std::memory_order_relaxed);
     auto module = recompile_compute(code.data(), code.size(), &table, config,
                                     {RecompileDiagnosticStage::Compute, address});
@@ -72,6 +88,16 @@ Words compile(const Words& body, bool values = false, int project = 44) {
 void refused(const Words& body, const char* tag = "scalar-fabricated-lane-mask", int project = 44) {
     EXPECT_TRUE(compile(body, false, project).empty()) << reason;
     EXPECT_NE(reason.find(tag), std::string::npos) << reason;
+}
+// The branch reads a register nothing wrote. It may go either way when the launch says that the
+// register is not loaded (ADR 0038); without that, the register's writer may have been lost.
+void refused_unless_unloaded(const Words& body) {
+    EXPECT_FALSE(compile(body).empty()) << reason;
+    Words lost = body;   // s40 = v20, which no launch loads: = s60, which an unknown one may
+    std::ranges::replace(lost, 0x7e500514u, 0xbea8033cu);
+    launch_known = false;
+    refused(lost, "poisoned-scc");
+    launch_known = true;
 }
 void admitted(const Words& body) {
     EXPECT_FALSE(compile(body).empty()) << reason;
@@ -137,6 +163,32 @@ Words crossing_scalar_edges(bool source_defined, bool current_replacement = fals
     return code;
 }
 }   // namespace
+// The last launch SGPR (s5, after four user words and the group id) holds the wave's scratch offset,
+// but only in a program that uses scratch memory.
+TEST(Wave32WordProvenance, OnlyAProgramWithScratchMemoryGetsAScratchOffset) {
+    // s44 = s5 == 0 ? -1 : 0
+    const Words reads_offset{0xbf068005u, 0x852c80c1u};
+    Words uses_scratch{0x7e280280u, 0xdc704000u, 0x00021400u};   // scratch_store_dword off, v20, s2
+    uses_scratch.insert(uses_scratch.end(), reads_offset.begin(), reads_offset.end());
+    launch_known = false;
+    EXPECT_TRUE(compile(reads_offset).empty());
+    admitted(uses_scratch);
+    launch_known = true;
+}
+// s0 holds a user word on one path and a mask on the other, so nothing may read it. An image load has
+// no sampler, and leaves that field at s0.
+TEST(Wave32WordProvenance, AnImageLoadDoesNotReadTheSamplerFieldItLeavesEmpty) {
+    Words code{0x7e0e0280u, 0x7e100280u, 0x7e120280u, 0x381210fau, 0xff08b107u};   // the dispatcher
+    code.insert(code.end(), {0xbf068004u, 0xbf850002u, 0xd4c20000u, 0x00020100u});
+    const auto then = [&](std::initializer_list<uint32_t> more) {
+        Words body = code;
+        body.insert(body.end(), more);
+        body.push_back(0xbeac037eu);   // s44 = exec_lo
+        return body;
+    };
+    admitted(then({kImageLoad, 0x00040a00u}));
+    refused(then({0xbe840300u}), "wave32-ambiguous-mask-read");   // s4 = s0
+}
 // These are the four unchanged project-owned body streams from the coherent raw2 replay.
 TEST(Wave32WordProvenance, MissingDirect) {
     refused({0x7e0c0314u, 0x7e580506u});
@@ -289,8 +341,8 @@ TEST(Wave32WordProvenance, AbsentHighVccWordAcrossEdgeIsNotTheCurrentLowPredicat
 }
 
 TEST(Wave32WordProvenance, MissingSccBranchCannotSelectGenuineMaskConstants) {
-    refused({0x7e500514u, 0xbf068028u, 0xbf840002u, 0xbeac0380u, 0xbf820001u, 0xbeac03c1u},
-            "poisoned-scc");
+    refused_unless_unloaded(
+        {0x7e500514u, 0xbf068028u, 0xbf840002u, 0xbeac0380u, 0xbf820001u, 0xbeac03c1u});
 }
 TEST(Wave32WordProvenance, GenuineSccBranchSelectsTheActualZeroMask) {
     values(
@@ -298,9 +350,8 @@ TEST(Wave32WordProvenance, GenuineSccBranchSelectsTheActualZeroMask) {
         0);
 }
 TEST(Wave32WordProvenance, MissingSccBranchAcrossEdgeCannotSelectGenuineMaskConstants) {
-    refused(
-        {0x7e500514u, 0xbf068028u, 0xbf880000u, 0xbf840002u, 0xbeac0380u, 0xbf820001u, 0xbeac03c1u},
-        "poisoned-scc");
+    refused_unless_unloaded({0x7e500514u, 0xbf068028u, 0xbf880000u, 0xbf840002u, 0xbeac0380u,
+                             0xbf820001u, 0xbeac03c1u});
 }
 TEST(Wave32WordProvenance, GenuineSccBranchAcrossEdgeSelectsTheActualZeroMask) {
     values({0x7e280280u, 0x7e500514u, 0xbf068028u, 0xbf880000u, 0xbf840002u, 0xbeac0380u,
@@ -315,9 +366,8 @@ TEST(Wave32WordProvenance, ActualCompareReplacesUnprovidedEntryScc) {
     values({0xbf060404u, 0xbeac03fdu, 0xbf880000u}, 1);
 }
 TEST(Wave32WordProvenance, OneArmScalarCannotSupplyBranchAuthority) {
-    refused({0xbf068004u, 0xbf840001u, 0xbea80380u, 0xbf068028u, 0xbf840002u, 0xbeac0380u,
-             0xbf820001u, 0xbeac03c1u},
-            "poisoned-scc");
+    refused_unless_unloaded({0xbf068004u, 0xbf840001u, 0xbea80380u, 0xbf068028u, 0xbf840002u,
+                             0xbeac0380u, 0xbf820001u, 0xbeac03c1u});
 }
 TEST(Wave32WordProvenance, BothPathsScalarSuppliesTheActualBranchValue) {
     values({0xbea80380u, 0xbf068004u, 0xbf840001u, 0xbea80380u, 0xbf068028u, 0xbf840002u,
@@ -325,9 +375,8 @@ TEST(Wave32WordProvenance, BothPathsScalarSuppliesTheActualBranchValue) {
            0);
 }
 TEST(Wave32WordProvenance, RelayedMissingSccCannotSupplyBranchAuthority) {
-    refused({0x7e500514u, 0xbf068028u, 0xbeae03fdu, 0xbf06802eu, 0xbf840002u, 0xbeac0380u,
-             0xbf820001u, 0xbeac03c1u},
-            "poisoned-scc");
+    refused_unless_unloaded({0x7e500514u, 0xbf068028u, 0xbeae03fdu, 0xbf06802eu, 0xbf840002u,
+                             0xbeac0380u, 0xbf820001u, 0xbeac03c1u});
 }
 TEST(Wave32WordProvenance, GenuineRelayedSccSuppliesTheActualBranchValue) {
     values({0x7e280280u, 0x7e500514u, 0xbf068028u, 0xbeae03fdu, 0xbf06802eu, 0xbf840002u,
@@ -338,13 +387,13 @@ TEST(Wave32WordProvenance, InitializedLoopConditionKeepsItsCheckedSourceRoots) {
     values(scalar_loop(true, false, false), 0);
 }
 TEST(Wave32WordProvenance, LoopOneArmScalarDoesNotBecomeAnExitInput) {
-    refused(scalar_loop(false, false, false), "poisoned-scc");
+    refused_unless_unloaded(scalar_loop(false, false, false));
 }
 TEST(Wave32WordProvenance, LoopMissingCurrentOverwriteCannotBorrowItsEntryWord) {
-    refused(scalar_loop(true, false, true), "poisoned-scc");
+    refused_unless_unloaded(scalar_loop(true, false, true));
 }
 TEST(Wave32WordProvenance, LoopEarlyExitBeforeWriterDoesNotDefineTheWord) {
-    refused(scalar_loop(false, true, false), "poisoned-scc");
+    refused_unless_unloaded(scalar_loop(false, true, false));
 }
 TEST(Wave32WordProvenance, LoopEarlyExitRetainsGenuineEntryData) {
     values(scalar_loop(true, true, false), 0);
@@ -364,9 +413,8 @@ TEST(Wave32WordProvenance, UnsignedHighMultiplyProducesActualCurrentMaskBits) {
 TEST(Wave32WordProvenance, SccPreservingDataInstructionsCannotRefreshAMissingCondition) {
     for (uint32_t op : {0x24u, 0x26u, 0x32u, 0x35u}) {
         const uint32_t instruction = 0x80000000u | (op << 23) | (50u << 16) | (129u << 8) | 128u;
-        refused({0x7e500514u, 0xbf068028u, instruction, 0xbf880000u, 0xbf840002u, 0xbeac0380u,
-                 0xbf820001u, 0xbeac03c1u},
-                "poisoned-scc");
+        refused_unless_unloaded({0x7e500514u, 0xbf068028u, instruction, 0xbf880000u, 0xbf840002u,
+                                 0xbeac0380u, 0xbf820001u, 0xbeac03c1u});
     }
 }
 TEST(Wave32WordProvenance, SccPreservingDataInstructionsKeepTheGenuineCurrentCondition) {

@@ -317,6 +317,13 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
                     } else {
                         rs.sreg_bool[in.dst.value] = sit->second;
                         rs.sreg_bool_narrowed[in.dst.value] = true;
+                        // A slot kept as data too says nothing about which of the two it is.
+                        const bool data_too =
+                            vit != rs.vgpr_lane_slots.end() && vit->second.contains(lane);
+                        if (b.wave_size == 32 && b.allow_b32_masks && !data_too) {
+                            rs.sreg_bool_b32.insert(in.dst.value);
+                            if (in.dst.value == 106) rs.vcc = sit->second;
+                        }
                     }
                 }
                 if (proven_half == b.wave64_mask_readlane_half_for_pc.end() &&

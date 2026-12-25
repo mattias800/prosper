@@ -486,7 +486,8 @@ std::vector<DynFetch> resolve_dynamic_fetch(
     uint32_t user_sgpr_base, std::vector<SrtUse>* srt_uses = nullptr,
     uint32_t pcrel_dispatch_target = UINT32_MAX, const PcrelDispatchInfo* pcrel_dispatch = nullptr,
     const uint32_t* system_sgprs = nullptr, uint32_t nsystem_sgprs = 0,
-    FoldReader* reader = nullptr, const CheckedGraphicsSource* checked_source = nullptr);
+    FoldReader* reader = nullptr, const CheckedGraphicsSource* checked_source = nullptr,
+    bool wave32 = false);
 // The fold alone: a pure function of its inputs and the reads `reader` records, so a `.prfold`
 // capture replays to identical outputs. It may leave SrtUse::oversize_window marks, which
 // resolve_dynamic_fetch (= this fold, then those marks resolved against the live mapping table)
@@ -496,7 +497,8 @@ std::vector<DynFetch> resolve_dynamic_fetch_fold(
     uint32_t user_sgpr_base, std::vector<SrtUse>* srt_uses = nullptr,
     uint32_t pcrel_dispatch_target = UINT32_MAX, const PcrelDispatchInfo* pcrel_dispatch = nullptr,
     const uint32_t* system_sgprs = nullptr, uint32_t nsystem_sgprs = 0,
-    FoldReader* reader = nullptr, const CheckedGraphicsSource* checked_source = nullptr);
+    FoldReader* reader = nullptr, const CheckedGraphicsSource* checked_source = nullptr,
+    bool wave32 = false);
 
 // Add instruction-provenance compute buffer resources to a metadata-built table. This is the exact
 // buffer-discovery path used by realize_compute_dispatches; it is exposed so tests can assert the

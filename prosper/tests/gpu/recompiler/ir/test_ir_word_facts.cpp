@@ -548,6 +548,20 @@ Validity broadcast(const std::vector<uint32_t>& narrow, uint32_t lane, bool bran
     return p->at(at, 8);
 }
 
+// An arbitrary element of a known buffer is only arbitrary; of an unknown one it could be anything. The
+// buffer here was chosen where its descriptor was loaded, and s[4:7] themselves were lost since.
+TEST(IrWordFacts, AReadOfAChosenBufferDoesNotAskForItsDescriptorWords) {
+    const std::vector<uint32_t> words{0xe0302000u, 0x80010100u, kEndpgm};   // v1 = s[4:7][v0]
+    WordFactOptions options;
+    const auto loaded = [&](Validity index) {
+        return analyze(words, {{vgpr_word(0), index}}, options)->at(1, vgpr_word(1));
+    };
+    EXPECT_EQ(loaded(A), H);
+    options.chosen_buffer_reads = {0};
+    EXPECT_EQ(loaded(A), A);
+    EXPECT_EQ(loaded(H), H);
+}
+
 TEST(IrWordFacts, TheLaneExecIsCutToIsWritten) {
     EXPECT_EQ(broadcast({s_and_64(kExec, kExec, bit(1))}, bit(0)), D);
     EXPECT_EQ(broadcast({s_and_64(kExec, bit(5), kExec)}, bit(0)), D);

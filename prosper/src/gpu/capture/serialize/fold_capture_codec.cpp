@@ -10,6 +10,7 @@
 
 namespace prosper::gpu {
 namespace {
+constexpr uint32_t kFoldFileVersion = 3;
 void check(bool ok, const char* text) { if (!ok) throw std::runtime_error(text); }
 uint64_t checksum(std::span<const uint8_t> data) {
     uint64_t hash = 14695981039346656037ull;
@@ -45,7 +46,7 @@ template<class A, class T> void capsule(A& a, T& c) {
     a(i.invocation, i.code_address, i.stage, i.revision);
     a.sequence(i.code, kFoldMaxCodeDwords); a.sequence(i.user, 128); a.sequence(i.system, 128);
     a(i.user_base, i.absent_system_count, i.user_present, i.system_present, i.srt_requested,
-      i.dispatch_present, i.branch_exclusive_disabled, i.dispatch_target);
+      i.dispatch_present, i.branch_exclusive_disabled, i.dispatch_target, i.wave32);
     auto& d = i.dispatch;
     a(d.valid, d.selector_sgpr_base, d.selector_byte_offset, d.selector_addend,
       d.selector_max, d.setpc_pc, d.merge_pc);
@@ -130,7 +131,7 @@ std::vector<uint8_t> encode_fold_capture(const FoldCapture& capture) {
     validate_fold_capture(capture);
     Writer writer;
     const uint8_t magic[8] = {'P','R','F','O','L','D',0,0};
-    writer(magic, uint32_t(2), code_checksum(capture.input.code));
+    writer(magic, kFoldFileVersion, code_checksum(capture.input.code));
     capsule(writer, capture);
     writer.value(checksum(writer.bytes));
     return std::move(writer.bytes);
@@ -143,7 +144,8 @@ FoldCapture decode_fold_capture(std::span<const uint8_t> bytes) {
     uint8_t magic[8]{}; uint32_t version{}; uint64_t code_hash{};
     reader(magic, version, code_hash);
     const uint8_t wanted[8] = {'P','R','F','O','L','D',0,0};
-    check(std::equal(std::begin(magic), std::end(magic), std::begin(wanted)) && version == 2,
+    check(std::equal(std::begin(magic), std::end(magic), std::begin(wanted)) &&
+              version == kFoldFileVersion,
           "unsupported fold schema");
     FoldCapture capture; capsule(reader, capture);
     check(reader.position == reader.bytes.size(), "trailing fold data");

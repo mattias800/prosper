@@ -38,7 +38,7 @@
 //     (Astro Bot's ordinary MODE=2 programs read 2-23);
 //   * the 32-dword bound and the NGG primitive export;
 //   * the draw's own shape, applied to the family branch only: AGC draws every helper as a 3-vertex
-//     non-indexed RectList (DrawIndexAuto(3), VGT_PRIMITIVE_TYPE 7), in DQ7's, Oregon's and Kena's
+//     non-indexed RectList (DrawIndexAuto(3), VGT_PRIMITIVE_TYPE 7 or 17), in DQ7's, Oregon's and Kena's
 //     dumped segments alike. A full-screen pass drawn as a triangle list or strip cannot match; one
 //     drawn as a 3-vertex RectList with this exact shader still can.
 // Each program the family matches is reported once ([agc] helper rectangle recognised by family),
@@ -141,8 +141,8 @@ inline bool is_agc_efc_rect_exact_program(const uint32_t* code, size_t max_dword
                        });
 }
 
-// The draw's shape, as AGC issues every helper: DrawIndexAuto(3), non-indexed, RectList
-// (VGT_PRIMITIVE_TYPE 7). It gates only the family branch; the exact entries keep matching without it.
+// The draw's shape, as AGC issues every helper: DrawIndexAuto(3), non-indexed, RectList in either of
+// its encodings (VGT_PRIMITIVE_TYPE 7, or 17 in Little Nightmares II). It gates only the family branch; the exact entries keep matching without it.
 struct AgcHelperDrawShape {
     uint32_t prim_type = 7;
     uint32_t vertices = 3;
@@ -150,7 +150,8 @@ struct AgcHelperDrawShape {
 };
 inline constexpr AgcHelperDrawShape kAgcHelperRectDraw{};
 inline bool is_agc_helper_draw_shape(const AgcHelperDrawShape& shape) {
-    return shape.prim_type == 7u && shape.vertices == 3u && !shape.indexed;
+    const bool rect_list = shape.prim_type == 7u || shape.prim_type == 17u;
+    return rect_list && shape.vertices == 3u && !shape.indexed;
 }
 
 // True when `code` (at least `max_dwords` readable) is AGC's helper rectangle: one of the exact

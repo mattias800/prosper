@@ -426,7 +426,7 @@ constexpr const char* kDestinationCreationRefused = "destination-creation-refuse
 // img-dim) and GTA V's R8 snapshots (format-no-seed-path, #3873) were invisible to every census
 // until somebody traced a single address.
 enum class ExactResultDecline : uint8_t {
-    Accepted = 0,          // reached the destination borrow (its refusals: RttDestinationRefused*)
+    Accepted = 0,   // reached the destination borrow (its refusals: RttDestinationRefused*)
     AliasedBinding,
     InexactStorageBytes,
     PartialWriteMask,
@@ -447,20 +447,37 @@ enum class ExactResultDecline : uint8_t {
     ZeroExtent,
     NoStaging,
     // Exact shape, but no renderer-image path for the result:
-    FormatUnmapped,        // storage format has no LiveTargetPixelFormat
-    FormatNoSeedPath,      // mapped, but not one of the formats with a storage seed path
-    FormatNotNative,       // RGBA16F not stored natively, or R11G11B10 not packed
+    FormatUnmapped,   // storage format has no LiveTargetPixelFormat
+    FormatNotNative,   // not stored in that image's own Vulkan format
     StagingSizeMismatch,
     Count
 };
 constexpr size_t kExactResultDeclineCount = static_cast<size_t>(ExactResultDecline::Count);
 // Stable, grepped: never reword casually.
 constexpr const char* kExactResultDeclineNames[kExactResultDeclineCount] = {
-    "accepted", "aliased-binding", "inexact-storage-bytes", "partial-write-mask",
-    "mirror-to-imported", "prior-output-conflict", "final-output-conflict", "img-dim", "depth",
-    "array-layers", "texel-depth", "mip-levels", "samples", "mip-tail", "mip-base-level",
-    "layer-mip-offset", "linear-pitch", "layer-stride", "zero-extent", "no-staging",
-    "format-unmapped", "format-no-seed-path", "format-not-native", "staging-size-mismatch",
+    "accepted",
+    "aliased-binding",
+    "inexact-storage-bytes",
+    "partial-write-mask",
+    "mirror-to-imported",
+    "prior-output-conflict",
+    "final-output-conflict",
+    "img-dim",
+    "depth",
+    "array-layers",
+    "texel-depth",
+    "mip-levels",
+    "samples",
+    "mip-tail",
+    "mip-base-level",
+    "layer-mip-offset",
+    "linear-pitch",
+    "layer-stride",
+    "zero-extent",
+    "no-staging",
+    "format-unmapped",
+    "format-not-native",
+    "staging-size-mismatch",
 };
 
 constexpr size_t kCostCount = static_cast<size_t>(Cost::Count);

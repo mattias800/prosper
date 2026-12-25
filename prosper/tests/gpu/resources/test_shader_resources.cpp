@@ -948,6 +948,19 @@ TEST(ShaderResources, Contract) {
     CHECK(!arr.ok() && has_issue(arr, DescriptorIssueCode::ArrayBindingArityMismatch),
           "a table-indexed resource at a binding the shader declares as a single descriptor is rejected");
 
+    // A table of one record is an array of one: the shader's count reads 1 for it as for a scalar, and
+    // both bind one descriptor. Little Nightmares 2 builds a ray-tracing tree of a single geometry.
+    ShaderResource one_record = table_indexed;
+    one_record.table_index_count = 1;
+    one_record.table_entries.resize(1);
+    ShaderResourceTable single;
+    single.resources.push_back(one_record);
+    CHECK(validate_spirv_descriptor_interface(spv, &single, 0, SpirvShaderStage::Vertex).ok(),
+          "a table of one record agrees with a shader that declares one descriptor");
+    single.resources.front().table_entries.front().size = 4;
+    CHECK(!validate_spirv_descriptor_interface(spv, &single, 0, SpirvShaderStage::Vertex).ok(),
+          "its one record is still checked");
+
     // Discriminator: the arity check must not reject the ordinary case. `good` is byte-for-byte the
     // resource above minus the count, so a failure here would mean the new code rejects every scalar
     // binding -- which the arm above could not distinguish from working correctly.

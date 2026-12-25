@@ -1,11 +1,15 @@
 // A memory result has its own input/safety obligation, independently of its address roots.
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include <algorithm>
 #include <cstdint>
+#include <vector>
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_memory.hpp"
+#include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
 #include "gpu/recompiler/rdna2_loaded_arbitrary.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
+#include "gpu/recompiler/rdna2_vector_old_word.hpp"
 
 namespace prosper::gpu {
 void note_placeholder_scalar_load(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
@@ -37,6 +41,34 @@ void note_placeholder_scalar_load(const SpirvCompute& b, const RegState& rs, con
         p->observations->native_inputs.erase(in.pc);
 }
 
+namespace {
+// Every value the program computes for this MUBUF's address is the guest's. Only lanes that a write of
+// it left out can hold another, and an atomic there would corrupt memory on the console too.
+bool address_computed_in_lanes(const PlaceholderOriginProgram& program, const Rdna2Inst& in) {
+    std::vector<PlaceholderWord> words;
+    if (in.src[0].kind == OperandKind::VGPR)
+        for (uint32_t k = 0; k < vector_provenance_source_span(in, 0); ++k)
+            words.push_back({PlaceholderFile::Vector, in.src[0].value + static_cast<int>(k)});
+    if (in.src[2].kind == OperandKind::SGPR)
+        words.push_back({PlaceholderFile::Scalar, in.src[2].value});
+    if (words.empty()) return false;
+    const detail::PlaceholderOriginTrace trace(program);
+    using Lanes = detail::PlaceholderOriginTrace::Lanes;
+    // A trace that finds no root at all says so with these.
+    const auto none = [&](const PlaceholderRoot& root) {
+        return root.origin == PlaceholderOrigin::LostDefinition && root.pc == in.pc &&
+               std::ranges::find(words, root.word) != words.end();
+    };
+    // The other lanes may hold what the program gave them before the last write. Of that, prosper must
+    // not have lost anything: only a register that nothing ever loaded is left.
+    return std::ranges::all_of(trace.before(in.pc, words, 1000000, Lanes::Active), none) &&
+           std::ranges::all_of(trace.before(in.pc, words, 1000000, Lanes::All),
+                               [&](const auto& root) {
+                                   return none(root) || root.origin == PlaceholderOrigin::Unloaded;
+                               });
+}
+}   // namespace
+
 void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
                                       const Rdna2Inst& in, const ScalarSourceMarks& source) {
     const auto* p = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
@@ -58,8 +90,9 @@ void note_placeholder_memory_contract(const SpirvCompute& b, const RegState& rs,
     // is no more part of the result than an earlier store's is of a load's. A lost address is refused
     // where the atomic is lowered.
     if (in.fmt == Rdna2Format::MUBUF && rdna2_instruction_may_write_memory(in))
-        contract = !in.mubuf_lds && rdna2_vgpr_write_count(in) != 0 && genuine_address &&
-                   arbitrary_read_resource_genuine(rs, in);
+        contract = !in.mubuf_lds && rdna2_vgpr_write_count(in) != 0 &&
+                   arbitrary_read_resource_genuine(rs, in) &&
+                   (genuine_address || address_computed_in_lanes(*p, in));
     // An LDS atomic that returns the old word the same: DS_*_RTN_*32, from ADD to MAX.
     const bool lds_atomic = in.fmt == Rdna2Format::DS && in.opcode >= 0x20u && in.opcode <= 0x33u;
     if (lds_atomic)

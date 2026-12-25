@@ -20,17 +20,23 @@ namespace prosper::frontend {
 inline bool compressed_base_proves_plain(const prosper::gpu::ShaderResource& resource) {
     using namespace prosper::gpu;
     if (!resource.compression_enabled) return true;
-    // The published DCC footprint describes a single base-level thin 2D plane. Do not use its
-    // all-0xff prefix to certify a selected mip, volume, multisample or layered allocation.
-    if (!resource.metadata_addr || resource.sample_count != 1u ||
-        (resource.img_dim != 1u && resource.img_dim != 5u) || resource.depth != 1u ||
+    // The published DCC footprint describes one base-level plane, or one per slice of a volume.
+    // Do not use its all-0xff prefix to certify a selected mip, multisample or layered allocation.
+    const bool volume = resource.img_dim == 2u && resource.depth != 0u;
+    const bool plane = (resource.img_dim == 1u || resource.img_dim == 5u) && resource.depth == 1u;
+    if (!resource.metadata_addr || resource.sample_count != 1u || (!plane && !volume) ||
         resource.declared_mip_levels != 1u || resource.mip_chain_base_level ||
         resource.mip_chain_max_level || resource.in_mip_tail || resource.layer_stride_bytes ||
         resource.layer_mip_offset_bytes)
         return false;
     const uint32_t components = resource.num_components ? resource.num_components : 1u;
-    const auto kind = classify_compression_metadata_kind(
-        {resource.metadata_addr, resource.gpu_addr, resource.format, components, resource.img_dim});
+    // A plane is told from HTILE by the surface the renderer retains there. A volume needs no such
+    // witness, and one that only compute writes has none: depth surfaces are never 3D.
+    const auto kind =
+        volume
+            ? CompressionMetadataKind::Dcc
+            : classify_compression_metadata_kind({resource.metadata_addr, resource.gpu_addr,
+                                                  resource.format, components, resource.img_dim});
     if (kind != CompressionMetadataKind::Dcc) return false;
     const uint64_t bytes = gpu_capture_dcc_metadata_footprint(resource);
     if (!bytes || bytes > SIZE_MAX || bytes > UINT32_MAX) return false;

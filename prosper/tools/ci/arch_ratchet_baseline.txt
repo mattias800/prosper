@@ -117,7 +117,7 @@ getenv|prosper/src/gpu/execute/shader_cache_internal.hpp 3
 # #4322: unchanged decode-cache opt-out moved mechanically to its sole cache-owning companion.
 # This renames one existing site; no new raw environment read or switch was introduced.
 getenv|prosper/src/gpu/execute/shader_decode_cache.cpp 1
-getenv|prosper/src/gpu/pm4/command_processor.cpp 59
+getenv|prosper/src/gpu/pm4/command_processor.cpp 58
 getenv|prosper/src/gpu/present/videoout_present.cpp 1
 getenv|prosper/src/gpu/recompiler/compiler_choice_environment.cpp 5  # +1: PROSPER_DISPATCH_SWITCH, the comparison arm of the structured dispatcher; it goes with the switch form. ADR 0006: the four switch-type choices (PROSPER_FORCE_LAYER, _VCC_SCALAR_DATA_MERGE, _MIMG_SOFT, _NO_UNNORMALIZED_COORD_NORMALIZE) moved here from rdna2_cfg_support, rdna2_emit_alu (2) and rdna2_to_spirv_internal; net zero. The adapter leaves the recompiler when the last stage supplies its own choices.
 getenv|prosper/src/gpu/recompiler/diagnostics_enabled.cpp 1  # note: the PROSPER_DBG reads of rdna2_emit_cfg.cpp became one accessor; the count drops.

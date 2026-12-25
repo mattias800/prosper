@@ -89,8 +89,7 @@ runs with `PROSPER_POST_SUBMIT_VISIBILITY=1`. Kena requests SDK 8, so the post-s
 visibility contract (armed only for SDK 13 and later) is off, and the guest reuses descriptor memory
 while prosper is still folding the submit, as ArcRunner does (#2219). fix-4's pc 27 refusal is a V#
 pair in the stage's direct user data on an instruction that always runs. It is the same shape, and no
-visibility run showed it. The default is #2220's decision, and #2223 records why a global change needs
-a cross-title pass first.
+visibility run showed it. #2220 has since armed the contract for every SDK and removed the switch.
 
 **The #4801 review narrowed the fix, and these runs back that.** The first version nulled any
 unusable T# on an instruction some path avoids. Diffing the `[t8-unbound]` sites of the four default

@@ -506,7 +506,7 @@ The whole intro cinematic renders at 4K — the Titan-class station against its 
 
 **The race is now named, and the throttle is no longer needed to get past it.** prosper's post-submit completion-visibility contract — which holds a submit's completion writes private until the submit call returns, so a guest can never observe a half-retired frame — is armed only for titles that request SDK version 13 or later. ArcRunner requests version 10, so on this title prosper's own label writes become visible *in the middle of the fold that produced them*, and the guest's command-chunk recycler is released early: it rebuilds labels whose initialisation packets prosper has not executed yet. With the contract forced on and **no** throttle, the default route runs 260 s, delivers 1,977 of the movie's 1,908 video frames, faults zero times, and renders the title screen above. The same change rescues *Crisis Core*, the other title with this failure, which is also SDK 10.
 
-This is not yet counted as a title screen on a default launch, because it still needs `PROSPER_POST_SUBMIT_VISIBILITY=1`. Removing the version gate is a one-line change, and three titles already at full snapshot coverage are also pre-13 — so it is scheduled behind a cross-title regression pass rather than taken on this title's evidence alone.
+The contract applies to every SDK version since [#2220](https://github.com/mattias800/prosper/issues/2220), so no switch is needed. On 2026-12-23 two default launches of 80 seconds ran without a fault: one played the intro cinematic, the other reached the title logo as it faded in. The complete title screen on a default launch has not been captured yet.
 
 ## Asterix &amp; Obelix: Babylon Mission — `PPSA30490`
 

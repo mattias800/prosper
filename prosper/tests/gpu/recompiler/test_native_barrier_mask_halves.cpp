@@ -260,7 +260,9 @@ TEST(NativeBarrierMaskHalves, NumericReSpillAcrossASecondBarrierRequiresItsGenui
     auto numeric_tail = tail;
     numeric_tail[1] = 0x7c020100u;   // same independent SCC fixture's genuine entry operands
     words.insert(words.end(), numeric_tail.begin(), numeric_tail.end());
-    EXPECT_TRUE(compile(words).empty());   // absent s16 remains absent across the second phase
+    auto unknown_launch = prosper::test::native_execution_launch();
+    unknown_launch.dispatch_launch = {};
+    EXPECT_TRUE(compile(words, unknown_launch).empty());   // s16 stays absent in the second phase
     words[8] = 0x0001000eu;   // only the numeric re-spill source becomes real s14
     values(words, first_lanes(0));
 }

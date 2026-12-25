@@ -36,6 +36,12 @@ void record_scalar_condition(RegState& rs, const Rdna2Inst& in, const ScalarSour
     else
         rs.scc_loop_blanket.clear();
 }
+PlaceholderRoots scalar_condition_roots(const SpirvCompute& b, const RegState& rs, uint32_t pc) {
+    const auto* program = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
+                                                        : b.placeholder_origin_program.get();
+    if (!program) return {};
+    return detail::PlaceholderOriginTrace(*program).before(pc, {{PlaceholderFile::Scc}});
+}
 bool scalar_condition_source_defined(const SpirvCompute& b, const RegState& rs, uint32_t pc) {
     if (!(b.is_compute || b.is_fragment) || (b.wave_size != 32 && !rs.track_scc_definition))
         return rs.scc != 0;
@@ -46,11 +52,7 @@ bool scalar_condition_source_defined(const SpirvCompute& b, const RegState& rs, 
         return true;
     }
     if (rs.scc && arbitrary_placeholder_retry_active() && !b.is_fragment_packet()) {
-        const auto* program = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
-                                                            : b.placeholder_origin_program.get();
-        if (program)
-            return placeholder_roots_are_unloaded(
-                detail::PlaceholderOriginTrace(*program).before(pc, {{PlaceholderFile::Scc}}));
+        return placeholder_roots_are_unloaded(scalar_condition_roots(b, rs, pc));
     }
     return false;
 }

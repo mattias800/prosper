@@ -869,6 +869,12 @@ being closed; the rest are this document's own. **Do not restate the row count i
 a stated total is stale as soon as the next lane appends, and every lane that adds a row would have
 to remember to update it. The last one did not (review of #2820).
 
+- **Private completion writes for SDK < 13 make this title die at start ([#2223](https://github.com/mattias800/prosper/issues/2223))** —
+  not with the contract as it is now ([#2220](https://github.com/mattias800/prosper/issues/2220)). The
+  earlier version died in 3 of 12 starts against 0 of 12. On 2026-12-23, one binary with the rule
+  switched: 0 of 12 starts with it, 0 of 9 without. One 800 s run of each arm reached Cyber Space, with
+  the same 22 refused programs and the same missing world. Twelve clean starts do not exclude a rare
+  fault. The table is in `ARCRUNNER_STATUS.md`, section 2026-12-23.
 - **Switching Stage 2 deferred waits ON alone repairs the current missing-world state** —
   falsified by the 2026-10-04 single OFF→ON pair: 1600 s per arm, same shipping `525cb71c0`
   normal app, visible native Wayland/full cadence. Eight native 3840×2160 images were manually

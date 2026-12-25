@@ -45,6 +45,7 @@
 #include "gpu/resources/mip_chain_plan.hpp"  // shader_resource_compute_mip_chain_levels (#3048)
 #include "gpu/pm4/pm4_registers.hpp"      // SPI_SHADER_USER_DATA_* offsets
 #include "gpu/recompiler/rdna2_decode.hpp"       // rdna2_walk (for the vertex-fetch const-eval)
+#include "gpu/recompiler/rdna2_vector_scalar_results.hpp"
 #include "gpu/recompiler/scalar_offset_form.hpp"
 #include "gpu/recompiler/sopp_cfg.hpp"   // direct-branch CFG helpers
 #include "gpu/execute/skippable_instruction.hpp"   // SkippableInstructionQuery (#4796)
@@ -2909,11 +2910,11 @@ resolve_dynamic_fetch(const uint32_t* code, size_t dwords, const uint32_t* user_
                       uint32_t nsgpr, uint32_t user_sgpr_base, std::vector<SrtUse>* srt_uses,
                       uint32_t pcrel_dispatch_target, const PcrelDispatchInfo* pcrel_dispatch,
                       const uint32_t* system_sgprs, uint32_t nsystem_sgprs, FoldReader* reader,
-                      const CheckedGraphicsSource* checked_source) {
+                      const CheckedGraphicsSource* checked_source, bool wave32) {
     const size_t srt_before = srt_uses ? srt_uses->size() : 0;
     std::vector<DynFetch> out = resolve_dynamic_fetch_fold(
         code, dwords, user_sgprs, nsgpr, user_sgpr_base, srt_uses, pcrel_dispatch_target,
-        pcrel_dispatch, system_sgprs, nsystem_sgprs, reader, checked_source);
+        pcrel_dispatch, system_sgprs, nsystem_sgprs, reader, checked_source, wave32);
     // After the fold, never inside it: the mapping table is not a FoldReader-recorded input, so a
     // clamp decided inside the fold would make a `.prfold` replay disagree with its capture.
     if (srt_uses)
@@ -2931,7 +2932,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                            uint32_t nsgpr, uint32_t user_sgpr_base, std::vector<SrtUse>* srt_uses,
                            uint32_t pcrel_dispatch_target, const PcrelDispatchInfo* pcrel_dispatch,
                            const uint32_t* system_sgprs, uint32_t nsystem_sgprs, FoldReader* reader,
-                           const CheckedGraphicsSource* checked_source) {
+                           const CheckedGraphicsSource* checked_source, bool wave32) {
     dwords = shader_source_dwords(uint64_t(uintptr_t(code)), dwords);
     if (checked_source && (!checked_source->current() ||
                            checked_source->address() != reinterpret_cast<uint64_t>(code) ||
@@ -2940,9 +2941,10 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     static const bool capture_enabled = std::getenv("PROSPER_FOLD_CAPTURE_DIR") != nullptr;
     if (!reader && !checked_source && capture_enabled) {
         std::vector<DynFetch> captured;
-        if (try_capture_live_fold(code, dwords, user_sgprs, nsgpr, user_sgpr_base,
-                srt_uses, pcrel_dispatch_target, pcrel_dispatch, system_sgprs,
-                nsystem_sgprs, captured)) return captured;
+        if (try_capture_live_fold(code, dwords, user_sgprs, nsgpr, user_sgpr_base, srt_uses,
+                                  pcrel_dispatch_target, pcrel_dispatch, system_sgprs,
+                                  nsystem_sgprs, wave32, captured))
+            return captured;
     }
     if (reader || capture_enabled) fold_workbench_evaluations.fetch_add(1, std::memory_order_relaxed);
     if (reader) ++reader->evaluations;
@@ -3678,7 +3680,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
             in.src[0].kind == OperandKind::VGPR && in.src[0].value >= 0 &&
             in.src[0].value < static_cast<int>(kFoldVgprs))
             fetch_index_mode_before_write = vector_index_mode[(size_t)in.src[0].value];
-        if (!scalar_spill && in.dst.kind == OperandKind::VGPR) {
+        for (const auto& [base, width] : vector_scalar_results(in, wave32))
+            for (int reg = base; reg < base + static_cast<int>(width); ++reg) forget(reg);
+        if (!scalar_spill && in.dst.kind == OperandKind::VGPR && !rdna2_lane_read_writes_sgpr(in)) {
             // Any ordinary write replaces the whole vector result. Drop scalar values previously
             // packed into that VGPR's lanes rather than restoring stale descriptor words later.
             // Most destinations never hold a scalar spill. The code-only inventory covers all
@@ -6143,9 +6147,9 @@ std::vector<SrtUse> add_compute_buffer_resources(
     const ComputeResourceDispatchContext* dispatch_context, FoldReader* reader) {
     set_owned_raw_snapshot_requirements(table, code, dwords);
     std::vector<SrtUse> srt_uses;
-    const std::vector<DynFetch> direct_fetches =
-        resolve_dynamic_fetch(code, dwords, user_sgprs, nsgpr, /*user_sgpr_base*/ 0, &srt_uses,
-                              UINT32_MAX, nullptr, nullptr, 0u, reader);
+    const std::vector<DynFetch> direct_fetches = resolve_dynamic_fetch(
+        code, dwords, user_sgprs, nsgpr, /*user_sgpr_base*/ 0, &srt_uses, UINT32_MAX, nullptr,
+        nullptr, 0u, reader, nullptr, dispatch_context && dispatch_context->wave_size == 32u);
 
     // A format-load resource has one identity: the descriptor live at its exact instruction pc.
     // Keep its original base because the compute ConstantBuffer address path applies the MUBUF
@@ -7040,9 +7044,10 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             checked_source ? checked_source->source() : coupled_graphics_read_source(full_source);
         if (!checked_source) original_source->registered_header = hdr;
     }
-    const auto& nested_numeric = full_source->nested_numeric_loads(
-        is_ps ? fragment_launch_width(extract_render_state(st).ps_wave32)
-              : vertex_launch_width(st));
+    const LaunchWidth launch_width =
+        is_ps ? fragment_launch_width(extract_render_state(st).ps_wave32) : vertex_launch_width(st);
+    const bool wave32 = launch_width == LaunchWidth::Wave32;
+    const auto& nested_numeric = full_source->nested_numeric_loads(launch_width);
     if (std::any_of(nested_numeric.begin(), nested_numeric.end(), [&](uint32_t pc) {
             return std::none_of(full_source->owned_nested_wide_chains.begin(),
                 full_source->owned_nested_wide_chains.end(),
@@ -7509,7 +7514,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     if (is_ps) {
         dyn_vb = resolve_dynamic_fetch(code, shader_dwords, primary_sgprs, kUserSgprs, 0, &srt_uses,
                                        dispatch_selection.target, &dispatch_selection.dispatch,
-                                       nullptr, 0, nested_reader.get(), checked_source);
+                                       nullptr, 0, nested_reader.get(), checked_source, wave32);
     } else {
         // NGG merged VS/GS: s0..s7 are system SGPRs, user data starts at s8 (confirmed by matching the
         // shader's s[8:11]/s[24:25] descriptor pointers to the register file at GS_0+offset).
@@ -7525,7 +7530,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             system_count = 2u;
         dyn_vb = resolve_dynamic_fetch(code, shader_dwords, primary_sgprs, kUserSgprs, 8, &srt_uses,
                                        UINT32_MAX, nullptr, system_sgprs, system_count,
-                                       nested_reader.get(), checked_source);
+                                       nested_reader.get(), checked_source, wave32);
         if (log || PROSPER_ENV_ON("PROSPER_RESDUMP")) {
             fprintf(stderr, "[dynvb] VS resolved %zu dynamic vertex-fetch descriptor(s):\n", dyn_vb.size());
             for (auto& kv : dyn_vb) {
@@ -9313,12 +9318,11 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     std::vector<SrtUse> cs_uses;
                     g_dyntrace_force = true;
                     // Same bound as the production call above. A diagnostic seeded differently from
-                    // the path it exists to explain reports a resolution the executor never had —
-                    // which is how this fold's phantom-register seeding stayed invisible: the trace
-                    // and production agreed with each other while both over-claimed.
+                    // the path it exists to explain reports a resolution the executor never had.
                     resolve_dynamic_fetch((const uint32_t*)(uintptr_t)code_addr, shader_dwords,
                                           sgprs, std::min<uint32_t>(user_count, kUserSgprs), 0,
-                                          &cs_uses);
+                                          &cs_uses, UINT32_MAX, nullptr, nullptr, 0, nullptr,
+                                          nullptr, compute_wave_size == 32u);
                     g_dyntrace_force = false;
                     std::fprintf(stderr,
                                  "[dynfail]   pre-specialization raw const-fold recovered %zu "
@@ -11711,6 +11715,10 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
             }
             case RetainedSubmitKind::Dispatch: {
                 flush_span(false, /*before_dispatch=*/true);
+                // A submit that draws lands every upload before it starts. One that only computes
+                // lands them here, each at its own place in the stream: a table written for a later
+                // dispatch must not replace the one this dispatch reads.
+                publish_resource_writes_before(operation.command_order);
                 const uint64_t current_compute_code = compute_dispatch_code_addr(
                     st, st.dispatches[operation.index]);
                 const bool indirect = st.dispatches[operation.index].indirect;
@@ -12140,8 +12148,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     observer(OrderedOperationKind::Dma, 1u);
                 flush_span(dma_flush_authoritative(span, copy));
                 retire_deferred_graphics();   // #3948 stage 2: CPU reads of target bytes follow
-                // Source and destination are distinct ordered consumers: a disjoint source must not
-                // hide an overlapping destination (or vice versa).
+                publish_resource_writes_before(operation.command_order);
+                // Distinct ordered consumers: neither may hide that the other overlaps.
                 const bool source_gds = ((copy.sels >> 8u) & 0xffu) == 1u;
                 const bool destination_gds = (copy.sels & 0xffu) == 1u;
                 if (!source_gds)

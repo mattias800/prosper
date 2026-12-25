@@ -2,8 +2,10 @@
 #include "gpu/recompiler/dispatcher/dispatch_case.hpp"
 #include "gpu/recompiler/dispatcher/services/cross_lane_services.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
+#include "gpu/recompiler/rdna2_scalar_condition_marks.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -251,17 +253,23 @@ bool branch_condition_available(DispatchEmission& e, const RegState& state, cons
                                 uint32_t& condition) {
     auto& b = e.b;
     const auto& validity = e.plan.validity;
-    const bool scc_is_genuine = !validity.tracked || validity.at_pc.scc_branch.contains(in.pc);
+    // A traversal reads its stack back from lanes of a register the program never loaded as a whole.
+    // The console branches on whatever such a lane holds, so ADR 0038's retry may as well.
+    const auto scc_is_genuine = [&] {
+        return !validity.tracked || validity.at_pc.scc_branch.contains(in.pc) ||
+               admit_arbitrary_placeholder_read(b, in.pc, ArbitraryPlaceholderRead::FreshMask,
+                                                scalar_condition_roots(b, state, in.pc));
+    };
     switch (in.opcode) {
         // A nonzero SSA id can still contain a missing slot's zero placeholder. Use the
         // current CFG MUST proof, including same-block writes; coarse loop/vote marks
         // alone cannot distinguish those placeholders from a genuinely refreshed SCC.
         case 0x04:
-            if (!state.scc || !scc_is_genuine) return reject_cfg(b, in.pc, "poisoned-scc");
+            if (!state.scc || !scc_is_genuine()) return reject_cfg(b, in.pc, "poisoned-scc");
             condition = b.logical_not(state.scc);
             break;   // s_cbranch_scc0
         case 0x05:
-            if (!state.scc || !scc_is_genuine) return reject_cfg(b, in.pc, "poisoned-scc");
+            if (!state.scc || !scc_is_genuine()) return reject_cfg(b, in.pc, "poisoned-scc");
             condition = state.scc;
             break;
         case 0x06:

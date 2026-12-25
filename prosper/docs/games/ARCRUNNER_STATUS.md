@@ -25,6 +25,10 @@ The long-lived compatibility index is [#1817](https://github.com/mattias800/pros
 and the primary allocator, barrier, and intro-movie investigation is
 [#1226](https://github.com/mattias800/prosper/issues/1226).
 
+**2026-12-23: every SDK version has that contract now ([#2220](https://github.com/mattias800/prosper/issues/2220)),
+and the switch is gone.** The text above and arc7 below describe the gate as it was. The cross-title
+comparison is in `## 2026-12-23: the contract for every SDK, compared across titles`.
+
 Read `## Ruled out` before forming a hypothesis. The allocator investigation has already separated
 the shape of the terminal corruption from its possible authors, and one early combined-arm run was
 invalidated by its own incomplete census before the corrected run answered the narrow question.
@@ -1566,6 +1570,43 @@ Score exactly as the dose-response does: SURVIVED = `rc=124` **and** zero `WORKE
 §1–§4 and §6; the three `POST_SUBMIT_VISIBILITY` arms in §5 ran with **one** peer `boot_trace`
 present, disclosed rather than averaged away — it bears on their fold timings, not on whether they
 faulted.
+
+## 2026-12-23: the contract for every SDK, compared across titles
+
+`prosper-app` in a visible window on Linux/RADV, one run at a time, through the census routes. For
+SDK < 13 both arms are one binary, a test build with a switch (`private`: completion writes stay
+private until the submit returns; `legacy`: the old rule). SDK 13 titles had the contract already, so
+they compare a build without the change with one that has it. No run of any arm had a SIGSEGV or a
+null-page access.
+
+| title (SDK) | route | private | legacy / before |
+| --- | --- | --- | --- |
+| *Sonic Frontiers* (10) | start, 30 s | 12 runs | 9 runs |
+| *Sonic Frontiers* (10) | to Cyber Space, 800 s | HUD and clock run, 4,252 flips | same picture, 4,530 flips |
+| *ArcRunner* (10) | default, 80 s | 2 runs: intro movie; title logo | 1 run: intro movie |
+| *Crisis Core* (10) | title and main menu | 2 runs | 1 run |
+| *Dead Cells* (10) | first level | 5,463 flips, 18.2 fps | 6,996 flips, 21.2 fps |
+| *Kena* (8) | title screen | 706 flips | 799 flips |
+| *GTA V* (13) | prologue bank | 22.3 fps | 21.5 fps |
+| *The Messenger* (13) | first level | 30.9 fps | 31.0 fps |
+| *Blue Prince* (13) | title screen | 48.2 fps | 49.0 fps |
+
+The pairs reach the same scenes, except that the second *ArcRunner* run got further, to the title logo,
+and refused one compute program more there. *Crisis Core*'s legacy run refused one compute program more
+than its private runs. All other pairs refuse the same programs. *Sonic Frontiers* lacks its world under the HUD in both arms: the
+same 22 programs are refused.
+
+What this does not show:
+
+- **It does not show that the contract is what keeps *ArcRunner* and *Crisis Core* alive today.** Their
+  legacy arms survived too, in one run each. The race needs its window, and prosper is faster than in
+  August.
+- **The rate may be lower for SDK < 13.** *Dead Cells*, *Kena* and *Sonic Frontiers* had 6-22% fewer
+  flips with the contract. *ArcRunner* had 347 and 84 against 248, on different scenes. In the 30 s
+  starts of *Sonic Frontiers* the median was 202 flips in 12 runs against 235 in 9 (permutation test,
+  p = 0.11). The machine was shared with builds, so this is an open question that needs an A/B on an
+  idle machine.
+- *Blasphemous 2*, *Alex Kidd* (both guarded) and *The Oregon Trail* were not compared.
 
 ## Ruled out
 

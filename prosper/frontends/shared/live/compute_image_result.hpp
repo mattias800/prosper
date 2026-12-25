@@ -40,14 +40,6 @@ inline bool result_is_also_in_guest_memory(const BoundImage& bi,
     return format && live_target_is_wide_unorm(*format);
 }
 
-// The format of the renderer image that can take the result of `r` on the GPU. False: none can.
-inline bool renderer_result_format(const prosper::gpu::ShaderResource& r,
-                                   prosper::gpu::LiveTargetPixelFormat& format) {
-    const auto found = storage_target_format(r);
-    if (found) format = *found;
-    return found.has_value();
-}
-
 // `bi`, a store through the view `r`, was seeded from a renderer target of `format`: remember one
 // that keeps the guest's bytes, so the result goes back into it in that format (#4713).
 //
@@ -59,6 +51,28 @@ inline void hold_target_bytes(BoundImage& bi, const prosper::gpu::ShaderResource
     if (!native || !prosper::gpu::color_target_keeps_bytes(*native)) return;
     if (live_target_is_wide_unorm(format) && storage_target_format(r)) return;
     bi.held_bytes_target = format;
+}
+
+// The storage image of `bi` and a renderer image of `target` have one Vulkan format, so each is a raw
+// copy of the other. R11 is held as its packed word, and is copied through a buffer.
+inline bool copies_renderer_texels(const BoundImage& bi, VkFormat storage,
+                                   prosper::gpu::LiveTargetPixelFormat target) {
+    if (bi.packed_r11_storage) return target == prosper::gpu::LiveTargetPixelFormat::R11G11B10Float;
+    return (bi.native_float_storage || bi.native_uint_storage) && storage != VK_FORMAT_UNDEFINED &&
+           live_target_pixel_format_vk(target) == storage;
+}
+
+// The format of the renderer image that can take the result of `r` on the GPU. False: none can, or
+// `mapped` is set and only a CPU snapshot carries it over.
+inline bool renderer_result_format(const BoundImage& bi, const prosper::gpu::ShaderResource& r,
+                                   VkFormat storage, prosper::gpu::LiveTargetPixelFormat& format,
+                                   bool& mapped) {
+    const auto found = bi.held_bytes_target ? bi.held_bytes_target : storage_target_format(r);
+    mapped = found.has_value();
+    if (!mapped) return false;
+    format = *found;
+    return format == prosper::gpu::LiveTargetPixelFormat::Rgba8Unorm ||
+           copies_renderer_texels(bi, storage, format);
 }
 
 // True when `clear` holds a colour: the image is that colour everywhere and needs no upload.
