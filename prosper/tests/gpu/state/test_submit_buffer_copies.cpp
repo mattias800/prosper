@@ -1,16 +1,21 @@
 // One copy of a large guest buffer serves every pass of a submit (fixtures/submit_buffer_copies.h):
-// real draws read their vertices from it, and every way it can go out of date is tried.
+// real draws read their vertices from it, and the ways it can go out of date are tried. The scan of
+// a depth array's guest layers (fixtures/depth_array_guest_scan.h) is kept by the same journal.
 #include "fixtures/render_runner.h"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "hle/dispatch/dispatch.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <string>
+#include <utility>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -69,6 +74,7 @@ protected:
         r.buffer_identity = r.direct_guest_buffer_addr =
             reinterpret_cast<uint64_t>(guest_.data() + first_word);
         draw.R.push_back(std::move(r));
+        draw.R.insert(draw.R.end(), fragment_resources_.begin(), fragment_resources_.end());
         const float blue[4]{0, 0, 1, 1};
         const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, blue);
         EXPECT_EQ(image.size(), size_t{kSide} * kSide * 4);
@@ -93,6 +99,7 @@ protected:
 
     std::vector<uint32_t> guest_ = std::vector<uint32_t>(kWords * 2);
     std::vector<uint32_t> vs_, fs_;
+    std::vector<FrameResource> fragment_resources_;
     ResolvedPipelineState state_;
     SubmitBufferCopies::Stats before_;
 };
@@ -147,4 +154,115 @@ TEST_F(SubmitBufferCopiesTest, OutsideASubmitNothingIsReused) {
     show(false);
     EXPECT_FALSE(green());
     EXPECT_EQ(copied() + reused(), 0u);
+}
+
+TEST_F(SubmitBufferCopiesTest, AScannedDepthLayerIsReadAgainOnlyAfterAWrite) {
+    constexpr uint32_t kLayerSide = 64;
+    constexpr size_t kLayerWords = size_t{kLayerSide} * kLayerSide;
+    std::ranges::fill(guest_, 0x3f800000u);
+    DepthArrayGuestScanMemo memo;
+    const auto scan = [&](uint32_t expected) {
+        memo.drop_changed();   // what the renderer does at the start of a callback
+        DepthArrayGuestSource source;
+        source.layer_stride = kLayerWords * 4;
+        source.memo = &memo;
+        std::vector<DepthArrayGuestLayer> layers;
+        std::string error;
+        const BackendPersistentResourceGuard guard;
+        ASSERT_TRUE(collect_depth_array_guest_layers(reinterpret_cast<uint64_t>(guest_.data()),
+                                                     kLayerSide, kLayerSide, 0, 2, source, layers,
+                                                     error))
+            << error;
+        ASSERT_EQ(layers.size(), 2u);
+        EXPECT_TRUE(layers[1].uniform);
+        EXPECT_EQ(layers[1].word, expected);
+    };
+    submit([&] {
+        scan(0x3f800000u);
+        scan(0x3f800000u);
+        EXPECT_EQ(memo.scans, 2u) << "two layers, each once";
+        std::fill_n(guest_.begin() + ptrdiff_t{kLayerWords}, kLayerWords, 0u);
+        notify_guest_gpu_write(reinterpret_cast<uint64_t>(guest_.data() + kLayerWords), 16);
+        scan(0u);
+        EXPECT_EQ(memo.scans, 3u) << "only the written layer";
+    });
+    std::ranges::fill(guest_, 0x3f000000u);
+    submit([&] { scan(0x3f000000u); });
+    EXPECT_EQ(memo.scans, 5u);
+}
+
+// The pass that writes a buffer gets copies of its own: its store must not land in the copy the other
+// passes of the submit read.
+TEST_F(SubmitBufferCopiesTest, APassThatWritesABufferKeepsItsOwnCopy) {
+    // v0 = 0, v1 = 10.0; buffer_store_dword v1, v0, s[8:11] idxen; then green.
+    const uint32_t code[]{0x7e000280u, 0x7e0202ffu, 0x41200000u, 0xe0702000u,
+                          0x80020100u, 0x7e000280u, 0x7e0202f2u, 0x7e040280u,
+                          0x7e0602f2u, 0xf800180fu, 0x03020100u, 0xbf810000u};
+    ShaderResourceTable table;
+    ShaderResource out{};
+    out.cls = ResourceClass::ConstantBuffer;
+    out.format = DataFormat::Uint32;
+    out.num_components = 1;
+    out.binding = 4;
+    out.stride = 4;
+    out.sgpr_base = 8;
+    table.resources.push_back(out);
+    const auto writer = recompile_fragment(code, std::size(code), &table);
+    ASSERT_FALSE(writer.empty());
+    EXPECT_FALSE(module_only_reads_guest_buffers(writer));
+    EXPECT_TRUE(module_only_reads_guest_buffers(vs_));
+    EXPECT_TRUE(module_only_reads_guest_buffers(fs_));
+    submit([&] {
+        EXPECT_TRUE(green());
+        EXPECT_EQ(copied(), 1u);
+        const auto reader = std::exchange(fs_, writer);
+        FrameResource r;
+        r.binding = 4;
+        r.set = 1;   // the pixel stage
+        r.dwords_view = guest_.data();
+        r.dwords_view_count = kWords;
+        r.buffer_identity = r.direct_guest_buffer_addr = reinterpret_cast<uint64_t>(guest_.data());
+        fragment_resources_ = {r};
+        EXPECT_TRUE(green());
+        EXPECT_EQ(copied() + reused(), 1u) << "the writing pass took part";
+        fs_ = reader;
+        fragment_resources_.clear();
+        EXPECT_TRUE(green());
+        EXPECT_EQ(reused(), 1u);
+    });
+}
+
+// The guest may map one physical range at two addresses, and write through the other one.
+TEST_F(SubmitBufferCopiesTest, AWriteThroughAnotherMappingMakesANewCopy) {
+    prosper::register_builtin_hle();
+    const auto call = [](const char* name, auto... args) {
+        const auto fn = prosper::Hle::lookup(prosper::nid_hash(name));
+        const std::array<uint64_t, 6> a{static_cast<uint64_t>(args)...};
+        return fn ? fn(a[0], a[1], a[2], a[3], a[4], a[5]) : ~uint64_t{0};
+    };
+    constexpr uint64_t kBytes = 0x10000;
+    uint64_t physical = 0;
+    std::array<uint64_t, 3> view{};
+    ASSERT_EQ(call("sceKernelAllocateDirectMemory", 0, 0x200000000ull, kBytes * 2, kBytes, 0,
+                   reinterpret_cast<uintptr_t>(&physical)),
+              0u);
+    for (size_t i = 0; i < view.size(); ++i)
+        ASSERT_EQ(call("sceKernelMapDirectMemory", reinterpret_cast<uintptr_t>(&view.at(i)), kBytes,
+                       2, 0, physical + (i == 2 ? kBytes : 0), kBytes),
+                  0u);
+    GuestGpuWriteQuery other{}, alias{}, numeric{};
+    submit([&] {
+        auto at = guest_gpu_write_snapshot();
+        const auto start = at;
+        notify_guest_gpu_write(view[2], 64);
+        other = guest_gpu_memory_writes_since(at, view[0], kBytes);
+        notify_guest_gpu_write(view[1] + 0x100, 64);
+        alias = guest_gpu_memory_writes_since(at, view[0], kBytes);
+        numeric = guest_gpu_writes_since(start, view[0], kBytes);
+    });
+    EXPECT_EQ(other, GuestGpuWriteQuery::Unchanged);
+    EXPECT_EQ(numeric, GuestGpuWriteQuery::Unchanged) << "the addresses alone do not show it";
+    EXPECT_EQ(alias, GuestGpuWriteQuery::Overlap);
+    for (const uint64_t address : view) call("sceKernelMunmap", address, kBytes);
+    call("sceKernelReleaseDirectMemory", physical, kBytes * 2);
 }

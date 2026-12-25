@@ -177,6 +177,13 @@ A store by prosper that replaces every byte of a range announces that
 (`guest_write_watch_notify_host_overwrite`), so the old result is forgotten instead of being copied
 home first.
 
+## Linear images
+
+A linear storage image's result waits for its reader too. It needs no tiling shader, only a copy from
+the finished image into the buffer that waits (`record_linear_result`). An array, an image with a
+guest row pitch of its own, or one below 17 pages is still written back at once.
+`PROSPER_NO_GPU_LINEAR_RESULT=1` is the control arm.
+
 ## Exit line
 
 `[guest-results]` is printed at every exit: bytes written back at once, bytes kept, bytes never read,

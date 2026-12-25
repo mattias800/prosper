@@ -78,18 +78,18 @@ inline void report_raw_storage_image(uint64_t code_addr, uint32_t wave_size,
     if (!has_typed_format || uint64_t{r.width} * r.height * r.depth < 65536 ||
         reported.size() >= 32 || !reported.insert(code_addr ^ (r.gpu_addr << 1)).second)
         return;
-    std::fprintf(stderr,
-                 "[raw-storage] cs=0x%llx w%u binding=%u 0x%llx %ux%ux%u dim=%u fmt=%u/%u srgb=%d "
-                 "swizzle=%u%u%u%u: declared dim=%u arrayed=%d ms=%d depth=%d float=%u format=%u; "
-                 "typed formats 0x%x\n",
-                 static_cast<unsigned long long>(code_addr), wave_size, r.binding,
-                 static_cast<unsigned long long>(r.gpu_addr), r.width, r.height, r.depth, r.img_dim,
-                 static_cast<unsigned>(r.format), r.num_components, static_cast<int>(r.srgb),
-                 r.swizzle[0], r.swizzle[1], r.swizzle[2], r.swizzle[3], declared.image_dim,
-                 static_cast<int>(declared.image_arrayed),
-                 static_cast<int>(declared.image_multisampled), static_cast<int>(declared.image_depth),
-                 static_cast<unsigned>(declared.storage_float), declared.storage_image_format,
-                 supported_formats);
+    std::fprintf(
+        stderr,
+        "[raw-storage] cs=0x%llx w%u binding=%u 0x%llx %ux%ux%u dim=%u fmt=%u/%u srgb=%d "
+        "swizzle=%u%u%u%u: declared dim=%u arrayed=%d ms=%d depth=%d float=%u format=%u; "
+        "typed formats 0x%x\n",
+        static_cast<unsigned long long>(code_addr), wave_size, r.binding,
+        static_cast<unsigned long long>(r.gpu_addr), r.width, r.height, r.depth, r.img_dim,
+        static_cast<unsigned>(r.format), r.num_components, static_cast<int>(r.srgb), r.swizzle[0],
+        r.swizzle[1], r.swizzle[2], r.swizzle[3], declared.image_dim,
+        static_cast<int>(declared.image_arrayed), static_cast<int>(declared.image_multisampled),
+        static_cast<int>(declared.image_depth), static_cast<unsigned>(declared.storage_float),
+        declared.storage_image_format, supported_formats);
 }
 
 }   // namespace prosper::frontend

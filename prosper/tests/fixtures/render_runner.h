@@ -6978,21 +6978,7 @@ enum class PersistentDsDepthArrayStatus { NoIdentity, Ready, Unavailable };
 // can be wrong only for a DS pass prosper never executed at all (so it never keyed the identity),
 // which was already wrong before this (the whole draw was dropped). A multi-slice DS view is NOT
 // such a case: its span is recorded even though the backend attaches one layer of it.
-// Guest-layer scans already made in one renderer callback. A binding set can name the same array
-// dozens of times per draw (Sonic Frontiers: ~43 bindings), and every selection and identity check
-// otherwise rescans each 4 MiB layer. The owner clears it whenever queued guest GPU writes drain
-// and at the end of its callback, so an entry never outlives a write prosper has observed.
-struct DepthArrayGuestScanMemo {
-    struct Entry {
-        const uint8_t* bytes = nullptr;
-        size_t size = 0;
-        bool uniform = false;
-        uint32_t word = 0;
-        uint64_t fingerprint = 0;
-    };
-    std::vector<Entry> entries;
-    uint64_t hits = 0, scans = 0;
-};
+#include "fixtures/depth_array_guest_scan.h"   // IWYU pragma: export
 
 struct DepthArrayGuestSource {
     uint32_t tile_mode = 0;
@@ -7148,8 +7134,10 @@ inline bool collect_depth_array_guest_layers(uint64_t base, uint32_t width, uint
             if (source.memo) {
                 ++source.memo->scans;
                 if (source.memo->entries.size() < 64)
-                    source.memo->entries.push_back({guest.bytes_ptr, footprint, guest.uniform,
-                                                    guest.word, guest.fingerprint});
+                    source.memo->entries.push_back(
+                        {guest.bytes_ptr, footprint, guest.uniform, guest.word, guest.fingerprint,
+                         source.host_data ? prosper::gpu::GuestGpuWriteSnapshot{}
+                                          : prosper::gpu::guest_gpu_write_snapshot()});
             }
         }
         out.push_back(guest);
@@ -11304,6 +11292,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         bytes >= SubmitBufferCopies::kMinBytes && direct_guest_addr &&
                         identity == direct_guest_addr && !buffer_verify_enabled &&
                         reinterpret_cast<uintptr_t>(words) == direct_guest_addr &&
+                        // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
                         !PROSPER_ENV_ON("PROSPER_NO_SUBMIT_BUFFER_REUSE") &&
                         pass_only_reads_buffers()) {
                         const ResourcePhaseTimer phase_copy(timing_enabled, &res_buffer_copy_ms);

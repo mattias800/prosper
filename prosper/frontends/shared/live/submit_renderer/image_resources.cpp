@@ -984,7 +984,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       const uint64_t scan_epoch =
                           guest_gpu_write_drain_epoch().load(std::memory_order_relaxed);
                       if (scan_epoch != depth_array_guest_scan_epoch) {
-                          depth_array_guest_scans.entries.clear();
+                          depth_array_guest_scans.drop_changed();
                           depth_array_guest_scan_epoch = scan_epoch;
                       }
                       // A guest-sourced layer whose bytes overlap a live COLOR target

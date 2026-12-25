@@ -6256,7 +6256,10 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                     std::fprintf(stderr, "[compute] pack-verify first mismatch texel=%zu\n",
                                  first_bad);
             }
-            const uint8_t* layout_source = tile_mapped_bytes ? native_texels : packed;
+            // A linear result that waits for its reader must not be read back from guest memory here.
+            const bool linear_waits = bi.retile_buffer && bi.retile_parameters.linear_copy;
+            const uint8_t* layout_source =
+                tile_mapped_bytes || linear_waits ? native_texels : packed;
             bool alias_writeback_used = false;
             if (deferred_bytes) {
             } else if (bi.retile_buffer) {
@@ -9950,188 +9953,204 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!prepare_staging()) { images_ready = false; break; }
                 upload = static_cast<uint8_t*>(upload_mapping.data);
                 const auto clear = prosper::frontend::record_storage_clear(
-                    bi, *r, renderer_owned || bi.has_renderer_seed() ||
-                                (bi.persistent && bi.upload_skipped));
+                    bi, *r,
+                    renderer_owned || bi.has_renderer_seed() ||
+                        (bi.persistent && bi.upload_skipped));
+                if (clear != prosper::frontend::StorageClear::None && live_target_other_extent)
+                    prosper::frontend::announce_clear_over_live_target(*r, item.code_addr);
                 if (clear != prosper::frontend::StorageClear::Image &&
                     !(bi.persistent && bi.upload_skipped)) {
-                const bool zero_texels = clear == prosper::frontend::StorageClear::Texels;
-                const size_t linear_size = bi.has_renderer_seed()
-                    ? size_t{0} : static_cast<size_t>(linear_guest_bytes);
-                const bool direct_storage_detile_enabled =
-                    !PROSPER_ENV_ON("PROSPER_NO_DIRECT_STORAGE_DETILE");
-                const bool direct_storage_detile = direct_storage_detile_enabled && upload && !zero_texels &&
-                    !renderer_owned && !bi.has_renderer_seed() &&
-                    bi.exact_storage_bytes() && !bi.storage_write_mask && r->tile_mode &&
-                    !r->in_mip_tail && !dim_3d && !dim_2d_array && r->depth == 1 &&
-                    prosper::gpu::detile_writes_whole_destination(
-                        r->tile_mode, static_cast<uint32_t>(guest_texel));
-                // Pooled, not freshly allocated: a 4K RGBA16F seed is 63.3 MiB, which is past
-                // glibc's 32 MiB mmap threshold, so a per-dispatch allocation is an mmap, a page
-                // fault per 4 KiB as the detile touches it, and a munmap on the way out. Measured
-                // on this machine at 64 MiB: 14.4 ms fresh-allocate-and-fill against 3.1 ms into a
-                // retained buffer. Stray seeds this every dispatch for the bindings the coverage
-                // proof classified PARTIAL. Same reasoning and the same pool as #3309's texture
-                // materializer; see decode_scratch.hpp for the zero contract.
-                prosper::frontend::ScratchBuffer linear;
-                if (linear_size && !renderer_owned && !direct_storage_detile &&
-                    (zero_texels || r->tile_mode || (dim_2d_array && r->depth > 1) || storage_row_pitch)) {
-                    // Two ways the branch chain below can leave part of `linear_size` unwritten,
-                    // and both must take the zero because a fresh mapping used to supply it. First,
-                    // a 64 KiB detile whose element size the pattern tables do not cover falls back
-                    // to a bounded memcpy that can stop short. Second, `linear_size` is
-                    // `volume_texels`, which counts SIX slices for a stacked-cube shape while the
-                    // only branch that shape reaches fills one.
-                    const bool one_branch_fills_the_extent =
-                        dim_3d || dim_2d_array || sampled_layers == 1u;
-                    linear.reset(linear_size,
-                                 zero_texels || !one_branch_fills_the_extent ||
-                                 !prosper::gpu::detile_writes_whole_destination(
-                                     r->tile_mode, static_cast<uint32_t>(guest_texel)));
-                }
-                const uint8_t* unpack_source = nullptr;
-                if (bi.has_renderer_seed()) {
-                    // The command buffer copies the renderer's exact native image into this target.
-                    // Staging remains allocated because the result still has to be read back below.
-                } else if (renderer_owned) {
-                    unpack_source = live_target.pixels->data();
-                    if (trace) {
-                        bi.before_hash = fnv1a(unpack_source, linear_size);
-                        std::fprintf(stderr,
-                                     "[compute]   imported writable renderer RTT binding=%u "
-                                     "addr=0x%llx extent=%ux%u format=%s\n",
-                                     bi.binding, (unsigned long long)r->gpu_addr,
-                                     r->width, r->height,
-                                     prosper::frontend::live_target_pixel_format_name(
-                                         live_target.format));
+                    const bool zero_texels = clear == prosper::frontend::StorageClear::Texels;
+                    const size_t linear_size = bi.has_renderer_seed()
+                                                   ? size_t{0}
+                                                   : static_cast<size_t>(linear_guest_bytes);
+                    const bool direct_storage_detile_enabled =
+                        // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+                        !PROSPER_ENV_ON("PROSPER_NO_DIRECT_STORAGE_DETILE");
+                    const bool direct_storage_detile =
+                        direct_storage_detile_enabled && upload && !zero_texels &&
+                        !renderer_owned && !bi.has_renderer_seed() && bi.exact_storage_bytes() &&
+                        !bi.storage_write_mask && r->tile_mode && !r->in_mip_tail && !dim_3d &&
+                        !dim_2d_array && r->depth == 1 &&
+                        prosper::gpu::detile_writes_whole_destination(
+                            r->tile_mode, static_cast<uint32_t>(guest_texel));
+                    // Pooled, not freshly allocated: a 4K RGBA16F seed is 63.3 MiB, which is past
+                    // glibc's 32 MiB mmap threshold, so a per-dispatch allocation is an mmap, a page
+                    // fault per 4 KiB as the detile touches it, and a munmap on the way out. Measured
+                    // on this machine at 64 MiB: 14.4 ms fresh-allocate-and-fill against 3.1 ms into a
+                    // retained buffer. Stray seeds this every dispatch for the bindings the coverage
+                    // proof classified PARTIAL. Same reasoning and the same pool as #3309's texture
+                    // materializer; see decode_scratch.hpp for the zero contract.
+                    prosper::frontend::ScratchBuffer linear;
+                    if (linear_size && !renderer_owned && !direct_storage_detile &&
+                        (zero_texels || r->tile_mode || (dim_2d_array && r->depth > 1) ||
+                         storage_row_pitch)) {
+                        // Two ways the branch chain below can leave part of `linear_size` unwritten,
+                        // and both must take the zero because a fresh mapping used to supply it. First,
+                        // a 64 KiB detile whose element size the pattern tables do not cover falls back
+                        // to a bounded memcpy that can stop short. Second, `linear_size` is
+                        // `volume_texels`, which counts SIX slices for a stacked-cube shape while the
+                        // only branch that shape reaches fills one.
+                        const bool one_branch_fills_the_extent =
+                            dim_3d || dim_2d_array || sampled_layers == 1u;
+                        linear.reset(linear_size,
+                                     zero_texels || !one_branch_fills_the_extent ||
+                                         !prosper::gpu::detile_writes_whole_destination(
+                                             r->tile_mode, static_cast<uint32_t>(guest_texel)));
                     }
-                } else if (zero_texels) {
-                    unpack_source = linear.get();
-                } else if (r->tile_mode && dim_3d && r->depth > 1) {
-                    if (trace) bi.before_hash = fnv1a(src, guest_bytes);
-                    if (!detile_volume(linear.get(), src, guest_bytes, r->width, r->height,
-                                       r->depth, r->tile_mode, static_cast<uint32_t>(guest_texel))) {
-                        skip_image(r, "storage volume detile failed"); break;
-                    }
-                    unpack_source = linear.get();
-                } else if (dim_2d_array && r->depth > 1) {
-                    if (trace) bi.before_hash = fnv1a(src, guest_bytes);
-                    const size_t linear_slice = static_cast<size_t>(r->width) * r->height * guest_texel;
-                    const size_t layer_stride = r->layer_stride_bytes
-                        ? r->layer_stride_bytes : array_slice_bytes;
-                    for (uint32_t layer = 0; layer < r->depth; ++layer) {
-                        const uint8_t* layer_base = src + layer_stride * layer;
-                        if (!r->tile_mode) {
-                            const size_t row_pitch = r->layer_stride_bytes
-                                ? linear_array_row_pitch(
-                                      *r, static_cast<uint32_t>(guest_texel))
-                                : static_cast<size_t>(r->width) * guest_texel;
-                            for (uint32_t y = 0; y < r->height; ++y)
-                                std::memcpy(
-                                    linear.get() + linear_slice * layer +
-                                        static_cast<size_t>(y) * r->width * guest_texel,
-                                    layer_base + r->layer_mip_offset_bytes + y * row_pitch,
-                                    static_cast<size_t>(r->width) * guest_texel);
-                        } else if (r->in_mip_tail) {
-                            detile_surface_level(
-                                linear.get() + linear_slice * layer, layer_base,
-                                r->mip_tail_bytes, r->width, r->height, r->tile_mode,
-                                static_cast<uint32_t>(guest_texel), r->mip_tail_x, r->mip_tail_y);
-                        } else {
-                            detile_surface(
-                                linear.get() + linear_slice * layer,
-                                layer_base + r->layer_mip_offset_bytes,
-                                r->width, r->height, r->tile_mode, 0,
-                                static_cast<uint32_t>(guest_texel));
+                    const uint8_t* unpack_source = nullptr;
+                    if (bi.has_renderer_seed()) {
+                        // The command buffer copies the renderer's exact native image into this target.
+                        // Staging remains allocated because the result still has to be read back below.
+                    } else if (renderer_owned) {
+                        unpack_source = live_target.pixels->data();
+                        if (trace) {
+                            bi.before_hash = fnv1a(unpack_source, linear_size);
+                            std::fprintf(stderr,
+                                         "[compute]   imported writable renderer RTT binding=%u "
+                                         "addr=0x%llx extent=%ux%u format=%s\n",
+                                         bi.binding, (unsigned long long)r->gpu_addr, r->width,
+                                         r->height,
+                                         prosper::frontend::live_target_pixel_format_name(
+                                             live_target.format));
                         }
-                    }
-                    unpack_source = linear.get();
-                } else if (r->tile_mode && r->in_mip_tail) {
-                    if (trace) bi.before_hash = fnv1a(src, guest_bytes);
-                    detile_surface_level(linear.get(), src, guest_bytes,
-                                         r->width, r->height, r->tile_mode,
-                                         static_cast<uint32_t>(guest_texel),
-                                         r->mip_tail_x, r->mip_tail_y);
-                    unpack_source = linear.get();
-                } else if (r->tile_mode) {
-                    const prosper::gpu::TileCensusScope tcs("stor-seed");
-                    if (trace) bi.before_hash = fnv1a(src, guest_bytes);
-                    const auto detile_start = image_timing ? ComputeClock::now() :
-                        ComputeClock::time_point{};
-                    detile_surface(direct_storage_detile ? upload : linear.get(), src,
-                                   r->width, r->height, r->tile_mode, 0,
-                                   static_cast<uint32_t>(guest_texel));
-                    if (image_timing)
-                        storage_detile_ms += std::chrono::duration<double, std::milli>(
-                            ComputeClock::now() - detile_start).count();
-                    unpack_source = direct_storage_detile ? upload : linear.get();
-                    bi.direct_storage_detile_used = direct_storage_detile;
-                } else if (storage_row_pitch) {
-                    if (trace) bi.before_hash = fnv1a(src, guest_bytes);
-                    const size_t row_bytes = static_cast<size_t>(r->width) * guest_texel;
-                    copy_linear_rows(linear.get(), row_bytes, src, storage_row_pitch, row_bytes,
-                                     r->height);   // gather out of the stated pitch
-                    unpack_source = linear.get();
-                } else {
-                    if (trace) bi.before_hash = fnv1a(src, guest_bytes);
-                    // Linear guest storage is already in the row-major layout consumed by unpack.
-                    // Decode it in place instead of copying the complete surface to a temporary first.
-                    unpack_source = src;
-                }
-                if (!bi.has_renderer_seed()) {
-                    prosper::frontend::note_storage_load(
-                        bi, *r,
-                        {.guest_bytes = linear_guest_bytes,
-                         .renderer_owned = renderer_owned,
-                         .dcc_cache_safe = dcc_cache_safe,
-                         .cache_enabled = storage_cache_gates.persistent_enabled});
-                    if (!dcc_cache_safe && !zero_texels && !renderer_owned)
-                        prosper::frontend::announce_unproven_compressed_source(*r, item.code_addr);
-                    if (bi.storage_write_mask)
-                        bi.untouched_seed.assign(unpack_source, unpack_source + linear_guest_bytes);
-                    if (bi.exact_storage_bytes() && !bi.direct_storage_detile_used) {
-                        const auto copy_start = image_timing ? ComputeClock::now() :
-                            ComputeClock::time_point{};
-                        parallel_compute_texels(texels, static_cast<size_t>(linear_guest_bytes) * 2,
-                            [&](size_t begin, size_t end) {
-                                std::memcpy(upload + begin * guest_texel,
-                                            unpack_source + begin * guest_texel,
-                                            (end - begin) * guest_texel);
-                            });
+                    } else if (zero_texels) {
+                        unpack_source = linear.get();
+                    } else if (r->tile_mode && dim_3d && r->depth > 1) {
+                        if (trace) bi.before_hash = fnv1a(src, guest_bytes);
+                        if (!detile_volume(linear.get(), src, guest_bytes, r->width, r->height,
+                                           r->depth, r->tile_mode,
+                                           static_cast<uint32_t>(guest_texel))) {
+                            skip_image(r, "storage volume detile failed");
+                            break;
+                        }
+                        unpack_source = linear.get();
+                    } else if (dim_2d_array && r->depth > 1) {
+                        if (trace) bi.before_hash = fnv1a(src, guest_bytes);
+                        const size_t linear_slice =
+                            static_cast<size_t>(r->width) * r->height * guest_texel;
+                        const size_t layer_stride =
+                            r->layer_stride_bytes ? r->layer_stride_bytes : array_slice_bytes;
+                        for (uint32_t layer = 0; layer < r->depth; ++layer) {
+                            const uint8_t* layer_base = src + layer_stride * layer;
+                            if (!r->tile_mode) {
+                                const size_t row_pitch =
+                                    r->layer_stride_bytes
+                                        ? linear_array_row_pitch(*r,
+                                                                 static_cast<uint32_t>(guest_texel))
+                                        : static_cast<size_t>(r->width) * guest_texel;
+                                for (uint32_t y = 0; y < r->height; ++y)
+                                    std::memcpy(linear.get() + linear_slice * layer +
+                                                    static_cast<size_t>(y) * r->width * guest_texel,
+                                                layer_base + r->layer_mip_offset_bytes +
+                                                    y * row_pitch,
+                                                static_cast<size_t>(r->width) * guest_texel);
+                            } else if (r->in_mip_tail) {
+                                detile_surface_level(linear.get() + linear_slice * layer,
+                                                     layer_base, r->mip_tail_bytes, r->width,
+                                                     r->height, r->tile_mode,
+                                                     static_cast<uint32_t>(guest_texel),
+                                                     r->mip_tail_x, r->mip_tail_y);
+                            } else {
+                                detile_surface(linear.get() + linear_slice * layer,
+                                               layer_base + r->layer_mip_offset_bytes, r->width,
+                                               r->height, r->tile_mode, 0,
+                                               static_cast<uint32_t>(guest_texel));
+                            }
+                        }
+                        unpack_source = linear.get();
+                    } else if (r->tile_mode && r->in_mip_tail) {
+                        if (trace) bi.before_hash = fnv1a(src, guest_bytes);
+                        detile_surface_level(linear.get(), src, guest_bytes, r->width, r->height,
+                                             r->tile_mode, static_cast<uint32_t>(guest_texel),
+                                             r->mip_tail_x, r->mip_tail_y);
+                        unpack_source = linear.get();
+                    } else if (r->tile_mode) {
+                        const prosper::gpu::TileCensusScope tcs("stor-seed");
+                        if (trace) bi.before_hash = fnv1a(src, guest_bytes);
+                        const auto detile_start =
+                            image_timing ? ComputeClock::now() : ComputeClock::time_point{};
+                        detile_surface(direct_storage_detile ? upload : linear.get(), src, r->width,
+                                       r->height, r->tile_mode, 0,
+                                       static_cast<uint32_t>(guest_texel));
                         if (image_timing)
-                            storage_copy_ms += std::chrono::duration<double, std::milli>(
-                                ComputeClock::now() - copy_start).count();
-                    } else if (!bi.exact_storage_bytes())
-                        storage_unpack_range(unpack_source, guest_texel, r->format, nc, texels,
-                                             reinterpret_cast<uint32_t*>(upload));
-                }
-                static const bool verify_unpack =
-                    std::getenv("PROSPER_VERIFY_UNPACK") != nullptr &&
-                    !bi.exact_storage_bytes();
-                if (verify_unpack && !bi.has_renderer_seed()) {
-                    // Fail-visible A/B: the specialized range unpack must be bit-identical to the
-                    // per-texel path it replaces. Reports the whole divergence (count + first texel)
-                    // and identifies the binding, and logs the clean case too so a verified run is
-                    // self-proving rather than merely silent.
-                    uint32_t expect[4];
-                    const uint32_t* got = reinterpret_cast<const uint32_t*>(upload);
-                    size_t bad = 0, first_bad = 0;
-                    for (size_t t = 0; t < texels; ++t) {
-                        storage_unpack_texel(unpack_source + t * guest_texel,
-                                             r->format, nc, expect);
-                        if (std::memcmp(expect, got + t * 4, sizeof expect) != 0) {
-                            if (!bad) first_bad = t;
-                            ++bad;
-                        }
+                            storage_detile_ms += std::chrono::duration<double, std::milli>(
+                                                     ComputeClock::now() - detile_start)
+                                                     .count();
+                        unpack_source = direct_storage_detile ? upload : linear.get();
+                        bi.direct_storage_detile_used = direct_storage_detile;
+                    } else if (storage_row_pitch) {
+                        if (trace) bi.before_hash = fnv1a(src, guest_bytes);
+                        const size_t row_bytes = static_cast<size_t>(r->width) * guest_texel;
+                        copy_linear_rows(linear.get(), row_bytes, src, storage_row_pitch, row_bytes,
+                                         r->height);   // gather out of the stated pitch
+                        unpack_source = linear.get();
+                    } else {
+                        if (trace) bi.before_hash = fnv1a(src, guest_bytes);
+                        // Linear guest storage is already in the row-major layout consumed by unpack.
+                        // Decode it in place instead of copying the complete surface to a temporary first.
+                        unpack_source = src;
                     }
-                    std::fprintf(stderr,
-                                 "[compute] unpack-verify binding=%u addr=0x%llx fmt=%u nc=%u "
-                                 "texels=%zu mismatches=%zu%s\n",
-                                 bi.binding, (unsigned long long)r->gpu_addr,
-                                 (unsigned)r->format, nc, texels, bad,
-                                 bad ? " MISMATCH" : "");
-                    if (bad)
-                        std::fprintf(stderr, "[compute]   first mismatching texel=%zu\n", first_bad);
-                }
+                    if (!bi.has_renderer_seed()) {
+                        prosper::frontend::note_storage_load(
+                            bi, *r,
+                            {.guest_bytes = linear_guest_bytes,
+                             .renderer_owned = renderer_owned,
+                             .dcc_cache_safe = dcc_cache_safe,
+                             .cache_enabled = storage_cache_gates.persistent_enabled});
+                        if (!dcc_cache_safe && !zero_texels && !renderer_owned)
+                            prosper::frontend::announce_unproven_compressed_source(*r,
+                                                                                   item.code_addr);
+                        if (bi.storage_write_mask)
+                            bi.untouched_seed.assign(unpack_source,
+                                                     unpack_source + linear_guest_bytes);
+                        if (bi.exact_storage_bytes() && !bi.direct_storage_detile_used) {
+                            const auto copy_start =
+                                image_timing ? ComputeClock::now() : ComputeClock::time_point{};
+                            parallel_compute_texels(
+                                texels, static_cast<size_t>(linear_guest_bytes) * 2,
+                                [&](size_t begin, size_t end) {
+                                    std::memcpy(upload + begin * guest_texel,
+                                                unpack_source + begin * guest_texel,
+                                                (end - begin) * guest_texel);
+                                });
+                            if (image_timing)
+                                storage_copy_ms += std::chrono::duration<double, std::milli>(
+                                                       ComputeClock::now() - copy_start)
+                                                       .count();
+                        } else if (!bi.exact_storage_bytes())
+                            storage_unpack_range(unpack_source, guest_texel, r->format, nc, texels,
+                                                 reinterpret_cast<uint32_t*>(upload));
+                    }
+                    static const bool verify_unpack =
+                        // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+                        std::getenv("PROSPER_VERIFY_UNPACK") != nullptr &&
+                        !bi.exact_storage_bytes();
+                    if (verify_unpack && !bi.has_renderer_seed()) {
+                        // Fail-visible A/B: the specialized range unpack must be bit-identical to the
+                        // per-texel path it replaces. Reports the whole divergence (count + first texel)
+                        // and identifies the binding, and logs the clean case too so a verified run is
+                        // self-proving rather than merely silent.
+                        uint32_t expect[4];
+                        const uint32_t* got = reinterpret_cast<const uint32_t*>(upload);
+                        size_t bad = 0, first_bad = 0;
+                        for (size_t t = 0; t < texels; ++t) {
+                            storage_unpack_texel(unpack_source + t * guest_texel, r->format, nc,
+                                                 expect);
+                            if (std::memcmp(expect, got + t * 4, sizeof expect) != 0) {
+                                if (!bad) first_bad = t;
+                                ++bad;
+                            }
+                        }
+                        std::fprintf(stderr,
+                                     "[compute] unpack-verify binding=%u addr=0x%llx fmt=%u nc=%u "
+                                     "texels=%zu mismatches=%zu%s\n",
+                                     bi.binding, (unsigned long long)r->gpu_addr,
+                                     (unsigned)r->format, nc, texels, bad, bad ? " MISMATCH" : "");
+                        if (bad)
+                            std::fprintf(stderr, "[compute]   first mismatching texel=%zu\n",
+                                         first_bad);
+                    }
                 }
             } else {
                 const uint32_t bpb = sampled_bpb;
@@ -11139,6 +11158,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 }
                 // A linear image needs no shader, only its own buffer: with one, the result waits
                 // for a reader like a tiled one does. A result without 16 whole pages is never deferred.
+                // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
                 static const bool linear_disabled = PROSPER_ENV_ON("PROSPER_NO_GPU_LINEAR_RESULT");
                 const bool linear = !linear_disabled && !r->tile_mode && !array &&
                                     !bi.guest_row_pitch && bi.guest_bytes >= 17 * 4096 &&

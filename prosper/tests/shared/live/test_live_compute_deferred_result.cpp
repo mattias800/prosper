@@ -153,7 +153,7 @@ TEST_F(LiveComputeDeferredResult, TheGuestReadsTheTiledResultThroughEveryView) {
 
 // The same for an image without tiling, which may start in the middle of a page.
 TEST_F(LiveComputeDeferredResult, ALinearResultWaitsForItsReaderToo) {
-    constexpr size_t kStart = 0x800, kRow = kSide * 4;
+    constexpr size_t kStart = 0x800, kRow = size_t{kSide} * 4;
     std::memset(mapping_.view(0), 0xee, kBytes * 4);
     const auto linear = [](ComputeItem item) {
         for (auto& r : item.resources->resources) {

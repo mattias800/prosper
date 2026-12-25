@@ -7,7 +7,7 @@
 // copy is what a new one would hold. A store by a guest thread in the meantime is unordered with the
 // passes of a submit that is already running, on the console as here. Another submit never reuses a
 // copy: the guest may have written anything before it. The compute image cache relies on the same
-// contract (guest_gpu_writes_since).
+// contract (guest_gpu_memory_writes_since).
 //
 // Same-TU companion of render_runner.h, included inside prosper::test. The caller holds
 // BackendPersistentResourceGuard and has proved that no program of the pass writes a buffer.
@@ -55,7 +55,7 @@ inline bool draw_only_reads_guest_buffers(const BackendDraw& draw) {
 class SubmitBufferCopies {
 public:
     // Below this a copy is cheaper than the bookkeeping of keeping it.
-    static constexpr VkDeviceSize kMinBytes = 64 * 1024;
+    static constexpr VkDeviceSize kMinBytes = VkDeviceSize{64} * 1024;
     using Owner = std::shared_ptr<ResidentRenderBuffer>;
     struct Stats {
         uint64_t copied = 0, reused = 0, reused_bytes = 0;
@@ -75,7 +75,8 @@ public:
                 bytes > entry->bytes - (address - entry->address) ||
                 (address - entry->address) % alignment != 0)
                 continue;
-            if (prosper::gpu::guest_gpu_writes_since(entry->at, entry->address, entry->bytes) !=
+            if (prosper::gpu::guest_gpu_memory_writes_since(entry->at, entry->address,
+                                                            entry->bytes) !=
                 prosper::gpu::GuestGpuWriteQuery::Unchanged) {
                 entries_.erase(entry);
                 break;

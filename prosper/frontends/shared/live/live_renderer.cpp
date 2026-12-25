@@ -1936,7 +1936,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // array with never-rendered layers (same-binary A/B).
             static const auto& disable_guest_depth_layers = callback_state->disable_guest_depth_layers();
             // Callback-scoped guest-layer scans (#3893), dropped when a guest GPU write drains.
-            prosper::test::DepthArrayGuestScanMemo depth_array_guest_scans;
+            // Outlives the callback: the journal, which is per thread too, says what still holds.
+            static thread_local prosper::test::DepthArrayGuestScanMemo depth_array_guest_scans;
+            depth_array_guest_scans.drop_changed();
             uint64_t depth_array_guest_scan_epoch =
                 guest_gpu_write_drain_epoch().load(std::memory_order_relaxed);
             // PROSPER_NO_GPU_DEPTH_CUBE=1 restores the CPU readback + quantise + re-upload bridge
