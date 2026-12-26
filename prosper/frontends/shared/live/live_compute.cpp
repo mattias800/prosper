@@ -8373,6 +8373,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 ComputeClock::now() - query_start).count();
             const uint64_t resource_bytes = std::max<uint64_t>(
                 1u, gpu_capture_resource_footprint(*r));
+            if (prosper::gpu::reads_several_layers_or_tail(*r))
+                prosper::gpu::write_back_renderer_layers(*r);
             const bool volume_seed = renderer_owned && prosper::frontend::seed_from_claimed_volume(
                                                            bi, *r, image_descriptors[i],
                                                            native_storage_format, ctx.device);

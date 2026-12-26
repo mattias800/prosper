@@ -17,6 +17,7 @@
 #include "gpu/resources/fold_control_plan.hpp"
 #include "gpu/capture/fold_capture.hpp"
 #include "gpu/capture/fragment_compile_case.hpp"
+#include "gpu/execute/constant_samplers.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
@@ -678,6 +679,7 @@ struct DecodedShader {
     std::vector<uint32_t> raw_nested_numeric_load_pcs_wave32;
     // Full-stream inventory: specialization may remove a spill but cannot introduce one.
     std::bitset<256> scalar_spill_written_vgprs;
+    std::vector<ConstantSampler> constant_samplers;   // full stream, in program order
     size_t source_dwords = 0;
     bool shader_constant_specialized = false;
     bool gathers_at_lod = false;   // issues IMAGE_GATHER4_L

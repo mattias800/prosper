@@ -4240,7 +4240,7 @@ int main(int argc, char** argv) {
           error == "invalid realized-draw pixel-stage ABI",
           "writer rejects pixel passthrough state outside the retained valid-input mask");
     GpuCaptureFile oversized_raw = failed_capture;
-    oversized_raw.raw_shader_versions[0].words.resize(0x4001, 0xbf810000u);
+    oversized_raw.raw_shader_versions[0].words.resize(0x10001, 0xbf810000u);
     oversized_raw.raw_shader_versions[0].content_hash = gpu_capture_hash(
         reinterpret_cast<const uint8_t*>(oversized_raw.raw_shader_versions[0].words.data()),
         oversized_raw.raw_shader_versions[0].words.size() * sizeof(uint32_t));

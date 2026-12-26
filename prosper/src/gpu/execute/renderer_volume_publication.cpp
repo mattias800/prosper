@@ -178,10 +178,19 @@ VolumePublication publish_volume_to_guest(const VolumePublicationSource& source,
 
 namespace {
 RendererVolumePublisherFn g_publisher;
+RendererLayerWritebackFn g_layer_writeback;
 }   // namespace
 
 void set_renderer_volume_publisher(RendererVolumePublisherFn fn) {
     g_publisher = std::move(fn);
+}
+
+void set_renderer_layer_writeback(RendererLayerWritebackFn fn) {
+    g_layer_writeback = std::move(fn);
+}
+
+void write_back_renderer_layers(const ShaderResource& texture) {
+    if (g_layer_writeback) g_layer_writeback(texture);
 }
 
 VolumePublication publish_renderer_volumes(uint64_t gpu_addr, uint64_t bytes) {

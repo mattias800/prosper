@@ -1,6 +1,7 @@
 // load_shader_overrides, materialize_dirty_dcc_clears -- see callback_prelude.hpp. Moved verbatim out of
 // live_renderer.cpp (#3892).
 #include "shared/live/submit_renderer/callback_prelude.hpp"
+#include "shared/live/layer_writeback.hpp"
 #include <optional>
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/submit_renderer/mrt_slots.hpp"   // color_binding
@@ -209,6 +210,8 @@ void materialize_dirty_dcc_clears(DccClearContext& ctx) {
         found->second.rgba.reset();
         found->second.has_uniform_color = true;
         found->second.pixels_replaced();
+        prosper::frontend::note_target_guest_layout(found->first, found->second,
+                                                    found->second.guest_layout);
         found->second.guest_memory_current = false;
         for (uint32_t channel = 0; channel < 4; ++channel)
             found->second.uniform_color[channel] = clear_rgba[channel] ? 1.0f : 0.0f;

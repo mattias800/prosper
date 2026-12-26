@@ -1,6 +1,7 @@
 // A pixel program that runs out of scalar registers parks masks in lanes of a vector register, one
-// lane per half, and reads the halves back where it needs the mask again. The two reloaded words
-// are that mask, even when each half came and went on its own.
+// lane per half, and reads the halves back where it needs the mask again. Or it copies a mask to
+// another pair with two S_MOV_B32. The two words are that mask, even when each half came and went on
+// its own.
 #pragma once
 
 #include "gpu/recompiler/rdna2_decode.hpp"

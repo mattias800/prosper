@@ -30,6 +30,7 @@
 namespace prosper::gpu {
 
 struct ComputeItem;
+struct ShaderResource;
 
 // The guest layout a volume producer pass wrote, recorded when the renderer takes its claim.
 struct VolumeGuestLayout {
@@ -105,6 +106,13 @@ using RendererVolumePublisherFn =
     std::function<VolumePublication(uint64_t gpu_addr, uint64_t bytes)>;
 void set_renderer_volume_publisher(RendererVolumePublisherFn fn);
 VolumePublication publish_renderer_volumes(uint64_t gpu_addr, uint64_t bytes);
+
+// The live renderer: write the array slices and mip levels it drew inside `texture` to guest memory,
+// for a reader that needs several of them or one that no renderer image serves. The renderer keeps
+// its images.
+using RendererLayerWritebackFn = std::function<void(const ShaderResource& texture)>;
+void set_renderer_layer_writeback(RendererLayerWritebackFn fn);
+void write_back_renderer_layers(const ShaderResource& texture);
 
 // The compute binding gate. `guest_bytes_needed` is false only for a binding the renderer can serve
 // from its current 2D representation. Returns nullptr to admit the binding, else the skip reason.

@@ -169,3 +169,54 @@ TEST(SplitT8Dataflow, MimgWritersAreFailClosed) {
         EXPECT_TRUE(has_use(image_op_before_use(op), 10u))
             << "control: image opcode 0x" << std::hex << op << " only reads";
 }
+
+// A T# spilled to the lanes of v9 word by word, with `middle` run on one of two ways to the reload
+// (The Forgotten City's snow and rock: eight V_WRITELANE, eight V_READLANE, one image_sample).
+// pc 0-1 the load; pc 2-17 the spill; pc 18 s4 = 1; pc 19 s_cbranch_scc0 past `middle`; the reload.
+std::vector<uint32_t> spilled_t8(const std::vector<uint32_t>& middle, uint32_t swapped = 0) {
+    std::vector<uint32_t> c{kLoadX8, kLoadX8Off};
+    const auto lane = [](uint32_t k) { return (0x80u + k) << 9u; };
+    for (uint32_t k = 0; k < 8; ++k) c.insert(c.end(), {0xD7610009u, lane(k) | (4 + k)});
+    c.push_back(mov_one(4));
+    c.push_back(sopp(kScc0, 19, 20 + static_cast<int>(middle.size())));
+    c.insert(c.end(), middle.begin(), middle.end());
+    for (uint32_t k = 0; k < 8; ++k)
+        c.insert(c.end(), {0xD7600014u + k, lane(k ^ swapped) | 0x109u});
+    c.insert(c.end(), {kImageLoad0, kImageLoad1, kEnd});
+    return c;
+}
+
+TEST(SplitT8Dataflow, ASpilledDescriptorComesBackFromItsLanes) {
+    const auto reaches = [](const std::vector<uint32_t>& code) {
+        return has_use(code, static_cast<uint32_t>(code.size()) - 3u);
+    };
+    EXPECT_TRUE(reaches(spilled_t8({0xBF800000u})));
+    EXPECT_FALSE(reaches(spilled_t8({0xBF800000u}, 1))) << "words 0 and 1 change places";
+    // The instruction on one way only is one the CPU fold steps over in a straight line: a scalar
+    // it can compute, put in lane 3 of the spill register or of another one.
+    EXPECT_FALSE(reaches(spilled_t8({0xD7610009u, 0x00010600u}))) << "v_writelane_b32 v9, s0, 3";
+    EXPECT_TRUE(reaches(spilled_t8({0xD7610008u, 0x00010600u}))) << "v_writelane_b32 v8, s0, 3";
+    EXPECT_FALSE(reaches(spilled_t8({0x7E120280u}))) << "v_mov_b32 v9, 0";
+    EXPECT_TRUE(reaches(spilled_t8({0x7E100280u}))) << "v_mov_b32 v8, 0";
+    EXPECT_TRUE(reaches(spilled_t8({0x7E120500u}))) << "v_readfirstlane_b32 s9, v0";
+    EXPECT_FALSE(reaches(spilled_t8({0x7E10CB09u}))) << "v_swap_b32 v8, v9";
+    EXPECT_FALSE(reaches(spilled_t8({0x7E108500u}))) << "v_movreld_b32 v8, v0";
+}
+
+// The CPU fold's straight line sees the right word again, the other way does not.
+TEST(SplitT8Dataflow, ALaneLeftWrongOnOneWayIsNotTheDescriptor) {
+    std::vector<uint32_t> code = spilled_t8({0xD7610009u, (0x83u << 9u) | 7u});
+    const auto use = static_cast<uint32_t>(code.size()) - 3u;
+    EXPECT_TRUE(has_use(code, use)) << "control: lane 3 gets the same word again";
+    code[9] = (0x83u << 9u) | 0u;   // the first spill of lane 3 stores s0
+    EXPECT_FALSE(has_use(code, use));
+
+    // The same where a write of the whole register lost the first spill: only one way spills again.
+    code = spilled_t8({});
+    const std::vector<uint32_t> spill(code.begin() + 2, code.begin() + 18);
+    code = spilled_t8(spill);
+    for (const uint32_t written : {8u, 9u}) {
+        code[18] = 0x7E000280u | (written << 17u);   // v_mov_b32 v8 or v9, 0
+        EXPECT_EQ(has_use(code, static_cast<uint32_t>(code.size()) - 3u), written == 8u);
+    }
+}

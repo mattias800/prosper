@@ -224,6 +224,7 @@ MipChainPlan mip_chain_plan_impl(const ShaderResource& resource, uint32_t block_
                 out.byte_size = layout.tail_block_bytes;
                 out.tail_x = layout.tail_x;
                 out.tail_y = layout.tail_y;
+                out.tail_byte_offset = layout.byte_offset;
                 out.tail_block_bytes = layout.tail_block_bytes;
             } else {
                 out.byte_offset = layout.byte_offset;

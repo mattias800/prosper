@@ -1,5 +1,5 @@
 // A pixel program that runs out of SGPRs parks a lane mask in V_WRITELANE lanes, half by half, and
-// takes it back later. The mask stays a mask through that: rdna2_parked_mask_reloads.hpp. A half
+// takes it back later, or copies it with two S_MOV_B32. The mask stays a mask through that: rdna2_parked_mask_reloads.hpp. A half
 // that is read as a number, or whose other half is gone, is a number and has to be one.
 // Each program goes through the check against a 64-lane wave (tools/shader_fuzz).
 #include "shader_fuzz/target.hpp"
@@ -43,6 +43,9 @@ std::vector<Case> cases() {
                                   "s_and_b64 exec, exec, s[6:7]\n"
                                   "v_mov_b32_e32 v3, 8\n"
                                   "s_mov_b64 exec, s[16:17]\n";
+    const std::string kCopy = "s_mov_b32 s6, s4\ns_mov_b32 s7, s5\n";
+    const std::string kNewMask = "v_cmp_le_u32_e64 s[4:5], 9, v0\n";
+    const std::string kAddBoth = "v_add_nc_u32_e32 v3, s6, v3\nv_xor_b32_e32 v3, s7, v3\n";
     const std::string kSelect = "v_cndmask_b32_e64 v3, 1, 2, s[6:7]\n";
     const std::string kEarlyOut = "v_mov_b32_e32 v3, 0\n"
                                   "s_mov_b64 s[16:17], exec\n"
@@ -74,6 +77,33 @@ std::vector<Case> cases() {
                               "s_mov_b64 exec, s[8:9]\n"},
         Case{"half_copied_by_a_move", kMask + "v_writelane_b32 v9, s5, 4\ns_mov_b32 s6, s4\n" +
                                           kClobber + "v_readlane_b32 s7, v9, 4\n" + kSelect},
+        // Both halves copied by moves, with no lane in between (The Forgotten City's ground).
+        Case{"copied_by_two_moves", kMask + kCopy + kNewMask + kSelect},
+        Case{"copied_there_and_back", kMask + kCopy + kNewMask +
+                                          "s_mov_b32 s4, s6\ns_mov_b32 s5, s7\n" +
+                                          "v_cndmask_b32_e64 v3, 1, 2, s[4:5]\n"},
+        Case{"copied_and_read_as_numbers", kMask + kCopy + kNewMask + kSelect + kAddBoth},
+        Case{"vcc_copied_by_two_moves",
+             kMask +
+                 "v_cmp_gt_u32_e32 vcc, 40, v0\ns_mov_b32 s6, vcc_lo\ns_mov_b32 s7, vcc_hi\n"
+                 "v_cmp_gt_u32_e32 vcc, 9, v0\n" +
+                 kSelect},
+        Case{"exec_copied_by_two_moves",
+             kMask +
+                 "s_mov_b64 s[10:11], exec\ns_mov_b64 exec, s[4:5]\n"
+                 "s_mov_b32 s6, exec_lo\ns_mov_b32 s7, exec_hi\ns_mov_b64 exec, s[10:11]\n" +
+                 kSelect},
+        Case{"copied_in_a_loop", kLoop + kCopy + kNewMask + kSum + kLoopEnd},
+        Case{"copied_on_one_way", kMask + kCopy +
+                                      "s_mov_b32 s12, 0\ns_cmp_eq_u32 s12, 0\ns_cbranch_scc1 L1\n" +
+                                      kNewMask + kCopy + "L1:\n" + kSelect},
+        // The pair is halves of two masks, or no mask any more: only numbers.
+        Case{"copied_around_a_new_mask",
+             kMask + "s_mov_b32 s6, s4\n" + kNewMask + "s_mov_b32 s7, s5\n" + kReadBoth},
+        Case{"copied_around_a_new_mask_as_a_mask",
+             kMask + "s_mov_b32 s6, s4\n" + kNewMask + "s_mov_b32 s7, s5\n" + kSelect,
+             Verdict::Refused},
+        Case{"copied_swapped", kMask + "s_mov_b32 s7, s4\ns_mov_b32 s6, s5\n" + kReadBoth},
         // The halves are read as numbers after all.
         Case{"read_as_a_number",
              kMask + kPark + kClobber + kReload + "v_add_nc_u32_e32 v3, s6, v0\n"},

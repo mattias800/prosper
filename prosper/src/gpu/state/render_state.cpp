@@ -241,6 +241,17 @@ bool decode_clear_color(uint32_t format, uint32_t number_type, uint32_t comp_swa
     }
     return false;  // unmapped format -> caller uses opaque-black fallback
 }
+// A slice whose place is unknown keeps the first slice's address: its draws land on the wrong layer.
+void report_unplaced_slice(const ColorTargetState& target) {
+    static std::atomic<int> reported{0};
+    if (reported.fetch_add(1) >= 8) return;
+    std::fprintf(stderr,
+                 "[render_state] target 0x%llx: slice %u of a 2D array has no known address "
+                 "(mip %u of %u, format %u, tile %u); its draws go to slice 0\n",
+                 static_cast<unsigned long long>(target.allocation_base), target.slice_start,
+                 target.mip_level, target.max_mip, target.format, target.color_sw_mode);
+}
+
 }  // namespace
 
 const char* color_extent_refusal_name(ColorExtentRefusal refusal) {
@@ -262,6 +273,18 @@ const char* color_extent_refusal_name(ColorExtentRefusal refusal) {
         case ColorExtentRefusal::Count: break;
     }
     return "?";
+}
+
+TargetGuestLayout color_target_guest_layout(const ColorTargetState& target) {
+    if (!target.layer_placed || !(target.mip0_depth || target.max_mip)) return {};
+    return {target.in_mip_tail ? target.base - target.mip_tail_offset : target.base,
+            target.width,
+            target.height,
+            target.color_sw_mode,
+            color_format_bytes_per_texel(target.format, target.number_type, target.comp_swap),
+            target.mip_tail_x,
+            target.mip_tail_y,
+            target.in_mip_tail};
 }
 
 uint64_t color_target_physical_bytes(const ColorTargetState& target, ColorExtentRefusal* why) {
@@ -640,10 +663,27 @@ RenderState extract_render_state_uncached(const GpuState& st) {
                 target.mip_tail_offset = static_cast<uint32_t>(layout.byte_offset);
                 target.mip_tail_x = layout.tail_x;
                 target.mip_tail_y = layout.tail_y;
-                if (!layout.in_tail && layout.byte_offset <= UINT64_MAX - target.base)
+                // A tail level too: its bytes start there inside the shared block, and every level
+                // of the tail must be a surface of its own.
+                if (layout.byte_offset <= UINT64_MAX - target.base)
                     target.base += layout.byte_offset;
                 target.width = std::max(mip0_width >> target.mip_level, 1u);
                 target.height = std::max(mip0_height >> target.mip_level, 1u);
+            }
+            // Every slice of a 2D array or cube is a complete mip chain of its own, one stride apart
+            // -- the address image_base_level_view() gives a sampled slice. Without it the draws into
+            // a cube's six faces all landed on the first (The Forgotten City's sky light: #1890).
+            const bool flat = target.resource_type == 1u && !target.log2_samples;
+            target.layer_placed = flat && layout.supported;
+            if (flat && target.slice_start) {
+                const size_t stride = tiled_mip_chain_bytes(
+                    mip0_width, mip0_height, bytes_per_texel, target.color_sw_mode, target.max_mip);
+                if (stride && target.slice_start <= (UINT64_MAX - target.base) / stride)
+                    target.base += uint64_t{target.slice_start} * stride;
+                else {
+                    target.layer_placed = false;
+                    report_unplaced_slice(target);
+                }
             }
         }
         target.has_clear = st.cx.count(clear0_reg) || st.cx.count(clear1_reg);

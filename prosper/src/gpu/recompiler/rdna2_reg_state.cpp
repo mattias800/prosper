@@ -21,6 +21,14 @@ bool has_wave64_mask_half_pair(const RegState& rs, int base) {
            high_index->second == 1;
 }
 
+uint32_t mask_of_copied_word(const RegState& rs, const Rdna2Inst& in) {
+    const int root = in.src[0].value & ~1;
+    if (root == 126) return rs.exec;
+    if (root == 106) return rs.vcc;
+    const auto mask = rs.sreg_bool.find(root);
+    return mask == rs.sreg_bool.end() || rs.sreg_bool_b32.contains(root) ? 0 : mask->second;
+}
+
 // Expire the Bool and physical-half spellings together. The complete-mask alias is erased only
 // when its two dedicated halves prove that it came from adjacent-half promotion; unrelated VCC or
 // saved-mask lifetimes remain under their existing architectural transfer functions. A B64 mask

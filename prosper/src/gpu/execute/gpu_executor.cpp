@@ -49,6 +49,7 @@
 #include "gpu/recompiler/scalar_offset_form.hpp"
 #include "gpu/recompiler/sopp_cfg.hpp"   // direct-branch CFG helpers
 #include "gpu/execute/skippable_instruction.hpp"   // SkippableInstructionQuery (#4796)
+#include "gpu/execute/scalar_alu_fold.hpp"
 #include "gpu/execute/split_t8_proof.hpp"      // mapped_split_t8_reaches_use
 #include "gpu/execute/oversize_buffer_window.hpp"   // resolve_oversized_buffer_windows
 #include "gpu/recompiler/gta5/rdna2_gta5_cf9200_contract.hpp"
@@ -3073,7 +3074,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     // uses exact consuming-pc provenance, matching the recompiler after scalar spills.
     std::array<uint32_t, kFoldSgprs> val_srt_key{};
     std::bitset<kFoldSgprs> val_srt_key_known;
-    std::unordered_map<uint32_t, uint32_t> scalar_spill_slots; // (VGPR << 6) | lane -> scalar value
+    std::unordered_map<uint32_t, SpilledScalar> scalar_spill_slots;   // (VGPR << 6) | lane
     std::array<std::array<uint32_t, 4>, kFoldSgprs> descr{}; // load-time V# snapshots by base SGPR
     std::bitset<kFoldSgprs> descr_known;
     // RUNTIME-SELECTED descriptor table (#2481). A `s_buffer_load_dwordx4` whose scalar offset the
@@ -3253,6 +3254,19 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
             mask_state[(size_t)r] = FoldMask::Unknown;
         }
     };
+    const auto word_source = [&](const Operand& word) -> std::optional<DescriptorWordSource> {
+        const auto r = static_cast<size_t>(word.value);
+        if (word.kind != OperandKind::SGPR || !valid_reg(word.value) ||
+            !descriptor_word_source_known.test(r))
+            return std::nullopt;
+        return DescriptorWordSource{descriptor_word_source_addr[r], descriptor_word_source_pc[r]};
+    };
+    const auto keep_word_source = [&](int r, const std::optional<DescriptorWordSource>& source) {
+        if (!source || !valid_reg(r)) return;
+        descriptor_word_source_addr[static_cast<size_t>(r)] = source->addr;
+        descriptor_word_source_pc[static_cast<size_t>(r)] = source->pc;
+        descriptor_word_source_known.set(static_cast<size_t>(r));
+    };
     auto forget = [&](int r) {
         if (r == watch_sgpr)
             fprintf(stderr,
@@ -3369,7 +3383,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
         std::bitset<kFoldSgprs> val_seed_origin_known;
         std::array<uint32_t, kFoldSgprs> val_srt_key;
         std::bitset<kFoldSgprs> val_srt_key_known;
-        std::unordered_map<uint32_t, uint32_t> scalar_spill_slots;
+        std::unordered_map<uint32_t, SpilledScalar> scalar_spill_slots;
         std::array<std::array<uint32_t, 4>, kFoldSgprs> descr;
         std::bitset<kFoldSgprs> descr_known;
         std::array<FoldTableSource, kFoldSgprs> table_source;
@@ -3733,8 +3747,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
             case Rdna2Format::SOP1:
                 if (in.opcode == kSop1OpcodeMovB32) {            // s_mov_b32
                     uint32_t v, source_key = 0;
-                    uint64_t source_descriptor_word_addr = 0;
-                    uint32_t source_descriptor_word_pc = 0;
+                    const auto source_word = word_source(in.src[0]);
                     const uint32_t source_null_origin = operand_null_origin(in.src[0]);
                     const bool source_key_known =
                         in.src[0].kind == OperandKind::SGPR && valid_reg(in.src[0].value) &&
@@ -3745,13 +3758,6 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         in.src[0].kind == OperandKind::SGPR && valid_reg(in.src[0].value) &&
                         val_seed_origin_known.test((size_t)in.src[0].value) &&
                         (source_origin = val_seed_origin[(size_t)in.src[0].value], true);
-                    const bool source_descriptor_word_known =
-                        in.src[0].kind == OperandKind::SGPR && valid_reg(in.src[0].value) &&
-                        descriptor_word_source_known.test((size_t)in.src[0].value) &&
-                        (source_descriptor_word_addr =
-                             descriptor_word_source_addr[(size_t)in.src[0].value],
-                         source_descriptor_word_pc =
-                             descriptor_word_source_pc[(size_t)in.src[0].value], true);
                     if (in.src[0].kind == OperandKind::Literal ? (v = in.literal, true) : srcval(in.src[0], v)) {
                         set_value(in.dst.value, v);
                         if (source_key_known && valid_reg(in.dst.value)) {
@@ -3762,13 +3768,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             val_seed_origin[(size_t)in.dst.value] = source_origin;
                             val_seed_origin_known.set((size_t)in.dst.value);
                         }
-                        if (source_descriptor_word_known && valid_reg(in.dst.value)) {
-                            descriptor_word_source_addr[(size_t)in.dst.value] =
-                                source_descriptor_word_addr;
-                            descriptor_word_source_pc[(size_t)in.dst.value] =
-                                source_descriptor_word_pc;
-                            descriptor_word_source_known.set((size_t)in.dst.value);
-                        }
+                        keep_word_source(in.dst.value, source_word);
                     } else forget(in.dst.value);
                     mark_null_origin(in.dst.value, source_null_origin);
                     if (in.dst.kind == OperandKind::SGPR &&
@@ -4035,58 +4035,6 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     ((a == UINT32_MAX && c == 0u) || (c == UINT32_MAX && a == 0u)))
                     propagated_null_origin = previous_null_count_carry_origin;
                 if (ok) switch (in.opcode) {
-                    case 0x00: {                                           // s_add_u32
-                        const uint64_t sum = static_cast<uint64_t>(a) + c;
-                        r = static_cast<uint32_t>(sum);
-                        next_scc = static_cast<int>(sum >> 32);
-                        break;
-                    }
-                    case 0x01:                                             // s_sub_u32
-                        r = a - c; next_scc = a < c; break;
-                    case 0x02: {                                           // s_add_i32
-                        r = a + c;
-                        next_scc = ((~(a ^ c) & (a ^ r)) >> 31) != 0;
-                        break;
-                    }
-                    case 0x03:                                             // s_sub_i32
-                        r = a - c; next_scc = (((a ^ c) & (a ^ r)) >> 31) != 0; break;
-                    case 0x04: {                                           // s_addc_u32
-                        if (scc < 0) { ok = false; break; }
-                        const uint64_t sum = static_cast<uint64_t>(a) + c +
-                                             static_cast<uint32_t>(scc);
-                        r = static_cast<uint32_t>(sum);
-                        next_scc = static_cast<int>(sum >> 32);
-                        break;
-                    }
-                    case kSop2OpcodeAndB32:
-                        r = a & c; next_scc = r != 0; break;
-                    case kSop2OpcodeOrB32:
-                        r = a | c; next_scc = r != 0; break;
-                    case kSop2OpcodeXorB32:
-                        r = a ^ c; next_scc = r != 0; break;
-                    case kSop2OpcodeAndn2B32:
-                        r = a & ~c; next_scc = r != 0; break;
-                    case 0x1E:                                             // s_lshl_b32
-                        r = a << (c & 31); next_scc = r != 0; break;
-                    case 0x20:                                             // s_lshr_b32
-                        r = a >> (c & 31); next_scc = r != 0; break;
-                    case 0x26: r = a * c; break;                            // s_mul_i32
-                    case 0x2E: case 0x2F: case 0x30: case 0x31: {           // s_lshl{1,2,3,4}_add_u32
-                        const uint32_t shift = in.opcode - 0x2Du;
-                        const uint64_t sum = (static_cast<uint64_t>(a) << shift) + c;
-                        r = static_cast<uint32_t>(sum);
-                        next_scc = sum >= (uint64_t{1} << 32);
-                        break;
-                    }
-                    case kSop2OpcodePackLlB32B16:                           // s_pack_ll_b32_b16
-                        r = (a & 0xffffu) | ((c & 0xffffu) << 16);
-                        break;
-                    case 0x27: { uint32_t off = c & 0x1f, wid = (c >> 16) & 0x7f;   // s_bfe_u32
-                                 r = wid == 0 ? 0 : (wid >= 32 ? (a >> off) : ((a >> off) & ((1u << wid) - 1)));
-                                 next_scc = r != 0; break; }
-                    case kSop2OpcodeCselectB32: // dst = SCC ? src0 : src1
-                        if (scc < 0) ok = false; else r = scc ? a : c;
-                        break;
                     case 0x1F: case 0x21: {  // s_lshl_b64 / s_lshr_b64
                         uint32_t ahi = 0;
                         bool khi = false;
@@ -4155,7 +4103,15 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         r = (uint32_t)res; hi64 = (uint32_t)(res >> 32); wrote_pair = true;
                         next_scc = res != 0; break;
                     }
-                    default: ok = false; break;                            // SCC-dependent / unmodeled -> unknown
+                    default: {
+                        const auto folded = fold_sop2_b32(in.opcode, a, c, scc);
+                        ok = folded.has_value();   // else reads an unknown SCC, or not modelled
+                        if (folded) {
+                            r = folded->value;
+                            next_scc = folded->scc;
+                        }
+                        break;
+                    }
                 }
                 if (trc)   // unfiltered like the SMEM/MUBUF traces (one shader walk — volume is bounded)
                     fprintf(stderr, "[dyntrace]   SOP2 pc=%u op=0x%x dst=s%d src0=%d(k%d) src1=%d(k%d) ok=%d r=0x%x\n",
@@ -5275,6 +5231,11 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             // Like the T#, sampler words are read live. This avoids retaining a stale
                             // x16 load snapshot if scalar code patches or invalidates the paired S#.
                             u.has_samp = true;
+                        } else if (const auto own = std::ranges::find(decoded->constant_samplers,
+                                                                      in.pc, &ConstantSampler::pc);
+                                   samples && own != decoded->constant_samplers.end()) {
+                            u.s4 = own->words;
+                            u.has_samp = true;
                         }
                         srt_uses->push_back(u);
                     }
@@ -5747,14 +5708,16 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         (uint32_t)in.src[1].value;
                     if (in.opcode == 0x361) {                         // v_writelane_b32 vDST, sSRC, lane
                         uint32_t v;
-                        if (srcval(in.src[0], v)) scalar_spill_slots[slot] = v;
+                        if (srcval(in.src[0], v))
+                            scalar_spill_slots[slot] = {v, word_source(in.src[0])};
                         else scalar_spill_slots.erase(slot);
                     } else {                                          // v_readlane_b32 sDST, vSRC, lane
                         auto it = scalar_spill_slots.find(slot);
                         if (it == scalar_spill_slots.end()) {
                             forget(in.dst.value);
                         } else {
-                            set_value(in.dst.value, it->second);
+                            set_value(in.dst.value, it->second.value);
+                            keep_word_source(in.dst.value, it->second.source);
                             if (valid_reg(in.dst.value)) {
                                 val_srt_key[(size_t)in.dst.value] = 0xFFFFFFFFu;
                                 val_srt_key_known.set((size_t)in.dst.value);
@@ -9408,14 +9371,14 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 // PROSPER_SHADER_DUMP=<dir>: write the failed COMPUTE program's raw bytes for offline
                 // shader_inspect, mirroring the graphics VS/PS dump (gpu_execute.hpp). The graphics
                 // path was the only dumper, so a failing dispatch's CFG could not be mapped offline.
-                // Keep the established 64 KiB diagnostic window: some compiler-generated branches
-                // jump thousands of dwords forward even when the first rejection is near the entry.
+                // The whole program: some compiler-generated branches jump thousands of dwords
+                // forward even when the first rejection is near the entry.
                 // Bound the raw fwrite to the bytes the decoder actually PROVED readable
-                // (registered_shader_dwords is guest_readable-checked and capped at 0x4000 dwords ==
-                // 64 KiB), not a fixed 0x10000 — a short shader at the tail of its mapping would
+                // (registered_shader_dwords is guest_readable-checked and capped at
+                // kMaxShaderDwords), not a fixed 0x10000 — a short shader at the tail of its mapping would
                 // otherwise over-read past the mapped page into a SIGSEGV inside the dump (#1209).
                 if (const char* dd = getenv("PROSPER_SHADER_DUMP")) {
-                    const size_t dump_bytes = std::min(shader_dwords * sizeof(uint32_t), size_t(0x10000));
+                    const size_t dump_bytes = shader_dwords * sizeof(uint32_t);
                     char fn[512];
                     snprintf(fn, sizeof fn, "%s/exec_cs_%llx.bin", dd,
                              (unsigned long long)code_addr);
@@ -12603,6 +12566,14 @@ void set_guest_gpu_write_origin(const char* origin) {
 }
 const char* guest_gpu_write_origin() { return g_guest_write_origin; }
 
+void note_guest_bytes_replaced(uint64_t addr, uint64_t size) {
+    prosper::host::guest_write_watch_notify_gpu_write(addr, size);
+    if (!g_guest_gpu_writes.active) return;
+    if (g_guest_gpu_writes.writes.size() < kGuestGpuWriteJournalCapacity)
+        g_guest_gpu_writes.writes.push_back({addr, size});
+    else
+        g_guest_gpu_writes.overflowed = true;
+}
 void notify_guest_gpu_write(uint64_t addr, uint64_t size) {
     if (!addr || !size) return;
     report_guest_write_watch(addr, size, g_guest_write_origin);
@@ -12611,13 +12582,7 @@ void notify_guest_gpu_write(uint64_t addr, uint64_t size) {
     // existing authoritative GPU-write notification so cross-submit texture/compute caches never trust
     // an Unchanged watch over bytes written by the GPU. This may run after a host-mirrored write and
     // is deliberately idempotent.
-    prosper::host::guest_write_watch_notify_gpu_write(addr, size);
-    if (g_guest_gpu_writes.active) {
-        if (g_guest_gpu_writes.writes.size() < kGuestGpuWriteJournalCapacity)
-            g_guest_gpu_writes.writes.push_back({addr, size});
-        else
-            g_guest_gpu_writes.overflowed = true;
-    }
+    note_guest_bytes_replaced(addr, size);
     if (g_guest_gpu_write_observer) g_guest_gpu_write_observer(addr, size, g_guest_write_origin);
 }
 void notify_guest_gpu_write_preserving_bytes(uint64_t addr, uint64_t size) {

@@ -9,7 +9,12 @@ namespace prosper::gpu::ir {
 
 // Half of a mask that has no word here, copied to where nothing reads it as a number. The register is
 // written and holds no value, so a read of it that the proof missed refuses.
+//
+// The move that completes the pair publishes the mask, words or no words. Its own source pair is
+// whole here (rdna2_parked_mask_reloads.cpp), so that is where the mask is.
 std::optional<bool> Sop1Lowering::route_mov_b32_parked_half() {
+    if (in.opcode == kSop1OpcodeMovB32 && b.fragment_parked_reload_roots.contains(in.pc))
+        rs.parked_reload = mask_of_copied_word(rs, in);
     if (in.opcode != kSop1OpcodeMovB32 || !b.fragment_parked_mask_pcs.contains(in.pc) ||
         rs.sreg.contains(in.src[0].value))
         return std::nullopt;

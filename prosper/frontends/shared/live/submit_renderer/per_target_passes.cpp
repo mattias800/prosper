@@ -1,5 +1,6 @@
 // render_per_target_passes -- see per_target_passes.hpp. Moved verbatim out of live_renderer.cpp (#3892).
 #include "shared/live/submit_renderer/per_target_passes.hpp"
+#include "shared/live/layer_writeback.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/submit_renderer/resolve_pass.hpp"     // resolve_pass (#3892)
 #include "shared/live/submit_renderer/volume_target_contents.hpp"
@@ -1104,6 +1105,10 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 pass.empty()
                     ? pass_format
                     : static_cast<VkFormat>(prosper::frontend::mrt_raw_format(*pass.front(), 0)));
+            prosper::frontend::note_target_guest_layout(
+                base, surface,
+                pass.empty() ? prosper::gpu::TargetGuestLayout{}
+                             : pass.front()->color_targets[0].layer_layout);
             surface.has_uniform_color = false;
             surface.dcc_metadata_dirty = false;
             surface.gpu_valid = prosper::test::find_persistent_color_target(
@@ -1188,6 +1193,10 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 pass.empty()
                     ? pass_format
                     : static_cast<VkFormat>(prosper::frontend::mrt_raw_format(*pass.front(), 0)));
+            prosper::frontend::note_target_guest_layout(
+                base, surface,
+                pass.empty() ? prosper::gpu::TargetGuestLayout{}
+                             : pass.front()->color_targets[0].layer_layout);
             surface.gpu_valid = false;
             surface.has_uniform_color = false;
             surface.dcc_metadata_dirty = false;
@@ -1278,6 +1287,10 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                                    ? pass_formats[slot]
                                    : static_cast<VkFormat>(
                                          prosper::frontend::mrt_raw_format(*pass.front(), slot)));
+            prosper::frontend::note_target_guest_layout(
+                pass_bases[slot], surface,
+                pass.empty() ? prosper::gpu::TargetGuestLayout{}
+                             : pass.front()->color_targets[slot].layer_layout);
             surface.has_uniform_color = false;
             surface.dcc_metadata_dirty = false;
             // Any slot with a retained target is GPU-valid, not only slot 1. The

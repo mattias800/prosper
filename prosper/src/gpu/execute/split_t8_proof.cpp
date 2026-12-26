@@ -5,8 +5,11 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/sopp_cfg.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_instruction_effects.hpp"
+#include "gpu/recompiler/rdna2_parked_mask_reloads.hpp"
 #include "gpu/texture/tile.hpp"
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -219,7 +222,12 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
         out.literal = load.literal;
     }
 
-    using State = std::array<uint64_t, kSgprs>;
+    // The SGPRs, then the lane slots that some instruction fills and some instruction reads back.
+    std::map<std::pair<int, int>, size_t> slots;
+    for (const Rdna2Inst& in : full)
+        if (const auto slot = writes_lane(in) ? fixed_lane(in) : std::nullopt)
+            slots.emplace(*slot, kSgprs + slots.size());
+    using State = std::vector<uint64_t>;
     auto transfer = [&](size_t i, State& s) {
         const Rdna2Inst& in = full[i];
         if (is_producer[i]) {
@@ -244,8 +252,34 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
             s[static_cast<size_t>(in.dst.value)] = (tag & kEntryBit) ? kUnknown : tag;
             return;
         }
+        const auto lane = fixed_lane(in);
+        const auto slot = lane ? slots.find(*lane) : slots.end();
+        if (writes_lane(in) && slot != slots.end()) {
+            // The lane is written whatever EXEC says. No other word changes.
+            const Operand& word = in.src[0];
+            const bool from_sgpr =
+                word.kind == OperandKind::SGPR && word.value >= 0 && word.value < kSgprs;
+            const uint64_t tag = from_sgpr ? s[static_cast<size_t>(word.value)] : kUnknown;
+            s[slot->second] = (tag & kEntryBit) ? kUnknown : tag;
+            return;
+        }
+        if (reads_lane(in) && slot != slots.end()) {
+            s[static_cast<size_t>(in.dst.value)] = s[slot->second];
+            return;
+        }
         for (int reg = 0; reg < kSgprs; ++reg)
             if (may_write(in, reg)) s[static_cast<size_t>(reg)] = kUnknown;
+        // A write of the vector register takes the words in its lanes with it.
+        const bool swaps = in.fmt == Rdna2Format::VOP1 && in.opcode == 0x65u;   // v_swap_b32
+        const bool any_vgpr =
+            swaps || rdna2_escapes_decoded_effects(in) || rdna2_writes_m0_relative_vgpr(in);
+        if (slots.empty() ||
+            (!any_vgpr && (in.dst.kind != OperandKind::VGPR || rdna2_lane_read_writes_sgpr(in))))
+            return;
+        const int end = in.dst.value + static_cast<int>(rdna2_vgpr_write_count(in));
+        for (const auto& [spilled, at] : slots)
+            if (any_vgpr || (spilled.first >= in.dst.value && spilled.first < end))
+                s[at] = kUnknown;
     };
 
     // A producer that can reach itself is refused (see above).
@@ -263,7 +297,7 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
     }
 
     // in_state[i] is the meet over every path from entry to instruction i.
-    std::vector<State> in_state(full.size());
+    std::vector<State> in_state(full.size(), State(kSgprs + slots.size(), kUnknown));
     std::vector<uint8_t> reached(full.size());
     for (int reg = 0; reg < kSgprs; ++reg)
         in_state[0][static_cast<size_t>(reg)] = kEntryBit | static_cast<uint64_t>(reg);
@@ -286,7 +320,7 @@ std::shared_ptr<const SplitT8Structure> analyze_split_t8(const uint32_t* code, s
                 changed = true;
             } else {
                 // Tags only ever fall to unknown, so the iteration terminates.
-                for (size_t reg = 0; reg < static_cast<size_t>(kSgprs); ++reg) {
+                for (size_t reg = 0; reg < out.size(); ++reg) {
                     if (in_state[next][reg] != kUnknown && in_state[next][reg] != out[reg]) {
                         in_state[next][reg] = kUnknown;
                         changed = true;

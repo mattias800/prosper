@@ -103,7 +103,8 @@ struct Chain {
     uint64_t base() const { return reinterpret_cast<uint64_t>(image.data()); }
     ShaderResource texture() const { return cases::texture(kLevels, base(), g); }
     uint64_t level_address(uint32_t level) const {
-        return base() + shader_resource_mip_chain_plan(texture()).levels[level].byte_offset;
+        const auto& where = shader_resource_mip_chain_plan(texture()).levels[level];
+        return base() + where.byte_offset + where.tail_byte_offset;
     }
 };
 
@@ -607,20 +608,17 @@ TEST(ComputeMipChainSources, ALevelZeroSampleReadsTheLowestLevelTheSamplerAllows
     }
 }
 
-// The levels of the packed tail have one address, so the renderer keeps only the last one drawn.
-TEST(ComputeMipChainSources, ARenderedLevelOfTheTailMakesTheOthersSuspect) {
+// The levels of the packed tail share a block, but each is a render target of its own.
+TEST(ComputeMipChainSources, LevelsOfThePackedTailAreRenderedApart) {
     Renderer renderer;
     const Chain chain(geometry(1, 64, Read::Fetch, 0));
-    ASSERT_EQ(chain.level_address(1), chain.level_address(2));
-    renderer.hold(chain.level_address(2), 16, native(1), texel(kHeldValue, 1));
-    testing::internal::CaptureStderr();
-    const auto out = read_levels(chain, Read::Fetch);
-    const std::string log = testing::internal::GetCapturedStderr();
+    ASSERT_NE(chain.level_address(1), chain.level_address(2));
+    renderer.hold(chain.level_address(1), 32, native(1), texel(kHeldValue, 1));
+    renderer.hold(chain.level_address(2), 16, native(1), texel(kHeldValue + 1.0f, 1));
     auto levels = guest_levels();
-    levels[2] = kHeldValue;
-    expect_levels(out, levels, 0);
-    EXPECT_NE(log.find("the renderer holds another level of the packed tail"), std::string::npos)
-        << log;
+    levels[1] = kHeldValue;
+    levels[2] = kHeldValue + 1.0f;
+    expect_levels(read_levels(chain, Read::Fetch), levels, 0);
 }
 
 // Formats and layouts whose chain is not built at all.

@@ -188,7 +188,12 @@ struct RttSurf {
         pixels_replaced();
     }
     // For the writers that change the pixels and keep the format: a resolve, a clear by metadata.
-    void pixels_replaced() { written_depth_generation = depth_write_generation(); }
+    void pixels_replaced() {
+        written_depth_generation = depth_write_generation();
+        written_back = false;
+    }
+    prosper::gpu::TargetGuestLayout guest_layout;
+    bool written_back = false;   // guest memory has the pixels as well (layer_writeback.hpp)
     // The depth-write generation at the last write here: a depth target written later is newer.
     uint64_t written_depth_generation = 0;
     bool gpu_valid = false;

@@ -1381,13 +1381,13 @@ TEST(AgcShader, Contract) {
     CHECK(prosper::gpu::dynamic_fold_shader_dwords(3u) == 0u &&
           prosper::gpu::dynamic_fold_shader_dwords(7u) == 1u,
           "dynamic-fold span never probes a partial trailing dword");
-    CHECK(prosper::gpu::dynamic_fold_shader_dwords(0x10000u) == 0x4000u &&
-          prosper::gpu::dynamic_fold_shader_dwords(0xFFFFFFFCu) == 0x4000u,
-          "dynamic-fold probe and decode request is capped at 0x4000 dwords");
+    CHECK(prosper::gpu::dynamic_fold_shader_dwords(0x20000u) == 0x8000u &&
+              prosper::gpu::dynamic_fold_shader_dwords(0xFFFFFFFCu) == 0x10000u,
+          "dynamic-fold probe and decode request is capped at 0x10000 dwords");
 
     // Keep an integration assertion as well: a valid fetch just beyond that cap must stay hidden.
-    std::vector<uint32_t> oversized_fetch(0x4000u + 10u, 0u);
-    const size_t tail = 0x4000u;
+    std::vector<uint32_t> oversized_fetch(prosper::gpu::kMaxShaderDwords + 10u, 0u);
+    const size_t tail = prosper::gpu::kMaxShaderDwords;
     oversized_fetch[tail + 0] = 0xBE8803FFu;
     oversized_fetch[tail + 1] = 0x00020000u;
     oversized_fetch[tail + 2] = 0xBE8903FFu;
@@ -1409,7 +1409,7 @@ TEST(AgcShader, Contract) {
     auto oversized_table = prosper::gpu::build_stage_table(
         empty_state, reinterpret_cast<uint64_t>(oversized_fetch.data()), false, 7);
     CHECK(!oversized_table || !oversized_table->by_fetch_pc(static_cast<uint32_t>(tail + 6)),
-          "oversized shader metadata cannot expand dynamic-fold work beyond 64 KiB");
+          "oversized shader metadata cannot expand dynamic-fold work beyond 256 KiB");
 
     // A zero-record V# has no descriptor-provided byte bound. Size it from this draw instead of the
     // title-screen-specific stride*4 fallback. Unknown format remains a compatibility fallback, but
