@@ -2,6 +2,7 @@
 // current EXEC cohort. The scalar temporary must not invent an undefined lane.
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
+#include "gpu/recompiler/rdna2_native_fragment_collectives.hpp"
 #include "gpu/recompiler/spirv/fragment_reconvergence.hpp"
 #include "gpu/recompiler/rdna2_cfg_local_index_waterfall.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
@@ -225,6 +226,56 @@ TEST(LocalIndexWaterfall, ABranchIntoTheBodyOrAnExecChangeAfterSavingInvalidates
     code = program();
     code[10] = 0xbefe04c1u; // widen after the saved cohort
     EXPECT_EQ(latch(code), UINT32_MAX);
+}
+
+// The dispatcher drops a pixel program's waterfall branch as the structured body does, so there too
+// each lane runs the loop's body once and has to find its own index in it. The module broadcasts
+// other V_READFIRSTLANEs; the first lane's index here would leave out every lane with another one.
+TEST(LocalIndexWaterfall, TheDispatcherRunsTheBodyForEveryIndex) {
+    auto code = program();
+    code[14] = 0xbe850303u;   // s5 = s3, so that the loop is not the closed form above
+    code[15] = 0x7e4a0205u;   // v37 = s5
+    std::vector<Rdna2Inst> ins;
+    ASSERT_EQ(rdna2_walk(code.data(), code.size(), ins), code.size());
+    const auto latches = waterfall_branches(ins);
+    ASSERT_EQ(latches.size(), 1u);
+    const std::unordered_set<uint32_t> safe{latches.begin(), latches.end()};
+    bool collectives = true;
+    const auto module = recompile_native_fragment_collectives(
+        [&]() -> std::vector<uint32_t> {
+            SpirvCompute b;
+            b.native_subgroup_size = 64;
+            b.begin(4, nullptr, 64, 1, 1, 64, 0, true, true);
+            b.is_compute = false;
+            b.is_fragment = true;
+            b.guest_stage = GuestShaderStage::Fragment;
+            b.physical_domain = PhysicalExecutionDomain::Invocation;
+            b.saved_mask_original_words = code;
+            RegState rs;
+            rs.exec = b.btrue();
+            rs.vcc = rs.scc = b.bfalse();
+            rs.vreg[0] = b.cvt_u2f(b.localid_comp[0]);
+            rs.max_vgpr = 37;
+            seed_vector_word_definedness(rs, ins, true, 64);
+            const auto store = [&](RegState& at_export, const Rdna2Inst&) {
+                b.store_output_word(at_export.vreg.at(37), 3, 0);
+                return true;
+            };
+            if (!emit_cfg_state_machine(b, rs, ins, safe, nullptr, true, false, store, code.data(),
+                                        code.size()))
+                return {};
+            return b.finish();
+        },
+        collectives);
+    ASSERT_FALSE(module.empty());
+    bpermute_oracle::Interpreter vm(module);
+    vm.native_subgroup_width = 64;
+    const auto result =
+        vm.run_buffers(64, {{1, std::vector<uint32_t>(std::size_t{64} * 3, 0xdeadbeefu)}}, 1);
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    ASSERT_EQ(result.size(), 64u * 3);
+    for (uint32_t lane = 0; lane < 64; ++lane)
+        EXPECT_EQ(result[size_t{lane} * 3], lane < 31 ? 0x40400000u : (lane % 2) * 4) << lane;
 }
 
 TEST(LocalIndexWaterfall, MemoryOrScalarCopiesInsideTheBodyNeedAnotherProof) {

@@ -116,6 +116,61 @@ TEST(FragmentMaskBranch, EveryExportItSkipsRunsUnderTheMask) {
     EXPECT_EQ(dropped(program(0xbf860001, narrow, nop)), std::vector<uint32_t>{});
 }
 
+// The Pathless needs the registers of its mask for other things and parks one half in a VGPR lane.
+TEST(FragmentMaskBranch, HalfAMaskMayWaitInAVectorRegister) {
+    const auto taken = [](const std::vector<std::vector<uint32_t>>& parts) {
+        std::vector<uint32_t> words{0x87906a7e, 0};   // s_and_b64 s[16:17], exec, vcc; scc0
+        for (const auto& part : parts) words.insert(words.end(), part.begin(), part.end());
+        // s_mov_b64 exec, s[16:17]; the export
+        words.insert(words.end(), {0xbefe0410, 0xf800180f, 0x00000000, 0xbf810000});
+        words[1] = 0xbf840000u | static_cast<uint32_t>(words.size() - 3);   // to s_endpgm
+        return dropped(words) == std::vector<uint32_t>{1};
+    };
+    const std::vector<uint32_t> save{0xd7610016, 0x00013c10};   // v_writelane_b32 v22, s16, 30
+    const std::vector<uint32_t> reload{0xd7600010, 0x00013d16};   // v_readlane_b32 s16, v22, 30
+    const std::vector<uint32_t> other_lane{0xd7600010, 0x00013b16};   // v_readlane_b32 s16, v22, 29
+    const std::vector<uint32_t> reuse{0xbe900385};   // s_mov_b32 s16, 5
+    const std::vector<uint32_t> overwrite{0x7e2c0280};   // v_mov_b32_e32 v22, 0
+    EXPECT_TRUE(taken({save, reuse, reload}));
+    EXPECT_FALSE(taken({save, reuse}));
+    EXPECT_FALSE(taken({save, reuse, other_lane}));
+    EXPECT_FALSE(taken({save, reuse, overwrite, reload}));
+    EXPECT_FALSE(taken({reuse, save, reload}));
+}
+
+TEST(FragmentMaskBranch, ASaveexecThatTurnsLanesOnEndsTheProof) {
+    // s_and_b64 s[16:17], exec, vcc; s_cbranch_scc0; s_mov_b64 exec, s[16:17]; ...; the export
+    const auto taken = [](uint32_t then) {
+        return dropped({0x87906a7e, 0xbf840004, 0xbefe0410, then, 0xf800180f, 0x00000000,
+                        0xbf810000}) == std::vector<uint32_t>{1};
+    };
+    EXPECT_TRUE(taken(0xbe94246a));   // s_and_saveexec_b64 s[20:21], vcc
+    EXPECT_FALSE(taken(0xbe94286a));   // s_orn2_saveexec_b64 s[20:21], vcc
+    EXPECT_FALSE(taken(0xbe94296a));   // s_nand_saveexec_b64 s[20:21], vcc
+}
+
+// With 32 lanes VCC_HI is a mask of its own, and a compare into it says nothing about VCC_LO.
+TEST(FragmentMaskBranch, ACompareIntoVccHiLeavesVccLoAlone) {
+    const auto taken = [](uint32_t compared) {
+        const std::vector<uint32_t> code{
+            0x7d840080,   // v_cmp_eq_u32_e32 vcc_lo, 0, v0
+            0x87106a7e,
+            0xbf840006,   // s_and_b32 s16, exec_lo, vcc_lo; s_cbranch_scc0
+            0xbefe0310,   // s_mov_b32 exec_lo, s16
+            0xd4c20000u | compared,
+            0x00020080,   // v_cmp_eq_u32_e64 <compared>, 0, v0
+            0xbefe036a,   // s_mov_b32 exec_lo, vcc_lo
+            0xf800180f,
+            0x00000000,
+            0xbf810000};
+        const auto pcs =
+            prosper::gpu::mask_test_branches_for_test(code.data(), code.size(), /*wave32=*/true);
+        return pcs == std::vector<uint32_t>{2};
+    };
+    EXPECT_TRUE(taken(106));
+    EXPECT_FALSE(taken(107));
+}
+
 // What a compiler schedules between the test and its branch.
 TEST(FragmentMaskBranch, OnlyTheTestAndExecHaveToStandUntilTheBranch) {
     const auto taken = [](std::vector<uint32_t> between, uint32_t mask = 16) {
@@ -136,4 +191,19 @@ TEST(FragmentMaskBranch, OnlyTheTestAndExecHaveToStandUntilTheBranch) {
     EXPECT_FALSE(taken({0x80148014})) << "s_add_u32 writes SCC";
     EXPECT_FALSE(taken({0x7da40080})) << "v_cmpx_eq_u32 writes EXEC";
     EXPECT_FALSE(taken({0x7e200502})) << "v_readfirstlane_b32 s16";
+}
+
+// One arm leaves a lane mask in s4 and the other a number. A structured if refuses to join the two,
+// although nothing reads s4 before its next write; the dispatcher keeps each register by itself.
+TEST(FragmentBranchRoute, TheDispatcherTakesWhatTheStructuredBodyRefuses) {
+    const std::vector<uint32_t> code{
+        0x7e000280, 0xbe800381, 0xbf068000,   // v0 = 0; s0 = 1; s_cmp_eq_u32 s0, 0
+        0xbf840004,   // s_cbranch_scc0: the number
+        0x7d840080, 0xbe84036a, 0xbf800000,   // v_cmp_eq_u32 vcc_lo, 0, v0; s_mov_b32 s4, vcc_lo
+        0xbf820001, 0xbe840385,   // s_branch; s_mov_b32 s4, 5
+        0xbe84037e, 0xd5010001, 0x0011e480,   // s_mov_b32 s4, exec_lo; v_cndmask_b32 v1, 0, 1.0, s4
+        0x7e040280, 0xbf840001, 0x7e0602f2,   // v2 = 0; s_cbranch_scc0; v3 = 1.0
+        0xf800180f, 0x01010101, 0xbf810000};
+    EXPECT_FALSE(
+        prosper::gpu::recompile_fragment_wave32_for_test(code.data(), code.size()).empty());
 }

@@ -150,6 +150,9 @@ RouteResult emit_through_dispatcher(SpirvCompute& b, RegState& rs, const BodyReq
     // stage predicates above ever stop being disjoint, this second attempt would run against
     // builder state the first had already touched, and the checkpoint would no longer describe an
     // untouched buffer.
+    if (b.structured_body_failed)   // the structured body has had its turn
+        return emitted_or_refused(shape.complex_graphics &&
+                                  try_dispatcher(b, rs, q) == RouteResult::Emitted);
     if (shape.complex_graphics && shape.detector_refused) return try_dispatcher(b, rs, q);
     return RouteResult::NotTaken;
 }

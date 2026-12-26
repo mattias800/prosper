@@ -426,7 +426,8 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                         const RecompileDiagnosticContext& diagnostic, FragmentFloatMode float_mode,
                         FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                         FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch,
-                        InterpolationWordUse::Lanes barycentric_lanes, bool nested_ifs) {
+                        InterpolationWordUse::Lanes barycentric_lanes, BranchRoute branches,
+                        bool* arms_disagree_on_a_mask) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
         !float_transport.canonical() || !float_flags.canonical() || !export_formats.canonical() ||
         !launch.canonical() || (system_inputs && !system_inputs->parameter_launch.canonical()))
@@ -683,7 +684,9 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     b.loop_widens_quads =
         !native_fragment_collective_retry_active() && loop_contains_quad_widening(ins);
     auto safe_branches = safe_execz_branches(ins);
-    if (nested_ifs) safe_branches.merge(nested_execz_ifs(ins, safe_branches));
+    b.structured_body_failed = branches == BranchRoute::Dispatcher;
+    if (branches == BranchRoute::NestedIfs)
+        safe_branches.merge(nested_execz_ifs(ins, safe_branches));
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);   // readfirstlane waterfalls (#273)
     // FRAGMENT-only: also linearize alpha-test / clip() kill-mask s_cbranch_scc0/scc1 early-outs (Unity
     // cutout + text draws). Merged into the same set so emit_alu drops the branch and detect_forward_if
@@ -782,6 +785,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     SavedMaskCopyFragmentDispatchScope copy_dispatch_scope(b, rs, ins, code, dwords,
                                                            pcrel_dispatch_target);
     if (!emit_body(b, rs, ins, safe_branches, rt, /*allow_exec_update*/true, /*allow_smem*/rt != nullptr, exp_fn, code, dwords)) {
+        *arms_disagree_on_a_mask |= b.arms_disagree_on_a_mask;
         if (getenv("PROSPER_DBG") && pcrel_dispatch_target != UINT32_MAX)
             log_recompile_diagnostic(diagnostic, "recompile-reject", "consequent",
                                      "pcrel target=%u body failed", pcrel_dispatch_target);
@@ -821,18 +825,21 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
                    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                    FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch) {
-    const auto compile = [&](InterpolationWordUse::Lanes barycentric_lanes, bool nested_ifs) {
+    bool arms_disagree_on_a_mask = false;
+    const auto compile = [&](InterpolationWordUse::Lanes barycentric_lanes, BranchRoute branches) {
         return recompile_fragment_impl(code, dwords, rt, system_inputs, pcrel_dispatch_target,
                                        interpolation, wave32 ? 32u : 64u, diagnostic, float_mode,
                                        float_transport, float_flags, export_formats, launch,
-                                       barycentric_lanes, nested_ifs);
+                                       barycentric_lanes, branches, &arms_disagree_on_a_mask);
     };
     return recompile_with_arbitrary_placeholders(diagnostic, [&] {
         RecompileDiagnosticAttempt observed;
-        auto module = compile(InterpolationWordUse::Observed, false);
-        const auto retry = [&](const char* name, InterpolationWordUse::Lanes lanes, bool nested) {
+        arms_disagree_on_a_mask = false;
+        auto module = compile(InterpolationWordUse::Observed, BranchRoute::Usual);
+        const auto retry = [&](const char* name, InterpolationWordUse::Lanes lanes,
+                               BranchRoute branches) {
             RecompileDiagnosticAttempt attempt;
-            module = compile(lanes, nested);
+            module = compile(lanes, branches);
             if (!module.empty()) {
                 observed.replace_with(attempt);
                 return true;
@@ -844,10 +851,15 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
         // A refused program is compiled again with the I/J words it merely keeps: the emitter
         // selects between a new and an old value per lane, and the old one then has a value.
         if (module.empty() && keeps_unobserved_barycentrics(code, dwords, system_inputs) &&
-            retry("kept-barycentrics", InterpolationWordUse::Kept, false))
+            retry("kept-barycentrics", InterpolationWordUse::Kept, BranchRoute::Usual))
             return module;
         if (module.empty() && !wave32 && has_nested_execz_ifs(code, dwords) &&
-            retry("nested-ifs", InterpolationWordUse::Observed, true))
+            retry("nested-ifs", InterpolationWordUse::Observed, BranchRoute::NestedIfs))
+            return module;
+        // The dispatcher joins what those arms leave. It is slower on the GPU, so it comes last, and
+        // no other refusal of the structured body is its to overrule.
+        if (module.empty() && arms_disagree_on_a_mask &&
+            retry("dispatcher", InterpolationWordUse::Observed, BranchRoute::Dispatcher))
             return module;
         observed.commit();
         return module;

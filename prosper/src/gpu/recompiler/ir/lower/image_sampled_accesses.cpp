@@ -170,7 +170,7 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
     // gather's signed spatial offset must not translate or normalize that layer.
     ir::ImageOperandCoordinateNormalizer coord{b, ok, normalize_sampler_coordinates};
     const uint32_t layer =
-        ir::lower_image_gather_layer(b, array_contract.float_array_gather, is_gather_lz_o,
+        ir::lower_image_gather_layer(b, array_contract.gather_has_layer, is_gather_lz_o,
                                      [&](uint32_t slot) { return vread(cvg(slot)); });
     if (is_gather_lz_o)   // vaddr order: [packed offset, u, v, optional layer]
         b.image_gather_offset_2d(res->binding, coord(vread(cvg(1)), res->width),
@@ -207,7 +207,7 @@ std::optional<bool> ImageCaseRoutes::gather(uint32_t (&out)[4]) {
 }
 
 std::optional<bool> ImageCaseRoutes::sample_planar(uint32_t (&out)[4]) {
-    const bool load_2d_array = (b.is_compute || array_contract.graphics_float_array) &&
+    const bool load_2d_array = (b.is_compute || array_contract.graphics_declared_array) &&
                                in.opcode == 0x00 && in.mimg_dim == 5u && res->img_dim == 5u;
     const bool mip_load_2d_array =
         b.is_compute && is_zero_mip_load && in.mimg_dim == 5u && res->img_dim == 5u;
@@ -232,6 +232,8 @@ std::optional<bool> ImageCaseRoutes::sample_planar(uint32_t (&out)[4]) {
         return refuse_here();
     }
     ir::ImageOperandCoordinateNormalizer operand_spatial{b, ok, normalize_sampler_coordinates};
+    // The layer of a DIM=2D_ARRAY address; any other instruction reads layer 0.
+    const auto slice_at = [&](int address) { return in.mimg_dim == 5u ? vread(cvg(address)) : 0u; };
     if (msaa_array_fetch || load_2d_array || mip_load_2d_array) {
         b.image_fetch_2d_array(res->binding, vread(cvg(0)), vread(cvg(1)), vread(cvg(2)), out);
     } else if (array_sample) {
@@ -250,22 +252,24 @@ std::optional<bool> ImageCaseRoutes::sample_planar(uint32_t (&out)[4]) {
         else
             b.image_sample_lod_2d_array(res->binding, au, av, layer,
                                         is_sample_l ? vread(cvg(3)) : b.uconst(fbits(0.0f)), out);
-    } else if (is_sample_b) {   // vaddr order for _b: [bias, u, v]
+    } else if (is_sample_b) {   // vaddr order for _b: [bias, u, v, slice]
         b.image_sample_bias_2d(res->binding, operand_spatial(vread(cvg(1)), res->width),
-                               operand_spatial(vread(cvg(2)), res->height), vread(cvg(0)), out);
-    } else if (is_sample_o) {   // vaddr order for _o: [packed offset, u, v]
+                               operand_spatial(vread(cvg(2)), res->height), vread(cvg(0)), out,
+                               slice_at(3));
+    } else if (is_sample_o) {   // vaddr order for _o: [packed offset, u, v, slice]
         b.image_sample_offset_2d(res->binding, operand_spatial(vread(cvg(1)), res->width),
-                                 operand_spatial(vread(cvg(2)), res->height), vread(cvg(0)), out);
-    } else if (is_sample_lz_o) {   // vaddr order for _o: [packed offset, u, v]
+                                 operand_spatial(vread(cvg(2)), res->height), vread(cvg(0)), out,
+                                 slice_at(3));
+    } else if (is_sample_lz_o) {   // vaddr order for _o: [packed offset, u, v, slice]
         b.image_sample_lz_offset_2d(res->binding, operand_spatial(vread(cvg(1)), res->width),
-                                    operand_spatial(vread(cvg(2)), res->height), vread(cvg(0)),
-                                    out);
-    } else if (is_sample_d) {   // vaddr order for _d: [Ds/Dx, Dt/Dx, Ds/Dy, Dt/Dy, u, v]
+                                    operand_spatial(vread(cvg(2)), res->height), vread(cvg(0)), out,
+                                    slice_at(3));
+    } else if (is_sample_d) {   // vaddr order for _d: [Ds/Dx, Dt/Dx, Ds/Dy, Dt/Dy, u, v, slice]
         b.image_sample_grad_2d(
             res->binding, operand_spatial(vread(cvg(4)), res->width),
             operand_spatial(vread(cvg(5)), res->height), operand_spatial(vread(cvg(0)), res->width),
             operand_spatial(vread(cvg(1)), res->height), operand_spatial(vread(cvg(2)), res->width),
-            operand_spatial(vread(cvg(3)), res->height), out);
+            operand_spatial(vread(cvg(3)), res->height), out, slice_at(6));
     } else {
         const auto coords2 = ir::lower_image_coordinates(
             b, ok,

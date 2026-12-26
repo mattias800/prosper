@@ -253,7 +253,8 @@ void resolve_pass(ResolvePassContext& ctx) {
         else resolved.guest_origins.observe(rdst, destination_bytes);
         resolved.guest_memory_current = false;   // the source's memory, not this one's
         resolved.pixels_replaced();
-        g_rtt[rdst] = std::move(resolved);    // dest inherits src content/extent/format
+        resolved.drawn = std::move(g_rtt[rdst].drawn);   // its own record, with its own watch
+        g_rtt[rdst] = std::move(resolved);   // dest inherits src content/extent/format
         prosper::frontend::note_target_guest_layout(rdst, g_rtt[rdst],
                                                     pass.front()->color_targets[1].layer_layout);
         // The one whole-entry copy into the cache: it may carry a footprint.

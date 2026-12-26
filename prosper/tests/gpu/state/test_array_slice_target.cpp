@@ -80,6 +80,11 @@ TEST(ArraySliceTarget, OnlyAPlacedLayerHasAPlaceInGuestMemory) {
     EXPECT_EQ(layout({128, 7, 0, 0, 3, 1}).block, 0u) << "a tile mode without a known layout";
     EXPECT_EQ(layout({128, 1, 2, 0, kSw64KbS, 1}).block, 0u) << "a level the chain does not have";
     EXPECT_EQ(layout({32, 0, 0, 0, kSw64KbRX, 2}).block, 0u) << "a volume";
+    EXPECT_TRUE(layout({128, 7, 0, 3, kSw64KbS, 1}).one_of_several);
+    ColorTargetState plain = target({128, 0, 0, 0, kSw64KbS, 1});
+    plain.mip0_depth = 0;
+    EXPECT_EQ(color_target_guest_layout(plain).block, kBase);
+    EXPECT_FALSE(color_target_guest_layout(plain).one_of_several) << "a texture of its own";
 }
 
 }   // namespace

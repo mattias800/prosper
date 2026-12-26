@@ -46,7 +46,7 @@ Last updated: 2026-10-12
 | *Earthion* | `PPSA28061` | Custom (Ancient) | 🚧 Title screen and menus | [#1880](https://github.com/mattias800/prosper/issues/1880) |
 | *Bendy and the Ink Machine* | `PPSA27616` | Unity / IL2CPP | 🚧 Chapter 1 gameplay | [#1881](https://github.com/mattias800/prosper/issues/1881) |
 | *The Plucky Squire* | `PPSA15319` | Unreal Engine 4 | 🚧 Title and save/play-style menus | [#1882](https://github.com/mattias800/prosper/issues/1882) |
-| *The Pathless* | `PPSA01826` | Unreal Engine 4 | 🚧 Title screen | [#1883](https://github.com/mattias800/prosper/issues/1883) |
+| *The Pathless* | `PPSA01826` | Unreal Engine 4 | 🚧 Gameplay — the first shore, slow and with dark stripes on the sand | [#1883](https://github.com/mattias800/prosper/issues/1883) |
 | *ArcRunner* | `PPSA21406` | Unreal Engine 4 | 🔬 Rung 1 on a default launch — **2026-10-09: a plain launch no longer faults** (300 s, one run) and renders the 4K intro cinematic, then holds black frames under "PRESS ANY BUTTON TO SKIP". The title screen has been reached only with one default-off switch | [#1817](https://github.com/mattias800/prosper/issues/1817) |
 | *Asterix &amp; Obelix: Babylon Mission* | `PPSA30490` | Unity 6 / IL2CPP | 🚧 `World_3_10` harbour-level gameplay, reached 1 run in 5 | [#1884](https://github.com/mattias800/prosper/issues/1884) |
 | *R-Type Delta: HD Boosted* | `PPSA26414` | Custom | 🚧 Stage 1 gameplay on a scripted route | [#1810](https://github.com/mattias800/prosper/issues/1810) |
@@ -114,8 +114,8 @@ unmeasured title is never mistaken for a failing one; newly tracked titles start
 
 | Where the title stops | Titles |
 | --- | --- |
-| **Gameplay reached**, with the scene rendering (rung 3 or better) | 31 |
-| **Title screen or menu** reached, or gameplay reached without a rendered world (rung 2) | 22 |
+| **Gameplay reached**, with the scene rendering (rung 3 or better) | 32 |
+| **Title screen or menu** reached, or gameplay reached without a rendered world (rung 2) | 21 |
 | **Below a title screen** — logo or splash only (rung 1) | 7 |
 | **Boots, but no frame with content** (rung 0) | 15 |
 | **Not yet booted** — tracked, no run attempted yet | 0 |
@@ -487,8 +487,9 @@ The title and save-file/play-style menus render at native 3840×2160; the curren
 ## The Pathless — `PPSA01826`
 
 <p align="center"><img src="assets/screenshots/pathless-title.webp" alt="The Pathless — title screen"></p>
+<p align="center"><img src="assets/screenshots/pathless-shore-20261226.webp" alt="The Pathless — gameplay on the first shore, prosper-app on Linux, scripts/pathless/reach-shore.pad"></p>
 
-The title screen renders at native 2560×1440. Gameplay has not yet been reached. See the [tracker](https://github.com/mattias800/prosper/issues/1883).
+The prologue at sea plays, and the Hunter walks along the first shore (`prosper/scripts/pathless/reach-shore.pad`, a default launch, no draw or dispatch lost). It runs at a few frames per second, and dark stripes lie across the sand. See the [tracker](https://github.com/mattias800/prosper/issues/1883).
 
 ## ArcRunner — `PPSA21406`
 

@@ -4775,47 +4775,27 @@ if(TARGET prosper_core)
   add_test(NAME raw_register_wide_data COMMAND test_raw_register_wide_data)
   prosper_add_gtest(test_raw_wide_flat_read_effects
     SOURCES tests/gpu/recompiler/test_raw_wide_flat_read_effects.cpp
-            src/gpu/recompiler/rdna2_decode.cpp
-            src/gpu/recompiler/rdna2_instruction_effects.cpp
-            src/gpu/recompiler/rdna2_scalar_source_words.cpp
-            src/gpu/recompiler/rdna2_cfg_scalar_source_reads.cpp
-            src/gpu/recompiler/rdna2_cfg_wave_uniform.cpp
-            src/gpu/recompiler/rdna2_raw_wide_data.cpp
-            src/gpu/recompiler/rdna2_cfg_branch_helpers.cpp
-    INCLUDES src)
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_vop3_source_width
     SOURCES tests/gpu/recompiler/test_raw_wide_vop3_source_width.cpp
-            src/gpu/recompiler/rdna2_decode.cpp
-            src/gpu/recompiler/rdna2_instruction_effects.cpp
-            src/gpu/recompiler/rdna2_scalar_source_words.cpp
-            src/gpu/recompiler/rdna2_cfg_scalar_source_reads.cpp
-            src/gpu/recompiler/rdna2_cfg_wave_uniform.cpp
-            src/gpu/recompiler/rdna2_raw_wide_data.cpp
-            src/gpu/recompiler/rdna2_cfg_branch_helpers.cpp
-    INCLUDES src)
+    INCLUDES src
+    LIBRARIES prosper_core)
+  prosper_add_gtest(test_raw_wide_lane_spill
+    SOURCES tests/gpu/recompiler/test_raw_wide_lane_spill.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_replayed_load
     SOURCES tests/gpu/recompiler/test_raw_wide_replayed_load.cpp
-            src/gpu/recompiler/rdna2_decode.cpp
-            src/gpu/recompiler/rdna2_instruction_effects.cpp
-            src/gpu/recompiler/rdna2_scalar_source_words.cpp
-            src/gpu/recompiler/rdna2_cfg_scalar_source_reads.cpp
-            src/gpu/recompiler/rdna2_cfg_wave_uniform.cpp
-            src/gpu/recompiler/rdna2_raw_wide_data.cpp
-            src/gpu/recompiler/rdna2_cfg_branch_helpers.cpp
-    INCLUDES src)
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_disjoint_paths
     SOURCES tests/gpu/recompiler/test_raw_wide_disjoint_paths.cpp
     LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_loop_after_load
     SOURCES tests/gpu/recompiler/test_raw_wide_loop_after_load.cpp
-            src/gpu/recompiler/rdna2_decode.cpp
-            src/gpu/recompiler/rdna2_instruction_effects.cpp
-            src/gpu/recompiler/rdna2_scalar_source_words.cpp
-            src/gpu/recompiler/rdna2_cfg_scalar_source_reads.cpp
-            src/gpu/recompiler/rdna2_cfg_wave_uniform.cpp
-            src/gpu/recompiler/rdna2_raw_wide_data.cpp
-            src/gpu/recompiler/rdna2_cfg_branch_helpers.cpp
-    INCLUDES src)
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_graphics_raw_register_wide_data
     SOURCES tests/gpu/recompiler/test_graphics_raw_register_wide_data.cpp
     LIBRARIES prosper_core)
@@ -6600,6 +6580,10 @@ endif()
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_layer_writeback
         SOURCES tests/shared/live/test_layer_writeback.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
+      prosper_add_gtest(test_draw_array_textures
+        SOURCES tests/shared/live/test_draw_array_textures.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_srgb_render

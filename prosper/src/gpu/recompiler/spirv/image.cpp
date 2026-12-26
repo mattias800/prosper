@@ -37,20 +37,22 @@ void SpirvCompute::unpack_texture_result(uint32_t binding, uint32_t result, uint
         }
     }
 
-void SpirvCompute::image_sample_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t out[4]) {
+    void SpirvCompute::image_sample_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
+                                       uint32_t out[4], uint32_t layer_bits) {
         uint32_t si    = id(); put(code, Op_Load, {tex_binding_simg[binding], si, tex_var[binding]});
-        uint32_t coord = tex_coord_uv(binding, u_bits, v_bits);
+        uint32_t coord = tex_coord_uv(binding, u_bits, v_bits, layer_bits);
         uint32_t res   = id();
         if (is_fragment) put(code, Op_ImageSampleImplicitLod, {texture_vec4(binding), res, si, coord});
         else             put(code, Op_ImageSampleExplicitLod, {texture_vec4(binding), res, si, coord, ImgOp_Lod, fconstf(0.0f)});
         unpack_texture_result(binding, res, out);
     }
 
-void SpirvCompute::image_sample_grad_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
-                              uint32_t dsdx_bits, uint32_t dtdx_bits,
-                              uint32_t dsdy_bits, uint32_t dtdy_bits, uint32_t out[4]) {
+    void SpirvCompute::image_sample_grad_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
+                                            uint32_t dsdx_bits, uint32_t dtdx_bits,
+                                            uint32_t dsdy_bits, uint32_t dtdy_bits, uint32_t out[4],
+                                            uint32_t layer_bits) {
         uint32_t si = id(); put(code, Op_Load, {tex_binding_simg[binding], si, tex_var[binding]});
-        uint32_t coord = tex_coord_uv(binding, u_bits, v_bits);
+        uint32_t coord = tex_coord_uv(binding, u_bits, v_bits, layer_bits);
         uint32_t grad_x = id(); put(code, Op_CompositeConstruct,
                                     {t_v2f(), grad_x, bcf(dsdx_bits), bcf(dtdx_bits)});
         uint32_t grad_y = id(); put(code, Op_CompositeConstruct,
@@ -71,9 +73,11 @@ void SpirvCompute::image_sample_3d(uint32_t binding, uint32_t u_bits, uint32_t v
         unpack_texture_result(binding, res, out);
     }
 
-void SpirvCompute::image_sample_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t lod_bits, uint32_t out[4]) {
+    void SpirvCompute::image_sample_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
+                                           uint32_t lod_bits, uint32_t out[4],
+                                           uint32_t layer_bits) {
         uint32_t si    = id(); put(code, Op_Load, {tex_binding_simg[binding], si, tex_var[binding]});
-        uint32_t coord = tex_coord_uv(binding, u_bits, v_bits);
+        uint32_t coord = tex_coord_uv(binding, u_bits, v_bits, layer_bits);
         uint32_t res   = id(); put(code, Op_ImageSampleExplicitLod, {texture_vec4(binding), res, si, coord, ImgOp_Lod, bcf(lod_bits)});
         unpack_texture_result(binding, res, out);
     }
@@ -152,9 +156,11 @@ uint32_t SpirvCompute::image_dref_compare_bits(uint32_t depth, uint32_t dref_bit
         return bcu(result);
     }
 
-void SpirvCompute::image_sample_bias_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t bias_bits, uint32_t out[4]) {
+    void SpirvCompute::image_sample_bias_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
+                                            uint32_t bias_bits, uint32_t out[4],
+                                            uint32_t layer_bits) {
         uint32_t si    = id(); put(code, Op_Load, {tex_binding_simg[binding], si, tex_var[binding]});
-        uint32_t coord = tex_coord_uv(binding, u_bits, v_bits);
+        uint32_t coord = tex_coord_uv(binding, u_bits, v_bits, layer_bits);
         uint32_t res   = id();
         if (is_fragment) put(code, Op_ImageSampleImplicitLod, {texture_vec4(binding), res, si, coord, ImgOp_Bias, bcf(bias_bits)});
         else             put(code, Op_ImageSampleExplicitLod, {texture_vec4(binding), res, si, coord, ImgOp_Lod, fconstf(0.0f)});
@@ -233,8 +239,9 @@ void SpirvCompute::image_gather_offset_2d(uint32_t binding, uint32_t u_bits, uin
         unpack_texture_result(binding, res, out);
     }
 
-void SpirvCompute::image_sample_lz_offset_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
-                                   uint32_t off_bits, uint32_t out[4]) {
+    void SpirvCompute::image_sample_lz_offset_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
+                                                 uint32_t off_bits, uint32_t out[4],
+                                                 uint32_t layer_bits) {
         if (!declared_image_query) { put(caps, Op_Capability, {Cap_ImageQuery}); declared_image_query = true; }
         uint32_t si   = id(); put(code, Op_Load,  {tex_binding_simg[binding], si, tex_var[binding]});
         uint32_t img  = id(); put(code, Op_Image, {tex_binding_img[binding], img, si});
@@ -247,11 +254,13 @@ void SpirvCompute::image_sample_lz_offset_2d(uint32_t binding, uint32_t u_bits, 
         uint32_t ox = bfe_s(off_bits, uconst(0), uconst(6)), oy = bfe_s(off_bits, uconst(8), uconst(6));   // signed 6-bit texel offsets
         uint32_t du = fbin(Op_FDiv, cvt_i2f(ox), cvt_i2f(i2u(w_i)));
         uint32_t dv = fbin(Op_FDiv, cvt_i2f(oy), cvt_i2f(i2u(h_i)));
-        image_sample_lod_2d(binding, fbin(Op_FAdd, u_bits, du), fbin(Op_FAdd, v_bits, dv), uconst(0), out);
+        image_sample_lod_2d(binding, fbin(Op_FAdd, u_bits, du), fbin(Op_FAdd, v_bits, dv),
+                            uconst(0), out, layer_bits);
     }
 
     void SpirvCompute::image_sample_offset_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
-                                              uint32_t off_bits, uint32_t out[4]) {
+                                              uint32_t off_bits, uint32_t out[4],
+                                              uint32_t layer_bits) {
         if (!declared_image_query) {
             put(caps, Op_Capability, {Cap_ImageQuery});
             declared_image_query = true;
@@ -271,7 +280,8 @@ void SpirvCompute::image_sample_lz_offset_2d(uint32_t binding, uint32_t u_bits, 
                  oy = bfe_s(off_bits, uconst(8), uconst(6));
         uint32_t du = fbin(Op_FDiv, cvt_i2f(ox), cvt_i2f(i2u(w_i)));
         uint32_t dv = fbin(Op_FDiv, cvt_i2f(oy), cvt_i2f(i2u(h_i)));
-        image_sample_2d(binding, fbin(Op_FAdd, u_bits, du), fbin(Op_FAdd, v_bits, dv), out);
+        image_sample_2d(binding, fbin(Op_FAdd, u_bits, du), fbin(Op_FAdd, v_bits, dv), out,
+                        layer_bits);
     }
 
 void SpirvCompute::image_get_resinfo(uint32_t binding, uint32_t dim, uint32_t lod_bits, uint32_t out[4]) {

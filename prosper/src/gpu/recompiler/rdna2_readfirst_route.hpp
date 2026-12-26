@@ -50,10 +50,11 @@ void note_readfirst(SpirvCompute& b, const Rdna2Inst& in, bool wave);
 // the register it came from and runs the body for the lanes that hold it.
 bool readfirst_in_waterfall(const std::vector<Rdna2Inst>& ins, uint32_t read_pc);
 
-// The structured emitters drop an index waterfall's back edge (waterfall_branches), so that each lane
-// runs the body once, with its own index: a V_READFIRSTLANE_B32 in such a loop has to give the lane
-// its own value. This tells the lowering which reads those are while a body is emitted that way. The
-// compute dispatcher takes the back edge, and needs hardware's value: it opens an empty scope.
+// The structured emitters and the pixel and vertex dispatcher drop an index waterfall's back edge
+// (waterfall_branches), so that each lane runs the body once, with its own index: a
+// V_READFIRSTLANE_B32 in such a loop has to give the lane its own value. This tells the lowering
+// which reads those are while a body is emitted that way. The compute dispatcher takes the back edge,
+// and needs hardware's value: its scope is empty.
 class LinearizedWaterfalls {
 public:
     explicit LinearizedWaterfalls(SpirvCompute& b);   // none

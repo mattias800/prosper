@@ -462,8 +462,13 @@ int main(int argc, char** argv) {
         check(rdna2_raw_wide_data_loads(decode(reloaded)).empty() &&
               !compile(reloaded, table_for(reloaded)).empty(), name,
               "unpredicated READLANE replaces old raw scalar with an independent pre-load spill");
-        numeric(shader(export_word, {0xd761000au, 0x00010018u}),
-                "raw WRITELANE input remains a numeric observer before any later reload");
+        // The lane is a copy. What reads the word after the reload is the observer.
+        const auto parked = shader(export_word, {0xd761000au, 0x00010018u});
+        check(rdna2_raw_wide_data_loads(decode(parked)).empty(), name,
+              "raw word that WRITELANE parks and nothing reloads has no numeric observer");
+        numeric(
+            shader(export_word, {0xd761000au, 0x00010018u, 0xd7600018u, 0x0001010au, 0x7e000218u}),
+            "raw word read as a number after its reload remains numeric");
     }
     std::printf("raw wide mask lifetime failures: %d\n", failures);
     return failures != 0;

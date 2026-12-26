@@ -3,14 +3,18 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_pc_index.hpp"
+#include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 #include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu {
@@ -35,6 +39,48 @@ struct RawWideState {
     uint16_t live;
 };
 
+// The VGPR lanes that hold scalar words and nothing else: `v_writelane_b32 vN, sX, 3` saves a word
+// and `v_readlane_b32 sY, vN, 3` brings it back. A compiler that runs out of SGPRs parks descriptors
+// there. The dispatch fold follows the word through the lane, so the two are copies and not readers.
+// A register whose lanes something else can observe (find_whole_lane_vgprs) has no slots here.
+class ScalarSpillSlots {
+public:
+    static constexpr size_t kMax = 512;
+    ScalarSpillSlots(const std::vector<Rdna2Inst>& ins, WaveWidth width) {
+        // At an unknown width a register must qualify at both, and lanes 32 and up have two meanings.
+        lanes_ = width == WaveWidth::Wave64 ? 64 : 32;
+        std::set<int> observed;
+        if (width != WaveWidth::Wave32) observed = find_whole_lane_vgprs(ins, 64);
+        if (width != WaveWidth::Wave64) observed.merge(find_whole_lane_vgprs(ins, 32));
+        for (const Rdna2Inst& in : ins)
+            if (is_save(in) && constant_lane(in) && !observed.contains(in.dst.value) &&
+                index_.size() < kMax)
+                index_.try_emplace({in.dst.value, in.src[1].value}, index_.size());
+    }
+    static bool is_save(const Rdna2Inst& in) {
+        return in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361u;
+    }
+    static bool is_reload(const Rdna2Inst& in) {
+        return in.fmt == Rdna2Format::VOP3 && in.opcode == 0x360u;
+    }
+    // The slot that a save or a reload names.
+    std::optional<size_t> slot(const Rdna2Inst& in) const {
+        if (!constant_lane(in)) return std::nullopt;
+        const auto found =
+            index_.find({is_save(in) ? in.dst.value : in.src[0].value, in.src[1].value});
+        if (found == index_.end()) return std::nullopt;
+        return found->second;
+    }
+
+private:
+    bool constant_lane(const Rdna2Inst& in) const {
+        return in.src[1].kind == OperandKind::InlineInt && in.src[1].value >= 0 &&
+               in.src[1].value < lanes_;
+    }
+    int lanes_ = 32;
+    std::map<std::pair<int, int>, size_t> index_;
+};
+
 // One load's live words, tracked along every direct branch until overwrite or exit. An uncertain
 // control edge or ordinary scalar read is a refusal to replace those words with zero. This does
 // not certify descriptor provenance; resource resolution still decides whether a consumer works.
@@ -55,11 +101,14 @@ public:
     // recycled pair has to be assumed to still hold what was loaded. With 32 lanes a mask operand
     // reads one word; otherwise it may read two. Both only ever remove marks, so a load a known
     // width calls numeric is numeric at an unknown one.
+    // `shared_slots`: one map for all loads of a program, filled by the first that needs it.
     RawWideLifetime(const std::vector<Rdna2Inst>& instructions,
                     const std::unordered_map<uint32_t, size_t>& pc_indices, size_t load_index,
-                    uint32_t word_count, WaveWidth width = WaveWidth::Unknown)
+                    uint32_t word_count, WaveWidth width = WaveWidth::Unknown,
+                    std::optional<ScalarSpillSlots>* shared_slots = nullptr)
         : ins(instructions), by_pc(pc_indices), start(load_index),
-          first(instructions[load_index].dst.value), words(word_count), width_(width) {}
+          first(instructions[load_index].dst.value), words(word_count), width_(width),
+          shared_slots_(shared_slots) {}
 
     bool requires_backing() const {
         const auto blocked = [&](uint32_t pc, const char* kind) {
@@ -105,6 +154,7 @@ public:
             std::bitset<128> regs;
             bool scc;
             std::bitset<128> masks;
+            std::bitset<ScalarSpillSlots::kMax> saved;   // MAY hold a derived word, as `regs`
         };
         if (start + 1 >= ins.size()) return false;
         // A destination that reaches past s105 loads VCC, M0 or EXEC themselves. Those are
@@ -113,7 +163,7 @@ public:
         // without a walk. requires_backing() already answers the same way.
         if (first + static_cast<int>(words) > 106)
             return blocked(ins[start].pc, "destination-above-s105");
-        State initial{start + 1, {}, false, {}};
+        State initial{start + 1, {}, false, {}, {}};
         initial.masks = saved_exec_masks_at_load();
         initial.masks.set(126); // entry EXEC cannot depend on this subsequent, unreplayed load
         for (uint32_t word = 0; word < words; ++word)
@@ -122,6 +172,10 @@ public:
         std::vector<std::array<std::bitset<128>, 2>> seen(ins.size());
         std::vector<std::array<std::bitset<128>, 2>> seen_masks(ins.size());
         std::vector<std::array<bool, 2>> seen_any(ins.size());
+        // Both exist from the first save of a derived word.
+        std::optional<ScalarSpillSlots> own_slots;
+        std::optional<ScalarSpillSlots>& spill_slots = shared_slots_ ? *shared_slots_ : own_slots;
+        std::vector<std::array<std::bitset<ScalarSpillSlots::kMax>, 2>> seen_saved;
         const auto mask_register = [](const Operand& operand) {
             if (operand.kind != OperandKind::SGPR && operand.kind != OperandKind::Special)
                 return -1;
@@ -177,7 +231,9 @@ public:
         while (!pending.empty()) {
             State state = std::move(pending.back());
             pending.pop_back();
-            if ((!state.regs.any() && !state.scc) || state.index >= ins.size()) continue;
+            if ((!state.regs.any() && !state.scc && !state.saved.any()) ||
+                state.index >= ins.size())
+                continue;
             // Control came back to the load itself. One descriptor is resolved per fetch PC, so
             // a load that can observe DIFFERENT bytes on a later execution cannot keep using the
             // first observation: that stays uncertain. A load that provably reads the same bytes
@@ -185,9 +241,10 @@ public:
             if (state.index == start && !replay_observes_same_bytes())
                 return blocked(ins[start].pc, "load-re-executed");
             const size_t slot = state.scc ? 1u : 0u;
-            if (seen_any[state.index][slot] &&
-                (state.regs & ~seen[state.index][slot]).none() &&
-                (seen_masks[state.index][slot] & ~state.masks).none()) continue;
+            if (seen_any[state.index][slot] && (state.regs & ~seen[state.index][slot]).none() &&
+                (seen_saved.empty() || (state.saved & ~seen_saved[state.index][slot]).none()) &&
+                (seen_masks[state.index][slot] & ~state.masks).none())
+                continue;
             if (seen_any[state.index][slot])
                 seen_masks[state.index][slot] &= state.masks;
             else
@@ -195,6 +252,10 @@ public:
             seen_any[state.index][slot] = true;
             seen[state.index][slot] |= state.regs;
             state.regs = seen[state.index][slot];
+            if (!seen_saved.empty()) {
+                seen_saved[state.index][slot] |= state.saved;
+                state.saved = seen_saved[state.index][slot];
+            }
             state.masks = seen_masks[state.index][slot];
             if (++processed > 32768) return blocked(ins[state.index].pc, "walk-budget");
             const Rdna2Inst& in = ins[state.index];
@@ -313,6 +374,20 @@ public:
                             derived_read = true;
                 }
             }
+            // A save into a slot ends what the slot held; a reload gives the register the slot's word.
+            bool reloads_derived = false;
+            if (ScalarSpillSlots::is_save(in) && (derived_read || state.saved.any())) {
+                if (!spill_slots) spill_slots.emplace(ins, width_);
+                if (seen_saved.empty()) seen_saved.resize(ins.size());
+                if (const auto saved_in = spill_slots->slot(in)) {
+                    state.saved.set(*saved_in, derived_read);
+                    derived_read = false;
+                }
+            } else if (ScalarSpillSlots::is_reload(in) && state.saved.any()) {
+                const auto saved_in = spill_slots->slot(in);
+                // A lane that this map does not know may be any of them.
+                reloads_derived = !saved_in || state.saved.test(*saved_in);
+            }
             const bool scalar_result = in.fmt == Rdna2Format::SOP1 ||
                 in.fmt == Rdna2Format::SOP2 || in.fmt == Rdna2Format::SOPK;
             if (derived_read && !scalar_result && in.fmt != Rdna2Format::SOPC)
@@ -409,6 +484,11 @@ public:
                 if (width_ == WaveWidth::Wave64) state.regs.reset(107);
             }
             state.regs |= produced;
+            if (reloads_derived) {
+                if (in.dst.value < 0 || in.dst.value > 105)
+                    return blocked(in.pc, "derived-value-leaves-scalar-data");
+                state.regs.set(static_cast<size_t>(in.dst.value));
+            }
             // The load itself, reached again round a back-edge, reading the same bytes as before
             // (checked on entry). It was processed like any other instruction on the way here:
             // its destination words were expired as a definite scalar write, and what it writes
@@ -455,13 +535,13 @@ public:
                 state.scc = derived_read;
             else if (effect == SccEffect::Unknown)
                 state.scc = state.scc || derived_read;
-            if (!state.regs.any() && !state.scc) continue;
+            if (!state.regs.any() && !state.scc && !state.saved.any()) continue;
 
             auto enqueue = [&](size_t next) {
                 // MAY words grow and MUST mask roots shrink at joins, including backedges.
                 // The finite worklist must converge within the cap above. A path back to the
                 // load is followed like any other; the load re-derives its words above.
-                pending.push_back({next, state.regs, state.scc, state.masks});
+                pending.push_back({next, state.regs, state.scc, state.masks, state.saved});
             };
             if (in.fmt == Rdna2Format::SOPP && sopp_opcode_is_direct_branch(in.opcode)) {
                 const int64_t target_pc = static_cast<int64_t>(in.pc) +
@@ -530,6 +610,7 @@ private:
     int first;
     uint32_t words;
     WaveWidth width_;
+    std::optional<ScalarSpillSlots>* shared_slots_;
     mutable Blocker backing_blocker_, numeric_blocker_;
 
     // MAY live words at each instruction BEFORE its reads/writes. Each state names physical
@@ -794,6 +875,7 @@ std::vector<uint32_t> classify_raw_wide_data_loads(const std::vector<Rdna2Inst>&
     std::unordered_map<uint32_t, size_t> by_pc;
     for (size_t index = 0; index < ins.size(); ++index)
         by_pc.emplace(ins[index].pc, index);
+    std::optional<ScalarSpillSlots> spill_slots;
     const bool has_guest_write = std::any_of(ins.begin(), ins.end(),
                                              rdna2_may_write_guest_memory);
     for (size_t index = 0; index < ins.size(); ++index) {
@@ -804,7 +886,7 @@ std::vector<uint32_t> classify_raw_wide_data_loads(const std::vector<Rdna2Inst>&
             load.dst.value + (load.opcode == 0x2u ? 4 : 8) > 128)
             continue;
         const uint32_t words = load.opcode == 0x2u ? 4u : 8u;
-        const RawWideLifetime lifetime(ins, by_pc, index, words, width);
+        const RawWideLifetime lifetime(ins, by_pc, index, words, width, &spill_slots);
         const bool register_offset = load.src[1].kind != OperandKind::Special ||
             load.src[1].value != 125;
         // Scalar arithmetic may assemble a descriptor even when SOFFSET is a register.
@@ -846,6 +928,7 @@ rdna2_raw_wide_data_load_diagnoses(const std::vector<Rdna2Inst>& ins, WaveWidth 
     std::vector<RawWideLoadDiagnosis> rows;
     std::unordered_map<uint32_t, size_t> by_pc;
     for (size_t index = 0; index < ins.size(); ++index) by_pc.emplace(ins[index].pc, index);
+    std::optional<ScalarSpillSlots> spill_slots;
     const bool has_guest_write = std::any_of(ins.begin(), ins.end(), rdna2_may_write_guest_memory);
     for (size_t index = 0; index < ins.size(); ++index) {
         const Rdna2Inst& load = ins[index];
@@ -853,7 +936,8 @@ rdna2_raw_wide_data_load_diagnoses(const std::vector<Rdna2Inst>& ins, WaveWidth 
             load.dst.kind != OperandKind::SGPR || load.dst.value < 0 ||
             load.dst.value + (load.opcode == 0x2u ? 4 : 8) > 128)
             continue;
-        const RawWideLifetime lifetime(ins, by_pc, index, load.opcode == 0x2u ? 4u : 8u, width);
+        const RawWideLifetime lifetime(ins, by_pc, index, load.opcode == 0x2u ? 4u : 8u, width,
+                                       &spill_slots);
         if (!lifetime.requires_backing()) continue;
         const bool numeric = lifetime.has_numeric_reader_or_uncertain_path();
         const bool register_offset =

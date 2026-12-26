@@ -6774,8 +6774,9 @@ int main() {
     // validation scan passed while this defect was live, because the only graphics draw in the
     // corpus that hits a DIM=5/non-arrayed resource goes through the SAMPLE_C_LZ branch rather than
     // the plain-SAMPLE branch the bug lived in. Both arms below fail without the res_arrayed term.
-    for (const auto& shape : {std::pair<uint32_t, DataFormat>{1u, DataFormat::Bc6},      // depth 1
-                              std::pair<uint32_t, DataFormat>{4u, DataFormat::Unorm8}}) { // not BC
+    for (const auto& shape :
+         {std::pair<uint32_t, DataFormat>{1u, DataFormat::Bc6},   // depth 1
+          std::pair<uint32_t, DataFormat>{4u, DataFormat::Snorm8}}) {   // no array upload
         ShaderResourceTable rt_plain = rt_array;
         rt_plain.resources[0].depth = shape.first;
         rt_plain.resources[0].format = shape.second;
