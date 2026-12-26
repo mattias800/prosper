@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_mask_write.hpp"
+#include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 
@@ -61,6 +62,7 @@ void write_vopc_mask(SpirvCompute& b, RegState& rs, const Rdna2Inst& in, uint32_
             // so a following s_mov_b32 save sees the fresh predicate rather than stale
             // dispatcher-loaded scalar data.
             publish_vcc_result(b, rs, masked);
+            if (in_linearized_waterfall(b, in.pc)) b.waterfall_masks.insert(masked);
             rs.vcc_wave_uniform = compare_wave_uniform ? masked : 0;
             if (b.wave_size == 32) {
                 rs.sreg.erase(106);

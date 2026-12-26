@@ -10,6 +10,7 @@
 #include "gpu/recompiler/rdna2_native_logical_words.hpp"
 #include "gpu/recompiler/rdna2_copy_continuation.hpp"
 #include "gpu/recompiler/rdna2_native_participation.hpp"
+#include "gpu/recompiler/rdna2_readfirst_route.hpp"
 #include <bit>
 
 namespace prosper::gpu {
@@ -149,17 +150,22 @@ bool uses_native_saved_mask_words(const SpirvCompute& b) {
                                                    !b.is_fragment_packet()));
 }
 
+static bool is_original_instruction(const SpirvCompute& b, const Rdna2Inst& in) {
+    if (in.pc >= b.saved_mask_original_words.size()) return false;
+    auto original = rdna2_decode_one(b.saved_mask_original_words.data() + in.pc,
+                                     b.saved_mask_original_words.size() - in.pc);
+    original.pc = in.pc;
+    return same_original_instruction(in, original);
+}
+
 bool saved_mask_producer_has_full_participation(const SpirvCompute& b, const Rdna2Inst& in) {
     if (!uses_native_saved_mask_words(b) || !saved_mask_physical_launch_matches_original(b) ||
         !(b.saved_mask_entry_prefix_pcs.contains(in.pc) ||
           (!b.saved_mask_in_dispatcher && b.saved_mask_reconverged_entry_pcs.contains(in.pc)) ||
           native_mask_participation_site(b, in)) ||
-        in.pc >= b.saved_mask_original_words.size())
+        !is_original_instruction(b, in))
         return false;
-    auto original = rdna2_decode_one(b.saved_mask_original_words.data() + in.pc,
-                                     b.saved_mask_original_words.size() - in.pc);
-    original.pc = in.pc;
-    return same_original_instruction(in, original);
+    return true;
 }
 
 // CONFIDENCE: HIGH -- a lane leaves the host's control flow only when its EXEC bit is clear. So a
@@ -167,11 +173,14 @@ bool saved_mask_producer_has_full_participation(const SpirvCompute& b, const Rdn
 // that every lane entered: its branches are votes of the whole wave. A pixel dispatcher can lose
 // lanes to OpKill), or when no absent lane can have its VCC bit set: a compare
 // or a carry writes EXEC & result, and until its block ends no lane leaves; a mask within the
-// current EXEC names only lanes that are still here.
+// current EXEC names only lanes that are still here. None of that holds behind a discard: the
+// guest may turn EXEC on again for a lane that prosper has ended. Nor in a waterfall that prosper runs
+// once, each lane with its own value: that is a mask of several iterations.
 bool vcc_ballot_is_guest_word(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
     return saved_mask_producer_has_full_participation(b, in) || b.dispatcher_holds_whole_wave ||
-           (b.vcc_result == rs.vcc && b.vcc_result_block == b.cur_block) ||
-           exec_within(rs, rs.vcc, rs.exec);
+           (!b.lanes_discarded && !b.waterfall_masks.contains(rs.vcc) &&
+            ((b.vcc_result == rs.vcc && b.vcc_result_block == b.cur_block) ||
+             exec_within(rs, rs.vcc, rs.exec)));
 }
 
 bool validate_saved_mask_copy_words(SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
@@ -194,9 +203,20 @@ bool validate_saved_mask_copy_words(SpirvCompute& b, const RegState& rs, const R
     return false;
 }
 
+// CONFIDENCE: HIGH -- the same for a compare into any other pair, at the compare: it writes
+// EXEC & result (ISA 3.9). Dispatcher cases are left out, where lanes may be in different iterations.
+static bool saved_mask_ballot_is_guest_word(const SpirvCompute& b, const Rdna2Inst& in) {
+    if (saved_mask_producer_has_full_participation(b, in)) return true;
+    const bool compare =
+        in.fmt == Rdna2Format::VOPC || (in.fmt == Rdna2Format::VOP3 && in.opcode < 0x100);
+    return compare && !vopc_is_cmpx(in.opcode) && b.is_fragment && !b.saved_mask_in_dispatcher &&
+           !b.lanes_discarded && !in_linearized_waterfall(b, in.pc) &&
+           uses_native_saved_mask_words(b) && saved_mask_physical_launch_matches_original(b) &&
+           is_original_instruction(b, in);
+}
+
 bool saved_mask_write_retains_words(const SpirvCompute& b, const Rdna2Inst& in, int root) {
-    return physical_saved_mask_destination(b, in, root) &&
-           saved_mask_producer_has_full_participation(b, in) &&
+    return physical_saved_mask_destination(b, in, root) && saved_mask_ballot_is_guest_word(b, in) &&
            generation_needs_words(b, in, root) &&
            !(in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64 &&
              in.src[0].kind == OperandKind::SGPR);
@@ -377,9 +397,11 @@ void initialize_saved_mask_word_proof(SpirvCompute& b, const std::vector<Rdna2In
     // Copies and logical DATA consumers need their original physical source words too.
     for (bool changed = true; changed;) {
         changed = false;
+        b.saved_mask_word_roots = demanded;   // fragment_logical_wants_words asks
         for (const auto& in : original) {
             const bool copy = in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64;
-            if ((!copy && !is_native_b64_logical(b, in)) || !demanded.contains(in.dst.value))
+            if ((!copy && !is_native_b64_logical(b, in) && !fragment_logical_wants_words(b, in)) ||
+                !demanded.contains(in.dst.value))
                 continue;
             for (uint32_t k = 0; k < in.n_src; ++k)
                 if (in.src[k].kind == OperandKind::SGPR ||
@@ -477,6 +499,10 @@ void take_mask_of_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     if ((effects.implicit_reads & kRdna2ImplicitVcc) ||
         (in.fmt == Rdna2Format::SOPP && (in.opcode == 0x06 || in.opcode == 0x07)))
         take(106);
+    // EXEC restored from a VCC that came back from two spilled dwords.
+    if (in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64 && in.dst.value == 126 &&
+        in.src[0].kind == OperandKind::Special && in.src[0].value == 106)
+        take(106);
 }
 }   // namespace
 
@@ -534,7 +560,7 @@ void retain_saved_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in)
                                 in.src[0].kind == OperandKind::SGPR;
         if (older_copy || rs.sreg_merge_placeholder.contains(root) ||
             rs.sreg_merge_placeholder.contains(root + 1) ||
-            !saved_mask_producer_has_full_participation(b, in) ||
+            !saved_mask_ballot_is_guest_word(b, in) ||
             (b.native_participating_mask_pcs.contains(in.pc) &&
              b.native_mask_runtime_write_pc != in.pc)) {
             for (int word : {root, root + 1})

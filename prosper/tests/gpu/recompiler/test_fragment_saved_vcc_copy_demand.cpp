@@ -403,12 +403,10 @@ TEST(FragmentSavedVccCopyDemand, ProductionPartialBoolCopyCompilesWithoutNewBall
     EXPECT_EQ(count, 0u);
 }
 
-TEST(FragmentSavedVccCopyDemand, ProductionPartialPhysicalReadRefusesAtExactCopy) {
+TEST(FragmentSavedVccCopyDemand, ProductionPartialPhysicalReadTakesTheComparesWords) {
     const uint64_t address = 0xa4918202ull;
-    EXPECT_TRUE(compile(partial_production_program({mov(31, 107)}), address).empty());
-    EXPECT_NE(last_terminal_reject_reason(address).find("saved-mask-copy-words-unavailable"),
-              std::string::npos);
-    EXPECT_NE(last_terminal_reject_reason(address).find("pc=9 "), std::string::npos);
+    EXPECT_FALSE(compile(partial_production_program({mov(31, 107)}), address).empty())
+        << last_terminal_reject_reason(address);
 }
 
 // Silent Hill 2's alpha test: a copy stands between the mask op and its branch, and the exit for a wave
@@ -443,7 +441,7 @@ TEST(FragmentSavedVccCopyDemand, AnExitBehindTheEndIsReadForItsDemand) {
         return !recompile_fragment(code.data(), code.size()).empty();
     };
     EXPECT_TRUE(compiles(alpha_test_with_exit(copy, 0xbf800000u)));
-    EXPECT_FALSE(compiles(alpha_test_with_exit(copy, mov(0, 107)))) << "the exit reads VCC_HI";
+    EXPECT_TRUE(compiles(alpha_test_with_exit(copy, mov(0, 107)))) << "the exit reads VCC_HI";
     EXPECT_FALSE(compiles(alpha_test_with_exit(copy, 0xffffffffu))) << "the exit does not decode";
 }
 

@@ -131,7 +131,7 @@ private:
     LaneSlotEdge addtid_check_;   // only the ADDTID value and proof maps are populated
     std::vector<Slot> slots_;
     std::set<std::pair<int, int>> preheader_marks_;
-    std::set<std::pair<int, int>> read_in_loop_;   // constant-lane V_READLANEs in the loop
+    std::set<std::pair<int, int>> read_at_header_;   // slots read with their value at the header
     uint32_t header_pc_ = 0;
     const ir::cfg::StatePlacement* placement_ = nullptr;
 };

@@ -1,4 +1,5 @@
 // Constant-lane V_WRITELANE spill slots across structured joins; see rdna2_lane_slot_carry.hpp.
+#include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 
@@ -234,6 +235,39 @@ void seed_body_spills(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst
         rs.lds_addtid_marks[key] = unspilled_addtid_marks();
     }
 }
+// The slots a V_READLANE of the loop can read with the value they had at the header: no V_WRITELANE of
+// the same iteration is on every way to it. Slots are only ever written, never forgotten, so an inner
+// back edge adds nothing to what the ways into its loop agree on, and one pass in program order does.
+std::set<std::pair<int, int>> slots_read_at_header(const std::vector<Rdna2Inst>& ins,
+                                                   uint32_t header_pc, uint32_t backedge_pc) {
+    using Slots = std::set<std::pair<int, int>>;
+    std::map<uint32_t, Slots> written_at;
+    const auto arrive = [&](uint32_t pc, const Slots& written) {
+        const auto [there, first] = written_at.try_emplace(pc, written);
+        if (!first)
+            std::erase_if(there->second, [&](const auto& slot) { return !written.contains(slot); });
+    };
+    Slots result, written;
+    bool falls_through = true;
+    for (const auto& in : ins) {
+        if (in.pc < header_pc) continue;
+        if (in.is_end || in.pc >= backedge_pc) break;
+        if (in.pc > header_pc && falls_through) arrive(in.pc, written);
+        const auto here = written_at.find(in.pc);
+        // Where no forward edge arrives, nothing is known to be written.
+        written = here == written_at.end() ? Slots{} : here->second;
+        falls_through = true;
+        if (constant_lane_writelane(in)) written.insert({in.dst.value, in.src[1].value});
+        if (in.fmt == Rdna2Format::VOP3 && in.opcode == kOpReadlane &&
+            in.src[1].kind == OperandKind::InlineInt &&
+            !written.contains({in.src[0].value, in.src[1].value}))
+            result.insert({in.src[0].value, in.src[1].value});
+        if (in.fmt != Rdna2Format::SOPP || !sopp_opcode_is_direct_branch(in.opcode)) continue;
+        arrive(scalar_branch_target(in), written);
+        falls_through = in.opcode != 0x02;   // s_branch
+    }
+    return result;
+}
 }   // namespace
 
 void LaneSlotLoopCarry::open(SpirvCompute& b, RegState& rs, const std::vector<Rdna2Inst>& ins,
@@ -262,12 +296,9 @@ void LaneSlotLoopCarry::open(SpirvCompute& b, RegState& rs, const std::vector<Rd
         rs.lds_addtid[key] = phi;
     }
     std::map<std::pair<int, int>, bool> statically_mask;
-    read_in_loop_.clear();
+    read_at_header_ = slots_read_at_header(ins, header_pc, backedge_pc);
     for (const auto& in : ins) {
         if (in.is_end) break;
-        if (in.pc >= header_pc && in.pc < backedge_pc && in.fmt == Rdna2Format::VOP3 &&
-            in.opcode == kOpReadlane && in.src[1].kind == OperandKind::InlineInt)
-            read_in_loop_.insert({in.src[0].value, in.src[1].value});
         if (in.pc < header_pc || in.pc >= backedge_pc || !constant_lane_writelane(in)) continue;
         const std::pair<int, int> key{in.dst.value, in.src[1].value};
         const bool mask = static_mask_source(b, in);
@@ -340,10 +371,10 @@ bool LaneSlotLoopCarry::patch_backedge(SpirvCompute& b, const RegState& rs, uint
         // in the other data/mask domain (a seeded slot that changed, or an unseeded one whose domain
         // the static scan could not predict). On the hardware the lane then holds a value no slot
         // names -- a V_READLANE of an ordinary VGPR lane is legitimate code -- so a later
-        // iteration's reload must not see the seed. Refuse when the loop reloads this lane at all;
-        // otherwise the phi is unobserved inside the loop, and the seed (which the preheader makes
+        // iteration's reload must not see the seed. Refuse when a reload can see what the slot had at
+        // the header; otherwise the phi is unobserved inside the loop, and the seed (which the preheader makes
         // dominate this block) closes it.
-        if (read_in_loop_.contains({slot.vgpr, slot.lane})) {
+        if (read_at_header_.contains({slot.vgpr, slot.lane})) {
             log_recompile_diagnostic(
                 b.diagnostic, "recompile-reject", "terminal",
                 "lane slot v%d[%d] is reloaded in the loop but the body %s "

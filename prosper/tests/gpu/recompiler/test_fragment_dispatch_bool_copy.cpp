@@ -60,6 +60,10 @@ size_t ballots(const std::vector<uint32_t>& module) {
     }
     return count;
 }
+// A copy without the private lineage has its two words from a ballot at the compare.
+bool takes_real_words(const std::vector<uint32_t>& module) {
+    return !module.empty() && ballots(module) != 0 && ballots(module) != SIZE_MAX;
+}
 bool proves(const std::vector<uint32_t>& code, const std::vector<Rdna2Inst>& ins, uint32_t pc) {
     SpirvCompute b;
     b.wave_size = 64;
@@ -178,11 +182,8 @@ TEST(FragmentDispatchBoolCopy, ExistingMaskEarlyOutDoesNotGrantPhysicalWords) {
     const auto module = compile(code);
     ASSERT_FALSE(module.empty());
     EXPECT_EQ(ballots(module), 0u);
-    TerminalRejectCapture rejection;
-    EXPECT_TRUE(compile(fixture::program(fixture::Tail::HighData, false, 3, true)).empty());
-    const auto records = rejection.take();
-    ASSERT_EQ(records.size(), 1u);
-    EXPECT_NE(records[0].second.find("saved-mask-copy-words-unavailable"), std::string::npos);
+    EXPECT_TRUE(
+        takes_real_words(compile(fixture::program(fixture::Tail::HighData, false, 3, true))));
 }
 
 TEST(FragmentDispatchBoolCopy, SameGenerationSurvivorGateRetainsTheKill) {
@@ -197,7 +198,7 @@ TEST(FragmentDispatchBoolCopy, SameGenerationSurvivorGateRetainsTheKill) {
     EXPECT_EQ(ballots(module), 0u);
 }
 
-TEST(FragmentDispatchBoolCopy, ZeroSurvivorCannotEnterANonterminatingInteriorLoop) {
+TEST(FragmentDispatchBoolCopy, ANonterminatingInteriorLoopProvesNoLineage) {
     const auto code = fixture::program(fixture::Tail::Bool, false, 3, true,
                                        fixture::EarlyOut::NonTerminatingInteriorLoop);
     auto selected = decode(code);
@@ -220,14 +221,10 @@ TEST(FragmentDispatchBoolCopy, ZeroSurvivorCannotEnterANonterminatingInteriorLoo
     ASSERT_NE(copy, selected.end());
     ASSERT_TRUE(proves(code, decode(code), copy->pc));
     ASSERT_TRUE(proves(code, selected, copy->pc));
-    TerminalRejectCapture rejection;
-    EXPECT_TRUE(compile(code).empty());
-    const auto records = rejection.take();
-    ASSERT_EQ(records.size(), 1u);
-    EXPECT_TRUE(names_refused_copy(records[0].second, copy->pc));
+    EXPECT_TRUE(takes_real_words(compile(code)));
 }
 
-TEST(FragmentDispatchBoolCopy, OverflowWrongSignAndReplacedInductionCannotGrantContinuation) {
+TEST(FragmentDispatchBoolCopy, OverflowWrongSignAndReplacedInductionProveNoLineage) {
     for (auto early :
          {fixture::EarlyOut::OverflowInteriorLoop, fixture::EarlyOut::WrongSignInteriorLoop,
           fixture::EarlyOut::ReplacedInductionWord}) {
@@ -244,11 +241,7 @@ TEST(FragmentDispatchBoolCopy, OverflowWrongSignAndReplacedInductionCannotGrantC
         ASSERT_NE(copy, selected.end());
         ASSERT_TRUE(proves(code, decode(code), copy->pc));
         ASSERT_TRUE(proves(code, selected, copy->pc));
-        TerminalRejectCapture rejection;
-        EXPECT_TRUE(compile(code).empty());
-        const auto records = rejection.take();
-        ASSERT_EQ(records.size(), 1u);
-        EXPECT_TRUE(names_refused_copy(records[0].second, copy->pc));
+        EXPECT_TRUE(takes_real_words(compile(code)));
     }
 }
 
@@ -310,6 +303,11 @@ TEST(FragmentDispatchBoolCopy, BranchPolarityAndSurvivorGenerationCannotGrantLin
             });
         ASSERT_NE(copy, instructions.end());
         ASSERT_TRUE(proves(code, instructions, copy->pc)) << "otherwise genuine original copy";
+        // Its survivors are a number, and the gate still ends every lane that the number leaves out.
+        if (early == fixture::EarlyOut::NumericScc) {
+            EXPECT_TRUE(takes_real_words(compile(code)));
+            continue;
+        }
         TerminalRejectCapture rejection;
         EXPECT_TRUE(compile(code).empty()) << static_cast<int>(early);
         const auto records = rejection.take();
@@ -352,6 +350,10 @@ TEST(FragmentDispatchBoolCopy, RawTailReentryAndPhysicalWordDemandAreNotTerminal
         const uint32_t copy_pc = copy->pc;
         const bool closed = rdna2_append_closed_tail_blocks(code.data(), code.size(), instructions);
         EXPECT_EQ(closed, early == fixture::EarlyOut::TailData);
+        if (closed) {
+            EXPECT_TRUE(takes_real_words(compile(code)));
+            continue;
+        }
         TerminalRejectCapture rejection;
         EXPECT_TRUE(compile(code).empty());
         const auto records = rejection.take();
@@ -397,11 +399,7 @@ TEST(FragmentDispatchBoolCopy, OriginalSetpcDemandSurvivesRemovedSetupAndAlterna
     ASSERT_TRUE(rdna2_specialize_pcrel_dispatch(selected, recipe, 25));
     EXPECT_FALSE(proves(code, decode(code), 6)) << "SETPC demands all original current words";
     EXPECT_TRUE(proves(code, selected, 6)) << "selected-only deadness is deliberately insufficient";
-    TerminalRejectCapture rejection;
-    EXPECT_TRUE(compile(code, 25).empty());
-    const auto records = rejection.take();
-    ASSERT_EQ(records.size(), 1u);
-    EXPECT_TRUE(names_refused_copy(records[0].second, 6)) << records[0].second;
+    EXPECT_TRUE(takes_real_words(compile(code, 25)));
     // Same dispatch/alternate-entry shape with real physical source words is supported.
     EXPECT_FALSE(compile(fixture::retained_copy_before_dispatch(true), 25).empty());
 }
@@ -410,17 +408,7 @@ TEST(FragmentDispatchBoolCopy, NumericRelayAndOneArmReplacementStillRequireWords
     for (auto tail : {fixture::Tail::LowData, fixture::Tail::HighData, fixture::Tail::RelayData,
                       fixture::Tail::OneArmReplacement}) {
         const auto code = fixture::program(tail);
-        TerminalRejectCapture rejection;
-        EXPECT_TRUE(compile(code).empty());
-        const auto records = rejection.take();
-        ASSERT_EQ(records.size(), 1u);
-        const auto ins = decode(code);
-        const auto copy = std::find_if(ins.begin(), ins.end(), [](const auto& in) {
-            return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64 &&
-                   in.dst.value == 106 && in.src[0].value == 20;
-        });
-        ASSERT_NE(copy, ins.end());
-        EXPECT_TRUE(names_refused_copy(records[0].second, copy->pc));
+        EXPECT_TRUE(takes_real_words(compile(code)));
     }
 }
 
@@ -445,16 +433,10 @@ TEST(FragmentDispatchBoolCopy, PublicSelectedVectorCannotManufactureThePrivateLi
     rs.native_saved_mask_words = true;
     rs.absent_sgpr_reads_fabricated_zero = true;
     initialize_saved_mask_word_proof(b, original, code.data(), code.size(), 0, &rs);
-    EXPECT_FALSE(
-        emit_body(b, rs, selected, {}, nullptr, true, false, {}, code.data(), code.size()));
-    const auto copy = std::find_if(selected.begin(), selected.end(), [](const auto& in) {
-        return in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64 &&
-               in.dst.value == 106 && in.src[0].value == 20;
-    });
-    ASSERT_NE(copy, selected.end());
-    EXPECT_EQ(b.stage_reject_pc, copy->pc);
-    EXPECT_TRUE(b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable"))
-        << b.stage_reject_reason;
+    const auto exports = [](RegState&, const Rdna2Inst&) { return true; };
+    EXPECT_TRUE(
+        emit_body(b, rs, selected, {}, nullptr, true, false, exports, code.data(), code.size()));
+    EXPECT_NE(b.fragment_wave_reasons & kFragmentWaveReasonWaveBallot, 0u);
     EXPECT_TRUE(b.fragment_bool_only_vcc_copy_pcs.empty());
 }
 

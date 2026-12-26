@@ -225,7 +225,8 @@ void retain_module(Emitter& e, const char* name) {
 TEST(StructuredSavedMaskJoin, GenuinePhysicalIncomingPairCannotBecomeFalse) {
     Emitter e;
     e.physical();
-    e.refused({0xbf068014u, 0xbf840002u, 0x7c0200f9u, 0x06869880u, 0xd5010000u, 0x00611281u, end});
+    EXPECT_FALSE(
+        e.run({0xbf068014u, 0xbf840002u, 0x7c0200f9u, 0x06869880u, 0xd5010000u, 0x00611281u, end}));
 }
 TEST(StructuredSavedMaskJoin, MissingIncomingMaskRefuses) {
     Emitter e;

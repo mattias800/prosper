@@ -589,7 +589,12 @@ bool save_state(DispatchEmission& e, RegState& state, uint32_t dispatch,
     uint32_t scc = state.scc;
     if (!scc) scc = service_words.contains(kLostScc) ? b.bfalse() : lost_scc_marker(b);
     b.store_function(vars.scc, scc);
-    b.store_function(vars.vcc, state.vcc ? state.vcc : e.no);
+    // A number in VCC whose bits no lowering could give to the lanes: false would be a mask the guest
+    // never had.
+    const bool vcc_lost = !state.vcc && !service_words.contains(kLostVccMask) &&
+                          (state.sreg_written.contains(106) ||
+                           (b.wave_size == 64 && state.sreg_written.contains(107)));
+    b.store_function(vars.vcc, state.vcc ? state.vcc : vcc_lost ? lost_vcc_mask_marker(b) : e.no);
     if (!request.packet_masks || state.exec) b.store_function(vars.exec, state.exec);
     return store_other_form(e, state, dispatch, service_words);
 }

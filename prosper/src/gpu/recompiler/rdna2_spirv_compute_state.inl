@@ -118,6 +118,7 @@
     LostScalarWords lost_scalars;   // whose markers `code` may hold
     std::vector<ReadfirstSite> readfirst_sites;   // rdna2_readfirst_route.hpp
     std::unordered_set<uint32_t> linearized_waterfall_reads;   // LinearizedWaterfalls, same file
+    std::vector<std::pair<uint32_t, uint32_t>> linearized_waterfalls;   // header and latch, likewise
     std::unordered_map<uint32_t, ReadfirstRoute> own_lane_readfirst;   // exact_own_lane_readfirst, same file
     std::unordered_set<uint32_t> zero_seeded_values;   // loads of a never-written variable
     uint32_t next_id = 1;
@@ -363,6 +364,8 @@
     std::set<uint32_t> saved_mask_reconverged_entry_pcs;
     // The latest per-lane result (compare or carry) in VCC, and the SPIR-V block it was made in.
     uint32_t vcc_result = 0, vcc_result_block = 0;
+    std::unordered_set<uint32_t> waterfall_masks;   // compared in a linearized waterfall
+    bool lanes_discarded = false;   // a pixel shader has emitted a discard before this point
     // Separate routing-uniform/genuine-DATA proof for original complete native single-wave loops.
     std::set<uint32_t> native_participating_mask_pcs;
     // Current numeric MOV-to-VCC/EXEC sources are uniform on every original incoming path.

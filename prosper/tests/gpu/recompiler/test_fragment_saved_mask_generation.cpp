@@ -188,8 +188,16 @@ TEST(FragmentSavedMaskGeneration, PartialReplacementPreservesOtherNumericWord) {
     ASSERT_TRUE(e.rs.sreg.contains(25));
     EXPECT_EQ(e.rs.vreg.at(1), e.rs.sreg.at(25));
 }
-TEST(FragmentSavedMaskGeneration, PartialProducerCannotInventNumericWords) {
+// A compare writes 0 for the lanes that are not there (test_fragment_parked_masks.cpp has the values).
+TEST(FragmentSavedMaskGeneration, PartialProducerHasTheWordsOfTheLanesThatAreThere) {
     Emitter e;
+    EXPECT_TRUE(e.run(minimal({vmov(1, 25)}), true));
+    EXPECT_EQ(ballots(e.b.code), 2u);
+}
+// The guest can turn EXEC on again behind an export; prosper has ended the lanes it left out.
+TEST(FragmentSavedMaskGeneration, NoWordsBehindADiscard) {
+    Emitter e;
+    e.b.discard_unless(e.b.btrue());
     EXPECT_FALSE(e.run(minimal({vmov(1, 25)}), true));
     EXPECT_EQ(ballots(e.b.code), 0u);
 }
@@ -323,15 +331,14 @@ TEST(FragmentSavedMaskGeneration, ValueOracleRejectsUnsupportedOperation) {
     fragment_predicate_oracle::Values oracle(e.b);
     EXPECT_FALSE(oracle.evaluate(unsupported, 0).has_value());
 }
-TEST(FragmentSavedMaskGeneration, RewrittenConsumerCannotInheritOriginalGenerationProof) {
+TEST(FragmentSavedMaskGeneration, RewrittenConsumerTakesTheCurrentWords) {
     Emitter e;
-    EXPECT_FALSE(e.run(minimal(), false, false, [](std::vector<Rdna2Inst>& ins) {
+    EXPECT_TRUE(e.run(minimal(), false, false, [](std::vector<Rdna2Inst>& ins) {
         for (auto& in : ins)
             if (in.fmt == Rdna2Format::VOP3 && in.opcode == 0x101)
                 in.src[0] = {OperandKind::SGPR, 24};
     }));
-    EXPECT_EQ(ballots(e.b.code), 0u);
-    EXPECT_EQ(e.b.stage_reject_reason, "saved-mask-physical-word-unavailable");
+    EXPECT_EQ(ballots(e.b.code), 2u);
 }
 TEST(FragmentSavedMaskGeneration, UnqualifiedExecutionDomainRetainsConservativeWords) {
     Emitter e;
@@ -342,7 +349,9 @@ TEST(FragmentSavedMaskGeneration, ChangedStreamCannotReseedPhysicalProducerAutho
     Emitter e;
     ASSERT_TRUE(e.run(minimal()));
     const size_t before = ballots(e.b.code);
-    EXPECT_FALSE(e.run(minimal({vmov(1, 24)})));
+    auto changed = minimal({vmov(1, 24)});
+    changed[1] ^= 1u;   // another compare at the same address
+    EXPECT_FALSE(e.run(changed));
     EXPECT_EQ(ballots(e.b.code), before);
     EXPECT_EQ(e.b.stage_reject_reason, "saved-mask-physical-word-unavailable");
 }
@@ -351,7 +360,6 @@ TEST(FragmentSavedMaskGeneration, UnknownEffectDoesNotSupplyGenerationDeadness) 
     auto code = minimal();
     code.insert(code.end() - 1, 0xffffffffu);
     EXPECT_FALSE(e.run(code));
-    EXPECT_EQ(ballots(e.b.code), 0u);
 }
 TEST(FragmentSavedMaskGeneration, ConditionalHighReplacementDoesNotKillNumericDemand) {
     Emitter e;

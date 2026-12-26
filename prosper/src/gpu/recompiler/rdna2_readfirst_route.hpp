@@ -14,6 +14,7 @@
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace prosper::gpu::ir::analysis {
@@ -65,7 +66,11 @@ public:
 private:
     SpirvCompute& b_;
     std::unordered_set<uint32_t> outer_;
+    std::vector<std::pair<uint32_t, uint32_t>> outer_loops_;
 };
+// Whether `pc` is in the body of such a loop. Every lane compares equal there, each in what is another
+// iteration to the guest: a ballot of the result names lanes that the guest's mask does not have.
+bool in_linearized_waterfall(const SpirvCompute& b, uint32_t pc);
 
 // Sorted, without duplicates, each with its route. `entry_full` as in LaneAgreement: no instruction
 // can switch on a lane that was off at the entry. Not so in a fragment program, which can widen EXEC

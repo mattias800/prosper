@@ -497,7 +497,7 @@ TEST(ActiveImageWordDefinedness, TheDwordSdwaMoveSiblingDefinesItsWholeDestinati
     EXPECT_TRUE(h.emit(ins[2]));
 }
 
-TEST(ActiveImageWordDefinedness, CndmaskReadsTheProducedBoolWithoutInventingItsPhysicalWords) {
+TEST(ActiveImageWordDefinedness, CndmaskReadsTheProducedBool) {
     Harness h;
     const std::vector<uint32_t> words{kCmpx,       0x7d8400f9u, 0x0686a080u, 0xd5010006u,
                                       0x00810280u, kCompare,    0x7e100220u, kEnd};
@@ -512,8 +512,8 @@ TEST(ActiveImageWordDefinedness, CndmaskReadsTheProducedBoolWithoutInventingItsP
     ASSERT_TRUE(h.emit(ins[0]));
     ASSERT_TRUE(h.emit(ins[1]));
     ASSERT_TRUE(h.rs.sreg_bool.contains(32));
-    ASSERT_TRUE(h.rs.unavailable_saved_mask_words.contains(32))
-        << "the logical predicate does not supply an unproved physical ballot word";
+    EXPECT_FALSE(h.rs.unavailable_saved_mask_words.contains(32))
+        << "a compare writes 0 for a lane that is not there, so its ballot is the pair";
     ASSERT_TRUE(h.emit(ins[2]));
     EXPECT_TRUE(fresh_mask_sources_defined(h.b, h.rs, ins[3]));
     EXPECT_TRUE(h.emit(ins[3]));

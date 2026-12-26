@@ -436,8 +436,9 @@ private:
             add({Op::VCmpEq64, mask, value, kKey});
         add({Op::SAndSave, inner, mask});
         block(depth);
+        // The mask operation also leaves "any lane left" in SCC, and prosper drops that branch.
         add({chance(2) ? Op::SXor64 : Op::SAndn2_64, kExecLo, inner, kExecLo});
-        branch(Op::BranchExecnz, again);
+        branch(chance(2) ? Op::BranchScc1 : Op::BranchExecnz, again);
         add({Op::SMov64, kExecLo, save});
         --loops_;
     }

@@ -13,6 +13,8 @@ void seed_native_logical_entry_domains(SpilledMaskHalves& marks, const RegState&
 // Native scalar logical DATA is independent of the lanes participating at this operation.
 bool native_logical_data_word(const RegState& rs, int word, uint32_t& value);
 bool is_native_b64_logical(const SpirvCompute& b, const Rdna2Inst& in);
+// B64 logic of a pixel shader whose result is read as dwords somewhere, such as by a spill.
+bool fragment_logical_wants_words(const SpirvCompute& b, const Rdna2Inst& in);
 void initialize_native_logical_data_demand(SpirvCompute& b, const std::vector<Rdna2Inst>& original,
                                            const RegState* initial);
 // Narrow an existing original fragment proof; never establish selected-entry authority.

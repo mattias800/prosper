@@ -65,6 +65,20 @@ constexpr Case kCases[] = {
                            "v_readlane_b32 s15, v4, 4\n"
                            "v_cndmask_b32_e64 v3, v3, v0, s[14:15]\n"
                            "v_xor_b32_e32 v3, s15, v3\n"},
+    // The same through VCC, which restores EXEC behind a branch.
+    {"ExecFromVccDwords", "v_mov_b32_e32 v4, 0\n"
+                          "v_writelane_b32 v4, s16, 3\n"
+                          "v_writelane_b32 v4, s17, 4\n"
+                          "v_readlane_b32 s14, v4, 3\n"
+                          "v_readlane_b32 s15, v4, 4\n"
+                          "s_mov_b64 vcc, s[14:15]\n"
+                          "s_mov_b64 s[18:19], exec\n"
+                          "s_cbranch_scc0 L0\n"
+                          "v_mov_b32_e32 v3, 9\n"
+                          "L0:\n"
+                          "s_mov_b64 exec, vcc\n"
+                          "v_add_nc_u32_e32 v3, v0, v3\n"
+                          "s_mov_b64 exec, s[18:19]\n"},
     // A read puts the other form of a pair beside the one it has. The next block takes that form, which
     // no case has stored yet.
     {"MaskFormReadBeforeAJoin", "s_cbranch_scc0 L0\n"
