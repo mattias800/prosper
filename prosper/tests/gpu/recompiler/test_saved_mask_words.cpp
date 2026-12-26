@@ -253,6 +253,36 @@ TEST(SavedMaskWords, OlderBoolCopyToVccForMaskOnlyUseAddsNoBallot) {
         EXPECT_EQ(ballots(e.b), 0u) << "a Bool consumer does not require or invent physical DATA";
     }
 }
+// The instructions in front of a loop can be emitted as a body of their own.
+TEST(SavedMaskWords, APrefixOfTheProgramKeepsItsMaskOnlyCopy) {
+    // Only the last copy to VCC is read as a number.
+    const std::vector<uint32_t> original{
+        mov(20, 126, true),  checkpoint[0],      checkpoint[1], mov(106, 12, true),
+        mov(126, 106, true), mov(106, 20, true), mov(31, 106),  end};
+    const auto prefix = [](auto& decoded) { decoded.resize(4); };
+    const auto run = [&](const std::function<void(std::vector<Rdna2Inst>&)>& rewrite,
+                         bool partial) {
+        Emitter e;
+        e.rs.sreg_bool[12] = e.b.btrue();
+        EXPECT_TRUE(e.run(original));
+        e.rs = RegState{};
+        e.rs.exec = e.rs.vcc = e.b.btrue();
+        e.rs.sreg_bool[12] = e.b.btrue();
+        return e.run(original, {}, false, false, partial, rewrite);
+    };
+    EXPECT_TRUE(run(prefix, false));
+    EXPECT_FALSE(run(prefix, true)) << "some lanes only";
+    EXPECT_FALSE(run(
+        [&](auto& decoded) {
+            prefix(decoded);
+            decoded[0].words[0] ^= 1u;
+        },
+        false))
+        << "another instruction in front of the copy";
+    EXPECT_FALSE(run([&](auto& decoded) { decoded.erase(decoded.begin()); }, false))
+        << "the tail of the program";
+}
+
 TEST(SavedMaskWords, BackedgeCannotReenterAClaimedEntryProducer) {
     Emitter e(false);
     const std::vector<uint32_t> code{mov(20, 126, true), mov(31, 21), 0xbf068080u, 0xbf85fffcu,

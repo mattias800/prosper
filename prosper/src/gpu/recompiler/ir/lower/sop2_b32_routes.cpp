@@ -207,7 +207,8 @@ std::optional<bool> Sop2Lowering::route_vcc_half_b32_logical() {
         // read later (#2420). A loop counter counts; that read is recorded, and the back edge
         // checks it. A source that is absent, or fabricated on some path, is no number.
         const bool held_numbers = !unavailable(in.src[0]) && !unavailable(in.src[1]) &&
-                                  scalar_words_defined_in_loop(b, rs, {in.src[0], in.src[1]});
+                                  (scalar_words_defined_in_loop(b, rs, {in.src[0], in.src[1]}) ||
+                                   arbitrary_scalar_numbers(b, rs, in));
         const bool number_sources = has_scalar_data(in.src[0]) && has_scalar_data(in.src[1]) &&
                                     (held_numbers || vcc_b32_scalar_write_proven(b, rs, in));
         if ((!b.is_fragment && !b.is_compute) || gtav_wave32_vcchi_scalar_packet ||

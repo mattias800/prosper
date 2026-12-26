@@ -173,6 +173,13 @@ PlaceholderRoots PlaceholderOriginTrace::before(uint32_t pc,
             (in.fmt == Rdna2Format::DS && (in.ds_gds || inputs.empty())))
             roots.insert({PlaceholderOrigin::UnmodelledTransfer, word, in.pc});
         for (auto input : inputs) enqueue_before(index, input);
+        // Which lane V_READFIRSTLANE reads is EXEC's choice: an EXEC that nothing fixed gives a value
+        // that nothing fixed, even when every lane's own value is known. The analysis has judged the
+        // EXEC; without its word a value that prosper lost would look the same.
+        if (word.file == PlaceholderFile::Scalar && in.fmt == Rdna2Format::VOP1 &&
+            in.opcode == 0x02u && !full_exec[index] && program.observations &&
+            program.observations->arbitrary_first_lanes.contains(in.pc))
+            roots.insert({PlaceholderOrigin::Unloaded, word, in.pc});
         if (word.file == PlaceholderFile::Vector &&
             vector_write_depends_on_old_word(in, lanes == Lanes::Active || full_exec[index]))
             enqueue_before(index, word);

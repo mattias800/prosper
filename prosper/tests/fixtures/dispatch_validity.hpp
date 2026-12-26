@@ -122,7 +122,8 @@ inline Words texel_read_under_a_narrower_exec(const Words& before_sample = {}) {
         0x00820004u,   // image_sample v[0:3], v[4:5], s[8:15], s[16:19]
         0x7c020080u,   // v_cmp_lt_f32 vcc, 0, v0
         0xbea8246au,   // s_and_saveexec_b64 s[40:41], vcc
-        0xbf880003u,   // s_cbranch_execz to the restore
+        0xbf880004u,   // s_cbranch_execz to the restore
+        0xbefc0380u,   // s_mov_b32 m0, 0: what no lane decides, so the branch cannot be dropped
         0x7c0402f2u,   // v_cmp_eq_f32 vcc, 1.0, v1
         0xd501000au,
         0x80u | (0xf2u << 9u) | (106u << 18u),   // v10 = vcc ? 1.0 : 0

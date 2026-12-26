@@ -175,9 +175,12 @@ void GuestValidity::replay_block(uint32_t block) {
                 const WordFact& fact = state[program.words.index(write.word)];
                 if (scalar_scoped(fact, block, after))
                     exec_scalars_after_[ins_[inst].pc].insert(register_number(write.word));
-                if (write.rule == WriteRule::FirstLane && holds_dword(fact.domain) &&
-                    scalar_defined(fact, block))
-                    first_lanes_defined_.insert(ins_[inst].pc);
+                if (write.rule == WriteRule::FirstLane && holds_dword(fact.domain)) {
+                    if (scalar_defined(fact, block))
+                        first_lanes_defined_.insert(ins_[inst].pc);
+                    else if (facts.lanes().validity(fact, kAllLanes) == Validity::Arbitrary)
+                        first_lanes_arbitrary_.insert(ins_[inst].pc);
+                }
             }
             if (before != after || vector_number(write.word) < 0) continue;
             if (is_addtid_slot(write.word)) {
@@ -278,6 +281,7 @@ void GuestValidity::publish(DispatchPlan& plan) const {
     validity.exec_vectors_after = exec_vectors_after_;
     validity.exec_scalars_after = exec_scalars_after_;
     validity.at_pc.first_lane_defined = first_lanes_defined_;
+    validity.at_pc.first_lane_arbitrary = first_lanes_arbitrary_;
     validity.at_pc.addtid_reload = addtid_reloads_;
     validity.at_pc.relative_indices = region_.options.relative_indices;
     validity.addtid_m0 = addtid_m0_;

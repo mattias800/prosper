@@ -73,3 +73,43 @@ TEST(ArbitraryPlaceholderScalarWords, ASuppliedImplicitSccControlsTheWholeWave) 
 TEST(ArbitraryPlaceholderScalarWords, AnUnloadedImplicitSccKeepsItsComputedValue) {
     witness(fixture::implicit_scc_exec(2), fixture::config(), 7);
 }
+
+// v9 is not loaded, so nothing fixed which lanes write v1 and which one V_READFIRSTLANE takes. s18 is
+// a number all the same: a branch and a mask half may use it.
+TEST(ArbitraryPlaceholderScalarWords, TheFirstLaneOfAnUnfixedExecIsANumber) {
+    // s[30:31] = EXEC | v_cmpx_ne_u32 0, v9 | v1 = 3 | s18 = readfirstlane v1 | EXEC = s[30:31] |
+    // v2 = s18 == 3 ? 1 : 2, by a branch | vcc_hi = s18 == 3 | SCC = s18 == 1 |
+    // s_or_b32 vcc_lo, vcc_hi, scc | output vcc_lo + v2
+    const fixture::Words words{0xbe9e047eu, 0x7daa1280u, 0x7e020283u, 0x7e240501u, 0xbefe041eu,
+                               0xbf061283u, 0xbf840002u, 0x7e040281u, 0xbf820001u, 0x7e040282u,
+                               0xbf061283u, 0x856b8081u, 0xbf061281u, 0x886afd6bu, 0x4a02046au,
+                               0xe0702000u, 0x80020100u, 0xbf810000u};
+    witness(words, fixture::config(), 2);
+}
+
+// s_mov_b64 exec, vcc, where VCC was written as two numbers.
+TEST(ArbitraryPlaceholderScalarWords, ExecTakesAScalarVccLaneByLane) {
+    // Sonic Frontiers 0x4005a13600, whose EXEC is a constant in each barrier phase:
+    // s[30:31] = EXEC | v1 = 22 | s_barrier | s_bitreplicate_b64_b32 exec, 0x10001 | v1 = 22 |
+    // s_barrier | vcc_lo = 5 | vcc_hi = 2 | EXEC = vcc | v1 = 11 | EXEC = -1 | vcc = v0 == 0 |
+    // s_barrier | EXEC = vcc | if (EXEC) v1 = 7 | EXEC = s[30:31] | output v1
+    const fixture::Words words{
+        0xbe9e047eu, 0x7e020296u, 0xbf8a0000u, 0xbefe3bffu, 0x00010001u, 0x7e020296u, 0xbf8a0000u,
+        0xbeea0385u, 0xbeeb0382u, 0xbefe046au, 0x7e02028bu, 0xbefe04c1u, 0x7d840080u, 0xbf8a0000u,
+        0xbefe046au, 0xbf880001u, 0x7e020287u, 0xbefe041eu, 0xe0702000u, 0x80020100u, 0xbf810000u};
+    const auto resources = fixture::table();
+    auto launch = fixture::config();
+    launch.local_y = 3;   // three waves
+    prosper::test::complete_compute_launch(launch);
+    const auto module = recompile_compute(words.data(), words.size(), &resources, launch);
+    ASSERT_FALSE(module.empty());
+    bpermute_oracle::Interpreter vm(module);
+    vm.native_subgroup_width = 64;
+    vm.supplied_push_constants = fixture::config().user_sgprs;
+    const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
+    ASSERT_TRUE(vm.error.empty()) << vm.error;
+    fixture::Words expected(64, 22);
+    expected[0] = 7;
+    expected[2] = expected[33] = 11;
+    EXPECT_EQ(actual, expected);
+}

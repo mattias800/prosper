@@ -281,15 +281,28 @@ void initialize_saved_mask_word_proof(SpirvCompute& b, const std::vector<Rdna2In
                                       b.saved_mask_original_words.end(), code);
         const bool same_selection = same_stream && !b.saved_mask_selected_program.empty() &&
                                     b.saved_mask_selected_program == ins;
+        // CONFIDENCE: HIGH -- a Bool-only copy is a fact about every path of the original program. The
+        // instructions in front of its loop, emitted as a body of their own from the same entry
+        // state, are still that program.
+        bool original_prefix = false;
         if (same_stream) {
             std::vector<Rdna2Inst> original;
             rdna2_walk(b.saved_mask_original_words.data(), b.saved_mask_original_words.size(),
                        original);
+            // The slice ends in an S_ENDPGM of its own at the pc where the loop starts. One that
+            // ends in a marked terminator has an owner that proves its copies itself.
+            const size_t body = !ins.empty() && ins.back().is_end ? ins.size() - 1 : ins.size();
+            original_prefix = !initial_active && body > 0 && !ins.back().synthetic_terminator &&
+                              body < original.size() &&
+                              (body == ins.size() || ins.back().pc == original[body].pc) &&
+                              std::equal(ins.begin(), ins.begin() + static_cast<ptrdiff_t>(body),
+                                         original.begin(), same_original_instruction);
             same_stream = ins.size() == original.size();
             for (size_t i = 0; same_stream && i < ins.size(); ++i)
                 same_stream = same_original_instruction(ins[i], original[i]);
         }
-        if ((!(same_stream || same_selection) || !native_vcc_copy_entry_masks_match(b, initial)) &&
+        if ((!(same_stream || same_selection || original_prefix) ||
+             !native_vcc_copy_entry_masks_match(b, initial)) &&
             !consume_saved_mask_copy_continuation(b, ins, code, dwords, initial_active, initial))
             revoke_saved_mask_copy_proof(b);
         if (!same_stream ||

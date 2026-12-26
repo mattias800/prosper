@@ -4,6 +4,7 @@
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_native_launch.hpp"
+#include "gpu/recompiler/rdna2_nested_execz_ifs.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -79,39 +80,6 @@ bool preserves_exec(const Rdna2Inst& in) {
         default: return false;
     }
 }
-// SCC has both explicit numeric readers and implicit carry/condition readers. A replacement
-// closes only its actual CFG path, and an ADDC/SUBB must read the incoming value before killing it.
-bool scc_dead_at_exit(const std::vector<Rdna2Inst>& ins, uint32_t exit) {
-    std::unordered_map<uint32_t, std::size_t> indices;
-    for (std::size_t i = 0; i < ins.size(); ++i) indices.emplace(ins[i].pc, i);
-    const auto start = indices.find(exit);
-    if (start == indices.end()) return false;
-    std::vector<std::size_t> pending{start->second};
-    std::vector<bool> visited(ins.size(), false);
-    while (!pending.empty()) {
-        const std::size_t index = pending.back();
-        pending.pop_back();
-        if (visited[index]) continue;
-        visited[index] = true;
-        const auto& in = ins[index];
-        if (in.is_end) continue;
-        if (scalar_reads_scc(in) ||
-            (in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04u || in.opcode == 0x05u)))
-            return false;
-        if (scalar_instruction_writes_scc(in)) continue;
-        if (unaccounted_control(in)) return false;
-        if (branch(in)) {
-            const auto target = indices.find(branch_target(in));
-            if (target == indices.end()) return false;
-            pending.push_back(target->second);
-            if (in.opcode == 0x02u) continue;
-        }
-        if (index + 1u >= ins.size()) return false;
-        pending.push_back(index + 1u);
-    }
-    return true;
-}
-
 bool new_loop_admission_is_lane_local(const std::vector<Rdna2Inst>& ins, const DivLoop& loop,
                                       const RegState& rs) {
     std::set<int> mask_words;
@@ -187,6 +155,39 @@ bool new_loop_admission_is_lane_local(const std::vector<Rdna2Inst>& ins, const D
     return loop_live_wave_scalar(ins, loop, rs.vector_wave_size == 64) < 0;
 }
 }   // namespace
+
+// SCC has both explicit numeric readers and implicit carry/condition readers. A replacement
+// closes only its actual CFG path, and an ADDC/SUBB must read the incoming value before killing it.
+bool scc_dead_at_exit(const std::vector<Rdna2Inst>& ins, uint32_t exit) {
+    std::unordered_map<uint32_t, std::size_t> indices;
+    for (std::size_t i = 0; i < ins.size(); ++i) indices.emplace(ins[i].pc, i);
+    const auto start = indices.find(exit);
+    if (start == indices.end()) return false;
+    std::vector<std::size_t> pending{start->second};
+    std::vector<bool> visited(ins.size(), false);
+    while (!pending.empty()) {
+        const std::size_t index = pending.back();
+        pending.pop_back();
+        if (visited[index]) continue;
+        visited[index] = true;
+        const auto& in = ins[index];
+        if (in.is_end) continue;
+        if (scalar_reads_scc(in) ||
+            (in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04u || in.opcode == 0x05u)))
+            return false;
+        if (scalar_instruction_writes_scc(in)) continue;
+        if (unaccounted_control(in)) return false;
+        if (branch(in)) {
+            const auto target = indices.find(branch_target(in));
+            if (target == indices.end()) return false;
+            pending.push_back(target->second);
+            if (in.opcode == 0x02u) continue;
+        }
+        if (index + 1u >= ins.size()) return false;
+        pending.push_back(index + 1u);
+    }
+    return true;
+}
 
 int loop_live_wave_scalar(const std::vector<Rdna2Inst>& ins, const DivLoop& loop, bool wave64) {
     std::set<int> written;

@@ -7231,6 +7231,12 @@ endif()
         INCLUDES tests frontends
         LIBRARIES prosper_core Vulkan::Vulkan)
 
+      # A pixel program's EXECZ branch over a block with ifs of its own, executed (Sonic Frontiers).
+      prosper_add_gtest(test_nested_execz_ifs
+        SOURCES tests/gpu/execute/test_nested_execz_ifs.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan)
+
       # #3135: a memory-fed register offset whose x1 source has a non-zero immediate (Kena's
       # indexed NGG prolog). Proof and owned snapshot on the CPU; the emitted load executed.
       prosper_add_gtest(test_raw_offset_immediate_source

@@ -161,7 +161,9 @@ inline std::unordered_set<uint32_t> safe_execz_branches(const std::vector<Rdna2I
             //   VOP3B 0x128-0x12A and 0x30F/0x310/0x319 (write the carry-out SGPR pair/VCC), and
             //   VOP3B v_mad_u64_u32 0x176 / v_mad_i64_i32 0x177 (the 65th-bit carry mask also lands
             //   in VCC/an SGPR pair unpredicated).
+            //   V_WRITELANE_B32 writes its lane whatever EXEC says, so the slot must be dead too.
             const bool scalar_side_effect =
+                rdna2_instruction_effects(in).lane_flow == Rdna2LaneFlow::WriteLane ||
                 (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x02) ||
                 (in.fmt == Rdna2Format::VOP2 && in.opcode >= 0x28 && in.opcode <= 0x2A) ||
                 vop3b_fresh_carry_output(in) ||

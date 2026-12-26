@@ -46,6 +46,7 @@ if(TARGET Vulkan::Vulkan)
     test_fragment_vote_refusal_reporting
     test_game_compute_rtt_mirror
     test_gds_scan_memo
+    test_nested_execz_ifs
     test_gpu_capture_render
     test_gpu_detile_render
     test_gpu_detile_storage

@@ -19,6 +19,7 @@
 #include "gpu/recompiler/rdna2_native_fragment_collectives.hpp"
 #include "gpu/recompiler/rdna2_populated_exec.hpp"
 #include "gpu/recompiler/rdna2_native_parameter_base.hpp"
+#include "gpu/recompiler/rdna2_nested_execz_ifs.hpp"
 #include "gpu/recompiler/rdna2_fragment_terminal_tail.hpp"
 #include "gpu/recompiler/rdna2_vector_word_marks.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_cf9200_contract.hpp"
@@ -425,7 +426,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
                         const RecompileDiagnosticContext& diagnostic, FragmentFloatMode float_mode,
                         FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                         FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch,
-                        InterpolationWordUse::Lanes barycentric_lanes) {
+                        InterpolationWordUse::Lanes barycentric_lanes, bool nested_ifs) {
     if ((wave_size != 32 && wave_size != 64) || !float_mode.canonical() ||
         !float_transport.canonical() || !float_flags.canonical() || !export_formats.canonical() ||
         !launch.canonical() || (system_inputs && !system_inputs->parameter_launch.canonical()))
@@ -682,6 +683,7 @@ recompile_fragment_impl(const uint32_t* code, size_t dwords, const ShaderResourc
     b.loop_widens_quads =
         !native_fragment_collective_retry_active() && loop_contains_quad_widening(ins);
     auto safe_branches = safe_execz_branches(ins);
+    if (nested_ifs) safe_branches.merge(nested_execz_ifs(ins, safe_branches));
     for (uint32_t wpc : waterfall_branches(ins)) safe_branches.insert(wpc);   // readfirstlane waterfalls (#273)
     // FRAGMENT-only: also linearize alpha-test / clip() kill-mask s_cbranch_scc0/scc1 early-outs (Unity
     // cutout + text draws). Merged into the same set so emit_alu drops the branch and detect_forward_if
@@ -819,27 +821,34 @@ recompile_fragment(const uint32_t* code, size_t dwords, const ShaderResourceTabl
                    RecompileDiagnosticContext diagnostic, FragmentFloatMode float_mode,
                    FloatTransportConfig float_transport, FragmentFloatFlags float_flags,
                    FragmentExportFormats export_formats, FragmentLaunchRsrc1 launch) {
-    const auto compile = [&](InterpolationWordUse::Lanes barycentric_lanes) {
+    const auto compile = [&](InterpolationWordUse::Lanes barycentric_lanes, bool nested_ifs) {
         return recompile_fragment_impl(code, dwords, rt, system_inputs, pcrel_dispatch_target,
                                        interpolation, wave32 ? 32u : 64u, diagnostic, float_mode,
                                        float_transport, float_flags, export_formats, launch,
-                                       barycentric_lanes);
+                                       barycentric_lanes, nested_ifs);
     };
     return recompile_with_arbitrary_placeholders(diagnostic, [&] {
+        RecompileDiagnosticAttempt observed;
+        auto module = compile(InterpolationWordUse::Observed, false);
+        const auto retry = [&](const char* name, InterpolationWordUse::Lanes lanes, bool nested) {
+            RecompileDiagnosticAttempt attempt;
+            module = compile(lanes, nested);
+            if (!module.empty()) {
+                observed.replace_with(attempt);
+                return true;
+            }
+            observed.note_failed_retry(name, attempt);
+            attempt.discard();
+            return false;
+        };
         // A refused program is compiled again with the I/J words it merely keeps: the emitter
         // selects between a new and an old value per lane, and the old one then has a value.
-        RecompileDiagnosticAttempt observed;
-        auto module = compile(InterpolationWordUse::Observed);
-        if (module.empty() && keeps_unobserved_barycentrics(code, dwords, system_inputs)) {
-            RecompileDiagnosticAttempt kept;
-            module = compile(InterpolationWordUse::Kept);
-            if (!module.empty()) {
-                observed.replace_with(kept);
-                return module;
-            }
-            observed.note_failed_retry("kept-barycentrics", kept);
-            kept.discard();
-        }
+        if (module.empty() && keeps_unobserved_barycentrics(code, dwords, system_inputs) &&
+            retry("kept-barycentrics", InterpolationWordUse::Kept, false))
+            return module;
+        if (module.empty() && !wave32 && has_nested_execz_ifs(code, dwords) &&
+            retry("nested-ifs", InterpolationWordUse::Observed, true))
+            return module;
         observed.commit();
         return module;
     });

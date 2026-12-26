@@ -116,6 +116,8 @@ struct PcValidity {
     std::unordered_set<uint32_t> addtid_reload;
     // v_readfirstlane whose result is Defined for every reader: EXEC is not empty there.
     std::unordered_set<uint32_t> first_lane_defined;
+    // v_readfirstlane that takes a lane nothing fixed (PlaceholderOriginObservations).
+    std::unordered_set<uint32_t> first_lane_arbitrary;
     ir::analysis::IndexRanges relative_indices;   // WordFactOptions
 };
 
