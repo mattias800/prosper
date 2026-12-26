@@ -35,11 +35,8 @@ perf: performance_capture performance_timing_gate performance_timing_policy
 # --- observation only ---------------------------------------------------------------------------
 diagnostics: diagnostic_window frame_dump_policy capture_renderer_policy trip_bound_witness
 
-# --- AvPlayer's NV12 plane ----------------------------------------------------------------------
-media: avplayer_plane_policy
-
 # --- physical-device choice ---------------------------------------------------------------------
 device: vulkan_device_select
 
 # --- unit tests of the policies above -----------------------------------------------------------
-tests: test_avplayer_plane_policy test_capture_renderer_policy test_diagnostic_window test_frame_dump_policy test_guest_scanout_present test_mrt_binding test_mrt_extent test_performance_capture test_present_blit_policy test_present_extent test_readback_policy test_rtt_injection test_rtt_scale test_texture_decode_diagnostic test_write_watch_policy
+tests: test_capture_renderer_policy test_diagnostic_window test_frame_dump_policy test_guest_scanout_present test_mrt_binding test_mrt_extent test_performance_capture test_present_blit_policy test_present_extent test_readback_policy test_rtt_injection test_rtt_scale test_texture_decode_diagnostic test_write_watch_policy

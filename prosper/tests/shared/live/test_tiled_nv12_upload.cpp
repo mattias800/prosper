@@ -67,9 +67,7 @@ TEST(TiledNv12Upload, SeparatePlanesPreserveUv) {
     draw.color0_width = width;
     draw.color0_height = height;
 
-    // The isolated RG8 arm is a control: without a matching luma plane, established narrow
-    // coverage textures still broadcast their first byte. Adding the plane must change the upload
-    // contract even when the chroma address and bytes were already cached by that control draw.
+    // Both channels arrive with and without the luma plane in the table.
     for (const bool paired : {false, true}) {
         if (paired) {
             ShaderResource luma = chroma;
@@ -85,8 +83,7 @@ TEST(TiledNv12Upload, SeparatePlanesPreserveUv) {
         draw.color0_base = paired ? 0xb10000 : 0xb00000;
         const auto image = render_submit_items({draw}, width, height);
         ASSERT_EQ(image.size(), size_t{width} * height * 4);
-        const std::array<uint8_t, 4> expected = paired ? std::array<uint8_t, 4>{32, 224, 0, 255}
-                                                       : std::array<uint8_t, 4>{32, 32, 32, 32};
+        constexpr std::array<uint8_t, 4> expected{32, 224, 0, 255};
         for (size_t pixel = 0; pixel < size_t{width} * height; ++pixel)
             for (size_t channel = 0; channel < expected.size(); ++channel)
                 EXPECT_NEAR(image[pixel * 4 + channel], expected[channel], 1)

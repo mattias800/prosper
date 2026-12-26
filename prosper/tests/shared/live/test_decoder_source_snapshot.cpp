@@ -165,9 +165,14 @@ int main(int argc, char** argv) {
                           prosper::host::guest_write_watch_stats().dirty > watch_before.dirty,
                           "target queries its dirty watch and decodes the CPU-only mutation");
                 check(actual == expected, "fresh and mutated full/short sources match the zero-tail oracle");
-                check(stats.decoder_snapshot_candidate_bytes == bytes &&
-                      stats.decoder_snapshot_reused_bytes == (control ? 0 : prefix) &&
-                      stats.late_snapshot_read_bytes == (control ? prefix : 0),
+                // Texels that are uploaded unchanged are their own snapshot.
+                const bool kept = format == DataFormat::Float16 || format == DataFormat::Unorm16;
+                check(kept ? !stats.decoder_snapshot_candidate_bytes &&
+                                 !stats.decoder_snapshot_reused_bytes &&
+                                 !stats.late_snapshot_read_bytes
+                           : stats.decoder_snapshot_candidate_bytes == bytes &&
+                                 stats.decoder_snapshot_reused_bytes == (control ? 0 : prefix) &&
+                                 stats.late_snapshot_read_bytes == (control ? prefix : 0),
                       "exact decoder prefix replaces one snapshot read, with an eager control");
                 reset_texture_decode_scope_stats();
                 for (unsigned stable = 0; stable < 4; ++stable)

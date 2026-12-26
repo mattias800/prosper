@@ -793,7 +793,7 @@ every tested miss byte-for-byte with the direct recompiler and verifies that run
 changes hit while descriptor-interface changes miss.
 
 Shader code span, PC-relative dispatch metadata, and fragment interpolation discovery use a separate
-64 MiB immutable-analysis cache. Every lookup validates the complete instruction/embedded-table span
+512 MiB immutable-analysis cache. Every lookup validates the complete instruction/embedded-table span
 byte-for-byte, so same-address shader patching invalidates the entry. Concrete user SGPRs, descriptor
 table bytes, guest addresses, and resource backing remain per-draw inputs and are never reused by this
 cache. Set `PROSPER_NO_SHADER_ANALYSIS_CACHE=1` for the direct-analysis A/B or
@@ -839,7 +839,7 @@ evictions. A pipeline hit also skips temporary Vulkan shader-module creation.
 Pipeline layouts use a separate exact cross-call cache keyed by every descriptor set's ordered binding,
 type, count, and stage contract. Descriptor pools, descriptor sets, and descriptor-set layouts remain
 call-local; Vulkan pipeline-layout compatibility follows the complete descriptor contract rather than the
-temporary layout handle. The cache retains at most 256 layouts and evicts the least-recently-used entry not
+temporary layout handle. The cache retains at most 4,096 layouts and evicts the least-recently-used entry not
 referenced by the current backend call. Set `PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES=<N>` to change the bound
 or `PROSPER_NO_BACKEND_PIPELINE_LAYOUT_CACHE=1` for a call-local A/B.
 

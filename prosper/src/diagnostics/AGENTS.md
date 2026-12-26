@@ -289,7 +289,7 @@ gauge the live renderer sets once, naming the switch that turned GPU-resident co
 `present-cpu-overhead` already counts, and its `declines=` names WHY the renderer did not publish
 the front buffer (counted per final render span, so not a count of presents) (`no-render-target`, `not-gpu-resident`, `compute-scanout-stale`, ... -- the
 `GpuPresentOutcome` names in `frontends/shared/present/present_blit_policy.hpp`, #3915); `pipeline-cache-thrash` counts evictions from the pipeline,
-pipeline-layout and descriptor-set-layout caches; `texture-validation-churn` counts route-specific
+pipeline-layout and descriptor-set-layout caches and from the three shader caches (decoded programs, analyses, SPIR-V modules); `texture-validation-churn` counts route-specific
 prefix bytes charged to failed exact decode-cache validations. Direct comparisons count fully
 matching chunks and omit the first differing chunk (at most 64 KiB); a first-chunk mismatch can
 therefore report zero. Depth comparisons accumulate matching guest-face prefixes, while the

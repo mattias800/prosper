@@ -33,8 +33,9 @@ int main(int argc, char** argv) {
                 const uint16_t value = colors[(face + rotation) % faces][i % 4];
                 linear[i] = value;
                 const float f = half_to_float(value);
-                expected[size_t(face) * width * height * 4 + i] =
-                    !std::isfinite(f) || f <= 0 ? 0 : f >= 1 ? 255 : std::lround(f * 255);
+                expected[size_t(face) * width * height * 4 + i] = !(f > 0) ? 0
+                                                                  : f >= 1 ? 255
+                                                                           : std::lround(f * 255);
             }
             tile_surface(guest.data() + face * stride + offset,
                          reinterpret_cast<const uint8_t*>(linear.data()), width, height, 27, 0, 8);
@@ -96,6 +97,7 @@ int main(int argc, char** argv) {
     FrameResource resource;
     resource.binding = 4; resource.set = 1; resource.img_dim = 3;
     resource.tw = width; resource.th = height * faces;
+    resource.texture_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     resource.gpu_detile = upload;
     BackendDraw draw;
     draw.vs = recompile_vertex(vs, std::size(vs)); draw.vcount = 3;
@@ -139,10 +141,14 @@ int main(int argc, char** argv) {
           "sampler component swizzle remains independent of converted storage");
     resource.swizzle[0] = 4; resource.swizzle[2] = 6;
     // The established CPU payload remains accepted after failed GPU admission.
-    resource.gpu_detile.reset(); resource.tex_rgba = expected.data(); draw.R = {resource};
+    resource.gpu_detile.reset();
+    resource.tex_rgba = expected.data();
+    resource.texture_format = VK_FORMAT_R8G8B8A8_UNORM;
+    draw.R = {resource};
     check(center(render_draws_rgba({draw}, 16, 16)) == expected_face(3),
           "CPU fallback samples the same canonical pixels");
     resource.tex_rgba = nullptr; resource.gpu_detile = upload;
+    resource.texture_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     draw.R = {resource};
     const VkDevice saved_device = upload->device;
     upload->device = VK_NULL_HANDLE;
@@ -325,7 +331,7 @@ int main(int argc, char** argv) {
         backing.layer_stride_bytes = bytes;
         check(render_submit_items({two_item}, 16, 16) == two_gpu &&
                   gpu_detile_recordings().load() == begin + two_dispatch,
-              "unsupported 2D layer layout keeps the established CPU conversion");
+              "unsupported 2D layer layout keeps the CPU detiler");
         backing.layer_stride_bytes = 0;
         fill(0x3c00, 0x3800);
         auto mutated = wanted; mutated[0] = 255; mutated[1] = 128;
@@ -340,6 +346,8 @@ int main(int argc, char** argv) {
             }, components);
         FrameResource plane;
         plane.img_dim = 1; plane.tw = w; plane.th = h; plane.gpu_detile = two_upload;
+        plane.texture_format =
+            components == 2 ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16G16B16A16_SFLOAT;
         check(two_upload && backend_texture_plane_span_valid(plane), "ordinary 2D GPU plane is admitted");
         plane.img_dim = 3;
         check(!backend_texture_plane_span_valid(plane), "one GPU plane cannot masquerade as a cube");

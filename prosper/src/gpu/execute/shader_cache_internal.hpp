@@ -95,6 +95,11 @@ extern "C" size_t prosper_agc_shader_count();
 extern "C" const void* prosper_agc_shader_at(size_t index);
 
 namespace prosper::gpu {
+// Limits of the decode cache and of the analysis cache, each. All programs of a level have to fit at
+// once: a program that does not is decoded and analysed again at every draw. The Pathless' first
+// shore holds 2,183 decoded programs in 142 MiB; with 64 MiB it ran at a quarter of the speed.
+inline constexpr uint64_t kShaderProgramCacheBytes = 512ull * 1024 * 1024;
+inline constexpr size_t kShaderProgramCacheEntries = 16384;
 
 struct ShaderResourceCompileKey {
     uint32_t cls = 0;

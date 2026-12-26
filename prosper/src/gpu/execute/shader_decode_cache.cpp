@@ -1,8 +1,11 @@
 #include "gpu/execute/shader_cache_internal.hpp"
+#include "diagnostics/exit_reports.hpp"
+#include "diagnostics/perf/perf_ledger.hpp"
 #include "gpu/execute/shader_source_window.hpp"
 #include "gpu/recompiler/rdna2_vector_scalar_results.hpp"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace prosper::gpu {
 namespace {
@@ -18,8 +21,23 @@ ShaderDecodeCache& shader_decode_cache() {
     return cache;
 }
 
+// What the caches held at the end, and whether they had to let anything go: a program that does not
+// fit is decoded and analysed again at every draw.
+void report_shader_caches() {
+    const auto line = [](const char* name, const auto& stats) {
+        std::fprintf(stderr,
+                     "[shader-caches] %s: %llu programs, %.0f MiB, %llu misses, %llu evictions\n",
+                     name, static_cast<unsigned long long>(stats.entries),
+                     static_cast<double>(stats.bytes) / (1024.0 * 1024.0),
+                     static_cast<unsigned long long>(stats.misses),
+                     static_cast<unsigned long long>(stats.evictions));
+    };
+    line("decode", shader_decode_cache_stats());
+    line("analysis", shader_analysis_cache_stats());
+}
+
 uint64_t shader_decode_cache_limit_bytes() {
-    constexpr uint64_t default_bytes = 64ull * 1024 * 1024;
+    constexpr uint64_t default_bytes = kShaderProgramCacheBytes;
     const char* value = getenv("PROSPER_SHADER_DECODE_CACHE_MB");
     if (!value || !*value) return default_bytes;
     char* end = nullptr;
@@ -261,6 +279,9 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         ++cache.stats.misses;
     }
 
+    static std::once_flag reported;
+    std::call_once(reported, [] { diagnostics::register_exit_report(report_shader_caches); });
+
     auto decoded = decode();
     std::lock_guard lock(cache.mutex);
     // Another cold worker may have populated this address while decode ran. Replace it only after
@@ -270,7 +291,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         cache.stats.bytes -= concurrent->second.shader->bytes;
         cache.entries.erase(concurrent);
     }
-    constexpr size_t max_entries = 4096;
+    constexpr size_t max_entries = kShaderProgramCacheEntries;
     const uint64_t limit = shader_decode_cache_limit_bytes();
     while (!cache.entries.empty() &&
            (cache.entries.size() >= max_entries || cache.stats.bytes + decoded->bytes > limit)) {
@@ -280,6 +301,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         cache.stats.bytes -= oldest->second.shader->bytes;
         cache.entries.erase(oldest);
         ++cache.stats.evictions;
+        prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::ShaderDecodeEvictions);
     }
     if (!decoded->code.empty() && decoded->bytes <= limit && max_entries != 0) {
         cache.entries[address] = {decoded, ++cache.use_counter};

@@ -397,16 +397,15 @@ int main(int argc, char** argv) {
         rg_draw.prt = rg_table;
         const std::vector<uint8_t> generic_rg_pixels =
             render_submit_items({rg_draw}, W, H);
-        bool generic_rg_broadcast =
-            generic_rg_pixels.size() == static_cast<size_t>(W) * H * 4;
-        if (generic_rg_broadcast) {
+        bool generic_rg_preserved = generic_rg_pixels.size() == static_cast<size_t>(W) * H * 4;
+        if (generic_rg_preserved) {
             const uint8_t* center =
                 &generic_rg_pixels[(static_cast<size_t>(H / 2) * W + W / 2) * 4];
-            for (uint32_t channel = 0; channel < 4; ++channel)
-                generic_rg_broadcast &= center[channel] >= 24 && center[channel] <= 40;
+            generic_rg_preserved = center[0] >= 24 && center[0] <= 40 && center[1] >= 216 &&
+                                   center[1] <= 232 && center[2] < 8 && center[3] > 248;
         }
-        CHECK(generic_rg_broadcast,
-              "ordinary narrow RG8 uploads retain the established coverage broadcast");
+        CHECK(generic_rg_preserved,
+              "an RG8 texture alone keeps both channels and its descriptor swizzle");
 
         uint8_t luma_texels[16] = {};
         ShaderResource luma = rg;
@@ -509,8 +508,7 @@ int main(int argc, char** argv) {
               "captured padded NV12 adjacency preserves V through an alpha swizzle");
     }
 
-    // R8 masks historically broadcast coverage to every channel and deliberately ignore a T#
-    // remap. Keep that independent behavior while the exact AvPlayer RG8 contract preserves U/V.
+    // A mask is read through its T#'s channel selects like every other texture.
     {
         uint8_t r_texels[4] = {96, 96, 96, 96};
         DrawItem r_draw = replay.items[0];
@@ -525,18 +523,21 @@ int main(int argc, char** argv) {
         r.linear_row_pitch_bytes = 2;
         r.host_data = r_texels;
         r.host_data_size = sizeof(r_texels);
-        r.swizzle[0] = 0; r.swizzle[1] = 1; r.swizzle[2] = 0; r.swizzle[3] = 1;
+        r.swizzle[0] = 0;
+        r.swizzle[1] = 1;
+        r.swizzle[2] = 4;
+        r.swizzle[3] = 4;
         r_draw.prt = std::move(r_table);
         const std::vector<uint8_t> r_pixels = render_submit_items({r_draw}, W, H);
-        bool r_broadcast = r_pixels.size() == static_cast<size_t>(W) * H * 4;
-        if (r_broadcast) {
+        bool r_selected = r_pixels.size() == static_cast<size_t>(W) * H * 4;
+        if (r_selected) {
             const uint8_t* center =
                 &r_pixels[(static_cast<size_t>(H / 2) * W + W / 2) * 4];
-            for (uint32_t channel = 0; channel < 4; ++channel)
-                r_broadcast &= center[channel] >= 88 && center[channel] <= 104;
+            r_selected = center[0] < 8 && center[1] > 248;
+            for (uint32_t channel = 2; channel < 4; ++channel)
+                r_selected &= center[channel] >= 88 && center[channel] <= 104;
         }
-        CHECK(r_broadcast,
-              "narrow R8 uploads retain coverage broadcast independently of descriptor swizzle");
+        CHECK(r_selected, "an R8 texture applies its descriptor swizzle");
     }
 
     {
@@ -2195,18 +2196,20 @@ int main(int argc, char** argv) {
                 {SubmitOperationKind::Draw, 1, 200},
             };
 
-            // Encoded packed10 snapshots cannot alias their RGBA8 decoded pixels. Replace one
+            // Encoded Float32 snapshots cannot alias their RGBA16F decoded pixels. Replace one
             // between graphics spans, then verify both retained targets and the actual handoff path.
             const uint64_t packed_texture = guest_base + 0x9000;
-            const uint32_t packed_red[4] = {0xc00003ffu, 0xc00003ffu, 0xc00003ffu, 0xc00003ffu};
-            const uint32_t packed_green[4] = {0xc00ffc00u, 0xc00ffc00u, 0xc00ffc00u, 0xc00ffc00u};
+            const float packed_red[8] = {1, 0, 1, 0, 1, 0, 1, 0};
+            const float packed_green[8] = {0, 1, 0, 1, 0, 1, 0, 1};
             std::vector<uint8_t> packed_green_bytes(sizeof(packed_green));
             std::memcpy(packed_green_bytes.data(), packed_green, sizeof(packed_green));
             std::memcpy(guest + 0x9000, packed_red, sizeof(packed_red));
             auto packed_draw = [&](uint64_t index, uint64_t order) {
                 auto draw = texture_draw(packed_texture, 2, 2, 8, index, order);
                 auto table = std::make_shared<ShaderResourceTable>(*draw.prt);
-                table->resources[0].format = DataFormat::Unorm2_10_10_10;
+                table->resources[0].format = DataFormat::Float32;
+                table->resources[0].num_components = 2;
+                table->resources[0].size = sizeof(packed_red);
                 draw.prt = std::move(table);
                 return draw;
             };
@@ -2218,10 +2221,12 @@ int main(int argc, char** argv) {
             const auto packed_stats = texture_decode_scope_stats();
             CHECK(packed_stats.decodes == 2 && packed_stats.invalidations == 1,
                   "encoded texture snapshot is admitted and replaced after an interleaved write");
-            CHECK(packed_stats.source_snapshot_copied_bytes +
-                      packed_stats.source_snapshot_transferred_bytes == 32u &&
-                      (!expect_snapshot_copy || packed_stats.source_snapshot_transferred_bytes == 0),
-                  "both snapshots are accounted for, with capacity fallback and the copy control");
+            CHECK(
+                packed_stats.source_snapshot_copied_bytes +
+                            packed_stats.source_snapshot_transferred_bytes ==
+                        2 * sizeof(packed_red) &&
+                    (!expect_snapshot_copy || packed_stats.source_snapshot_transferred_bytes == 0),
+                "both snapshots are accounted for, with capacity fallback and the copy control");
             std::vector<uint8_t> packed_before, packed_after;
             const auto* packed_a = target_center(span_targets[0], packed_before);
             const auto* packed_b = target_center(span_targets[1], packed_after);

@@ -14,10 +14,12 @@ VkFormat integer_sampled_format(const prosper::gpu::ShaderResource& resource,
                                 const prosper::gpu::SpirvDescriptorBinding& binding);
 
 // Reads level zero of a 2D or 3D texture into `texels`, tightly packed. Guest bytes that cannot be
-// read are zero.
-void read_integer_sampled_texels(const prosper::gpu::ShaderResource& resource, uint64_t address,
-                                 uint32_t bytes_per_texel, const bool& no_direct_source,
-                                 std::vector<uint8_t>& texels);
+// read are zero. Returns how many bytes it read when `texels` is a plain copy of the guest's memory
+// (reads_guest_texels_unchanged), else 0.
+size_t read_native_texels(const prosper::gpu::ShaderResource& resource, uint64_t address,
+                          uint32_t bytes_per_texel, const bool& no_direct_source,
+                          std::vector<uint8_t>& texels);
+bool reads_guest_texels_unchanged(const prosper::gpu::ShaderResource& resource);
 
 // Fills `texels` with the value of a uniform DCC clear code (0x00, 0x40, 0x80 or 0xc0). "One" is a
 // channel's maximum, as in the RGBA8 form (gfx10_dcc_fast_clear_rgba8).

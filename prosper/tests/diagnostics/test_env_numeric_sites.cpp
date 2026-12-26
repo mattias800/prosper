@@ -188,10 +188,10 @@ static uint64_t arena_old(const char* t) {
 
 // --- tests/fixtures/render_runner.h : PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES --------------------
 static uint64_t layout_entries_new(const char* n, const char* t) {
-    return env_u64_or_default_capped(n, t, 256ull, SIZE_MAX, "entries");
+    return env_u64_or_default_capped(n, t, 4096ull, SIZE_MAX, "entries");
 }
 static uint64_t layout_entries_old(const char* t) {
-    return t ? std::strtoull(t, nullptr, 10) : 256ull;
+    return t ? std::strtoull(t, nullptr, 10) : 4096ull;
 }
 
 // --- src/hle/memory/hle_kernel_mem.cpp : PROSPER_DMEM_BUDGET_MB --------------------------------
@@ -405,20 +405,20 @@ static const Site kSites[] = {
     {"perf_alarms.cpp PROSPER_PERF_ALARM_THRESHOLD_PCT", "PROSPER_PERF_ALARM_THRESHOLD_PCT",
      alarm_pct_new, alarm_pct_old, "50%", 100, "25", 25},
     {"render_runner.h PROSPER_BACKEND_BUFFER_RESIDENCY_OWNERS (lower cap)",
-     "PROSPER_BACKEND_BUFFER_RESIDENCY_OWNERS", buffer_owners_new,
-     buffer_owners_permissive, "256owners", 4096, "256", 256},
+     "PROSPER_BACKEND_BUFFER_RESIDENCY_OWNERS", buffer_owners_new, buffer_owners_permissive,
+     "256owners", 4096, "256", 256},
     {"render_runner.h PROSPER_BACKEND_BUFFER_RESIDENCY_OWNERS (zero)",
-     "PROSPER_BACKEND_BUFFER_RESIDENCY_OWNERS", buffer_owners_new,
-     buffer_owners_permissive, "none", 4096, "0", 0},
+     "PROSPER_BACKEND_BUFFER_RESIDENCY_OWNERS", buffer_owners_new, buffer_owners_permissive, "none",
+     4096, "0", 0},
     {"render_runner.h PROSPER_BACKEND_BUFFER_RESIDENCY_MB (zero)",
-     "PROSPER_BACKEND_BUFFER_RESIDENCY_MB", buffer_residency_new<0>,
-     buffer_residency_permissive<0>, "-1", 0, "0", 0},
+     "PROSPER_BACKEND_BUFFER_RESIDENCY_MB", buffer_residency_new<0>, buffer_residency_permissive<0>,
+     "-1", 0, "0", 0},
     {"render_runner.h PROSPER_BACKEND_BUFFER_RESIDENCY_MB (opt-in)",
-     "PROSPER_BACKEND_BUFFER_RESIDENCY_MB", buffer_residency_new<0>,
-     buffer_residency_permissive<0>, "-1", 0, "256", 256ull * kMiB},
+     "PROSPER_BACKEND_BUFFER_RESIDENCY_MB", buffer_residency_new<0>, buffer_residency_permissive<0>,
+     "-1", 0, "256", 256ull * kMiB},
     {"render_runner.h PROSPER_BACKEND_BUFFER_RESIDENCY_MB (cap)",
-     "PROSPER_BACKEND_BUFFER_RESIDENCY_MB", buffer_residency_new<0>,
-     buffer_residency_permissive<0>, "64MiB", 0, "4096", 2048ull * kMiB},
+     "PROSPER_BACKEND_BUFFER_RESIDENCY_MB", buffer_residency_new<0>, buffer_residency_permissive<0>,
+     "64MiB", 0, "4096", 2048ull * kMiB},
     {"render_runner.h PROSPER_BACKEND_BUFFER_RANGE_RESIDENCY_MB (zero)",
      "PROSPER_BACKEND_BUFFER_RANGE_RESIDENCY_MB", buffer_residency_new<0>,
      buffer_residency_permissive<0>, "-1", 0, "0", 0},
@@ -429,15 +429,14 @@ static const Site kSites[] = {
      "PROSPER_BACKEND_BUFFER_RANGE_RESIDENCY_MB", buffer_residency_new<0>,
      buffer_residency_permissive<0>, "64MiB", 0, "4096", 2048ull * kMiB},
     {"render_runner.h PROSPER_BACKEND_BUFFER_RANGE_MIN_BYTES (strict)",
-     "PROSPER_BACKEND_BUFFER_RANGE_MIN_BYTES", range_min_new,
-     range_min_permissive, "-1", 0, "262144", 262144},
+     "PROSPER_BACKEND_BUFFER_RANGE_MIN_BYTES", range_min_new, range_min_permissive, "-1", 0,
+     "262144", 262144},
     {"render_runner.h PROSPER_RENDER_BUFFER_RANGE_CENSUS_AFTER_MS (strict)",
      "PROSPER_RENDER_BUFFER_RANGE_CENSUS_AFTER_MS", range_census_after_new,
      range_census_after_permissive, "-1", 0, "175000", 175000},
     {"render_runner.h PROSPER_RENDER_BUFFER_RANGE_CENSUS_WRITE_INTERVAL_MS (strict)",
-     "PROSPER_RENDER_BUFFER_RANGE_CENSUS_WRITE_INTERVAL_MS",
-     range_census_interval_new, range_census_interval_permissive,
-     "-1", 60000, "15000", 15000},
+     "PROSPER_RENDER_BUFFER_RANGE_CENSUS_WRITE_INTERVAL_MS", range_census_interval_new,
+     range_census_interval_permissive, "-1", 60000, "15000", 15000},
     // A malformed value used to make the cap 1024x TIGHTER than asked for -- which on this knob
     // means "watch essentially nothing", since every range above 8 KiB is then refused a watch.
     // TWO malformed inputs are deliberately absent, for the same reason: `-1` saturates and is then
@@ -446,19 +445,18 @@ static const Site kSites[] = {
     // rather than green (this file's own rule, applied to itself). On those inputs the change here
     // is the MESSAGE alone, and the same is true of PROSPER_MAX_DISPATCH_GROUPS below; both say so
     // in their refusal, which is why both pass a gloss naming what their 0 means.
-    {"guest_write_watch.cpp PROSPER_WRITE_WATCH_MAX_KB", "PROSPER_WRITE_WATCH_MAX_KB",
-     ww_max_new, ww_max_old,
-     "8mb", UINT64_MAX /* the documented 0 == unbounded default */, "65536", 65536ull * 1024ull},
-    {"guest_write_watch.cpp PROSPER_WRITE_WATCH_MAX_KB (spaced unit)",
-     "PROSPER_WRITE_WATCH_MAX_KB", ww_max_new, ww_max_old,
-     "64 MB", UINT64_MAX, "1", 1024ull},
+    {"guest_write_watch.cpp PROSPER_WRITE_WATCH_MAX_KB", "PROSPER_WRITE_WATCH_MAX_KB", ww_max_new,
+     ww_max_old, "8mb", UINT64_MAX /* the documented 0 == unbounded default */, "65536",
+     65536ull * 1024ull},
+    {"guest_write_watch.cpp PROSPER_WRITE_WATCH_MAX_KB (spaced unit)", "PROSPER_WRITE_WATCH_MAX_KB",
+     ww_max_new, ww_max_old, "64 MB", UINT64_MAX, "1", 1024ull},
 
     // A malformed value used to make the decode budget effectively unbounded, or 1024x too small.
     {"live_renderer.cpp PROSPER_ARRAY_DECODE_BUDGET_MIB", "PROSPER_ARRAY_DECODE_BUDGET_MIB",
      array_budget_new, array_budget_old, "-1", 1024ull << 20, "2048", 2048ull << 20},
     {"live_renderer.cpp PROSPER_ARRAY_DECODE_BUDGET_MIB (unit suffix)",
-     "PROSPER_ARRAY_DECODE_BUDGET_MIB", array_budget_new, array_budget_old,
-     "1gib", 1024ull << 20, "512", 512ull << 20},
+     "PROSPER_ARRAY_DECODE_BUDGET_MIB", array_budget_new, array_budget_old, "1gib", 1024ull << 20,
+     "512", 512ull << 20},
 
     {"live_compute.cpp PROSPER_COMPUTE_BUFFER_CACHE_MB", "PROSPER_COMPUTE_BUFFER_CACHE_MB",
      mib_cap_new<512>, mib_cap_old<512>, "-1", 512ull * kMiB, "256", 256ull * kMiB},
@@ -474,104 +472,103 @@ static const Site kSites[] = {
      mib_cap_new<1024>, mib_cap_old<1024>, "eight", 1024ull * kMiB, "2048", 2048ull * kMiB},
     // #3873: test-only fake discrete heap for the texture-cache budget. 0 means OFF, so a malformed
     // value must keep it off rather than wrap to an effectively infinite fake heap.
-    {"render_runner.h PROSPER_FAKE_HEAP_BUDGET_MB", "PROSPER_FAKE_HEAP_BUDGET_MB",
-     mib_cap_new<0>, mib_cap_old<0>, "-1", 0ull, "8192", 8192ull * kMiB},
-    {"render_runner.h PROSPER_MEMORY_POOL_MB", "PROSPER_MEMORY_POOL_MB",
-     mib_cap_new<512>, mib_cap_old<512>, "-1", 512ull * kMiB, "256", 256ull * kMiB},
+    {"render_runner.h PROSPER_FAKE_HEAP_BUDGET_MB", "PROSPER_FAKE_HEAP_BUDGET_MB", mib_cap_new<0>,
+     mib_cap_old<0>, "-1", 0ull, "8192", 8192ull * kMiB},
+    {"render_runner.h PROSPER_MEMORY_POOL_MB", "PROSPER_MEMORY_POOL_MB", mib_cap_new<512>,
+     mib_cap_old<512>, "-1", 512ull * kMiB, "256", 256ull * kMiB},
     // #3405: the mapped-staging cache's own budget, accounted separately from the transient pool
     // above so peak retained host memory is the sum of the two rather than one figure standing in
     // for both. A malformed value must keep the default rather than disable the bound.
-    {"render_runner.h PROSPER_MAPPED_STAGING_MB", "PROSPER_MAPPED_STAGING_MB",
-     mib_cap_new<256>, mib_cap_old<256>, "-1", 256ull * kMiB, "512", 512ull * kMiB},
-    {"render_runner.h PROSPER_RENDER_COPY_THREADS", "PROSPER_RENDER_COPY_THREADS",
-     copy_threads_new, copy_threads_old, "-1", 0ull, "4", 4ull},
+    {"render_runner.h PROSPER_MAPPED_STAGING_MB", "PROSPER_MAPPED_STAGING_MB", mib_cap_new<256>,
+     mib_cap_old<256>, "-1", 256ull * kMiB, "512", 512ull * kMiB},
+    {"render_runner.h PROSPER_RENDER_COPY_THREADS", "PROSPER_RENDER_COPY_THREADS", copy_threads_new,
+     copy_threads_old, "-1", 0ull, "4", 4ull},
     {"render_runner.h PROSPER_COMMAND_POOL_CACHE", "PROSPER_COMMAND_POOL_CACHE",
      command_pool_cache_new, command_pool_cache_old, "-1", 8ull, "16", 16ull},
 
     {"render_runner.h PROSPER_BACKEND_BUFFER_ARENA_KB", "PROSPER_BACKEND_BUFFER_ARENA_KB",
      arena_new, arena_old, "4mb", 1024ull * 1024ull, "2048", 2048ull * 1024ull},
     {"render_runner.h PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES",
-     "PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES", layout_entries_new, layout_entries_old,
-     "512 entries", 256ull, "512", 512ull},
+     "PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES", layout_entries_new, layout_entries_old, "512 entries",
+     4096ull, "512", 512ull},
     {"render_runner.h PROSPER_DESCRIPTOR_SET_LAYOUT_CACHE_ENTRIES",
      "PROSPER_DESCRIPTOR_SET_LAYOUT_CACHE_ENTRIES", layout_entries_new, layout_entries_old,
-     "512 entries", 256ull, "512", 512ull},
+     "512 entries", 4096ull, "512", 512ull},
 
-    {"hle_kernel_mem.cpp PROSPER_DMEM_BUDGET_MB", "PROSPER_DMEM_BUDGET_MB",
-     dmem_new, dmem_old, "-1", 16ull * kGiB, "8192", 8192ull * kMiB},
+    {"hle_kernel_mem.cpp PROSPER_DMEM_BUDGET_MB", "PROSPER_DMEM_BUDGET_MB", dmem_new, dmem_old,
+     "-1", 16ull * kGiB, "8192", 8192ull * kMiB},
 
     // #2847. A malformed cadence keeps 1 -- i.e. renders/publishes everything, the pre-existing
     // default -- rather than a plausible prefix. The SATURATING half of this site is not expressible
     // in this table (2^32 is WELL-FORMED, so nothing is refused and the answer is the cap rather
     // than the fallback); it is asserted directly in main() below.
-    {"hle_agc.cpp PROSPER_RENDER_EVERY", "PROSPER_RENDER_EVERY",
-     every_new, every_old, "500submits", 1ull, "500", 500ull},
-    {"hle_agc.cpp PROSPER_PRESENT_EVERY", "PROSPER_PRESENT_EVERY",
-     every_new, every_old, "30 submits", 1ull, "30", 30ull},
+    {"hle_agc.cpp PROSPER_RENDER_EVERY", "PROSPER_RENDER_EVERY", every_new, every_old, "500submits",
+     1ull, "500", 500ull},
+    {"hle_agc.cpp PROSPER_PRESENT_EVERY", "PROSPER_PRESENT_EVERY", every_new, every_old,
+     "30 submits", 1ull, "30", 30ull},
 
     {"gpu_executor.cpp PROSPER_MAX_DISPATCH_GROUPS", "PROSPER_MAX_DISPATCH_GROUPS",
-     dispatch_cap_new, dispatch_cap_old,
-     "750,000", 0ull /* refused: no cap, but the refusal SAYS so instead of capping at 750 */,
-     "65536", 65536ull},
+     dispatch_cap_new, dispatch_cap_old, "750,000",
+     0ull /* refused: no cap, but the refusal SAYS so instead of capping at 750 */, "65536",
+     65536ull},
 
     // The default-ON family. One arm per spelling a person actually types to make a default
     // explicit -- every one of which strtol answers 0 for, i.e. OFF.
-    {"command_processor.cpp PROSPER_REL1_FORGE_GUARD", "PROSPER_REL1_FORGE_GUARD",
-     default_on_new, default_on_old, "yes", 1, "0", 0},
-    {"command_processor.cpp PROSPER_REL1_STOMP_GUARD", "PROSPER_REL1_STOMP_GUARD",
-     default_on_new, default_on_old, "on", 1, "1", 1},
-    {"mb3_freelist.cpp PROSPER_MB3_CENTRAL_SCAN", "PROSPER_MB3_CENTRAL_SCAN",
-     default_on_new, default_on_old, "true", 1, "0", 0},
-    {"mb3_freelist.cpp PROSPER_MB3_TRACK_TLS", "PROSPER_MB3_TRACK_TLS",
-     default_on_new, default_on_old, "enabled", 1, "0", 0},
+    {"command_processor.cpp PROSPER_REL1_FORGE_GUARD", "PROSPER_REL1_FORGE_GUARD", default_on_new,
+     default_on_old, "yes", 1, "0", 0},
+    {"command_processor.cpp PROSPER_REL1_STOMP_GUARD", "PROSPER_REL1_STOMP_GUARD", default_on_new,
+     default_on_old, "on", 1, "1", 1},
+    {"mb3_freelist.cpp PROSPER_MB3_CENTRAL_SCAN", "PROSPER_MB3_CENTRAL_SCAN", default_on_new,
+     default_on_old, "true", 1, "0", 0},
+    {"mb3_freelist.cpp PROSPER_MB3_TRACK_TLS", "PROSPER_MB3_TRACK_TLS", default_on_new,
+     default_on_old, "enabled", 1, "0", 0},
 
-    {"hle_kernel.cpp PROSPER_MUTEX_FAIR_US", "PROSPER_MUTEX_FAIR_US",
-     fair_us_new, fair_us_old, "3ms", 3000ull, "500", 500ull},
+    {"hle_kernel.cpp PROSPER_MUTEX_FAIR_US", "PROSPER_MUTEX_FAIR_US", fair_us_new, fair_us_old,
+     "3ms", 3000ull, "500", 500ull},
 
-    {"hle_pad.cpp PROSPER_PAD_FRAME_HOLD", "PROSPER_PAD_FRAME_HOLD",
-     pad_frame_hold_new, pad_hold_old, "16 flips", 8ull, "16", 16ull},
-    {"hle_pad.cpp PROSPER_PAD_READ_HOLD", "PROSPER_PAD_READ_HOLD",
-     pad_read_hold_new, pad_hold_old, "-1", 8ull, "4", 4ull},
+    {"hle_pad.cpp PROSPER_PAD_FRAME_HOLD", "PROSPER_PAD_FRAME_HOLD", pad_frame_hold_new,
+     pad_hold_old, "16 flips", 8ull, "16", 16ull},
+    {"hle_pad.cpp PROSPER_PAD_READ_HOLD", "PROSPER_PAD_READ_HOLD", pad_read_hold_new, pad_hold_old,
+     "-1", 8ull, "4", 4ull},
 
     {"render_runner.h PROSPER_BACKEND_TARGET_CACHE_COUNT", "PROSPER_BACKEND_TARGET_CACHE_COUNT",
      target_count_new, target_count_old, "-1", 256ull, "512", 512ull},
-    {"hle_service.cpp PROSPER_VDEC2_DUMP_FRAMES", "PROSPER_VDEC2_DUMP_FRAMES",
-     vdec_frames_new, vdec_frames_old, "-1", 16ull, "0x40", 64ull},
+    {"hle_service.cpp PROSPER_VDEC2_DUMP_FRAMES", "PROSPER_VDEC2_DUMP_FRAMES", vdec_frames_new,
+     vdec_frames_old, "-1", 16ull, "0x40", 64ull},
     {"live_compute.cpp PROSPER_COMPUTE_IMAGE_CACHE_MB", "PROSPER_COMPUTE_IMAGE_CACHE_MB",
      image_cache_new, image_cache_old, "512mb", kSentinelDerived, "512", 512ull * kMiB},
     {"live_compute.cpp PROSPER_COMPUTE_IMAGE_CACHE_MB (empty string)",
-     "PROSPER_COMPUTE_IMAGE_CACHE_MB", image_cache_new, image_cache_old,
-     "", kSentinelDerived, "1", 1ull * kMiB},
+     "PROSPER_COMPUTE_IMAGE_CACHE_MB", image_cache_new, image_cache_old, "", kSentinelDerived, "1",
+     1ull * kMiB},
 
     // N1: `0x…` was well-formed at these six before the conversion, because they read base 0. The
     // `good` column is the regression: if the _auto family is ever narrowed back to decimal, these
     // fail. On PROSPER_MAX_DISPATCH_GROUPS refusing `0x2000` would mean NO CAP, i.e. this PR's own
     // hazard class introduced by the fix for it.
     {"gpu_executor.cpp PROSPER_MAX_DISPATCH_GROUPS (base-0 spelling kept)",
-     "PROSPER_MAX_DISPATCH_GROUPS", dispatch_cap_new, dispatch_cap_old,
-     "0x2000 groups", 0ull, "0x2000", 8192ull},
-    {"command_processor.cpp PROSPER_REL1_FORGE_GUARD (base-0 off kept)",
-     "PROSPER_REL1_FORGE_GUARD", default_on_new, default_on_old, "0xzz", 1, "0x0", 0},
+     "PROSPER_MAX_DISPATCH_GROUPS", dispatch_cap_new, dispatch_cap_old, "0x2000 groups", 0ull,
+     "0x2000", 8192ull},
+    {"command_processor.cpp PROSPER_REL1_FORGE_GUARD (base-0 off kept)", "PROSPER_REL1_FORGE_GUARD",
+     default_on_new, default_on_old, "0xzz", 1, "0x0", 0},
 
     // #3253's own six, plus the two the same PR added. Every fallback below is that site's
     // documented default; every legacy answer below is the aggressive end of its own policy.
     {"live_renderer.cpp PROSPER_TEXTURE_WRITE_WATCH_DEFER_MIN_KB",
-     "PROSPER_TEXTURE_WRITE_WATCH_DEFER_MIN_KB", kib_cap_8192, kib_8192_old,
-     "8mb", 8192ull * 1024ull, "4096", 4096ull * 1024ull},
+     "PROSPER_TEXTURE_WRITE_WATCH_DEFER_MIN_KB", kib_cap_8192, kib_8192_old, "8mb",
+     8192ull * 1024ull, "4096", 4096ull * 1024ull},
     {"live_renderer.cpp PROSPER_TEXTURE_WRITE_WATCH_MIN_KB", "PROSPER_TEXTURE_WRITE_WATCH_MIN_KB",
      kib_cap_1024, kib_1024_old, "1mb", 1024ull * 1024ull, "512", 512ull * 1024ull},
     {"live_renderer.cpp PROSPER_TEXTURE_WRITE_WATCH_PROMOTE_HITS",
-     "PROSPER_TEXTURE_WRITE_WATCH_PROMOTE_HITS", hits_new<3>, hits_old<3>,
-     "three", 3ull, "5", 5ull},
+     "PROSPER_TEXTURE_WRITE_WATCH_PROMOTE_HITS", hits_new<3>, hits_old<3>, "three", 3ull, "5",
+     5ull},
     {"live_renderer.cpp PROSPER_TEXTURE_WRITE_WATCH_PROMOTE_MB",
-     "PROSPER_TEXTURE_WRITE_WATCH_PROMOTE_MB", mib_cap_size_new<8>, mib_cap_old<8>,
-     "64mb", 8ull * kMiB, "16", 16ull * kMiB},
+     "PROSPER_TEXTURE_WRITE_WATCH_PROMOTE_MB", mib_cap_size_new<8>, mib_cap_old<8>, "64mb",
+     8ull * kMiB, "16", 16ull * kMiB},
     {"live_compute.cpp PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS",
-     "PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS", hits_new<3>, hits_old<3>,
-     "-1", 3ull, "7", 7ull},
+     "PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_HITS", hits_new<3>, hits_old<3>, "-1", 3ull, "7", 7ull},
     {"live_compute.cpp PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_MB",
-     "PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_MB", mib_cap_size_new<8>, mib_cap_old<8>,
-     "eight", 8ull * kMiB, "32", 32ull * kMiB},
+     "PROSPER_COMPUTE_WRITE_WATCH_PROMOTE_MB", mib_cap_size_new<8>, mib_cap_old<8>, "eight",
+     8ull * kMiB, "32", 32ull * kMiB},
     // #3309's pooled decode intermediates. The safe sentinel here is 0 ("retain nothing", i.e. the
     // pre-pool allocation pattern), so a malformed value that parsed to 0 would silently REMOVE the
     // optimisation rather than enable a more aggressive one -- the mild direction of this family's
@@ -584,8 +581,8 @@ static const Site kSites[] = {
     {"decode_scratch.hpp PROSPER_DECODE_SCRATCH_MB", "PROSPER_DECODE_SCRATCH_MB",
      mib_cap_size_new<512>, mib_cap_old<512>, "64mb", 512ull * kMiB, "64", 64ull * kMiB},
     {"live_compute.cpp PROSPER_COLD_STORAGE_SNAPSHOT_MIN_MB",
-     "PROSPER_COLD_STORAGE_SNAPSHOT_MIN_MB", mib_cap_size_new<16>, mib_cap_old<16>,
-     "64 MB", 16ull * kMiB, "64", 64ull * kMiB},
+     "PROSPER_COLD_STORAGE_SNAPSHOT_MIN_MB", mib_cap_size_new<16>, mib_cap_old<16>, "64 MB",
+     16ull * kMiB, "64", 64ull * kMiB},
     {"live_compute.cpp PROSPER_MAX_GPU_COMPARE_IMAGE_MB", "PROSPER_MAX_GPU_COMPARE_IMAGE_MB",
      gpu_compare_new, gpu_compare_old, "32mb", kDerivedCeilingStandIn, "8", 8ull * kMiB},
 
@@ -593,10 +590,10 @@ static const Site kSites[] = {
     // the cap (UINT64_MAX passes the `cap &&` guard and no wait can exceed it) and `5ms` used to
     // impose a 5 us one. Both now keep 0, and the refusal says that 0 means no cap so an operator
     // is not told "keeping the default" and left believing they still have a bound.
-    {"hle_kernel_time.cpp PROSPER_WAITCAP (cap removed)", "PROSPER_WAITCAP",
-     waitcap_new, waitcap_old, "-1", 0ull, "5000", 5000ull},
-    {"hle_kernel_time.cpp PROSPER_WAITCAP (unit suffix)", "PROSPER_WAITCAP",
-     waitcap_new, waitcap_old, "5ms", 0ull, "250", 250ull},
+    {"hle_kernel_time.cpp PROSPER_WAITCAP (cap removed)", "PROSPER_WAITCAP", waitcap_new,
+     waitcap_old, "-1", 0ull, "5000", 5000ull},
+    {"hle_kernel_time.cpp PROSPER_WAITCAP (unit suffix)", "PROSPER_WAITCAP", waitcap_new,
+     waitcap_old, "5ms", 0ull, "250", 250ull},
 
 };
 int main() {

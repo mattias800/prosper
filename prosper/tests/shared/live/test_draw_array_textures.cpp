@@ -47,6 +47,7 @@ const Case kCases[] = {
      2,
      {0x0000u, 0x00ffu, 0xff00u},
      {{{0, 0}, {32, 0}, {0, 32}}}},
+    {"Unorm8x1", DataFormat::Unorm8, 1, 1, {0x00u, 0x80u, 0xffu}, {{{0, 0}, {16, 0}, {32, 0}}}},
     {"Unorm16x1",
      DataFormat::Unorm16,
      1,
@@ -96,6 +97,9 @@ const Case kCases[] = {
 constexpr std::array<uint32_t, 2> kLayered{0xf09c0f28u, 0x00820004u};   // image_sample_lz, 2D_ARRAY
 constexpr std::array<uint32_t, 2> kWithoutLayer{0xf09c0f08u, 0x00820004u};   // image_sample_lz, 2D
 
+constexpr std::array<uint32_t, 2> kVolume{0xf09c0f10u, 0x00820004u};   // image_sample_lz, 3D
+constexpr std::array<uint32_t, 2> kCube{0xf09c0f18u, 0x00820004u};   // image_sample_lz, cube
+
 class DrawArrayTextures : public ::testing::TestWithParam<Case> {
 protected:
     static void SetUpTestSuite() { prosper::frontend::register_live_renderer(".", false); }
@@ -124,11 +128,99 @@ protected:
         array.size = static_cast<uint32_t>(guest_.size());
         array.host_data = guest_.data();
         array.host_data_size = guest_.size();
+        return drawn(array, static_cast<float>(layer), sample);
+    }
+
+    // A linear texture with two levels: its columns are the case's first and last texel in turn.
+    std::array<uint8_t, 2> sampled_level(float level) {
+        constexpr std::array<uint32_t, 2> kSampleL{0xf0900f08u, 0x00820004u};   // image_sample_l
+        const Case& c = GetParam();
+        std::vector<uint8_t> texels(kStride);
+        for (uint32_t y = 0; y < kSize; ++y)
+            for (uint32_t x = 0; x < kSize; ++x)
+                std::memcpy(&texels[size_t{y} * kPitch + size_t{x} * c.bytes],
+                            &c.texels[x & 1u ? kLayers - 1 : 0], c.bytes);
+        ShaderResource texture{};
+        texture.cls = ResourceClass::Texture;
+        texture.binding = 4;
+        texture.sgpr_base = 8;
+        texture.img_dim = 1;
+        texture.width = texture.height = kSize;
+        texture.depth = 1;
+        texture.format = c.format;
+        texture.num_components = c.channels;
+        texture.declared_mip_levels = 2;
+        texture.max_lod = 1.0f;
+        texture.mag_filter = texture.min_filter = 0;   // a level that is missing shows one texel
+        texture.linear_row_pitch_bytes = kPitch;
+        texture.gpu_addr = 0x7c000000;
+        texture.size = static_cast<uint32_t>(texels.size());
+        texture.host_data = texels.data();
+        texture.host_data_size = texels.size();
+        return drawn(texture, level, kSampleL);
+    }
+
+    // One slice or face of a linear texture whose slices hold the case's texels in turn.
+    std::array<uint8_t, 2> sampled_slice(uint32_t img_dim, uint32_t depth, uint32_t slice,
+                                         std::span<const uint32_t> sample) {
+        const Case& c = GetParam();
+        const bool volume = img_dim == 2u;
+        const size_t pitch = volume ? size_t{kSize} * c.bytes : kPitch;
+        std::vector<uint8_t> texels(pitch * kSize * depth);
+        for (uint32_t s = 0; s < depth; ++s)
+            for (uint32_t y = 0; y < kSize; ++y)
+                for (uint32_t x = 0; x < kSize; ++x)
+                    std::memcpy(&texels[(size_t{s} * kSize + y) * pitch + size_t{x} * c.bytes],
+                                &c.texels[s % kLayers], c.bytes);
+        ShaderResource texture{};
+        texture.cls = ResourceClass::Texture;
+        texture.binding = 4;
+        texture.sgpr_base = 8;
+        texture.img_dim = img_dim;
+        texture.width = texture.height = kSize;
+        texture.depth = depth;
+        texture.format = c.format;
+        texture.num_components = c.channels;
+        texture.gpu_addr = 0x7d000000 + (img_dim << 20);
+        texture.size = static_cast<uint32_t>(texels.size());
+        texture.host_data = texels.data();
+        texture.host_data_size = texels.size();
+        const float at = volume ? (static_cast<float>(slice) + 0.5f) / static_cast<float>(depth)
+                                : static_cast<float>(slice);
+        return drawn(texture, at, sample);
+    }
+
+    // The same for a texture of another shape, tiled, whose texels are all the case's last one.
+    std::array<uint8_t, 2> sampled_everywhere(uint32_t img_dim, uint32_t depth,
+                                              std::span<const uint32_t> sample) {
+        const Case& c = GetParam();
+        std::vector<uint8_t> texels(size_t{0x10000} * depth);
+        for (size_t at = 0; at < texels.size(); at += c.bytes)
+            std::memcpy(texels.data() + at, &c.texels[kLayers - 1], c.bytes);
+        ShaderResource texture{};
+        texture.cls = ResourceClass::Texture;
+        texture.binding = 4;
+        texture.sgpr_base = 8;
+        texture.img_dim = img_dim;
+        texture.width = texture.height = kSize;
+        texture.depth = depth;
+        texture.format = c.format;
+        texture.num_components = c.channels;
+        texture.tile_mode = 27;
+        texture.gpu_addr = 0x78000000 + (img_dim << 24);
+        texture.size = static_cast<uint32_t>(texels.size());
+        texture.host_data = texels.data();
+        texture.host_data_size = texels.size();
+        return drawn(texture, 0.5f, sample);
+    }
+
+    static std::array<uint8_t, 2> drawn(const ShaderResource& texture, float third_coordinate,
+                                        std::span<const uint32_t> sample) {
         auto table = std::make_shared<ShaderResourceTable>();
-        table->resources.push_back(array);
+        table->resources.push_back(texture);
         const uint32_t eighth = std::bit_cast<uint32_t>(0.125f);
         std::vector<uint32_t> ps{0x7e0e0280u, 0x7e0802f0u, 0x7e0a02f0u, 0x7e0c02ffu,
-                                 std::bit_cast<uint32_t>(static_cast<float>(layer))};
+                                 std::bit_cast<uint32_t>(third_coordinate)};
         ps.insert(ps.end(), sample.begin(), sample.end());
         const uint32_t scale_and_export[] = {0xbf8c3f70u, 0x100000ffu, eighth, 0x100202ffu,
                                              eighth,      0x100404ffu, eighth, 0xf800180fu,
@@ -192,6 +284,32 @@ TEST_P(DrawArrayTextures, EveryFormOfSampleHasTheLayer) {
         for (uint32_t layer = 1; layer < kLayers; ++layer)
             expect_near(sampled(layer, form), GetParam().wanted[layer]);
     }
+}
+
+// Light above 1.0 reaches the shader from a plain texture, a volume and a cube as well.
+TEST_P(DrawArrayTextures, OtherShapesKeepTheTexels) {
+    expect_near(sampled_everywhere(1, 1, kWithoutLayer), GetParam().wanted[kLayers - 1]);
+    expect_near(sampled_everywhere(2, 4, kVolume), GetParam().wanted[kLayers - 1]);
+    if (GetParam().channels == 1 && GetParam().format == DataFormat::Unorm16)
+        return;   // a depth cube, which has its own route
+    expect_near(sampled_everywhere(3, 6, kCube), GetParam().wanted[kLayers - 1]);
+}
+
+TEST_P(DrawArrayTextures, EverySliceIsItsOwn) {
+    for (uint32_t slice = 0; slice < 4; ++slice) {
+        SCOPED_TRACE(slice);
+        expect_near(sampled_slice(2, 4, slice, kVolume), GetParam().wanted[slice % kLayers]);
+    }
+}
+
+// Levels that memory does not say where to find are made from the first.
+TEST_P(DrawArrayTextures, ASmallerLevelIsGenerated) {
+    const auto& first = GetParam().wanted[0];
+    const auto& last = GetParam().wanted[kLayers - 1];
+    std::array<uint8_t, 2> mean{};
+    for (size_t c = 0; c < mean.size(); ++c)
+        mean.at(c) = static_cast<uint8_t>((first.at(c) + last.at(c)) / 2);
+    expect_near(sampled_level(1.0f), mean);
 }
 
 INSTANTIATE_TEST_SUITE_P(Formats, DrawArrayTextures, ::testing::ValuesIn(kCases),

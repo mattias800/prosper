@@ -120,8 +120,8 @@ bool backend_texture_plane_span_valid(const FrameResource& resource) {
                resource.sample_count == 1 && resource.td == 1 &&
                resource.declared_mip_levels == 1 &&
                resource.tw == upload.width && uint64_t(resource.th) == uint64_t(upload.height) * upload.faces &&
-               resource.texture_format == (raw ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R8G8B8A8_UNORM) &&
-               upload.program && upload.program->pipeline && upload.input && upload.output &&
+               upload.program && resource.texture_format == upload.program->output_format() &&
+               upload.program->pipeline && upload.input && upload.output &&
                upload.descriptors;
     }
     if (resource.sample_count == 1u) return true;

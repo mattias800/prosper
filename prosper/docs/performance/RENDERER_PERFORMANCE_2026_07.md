@@ -70,7 +70,7 @@ from the local cache and needed only about 22 `VirtualQuery` probes.
 
 The shader fold cache retains only the scalar/resource instructions needed by dynamic descriptor
 resolution. Its key includes a copy of the decoded shader bytes, so same-address guest mutation is
-detected. It is bounded to 64 MiB by default and can be disabled with
+detected. It is bounded to 512 MiB by default (64 until 2026-12-26) and can be disabled with
 `PROSPER_NO_SHADER_DECODE_CACHE=1`.
 
 The persistent texture cache now covers guest-backed linear/tiled 2D sampled `Unorm8`, `Float16`, and
@@ -666,7 +666,7 @@ call-local Vulkan resources and is intentionally outside this tranche.
 Dense Evergate submits still recreated the same small set of pipeline layouts in each backend call. The
 backend now retains pipeline layouts by the complete ordered descriptor contract. Descriptor pools, sets,
 set layouts, contents, images, and buffers remain call-local; a cache hit changes only the immutable pipeline
-layout lifetime. The cache defaults to 256 entries and evicts the least-recently-used layout not referenced by
+layout lifetime. The cache defaults to 4,096 entries (256 until 2026-12-26) and evicts the least-recently-used layout not referenced by
 the current call. `PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES=<N>` changes the bound and
 `PROSPER_NO_BACKEND_PIPELINE_LAYOUT_CACHE=1` restores call-local creation.
 

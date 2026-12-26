@@ -137,15 +137,6 @@ bool sampled_msaa_fetch_shape_supported(const prosper::gpu::ShaderResource& reso
                                         bool is_storage_image,
                                         bool reflected_msaa_fetch);
 
-// Preserve an ordinary guest R11G11B10F sampled texture in its native packed-HDR representation.
-// Expanding this format to RGBA8 is not merely a precision loss: every channel above 1.0 is clamped,
-// which removes the light energy from environment maps before the shader can consume it. Keep the
-// first exact path deliberately narrow; compressed, sRGB, array/cube/volume, and storage images retain
-// their existing materialization until those shapes have their own upload contracts.
-bool native_r11_sampled_upload_supported(const prosper::gpu::ShaderResource& resource);
-// The same for a 10:10:10:2 UNORM texture in guest memory: uploaded as it is, not cut to eight bits.
-bool native_rgb10a2_sampled_upload_supported(const prosper::gpu::ShaderResource& resource);
-
 // Native BCn sampled upload (#3873): the Vulkan format (as its numeric VkFormat value) a guest BCn
 // texture of this SHAPE uploads as when the device can sample it, or 0 when it keeps the CPU
 // decoder. Only plain single-surface 2D textures qualify: cube, volume, array, compressed (DCC) and

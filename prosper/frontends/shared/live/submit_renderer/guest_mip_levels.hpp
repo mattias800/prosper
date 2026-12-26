@@ -11,11 +11,11 @@
 
 namespace prosper::frontend::submit_renderer {
 
-// The levels of a tiled integer texture that is uploaded in the guest's own texels (`format`, from
-// integer_sampled_format), or an invalid plan when it has one level or none can be placed. An
-// integer level cannot be generated: Vulkan does not filter integers.
-prosper::gpu::MipChainPlan integer_mip_chain_plan(const prosper::gpu::ShaderResource& resource,
-                                                  VkFormat format);
+// The levels of a tiled texture that is uploaded in the guest's own texels as `format`, or an invalid
+// plan when it has one level or none can be placed. Then the smaller levels are generated from level
+// zero, which Vulkan cannot do for integers.
+prosper::gpu::MipChainPlan native_mip_chain_plan(const prosper::gpu::ShaderResource& resource,
+                                                 VkFormat format);
 
 // Reads every level of `plan` into `texels`, whose size is that of the packed chain. `block` is 4 for
 // a block-compressed format, else 1; `element_bytes` is one block or texel. All zero on a mismatch.

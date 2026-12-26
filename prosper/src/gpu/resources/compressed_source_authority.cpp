@@ -12,7 +12,7 @@ namespace {
 // changed is that it now selects the SOURCE rather than only cache eligibility, that it is applied only
 // when the metadata is known to BE DCC, and that its span is derived rather than supplied.
 bool dcc_plane_proves_plain(const uint8_t* plane, size_t span) {
-    return std::all_of(plane, plane + span, [](uint8_t value) { return value == 0xffu; });
+    return every_byte_is(plane, span, 0xff);
 }
 
 uint32_t texel_bytes(DataFormat format, uint32_t num_components) {

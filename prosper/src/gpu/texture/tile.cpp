@@ -129,9 +129,7 @@ bool gfx10_dcc_fast_clear_rgba8(uint8_t* dst, size_t texel_count,
     const uint8_t code = metadata[0];
     if (code != 0x00 && code != 0x40 && code != 0x80 && code != 0xc0)
         return false;
-    if (!std::all_of(metadata + 1, metadata + metadata_bytes,
-                     [=](uint8_t value) { return value == code; }))
-        return false;
+    if (!every_byte_is(metadata, metadata_bytes, code)) return false;
 
     // 0x40 / 0x80 give colour and alpha different values (0001 / 1110). Which narrow component is
     // the alpha channel is the descriptor's call, and a one- or two-component surface has no

@@ -210,7 +210,7 @@ that its rendering works.
   composited their movies with **collapsed chroma** (`corr(Cb, Cr) = +0.999`), the cast was fixed
   entirely in the renderer's plane classification, and `format` was 0 on both sides of that fix.
   So the field did not cause the one colour defect it was the leading suspect for. Do not spend a
-  session sweeping it on a chroma symptom; start from `PROSPER_AVPCHROMA_LOG=1`.
+  session sweeping it on a chroma symptom; start from `PROSPER_AVPCHROMA_DUMP=<dir>`.
 
   Two more titles now composite a byte-verified picture with `format = 0`. Taken together that is
   evidence these guests tolerate 0 and **not** evidence that no guest reads the field — one title's

@@ -137,9 +137,11 @@ VkFormat backend_attachment_format(const Draws& draws, uint32_t slot, VkFormat h
 // May the renderer build the lower levels of a sampled target of this format by blitting?
 inline bool backend_generates_mips_in(VkPhysicalDevice device, VkFormat format) {
     if (format == VK_FORMAT_R8G8B8A8_UNORM) return true;
-    if (format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && format != VK_FORMAT_R16_UNORM &&
-        format != VK_FORMAT_R16G16_UNORM && format != VK_FORMAT_R16G16B16A16_UNORM &&
-        format != VK_FORMAT_A2B10G10R10_UNORM_PACK32)
+    if (format != VK_FORMAT_R8_UNORM && format != VK_FORMAT_R8G8_UNORM &&
+        format != VK_FORMAT_R16_SFLOAT && format != VK_FORMAT_R16G16_SFLOAT &&
+        format != VK_FORMAT_R16G16B16A16_SFLOAT && format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+        format != VK_FORMAT_R16_UNORM && format != VK_FORMAT_R16G16_UNORM &&
+        format != VK_FORMAT_R16G16B16A16_UNORM && format != VK_FORMAT_A2B10G10R10_UNORM_PACK32)
         return false;
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(device, format, &properties);
