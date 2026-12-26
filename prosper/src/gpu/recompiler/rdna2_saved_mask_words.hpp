@@ -54,6 +54,8 @@ uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word);
 // Before an instruction: puts the halves of a mask that it reads as dwords, or of which it overwrites
 // one, into their registers.
 void take_mask_words(SpirvCompute& b, RegState& rs, const Rdna2Inst& in);
+// A refusal that an attempt with those ballots may answer: a mask's dword was wanted as a number.
+bool refused_for_mask_words(const std::string& reason);
 uint32_t refuse_unavailable_saved_mask_word(SpirvCompute& b, const Rdna2Inst& in, bool* ok);
 
 } // namespace prosper::gpu

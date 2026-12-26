@@ -7,6 +7,7 @@
 // level, and every fail-visible refusal (unmodelled conversion, overrun, non-volume plan).
 // A wrong per-level origin binds silent wrong texels, so each level's bytes are asserted,
 // not just the return code.
+#include "gpu/agc/agc_shader_layout.hpp"
 #include "gpu/resources/volume_chain_upload.hpp"
 #include "gpu/texture/tile.hpp"
 
@@ -462,4 +463,41 @@ TEST(VolumeChainUpload, DepthOneChainIsStillAVolume) {
     EXPECT_TRUE(volume_layout_applies(r, 4));
     r.img_dim = 5;
     EXPECT_FALSE(volume_layout_applies(r, 4)) << "an array is not a volume";
+}
+
+// Kena's 256x256x256 BC1 cloud noise with nine levels: its layout is counted in blocks.
+TEST(VolumeChainUpload, ABlockCompressedChainIsPlacedInBlocks) {
+    const uint32_t words[8] = {0x502d7e00u, 0xca900000u, 0x003fc03fu, 0xa0980facu,
+                               0x000000ffu, 0x00700080u, 0u,          0u};
+    const DecodedImageDescriptor d = decode_image_descriptor(words);
+    ASSERT_TRUE(d.width == 256u && d.height == 256u && d.depth == 256u && d.last_level == 8u);
+    Gen5ImageFormatInfo format;
+    ASSERT_TRUE(gen5_image_format(d.format, &format));
+    ASSERT_EQ(format.format, DataFormat::Bc1);
+    const DecodedImageView view = image_base_level_view(d, format);
+    EXPECT_TRUE(view.supported && view.volume_chain);
+    EXPECT_EQ(view.chain_element_width, 64u);
+    EXPECT_EQ(view.chain_element_height, 64u);
+    EXPECT_EQ(view.width, 256u);
+
+    ShaderResource r{};
+    r.cls = ResourceClass::Texture;
+    r.format = format.format;
+    r.img_dim = 2;
+    r.width = r.height = r.depth = 256;
+    r.tile_mode = d.tile_mode;
+    r.declared_mip_levels = 9;
+    r.mip_chain_element_width = view.chain_element_width;
+    r.mip_chain_element_height = view.chain_element_height;
+    r.mip_chain_bytes_per_block = view.chain_bytes_per_block;
+    r.mip_chain_max_level = view.chain_max_mip;
+    const MipChainPlan plan = shader_resource_block_mip_chain_plan(r, 8);
+    ASSERT_TRUE(plan.valid);
+    EXPECT_EQ(plan.level_count, 9u);
+    EXPECT_EQ(plan.allocation_bytes, volume_source_bytes(blocks_as_texels(r), 8));
+
+    // Without the powers of two, blocks and texels shrink differently.
+    DecodedImageDescriptor odd = d;
+    odd.width = 200;
+    EXPECT_FALSE(image_base_level_view(odd, format).supported);
 }

@@ -66,6 +66,7 @@
 #include "shared/perf/performance_capture.hpp"      // bounded F8 post-trigger compute timing
 #include "shared/perf/performance_timing_policy.hpp" // F8 measures without enabling verbose timing logs
 
+#include "gpu/memory/memory_pool_recency.hpp"
 #include "gpu/texture/srgb_views_vk.hpp"
 #include "gpu/texture/bc_decode.hpp"
 #include "gpu/diagnostics/vk_object_names.hpp"   // #3578
@@ -626,6 +627,7 @@ struct ComputeMemoryPool {
     std::mutex mutex;
     std::unordered_map<ComputeMemoryKey, std::vector<VkDeviceMemory>, ComputeMemoryKeyHash> available;
     std::unordered_map<VkDeviceMemory, ComputeMemoryKey> active;
+    prosper::gpu::MemoryPoolRecency<ComputeMemoryKey, ComputeMemoryKeyHash> recency;
     std::unordered_map<VkDeviceMemory, void*> persistent_mappings;
     VkDeviceSize cached_bytes = 0;
     size_t cached_allocations = 0;
@@ -1673,13 +1675,24 @@ struct VulkanComputeContext {
         memory_pool.active.erase(found);
         constexpr size_t max_cached_allocations = 2048;
         const VkDeviceSize limit = compute_memory_pool_limit();
-        const VkDeviceSize remaining = memory_pool.cached_bytes < limit
-            ? limit - memory_pool.cached_bytes : 0;
-        if (memory_pool.cached_allocations >= max_cached_allocations || key.bytes > remaining) {
+        memory_pool.recency.touch(key);
+        const auto fits = [&] {
+            return memory_pool.cached_allocations < max_cached_allocations && key.bytes <= limit &&
+                   memory_pool.cached_bytes <= limit - key.bytes;
+        };
+        const auto discard = [&](VkDeviceMemory memory) {
             ++memory_pool.discarded;
-            if (memory_pool.persistent_mappings.erase(allocation))
-                vkUnmapMemory(device, allocation);
-            prosper::gpu::free_device_memory(device, allocation);
+            if (memory_pool.persistent_mappings.erase(memory)) vkUnmapMemory(device, memory);
+            prosper::gpu::free_device_memory(device, memory);
+        };
+        const auto evict = [&](const ComputeMemoryKey& old, VkDeviceMemory memory) {
+            memory_pool.cached_bytes -= old.bytes;
+            --memory_pool.cached_allocations;
+            discard(memory);
+        };
+        if (key.bytes > limit ||
+            !memory_pool.recency.make_room(memory_pool.available, key, fits, evict)) {
+            discard(allocation);
             return;
         }
         memory_pool.available[key].push_back(allocation);

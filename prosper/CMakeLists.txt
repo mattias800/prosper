@@ -1987,6 +1987,15 @@ if(TARGET prosper_core)
     SOURCES tests/hle/audio/test_audio_spatial.cpp
     LIBRARIES prosper_core)
 
+  # Device writes into direct memory made of several guest mappings, by call and by DMA_DATA packet.
+  prosper_add_gtest(test_gpu_memory_write
+    SOURCES tests/hle/memory/test_gpu_memory_write.cpp
+    LIBRARIES prosper_core)
+
+  prosper_add_gtest(test_audio_out2_push
+    SOURCES tests/hle/audio/test_audio_out2_push.cpp
+    LIBRARIES prosper_core)
+
   # libSceVoice: no capture backend, so Init reports unavailable and the port surface
   # agrees with it instead of handing out contradicting handles (GTA V, #1158).
   prosper_add_gtest(test_voice
@@ -4759,6 +4768,9 @@ if(TARGET prosper_core)
   target_include_directories(test_dynfetch_fold PRIVATE tests)
   target_link_libraries(test_dynfetch_fold PRIVATE prosper_core)
   add_test(NAME dynfetch_fold COMMAND test_dynfetch_fold)
+  prosper_add_gtest(test_empty_buffer_store
+    SOURCES tests/gpu/recompiler/test_empty_buffer_store.cpp
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_guarded_store_launch
     SOURCES tests/gpu/recompiler/test_guarded_store_launch.cpp
     INCLUDES tests
@@ -5233,6 +5245,11 @@ endif()
     LABELS unit PROPERTIES TIMEOUT 60)
   prosper_add_gtest(test_mask_words_by_ballot
     SOURCES tests/gpu/recompiler/dispatcher/test_mask_words_by_ballot.cpp
+    INCLUDES tests
+    LIBRARIES prosper_shader_fuzz
+    LABELS unit PROPERTIES TIMEOUT 60)
+  prosper_add_gtest(test_vcc_number_scc
+    SOURCES tests/gpu/recompiler/dispatcher/test_vcc_number_scc.cpp
     INCLUDES tests
     LIBRARIES prosper_shader_fuzz
     LABELS unit PROPERTIES TIMEOUT 60)
@@ -6571,6 +6588,14 @@ endif()
       # #5561: a sampled 3D texture's own mip levels, through the live renderer.
       prosper_add_gtest(test_volume_chain_render
         SOURCES tests/shared/live/test_volume_chain_render.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
+      prosper_add_gtest(test_render_descriptor_pool_cache
+        SOURCES tests/gpu/memory/test_render_descriptor_pool_cache.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
+      prosper_add_gtest(test_memory_pool_recency
+        SOURCES tests/gpu/memory/test_memory_pool_recency.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_layer_writeback

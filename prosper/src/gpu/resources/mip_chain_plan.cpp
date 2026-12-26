@@ -143,9 +143,6 @@ MipChainPlan mip_chain_plan_impl(const ShaderResource& resource, uint32_t block_
     // For an uncompressed format this equality is what proves the element grid and the texel extent
     // agree. A block format proves the same through its 4x4 grid (see the power-of-two note above).
     if (block_bytes) {
-        // BCn volume tails stay refused: the tail derivation is in elements while a block
-        // format packs 4x4 texels per unit, and no volume-tail block reader exists.
-        if (volume) return plan;
         if (bytes_per_block != block_bytes || element_width != (resource.width + 3u) / 4u ||
             element_height != (resource.height + 3u) / 4u || !std::has_single_bit(resource.width) ||
             !std::has_single_bit(resource.height))

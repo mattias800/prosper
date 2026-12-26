@@ -1,5 +1,6 @@
 #include "gpu/resources/volume_chain_upload.hpp"
 
+#include "gpu/texture/bc_decode.hpp"
 #include "gpu/texture/tile.hpp"
 
 namespace prosper::gpu {
@@ -124,6 +125,31 @@ VolumeChainStaging volume_chain_staging_layout(const MipChainPlan& plan,
     }
     out.total_bytes = offset;
     return out;
+}
+
+bool decode_volume_chain_level(uint8_t* rgba8, size_t rgba8_bytes, const MipChainPlan& plan,
+                               uint32_t level, const uint8_t* allocation, size_t allocation_bytes,
+                               uint32_t tile_mode, DataFormat format) {
+    const uint32_t block_bytes = bc_block_bytes(format);
+    if (!block_bytes || !mip_chain_plan_is_volume(plan) || level >= plan.level_count ||
+        allocation_bytes < plan.allocation_bytes)
+        return false;
+    MipChainLevel blocks = plan.levels[level];
+    const size_t slice_pixels = size_t{blocks.width} * blocks.height * 4u;
+    if (rgba8_bytes != slice_pixels * blocks.depth) return false;
+    const uint32_t width = blocks.width, height = blocks.height;
+    blocks.width = (width + 3u) / 4u;
+    blocks.height = (height + 3u) / 4u;
+    const size_t slice = size_t{blocks.width} * blocks.height * block_bytes;
+    std::vector<uint8_t> linear(slice * blocks.depth);
+    if (!detile_chain_level(linear.data(), allocation, allocation_bytes, blocks, tile_mode,
+                            block_bytes))
+        return false;
+    for (uint32_t z = 0; z < blocks.depth; ++z)
+        if (!bc_decode_surface(rgba8 + slice_pixels * z, linear.data() + slice * z, slice, width,
+                               height, format))
+            return false;
+    return true;
 }
 
 bool upload_volume_chain_levels(const MipChainPlan& plan, const uint8_t* allocation_base,

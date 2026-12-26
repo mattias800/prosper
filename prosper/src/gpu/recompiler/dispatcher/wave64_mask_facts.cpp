@@ -586,12 +586,9 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         else if (in.opcode == kSop2OpcodeBfeU64)
             scalar_scc = scalar_sources && in.dst.value != 126 && in.dst.value != 127;
         else if (!preserves_scc)
-            // A B64 logical's SCC is a wave reduction. A compute B32 dual-domain
-            // VCC result instead has ordinary scalar SCC (#2790, #2801). Fragment
-            // lowering can publish a wave vote for that same shape, so keep the
-            // exemption compute-only, matching the SOP1 scalar NOT rule below.
-            scalar_scc = scalar_sources &&
-                         (mask_write < 0 || (b.is_compute && b32_vcc_complete_scalar_pair));
+            // A B64 logical's SCC is a wave reduction. Two numbers into a VCC half are not:
+            // every stage takes the numeric route, whose SCC is result != 0 (#2790, #2801).
+            scalar_scc = scalar_sources && (mask_write < 0 || b32_vcc_complete_scalar_pair);
     } else if (in.fmt == Rdna2Format::SOP1) {
         // The shared list, less S_BITREPLICATE (this transfer never carried it), plus the
         // relative read: rdna2_movrels.cpp lowers it without touching SCC, and leaving it

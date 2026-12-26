@@ -3603,27 +3603,18 @@ HLE(k_batch_map) {
     return ret;
 }
 
-// Call only while holding g_mx. Both GPU writeback paths must prove the same complete direct
-// mapping before touching the shared backing; a remap cannot change this answer mid-copy.
+// Call only while holding g_mx. Both GPU writeback paths must prove the same physical run of
+// direct memory before touching the shared backing; a remap cannot change this answer mid-copy.
 static bool resolve_gpu_write_direct_locked(uint64_t destination, size_t bytes,
                                             uint64_t& physical) {
-    // g_maps is ordered by base; select the last mapping that could contain destination.
-    const auto after = std::partition_point(g_maps.begin(), g_maps.end(),
-        [destination](const Mapping& mapping) { return mapping.base <= destination; });
-    if (after == g_maps.begin()) return false;
-    const Mapping& mapping = *std::prev(after);
-    if (!mapping.committed || !(mapping.query_flags & kVirtualQueryDirect)) return false;
-    if (destination < mapping.base) return false;
-    const uint64_t delta = destination - mapping.base;
-    if (delta >= mapping.size || bytes > mapping.size - delta) return false;
-    if (mapping.offset > UINT64_MAX - delta) return false;
-    physical = mapping.offset + delta;
+    if (!contiguous_direct_range(g_maps, kVirtualQueryDirect, destination, bytes, physical))
+        return false;
     if (physical < kDmemBase) return false;
     const uint64_t pool_offset = physical - kDmemBase;
     return pool_offset <= kDmemTotal && bytes <= kDmemTotal - pool_offset;
 }
 
-bool guest_memory_gpu_write_supported(uint64_t destination, size_t bytes) {
+bool guest_memory_gpu_write_contiguous_supported(uint64_t destination, size_t bytes) {
     if (!destination || !bytes || destination > UINT64_MAX - bytes)
         return false;
     std::lock_guard<std::mutex> lock(g_mx);
@@ -3631,8 +3622,8 @@ bool guest_memory_gpu_write_supported(uint64_t destination, size_t bytes) {
     return resolve_gpu_write_direct_locked(destination, bytes, physical) && dmem_fd() >= 0;
 }
 
-bool guest_memory_gpu_write(uint64_t destination, const void* source, size_t bytes) {
-    if (!source || !guest_memory_gpu_write_supported(destination, bytes)) return false;
+bool guest_memory_gpu_write_contiguous(uint64_t destination, const void* source, size_t bytes) {
+    if (!source || !guest_memory_gpu_write_contiguous_supported(destination, bytes)) return false;
     // PROSPER_PHYSLOG: this is the renderer writing INTO guest direct memory. #3142 is chasing a
     // range that holds byte-verified loaded data and reads all-zero ~1 s later with its mapping
     // unchanged -- which a write of zeros through this path produces exactly. Log the destination
@@ -7933,43 +7924,24 @@ HLE(k_wake_by_address) {
     return 0;
 }
 
-bool guest_memory_gpu_write_supported(uint64_t destination, size_t bytes) {
+bool guest_memory_gpu_write_contiguous_supported(uint64_t destination, size_t bytes) {
     if (!destination || !bytes || destination > UINT64_MAX - bytes)
         return false;
     std::lock_guard<std::mutex> lock(g_mx);
-    const auto after = std::upper_bound(
-        g_maps.begin(), g_maps.end(), destination,
-        [](uint64_t value, const Mapping& mapping) { return value < mapping.base; });
-    if (after == g_maps.begin()) return false;
-    const Mapping& mapping = *std::prev(after);
-    if (!mapping.committed || !(mapping.query_flags & kVirtualQueryDirect) ||
-        destination < mapping.base || destination - mapping.base >= mapping.size ||
-        bytes > mapping.size - (destination - mapping.base))
+    uint64_t physical = 0;
+    if (!contiguous_direct_range(g_maps, kVirtualQueryDirect, destination, bytes, physical))
         return false;
-    const uint64_t delta = destination - mapping.base;
-    if (mapping.offset > UINT64_MAX - delta) return false;
-    const uint64_t physical = mapping.offset + delta;
     return dmem_section() && physical >= kDmemBase &&
            physical - kDmemBase <= kDmemTotal &&
            bytes <= kDmemTotal - (physical - kDmemBase);
 }
 
-bool guest_memory_gpu_write(uint64_t destination, const void* source, size_t bytes) {
-    if (!source || !guest_memory_gpu_write_supported(destination, bytes)) return false;
+bool guest_memory_gpu_write_contiguous(uint64_t destination, const void* source, size_t bytes) {
+    if (!source || !guest_memory_gpu_write_contiguous_supported(destination, bytes)) return false;
 
     auto resolve_direct = [](uint64_t address, size_t size, uint64_t& physical) {
-        const auto after = std::upper_bound(
-            g_maps.begin(), g_maps.end(), address,
-            [](uint64_t value, const Mapping& mapping) { return value < mapping.base; });
-        if (after == g_maps.begin()) return false;
-        const Mapping& mapping = *std::prev(after);
-        if (!mapping.committed || !(mapping.query_flags & kVirtualQueryDirect) ||
-            address < mapping.base || address - mapping.base >= mapping.size ||
-            size > mapping.size - (address - mapping.base))
+        if (!contiguous_direct_range(g_maps, kVirtualQueryDirect, address, size, physical))
             return false;
-        const uint64_t delta = address - mapping.base;
-        if (mapping.offset > UINT64_MAX - delta) return false;
-        physical = mapping.offset + delta;
         return physical >= kDmemBase && physical - kDmemBase <= kDmemTotal &&
                size <= kDmemTotal - (physical - kDmemBase);
     };
@@ -8367,9 +8339,9 @@ GuestMemoryTopologyRelation guest_memory_topology_relation(
                                      second_address, second_size);
 }
 
-bool guest_memory_mapping_slices(const GuestMappingLease&, uint64_t address, uint64_t bytes,
-                                 std::vector<GuestMemoryMappingSlice>& slices,
-                                 GuestMemoryMappingCoverage* coverage) {
+bool guest_memory_mapping_slices_now(uint64_t address, uint64_t bytes,
+                                     std::vector<GuestMemoryMappingSlice>& slices,
+                                     GuestMemoryMappingCoverage* coverage) {
     return mapped_memory_slices(g_maps, g_mx, kVirtualQueryDirect, address, bytes, slices,
                                 coverage);
 }

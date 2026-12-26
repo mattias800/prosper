@@ -66,9 +66,15 @@ struct GuestMemoryMappingSlice {
     bool direct = false;
 };
 enum class GuestMemoryMappingCoverage : uint8_t { Complete, Untracked, Incomplete };
-bool guest_memory_mapping_slices(const GuestMappingLease& lease, uint64_t address, uint64_t bytes,
-                                 std::vector<GuestMemoryMappingSlice>& slices,
-                                 GuestMemoryMappingCoverage* coverage = nullptr);
+// The answer of this moment, for a caller that proves each slice again when it uses it.
+bool guest_memory_mapping_slices_now(uint64_t address, uint64_t bytes,
+                                     std::vector<GuestMemoryMappingSlice>& slices,
+                                     GuestMemoryMappingCoverage* coverage);
+inline bool guest_memory_mapping_slices(const GuestMappingLease&, uint64_t address, uint64_t bytes,
+                                        std::vector<GuestMemoryMappingSlice>& slices,
+                                        GuestMemoryMappingCoverage* coverage = nullptr) {
+    return guest_memory_mapping_slices_now(address, bytes, slices, coverage);
+}
 
 // True when the kernel-memory HLE tracks a guest mapping that contains `address`, whatever its CPU
 // protection and whether or not it is committed yet. This is the guest's own view, so GPU-only

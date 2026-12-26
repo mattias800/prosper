@@ -13,7 +13,7 @@
 
 namespace prosper::gpu {
 namespace {
-constexpr size_t kSlots = 4096;
+constexpr size_t kSlots = 1u << 16;
 constexpr uint32_t kMaxPc = 0xFFFF;
 constexpr uint64_t kNoBuffer = 0x10000;   // the fold's lowest usable buffer base
 constexpr uint64_t kMaxBuffer = 0x10000000;   // and its largest buffer
@@ -34,7 +34,7 @@ uint64_t key_of(uint64_t program, uint32_t pc) {
     return (program << 16) | pc;
 }
 Slot& slot_of(uint64_t key) {
-    return slots()[(key * 0x9E3779B97F4A7C15ull) >> 52];
+    return slots()[(key * 0x9E3779B97F4A7C15ull) >> 48];
 }
 thread_local uint64_t folded_program = 0, asked_program = 0;
 }   // namespace

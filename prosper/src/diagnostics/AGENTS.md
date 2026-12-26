@@ -259,6 +259,8 @@ diagnostic, indirect-dependency skips after either in the same submit, and every
 process with no compute backend are not counted — each pinned by an arm in `test_gpu_execute`.
 Its reason `copy-source-unavailable` counts a GPU copy, not a dispatch: the renderer owns the source
 bytes and could not write them back, so the guest reads whatever the destination held.
+`device-memory-churn` is time inside `vkAllocateMemory` (Kena's cave: 58% of the submission thread, a
+256^3 texture rebuilt per draw beside a pool full of dead sizes); an import counts, a pool hit does not.
 `gpu-memory-off-device` breaks down by renderer allocation class (`classes=depth-target:40`),
 names supplied by `gpu/diagnostics/memory_placement_log.hpp`; it fires on any GPU-only allocation
 placed off device-local memory on a device that has some, and `oom-fallbacks=` in its detail says

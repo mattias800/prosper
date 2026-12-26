@@ -134,7 +134,10 @@ struct AudioSink {
     // Open (or reconfigure) a port. Return true on success. Called before any output().
     virtual bool open(int port, const AudioPortInfo& info) { (void)port; (void)info; return true; }
     // Deliver one grain (info.grain frames) of interleaved PCM. `pcm` is host-readable, non-owning.
+    // Paces the caller: it returns when the device has room for the next grain.
     virtual void output(int port, const void* pcm, int frames) = 0;
+    // Deliver one grain without pacing the caller, who keeps its own device clock.
+    virtual void queue(int port, const void* pcm, int frames) { output(port, pcm, frames); }
     // Per-channel volume in [0, 32768] (SCE_AUDIO_VOLUME_0DB). `mask` selects which channels;
     // `vols` is a host-readable eight-element channel-indexed array (bit i applies vols[i]).
     virtual void set_volume(int port, uint32_t mask, const int* vols) { (void)port; (void)mask; (void)vols; }

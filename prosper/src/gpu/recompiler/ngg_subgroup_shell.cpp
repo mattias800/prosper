@@ -8,6 +8,7 @@
 #include "gpu/recompiler/ngg_subgroup_abi.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -378,8 +379,7 @@ recompile_once(const uint32_t* linked_code, size_t dwords, const ShaderResourceT
                   /*allow_exec_update*/ true, /*allow_smem*/ resources != nullptr, export_record,
                   linked_code, dwords, nullptr, true, 0, force_phases_for_dpp);
     if (!emitted || !saw_export) {
-        missing_mask_words = b.stage_reject_reason == "saved-mask-physical-word-unavailable" ||
-                             b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable");
+        missing_mask_words = refused_for_mask_words(b.stage_reject_reason);
         std::string detail = emit_refusal.empty() ? std::string() : "cause=" + emit_refusal;
         if (diagnostic.program_address) {
             const std::string inner = pending_reject_reason(diagnostic.program_address);

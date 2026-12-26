@@ -12,6 +12,31 @@
 
 namespace prosper {
 
+// The physical address of a range of committed direct memory that is one physical run, however many
+// mappings it is made of. The caller holds the mapping mutex, and `maps` is ordered by base.
+template <typename Mappings>
+bool contiguous_direct_range(const Mappings& maps, uint32_t direct_flag, uint64_t address,
+                             uint64_t bytes, uint64_t& physical) {
+    if (!address || !bytes || address > UINT64_MAX - bytes) return false;
+    auto mapping =
+        std::upper_bound(maps.begin(), maps.end(), address,
+                         [](uint64_t value, const auto& other) { return value < other.base; });
+    if (mapping == maps.begin()) return false;
+    --mapping;
+    for (uint64_t done = 0; done < bytes; ++mapping) {
+        if (mapping == maps.end() || !mapping->committed || !(mapping->query_flags & direct_flag) ||
+            address + done < mapping->base)
+            return false;
+        const uint64_t delta = address + done - mapping->base;
+        if (delta >= mapping->size || mapping->offset > UINT64_MAX - delta) return false;
+        const uint64_t here = mapping->offset + delta;
+        if (!done) physical = here;
+        if (physical > UINT64_MAX - bytes || here != physical + done) return false;
+        done += std::min(bytes - done, mapping->size - delta);
+    }
+    return true;
+}
+
 template <typename Mapping>
 bool mapped_memory_slices(const std::vector<Mapping>& maps, std::mutex& mapping_mutex,
                           uint32_t direct_flag, uint64_t address, uint64_t bytes,

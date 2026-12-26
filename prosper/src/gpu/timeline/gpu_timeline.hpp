@@ -436,7 +436,8 @@ CaptureTunableParse parse_capture_tunable(const char* raw, uint64_t lo, uint64_t
 // The interactive/automatic whole-frame bundle budget, in MiB. `request_interactive_capture_bundle`
 // reads 0 as "keep the built-in default" and clamps anything else into [min, max]; both constants
 // live here so a message can never claim a bound the code does not enforce.
-inline constexpr uint32_t kInteractiveBundleDefaultMb = 2048;
+// The default is the maximum: it reserves nothing, and a 4K frame of Kena needs 2.4 GiB.
+inline constexpr uint32_t kInteractiveBundleDefaultMb = 3072;
 inline constexpr uint32_t kInteractiveBundleMinMb = 64;
 inline constexpr uint32_t kInteractiveBundleMaxMb = 3072;
 // The capture window width, in presents.

@@ -39,6 +39,12 @@ constexpr double kReadbackBudgetShare = 0.25;
 // ...and not a handful of one-off readbacks during a load, which cost once and are not a pattern.
 constexpr double kReadbackMinPerSecond = 2.0;
 
+// device-memory-churn: time inside vkAllocateMemory. Kena's cave spent 58% of the submission thread
+// there (20 allocations a second, 30 ms each with video memory full): a 256^3 texture was rebuilt
+// per draw and the pool was full of sizes nobody used. The floors are surface-readback's.
+constexpr double kDeviceAllocateBudgetShare = 0.25;
+constexpr double kDeviceAllocateMinPerSecond = 2.0;
+
 // texture-reference-cost: mean frontend resolution time of one sampled texture reference (1 in
 // kTextureRefSamplePeriod, readbacks nested inside excluded). GTA V before #3877 walked the whole
 // RTT cache per reference; set between the measured pre- and post-fix means (see the PR for #3891).
@@ -341,6 +347,8 @@ struct RuleThresholds {
     double texture_refusals_per_s = kTextureRefusalsPerSecond;
     double readback_budget_share = kReadbackBudgetShare;
     double readback_min_per_s = kReadbackMinPerSecond;
+    double device_allocate_budget_share = kDeviceAllocateBudgetShare;
+    double device_allocate_min_per_s = kDeviceAllocateMinPerSecond;
     double texture_reference_ns = kTextureReferenceNs;
     double frontend_build_budget_share = kFrontendBuildBudgetShare;
     double texture_reference_min_per_s = kTextureReferenceMinPerSecond;

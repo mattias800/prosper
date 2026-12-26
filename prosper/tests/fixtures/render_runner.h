@@ -12,6 +12,7 @@
 #include <vulkan/vulkan.h>
 #include "gpu_detile_upload.h"
 #include "mapped_staging.h"
+#include "render_descriptor_pool_cache.h"
 #include "buffer_range_plan.h"
 #include "backend_color_formats.h"   // guest -> host colour/texture format tables
 #include "gpu/resources/device_storage_reads.hpp"   // published at device creation
@@ -22,6 +23,7 @@
 #include "gpu/diagnostics/gpu_breadcrumbs_vk.hpp"    // PROSPER_GPU_BREADCRUMBS: where did the GPU stop?
 #include "gpu/diagnostics/gpu_labels_vk.hpp"         // PROSPER_GPU_LABELS: guest-meaningful command labels
 #include "gpu/memory/texture_cache_budget.hpp"  // #3873: texture budget from live headroom
+#include "gpu/memory/memory_pool_recency.hpp"   // full pools drop the size unused for longest
 #include "gpu/memory/spill_recovery.hpp"        // #3905: rebuild spilled retained resources in VRAM
 #include "gpu/diagnostics/memory_placement_log.hpp"  // #3888: GPU-only memory prefers VRAM
 #include "gpu/execute/host_read_barrier.hpp"   // the availability half of a readback (#2944/#3249)
@@ -3347,6 +3349,7 @@ struct RenderMemoryPool {
     std::mutex mutex;
     std::unordered_map<RenderMemoryKey, std::vector<VkDeviceMemory>, RenderMemoryKeyHash> available;
     std::unordered_map<VkDeviceMemory, RenderMemoryKey> active;
+    prosper::gpu::MemoryPoolRecency<RenderMemoryKey, RenderMemoryKeyHash> recency;
     VkDeviceSize cached_bytes = 0;
     size_t cached_allocations = 0;
     uint64_t hits = 0;
@@ -3524,7 +3527,8 @@ inline VkDeviceSize render_memory_pool_limit() {
 //
 // BOUNDED ON PURPOSE. Each retained pool holds its command-stream allocations, so an unbounded free
 // list would trade allocator time for unbounded memory. The cap is per (device, queue family) and
-// small; beyond it, release destroys as before. `PROSPER_NO_COMMAND_POOL_REUSE` restores the old
+// holds the passes of one batch (Kena's cave overran a cap of 8 and spent 10% of the submission
+// thread destroying pools); beyond it, release destroys as before. `PROSPER_NO_COMMAND_POOL_REUSE` restores the old
 // behaviour exactly, which is also the negative control the test uses.
 // The pool AND its single command buffer. Caching the pool alone is a large REGRESSION, measured:
 // `vkResetCommandPool` resets every command buffer ever allocated from the pool and leaves them
@@ -3575,7 +3579,7 @@ inline size_t render_command_pool_cache_limit() {
         // env_numeric rather than strtoul: a malformed value must keep the default rather than wrap,
         // and 0 is a meaningful setting here (retain nothing) so it cannot be the failure value.
         const uint64_t parsed = prosper::diag::env_u64_or_default_capped(
-            "PROSPER_COMMAND_POOL_CACHE", value, 8ull, 256ull, "pools");
+            "PROSPER_COMMAND_POOL_CACHE", value, 128ull, 1024ull, "pools");
         return static_cast<size_t>(parsed);
     }();
     return limit;
@@ -3999,9 +4003,18 @@ inline void release_transient_render_memory(VkDevice device, VkDeviceMemory memo
     pool.active.erase(found);
     constexpr size_t max_cached_allocations = 4096;
     const VkDeviceSize limit = render_memory_pool_limit();
-    const VkDeviceSize remaining = pool.cached_bytes < limit ? limit - pool.cached_bytes : 0;
-    if (pool.cached_allocations >= max_cached_allocations ||
-        key.bytes > remaining) {
+    pool.recency.touch(key);
+    const auto fits = [&] {
+        return pool.cached_allocations < max_cached_allocations && key.bytes <= limit &&
+               pool.cached_bytes <= limit - key.bytes;
+    };
+    const auto evict = [&](const RenderMemoryKey& old, VkDeviceMemory allocation) {
+        ++pool.discarded;
+        pool.cached_bytes -= old.bytes;
+        --pool.cached_allocations;
+        prosper::gpu::free_device_memory(device, allocation);
+    };
+    if (key.bytes > limit || !pool.recency.make_room(pool.available, key, fits, evict)) {
         ++pool.discarded;
         prosper::gpu::free_device_memory(device, memory);
         return;
@@ -10145,22 +10158,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             stderr,
             "[render] descriptor pool count overflow; no descriptor-bearing draw admission\n");
     if (descriptor_sets && descriptor_pool_counts_fit) {
-        VkDescriptorPoolSize sizes[3] = {
-            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-             static_cast<uint32_t>(std::max<uint64_t>(storage_buffers, 1))},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-             static_cast<uint32_t>(std::max<uint64_t>(sampled_images, 1))},
-            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-             static_cast<uint32_t>(std::max<uint64_t>(storage_images, 1))},
-        };
-        VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pool_info.maxSets = static_cast<uint32_t>(descriptor_sets);
-        pool_info.poolSizeCount = 3;
-        pool_info.pPoolSizes = sizes;
-        if (vkCreateDescriptorPool(dev, &pool_info, nullptr, &shared_descriptor_pool) ==
-            VK_SUCCESS) {
-            resource_reuse_stats.descriptor_pools = 1;
-        }
+        shared_descriptor_pool = render_descriptor_pool_cache().acquire(
+            dev, RenderDescriptorPoolCache::rounded(
+                     static_cast<uint32_t>(descriptor_sets), static_cast<uint32_t>(storage_buffers),
+                     static_cast<uint32_t>(sampled_images), static_cast<uint32_t>(storage_images)));
+        if (shared_descriptor_pool) resource_reuse_stats.descriptor_pools = 1;
     }
     // Pass 1: create each draw's shader modules, descriptors (with texture staging upload), and pipeline.
     const bool backend_trace = PROSPER_ENV_ON("PROSPER_BACKEND_TRACE");
@@ -15182,7 +15184,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 if (v.fs) vkDestroyShaderModule(dev, v.fs, nullptr);
             }
             if (shared_descriptor_pool)
-                vkDestroyDescriptorPool(dev, shared_descriptor_pool, nullptr);
+                render_descriptor_pool_cache().release(dev, shared_descriptor_pool);
             for (const auto& [key, layout] : shared_pipeline_layouts)
                 if (layout.handle && !layout.persistent)
                     vkDestroyPipelineLayout(dev, layout.handle, nullptr);

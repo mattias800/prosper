@@ -416,6 +416,31 @@ TEST(NggSubgroupShell, AMaskReadAsTwoNumbersHoldsTheLanesOfItsOwnWave) {
     }
 }
 
+// Vertex culling: the wave gathers a bit for each vertex it still needs, keeps those lanes, and later
+// reads the same two dwords as numbers.
+TEST(NggSubgroupShell, GatheredBitsSelectLanesAndRemainNumbers) {
+    auto code = synthetic_program();
+    // v9 = lane; v11 = v9 | v9 << 8; s16 = v11[31] | v11[38]; s17 = v11[5];
+    // s[16:17] &= exec; exec = s[16:17]; v3 = 64; exec = -1; v5 = s16 & v9
+    code.insert(code.begin() + 11,
+                {0xd7650009u, 0x000100c1u, 0xd7660009u, 0x000212c1u, 0x34161288u, 0x3816130bu,
+                 0xd7600010u, 0x00013f0bu, 0xd7600012u, 0x00014d0bu, 0xd7600011u, 0x00010b0bu,
+                 0x88101210u, 0x8790107eu, 0xbefe0410u, 0x7e0602c0u, 0xbefe04c1u, 0x360a1210u});
+    if (!prosper::test::ngg_native_wave64_supported(2))
+        GTEST_SKIP() << "device cannot require full 64-lane compute subgroups";
+    NggExportRecordLayout layout;
+    std::string why;
+    const auto out = run_synthetic(code, 2, true, 1, &layout, &why);
+    ASSERT_FALSE(out.empty()) << why;
+    constexpr uint64_t bits = 0x0505'0000'3f3full;
+    for (uint32_t thread = 0; thread < 128; ++thread) {
+        const uint32_t lane = thread % 64u;
+        const uint32_t* r = &out[layout.record_offset(2, 0, thread)];
+        EXPECT_EQ(r[5], bits >> lane & 1 ? 64u : launch_word(0, thread, 3)) << "thread " << thread;
+        EXPECT_EQ(r[6], lane & 0x3f3fu) << "thread " << thread;
+    }
+}
+
 // Astro Bot's lens sprites compare registers that one path never wrote. Hardware loads v0-v8 only, so
 // the guest reads whatever an earlier wave left there and the program is compiled (ADR 0038).
 TEST(NggSubgroupShell, ACompareOfAVgprHardwareNeverLoadsIsArbitraryNotARefusal) {

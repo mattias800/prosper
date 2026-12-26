@@ -140,8 +140,7 @@ std::optional<bool> BufferCaseRoutes::resolve_format() {
         // turn SQ_SEL_1 into zero. Apply the result only to active EXEC lanes, preserving
         // the old destination in masked lanes, and never declare a backing buffer.
         if (is_store) {
-            buf_op.how = "reject-zero-record-format-store";
-            ok = false;
+            buf_op.how = "zero-record-format-store";   // every record is out of range: dropped
             return true;
         }
         for (uint32_t k = 0; k < n; ++k) {

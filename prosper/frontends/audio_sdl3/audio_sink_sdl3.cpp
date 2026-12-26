@@ -338,6 +338,13 @@ public:
     }
 
     void output(int port, const void* pcm, int frames) override {
+        deliver(port, pcm, frames, true);
+    }
+    void queue(int port, const void* pcm, int frames) override {
+        deliver(port, pcm, frames, false);
+    }
+
+    void deliver(int port, const void* pcm, int frames, bool paced) {
         if (port < 1 || port > kMaxPorts) return;
         // Block before touching the SDL queue. Pausing the device preserves samples that were
         // already accepted; this gate prevents guest audio threads from filling it while paused.
@@ -375,7 +382,7 @@ public:
                     SDL_Log("[audio-dbg] port=%d gap=%.2fms frames=%d queued_before=%d (grain=%d)",
                             port, gap, frames, queued, s.grain_bytes);
             }
-            freq = s.freq;
+            freq = paced ? s.freq : 0;
             if (freq > 0) {
                 // Pace EACH call one grain of wall-clock time apart (real sceAudioOutOutput blocks
                 // until the hardware ring frees one grain — evenly spaced, never bursty). The old
@@ -471,7 +478,6 @@ public:
             }
 
         }
-
     }
 
     // PROSPER_AUDIO_QUEUE_TIMELINE: a time-based sampler of every open port's queue level.
