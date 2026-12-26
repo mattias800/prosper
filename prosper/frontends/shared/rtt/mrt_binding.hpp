@@ -4,6 +4,7 @@
 
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/state/render_state.hpp"
+#include "gpu/texture/srgb_views_vk.hpp"
 #include "shared/rtt/mrt_extent.hpp"
 #include "shared/rtt/rtt_scale.hpp"
 
@@ -216,7 +217,13 @@ bool mrt_same_color_pass(const prosper::gpu::DrawItem& first,
             : mrt_active_color(first, slot, format_defined);
         const uint64_t b_base = slot == 0 ? b.base
             : mrt_active_color(candidate, slot, format_defined);
-        if (a_base != b_base || format_at(first, slot) != format_at(candidate, slot))
+        // One pass writes a target through one view, which encodes for all of its draws or for none.
+        const auto encodes = [&](const prosper::gpu::DrawItem& draw) {
+            return prosper::gpu::guest_target_is_srgb(
+                static_cast<VkFormat>(mrt_raw_format(draw, slot)));
+        };
+        if (a_base != b_base || format_at(first, slot) != format_at(candidate, slot) ||
+            encodes(first) != encodes(candidate))
             return false;
         const bool active = slot == 0 || a_base || b_base;
         if (active && mrt_extent_conflicts(a.width, a.height, b.width, b.height))

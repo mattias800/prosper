@@ -693,6 +693,11 @@ inline bool valid_raw_offset_scalar_snapshot_resource(const ShaderResource& reso
            valid_owned_raw_snapshot_resource(resource, resource.size);
 }
 
+inline bool has_srgb_form(DataFormat format) {
+    return format == DataFormat::Unorm8 || format == DataFormat::Bc1 || format == DataFormat::Bc2 ||
+           format == DataFormat::Bc3 || format == DataFormat::Bc7;
+}
+
 // Decode the exact SQ_IMG_SAMP state consumed by one MIMG instruction. Metadata describes a
 // texture's usual paired sampler, but shaders may load or patch a different S# before the sample.
 // In that case instruction-time descriptor folding is authoritative.
@@ -708,6 +713,9 @@ inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sa
     resource.max_aniso_ratio    = (sampler[0] >> 9)  & 0x7u;
     resource.depth_compare_func = (sampler[0] >> 12) & 0x7u;
     resource.unnormalized       = (sampler[0] >> 15) & 0x1u;
+    // FORCE_DEGAMMA reads an 8-bit or BC1/2/3/7 colour as sRGB; SKIP_DEGAMMA reads an sRGB one raw.
+    if ((sampler[0] >> 20) & 1u) resource.srgb = resource.srgb || has_srgb_form(resource.format);
+    if (sampler[0] >> 31) resource.srgb = false;
     resource.min_lod            = static_cast<float>(sampler[1] & 0xFFFu) / 256.0f;
     resource.max_lod            = static_cast<float>((sampler[1] >> 12) & 0xFFFu) / 256.0f;
     if (!mip_mode) {
@@ -746,11 +754,14 @@ inline GatherLodTerms gather_lod_terms(const ShaderResource& resource) {
 
 // Attach one exact MIMG use to an otherwise identical metadata resource. The use may carry a live
 // S# that differs from the metadata slot's paired sampler; retaining the old normalized sampler
-// while publishing the new fetch PC creates a self-contradictory resource record.
-inline bool attach_image_use(ShaderResource& resource, uint32_t use_pc,
-                             const uint32_t* sampler) {
+// while publishing the new fetch PC creates a self-contradictory resource record. `srgb_format` is what
+// the use's own T# says: the metadata sampler may have forced or skipped the conversion, and a load has
+// no sampler to do either.
+inline bool attach_image_use(ShaderResource& resource, uint32_t use_pc, const uint32_t* sampler,
+                             bool srgb_format) {
     if (resource.fetch_pc != 0xFFFFFFFFu && resource.fetch_pc != use_pc) return false;
     resource.fetch_pc = use_pc;
+    resource.srgb = srgb_format;
     if (resource.cls == ResourceClass::Texture && sampler)
         apply_sampler_descriptor(resource, sampler);
     return true;

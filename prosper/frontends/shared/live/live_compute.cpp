@@ -65,6 +65,7 @@
 #include "shared/perf/performance_capture.hpp"      // bounded F8 post-trigger compute timing
 #include "shared/perf/performance_timing_policy.hpp" // F8 measures without enabling verbose timing logs
 
+#include "gpu/texture/srgb_views_vk.hpp"
 #include "gpu/texture/bc_decode.hpp"
 #include "gpu/diagnostics/vk_object_names.hpp"   // #3578
 #include "diagnostics/watch_list.hpp"   // strict opt-in address trace
@@ -9075,6 +9076,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                                     {sampled_components, renderer_owned,
                                                      renderer_same_float16, bi.imported || dim_3d});
             const bool sampled_unorm8_native = !bi.storage && r->format == DataFormat::Unorm8 &&
+                                               !r->srgb &&
                                                (sampled_components == 1 || sampled_components == 2);
             const bool sampled_unorm16_native = !bi.storage && r->format == DataFormat::Unorm16 &&
                                                 (sampled_components == 1 || sampled_components == 2 ||
@@ -10937,6 +10939,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // An imported binding already holds the renderer's image; only the view/sampler below
             // are ours to create. `ici` is still filled above so the view matches its format/layers.
             const auto image_allocation_start = ComputeClock::now();
+            std::optional<prosper::gpu::SrgbViewsAllowed> srgb_views;
+            if (!bi.storage || bi.graphics_sampled_usage) srgb_views.emplace(ici);
             if (!bi.imported && !bi.image) {
                 if (!vk_ok(vkCreateImage(ctx.device, &ici, nullptr, &bi.image),
                            "image-create")) { images_ready = false; break; }
@@ -10970,6 +10974,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                      : dim_2d_array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
                                                     : VK_IMAGE_VIEW_TYPE_2D);
             vci.format = ici.format;
+            if (!bi.storage && r->srgb) {   // decoded to linear light when it is read
+                vci.format = prosper::gpu::sampled_view_format(ici.format, true);
+                vci.pNext = &prosper::gpu::kSampledViewUsage;
+            }
             if (!bi.storage) {
                 // T# DST_SEL routing. #4291: a BGRA-as-RGBA renderer image bound in place needs the
                 // selector in the host image's component order, as the graphics sampled path does.

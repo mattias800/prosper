@@ -511,6 +511,8 @@ a slightly different camera, so the per-pixel column is indicative only.
 - **Still wrong:**
   - The frame is still brighter than the oracle (67 against 44), and stones and the shrine are
     paler and less saturated.
+    **2026-12-26:** 50.7 against 44.4 with sRGB textures and targets handled as the hardware does
+    (#263); 70.0 before. The colours are still too grey.
   - The white foreground flowers are absent.
   - The 1×1 exposure target reads (2.0, 2.0, 1.0, 2.0) on every arm. Its draw (`0x5009a20000`)
     binds only the 1×1 placeholder texture in every slot, so this looks like a fixed exposure from

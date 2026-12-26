@@ -101,8 +101,6 @@ std::vector<uint8_t> tile_blocks(const std::vector<uint8_t>& linear, uint32_t bw
 
 int main(int argc, char** argv) {
     const bool decoder_arm = argc == 2 && std::strcmp(argv[1], "--decoder") == 0;
-    // --bc6h-hdr (ctest sets PROSPER_NATIVE_BC6H_HDR=1): BC6H opts back into the native upload.
-    const bool bc6h_hdr_arm = argc == 2 && std::strcmp(argv[1], "--bc6h-hdr") == 0;
     prosper::register_builtin_hle();
     const uint32_t vs_rdna[] = {
         0x36020081u, 0x2C040081u, 0x7E020D01u, 0x7E040D02u, 0x7E0A02F6u, 0x7E0C02F2u, 0x10020B01u,
@@ -121,15 +119,9 @@ int main(int argc, char** argv) {
         check(prosper::frontend::native_bc_sampled_format(r, false) == VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
               "BC1 maps to the RGBA (punch-through alpha) variant the decoder implements");
         r.format = DataFormat::Bc6;
-        check(prosper::frontend::native_bc6h_hdr_enabled() == bc6h_hdr_arm,
-              "the BC6H HDR opt-in follows PROSPER_NATIVE_BC6H_HDR");
-        check(prosper::frontend::native_bc_sampled_format(r, false) ==
-                  (bc6h_hdr_arm ? VK_FORMAT_BC6H_UFLOAT_BLOCK : 0u),
-              "BC6H UF16 keeps the clamping decoder unless HDR is opted into (#4496)");
-        // The chain half of the same rule: allowing declared mips must not make BC6H native.
+        check(prosper::frontend::native_bc_sampled_format(r, false) == VK_FORMAT_BC6H_UFLOAT_BLOCK,
+              "BC6H keeps its values above 1.0 (#4496)");
         r.declared_mip_levels = 4;
-        check((prosper::frontend::native_bc_sampled_format(r, true) != 0u) == bc6h_hdr_arm,
-              "a BC6H mip chain keeps the decoder too unless HDR is opted into (#4496)");
         r.format = DataFormat::Bc7;
         check(prosper::frontend::native_bc_sampled_format(r, false) == 0u &&
                   prosper::frontend::native_bc_sampled_format(r, true) != 0u,
@@ -245,9 +237,7 @@ int main(int argc, char** argv) {
             check(worst <= f.tolerance, "sampled texels match the CPU decoder within tolerance");
             const uint64_t native_bytes = uint64_t(BW) * BH * bb;
             const uint64_t decoded_bytes = uint64_t(W) * H * 4;
-            // BC6H stays on the decoder by default even where the device samples it (#4496).
-            const bool bc6h = f.format == DataFormat::Bc6 || f.format == DataFormat::Bc6Signed;
-            if (expect_native && (!bc6h || bc6h_hdr_arm))
+            if (expect_native)
                 check(stats.upload_bytes == native_bytes,
                       "native path uploads ceil(w/4)*ceil(h/4) blocks, not decoded texels");
             else
@@ -255,11 +245,9 @@ int main(int argc, char** argv) {
                       "decoder path uploads w*h RGBA8 texels");
         }
     }
-    // #4496: by default a BC6H texel is clamped BEFORE the shader multiplies it, the interim rule
-    // while this renderer is gamma-space end to end (#263). Every texel of this texture saturates
-    // the clamping decoder on all three channels, and the fragment program halves the sample:
-    // clamped it writes 0.5, unclamped it writes min(value / 2, 1), which is brighter for any
-    // value above 1.0.
+    // A BC6H texel keeps its value above 1.0 until the shader multiplies it (#4496). Every texel of
+    // this texture saturates the clamping decoder on all three channels, and the fragment program
+    // halves the sample: min(value / 2, 1) is brighter than the 0.5 a clamped texel gives.
     {
         const uint32_t half_ps[] = {
             0x100000ffu, std::bit_cast<uint32_t>(1.0f / W),
@@ -330,14 +318,13 @@ int main(int argc, char** argv) {
                 clamped += actual[i + c] >= 125 && actual[i + c] <= 130;   // 0.5 of a clamped 1.0
                 brighter += actual[i + c] > 140;   // half of an HDR value
             }
-        std::printf("  bc6h-hdr-clamp: channels=%u at-half=%u brighter=%u native-arm=%d\n",
-                    channels, clamped, brighter, bc6h_hdr_arm && expect_native);
-        if (bc6h_hdr_arm && expect_native)
+        std::printf("  bc6h-hdr-clamp: channels=%u at-half=%u brighter=%u native=%d\n", channels,
+                    clamped, brighter, expect_native);
+        if (expect_native)
             check(channels && brighter * 10u >= channels * 9u,
-                  "opted-in native BC6H delivers values above 1.0 to the shader");
+                  "BC6H delivers values above 1.0 to the shader");
         else
-            check(channels && clamped == channels,
-                  "BC6H values above 1.0 are clamped before the shader multiplies them (#4496)");
+            check(channels && clamped == channels, "the CPU decoder clamps BC6H to 1.0");
     }
     // Guest mip chain (#3873): a tiled BC texture declaring a chain uploads the guest's OWN levels,
     // because a block format cannot be blit-generated. Each level holds different random blocks, so

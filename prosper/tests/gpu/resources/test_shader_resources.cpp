@@ -469,8 +469,7 @@ TEST(ShaderResources, Contract) {
             0x3F00u | (1u << 20) | (2u << 22) | (3u << 26),
             2u << 30,
         };
-        CHECK(attach_image_use(texture, 0x138u, sampler) &&
-                  texture.fetch_pc == 0x138u &&
+        CHECK(attach_image_use(texture, 0x138u, sampler, false) && texture.fetch_pc == 0x138u &&
                   texture.addr_uvw[0] == 0u && texture.addr_uvw[1] == 1u &&
                   texture.addr_uvw[2] == 6u && texture.mag_filter == 1u &&
                   texture.min_filter == 1u && texture.mip_filter == 1u &&
@@ -490,8 +489,8 @@ TEST(ShaderResources, Contract) {
         CHECK(base_only.mip_filter == 0u && base_only.min_lod == 0.0f && base_only.max_lod < 0.5f,
               "a disabled mip filter reads the base level only");
         const uint32_t retained_address_u = texture.addr_uvw[0];
-        CHECK(!attach_image_use(texture, 0x139u, sampler) &&
-                  texture.fetch_pc == 0x138u && texture.addr_uvw[0] == retained_address_u,
+        CHECK(!attach_image_use(texture, 0x139u, sampler, false) && texture.fetch_pc == 0x138u &&
+                  texture.addr_uvw[0] == retained_address_u,
               "a resource already owned by another image PC is not mutated during merge");
     }
 

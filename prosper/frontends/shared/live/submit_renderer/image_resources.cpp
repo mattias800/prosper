@@ -1208,6 +1208,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                                                 r.format) &&
                   r.cls == RC::Texture &&
                   (!float32_layered_texture || float32_array);
+              fr.srgb = r.srgb;
               fr.guest_array =
                   guest_array || (fr.is_storage_image && reflected_binding->image_arrayed);
               const bool is_array = guest_array &&
@@ -1398,9 +1399,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // multi-layer array still fails and keeps the expanded path.
               const bool native_r8_sampled =
                   r.cls == RC::Texture && prosper::frontend::avp_plane_is_one_layer_2d(r) &&
-                  r.format == prosper::gpu::DataFormat::Unorm8 &&
-                  r.num_components == 1 && r.tile_mode == 0u &&
-                  !r.compression_enabled && !linear_padded_read;
+                  r.format == prosper::gpu::DataFormat::Unorm8 && r.num_components == 1 &&
+                  r.tile_mode == 0u && !r.srgb && !r.compression_enabled && !linear_padded_read;
               // AvPlayer's exact chroma plane is interleaved RG8. Keeping it native halves
               // the upload bytes and avoids CPU RGBA expansion while the descriptor swizzle
               // preserves U/V. A pitch-padded source is copied row-by-row below.
@@ -1413,7 +1413,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // A tiled plane instead falls to the `bpt < 4` path below, which detiles at
               // the real 2-byte element size and then preserves both U and V because
               // avplayer_chroma_layout is set.
-              const bool native_rg8_sampled = avplayer_chroma_layout && r.tile_mode == 0u;
+              const bool native_rg8_sampled =
+                  avplayer_chroma_layout && r.tile_mode == 0u && !r.srgb;
               // R11G11B10F is already a native Vulkan sampled format. Preserve the packed
               // words after detiling instead of expanding to RGBA8: the old conversion
               // clamped every HDR channel above 1.0, destroying environment-light energy.

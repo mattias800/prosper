@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -139,6 +140,48 @@ INSTANTIATE_TEST_SUITE_P(
                 : std::get<2>(info.param) == Dim::Array ? "Array"
                                                         : "Volume");
     });
+
+// Colours of an sRGB texture reach the shader in linear light, alpha as it is stored (#263).
+TEST(ComputeSrgbTexture, ColoursAreLinearAndAlphaIsNot) {
+    live::execute_live_compute_items({});
+    if (!live::live_compute_storage_image_device().features.storage_image_capable())
+        GTEST_SKIP() << "device cannot execute the production storage-image contract";
+    const auto to_linear = [](float c) {
+        return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    };
+    for (const DataFormat format : {DataFormat::Unorm8, DataFormat::Bc7}) {
+        SCOPED_TRACE(static_cast<uint32_t>(format));
+        const bool blocks = format == DataFormat::Bc7;
+        std::vector<uint8_t> guest;
+        std::vector<uint8_t> stored(size_t{kWidth} * kBcHeight * 4);
+        if (blocks) {
+            guest = blocks_of(format, size_t{kWidth / 4} * ((kBcHeight + 3) / 4));
+            ASSERT_TRUE(bc_decode_surface(stored.data(), guest.data(), guest.size(), kWidth,
+                                          kBcHeight, format));
+        } else {
+            for (size_t i = 0; i < stored.size(); ++i) stored[i] = static_cast<uint8_t>(i * 37);
+            guest = stored;
+        }
+        ShaderResource source = image(4, format, 4, guest);
+        source.height = kBcHeight;
+        source.srgb = true;
+        std::vector<uint8_t> output(size_t{kWidth} * kHeight * 16, 0);
+        const ComputeItem item =
+            row_item(load_row(Dim::Flat), source, image(5, DataFormat::Float32, 4, output));
+        ASSERT_FALSE(item.spirv.empty());
+        ASSERT_TRUE(live::execute_live_compute_items({item}));
+        for (uint32_t x = 0; x < kWidth; ++x) {
+            std::array<float, 4> texel{};
+            std::memcpy(texel.data(), output.data() + size_t{x} * 16, 16);
+            const uint8_t* bytes = stored.data() + (size_t{kRow} * kWidth + x) * 4;
+            for (uint32_t c = 0; c < 4; ++c) {
+                const float want = static_cast<float>(bytes[c]) / 255.0f;
+                ASSERT_NEAR(texel[c], c == 3 ? want : to_linear(want), blocks ? 0.01f : 0.002f)
+                    << "x=" << x << " channel " << c;
+            }
+        }
+    }
+}
 
 TEST(ComputeBcFormats, KeepsTheDecoderWhereBlocksCannotGo) {
     ShaderResource r{};
