@@ -41,6 +41,9 @@ struct ComputeImageCacheKey {
     // image and its view failed VUID-VkImageViewCreateInfo-image-01003.
     // Appended LAST for the same positional-init reason.
     bool cube_compatible = false;
+    // The levels came from separate sources, the renderer's images among them, so guest memory does
+    // not say what this image holds.
+    bool assembled = false;
 
     bool operator==(const ComputeImageCacheKey& other) const = default;
 };
@@ -59,7 +62,9 @@ struct ComputeImageCacheKeyHash {
         mix(key.mip_tail_offset); mix(key.mip_tail_bytes);
         mix(key.mip_tail_x); mix(key.mip_tail_y); mix(key.vk_format);
         mix(key.storage); mix(key.in_mip_tail); mix(key.srgb); mix(key.depth_compare);
-        mix(key.mip_levels); mix(key.cube_compatible);
+        mix(key.mip_levels);
+        mix(key.cube_compatible);
+        mix(key.assembled);
         return result;
     }
 };

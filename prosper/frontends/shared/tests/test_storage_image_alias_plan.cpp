@@ -316,7 +316,8 @@ TEST(StorageImageAliasPlan, Contract) {
         CHECK(!prosper::frontend::compute_native_cube_sampled(cube_array, cube_view));
         CHECK(prosper::frontend::compute_image_alias_shape(cube_array, cube_view).array_layers == 1u);
 
-        context = "a STORAGE descriptor over the same cube is NOT admitted -- its writeback publishes one face (#3742)";
+        context = "a STORAGE descriptor over the same cube is NOT a cube view -- "
+                  "storage_cubes_as_arrays turns it into an array first (#3742)";
         SpirvDescriptorBinding storage_view = cube_view;
         storage_view.kind = SpirvDescriptorKind::StorageImage;
         storage_view.image_dim = 1u; storage_view.image_arrayed = true;

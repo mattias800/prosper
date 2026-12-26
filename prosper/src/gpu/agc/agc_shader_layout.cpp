@@ -339,12 +339,11 @@ bool gen5_image_format(uint32_t fmt, Gen5ImageFormatInfo* out) {
         case 173: bcn(DataFormat::Bc3, 4, 16);        break;   // BC3_UNORM
         case 174: bcn(DataFormat::Bc3, 4, 16, true);  break;   // BC3_SRGB
         case 175: bcn(DataFormat::Bc4, 1,  8);                    break; // BC4_UNORM
-        case 176: bcn(DataFormat::Bc4, 1,  8, false, true);       break; // BC4_SNORM (skip-only: signed)
+        case 176: bcn(DataFormat::Bc4Snorm, 1, 8, false, true); break;   // BC4_SNORM
         case 177: bcn(DataFormat::Bc5, 2, 16);                    break; // BC5_UNORM
-        case 178: bcn(DataFormat::Bc5, 2, 16, false, true);       break; // BC5_SNORM (skip-only: signed)
+        case 178: bcn(DataFormat::Bc5Snorm, 2, 16, false, true); break;   // BC5_SNORM
         case 179: bcn(DataFormat::Bc6, 3, 16);              break; // BC6H_UFLOAT (decoded, #273)
-        case 180: bcn(DataFormat::Bc6, 3, 16, false, true); break; // BC6H_SFLOAT (snorm flag = signed;
-                                                                   // still skipped: no live example)
+        case 180: bcn(DataFormat::Bc6Signed, 3, 16, false, true); break;   // BC6H_SFLOAT
         case 181: bcn(DataFormat::Bc7, 4, 16);        break;   // BC7_UNORM
         case 182: bcn(DataFormat::Bc7, 4, 16, true);  break;   // BC7_SRGB
         default: break;                                         // unmapped -> false
@@ -651,6 +650,7 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
         // volume-tail reader, so they keep the base-level-only rule.
         if (!fi.bytes_per_block || fi.block_width > 1) {
             view.supported = unshifted_view_supported();
+            if (view.supported && d.max_mip) warn_plain_level_zero_of_volume_chain(d);
             return view;
         }
         const TiledVolumeTailLayout tlayout = tiled_volume_tail_layout(
@@ -1098,7 +1098,7 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
             }
             const bool is_bcn = fi.block_width > 1;
             if (is_bcn && fi.snorm) {
-                wr_drop("signed block-compressed format (decode not wired)");
+                wr_drop("signed block-compressed storage image");
                 continue;
             }
             const DecodedImageView view = image_base_level_view(d, fi);
@@ -1446,22 +1446,7 @@ ShaderResourceTable build_shader_resources(const AgcShaderHeader& shdr,
                 fi.format = DataFormat::Unorm8; fi.num_components = 4; fi.bytes_per_block = 4;
                 fi.block_width = fi.block_height = 1;
             }
-            // Block-compressed: BC1/2/3/4/5/7 AND BC6H_UF16 are decoded to RGBA8 on upload
-            // (bc_decode, #290/#273 — BC6H clamps >1.0 HDR energy like the fp16 path). Still
-            // skipped: SIGNED variants (BC4/BC5 SNORM, BC6H SF16 — the UNORM8 upload can't carry
-            // signed samples; a remapped decode would be numerically wrong).
             const bool is_bcn = fi.block_width > 1;
-            if (is_bcn && fi.snorm) {
-                if (!warned[d.format & 511u].exchange(true)) {
-                    fprintf(stderr,
-                            "[t#] Gen5 IMG_FMT %u is %s (%ux%u T#) -> decode not "
-                            "wired; skipping texture binding\n",
-                            d.format, fi.format == DataFormat::Bc6 ? "BC6H SF16" : "SNORM BCn",
-                            d.width, d.height);
-                }
-                tex_drop(slot, off, s.size(), "signed block-compressed format (decode not wired)");
-                continue;
-            }
             ShaderResource r;
             const DecodedImageView view = image_base_level_view(d, fi);
             if (!view.supported) {

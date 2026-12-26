@@ -6,6 +6,7 @@
 #include "shared/live/submit_renderer/depth_array_color_overlap.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
+#include "shared/live/submit_renderer/guest_mip_levels.hpp"
 #include "shared/live/submit_renderer/integer_sampled_upload.hpp"
 #include "shared/live/submit_renderer/native_bc_chain_audit.hpp"
 #include "shared/live/submit_renderer/synthetic_texture.hpp"
@@ -1468,8 +1469,6 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool native_bc_mip_chain = native_bc_sampled && native_bc_chain_modelled;
               const uint32_t native_bc_chain_levels =
                   native_bc_mip_chain ? native_bc_plan->level_count : 0u;
-              const uint64_t native_bc_chain_base = native_bc_mip_chain
-                  ? sampled_source_addr - native_bc_plan->levels[0].byte_offset : 0u;
               // The guest's own levels of a sampled 3D texture (#5561). RGBA8 only: its texels go
               // to the backend unchanged, so every level is the same copy as level zero.
               const prosper::gpu::MipChainPlan volume_chain_plan =
@@ -1586,6 +1585,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   has_live_rtt || has_ds_live ? VK_FORMAT_UNDEFINED
                                               : integer_sampled_format(r, *reflected_binding);
               const bool native_uint_sampled = uint_sampled_format != VK_FORMAT_UNDEFINED;
+              const prosper::gpu::MipChainPlan uint_chain_plan =
+                  integer_mip_chain_plan(r, uint_sampled_format);
+              // The guest levels that are packed into one upload, in the guest's own blocks or texels.
+              const prosper::gpu::MipChainPlan* packed_plan = native_bc_mip_chain ? native_bc_plan
+                                                              : uint_chain_plan.valid
+                                                                  ? &uint_chain_plan
+                                                                  : nullptr;
+              const uint64_t packed_chain_base =
+                  packed_plan ? sampled_source_addr - packed_plan->levels[0].byte_offset : 0u;
               const VkFormat decoded_texture_format =
                   float32_array                ? VK_FORMAT_R32G32B32A32_SFLOAT
                   : has_cpu_live_rtt           ? live_rtt->second.format
@@ -1714,18 +1722,19 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   prosper::gpu::gfx10_dcc_fast_clear_rgba8(
                       persistent_dcc_clear_pixel, 1, sampled_dcc_metadata.data(),
                       sampled_dcc_metadata.size(), r.num_components, r.alpha_is_on_msb);
-              // A native BC chain's pixels depend on every level, so the cache validates
+              // A packed chain's pixels depend on every level, so the cache validates
               // (and watches) the whole allocation, not level 0 alone.
-              const bool persistent_chain_source =
-                  native_bc_mip_chain && persistent_base_source_size != 0;
-              const uint64_t persistent_source_addr = persistent_dcc_fast_clear
-                  ? r.metadata_addr
-                  : (persistent_chain_source ? native_bc_chain_base : sampled_source_addr);
-              const size_t persistent_source_size = persistent_dcc_fast_clear
-                  ? sampled_dcc_metadata.size()
-                  : (persistent_chain_source
-                         ? static_cast<size_t>(native_bc_plan->allocation_bytes)
-                         : persistent_base_source_size);
+              const bool persistent_chain_source = packed_plan && persistent_base_source_size != 0;
+              const uint64_t persistent_source_addr =
+                  persistent_dcc_fast_clear
+                      ? r.metadata_addr
+                      : (persistent_chain_source ? packed_chain_base : sampled_source_addr);
+              const size_t persistent_source_size =
+                  persistent_dcc_fast_clear
+                      ? sampled_dcc_metadata.size()
+                      : (persistent_chain_source
+                             ? static_cast<size_t>(packed_plan->allocation_bytes)
+                             : persistent_base_source_size);
               resource_persistent_source_size = persistent_source_size;
               resource_texture_source_bytes = persistent_source_size;
               if (texref_census)
@@ -2017,9 +2026,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // packed level count are exactly what this reference would produce.
               // A 3D texture's packed chain has the same hazard (#5561).
               const uint32_t expected_packed_mip_levels =
-                  native_bc_mip_chain ? native_bc_chain_levels : volume_chain_levels;
+                  packed_plan ? packed_plan->level_count : volume_chain_levels;
               auto native_bc_entry_matches = [&](VkFormat entry_format, uint32_t entry_levels) {
-                  if (is_volume) return entry_levels == expected_packed_mip_levels;
+                  if (is_volume || uint_chain_plan.valid)
+                      return entry_levels == expected_packed_mip_levels;
                   if (!native_bc_sampled &&
                       prosper::test::backend_block_compressed_bytes(entry_format) == 0u)
                       return true;
@@ -2795,7 +2805,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       fr.declared_mip_levels = r.declared_mip_levels;
                   // native_bc_entry_matches proved the entry packs exactly this many levels;
                   // the byte count lets the backend refuse anything it cannot read.
-                  if (volume_chain_levels ||
+                  if (volume_chain_levels || packed_plan ||
                       prosper::test::backend_block_compressed_bytes(fr.texture_format)) {
                       fr.uploaded_mip_levels = decoded_reuse->packed_mip_levels;
                       fr.tex_byte_size = decoded_reuse->pixels_bytes;
@@ -3113,14 +3123,16 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   prosper::test::backend_color_bytes_per_pixel(decoded_texture_format);
               // A native BC surface holds ceil(w/4) x ceil(h/4) blocks, not texels
               // (output_bpp is 0 for a block format by design).
-              size_t nb = native_bc_sampled
-                  ? static_cast<size_t>(native_bc_mip_chain
-                        ? prosper::test::backend_texture_chain_bytes(
-                              decoded_texture_format, tw, th, native_bc_chain_levels)
-                        : prosper::test::backend_texture_bytes(
-                              decoded_texture_format, tw, th))
-                  : volume_texels * output_bpp *
-                        (is_cube ? 6u : (is_array ? decoded_layers : 1u));
+              size_t nb =
+                  native_bc_sampled || packed_plan
+                      ? static_cast<size_t>(
+                            packed_plan
+                                ? prosper::test::backend_texture_chain_bytes(
+                                      decoded_texture_format, tw, th, packed_plan->level_count)
+                                : prosper::test::backend_texture_bytes(decoded_texture_format, tw,
+                                                                       th))
+                      : volume_texels * output_bpp *
+                            (is_cube ? 6u : (is_array ? decoded_layers : 1u));
               size_t linear_source_prefix_size = 0;
               bool decoder_source_snapshot_ready = false;
               size_t decoder_source_prefix_size = 0;
@@ -4291,41 +4303,16 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       std::fill(texture_pixels.begin(), texture_pixels.end(), 0);
                   }
               } else if (native_uint_sampled) {
-                  read_integer_sampled_texels(r, sampled_source_addr, output_bpp,
-                                              no_direct_texture_source, texture_pixels);
+                  if (packed_plan)
+                      read_guest_mip_levels(r, *packed_plan, packed_chain_base, 1u, output_bpp,
+                                            texture_pixels);
+                  else
+                      read_integer_sampled_texels(r, sampled_source_addr, output_bpp,
+                                                  no_direct_texture_source, texture_pixels);
                   narrow_decode_done = true;   // detiled at its own element size; keeps the swizzle
               } else if (bcb && native_bc_mip_chain) {
-                  // Every guest level, block-detiled at its own placement and packed level
-                  // 0 first -- the layout backend_texture_chain_bytes describes. Levels in
-                  // the shared tail read the allocation's first block at their element
-                  // coordinates, exactly as a tail-selected single-level view does.
-                  const bool tiled_chain = !PROSPER_ENV_VALUE("PROSPER_NODETILE");
-                  size_t offset = 0;
-                  for (uint32_t level = 0; level < native_bc_chain_levels; ++level) {
-                      const prosper::gpu::MipChainLevel& L = native_bc_plan->levels[level];
-                      const uint32_t lbw = (L.width + 3u) / 4u;
-                      const uint32_t lbh = (L.height + 3u) / 4u;
-                      const size_t level_bytes = static_cast<size_t>(lbw) * lbh * bcb;
-                      if (!tiled_chain || offset + level_bytes > texture_pixels.size()) {
-                          std::fill(texture_pixels.begin(), texture_pixels.end(), 0);
-                          break;
-                      }
-                      uint8_t* dst = texture_pixels.data() + offset;
-                      std::fill(dst, dst + level_bytes, 0);
-                      const size_t span = L.in_tail ? L.tail_block_bytes : L.byte_size;
-                      prosper::frontend::DecodeScratchPool::Lease src =
-                          prosper::frontend::decode_scratch_pool().take(span);
-                      src.zero_tail(copy_resource(
-                          src.data(), native_bc_chain_base + L.byte_offset, span));
-                      if (L.in_tail)
-                          prosper::gpu::detile_elements_level(
-                              dst, src.data(), span, lbw, lbh, bcb, r.tile_mode,
-                              L.tail_x, L.tail_y);
-                      else
-                          prosper::gpu::detile_elements(
-                              dst, src.data(), span, lbw, lbh, bcb, r.tile_mode);
-                      offset += level_bytes;
-                  }
+                  read_guest_mip_levels(r, *packed_plan, packed_chain_base, 4u, bcb,
+                                        texture_pixels);
                   // PROSPER_NATIVE_BC_CHAIN_AUDIT=1: does each level's placement hold this
                   // texture's own level? A real mip is close to the 2x2 box of the level above
                   // it; a foreign or unwritten region is not. Level 1 alone is not enough: the
@@ -4350,6 +4337,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   if (linear_source_prefix_size < texture_pixels.size())
                       std::fill(texture_pixels.begin() + linear_source_prefix_size,
                                 texture_pixels.end(), 0);
+              } else if (bcb && is_volume) {
+                  decode_block_compressed_volume(texture_pixels, r, copy_resource);
               } else if (bcb) {
                   uint32_t bw = (tw + 3) / 4, bh = (th + 3) / 4;
                   // Block-detile: tiled_elements_bytes/detile_elements now derive the 4KB
@@ -4969,9 +4958,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // #1272: see the reuse path — plain 2D guest textures only.
               if (!is_volume && !cube_done)
                   fr.declared_mip_levels = r.declared_mip_levels;
-              if (native_bc_mip_chain && !rtt_hit && fr.texture_format == native_bc_format)
-                  fr.uploaded_mip_levels = native_bc_chain_levels;
-              if (native_bc_sampled && !rtt_hit && fr.texture_format == native_bc_format)
+              if (packed_plan && !rtt_hit && fr.texture_format == decoded_texture_format)
+                  fr.uploaded_mip_levels = packed_plan->level_count;
+              if ((native_bc_sampled || packed_plan) && !rtt_hit &&
+                  fr.texture_format == decoded_texture_format)
                   fr.tex_byte_size = texture_pixels.size();
               // Failed/mismatched renderer readback must retry on the next use. Caching
               // its guest fallback under the renderer generation would freeze that fallback.

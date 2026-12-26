@@ -1,7 +1,10 @@
 #include "shared/live/submit_renderer/volume_chain_levels.hpp"
 
 #include "gpu/resources/volume_chain_upload.hpp"
+#include "gpu/texture/bc_decode.hpp"
+#include "gpu/texture/tile.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +27,30 @@ void decode_volume_level_zero(uint8_t* pixels, size_t pixel_bytes, const uint8_t
                      "not be read from %zu guest bytes -- uploading zeros\n",
                      static_cast<unsigned long long>(resource.gpu_addr), resource.width,
                      resource.height, resource.depth, resource.tile_mode, guest_bytes);
+}
+
+void decode_block_compressed_volume(
+    std::vector<uint8_t>& pixels, const prosper::gpu::ShaderResource& resource,
+    const std::function<size_t(uint8_t*, uint64_t, size_t)>& read_guest) {
+    const prosper::gpu::ShaderResource blocks = prosper::gpu::blocks_as_texels(resource);
+    const uint32_t block_bytes = prosper::gpu::bc_block_bytes(resource.format);
+    const size_t slice = size_t{blocks.width} * blocks.height * block_bytes;
+    const size_t slice_pixels = size_t{resource.width} * resource.height * 4u;
+    std::fill(pixels.begin(), pixels.end(), uint8_t{0});
+    if (pixels.size() != slice_pixels * resource.depth) return;
+    std::vector<uint8_t> linear(slice * resource.depth);
+    if (prosper::gpu::tile_mode_is_tiled(resource.tile_mode)) {
+        std::vector<uint8_t> guest(prosper::gpu::volume_source_bytes(blocks, block_bytes));
+        const size_t got = read_guest(guest.data(), resource.gpu_addr, guest.size());
+        decode_volume_level_zero(linear.data(), linear.size(), guest.data(), got, blocks,
+                                 block_bytes);
+    } else {
+        (void)read_guest(linear.data(), resource.gpu_addr, linear.size());
+    }
+    for (uint32_t z = 0; z < resource.depth; ++z)
+        (void)prosper::gpu::bc_decode_surface(pixels.data() + slice_pixels * z,
+                                              linear.data() + slice * z, slice, resource.width,
+                                              resource.height, resource.format);
 }
 
 bool append_volume_chain_levels(

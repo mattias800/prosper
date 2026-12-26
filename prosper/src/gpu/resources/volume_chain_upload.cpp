@@ -32,6 +32,12 @@ size_t volume_source_bytes(const ShaderResource& r, uint32_t bytes_per_texel) {
     return tiled_volume_bytes(r.width, r.height, r.depth, r.tile_mode, bytes_per_texel);
 }
 
+ShaderResource blocks_as_texels(ShaderResource resource) {
+    resource.width = (resource.width + 3u) / 4u;
+    resource.height = (resource.height + 3u) / 4u;
+    return resource;
+}
+
 bool volume_layout_applies(const ShaderResource& r, uint32_t bytes_per_texel) {
     return r.img_dim == 2u &&
            (r.depth > 1u || r.in_mip_tail || interleaved_level_zero(r, bytes_per_texel).supported);

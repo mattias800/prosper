@@ -193,6 +193,10 @@
     // so it is valid only against a binding whose image really carries that many levels (#3048).
     void image_fetch_2d_lod(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
                             uint32_t lod_bits, uint32_t out[4]);
+    // The same for an image that may hold only the first levels. A level that it does not hold is
+    // read from its last one, at the same place in the picture.
+    void image_fetch_2d_held_lod(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
+                                 uint32_t lod_bits, uint32_t out[4]);
 
     void image_fetch_2d_array(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
                               uint32_t layer_bits, uint32_t out[4]);

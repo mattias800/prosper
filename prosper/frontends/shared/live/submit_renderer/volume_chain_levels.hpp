@@ -15,6 +15,11 @@ void decode_volume_level_zero(uint8_t* pixels, size_t pixel_bytes, const uint8_t
                               size_t guest_bytes, const prosper::gpu::ShaderResource& resource,
                               uint32_t bytes_per_texel);
 
+// The same for a block-compressed 3D texture that is decoded to RGBA8.
+void decode_block_compressed_volume(
+    std::vector<uint8_t>& pixels, const prosper::gpu::ShaderResource& resource,
+    const std::function<size_t(uint8_t*, uint64_t, size_t)>& read_guest);
+
 // Appends levels 1..N-1 of `plan` to `pixels`, which holds the tightly packed RGBA8 level zero. The
 // result is the layout backend_texture_chain_bytes describes. `read_guest(dst, address, bytes)`
 // returns how many bytes it could read. On false `pixels` is left as it was and one line is logged:

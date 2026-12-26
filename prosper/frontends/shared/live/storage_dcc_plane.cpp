@@ -16,7 +16,15 @@ using namespace prosper::gpu;
 const char* resolve_storage_dcc_plane(const ShaderResource& resource, StorageDccPlane& plane) {
     plane = {};
     if (!resource.compression_enabled) return nullptr;
-    const uint64_t bytes = gpu_capture_dcc_metadata_footprint(resource);
+    uint64_t bytes = gpu_capture_dcc_metadata_footprint(resource);
+    if (resource.img_dim == 5u && resource.depth > 1u) {
+        // The capture format counts one layer of an array. A dispatch writes them all.
+        ShaderResource layers = resource;
+        layers.img_dim = 2u;   // a volume's slices are laid out as an array's layers are
+        const uint64_t whole = gpu_capture_dcc_metadata_footprint(layers);
+        if (!resource.dcc_metadata_host_data || resource.dcc_metadata_host_data_size >= whole)
+            bytes = whole;
+    }
     if (!resource.metadata_addr || !bytes || bytes > UINT32_MAX)
         return "DCC metadata extent is unsupported";
     if (resource.dcc_metadata_host_data) {

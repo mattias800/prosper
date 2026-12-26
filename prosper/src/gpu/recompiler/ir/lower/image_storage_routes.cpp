@@ -138,7 +138,8 @@ bool ImageStorageRoutes::lower() {
         !single_layer_array_from_2d || (b.is_compute && !single_layer_array_native_disabled);
     const bool native_2d_storage =
         shader_resource_uses_native_2d_storage_image(*res, dim == Dim_2D, arrayed, ms) &&
-        single_layer_array_native_allowed;
+        single_layer_array_native_allowed &&
+        (res->img_dim != 3u || b.is_compute);   // draws keep raw texels for a cube
     const bool ordinary_3d = in.mimg_dim == SQ_DIM_3D && res->img_dim == 2 && res->depth &&
                              !arrayed && !ms && !res->depth_compare;
     const uint32_t native_support_bit =

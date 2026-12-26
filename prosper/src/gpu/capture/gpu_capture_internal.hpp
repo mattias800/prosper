@@ -446,7 +446,12 @@ inline uint64_t resource_footprint_impl(const ShaderResource& r, bool legacy_lin
     if (bc) {
         uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
         if (tile_mode_is_tiled(r.tile_mode)) {
-            decoded = tiled_elements_bytes(bw, bh, bc, r.tile_mode);
+            if (const ShaderResource blocks = blocks_as_texels(r);
+                volume_layout_applies(blocks, bc)) {
+                decoded = volume_source_bytes(blocks, bc);
+                decoded_is_volume = decoded != 0;
+            }
+            if (!decoded_is_volume) decoded = tiled_elements_bytes(bw, bh, bc, r.tile_mode);
         } else if (r.tile_mode == static_cast<uint32_t>(TileMode::Linear) &&
                    r.cls == ResourceClass::Texture &&
                    (r.img_dim == 1u ||

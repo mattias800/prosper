@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -20,10 +21,7 @@ namespace prosper::frontend {
 // Exactly six layers. A cube ARRAY (depth > 6) addresses more than one cube, and which cube a
 // sample resolves to is not established by anything here -- those stay skipped and loud.
 //
-// There is deliberately NO companion predicate for a cube bound as 2D-ARRAY STORAGE. That shape is
-// admissible on the binding side, but the storage WRITEBACK cannot publish it: its layered arm is
-// `backend_uses_2d_array`, which requires `img_dim == 5`, so a cube would write six faces and
-// publish one -- silently partial where the skip is loud. See #3742.
+// A cube bound as 2D-ARRAY STORAGE never reaches this: see storage_cubes_as_arrays below.
 inline bool compute_native_cube_sampled(
     const prosper::gpu::ShaderResource& resource,
     const prosper::gpu::SpirvDescriptorBinding& descriptor) {
@@ -31,6 +29,31 @@ inline bool compute_native_cube_sampled(
            descriptor.kind != prosper::gpu::SpirvDescriptorKind::StorageImage &&
            descriptor.image_dim == 3u && !descriptor.image_arrayed &&
            !descriptor.image_multisampled && resource.depth == 6u;
+}
+
+// In guest memory a cube is an array of its faces. Where the module declares a storage cube as a 2D
+// array, the dispatch gets a table that says so: binding, layer strides and writeback then all follow
+// the array route (#3742). Without such a binding, `table` itself.
+inline std::shared_ptr<prosper::gpu::ShaderResourceTable>
+storage_cubes_as_arrays(const std::vector<uint32_t>& words,
+                        const std::shared_ptr<prosper::gpu::ShaderResourceTable>& table) {
+    using namespace prosper::gpu;
+    if (!table || std::none_of(table->resources.begin(), table->resources.end(), [](const auto& r) {
+            return r.cls == ResourceClass::StorageImage && r.img_dim == 3u;
+        }))
+        return table;
+    const auto report = validate_spirv_descriptor_interface(words, table.get(), 0,
+                                                            SpirvShaderStage::Compute, false);
+    if (!report.ok()) return table;   // reported by the caller's own validation
+    auto arrays = std::make_shared<ShaderResourceTable>(*table);
+    for (auto& r : arrays->resources)
+        if (r.img_dim == 3u &&
+            std::any_of(report.descriptors.begin(), report.descriptors.end(), [&](const auto& d) {
+                return d.binding == r.binding && d.kind == SpirvDescriptorKind::StorageImage &&
+                       d.image_dim == 1u && d.image_arrayed && !d.image_multisampled;
+            }))
+            r.img_dim = 5u;
+    return arrays;
 }
 
 // Metadata only: this is the shape used by live compute before allocating an image. Validation

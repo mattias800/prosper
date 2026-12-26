@@ -3,6 +3,7 @@
 // layer's own address, so no kept image matches the array, yet its layers may all be on the GPU.
 // One layer comes from the kept image that stored it; any other must still hold what the array image
 // was last filled with. When a layer is neither, the whole array is read from guest memory as before.
+#include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include <cstdint>
@@ -42,6 +43,22 @@ bool stores_layer_of(const Key& key, const prosper::gpu::ShaderResource& r, uint
            !key.in_mip_tail && !key.depth_compare && key.vk_format == native_format;
 }
 
+// The same for one level of `r`'s mip chain. Levels of the packed tail share an address and differ in
+// their place inside.
+template <class Key>
+bool stores_level_of(const Key& key, const prosper::gpu::ShaderResource& r,
+                     const prosper::gpu::MipChainLevel& level, uint64_t address,
+                     uint32_t native_format) {
+    return key.storage && key.gpu_addr == address && !key.host_data &&
+           (key.img_dim == 1 || key.img_dim == 5) && key.depth == 1 && key.mip_levels == 1 &&
+           key.width == level.width && key.height == level.height && key.tile_mode == r.tile_mode &&
+           key.format == static_cast<uint32_t>(r.format) &&
+           key.components == (r.num_components ? r.num_components : 1u) && key.srgb == r.srgb &&
+           key.in_mip_tail == level.in_tail &&
+           (!level.in_tail || (key.mip_tail_x == level.tail_x && key.mip_tail_y == level.tail_y)) &&
+           !key.depth_compare && key.vk_format == native_format;
+}
+
 // Once per array: why its layers were read from guest memory. `layers` has one word per layer.
 inline void report_layers_from_guest_memory(const prosper::gpu::ShaderResource& r,
                                             const std::string& layers) {
@@ -52,21 +69,27 @@ inline void report_layers_from_guest_memory(const prosper::gpu::ShaderResource& 
                  r.compression_enabled ? " compressed" : "", layers.c_str());
 }
 
-// Per layer, whether guest memory changed since the array image was last filled from it.
+// Per layer or mip level, whether guest memory changed since the array image was last filled from it.
 struct ImageLayerWatches {
     std::vector<prosper::host::GuestWriteWatch> watches;
 
-    bool kept(uint32_t layer, const ImageLayers& layers, bool image_valid) const {
-        return image_valid && watches.size() == layers.count && watches[layer] &&
-               watches[layer].query() == prosper::host::GuestWriteWatchQuery::Unchanged;
+    bool kept(uint32_t part, uint32_t parts, bool image_valid) const {
+        return image_valid && watches.size() == parts && watches[part] &&
+               watches[part].query() == prosper::host::GuestWriteWatchQuery::Unchanged;
     }
     // Only for a fill that follows: a rearmed watch forgets the change it saw.
     void arm(const ImageLayers& layers, uint64_t address) {
-        watches.resize(layers.count);
         for (uint32_t l = 0; l < layers.count; ++l)
-            if (!watches[l] || !watches[l].rearm())
-                watches[l] = prosper::host::GuestWriteWatch::create(address + l * layers.stride,
-                                                                    layers.stride);
+            arm(l, layers.count, address + l * layers.stride, layers.stride);
+    }
+    void arm(uint32_t part, uint32_t parts, uint64_t address, uint64_t bytes) {
+        watches.resize(parts);
+        if (!watches[part] || !watches[part].rearm())
+            watches[part] = prosper::host::GuestWriteWatch::create(address, bytes);
+    }
+    void forget(uint32_t part, uint32_t parts) {
+        watches.resize(parts);
+        watches[part] = {};
     }
 };
 }   // namespace prosper::frontend

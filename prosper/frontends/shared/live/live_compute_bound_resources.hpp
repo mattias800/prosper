@@ -5,6 +5,7 @@
 // explicit state (ADR 0009 Stage 1) can name them without the whole backend.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -188,20 +189,28 @@ struct BoundImage {
     VkImage compute_transfer_seed = VK_NULL_HANDLE;
     ComputeImageCacheKey compute_transfer_seed_key{};
     bool compute_transfer_seed_borrowed = false;
-    // One entry per array layer when separate stores filled the layers; `compute_transfer_seed` is
-    // then null. A null image here is a layer this image already holds.
+    // One entry per array layer when separate stores filled the layers, or per mip level when the
+    // levels have separate sources; `compute_transfer_seed` is then null. Without an image and
+    // without `upload`, this image already holds the part.
     struct LayerSeed {
         VkImage image = VK_NULL_HANDLE;
         ComputeImageCacheKey key{};
+        uint64_t target_addr = 0;   // nonzero: the renderer's image, pinned by this address
+        uint32_t target_layout = 0;
+        bool upload = false;   // the staging buffer has it (levels only)
     };
     std::vector<LayerSeed> layer_seeds;
+    bool has_level_seeds() const { return mip_levels > 1u && !layer_seeds.empty(); }
+    bool uploads_seed_levels() const {
+        return has_level_seeds() && std::ranges::any_of(layer_seeds, &LayerSeed::upload);
+    }
     // Calls `use(key)` for every kept image borrowed to fill this one.
     template <class Use>
     void each_borrowed_seed(const Use& use) const {
         if (!compute_transfer_seed_borrowed) return;
         if (layer_seeds.empty()) use(compute_transfer_seed_key);
         for (const LayerSeed& seed : layer_seeds)
-            if (seed.image) use(seed.key);
+            if (seed.image && !seed.target_addr) use(seed.key);
     }
     // Why an earlier dispatch's result was not copied into this sampled image on the GPU.
     const char* handoff_refusal = "changed-in-guest-memory";

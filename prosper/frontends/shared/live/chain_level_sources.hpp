@@ -40,6 +40,12 @@ const char* fill_chain_levels(const prosper::gpu::ShaderResource& resource,
                               std::span<const uint64_t> staging_offsets, ChainNeed need,
                               uint8_t* upload);
 
+// Writes the levels from guest memory whose entry in `wanted` is set, level zero at offset zero.
+const char* fill_guest_levels(const prosper::gpu::ShaderResource& resource,
+                              const prosper::gpu::MipChainPlan& plan,
+                              std::span<const uint64_t> staging_offsets,
+                              const std::vector<bool>& wanted, uint8_t* upload);
+
 // The image has one level of the several its T# declares, and the program may sample another.
 void announce_base_level_only(const prosper::gpu::ShaderResource& resource, uint64_t program,
                               bool renderer_image);

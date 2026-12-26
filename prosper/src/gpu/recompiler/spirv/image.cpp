@@ -351,6 +351,24 @@ void SpirvCompute::image_fetch_2d_lod(uint32_t binding, uint32_t x_bits, uint32_
         unpack_texture_result(binding, res, out);
     }
 
+    void SpirvCompute::image_fetch_2d_held_lod(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
+                                               uint32_t lod_bits, uint32_t out[4]) {
+        if (!declared_image_query) {
+            put(caps, Op_Capability, {Cap_ImageQuery});
+            declared_image_query = true;
+        }
+        const uint32_t simg = id();
+        put(code, Op_Load, {tex_binding_simg[binding], simg, tex_var[binding]});
+        const uint32_t img = id();
+        put(code, Op_Image, {tex_binding_img[binding], img, simg});
+        const uint32_t levels = id();
+        put(code, Op_ImageQueryLevels, {t_i32, levels, img});
+        const uint32_t held = uext2(Glsl_UMin, lod_bits, ibin(Op_ISub, i2u(levels), uconst(1)));
+        const uint32_t missing = ibin(Op_ISub, lod_bits, held);
+        image_fetch_2d_lod(binding, ibin(Op_ShiftLeftLogical, x_bits, missing),
+                           ibin(Op_ShiftLeftLogical, y_bits, missing), held, out);
+    }
+
 void SpirvCompute::image_fetch_2d_array(uint32_t binding, uint32_t x_bits, uint32_t y_bits,
                               uint32_t layer_bits, uint32_t out[4]) {
         uint32_t si    = id(); put(code, Op_Load, {tex_binding_simg[binding], si, tex_var[binding]});

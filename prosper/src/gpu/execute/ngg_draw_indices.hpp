@@ -14,10 +14,12 @@
 // holds the restart value. What the hardware does with a restart index inside a LIST is not
 // established from public sources, and no title has shown one, so it is refused rather than
 // modelled: an enabled restart is refused when any index equals the restart value (compared at the
-// element width: a 16-bit index against the value's low 16 bits, a deliberate superset), or when
-// the value is not in the draw state. An enabled restart that no index matches cannot change what
+// element width: a 16-bit index against the value's low 16 bits, a deliberate superset). An enabled restart that no index matches cannot change what
 // is drawn and is admitted. CONFIDENCE: HIGH on the bit and the register (Mesa's gfx10.3
 // S_03092C_RESET_EN and R_02840C); the refusal is the fail-closed choice.
+// A draw state without the value has the console's default, taken as all ones. Any default that is an
+// ordinary vertex number would cut that vertex's triangles from every mesh of a title that enables
+// restart and leaves the value alone (Sonic Frontiers, 1,663 draws of one route). CONFIDENCE: MED.
 #pragma once
 
 #include <cstdint>
@@ -35,8 +37,7 @@ inline constexpr uint32_t kNggMaxIndices = 1u << 20;
 
 struct NggIndexRestart {
     bool enabled = false;
-    bool value_known = false;
-    uint32_t value = 0;
+    uint32_t value = UINT32_MAX;   // what an unset register is taken to hold
 };
 
 // GE_MULTI_PRIM_IB_RESET_EN (reset value 0: disabled) and VGT_MULTI_PRIM_IB_RESET_INDX at the draw.
@@ -49,8 +50,8 @@ struct NggDrawIndices {
 };
 
 // Decodes `count` little-endian indices of `element_bytes` (2 or 4) from `bytes`. Refusals:
-// ngg-index-element-size, ngg-index-count (zero, or above kNggMaxIndices), ngg-index-restart-unknown,
-// ngg-index-restart, ngg-index-range (an index value at or above kNggMaxIndices: the vertex range
+// ngg-index-element-size, ngg-index-count (zero, or above kNggMaxIndices), ngg-index-restart,
+// ngg-index-range (an index value at or above kNggMaxIndices: the vertex range
 // max_index + 1 sizes the fold and every vertex buffer, #461).
 NggDrawIndices decode_ngg_draw_indices(const void* bytes, uint32_t element_bytes, uint32_t count,
                                        const NggIndexRestart& restart);

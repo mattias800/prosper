@@ -8,6 +8,9 @@
 #include <gtest/gtest.h>
 #include "gpu/resources/shader_resources.hpp"
 #include "fixtures/render_runner.h"
+#include "gpu/recompiler/ir/image_mip_clamp_cases.hpp"
+#include <array>
+#include <bit>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -292,4 +295,94 @@ TEST(TextureMipRender, Contract) {
           "IMAGE_SAMPLE_D keeps asymmetric Dt/Dx in the T component of Grad X (#1400)");
 
     EXPECT_EQ(fails, 0);
+}
+
+// IMAGE_LOAD_MIP of a level that the shader names, from levels that the renderer drew. Sonic
+// Frontiers' lighting reads its RG32F shadow pyramid this way.
+TEST(TextureMipRender, ALoadedLevelIsTheOneTheRendererDrew) {
+    namespace test = prosper::test;
+    if (!test::render_vk_ctx().ok) GTEST_SKIP() << "no Vulkan device";
+    const uint32_t vs[] = {
+        0x36020081u, 0x2C040081u, 0x7E020D01u, 0x7E040D02u, 0x7E0A02F6u,
+        0x7E0C02F2u, 0x10020B01u, 0x08020D01u, 0x10040B02u, 0x08040D02u,
+        0x7E060280u, 0x7E0802F2u, 0xF80008CFu, 0x04030201u, 0xBF810000u,
+    };
+    const std::vector<uint32_t> vert = recompile_vertex(vs, std::size(vs));
+    constexpr VkFormat kFormat = VK_FORMAT_R32G32_SFLOAT;
+    constexpr uint64_t kLevel0 = 0x1272101000ull, kLevel1 = 0x1272102000ull;
+
+    // v0 = red, v1 = green; exp mrt0
+    const auto solid = [&](float red, float green) {
+        const uint32_t code[] = {0x7e0002ffu, std::bit_cast<uint32_t>(red),
+                                 0x7e0202ffu, std::bit_cast<uint32_t>(green),
+                                 0x7e0402f2u, 0xf800000fu,
+                                 0x02020100u, 0xbf810000u};
+        test::BackendDraw draw;
+        draw.vs = vert;
+        draw.fs = recompile_fragment(code, std::size(code));
+        draw.vcount = 3;
+        return draw;
+    };
+    const auto draw_level = [&](uint64_t id, uint32_t size,
+                                const std::vector<test::BackendDraw>& draws) {
+        test::BackendColorTarget target;
+        target.persistent_id = id;
+        target.format = kFormat;
+        target.load_existing = target.readback = false;
+        test::render_draws_rgba(draws, size, size, nullptr, nullptr, false, &target, nullptr,
+                                nullptr, nullptr, nullptr, true, nullptr, false);
+    };
+    draw_level(kLevel0, 8, {solid(1, 0)});
+    // Level 1 is green, and yellow from texel (2,2) on.
+    test::BackendDraw corner = solid(1, 1);
+    ResolvedPipelineState scissored;
+    scissored.topology = 3;   // a triangle list
+    scissored.color_write_mask = 0xf;
+    scissored.has_scissor = true;
+    scissored.scissor_left = scissored.scissor_top = 2;
+    scissored.scissor_right = scissored.scissor_bottom = 4;
+    corner.ps = &scissored;
+    draw_level(kLevel1, 4, {solid(0, 1), corner});
+
+    ShaderResourceTable table;
+    // A real chain's placement; the draw below binds two small levels in its place.
+    test::ir::image_mip_clamp::Geometry geometry = test::ir::image_mip_clamp::kAllTail64R32;
+    geometry.format = DataFormat::Float32;
+    ShaderResource texture =
+        test::ir::image_mip_clamp::texture(geometry.max_mip + 1, 0x1272100000ull, geometry);
+    texture.binding = 4;
+    texture.sgpr_base = 8;
+    table.resources.push_back(texture);
+    // The colour of texel (at, at) of `level`: image_load_mip v[4:7], v[0:2], s[8:15] dim:2D
+    const auto load = [&](uint32_t level, uint32_t at) -> std::array<int, 2> {
+        const uint32_t code[] = {0x7e000280u + at, 0x7e020280u + at, 0x7e040280u + level,
+                                 0xf0040f08u,      0x00020400u,      0xf800000fu,
+                                 0x07060504u,      0xbf810000u};
+        test::FrameResource resource;
+        resource.binding = 4;
+        resource.set = 1;
+        resource.tw = resource.th = 8;
+        resource.texture_format = kFormat;
+        resource.persistent_render_target_id = kLevel0;
+        resource.persistent_render_target_mip_ids[0] = kLevel0;
+        resource.persistent_render_target_mip_ids[1] = kLevel1;
+        resource.declared_mip_levels = resource.persistent_render_target_mip_count = 2;
+        test::BackendDraw draw;
+        draw.vs = vert;
+        draw.fs = recompile_fragment(code, std::size(code), &table);
+        draw.R = {resource};
+        draw.vcount = 3;
+        if (draw.fs.empty()) return {-1, -1};
+        const auto pixels = test::render_draws_rgba({draw}, 4, 4);
+        if (pixels.size() != 64) return {-2, -2};
+        return {pixels[0], pixels[1]};
+    };
+    using Colour = std::array<int, 2>;
+    EXPECT_EQ(load(0, 1), (Colour{255, 0}));
+    EXPECT_EQ(load(1, 1), (Colour{0, 255}));
+    EXPECT_EQ(load(1, 2), (Colour{255, 255}));
+    // Nothing drew level 2. Its texel (1,1) lies over level 1's (2,2), and its (0,0) over (0,0).
+    EXPECT_EQ(load(2, 1), (Colour{255, 255}));
+    EXPECT_EQ(load(2, 0), (Colour{0, 255}));
+    EXPECT_EQ(load(9, 0), (Colour{0, 255})) << "past the last declared level";
 }

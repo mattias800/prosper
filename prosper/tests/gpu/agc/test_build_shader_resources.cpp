@@ -69,15 +69,18 @@ TEST(BuildShaderResources, Contract) {
               "IMG_FMT 173 -> BC3, 16 B per 4x4 block");
         CHECK(gen5_image_format(182, &fi) && fi.format == DataFormat::Bc7 && fi.srgb,
               "IMG_FMT 182 -> BC7 SRGB");
-        // #290: BC4/BC5 UNORM vs SNORM split — SNORM carries the snorm flag (upload keeps skipping it).
+        // #290: BC4/BC5 UNORM vs SNORM split — and BC6H signed below.
         CHECK(gen5_image_format(175, &fi) && fi.format == DataFormat::Bc4 && fi.bytes_per_block == 8 &&
               !fi.snorm, "IMG_FMT 175 -> BC4 UNORM (decodable)");
-        CHECK(gen5_image_format(176, &fi) && fi.format == DataFormat::Bc4 && fi.snorm,
-              "IMG_FMT 176 -> BC4 SNORM (flagged snorm, skip-only)");
+        CHECK(gen5_image_format(176, &fi) && fi.format == DataFormat::Bc4Snorm && fi.snorm,
+              "IMG_FMT 176 -> BC4 SNORM");
         CHECK(gen5_image_format(177, &fi) && fi.format == DataFormat::Bc5 && fi.bytes_per_block == 16 &&
               !fi.snorm, "IMG_FMT 177 -> BC5 UNORM (decodable)");
-        CHECK(gen5_image_format(178, &fi) && fi.format == DataFormat::Bc5 && fi.snorm,
-              "IMG_FMT 178 -> BC5 SNORM (flagged snorm, skip-only)");
+        CHECK(gen5_image_format(178, &fi) && fi.format == DataFormat::Bc5Snorm && fi.snorm,
+              "IMG_FMT 178 -> BC5 SNORM");
+        CHECK(gen5_image_format(180, &fi) && fi.format == DataFormat::Bc6Signed &&
+                  fi.bytes_per_block == 16,
+              "IMG_FMT 180 -> BC6H signed");
         // #294: fmt 36 = 10_11_11_FLOAT (UE4 R11G11B10F scene color) — packed 4-byte texel, 3 comps.
         CHECK(gen5_image_format(36, &fi) && fi.format == DataFormat::Float10_11_11 &&
               fi.num_components == 3 && fi.bytes_per_block == 4 && fi.block_width == 1 && !fi.srgb,

@@ -26,10 +26,12 @@ namespace {
 constexpr uint32_t kBcHeight = 10;   // not a multiple of four: the last block row is partial
 constexpr uint32_t kLayers = 3, kLayer = 2, kRow = 9;
 
-// v4 = x, v5 = kRow, v6 = kLayer; image_load rgba from s[0:7] (2D, or 2D_ARRAY); v5 = 0;
+enum class Dim : uint32_t { Flat = 1, Volume = 2, Array = 5 };   // as in the T# and in MIMG
+
+// v4 = x, v5 = kRow, v6 = kLayer; image_load rgba from s[0:7] of dimension `dim`; v5 = 0;
 // image_store rgba 2D to s[8:15].
-std::vector<uint32_t> load_row(bool array) {
-    return {0x7e080300u, 0x7e0a0289u, 0x7e0c0282u, array ? 0xf0000f28u : 0xf0000f08u,
+std::vector<uint32_t> load_row(Dim dim) {
+    return {0x7e080300u, 0x7e0a0289u, 0x7e0c0282u, 0xf0000f00u | static_cast<uint32_t>(dim) << 3,
             0x00000004u, 0xbf8c3f70u, 0x7e0a0280u, 0xf0200f08u,
             0x00020004u, 0xbf810000u};
 }
@@ -46,16 +48,18 @@ std::vector<uint8_t> blocks_of(DataFormat format, size_t count) {
     }
     for (size_t i = 0; i < count; ++i) {
         if (format == DataFormat::Bc7) out[i * bytes] |= 0x40;
-        if (format == DataFormat::Bc6) out[i * bytes] &= static_cast<uint8_t>(~0x02u);
+        if (format == DataFormat::Bc6 || format == DataFormat::Bc6Signed)
+            out[i * bytes] &= static_cast<uint8_t>(~0x02u);
     }
     return out;
 }
 
-class ComputeNativeBc : public testing::TestWithParam<std::tuple<DataFormat, uint32_t, bool>> {};
+class ComputeNativeBc : public testing::TestWithParam<std::tuple<DataFormat, uint32_t, Dim>> {};
 }   // namespace
 
 TEST_P(ComputeNativeBc, AShaderReadsWhatTheBlocksEncode) {
-    const auto [format, tile, array] = GetParam();
+    const auto [format, tile, dim] = GetParam();
+    if (dim == Dim::Volume && !tile) GTEST_SKIP() << "a volume of blocks is always tiled";
     live::execute_live_compute_items({});
     const auto device = live::live_compute_storage_image_device();
     ASSERT_TRUE(device.initialized) << "production Vulkan initialization failed";
@@ -65,12 +69,19 @@ TEST_P(ComputeNativeBc, AShaderReadsWhatTheBlocksEncode) {
     const uint32_t bw = kWidth / 4, bh = (kBcHeight + 3) / 4, bytes = bc_block_bytes(format);
     const size_t linear_slice = size_t{bw} * bh * bytes;
     const size_t slice = tile ? tiled_elements_bytes(bw, bh, bytes, tile) : linear_slice;
-    const uint32_t layers = array ? kLayers : 1;
-    std::vector<uint8_t> guest = blocks_of(format, slice * layers / bytes);
+    const uint32_t layers = dim == Dim::Flat ? 1 : kLayers;
+    const size_t guest_bytes =
+        dim == Dim::Volume ? tiled_volume_bytes(bw, bh, kLayers, tile, bytes) : slice * layers;
+    std::vector<uint8_t> guest = blocks_of(format, guest_bytes / bytes);
 
     std::vector<uint8_t> linear(linear_slice);
-    const uint8_t* read = guest.data() + (array ? kLayer * slice : 0);
-    if (tile)
+    const uint8_t* read = guest.data() + (dim == Dim::Array ? kLayer * slice : 0);
+    if (dim == Dim::Volume) {
+        std::vector<uint8_t> all(linear_slice * kLayers);
+        ASSERT_TRUE(
+            detile_volume(all.data(), guest.data(), guest.size(), bw, bh, kLayers, tile, bytes));
+        std::copy_n(all.data() + kLayer * linear_slice, linear_slice, linear.begin());
+    } else if (tile)
         detile_elements(linear.data(), read, slice, bw, bh, bytes, tile);
     else
         std::copy_n(read, linear_slice, linear.begin());
@@ -81,50 +92,53 @@ TEST_P(ComputeNativeBc, AShaderReadsWhatTheBlocksEncode) {
     ShaderResource source = image(4, format, 4, guest);
     source.height = kBcHeight;
     source.tile_mode = tile;
-    if (array) {
-        source.img_dim = 5;
-        source.depth = kLayers;
-    }
+    source.img_dim = static_cast<uint32_t>(dim);
+    source.depth = layers;
     std::vector<uint8_t> output(size_t{kWidth} * kHeight * 16, 0);
     const ComputeItem item =
-        row_item(load_row(array), source, image(5, DataFormat::Float32, 4, output));
+        row_item(load_row(dim), source, image(5, DataFormat::Float32, 4, output));
     ASSERT_FALSE(item.spirv.empty());
     ASSERT_TRUE(live::execute_live_compute_items({item}));
 
     // Endpoint interpolation of BC1-BC5 is implementation-defined within the format's precision.
     const float tolerance = format == DataFormat::Bc7 ? 1.01f / 255 : 4.0f / 255;
-    uint32_t above_one = 0;
+    uint32_t above_one = 0, negative = 0;
     for (uint32_t x = 0; x < kWidth; ++x) {
         std::array<float, 4> texel{};
         std::memcpy(texel.data(), output.data() + size_t{x} * 16, 16);
         const uint8_t* want = decoded.data() + (size_t{kRow} * kWidth + x) * 4;
         for (uint32_t c = 0; c < 4; ++c) {
             above_one += texel[c] > 1.0f;
-            ASSERT_NEAR(std::min(texel[c], 1.0f), float(want[c]) / 255, tolerance)
+            negative += texel[c] < 0.0f;
+            ASSERT_NEAR(std::clamp(texel[c], 0.0f, 1.0f), float(want[c]) / 255, tolerance)
                 << "x=" << x << " channel " << c;
         }
     }
-    // Only the device's own decode keeps values above 1.0.
-    if (format == DataFormat::Bc6) {
+    // Only the device's own decode keeps values above 1.0 and below 0.
+    const bool is_signed = format == DataFormat::Bc4Snorm || format == DataFormat::Bc5Snorm ||
+                           format == DataFormat::Bc6Signed;
+    EXPECT_EQ(negative > 0, is_signed);
+    if (format == DataFormat::Bc6 || format == DataFormat::Bc6Signed) {
         EXPECT_GT(above_one, 0u);
     } else {
         EXPECT_EQ(above_one, 0u);
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(Formats, ComputeNativeBc,
-                         testing::Combine(testing::Values(DataFormat::Bc1, DataFormat::Bc2,
-                                                          DataFormat::Bc3, DataFormat::Bc4,
-                                                          DataFormat::Bc5, DataFormat::Bc6,
-                                                          DataFormat::Bc7),
-                                          testing::Values(0u, 27u), testing::Bool()),
-                         [](const auto& info) {
-                             return "Bc" +
-                                    std::to_string(static_cast<uint32_t>(std::get<0>(info.param)) -
-                                                   static_cast<uint32_t>(DataFormat::Bc1) + 1) +
-                                    (std::get<1>(info.param) ? "Tiled" : "Linear") +
-                                    (std::get<2>(info.param) ? "Array" : "");
-                         });
+INSTANTIATE_TEST_SUITE_P(
+    Formats, ComputeNativeBc,
+    testing::Combine(testing::Values(DataFormat::Bc1, DataFormat::Bc2, DataFormat::Bc3,
+                                     DataFormat::Bc4, DataFormat::Bc5, DataFormat::Bc6,
+                                     DataFormat::Bc7, DataFormat::Bc4Snorm, DataFormat::Bc5Snorm,
+                                     DataFormat::Bc6Signed),
+                     testing::Values(0u, 27u), testing::Values(Dim::Flat, Dim::Array, Dim::Volume)),
+    [](const auto& info) {
+        return "Format" + std::to_string(static_cast<uint32_t>(std::get<0>(info.param))) +
+               (std::get<1>(info.param) ? "Tiled" : "Linear") +
+               (std::get<2>(info.param) == Dim::Flat    ? ""
+                : std::get<2>(info.param) == Dim::Array ? "Array"
+                                                        : "Volume");
+    });
 
 TEST(ComputeBcFormats, KeepsTheDecoderWhereBlocksCannotGo) {
     ShaderResource r{};

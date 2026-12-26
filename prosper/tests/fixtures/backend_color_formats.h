@@ -18,15 +18,24 @@ namespace prosper::test {
 inline uint32_t backend_block_compressed_bytes(VkFormat format) {
     switch (format) {
         case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
-        case VK_FORMAT_BC4_UNORM_BLOCK: return 8u;
+        case VK_FORMAT_BC4_UNORM_BLOCK:
+        case VK_FORMAT_BC4_SNORM_BLOCK: return 8u;
         case VK_FORMAT_BC2_UNORM_BLOCK:
         case VK_FORMAT_BC3_UNORM_BLOCK:
         case VK_FORMAT_BC5_UNORM_BLOCK:
+        case VK_FORMAT_BC5_SNORM_BLOCK:
         case VK_FORMAT_BC6H_UFLOAT_BLOCK:
+        case VK_FORMAT_BC6H_SFLOAT_BLOCK:
         case VK_FORMAT_BC7_UNORM_BLOCK: return 16u;
         default: return 0u;
     }
 }
+
+inline constexpr VkFormat kBackendBlockCompressedFormats[] = {
+    VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK,
+    VK_FORMAT_BC4_UNORM_BLOCK,      VK_FORMAT_BC5_UNORM_BLOCK, VK_FORMAT_BC6H_UFLOAT_BLOCK,
+    VK_FORMAT_BC7_UNORM_BLOCK,      VK_FORMAT_BC4_SNORM_BLOCK, VK_FORMAT_BC5_SNORM_BLOCK,
+    VK_FORMAT_BC6H_SFLOAT_BLOCK};
 
 // Integer colour formats (#4703). Each one the guest's CB can name (vk_color_format) is kept as
 // an integer attachment of the SAME signedness, never folded into RGBA8 UNORM: an integer value

@@ -77,8 +77,8 @@ TEST(NggDrawIndices, AGarbageIndexValueIsRefusedNotClamped) {
     EXPECT_EQ(b.max_index, kNggMaxIndices - 1u);
 }
 
-// Restart is refused whenever it could change the draw -- an index equal to the restart value, or a
-// restart value the draw state does not hold -- and admitted when it provably cannot.
+// Restart is refused whenever it could change the draw -- an index equal to the restart value -- and
+// admitted when it cannot. A value that the draw state does not hold is all ones.
 TEST(NggDrawIndices, PrimitiveRestartIsRefusedWhereItCouldFire) {
     const std::vector<uint16_t> with_ffff = {0, 1, 0xffff, 2, 3, 4};
     const std::vector<uint16_t> without = {0, 1, 2, 2, 3, 4};
@@ -87,10 +87,11 @@ TEST(NggDrawIndices, PrimitiveRestartIsRefusedWhereItCouldFire) {
         << "disabled: 0xffff is an ordinary index";
     NggIndexRestart unknown;
     unknown.enabled = true;
-    EXPECT_STREQ(decode_ngg_draw_indices(bytes_of(without).data(), 2, 6, unknown).refusal,
-                 "ngg-index-restart-unknown");
+    EXPECT_TRUE(decode_ngg_draw_indices(bytes_of(without).data(), 2, 6, unknown).indices);
+    EXPECT_STREQ(decode_ngg_draw_indices(bytes_of(with_ffff).data(), 2, 6, unknown).refusal,
+                 "ngg-index-restart");
     NggIndexRestart on;
-    on.enabled = on.value_known = true;
+    on.enabled = true;
     on.value = 0xffffffffu;   // compared at the element width: its low 16 bits for a 16-bit buffer
     EXPECT_STREQ(decode_ngg_draw_indices(bytes_of(with_ffff).data(), 2, 6, on).refusal,
                  "ngg-index-restart");
@@ -109,14 +110,13 @@ TEST(NggDrawIndices, RestartIsReadFromTheDrawState) {
     GpuState state;
     NggIndexRestart r = read_ngg_index_restart(state);
     EXPECT_FALSE(r.enabled) << "reset value 0";
-    EXPECT_FALSE(r.value_known);
+    EXPECT_EQ(r.value, 0xffffffffu);
     state.uc[P::GE_MULTI_PRIM_IB_RESET_EN] = 0x2u;   // a bit other than RESET_EN
     EXPECT_FALSE(read_ngg_index_restart(state).enabled);
     state.uc[P::GE_MULTI_PRIM_IB_RESET_EN] = 0x1u;
     state.cx[P::VGT_MULTI_PRIM_IB_RESET_INDX] = 0xfffeu;
     r = read_ngg_index_restart(state);
     EXPECT_TRUE(r.enabled);
-    EXPECT_TRUE(r.value_known);
     EXPECT_EQ(r.value, 0xfffeu);
 }
 

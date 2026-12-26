@@ -1,6 +1,8 @@
 // Compute reads every level of a half-float mip chain, wherever the level lives: in guest memory or
 // in a render target. Before, R16F, RG16F and RGBA16F uploaded only the base level, so every depth
 // pyramid and bloom chain read the wrong level without an error.
+#include "fixtures/deferred_result_mapping.hpp"
+#include "fixtures/render_runner.h"
 #include "gpu/capture/gpu_capture.hpp"
 #include "gpu/recompiler/ir/image_mip_clamp_cases.hpp"
 #include "gpu/recompiler/ir/vector_lane_harness.hpp"
@@ -19,6 +21,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -116,8 +119,47 @@ std::vector<uint32_t>& chain_lanes(const LaneInputs& in) {
     return *buffers.back();
 }
 
-// Empty when the dispatch was refused.
-std::vector<float> run(const LaneProgram& p, const std::vector<uint32_t>& buffer) {
+// Stores `value` in one level of the chain.
+ComputeItem store_level(const Chain& chain, uint32_t level, float value) {
+    const uint32_t extent = chain.g.width >> level;
+    ShaderResource r = cases::texture(level + 1, chain.base(), chain.g, level);
+    r.cls = ResourceClass::StorageImage;
+    r.sgpr_base = 8;
+    std::vector<uint32_t> code{0x7e080300u};   // v4 = x
+    for (uint32_t c = 0; c < 4; ++c)
+        code.insert(code.end(),
+                    {0x7e0002ffu + (c << 17), std::bit_cast<uint32_t>(channel(value, c))});
+    // image_store v[0:3] at v[4:5], s[8:15], a row at a time
+    for (uint32_t row = 0; row < extent; ++row)
+        code.insert(code.end(), {0x7e0a02ffu, row, 0xf0200f08u, 0x00020004u});
+    code.push_back(0xbf810000u);
+    ComputeShaderConfig config;
+    config.user_sgprs.resize(16);
+    config.local_x = extent;
+    config.local_y = config.local_z = 1;
+    config.native_storage_format_support =
+        native_storage_format_support_bit(r.format, r.num_components);
+    ShaderResourceTable table;
+    table.resources = {r};
+    ComputeItem item;
+    item.spirv = recompile_compute(code.data(), code.size(), &table, config);
+    EXPECT_FALSE(item.spirv.empty());
+    item.user_sgprs = config.user_sgprs;
+    item.resources = std::make_shared<ShaderResourceTable>(table);
+    item.code_addr = 0x30580000u;
+    item.dispatch_index = 1000;
+    item.command_order = 1;
+    item.launch.threads_x = item.launch.local_x = extent;
+    item.launch.threads_y = item.launch.threads_z = 1;
+    item.launch.local_y = item.launch.local_z = 1;
+    item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+    return item;
+}
+
+// Empty when a dispatch was refused. `before` runs first, in the same submit.
+std::vector<float> run(const LaneProgram& p, const std::vector<uint32_t>& buffer,
+                       const std::optional<ComputeItem>& before = {}) {
+    prosper::test::render_vk_ctx();   // as in the emulator, compute adopts the renderer's device
     static uint32_t dispatches = 0;
     const uint64_t address = lane_harness_address();
     ComputeItem item;
@@ -136,17 +178,33 @@ std::vector<float> run(const LaneProgram& p, const std::vector<uint32_t>& buffer
     item.launch.threads_y = item.launch.threads_z = 1;
     item.launch.local_y = item.launch.local_z = 1;
     item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
-    if (!prosper::frontend::execute_live_compute_items({item})) return {};
+    std::vector<ComputeItem> items;
+    if (before) items.push_back(*before);
+    items.push_back(std::move(item));
+    std::vector<SubmitOperation> operations;
+    operations.reserve(items.size());
+    for (const auto& each : items)
+        operations.push_back(
+            {SubmitOperationKind::Dispatch, each.dispatch_index, each.command_order});
+    const auto done = execute_ordered_items(
+        operations, {}, items,
+        [](const std::vector<DrawItem>&, uint32_t, uint32_t) { return RenderedFrame{}; },
+        [](const std::vector<ComputeItem>& batch) {
+            return prosper::frontend::execute_live_compute_items(batch);
+        },
+        1, 1);
+    if (!done.compute_executed) return {};
     std::vector<float> result(cases::kLanes);
     std::memcpy(result.data(), buffer.data(), result.size() * sizeof(float));
     return result;
 }
 
-std::vector<float> read_levels(const Chain& chain, Read read) {
+std::vector<float> read_levels(const Chain& chain, Read read,
+                               const std::optional<ComputeItem>& before = {}) {
     const auto& buffer = chain_lanes(level_inputs(read));
     return run(cases::program(true, kLevels, 64, reinterpret_cast<uint64_t>(buffer.data()),
                               chain.base(), chain.g),
-               buffer);
+               buffer, before);
 }
 
 // The same T# at s[16:23] and s[24:31]: an image_load through one, an image_load_mip through the
@@ -233,6 +291,110 @@ std::vector<float> guest_levels() {
     return {std::begin(kLevelValues), std::end(kLevelValues)};
 }
 
+// One colour in an image on the device that compute shares with the renderer.
+struct GpuTarget {
+    const prosper::test::RenderVkCtx& ctx = prosper::test::render_vk_ctx();
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    uint32_t width;
+    uint32_t pins = 0, imports = 0;
+    LiveTargetPixelFormat format;
+    VkFormat guest_format = VK_FORMAT_UNDEFINED;
+
+    GpuTarget(uint32_t extent, uint32_t components) : width(extent), format(native(components)) {
+        VkImageCreateInfo info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                               .samples = VK_SAMPLE_COUNT_1_BIT};
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = components == 1   ? VK_FORMAT_R16_SFLOAT
+                      : components == 2 ? VK_FORMAT_R16G16_SFLOAT
+                                        : VK_FORMAT_R16G16B16A16_SFLOAT;
+        info.extent = {width, width, 1};
+        info.mipLevels = info.arrayLayers = 1;
+        info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        EXPECT_EQ(vkCreateImage(ctx.dev, &info, nullptr, &image), VK_SUCCESS);
+        VkMemoryRequirements need{};
+        vkGetImageMemoryRequirements(ctx.dev, image, &need);
+        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocate.allocationSize = need.size;
+        allocate.memoryTypeIndex = static_cast<uint32_t>(std::countr_zero(need.memoryTypeBits));
+        EXPECT_EQ(vkAllocateMemory(ctx.dev, &allocate, nullptr, &memory), VK_SUCCESS);
+        EXPECT_EQ(vkBindImageMemory(ctx.dev, image, memory, 0), VK_SUCCESS);
+        VkCommandPoolCreateInfo commands{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        commands.queueFamilyIndex = ctx.qfi;
+        EXPECT_EQ(vkCreateCommandPool(ctx.dev, &commands, nullptr, &pool), VK_SUCCESS);
+    }
+    GpuTarget(const GpuTarget&) = delete;
+    GpuTarget& operator=(const GpuTarget&) = delete;
+    ~GpuTarget() {
+        vkDeviceWaitIdle(ctx.dev);
+        vkDestroyCommandPool(ctx.dev, pool, nullptr);
+        vkDestroyImage(ctx.dev, image, nullptr);
+        vkFreeMemory(ctx.dev, memory, nullptr);
+    }
+
+    // Leaves the image as a rendered one: readable by shaders.
+    void fill(float value) {
+        VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        allocate.commandPool = pool;
+        allocate.commandBufferCount = 1;
+        VkCommandBuffer command = VK_NULL_HANDLE;
+        ASSERT_EQ(vkAllocateCommandBuffers(ctx.dev, &allocate, &command), VK_SUCCESS);
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        vkBeginCommandBuffer(command, &begin);
+        VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        const auto record = [&] {
+            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                                 &barrier);
+        };
+        record();
+        VkClearColorValue color{};
+        for (uint32_t c = 0; c < 4; ++c) color.float32[c] = channel(value, c);
+        vkCmdClearColorImage(command, image, barrier.newLayout, &color, 1,
+                             &barrier.subresourceRange);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barrier.oldLayout = barrier.newLayout;
+        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        record();
+        vkEndCommandBuffer(command);
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &command;
+        ASSERT_EQ(vkQueueSubmit(ctx.queue, 1, &submit, VK_NULL_HANDLE), VK_SUCCESS);
+        vkQueueWaitIdle(ctx.queue);
+    }
+
+    // After `renderer`, whose own importer has nothing to give.
+    void lend(uint64_t address) {
+        set_live_target_image_importer(
+            [this, address](uint64_t asked, const LiveTargetImageRequest&,
+                            LiveTargetImageImport& result) {
+                if (asked != address) return false;
+                ++imports;
+                ++pins;
+                result.width = result.height = width;
+                result.format = format;
+                result.image = image;
+                result.device = ctx.dev;
+                result.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                result.transfer_src = true;
+                result.guest_format = static_cast<uint32_t>(guest_format);
+                return true;
+            },
+            [this, address](uint64_t released) {
+                EXPECT_EQ(released, address);
+                --pins;
+            });
+    }
+};
+
 class HalfFloatChain : public testing::TestWithParam<uint32_t> {};
 INSTANTIATE_TEST_SUITE_P(Components, HalfFloatChain, testing::Values(1u, 2u, 4u));
 }   // namespace
@@ -257,7 +419,7 @@ TEST_P(HalfFloatChain, LevelZeroComesFromTheRendererAndTheRestFromGuestMemory) {
     auto levels = guest_levels();
     levels[0] = kHeldValue;
     expect_levels(read_levels(chain, Read::Fetch), levels, c);
-    EXPECT_EQ(renderer.imports, 0u) << "the renderer's image has one level";
+    EXPECT_EQ(renderer.reads, 1u) << "the renderer gave no image, so its pixels are read";
 }
 
 TEST_P(HalfFloatChain, ALowerLevelComesFromTheRendererEveryTime) {
@@ -270,6 +432,74 @@ TEST_P(HalfFloatChain, ALowerLevelComesFromTheRendererEveryTime) {
         levels[1] = value;
         expect_levels(read_levels(chain, Read::Fetch), levels, 0);
     }
+}
+
+// The renderer's image goes into the chain without passing through the processor, in whichever level
+// it is, and what the renderer or the guest changes afterwards arrives as well.
+TEST_P(HalfFloatChain, ALevelIsCopiedFromTheRenderersImage) {
+    if (!prosper::test::render_vk_ctx().ok) GTEST_SKIP() << "no Vulkan device";
+    const prosper::test::GuestFaultHandler write_faults;
+    for (const uint32_t level : {0u, 2u}) {
+        for (const Read read : {Read::Fetch, Read::Sample}) {
+            Renderer renderer;
+            GpuTarget target(256 >> level, GetParam());
+            Chain chain(geometry(GetParam(), 256, read, 0));
+            // The pixels a reader would get are wrong on purpose.
+            renderer.hold(chain.level_address(level), 256 >> level, native(GetParam()),
+                          texel(-kHeldValue, GetParam()));
+            target.lend(chain.level_address(level));
+            auto levels = guest_levels();
+            for (const float value : {kHeldValue, 2.0f * kHeldValue}) {
+                target.fill(value);
+                levels[level] = value;
+                expect_levels(read_levels(chain, read), levels, 0);
+            }
+            cases::Geometry changed = chain.g;
+            levels[1] = 5.0f;
+            changed.level_texels[1] = texel(levels[1], GetParam());
+            const auto bytes = cases::image_bytes(changed);
+            std::copy(bytes.begin(), bytes.end(), chain.image.begin());
+            expect_levels(read_levels(chain, read), levels, 0);
+            EXPECT_GE(target.imports, 3u);
+            EXPECT_EQ(target.pins, 0u) << "every image is given back";
+            EXPECT_EQ(renderer.reads, 0u);
+        }
+    }
+}
+
+// A level that a dispatch stored is copied from the image it stored into.
+TEST_P(HalfFloatChain, ALevelIsCopiedFromTheImageThatStoredIt) {
+    if (!prosper::test::render_vk_ctx().ok) GTEST_SKIP() << "no Vulkan device";
+    const prosper::test::GuestFaultHandler write_faults;
+    const Chain chain(geometry(GetParam(), 1024, Read::Fetch, 0));
+    auto levels = guest_levels();
+    for (const float value : {kHeldValue, 2.0f * kHeldValue}) {
+        testing::internal::CaptureStderr();
+        const auto out = read_levels(chain, Read::Fetch, store_level(chain, 2, value));
+        const std::string log = testing::internal::GetCapturedStderr();
+        levels[2] = value;
+        expect_levels(out, levels, 0);
+        if (value == kHeldValue)   // reported once for an address
+            EXPECT_NE(log.find("level by level: memory memory result memory"), std::string::npos)
+                << log;
+    }
+}
+
+// An image whose bits are not the guest's cannot be copied: its pixels are converted.
+TEST_P(HalfFloatChain, AnImageThatHoldsOtherBitsIsNotCopied) {
+    if (!prosper::test::render_vk_ctx().ok) GTEST_SKIP() << "no Vulkan device";
+    Renderer renderer;
+    GpuTarget target(256, GetParam());
+    const Chain chain(geometry(GetParam(), 256, Read::Fetch, 0));
+    renderer.hold(chain.level_address(0), 256, native(GetParam()), texel(kHeldValue, GetParam()));
+    target.fill(2.0f * kHeldValue);
+    target.format = LiveTargetPixelFormat::Rgba32Float;
+    target.lend(chain.level_address(0));
+    auto levels = guest_levels();
+    levels[0] = kHeldValue;
+    expect_levels(read_levels(chain, Read::Fetch), levels, 0);
+    EXPECT_EQ(target.pins, 0u);
+    EXPECT_EQ(renderer.reads, 1u);
 }
 
 TEST(ComputeMipChainSources, ATargetOfAnotherExtentIsNotTheLevel) {

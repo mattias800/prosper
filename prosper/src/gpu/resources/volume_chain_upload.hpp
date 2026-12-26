@@ -26,6 +26,9 @@ namespace prosper::gpu {
 // follow the resource's own layout: the shared tail block, a slab-interleaved chain, or a plain
 // single-level volume. Zero/false when that layout is not modelled.
 size_t volume_source_bytes(const ShaderResource& resource, uint32_t bytes_per_texel);
+
+// The surface with its 4x4 blocks as texels: how a volume of blocks is laid out in guest memory.
+ShaderResource blocks_as_texels(ShaderResource resource);
 // Whether a tiled 3D texture must be read through this pair. A plain volume of depth one is read as
 // a 2D surface; a tail level or an interleaved chain never is, whatever its depth.
 bool volume_layout_applies(const ShaderResource& resource, uint32_t bytes_per_texel);

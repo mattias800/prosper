@@ -12,6 +12,7 @@ if(TARGET Vulkan::Vulkan)
     test_color_target_create_failure
     test_command_pool_reuse
     test_compute_linear_row_pitch
+    test_compute_mip_chain_sources
     test_compute_overwrite_eviction
     test_compute_quad_or_exec
     test_compute_scanout

@@ -1,15 +1,22 @@
 // bc_decode.cpp — see bc_decode.hpp. Reference S3TC/DXTn decode (Khronos data-format spec §18-19).
 #include "gpu/texture/bc_decode.hpp"
 #include <bit>
+#include <cmath>
 #include <cstring>
 
 namespace prosper::gpu {
 
 uint32_t bc_block_bytes(DataFormat f) {
     switch (f) {
-        case DataFormat::Bc1: case DataFormat::Bc4:                       return 8;
+        case DataFormat::Bc1:
+        case DataFormat::Bc4:
+        case DataFormat::Bc4Snorm: return 8;
         case DataFormat::Bc2: case DataFormat::Bc3:
-        case DataFormat::Bc5: case DataFormat::Bc6: case DataFormat::Bc7: return 16;
+        case DataFormat::Bc5:
+        case DataFormat::Bc6:
+        case DataFormat::Bc7:
+        case DataFormat::Bc5Snorm:
+        case DataFormat::Bc6Signed: return 16;
         default: return 0;
     }
 }
@@ -78,6 +85,25 @@ void decode_bc4_channel(const uint8_t* blk, uint8_t vals[16]) {
     else { for (int i = 1; i <= 4; i++) a[i + 1] = (uint8_t)(((5 - i) * a0 + i * a1) / 5); a[6] = 0; a[7] = 255; }
     uint64_t bits = 0; for (int i = 0; i < 6; i++) bits |= (uint64_t)blk[2 + i] << (i * 8);
     for (int t = 0; t < 16; t++) vals[t] = a[(bits >> (t * 3)) & 0x7u];
+}
+
+// The SNORM form of the same ramp, as UNORM8: negative values become 0 (see bc_decode_surface).
+void decode_bc4_channel_snorm(const uint8_t* blk, uint8_t vals[16]) {
+    const auto endpoint = [](uint8_t raw) {   // -128 and -127 are both -1.0
+        return std::max(static_cast<float>(static_cast<int8_t>(raw)) / 127.0f, -1.0f);
+    };
+    const float a0 = endpoint(blk[0]), a1 = endpoint(blk[1]);
+    const bool eight = static_cast<int8_t>(blk[0]) > static_cast<int8_t>(blk[1]);
+    float a[8] = {a0, a1, 0, 0, 0, 0, -1.0f, 1.0f};
+    const int steps = eight ? 7 : 5;
+    for (int i = 1; i < steps; ++i)
+        a[i + 1] = (static_cast<float>(steps - i) * a0 + static_cast<float>(i) * a1) /
+                   static_cast<float>(steps);
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; ++i) bits |= static_cast<uint64_t>(blk[2 + i]) << (i * 8);
+    for (int t = 0; t < 16; ++t)
+        vals[t] =
+            static_cast<uint8_t>(std::lround(std::max(a[(bits >> (t * 3)) & 7u], 0.0f) * 255.0f));
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1008,9 +1034,9 @@ static void bc6h__decode_block_half(const void* compressedBlock, void* decompres
 
 
 // Decode one 16-byte BC6H (UF16) block into a 4x4 RGBA8 tile (row-major).
-void decode_bc6h_block(const uint8_t* blk, uint8_t out[16][4]) {
+void decode_bc6h_block(const uint8_t* blk, uint8_t out[16][4], bool is_signed) {
     unsigned short halfs[16 * 3];
-    bc6h__decode_block_half(blk, halfs, 4 * 3, /*isSigned*/0);
+    bc6h__decode_block_half(blk, halfs, 4 * 3, is_signed);
     for (int t = 0; t < 16; t++) {
         for (int c = 0; c < 3; c++) {
             float f = bc6h__half_to_float_quick(halfs[t * 3 + c]);
@@ -1023,9 +1049,9 @@ void decode_bc6h_block(const uint8_t* blk, uint8_t out[16][4]) {
 bool bc_decode_surface(uint8_t* dst, const uint8_t* src, size_t src_bytes,
                        uint32_t width, uint32_t height, DataFormat fmt) {
     const uint32_t bb = bc_block_bytes(fmt);
-    if (fmt != DataFormat::Bc1 && fmt != DataFormat::Bc2 && fmt != DataFormat::Bc3 &&
-        fmt != DataFormat::Bc4 && fmt != DataFormat::Bc5 && fmt != DataFormat::Bc6 &&
-        fmt != DataFormat::Bc7) return false;
+    if (!bb) return false;
+    const bool snorm = fmt == DataFormat::Bc4Snorm || fmt == DataFormat::Bc5Snorm;
+    const auto decode_channel = snorm ? decode_bc4_channel_snorm : decode_bc4_channel;
     const uint32_t bw = (width + 3) / 4, bh = (height + 3) / 4;
     std::memset(dst, 0, (size_t)width * height * 4);
     for (uint32_t by = 0; by < bh; by++) {
@@ -1036,20 +1062,26 @@ bool bc_decode_surface(uint8_t* dst, const uint8_t* src, size_t src_bytes,
             uint8_t texels[16][4];
             if (fmt == DataFormat::Bc1) {
                 decode_color_block(blk, texels, /*dxt1_alpha*/true);
-            } else if (fmt == DataFormat::Bc4) {
+            } else if (fmt == DataFormat::Bc4 || fmt == DataFormat::Bc4Snorm) {
                 // Single-channel UNORM: hardware returns (R, 0, 0, 1); the T# DST_SEL swizzle (applied
                 // downstream, #261) routes it into whatever channels the material reads.
-                uint8_t v[16]; decode_bc4_channel(blk, v);
+                uint8_t v[16];
+                decode_channel(blk, v);
                 for (int t = 0; t < 16; t++) { texels[t][0] = v[t]; texels[t][1] = 0; texels[t][2] = 0; texels[t][3] = 255; }
-            } else if (fmt == DataFormat::Bc5) {
+            } else if (fmt == DataFormat::Bc5 || fmt == DataFormat::Bc5Snorm) {
                 // Two-channel UNORM (two BC4 sub-blocks): hardware returns (R, G, 0, 1).
-                uint8_t r[16], g[16]; decode_bc4_channel(blk, r); decode_bc4_channel(blk + 8, g);
+                uint8_t r[16], g[16];
+                decode_channel(blk, r);
+                decode_channel(blk + 8, g);
                 for (int t = 0; t < 16; t++) { texels[t][0] = r[t]; texels[t][1] = g[t]; texels[t][2] = 0; texels[t][3] = 255; }
             } else if (fmt == DataFormat::Bc7) {
                 decode_bc7_block(blk, texels);
-            } else if (fmt == DataFormat::Bc6) {
-                decode_bc6h_block(blk, texels);      // UF16 -> clamped RGBA8 (see the adapter above)
-            } else {                                          // BC2/BC3: alpha sub-block then color sub-block
+            } else if (fmt == DataFormat::Bc6 || fmt == DataFormat::Bc6Signed) {
+                decode_bc6h_block(
+                    blk, texels,
+                    fmt ==
+                        DataFormat::Bc6Signed);   // half -> clamped RGBA8 (see the adapter above)
+            } else {   // BC2/BC3: alpha sub-block then color sub-block
                 decode_color_block(blk + 8, texels, /*dxt1_alpha*/false);
                 if (fmt == DataFormat::Bc3) decode_bc3_alpha(blk, texels);
                 else                        decode_bc2_alpha(blk, texels);

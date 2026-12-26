@@ -210,7 +210,7 @@ struct NggDrawAdmission {
 //                                 VS-only draw exports its input triangles, CONFIDENCE: MED)
 //   ngg-index-unavailable         an indexed draw whose index buffer was not read: no address or
 //                                 count, an unknown element size, or unreadable bytes
-//   ngg-index-element-size / ngg-index-count / ngg-index-restart-unknown / ngg-index-restart
+//   ngg-index-element-size / ngg-index-count / ngg-index-restart
 //                                 the index decode refused (ngg_draw_indices.hpp)
 //   ngg-indirect / ngg-vertex-offset   (P6)
 //   ngg-viewport-index / ngg-point-size / ngg-clip-cull-distance / ngg-user-clip-plane /
