@@ -7,10 +7,16 @@
 
 namespace prosper::gpu {
 void PendingMemoryQueue::push_back(PendingMemoryWrite write) {
-    writes_.push_back(std::move(write));
+    auto& queue = write.cmd.kind == Pm4Command::Kind::Flip ? flips_ : writes_;
+    queue.push_back(std::move(write));
 }
 
 PendingMemoryWrite PendingMemoryQueue::pop_front() {
+    if (writes_.empty()) {
+        auto flip = std::move(flips_.front());
+        flips_.pop_front();
+        return flip;
+    }
     auto write = std::move(writes_.front());
     writes_.pop_front();
     if (screened_) --screened_;

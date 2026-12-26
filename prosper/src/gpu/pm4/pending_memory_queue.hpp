@@ -39,12 +39,17 @@ struct PendingMemoryPlace {
 };
 class PendingMemoryQueue {
 public:
-    bool empty() const { return writes_.empty(); }
-    size_t size() const { return writes_.size(); }
-    const PendingMemoryWrite& front() const { return writes_.front(); }
+    bool empty() const { return writes_.empty() && flips_.empty(); }
+    size_t size() const { return writes_.size() + flips_.size(); }
+    // What pop_front() takes next.
+    const PendingMemoryWrite& front() const { return (writes_.empty() ? flips_ : writes_).front(); }
     auto begin() const { return writes_.begin(); }
     auto end() const { return writes_.end(); }
     void push_back(PendingMemoryWrite write);
+    // The oldest write; a flip only when no write is left. The GPU goes on behind a flip packet,
+    // and the flip itself completes at a later vertical blank: what the stream stores behind the
+    // packet lands before the guest can see the flip. Summer Sports Games ends a command block
+    // with its label after the flip, and reuses the block as soon as the flip is reported.
     PendingMemoryWrite pop_front();
     // The resource writes (WRITE_DATA, immediate DMA_DATA) whose packets stand before `place`.
     std::vector<PendingMemoryWrite> renderer_writes(const GuestMappingLease& lease, bool batch,
@@ -68,6 +73,7 @@ private:
     void index_write(const GuestMappingLease& lease, const PendingMemoryWrite& write,
                      const PendingMemoryGeometry* whole = nullptr);
     std::deque<PendingMemoryWrite> writes_;
+    std::deque<PendingMemoryWrite> flips_;   // no memory of their own: outside index and screening
     PendingMemoryIndex index_;
     size_t indexed_ = 0, screened_ = 0;
     uint64_t generation_ = UINT64_MAX;

@@ -24,6 +24,8 @@ Decodes the PM4 packet stream the guest submits, and maintains the register stat
   writes; it neither publishes labels nor invents unresolved timestamp values.
 - `pending_memory_queue` — owns captured payloads, indexes private byte intervals and selects
   renderer-visible resource fragments. The processor supplies synchronization and applies effects.
+  Flips wait in it until no write is left: a flip completes at a vertical blank, after the labels
+  the stream stores behind its packet, and guests reuse a frame's memory once they see the flip.
 - `wait_regmem_sample` — retains the exact value used by a wait predicate so later diagnostic
   reads cannot be presented as that decision's sample; queue policy stays in the processor.
 
