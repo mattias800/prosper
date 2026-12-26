@@ -11568,17 +11568,20 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     // readable bytes it published (tex_byte_size), or the upload falls back to
                     // level 0 rather than reading past the end of the pixel buffer (#3883 review).
                     // A 3D texture brings its levels the same way (#5561); none are generated for it.
-                    bool guest_mip_chain =
-                        !r.is_storage_image && ((r.img_dim == 1 && r.td == 1) || r.img_dim == 2) &&
-                        r.sample_count == 1u && r.tex_rgba && !r.persistent_render_target_id &&
-                        !r.persistent_depth_target_id && !r.gpu_detile && !r.has_uniform_color &&
-                        r.uploaded_mip_levels > 1u;
+                    bool guest_mip_chain = !r.is_storage_image &&
+                                           ((r.sample_count == 1u &&
+                                             ((r.img_dim == 1 && r.td == 1) || r.img_dim == 2)) ||
+                                            backend_is_cube_image(r)) &&
+                                           r.tex_rgba && !r.persistent_render_target_id &&
+                                           !r.persistent_depth_target_id && !r.gpu_detile &&
+                                           !r.has_uniform_color && r.uploaded_mip_levels > 1u;
                     if (guest_mip_chain) {
                         uint32_t full = 1;
                         for (uint32_t m = std::max({r.tw, r.th, r.td}); m > 1; m >>= 1) full++;
                         const uint32_t levels = std::min({r.uploaded_mip_levels, full, 16u});
-                        if (r.tex_byte_size >= backend_texture_chain_bytes(r.texture_format, r.tw,
-                                                                           r.th, levels, r.td)) {
+                        if (r.tex_byte_size / r.sample_count >=
+                            backend_texture_chain_bytes(r.texture_format, r.tw, r.th, levels,
+                                                        r.td)) {
                             tex_mip_levels = levels;
                         } else {
                             guest_mip_chain = false;
@@ -11816,6 +11819,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                 tci.extent = {r.tw, r.th, r.td};
                                 tci.mipLevels = upload.key.mip_levels;
                                 tci.arrayLayers = r.sample_count;
+                                if (backend_is_cube_image(r))
+                                    tci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
                                 tci.samples = VK_SAMPLE_COUNT_1_BIT;
                                 tci.tiling = VK_IMAGE_TILING_OPTIMAL;
                                 tci.usage = (r.is_storage_image ? VK_IMAGE_USAGE_STORAGE_BIT
@@ -11970,8 +11975,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                 // packed layout the bufferRowLength=0 copy below reads.
                                 const VkDeviceSize tbytes =
                                     guest_mip_chain
-                                        ? backend_texture_chain_bytes(r.texture_format, r.tw, r.th,
-                                                                      tex_mip_levels, r.td)
+                                        ? r.sample_count * backend_texture_chain_bytes(
+                                                               r.texture_format, r.tw, r.th,
+                                                               tex_mip_levels, r.td)
                                         : backend_texture_bytes(r.texture_format, r.tw, r.th, r.td,
                                                                 r.sample_count);
                                 upload.guest_mip_levels = guest_mip_chain;
@@ -12097,7 +12103,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     // Retained color samples carry reflected arrayedness (#3415); ordinary texture
                     // uploads share the recompiler's array predicate (#325). A one-layer ARRAY view
                     // is legal, but img_dim=5 alone also occurs with non-arrayed base-slice shaders.
-                    const VkImageViewType view_type = r.img_dim == 2 ? VK_IMAGE_VIEW_TYPE_3D
+                    const VkImageViewType view_type =
+                        r.img_dim == 2                           ? VK_IMAGE_VIEW_TYPE_3D
+                        : backend_is_cube_image(r)               ? VK_IMAGE_VIEW_TYPE_CUBE
                         : (r.guest_array || r.sample_count > 1u) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
                                                                  : VK_IMAGE_VIEW_TYPE_2D;
                     const VkFormat view_format =
@@ -13035,9 +13043,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
         texture_stats.upload_bytes +=
             upload.guest_mip_levels
-                ? backend_texture_chain_bytes(upload.key.format, upload.key.width,
-                                              upload.key.height, upload.key.mip_levels,
-                                              upload.key.depth)
+                ? upload.key.sample_count *
+                      backend_texture_chain_bytes(upload.key.format, upload.key.width,
+                                                  upload.key.height, upload.key.mip_levels,
+                                                  upload.key.depth)
                 : backend_texture_bytes(upload.key.format, upload.key.width, upload.key.height,
                                         upload.key.depth, upload.key.sample_count);
     }
@@ -13362,10 +13371,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 const uint32_t lh = std::max(upload.key.height >> level, 1u);
                 VkBufferImageCopy& region = regions[level];
                 region.bufferOffset = offset;
-                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+                const uint32_t layers = upload.key.sample_count;
+                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, layers};
                 const uint32_t ld = std::max(upload.key.depth >> level, 1u);
                 region.imageExtent = {lw, lh, ld};
-                offset += backend_texture_bytes(upload.key.format, lw, lh, ld);
+                offset += backend_texture_bytes(upload.key.format, lw, lh, ld, layers);
             }
             vkCmdCopyBufferToImage(cmd, upload.staging, upload.image,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());

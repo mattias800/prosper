@@ -195,6 +195,21 @@ inline bool is_agc_eliminate_fast_clear_operation(uint32_t cb_color_control,
            is_agc_efc_rect_vertex_program(vertex_code, vertex_dwords, shape);
 }
 
+// The same rectangle under MODE = 6 (DCC_DECOMPRESS): the colour block writes a compressed target out
+// in full and does not take the pixel shader's colour. Kena (PPSA01802) ends the nine one-pixel draws
+// that build its sky light this way, with the last of their pixel programs still bound; drawn, it
+// painted all nine results with that program's. dcc_helper_program.hpp recognises the operation by
+// the pixel program AGC binds for it elsewhere; either half is enough beside the mode.
+inline bool is_agc_decompress_dcc_operation(uint32_t cb_color_control, const uint32_t* vertex_code,
+                                            size_t vertex_dwords,
+                                            const AgcHelperDrawShape& shape = kAgcHelperRectDraw) {
+    namespace P = prosper::agc::Pm4;
+    const uint32_t mode =
+        (cb_color_control >> P::CB_COLOR_CONTROL_MODE_SHIFT) & P::CB_COLOR_CONTROL_MODE_MASK;
+    return mode == P::CB_COLOR_CONTROL_MODE_DCC_DECOMPRESS &&
+           is_agc_efc_rect_vertex_program(vertex_code, vertex_dwords, shape);
+}
+
 // The draw is AGC's "Decompress Htile" helper: AGC's own rectangle under CB_COLOR_CONTROL.MODE = 0
 // (DISABLE) with DB_RENDER_CONTROL's depth and/or stencil compress-disable bits set, the register
 // signature of a depth-metadata decompress. Dragon Quest VII's helper segments carry that label

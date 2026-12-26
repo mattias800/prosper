@@ -23,4 +23,16 @@ std::array<Known, 4> eval_image_cube_coordinates(const std::array<Known, 3>& coo
 std::array<uint32_t, 4> emit_image_cube_coordinates(SpirvCompute& b, uint32_t first_slot,
                                                     const ImageAddressSlotReader& read);
 
+// The same three operands as a direction, for a real cube image: the inverse of V_CUBEID, V_CUBESC
+// and V_CUBETC (AMD 70648) with the major axis at length one.
+struct ImageCubeDirectionBlock {
+    Block block;
+    std::array<uint32_t, 3> slots;
+    std::array<Value, 3> direction;
+};
+ImageCubeDirectionBlock build_image_cube_direction(uint32_t first_slot = 0);
+std::array<Known, 3> eval_image_cube_direction(const std::array<Known, 3>& coordinates);
+std::array<uint32_t, 3> emit_image_cube_direction(SpirvCompute& b, uint32_t first_slot,
+                                                  const ImageAddressSlotReader& read);
+
 } // namespace prosper::gpu::ir

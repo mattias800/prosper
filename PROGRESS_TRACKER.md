@@ -144,6 +144,7 @@ of its manifest.
 | Syberia: Remastered | `PPSA30140` | 3 | `123---` | - | - | none | [#1790](https://github.com/mattias800/prosper/issues/1790), [#1627](https://github.com/mattias800/prosper/issues/1627), [#1737](https://github.com/mattias800/prosper/issues/1737), [#1628](https://github.com/mattias800/prosper/issues/1628) | [#1811](https://github.com/mattias800/prosper/issues/1811) | [`SYBERIA_STATUS.md`](prosper/docs/games/SYBERIA_STATUS.md) |
 | Tactics Ogre: Reborn | `PPSA03839` | 3 | `123---` | - | - | none | [#1913](https://github.com/mattias800/prosper/issues/1913), [#1784](https://github.com/mattias800/prosper/issues/1784) | [#1892](https://github.com/mattias800/prosper/issues/1892) | - |
 | The House of the Dead 2: Remake | `PPSA24203` | 3 | `123---` | - | - | none | [#1907](https://github.com/mattias800/prosper/issues/1907) | [#1896](https://github.com/mattias800/prosper/issues/1896) | - |
+| The Pathless | `PPSA01826` | 3 | `123---` | - | - | none | - | [#1883](https://github.com/mattias800/prosper/issues/1883) | [`GAME_COMPAT_ORCHESTRATION.md`](prosper/docs/process/GAME_COMPAT_ORCHESTRATION.md) |
 | Tomb Raider I-III Remastered | `PPSA16901` | 3 | `123---` | - | - | none | - | [#2990](https://github.com/mattias800/prosper/issues/2990) | [`TOMB_RAIDER_STATUS.md`](prosper/docs/games/TOMB_RAIDER_STATUS.md) |
 | 007 First Light | `PPSA11386` | 2 | `12----` | - | - | none | - | [#4021](https://github.com/mattias800/prosper/issues/4021) | - |
 | Astro Bot | `PPSA21564` | 2 | `12----` | - | - | none | [#1732](https://github.com/mattias800/prosper/issues/1732), [#1459](https://github.com/mattias800/prosper/issues/1459), [#1730](https://github.com/mattias800/prosper/issues/1730), [#1731](https://github.com/mattias800/prosper/issues/1731) | [#1809](https://github.com/mattias800/prosper/issues/1809) | [`GAME_COMPAT_ORCHESTRATION.md`](prosper/docs/process/GAME_COMPAT_ORCHESTRATION.md) |
@@ -165,7 +166,6 @@ of its manifest.
 | The Blood of Dawnwalker | `PPSA28000` | 2 | `12----` | - | - | - | - | [#4792](https://github.com/mattias800/prosper/issues/4792) | - |
 | The Forgotten City | `PPSA03026` | 2 | `12----` | - | - | none | [#1961](https://github.com/mattias800/prosper/issues/1961), [#1945](https://github.com/mattias800/prosper/issues/1945), [#1226](https://github.com/mattias800/prosper/issues/1226) | [#1890](https://github.com/mattias800/prosper/issues/1890) | - |
 | The Oregon Trail | `PPSA19244` | 2 | `12----` | - | - | none | [#1945](https://github.com/mattias800/prosper/issues/1945), [#1606](https://github.com/mattias800/prosper/issues/1606), [#1641](https://github.com/mattias800/prosper/issues/1641), [#1634](https://github.com/mattias800/prosper/issues/1634) | [#1886](https://github.com/mattias800/prosper/issues/1886) | [`OREGON_TRAIL_STATUS.md`](prosper/docs/games/OREGON_TRAIL_STATUS.md) |
-| The Pathless | `PPSA01826` | 2 | `12----` | - | - | none | [#1570](https://github.com/mattias800/prosper/issues/1570), [#1213](https://github.com/mattias800/prosper/issues/1213) | [#1883](https://github.com/mattias800/prosper/issues/1883) | [`GAME_COMPAT_ORCHESTRATION.md`](prosper/docs/process/GAME_COMPAT_ORCHESTRATION.md) |
 | The Plucky Squire | `PPSA15319` | 2 | `12----` | - | - | none | [#1390](https://github.com/mattias800/prosper/issues/1390) | [#1882](https://github.com/mattias800/prosper/issues/1882) | [`GAME_COMPAT_ORCHESTRATION.md`](prosper/docs/process/GAME_COMPAT_ORCHESTRATION.md) |
 | Unbound: Worlds Apart | `PPSA03274` | 2 | `12----` | **17.9** fps · 21% active · 4K · past the title screen and intro to the first level's map load, level a flat clear · screenshot · 2026-08-22 | - | none | [#2932](https://github.com/mattias800/prosper/issues/2932), [#2931](https://github.com/mattias800/prosper/issues/2931) | [#2886](https://github.com/mattias800/prosper/issues/2886) | [`NEVER_BOOTED_SURVEY_2026_08.md`](prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md) |
 | Afterdream | `PPSA18391` | 1 | `1-----` | - | - | - | - | [#4793](https://github.com/mattias800/prosper/issues/4793) | - |
@@ -207,8 +207,8 @@ of its manifest.
 | 6 -- reviewed automatic gameplay snapshot guard | 14 |
 | 5 -- PS5 hardware-oracle comparison | 1 |
 | 4 -- manual visual verification | 3 |
-| 3 -- gameplay with the scene rendering | 12 |
-| 2 -- title screen | 23 |
+| 3 -- gameplay with the scene rendering | 13 |
+| 2 -- title screen | 22 |
 | 1 -- any real graphics | 11 |
 | 0 -- not started | 20 |
 

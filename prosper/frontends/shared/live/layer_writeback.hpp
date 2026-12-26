@@ -157,7 +157,8 @@ inline void lay_out_as_guest(uint8_t* block, uint64_t block_bytes,
 // Null when it was written, else why not.
 inline const char* write_back_layer(uint64_t base, RttSurf& surface, const LayerBytes& range,
                                     SubmissionBatch* batch) {
-    if (!surface.guest_layout.tile_mode) return "a linear array";
+    const bool linear = !surface.guest_layout.tile_mode;
+    if (linear && surface.guest_layout.one_of_several) return "a linear array";
     std::vector<uint8_t> texels;
     if (const char* why_not = guest_texels(base, surface, texels, batch)) return why_not;
     // A watch keeps its pages read-only until a write is announced.
@@ -165,13 +166,16 @@ inline const char* write_back_layer(uint64_t base, RttSurf& surface, const Layer
     if (range.bytes > UINT32_MAX ||
         !prosper::gpu::guest_writable(range.begin, static_cast<uint32_t>(range.bytes)))
         return "its guest memory cannot be written";
-    if (!surface.guest_layout.in_tail)
+    if (!surface.guest_layout.in_tail && !linear)   // every byte of the range
         prosper::host::guest_write_watch_notify_host_overwrite(range.begin, range.bytes);
     lay_out_as_guest(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(range.begin)), range.bytes,
                      texels, surface.guest_layout);
     prosper::host::guest_write_watch_notify_host_write_done(range.begin, range.bytes);
     prosper::gpu::note_guest_bytes_replaced(range.begin, range.bytes);
     surface.written_back = true;
+    // This write is no change by the game.
+    if (surface.drawn && surface.drawn->since_drawn && !surface.drawn->since_drawn.rearm())
+        surface.drawn->since_drawn = {};
     return nullptr;
 }
 
@@ -203,6 +207,31 @@ inline bool guest_write_is_queued(const LayerBytes& range) {
     return pending.overflowed || std::ranges::any_of(pending.ranges, [&](const auto& write) {
                return live_rtt_ranges_overlap(write.addr, write.size, range.begin, range.bytes);
            });
+}
+
+// Whether the renderer has content of this target that memory does not.
+inline bool may_be_written_back(const RttSurf& surface) {
+    return surface.drawn && !surface.written_back && !surface.volume_depth &&
+           !surface.dcc_metadata_dirty &&
+           (surface.gpu_valid || surface.rgba || surface.has_uniform_color);
+}
+
+// Null when the target may be written over its guest bytes, else why not.
+inline const char* why_memory_keeps_its_bytes(RttCache& cache, RttSurf& surface,
+                                              const LayerBytes& range) {
+    const char* newer = nullptr;
+    if (surface.drawn->overwritten_by_game())
+        newer = "the game wrote there after the draw";
+    else if (drawn_over(cache, surface, range, surface.drawn->number))
+        newer = "a later target lies over it";
+    surface.written_back = newer != nullptr;   // memory has the newer content
+    if (newer) return newer;
+    if (guest_write_is_queued(range)) return "a write there is still queued";
+    if (any_volume_target(cache, [&](uint64_t volume, const RttSurf& owner) {
+            return unpublished_volume_blocks_read(volume, owner, range.begin, range.bytes);
+        }))
+        return "a 3D target holds these bytes";
+    return nullptr;
 }
 
 inline void report_layer(uint64_t base, const RttSurf& surface, const char* why_not) {
@@ -289,26 +318,12 @@ inline bool write_back_layers(RttCache& cache, const prosper::gpu::ShaderResourc
         }
         const uint64_t base = *it++;
         RttSurf& surface = entry->second;
-        const DrawnTarget& target = *surface.drawn;
-        if (surface.written_back || surface.volume_depth || surface.dcc_metadata_dirty ||
-            !(surface.gpu_valid || surface.rgba || surface.has_uniform_color))
-            continue;
+        if (!may_be_written_back(surface)) continue;
         const LayerBytes range = layer_guest_bytes(surface.guest_layout);
         if (!range.bytes ||
             !live_rtt_ranges_overlap(range.begin, range.bytes, texture.gpu_addr, bytes))
             continue;
-        const char* why_not = nullptr;
-        if (target.overwritten_by_game())
-            why_not = "the game wrote there after the draw";
-        else if (drawn_over(cache, surface, range, target.number))
-            why_not = "a later target lies over it";
-        surface.written_back = why_not != nullptr;   // memory has the newer content
-        if (!why_not && guest_write_is_queued(range)) why_not = "a write there is still queued";
-        if (!why_not && any_volume_target(cache, [&](uint64_t volume, const RttSurf& owner) {
-                return unpublished_volume_blocks_read(volume, owner, range.begin, range.bytes);
-            }))
-            why_not = "a 3D target holds these bytes";
-        if (why_not)
+        if (const char* why_not = why_memory_keeps_its_bytes(cache, surface, range))
             report_layer(base, surface, why_not);
         else
             layers.push_back({base, &surface, range});
@@ -317,9 +332,6 @@ inline bool write_back_layers(RttCache& cache, const prosper::gpu::ShaderResourc
     for (const Layer& layer : layers) {
         const char* why_not = write_back_layer(layer.base, *layer.surface, layer.range, batch);
         written |= !why_not;
-        // This write is no change by the game.
-        DrawnTarget& target = *layer.surface->drawn;
-        if (!why_not && target.since_drawn && !target.since_drawn.rearm()) target.since_drawn = {};
         report_layer(layer.base, *layer.surface, why_not);
     }
     if (!written) return false;

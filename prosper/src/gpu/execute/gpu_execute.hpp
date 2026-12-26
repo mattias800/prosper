@@ -2276,10 +2276,14 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
     const bool helper_eliminate = vs_program_dwords != 0 && is_agc_eliminate_fast_clear_operation(
                                                                 rs.cb_color_control, helper_vs,
                                                                 vs_program_dwords, helper_shape);
+    const bool helper_decompress_dcc =
+        vs_program_dwords != 0 && is_agc_decompress_dcc_operation(rs.cb_color_control, helper_vs,
+                                                                  vs_program_dwords, helper_shape);
     const bool helper_decompress =
-        vs_program_dwords != 0 && !helper_eliminate &&
-        is_agc_decompress_htile_operation(rs.cb_color_control, rs.db_render_control, helper_vs,
-                                          vs_program_dwords, helper_shape);
+        helper_decompress_dcc ||
+        (vs_program_dwords != 0 && !helper_eliminate &&
+         is_agc_decompress_htile_operation(rs.cb_color_control, rs.db_render_control, helper_vs,
+                                           vs_program_dwords, helper_shape));
     // Rebuilds the depth metadata from the depth: no effect at all here, whatever depth state the
     // draw inherited.
     const bool helper_resummarize =
@@ -2287,9 +2291,10 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         is_agc_resummarize_htile_operation(
             rs.db_render_control, preexport_color_effect && !helper_eliminate && !helper_decompress,
             helper_vs, vs_program_dwords, helper_shape);
-    const char* const helper_operation = helper_resummarize ? "resummarize-htile"
-                                         : helper_eliminate ? "eliminate-fast-clear"
-                                                            : "decompress-htile";
+    const char* const helper_operation = helper_resummarize      ? "resummarize-htile"
+                                         : helper_eliminate      ? "eliminate-fast-clear"
+                                         : helper_decompress_dcc ? "decompress-dcc"
+                                                                 : "decompress-htile";
     if ((helper_eliminate || helper_decompress || helper_resummarize) &&
         !is_agc_efc_rect_exact_program(helper_vs, vs_program_dwords))
         report_agc_rect_family_match(vs_program_addr, vs_program_dwords, rs.cb_color_control,

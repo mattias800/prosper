@@ -1,0 +1,29 @@
+// cube_sampling.hpp -- which cube textures a draw samples through a real cube image.
+//
+// The recompiler and the renderer both have to know. The recompiler decides here, from the descriptor
+// alone, and the renderer follows what the module declares.
+#pragma once
+
+#include "gpu/resources/shader_resources.hpp"
+#include "gpu/texture/bc_decode.hpp"
+
+namespace prosper::gpu {
+
+// The others are sampled as six faces stacked in one 2D image, at level zero: cubes that are compared
+// with a reference, and the formats of depth cubes, whose faces the renderer keeps as depth images.
+inline bool draw_samples_cube_image(const ShaderResource& r) {
+    if (r.cls != ResourceClass::Texture || r.img_dim != 3u || r.depth < 6u ||
+        r.sample_count != 1u || r.depth_compare || !r.width || r.width != r.height)
+        return false;
+    switch (r.format) {
+        case DataFormat::Float16:
+            return r.num_components == 1u || r.num_components == 2u || r.num_components == 4u;
+        case DataFormat::Unorm8:
+            return r.num_components == 1u || r.num_components == 2u || r.num_components == 4u;
+        case DataFormat::Float10_11_11: return r.num_components == 3u;
+        case DataFormat::Unorm2_10_10_10: return r.num_components == 4u;
+        default: return bc_block_bytes(r.format) != 0u;
+    }
+}
+
+}   // namespace prosper::gpu

@@ -13,6 +13,7 @@
 #include "fixtures/deferred_result_mapping.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
+#include "shared/live/submit_renderer/guest_cube_image.hpp"
 
 #include <gtest/gtest.h>
 
@@ -192,6 +193,43 @@ protected:
                      std::bit_cast<uint32_t>(static_cast<float>(face)), 0xf0800f18u, 0x00820000u,
                      0xf800000fu, 0x03020100u, 0xbf810000u},
                     target, kTarget, kTarget, std::move(table));
+    }
+
+    // The whole cube with its levels; `level` selects one in the shader.
+    DrawItem chain_sampling_draw(uint32_t face, uint32_t level, uint64_t target) const {
+        auto table = std::make_shared<ShaderResourceTable>();
+        ShaderResource cube = faces(0);
+        cube.sgpr_base = 8;
+        cube.img_dim = 3;
+        cube.declared_mip_levels = kMaxMip + 1;
+        cube.mip_chain_element_width = cube.mip_chain_element_height = kSize;
+        cube.mip_chain_bytes_per_block = 4;
+        cube.mip_chain_max_level = kMaxMip;
+        cube.max_lod = static_cast<float>(kMaxMip);
+        table->resources.push_back(cube);
+        const uint32_t middle = std::bit_cast<uint32_t>(1.5f);
+        return draw({0x7e0002ffu, middle, 0x7e0202ffu, middle, 0x7e0402ffu,
+                     std::bit_cast<uint32_t>(static_cast<float>(face)), 0x7e0602ffu,
+                     std::bit_cast<uint32_t>(static_cast<float>(level)), 0xf0900f18u, 0x00820000u,
+                     0xf800000fu, 0x03020100u, 0xbf810000u},
+                    target, kTarget, kTarget, std::move(table));
+    }
+
+    // A texture of its own that is this small, and what guest memory has at its texel (x, y).
+    DrawItem small_draw(uint32_t width, uint32_t height, uint32_t tile, Colour colour) {
+        shape_ = {.width = width, .height = height, .max_mip = 0, .layers = 1, .tile = tile};
+        return face_draw(0, 0, colour);
+    }
+    Colour guest_texel(uint32_t x, uint32_t y) const {
+        const auto* memory = reinterpret_cast<const uint8_t*>(guest_);
+        const size_t row = size_t{shape_.width} * 4u;
+        std::vector<uint8_t> texels(row * shape_.height);
+        if (shape_.tile)
+            detile_surface(texels.data(), memory, shape_.width, shape_.height, shape_.tile, 0, 4);
+        else
+            for (uint32_t line = 0; line < shape_.height; ++line)
+                std::memcpy(&texels[line * row], memory + size_t{line} * 256u, row);
+        return {texels[y * row + size_t{x} * 4u], texels[y * row + size_t{x} * 4u + 1u]};
     }
 
     // image_load of texel (x, 2) of one layer of `source`, in a compute program.
@@ -422,4 +460,53 @@ TEST_F(LayerWriteback, ClearMetadataFromBeforeTheDrawDoesNotHideTheFaces) {
     }
 }
 
+// Kena blurs its sky this way: each level is drawn from the one before.
+TEST_F(LayerWriteback, ADrawSamplesTheLevelsDrawnBefore) {
+    std::vector<DrawItem> draws = cube_draws(kMaxMip);
+    draws.push_back(chain_sampling_draw(4, 3, 0x77000000));
+    auto actual = render_submit_items(draws, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, colour_of(4, 3));
+    // Drawn again, and changed by the game itself.
+    actual = render_submit_items(
+        {face_draw(4, 3, {200, 100}), chain_sampling_draw(4, 3, 0x77010000)}, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {200, 100});
+    const auto before = prosper::frontend::submit_renderer::guest_cube_cache_stats();
+    (void)render_submit_items({chain_sampling_draw(4, 3, 0x77020000)}, kSize, kSize);
+    const auto same = prosper::frontend::submit_renderer::guest_cube_cache_stats();
+    EXPECT_EQ(same.loads, before.loads) << "nothing changed";
+    EXPECT_EQ(same.reuses, before.reuses + 1);
+    std::memset(reinterpret_cast<void*>(guest_ + 4 * stride_), 0x44, stride_);
+    actual = render_submit_items({chain_sampling_draw(4, 3, 0x77030000)}, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {0x44, 0x44});
+}
+
+// Kena's sky light: nine texels that the game reads on the CPU.
+TEST_F(LayerWriteback, ASmallTargetIsInGuestMemoryAfterItsSubmission) {
+    for (const uint32_t tile : {kTile, 0u}) {
+        SCOPED_TRACE(tile);
+        fill_guest(0xee);
+        const DrawItem small = small_draw(9, 1, tile, {77, 88});
+        ASSERT_EQ(small.color_targets[0].base, guest_);
+        ASSERT_FALSE(small.color_targets[0].layer_layout.one_of_several);
+        (void)render_submit_items({small}, 9, 1);
+        expect_colour(guest_texel(0, 0), {77, 88});
+        expect_colour(guest_texel(8, 0), {77, 88});
+    }
+}
+
+TEST_F(LayerWriteback, ALargerTargetStaysWithTheRenderer) {
+    (void)render_submit_items({small_draw(32, 32, kTile, {77, 88})}, 32, 32);
+    expect_colour(guest_texel(0, 0), {0xee, 0xee});
+}
+
+TEST_F(LayerWriteback, ASmallTargetUnderALaterOneIsNotWritten) {
+    const DrawItem small = small_draw(9, 1, kTile, {77, 88});
+    const DrawItem over = small_draw(kSize, kSize, kTile, {1, 2});
+    shape_ = {.width = 9, .height = 1, .max_mip = 0, .layers = 1, .tile = kTile};
+    (void)render_submit_items({small, over}, kSize, kSize);
+    expect_colour(guest_texel(0, 0), {0xee, 0xee});
+}
 }   // namespace

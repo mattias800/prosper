@@ -212,6 +212,14 @@ TEST(EfcHelperProgram, TheOperationWritesNoColourAndOrdinaryDrawsUnderAStaleMode
     EXPECT_TRUE(stale.made) << "an ordinary program under a latched MODE=2 still draws";
     EXPECT_EQ(stale.mask, 0xFu);
 
+    const Realized stale_dcc =
+        realize(state(kVs, kTriangleList, P::CB_COLOR_CONTROL_MODE_DCC_DECOMPRESS));
+    EXPECT_TRUE(stale_dcc.made);
+    EXPECT_EQ(stale_dcc.mask, 0xFu);
+    const Realized other_mode =
+        realize(state(kHelperBlock, kRectList, P::CB_COLOR_CONTROL_MODE_NORMAL));
+    EXPECT_TRUE(other_mode.made) << "the rectangle in the normal mode is a draw";
+
     const Realized normal = realize(state(kVs, kTriangleList, P::CB_COLOR_CONTROL_MODE_NORMAL));
     EXPECT_TRUE(normal.made);
     EXPECT_EQ(normal.mask, 0xFu);
@@ -276,6 +284,10 @@ TEST(EfcHelperProgram, OtherCompilesWriteNoColourEither) {
         GpuState decompress = state(kHelperBlock, kRectList, P::CB_COLOR_CONTROL_MODE_DISABLE);
         decompress.cx[P::DB_RENDER_CONTROL] = 0x60;
         EXPECT_FALSE(realize(decompress).made);
+        const Realized dcc =
+            realize(state(kHelperBlock, kRectList, P::CB_COLOR_CONTROL_MODE_DCC_DECOMPRESS));
+        EXPECT_FALSE(dcc.made) << "it would paint the pixel program that was bound before it";
+        EXPECT_EQ(dcc.reason, RealizationFailureReason::NoEffect);
     }
 }
 

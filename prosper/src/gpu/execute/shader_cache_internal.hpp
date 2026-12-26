@@ -165,6 +165,7 @@ struct ShaderResourceCompileKey {
     uint64_t indirect_pointer_proof_fingerprint = 0;
     bool srgb = false;
     bool depth_compare = false;
+    bool cube_image = false;   // draw_samples_cube_image
     uint32_t depth_compare_func = 0;
     uint32_t mag_filter = 0;
     uint32_t addr_u = 0;
@@ -483,6 +484,7 @@ struct ShaderCompileKeyHash {
             hash = hash_mix(hash, resource.in_mip_tail);
             hash = hash_mix(hash, resource.compression_enabled);
             hash = hash_mix(hash, resource.proven_zero_mip);
+            hash = hash_mix(hash, resource.cube_image);
             hash = hash_mix(hash, resource.binding);
             hash = hash_mix(hash, resource.stride);
             hash = hash_mix(hash, resource.one_record_tail_semantic);

@@ -5919,6 +5919,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resources.cpp
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
+                                               frontends/shared/live/submit_renderer/guest_cube_image.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
                                                frontends/shared/live/submit_renderer/volume_target_contents.cpp
@@ -6350,6 +6351,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resources.cpp
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
+                                               frontends/shared/live/submit_renderer/guest_cube_image.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
                                                frontends/shared/live/submit_renderer/volume_target_contents.cpp
@@ -6577,6 +6579,10 @@ endif()
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_draw_array_textures
         SOURCES tests/shared/live/test_draw_array_textures.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
+      prosper_add_gtest(test_draw_cube_textures
+        SOURCES tests/shared/live/test_draw_cube_textures.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_srgb_render

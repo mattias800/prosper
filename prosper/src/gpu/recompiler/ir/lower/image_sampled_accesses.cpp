@@ -7,6 +7,8 @@
 #include "gpu/recompiler/ir/lower/image_gather_layer_lowering.hpp"
 #include "gpu/recompiler/ir/lower/image_mip_clamp_lowering.hpp"
 #include "gpu/recompiler/ir/lower/image_operand_coordinates_lowering.hpp"
+#include "gpu/recompiler/ir/ops/image_cube_coordinates.hpp"
+#include "gpu/resources/cube_sampling.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -19,7 +21,8 @@ std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
     // skybox with `image_sample_l ..., dim:CUBE`). The compiled coords are the standard
     // AMD cube-processed form (Mesa ac_prepare_cube_coords): vaddr = { sc*rcp(|ma|)+1.5,
     // tc*rcp(|ma|)+1.5, face_id [, lod] } — face coords centered at 1.5 (span [1,2]),
-    // face id an integral float from v_cubeid. Our texture backend uploads the cube as
+    // face id an integral float from v_cubeid. A draw's colour cube is a real cube image
+    // (cube_sampling.hpp). The others and those of compute are uploaded as
     // SIX FACES STACKED VERTICALLY in one 2D image (w x 6h — see the live_renderer cube
     // path), so the sample lowers to a plain 2D sample at u = x-1, v = (face + clamp
     // (y-1)) / 6 at base LOD (mips aren't uploaded; a >0 LOD clamps to the one level).
@@ -30,6 +33,23 @@ std::optional<bool> ImageCaseRoutes::sample_cube(uint32_t (&out)[4]) {
     }
     // Modifier-first order: _b carries bias in vaddr0; _c_lz carries DREF there.
     const uint32_t ci = (is_sample_b || is_sample_c_lz) ? 1u : 0u;
+    const bool compute_program =
+        b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane && !b.is_fragment_packet();
+    if (!is_sample_c_lz && !uint_texture && !compute_program && draw_samples_cube_image(*res)) {
+        // A real cube image with the game's own levels: how rough a reflection is selects the level.
+        const auto direction =
+            ir::emit_image_cube_direction(b, ci, [&](uint32_t k) { return vread(cvg(k)); });
+        const uint32_t level = is_sample_l   ? vread(cvg(3))
+                               : is_sample_b ? vread(cvg(0))
+                                             : b.uconst(0);
+        if (!b.declare_texture(res->binding, Dim_Cube)) { return refuse_here(); }
+        b.image_sample_cube(res->binding, direction,
+                            is_sample     ? SpirvCompute::CubeLevel::Implicit
+                            : is_sample_b ? SpirvCompute::CubeLevel::Bias
+                                          : SpirvCompute::CubeLevel::Explicit,
+                            level, out);
+        return std::nullopt;
+    }
     const auto cube =
         ir::lower_image_cube_coordinates(b, ci, [&](uint32_t k) { return vread(cvg(k)); });
     const uint32_t uf = cube[0], v6 = cube[3];

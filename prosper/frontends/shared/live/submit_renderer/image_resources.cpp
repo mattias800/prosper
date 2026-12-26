@@ -7,6 +7,7 @@
 #include "shared/live/submit_renderer/depth_array_color_overlap.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
+#include "shared/live/submit_renderer/guest_cube_image.hpp"
 #include "shared/live/submit_renderer/guest_mip_levels.hpp"
 #include "shared/live/submit_renderer/integer_sampled_upload.hpp"
 #include "shared/live/submit_renderer/native_bc_chain_audit.hpp"
@@ -508,18 +509,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                   r.sample_count, htile_metadata.size());
                   }
 
-                  fr.mag_filter = r.mag_filter;
-                  fr.min_filter = r.min_filter;
-                  fr.mip_filter = r.mip_filter;
-                  fr.addr_uvw[0] = r.addr_uvw[0];
-                  fr.addr_uvw[1] = r.addr_uvw[1];
-                  fr.addr_uvw[2] = r.addr_uvw[2];
-                  fr.border_color_type = r.border_color_type;
-                  fr.min_lod = r.min_lod;
-                  fr.max_lod = r.max_lod;
-                  fr.lod_bias = r.lod_bias;
-                  fr.max_aniso_ratio = r.max_aniso_ratio;
-                  for (int k = 0; k < 4; ++k) fr.swizzle[k] = r.swizzle[k];
+                  copy_sampler_state(r, fr);
               } else {
                   auto live_rtt = rtt_on ? g_rtt.find(sampled_source_addr) : g_rtt.end();
                   static const uint32_t render_scale = [] {
@@ -786,6 +776,16 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                   : reason == 2 ? "img_dim != 1 (not a plain 2D view)"
                                                 : "cls != Texture");
                   }
+              }
+              const auto can_sample_blocks = &prosper::test::backend_native_bc_sampled_supported;
+              // The shader samples a cube image, so all six faces with their levels. The faces the
+              // renderer drew were written to guest memory above.
+              if (r.cls == RC::Texture && r.img_dim == 3u && reflected_binding->image_dim == 3u) {
+                  const GuestCube cube = load_guest_cube(r, decode_span_ordinal, can_sample_blocks);
+                  bind_guest_cube(cube, r.srgb, fr);
+                  resource_local_reuse = cube.reused;
+                  copy_sampler_state(r, fr);
+                  return {ImageDisposition::Keep};
               }
               const bool is_cube = r.img_dim == 3u;   // CUBE: six faces stacked vertically (#273)
               const bool is_volume = r.img_dim == 2u;
@@ -1420,11 +1420,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   native_bc_plan->level_count > 1u;
               const VkFormat native_bc_format = static_cast<VkFormat>(
                   native_bc_sampled_format(r, native_bc_chain_modelled));
-              const bool native_bc_sampled =
-                  native_bc_format != VK_FORMAT_UNDEFINED && native_bc_sampled_enabled() &&
-                  !fr.is_storage_image && !guest_array && !is_cube && !is_volume &&
-                  fr.sample_count <= 1u && !has_live_rtt_authority && !has_ds_live &&
-                  prosper::test::backend_native_bc_sampled_supported(native_bc_format);
+              const bool native_bc_sampled = native_bc_format != VK_FORMAT_UNDEFINED &&
+                                             native_bc_sampled_enabled() && !fr.is_storage_image &&
+                                             !guest_array && !is_cube && !is_volume &&
+                                             fr.sample_count <= 1u && !has_live_rtt_authority &&
+                                             !has_ds_live && can_sample_blocks(native_bc_format);
               const bool native_bc_mip_chain = native_bc_sampled && native_bc_chain_modelled;
               const uint32_t native_bc_chain_levels =
                   native_bc_mip_chain ? native_bc_plan->level_count : 0u;

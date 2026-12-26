@@ -138,6 +138,28 @@ void SpirvCompute::image_sample_lod_3d(uint32_t binding, uint32_t u_bits, uint32
         unpack_texture_result(binding, res, out);
     }
 
+    void SpirvCompute::image_sample_cube(uint32_t binding, const std::array<uint32_t, 3>& direction,
+                                         CubeLevel level, uint32_t level_bits, uint32_t out[4]) {
+        const uint32_t sampled = id();
+        put(code, Op_Load, {tex_binding_simg[binding], sampled, tex_var[binding]});
+        const uint32_t coord = id();
+        put(code, Op_CompositeConstruct,
+            {t_v3f(), coord, bcf(direction[0]), bcf(direction[1]), bcf(direction[2])});
+        const uint32_t result = id(), type = texture_vec4(binding);
+        if (level == CubeLevel::Explicit)
+            put(code, Op_ImageSampleExplicitLod,
+                {type, result, sampled, coord, ImgOp_Lod, bcf(level_bits)});
+        else if (!is_fragment)   // no derivatives
+            put(code, Op_ImageSampleExplicitLod,
+                {type, result, sampled, coord, ImgOp_Lod, fconstf(0.0f)});
+        else if (level == CubeLevel::Bias)
+            put(code, Op_ImageSampleImplicitLod,
+                {type, result, sampled, coord, ImgOp_Bias, bcf(level_bits)});
+        else
+            put(code, Op_ImageSampleImplicitLod, {type, result, sampled, coord});
+        unpack_texture_result(binding, result, out);
+    }
+
 uint32_t SpirvCompute::image_dref_compare_bits(uint32_t depth, uint32_t dref_bits, uint32_t compare_func) {
         if (compare_func == 0u) return bcu(fconstf(0.0f));   // NEVER
         if (compare_func == 7u) return bcu(fconstf(1.0f));   // ALWAYS

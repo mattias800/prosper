@@ -126,6 +126,14 @@ bool backend_texture_plane_span_valid(const FrameResource& resource) {
     }
     if (resource.sample_count == 1u) return true;
     if (resource.img_dim == 5u) return backend_texture_array_span_valid(resource);
+    if (backend_is_cube_image(resource)) {
+        if (resource.is_storage_image || !resource.tex_rgba || !resource.tw || resource.td != 1u ||
+            resource.tw != resource.th)
+            return false;
+        const uint64_t face = backend_texture_chain_bytes(resource.texture_format, resource.tw,
+                                                          resource.th, resource.uploaded_mip_levels);
+        return face && face <= UINT64_MAX / 6u && resource.tex_byte_size >= face * 6u;
+    }
     if (resource.sample_count != 4u || resource.img_dim != 6u || resource.td != 1u ||
         resource.declared_mip_levels != 1u || resource.is_storage_image ||
         backend_color_format(resource.texture_format) != VK_FORMAT_R32_SFLOAT ||

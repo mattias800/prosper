@@ -33,6 +33,7 @@
 #include "shared/live/decode_scratch.hpp"     // pooled full-surface decode intermediates
 #include "shared/live/claimed_volume_image.hpp"
 #include "shared/live/layer_writeback.hpp"
+#include "shared/live/small_target_writeback.hpp"
 #include "shared/live/volume_publisher.hpp"
 #include "shared/live/live_target_format.hpp"       // the one LiveTargetPixelFormat mapping (exhaustive)
 #include "shared/perf/performance_capture.hpp"      // bounded F8 post-trigger renderer timing
@@ -2080,6 +2081,12 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                     .backend_draw_ctx = backend_draw_ctx,
                     .backend_timing_ctx = backend_timing_ctx};
                 render_per_target_passes(per_target_ctx);
+                std::vector<uint64_t> drawn_targets;
+                drawn_targets.reserve(items.size());
+                for (const auto& item : items)
+                    for (const auto& target : item.color_targets)
+                        if (target.base) drawn_targets.push_back(target.base);
+                prosper::frontend::write_back_small_targets(g_rtt, drawn_targets);
             } else {
                 SingleFramebufferContext single_framebuffer_ctx{
                     .items = items,

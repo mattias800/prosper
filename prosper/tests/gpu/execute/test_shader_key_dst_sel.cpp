@@ -88,3 +88,26 @@ TEST(ShaderKeyDstSel, AtomicImageExtentsSplitModules) {
         EXPECT_FALSE(keys[0] == keys[1]) << components << " components";
     }
 }
+
+// A draw samples a square cube of six faces through a cube image, and another shape through stacked
+// faces. The two are different modules.
+TEST(ShaderKeyDstSel, WhetherACubeIsACubeImageSplitsModules) {
+    const auto code =
+        std::make_shared<const std::vector<uint32_t>>(std::initializer_list<uint32_t>{0xbf810000u});
+    std::vector<ShaderResourceCompileKey> keys;
+    for (const uint32_t height : {64u, 32u, 128u}) {
+        ShaderResourceTable table;
+        ShaderResource cube = resource(ResourceClass::Texture, {4, 5, 6, 7});
+        cube.format = DataFormat::Float16;
+        cube.num_components = 4;
+        cube.img_dim = 3;
+        cube.depth = 6;
+        cube.width = height == 128u ? 128u : 64u;
+        cube.height = height;
+        table.resources.push_back(cube);
+        append_shader_resource_compile_keys(ShaderProgramStage::Fragment, table, code, keys);
+    }
+    ASSERT_EQ(keys.size(), 3u);
+    EXPECT_FALSE(keys[0] == keys[1]);
+    EXPECT_TRUE(keys[0] == keys[2]) << "the size alone does not matter";
+}

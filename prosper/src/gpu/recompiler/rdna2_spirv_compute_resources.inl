@@ -64,6 +64,10 @@
                               uint32_t dsdy_bits, uint32_t dtdy_bits, uint32_t out[4], uint32_t layer_bits = 0);
     // image_sample 3D: (u,v,w) float-BITS coords -> RGBA. Uses the Dim_3D sampled image; same
     // implicit-LOD-only-in-Fragment rule as image_sample_2d.
+    enum class CubeLevel : uint8_t { Implicit, Bias, Explicit };
+    // A direction into a real cube image. `level_bits` is the bias or the level, if there is one.
+    void image_sample_cube(uint32_t binding, const std::array<uint32_t, 3>& direction,
+                           CubeLevel level, uint32_t level_bits, uint32_t out[4]);
     void image_sample_3d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t w_bits, uint32_t out[4]);
     // image_sample_l / _lz: sample with an EXPLICIT LOD (lod_bits float). Stage-agnostic (no derivatives).
     void image_sample_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t lod_bits, uint32_t out[4], uint32_t layer_bits = 0);

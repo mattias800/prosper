@@ -21,6 +21,18 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-26
 
+### Kena's forest has its soft light
+
+The shadows of *Kena*'s title screen are lit by the sky, as on a PS5
+([tracker](https://github.com/mattias800/prosper/issues/3787)).
+
+![Kena, title screen: before](assets/screenshots/kena-title-ambient-20261226.webp)
+![Kena, title screen: after](assets/screenshots/kena-title-skylight-20261226.webp)
+
+The game blurs a picture of its sky step by step and adds it up into nine numbers. We always read the
+sharp picture instead of the blurred ones, in every game, so rough surfaces reflected too sharply
+too. We also let a housekeeping step paint over the nine numbers, and never gave them to the game.
+
 ### The Pathless without the stripes, and Kena without the grey veil
 
 The sand of *The Pathless* is even now, and the beach runs four times faster than this morning
