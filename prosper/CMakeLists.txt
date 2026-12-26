@@ -1576,6 +1576,7 @@ if(TARGET prosper_core)
   # #3135: a lost NGG draw is tried by the subgroup path or names why not. Pure CPU.
   prosper_add_gtest(test_ngg_draw_candidate
     SOURCES tests/gpu/execute/test_ngg_draw_candidate.cpp
+            tests/gpu/execute/test_layered_draw.cpp
     INCLUDES src tests
     LIBRARIES prosper_core)
   # #3135 P6: an indexed merged-NGG draw's index decode and primitive restart. Pure CPU.
@@ -1592,6 +1593,7 @@ if(TARGET prosper_core)
   # #3135 P5: the v72 capture record of a merged-NGG draw description.
   prosper_add_gtest(test_ngg_subgroup_codec
     SOURCES tests/gpu/capture/test_ngg_subgroup_codec.cpp
+            tests/gpu/capture/test_volume_layout_codec.cpp
     INCLUDES src tests
     LIBRARIES prosper_core)
   # #3807: a draw buffer the live source gate refuses is captured as a v74 placeholder, and the
@@ -5942,6 +5944,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
+                                               frontends/shared/live/submit_renderer/volume_target_contents.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
                                                frontends/shared/live/submit_renderer/synthetic_texture.cpp
@@ -6372,6 +6375,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
                                                frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
+                                               frontends/shared/live/submit_renderer/volume_target_contents.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
                                                frontends/shared/live/submit_renderer/synthetic_texture.cpp
@@ -6722,6 +6726,11 @@ endif()
       # #4652: which renderer-claimed volumes compute may copy as an image.
       prosper_add_gtest(test_claimed_volume_image
         SOURCES tests/shared/live/test_claimed_volume_image.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_volume_target_contents
+        SOURCES tests/shared/live/test_volume_target_contents.cpp
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)

@@ -90,8 +90,7 @@ int fails = 0;
 extern "C" size_t prosper_agc_shader_count();
 extern "C" const void* prosper_agc_shader_at(size_t index);
 extern "C" const void* prosper_agc_shader_header_for_code(uint64_t code_addr);
-extern "C" const void* prosper_agc_shader_header_for_code_scan(uint64_t code_addr, int newest);
-extern "C" const void* prosper_agc_shader_header_for_code_mode(uint64_t code_addr, int newest);
+extern "C" const void* prosper_agc_shader_header_for_code_scan(uint64_t code_addr);
 extern "C" void prosper_agc_shader_index_stats(uint64_t* lookups, uint64_t* walk_fallbacks);
 extern "C" size_t prosper_agc_shader_headers_for_code(uint64_t code_addr, const void** out,
                                                       size_t max);
@@ -394,14 +393,9 @@ TEST(AgcShader, Contract) {
     // become permanent. Two of the three can only be observed through the fallback COUNTER, because
     // with the fallback in place neither defect changes an answer.
     {
-        // Both modes, against the walk each replaced. `_mode` supplies `newest` as a parameter
-        // because the production entry point reads it from a process-lifetime env static that a
-        // test cannot flip -- without it the newest branch of the index is never executed at all.
         auto agrees = [](uint64_t address) {
-            return prosper_agc_shader_header_for_code_mode(address, 0) ==
-                       prosper_agc_shader_header_for_code_scan(address, 0) &&
-                   prosper_agc_shader_header_for_code_mode(address, 1) ==
-                       prosper_agc_shader_header_for_code_scan(address, 1);
+            return prosper_agc_shader_header_for_code(address) ==
+                   prosper_agc_shader_header_for_code_scan(address);
         };
         // The repoint machinery cannot change the ANSWER -- a slot filed under a stale address is
         // rescued by the walk fallback -- so the only observable it has is whether the fallback had
@@ -418,23 +412,14 @@ TEST(AgcShader, Contract) {
               "an address no shader was ever registered at resolves to nothing");
         CHECK(agrees(0x2000ull) && agrees(0x2345678900ull) && agrees(0x1234567800ull) &&
                   agrees(0x9999999900ull) && agrees(0x1000ull),
-              "indexed lookup agrees with the registry walk, in BOTH resolution modes");
+              "indexed lookup agrees with the registry walk");
 
-        CHECK(prosper_agc_shader_header_for_code_mode(0x1234567800ull, 0) == nullptr &&
-                  prosper_agc_shader_header_for_code_mode(0x1234567800ull, 1) == nullptr,
-              "the superseded code address resolves to nothing in both modes");
-        const uint64_t before_recycled = walks();
-        CHECK(prosper_agc_shader_header_for_code_mode(0x2345678900ull, 0) ==
-                  reinterpret_cast<const void*>(recycled) &&
-              prosper_agc_shader_header_for_code_mode(0x2345678900ull, 1) ==
-                  reinterpret_cast<const void*>(recycled),
-              "the recycled header's current code resolves in both modes");
-        CHECK(!indexed || walks() == before_recycled, "...from the index, without walking");
-        const uint64_t before_plain = walks();
-        CHECK(prosper_agc_shader_header_for_code_mode(0x2000ull, 0) == &good &&
-                  prosper_agc_shader_header_for_code_mode(0x2000ull, 1) == &good,
-              "a plain registration resolves in both modes");
-        CHECK(!indexed || walks() == before_plain, "...from the index in both, without walking");
+        const uint64_t before = walks();
+        CHECK(prosper_agc_shader_header_for_code(0x2345678900ull) ==
+                      reinterpret_cast<const void*>(recycled) &&
+                  prosper_agc_shader_header_for_code(0x2000ull) == &good,
+              "a recycled and a plain registration resolve");
+        CHECK(!indexed || walks() == before, "...from the index, without walking");
 
         // `_headers_for_code` is deliberately NOT indexed, so this is a contract check on the walk
         // rather than a guard on the index: both registrations of the recycled allocation read the
@@ -497,14 +482,14 @@ TEST(AgcShader, Contract) {
         CHECK(!indexed || walks_after == walks_before,
               "...from the index that time, not by walking again");
         CHECK(prosper_agc_shader_header_for_code(0x5200ull) ==
-                  prosper_agc_shader_header_for_code_scan(0x5200ull, 0),
+                  prosper_agc_shader_header_for_code_scan(0x5200ull),
               "...by the same answer the registry walk gives");
         CHECK(prosper_agc_shader_header_for_code(0x5100ull) == nullptr &&
-                  prosper_agc_shader_header_for_code_scan(0x5100ull, 0) == nullptr,
+                  prosper_agc_shader_header_for_code_scan(0x5100ull) == nullptr,
               "...and its registration address resolves to nothing, as the walk says");
 
-        // The same hazard one slot along: two headers share a code address and the EARLIER one is
-        // rewritten away. A bucket front taken unchecked now names a header that no longer matches,
+        // The same hazard one slot along: two headers share a code address and the LATER one is
+        // rewritten away. A bucket end taken unchecked now names a header that no longer matches,
         // where the walk simply continues to the next entry.
         static Shader shared_first{}, shared_second{};
         for (Shader* each : {&shared_first, &shared_second}) {
@@ -521,25 +506,27 @@ TEST(AgcShader, Contract) {
         dst = nullptr;
         rc = create_shader(reinterpret_cast<uint64_t>(&dst),
                            reinterpret_cast<uint64_t>(&shared_second), 0x5300ull, 0, 0, 0);
-        CHECK(first_ok && rc == 0 && prosper_agc_shader_header_for_code(0x5300ull) == &shared_first,
-              "two headers at one code address resolve to the FIRST registration");
-        shared_first.code = reinterpret_cast<const void*>(0x5400ull);
-        CHECK(prosper_agc_shader_header_for_code(0x5300ull) == &shared_second,
-              "rewriting the first away resolves to the second, not to nothing");
+        CHECK(first_ok && rc == 0 &&
+                  prosper_agc_shader_header_for_code(0x5300ull) == &shared_second,
+              "two headers at one code address resolve to the LAST registration: the first one's "
+              "program is gone");
+        shared_second.code = reinterpret_cast<const void*>(0x5400ull);
+        CHECK(prosper_agc_shader_header_for_code(0x5300ull) == &shared_first,
+              "rewriting the second away resolves to the first, not to nothing");
         // With the walk fallback in place this arrangement can no longer produce a WRONG answer,
-        // so the front-unchecked defect survives here only as cost: the bucket's front is now
+        // so the end-unchecked defect survives here only as cost: the bucket's end is now
         // permanently stale, the heal has nothing new to file, and every reference to this address
         // walks the whole registry forever. The count is the only thing that can say so.
         prosper_agc_shader_index_stats(&ignored, &walks_before);
-        CHECK(prosper_agc_shader_header_for_code(0x5300ull) == &shared_second,
+        CHECK(prosper_agc_shader_header_for_code(0x5300ull) == &shared_first,
               "...on every later reference too");
         prosper_agc_shader_index_stats(&ignored, &walks_after);
         CHECK(!indexed || walks_after == walks_before,
-              "...from the index, because the whole bucket is scanned rather than just its front");
+              "...from the index, because the whole bucket is scanned rather than just its end");
         CHECK(prosper_agc_shader_header_for_code(0x5300ull) ==
-                  prosper_agc_shader_header_for_code_scan(0x5300ull, 0) &&
+                      prosper_agc_shader_header_for_code_scan(0x5300ull) &&
                   prosper_agc_shader_header_for_code(0x5400ull) ==
-                      prosper_agc_shader_header_for_code_scan(0x5400ull, 0),
+                      prosper_agc_shader_header_for_code_scan(0x5400ull),
               "...and both addresses still agree with the registry walk");
     }
 

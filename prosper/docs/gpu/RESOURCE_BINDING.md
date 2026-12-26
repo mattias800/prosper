@@ -414,7 +414,7 @@ no separate ring whose ordering contract was unknown, and the split-register-fil
 top-level folds, an inner Jump, direct/indirect paths and retained write/draw order. It protects the
 instrument; it does not fix #305 or assert the still-unknown hardware contract.
 
-**Instruments** (`PROSPER_UDPROV`, `PROSPER_BINDTRACE`, `[udcand]`, `PROSPER_SHADER_HEADER_NEWEST`,
+**Instruments** (`PROSPER_UDPROV`, `PROSPER_BINDTRACE`, `[udcand]`,
 `PROSPER_UD_TAIL_ALIGN`) are on PR #1639 — reuse them rather than rebuilding this measurement.
 
 `PROSPER_SHARPLOG=1` is the fourth one and answers a different question from the rest. They all

@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -496,7 +497,10 @@ public:
         for (const auto& resource : resources->resources)
             if (resource.owned_raw_snapshot_bytes &&
                 !std::binary_search(required.begin(), required.end(), resource.fetch_pc)) {
-                error = "owned wide replay obligation is not proven by its raw shader";
+                error = std::format("owned wide replay obligation is not proven by its raw shader "
+                                    "(hash {:x}, {} dwords, load at pc {}, {} proven)",
+                                    c.raw_shader_versions[raw_index].content_hash, raw.size(),
+                                    resource.fetch_pc, required.size());
                 return false;
             }
         for (uint32_t pc : required) {
@@ -693,8 +697,9 @@ public:
                 return false;
             }
         }
-        if (!restore_owned_raw_inputs(d.vrt, x.vrt, x.vs_raw_shader_index) ||
-            !restore_owned_raw_inputs(d.prt, x.prt, x.fs_raw_shader_index)) return false;
+        if ((!ngg && !restore_owned_raw_inputs(d.vrt, x.vrt, x.vs_raw_shader_index)) ||
+            !restore_owned_raw_inputs(d.prt, x.prt, x.fs_raw_shader_index))
+            return false;
         // A geometry draw records its width. A vertex launch's is not recorded (#5677): the 64-lane
         // answer demands less than the unknown one, and realization has already refused a draw that
         // needed more.

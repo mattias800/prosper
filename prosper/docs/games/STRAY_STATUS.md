@@ -8,14 +8,17 @@ status: current
 Tracker: [#2883](https://github.com/mattias800/prosper/issues/2883). Engine: Unreal Engine 4.
 Route: [`prosper/scripts/stray-PPSA02101/`](../../scripts/stray-PPSA02101/README.md).
 
-**Rung 2.** A Cross-only route accepts the brightness-calibration screen and reaches the first map
-load (`hk_project_mainstart`, t ≈ 37 s, absent from every default run). Two separate things are wrong
-after that, and they are worth keeping apart because they have different evidence:
+**Rung 2, and the 3D scene renders.** `reach-first-map.pad` accepts the brightness-calibration screen
+and reaches the first map (`hk_project_mainstart`). Since 2026-12-26 that map is drawn: two cats in
+front of an overgrown wall, in fog, in the right colours, with no lost draws or dispatches. It was
+black, and then falsely coloured, for two reasons, both general and neither in Stray's own shaders:
 
-| what | issue |
+| symptom | cause |
 | --- | --- |
-| the world composites as a flat **letterboxed** clear — no scene renders | [#2932](https://github.com/mattias800/prosper/issues/2932) |
-| the **title screen** renders its menu but not its background | [#3126](https://github.com/mattias800/prosper/issues/3126) |
+| the whole scene black ([#2932](https://github.com/mattias800/prosper/issues/2932), [#3126](https://github.com/mattias800/prosper/issues/3126)) | A compute program writes the fog density into two volumes and draws then blend fog clouds into them. The renderer held no slice of those volumes yet and **cleared them to opaque black** instead of starting from what the program had just written: solid fog, everywhere, kept by the 90 % temporal history. A volume now starts from guest memory (`volume_target_contents.hpp`). |
+| solarised colours that differed from run to run | The 32-slice colour grading table is one instanced draw whose program picks the slice. The per-vertex path cannot pick one and put all thirty-two in slice 0; the other thirty-one held whatever the memory had. Such a draw now always takes the merged-NGG path (`layered_draw.hpp`). |
+
+Everything below that calls the scene black describes the state before that date.
 
 ## READ THIS BEFORE QUOTING A NUMBER FROM THIS DOC
 
@@ -975,6 +978,13 @@ A ~13% reduction, groups non-overlapping. The visible frame does not change — 
 drops still discard the background.
 
 ## Ruled out
+
+- **"The scene is lost in the final composition or in the tonemapper"** (2026-12-26): every pass up to
+  the fog had the scene; the fog volume's transmittance was 0 in every cell because its extinction
+  was 1.0/0.9, the renderer's own opaque-black clear. Found by following that value back through the
+  replay's per-operation dumps.
+- **"The wrong colours are a stale or wrongly decoded colour table"** (2026-12-26): the table was
+  drawn every frame, but only its first slice. `gpu_replay --dump-volume-target` shows it in one look.
 
 ### The title screen's black composite — five falsified explanations, 2026-09-04
 

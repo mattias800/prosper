@@ -14,7 +14,6 @@
 #include <string>
 
 extern "C" const void* prosper_agc_shader_header_for_code(uint64_t code_addr);
-extern "C" const void* prosper_agc_shader_header_for_code_mode(uint64_t code_addr, int newest);
 
 namespace prosper::gpu {
 bool guest_readable(uint64_t address, uint32_t bytes);
@@ -101,14 +100,11 @@ void report_unavailable_shader_source(const char* stage, uint64_t address,
         const std::scoped_lock lock(mutex);
         if (reported.size() >= 64 || !reported.insert(address).second) return;
     }
-    const auto* newest =
-        static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code_mode(address, 1));
     std::fprintf(stderr,
                  "[shader-source] %s 0x%" PRIx64
-                 " has no usable code window; its draws are dropped. header=%s newest=%s "
+                 " has no usable code window; its draws are dropped. header=%s "
                  "code-readable=%d draw: %s\n",
                  stage, address, describe_header(address, registered_header).c_str(),
-                 newest == registered_header ? "same" : describe_header(address, newest).c_str(),
                  guest_readable(address, sizeof(uint32_t)) ? 1 : 0, draw);
 }
 

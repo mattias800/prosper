@@ -198,6 +198,8 @@ struct RttSurf {
     uint64_t dcc_metadata_addr = 0;
     uint64_t dcc_metadata_bytes = 0;
     bool dcc_metadata_dirty = false;
+    // The dirt is a write to the metadata itself, a clear, and no draw came after it.
+    bool dcc_metadata_written = false;
     std::optional<uint8_t> dcc_uniform_write_byte;   // derived from a complete owned-host write
     // How that descriptor reads the metadata's clear codes (gfx10_dcc_fast_clear_rgba8's inputs)
     // and the guest extent it described, kept so a pass that RENDERS to the cleared target can
@@ -602,6 +604,7 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
             it->second.rgba.reset();
             it->second.has_uniform_color = false;
             it->second.gpu_valid = false;
+            it->second.dcc_metadata_written &= it->second.dcc_metadata_dirty;
             it->second.dcc_metadata_dirty = true;
             it->second.dcc_uniform_write_byte.reset();
             return ++it;
@@ -622,7 +625,7 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
         it->second.rgba.reset();
         it->second.has_uniform_color = false;
         it->second.gpu_valid = false;
-        it->second.dcc_metadata_dirty = true;
+        it->second.dcc_metadata_dirty = it->second.dcc_metadata_written = true;
         it->second.dcc_uniform_write_byte.reset();
         return ++it;
     } else {
@@ -781,6 +784,7 @@ inline void drain_guest_gpu_writes(RttCache& cache, bool invalidate_ds) {
             it->second.rgba.reset();
             it->second.has_uniform_color = false;
             it->second.gpu_valid = false;
+            it->second.dcc_metadata_written &= it->second.dcc_metadata_dirty;
             it->second.dcc_metadata_dirty = true;
             it->second.dcc_uniform_write_byte.reset();
             ++it;

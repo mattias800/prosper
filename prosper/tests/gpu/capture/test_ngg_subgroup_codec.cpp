@@ -185,4 +185,51 @@ TEST(NggSubgroupCodec, OnlyACaptureWithADescriptionIsV72) {
     EXPECT_EQ(gpu_capture_version_for(file), 72u);
 }
 
+// The vertex table of a merged draw is folded over the LINKED program, so a load it owns bytes for is
+// named by a pc of the back half. The raw program the capture kept is the front half alone: held to
+// that, every such draw refused the whole replay (Stray). The same table under an ordinary vertex
+// program stays refused.
+TEST(NggSubgroupCodec, AMergedDrawsVertexTableIsNotHeldToItsFrontHalf) {
+    GpuCaptureFile file;
+    file.metadata.title_id = "PPSA00000";
+    file.metadata.width = file.metadata.height = 8;
+    file.raw_shader_versions.push_back({0x1234, true, {0xbf810000u}});   // s_endpgm: no load at all
+    GpuCapturedDraw draw;
+    draw.vs = {0x07230203, 0x00010000, 0, 5,          0, 0x0003000e, 0,         1, 0x0005000f, 0,
+               1,          0x6e69616d, 0, 0x00020013, 2, 0x00030021, 3,         2, 0x00050036, 2,
+               1,          0,          3, 0x000200f8, 4, 0x000100fd, 0x00010038};
+    draw.fs = draw.vs;
+    draw.fs[9] = 4;
+    draw.fs.insert(draw.fs.begin() + 13, {0x00030010, 1, 7});
+    draw.command_order = 1;
+    draw.vertex_count = draw.raw_draw_count = 3;
+    draw.vs_raw_shader_index = 0;
+    draw.vrt.present = true;
+    GpuCapturedResource owned;
+    owned.resource.cls = ResourceClass::ConstantBuffer;
+    owned.resource.gpu_addr = 0x4000;
+    owned.resource.size = 16;
+    owned.resource.fetch_pc = 90;   // in the back half
+    owned.resource.owned_raw_snapshot_bytes = 16;
+    owned.captured_size = 16;
+    owned.blob_index = 0;
+    draw.vrt.resources.push_back(owned);
+    GpuCaptureBlob blob;
+    blob.guest_addr = 0x4000;
+    blob.bytes.assign(16, 7);
+    blob.bytes_read = 16;
+    file.blobs.push_back(blob);
+    file.draws.push_back(draw);
+    file.operations.push_back({SubmitOperationKind::Draw, 0, 1, true});
+
+    GpuReplayFrame replay;
+    std::string error;
+    EXPECT_FALSE(materialize_gpu_replay(file, replay, error));
+    EXPECT_NE(error.find("not proven by its raw shader"), std::string::npos) << error;
+    file.draws[0].ngg_subgroup = kena(4, 1);
+    ASSERT_TRUE(file.draws[0].ngg_subgroup);
+    error.clear();
+    EXPECT_TRUE(materialize_gpu_replay(file, replay, error)) << error;
+}
+
 }   // namespace

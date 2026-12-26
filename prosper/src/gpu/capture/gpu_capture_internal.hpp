@@ -13,6 +13,7 @@
 #include "host/memory/guest_memory_copy.hpp"   // read_capture_guest_memory (#3734)
 #include "gpu/capture/rtt_dcc_metadata.hpp"
 #include "gpu/capture/gpu_capture.hpp"
+#include "gpu/capture/serialize/volume_layout_codec.hpp"
 #include "gpu/capture/color_target_formats.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 
@@ -234,7 +235,9 @@ constexpr char kMagic[8] = {'P','R','G','P','C','A','P','\0'};
 // v80 appends explicit complete private VGPR allocations; earlier records remain unknown.
 // v81 retains the actual PS parameter-launch compiler input; old raw observations cannot supply it.
 // v82 retains the BaryCoordKHR service each draw was compiled with; older compilers had none.
-constexpr uint32_t kVersion = 82;
+// v83 retains the tiling and level of every 3D colour target, so a replay can draw into it.
+constexpr uint32_t kVersion = 83;
+constexpr uint32_t kVersionWithVolumeLayouts = 83;
 constexpr uint32_t kVersionWithPixelBarycentrics = 82;
 constexpr uint32_t kVersionWithPixelParameterLaunch = 81;
 constexpr uint32_t kVersionWithComputeVgprAllocation = 80;
@@ -259,6 +262,7 @@ inline bool gpu_capture_has_unavailable_source(const GpuCaptureFile& c) {
 }
 // The lowest version whose tails can hold everything this capture carries.
 inline uint32_t gpu_capture_version_for(const GpuCaptureFile& c) {
+    if (capture_has_volume_layouts(c)) return kVersionWithVolumeLayouts;
     for (const auto& draw : c.draws)
         if (draw.system_inputs.barycentrics != PixelBarycentrics::Unavailable)
             return kVersionWithPixelBarycentrics;

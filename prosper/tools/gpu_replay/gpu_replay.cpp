@@ -17,6 +17,7 @@
 #include "pixel_input_linkage.hpp"
 #include "post_compute_resource.hpp"
 #include "resource_override.hpp"
+#include "volume_target_dump.hpp"
 #include "fixtures/render_runner.h"
 
 #include <algorithm>
@@ -132,50 +133,54 @@ void report_fragment_wave_size(const char* mode, const prosper::gpu::DrawItem& d
 }
 
 void usage(const char* argv0) {
-    std::fprintf(stderr, "usage: %s [--inspect|--inspect-only|--validate|--graph] "
-                         "[--graph-json PATH] [--draw N[:M]] [--draw-with-compute-prefix] "
-                         "[--through-operation N] [--compute-only N] [--warmup-repeats N] "
-                         "[--output-target-after OP:ADDR [--native-texel X,Y]...] "
-                         "[--bundle capture.prgbundle] [--bundle-tail N] "
-                         "[--bundle-through-submit N] [--bundle-compact PATH] "
-                         "[--bundle-intermediate-through-target WxH] "
-                         "[--bundle-output-target WxH] "
-                         "[--bundle-final-capsule PATH] "
-                         "[--bundle-extract-submit N PATH] "
-                         "[--bundle-ds-summary] "
-                         "[--bundle-find-ds ADDR] "
-                         "[--bundle-zero-boundary] "
-                         "[--draw-steps PREFIX [--draw-steps-every N] [--draw-steps-target WxH]] "
-                         "[--recompile-raw] "
-                         "[--prepend producer.prgcap] "
-                         "[--list-resources DRAW:vs|ps] [--dump-resource DRAW:vs|ps:BINDING PATH] [--allow-mismatch] "
-                         "[--override-resource DRAW:vs|ps:BINDING PATH] [--override-submit N] "
-                         "[--dump-rtt-seed ADDR PATH] "
-                         "[--dump-rtt-seed-raw ADDR PATH] "
-                         "[--override-rtt-seed ADDR RAW-PATH] "
-                         "[--dump-shader DRAW:vs|fs PATH] [--dump-compute N PATH] "
-                         "[--override-fragment-spv DRAW PATH] "
-                         "[--dump-compute-raw N PATH] "
-                         "[--dump-shader-raw DRAW:vs|vs-main|fs PATH] "
-                         "[--override-compute-spv N PATH] "
-                         "[--dump-failed-shader FAILURE:STAGE PATH] "
-                         "[--dump-failed-resource FAILURE:STAGE:BINDING PATH] "
-                         "[--retry-failed-chain FAILURE] "
-                         "[--retry-failed-chain-spv PATH] "
-                         "[--probe-ngg-workgroup-s3 0xVALUE (with --retry-failed-chain; compile only)] "
-                         "[--probe-ngg-packed-offsets (with --probe-ngg-workgroup-s3; compile only)] "
-                         "[--probe-ngg-full-four-wave (with --retry-failed-chain; compile only)] "
-                         "[--probe-ngg-native-wave64 (with --probe-ngg-full-four-wave; compile only)] "
-                         "[--probe-ngg-trace=PC:VGPR (native ordinary-ALU probe)] "
-                         "[--retry-failed-stage FAILURE:STAGE] "
-                         "[--retry-failed-stage-spv PATH] "
-                         "[--dump-compute-resource N:BINDING PATH] "
-                         "[--override-compute-resource N:BINDING PATH] "
-                         "[--dump-post-compute-resource N:BINDING PATH] "
-                         "[--dump-post-compute-resource-unverified N:BINDING PATH.unverified] "
-                         "[--require-post-change] [--expect-post-hash HASH] "
-                         "[--legacy-htile-before-stencil] "
-                         "<capture.prgcap> [output.bmp]\n", argv0);
+    std::fprintf(stderr,
+                 "usage: %s [--inspect|--inspect-only|--validate|--graph] "
+                 "[--graph-json PATH] [--draw N[:M]] [--draw-with-compute-prefix] "
+                 "[--through-operation N] [--compute-only N] [--warmup-repeats N] "
+                 "[--output-target-after OP:ADDR [--native-texel X,Y]...] "
+                 "[--bundle capture.prgbundle] [--bundle-tail N] "
+                 "[--bundle-through-submit N] [--bundle-compact PATH] "
+                 "[--bundle-intermediate-through-target WxH] "
+                 "[--bundle-output-target WxH] "
+                 "[--bundle-final-capsule PATH] "
+                 "[--bundle-extract-submit N PATH] "
+                 "[--bundle-ds-summary] "
+                 "[--bundle-find-ds ADDR] "
+                 "[--bundle-zero-boundary] "
+                 "[--draw-steps PREFIX [--draw-steps-every N] [--draw-steps-target WxH]] "
+                 "[--recompile-raw] "
+                 "[--prepend producer.prgcap] "
+                 "[--list-resources DRAW:vs|ps] [--dump-resource DRAW:vs|ps:BINDING PATH] "
+                 "[--allow-mismatch] "
+                 "[--override-resource DRAW:vs|ps:BINDING PATH] [--override-submit N] "
+                 "[--dump-rtt-seed ADDR PATH] "
+                 "[--dump-rtt-seed-raw ADDR PATH] "
+                 "[--override-rtt-seed ADDR RAW-PATH] "
+                 "[--dump-shader DRAW:vs|fs PATH] [--dump-compute N PATH] "
+                 "[--override-fragment-spv DRAW PATH] "
+                 "[--dump-compute-raw N PATH] "
+                 "[--dump-shader-raw DRAW:vs|vs-main|fs PATH] "
+                 "[--override-compute-spv N PATH] "
+                 "[--dump-failed-shader FAILURE:STAGE PATH] "
+                 "[--dump-failed-resource FAILURE:STAGE:BINDING PATH] "
+                 "[--retry-failed-chain FAILURE] "
+                 "[--retry-failed-chain-spv PATH] "
+                 "[--probe-ngg-workgroup-s3 0xVALUE (with --retry-failed-chain; compile only)] "
+                 "[--probe-ngg-packed-offsets (with --probe-ngg-workgroup-s3; compile only)] "
+                 "[--probe-ngg-full-four-wave (with --retry-failed-chain; compile only)] "
+                 "[--probe-ngg-native-wave64 (with --probe-ngg-full-four-wave; compile only)] "
+                 "[--probe-ngg-trace=PC:VGPR (native ordinary-ALU probe)] "
+                 "[--retry-failed-stage FAILURE:STAGE] "
+                 "[--retry-failed-stage-spv PATH] "
+                 "[--dump-compute-resource N:BINDING PATH] "
+                 "[--override-compute-resource N:BINDING PATH] "
+                 "[--dump-post-compute-resource N:BINDING PATH] "
+                 "[--dump-volume-target ADDR PATH] "
+                 "[--dump-post-compute-resource-unverified N:BINDING PATH.unverified] "
+                 "[--require-post-change] [--expect-post-hash HASH] "
+                 "[--legacy-htile-before-stencil] "
+                 "<capture.prgcap> [output.bmp]\n",
+                 argv0);
     // #3372: these four flags dump two DIFFERENT things, and the names alone do not say
     // which. Reading the guest RDNA2 out of a flag whose name suggested SPIR-V cost one
     // investigation a session, so the synopsis above is not left to speak for itself.
@@ -2443,9 +2448,8 @@ static bool clear_environment(const char* name) {
 }
 
 int main(int argc, char** argv) {
-    // This process has no guest mapping table, so it compares guest addresses as addresses when
-    // it asks whether a write lands in a retained depth plane (guest_depth_plane.hpp, #4619).
-    prosper::gpu::guest_plane_alias_by_address() = true;
+    // This process has no guest mapping table: it compares guest addresses as addresses (#4619).
+    prosper::guest_addresses_name_memory() = true;
     bool inspect = false, inspect_only = false, validate_only = false, allow_mismatch = false;
     bool recompile_raw = false;
     bool graph_only = false, bundle_zero_boundary = false, bundle_ds_summary = false;
@@ -2459,6 +2463,7 @@ int main(int argc, char** argv) {
     bool draw_selected = false;
     uint64_t draw_first = 0, draw_last = 0;
     int through_operation = -1;
+    prosper::gpu::replay_tool::VolumeTargetDump volume_dump;
     size_t output_target_after_operation = SIZE_MAX;
     uint64_t output_target_after_addr = 0;
     int compute_only = -1;
@@ -2738,8 +2743,10 @@ int main(int argc, char** argv) {
             }
             compute_resource_override_path = argv[++i];
             compute_resource_override_requested = true;
-        }
-        else if (std::string(argv[i]) == "--dump-post-compute-resource" && i + 2 < argc) {
+        } else if (std::string(argv[i]) == "--dump-volume-target" && i + 2 < argc) {
+            volume_dump.address = std::strtoull(argv[++i], nullptr, 16);
+            volume_dump.path = argv[++i];
+        } else if (std::string(argv[i]) == "--dump-post-compute-resource" && i + 2 < argc) {
             if (post_compute_dump_requested) {
                 std::fprintf(stderr, "gpu_replay: duplicate post-compute dump selector\n");
                 return 2;
@@ -2747,8 +2754,8 @@ int main(int argc, char** argv) {
             post_compute_dump_requested = true;
             post_compute_resource_spec = argv[++i];
             post_compute_resource_path = argv[++i];
-        }
-        else if (std::string(argv[i]) == "--dump-post-compute-resource-unverified" && i + 2 < argc) {
+        } else if (std::string(argv[i]) == "--dump-post-compute-resource-unverified" &&
+                   i + 2 < argc) {
             if (post_compute_dump_requested) {
                 std::fprintf(stderr, "gpu_replay: duplicate post-compute dump selector\n");
                 return 2;
@@ -2757,8 +2764,7 @@ int main(int argc, char** argv) {
             post_compute_resource_spec = argv[++i];
             post_compute_resource_path = argv[++i];
             post_compute_unverified = true;
-        }
-        else if (std::string(argv[i]) == "--require-post-change")
+        } else if (std::string(argv[i]) == "--require-post-change")
             require_post_change = true;
         else if (std::string(argv[i]) == "--expect-post-hash" && i + 1 < argc) {
             char* end = nullptr;
@@ -4778,6 +4784,8 @@ int main(int argc, char** argv) {
     const uint32_t output_width = output_extent.width;
     const uint32_t output_height = output_extent.height;
     uint64_t hash = no_default_pixel_image ? 0 : prosper::gpu::gpu_capture_hash(pixels);
+    if (volume_dump.address && !prosper::gpu::replay_tool::dump_volume_target(volume_dump))
+        return 1;
     // Name the surface, not just its size. A prefix replay renders the LAST EXECUTED DRAW TARGET, so
     // adjacent `--through-operation` cutoffs can report two different buffers; without the address that
     // reads as one surface changing. `target=` makes such a comparison self-invalidating.

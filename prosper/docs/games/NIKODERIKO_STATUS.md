@@ -102,5 +102,5 @@ PROSPER_DBG=1 PROSPER_DYNTRACE_FAIL=1 PROSPER_UDPROV=1 \
 ```
 
 Then grep `[udcand]`, `[udmap]`, `[udprov]` and `[dynfail] replaying VS`. The instruments
-(`PROSPER_UDPROV`, `PROSPER_BINDTRACE`, `PROSPER_SHADER_HEADER_NEWEST`, `PROSPER_UD_TAIL_ALIGN`) are
+(`PROSPER_UDPROV`, `PROSPER_BINDTRACE`, `PROSPER_UD_TAIL_ALIGN`) are
 on PR #1639 — reuse them rather than rebuilding the measurement.

@@ -21,6 +21,32 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-26
 
+### The worlds behind four black screens
+
+Games keep their colour grading and their fog in small 3D textures, and draw all layers of one at
+once. prosper put every layer into the first, or started from the wrong contents, so whole scenes came
+out black. That is fixed for every game.
+
+*Hi-Fi RUSH*, before and after ([tracker](https://github.com/mattias800/prosper/issues/2891)):
+
+![Hi-Fi RUSH: before](assets/screenshots/hi-fi-rush-title-before-20261226.webp)
+![Hi-Fi RUSH: after](assets/screenshots/hi-fi-rush-title-20261226.webp)
+
+*Stray*, two cats looking out into the rain ([tracker](https://github.com/mattias800/prosper/issues/2883)):
+
+![Stray](assets/screenshots/stray-cats-20261226.webp)
+
+*Little Nightmares III*'s title scene ([tracker](https://github.com/mattias800/prosper/issues/1893)), and *Sonic Racing: CrossWorlds* in its
+driving tutorial, now with the garage behind it ([tracker](https://github.com/mattias800/prosper/issues/1895)):
+
+![Little Nightmares III](assets/screenshots/little-nightmares-3-title-scene-20261226.webp)
+![Sonic Racing: CrossWorlds](assets/screenshots/sonic-crossworlds-tutorial-20261226.webp)
+
+Earlier fixes also took *The Forgotten City* into its opening scene; the bright green is still our mistake
+([tracker](https://github.com/mattias800/prosper/issues/1890)):
+
+![The Forgotten City](assets/screenshots/forgotten-city-name-20261226.webp)
+
 ### Light and colour as the console computes them
 
 Game art is stored in a brightness scale made for screens, and the PS5 converts it to real amounts of

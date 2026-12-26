@@ -7819,6 +7819,7 @@ inline uint64_t backend_pass_source_submit(std::span<const BackendDraw> draws) {
 
 // Shared live/test renderer owner; it deliberately uses the same device, buffer pool and ordered
 // completion machinery, not a second standalone Vulkan harness.
+#include "fixtures/render_color_seeds.h"
 #include "fixtures/render_volume_slots.h"   // layered passes with N colour targets (#4643)
 #include "fixtures/raster_quad_collection_gpu.h"
 #include "fixtures/fragment_draw_storage_gpu.h"
@@ -8085,7 +8086,6 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                            color_target && color_target->persistent_id1 &&
                                            color_target->persistent_id1 != color_target->persistent_id;
     const VkDeviceSize bytes = color_bytes[0];
-    const VkDeviceSize bytes1 = use_color1 ? color_bytes[1] : 0;
     const uint32_t ds_attachment = color_count;
     // A feedback split is a physical Vulkan detail, not a guest draw-pass boundary. Attachment
     // identity/format and fresh-image fallback values therefore come from the original logical
@@ -8539,6 +8539,14 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     VkDeviceMemory imem = cached_color ? cached_color->memory : VK_NULL_HANDLE;
     VkImageView view = cached_color && !volume_color ? cached_color->view : VK_NULL_HANDLE;
     VolumeAttachmentViewGuard volume_attachment_view{dev};
+    VolumeContentsUploads volume_contents{dev};
+    const auto plan_volume_contents = [&](uint32_t slot, PersistentColorTargetImage* target,
+                                          bool load) {
+        if (load && volume_pass.volume(slot))
+            volume_contents.slots[slot].plan(
+                dev, target, volume_pass.slots[slot], color_target->volume_contents[slot], W, H,
+                backend_color_bytes_per_pixel(color_formats[slot]), pick);
+    };
     if (!img) {
         VkImageCreateInfo imgci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         imgci.imageType = VK_IMAGE_TYPE_2D;
@@ -8641,6 +8649,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             return disposition.refuse(DD::TargetCreation, out);
         volume_attachment_view.views[0] = view;
     }
+    plan_volume_contents(0, cached_color, color_target && color_target->load_existing);
     const bool load_cached_color =
         cached_color && color_target->load_existing && !seed_rgba &&
         (volume_color ? volume_view_slices_valid(*cached_color, volume_pass.slots[0])
@@ -8781,6 +8790,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             if (volume1.depth) cached_color1->valid_volume_slices.assign(volume1.depth, 0u);
         }
     }
+    plan_volume_contents(1, cached_color1, color_target && color_target->load_existing1);
     const bool load_cached_color1 =
         cached_color1 && color_target->load_existing1 && !effective_seed1 &&
         (volume1.depth ? volume_view_slices_valid(*cached_color1, volume1) : cached_color1->valid);
@@ -8920,6 +8930,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     }
     for (uint32_t slot = 2; slot < color_count; ++slot) {
         const BackendVolumeSlot& slot_volume = volume_pass.slots[slot];
+        plan_volume_contents(slot, cached_extra[slot],
+                             color_target && color_target->load_existing_slots[slot]);
         load_extra[slot] =
             cached_extra[slot] && color_target && color_target->load_existing_slots[slot] &&
             (slot_volume.depth ? volume_view_slices_valid(*cached_extra[slot], slot_volume)
@@ -13149,6 +13161,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     if (batch_gpu_timestamp)
         active_submission.begin_gpu_timestamp(
             dev, cmd, ctx.timestamp_period_ns, ctx.timestamp_valid_bits);
+    for (const VolumeContentsUpload& fill : volume_contents.slots)
+        fill.record(cmd, graphics_shader_stages);
     if (transition_cached_color) {
         VkImageMemoryBarrier load{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         load.oldLayout = cached_color->layout;
@@ -13213,117 +13227,13 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     }
     // Preload the color attachment with the seed pixels (render-target persistence): staging upload +
     // transition to COLOR_ATTACHMENT_OPTIMAL, matching att[0]'s LOAD/initialLayout above.
-    VkBuffer seedbuf = VK_NULL_HANDLE; VkDeviceMemory seedmem = VK_NULL_HANDLE;
-    if (seed_rgba) {
-        VkBufferCreateInfo sci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        sci.size = bytes; sci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        vkCreateBuffer(dev, &sci, nullptr, &seedbuf);
-        VkMemoryRequirements sr; vkGetBufferMemoryRequirements(dev, seedbuf, &sr);
-        VkMemoryAllocateInfo sai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; sai.allocationSize = sr.size;
-        sai.memoryTypeIndex = pick(sr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        seedmem = allocate_transient_render_memory(dev, sai.allocationSize,
-                                                    sai.memoryTypeIndex);
-        vkBindBufferMemory(dev, seedbuf, seedmem, 0);
-        void* sp = nullptr; vkMapMemory(dev, seedmem, 0, bytes, 0, &sp);
-        memcpy(sp, seed_rgba, (size_t)bytes); vkUnmapMemory(dev, seedmem);
-        VkImageMemoryBarrier s0{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        s0.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; s0.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        s0.image = img; s0.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        s0.srcAccessMask = 0; s0.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &s0);
-        VkBufferImageCopy sc{}; sc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; sc.imageExtent = {W, H, 1};
-        vkCmdCopyBufferToImage(cmd, seedbuf, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &sc);
-        VkImageMemoryBarrier s1{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        s1.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; s1.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        s1.image = img; s1.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        s1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        s1.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &s1);
-    }
-    VkBuffer seedbuf1 = VK_NULL_HANDLE; VkDeviceMemory seedmem1 = VK_NULL_HANDLE;
-    if (use_color1 && effective_seed1) {
-        VkBufferCreateInfo sci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        sci.size = bytes1; sci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        vkCreateBuffer(dev, &sci, nullptr, &seedbuf1);
-        VkMemoryRequirements sr; vkGetBufferMemoryRequirements(dev, seedbuf1, &sr);
-        VkMemoryAllocateInfo sai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; sai.allocationSize = sr.size;
-        sai.memoryTypeIndex = pick(sr.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        seedmem1 = allocate_transient_render_memory(dev, sai.allocationSize, sai.memoryTypeIndex);
-        vkBindBufferMemory(dev, seedbuf1, seedmem1, 0);
-        void* sp = nullptr; vkMapMemory(dev, seedmem1, 0, bytes1, 0, &sp);
-        memcpy(sp, effective_seed1, static_cast<size_t>(bytes1));
-        vkUnmapMemory(dev, seedmem1);
-        VkImageMemoryBarrier s0{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        s0.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; s0.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        s0.image = extra_images[1]; s0.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        s0.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &s0);
-        VkBufferImageCopy sc{}; sc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        sc.imageExtent = {W, H, 1};
-        vkCmdCopyBufferToImage(cmd, seedbuf1, extra_images[1],
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &sc);
-        VkImageMemoryBarrier s1{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        s1.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        s1.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        s1.image = extra_images[1]; s1.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        s1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        s1.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &s1);
-    }
-    // Slots 2..7 seed the same way slot 1 does. Split segments rely on this whenever the slots are
-    // not persistent: it is the only channel by which a later physical pass inherits an earlier
-    // one's pixels.
-    std::array<VkBuffer, prosper::gpu::kColorTargetCount> extra_seedbufs{};
-    std::array<VkDeviceMemory, prosper::gpu::kColorTargetCount> extra_seedmems{};
-    for (uint32_t slot = 2; slot < color_count; ++slot) {
-        if (!color_target || !color_target->seed_slots[slot]) continue;
-        const VkDeviceSize slot_bytes = color_bytes[slot];
-        if (!slot_bytes) continue;
-        VkBufferCreateInfo sci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        sci.size = slot_bytes; sci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        vkCreateBuffer(dev, &sci, nullptr, &extra_seedbufs[slot]);
-        if (!extra_seedbufs[slot]) continue;
-        VkMemoryRequirements sr; vkGetBufferMemoryRequirements(dev, extra_seedbufs[slot], &sr);
-        VkMemoryAllocateInfo sai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        sai.allocationSize = sr.size;
-        sai.memoryTypeIndex = pick(sr.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        extra_seedmems[slot] =
-            allocate_transient_render_memory(dev, sai.allocationSize, sai.memoryTypeIndex);
-        if (!extra_seedmems[slot]) { vkDestroyBuffer(dev, extra_seedbufs[slot], nullptr);
-                                     extra_seedbufs[slot] = VK_NULL_HANDLE; continue; }
-        vkBindBufferMemory(dev, extra_seedbufs[slot], extra_seedmems[slot], 0);
-        void* sp = nullptr; vkMapMemory(dev, extra_seedmems[slot], 0, slot_bytes, 0, &sp);
-        memcpy(sp, color_target->seed_slots[slot], static_cast<size_t>(slot_bytes));
-        vkUnmapMemory(dev, extra_seedmems[slot]);
-        VkImageMemoryBarrier s0{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        s0.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        s0.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        s0.image = extra_images[slot];
-        s0.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        s0.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &s0);
-        VkBufferImageCopy sc{}; sc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        sc.imageExtent = {W, H, 1};
-        vkCmdCopyBufferToImage(cmd, extra_seedbufs[slot], extra_images[slot],
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &sc);
-        VkImageMemoryBarrier s1{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        s1.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        s1.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        s1.image = extra_images[slot];
-        s1.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        s1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        s1.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &s1);
-    }
+    ColorSeedUploads color_seeds;
+    for (uint32_t slot = 0; slot < color_count; ++slot)
+        color_seeds.record(dev, cmd, slot, slot ? extra_images[slot] : img,
+                           slot == 0   ? seed_rgba
+                           : slot == 1 ? effective_seed1
+                                       : (color_target ? color_target->seed_slots[slot] : nullptr),
+                           color_bytes[slot], {W, H}, pick);
     // Upload each distinct texture once. Draw descriptors may use separate views/samplers over the
     // same image, preserving per-binding swizzle and sampler state without duplicating pixel storage.
     for (const auto& upload : texture_uploads) {
@@ -15235,12 +15145,13 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
          shared_texture_bindings = std::move(shared_texture_bindings),
          shared_buffers = std::move(shared_buffers),
          shared_buffer_arenas = std::move(shared_buffer_arenas),
-         texture_uploads = std::move(texture_uploads), seedbuf, seedmem, seedbuf1, seedmem1,
-         extra_seedbufs, extra_seedmems, rb, bmem, fb, rp, transient_color, volume_color, view, img,
-         volume_slot_views = volume_attachment_view.views, imem, transient_color1, view1, img1,
-         transient_extra, imem1, color_count, extra_views, extra_images, extra_memories,
-         transient_ds, dview, dimg, dmem, ds_stats_pool, ds_occ_pool, geom_buf, geom_mem,
-         geom_counter, geom_counter_mem, ctx_ptr, color_target_generation]() mutable {
+         texture_uploads = std::move(texture_uploads), color_seeds,
+         volume_fills = std::exchange(volume_contents.slots, {}), rb, bmem, fb, rp, transient_color,
+         volume_color, view, img, volume_slot_views = volume_attachment_view.views, imem,
+         transient_color1, view1, img1, transient_extra, imem1, color_count, extra_views,
+         extra_images, extra_memories, transient_ds, dview, dimg, dmem, ds_stats_pool, ds_occ_pool,
+         geom_buf, geom_mem, geom_counter, geom_counter_mem, ctx_ptr,
+         color_target_generation]() mutable {
             release_render_command_pool(dev, qfi, RenderCommandPoolLease{pool, cmd});
             if (ds_stats_pool) vkDestroyQueryPool(dev, ds_stats_pool, nullptr);
             if (ds_occ_pool) vkDestroyQueryPool(dev, ds_occ_pool, nullptr);
@@ -15311,15 +15222,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         release_transient_render_memory(dev, upload.staging_memory);
                 }
             }
-            if (seedbuf) vkDestroyBuffer(dev, seedbuf, nullptr);
-            if (seedmem) release_transient_render_memory(dev, seedmem);
-            if (seedbuf1) vkDestroyBuffer(dev, seedbuf1, nullptr);
-            if (seedmem1) release_transient_render_memory(dev, seedmem1);
-            for (uint32_t slot = 2; slot < prosper::gpu::kColorTargetCount; ++slot) {
-                if (extra_seedbufs[slot]) vkDestroyBuffer(dev, extra_seedbufs[slot], nullptr);
-                if (extra_seedmems[slot])
-                    release_transient_render_memory(dev, extra_seedmems[slot]);
-            }
+            color_seeds.release(dev);
+            for (VolumeContentsUpload& fill : volume_fills) fill.release(dev);
             if (rb) vkDestroyBuffer(dev, rb, nullptr);
             if (bmem) release_transient_render_memory(dev, bmem);
             vkDestroyFramebuffer(dev, fb, nullptr);

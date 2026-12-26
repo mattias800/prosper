@@ -153,7 +153,7 @@ getenv|prosper/src/hle/fs/hle_file.cpp 16
 getenv|prosper/src/hle/fs/save_paths.cpp 1
 # note: #5053 ACB GFXLOG must observe runtime arming/disarming between builder calls, like DCB;
 # process-lifetime caching hides the diagnostic and fails cached_env_arming_logic.
-getenv|prosper/src/hle/graphics/hle_agc.cpp 50
+getenv|prosper/src/hle/graphics/hle_agc.cpp 49
 getenv|prosper/src/hle/graphics/hle_graphics.cpp 15
 getenv|prosper/src/hle/input/hle_pad.cpp 10
 getenv|prosper/src/hle/input/ime.cpp 3
@@ -272,6 +272,7 @@ test-dep|prosper/frontends/shared/live/submit_renderer/resolve_pass.cpp 24
 test-dep|prosper/frontends/shared/live/submit_renderer/resolve_pass.hpp 1
 test-dep|prosper/frontends/shared/live/submit_renderer/single_framebuffer.cpp 13
 test-dep|prosper/frontends/shared/live/submit_renderer/timing_report.cpp 2
+test-dep|prosper/frontends/shared/live/submit_renderer/volume_target_contents.cpp 5  # new file: asks the shared backend whether it holds the slices (its target cache and formats still live in prosper::test)
 test-dep|prosper/frontends/shared/live/target_byte_reader.hpp 3  # moved from live_renderer.cpp, net zero
 test-dep|prosper/frontends/shared/live/volume_publisher.hpp 6  # one moved from live_renderer.cpp; +1: a newer depth target inside a claimed volume, from the backend's depth cache; +4: completing the open batch moved here from image_resources.cpp
 test-dep|prosper/frontends/shared/present/compute_scanout.cpp 6

@@ -10,8 +10,10 @@
 //
 //   - every volume slot of a pass has the same slice count, which is the framebuffer's;
 //   - a 2D slot can sit beside volume slots only when that count is 1;
-//   - a volume slot is never CPU-seeded and always has its own persistent identity, because there
-//     is no transient 3D fallback: it is retained, or the pass is refused.
+//   - a volume slot always has its own persistent identity, because there is no transient 3D
+//     fallback: it is retained, or the pass is refused. It has no per-pass seed. Slices the backend
+//     holds no copy of start as BackendColorTarget::volume_contents says (VolumeContentsUpload);
+//     without that they start as the clear colour, whatever the guest's memory holds.
 //
 // Anything else is refused by name (volume-mixed-target, volume-seeded, volume-not-persistent)
 // rather than drawn into the wrong layers. Before #4643 a volume pass with more than one colour
@@ -139,6 +141,103 @@ inline bool volume_view_slices_valid(const PersistentColorTargetImage& image,
                        image.valid_volume_slices.begin() + view.first_slice + view.slice_count,
                        [](uint8_t slice) { return slice != 0; });
 }
+
+// The slices of one retained volume that nobody has drawn since the guest (or a dispatch) wrote
+// them, filled from that memory before the pass LOADs them. Every such slice is filled at once, not
+// the view's alone: a pass per slice would otherwise read the whole volume once per slice.
+struct VolumeContentsUpload {
+    MappedStagingBlock staging;
+    VkImage image = VK_NULL_HANDLE;
+    VkImageLayout old_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    std::vector<VkBufferImageCopy> copies;
+
+    // Marks the slices valid. The pass that calls this either records the copies or fails, and a
+    // failed volume pass gives up every slice (VolumeAttemptGuard).
+    template <class PickMemoryType>
+    void plan(VkDevice dev, PersistentColorTargetImage* target, const BackendVolumeSlot& view,
+              const uint8_t* contents, uint32_t width, uint32_t height, VkDeviceSize texel_bytes,
+              PickMemoryType&& pick) {
+        if (!target || !contents || target->valid_volume_slices.size() != view.depth ||
+            volume_view_slices_valid(*target, view))
+            return;
+        const VkDeviceSize slice_bytes = texel_bytes * width * height;
+        staging = acquire_mapped_staging(
+            dev, slice_bytes * view.depth, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, [&](uint32_t types) {
+                return pick(types, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            });
+        if (!staging.mapped) return;
+        std::vector<uint8_t>& valid = target->valid_volume_slices;
+        const bool keeps_some = std::ranges::any_of(valid, [](uint8_t v) { return v != 0; });
+        for (uint32_t slice = 0; slice < view.depth;) {
+            if (valid[slice]) {
+                ++slice;
+                continue;
+            }
+            uint32_t end = slice;
+            while (end < view.depth && !valid[end]) valid[end++] = 1u;
+            VkBufferImageCopy copy{};
+            copy.bufferOffset = slice_bytes * slice;
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageOffset = {0, 0, static_cast<int32_t>(slice)};
+            copy.imageExtent = {width, height, end - slice};
+            std::memcpy(static_cast<uint8_t*>(staging.mapped) + copy.bufferOffset,
+                        contents + copy.bufferOffset, slice_bytes * (end - slice));
+            copies.push_back(copy);
+            slice = end;
+        }
+        image = target->image;
+        old_layout = keeps_some ? target->layout : VK_IMAGE_LAYOUT_UNDEFINED;
+        target->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;   // where record() leaves it
+    }
+
+    // Before the pass's own transition of the attachment, which starts where this one ends.
+    void record(VkCommandBuffer cmd, VkPipelineStageFlags shader_stages) const {
+        if (copies.empty()) return;
+        VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        barrier.image = image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        barrier.oldLayout = old_layout;
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        const VkPipelineStageFlags users =
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | shader_stages;
+        vkCmdPipelineBarrier(cmd, users | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &barrier);
+        vkCmdCopyBufferToImage(cmd, staging.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               static_cast<uint32_t>(copies.size()), copies.data());
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, users, 0, 0, nullptr, 0, nullptr,
+                             1, &barrier);
+    }
+
+    // Once the pass's commands completed, or will never run.
+    void release(VkDevice dev) {
+        if (staging.buffer)
+            release_mapped_staging(dev, staging.buffer, staging.memory, staging.mapped,
+                                   staging.lease);
+        staging = {};
+        copies.clear();
+    }
+};
+
+// One pass's uploads. A pass that fails before it hands them to its completion drops them here.
+struct VolumeContentsUploads {
+    VkDevice dev = VK_NULL_HANDLE;
+    std::array<VolumeContentsUpload, prosper::gpu::kColorTargetCount> slots{};
+    explicit VolumeContentsUploads(VkDevice device) : dev(device) {}
+    VolumeContentsUploads(const VolumeContentsUploads&) = delete;
+    VolumeContentsUploads& operator=(const VolumeContentsUploads&) = delete;
+    ~VolumeContentsUploads() {
+        for (VolumeContentsUpload& slot : slots) slot.release(dev);
+    }
+};
 
 // Some slice holds content. Without maintenance9 a 2D-array view of a 3D image shares one layout
 // across the whole mip, so CLEARing a new range must still transition from the retained image's

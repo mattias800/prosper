@@ -2046,6 +2046,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             if (pertarget) {
                 PerTargetPassContext per_target_ctx{
                     .g_rtt = g_rtt,
+                    .invalidate_ds = invalidate_ds,
                     .g_pass_log_submit = g_pass_log_submit,
                     .g_pass_log_window = g_pass_log_window,
                     .g_persist_window = g_persist_window,

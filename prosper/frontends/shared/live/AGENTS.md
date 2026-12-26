@@ -73,6 +73,9 @@ found Vulkan.
   restores the CPU path for A/B runs.
 - `target_byte_reader.hpp` — guest bytes for a GPU copy, where the renderer may hold a newer version;
   writes a volume back first when the copy reads bytes the volume still owns.
+- `submit_renderer/volume_target_contents` — the other direction: what a volume target starts from
+  where the renderer holds no slice of it. Guest memory, detiled on the CPU, uploaded by
+  `render_volume_slots.h`; a format or tiling it cannot read is reported and starts cleared.
 - `claimed_volume_image.hpp`, `volume_seed.hpp` — a dispatch that writes a volume the renderer drew
   last starts from a GPU copy of the renderer's image instead of a readback, CPU tiling and an upload
   (#4652). The first file is the renderer's side (which volumes it may hand out, with the same proof
