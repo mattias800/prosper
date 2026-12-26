@@ -184,10 +184,9 @@ only for chains. `PROSPER_NATIVE_BC_LOG=1` prints one coverage line per BC ident
 `PROSPER_NATIVE_BC_CHAIN_AUDIT=1` checks every level of a chain against the 2x2 box of the level
 above it (`native_bc_chain_audit.cpp`).
 
-**BC6H is the exception: it keeps the decoder by default.** Native BC6H is HDR, and a lightmap
-value above 1.0 multiplying a gamma-encoded albedo over-brightens in this renderer's gamma-space
-pipeline (#263, #4496). The decoder's UNORM8 clamp is what every capture before #3883 shows.
-`PROSPER_NATIVE_BC6H_HDR=1` opts back in for work on the linear pipeline.
+BC6H is uploaded as it is, with its values above 1.0. That needs sRGB textures and targets to be
+decoded and encoded (`src/gpu/texture/srgb_views_vk.hpp`): a light map times an albedo that is still
+encoded is far too bright, which is why BC6H went through the clamping decoder until #263 (#4496).
 
 ## Encoded decoder snapshots
 

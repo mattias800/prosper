@@ -9,9 +9,7 @@
 // that cannot sample the format. Those keep the decoder. PROSPER_NO_COMPUTE_NATIVE_BC forces the
 // decoder for a same-binary comparison.
 //
-// BC6H is native here although draws keep it clamped (native_bc_sampled_format, #4496): what a
-// compute shader samples is an input to the title's own HDR arithmetic, not a colour this renderer
-// shows in gamma space. CONFIDENCE: MED.
+// BC6H is native, as it is for draws (native_bc_sampled_format): its values go above 1.
 #pragma once
 
 #include "diagnostics/env_cache.hpp"

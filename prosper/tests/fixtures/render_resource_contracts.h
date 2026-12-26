@@ -115,6 +115,8 @@ struct FrameResource : FrameBufferResource {
     // Renderer-owned RTTs keep their native format between producer and consumer. Guest-backed
     // textures still arrive through the existing RGBA8 decoder unless explicitly tagged otherwise.
     VkFormat texture_format = VK_FORMAT_R8G8B8A8_UNORM;
+    // The T# has an sRGB format: a sampled view decodes to linear light (srgb_views_vk.hpp).
+    bool srgb = false;
     // StorageImage is a distinct Vulkan descriptor contract: no sampler, STORAGE usage, and GENERAL
     // layout. Keep the flag independent of tex_rgba because both sampled and storage images upload
     // decoded pixels through that pointer.

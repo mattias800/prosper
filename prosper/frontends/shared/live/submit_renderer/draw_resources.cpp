@@ -740,6 +740,7 @@ BuiltFrameResources build_draw_frame_resources(DrawResourceContext& ctx,
               mix(image.tw); mix(image.th); mix(image.td); mix(image.sample_count);
               mix(image.declared_mip_levels); mix(image.img_dim); mix(image.guest_array);
               mix(static_cast<uint64_t>(image.texture_format)); mix(image.is_storage_image);
+              mix(image.srgb);
               mix(image.storage_image_contract_valid);
               mix(static_cast<bool>(image.storage_image_writeback));
               mix(image.mag_filter); mix(image.min_filter); mix(image.mip_filter);

@@ -7986,10 +7986,11 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                                 r0.mip_tail_y == view.mip_tail_y &&
                                 r0.layer_stride_bytes == view.layer_stride &&
                                 r0.layer_mip_offset_bytes == view.layer_mip_offset) {
-                                if (attach_image_use(
-                                        r0, u.use_pc,
-                                        wanted == ResourceClass::Texture && u.has_samp
-                                            ? u.s4.data() : nullptr)) {
+                                if (attach_image_use(r0, u.use_pc,
+                                                     wanted == ResourceClass::Texture && u.has_samp
+                                                         ? u.s4.data()
+                                                         : nullptr,
+                                                     fi.srgb)) {
                                     mapped = true;
                                     break;
                                 }
@@ -8671,10 +8672,11 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                                 r0.mip_tail_y == view.mip_tail_y &&
                                 r0.layer_stride_bytes == view.layer_stride &&
                                 r0.layer_mip_offset_bytes == view.layer_mip_offset) {
-                                if (attach_image_use(
-                                        r0, u.use_pc,
-                                        wanted == ResourceClass::Texture && u.has_samp
-                                            ? u.s4.data() : nullptr)) {
+                                if (attach_image_use(r0, u.use_pc,
+                                                     wanted == ResourceClass::Texture && u.has_samp
+                                                         ? u.s4.data()
+                                                         : nullptr,
+                                                     fi.srgb)) {
                                     mapped = true;
                                     break;
                                 }

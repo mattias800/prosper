@@ -4093,6 +4093,7 @@ inline PersistentColorTargetImage* ensure_persistent_color_target_for_compute_ov
     image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
     image_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    const prosper::gpu::SrgbViewsAllowed srgb_views(image_info);
     VkImage image = VK_NULL_HANDLE;
     if (vkCreateImage(ctx.dev, &image_info, nullptr, &image) != VK_SUCCESS || !image) {
         vulkan_failed();
@@ -4904,9 +4905,11 @@ inline bool consume_render_color_target_create_failure(RenderColorTargetCreateSi
 // handle guard stays correct whatever the driver left behind.
 inline VkResult create_color_target_image(VkDevice dev, const VkImageCreateInfo& ci,
                                           RenderColorTargetCreateSite site, VkImage* out_image) {
+    VkImageCreateInfo info = ci;
+    const prosper::gpu::SrgbViewsAllowed srgb_views(info);
     const VkResult result = consume_render_color_target_create_failure(site)
-        ? VK_ERROR_OUT_OF_DEVICE_MEMORY
-        : vkCreateImage(dev, &ci, nullptr, out_image);
+                                ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                : vkCreateImage(dev, &info, nullptr, out_image);
     if (result == VK_SUCCESS && *out_image) return VK_SUCCESS;
     *out_image = VK_NULL_HANDLE;
     static std::atomic<uint32_t> color_target_create_failure_logs{0};
@@ -6549,8 +6552,7 @@ inline bool copy_persistent_color_target(uint64_t src_id, uint64_t dst_id, uint3
     PersistentColorTargetKey dst_key{dst_id, width, height, format};
     invalidate_persistent_color_target_dimension_aliases(
         dst_id, width, height, format, 0u);
-    auto [dst_it, dst_inserted] = persistent_color_target_cache().try_emplace(dst_key);
-    (void)dst_inserted;
+    const auto dst_it = persistent_color_target_cache().try_emplace(dst_key).first;
     PersistentColorTargetImage* dst = &dst_it->second;
     dst->last_use = ++persistent_color_target_generation();
     if (!dst->image) {
@@ -6561,6 +6563,7 @@ inline bool copy_persistent_color_target(uint64_t src_id, uint64_t dst_id, uint3
         imgci.tiling = VK_IMAGE_TILING_OPTIMAL;
         imgci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        const prosper::gpu::SrgbViewsAllowed srgb_views(imgci);
         VkImage img = VK_NULL_HANDLE;
         if (vkCreateImage(ctx.dev, &imgci, nullptr, &img) != VK_SUCCESS || !img) {
             persistent_color_target_cache().erase(dst_key);
@@ -8025,15 +8028,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     auto pick = [&](uint32_t bits, VkMemoryPropertyFlags want) -> uint32_t {
         return prosper::gpu::find_memory_type(memp, bits, want); };
     const auto first_pipeline_format = [&](uint32_t slot) {
-        for (const auto& draw : draws) {
-            if (!draw.ps) continue;
-            uint32_t raw = draw.ps->color_targets[slot].format;
-            if (slot == 0 && !raw) raw = draw.ps->color0_format;
-            if (slot == 1 && !raw) raw = draw.ps->color1_format;
-            const VkFormat format = static_cast<VkFormat>(raw);
-            if (format != VK_FORMAT_UNDEFINED) return backend_color_format(format);
-        }
-        return VK_FORMAT_R8G8B8A8_UNORM;
+        return backend_color_format(backend_guest_target_format(draws, slot));
     };
     const VkFormat FMT = color_target && color_target->format != VK_FORMAT_UNDEFINED
         ? backend_color_format(color_target->format)
@@ -8042,6 +8037,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     const uint32_t volume_first_slice = volume_pass.slots[0].first_slice;
     const uint32_t volume_slice_count = volume_color ? volume_pass.slots[0].slice_count : 1u;
     std::array<VkFormat, prosper::gpu::kColorTargetCount> color_formats{};
+    std::array<VkFormat, prosper::gpu::kColorTargetCount> attachment_formats{};
     std::array<VkDeviceSize, prosper::gpu::kColorTargetCount> color_bytes{};
     std::array<VkDeviceSize, prosper::gpu::kColorTargetCount> color_offsets{};
     color_formats[0] = FMT;
@@ -8055,6 +8051,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             std::max(1u, volume_pass.slots[slot].depth) *
                             backend_color_bytes_per_pixel(color_formats[slot]);
         readback_bytes += color_bytes[slot];
+        attachment_formats[slot] = backend_attachment_format(draws, slot, color_formats[slot]);
     }
     if (volume_pass.any) {
         VkPhysicalDeviceProperties properties{};
@@ -8639,7 +8636,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         if (!volume_color) view = allocated_view;
     }
     if (volume_color) {
-        if (create_volume_attachment_view(dev, img, FMT, volume_pass.slots[0], &view) != VK_SUCCESS)
+        if (create_volume_attachment_view(dev, img, attachment_formats[0], volume_pass.slots[0],
+                                          &view) != VK_SUCCESS)
             return disposition.refuse(DD::TargetCreation, out);
         volume_attachment_view.views[0] = view;
     }
@@ -8933,7 +8931,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // does above; the retained image's own view is the 3D one consumers sample.
     for (uint32_t slot = 1; slot < color_count; ++slot)
         if (volume_pass.volume(slot) &&
-            create_volume_attachment_view(dev, extra_images[slot], color_formats[slot],
+            create_volume_attachment_view(dev, extra_images[slot], attachment_formats[slot],
                                           volume_pass.slots[slot],
                                           &volume_attachment_view.views[slot]) != VK_SUCCESS)
             return disposition.refuse(DD::TargetCreation, out);
@@ -9205,10 +9203,19 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // the call, so the indeterminate read is gone whatever the driver does; here we drop the pass,
     // the same failure path the color-target creates above take.
     VkRenderPass rp = VK_NULL_HANDLE;
+    for (uint32_t slot = 0; slot < color_count; ++slot) {
+        if (attachment_formats[slot] == color_formats[slot]) continue;
+        att[slot].format = attachment_formats[slot];
+        VkImageView& own = volume_attachment_view.views[slot];
+        if (!own && create_volume_attachment_view(dev, slot ? extra_images[slot] : img,
+                                                  attachment_formats[slot], volume_pass.slots[slot],
+                                                  &own) != VK_SUCCESS)
+            return disposition.refuse(DD::TargetCreation, out);
+    }
     if (create_render_pass_checked(dev, rpci, &rp) != VK_SUCCESS)
         return disposition.refuse(DD::RenderPassCreation, out);
     std::array<VkImageView, prosper::gpu::kColorTargetCount + 1> fbviews{};
-    fbviews[0] = view;
+    fbviews[0] = volume_attachment_view.views[0] ? volume_attachment_view.views[0] : view;
     for (uint32_t slot = 1; slot < color_count; ++slot)
         fbviews[slot] = volume_attachment_view.views[slot] ? volume_attachment_view.views[slot]
                                                            : extra_views[slot];
@@ -11806,6 +11813,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                                  ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u) |
                                             (upload.key.mip_levels > 1 && !guest_mip_chain
                                                  ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
+                                std::optional<prosper::gpu::SrgbViewsAllowed> srgb_views;
+                                if (!r.is_storage_image) srgb_views.emplace(tci);
                                 // #3045: the result used to be discarded here, so a device
                                 // rejecting the request (VK_ERROR_OUT_OF_DEVICE_MEMORY, or an
                                 // extent/array-layer count past a real device's limits -- Vulkan
@@ -12071,15 +12080,6 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             r.storage_image_writeback);
                     SharedTextureUpload& upload = texture_uploads[upload_index];
                     VkImageViewCreateInfo tvci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-                    // NOTE(#263): r.srgb carries whether the T# is a gamma-encoded (sRGB) surface, but we
-                    // deliberately keep the view UNORM. This whole renderer works in gamma/sRGB space
-                    // end-to-end (this target is UNORM, the frontend blit + swapchain are UNORM), with NO
-                    // linear->sRGB encode at present. Sampling an sRGB texture as UNORM passes its encoded
-                    // bytes straight through, which MATCHES real-hardware output for pass-through content.
-                    // Flipping this to VK_FORMAT_R8G8B8A8_SRGB would apply sRGB->linear on sample with no
-                    // matching encode on store -> linear values into a UNORM swapchain -> too dark. A
-                    // correct sRGB fix is a coordinated linear-working-space + output-encode change (see the
-                    // #263 discussion), NOT a per-view format flip. r.srgb is decoded now as groundwork.
                     tvci.image = upload.image;
                     // View type follows the shader-facing representation, not the layer count.
                     // Retained color samples carry reflected arrayedness (#3415); ordinary texture
@@ -12088,10 +12088,13 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     const VkImageViewType view_type = r.img_dim == 2 ? VK_IMAGE_VIEW_TYPE_3D
                         : (r.guest_array || r.sample_count > 1u) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
                                                                  : VK_IMAGE_VIEW_TYPE_2D;
-                    const VkFormat view_format = upload.borrowed_ds ? upload.ds_format
-                                                 : upload.borrowed_compute
+                    const VkFormat view_format =
+                        upload.borrowed_ds ? upload.ds_format
+                                           : prosper::gpu::sampled_view_format(
+                                                 upload.borrowed_compute
                                                      ? r.texture_format   // never folded (#4810)
-                                                     : backend_color_format(r.texture_format);
+                                                     : backend_color_format(r.texture_format),
+                                                 r.srgb && !r.is_storage_image);
                     // SQ_SEL: 0/1 are the constants, 4/5/6/7 the stored R/G/B/A component. 2 and 3
                     // are RESERVED, and everything above 7 is unrepresentable in the three-bit field
                     // a descriptor decode produces. Both used to fall into a silent `default:`
@@ -12247,6 +12250,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                             tvci.image = upload.image;
                             tvci.viewType = view_type;
                             tvci.format = view_format;
+                            if (r.srgb && !r.is_storage_image)
+                                tvci.pNext = &prosper::gpu::kSampledViewUsage;
                             tvci.components = components;
                             if (upload.borrowed_ds) {
                                 tvci.subresourceRange = {
@@ -12742,7 +12747,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             if (bd.mesh_draw) append(0x4D455348u); // MeshEXT differs from a vertex module
             append(W); append(H); append(color_count);
             for (uint32_t slot = 0; slot < color_count; ++slot)
-                append(static_cast<uint32_t>(color_formats[slot]));
+                append(static_cast<uint32_t>(attachment_formats[slot]));
             append(use_ds); append(static_cast<uint32_t>(DFMT));
             const bool exact_shader_identities = bd.vs_identity && bd.fs_identity;
             append(bd.vs_identity != 0);

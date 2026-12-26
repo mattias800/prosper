@@ -4,6 +4,7 @@
 // and extended in one place.
 #pragma once
 
+#include "gpu/texture/srgb_views_vk.hpp"
 #include "gpu/resources/shader_resources.hpp"   // SpirvImageNumericClass
 #include <vulkan/vulkan.h>
 #include <algorithm>
@@ -108,6 +109,29 @@ inline VkFormat backend_color_format(VkFormat format) {
     if (format == VK_FORMAT_R32G32_SFLOAT) return VK_FORMAT_R32G32_SFLOAT;
     if (format == VK_FORMAT_R32_SFLOAT) return VK_FORMAT_R32_SFLOAT;
     return VK_FORMAT_R8G8B8A8_UNORM;
+}
+
+// The guest format a pass writes its colour target `slot` in. All draws of a pass agree on
+// whether it is sRGB (mrt_same_color_pass).
+template <typename Draws>
+VkFormat backend_guest_target_format(const Draws& draws, uint32_t slot) {
+    for (const auto& draw : draws) {
+        if (!draw.ps) continue;
+        uint32_t raw = draw.ps->color_targets[slot].format;
+        if (slot == 0 && !raw) raw = draw.ps->color0_format;
+        if (slot == 1 && !raw) raw = draw.ps->color1_format;
+        if (raw) return static_cast<VkFormat>(raw);
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
+// The format the target is written through. `held` is the format of the image, whose bytes are the
+// guest's: an sRGB target encodes what the shader exports and blends in linear light.
+template <typename Draws>
+VkFormat backend_attachment_format(const Draws& draws, uint32_t slot, VkFormat held) {
+    if (!prosper::gpu::guest_target_is_srgb(backend_guest_target_format(draws, slot))) return held;
+    const VkFormat srgb = prosper::gpu::srgb_view_format(held);
+    return srgb == VK_FORMAT_UNDEFINED ? held : srgb;
 }
 
 // May the renderer build the lower levels of a sampled target of this format by blitting?

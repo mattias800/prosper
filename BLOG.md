@@ -19,6 +19,30 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-26
+
+### Light and colour as the console computes them
+
+Game art is stored in a brightness scale made for screens, and the PS5 converts it to real amounts of
+light before it lights a scene, then back for the TV. prosper skipped both steps, so highlights glared
+and shadows fell away. Both are done now, in every game.
+
+*Kena*'s title screen before and after. The PS5's own is about this dark, though with more colour
+([tracker](https://github.com/mattias800/prosper/issues/3787)):
+
+![Kena: before](assets/screenshots/kena-title-before-srgb-20261226.webp)
+![Kena: after](assets/screenshots/kena-title-srgb-20261226.webp)
+
+*Syberia: Remastered*, before and after:
+
+![Syberia: before](assets/screenshots/syberia-before-srgb-20261226.webp)
+![Syberia: after](assets/screenshots/syberia-srgb-20261226.webp)
+
+*The House of the Dead 2: Remake* and *Summer Sports Games*, whose track is pink on the console too:
+
+![The House of the Dead 2](assets/screenshots/hotd2-srgb-20261226.webp)
+![Summer Sports Games](assets/screenshots/summer-sports-srgb-20261226.webp)
+
 ## 2026-12-25
 
 ### Astro Bot's title logo flies in without flicker

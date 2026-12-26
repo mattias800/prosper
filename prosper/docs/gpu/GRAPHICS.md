@@ -529,7 +529,12 @@ re-deriving — and read it before forming a hypothesis about a frozen, black, o
   albedo (#263). The switch "fixed" it only because lightmaps declare chains; sending BC6H alone
   to the decoder gives the same (174, 107, 95) track against the reference (170, 103, 94). The
   audit decodes through the clamping decoder, so it clears PLACEMENT; it says nothing about how
-  far above 1.0 the lightmaps go. #4496.
+  far above 1.0 the lightmaps go. #4496. **Superseded 2026-12-26: the pink track is right and the
+  reference was not.** It was prosper's own earlier capture. The publisher's screenshots on the
+  PlayStation Store show a pink track of about (218, 122, 129), and with sRGB textures and targets
+  handled as the hardware does (#263) native BC6H gives (219, 146, 151): the lightmap holds about
+  (1.65, 1.97, 2.70) over 88% of its area. The green and blue still missing are the game's colour
+  grading, which those screenshots have and prosper's frame does not.
 - **The three slot-0 colour-target readers cannot be merged into one accessor as a refactor — the
   merge is a semantic decision, and it decides what the renderer renders to.** `mrt_color_binding`
   (array-first, the active-binding rule behind the attachment count and feedback detection),
