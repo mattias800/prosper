@@ -270,3 +270,56 @@ TEST_F(VolumeChainRender, AnIntegerTexturesOwnLevelsAreLoaded) {
         }
     }
 }
+
+// The same with a mip chain, whose levels are placed by blocks and share every slab.
+TEST_F(VolumeChainRender, ABlockCompressedChainSamplesItsOwnLevels) {
+    constexpr uint32_t kBlocks = kWidth / 4, kBc4Bytes = 8;
+    const auto red_of = [](uint32_t level, uint32_t z) { return 20u + level * 80u + z * 2u; };
+    for (uint32_t level = 0; level <= kMaxMip; ++level) {
+        const TiledVolumeMipLayout layout =
+            tiled_volume_mip_layout(kBlocks, kBlocks, kDepth, kBc4Bytes, kTile, kMaxMip, level);
+        ASSERT_TRUE(layout.supported && layout.allocation_bytes <= kGuestBytes);
+        std::vector<uint64_t> ids(layout.allocation_bytes / kBc4Bytes);
+        for (size_t i = 0; i < ids.size(); ++i) ids[i] = i;
+        const uint32_t side = kBlocks >> level, depth = kDepth >> level;
+        std::vector<uint64_t> where(size_t{side} * side * depth);
+        ASSERT_TRUE(detile_volume_mip_level(
+            reinterpret_cast<uint8_t*>(where.data()), reinterpret_cast<const uint8_t*>(ids.data()),
+            layout.allocation_bytes, side, side, depth, kTile, kBc4Bytes, layout));
+        for (size_t i = 0; i < where.size(); ++i) {
+            const uint64_t red = red_of(level, static_cast<uint32_t>(i / (size_t{side} * side)));
+            const uint64_t block = red | red << 8u;   // both endpoints: one colour per block
+            std::memcpy(reinterpret_cast<uint8_t*>(guest_) + where[i] * kBc4Bytes, &block,
+                        kBc4Bytes);
+        }
+    }
+    notify_guest_gpu_write(guest_, kGuestBytes);
+    for (uint32_t level = 0; level <= kMaxMip; ++level) {
+        ShaderResource r = texture(kMaxMip + 1, level);
+        r.format = DataFormat::Bc4;
+        r.num_components = 1;
+        r.mip_chain_element_width = r.mip_chain_element_height = kBlocks;
+        r.mip_chain_bytes_per_block = kBc4Bytes;
+        const auto actual =
+            render_submit_items({draw(r, 0x74200000 + level * 0x10000)}, kTarget, kTarget);
+        ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+        const auto z =
+            static_cast<uint32_t>(kSliceCoordinate * static_cast<float>(kDepth >> level));
+        for (size_t i = 0; i < actual.size(); i += 4)
+            ASSERT_NEAR(actual[i], red_of(level, z), 1) << "level " << level << " pixel " << i / 4;
+        if (level)
+            EXPECT_EQ(prosper::test::backend_texture_upload_stats().unique_uploads, 0u)
+                << "an unchanged chain is neither decoded nor uploaded again";
+    }
+
+    std::memset(reinterpret_cast<void*>(guest_), 0x40, 4096u);   // the tail, with the last level
+    notify_guest_gpu_write(guest_, 4096u);
+    ShaderResource r = texture(kMaxMip + 1, kMaxMip);
+    r.format = DataFormat::Bc4;
+    r.num_components = 1;
+    r.mip_chain_element_width = r.mip_chain_element_height = kBlocks;
+    r.mip_chain_bytes_per_block = kBc4Bytes;
+    const auto changed = render_submit_items({draw(r, 0x74300000)}, kTarget, kTarget);
+    ASSERT_FALSE(changed.empty());
+    EXPECT_EQ(changed[0], 0x40);
+}

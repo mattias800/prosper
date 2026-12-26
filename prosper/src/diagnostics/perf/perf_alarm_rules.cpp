@@ -108,6 +108,7 @@ const std::vector<const char*>& rule_names() {
     static const std::vector<const char*> names = {
         "texture-cache-thrash",
         "surface-readback",
+        "device-memory-churn",
         "texture-reference-cost",
         "hle-blocking-wait",
         "present-cpu-overhead",
@@ -318,6 +319,32 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
                      "is uploaded into a fresh allocation and freed each frame; next: "
                      "PROSPER_BACKEND_TEXTURE_PATH_CENSUS=1 (refused/retained per pass), F8 "
                      "res_texture_upload_ms; cf. #3876";
+            out.push_back(std::move(a));
+        }
+    }
+
+    // device-memory-churn (SHARE, with a rate floor).
+    {
+        const uint64_t n = w.events(Cost::DeviceAllocate);
+        const double share = w.budget_share(Cost::DeviceAllocate);
+        if (n && share >= t.device_allocate_budget_share &&
+            per_second(n, w.seconds) >= t.device_allocate_min_per_s) {
+            AlarmFiring a;
+            a.rule = "device-memory-churn";
+            a.value = share * 100.0;
+            a.unit = "%budget";
+            a.threshold = t.device_allocate_budget_share * 100.0;
+            a.cost_ms = w.ms(Cost::DeviceAllocate);
+            a.detail = format("allocations=%llu avg=%.2fms max=%.2fms MiB=%llu flips=%llu "
+                              "budget=%.1fms(%uHz)",
+                              (unsigned long long)n, w.ms(Cost::DeviceAllocate) / n,
+                              w.cost_max_ns[static_cast<size_t>(Cost::DeviceAllocate)] / 1e6,
+                              (unsigned long long)(w.count(Counter::DeviceAllocatedBytes) >> 20),
+                              (unsigned long long)w.flips, budget, w.target_hz);
+            a.hint = "device memory is allocated anew frame after frame: a pool turns the sizes in "
+                     "use away, or a large resource is rebuilt per draw; next: MiB / allocations "
+                     "gives the size, PROSPER_RENDER_TIMING=1 the pools' hits, misses and "
+                     "discards, a debugger breakpoint on the driver's allocate entry the sizes";
             out.push_back(std::move(a));
         }
     }

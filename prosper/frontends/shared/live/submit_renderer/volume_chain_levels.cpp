@@ -29,6 +29,13 @@ void decode_volume_level_zero(uint8_t* pixels, size_t pixel_bytes, const uint8_t
                      resource.height, resource.depth, resource.tile_mode, guest_bytes);
 }
 
+size_t block_volume_source_bytes(const prosper::gpu::ShaderResource& resource, bool tiled) {
+    const prosper::gpu::ShaderResource blocks = prosper::gpu::blocks_as_texels(resource);
+    const uint32_t block_bytes = prosper::gpu::bc_block_bytes(resource.format);
+    return tiled ? prosper::gpu::volume_source_bytes(blocks, block_bytes)
+                 : size_t{blocks.width} * blocks.height * blocks.depth * block_bytes;
+}
+
 void decode_block_compressed_volume(
     std::vector<uint8_t>& pixels, const prosper::gpu::ShaderResource& resource,
     const std::function<size_t(uint8_t*, uint64_t, size_t)>& read_guest) {
@@ -57,7 +64,8 @@ bool append_volume_chain_levels(
     std::vector<uint8_t>& pixels, const prosper::gpu::MipChainPlan& plan,
     const prosper::gpu::ShaderResource& resource,
     const std::function<size_t(uint8_t*, uint64_t, size_t)>& read_guest) {
-    constexpr uint32_t kTexelBytes = 4u; // RGBA8 in guest memory and in the backend
+    constexpr uint32_t kTexelBytes =
+        4u;   // RGBA8 in the backend, and in the guest unless in blocks
     const size_t level_zero_bytes = pixels.size();
     const auto staging = prosper::gpu::volume_chain_staging_layout(plan, kTexelBytes, kTexelBytes);
     const char* failure = nullptr;
@@ -69,10 +77,22 @@ bool append_volume_chain_levels(
             failure = "guest allocation is not fully readable";
         } else {
             pixels.resize(static_cast<size_t>(staging.total_bytes));
-            if (!prosper::gpu::upload_volume_chain_levels(
+            bool complete = true;
+            if (prosper::gpu::bc_block_bytes(resource.format)) {
+                for (uint32_t level = 1; complete && level < plan.level_count; ++level) {
+                    const auto& size = plan.levels[level];
+                    complete = prosper::gpu::decode_volume_chain_level(
+                        pixels.data() + staging.offsets[level],
+                        size_t{size.width} * size.height * size.depth * kTexelBytes, plan, level,
+                        guest.data(), guest.size(), resource.tile_mode, resource.format);
+                }
+            } else {
+                complete = prosper::gpu::upload_volume_chain_levels(
                     plan, guest.data(), guest.size(), resource.tile_mode, kTexelBytes, kTexelBytes,
                     false, pixels.data(), pixels.size(), staging.offsets.data(),
-                    staging.offsets.size())) {
+                    staging.offsets.size());
+            }
+            if (!complete) {
                 pixels.resize(level_zero_bytes);
                 failure = "a level could not be read";
             }
@@ -89,6 +109,7 @@ bool append_volume_chain_levels(
     return false;
 }
 
+namespace {
 void report_volume_chain_level_zero_only(const prosper::gpu::ShaderResource& r) {
     static std::mutex mutex;
     static std::set<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>> seen;
@@ -104,6 +125,21 @@ void report_volume_chain_level_zero_only(const prosper::gpu::ShaderResource& r) 
                  "format's smaller levels are not uploaded -- sampling level 0 only\n",
                  static_cast<unsigned long long>(r.gpu_addr), static_cast<unsigned>(r.format),
                  r.num_components, r.width, r.height, r.depth, r.declared_mip_levels);
+}
+
+} // namespace
+
+prosper::gpu::MipChainPlan uploaded_volume_chain(const prosper::gpu::ShaderResource& r) {
+    if (r.declared_mip_levels < 2u) return {};
+    const uint32_t block_bytes = prosper::gpu::bc_block_bytes(r.format);
+    prosper::gpu::MipChainPlan plan =
+        block_bytes ? prosper::gpu::shader_resource_block_mip_chain_plan(r, block_bytes)
+                    : prosper::gpu::shader_resource_mip_chain_plan(r);
+    if (!plan.valid) return {};
+    if (block_bytes || (r.format == prosper::gpu::DataFormat::Unorm8 && r.num_components == 4u))
+        return plan;
+    report_volume_chain_level_zero_only(r);
+    return {};
 }
 
 } // namespace prosper::frontend::submit_renderer

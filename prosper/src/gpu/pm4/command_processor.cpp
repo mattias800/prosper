@@ -1,5 +1,6 @@
 // command_processor.cpp — see command_processor.hpp.
 #include "gpu/diagnostics/wait_producer_trace.hpp"
+#include "gpu/pm4/dma_data_report.hpp"
 #include "gpu/pm4/command_processor.hpp"
 #include "gpu/pm4/submit_scheduler.hpp"
 #include "gpu/pm4/cond_indirect_buffer.hpp"   // #4540
@@ -2624,14 +2625,13 @@ static DmaDataForm dma_data_form(const Pm4Command& c, bool source_materialized =
                : DmaDataForm::Invalid;
 }
 
-static void report_invalid_dma_data(const Pm4Command& c) {
-    // A skipped immediate init leaves the label pointer-valued. Address-copy failures have no
-    // consumed-marker protocol leg and must not alter those lifecycle counters.
+static void report_invalid_dma_data(const Pm4Command& c, const char* reason = nullptr,
+                                    bool has_source = false) {
+    // A skipped immediate init leaves the label pointer-valued; a failed copy has no such protocol.
     if (dma_data_immediate_source(c)) label_hist_dma_skip(c.dd_dst);
-    static std::atomic<int> n{0};
-    if (n.fetch_add(1) < 24)
-        fprintf(stderr, "[agc] DMA_DATA not executed (invalid/unmapped form): dst=0x%llx src=0x%llx bytes=%u sels=0x%x\n",
-                (unsigned long long)c.dd_dst, (unsigned long long)c.dd_src, c.dd_bytes, c.dd_sels);
+    const bool writable = guest_writable(c.dd_dst, c.dd_bytes) ||
+                          prosper::guest_memory_gpu_write_supported(c.dd_dst, c.dd_bytes);
+    report_dropped_dma_data(c, reason, !has_source && dma_data_address_source(c), writable);
 }
 
 static bool dma_store_ranges(const Pm4Command& c, const uint8_t* source,
@@ -2690,7 +2690,7 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
                     c.dd_sels, (int)form);
     }
     if (form == DmaDataForm::Invalid) {
-        report_invalid_dma_data(c);
+        report_invalid_dma_data(c, nullptr, authoritative_source);
         return false;
     }
     if (form == DmaDataForm::GdsImmediate || form == DmaDataForm::MemoryToGds) {
@@ -2783,7 +2783,7 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
             return false;
         }
         if (!dma_store_ranges(c, nullptr, ranges, false, used_direct_backing)) {
-            report_invalid_dma_data(c);
+            report_invalid_dma_data(c, "the write failed");
             return false;
         }
         // The value trap answers "which prosper write STORED this dword". Attribute only after the
@@ -2827,7 +2827,7 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
             prosper::guest_memory_topology_relation(c.dd_dst, c.dd_bytes, c.dd_src, c.dd_bytes) ==
                 prosper::GuestMemoryTopologyRelation::Overlap;
         if (!dma_store_ranges(c, copy_src, ranges, hidden_direct_overlap, used_direct_backing)) {
-            report_invalid_dma_data(c);
+            report_invalid_dma_data(c, "the write failed");
             return false;
         }
         // #1226 value trap: bound the scan — a copy DMA can move megabytes and this is diagnostic.

@@ -781,7 +781,7 @@ namespace {
 std::atomic<uint32_t> g_target_hz{60};
 // Bit i set: rule_names()[i] was reported in the most recently closed window. Published by the
 // flip thread after each window, read by the HUD without touching the engine.
-std::atomic<uint32_t> g_active_mask{0};
+std::atomic<uint64_t> g_active_mask{0};
 
 AlarmEngine& process_engine() {
     static AlarmEngine* const engine = [] {
@@ -816,22 +816,30 @@ void on_guest_flip() {
     }
     engine.on_flip(now_ns(), ledger(), g_target_hz.load(std::memory_order_relaxed), &external);
     if (engine.windows_evaluated() == before) return;   // no window closed on this flip
-    uint32_t mask = 0;
+    g_active_mask.store(rule_mask(engine.active_rules()), std::memory_order_relaxed);
+}
+
+uint64_t rule_mask(const std::vector<const char*>& rules) {
+    uint64_t mask = 0;
     const auto& names = rule_names();
-    for (const char* active : engine.active_rules())
-        for (size_t i = 0; i < names.size() && i < 32; ++i)
-            if (std::strcmp(names[i], active) == 0) mask |= 1u << i;
-    g_active_mask.store(mask, std::memory_order_relaxed);
+    for (const char* rule : rules)
+        for (size_t i = 0; i < names.size() && i < kMaxRules; ++i)
+            if (std::strcmp(names[i], rule) == 0) mask |= uint64_t{1} << i;
+    return mask;
 }
 
 size_t active_alarm_summary(char* out, size_t cap) {
     if (cap) out[0] = '\0';
     if (!enabled()) return 0;
-    const uint32_t mask = g_active_mask.load(std::memory_order_relaxed);
+    return rule_mask_summary(g_active_mask.load(std::memory_order_relaxed), out, cap);
+}
+
+size_t rule_mask_summary(uint64_t mask, char* out, size_t cap) {
+    if (cap) out[0] = '\0';
     size_t n = 0, used = 0;
     const auto& names = rule_names();
-    for (size_t i = 0; i < names.size() && i < 32; ++i) {
-        if (!(mask & (1u << i))) continue;
+    for (size_t i = 0; i < names.size() && i < kMaxRules; ++i) {
+        if (!(mask & (uint64_t{1} << i))) continue;
         ++n;
         if (!cap) continue;
         const int wrote = std::snprintf(out + used, cap - used, "%s%s", used ? "," : "", names[i]);

@@ -199,4 +199,9 @@ void set_guest_flip_rate(int32_t rate);
 // enough to call once per presented frame: it reads a published snapshot, never the engine.
 size_t active_alarm_summary(char* out, size_t cap);
 
+// The snapshot behind it: bit i stands for rule_names()[i]. A rule past kMaxRules would never show.
+inline constexpr size_t kMaxRules = 64;
+uint64_t rule_mask(const std::vector<const char*>& rules);
+size_t rule_mask_summary(uint64_t mask, char* out, size_t cap);
+
 }  // namespace prosper::diagnostics::perf

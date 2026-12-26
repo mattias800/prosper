@@ -1,5 +1,5 @@
 // A branch on VCC or EXEC before a counted loop is the wave's: every lane takes the arm one lane
-// chose. Each program is compared with the model of a 64-lane wave (tools/shader_fuzz).
+// chose. A loop that never writes EXEC runs for the lanes that entered it. Each program is compared with the model of a 64-lane wave (tools/shader_fuzz).
 #include "shader_fuzz/target.hpp"
 
 #include <gtest/gtest.h>
@@ -28,7 +28,17 @@ TEST_P(CountedLoopPrelude, EveryLaneTakesTheArmTheWaveChose) {
 
 INSTANTIATE_TEST_SUITE_P(
     Programs, CountedLoopPrelude,
-    testing::Values(Case{"skipped_by_an_empty_exec", "s_mov_b32 s22, 5\n"
+    testing::Values(Case{"entered_by_some_lanes", "v_mov_b32_e32 v3, 5\n"
+                                                  "v_cmpx_gt_u32_e32 40, v0\n"
+                                                  "s_mov_b32 s20, 0\n"
+                                                  "L2:\n"
+                                                  "s_add_u32 s20, s20, 1\n"
+                                                  "v_add_nc_u32_e32 v3, v3, v0\n"
+                                                  "s_cmp_lt_u32 s20, 6\n"
+                                                  "s_cbranch_scc1 L2\n"
+                                                  "v_add_nc_u32_e32 v3, 1, v3\n"
+                                                  "s_mov_b64 exec, -1\n"},
+                    Case{"skipped_by_an_empty_exec", "s_mov_b32 s22, 5\n"
                                                      "s_nand_saveexec_b64 s[40:41], 1\n"
                                                      "s_cbranch_execz L0\n"
                                                      "s_mov_b32 s22, 1\n"

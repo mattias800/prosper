@@ -39,6 +39,7 @@
 #include <utility>
 #include <vector>
 #include "gpu/recompiler/rdna2_table_load_reach.hpp"
+#include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
@@ -1289,9 +1290,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
                  }));
             fold_attempt->missing_scalar_publication =
                 b.stage_reject_reason == "unmodelled-scalar-publication";
-            fold_attempt->missing_mask_words =
-                b.stage_reject_reason == "saved-mask-physical-word-unavailable" ||
-                b.stage_reject_reason.starts_with("saved-mask-copy-words-unavailable");
+            fold_attempt->missing_mask_words = refused_for_mask_words(b.stage_reject_reason);
         }
     };
     if (b.native_subgroup_size != b.wave_size)   // else every read takes the first lane's value

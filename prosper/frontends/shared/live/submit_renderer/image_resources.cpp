@@ -1330,8 +1330,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   persistent_unorm8_texture || persistent_fp16_texture ||
                   persistent_unorm16_texture || persistent_fp32_texture ||
                   persistent_uint8_texture || persistent_uint32_texture ||
-                  persistent_packed32_texture ||
-                  (persistent_bc_block_bytes != 0 && !is_volume);
+                  persistent_packed32_texture || persistent_bc_block_bytes != 0;
               // GTA V's five shadow cubes are ordinary tiled Z16 allocations. The fallback
               // decoder below reads all six faces from one exact descriptor footprint, so
               // unlike the broad non-BC cube class that regressed Plucky Squire this one
@@ -1428,20 +1427,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const bool native_bc_mip_chain = native_bc_sampled && native_bc_chain_modelled;
               const uint32_t native_bc_chain_levels =
                   native_bc_mip_chain ? native_bc_plan->level_count : 0u;
-              // The guest's own levels of a sampled 3D texture (#5561). RGBA8 only: its texels go
-              // to the backend unchanged, so every level is the same copy as level zero.
+              // The guest's own levels of a sampled 3D texture (#5561).
               const prosper::gpu::MipChainPlan volume_chain_plan =
-                  is_volume && r.declared_mip_levels > 1u && !fr.is_storage_image &&
-                          !has_live_rtt_authority && !has_ds_live
-                      ? prosper::gpu::shader_resource_mip_chain_plan(r)
+                  is_volume && !fr.is_storage_image && !has_live_rtt_authority && !has_ds_live
+                      ? uploaded_volume_chain(r)
                       : prosper::gpu::MipChainPlan{};
               const uint32_t volume_chain_levels =
-                  volume_chain_plan.valid && r.format == prosper::gpu::DataFormat::Unorm8 &&
-                          r.num_components == 4u
-                      ? volume_chain_plan.level_count
-                      : 0u;
-              if (volume_chain_plan.valid && !volume_chain_levels)
-                  report_volume_chain_level_zero_only(r);
+                  volume_chain_plan.valid ? volume_chain_plan.level_count : 0u;
               // PROSPER_NATIVE_BC_LOG=1: one line per BC texture identity, naming why it
               // did or did not take the native path, for a per-title coverage census.
               if (PROSPER_ENV_ON("PROSPER_NATIVE_BC_LOG") &&
@@ -1594,6 +1586,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   // these, so the layered span is applied below -- see #2998.
                   const size_t surface_bytes = [&] {
                   if (persistent_bc_block_bytes) {
+                      if (is_volume)
+                          return block_volume_source_bytes(r, persistent_source_is_tiled);
                       const uint32_t bw = (tw + 3) / 4;
                       const uint32_t bh = (th + 3) / 4;
                       return persistent_source_is_tiled
@@ -4832,7 +4826,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   r.num_components == 1 && r.cls == RC::Texture)
                   std::fill(texture_pixels.begin(), texture_pixels.end(), 0);
               if (volume_chain_levels && !fr.tex_rgba && !fr.gpu_detile && !rtt_hit &&
-                  fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM && texture_pixels.size() == nb &&
+                  (fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM ||
+                   fr.texture_format == VK_FORMAT_R8G8B8A8_SRGB) &&
+                  texture_pixels.size() == nb &&
                   append_volume_chain_levels(texture_pixels, volume_chain_plan, r, copy_resource)) {
                   fr.uploaded_mip_levels = volume_chain_levels;
                   fr.tex_byte_size = texture_pixels.size();

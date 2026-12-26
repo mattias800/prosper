@@ -132,6 +132,24 @@ void test_texture_cache_thrash() {
     check("250 refusals in 5 s (50/s) fires", fired(evaluate_rules(edge, kDefault), "texture-cache-thrash"));
 }
 
+// Kena's cave: 20 allocations a second at 30 ms each, one flip a second.
+void test_device_memory_churn() {
+    std::puts("device-memory-churn");
+    WindowSample bad = healthy();
+    bad.flips = 5;
+    set_cost(bad, Cost::DeviceAllocate, 3000.0, 100, 60.0);
+    set_count(bad, Counter::DeviceAllocatedBytes, 8000ull << 20);
+    const auto a = evaluate_rules(bad, kDefault);
+    check("a window of slow allocations fires device-memory-churn alone",
+          only(a, "device-memory-churn"));
+    check("it says how much was allocated",
+          !a.empty() && a[0].detail.find("MiB=8000") != std::string::npos);
+
+    WindowSample load = healthy();
+    set_cost(load, Cost::DeviceAllocate, 900.0, 3, 400.0);
+    check("three allocations of a load are quiet", evaluate_rules(load, kDefault).empty());
+}
+
 // #3882: Sonic Frontiers, ~65 depth-array readbacks per 5 s at ~10 ms each, ~8 flips/s.
 void test_surface_readback() {
     std::puts("surface-readback");
@@ -1165,7 +1183,7 @@ void test_engine() {
     const std::string quiet = slurp(logp);
     check("...saying no rule fired", quiet.find("no rule fired in 1 windows") != std::string::npos);
     check("...and listing the rules that had no data as NOT quiet",
-          quiet.find("16 of 32 rules had data") != std::string::npos &&
+          quiet.find("17 of 33 rules had data") != std::string::npos &&
               quiet.find("NO DATA (not measured in any window, so not quiet): "
                          "texture-reference-cost,present-cpu-overhead,present-path-fallback,"
                          "present-slot-trouble,color-target-count-ceiling,gpu-sync-wait,"
@@ -2142,6 +2160,7 @@ TEST(PerfAlarms, Contract) {
     test_wave64_engine_json();
     test_quiet_baseline();
     test_texture_cache_thrash();
+    test_device_memory_churn();
     test_surface_readback();
     test_texture_reference_cost();
     test_hle_blocking_wait();
@@ -2186,7 +2205,17 @@ TEST(PerfAlarms, Contract) {
           "unsupported-wave64-shaders (#3992) and frame-flicker (#5152) and "
           "arbitrary-placeholder-admitted (#5497) and "
           "missing-register-read (#3867), readfirstlane-own-lane, "
-          "float-mode-unrealized (#4059), flat-picture and gpu-lost",
-          rule_names().size() == 32);
+          "float-mode-unrealized (#4059), flat-picture, gpu-lost and device-memory-churn",
+          rule_names().size() == 33);
+    check("every rule reaches the on-screen alarm line, the last one included", [] {
+        const auto& names = rule_names();
+        for (const char* name : names) {
+            char line[64];
+            if (rule_mask_summary(rule_mask({name}), line, sizeof line) != 1 ||
+                std::string(line) != name)
+                return false;
+        }
+        return names.size() <= kMaxRules;
+    }());
     EXPECT_EQ(g_failures, 0);
 }

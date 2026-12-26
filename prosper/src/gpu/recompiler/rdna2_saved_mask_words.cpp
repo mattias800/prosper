@@ -606,6 +606,12 @@ uint32_t mask_word_by_ballot(SpirvCompute& b, const RegState& rs, int word) {
     return 0;
 }
 
+bool refused_for_mask_words(const std::string& reason) {
+    return reason == "saved-mask-physical-word-unavailable" ||
+           reason == "native-logical-data-words-unavailable" ||
+           reason.starts_with("saved-mask-copy-words-unavailable");
+}
+
 uint32_t refuse_unavailable_saved_mask_word(SpirvCompute& b, const Rdna2Inst& in, bool* ok) {
     if (ok) *ok = false;
     b.stage_reject_pc = in.pc;

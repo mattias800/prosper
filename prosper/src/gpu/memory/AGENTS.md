@@ -31,6 +31,9 @@ dropped comes back spilled. `memory_type_select`'s `allocate_releasing_pool_on_o
 of the same story (#3902): a pool frees its idle cache and retries the same type before the fallback
 moves on.
 
+`memory_pool_recency` is what a full pool gives up: the size unused for longest. Turning the new
+size away instead kept a dead scene's sizes and re-allocated every live one per draw.
+
 `guest_memory_import_vk` is the one file here that does call Vulkan (header-only, like the other
 `*_vk` headers, because the core library does not link it): the guest's direct memory as buffers the
 GPU works on in place (ADR 0033). It answers "can this range be bound as it is, and where"; the

@@ -92,4 +92,9 @@ bool upload_volume_chain_levels(const MipChainPlan& plan, const uint8_t* allocat
                                 bool broadcast_r8, uint8_t* upload, size_t upload_bytes,
                                 const uint64_t* staging_offsets, size_t staging_count);
 
+// One level of a block-compressed volume as RGBA8. The plan counts texels; the layout is in blocks.
+bool decode_volume_chain_level(uint8_t* rgba8, size_t rgba8_bytes, const MipChainPlan& plan,
+                               uint32_t level, const uint8_t* allocation, size_t allocation_bytes,
+                               uint32_t tile_mode, DataFormat format);
+
 } // namespace prosper::gpu

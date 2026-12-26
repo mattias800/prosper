@@ -119,6 +119,7 @@ struct RealtimeSilentSink : AudioSink {
         s.next += dur;
         if (s.next > now) std::this_thread::sleep_until(s.next);
     }
+    void queue(int, const void*, int) override {}   // silence, for a caller with its own clock
     void close(int port) override { if (port >= 1 && port <= kMaxSinkPorts) p_[port - 1] = {}; }
 };
 
@@ -1891,9 +1892,12 @@ HLE(audio2_ctx_advance) {
     return 0;
 }
 
-// sceAudioOut2ContextPush(ctx, flag) -> 0. On hardware Push blocks while the output queue is
-// full; the null backend reproduces that as one grain of wall-clock pacing per call (same
-// model as RealtimeSilentSink) so CRI's server thread runs at real time, not a hot spin.
+// sceAudioOut2ContextPush(ctx, blocking) -> 0. On hardware a blocking push waits while the output
+// queue is full; prosper paces it by one grain of wall-clock time per call (same model as
+// RealtimeSilentSink) so CRI's server thread runs at real time, not a hot spin.
+// A nonblocking push never sleeps: the queue's NOT_READY is its clock. Wwise calls it with the sound
+// engine's lock held and retakes that lock at once, so a sleep in here kept its bank thread out for
+// good: Kena never finished loading its first level.
 HLE(audio2_ctx_push) {
     A2LOG("sceAudioOut2ContextPush");
     uint32_t grain = 256;
@@ -2180,7 +2184,9 @@ HLE(audio2_ctx_push) {
     // From this point through host output or silent pacing, serialize with Destroy for this exact
     // sink slot. Revalidate the full generation under g_a2_mx after acquiring the slot mutex.
     std::unique_lock<std::mutex> sink_lk(g_a2_sink_mx[context_slot]);
+    const bool blocking = a1 != 0;
     auto pace_silently = [&]() -> uint64_t {
+        if (!blocking) return 0;
         std::chrono::steady_clock::time_point target;
         {
             std::lock_guard<std::mutex> lk(g_a2_mx);
@@ -2237,7 +2243,10 @@ HLE(audio2_ctx_push) {
                 bed[i] = v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v);
             }
             audio_observe_output(sink_port, bed.data(), (int)grain, info);
-            sink->output(sink_port, bed.data(), (int)grain);
+            if (blocking)
+                sink->output(sink_port, bed.data(), (int)grain);
+            else
+                sink->queue(sink_port, bed.data(), (int)grain);
             audio_flow_report(context_slot);
             return 0;
         }

@@ -9,6 +9,28 @@ Unreal Engine 4 (Ember Lab), one 28.5 GB `kena-ps5.pak` (no IoStore), Wwise, SDK
 [#3787](https://github.com/mattias800/prosper/issues/3787). Brought up on Windows 11 / RTX 4090;
 Linux/AMD title-menu investigations are recorded below.
 
+## The cave is whole, and the level load no longer sticks (2026-12-26)
+
+On Linux/AMD, `prosper-app`, `scripts/kena/linux-reach-pulse.pad`, the opening cave now renders with Kena
+in intact clothes, her lantern lighting the ground and the lake behind her. Watching the run, the project
+owner saw no glitches. Five causes, all general:
+
+- **The level load sat idle for minutes: the audio thread starved the loader.** Wwise pushes audio with
+  the flag that says "do not wait", while holding its engine lock. prosper slept there for one buffer
+  each time, so the threads that needed the lock for loading hardly ran. Such a push now never sleeps.
+- **Kena's clothes were striped: texture copies were dropped.** UE4's texture streaming moves mip levels
+  with DMA_DATA packets. A copy whose destination spans two memory mappings was discarded without a
+  word (at least 24 in a run). It is now split, and a copy that is still not possible is named
+  (`[agc] DMA_DATA not executed (...)`).
+- **Geometry was missing: 122,602 draws in one 17-minute run, from twelve programs.** Culled vertex programs AND a
+  gathered bit set into EXEC and count its bits; loops entered by some lanes were refused.
+- **The clouds were missing: a 256x256x256 BC1 texture with a mip chain** had no layout. It is placed in
+  4x4 blocks and decoded with its own levels.
+- **An index copy into an absent buffer** (`cs 0x5008b40000`, 143 dispatches) refused the whole program.
+  A store into a buffer without records is dropped, as on the console.
+
+Still refused: `ps 0x5008c40000` (12 draws, `saved-mask-physical-word-unavailable` pc=368).
+
 ## The motion vectors keep their sixteen bits (2026-12-23)
 
 UE4 renders its velocity buffer into an `R16G16_UNORM` target (3200x1800 on the title screen). The
@@ -322,7 +344,7 @@ They are **not drawn yet**. A layered draw is admitted only when every bound att
 - confirmed by the owner, watching the run live;
 - snapshots in the PR.
 
-**The level load sometimes sits idle for minutes** before it resumes. Every guest thread is blocked; the game thread is in an untimed `sceKernelWaitEventFlag`. See #4745.
+**The level load sometimes sits idle for minutes** before it resumes. Every guest thread is blocked; the game thread is in an untimed `sceKernelWaitEventFlag`. See #4745. Fixed 2026-12-26, see the top of this page.
 
 ## Depth of field works: two general fixes; exposure still open (2026-10-08)
 

@@ -5407,12 +5407,14 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         // A fully-known admitted V# with NUM_RECORDS=0 is not a missing descriptor:
                         // hardware returns zero for loads, drops stores, and range-checks an atomic
                         // as one all-or-nothing access. Preserve that proof at this exact consumer pc.
-                        // MTBUF, format stores, unsupported atomics, and an addr0 descriptor with
-                        // nonzero records remain outside the marker contract.
+                        // A format store is dropped before its format matters. MTBUF, unsupported
+                        // atomics, and an addr0 descriptor with nonzero records remain outside the
+                        // marker contract.
                         const bool zero_record_format =
                             format_load_use && zero_record_format_selectors_are_zero(in, u.v4.data());
                         const bool zero_record_raw =
-                            (zero_record_format || raw_buffer_use || atomic_buffer_use_32) &&
+                            (zero_record_format || raw_buffer_use || atomic_buffer_use_32 ||
+                             (format_store_use && !is_mtbuf)) &&
                             d.num_records == 0u && d.size_bytes == 0u;
                         const uint32_t optional_low_origin = null_origin(srsrc);
                         const uint32_t optional_high_origin = null_origin(srsrc + 1);

@@ -46,10 +46,14 @@ inline VkResult allocate_device_memory(VkDevice device, const VkMemoryAllocateIn
             imported = imported || next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
     const bool fits = !info || imported ||
                       device_allocation_fits(info->memoryTypeIndex, (uint64_t)info->allocationSize);
-    const VkResult status =
-        fits ? vkAllocateMemory(device, info, nullptr, out) : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    namespace perf = prosper::diagnostics::perf;
+    const VkResult status = [&] {
+        const perf::CostScope timed(perf::Cost::DeviceAllocate);
+        return fits ? vkAllocateMemory(device, info, nullptr, out) : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }();
     if (status == VK_SUCCESS) {
-        prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::DeviceAllocations);
+        perf::add(perf::Counter::DeviceAllocations);
+        if (info) perf::add(perf::Counter::DeviceAllocatedBytes, (uint64_t)info->allocationSize);
         if (info)
             note_device_alloc((uint64_t)*out, info->memoryTypeIndex, (uint64_t)info->allocationSize,
                               imported);

@@ -10,11 +10,15 @@ namespace prosper {
 // Null in production; the callback must not call HLE mapping functions.
 void set_guest_mapping_mutation_contention_observer_for_test(void (*observer)());
 
-// Copy host bytes into a fully committed direct-memory mapping through prosper's authoritative
-// physical backing. This models a device write without weakening the guest VA's CPU protection.
-// Private, untracked, malformed, and cross-mapping destinations fail closed.
+// Copy host bytes into committed direct memory through prosper's authoritative physical backing. This
+// models a device write without weakening the guest VA's CPU protection. The range may span several
+// mappings: a title maps its texture pool in small pieces. Private, untracked and malformed
+// destinations fail closed.
 bool guest_memory_gpu_write_supported(uint64_t destination, size_t bytes);
 bool guest_memory_gpu_write(uint64_t destination, const void* source, size_t bytes);
+// The same for one physical run of direct memory.
+bool guest_memory_gpu_write_contiguous_supported(uint64_t destination, size_t bytes);
+bool guest_memory_gpu_write_contiguous(uint64_t destination, const void* source, size_t bytes);
 
 // Linux direct-memory copy through an emulator-private writable shared alias. The callback is
 // called only after the destination's topology is proved and its watched guest aliases are marked

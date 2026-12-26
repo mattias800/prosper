@@ -68,6 +68,8 @@ enum class Cost : uint8_t {
     // synchronous design costs beyond the GPU's own work: submission latency plus idle GPU.
     GpuWaitCompute,
     GpuWaitGraphics,
+    // One vkAllocateMemory. With video memory full, the driver first moves something else out.
+    DeviceAllocate,
     Count
 };
 
@@ -82,6 +84,7 @@ enum class Counter : uint8_t {
     DroppedDrawsFrontend,   // draws the frontend rejected: a resource did not resolve
     DroppedDrawsContract,   // draws the frontend rejected: descriptor contract validation failed
     DeviceAllocations,   // successful vkAllocateMemory calls
+    DeviceAllocatedBytes,   // bytes of those calls
     SkippedDispatches,   // compute dispatches prosper wanted to run and did not (DispatchSkip)
     // GPU-only renderer allocations (gpu/diagnostics/memory_placement_log.hpp, #3897):
     GpuMemoryFallbacks,   // succeeded only after the preferred type ran out of device memory
@@ -487,8 +490,9 @@ constexpr size_t kCostCount = static_cast<size_t>(Cost::Count);
 // Stable, grepped names for the time costs, in Cost order. The frame-breakdown summary prints them;
 // never reword casually.
 constexpr const char* kCostNames[kCostCount] = {
-    "surface-readback", "hle-blocking-wait", "present-cpu", "frontend-build", "texture-ref-sample",
-    "shader-compile", "pipeline-create", "gpu-wait-compute", "gpu-wait-graphics",
+    "surface-readback",   "hle-blocking-wait", "present-cpu",     "frontend-build",
+    "texture-ref-sample", "shader-compile",    "pipeline-create", "gpu-wait-compute",
+    "gpu-wait-graphics",  "device-allocate",
 };
 // A Cost added without a name would leave a null slot that the exit summary reads.
 constexpr bool all_cost_names_present() {

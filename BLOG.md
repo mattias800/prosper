@@ -21,6 +21,15 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-26
 
+### Kena's opening cave, whole
+
+*Kena* now plays from the title screen through the opening cutscene into the cave without a missing or
+striped surface; it is still slow ([tracker](https://github.com/mattias800/prosper/issues/3787)).
+
+![Kena, opening cutscene: her face lit by the staff](assets/screenshots/kena-cutscene-staff-20261226.webp)
+![Kena, first gameplay: the cave after the Pulse](assets/screenshots/kena-cave-pulse-20261226.webp)
+![Kena, the cave's lake by lantern light](assets/screenshots/kena-cave-lantern-20261226.webp)
+
 ### Kena's forest has its soft light
 
 The shadows of *Kena*'s title screen are lit by the sky, as on a PS5

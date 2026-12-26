@@ -9,6 +9,7 @@
 #include "diagnostics/env_submit.hpp"   // PROSPER_ENV_ON_PER_SUBMIT: re-sampled each submit
 #include <atomic>
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cstdio>
 #include <string_view>
@@ -699,12 +700,22 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
     // Mid-chain windows, contradictory ranges and anything neither derivation can place keep
     // the explicit refusal below.
     if (d.type == 10 && d.base_array == 0 && d.base_level == 0 && d.base_level != d.last_level) {
-        bool placeable = fi.bytes_per_block && fi.block_width <= 1 && d.last_level <= d.max_mip &&
-                         sampled_mip_chain_format_supported(fi.format, fi.num_components, true);
+        // Placement is in elements: the 4x4 blocks of a compressed volume. Only powers of two are
+        // known to shrink alike in blocks and in texels.
+        const bool blocks = fi.block_width > 1;
+        const uint32_t elements_x =
+            blocks ? (d.width + fi.block_width - 1) / fi.block_width : d.width;
+        const uint32_t elements_y =
+            blocks ? (d.height + fi.block_height - 1) / fi.block_height : d.height;
+        const bool chain_shape =
+            fi.bytes_per_block && d.last_level <= d.max_mip &&
+            (blocks ? std::has_single_bit(d.width) && std::has_single_bit(d.height)
+                    : sampled_mip_chain_format_supported(fi.format, fi.num_components, true));
+        bool placeable = chain_shape;
         TiledVolumeTailLayout first{};
         for (uint32_t level = 0; placeable && level <= d.last_level; ++level) {
             const TiledVolumeTailLayout tlayout = tiled_volume_tail_layout(
-                d.width, d.height, d.depth, fi.bytes_per_block, d.tile_mode, d.max_mip, level);
+                elements_x, elements_y, d.depth, fi.bytes_per_block, d.tile_mode, d.max_mip, level);
             if (!tlayout.supported) {
                 placeable = false;
                 break;
@@ -712,11 +723,8 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
             if (level == 0) first = tlayout;
         }
         if (!placeable) {
-            const bool chain_shape =
-                fi.bytes_per_block && fi.block_width <= 1 && d.last_level <= d.max_mip &&
-                sampled_mip_chain_format_supported(fi.format, fi.num_components, true);
             const TiledVolumeMipLayout chain =
-                chain_shape ? tiled_volume_mip_layout(d.width, d.height, d.depth,
+                chain_shape ? tiled_volume_mip_layout(elements_x, elements_y, d.depth,
                                                       fi.bytes_per_block, d.tile_mode, d.max_mip, 0)
                             : TiledVolumeMipLayout{};
             // An allocation whose level zero is in the tail is the case above or a deeper volume,
@@ -726,14 +734,14 @@ DecodedImageView image_base_level_view(const DecodedImageDescriptor& d,
                 return view;
             }
             view.volume_chain = true;
-            view.chain_element_width = d.width;
-            view.chain_element_height = d.height;
+            view.chain_element_width = elements_x;
+            view.chain_element_height = elements_y;
             view.chain_bytes_per_block = fi.bytes_per_block;
             view.chain_max_mip = d.max_mip;
             return view;
         }
-        view.chain_element_width = d.width;
-        view.chain_element_height = d.height;
+        view.chain_element_width = elements_x;
+        view.chain_element_height = elements_y;
         view.chain_bytes_per_block = fi.bytes_per_block;
         view.chain_max_mip = d.max_mip;
         view.chain_base_level = 0;

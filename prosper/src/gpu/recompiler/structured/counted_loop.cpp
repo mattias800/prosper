@@ -327,11 +327,11 @@ bool emit_loop(RangeEmitter& walk, const CountedLoop& L, const ir::cfg::StatePla
     // fixed-trip culling loop merely because some guest lanes were masked before its header.
     // So is a pixel module that computes with its wave: it starts with its helper lanes off. Every
     // invocation runs the loop, as the wave does, and the phi says which of them it is on for.
-    const bool carry_exec =
-        rs.exec_narrowed && (b.ngg_one_lane || native_fragment_collective_retry_active());
-    // A pixel loop that leaves EXEC as it found it needs no phi: what is known about the lanes of the
-    // entry mask then holds inside as well.
-    const bool keeps_exec = carry_exec && !b.ngg_one_lane && loop_returns_exec(ins, L);
+    // A loop that leaves EXEC as it found it needs no phi, in any stage: every lane runs it, and what
+    // is known about the lanes of the entry mask then holds inside as well.
+    const bool keeps_exec = rs.exec_narrowed && !b.ngg_one_lane && loop_returns_exec(ins, L);
+    const bool carry_exec = rs.exec_narrowed && (keeps_exec || b.ngg_one_lane ||
+                                                 native_fragment_collective_retry_active());
     const uint32_t entry_exec = rs.exec;
     const bool entry_narrowed = rs.exec_narrowed;
     const bool exec_phi = carry_exec && !keeps_exec;
