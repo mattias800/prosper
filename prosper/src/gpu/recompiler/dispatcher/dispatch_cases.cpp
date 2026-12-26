@@ -123,6 +123,8 @@ bool emit_group(DispatchEmission& e, CrossLaneServices& cross_lane,
             for (uint32_t word = 0; word < width; ++word)
                 service_words.insert(base + static_cast<int>(word));
         });
+    if (end.service && (writes_vcc_as_mask(*end.service) || service_words.contains(106)))
+        service_words.insert(kLostVccMask);
     if (!save_state(e, state, dispatch, service_words)) return false;
     return emit_case_exit(e, cross_lane, state, dispatch, end);
 }

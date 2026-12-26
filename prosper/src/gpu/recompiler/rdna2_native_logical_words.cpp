@@ -228,6 +228,12 @@ bool native_logical_data_word(const RegState& rs, int word, uint32_t& value) {
     return true;
 }
 
+bool fragment_logical_wants_words(const SpirvCompute& b, const Rdna2Inst& in) {
+    return b.is_fragment && !b.is_fragment_packet() && uses_native_saved_mask_words(b) &&
+           in.fmt == Rdna2Format::SOP2 && in.opcode >= kSop2OpcodeAndB64 && in.opcode <= 0x1d &&
+           (in.opcode & 1u) && in.dst.kind == OperandKind::SGPR && in.dst.value <= 104 &&
+           b.saved_mask_word_roots.contains(in.dst.value);
+}
 bool is_native_b64_logical(const SpirvCompute& b, const Rdna2Inst& in) {
     return b.is_compute && !b.is_fragment_packet() && b.wave_size == 64 &&
            b.native_subgroup_size == 64 && in.fmt == Rdna2Format::SOP2 && in.opcode >= 0x0f &&
@@ -1005,7 +1011,8 @@ bool fragment_saved_mask_is_bool_only(const SpirvCompute& b, const Rdna2Inst& in
 
 std::array<uint32_t, 2> native_logical_result_words(SpirvCompute& b, const RegState& rs,
                                                     const Rdna2Inst& in, uint32_t result_mask) {
-    if (!is_native_b64_logical(b, in)) return {};
+    const bool compute = is_native_b64_logical(b, in);
+    if (!compute && !fragment_logical_wants_words(b, in)) return {};
     // Read both complete current operands before any destination expires an overlapping source.
     // CONFIDENCE: HIGH -- AMD 70648 section12.1 defines B64 logic on all64 source bits. Retained
     // DATA therefore needs no rendezvous with departed lanes, even in a partial host region.
@@ -1013,6 +1020,7 @@ std::array<uint32_t, 2> native_logical_result_words(SpirvCompute& b, const RegSt
     const auto c = source_words(b, rs, in, in.src[1]);
     if (a[0] && a[1] && c[0] && c[1])
         return {logical_word(b, in.opcode, a[0], c[0]), logical_word(b, in.opcode, a[1], c[1])};
+    if (!compute) return {};   // retain_saved_mask_words decides about a ballot
     // A Bool-only result is not scalar DATA. The sole ballot fallback requires the original
     // complete producer's participation proof; width, wave_ok and a register number are not it.
     if (!native_logical_data_demanded(b, in) ||

@@ -44,6 +44,29 @@ std::vector<Case> cases() {
                                   "v_mov_b32_e32 v3, 8\n"
                                   "s_mov_b64 exec, s[16:17]\n";
     const std::string kSelect = "v_cndmask_b32_e64 v3, 1, 2, s[6:7]\n";
+    const std::string kEarlyOut = "v_mov_b32_e32 v3, 0\n"
+                                  "s_mov_b64 s[16:17], exec\n"
+                                  "v_cmpx_lt_u32_e32 2, v0\n"
+                                  "s_cbranch_execz L9\n";
+    const std::string kEnd = "L9:\ns_mov_b64 exec, s[16:17]\n";
+    const auto two_parked = [&](const std::string& op) {
+        return kMask + kPark +
+               "v_cmp_gt_u32_e64 s[4:5], 40, v0\n"
+               "v_writelane_b32 v9, s4, 5\nv_writelane_b32 v9, s5, 6\n" +
+               kClobber + kReload + "v_readlane_b32 s10, v9, 5\nv_readlane_b32 s11, v9, 6\n" + op +
+               " s[4:5], s[6:7], s[10:11]\n" + kPark + kClobber + kReload;
+    };
+    const std::string kLoop = "v_mov_b32_e32 v9, 0\n"
+                              "v_mov_b32_e32 v3, 0\n"
+                              "s_mov_b32 s12, 0\n"
+                              "s_mov_b32 s13, 6\n"
+                              "v_writelane_b32 v9, s13, 3\n"
+                              "v_writelane_b32 v9, s13, 4\n"
+                              "L1:\n"
+                              "v_add_nc_u32_e32 v4, s12, v0\n"
+                              "v_cmp_le_u32_e64 s[4:5], 5, v4\n";
+    const std::string kSum = "v_cndmask_b32_e64 v5, 1, 2, s[6:7]\nv_add_nc_u32_e32 v3, v3, v5\n";
+    const std::string kLoopEnd = "s_add_u32 s12, s12, 1\ns_cmp_lt_u32 s12, 3\ns_cbranch_scc1 L1\n";
     return {
         Case{"reloaded", kMask + kPark + kClobber + kReload + kSelect},
         Case{"into_exec", kMask + kPark + kClobber + kReload +
@@ -99,6 +122,26 @@ std::vector<Case> cases() {
                  "v_cmp_le_u32_e64 s[4:5], 5, v4\n" +
                  kPark + "s_add_u32 s12, s12, 1\ns_cmp_lt_u32 s12, 3\ns_cbranch_scc1 L1\n" +
                  kClobber + kReload + kSelect,
+             Verdict::Refused},
+        // Lanes 0 to 2 are not here: a compare gives them a clear bit either way.
+        Case{"behind_an_early_out",
+             kEarlyOut + kMask + kPark + kClobber + kReload + kReadBoth + kEnd},
+        Case{"and_of_two_reloads", kEarlyOut + two_parked("s_and_b64") + kReadBoth + kEnd},
+        Case{"andn2_of_two_reloads", kEarlyOut + two_parked("s_andn2_b64") + kReadBoth + kEnd},
+        Case{"xnor_of_two_reloads", kEarlyOut + two_parked("s_xnor_b64") + kReadBoth + kEnd},
+        // The complement has the bits of the lanes that left: both of its sources have their words.
+        Case{"complement_behind_an_early_out", kEarlyOut + kMask +
+                                                   "s_andn2_b64 s[4:5], s[16:17], s[4:5]\n" +
+                                                   kPark + kClobber + kReload + kReadBoth + kEnd},
+        // The lane holds a number in front of the loop and a mask in it. Every pass writes before it
+        // reads, so nothing sees the other kind.
+        Case{"number_then_mask_in_a_loop", kLoop + kPark + kClobber + kReload + kSum + kLoopEnd},
+        Case{"number_read_in_the_loop",
+             kLoop + "v_readlane_b32 s14, v9, 3\nv_add_nc_u32_e32 v3, s14, v3\n" + kPark +
+                 kClobber + kReload + kSum + kLoopEnd},
+        Case{"number_read_on_one_way",
+             kLoop + "s_cmp_eq_u32 s12, 1\ns_cbranch_scc1 L2\n" + kPark + "L2:\n" + kClobber +
+                 kReload + kSum + kLoopEnd,
              Verdict::Refused}};
 }
 
@@ -115,6 +158,75 @@ TEST_P(FragmentParkedMask, ComesBackAsTheMaskItWas) {
 
 INSTANTIATE_TEST_SUITE_P(Programs, FragmentParkedMask, testing::ValuesIn(cases()),
                          [](const auto& test) { return std::string(test.param.name); });
+
+// A compare under some lanes only, whose dwords are read where the other lanes are back. The guest
+// writes the pair once for the wave; a lane that was not there must not read what it held before.
+TEST(MaskWordsOfSomeLanes, AreRefusedOrTheWaves) {
+    const std::string kInit = "v_mov_b32_e32 v3, 0\ns_mov_b32 s4, 0x55\ns_mov_b32 s5, 0x66\n";
+    const std::string kEnter = "v_cmp_le_u32_e32 vcc, 5, v0\ns_and_saveexec_b64 s[20:21], vcc\n";
+    const std::string kCompare = "v_cmp_gt_u32_e64 s[4:5], 40, v0\n";
+    const std::string kRead = "v_mov_b32_e32 v3, s4\nv_xor_b32_e32 v3, s5, v3\n";
+    const std::string kBack = "L1:\ns_mov_b64 exec, s[20:21]\n";
+    const std::pair<const char*, std::string> programs[] = {
+        {"skipped", kInit + kEnter + "s_cbranch_execz L1\n" + kCompare + kBack + kRead},
+        {"no branch", kInit + kEnter + kCompare + kBack + kRead},
+        {"parked", kInit + kEnter + "s_cbranch_execz L1\n" + kCompare +
+                       "v_writelane_b32 v9, s4, 3\nv_writelane_b32 v9, s5, 4\n" + kBack +
+                       "v_readlane_b32 s4, v9, 3\nv_readlane_b32 s5, v9, 4\n" + kRead},
+        {"two arms", kInit + kEnter + "s_cbranch_execz L2\n" + kCompare +
+                         "L2:\ns_andn2_b64 exec, s[20:21], exec\ns_cbranch_execz L1\n"
+                         "v_cmp_gt_u32_e64 s[4:5], 3, v0\n" +
+                         kBack + kRead},
+        {"a number or a mask",
+         "v_mov_b32_e32 v3, 0\ns_mov_b32 s4, 0x55\ns_mov_b32 s5, 0x66\n"
+         "v_readfirstlane_b32 s20, v0\ns_cmp_eq_u32 s20, 3\ns_cbranch_scc0 L1\n" +
+             kCompare + "L1:\nv_cndmask_b32_e64 v3, 1, 9, s[4:5]\n"},
+        {"waterfall", "v_mov_b32_e32 v3, 0\nv_and_b32_e32 v2, 3, v0\ns_mov_b64 s[20:21], exec\n"
+                      "s_mov_b64 s[22:23], exec\nL2:\nv_readfirstlane_b32 s6, v2\n"
+                      "v_cmp_eq_u32_e64 s[4:5], s6, v2\nv_mov_b32_e32 v4, s4\n"
+                      "s_and_b64 exec, exec, s[4:5]\nv_mov_b32_e32 v3, v4\n"
+                      "s_andn2_b64 s[22:23], s[22:23], exec\ns_mov_b64 exec, s[22:23]\n"
+                      "s_cbranch_scc1 L2\nL1:\ns_mov_b64 exec, s[20:21]\n"},
+        {"waterfall vcc", "v_mov_b32_e32 v3, 0\nv_and_b32_e32 v2, 3, v0\ns_mov_b64 s[20:21], exec\n"
+                          "s_mov_b64 s[22:23], exec\nL2:\nv_readfirstlane_b32 s6, v2\n"
+                          "v_cmp_eq_u32_e32 vcc, s6, v2\nv_mov_b32_e32 v4, vcc_lo\n"
+                          "s_and_b64 exec, exec, vcc\nv_mov_b32_e32 v3, v4\n"
+                          "s_andn2_b64 s[22:23], s[22:23], exec\ns_mov_b64 exec, s[22:23]\n"
+                          "s_cbranch_scc1 L2\nL1:\ns_mov_b64 exec, s[20:21]\n"},
+        {"left the loop", kInit + "s_mov_b64 s[20:21], exec\ns_mov_b32 s12, 0\nL3:\n" + kCompare +
+                              "s_add_u32 s12, s12, 9\nv_cmp_lt_u32_e32 vcc, s12, v0\n"
+                              "s_and_b64 exec, exec, vcc\ns_cbranch_execnz L3\n" +
+                              kBack + kRead}};
+    for (const auto& [what, text] : programs) {
+        std::string error;
+        const auto body = parse(text, error);
+        if (!body) FAIL() << what << ": " << error;
+        const Outcome out = Harness{}.run(*body, Target::Pixel64);
+        RecordProperty(what, std::string(name(out.verdict)));
+        EXPECT_TRUE(out.verdict == Verdict::Pass || out.verdict == Verdict::Refused)
+            << what << ": " << out.detail;
+    }
+}
+
+// S_BFM_B64 of a number that may be a stand-in leaves VCC without a bit for the lane, and the next case
+// of the dispatcher branches on it. It read "no lane" and ran the block that the guest skips.
+TEST(MaskLostInADispatcher, IsNotAnEmptyMask) {
+    std::string error;
+    const auto body =
+        parse("v_mov_b32_e32 v3, 0\nv_add_nc_u32_e32 v6, 59, v0\n"
+              "L0:\ns_add_i32 s28, 1, 1\ns_cbranch_scc1 L1\ns_cmp_eq_u32 s28, 2\n"
+              "s_cbranch_scc1 L1\ns_branch L0\n"
+              "L1:\nv_xor_b32_e32 v3, 1, v3\nv_readfirstlane_b32 s20, v0\n"
+              "v_cmp_lt_u32_e32 vcc, 41, v0\ns_mov_b32 s30, 0\n"
+              "L6:\nv_cmpx_le_u32_e32 s30, v0\ns_cbranch_execz L7\n"
+              "v_readlane_b32 s23, v6, 16\ns_cbranch_vccnz L8\n"
+              "v_lshlrev_b32_e32 v3, 1, v3\n"
+              "L8:\ns_bfm_b64 vcc, s23, 23\ns_add_i32 s30, s30, 34\ns_branch L6\nL7:\n",
+              error);
+    if (!body) FAIL() << error;
+    const Outcome out = Harness{}.run(*body, Target::Pixel64);
+    EXPECT_NE(name(out.verdict), name(Verdict::Wrong)) << out.detail;
+}
 
 // v_cmp_*_u64 vcc, mask, 0: which lanes the mask holds is lost, whether it holds one is not. The mask
 // has a bit in some lanes, in none, or in lane 40 alone, and only some lanes ask.

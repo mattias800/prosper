@@ -366,6 +366,10 @@ void take_from_masks(SpirvCompute& b, std::vector<uint32_t> markers) {
     }
 }
 
+bool is_bool(const LostScalarWords::Word& word) {
+    return word.reg == kLostScc || word.reg == kLostVccMask;
+}
+
 uint32_t new_marker(SpirvCompute& b, LostScalarWords::Word word) {
     auto& words = b.lost_scalars.words;
     if (!word.mask)
@@ -373,7 +377,7 @@ uint32_t new_marker(SpirvCompute& b, LostScalarWords::Word word) {
             if (words[i].reg == word.reg && !words[i].mask)
                 return kFirstMarker + static_cast<uint32_t>(i);
     // Its likely replacement, declared where a zero seed would declare it.
-    (void)(word.reg == kLostScc ? b.bfalse() : b.uconst(0));
+    (void)(is_bool(word) ? b.bfalse() : b.uconst(0));
     words.push_back(word);
     return kFirstMarker + static_cast<uint32_t>(words.size() - 1);
 }
@@ -411,6 +415,10 @@ uint32_t lost_scc_marker(SpirvCompute& b, uint32_t mask) {
     return new_marker(b, {kLostScc, mask, b.code.size() - b.function_var_insert});
 }
 
+uint32_t lost_vcc_mask_marker(SpirvCompute& b) {
+    return new_marker(b, {.reg = kLostVccMask});
+}
+
 bool settle_lost_scalar_words(SpirvCompute& b) {
     auto& lost = b.lost_scalars;
     if (lost.words.empty()) return true;
@@ -422,12 +430,15 @@ bool settle_lost_scalar_words(SpirvCompute& b) {
         for (const auto& [marker, at] : effects) {
             const auto& word = lost.words[static_cast<size_t>(marker)];
             if (!word.mask) {
-                const bool scc = word.reg == kLostScc;
-                const std::string name = scc ? "scc" : "s" + std::to_string(word.reg);
+                const std::string name = word.reg == kLostScc ? "scc"
+                                         : word.reg == kLostVccMask
+                                             ? "vcc"
+                                             : "s" + std::to_string(word.reg);
                 log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
                                          "reason=lost-scalar-word %s was written, its %s was not "
                                          "kept, and the effect at pc=%u depends on it",
-                                         name.c_str(), scc ? "value" : "dword", guest_pc_at(b, at));
+                                         name.c_str(), is_bool(word) ? "value" : "dword",
+                                         guest_pc_at(b, at));
                 return false;
             }
             needed.insert(flow.group(marker));
@@ -441,7 +452,7 @@ bool settle_lost_scalar_words(SpirvCompute& b) {
     }
     for (uint32_t& word : b.code)
         if (is_marker(word))
-            word = lost.words[word - kFirstMarker].reg == kLostScc ? b.bfalse() : b.uconst(0);
+            word = is_bool(lost.words[word - kFirstMarker]) ? b.bfalse() : b.uconst(0);
     lost = {};
     return true;
 }

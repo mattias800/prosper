@@ -28,11 +28,12 @@ struct SpirvCompute;
 struct RegState;
 
 inline constexpr int kLostScc = 253;   // SCC's number as a source operand
+inline constexpr int kLostVccMask = -1;   // VCC as this lane's bit, not as its two dwords
 
 // Positions count words of `SpirvCompute::code` from `function_var_insert`, as guest_pc_marks does.
 struct LostScalarWords {
     struct Word {
-        int reg = 0;   // or kLostScc
+        int reg = 0;   // or kLostScc, or kLostVccMask
         // The lane mask that the word is the ballot of, or whose "any lane set" is the SCC; or 0.
         uint32_t mask = 0;
         size_t at = 0;   // where the ballot goes
@@ -64,6 +65,8 @@ uint32_t lost_scalar_edge_marker(SpirvCompute&, const RegState&, int reg);
 // The Bool marker of an edge that leaves the current block with an SCC that no lowering kept; false
 // where nothing uses it. `mask`: the lane mask whose "any lane set" is that SCC, or 0.
 uint32_t lost_scc_marker(SpirvCompute&, uint32_t mask = 0);
+// The same for a VCC that was written as a number whose bits nobody could give to the lanes.
+uint32_t lost_vcc_mask_marker(SpirvCompute&);
 // False, with a terminal reject line, when a lost word reaches an effect.
 bool settle_lost_scalar_words(SpirvCompute&);
 }   // namespace prosper::gpu

@@ -64,13 +64,15 @@ bool readfirst_in_waterfall(const std::vector<Rdna2Inst>& ins, uint32_t read_pc)
 }
 
 LinearizedWaterfalls::LinearizedWaterfalls(SpirvCompute& b)
-    : b_(b), outer_(std::exchange(b.linearized_waterfall_reads, {})) {}
+    : b_(b), outer_(std::exchange(b.linearized_waterfall_reads, {})),
+      outer_loops_(std::exchange(b.linearized_waterfalls, {})) {}
 LinearizedWaterfalls::LinearizedWaterfalls(SpirvCompute& b, const std::vector<Rdna2Inst>& ins,
                                            const std::unordered_set<uint32_t>& dropped_branches)
     : LinearizedWaterfalls(b) {
     const auto latches = waterfall_branches(ins);
     for (const auto& latch : ins) {
         if (!latches.contains(latch.pc) || !dropped_branches.contains(latch.pc)) continue;
+        b_.linearized_waterfalls.emplace_back(branch_target(latch), latch.pc);
         for (const auto& in : ins)
             if (in.pc >= branch_target(latch) && in.pc < latch.pc && in.fmt == Rdna2Format::VOP1 &&
                 in.opcode == kVop1ReadfirstlaneB32)
@@ -79,6 +81,13 @@ LinearizedWaterfalls::LinearizedWaterfalls(SpirvCompute& b, const std::vector<Rd
 }
 LinearizedWaterfalls::~LinearizedWaterfalls() {
     b_.linearized_waterfall_reads = std::move(outer_);
+    b_.linearized_waterfalls = std::move(outer_loops_);
+}
+
+bool in_linearized_waterfall(const SpirvCompute& b, uint32_t pc) {
+    return std::ranges::any_of(b.linearized_waterfalls, [&](const auto& loop) {
+        return pc >= loop.first && pc < loop.second;
+    });
 }
 
 std::vector<ReadfirstSite> explain_readfirst_sites(std::vector<ReadfirstSite> sites,

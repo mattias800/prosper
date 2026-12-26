@@ -42,6 +42,7 @@ void SpirvCompute::discard_unless(uint32_t alive) {
         put(code, Op_BranchConditional, {alive, mergeL, killL});
         emit_label(killL); put(code, Op_Kill, {});
         emit_label(mergeL);
+        lanes_discarded = true;
     }
 
 uint32_t SpirvCompute::emit_phi_2way(uint32_t type, uint32_t va, uint32_t la, uint32_t vb, uint32_t lb) {

@@ -426,11 +426,10 @@ TEST(CountedCopyContinuation, CompleteFragmentProgramCompilesThroughTheActualSel
     EXPECT_FALSE(module.empty()) << last_terminal_reject_reason(address);
 }
 
-TEST(CountedCopyContinuation, CompleteFragmentNumericReadNeedsGenuineWords) {
+TEST(CountedCopyContinuation, CompleteFragmentNumericReadTakesTheComparesWords) {
     const uint64_t address = 0xa4921002ull;
-    EXPECT_TRUE(compile(production_program({mov(31, 107)}), address).empty());
-    EXPECT_NE(last_terminal_reject_reason(address).find("saved-mask-copy-words-unavailable"),
-              std::string::npos);
+    EXPECT_FALSE(compile(production_program({mov(31, 107)}), address).empty())
+        << last_terminal_reject_reason(address);
 }
 
 TEST(CountedCopyContinuation, CompleteNativeComputeProgramCompilesThroughTheActualSelector) {
