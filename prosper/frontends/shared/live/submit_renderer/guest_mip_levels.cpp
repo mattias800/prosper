@@ -11,7 +11,7 @@ using prosper::gpu::MipChainLevel;
 using prosper::gpu::MipChainPlan;
 using prosper::gpu::ShaderResource;
 
-MipChainPlan integer_mip_chain_plan(const ShaderResource& r, VkFormat format) {
+MipChainPlan native_mip_chain_plan(const ShaderResource& r, VkFormat format) {
     if (format == VK_FORMAT_UNDEFINED || r.format == prosper::gpu::DataFormat::Uint10_11_11 ||
         r.img_dim != 1u || r.declared_mip_levels < 2u || r.host_data ||
         !prosper::gpu::tile_mode_is_tiled(r.tile_mode))

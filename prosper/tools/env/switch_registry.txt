@@ -53,7 +53,6 @@ PROSPER_AUDIT_SUBMIT_TEXTURE_VALIDATION_REUSE  unclassified
 PROSPER_AUDIT_VOLUME_RTT_INDEX  unclassified
 PROSPER_AVPCHROMA_DUMP  unclassified
 PROSPER_AVPCHROMA_DUMP_EVERY  unclassified
-PROSPER_AVPCHROMA_LOG  unclassified
 PROSPER_AVPLOG  unclassified
 PROSPER_AVP_ALLOW_SOFTWARE  unclassified
 PROSPER_AVP_DURATION_MS  unclassified
@@ -532,8 +531,6 @@ PROSPER_MUTEX_WAITLOG  unclassified
 PROSPER_NATIVE_BC_CHAIN_AUDIT  unclassified
 PROSPER_NATIVE_BC_LOG  unclassified
 PROSPER_NATIVE_COMPUTE_MULTIWAVE  unclassified
-PROSPER_NATIVE_R11_SAMPLED_LOG  unclassified
-PROSPER_NATIVE_R11_SAMPLED_ONLY  unclassified
 PROSPER_NGG_LAUNCH_STATE_EXTENT  unclassified
 PROSPER_NGG_LAUNCH_STATE_INSTANCES  unclassified
 PROSPER_NGG_LAUNCH_STATE_PROGRAM  unclassified
@@ -650,7 +647,6 @@ PROSPER_NO_GUEST_READ_CACHE  unclassified
 PROSPER_NO_GUEST_RESULT_CENSUS  diagnostic
 PROSPER_NO_GUEST_WRITABLE_QUERY  unclassified
 PROSPER_NO_GUEST_WRITE_CACHE  unclassified
-PROSPER_NO_HALF_QUANTIZATION  unclassified
 PROSPER_NO_HOST_BUFFER_CENSUS  diagnostic  # guest buffers that draws copy on the CPU, worst first
 PROSPER_NO_HOST_IMAGE_CENSUS  diagnostic  # host cost of compute images, by reason
 PROSPER_NO_IDLE_COMPUTE_BUFFER_RECLAIM  unclassified
@@ -675,7 +671,6 @@ PROSPER_NO_NATIVE_BC  unclassified
 PROSPER_NO_NATIVE_BC_MIP_CHAIN  unclassified
 PROSPER_NO_NATIVE_COMPUTE_MULTIWAVE  unclassified
 PROSPER_NO_NATIVE_COMPUTE_SUBGROUP  unclassified
-PROSPER_NO_NATIVE_R11_SAMPLED  unclassified
 PROSPER_NO_NATIVE_SINGLE_LAYER_ARRAY_STORAGE  unclassified
 PROSPER_NO_NESTED_WIDE_FACTS_MEMO  diagnostic  # A/B control: re-derive the nested wide-data admission inventory per dispatch; guest-visible result identical
 PROSPER_NO_NORMALIZED_UNORM_RTT_BIND  unclassified

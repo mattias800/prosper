@@ -279,34 +279,31 @@ std::vector<uint32_t> build_compute_compare_uvec4() {
 }
 
 std::vector<uint32_t> build_compute_detile_float16(uint32_t components, Float16DetileOutput output_kind) {
-  if ((components != 2 && components != 4) ||
-      (output_kind != Float16DetileOutput::Rgba8 && output_kind != Float16DetileOutput::RawUvec4)) return {};
-  Emitter e;
-  // Integer-only conversion: the source's half bits, including NaNs/subnormals,
-  // are preserved by raw buffer loads rather than native float16 operations.
-  const auto void_t = e.id(), fn_t = e.id(), bool_t = e.id(), uint_t = e.id(),
-             v3_t = e.id();
-  const auto input_ptr = e.id(), gid = e.id(), array_t = e.id(),
-             block_t = e.id();
-  const auto block_ptr = e.id(), word_ptr = e.id(), source = e.id(),
-             output = e.id();
-  const auto main = e.id(), entry = e.id(), body = e.id(), done = e.id();
-  Emitter::put(e.caps, Op_Capability, {Cap_Shader});
-  Emitter::put(e.mem, Op_MemoryModel, {Addr_Logical, Mem_GLSL450});
-  std::vector<uint32_t> ep{Exec_GLCompute, main};
-  push_string(ep, "main");
-  ep.push_back(gid);
-  Emitter::putv(e.entry, Op_EntryPoint, ep);
-  Emitter::put(e.exec, Op_ExecutionMode, {main, EM_LocalSize, 128, 1, 1});
-  Emitter::put(e.deco, Op_Decorate, {gid, Dec_BuiltIn, BI_GlobalInvocationId});
-  Emitter::put(e.deco, Op_Decorate, {array_t, Dec_ArrayStride, 4});
-  Emitter::put(e.deco, Op_Decorate, {block_t, Dec_Block});
-  Emitter::put(e.deco, Op_MemberDecorate, {block_t, 0, Dec_Offset, 0});
-  for (auto [variable, binding] :
-       {std::pair{source, 0u}, std::pair{output, 1u}}) {
-    Emitter::put(e.deco, Op_Decorate, {variable, Dec_DescriptorSet, 0});
-    Emitter::put(e.deco, Op_Decorate, {variable, Dec_Binding, binding});
-  }
+    if ((components != 2 && components != 4) || (output_kind != Float16DetileOutput::Halves &&
+                                                 output_kind != Float16DetileOutput::RawUvec4))
+        return {};
+    Emitter e;
+    // Integer-only conversion: the source's half bits, including NaNs/subnormals,
+    // are preserved by raw buffer loads rather than native float16 operations.
+    const auto void_t = e.id(), fn_t = e.id(), bool_t = e.id(), uint_t = e.id(), v3_t = e.id();
+    const auto input_ptr = e.id(), gid = e.id(), array_t = e.id(), block_t = e.id();
+    const auto block_ptr = e.id(), word_ptr = e.id(), source = e.id(), output = e.id();
+    const auto main = e.id(), entry = e.id(), body = e.id(), done = e.id();
+    Emitter::put(e.caps, Op_Capability, {Cap_Shader});
+    Emitter::put(e.mem, Op_MemoryModel, {Addr_Logical, Mem_GLSL450});
+    std::vector<uint32_t> ep{Exec_GLCompute, main};
+    push_string(ep, "main");
+    ep.push_back(gid);
+    Emitter::putv(e.entry, Op_EntryPoint, ep);
+    Emitter::put(e.exec, Op_ExecutionMode, {main, EM_LocalSize, 128, 1, 1});
+    Emitter::put(e.deco, Op_Decorate, {gid, Dec_BuiltIn, BI_GlobalInvocationId});
+    Emitter::put(e.deco, Op_Decorate, {array_t, Dec_ArrayStride, 4});
+    Emitter::put(e.deco, Op_Decorate, {block_t, Dec_Block});
+    Emitter::put(e.deco, Op_MemberDecorate, {block_t, 0, Dec_Offset, 0});
+    for (auto [variable, binding] : {std::pair{source, 0u}, std::pair{output, 1u}}) {
+        Emitter::put(e.deco, Op_Decorate, {variable, Dec_DescriptorSet, 0});
+        Emitter::put(e.deco, Op_Decorate, {variable, Dec_Binding, binding});
+    }
   Emitter::put(e.types, Op_TypeVoid, {void_t});
   Emitter::put(e.types, Op_TypeFunction, {fn_t, void_t});
   Emitter::put(e.types, Op_TypeBool, {bool_t});
@@ -441,36 +438,13 @@ std::vector<uint32_t> build_compute_detile_float16(uint32_t components, Float16D
       store(binary(Op_IAdd, binary(Op_IMul, index, constant(4)), constant(channel)), value);
     }
   } else {
-    // Missing channels follow the CPU sampled conversion: B=0, A=1.
-    uint32_t packed = constant(components == 2 ? 0xff000000u : 0);
-    for (uint32_t channel = 0; channel < components; ++channel) {
-      const auto half = binary(Op_BitwiseAnd,
-                               binary(Op_ShiftRightLogical, raw[channel / 2],
-                                      constant((channel % 2) * 16)),
-                               constant(65535));
-      // All evaluated shifts stay in range, even for values subsequently rejected
-      // by OpSelect. Only exponents 6..14 use the arithmetic result.
-      const auto exponent =
-          binary(Op_BitwiseAnd, binary(Op_ShiftRightLogical, half, constant(10)),
-                 constant(15));
-      const auto shift = binary(Op_ISub, constant(25), exponent);
-      const auto numerator = binary(
-          Op_IAdd,
-          binary(Op_IMul,
-                 binary(Op_IAdd, binary(Op_BitwiseAnd, half, constant(1023)),
-                        constant(1024)),
-                 constant(255)),
-          binary(Op_ShiftLeftLogical, constant(1),
-                 binary(Op_ISub, shift, constant(1))));
-      auto value =
-          select(less(half, constant(0x3c00)),
-                 binary(Op_ShiftRightLogical, numerator, shift), constant(255));
-      value = select(less(half, constant(0x7c00)), value, constant(0));
-      value = select(less(half, constant(0x1800)), constant(0), value);
-      packed = binary(Op_BitwiseOr, packed,
-                      binary(Op_ShiftLeftLogical, value, constant(channel * 8)));
-    }
-    store(index, packed);
+      if (components == 2) {
+          store(index, raw[0]);
+      } else {
+          const auto first = binary(Op_ShiftLeftLogical, index, constant(1));
+          store(first, raw[0]);
+          store(binary(Op_IAdd, first, constant(1)), raw[1]);
+      }
   }
   Emitter::put(e.code, Op_Branch, {done});
   Emitter::put(e.code, Op_Label, {done});

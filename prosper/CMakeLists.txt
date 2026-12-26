@@ -2379,13 +2379,6 @@ if(TARGET prosper_core)
     SOURCES frontends/shared/tests/test_capture_renderer_policy.cpp
     INCLUDES frontends)
 
-  # Which sampled resource is AvPlayer's NV12 chroma plane (#2005). Descriptor-level classification
-  # only — no device — but it reads the real guest-linear pitch registry, so it links prosper_core.
-  prosper_add_gtest(test_avplayer_plane_policy
-    SOURCES frontends/shared/tests/test_avplayer_plane_policy.cpp
-    INCLUDES frontends src
-    LIBRARIES prosper_core)
-
   # The publish extent contract (#1986): which rendered pass may become the present source, and what
   # the retained-frame net may retain. Pure byte-count policy, so no device and no renderer.
   prosper_add_gtest(test_present_extent

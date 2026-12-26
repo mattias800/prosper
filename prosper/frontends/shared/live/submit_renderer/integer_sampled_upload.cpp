@@ -5,6 +5,7 @@
 #include "gpu/texture/tile.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
+#include "shared/live/submit_renderer/native_texel_format.hpp"
 #include "shared/live/submit_renderer/volume_chain_levels.hpp"
 #include "shared/live/uint10_11_11_upload.hpp"
 #include <algorithm>
@@ -50,6 +51,11 @@ VkFormat integer_sampled_format(const ShaderResource& r,
 }
 
 namespace {
+bool read_as_tiled(const ShaderResource& r) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one cached read of a process-start setting
+    return prosper::gpu::tile_mode_is_tiled(r.tile_mode) && !PROSPER_ENV_VALUE("PROSPER_NODETILE");
+}
+
 void read_tiled(const ShaderResource& r, uint64_t address, uint32_t bpt, const bool& no_direct,
                 std::vector<uint8_t>& texels) {
     const bool volume = r.img_dim == 2u;
@@ -59,6 +65,9 @@ void read_tiled(const ShaderResource& r, uint64_t address, uint32_t bpt, const b
     DecodeScratchPool::Lease lease;
     size_t got = 0;
     const uint8_t* guest = stage_tiled_shader_resource(r, no_direct, lease, address, bytes, got);
+    if (volume || r.in_mip_tail || got < bytes ||
+        !prosper::gpu::detile_writes_whole_destination(r.tile_mode, bpt))
+        std::fill(texels.begin(), texels.end(), uint8_t{0});
     if (volume)
         decode_volume_level_zero(texels.data(), texels.size(), guest, got, r, bpt);
     else if (r.in_mip_tail)
@@ -69,24 +78,25 @@ void read_tiled(const ShaderResource& r, uint64_t address, uint32_t bpt, const b
 }
 
 // Level zero in the guest's own texels.
-void read_guest_texels(const ShaderResource& r, uint64_t address, uint32_t bpt,
-                       const bool& no_direct, std::vector<uint8_t>& texels) {
-    std::fill(texels.begin(), texels.end(), uint8_t{0});
-    // NOLINTNEXTLINE(concurrency-mt-unsafe): one cached read of a process-start setting
-    if (prosper::gpu::tile_mode_is_tiled(r.tile_mode) && !PROSPER_ENV_VALUE("PROSPER_NODETILE")) {
+size_t read_guest_texels(const ShaderResource& r, uint64_t address, uint32_t bpt,
+                         const bool& no_direct, std::vector<uint8_t>& texels) {
+    if (read_as_tiled(r)) {
         read_tiled(r, address, bpt, no_direct, texels);
-        return;
+        return 0;
     }
     // Linear rows sit at the padded pitch, except in a volume, which other formats read tight too.
     const size_t row = size_t{r.width} * bpt;
     const size_t pitch =
         r.img_dim == 2u ? 0u : prosper::gpu::padded_linear_row_pitch(r, r.width, bpt);
     if (!pitch) {
-        (void)copy_shader_resource(r, texels.data(), address, texels.size());
-        return;
+        const size_t got = copy_shader_resource(r, texels.data(), address, texels.size());
+        std::fill(texels.begin() + static_cast<std::ptrdiff_t>(got), texels.end(), uint8_t{0});
+        return reads_guest_texels_unchanged(r) ? got : 0;
     }
+    std::fill(texels.begin(), texels.end(), uint8_t{0});
     for (uint32_t y = 0; y < r.height; ++y)
         (void)copy_shader_resource(r, texels.data() + y * row, address + y * pitch, row);
+    return 0;
 }
 
 NumericClass numeric_class_of(VkFormat bound) {
@@ -100,15 +110,21 @@ NumericClass numeric_class_of(VkFormat bound) {
 }
 }   // namespace
 
-void read_integer_sampled_texels(const ShaderResource& r, uint64_t address, uint32_t bpt,
-                                 const bool& no_direct, std::vector<uint8_t>& texels) {
+bool reads_guest_texels_unchanged(const ShaderResource& r) {
+    return !read_as_tiled(r) && !r.in_mip_tail && r.img_dim != 2u &&
+           r.format != DataFormat::Uint10_11_11 &&
+           !prosper::gpu::padded_linear_row_pitch(r, r.width, guest_texel_bytes(r));
+}
+
+size_t read_native_texels(const ShaderResource& r, uint64_t address, uint32_t bpt,
+                          const bool& no_direct, std::vector<uint8_t>& texels) {
     if (r.format == DataFormat::Uint10_11_11) {
         std::vector<uint8_t> words(texels.size() / 2u);
         read_guest_texels(r, address, 4u, no_direct, words);
         widen_uint10_11_11(words.data(), words.size() / 4u, texels.data());
-        return;
+        return 0;
     }
-    read_guest_texels(r, address, bpt, no_direct, texels);
+    return read_guest_texels(r, address, bpt, no_direct, texels);
 }
 
 void clear_integer_sampled_texels(const ShaderResource& r, uint8_t code, uint32_t bpt,

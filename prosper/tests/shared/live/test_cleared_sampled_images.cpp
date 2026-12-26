@@ -261,6 +261,28 @@ TEST_F(ClearedSampledImages, GraphicsReadsTheValueStoredInTheBase) {
     EXPECT_EQ(graphics_reads(r), (Bytes{255, 0, 0, 255})) << "a second clear";
     clear_from_base(std::array<uint8_t, 4>{10, 20, 30, 40});
     EXPECT_EQ(graphics_reads(cleared(DataFormat::Unorm8, 4)), (Bytes{10, 20, 30, 40}));
+    EXPECT_EQ(graphics_reads(cleared(DataFormat::Unorm8, 2)), (Bytes{10, 20, 0, 255}));
+    EXPECT_EQ(graphics_reads(cleared(DataFormat::Unorm8, 1)), (Bytes{10, 0, 0, 255}));
+    clear_from_base(std::array<uint32_t, 1>{0xc00ffc00u});
+    EXPECT_EQ(graphics_reads(cleared(DataFormat::Unorm2_10_10_10, 4)), (Bytes{0, 255, 0, 255}));
+    clear_from_base(std::array<uint32_t, 1>{0x3c0u});
+    EXPECT_EQ(graphics_reads(cleared(DataFormat::Float10_11_11, 3)), (Bytes{255, 0, 0, 255}));
+}
+
+// A texture of one texel has fewer bytes than the clear colour as RGBA8.
+TEST_F(ClearedSampledImages, GraphicsReadsAClearOfOneTexel) {
+    constexpr std::pair<DataFormat, uint32_t> formats[] = {
+        {DataFormat::Unorm8, 1}, {DataFormat::Unorm8, 2}, {DataFormat::Float16, 1}};
+    for (const auto& [format, components] : formats) {
+        SCOPED_TRACE(components);
+        clear_with_code(0xc0);
+        ShaderResource r = cleared(format, components);
+        r.width = r.height = 1;
+        const auto green = static_cast<uint8_t>(components > 1 ? 255 : 0);
+        EXPECT_EQ(graphics_reads(r), (Bytes{255, green, 0, 255}));
+        clear_with_code(0x00);
+        EXPECT_EQ(graphics_reads(r)[0], 0) << "a later clear";
+    }
 }
 
 TEST_F(ClearedSampledImages, GraphicsRefusesAPlaneThatIsNotOneClear) {

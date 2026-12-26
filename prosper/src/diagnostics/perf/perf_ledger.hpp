@@ -101,6 +101,9 @@ enum class Counter : uint8_t {
     PipelineEvictions,   // graphics pipelines evicted from the full pipeline cache
     PipelineLayoutEvictions,   // pipeline layouts evicted from their full cache
     DescriptorSetLayoutEvictions,   // descriptor-set layouts evicted from their full cache
+    ShaderDecodeEvictions,   // decoded programs evicted from their full cache
+    ShaderAnalysisEvictions,   // analysed programs evicted from their full cache
+    ShaderModuleEvictions,   // compiled SPIR-V modules evicted from their full cache
     TextureValidationFailures,   // persistent decode-cache entries whose exact validation failed
     TextureValidationFailedBytes,   // failed validations' route-specific prefix count: direct/depth
     // comparisons count matching chunks, excluding the differing

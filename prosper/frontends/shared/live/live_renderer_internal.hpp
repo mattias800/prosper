@@ -60,7 +60,6 @@
 #include "shared/present/present_blit.hpp"             // GPU scanout handoff (#1270 unified-device present)
 #include "shared/present/present_blit_policy.hpp"      // flip-anchored scanout publication policy
 #include "shared/present/present_extent.hpp"           // the publish extent contract with the caller (#1986)
-#include "shared/media/avplayer_plane_policy.hpp"    // which sampled resource is AvPlayer's NV12 chroma plane
 #include "shared/live/texture_reference_census.hpp"  // PROSPER_TEXREF_CENSUS (#3873)
 #include "shared/live/submit_renderer/callback_types.hpp" // the callback's own types (#3892)
 #include "shared/live/submit_renderer/guest_reads.hpp"    // safe_span / safe_copy / safe_equal
@@ -1042,7 +1041,6 @@ struct TextureDecodeKey {
     uint64_t metadata_host_data = 0;
     uint64_t metadata_host_data_size = 0;
     bool in_mip_tail = false;
-    bool preserve_narrow_channels = false;
     // The same guest T# can be consumed through incompatible shader interfaces. In particular,
     // graphics IMAGE_LOAD uses a formatless raw-uvec4 image (16 host bytes per texel), while an
     // image atomic over that descriptor requires exact R32ui (4 host bytes per texel). These are
@@ -1079,7 +1077,6 @@ struct TextureDecodeKeyHash {
         mix(key.max_compressed_block_size); mix(key.dcc_flags); mix(key.metadata_addr);
         mix(key.metadata_host_data); mix(key.metadata_host_data_size);
         mix(key.in_mip_tail);
-        mix(key.preserve_narrow_channels);
         mix(key.reflected_image_numeric_class);
         mix(key.reflected_storage_image_format);
         mix(key.reflected_image_dim);
@@ -1091,45 +1088,9 @@ struct TextureDecodeKeyHash {
     }
 };
 
-inline bool avp_chroma_log() {
-    static const bool enabled = getenv("PROSPER_AVPCHROMA_LOG") != nullptr;
-    return enabled;
-}
-
-inline void log_avp_chroma_candidate(const prosper::gpu::ShaderResource& r,
-                              uint32_t tw, uint32_t th, const AvpChromaVerdict& v) {
-    static std::mutex mx;
-    static std::set<uint64_t> seen;
-    {
-        std::lock_guard<std::mutex> lock(mx);
-        const uint64_t identity = r.gpu_addr ^ (static_cast<uint64_t>(tw) << 12) ^
-                                  (static_cast<uint64_t>(th) << 34) ^
-                                  (static_cast<uint64_t>(r.num_components) << 56);
-        if (!seen.insert(identity).second) return;
-    }
-    // A one-component plane is a luma candidate, never a chroma one: report it as context rather
-    // than as a rejected chroma plane, so the pair can be read off one log without confusion.
-    const char* verdict = r.num_components == 1u ? "luma-plane-candidate "
-                        : v.match               ? "CHROMA "
-                                                : "coverage-broadcast ";
-    fprintf(stderr,
-            "[avpchroma] addr=%llx %ux%u fmt=%u ncomp=%u tile=%u dim=%u depth=%u "
-            "lstride=%u lmipoff=%u miptail=%u size=%u swz=%u,%u,%u,%u "
-            "row_bytes=%u pitch_field=%u registered=%u resolved=%u luma=%llx -> %s%s\n",
-            (unsigned long long)r.gpu_addr, tw, th, static_cast<unsigned>(r.format),
-            r.num_components, r.tile_mode, r.img_dim, r.depth,
-            r.layer_stride_bytes, r.layer_mip_offset_bytes, r.in_mip_tail ? 1u : 0u, r.size,
-            r.swizzle[0], r.swizzle[1], r.swizzle[2], r.swizzle[3],
-            v.row_bytes, r.linear_row_pitch_bytes, v.registered_pitch, v.resolved_pitch,
-            (unsigned long long)v.sibling_luma_addr,
-            verdict, avp_chroma_reason_name(v.reason));
-    fflush(stderr);
-}
-
 struct DecodedTexture {
     const uint8_t* pixels = nullptr;
     uint32_t output_height = 0;
-    bool narrow = false;
     uint64_t persistent_id = 0;
     uint64_t persistent_version = 0;
     // Everything below exists so the entry can outlive the span that produced it (#1691).
@@ -1203,7 +1164,6 @@ struct PersistentDecodedTexture {
     std::vector<uint8_t> source_prefix;
     std::shared_ptr<const std::vector<uint8_t>> pixels;
     uint32_t output_height = 0;
-    bool narrow = false;
     uint64_t last_use = 0;
     uint64_t persistent_id = 0;
     uint64_t persistent_version = 0;
@@ -1294,12 +1254,6 @@ cpu_scanout_pixels(VkFormat format, const std::shared_ptr<const std::vector<uint
     return format == VK_FORMAT_A2B10G10R10_UNORM_PACK32
                ? prosper::frontend::unorm10_picture_rgba8(pixels)
                : pixels;
-}
-
-inline const DiagnosticAddressSelector& native_r11_sampled_selector() {
-    static const DiagnosticAddressSelector selector =
-        parse_diagnostic_address_selector("PROSPER_NATIVE_R11_SAMPLED_ONLY");
-    return selector;
 }
 
 inline const DiagnosticAddressSelector& renderer_mip_chain_selector() {

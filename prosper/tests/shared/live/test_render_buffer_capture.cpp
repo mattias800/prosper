@@ -262,6 +262,8 @@ int small_texture_watch(bool unsupported, bool control, bool observe_direct = fa
     std::vector<uint8_t> target(Width * Height * 4u);
     auto draw = make_draw(positions_source, target);
     sample_packed_texture(draw, address, 128);
+    // One whole tile block: the cached pixels are not the guest's bytes, so a watch can replace them.
+    draw.prt->resources[0].tile_mode = 27;
     if (observe_direct) {
         check(prosper::diagnostics::perf::enabled(),
               "watch observer arm has active ledger counters");

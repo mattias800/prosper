@@ -965,7 +965,7 @@ InterpolationCache& interpolation_cache() {
 }
 
 uint64_t shader_analysis_cache_limit_bytes() {
-    constexpr uint64_t default_bytes = 64ull * 1024 * 1024;
+    constexpr uint64_t default_bytes = kShaderProgramCacheBytes;
     const char* value = getenv("PROSPER_SHADER_ANALYSIS_CACHE_MB");
     if (!value || !*value) return default_bytes;
     char* end = nullptr;
@@ -1063,7 +1063,7 @@ std::shared_ptr<const ShaderCodeAnalysis> analyze_shader_code_cached(const uint3
         cache.stats.bytes -= concurrent->second.analysis->bytes;
         cache.entries.erase(concurrent);
     }
-    constexpr size_t max_entries = 4096;
+    constexpr size_t max_entries = kShaderProgramCacheEntries;
     const uint64_t limit = shader_analysis_cache_limit_bytes();
     while (!cache.entries.empty() &&
            (cache.entries.size() >= max_entries || cache.stats.bytes + analysis->bytes > limit)) {
@@ -1073,6 +1073,8 @@ std::shared_ptr<const ShaderCodeAnalysis> analyze_shader_code_cached(const uint3
         cache.stats.bytes -= oldest->second.analysis->bytes;
         cache.entries.erase(oldest);
         ++cache.stats.evictions;
+        prosper::diagnostics::perf::add(
+            prosper::diagnostics::perf::Counter::ShaderAnalysisEvictions);
     }
     if (!analysis->code.empty() && analysis->bytes <= limit && max_entries != 0) {
         cache.entries[address] = {analysis, ++cache.use_counter};
@@ -1477,6 +1479,7 @@ SharedShaderWords cache_compiled_graphics_shader(ShaderProgramStage stage, Shade
         cache.stats.bytes -= oldest->second.bytes;
         cache.entries.erase(oldest);
         ++cache.stats.evictions;
+        prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::ShaderModuleEvictions);
     }
     if (bytes <= limit && max_entries != 0) {
         CachedShader value;
@@ -2130,6 +2133,7 @@ std::vector<uint32_t> recompile_compute_shader_cached(
         cache.stats.bytes -= oldest->second.bytes;
         cache.entries.erase(oldest);
         ++cache.stats.evictions;
+        prosper::diagnostics::perf::add(prosper::diagnostics::perf::Counter::ShaderModuleEvictions);
     }
     if (bytes <= limit && max_entries != 0) {
         CachedShader value;

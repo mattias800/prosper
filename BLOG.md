@@ -21,6 +21,25 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-26
 
+### The Pathless without the stripes, and Kena without the grey veil
+
+The sand of *The Pathless* is even now, and the beach runs four times faster than this morning
+([tracker](https://github.com/mattias800/prosper/issues/1883)).
+
+![The Pathless, the shore](assets/screenshots/pathless-shore-even-20261226.webp)
+![The Pathless, the surf](assets/screenshots/pathless-shore-surf-20261226.webp)
+![The Pathless, a waterfall](assets/screenshots/pathless-waterfall-20261226.webp)
+
+The stones and trunks of *Kena*'s title screen no longer shine grey; the soft light that a PS5 puts
+in the shadows is still missing ([tracker](https://github.com/mattias800/prosper/issues/3787)).
+
+![Kena, title screen: before](assets/screenshots/kena-title-ambient-before-20261226.webp)
+![Kena, title screen: after](assets/screenshots/kena-title-ambient-20261226.webp)
+
+Textures finer than eight bits per colour now reach the graphics card as the game stored them. They
+used to be squeezed into eight bits, and a table with two 16-bit values per entry was read as four
+wrong ones.
+
 ### The Pathless has its island, and we can walk on it
 
 We now reach gameplay: the Hunter lands and walks along the shore. The land takes its shape from

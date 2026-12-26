@@ -858,7 +858,7 @@ HLE(s_videodec2_decode) {
                 // A guest reads that buffer through T# descriptors whose pitch, height and second-
                 // plane offset it chose itself, and the only way to tell a layout disagreement from
                 // a sampling defect is to have both numbers on one screen: this line supplies the
-                // producer's half, the renderer's [avpchroma] line the consumer's.
+                // producer's half; PROSPER_AVPCHROMA_DUMP gives the consumer's.
                 {
                     static std::atomic<bool> said{false};
                     if (!said.exchange(true))

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace prosper::gpu {
@@ -382,6 +383,11 @@ bool gfx10_dcc_fast_clear_rgba8(uint8_t* dst, size_t texel_count,
                                 const uint8_t* metadata, size_t metadata_bytes,
                                 uint32_t num_components, bool alpha_is_on_msb,
                                 uint8_t* clear_code = nullptr);
+// Whether all `size` bytes are `value`; true for none. A plane of codes is scanned on every use of its
+// texture, so this compares the plane with itself one byte along, which the C library does in vectors.
+inline bool every_byte_is(const uint8_t* bytes, size_t size, uint8_t value) {
+    return size == 0 || (bytes[0] == value && std::memcmp(bytes, bytes + 1, size - 1) == 0);
+}
 // The clear code whose value is not in the metadata: each 256-byte block of the base holds its clear
 // value in its first texel. GTA V clears an R16F image to 65504 this way; both the uniform 0x10 plane
 // and a base that is zero outside those texels were read from guest memory (GTA5_STATUS.md). Mesa's

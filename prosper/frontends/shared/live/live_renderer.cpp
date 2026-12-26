@@ -58,7 +58,6 @@
 #include "shared/present/present_blit_policy.hpp"      // flip-anchored scanout publication policy
 #include "shared/present/compute_scanout.hpp"          // #3915: GPU present of a compute-written scanout
 #include "shared/present/present_extent.hpp"           // the publish extent contract with the caller (#1986)
-#include "shared/media/avplayer_plane_policy.hpp"    // which sampled resource is AvPlayer's NV12 chroma plane
 #include "shared/live/texture_reference_census.hpp"  // PROSPER_TEXREF_CENSUS (#3873)
 #include "shared/live/submit_renderer/callback_types.hpp" // the callback's own types (#3892)
 #include "shared/live/submit_renderer/callback_state.hpp" // process prelude owner (#3892)
@@ -221,18 +220,6 @@ VkFormat replay_color_format(prosper::gpu::GpuCaptureColorFormat format) {
                : VK_FORMAT_R8G8B8A8_UNORM;
 }
 
-// ---- AvPlayer NV12 chroma-plane recognition diagnostic (#2005) --------------------------------
-//
-// The classification itself lives in avplayer_plane_policy.hpp (with its own unit test); this is
-// only its live log. PROSPER_AVPCHROMA_LOG=1 emits one line per distinct narrow Unorm8 sampled
-// texture — both NV12 planes qualify, whatever DIM they declare — naming every field the predicate
-// reads and the clause that decided it. Off by default. A wrong verdict here is silent: a chroma
-// plane sent down the coverage broadcast still produces correct luma, detail and geometry, so no
-// draw census, colour count or non-black metric can see it.
-using prosper::frontend::AvpChromaReason;
-using prosper::frontend::AvpChromaVerdict;
-using prosper::frontend::avp_chroma_reason_name;
-using prosper::frontend::classify_avplayer_chroma_plane;
 }
 
 size_t texture_decode_cache_limit_bytes(const char* override_mib,
@@ -284,20 +271,6 @@ bool sampled_msaa_fetch_shape_supported(const prosper::gpu::ShaderResource& reso
         resource.declared_mip_levels == 1u && !resource.in_mip_tail &&
         resource.mip_tail_bytes == 0u && resource.layer_stride_bytes == 0u &&
         resource.layer_mip_offset_bytes == 0u && reflected_msaa_fetch;
-}
-
-bool native_r11_sampled_upload_supported(const prosper::gpu::ShaderResource& resource) {
-    using prosper::gpu::DataFormat;
-    using prosper::gpu::ResourceClass;
-    return resource.cls == ResourceClass::Texture && resource.img_dim == 1u &&
-        resource.depth == 1u && resource.format == DataFormat::Float10_11_11 &&
-        resource.num_components == 3u && !resource.compression_enabled && !resource.srgb;
-}
-
-bool native_rgb10a2_sampled_upload_supported(const prosper::gpu::ShaderResource& resource) {
-    return resource.cls == prosper::gpu::ResourceClass::Texture && resource.img_dim == 1u &&
-           resource.depth == 1u && resource.format == prosper::gpu::DataFormat::Unorm2_10_10_10 &&
-           resource.num_components == 4u && !resource.compression_enabled && !resource.srgb;
 }
 
 uint32_t native_bc_sampled_format(const prosper::gpu::ShaderResource& resource,

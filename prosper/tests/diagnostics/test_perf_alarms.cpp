@@ -644,6 +644,16 @@ void test_pipeline_cache_thrash() {
     set_count(dsl, Counter::DescriptorSetLayoutEvictions, 40);
     check("the descriptor-set-layout cache alone counts (8/s)",
           fired(evaluate_rules(dsl, kDefault), "pipeline-cache-thrash"));
+    for (const auto& [counter, name] :
+         {std::pair{Counter::ShaderDecodeEvictions, "by-cache=shader-decode:40"},
+          std::pair{Counter::ShaderAnalysisEvictions, "by-cache=shader-analysis:40"},
+          std::pair{Counter::ShaderModuleEvictions, "by-cache=shader-module:40"}}) {
+        WindowSample shaders = healthy();
+        set_count(shaders, counter, 40);
+        const auto b = evaluate_rules(shaders, kDefault);
+        check(name,
+              only(b, "pipeline-cache-thrash") && b[0].detail.find(name) != std::string::npos);
+    }
     WindowSample churn = healthy();
     set_count(churn, Counter::PipelineLayoutEvictions, 20);   // 4/s: a scene change
     check("4 evictions/s is quiet", evaluate_rules(churn, kDefault).empty());

@@ -709,7 +709,7 @@ inline size_t persistent_pipeline_layout_cache_limit() {
         // per-draw create/destroy loop that looks like a renderer regression (#3267).
         const char* value = getenv("PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES");
         return static_cast<size_t>(prosper::diag::env_u64_or_default_capped(
-            "PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES", value, 256ull, SIZE_MAX, "entries"));
+            "PROSPER_PIPELINE_LAYOUT_CACHE_ENTRIES", value, 4096ull, SIZE_MAX, "entries"));
     }();
     return limit;
 }
@@ -740,7 +740,7 @@ inline size_t persistent_descriptor_set_layout_cache_limit() {
     static const size_t limit = [] {
         const char* value = getenv("PROSPER_DESCRIPTOR_SET_LAYOUT_CACHE_ENTRIES");
         return static_cast<size_t>(prosper::diag::env_u64_or_default_capped(
-            "PROSPER_DESCRIPTOR_SET_LAYOUT_CACHE_ENTRIES", value, 256ull, SIZE_MAX, "entries"));
+            "PROSPER_DESCRIPTOR_SET_LAYOUT_CACHE_ENTRIES", value, 4096ull, SIZE_MAX, "entries"));
     }();
     return limit;
 }
@@ -1712,15 +1712,15 @@ inline bool backend_native_bc_sampled_supported(VkFormat format) {
 }
 
 inline std::shared_ptr<GpuDetileUpload> prepare_render_gpu_detile(
-    uint32_t width, uint32_t height, uint32_t faces, uint64_t guest_base,
-    uint64_t face_stride, uint64_t mip_offset,
-    const std::function<size_t(uint8_t*, uint64_t, size_t)>& copy_source,
+    uint32_t width, uint32_t height, uint32_t faces, uint64_t guest_base, uint64_t face_stride,
+    uint64_t mip_offset, const std::function<size_t(uint8_t*, uint64_t, size_t)>& copy_source,
     uint32_t components = 4,
-    prosper::gpu::Float16DetileOutput output = prosper::gpu::Float16DetileOutput::Rgba8,
+    prosper::gpu::Float16DetileOutput output = prosper::gpu::Float16DetileOutput::Halves,
     bool writable = false) {
     if ((components != 2 && components != 4) ||
-        (output != prosper::gpu::Float16DetileOutput::Rgba8 &&
-         output != prosper::gpu::Float16DetileOutput::RawUvec4)) return {};
+        (output != prosper::gpu::Float16DetileOutput::Halves &&
+         output != prosper::gpu::Float16DetileOutput::RawUvec4))
+        return {};
     BackendPersistentResourceGuard guard;
     const auto& ctx = render_vk_ctx();
     if (!ctx.ok || !ctx.queue_supports_compute) return {};

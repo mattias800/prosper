@@ -33,11 +33,13 @@ std::vector<uint32_t> build_compute_compare_uvec4();
 // Input and output must not overlap; input remains immutable until execution
 // completes. Only excess invocations are checked by the shader itself.
 // Only two or four source components are supported; other values return empty.
-enum class Float16DetileOutput { Rgba8, RawUvec4 };
+enum class Float16DetileOutput { Halves, RawUvec4 };
+// Halves emits the guest's texels unchanged: one dword for two channels, two for four.
 // RawUvec4 emits four float-bit dwords per texel, preserving every binary16 bit
 // through the storage-image ABI (including exceptional values). Missing B/A are 0/1.
-std::vector<uint32_t> build_compute_detile_float16(
-    uint32_t components = 4, Float16DetileOutput output = Float16DetileOutput::Rgba8);
+std::vector<uint32_t>
+build_compute_detile_float16(uint32_t components = 4,
+                             Float16DetileOutput output = Float16DetileOutput::Halves);
 
 // Quantise D32 float depth to the retained depth-cube bridge's replicated RGBA8 in place.
 // Binding 0: storage buffer of uint32 words (float bits in, packed texels out); push constant:

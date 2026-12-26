@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <numeric>
 
 namespace prosper::diagnostics::perf {
 
@@ -796,12 +797,17 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
 
     // pipeline-cache-thrash (RATE, by cache).
     {
-        uint64_t by_cache[3] = {w.count(Counter::PipelineEvictions),
-                                w.count(Counter::PipelineLayoutEvictions),
-                                w.count(Counter::DescriptorSetLayoutEvictions)};
-        static const char* const kCacheNames[3] = {"pipeline", "pipeline-layout",
-                                                   "descriptor-set-layout"};
-        const uint64_t n = by_cache[0] + by_cache[1] + by_cache[2];
+        constexpr size_t kCaches = 6;
+        uint64_t by_cache[kCaches] = {w.count(Counter::PipelineEvictions),
+                                      w.count(Counter::PipelineLayoutEvictions),
+                                      w.count(Counter::DescriptorSetLayoutEvictions),
+                                      w.count(Counter::ShaderDecodeEvictions),
+                                      w.count(Counter::ShaderAnalysisEvictions),
+                                      w.count(Counter::ShaderModuleEvictions)};
+        static const char* const kCacheNames[kCaches] = {
+            "pipeline",      "pipeline-layout", "descriptor-set-layout",
+            "shader-decode", "shader-analysis", "shader-module"};
+        const uint64_t n = std::accumulate(std::begin(by_cache), std::end(by_cache), uint64_t{0});
         const double rate = per_second(n, w.seconds);
         if (n && rate >= t.pipeline_cache_evictions_per_s) {
             AlarmFiring a;
@@ -809,12 +815,14 @@ std::vector<AlarmFiring> evaluate_rules(const WindowSample& w, const RuleThresho
             a.value = rate;
             a.unit = "evictions/s";
             a.threshold = t.pipeline_cache_evictions_per_s;
-            a.breakdown = ranked(by_cache, kCacheNames, 3);
+            a.breakdown = ranked(by_cache, kCacheNames, kCaches);
             a.detail = format("evictions=%llu by-cache=%s flips=%llu", (unsigned long long)n,
                               top_entries(a.breakdown).c_str(), (unsigned long long)w.flips);
             a.hint = "a renderer object cache is full and keeps evicting what the scene uses, so "
-                     "pipelines (a driver compile each) and layouts are rebuilt every frame; next: "
-                     "PROSPER_RENDER_TIMING pipeline/layout cache stats (entries, evictions), "
+                     "pipelines (a driver compile each), layouts or whole shader analyses are made "
+                     "again "
+                     "every frame; next: the [shader-caches] line at exit (entries, MiB, "
+                     "evictions), PROSPER_RENDER_TIMING pipeline/layout cache stats, "
                      "shader-compile alarm, F8 setup_pipeline_ms";
             out.push_back(std::move(a));
         }

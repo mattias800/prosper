@@ -12,6 +12,7 @@
 #include "shared/live/submit_renderer/native_bc_chain_audit.hpp"
 #include "shared/live/submit_renderer/synthetic_texture.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
+#include "shared/live/submit_renderer/native_texel_format.hpp"
 #include "shared/live/submit_renderer/volume_chain_levels.hpp"
 #include "shared/live/submit_renderer/lazy_sampled_color_target.hpp"
 #include "shared/live/layer_writeback.hpp"
@@ -150,22 +151,6 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   prosper::gpu::guest_array_follows_declaration(r.format) &&
                   !reflected_binding->image_arrayed;
               const VkFormat array_format = declared_array_format(r);
-              // AvPlayer exposes NV12 as an R8 luma plane followed by an RG8 UV plane.
-              // Which resource IS that chroma plane — and why a candidate was rejected —
-              // is decided by avplayer_plane_policy.hpp, which carries the reasoning and
-              // has its own unit test. A false verdict here is silent: the plane falls
-              // into the legacy narrow coverage broadcast, the shader's V becomes its U,
-              // and the movie keeps correct luma, detail and geometry while every colour
-              // collapses onto one green<->magenta axis. (#2005)
-              const AvpChromaVerdict avplayer_chroma_verdict =
-                  classify_avplayer_chroma_plane(r, tw, th, t->resources);
-              const bool avplayer_chroma_layout = avplayer_chroma_verdict.match;
-              // Deliberately NOT filtered by img_dim: a plane the classifier rejects on
-              // exactly that field has to appear in this log, or the log cannot report
-              // the rejection that matters most.
-              if (avp_chroma_log() && r.cls == RC::Texture &&
-                  r.format == prosper::gpu::DataFormat::Unorm8 && r.num_components <= 2)
-                  log_avp_chroma_candidate(r, tw, th, avplayer_chroma_verdict);
               // PROSPER_AVPCHROMA_DUMP=<dir> — write each candidate plane's exact guest
               // source bytes once, at the resolved row pitch. Converting the two dumped
               // planes on the CPU separates a decode/staging defect (planes wrong) from a
@@ -261,7 +246,6 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       : 0u,
                   r.compression_enabled ? r.dcc_metadata_host_data_size : 0u,
                   r.in_mip_tail,
-                  avplayer_chroma_layout,
                   static_cast<uint32_t>(reflected_binding->image_numeric_class),
                   reflected_binding->storage_image_format,
                   reflected_binding->image_dim,
@@ -1279,7 +1263,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // expansion/swizzle semantics; it only avoids repeating them for immutable data.
               const bool persistent_unorm16_texture =
                   r.format == prosper::gpu::DataFormat::Unorm16 &&
-                  r.num_components >= 1 && r.num_components <= 2;
+                  (r.num_components == 1 || r.num_components == 2 || r.num_components == 4);
               // Float16/HDR sampled textures decode to RGBA8 via a dedicated branch below but were
               // excluded from the persistent decode cache, so HDR art was re-detiled every frame
               // (#1177, the largest `notsampled` bucket). The cache machinery is format-agnostic —
@@ -1335,9 +1319,12 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   r.format == prosper::gpu::DataFormat::Float32 &&
                   (sampled_source_bpt == 4 || sampled_source_bpt == 8 ||
                    sampled_source_bpt == 16);
+              const bool native_unorm16 = r.format == prosper::gpu::DataFormat::Unorm16 &&
+                                          !fr.is_storage_image &&
+                                          native_texel_format(r) != VK_FORMAT_UNDEFINED;
               if (sampled_source_bpt == 0 ||
                   (sampled_source_bpt > 4 && !sampled_source_f16 && !sampled_source_f32 &&
-                   !(is_array && r.format == prosper::gpu::DataFormat::Unorm16)))
+                   !native_unorm16 && !(is_array && r.format == prosper::gpu::DataFormat::Unorm16)))
                   sampled_source_bpt = 4;
               const bool persistent_format_supported =
                   persistent_unorm8_texture || persistent_fp16_texture ||
@@ -1400,59 +1387,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   (r.img_dim == 1u || r.img_dim == 5u) && r.tile_mode == 0 &&
                   (!r.host_data || r.linear_row_pitch_bytes != 0) && !r.compression_enabled &&
                   linear_dst_row != 0 && linear_src_row > linear_dst_row;
-              // Dynamic single-channel video/coverage surfaces are already exactly what a
-              // VK_FORMAT_R8_UNORM sampled image consumes. Expanding every byte to RGBA on the
-              // CPU multiplied Astro Bot's 3840x3240 FMV traffic by four and cost 26-31 ms per
-              // frame. Keep the historical grayscale broadcast through the image-view swizzle.
-              // img_dim is tested through avp_plane_is_one_layer_2d rather than
-              // `== 1u`: a title may declare a single-channel plane as a ONE-LAYER 2D
-              // ARRAY (dim 5, depth 1), which is the same memory and the same sampled
-              // values but missed this fast path and was CPU-expanded to RGBA8 --
-              // R-Type Delta (PPSA26414) ships its AvPlayer luma plane that way, so
-              // every movie frame moved 4x the bytes it needed (#2034). The helper
-              // also requires no layer stride and no layer mip offset, so a REAL
-              // multi-layer array still fails and keeps the expanded path.
-              const bool native_r8_sampled =
-                  r.cls == RC::Texture && prosper::frontend::avp_plane_is_one_layer_2d(r) &&
-                  r.format == prosper::gpu::DataFormat::Unorm8 && r.num_components == 1 &&
-                  r.tile_mode == 0u && !r.srgb && !r.compression_enabled && !linear_padded_read;
-              // AvPlayer's exact chroma plane is interleaved RG8. Keeping it native halves
-              // the upload bytes and avoids CPU RGBA expansion while the descriptor swizzle
-              // preserves U/V. A pitch-padded source is copied row-by-row below.
-              //
-              // LINEAR ONLY, and the classifier no longer implies it: since #2731 a
-              // recognised chroma plane may be GPU-TILED (Sonic Origins stages both NV12
-              // planes SW_64KB_S). This branch is a straight copy with no de-swizzle, so a
-              // tiled plane taken through it would upload micro-tile order as if it were
-              // scanline order -- a woven picture, worse than the collapse it replaced.
-              // A tiled plane instead falls to the `bpt < 4` path below, which detiles at
-              // the real 2-byte element size and then preserves both U and V because
-              // avplayer_chroma_layout is set.
-              const bool native_rg8_sampled =
-                  avplayer_chroma_layout && r.tile_mode == 0u && !r.srgb;
-              // R11G11B10F is already a native Vulkan sampled format. Preserve the packed
-              // words after detiling instead of expanding to RGBA8: the old conversion
-              // clamped every HDR channel above 1.0, destroying environment-light energy.
-              // GTA V's 1024x512 lighting map has 2,536 of 6,123 sampled channels above
-              // 1.0 (1,791 above 16.0), so this was a semantic collapse, not quantization.
-              const bool native_r11_eligible =
-                  native_r11_sampled_upload_supported(r);
-              const bool native_r11_sampled = native_r11_eligible &&
-                  PROSPER_ENV_VALUE("PROSPER_NO_NATIVE_R11_SAMPLED") == nullptr &&
-                  native_r11_sampled_selector().includes(r.gpu_addr);
-              const bool native_rgb10a2_sampled = native_rgb10a2_sampled_upload_supported(r);
-              if (native_r11_eligible &&
-                  PROSPER_ENV_VALUE("PROSPER_NATIVE_R11_SAMPLED_LOG") != nullptr) {
-                  static std::set<uint64_t> logged_native_r11;
-                  if (logged_native_r11.insert(r.gpu_addr).second)
-                      std::fprintf(stderr,
-                                   "[native-r11] addr=0x%llx %ux%ux%u tile=%u "
-                                   "declared_mips=%u selected=%u\n",
-                                   static_cast<unsigned long long>(r.gpu_addr),
-                                   r.width, r.height, r.depth, r.tile_mode,
-                                   r.declared_mip_levels,
-                                   native_r11_sampled ? 1u : 0u);
-              }
+              // Texels Vulkan has a format for stay as they are. An array has chosen its format, a
+              // retained depth cube is built as RGBA8, and so are a volume's packed levels.
+              const bool cube_over_retained_depth =
+                  is_cube && prosper::test::is_retained_ds_plane(r.gpu_addr);
+              const VkFormat native_texels =
+                  is_array || fr.is_storage_image || cube_over_retained_depth
+                      ? VK_FORMAT_UNDEFINED
+                      : native_texel_format(r);
+              const bool native_texel_upload = native_texels != VK_FORMAT_UNDEFINED;
               // Native BCn (#3873): upload the guest's detiled 4x4 blocks as a Vulkan BC
               // image instead of decoding every texel to RGBA8 on the CPU -- 8x fewer
               // bytes to stage, upload and keep resident for BC1/BC4, 4x for the rest,
@@ -1601,12 +1544,17 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   has_live_rtt || has_ds_live ? VK_FORMAT_UNDEFINED
                                               : integer_sampled_format(r, *reflected_binding);
               const bool native_uint_sampled = uint_sampled_format != VK_FORMAT_UNDEFINED;
-              const prosper::gpu::MipChainPlan uint_chain_plan =
-                  integer_mip_chain_plan(r, uint_sampled_format);
+              // Uploaded as the guest's own texels, level by level where the guest has more than one.
+              const bool keeps_guest_texels =
+                  native_uint_sampled || (native_texel_upload && !is_cube);
+              const prosper::gpu::MipChainPlan native_chain_plan =
+                  native_mip_chain_plan(r, native_uint_sampled  ? uint_sampled_format
+                                           : keeps_guest_texels ? native_texels
+                                                                : VK_FORMAT_UNDEFINED);
               // The guest levels that are packed into one upload, in the guest's own blocks or texels.
               const prosper::gpu::MipChainPlan* packed_plan = native_bc_mip_chain ? native_bc_plan
-                                                              : uint_chain_plan.valid
-                                                                  ? &uint_chain_plan
+                                                              : native_chain_plan.valid
+                                                                  ? &native_chain_plan
                                                                   : nullptr;
               const uint64_t packed_chain_base =
                   packed_plan ? sampled_source_addr - packed_plan->levels[0].byte_offset : 0u;
@@ -1616,10 +1564,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   : portable_raw_uvec4_storage ? VK_FORMAT_R32G32B32A32_UINT
                   : native_uint_sampled        ? uint_sampled_format
                   : native_r32ui_storage       ? VK_FORMAT_R32_UINT
-                  : native_r8_sampled          ? VK_FORMAT_R8_UNORM
-                  : native_rg8_sampled         ? VK_FORMAT_R8G8_UNORM
-                  : native_r11_sampled         ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
-                  : native_rgb10a2_sampled     ? VK_FORMAT_A2B10G10R10_UNORM_PACK32
+                  : native_texel_upload        ? native_texels
                   : native_bc_sampled          ? native_bc_format
                   : sampled_source_f32         ? VK_FORMAT_R16G16B16A16_SFLOAT
                                                : VK_FORMAT_R8G8B8A8_UNORM;
@@ -1629,12 +1574,15 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   !persistent_source_is_tiled && !linear_padded_read && !r.in_mip_tail &&
                   !(prosper::gpu::tile_mode_is_tiled(r.tile_mode) &&
                     !PROSPER_ENV_VALUE("PROSPER_NODETILE"));
+              const bool kept_texels_are_the_source =
+                  native_bc_linear_copy || (keeps_guest_texels && !is_volume &&
+                                            !linear_padded_read && reads_guest_texels_unchanged(r));
+              // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it
+              const bool detile_forced = PROSPER_ENV_ON("PROSPER_DETILE");
               const bool persistent_source_matches_pixels =
-                  native_r8_sampled || native_rg8_sampled || native_bc_linear_copy ||
-                  (persistent_unorm8_texture && r.num_components == 4 &&
-                   !linear_padded_read &&
-                   !prosper::gpu::tile_mode_is_tiled(r.tile_mode) &&
-                   (!PROSPER_ENV_VALUE("PROSPER_DETILE") || atoi(PROSPER_ENV_VALUE("PROSPER_DETILE")) == 0));
+                  kept_texels_are_the_source ||
+                  (persistent_unorm8_texture && r.num_components == 4 && !linear_padded_read &&
+                   !prosper::gpu::tile_mode_is_tiled(r.tile_mode) && !detile_forced);
               const size_t persistent_base_source_size = [&] {
                   if (!persistent_sampled_texture) return size_t{0};
                   if (is_cube)
@@ -1724,19 +1672,21 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   ++g_texture_decode_scope.dcc_metadata_read_attempts;
                   g_texture_decode_scope.dcc_metadata_read_bytes += sampled_dcc_metadata_got;
               }
-              const bool persistent_dcc_uncompressed = r.compression_enabled &&
+              const bool persistent_dcc_uncompressed =
+                  r.compression_enabled &&
                   sampled_dcc_metadata_got == sampled_dcc_metadata.size() &&
                   !sampled_dcc_metadata.empty() &&
-                  std::all_of(sampled_dcc_metadata.begin(), sampled_dcc_metadata.end(),
-                              [](uint8_t code) { return code == 0xff; });
-              uint8_t persistent_dcc_clear_pixel[4]{};
+                  prosper::gpu::every_byte_is(sampled_dcc_metadata.data(),
+                                              sampled_dcc_metadata.size(), 0xff);
+              std::array<uint8_t, 4> dcc_clear_pixel{};
               const bool dcc_admitted = dcc_fast_clear_admitted(
-                  r, native_uint_sampled ? kDecodedRgba8Format : decoded_texture_format);
+                  r, native_uint_sampled || native_texel_upload ? kDecodedRgba8Format
+                                                                : decoded_texture_format);
               const bool persistent_dcc_fast_clear =
                   r.compression_enabled && dcc_admitted &&
                   sampled_dcc_metadata_got == sampled_dcc_metadata.size() &&
                   prosper::gpu::gfx10_dcc_fast_clear_rgba8(
-                      persistent_dcc_clear_pixel, 1, sampled_dcc_metadata.data(),
+                      dcc_clear_pixel.data(), 1, sampled_dcc_metadata.data(),
                       sampled_dcc_metadata.size(), r.num_components, r.alpha_is_on_msb);
               // A packed chain's pixels depend on every level, so the cache validates
               // (and watches) the whole allocation, not level 0 alone.
@@ -1989,11 +1939,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               static const bool audit_cross_submit_watch =
                   PROSPER_ENV_VALUE("PROSPER_AUDIT_CROSS_SUBMIT_TEXTURE_WRITE_WATCH") != nullptr;
               prosper::host::GuestWriteWatch pending_source_watch;
-              // `narrow_decode_done` prevents the generic 32-bpp detiler from touching an already
-              // expanded narrow surface. `narrow_done` separately records the legacy coverage
-              // broadcast whose RGBA pixels intentionally replace the T# swizzle. UNORM16 expands
-              // to (R,0,0,1) and must retain the real descriptor swizzle, so the two facts differ.
-              bool narrow_done = false;
+              // Keeps the generic 32-bpp detiler from an already expanded surface.
               bool narrow_decode_done = false;
               if (texref_census)
                   texref_census->mark(prosper::frontend::TextureReferenceCensus::kPreLookup);
@@ -2044,7 +1990,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const uint32_t expected_packed_mip_levels =
                   packed_plan ? packed_plan->level_count : volume_chain_levels;
               auto native_bc_entry_matches = [&](VkFormat entry_format, uint32_t entry_levels) {
-                  if (is_volume || uint_chain_plan.valid)
+                  if (is_volume || native_chain_plan.valid)
                       return entry_levels == expected_packed_mip_levels;
                   if (!native_bc_sampled &&
                       prosper::test::backend_block_compressed_bytes(entry_format) == 0u)
@@ -2345,7 +2291,6 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           }
                           persistent_reuse = {cached->second.pixels ? cached->second.pixels->data() : nullptr,
                                               cached->second.output_height,
-                                              cached->second.narrow,
                                               cached->second.persistent_id,
                                               cached->second.persistent_version,
                                               decode_span_ordinal,
@@ -2826,7 +2771,6 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       fr.uploaded_mip_levels = decoded_reuse->packed_mip_levels;
                       fr.tex_byte_size = decoded_reuse->pixels_bytes;
                   }
-                  narrow_done = decoded_reuse->narrow;
                   fr.persistent_texture_id = decoded_reuse->persistent_id;
                   fr.persistent_texture_version = decoded_reuse->persistent_version;
                   if (PROSPER_ENV_ON("PROSPER_DETILE_STATS") && resource_persistent_hit) {
@@ -2884,18 +2828,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   if (!resource_local_reuse)
                       decoded_textures.insert_or_assign(
                           decode_key,
-                          DecodedTexture{fr.tex_rgba, fr.th, narrow_done,
-                                         fr.persistent_texture_id,
-                                         fr.persistent_texture_version,
-                                         decode_span_ordinal,
-                          prosper::gpu::guest_gpu_write_snapshot(),
-                          persistent_source_addr,
-                          cross_span_source_size, SIZE_MAX,
-                          fr.tex_rgba_owner,
-                                         fr.texture_format,
-                                         fr.storage_image_contract_valid,
-                                         fr.sample_count, fr.tex_byte_size, fr.gpu_detile,
-                                         fr.uploaded_mip_levels});
+                          DecodedTexture{fr.tex_rgba, fr.th, fr.persistent_texture_id,
+                                         fr.persistent_texture_version, decode_span_ordinal,
+                                         prosper::gpu::guest_gpu_write_snapshot(),
+                                         persistent_source_addr, cross_span_source_size, SIZE_MAX,
+                                         fr.tex_rgba_owner, fr.texture_format,
+                                         fr.storage_image_contract_valid, fr.sample_count,
+                                         fr.tex_byte_size, fr.gpu_detile, fr.uploaded_mip_levels});
                   if (timing_enabled) pending_timing.texture_reuses++;
               } else {
               // PROSPER_DETILE_STATS: this branch is the texture-decode MISS path — the cache
@@ -3115,16 +3054,17 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   !r.layer_stride_bytes && !r.layer_mip_offset_bytes &&
                   !PROSPER_ENV_ON("PROSPER_NO_GPU_DETILE_2D");
               const bool gpu_detile_shape =
-                  ((is_cube && !fr.is_storage_image && r.num_components == 4) || gpu_detile_2d_shape) &&
+                  ((is_cube && !fr.is_storage_image && r.num_components == 4) ||
+                   gpu_detile_2d_shape) &&
                   !r.compression_enabled && !r.in_mip_tail && !r.depth_compare &&
                   r.format == prosper::gpu::DataFormat::Float16 &&
+                  (native_texel_upload || portable_raw_uvec4_storage) &&
                   (r.num_components == 2 || r.num_components == 4) &&
                   sampled_source_bpt == r.num_components * 2 && r.tile_mode == 27 &&
                   fr.sample_count == 1 && !cpu_rtt_copy_diagnostics &&
                   !PROSPER_ENV_VALUE("PROSPER_DUMP_RAWTILE") &&
                   !PROSPER_ENV_VALUE("PROSPER_SLICEMAP") &&
                   !PROSPER_ENV_VALUE("PROSPER_NODETILE") &&
-                  !PROSPER_ENV_ON("PROSPER_NO_HALF_QUANTIZATION") &&
                   !PROSPER_ENV_ON("PROSPER_NO_GPU_DETILE");
               // The intervening materializers can use CPU scratch for RTT or
               // retained depth. Defer its allocation only when neither owns this
@@ -3456,25 +3396,31 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   const auto cleared_from_base = [&] {
                       if (!dcc_clear_from_base_shape(r, decoded_texture_format, metadata))
                           return false;
-                      const size_t bytes = prosper::gpu::tiled_surface_bytes(
-                          tw, th, r.tile_mode, 0,
-                          prosper::gpu::data_format_bytes(r.format) * r.num_components);
+                      const size_t bytes = prosper::gpu::tiled_surface_bytes(tw, th, r.tile_mode, 0,
+                                                                             guest_texel_bytes(r));
                       prosper::frontend::DecodeScratchPool::Lease lease;
                       size_t got = 0;
                       const uint8_t* base =
                           stage_tiled_source(lease, sampled_source_addr, bytes, got);
                       clear_code = metadata[0];
-                      return got == bytes &&
-                             dcc_clear_from_base_rgba8(r, metadata, base, bytes, texture_pixels);
+                      return got == bytes && dcc_clear_from_base_texels(r, metadata, base, bytes,
+                                                                        output_bpp, texture_pixels);
                   };
-                  if (!dcc_uncompressed && dcc_admitted && metadata_got == metadata.size() &&
-                      (prosper::gpu::gfx10_dcc_fast_clear_rgba8(
-                           texture_pixels.data(), texture_pixels.size() / 4, metadata.data(),
-                           metadata.size(), r.num_components, r.alpha_is_on_msb, &clear_code) ||
-                       cleared_from_base())) {
+                  const bool one_clear =
+                      !dcc_uncompressed && dcc_admitted && metadata_got == metadata.size() &&
+                      prosper::gpu::gfx10_dcc_fast_clear_rgba8(
+                          texture_pixels.data(), texture_pixels.size() / 4, metadata.data(),
+                          metadata.size(), r.num_components, r.alpha_is_on_msb, &clear_code);
+                  const bool cleared_in_base = !one_clear && !dcc_uncompressed && dcc_admitted &&
+                                               metadata_got == metadata.size() &&
+                                               cleared_from_base();
+                  if (one_clear || cleared_in_base) {
                       dcc_fast_clear_done = true;
                       if (native_uint_sampled)
                           clear_integer_sampled_texels(r, clear_code, output_bpp, texture_pixels);
+                      else if (native_texel_upload && !cleared_in_base)
+                          fill_cleared_native_texels(native_texels, dcc_clear_pixel,
+                                                     texture_pixels);
                       static std::set<std::pair<uint64_t, uint64_t>> decoded_dcc_images;
                       if (decoded_dcc_images.emplace(r.gpu_addr, r.metadata_addr).second)
                           fprintf(stderr,
@@ -3721,9 +3667,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // precision-sensitive. Recorded rather than hidden.
               bool cube_depth_bridged = false;
               bool renderer_cube_snapshot_ready = false;
-              if (is_cube && !rtt_hit && !resource_compute_depth_hybrid &&
-                  !fr.is_storage_image && r.depth == 6u &&
-                  prosper::test::is_retained_ds_plane(r.gpu_addr)) {
+              if (cube_over_retained_depth && !rtt_hit && !resource_compute_depth_hybrid &&
+                  !fr.is_storage_image && r.depth == 6u) {
                   static const bool mapped_depth_cube =
                       std::getenv("PROSPER_NO_MAPPED_DEPTH_CUBE") == nullptr;
                   std::array<std::vector<float>, 6> faces;
@@ -3887,18 +3832,17 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               }
               // The existing authority checks above own renderer/compute-produced
               // data. Only an ordinary guest-backed FP16 surface reaches this conversion.
-              // Cubes keep the shader's established vertically stacked RGBA8 representation.
+              // The faces of a cube are stacked vertically.
               const bool gpu_detile_candidate = gpu_detile_shape && !rtt_hit &&
                   !dcc_fast_clear_done && !cube_depth_bridged &&
                   !resource_compute_depth_hybrid;
               if (gpu_detile_candidate) {
                   fr.gpu_detile = prosper::test::prepare_render_gpu_detile(
-                      tw, th, is_cube ? 6u : 1u,
-                      is_cube ? r.gpu_addr : sampled_source_addr,
+                      tw, th, is_cube ? 6u : 1u, is_cube ? r.gpu_addr : sampled_source_addr,
                       r.layer_stride_bytes, r.layer_mip_offset_bytes, copy_resource,
                       r.num_components,
                       portable_raw_uvec4_storage ? prosper::gpu::Float16DetileOutput::RawUvec4
-                                                 : prosper::gpu::Float16DetileOutput::Rgba8,
+                                                 : prosper::gpu::Float16DetileOutput::Halves,
                       writable_storage_image);
                   if (fr.gpu_detile) {
                       if (timing_enabled) {
@@ -4073,9 +4017,6 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                               expand_to_four_halves(slice, linear, source_bpt / 2u, f16);
                           } else if (f16) {
                               const uint32_t nc = source_bpt / 2;
-                              // Same-build performance control for the scalar float path.
-                              static const bool old_half_quantization =
-                                  PROSPER_ENV_ON("PROSPER_NO_HALF_QUANTIZATION");
                               for (size_t texel = 0; texel < (size_t)tw * th; ++texel) {
                                   uint8_t* pixel = slice + texel * 4;
                                   for (uint32_t c = 0; c < 4; ++c) {
@@ -4086,16 +4027,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                               linear.data() + texel * source_bpt + c * 2,
                                               sizeof(half));
                                       }
-                                      if (old_half_quantization) {
-                                          const float value = c < nc
-                                              ? prosper::gpu::half_to_float(half)
-                                              : (c == 3 ? 1.0f : 0.0f);
-                                          pixel[c] = !std::isfinite(value) || value <= 0.0f
-                                              ? 0u : (value >= 1.0f ? 255u
-                                                  : static_cast<uint8_t>(value * 255.0f + 0.5f));
-                                      } else {
-                                          pixel[c] = prosper::gpu::half_to_unorm8(half);
-                                      }
+                                      pixel[c] = prosper::gpu::half_to_unorm8(half);
                                   }
                               }
                           } else if (source_bpt == 4 &&
@@ -4312,13 +4244,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       fr.storage_image_contract_valid = false;
                       std::fill(texture_pixels.begin(), texture_pixels.end(), 0);
                   }
-              } else if (native_uint_sampled) {
+              } else if (keeps_guest_texels) {
                   if (packed_plan)
                       read_guest_mip_levels(r, *packed_plan, packed_chain_base, 1u, output_bpp,
                                             texture_pixels);
                   else
-                      read_integer_sampled_texels(r, sampled_source_addr, output_bpp,
-                                                  no_direct_texture_source, texture_pixels);
+                      linear_source_prefix_size =
+                          read_native_texels(r, sampled_source_addr, output_bpp,
+                                             no_direct_texture_source, texture_pixels);
                   narrow_decode_done = true;   // detiled at its own element size; keeps the swizzle
               } else if (bcb && native_bc_mip_chain) {
                   read_guest_mip_levels(r, *packed_plan, packed_chain_base, 4u, bcb,
@@ -4463,16 +4396,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   f32_done = true;
               } else if (f16) {
                   // fp16 texture (#290 wall 1): read at the REAL bytes-per-texel and detile
-                  // with the REAL element size — the old clamp read an 8-B/texel Float16x4
-                  // surface at 4 B AND detiled it with bpe=4 against 8-B tiled elements, so
-                  // the result was doubly wrong ("confetti" regions, e.g. DOLL's 960x540 /
-                  // 480x270 bloom-chain buffers). Guest memory still converts half->UNORM8 on
-                  // upload. That path clamps values above 1.0 and remains separate from native
-                  // tiled guest-texture upload and the renderer-owned RTT fix in #773.
+                  // with the REAL element size. What reaches this is not a plain sampled texture, whose
+                  // texels are kept; it is quantized to UNORM8, clamped to 0..1.
                   // Missing components read (0,0,0,1) per the hardware rule; the T# DST_SEL
-                  // swizzle still applies. CONFIDENCE: MED — the half decode is exact and
-                  // unit-tested, but the [0,1] clamp loses >1.0 bloom energy for guest-backed
-                  // textures; renderer-owned RTTs retain RGBA16F through the #773 path.
+                  // swizzle still applies.
                   const uint32_t nc = bpt / 2;                    // fp16 components per texel
                   // Pooled, so a 4K HDR intermediate does not mmap/fault/munmap 63 MiB per
                   // reference. It arrives holding the PREVIOUS surface, so every arm below
@@ -4525,44 +4452,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       snapshot_source ? persistent_validation_scratch.data() : hlin.data(),
                       nc, volume_texels, texture_pixels.data());
                   f16_done = true;   // read+detiled at the real element size already
-              } else if (native_r8_sampled) {
-                  // Tight linear R8 needs neither detiling nor per-texel expansion. One guarded
-                  // copy feeds the backend's 1-byte staging upload; the view swizzle below makes
-                  // every sampled component equal R, byte-for-byte matching the old RGBA result.
-                  linear_source_prefix_size = copy_resource(
-                      texture_pixels.data(), sampled_source_addr,
-                      texture_pixels.size());
-                  if (linear_source_prefix_size < texture_pixels.size())
-                      std::fill(texture_pixels.begin() + linear_source_prefix_size,
-                                texture_pixels.end(), 0);
-                  narrow_decode_done = true;
-                  narrow_done = true;
-              } else if (native_rg8_sampled) {
-                  // RG8 is already the backend's two-byte sampled representation. Strip
-                  // physical row padding when present; a contiguous copy would advance the
-                  // next visible row into padding and produce a diagonal chroma weave.
-                  if (linear_padded_read) {
-                      linear_source_prefix_size = copy_linear_padded_rows(
-                          texture_pixels.data(), linear_dst_row, th);
-                  } else {
-                      linear_source_prefix_size = copy_resource(
-                          texture_pixels.data(), sampled_source_addr,
-                          texture_pixels.size());
-                      if (linear_source_prefix_size < texture_pixels.size())
-                          std::fill(texture_pixels.begin() + linear_source_prefix_size,
-                                    texture_pixels.end(), 0);
-                  }
-                  narrow_decode_done = true;
-                  narrow_done = true;
               } else if (bpt < 4) {
                   // Narrow (single/dual-channel) surface: read at the REAL element size and detile
                   // with the matching bpe geometry (1 B -> 64x64, 2 B -> 64x32 micro-tiles, #119),
-                  // then expand to RGBA8. Legacy 8-bit coverage resources keep the grayscale
-                  // broadcast so shaders can read either .r or .a, while the exact AvPlayer NV12
-                  // contract preserves both bytes of its RG8 interleaved U/V plane. A UNORM16
-                  // resource instead receives the format-defined missing channels (R,0,0,1), after
-                  // which the real T# DST_SEL is applied below. Its R component must be normalized
-                  // from both bytes; selecting byte zero makes a smooth ramp a sawtooth (#1186).
+                  // then expand to RGBA8. A missing channel reads (0,0,0,1), and the T# DST_SEL is
+                  // applied below, as for every other format.
                   prosper::frontend::DecodeScratchPool::Lease nlin;
                   bool tiled = prosper::gpu::tile_mode_is_tiled(r.tile_mode) && !PROSPER_ENV_VALUE("PROSPER_NODETILE");
                   const bool snapshot_source = stage_linear_decoder_source(
@@ -4618,26 +4512,21 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   const bool unorm16 = r.format == prosper::gpu::DataFormat::Unorm16;
                   for (size_t t = 0; t < volume_texels; t++) {
                       uint8_t* p = &texture_pixels[t * 4];
-                      if (avplayer_chroma_layout) {
-                          const uint8_t* source = &narrow_source[t * bpt];
-                          p[0] = source[0];
-                          p[1] = source[1];
-                          p[2] = r.num_components > 2 ? source[2] : 0;
-                          p[3] = 255;
-                      } else {
-                          uint8_t v = narrow_source[t * bpt]; // first (coverage) channel
+                      p[0] = p[1] = p[2] = 0;
+                      p[3] = 255;
+                      for (uint32_t c = 0; c < bpt / prosper::gpu::data_format_bytes(r.format);
+                           ++c) {
                           if (unorm16) {
-                              uint16_t raw;
-                              std::memcpy(&raw, &narrow_source[t * bpt], sizeof(raw));
-                              v = prosper::gpu::unorm16_to_unorm8(raw);
-                              p[0] = v; p[1] = p[2] = 0; p[3] = 255;
+                              uint16_t raw = 0;
+                              std::memcpy(&raw, &narrow_source[t * bpt + size_t{c} * 2u],
+                                          sizeof(raw));
+                              p[c] = prosper::gpu::unorm16_to_unorm8(raw);
                           } else {
-                              p[0] = p[1] = p[2] = p[3] = v;
+                              p[c] = narrow_source[t * bpt + c];
                           }
                       }
                   }
                   narrow_decode_done = true;   // skip the generic 32-bpp detiler below
-                  narrow_done = !unorm16;      // coverage broadcast replaces swizzle; R16 does not
               } else if (linear_padded_read) {
                   // Pitch-padded linear surface (see linear_padded_read above): read row-by-row at
                   // the 256-byte-aligned source pitch into the tight destination, dropping the
@@ -4769,7 +4658,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // contract above. The texel IS 4 bytes, so the generic read + auto-detile already
               // produced linear packed words; only unsupported shapes still narrow to RGBA8.
               if (!rtt_hit && !dcc_fast_clear_done && !portable_raw_uvec4_storage &&
-                  !native_r11_sampled && fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM &&
+                  fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM &&
                   r.format == prosper::gpu::DataFormat::Float10_11_11) {
                   uint8_t* tp = texture_pixels.data();
                   const size_t decoded_texels =
@@ -4789,7 +4678,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // outside the native upload above: the generic 4-B read and detile above preserve packed texels; normalize each
               // field to the RGBA8 image format used by this renderer before sampling.
               if (!rtt_hit && !dcc_fast_clear_done && !portable_raw_uvec4_storage &&
-                  !native_rgb10a2_sampled && fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM &&
+                  fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM &&
                   r.format == prosper::gpu::DataFormat::Unorm2_10_10_10) {
                   uint8_t* tp = texture_pixels.data();
                   const size_t decoded_texels =
@@ -5121,7 +5010,6 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           std::move(texture_pixels));
                       cached.output_height = fr.th;
                       cached.layers = fr.sample_count;
-                      cached.narrow = narrow_done;
                       cached.last_use = decode_generation;
                       cached.persistent_id = inherited_persistent_id;
                       if (!cached.persistent_id) {
@@ -5162,17 +5050,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       ++g_texture_decode_scope.scratch_pins;
                   }
                   decoded_textures.insert_or_assign(
-                      decode_key, DecodedTexture{fr.tex_rgba, fr.th, narrow_done,
-                                                fr.persistent_texture_id,
-                                                fr.persistent_texture_version,
-                                                decode_span_ordinal,
-                                                prosper::gpu::guest_gpu_write_snapshot(),
-                                                persistent_source_addr,
-                                                cross_span_source_size, pinned_slot,
-                                                fr.tex_rgba_owner, fr.texture_format,
-                                                fr.storage_image_contract_valid,
-                                                fr.sample_count, fr.tex_byte_size, fr.gpu_detile,
-                                                fr.uploaded_mip_levels});
+                      decode_key,
+                      DecodedTexture{fr.tex_rgba, fr.th, fr.persistent_texture_id,
+                                     fr.persistent_texture_version, decode_span_ordinal,
+                                     prosper::gpu::guest_gpu_write_snapshot(),
+                                     persistent_source_addr, cross_span_source_size, pinned_slot,
+                                     fr.tex_rgba_owner, fr.texture_format,
+                                     fr.storage_image_contract_valid, fr.sample_count,
+                                     fr.tex_byte_size, fr.gpu_detile, fr.uploaded_mip_levels});
               }
               }
               if (native_r32ui_storage && writable_storage_image) {
@@ -5399,17 +5284,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // (isotropic) so this is a no-op for it; carries correct behavior for titles that
               // request anisotropic filtering.
               fr.max_aniso_ratio = r.max_aniso_ratio;
-              // T# DST_SEL channel remap (#261): narrow coverage paths already broadcast to
-              // every channel, so keep them identity. AvPlayer RG8 preserved U/V above and
-              // still needs its T# mapping (R,G,0,1).
-              if (native_r8_sampled) {
-                  fr.swizzle[0]=4; fr.swizzle[1]=4;
-                  fr.swizzle[2]=4; fr.swizzle[3]=4;
-              }
-              else if (narrow_done && !avplayer_chroma_layout) {
-                  fr.swizzle[0]=4; fr.swizzle[1]=5; fr.swizzle[2]=6; fr.swizzle[3]=7;
-              }
-              else { for (int k=0;k<4;k++) fr.swizzle[k] = r.swizzle[k]; }
+              // T# DST_SEL channel remap (#261).
+              for (int k = 0; k < 4; k++) fr.swizzle[k] = r.swizzle[k];
               if (resource_rtt_hit && live_rtt != g_rtt.end())
                   fr.render_target_guest_format = live_rtt->second.guest_format;
               if (report_sampled_class_mismatch(r, *reflected_binding, fr.texture_format,

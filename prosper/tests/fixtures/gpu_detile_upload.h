@@ -31,24 +31,28 @@ struct GpuDetilePipeline {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     uint32_t components = 4;
-    prosper::gpu::Float16DetileOutput output_kind = prosper::gpu::Float16DetileOutput::Rgba8;
+    prosper::gpu::Float16DetileOutput output_kind = prosper::gpu::Float16DetileOutput::Halves;
     VkFormat output_format() const {
         return output_kind == prosper::gpu::Float16DetileOutput::RawUvec4
-            ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R8G8B8A8_UNORM;
+                   ? VK_FORMAT_R32G32B32A32_UINT
+               : components == 2 ? VK_FORMAT_R16G16_SFLOAT
+                                 : VK_FORMAT_R16G16B16A16_SFLOAT;
     }
     uint32_t output_texel_bytes() const {
-        return output_kind == prosper::gpu::Float16DetileOutput::RawUvec4 ? 16u : 4u;
+        return output_kind == prosper::gpu::Float16DetileOutput::RawUvec4 ? 16u : components * 2u;
     }
     ~GpuDetilePipeline() {
         if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
         if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
         if (descriptors) vkDestroyDescriptorSetLayout(device, descriptors, nullptr);
     }
-    bool initialize(VkDevice dev, uint32_t source_components = 4,
-                    prosper::gpu::Float16DetileOutput output = prosper::gpu::Float16DetileOutput::Rgba8) {
+    bool initialize(
+        VkDevice dev, uint32_t source_components = 4,
+        prosper::gpu::Float16DetileOutput output = prosper::gpu::Float16DetileOutput::Halves) {
         if ((source_components != 2 && source_components != 4) ||
-            (output != prosper::gpu::Float16DetileOutput::Rgba8 &&
-             output != prosper::gpu::Float16DetileOutput::RawUvec4)) return false;
+            (output != prosper::gpu::Float16DetileOutput::Halves &&
+             output != prosper::gpu::Float16DetileOutput::RawUvec4))
+            return false;
         components = source_components;
         output_kind = output;
         device = dev;
