@@ -29,10 +29,10 @@ class DsReplayAlias : public ::testing::Test {
 protected:
     void SetUp() override {
         prosper::test::persistent_ds_cache().clear();
-        prosper::gpu::guest_plane_alias_by_address() = false;
+        prosper::guest_addresses_name_memory() = false;
     }
     void TearDown() override {
-        prosper::gpu::guest_plane_alias_by_address() = false;
+        prosper::guest_addresses_name_memory() = false;
         prosper::test::persistent_ds_cache().clear();
     }
     // A Z_32 depth and stencil surface with HTILE, both aspects valid.
@@ -59,7 +59,7 @@ TEST_F(DsReplayAlias, WithNoMappingTableTheLiveRuleDiscardsOnAnyWrite) {
 }
 
 TEST_F(DsReplayAlias, AReplayProcessKeepsAnImageAWriteDoesNotTouch) {
-    prosper::gpu::guest_plane_alias_by_address() = true;
+    prosper::guest_addresses_name_memory() = true;
     PersistentDsImage& image = retained();
     EXPECT_EQ(invalidate_persistent_ds_guest_write(kElsewhere, 20), 0u);
     // The bytes just before and just after the depth plane.
@@ -70,7 +70,7 @@ TEST_F(DsReplayAlias, AReplayProcessKeepsAnImageAWriteDoesNotTouch) {
 }
 
 TEST_F(DsReplayAlias, AReplayProcessStillDiscardsWhatAWriteCovers) {
-    prosper::gpu::guest_plane_alias_by_address() = true;
+    prosper::guest_addresses_name_memory() = true;
     // The last byte of the depth plane: depth goes, stencil stays.
     PersistentDsImage& depth = retained();
     EXPECT_EQ(invalidate_persistent_ds_guest_write(kDepth + kPixels * 4 - 1, 1), 1u);
@@ -90,15 +90,15 @@ TEST_F(DsReplayAlias, AReplayProcessStillDiscardsWhatAWriteCovers) {
 
 // The predicate itself at its edges, including the two the mapping table also answers "it may".
 TEST_F(DsReplayAlias, TheAddressAnswerAtItsEdges) {
-    prosper::gpu::guest_plane_alias_by_address() = true;
+    prosper::guest_addresses_name_memory() = true;
     using prosper::gpu::guest_write_may_alias_plane;
     EXPECT_TRUE(guest_write_may_alias_plane(0x1000, 0x100, 0x10ff, 1));
     EXPECT_FALSE(guest_write_may_alias_plane(0x1000, 0x100, 0x1100, 1));
     EXPECT_FALSE(guest_write_may_alias_plane(0x1100, 1, 0x1000, 0x100));
     EXPECT_TRUE(guest_write_may_alias_plane(0x1000, 0, 0x9000, 0x100));
     EXPECT_TRUE(guest_write_may_alias_plane(0x1000, 0x100, 0x9000, 0));
-    // A range that runs off the top of the address space ends there; it does not wrap to zero.
+    // A range that runs off the top of the address space is no range: nothing is proven by it.
     EXPECT_TRUE(guest_write_may_alias_plane(UINT64_MAX - 8, 64, UINT64_MAX - 4, 1));
-    EXPECT_FALSE(guest_write_may_alias_plane(UINT64_MAX - 8, 64, 0x1000, 0x100));
+    EXPECT_TRUE(guest_write_may_alias_plane(UINT64_MAX - 8, 64, 0x1000, 0x100));
 }
 }  // namespace

@@ -59,6 +59,8 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
   plan, the shell and pass-through stages compiled per wave count, the launch records, and the runs
   that draw the subgroups back in plan order. `build_ngg_subgroup_draw` is what a producer calls;
   the Vulkan half is `tests/fixtures/ngg_subgroup_gpu.h`.
+- `layered_draw` — whether a draw's program picks the slice of its target. The per-vertex path cannot,
+  so such a draw goes to the merged-NGG path without a per-vertex compile.
 - `ngg_draw_admission` — which merged-NGG draws that path may run (P5): the register and
   draw-shape table every refusal is named in, and the device half (`ngg_device_refusal`) the
   producer, the backend and replay all ask. Vulkan-free; the backend publishes its capabilities.

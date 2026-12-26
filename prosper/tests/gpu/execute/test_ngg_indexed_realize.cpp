@@ -102,6 +102,13 @@ alignas(256) const uint32_t kVsOnly[] = {
     0x00140000u, 0x7E2202FFu, 0x3E800000u, 0x7E2402F0u, 0xF800020Fu, 0x100F1211u, 0xBF810000u,
 };
 
+// An ordinary vertex program that also exports POS1.z: v_cvt_f32_i32 v0, v5; v_mov_b32 v1, 0;
+// v_mov_b32 v2, 1.0; exp pos0 v0, v1, v1, v2; exp pos1 off, off, v8, off done; exp param0; endpgm.
+alignas(256) const uint32_t kPlainLayerVertex[] = {
+    0x7e000b05u, 0x7e020280u, 0x7e0402f2u, 0xf80000cfu, 0x02010100u,
+    0xf80008d4u, 0x00080000u, 0xf800020fu, 0x02010100u, 0xbf810000u,
+};
+
 // #4808: the same program reading s20 -- user SGPR 12 -- first (s_mov_b32 s21, s20), as The
 // Pathless's merged ES prolog reads s16..s31 at entry under RSRC2_GS.USER_SGPR 12 with a user-data
 // range of 0..24. Two copies, so one can be registered with each range.
@@ -200,9 +207,12 @@ bool register_blob(ShaderBlob& blob, const uint32_t* code, size_t bytes, uint32_
 bool register_chain_headers() {
     static const bool registered = [] {
         prosper::register_agc_hle();
-        static ShaderBlob prolog, main, reload, vs_only, fetches, reads_s20, reads_s20_narrow;
+        static ShaderBlob plain, prolog, main, reload, vs_only, fetches, reads_s20,
+            reads_s20_narrow;
         return register_blob(prolog, kProlog, sizeof(kProlog), P::SPI_SHADER_PGM_LO_ES,
                              P::SPI_SHADER_PGM_HI_ES, 4) &&
+               register_blob(plain, kPlainLayerVertex, sizeof(kPlainLayerVertex),
+                             P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, 0) &&
                register_blob(vs_only, kVsOnly, sizeof(kVsOnly), P::SPI_SHADER_PGM_LO_ES,
                              P::SPI_SHADER_PGM_HI_ES, 0) &&
                register_blob(fetches, kVsOnlyFetches, sizeof(kVsOnlyFetches),
@@ -933,6 +943,27 @@ TEST_F(NggIndexedRealize, ALayeredDepthOnlyDrawIsReplayedOncePerSlice) {
     DrawItem unseen;
     EXPECT_FALSE(realize(unknown, kIndices, 3, 1, unseen));
     EXPECT_FALSE(unseen.ngg_subgroup);
+}
+
+// A program the per-vertex path compiles, exporting the layer (POS1.z). That path has no layer: it
+// put every slice's primitives into slice 0 and reported nothing (Stray's grading table). With more
+// than one slice in view the draw belongs to the subgroup path; this program is no primitive shader,
+// so it is refused there -- and must not come back as a per-vertex draw.
+TEST_F(NggIndexedRealize, ALayerChosenByTheProgramNeverTakesThePerVertexPath) {
+    alignas(4) static const uint16_t kIndices[3] = {1, 3, 2};
+    GpuState state = vs_only_state();
+    set_pgm(state, P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES, kPlainLayerVertex);
+    state.cx[P::PA_CL_VS_OUT_CNTL] = 0x01240000u;
+    state.cx[P::CB_COLOR0_BASE] = 0x30u;
+    state.cx[P::CB_COLOR0_ATTRIB3] = (2u << P::CB_COLOR0_ATTRIB3_RESOURCE_TYPE_SHIFT) | 3u;
+    state.cx[P::CB_COLOR0_VIEW] = 0u;   // slice 0 alone
+    DrawItem one;
+    ASSERT_TRUE(realize(state, kIndices, 3, 1, one)) << "control: the per-vertex path takes it";
+    EXPECT_FALSE(one.ngg_subgroup);
+    EXPECT_FALSE(one.vs_words().empty());
+    state.cx[P::CB_COLOR0_VIEW] = 3u << 13;   // slices 0..3
+    DrawItem several;
+    EXPECT_FALSE(realize(state, kIndices, 3, 1, several) && !several.ngg_subgroup);
 }
 
 // A layered colour VOLUME beside depth/stencil is refused only when the backend actually attaches

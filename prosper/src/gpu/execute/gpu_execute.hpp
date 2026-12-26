@@ -41,6 +41,7 @@
 #include "gpu/execute/graphics_nested_wide_reader.hpp"
 #include "gpu/execute/graphics_user_data.hpp"
 #include "gpu/execute/ngg_subgroup_draw.hpp"   // merged-NGG draw description (#3135 P4)
+#include "gpu/execute/layered_draw.hpp"   // draws that choose their slice
 #include "gpu/execute/ngg_draw_candidate.hpp"
 #include "gpu/execute/ngg_live_draw.hpp"   // its live producer (#3135 P5)
 #include "gpu/execute/ngg_draw_indices.hpp"   // an indexed draw's index fetch (#3135 P6)
@@ -2619,8 +2620,12 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         if (failure) failure->system_inputs.barycentrics = PixelBarycentrics::Unavailable;
         barycentrics_withheld.set(rule);
     };
+    // The per-vertex path cannot choose a slice: such a draw goes to the subgroup path uncompiled.
+    const LayerChoice layer_choice = draw_layer_choice(ds, rs, resolved_pipeline);
+    const bool vertex_chooses_slices = !owned_vertex && layer_choice == LayerChoice::Routed;
+    if (layer_choice != LayerChoice::None && !vertex_chooses_slices) report_unrouted_layer(rs);
     if (retain_shared_shader_words || checked_vertex) {
-        if (owned_vertex) {
+        if (owned_vertex || vertex_chooses_slices) {
         }   // typed deferred stage; no native placeholder or module-cache admission
         else if (vertex_chain)
             vs_shared = recompile_vertex_chain_cached_shared(
@@ -2645,7 +2650,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                 rs.ps_float_flags, rs.ps_launch_rsrc1, &fs_original, checked_fragment.get(),
                 &out.native_ps_source, fragment_exports);
     } else {
-        if (owned_vertex) {
+        if (owned_vertex || vertex_chooses_slices) {
         }   // execution and native export commit happen at the actual device owner
         else if (vertex_chain) {
             const SharedShaderWords linked = recompile_vertex_chain_cached_shared(

@@ -2,6 +2,7 @@
 #include "shared/live/submit_renderer/per_target_passes.hpp"
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/submit_renderer/resolve_pass.hpp"     // resolve_pass (#3892)
+#include "shared/live/submit_renderer/volume_target_contents.hpp"
 #include "shared/live/submit_renderer/pass_diagnostics.hpp" // the pass-loop diagnostics (#3892)
 #include "shared/live/submit_renderer/mrt_slots.hpp"        // color_binding, active_format, active_color(_count) (#3892)
 #include "shared/rtt/volume_producer_shape.hpp"   // each volume slot's guest claim (#4643)
@@ -935,6 +936,24 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 backend_target.load_existing_slots[slot], gw, gh, pass_formats[slot],
                 slot_volumes[slot].depth, uniform_clear_storage[slot]);
         }
+        // A volume's own slices come first, then a clear its metadata records, then its memory.
+        std::array<std::vector<uint8_t>, prosper::gpu::kColorTargetCount> volume_contents{};
+        for (uint32_t slot = 0; slot < mrt_count; ++slot) {
+            const float* const cleared = slot == 0   ? retained_uniform_clear
+                                         : slot == 1 ? retained_uniform_clear1
+                                                     : backend_target.uniform_clear_slots[slot];
+            const auto& view = pass.front()->color_targets[slot];
+            if (!slot_volumes[slot].depth || !seed_target(pass_bases[slot]) || cleared ||
+                gw != slot_volumes[slot].layout.width || gh != slot_volumes[slot].layout.height)
+                continue;
+            volume_contents[slot] =
+                volume_target_contents(g_rtt, ctx.invalidate_ds,
+                                       {pass_bases[slot], pass_formats[slot], slot_volumes[slot],
+                                        view.first_slice, view.slice_count},
+                                       batch_backend_submits ? &backend_submission : nullptr);
+            if (!volume_contents[slot].empty())
+                backend_target.volume_contents[slot] = volume_contents[slot].data();
+        }
         const auto build_done = timing_enabled || perf_build_clock
             ? RenderClock::now() : RenderClock::time_point{};
         if (perf_build_clock) {
@@ -1095,10 +1114,11 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
             // retained volume valid only once every slice is proven written, so a
             // volume whose slices are never proven keeps guest memory authoritative, as
             // before #3842; a proven-complete volume keeps its protection while its
-            // image survives. GTA V's 32x32x32 colour-grading LUT is the worked case:
-            // its only raster pass writes slice 0 of 32, and a compute program writes
-            // the LUT back to guest memory. Claiming it made that compute skip and every draw that
-            // samples the LUT drop, blacking out the menus and HUD (#3842, #3889).
+            // image survives. GTA V's 32x32x32 colour-grading LUT was the worked case: a
+            // compute program writes it back to guest memory, and claiming it dropped every
+            // draw that samples it, menus and HUD included (#3842, #3889). Since #4625 a
+            // claimed volume is written back for such readers; a volume that started from
+            // memory (volume_target_contents) is complete and so claimed.
             settle_volume_guest_footprint(base, surface, surface.gpu_valid,
                                           producer_volume_guard_bytes,
                                           producer_volume_footprint_proven);

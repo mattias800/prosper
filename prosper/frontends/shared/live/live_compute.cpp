@@ -25,6 +25,7 @@
 #include "shared/compute/image_handoff.hpp"
 #include "shared/compute/gpu_retile_census.hpp"
 #include "shared/compute/parent_scan.hpp"
+#include "shared/compute/print_resources.hpp"
 #include "shared/compute/compute_phase_attribution.hpp"
 #include "shared/compute/linear_image_pitch.hpp"
 #include "shared/live/borrowed_seed_copy.hpp"
@@ -7104,39 +7105,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     const bool trace = trace_compute_item(item);
     const bool perf_capture_timing =
         prosper::perf::interactive_performance_capture().detailed_timing_active();
-    // Per-resource table dump for a traced program. The writeback line names a BINDING and the
-    // disassembly names a fetch PC; without the mapping between them, attributing a buffer's contents
-    // to the instruction that wrote it is guesswork. Printing the table closes that gap, and it is
-    // the table AS REALIZED for this dispatch -- which matters here, because the same program address
-    // realizes materially different tables from one dispatch to the next (buffers 1..43 observed).
     if (trace && std::getenv("PROSPER_COMPUTELOG_RESOURCES") && resources) {
-        std::fprintf(stderr, "[compute]   resource table program=0x%llx dispatch=%llu count=%zu\n",
-                     static_cast<unsigned long long>(item.code_addr),
-                     static_cast<unsigned long long>(item.dispatch_index),
-                     resources->resources.size());
-        for (const auto& r : resources->resources) {
-            std::fprintf(stderr,
-                         "[compute]     program=0x%llx submit=%llu dispatch=%llu binding=%u cls=%u "
-                         "fmt=%u comps=%u addr=0x%llx size=%u stride=%u fetch-pc=%u srt=0x%x "
-                         "sgpr=%u array=%u entries=%zu\n",
-                         static_cast<unsigned long long>(item.code_addr),
-                         static_cast<unsigned long long>(item.submit_no),
-                         static_cast<unsigned long long>(item.dispatch_index),
-                         r.binding, static_cast<unsigned>(r.cls), static_cast<unsigned>(r.format),
-                         r.num_components, static_cast<unsigned long long>(r.gpu_addr), r.size,
-                         r.stride, r.fetch_pc, r.srt_offset, r.sgpr_base, r.table_index_count,
-                         r.table_entries.size());
-            // A runtime-selected buffer array keeps its concrete addresses HERE; the parent's
-            // gpu_addr is not one of them. Printing only the parent and an array count claims to
-            // show the table "as realized" while omitting the realized part, which is exactly the
-            // shape an address census has to see (#2412).
-            for (size_t e = 0; e < r.table_entries.size(); ++e)
-                std::fprintf(stderr,
-                             "[compute]       entry[%zu] binding=%u addr=0x%llx size=%u stride=%u\n",
-                             e, r.binding,
-                             static_cast<unsigned long long>(r.table_entries[e].gpu_addr),
-                             r.table_entries[e].size, r.table_entries[e].stride);
-        }
+        prosper::frontend::print_compute_resources(item, *resources);
     }
     maybe_dump_traced_compute_spirv(item, trace);
     maybe_dump_traced_compute_raw(item, trace);
@@ -7691,6 +7661,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                          resource ? static_cast<int>(resource->fetch_pc) : -1,
                          (unsigned long long)(resource ? resource->gpu_addr : 0),
                          resource ? resource->size : 0, why);
+            if (resources) prosper::frontend::print_compute_resources(item, *resources);
         };
         // Settle which bindings alias a WRITABLE one before any arena is chosen: the loop below
         // discovers aliases one binding at a time, and a later writable alias would otherwise turn an

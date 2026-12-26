@@ -488,13 +488,15 @@ notices. A few places do, and each produces a plausible frame rather than an err
   retained depth image, because "can this write land in that plane?" is asked of the mapping
   table and a replay has none. `[ds] guest-write ... invalidated=N` under `PROSPER_DSLOG=1`, with
   N equal to the whole retained set on every line, is that artifact. The replay now compares
-  guest addresses for that question (`guest_plane_alias_by_address`, set in `main`). The trade is
+  guest addresses for every such question (`guest_addresses_name_memory`, set in `main`). The trade is
   stated plainly: a capture does not record which guest addresses share bytes, so a write that
   reaches a retained plane through an alias address no longer revokes it.
-- **The same "no mapping table" answer still reaches volume targets.** The checks that decide
-  whether ordinary guest bytes may be read beside a renderer-only volume slice ask the mapping
-  table too (`unpublished_volume_may_overlap`), and in a replay they still get Unknown. A title
-  that renders to volume targets may replay differently from its live run for that reason.
+- **A volume target replays only from a v83 capture.** Until v83 a capture did not record the tiling
+  of a 3D colour target, and the renderer refuses to keep a volume whose layout it cannot prove: a
+  colour grading table or a fog volume then replays as whatever memory held when the frame was
+  recorded. Set `PROSPER_GPU_REPLAY_LIVE_TARGETS=1` as well, and look at the result with
+  `--dump-volume-target ADDR PATH` (tight rows, slice after slice; the line it prints names the extent
+  and the VkFormat).
 - **A layered NGG depth draw replays its slice 0 only** (#4778, instrument trap 293). The live
   executor expands such a draw into one replay per depth slice after the capture has recorded it,
   and the slice count is not serialized. So a replayed point-light shadow cube has five empty

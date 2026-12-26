@@ -47,3 +47,7 @@ draw's recorded `PA_SC_AA_CONFIG`.
 PRFC schema 12 adds the BaryCoordKHR service (#5519), written only when the draw was offered one.
 PRFC schema 11 adds `float_mode_support`, the FLOAT_MODE declarations the producing device took
 (#4059); it is written only when nonzero, and an older case replays with none.
+
+`volume_layout_codec` owns the v83 tail: tiling, level and mip-tail placement of every 3D colour
+target, of draws and failed draws. An older capture leaves the layout unknown, and the renderer then
+refuses to keep that volume.

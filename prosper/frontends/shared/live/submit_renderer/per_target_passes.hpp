@@ -18,6 +18,7 @@ namespace prosper::frontend::submit_renderer {
 // The submit callback's state that render_per_target_passes reads and writes, one reference per object.
 struct PerTargetPassContext {
     RttCache& g_rtt;
+    const bool& invalidate_ds;
     std::atomic<uint64_t>& g_pass_log_submit;
     prosper::frontend::DiagnosticWindow& g_pass_log_window;
     prosper::frontend::DiagnosticWindow& g_persist_window;

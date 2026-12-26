@@ -160,6 +160,7 @@ GuestMemoryTopologyRelation checked_topology_relation(
     const uint64_t second_end = second_address + second_size;
     if (first_address < second_end && second_address < first_end)
         return GuestMemoryTopologyRelation::Overlap;
+    if (guest_addresses_name_memory()) return GuestMemoryTopologyRelation::Disjoint;
 
     std::lock_guard<std::mutex> lock(mapping_mutex);
     return mapped_topology_relation(maps, direct_flag, first_address, first_end,

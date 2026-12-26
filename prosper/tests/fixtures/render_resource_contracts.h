@@ -297,6 +297,9 @@ struct BackendColorTarget {
         uint64_t guest_bytes = 0;
     };
     std::array<VolumeSlot, prosper::gpu::kColorTargetCount> volume_slots{};
+    // What each volume slot's memory holds: every slice, rows tight, in the attachment's texels. A
+    // pass that LOADs starts the slices the backend holds no copy of from here. Null: nobody knows.
+    std::array<const uint8_t*, prosper::gpu::kColorTargetCount> volume_contents{};
     // Zero means no complete guest layout bound, independently of native image validity.
     std::array<uint64_t, prosper::gpu::kColorTargetCount> guest_footprint_bytes{};
 };

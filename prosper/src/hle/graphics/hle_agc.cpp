@@ -1321,8 +1321,9 @@ std::unordered_map<uint64_t, uint64_t>& agc_shader_continuations() {
 // the run: nothing about a warm frame is cheaper than a cold one.
 //
 // The index maps a code address to the registry slots filed under it, in registration order, and
-// `_for_code` scans that list for the first (or, under PROSPER_SHADER_HEADER_NEWEST, the last)
-// entry whose LIVE `code` is the requested address. `_headers_for_code` is not indexed at all --
+// `_for_code` scans that list for the LAST entry whose LIVE `code` is the requested address: a title
+// that frees a shader and creates another at the same address leaves the first header behind, often
+// with its magic and code field intact (Summer Sports Games), and it describes a program that is gone. `_headers_for_code` is not indexed at all --
 // see the note on it below.
 //
 // The subtlety this must respect is the one `agc_fix_ptr` already records: a title can free a
@@ -1398,19 +1399,11 @@ void agc_index_shader_locked(const AgcShader* h) {
     agc_shader_slots_by_code()[(uint64_t)(uintptr_t)h->code].push_back(slot);
 }
 
-// The original walks, retained as the audit reference and the PROSPER_NO_AGC_SHADER_INDEX arm.
-const AgcShader* agc_scan_header_for_code_locked(uint64_t code_addr, bool newest,
-                                                size_t* matched_slot = nullptr) {
+// The original walk, retained as the audit reference and the PROSPER_NO_AGC_SHADER_INDEX arm.
+const AgcShader* agc_scan_header_for_code_locked(uint64_t code_addr,
+                                                 size_t* matched_slot = nullptr) {
     const auto& all = agc_shaders();
-    if (newest) {
-        for (size_t i = all.size(); i-- > 0;)
-            if (all[i] && (uint64_t)(uintptr_t)all[i]->code == code_addr) {
-                if (matched_slot) *matched_slot = i;
-                return all[i];
-            }
-        return nullptr;
-    }
-    for (size_t i = 0; i < all.size(); ++i)
+    for (size_t i = all.size(); i-- > 0;)
         if (all[i] && (uint64_t)(uintptr_t)all[i]->code == code_addr) {
             if (matched_slot) *matched_slot = i;
             return all[i];
@@ -1444,12 +1437,9 @@ extern "C" size_t prosper_agc_shader_count() {
 // resource table from its user_data descriptors. Null if no registered shader binds that code. The
 // registry is written by guest loader threads (CreateShader) and read on the submit thread; both
 // sides take the registry mutex (an unlocked read raced push_back's reallocation — UAF).
-// Caller holds agc_shaders_mx(). The whole resolution, with `newest` as a parameter so a test can
-// exercise both modes -- the production entry point reads it from a process-lifetime env static,
-// which a test cannot flip.
-static const AgcShader* agc_resolve_header_locked(uint64_t code_addr, bool newest) {
-    if (!agc_shader_index_enabled())
-        return agc_scan_header_for_code_locked(code_addr, newest);
+// Caller holds agc_shaders_mx().
+static const AgcShader* agc_resolve_header_locked(uint64_t code_addr) {
+    if (!agc_shader_index_enabled()) return agc_scan_header_for_code_locked(code_addr);
     const AgcShader* found = nullptr;
     bool from_index = false;
     const auto& registry = agc_shaders();
@@ -1457,20 +1447,16 @@ static const AgcShader* agc_resolve_header_locked(uint64_t code_addr, bool newes
     const auto entry = by_code.find(code_addr);
     if (entry != by_code.end()) {
         // The whole bucket, in the walk's own order, each candidate checked against its LIVE code.
-        // `newest` takes the highest matching slot and the default the lowest, which is what the
-        // forward and backward walks return.
         const auto& slots = entry->second;
         const auto matches = [&](uint32_t slot) {
             return slot < registry.size() && registry[slot] &&
                    (uint64_t)(uintptr_t)registry[slot]->code == code_addr;
         };
-        if (newest) {
-            for (auto slot = slots.rbegin(); slot != slots.rend(); ++slot)
-                if (matches(*slot)) { found = registry[*slot]; break; }
-        } else {
-            for (const uint32_t slot : slots)
-                if (matches(slot)) { found = registry[slot]; break; }
-        }
+        for (auto slot = slots.rbegin(); slot != slots.rend(); ++slot)
+            if (matches(*slot)) {
+                found = registry[*slot];
+                break;
+            }
         from_index = found != nullptr;
     }
     // A bucket that yields no live match is not an answer. The index files a header under the code
@@ -1479,7 +1465,7 @@ static const AgcShader* agc_resolve_header_locked(uint64_t code_addr, bool newes
     // re-indexed, which keeps the fallback self-limiting rather than permanent.
     if (!found) {
         size_t matched = 0;
-        found = agc_scan_header_for_code_locked(code_addr, newest, &matched);
+        found = agc_scan_header_for_code_locked(code_addr, &matched);
         if (found) {
             // File the slot the walk matched under the address it actually carries, so the next
             // lookup of this address answers from the index. Without this the fallback is not
@@ -1494,15 +1480,14 @@ static const AgcShader* agc_resolve_header_locked(uint64_t code_addr, bool newes
     const uint64_t n = g_agc_index_lookups.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!from_index) g_agc_index_fallbacks.fetch_add(1, std::memory_order_relaxed);
     if (agc_shader_index_audit_enabled()) {
-        const AgcShader* reference = agc_scan_header_for_code_locked(code_addr, newest);
+        const AgcShader* reference = agc_scan_header_for_code_locked(code_addr);
         if (reference != found) {
             static std::atomic<int> reported{0};
             if (reported.fetch_add(1) < 32)
                 fprintf(stderr,
-                        "[agc-index-audit] MISMATCH code=0x%llx newest=%d index=%p scan=%p -- the "
+                        "[agc-index-audit] MISMATCH code=0x%llx index=%p scan=%p -- the "
                         "code-address index disagrees with the registry walk it replaced\n",
-                        (unsigned long long)code_addr, (int)newest, (const void*)found,
-                        (const void*)reference);
+                        (unsigned long long)code_addr, (const void*)found, (const void*)reference);
         }
         // A rising fallback share means the index is degenerating into the walk it replaced, which
         // is a verdict the mismatch counter cannot give: both arms are then CORRECT and one is O(N).
@@ -1517,24 +1502,8 @@ static const AgcShader* agc_resolve_header_locked(uint64_t code_addr, bool newes
 
 extern "C" const void* prosper_agc_shader_header_for_code(uint64_t code_addr) {
     if (!code_addr) return nullptr;
-    // PROSPER_SHADER_HEADER_NEWEST=1 (#305 A/B): resolve to the MOST RECENT registration bound to
-    // this code address instead of the first. Diagnostic switch for the recycled-allocation
-    // hypothesis; see prosper_agc_shader_headers_for_code below.
-    static const bool newest = std::getenv("PROSPER_SHADER_HEADER_NEWEST") != nullptr;
     std::lock_guard<std::mutex> lk(agc_shaders_mx());
-    return agc_resolve_header_locked(code_addr, newest);
-}
-
-// Test entry points, and test-only for a reason worth stating: production cannot mix resolution
-// modes, because `newest` is one process-lifetime static, while `_mode` can. A heal performed in
-// one mode files the slot THAT mode selected -- the lowest matching for the default, the highest
-// for `newest` -- so alternating modes through this symbol could file a slot that is not the other
-// mode's front. Do not reach for it as a general API. `_scan` is the pre-index walk the index must
-// agree with; `_stats` reports how often the index could not answer.
-extern "C" const void* prosper_agc_shader_header_for_code_mode(uint64_t code_addr, int newest) {
-    if (!code_addr) return nullptr;
-    std::lock_guard<std::mutex> lk(agc_shaders_mx());
-    return agc_resolve_header_locked(code_addr, newest != 0);
+    return agc_resolve_header_locked(code_addr);
 }
 
 extern "C" void prosper_agc_shader_index_stats(uint64_t* lookups, uint64_t* walk_fallbacks) {
@@ -1542,14 +1511,13 @@ extern "C" void prosper_agc_shader_index_stats(uint64_t* lookups, uint64_t* walk
     if (walk_fallbacks) *walk_fallbacks = g_agc_index_fallbacks.load(std::memory_order_relaxed);
 }
 
-// The pre-index registry walk, exposed so a regression test can compare the indexed answer with
-// the one it replaced for both resolution modes, without depending on a process-lifetime env
-// static. `newest` mirrors PROSPER_SHADER_HEADER_NEWEST. Production never calls this except as the
-// PROSPER_NO_AGC_SHADER_INDEX arm and the PROSPER_AGC_SHADER_INDEX_AUDIT reference.
-extern "C" const void* prosper_agc_shader_header_for_code_scan(uint64_t code_addr, int newest) {
+// The pre-index registry walk, exposed so a regression test can compare the indexed answer with the
+// one it replaced. Production calls it only as the PROSPER_NO_AGC_SHADER_INDEX arm and the
+// PROSPER_AGC_SHADER_INDEX_AUDIT reference.
+extern "C" const void* prosper_agc_shader_header_for_code_scan(uint64_t code_addr) {
     if (!code_addr) return nullptr;
     std::lock_guard<std::mutex> lk(agc_shaders_mx());
-    return agc_scan_header_for_code_locked(code_addr, newest != 0);
+    return agc_scan_header_for_code_locked(code_addr);
 }
 
 // #305 instrument: enumerate the registry by index, so a diagnostic can ask "which registered

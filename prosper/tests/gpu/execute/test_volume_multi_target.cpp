@@ -61,6 +61,7 @@ bool device_ready() {
 struct SlotView {
     uint64_t id = 0;
     uint32_t depth = 0, first = 0, count = 0;   // depth 0: a 2D slot
+    const uint8_t* contents = nullptr;          // LOAD, from these where nothing is retained
 };
 
 // One layered mesh draw of `layers` work groups (work group L writes local layer L) into a
@@ -78,14 +79,15 @@ bool render_two_targets(const SlotView& slot0, const SlotView& slot1,
     if (malformed_order) draw.resource_order = {0u};   // one token, zero resources
     BackendColorTarget target;
     target.persistent_id = slot0.id;
-    target.load_existing = false;
+    target.volume_contents = {slot0.contents, slot1.contents};
+    target.load_existing = slot0.contents != nullptr;
     target.readback = false;
     target.format = kFormat;
     target.volume_depth = slot0.depth;
     target.volume_first_slice = slot0.first;
     target.volume_slice_count = slot0.count;
     target.persistent_id1 = slot1.id;
-    target.load_existing1 = false;
+    target.load_existing1 = slot1.contents != nullptr;
     target.readback1 = false;
     target.format1 = kFormat;
     target.volume_slots[1] = {slot1.depth, slot1.first, slot1.count, 0};
@@ -264,6 +266,52 @@ TEST(VolumeMultiTarget, TwoVolumeSlotsHoldEverySliceOfTheirOwnOutput) {
         EXPECT_TRUE(slot0_slice(ambient, z, z));
         EXPECT_TRUE(slot1_slice(directional, z, z));
     }
+}
+
+// A volume that something else wrote (a dispatch, the CPU) and a pass that draws into some of it:
+// every slice nobody has drawn holds what memory held, and a slice already drawn keeps its pixels.
+TEST(VolumeMultiTarget, SlicesNobodyDrewStartAsMemoryHoldsThem) {
+    if (!device_ready()) GTEST_SKIP() << "no mesh-shader device with 2D views of 3D images";
+    constexpr uint64_t kId0 = 0x764d525432000101ull, kId1 = 0x764d525432000102ull;
+    const auto memory = [](uint8_t red) {
+        std::vector<uint8_t> texels(size_t{kSize} * kSize * kDepth * 4);
+        for (size_t i = 0; i < texels.size(); i += 4) {
+            texels[i] = red;
+            texels[i + 1] = static_cast<uint8_t>(40u * (i / (size_t{kSize} * kSize * 4)));
+            texels[i + 2] = 9;
+            texels[i + 3] = 77;
+        }
+        return texels;
+    };
+    const std::vector<uint8_t> first0 = memory(100), first1 = memory(150), later = memory(200);
+    const auto mesh = words(volume_fixture::param_mesh);
+    const auto fragment = words(volume_fixture::param_mrt2_fragment);
+    ASSERT_TRUE(render_two_targets({kId0, kDepth, 1, 1, first0.data()},
+                                   {kId1, kDepth, 1, 1, first1.data()}, mesh, fragment, 1));
+    std::vector<uint8_t> bytes0, bytes1;
+    ASSERT_TRUE(readback(kId0, kDepth, bytes0));   // the whole volume is valid after one slice
+    ASSERT_TRUE(readback(kId1, kDepth, bytes1));
+    EXPECT_TRUE(slot0_slice(bytes0, 1, 0));
+    EXPECT_TRUE(slot1_slice(bytes1, 1, 0));
+    // Nothing is missing any more, so other bytes in memory change nothing.
+    ASSERT_TRUE(render_two_targets({kId0, kDepth, 2, 1, later.data()},
+                                   {kId1, kDepth, 2, 1, later.data()}, mesh, fragment, 1));
+    ASSERT_TRUE(readback(kId0, kDepth, bytes0));
+    ASSERT_TRUE(readback(kId1, kDepth, bytes1));
+    EXPECT_TRUE(slot0_slice(bytes0, 2, 0));
+    for (const uint32_t slice : {0u, 3u}) {
+        EXPECT_TRUE(is_rgba(centre(bytes0, slice), 100, 40 * slice, 9, 77)) << slice;
+        EXPECT_TRUE(is_rgba(centre(bytes1, slice), 150, 40 * slice, 9, 77)) << slice;
+    }
+    // Writes took slices 2 and 3 away. The pass fills both; slice 0 keeps what it had.
+    for (auto& [key, image] : persistent_color_target_cache())
+        if (key.id == kId0) image.valid_volume_slices[2] = image.valid_volume_slices[3] = 0;
+    ASSERT_TRUE(render_two_targets({kId0, kDepth, 3, 1, later.data()},
+                                   {kId1, kDepth, 3, 1, later.data()}, mesh, fragment, 1));
+    ASSERT_TRUE(readback(kId0, kDepth, bytes0));
+    EXPECT_TRUE(is_rgba(centre(bytes0, 0), 100, 0, 9, 77));
+    EXPECT_TRUE(is_rgba(centre(bytes0, 2), 200, 80, 9, 77));
+    EXPECT_TRUE(slot0_slice(bytes0, 3, 0));
 }
 
 TEST(VolumeMultiTarget, EachSlotRoutesLayersFromItsOwnFirstSlice) {

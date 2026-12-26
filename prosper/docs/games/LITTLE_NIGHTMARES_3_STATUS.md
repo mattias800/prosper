@@ -29,6 +29,12 @@ t≈60 s before.
 [progress] t=356.9s submits=9817 draws_cum=376986 dispatches=80095 flips=1067 presents=6606
 ```
 
+### 2026-12-26: the scene behind the title renders
+
+The title's 3D scene was black under its text. Its colour grading table is a 3D texture drawn by one
+draw whose program picks the layer, and all layers landed in the first. No frame of a 170 s run was
+yellow; the section below is kept until that is checked on a longer run.
+
 ### The open defect: the UI's background clears to yellow instead of black
 
 Menu frames are intermittently degraded: the background behind the UI is `RGB(255,255,0)` where it

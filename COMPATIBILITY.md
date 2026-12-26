@@ -57,9 +57,9 @@ Last updated: 2026-10-12
 | *Syberia: Remastered* | `PPSA30140` | Unity / IL2CPP | 🚧 First playable scene | [#1811](https://github.com/mattias800/prosper/issues/1811) |
 | *Tales of Graces f Remastered* | `PPSA19991` | Unity / IL2CPP | 🚧 Lhant Hill prologue gameplay; movie frames render with collapsed chroma ([#2731](https://github.com/mattias800/prosper/issues/2731)) | [#1889](https://github.com/mattias800/prosper/issues/1889) |
 | *Astro Bot* | `PPSA21564` | ASOBI (in-house) | 🚧 Opening sequence and title screen | [#1809](https://github.com/mattias800/prosper/issues/1809) |
-| *The Forgotten City* | `PPSA03026` | Unreal Engine | 🚧 Title screen | [#1890](https://github.com/mattias800/prosper/issues/1890) |
+| *The Forgotten City* | `PPSA03026` | Unreal Engine | 🚧 Title screen, and a route into the opening scene up to the name entry; parts of the world are wrongly green | [#1890](https://github.com/mattias800/prosper/issues/1890) |
 | *Tactics Ogre: Reborn* | `PPSA03839` | — | 🚧 First tutorial battle | [#1892](https://github.com/mattias800/prosper/issues/1892) |
-| *Little Nightmares III* | `PPSA05143` | Unreal Engine 4 | 🚧 Boot splash sequence and title screen; most title frames carry a yellow tint | [#1893](https://github.com/mattias800/prosper/issues/1893) |
+| *Little Nightmares III* | `PPSA05143` | Unreal Engine 4 | 🚧 Boot splash sequence and title screen with its 3D scene | [#1893](https://github.com/mattias800/prosper/issues/1893) |
 | *Crisis Core –Final Fantasy VII– Reunion* | `PPSA07809` | Unreal Engine 4 | 🚧 Title screen, on a throttled route. **2026-10-09: a default launch survived 300 s without faulting** (one run) and holds on the game's autosave notice, because the route presses Cross before the notice appears | [#1894](https://github.com/mattias800/prosper/issues/1894) |
 | *The House of the Dead 2: Remake* | `PPSA24203` | — | 🚧 Training 1 gameplay | [#1896](https://github.com/mattias800/prosper/issues/1896) |
 | *Bendy and the Dark Revival* | `PPSA27624` | Unity / IL2CPP | 🚧 Chapter 1 gameplay; the menu's background video is not composited | [#1897](https://github.com/mattias800/prosper/issues/1897) |
@@ -72,7 +72,7 @@ Last updated: 2026-10-12
 | *Metaphor: ReFantazio* | `PPSA20800` | Atlus GFD | 🚧 **Title screen** and title menu, reached through the first-boot setup (language, network prompt, brightness) and the opening movie; with the setup saved, NEW GAME plays the storybook prologue to name entry. Movies render as horizontal stripes ([#3801](https://github.com/mattias800/prosper/issues/3801)). The black screen after the SYSTEM page was the PSN sign-in dialog never finishing ([#3784](https://github.com/mattias800/prosper/issues/3784)) | [#2876](https://github.com/mattias800/prosper/issues/2876) |
 | *Judgment* | `PPSA02739` | Ryu Ga Gotoku (PAR) | 🔬 Rung 0 — boots and runs indefinitely without faulting, executes real GPU draws and presents 4K frames with zero recompiler rejections, but every frame is pure black ([#2923](https://github.com/mattias800/prosper/issues/2923)) | [#2880](https://github.com/mattias800/prosper/issues/2880) |
 | *BALAN WONDERWORLD* | `PPSA02058` | Unreal Engine 4 | 🔬 Rung 2 — a routed run answers the language menu's own *"Are you sure you want to change the game language to English?"* modal, which needs **Down** and not Cross, and reaches the title screen at t≈15 s, the main menu, and the opening story cutscene, which is a **decoded 4K H.264 movie** (two VA-API access-unit decoders open at t≈126 s, 3070 pictures) composited by prosper. No stage loads in 717 s, and the wrong composite still takes most frames ([#2932](https://github.com/mattias800/prosper/issues/2932)). Route: `prosper/scripts/balan-PPSA02058/`. **Regressed on `main` 2026-10-09:** the launch faults about 10 s in, before anything renders ([#4805](https://github.com/mattias800/prosper/issues/4805)) | [#2882](https://github.com/mattias800/prosper/issues/2882) |
-| *Stray* | `PPSA02101` | Unreal Engine 4 | 🔬 Rung 2 — a Cross-only route accepts the brightness-calibration screen its own `✕ Accept` prompt names, and reaches the first map load (`hk_project_mainstart`, t≈37 s, absent from every default run). The world then composites as a flat **letterboxed** clear, so no scene renders ([#2932](https://github.com/mattias800/prosper/issues/2932)). Route: `prosper/scripts/stray-PPSA02101/` | [#2883](https://github.com/mattias800/prosper/issues/2883) |
+| *Stray* | `PPSA02101` | Unreal Engine 4 | 🔬 Rung 2 — a Cross-only route accepts the brightness-calibration screen its own `✕ Accept` prompt names, and reaches the first map load (`hk_project_mainstart`, t≈37 s, absent from every default run). The scene with the two cats renders in full; no input has been given to it yet. Route: `prosper/scripts/stray-PPSA02101/` | [#2883](https://github.com/mattias800/prosper/issues/2883) |
 | *Little Nightmares II* | `PPSA02154` | Unreal Engine 4 | 🔬 Rung 1 — a 4K logo sequence (Bandai Namco → Tarsier → Unreal) renders for ~130 s, then the composite is a flat white 4K clear for the remaining 260 s of a 390 s run and no title screen is reached ([#2932](https://github.com/mattias800/prosper/issues/2932)); it also calls the unregistered `sceAgcDcbDrawIndirect` ([#2929](https://github.com/mattias800/prosper/issues/2929)) | [#2884](https://github.com/mattias800/prosper/issues/2884) |
 | *Spacebase Startopia* | `PPSA02846` | Unity 2020.3.1 / IL2CPP | 🔬 Rung 0 — boots in 447 ms, publishes 3 flips and one black 1080p frame, then stops submitting while its own threads and FMOD audio keep running ([#2933](https://github.com/mattias800/prosper/issues/2933)) | [#2887](https://github.com/mattias800/prosper/issues/2887) |
 | *Sifu* | `PPSA03001` | Unreal Engine 4 | 🔬 Rung 0 — every frame is a flat 4K clear, white then magenta. Two further defects on the same boot: a GPU hard recovery from a compute submit, in 2 of 3 runs and both naming the same program ([#2935](https://github.com/mattias800/prosper/issues/2935)), and the guest's own out-of-memory assert in the third ([#2908](https://github.com/mattias800/prosper/issues/2908) — recorded there as shared with *Khazan*, which is falsified: Sifu does not import `libScePsml` at all, and that is Khazan's cause) | [#2885](https://github.com/mattias800/prosper/issues/2885) |
@@ -636,8 +636,10 @@ The boot splash sequence and the title screen render at native 3840×2160 on a d
 logo, the player slot and the Start prompt all legible. The render-thread stall that used to end the run
 before the title is gone.
 
-The title screen is still degraded: most composited frames arrive with the red and green channels forced
-to maximum, which reads as a flat yellow background under otherwise-correct content.
+The 3D scene behind the title renders since 2026-12-26; it was black before, and for a time yellow
+([#2014](https://github.com/mattias800/prosper/issues/2014)).
+
+<p align="center"><img src="assets/screenshots/little-nightmares-3-title-scene-20261226.webp" alt="Little Nightmares III — the title scene, a dark house front in blue-green fog"></p>
 
 **A default launch used to be blocked by a defect of ours, now fixed.** prosper's `/savedata0` mount
 was a single host directory shared by every title, so this game read an `OptionSettings` slot written
@@ -780,10 +782,13 @@ then holds. Its prompt reads `✕ Accept`, and on this default route nothing pre
 [`prosper/scripts/stray-PPSA02101/reach-first-map.pad`](prosper/scripts/stray-PPSA02101/reach-first-map.pad)
 does, and it is the one of these three titles whose on-screen glyph really is sufficient: Cross
 accepts the screen and carries the main menu behind it, and the first map load
-(`hk_project_mainstart`) follows at t ≈ 36.5 s — absent from every default run measured. There is
-no capture of what is behind it because there is nothing to show: the frames after the load are
-letterboxed with a flat single-colour fill between the bars, and a flat clear is not progression
-evidence. See
+(`hk_project_mainstart`) follows at t ≈ 36.5 s — absent from every default run measured. The scene
+after it, two cats in front of a rainy opening, renders in full since 2026-12-26: its fog volume used
+to start from opaque black, and only one of its colour table's 32 layers was drawn.
+
+<p align="center"><img src="assets/screenshots/stray-cats-20261226.webp" alt="Stray — two cats in silhouette in front of a blue-green rainy opening framed by plants"></p>
+
+See
 [`prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md`](prosper/docs/games/NEVER_BOOTED_SURVEY_2026_08.md) and the
 [tracker](https://github.com/mattias800/prosper/issues/2883).
 

@@ -157,8 +157,9 @@ by the normal backend; neither is a new device, allocator policy or independent 
 
 `render_volume_slots.h` is the SHIPPING contract of a layered colour pass with any number of
 volume targets (#4643): which slots one layered framebuffer can hold together, the per-slot 2D-array
-attachment views and slice bookkeeping, and when a split of such a pass carries every slot on the
-GPU. `render_pass_segments.h` is where a logical batch is cut into physical render-pass segments
+attachment views and slice bookkeeping, the upload of what memory holds into slices nobody drew yet,
+and when a split of such a pass carries every slot on the GPU. `render_color_seeds.h` is the same
+upload for the 2D slots. `render_pass_segments.h` is where a logical batch is cut into physical render-pass segments
 (depth-feedback transitions, merged-NGG draws) and the per-segment contract; it was moved verbatim
 out of `render_runner.h`, which includes both at their original points.
 

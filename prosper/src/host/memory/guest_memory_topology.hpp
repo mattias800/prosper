@@ -36,6 +36,20 @@ private:
 // churn; mapping transactions (including guest protection changes) invalidate cached slices.
 uint64_t guest_memory_mapping_generation(const GuestMappingLease& lease);
 
+// Whether guest addresses are all this process knows of guest memory. A process that replays a
+// capture sets this, once, before it renders anything.
+//
+// Distinct guest addresses can name the same physical bytes, so the relation of two ranges is a
+// question for the mapping table. A replay has no mapping table: every answer was Unknown, every
+// write revoked every retained depth image wherever it was (#4619), and every volume a draw had
+// rendered was lost to the next write. A capture carries guest addresses and nothing about what
+// backs them, so there the addresses are all there is to compare. The trade: a replay that writes
+// through an alias address does not see that it reached the other one.
+inline bool& guest_addresses_name_memory() {
+    static bool by_address = false;
+    return by_address;
+}
+
 GuestMemoryTopologyRelation guest_memory_topology_relation(uint64_t first_address,
                                                            uint64_t first_size,
                                                            uint64_t second_address,
