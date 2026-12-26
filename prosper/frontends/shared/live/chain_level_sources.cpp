@@ -151,13 +151,41 @@ const uint8_t* chain_allocation(const ShaderResource& resource, const MipChainPl
     return reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(resource.gpu_addr - below));
 }
 
+namespace {
+void detile_level(const ShaderResource& resource, const MipChainLevel& source,
+                  const uint8_t* allocation_base, uint8_t* destination) {
+    const uint32_t texel_bytes = resource.mip_chain_bytes_per_block;
+    const uint8_t* bytes = allocation_base + source.byte_offset;
+    if (source.in_tail)
+        prosper::gpu::detile_surface_level(destination, bytes, source.byte_size, source.width,
+                                           source.height, resource.tile_mode, texel_bytes,
+                                           source.tail_x, source.tail_y);
+    else
+        prosper::gpu::detile_surface(destination, bytes, source.width, source.height,
+                                     resource.tile_mode, 0, texel_bytes);
+}
+}   // namespace
+
+const char* fill_guest_levels(const ShaderResource& resource, const MipChainPlan& plan,
+                              std::span<const uint64_t> staging_offsets,
+                              const std::vector<bool>& wanted, uint8_t* upload) {
+    const uint8_t* allocation_base = chain_allocation(resource, plan);
+    if (!allocation_base) return "declared mip chain allocation unreadable";
+    if (staging_offsets.size() != plan.level_count || wanted.size() != plan.level_count || !upload)
+        return "mip chain has no staging layout";
+    for (uint32_t level = 0; level < plan.level_count; ++level)
+        if (wanted[level])
+            detile_level(resource, plan.levels[level], allocation_base,
+                         upload + (level ? staging_offsets[level] : 0u));
+    return nullptr;
+}
+
 const char* fill_chain_levels(const ShaderResource& resource, const MipChainPlan& plan,
                               std::span<const uint64_t> staging_offsets, ChainNeed need,
                               uint8_t* upload) {
     const uint8_t* allocation_base = chain_allocation(resource, plan);
     if (!allocation_base) return "declared mip chain allocation unreadable";
     if (staging_offsets.size() != plan.level_count) return "mip chain has no staging layout";
-    const uint32_t texel_bytes = resource.mip_chain_bytes_per_block;
     for (uint32_t level = 1; level < plan.level_count; ++level) {
         const MipChainLevel& source = plan.levels[level];
         uint8_t* destination = upload + staging_offsets[level];
@@ -172,14 +200,7 @@ const char* fill_chain_levels(const ShaderResource& resource, const MipChainPlan
             announce_stale_level(resource, level,
                                  "the renderer holds another level of the packed tail, which has "
                                  "the same address, so this one may have been rendered too");
-        const uint8_t* bytes = allocation_base + source.byte_offset;
-        if (source.in_tail)
-            prosper::gpu::detile_surface_level(destination, bytes, source.byte_size, source.width,
-                                               source.height, resource.tile_mode, texel_bytes,
-                                               source.tail_x, source.tail_y);
-        else
-            prosper::gpu::detile_surface(destination, bytes, source.width, source.height,
-                                         resource.tile_mode, 0, texel_bytes);
+        detile_level(resource, source, allocation_base, destination);
     }
     return nullptr;
 }

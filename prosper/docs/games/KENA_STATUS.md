@@ -176,7 +176,7 @@ Measured on Linux/RADV, `prosper-app` in a visible window, `PROSPER_NULL_PAGE=1`
   `0x5008750000` still adds about 0.02 sky diffuse to the cave walls. How its contrast curve and
   distance fade use the near-zero AO was not settled. The sky-light constants (colour 0.041/0.060/0.100)
   are small, so the SH irradiance source is the open question (see #4768: the sky cube is copied
-  into a cube by `0x5006e80000`, which is the #3742 gap).
+  into a cube by `0x5006e80000`, which was the #3742 gap; cubes can be stored since 2026-12-26).
 - **The fix that exists, and why it is not merged.** Branch `kena/dfao-int3d-wip` gives integer
   formats 3D support bits (25..28) and lets the recompiler declare R16ui/R32ui/R8ui 3D storage.
   - A test in `test_game_compute` pins it: a 3D R16 store reflects typed R16ui and writes tiled guest

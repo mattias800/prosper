@@ -41,6 +41,7 @@
 #include "shared/live/compute_image_decline.hpp"
 #include "shared/live/compute_view_swizzle.hpp"
 #include "shared/live/folded_target_bits.hpp"
+#include "shared/live/chain_level_seeds.hpp"
 #include "shared/live/chain_level_sources.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/live/uint10_11_11_upload.hpp"
@@ -2524,7 +2525,7 @@ struct VulkanComputeContext {
                     break;
             }
             const bool kept = !seeds[l].image && array != image_cache.end() &&
-                              array->second.layer_watches.kept(l, *layers, array_valid);
+                              array->second.layer_watches.kept(l, layers->count, array_valid);
             words.append(" ").append(kept ? "kept" : compute_transfer_borrow_result_name(result));
             complete = complete && (kept || seeds[l].image);
         }
@@ -2536,6 +2537,57 @@ struct VulkanComputeContext {
             if (seed.image) release_cached_image(seed.key);
         seeds.clear();
         return false;
+    }
+    // The levels that the renderer does not hold (`seeds` names those it does, or is empty): from
+    // the results that dispatches stored, from the image kept under `key` where guest memory did not
+    // change since, else by upload. False when every level is guest memory's: the ordinary path
+    // validates such a chain as a whole. `filled` says that an earlier binding of this dispatch
+    // fills the image under `key`: its watches have to catch a write since then, so they stay.
+    bool borrow_image_levels(const ComputeImageCacheKey& key, bool filled,
+                             const prosper::gpu::ShaderResource& consumer,
+                             const prosper::gpu::MipChainPlan& plan, VkFormat native_format,
+                             uint64_t program, std::vector<BoundImage::LayerSeed>& seeds) {
+        bool on_gpu = !seeds.empty();
+        seeds.resize(plan.level_count);
+        const auto kept_chain = image_cache.find(key);
+        const bool entry = kept_chain != image_cache.end();
+        const bool valid = entry && kept_chain->second.content_valid;
+        auto* watches = entry && !filled ? &kept_chain->second.layer_watches : nullptr;
+        std::string words;
+        std::vector<bool> kept(plan.level_count);
+        for (uint32_t l = 0; l < plan.level_count; ++l) {
+            if (seeds[l].target_addr) continue;
+            const uint64_t address = prosper::gpu::mip_chain_level_address(consumer, plan, l);
+            // Watch a level before anything reads it, and before a result is found to be current: a
+            // write after that must count against this image.
+            kept[l] = watches && watches->kept(l, plan.level_count, valid);
+            if (watches && !kept[l])
+                watches->arm(l, plan.level_count, address, plan.levels[l].byte_size);
+            for (const auto& [stored, unused] : image_cache) {
+                if (native_format == VK_FORMAT_UNDEFINED || consumer.host_data ||
+                    !prosper::frontend::stores_level_of(stored, consumer, plan.levels[l], address,
+                                                        static_cast<uint32_t>(native_format)))
+                    continue;
+                seeds[l].key = stored;
+                if (borrow_cached_image_for_compute_transfer(stored, consumer, seeds[l].image))
+                    break;
+            }
+            on_gpu |= seeds[l].image != VK_NULL_HANDLE;
+        }
+        for (uint32_t l = 0; l < plan.level_count; ++l) {
+            auto& seed = seeds[l];
+            seed.upload = !seed.image && !kept[l];
+            words += seed.target_addr ? " renderer" : seed.image ? " result" : " memory";
+            // Without a fill to follow, a level that was not kept is unproven.
+            if (watches && (seed.target_addr || (!on_gpu && !kept[l])))
+                watches->forget(l, plan.level_count);
+        }
+        if (!on_gpu) {
+            seeds.clear();
+            return false;
+        }
+        prosper::frontend::report_chain_sources(consumer, program, words);
+        return true;
     }
     // The last acquire compared the image with memory as it is now. The submit's journal cannot say
     // that, for it does not see the CPU's writes; nor can the page watch, for it is armed after an
@@ -7032,7 +7084,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         !spirv_override.words.empty() &&
         (!spirv_override.targeted || spirv_override.code_addr == item.code_addr);
     const auto& source_spirv = override_applies ? spirv_override.words : item.spirv;
-    auto write_masks = prepare_storage_write_masks(source_spirv, item.resources);
+    auto write_masks = prepare_storage_write_masks(
+        source_spirv, prosper::frontend::storage_cubes_as_arrays(source_spirv, item.resources));
     if (!write_masks.error.empty()) {
         static std::atomic<uint32_t> reported{0};
         if (reported.fetch_add(1, std::memory_order_relaxed) < 24)
@@ -7579,6 +7632,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 release_live_render_target_image(images[i].resource->gpu_addr);
             if (images[i].imported || images[i].depth_bits_source || images[i].color_bits_source)
                 release_live_render_target_image(images[i].imported_addr);
+            prosper::frontend::release_renderer_levels(images[i].layer_seeds);
             if (images[i].alias_of != SIZE_MAX) continue;
             if (images[i].sampler) vkDestroySampler(ctx.device, images[i].sampler, nullptr);
             if (images[i].view) vkDestroyImageView(ctx.device, images[i].view, nullptr);
@@ -8252,13 +8306,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const bool one_layer_2d_array_view =
                 dim_2d_array && r->depth == 1 && !image_descriptors[i].image_multisampled;
             const bool several_layers_2d = dim_2d_array && !one_layer_2d_array_view;
-            // A cube T# bound as a 2D-ARRAY STORAGE image -- Sonic Frontiers' Cyber Space compute
-            // `0x200581bb00`, guest `dim=3` 32x32x6 against `shader{dim=1 arrayed=1 storage=1}` --
-            // is deliberately NOT admitted here, and stays in the skip. Binding it is the easy
-            // half; the storage WRITEBACK is the half that does not work, because its layered arm
-            // is `backend_uses_2d_array`, which requires `img_dim == 5`. A cube is `img_dim == 3`,
-            // so the dispatch writes six faces and publishes one with no diagnostic -- strictly
-            // worse than this loud refusal. See #3742 for the evidence and what a fix needs.
             // A binding whose every image access is an OpImageQuery* needs its DIMENSIONS
             // reported and none of its texels. The layered shapes this gate otherwise
             // refuses are refused because materialising their CONTENT is unsolved -- tiling,
@@ -8463,9 +8510,21 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const auto chain_need = chain_needs[i];
             const bool fetches_chain = chain_need == prosper::frontend::ChainNeed::Fetched &&
                                        shader_resource_compute_mip_chain_levels(*r) > 1u;
+            // Where every level can be had on the GPU as it is, the image is assembled there, for a
+            // module that samples other levels too.
+            const prosper::gpu::MipChainPlan assembled_chain =
+                !bi.storage && chain_need != prosper::frontend::ChainNeed::BaseLevel &&
+                        (renderer_owned ||
+                         !depth_import_eligible)   // a depth plane has its own import
+                    ? prosper::frontend::assembled_chain_plan(*r)
+                    : prosper::gpu::MipChainPlan{};
+            if (assembled_chain.valid &&
+                prosper::frontend::pin_renderer_levels(*r, assembled_chain, ctx.device,
+                                                       render_scale, bi.layer_seeds))
+                renderer_owned = false;   // level zero is the renderer's image or guest memory
             if (!bi.storage && (renderer_owned || depth_import_eligible) &&
-                !(renderer_owned && fetches_chain) && !dim_1d && !dim_3d && !several_layers_2d &&
-                r->depth == 1 && !r->depth_compare) {
+                bi.layer_seeds.empty() && !(renderer_owned && fetches_chain) && !dim_1d &&
+                !dim_3d && !several_layers_2d && r->depth == 1 && !r->depth_compare) {
                 LiveTargetImageImport import;
                 const bool scalable_normalized_sampling =
                     image_descriptors[i].normalized_sampling &&
@@ -9218,14 +9277,18 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     bi.mip_levels = mip_chain.level_count;
                 }
             }
+            if (!bi.layer_seeds.empty() && chain_levels == 1u) {
+                skip_image(r, "a mip chain in the renderer's images has no binding shape");
+                break;
+            }
             if (chain_levels == 1u && chain_need == prosper::frontend::ChainNeed::Sampled)
                 prosper::frontend::announce_base_level_only(*r, item.code_addr,
                                                             renderer_owned || bi.imported);
-            const VkDeviceSize sbytes = native_bc_format != VK_FORMAT_UNDEFINED
-                                            ? static_cast<VkDeviceSize>((r->width + 3u) / 4u) *
-                                                  ((r->height + 3u) / 4u) *
-                                                  bc_block_bytes(r->format) * sampled_layers
-                                            : volume_texels * texel_bytes + mip_chain_extra_bytes;
+            const VkDeviceSize sbytes =
+                native_bc_format != VK_FORMAT_UNDEFINED
+                    ? static_cast<VkDeviceSize>((r->width + 3u) / 4u) * ((r->height + 3u) / 4u) *
+                          bc_block_bytes(r->format) * (dim_3d ? r->depth : sampled_layers)
+                    : volume_texels * texel_bytes + mip_chain_extra_bytes;
             if (!sbytes || sbytes > kMaxComputeImageBytes) {
                 skip_image(r, "expanded image exceeds the 512 MiB backend bound"); break;
             }
@@ -9255,7 +9318,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // Resolve and validate the guest source before allocating staging. A proven cache
                 // hit can then avoid the staging buffer/map as well as conversion and GPU upload.
                 if (sampled_bpb && dim_3d) {
-                    skip_image(r, "block-compressed 3D texture deferred"); break;
+                    const ShaderResource blocks = prosper::gpu::blocks_as_texels(*r);
+                    if (!prosper::gpu::volume_layout_applies(blocks, sampled_bpb)) {
+                        skip_image(
+                            r, "block-compressed 3D texture in a layout that is not a volume's");
+                        break;
+                    }
+                    sampled_guest_need = prosper::gpu::volume_source_bytes(blocks, sampled_bpb);
                 } else if (sampled_bpb) {
                     const uint32_t bw = (r->width + 3) / 4, bh = (r->height + 3) / 4;
                     const size_t slice = r->tile_mode
@@ -9514,7 +9583,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 const auto cache_span = compute_sampled_cache_span(
                     *r, bi.mip_levels, sampled_guest_need, mip_chain);
                 if (!cache_span.eligible) bi.cache_candidate = false;
-                if (bi.mip_levels > 1u &&
+                if (bi.mip_levels > 1u && bi.layer_seeds.empty() &&
                     prosper::frontend::renderer_holds_chain_level(*r, mip_chain))
                     bi.cache_candidate = false;   // guest memory does not say when they change
                 const VkFormat transfer_native_format =
@@ -9579,6 +9648,22 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         // fixed at creation, so that is a fault, not a hit. This is the SAMPLED
                         // key -- the storage key below carries the same term.
                         native_cube_sampled};
+                    if (assembled_chain.valid && bi.mip_levels > 1u) {
+                        auto key = bi.cache_key;
+                        key.assembled = true;
+                        const bool filled =
+                            std::any_of(images.begin(), images.begin() + i, [&](const auto& prior) {
+                                return prior.persistent && prior.has_level_seeds() &&
+                                       prior.cache_key == key;
+                            });
+                        if (ctx.borrow_image_levels(key, filled, *r, mip_chain,
+                                                    transfer_format_match ? transfer_native_format
+                                                                          : VK_FORMAT_UNDEFINED,
+                                                    item.code_addr, bi.layer_seeds)) {
+                            bi.cache_key = key;
+                            bi.compute_transfer_seed_borrowed = true;
+                        }
+                    }
                     // An ordinary native typed 2D image or native typed 3D volume is byte- and
                     // format-identical to the sampled upload that follows it. Borrow that retained
                     // result only as a TRANSFER source: the sampled cache remains a separate image so
@@ -9663,6 +9748,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         bi.compute_transfer_seed_borrowed ? nullptr : cache_guest_source,
                         image_validation_epoch, bi.image, bi.memory, bi.upload_skipped,
                         !bi.compute_transfer_seed_borrowed);
+                    if (bi.has_level_seeds())   // the same chain with another sampler
+                        bi.upload_skipped =
+                            bi.persistent &&
+                            std::any_of(images.begin(), images.begin() + i, [&](const auto& prior) {
+                                return prior.persistent && prior.image == bi.image &&
+                                       prior.has_level_seeds();
+                            });
                     if (bi.persistent && bi.upload_skipped)
                         g_sampled_image_upload_skips.fetch_add(1, std::memory_order_relaxed);
                     // `input` was read before the watches were armed.
@@ -9689,6 +9781,10 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     cache_lookup_ms = std::chrono::duration<double, std::milli>(
                         ComputeClock::now() - cache_lookup_start).count();
                 }
+                if (!bi.cache_candidate && !bi.layer_seeds.empty())
+                    bi.compute_transfer_seed_borrowed =
+                        ctx.borrow_image_levels({}, false, *r, mip_chain, VK_FORMAT_UNDEFINED,
+                                                item.code_addr, bi.layer_seeds);
                 transfer_gate_census.record_sampled_gates(
                     transfer_gate_observation.role, *r, bi.binding,
                     bi.cache_candidate, bi.persistent, ordinary_2d_view,
@@ -9704,7 +9800,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             ScopedMappedMemory upload_mapping(ctx);
             const size_t upload_size =
                 (bi.imported || bi.depth_bits_source || bi.color_bits_source ||
-                 bi.has_renderer_seed() || bi.compute_transfer_seed_borrowed)
+                 bi.has_renderer_seed() ||
+                 (bi.compute_transfer_seed_borrowed && !bi.uploads_seed_levels()))
                     ? size_t{0}
                     : (size_t)sbytes;
             // Writable storage needs an output destination even on a validated input hit.
@@ -9714,7 +9811,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 if (!bi.imported && !bi.color_bits_source &&
                     (bi.storage_writeback || bi.depth_bits_source ||
                      (bi.standalone_seed.valid() && bi.packed_r11_storage) ||
-                     (!bi.has_renderer_seed() && !bi.compute_transfer_seed_borrowed &&
+                     (!bi.has_renderer_seed() &&
+                      (!bi.compute_transfer_seed_borrowed || bi.uploads_seed_levels()) &&
                       !(bi.persistent && bi.upload_skipped)))) {
                     VkBufferCreateInfo sci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
                     sci.size = sbytes;
@@ -9734,7 +9832,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     }
                     upload_mapping.memory = staging_memory[i];
                     if (!bi.depth_bits_source && !bi.has_renderer_seed() &&
-                        !bi.compute_transfer_seed_borrowed &&
+                        (!bi.compute_transfer_seed_borrowed || bi.uploads_seed_levels()) &&
                         !(bi.persistent && bi.upload_skipped) &&
                         !vk_ok(ctx.map_memory(staging_memory[i], 0, sbytes, &upload_mapping.data),
                                "image-staging-map")) {
@@ -9872,8 +9970,6 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 // same argument list. The term does real work only on the sampled key above, where
                 // a cached image created without CUBE_COMPATIBLE must MISS rather than be handed
                 // to a cube view (the flag is fixed at creation, so that is a fault, not a hit).
-                // An earlier head of this PR also admitted a cube bound as 2D-array STORAGE, which
-                // would have made this term live here; that shape is withdrawn (#3742).
                 bi.cache_key = storage_image_cache_key(
                     *r, static_cast<uint32_t>(guest_bytes), image_format, 1u,
                     native_cube_sampled);
@@ -10485,6 +10581,16 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     bool mip_chain_levels_written = false;
                     const bool needs_sampled_upload = !bi.upload_skipped &&
                         !bi.compute_transfer_seed_borrowed;
+                    if (bi.uploads_seed_levels() && !bi.upload_skipped) {
+                        std::vector<bool> wanted(bi.layer_seeds.size());
+                        std::transform(bi.layer_seeds.begin(), bi.layer_seeds.end(), wanted.begin(),
+                                       [](const auto& seed) { return seed.upload; });
+                        if (const char* reason = prosper::frontend::fill_guest_levels(
+                                *r, mip_chain, bi.mip_staging_offsets, wanted, upload)) {
+                            skip_image(r, reason);
+                            break;
+                        }
+                    }
                     const bool native_texels =
                         rgba8 || uint8 || r11g11b10 || unorm2_10_10_10 || sampled_uint2_10_10_10 ||
                         sampled_unorm8_native || sampled_unorm16_native || sampled_uint8_native ||
@@ -10522,7 +10628,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     } else if (needs_sampled_upload && bpb) {   // BCn: (block-detile ->) decode
                         const uint32_t bw = (r->width + 3) / 4, bh = (r->height + 3) / 4;
                         const size_t linear_slice = static_cast<size_t>(bw) * bh * bpb;
-                        const uint32_t layers = sampled_layers;
+                        const uint32_t layers = dim_3d ? r->depth : sampled_layers;
                         prosper::frontend::ScratchBuffer linear;
                         const bool layered = layers > 1;
                         const size_t selected_slice = r->in_mip_tail
@@ -10536,8 +10642,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                             ? 0u : r->layer_mip_offset_bytes;
                         const bool padded_linear = !r->tile_mode &&
                             (r->layer_stride_bytes || r->linear_row_pitch_bytes);
-                        const bool remap = r->tile_mode || padded_linear || level_offset ||
-                            (layered && layer_stride != linear_slice);
+                        const bool remap = dim_3d || r->tile_mode || padded_linear ||
+                                           level_offset ||
+                                           (layered && layer_stride != linear_slice);
                         const bool native_blocks = native_bc_format != VK_FORMAT_UNDEFINED;
                         const uint8_t* decode_source = src;
                         uint8_t* linear_blocks = upload;   // native: the blocks are the upload
@@ -10553,7 +10660,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         } else if (!remap && native_blocks) {
                             std::memcpy(upload, src, linear_slice * layers);
                         }
-                        if (remap) {
+                        if (dim_3d) {
+                            if (!prosper::gpu::detile_volume_source(
+                                    linear_blocks, src, need, prosper::gpu::blocks_as_texels(*r),
+                                    bpb)) {
+                                skip_image(r, "block-compressed volume detile failed");
+                                break;
+                            }
+                        } else if (remap) {
                             for (uint32_t layer = 0; layer < layers; ++layer) {
                                 const uint8_t* selected = src + layer_stride * layer + level_offset;
                                 uint8_t* linear_layer = linear_blocks + linear_slice * layer;
@@ -12285,7 +12399,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 prosper::frontend::record_borrowed_seed_copy(
                     command, bi,
                     {r->width, bi.stacked_cube ? r->height * 6u : r->height,
-                     bi.array_layers > 1 ? 1u : bi.texel_depth});
+                     bi.array_layers > 1 ? 1u : bi.texel_depth},
+                    staging[i], [&](VkImage source) {
+                        return std::any_of(
+                            images.begin(), images.begin() + i, [&](const auto& prior) {
+                                return prior.imported && prior.alias_of == SIZE_MAX &&
+                                       prior.image == source;
+                            });
+                    });
                 continue;
             }
             if (bi.has_renderer_seed()) {

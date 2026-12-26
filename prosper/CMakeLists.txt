@@ -5940,6 +5940,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resources.cpp
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
+                                               frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
@@ -5965,6 +5966,7 @@ endif()
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
                                                frontends/shared/live/chain_level_sources.cpp
+                                               frontends/shared/live/chain_level_seeds.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
@@ -6368,6 +6370,7 @@ endif()
                                                frontends/shared/live/submit_renderer/image_resources.cpp
                                                frontends/shared/live/submit_renderer/image_resource_state.cpp
                                                frontends/shared/live/submit_renderer/image_resource_bytes.cpp
+                                               frontends/shared/live/submit_renderer/guest_mip_levels.cpp
                                                frontends/shared/live/submit_renderer/integer_sampled_upload.cpp
                                                frontends/shared/live/submit_renderer/native_bc_chain_audit.cpp
                                                frontends/shared/live/submit_renderer/volume_chain_levels.cpp
@@ -6393,6 +6396,7 @@ endif()
                                                frontends/shared/live/sampled_rtt_compat.cpp
                                                frontends/shared/live/folded_target_bits.cpp
                                                frontends/shared/live/chain_level_sources.cpp
+                                               frontends/shared/live/chain_level_seeds.cpp
                                                frontends/shared/live/pipeline_observe_hook.cpp
                                                frontends/shared/present/present_blit.cpp
                                                frontends/shared/present/compute_scanout.cpp)
@@ -7090,6 +7094,7 @@ endif()
         SOURCES tests/gpu/execute/test_compute_mip_chain_sources.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        ENVIRONMENT PROSPER_COMPUTE_IMAGE_CACHE_MIN_KB=0 PROSPER_COMPUTE_STORAGE_IMAGE_CACHE_MIN_KB=0
         PROPERTIES TIMEOUT 180)
 
       prosper_add_gtest(test_ir_image_operand_coordinates_execution

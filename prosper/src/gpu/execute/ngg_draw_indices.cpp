@@ -21,8 +21,7 @@ NggIndexRestart read_ngg_index_restart(const GpuState& state) {
     const auto enable = state.uc.find(P::GE_MULTI_PRIM_IB_RESET_EN);
     restart.enabled = enable != state.uc.end() && (enable->second & 1u) != 0;
     const auto value = state.cx.find(P::VGT_MULTI_PRIM_IB_RESET_INDX);
-    restart.value_known = value != state.cx.end();
-    restart.value = restart.value_known ? value->second : 0u;
+    if (value != state.cx.end()) restart.value = value->second;
     return restart;
 }
 
@@ -35,10 +34,6 @@ NggDrawIndices decode_ngg_draw_indices(const void* bytes, uint32_t element_bytes
     }
     if (count == 0 || count > kNggMaxIndices || !bytes) {
         out.refusal = "ngg-index-count";
-        return out;
-    }
-    if (restart.enabled && !restart.value_known) {
-        out.refusal = "ngg-index-restart-unknown";
         return out;
     }
     const uint32_t restart_value = element_bytes == 2u ? restart.value & 0xffffu : restart.value;

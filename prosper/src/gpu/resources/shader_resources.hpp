@@ -45,8 +45,7 @@ enum class DataFormat : uint32_t {
     Sint8,
     // Block-compressed texture formats (4x4-texel blocks). A plain 2D sampled BC texture uploads
     // natively where the device samples BC (#3873); other shapes decode to RGBA8 on upload
-    // (bc_decode, #121/#290). BC6H SF16 and the SNORM BC4/5 variants are recognized but still
-    // skipped (gen5_image_format flags them). data_format_bytes() returns 0 for these (a
+    // (bc_decode, #121/#290). data_format_bytes() returns 0 for these (a
     // per-COMPONENT byte size is meaningless for a block format; use
     // Gen5ImageFormatInfo::bytes_per_block).
     Bc1,
@@ -85,7 +84,11 @@ enum class DataFormat : uint32_t {
     // IMG_FMT 34). Vulkan has no such format: a sampled image is widened to RGBA16_UINT, a storage
     // image goes through the raw RGBA32_UINT form.
     Uint10_11_11,
-    Last = Uint10_11_11,   // captures reject a larger value
+    // Signed block-compressed formats: BC4 and BC5 SNORM, and BC6H with signed half floats.
+    Bc4Snorm,
+    Bc5Snorm,
+    Bc6Signed,
+    Last = Bc6Signed,   // captures reject a larger value
 };
 
 // Address source for a const-fold-resolved graphics buffer fetch. Automatic preserves the legacy
@@ -808,8 +811,8 @@ constexpr bool shader_resource_uses_ordinary_2d_image(
 
 // Which 2D storage images may have the guest's own format. The backend creates the array view the
 // shader declares, with the resource's layers, and stages every layer on its own. A one-layer surface
-// may be described as plain 2D while its storage instruction keeps an array coordinate. MSAA, depth
-// and other mismatches of descriptor and view stay unsupported.
+// may be described as plain 2D while its storage instruction keeps an array coordinate, and a cube is
+// the array of its faces. MSAA, depth and other mismatches of descriptor and view stay unsupported.
 constexpr bool shader_resource_uses_native_2d_storage_image(const ShaderResource& resource,
                                                             bool shader_2d, bool shader_arrayed,
                                                             bool shader_multisampled) {
@@ -817,7 +820,7 @@ constexpr bool shader_resource_uses_native_2d_storage_image(const ShaderResource
                                                   shader_multisampled) ||
            (shader_2d && shader_arrayed && !shader_multisampled && !resource.depth_compare &&
             ((resource.img_dim == 1 && resource.depth == 1) ||
-             (resource.img_dim == 5 && resource.depth >= 1)));
+             ((resource.img_dim == 5 || resource.img_dim == 3) && resource.depth >= 1)));
 }
 
 // The RESOURCE half of "may this R32_UINT storage image be lowered to a detiled linear atomic SSBO"

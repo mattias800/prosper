@@ -10,6 +10,7 @@
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
+#include "shared/live/storage_dcc_plane.hpp"
 
 #include <gtest/gtest.h>
 
@@ -60,7 +61,9 @@ ComputeItem item_of(const std::vector<uint32_t>& code, std::vector<ShaderResourc
 class ComputeArrayViewHandoff : public testing::TestWithParam<Shape> {};
 
 // The dispatch stores `layers` layers of an array and the next one samples the last of them.
-void stored_array_is_filled_on_the_gpu(const Shape& shape, uint32_t layers) {
+// `stored_dim` is the T#'s dimension in the first dispatch: 5 for an array, 3 for a cube.
+void stored_array_is_filled_on_the_gpu(const Shape& shape, uint32_t layers,
+                                       uint32_t stored_dim = 5) {
     if (!prosper::test::render_vk_ctx().ok) GTEST_SKIP() << "no Vulkan device";
     std::vector<uint8_t> memory(size_t{256} * 4 * kHeight * layers, 0);
     ShaderResource stored{};
@@ -82,6 +85,7 @@ void stored_array_is_filled_on_the_gpu(const Shape& shape, uint32_t layers) {
     for (uint32_t c = 0; c < 4; ++c) stored.swizzle[c] = 4u + c;
     ShaderResource sampled = stored;
     sampled.cls = ResourceClass::Texture;
+    stored.img_dim = stored_dim;
     std::vector<uint32_t> read(kWidth, 0xdeadbeefu);
     ShaderResource output{};
     output.cls = ResourceClass::ConstantBuffer;
@@ -133,6 +137,39 @@ TEST_P(ComputeArrayViewHandoff, AOneLayerViewIsFilledOnTheGpu) {
 }
 TEST_P(ComputeArrayViewHandoff, AnArrayStoredWholeIsFilledOnTheGpu) {
     stored_array_is_filled_on_the_gpu(GetParam(), 3);
+}
+// A cube is six layers in memory. Before, a dispatch that stored one was not run (#3742).
+TEST_P(ComputeArrayViewHandoff, ACubeStoredAsAnArrayPublishesEveryFace) {
+    stored_array_is_filled_on_the_gpu(GetParam(), 6, 3);
+}
+
+// A dispatch that stores a cube marks the compression metadata of all six faces uncompressed.
+TEST(ComputeLayeredHandoff, EveryLayerOfAnArrayHasItsCompressionMetadata) {
+    const auto plane_of = [](uint32_t img_dim, uint32_t depth, std::vector<uint8_t>& codes) {
+        ShaderResource r{};
+        r.cls = ResourceClass::StorageImage;
+        r.img_dim = img_dim;
+        r.format = DataFormat::Unorm8;
+        r.num_components = 4;
+        r.width = r.height = 256;
+        r.depth = depth;
+        r.tile_mode = 27;
+        r.compression_enabled = true;
+        r.metadata_addr = 0x1000;
+        r.dcc_metadata_host_data = codes.data();
+        r.dcc_metadata_host_data_size = codes.size();
+        prosper::frontend::StorageDccPlane plane;
+        EXPECT_EQ(prosper::frontend::resolve_storage_dcc_plane(r, plane), nullptr);
+        return plane.bytes;
+    };
+    std::vector<uint8_t> codes(65536);
+    const size_t one = plane_of(1, 1, codes);
+    ASSERT_GT(one, 0u);
+    EXPECT_EQ(plane_of(5, 6, codes), one * 6);
+    EXPECT_EQ(plane_of(5, 6, codes), plane_of(3, 6, codes));
+    // A capture holds one layer's metadata for an array. It still replays.
+    std::vector<uint8_t> captured(one);
+    EXPECT_EQ(plane_of(5, 6, captured), one);
 }
 
 // Astro Bot fills layer 0 of a two-layer array through a one-layer view every frame and then samples

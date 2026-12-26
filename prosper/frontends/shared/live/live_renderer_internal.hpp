@@ -843,14 +843,16 @@ inline std::vector<uint8_t> inspection_rgba8(const std::vector<uint8_t>& pixels,
     // A native BCn texture (#3873) holds blocks, not texels: decode a copy for inspection only.
     if (const uint32_t block = prosper::test::backend_block_compressed_bytes(format)) {
         using prosper::gpu::DataFormat;
-        const DataFormat source =
-            format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ? DataFormat::Bc1
-            : format == VK_FORMAT_BC2_UNORM_BLOCK ? DataFormat::Bc2
-            : format == VK_FORMAT_BC3_UNORM_BLOCK ? DataFormat::Bc3
-            : format == VK_FORMAT_BC4_UNORM_BLOCK ? DataFormat::Bc4
-            : format == VK_FORMAT_BC5_UNORM_BLOCK ? DataFormat::Bc5
-            : format == VK_FORMAT_BC6H_UFLOAT_BLOCK ? DataFormat::Bc6
-                                                    : DataFormat::Bc7;
+        const DataFormat source = format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ? DataFormat::Bc1
+                                  : format == VK_FORMAT_BC2_UNORM_BLOCK    ? DataFormat::Bc2
+                                  : format == VK_FORMAT_BC3_UNORM_BLOCK    ? DataFormat::Bc3
+                                  : format == VK_FORMAT_BC4_UNORM_BLOCK    ? DataFormat::Bc4
+                                  : format == VK_FORMAT_BC5_UNORM_BLOCK    ? DataFormat::Bc5
+                                  : format == VK_FORMAT_BC6H_UFLOAT_BLOCK  ? DataFormat::Bc6
+                                  : format == VK_FORMAT_BC4_SNORM_BLOCK    ? DataFormat::Bc4Snorm
+                                  : format == VK_FORMAT_BC5_SNORM_BLOCK    ? DataFormat::Bc5Snorm
+                                  : format == VK_FORMAT_BC6H_SFLOAT_BLOCK  ? DataFormat::Bc6Signed
+                                                                           : DataFormat::Bc7;
         std::vector<uint8_t> rgba(texels * 4, 0);
         if (pixels.size() == prosper::test::backend_texture_bytes(format, width, height) &&
             block == prosper::gpu::bc_block_bytes(source))

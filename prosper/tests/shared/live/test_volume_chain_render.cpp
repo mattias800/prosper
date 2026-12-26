@@ -6,7 +6,9 @@
 // colour. Placement itself is checked against fixed addresses in test_volume_chain_upload; here the
 // chain is written through that layout.
 #include "fixtures/render_runner.h"
+#include "gpu/capture/gpu_capture.hpp"
 #include "gpu/execute/gpu_execute.hpp"
+#include "gpu/recompiler/ir/image_mip_clamp_cases.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/texture/tile.hpp"
@@ -200,4 +202,71 @@ TEST_F(VolumeChainRender, AChangeAnywhereInTheAllocationIsNoticed) {
     (void)render_submit_items({draw(texture(3, 0), 0x76000000)}, kTarget, kTarget);
     EXPECT_EQ(prosper::test::backend_texture_upload_stats().unique_uploads, 1u)
         << "level zero's last slab belongs to the validated range";
+}
+
+// A block-compressed 3D texture. Each slice has its own colour, so a renderer that reads one 2D slice
+// of blocks shows black or the first slice.
+TEST_F(VolumeChainRender, ABlockCompressedVolumeSamplesTheRightSlice) {
+    constexpr uint32_t kBlocks = kWidth / 4, kSlices = 16, kBc4Bytes = 8;
+    const size_t slice = size_t{kBlocks} * kBlocks;
+    const size_t bytes = tiled_volume_bytes(kBlocks, kBlocks, kSlices, kTile, kBc4Bytes);
+    ASSERT_TRUE(bytes && bytes <= kGuestBytes);
+    std::vector<uint64_t> ids(bytes / kBc4Bytes);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = i;
+    std::vector<uint64_t> where(slice * kSlices);
+    ASSERT_TRUE(detile_volume(reinterpret_cast<uint8_t*>(where.data()),
+                              reinterpret_cast<const uint8_t*>(ids.data()), bytes, kBlocks, kBlocks,
+                              kSlices, kTile, kBc4Bytes));
+    for (size_t i = 0; i < where.size(); ++i) {
+        const uint64_t red = i / slice * 15u + 10u;   // both endpoints: one colour per block
+        const uint64_t block = red | red << 8u;
+        std::memcpy(reinterpret_cast<uint8_t*>(guest_) + where[i] * kBc4Bytes, &block, kBc4Bytes);
+    }
+    notify_guest_gpu_write(guest_, kGuestBytes);
+
+    ShaderResource r = texture(1, 0);
+    r.format = DataFormat::Bc4;
+    r.num_components = 1;
+    r.depth = kSlices;
+    r.mip_chain_max_level = 0;
+    EXPECT_EQ(gpu_capture_resource_footprint(r), bytes);
+    const auto actual = render_submit_items({draw(r, 0x74100000)}, kTarget, kTarget);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    const auto z = static_cast<int>(kSliceCoordinate * static_cast<float>(kSlices));
+    for (size_t i = 0; i < actual.size(); i += 4) ASSERT_NEAR(actual[i], z * 15 + 10, 1) << i;
+}
+
+// The guest writes each level of an integer texture itself, and a pixel shader loads a level that it
+// computes (Stray's six-level RG16_UINT pyramid). No level can be generated from the one above it.
+TEST_F(VolumeChainRender, AnIntegerTexturesOwnLevelsAreLoaded) {
+    namespace chain = prosper::test::ir::image_mip_clamp;
+    for (const chain::Geometry& geometry : {chain::kAllTail64R32, chain::kNonTail256R32}) {
+        const uint32_t levels = geometry.max_mip + 1;
+        const std::vector<uint8_t> image = chain::image_bytes(geometry);
+        ASSERT_LE(image.size(), kGuestBytes);
+        std::memcpy(reinterpret_cast<void*>(guest_), image.data(), image.size());
+        notify_guest_gpu_write(guest_, kGuestBytes);
+        for (uint32_t level = 0; level < levels; ++level) {
+            SCOPED_TRACE(level);
+            ShaderResource r = chain::texture(levels, guest_, geometry);
+            r.binding = 4;
+            r.sgpr_base = 8;
+            DrawItem item = draw(r, 0x74200000 + level * 0x10000);
+            const uint32_t ps[] = {
+                0x7e000280u,           0x7e020280u,
+                0x7e040280u + level,   // v0, v1, v2 = 0, 0, level
+                0xf0040100u | 1u << 3, 0x00020400u,   // image_load_mip v4, v[0:2], s[8:15] dim:2D
+                0x3608088fu,   // v_and_b32 v4, 15, v4: a level's texels hold 0x7100 + level
+                0x7e080d04u,   // v_cvt_f32_u32 v4, v4
+                0x100808ffu,           std::bit_cast<uint32_t>(20.0f / 255),
+                0xf800000fu,           0x04040404u,
+                0xbf810000u,
+            };
+            item.fs = recompile_fragment(ps, std::size(ps), item.prt.get());
+            ASSERT_FALSE(item.fs.empty());
+            const auto actual = render_submit_items({item}, kTarget, kTarget);
+            ASSERT_FALSE(actual.empty());
+            EXPECT_EQ(actual[0], level * 20);
+        }
+    }
 }

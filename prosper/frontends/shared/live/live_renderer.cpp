@@ -337,6 +337,10 @@ uint32_t native_bc_sampled_format(const prosper::gpu::ShaderResource& resource,
         case DataFormat::Bc5: return VK_FORMAT_BC5_UNORM_BLOCK;
         case DataFormat::Bc6: return native_bc6h_hdr_enabled() ? VK_FORMAT_BC6H_UFLOAT_BLOCK : 0u;
         case DataFormat::Bc7: return VK_FORMAT_BC7_UNORM_BLOCK;
+        case DataFormat::Bc4Snorm: return VK_FORMAT_BC4_SNORM_BLOCK;
+        case DataFormat::Bc5Snorm: return VK_FORMAT_BC5_SNORM_BLOCK;
+        case DataFormat::Bc6Signed:
+            return native_bc6h_hdr_enabled() ? VK_FORMAT_BC6H_SFLOAT_BLOCK : 0u;
         default: return 0u;
     }
 }

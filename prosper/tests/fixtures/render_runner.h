@@ -90,6 +90,7 @@
 #include <list>
 #include <iterator>
 #include <span>
+#include <set>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -1692,28 +1693,22 @@ inline const RenderVkCtx& render_vk_ctx() {
 // using a BC format on a device that did not enable textureCompressionBC is not portable.
 inline bool backend_native_bc_sampled_supported(VkFormat format) {
     if (backend_block_compressed_bytes(format) == 0u) return false;
-    static const std::array<std::pair<VkFormat, bool>, 7> support = [] {
-        std::array<std::pair<VkFormat, bool>, 7> table{{
-            {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, false}, {VK_FORMAT_BC2_UNORM_BLOCK, false},
-            {VK_FORMAT_BC3_UNORM_BLOCK, false}, {VK_FORMAT_BC4_UNORM_BLOCK, false},
-            {VK_FORMAT_BC5_UNORM_BLOCK, false}, {VK_FORMAT_BC6H_UFLOAT_BLOCK, false},
-            {VK_FORMAT_BC7_UNORM_BLOCK, false}}};
+    static const std::set<VkFormat> supported = [] {
+        std::set<VkFormat> out;
         const RenderVkCtx& ctx = render_vk_ctx();
-        if (!ctx.ok || !ctx.phys || !ctx.texture_compression_bc) return table;
+        if (!ctx.ok || !ctx.phys || !ctx.texture_compression_bc) return out;
         constexpr VkFormatFeatureFlags required =
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
             VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-        for (auto& [candidate, supported] : table) {
+        for (const VkFormat candidate : kBackendBlockCompressedFormats) {
             VkFormatProperties properties{};
             vkGetPhysicalDeviceFormatProperties(ctx.phys, candidate, &properties);
-            supported = (properties.optimalTilingFeatures & required) == required;
+            if ((properties.optimalTilingFeatures & required) == required) out.insert(candidate);
         }
-        return table;
+        return out;
     }();
-    for (const auto& [candidate, supported] : support)
-        if (candidate == format) return supported;
-    return false;
+    return supported.contains(format);
 }
 
 inline std::shared_ptr<GpuDetileUpload> prepare_render_gpu_detile(
@@ -11511,7 +11506,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     std::array<VkImageLayout, 16> renderer_mip_layouts;
                     bool assemble_renderer_mips = false;
                     if (!r.is_storage_image && !target_mip_feedback && r.img_dim == 1u &&
-                        r.td == 1u && r.sample_count == 1u && generated_mip_format_supported &&
+                        r.td == 1u && r.sample_count == 1u &&   // copied, so in any format
                         requested_target_mips > 1u &&
                         requested_target_mips == r.declared_mip_levels) {
                         renderer_mip_images.fill(VK_NULL_HANDLE);
@@ -11539,7 +11534,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                          assemble_renderer_mips) &&
                         // Widening this format gate requires BLIT_SRC/BLIT_DST +
                         // SAMPLED_IMAGE_FILTER_LINEAR on the new format (the blit cascade below).
-                        generated_mip_format_supported &&
+                        (generated_mip_format_supported || assemble_renderer_mips) &&
                         r.declared_mip_levels > 1 && (r.tw > 1 || r.th > 1)) {
                         uint32_t full = 1;
                         for (uint32_t m = r.tw > r.th ? r.tw : r.th; m > 1; m >>= 1) full++;

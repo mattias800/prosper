@@ -7950,10 +7950,6 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                         fi.block_width = fi.block_height = 1; fi.srgb = false; fi.snorm = false;
                     }
                     const bool is_bcn = fi.block_width > 1;
-                    if (is_bcn && fi.snorm) {   // signed BCn (SNORM / BC6H SF16): decode not wired
-                        note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8, "signed-bcn");
-                        continue;
-                    }
                     const DecodedImageView view = image_base_level_view(d, fi);
                     if (!view.supported) {
                         warn_unsupported_image_view(d);
@@ -8619,7 +8615,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                                                       "unmapped-img-fmt");
                         continue;
                     }
-                    if (mapped_fmt && fi.block_width > 1 && fi.snorm) {   // signed BCn: not wired
+                    if (mapped_fmt && fi.block_width > 1 && fi.snorm && u.is_storage_image) {
                         note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8, "signed-bcn");
                         continue;
                     }

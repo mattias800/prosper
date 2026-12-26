@@ -102,15 +102,16 @@ inline std::vector<uint8_t> image_bytes(const Geometry& g = kAllTail64R32) {
 // ShaderResource relies on that contract. The first version of this fixture added the tail's own
 // byte origin to `gpu_addr`, so the backend applied the origin twice and read the wrong texels
 // (#5429): it was the fixture, not the upload, that was wrong.
+// Levels `first` to `levels` - 1.
 inline prosper::gpu::ShaderResource texture(uint32_t levels, uint64_t image,
-                                            const Geometry& g = kAllTail64R32) {
+                                            const Geometry& g = kAllTail64R32, uint32_t first = 0) {
     using namespace prosper::gpu;
     DecodedImageDescriptor d;
     d.base = image;
     d.width = d.height = g.width;
     d.tile_mode = kTile;
     d.type = 9;   // SQ_RSRC_IMG 2D
-    d.base_level = 0;
+    d.base_level = static_cast<uint8_t>(first);
     d.last_level = static_cast<uint8_t>(levels - 1u);
     d.max_mip = static_cast<uint8_t>(g.max_mip);
     Gen5ImageFormatInfo fi;
@@ -129,10 +130,11 @@ inline prosper::gpu::ShaderResource texture(uint32_t levels, uint64_t image,
     t.height = view.height;
     t.depth = 1;
     t.tile_mode = kTile;
-    t.declared_mip_levels = levels;
+    t.declared_mip_levels = levels - first;
     shader_resource_apply_mip_chain_provenance(t, view);
     t.gpu_addr = view.supported ? view.base : 0;
-    t.size = static_cast<uint32_t>(tiled_surface_bytes(g.width, g.width, kTile, 0, g.texel_bytes));
+    t.size = static_cast<uint32_t>(
+        tiled_surface_bytes(view.width, view.height, kTile, 0, g.texel_bytes));
     t.in_mip_tail = view.in_mip_tail;
     t.mip_tail_offset = view.in_mip_tail ? static_cast<uint32_t>(view.mip_offset) : 0u;
     t.mip_tail_x = view.mip_tail_x;

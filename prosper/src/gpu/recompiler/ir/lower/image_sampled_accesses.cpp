@@ -292,7 +292,10 @@ std::optional<bool> ImageCaseRoutes::sample_planar(uint32_t (&out)[4]) {
             // reading it from one place keeps them that way.
             const uint32_t requested = vread(static_cast<int>(dynamic_mip_vgpr));
             const uint32_t lod = ir::lower_image_mip_clamp(b, requested, materialized_mip_levels);
-            b.image_fetch_2d_lod(res->binding, cu, cv, lod, out);
+            if (b.is_compute && !b.ngg_workgroup_shell)
+                b.image_fetch_2d_lod(res->binding, cu, cv, lod, out);
+            else
+                b.image_fetch_2d_held_lod(res->binding, cu, cv, lod, out);
         } else
             b.image_fetch_2d(res->binding, cu, cv, out);
     }

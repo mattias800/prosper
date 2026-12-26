@@ -165,10 +165,15 @@ int main(int argc, char** argv) {
         0xf800000fu, 0x03020100u, 0xbf810000u,
     };
     enum class Layout { TightLinear, PaddedLinear, Tiled };
-    const struct { DataFormat format; uint32_t comps; int tolerance; } formats[] = {
-        {DataFormat::Bc1, 4, 4}, {DataFormat::Bc2, 4, 4}, {DataFormat::Bc3, 4, 4},
-        {DataFormat::Bc4, 1, 4}, {DataFormat::Bc5, 2, 4}, {DataFormat::Bc6, 3, 4},
-        {DataFormat::Bc7, 4, 1},
+    const struct {
+        DataFormat format;
+        uint32_t comps;
+        int tolerance;
+    } formats[] = {
+        {DataFormat::Bc1, 4, 4},       {DataFormat::Bc2, 4, 4},      {DataFormat::Bc3, 4, 4},
+        {DataFormat::Bc4, 1, 4},       {DataFormat::Bc5, 2, 4},      {DataFormat::Bc6, 3, 4},
+        {DataFormat::Bc7, 4, 1},       {DataFormat::Bc4Snorm, 1, 4}, {DataFormat::Bc5Snorm, 2, 4},
+        {DataFormat::Bc6Signed, 3, 4},
     };
     for (const auto& f : formats) {
         for (Layout layout : {Layout::TightLinear, Layout::PaddedLinear, Layout::Tiled}) {
@@ -241,7 +246,8 @@ int main(int argc, char** argv) {
             const uint64_t native_bytes = uint64_t(BW) * BH * bb;
             const uint64_t decoded_bytes = uint64_t(W) * H * 4;
             // BC6H stays on the decoder by default even where the device samples it (#4496).
-            if (expect_native && (f.format != DataFormat::Bc6 || bc6h_hdr_arm))
+            const bool bc6h = f.format == DataFormat::Bc6 || f.format == DataFormat::Bc6Signed;
+            if (expect_native && (!bc6h || bc6h_hdr_arm))
                 check(stats.upload_bytes == native_bytes,
                       "native path uploads ceil(w/4)*ceil(h/4) blocks, not decoded texels");
             else

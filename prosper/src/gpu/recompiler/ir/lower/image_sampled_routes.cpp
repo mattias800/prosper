@@ -141,9 +141,8 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
     // against a 12-level 2048x2048 R32G32_FLOAT surface with the mip NOT provably zero, so
     // the specialization below can never admit them.
     //
-    // Compute only, deliberately: the graphics texture path still uploads one level (its
-    // generated-chain gate in the render backend is narrower than this one), so a fragment
-    // stage reaching here would fetch a level that does not exist.
+    // A draw's image may hold fewer levels than the plan counts: the renderer's own first levels, or
+    // the base level alone. Its lowering asks the image (image_fetch_2d_held_lod).
     materialized_mip_levels = prosper::gpu::shader_resource_compute_mip_chain_levels(*res);
     if (b.is_compute && (is_sample_l || is_gather_l) && res->declared_mip_levels > 1u &&
         materialized_mip_levels == 1u) {
@@ -162,7 +161,7 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
                          res->height, (int)res->format, res->num_components, res->tile_mode);
     }
     dynamic_mip_load =
-        is_zero_mip_load && b.is_compute && materialized_mip_levels > 1u &&
+        is_zero_mip_load && materialized_mip_levels > 1u &&
         rdna2_mimg_dynamic_mip_shape(in, &dynamic_mip_vgpr) && in.mimg_dim == SQ_DIM_2D &&
         prosper::gpu::shader_resource_uses_ordinary_2d_image(*res, true, false, false) &&
         // `res->unnormalized` used to be refused here. It is NOT a property of this
@@ -204,6 +203,21 @@ std::optional<bool> ImageCaseRoutes::resolve_mip_operand() {
         // smaller than one 64 KiB macroblock, so EVERY one of its levels is in the tail)
         // for a placement the backend now uploads.
         !res->depth_compare && res->sample_count == 1u && !res->compression_enabled;
+    if (dynamic_mip_load && (!b.is_compute || b.ngg_workgroup_shell)) {
+        static std::mutex draw_mutex;
+        static std::set<std::pair<uint64_t, uint32_t>> draw_reported;
+        const std::scoped_lock lock(draw_mutex);
+        if (draw_reported.emplace(b.diagnostic.program_address, in.pc).second)
+            std::fprintf(
+                stderr,
+                "[mimg-mip] program=0x%llx pc=%u reads a run-time level of a %u-level "
+                "texture in a draw: addr=0x%llx %ux%u dataformat=%d ncomp=%u. A level "
+                "that the renderer did not draw and that is not uploaded (only integer and "
+                "block-compressed ones are) comes from the level above it\n",
+                (unsigned long long)b.diagnostic.program_address, in.pc, materialized_mip_levels,
+                (unsigned long long)res->gpu_addr, res->width, res->height, (int)res->format,
+                res->num_components);
+    }
     // IMAGE_LOAD_MIP's final address is a real guest mip selector. Specialize it away only
     // after the per-use fold and the materialized-resource checks agree. The 2D_ARRAY form
     // retains its slice coordinate; only the separately proven mip operand is discarded.
