@@ -3,6 +3,7 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -36,6 +37,18 @@ int produced_at(const Rdna2Inst& in) {
         if (root < 0) root = base;
     });
     return root < 0 && writes_vcc_as_mask(in) ? kVcc : root;
+}
+
+// Two moves that together write an aligned pair: without them no pair is completed by a move.
+bool moves_both_halves(const std::vector<Rdna2Inst>& program) {
+    std::bitset<kRegisters> moved;
+    for (const Rdna2Inst& in : program)
+        if (moves_word(in) &&
+            (in.src[0].kind == OperandKind::SGPR || in.src[0].kind == OperandKind::Special)) {
+            moved.set(static_cast<size_t>(in.dst.value));
+            if (moved.test(static_cast<size_t>(in.dst.value ^ 1))) return true;
+        }
+    return false;
 }
 
 class Parking {
@@ -152,7 +165,7 @@ std::vector<ParkedMaskReload> Parking::solve() {
         if (const auto slot = writes_lane(in) ? fixed_lane(in) : std::nullopt;
             slot && read.contains(*slot))
             slots_.emplace(*slot, kRegisters + static_cast<int>(slots_.size()));
-    if (slots_.empty()) return reloads;
+    if (slots_.empty() && !moves_both_halves(program_)) return reloads;
 
     const size_t width = kRegisters + slots_.size();
     std::vector<State> before(count);
@@ -169,7 +182,7 @@ std::vector<ParkedMaskReload> Parking::solve() {
             if (join(next, state, before[next])) pending.insert(next);
     }
     for (size_t i = 0; i < count; ++i) {
-        if (!reads_lane(program_[i]) || before[i].empty()) continue;
+        if ((!reads_lane(program_[i]) && !moves_word(program_[i])) || before[i].empty()) continue;
         State state = before[i];
         step(i, state);
         const auto root = static_cast<size_t>(program_[i].dst.value & ~1);

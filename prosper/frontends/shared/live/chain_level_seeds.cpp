@@ -45,7 +45,8 @@ bool pin_renderer_levels(const ShaderResource& resource, const MipChainPlan& pla
     seeds.assign(plan.level_count, {});
     bool any = false, other_form = false;
     for (uint32_t level = 0; level < plan.level_count; ++level) {
-        const uint64_t address = prosper::gpu::mip_chain_level_address(resource, plan, level);
+        const uint64_t address =
+            prosper::gpu::mip_chain_level_target_address(resource, plan, level);
         if (!prosper::gpu::is_live_render_target(address)) continue;
         LiveTargetImageImport held;
         const bool pinned =

@@ -21,6 +21,19 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-26
 
+### The Forgotten City without the green light
+
+The snow, the rocks, the trees and the stranger are drawn, and the sky's light has its real colour:
+its six sides used to be painted on top of each other
+([tracker](https://github.com/mattias800/prosper/issues/1890)).
+
+![The Forgotten City, the camp: before](assets/screenshots/forgotten-city-name-20261226.webp)
+![The Forgotten City, the camp: after](assets/screenshots/forgotten-city-camp-20261226.webp)
+
+Her skin is still too pink.
+
+![The Forgotten City, the stranger](assets/screenshots/forgotten-city-stranger-20261226.webp)
+
 ### The worlds behind four black screens
 
 Games keep their colour grading and their fog in small 3D textures, and draw all layers of one at

@@ -1134,6 +1134,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/recompiler/test_saveexec_m0.cpp
     INCLUDES tests
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_scalar_alu_fold
+    SOURCES tests/gpu/execute/test_scalar_alu_fold.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_split_t8_dataflow
     SOURCES tests/gpu/recompiler/test_split_t8_dataflow.cpp
     INCLUDES src
@@ -3670,7 +3674,7 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_render_state
     SOURCES tests/gpu/state/test_render_state.cpp tests/gpu/state/test_raster_launch_facts.cpp
             tests/gpu/state/test_pixel_shader_effect.cpp
-            tests/gpu/state/test_render_state_memo.cpp tests/gpu/state/test_depth_bounds_state.cpp
+            tests/gpu/state/test_render_state_memo.cpp tests/gpu/state/test_array_slice_target.cpp tests/gpu/state/test_depth_bounds_state.cpp
     LIBRARIES prosper_core)
 
   # Messenger recompile guard (#228): committed real Messenger VS/PS RDNA2 binaries must keep
@@ -6592,6 +6596,10 @@ endif()
       # #5561: a sampled 3D texture's own mip levels, through the live renderer.
       prosper_add_gtest(test_volume_chain_render
         SOURCES tests/shared/live/test_volume_chain_render.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
+      prosper_add_gtest(test_layer_writeback
+        SOURCES tests/shared/live/test_layer_writeback.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_srgb_render

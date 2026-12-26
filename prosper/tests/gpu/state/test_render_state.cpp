@@ -183,7 +183,7 @@ TEST(RenderState, Contract) {
         constexpr uint32_t mip0_width = 1024u, mip0_height = 512u, max_mip = 5u;
         constexpr uint64_t expected_base[] = {
             allocation + 0xC0000u, allocation + 0x40000u, allocation + 0x20000u,
-            allocation + 0x10000u, allocation, allocation,
+            allocation + 0x10000u, allocation + 0x8000u,  allocation + 0x4000u,
         };
         constexpr uint32_t expected_width[] = {1024u, 512u, 256u, 128u, 64u, 32u};
         constexpr uint32_t expected_height[] = {512u, 256u, 128u, 64u, 32u, 16u};

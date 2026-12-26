@@ -57,7 +57,7 @@ Last updated: 2026-10-12
 | *Syberia: Remastered* | `PPSA30140` | Unity / IL2CPP | 🚧 First playable scene | [#1811](https://github.com/mattias800/prosper/issues/1811) |
 | *Tales of Graces f Remastered* | `PPSA19991` | Unity / IL2CPP | 🚧 Lhant Hill prologue gameplay; movie frames render with collapsed chroma ([#2731](https://github.com/mattias800/prosper/issues/2731)) | [#1889](https://github.com/mattias800/prosper/issues/1889) |
 | *Astro Bot* | `PPSA21564` | ASOBI (in-house) | 🚧 Opening sequence and title screen | [#1809](https://github.com/mattias800/prosper/issues/1809) |
-| *The Forgotten City* | `PPSA03026` | Unreal Engine | 🚧 Title screen, and a route into the opening scene up to the name entry; parts of the world are wrongly green | [#1890](https://github.com/mattias800/prosper/issues/1890) |
+| *The Forgotten City* | `PPSA03026` | Unreal Engine | 🚧 Title screen, and a route into the opening scene up to the name entry, with the night scene in its right colours; skin is too pink | [#1890](https://github.com/mattias800/prosper/issues/1890) |
 | *Tactics Ogre: Reborn* | `PPSA03839` | — | 🚧 First tutorial battle | [#1892](https://github.com/mattias800/prosper/issues/1892) |
 | *Little Nightmares III* | `PPSA05143` | Unreal Engine 4 | 🚧 Boot splash sequence and title screen with its 3D scene | [#1893](https://github.com/mattias800/prosper/issues/1893) |
 | *Crisis Core –Final Fantasy VII– Reunion* | `PPSA07809` | Unreal Engine 4 | 🚧 Title screen, on a throttled route. **2026-10-09: a default launch survived 300 s without faulting** (one run) and holds on the game's autosave notice, because the route presses Cross before the notice appears | [#1894](https://github.com/mattias800/prosper/issues/1894) |

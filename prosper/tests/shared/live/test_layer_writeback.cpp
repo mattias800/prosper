@@ -1,0 +1,411 @@
+// A cube rendered face by face and level by level, then read as one layered texture (#1890): a reader
+// of all faces, or of a level in the packed mip tail, must see what was drawn.
+#include "gpu/agc/agc_shader_layout.hpp"
+#include "gpu/capture/gpu_capture.hpp"
+#include "gpu/execute/gpu_execute.hpp"
+#include "gpu/execute/renderer_volume_publication.hpp"
+#include "gpu/pm4/pm4_registers.hpp"
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/state/render_state.hpp"
+#include "gpu/texture/tile.hpp"
+#include "hle/dispatch/dispatch.hpp"
+#include "host/image/exec_image.hpp"
+#include "fixtures/deferred_result_mapping.hpp"
+#include "shared/live/live_compute.hpp"
+#include "shared/live/live_renderer.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+using namespace prosper::gpu;
+namespace P = prosper::agc::Pm4;
+
+namespace {
+
+constexpr uint32_t kSize = 128, kMaxMip = 7, kFaces = 6, kTile = 9, kTarget = 8;
+constexpr uint64_t kGuestBytes = 0x200000, kScratch = 0x1c0000;
+
+struct Colour {
+    uint32_t red, green;
+};
+constexpr Colour colour_of(uint32_t face, uint32_t level) {
+    return {face * 40 + 10, level * 30 + 5};
+}
+
+struct Shape {
+    uint32_t width = kSize, height = kSize, max_mip = kMaxMip, layers = kFaces, tile = kTile;
+};
+
+class LayerWriteback : public ::testing::Test {
+protected:
+    static void SetUpTestSuite() {
+        prosper::register_builtin_hle();
+        prosper::frontend::register_live_renderer(".", false);
+    }
+
+    void SetUp() override {
+        const auto alloc = prosper::Hle::lookup(prosper::nid_hash("sceKernelAllocateDirectMemory"));
+        const auto map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapDirectMemory"));
+        ASSERT_TRUE(alloc && map);
+        ASSERT_EQ(alloc(0, 0x200000000ull, kGuestBytes, 0x10000, 0,
+                        reinterpret_cast<uint64_t>(&physical_)),
+                  0u);
+        ASSERT_EQ(map(reinterpret_cast<uint64_t>(&guest_), kGuestBytes, 2, 0, physical_, 0x10000),
+                  0u);
+        ASSERT_NE(guest_, 0u);
+        fill_guest(0xee);
+        stride_ = tiled_mip_chain_bytes(kSize, kSize, 4, kTile, kMaxMip);
+        ASSERT_TRUE(stride_ && stride_ * kFaces <= kScratch);
+    }
+
+    void TearDown() override {
+        if (!guest_) return;
+        prosper::Hle::lookup(prosper::nid_hash("sceKernelMunmap"))(guest_, kGuestBytes, 0, 0, 0, 0);
+        prosper::Hle::lookup(prosper::nid_hash("sceKernelReleaseDirectMemory"))(
+            physical_, kGuestBytes, 0, 0, 0, 0);
+    }
+
+    void fill_guest(int byte) const {
+        std::memset(reinterpret_cast<void*>(guest_), byte, kScratch);
+        notify_guest_gpu_write(guest_, kScratch);
+    }
+
+    ColorTargetState face_target(uint32_t face, uint32_t level) const {
+        GpuState state;
+        state.cx[P::CB_COLOR0_BASE] = static_cast<uint32_t>(guest_ >> 8u);
+        state.cx[P::CB_COLOR0_BASE_EXT] = static_cast<uint32_t>(guest_ >> 40u);
+        state.cx[P::CB_COLOR0_INFO] = 10u << P::CB_COLOR0_INFO_FORMAT_SHIFT;   // 8_8_8_8 UNORM
+        state.cx[P::CB_COLOR0_VIEW] = face | (face << P::CB_COLOR0_VIEW_SLICE_MAX_SHIFT) |
+                                      (level << P::CB_COLOR0_VIEW_MIP_LEVEL_SHIFT);
+        state.cx[P::CB_COLOR0_ATTRIB2] =
+            (shape_.height - 1u) | ((shape_.width - 1u) << P::CB_COLOR0_ATTRIB2_MIP0_WIDTH_SHIFT) |
+            (shape_.max_mip << P::CB_COLOR0_ATTRIB2_MAX_MIP_SHIFT);
+        state.cx[P::CB_COLOR0_ATTRIB3] = (shape_.layers - 1u) |
+                                         (shape_.tile << P::CB_COLOR0_ATTRIB3_COLOR_SW_MODE_SHIFT) |
+                                         (1u << P::CB_COLOR0_ATTRIB3_RESOURCE_TYPE_SHIFT);
+        return extract_render_state(state).color_targets[0];
+    }
+
+    static DrawItem draw(const std::vector<uint32_t>& ps, uint64_t target, uint32_t width,
+                         uint32_t height, std::shared_ptr<ShaderResourceTable> table) {
+        static const uint32_t vs[] = {
+            0x36020081u, 0x2C040081u, 0x7E020D01u, 0x7E040D02u, 0x7E0A02F6u,
+            0x7E0C02F2u, 0x10020B01u, 0x08020D01u, 0x10040B02u, 0x08040D02u,
+            0x7E060280u, 0x7E0802F2u, 0xF80008CFu, 0x04030201u, 0xBF810000u,
+        };
+        DrawItem item;
+        item.vs = recompile_vertex(vs, std::size(vs));
+        const PixelSystemInputMapping positions{0x300u, 0x300u};
+        item.fs = recompile_fragment(ps.data(), ps.size(), table.get(), &positions);
+        EXPECT_FALSE(item.fs.empty());
+        item.prt = std::move(table);
+        item.vertex_count = 3;
+        item.ps.topology = 3;
+        item.ps.color_write_mask = 15;
+        item.color0_base = target;
+        item.color0_width = width;
+        item.color0_height = height;
+        return item;
+    }
+
+    DrawItem face_draw(uint32_t face, uint32_t level, Colour colour) const {
+        const auto channel = [](uint32_t value) {
+            return std::bit_cast<uint32_t>(static_cast<float>(value) / 255.0f);
+        };
+        const ColorTargetState state = face_target(face, level);
+        DrawItem item =
+            draw({0x7e0002ffu, channel(colour.red), 0x7e0202ffu, channel(colour.green), 0x7e040280u,
+                  0x7e0602f2u, 0xf800000fu, 0x03020100u, 0xbf810000u},
+                 state.base, state.width, state.height, std::make_shared<ShaderResourceTable>());
+        item.color_targets[0].base = state.base;
+        item.color_targets[0].width = state.width;
+        item.color_targets[0].height = state.height;
+        item.color_targets[0].layer_layout = color_target_guest_layout(state);
+        return item;
+    }
+
+    std::vector<DrawItem> cube_draws(uint32_t last_level) const {
+        std::vector<DrawItem> draws;
+        draws.reserve(size_t{kFaces} * (last_level + 1));
+        for (uint32_t face = 0; face < kFaces; ++face)
+            for (uint32_t level = 0; level <= last_level; ++level)
+                draws.push_back(face_draw(face, level, colour_of(face, level)));
+        return draws;
+    }
+
+    // The view a T# of `count` faces at one level gives.
+    ShaderResource faces(uint32_t level, uint32_t first = 0, uint32_t count = kFaces) const {
+        DecodedImageDescriptor d;
+        d.base = guest_;
+        d.width = shape_.width;
+        d.height = shape_.height;
+        d.depth = count;
+        d.base_array = first;
+        d.type = 13;
+        d.format = 56;   // 8_8_8_8 UNORM
+        d.tile_mode = shape_.tile;
+        d.base_level = d.last_level = static_cast<uint8_t>(level);
+        d.max_mip = static_cast<uint8_t>(shape_.max_mip);
+        Gen5ImageFormatInfo format;
+        EXPECT_TRUE(gen5_image_format(d.format, &format));
+        const DecodedImageView view = image_base_level_view(d, format);
+        EXPECT_TRUE(view.supported);
+        ShaderResource r{};
+        r.cls = ResourceClass::Texture;
+        r.format = DataFormat::Unorm8;
+        r.num_components = 4;
+        r.binding = 4;
+        r.sgpr_base = 0;
+        r.img_dim = 5;
+        r.gpu_addr = view.base;
+        r.width = view.width;
+        r.height = view.height;
+        r.depth = view.depth;
+        r.tile_mode = shape_.tile;
+        r.size = r.width * r.height * r.depth * 4u;
+        r.declared_mip_levels = 1;
+        r.in_mip_tail = view.in_mip_tail;
+        r.mip_tail_offset = view.in_mip_tail ? static_cast<uint32_t>(view.mip_offset) : 0;
+        r.mip_tail_bytes = view.mip_tail_bytes;
+        r.mip_tail_x = view.mip_tail_x;
+        r.mip_tail_y = view.mip_tail_y;
+        r.layer_stride_bytes = static_cast<uint32_t>(view.layer_stride);
+        r.layer_mip_offset_bytes = static_cast<uint32_t>(view.layer_mip_offset);
+        for (uint32_t c = 0; c < 4; ++c) r.swizzle[c] = 4 + c;
+        return r;
+    }
+
+    DrawItem sampling_draw(uint32_t face, uint32_t level, uint64_t target) const {
+        auto table = std::make_shared<ShaderResourceTable>();
+        table->resources.push_back(faces(level));
+        table->resources[0].sgpr_base = 8;
+        table->resources[0].img_dim = 3;   // the same bytes, as a cube
+        const uint32_t middle = std::bit_cast<uint32_t>(1.5f);
+        return draw({0x7e0002ffu, middle, 0x7e0202ffu, middle, 0x7e0402ffu,
+                     std::bit_cast<uint32_t>(static_cast<float>(face)), 0xf0800f18u, 0x00820000u,
+                     0xf800000fu, 0x03020100u, 0xbf810000u},
+                    target, kTarget, kTarget, std::move(table));
+    }
+
+    // image_load of texel (x, 2) of one layer of `source`, in a compute program.
+    Colour computed(uint32_t face, const ShaderResource& source, uint32_t x = 3) const {
+        auto* output = reinterpret_cast<float*>(guest_ + kScratch);
+        auto* zeros = reinterpret_cast<uint32_t*>(guest_ + kScratch + 0x10000);
+        std::fill_n(output, 4, -1.0f);
+        std::memset(zeros, 0, 256);
+        auto table = std::make_shared<ShaderResourceTable>();
+        for (uint32_t binding = 0; binding < 4; ++binding) {
+            ShaderResource buffer{};
+            buffer.cls = ResourceClass::ConstantBuffer;
+            buffer.binding = binding;
+            buffer.gpu_addr = reinterpret_cast<uint64_t>(zeros);
+            buffer.size = 256;
+            table->resources.push_back(buffer);
+        }
+        table->resources.push_back(source);
+        ShaderResource out{};
+        out.cls = ResourceClass::StorageImage;
+        out.binding = 5;
+        out.sgpr_base = 8;
+        out.img_dim = 1;
+        out.width = out.height = out.depth = 1;
+        out.format = DataFormat::Float32;
+        out.num_components = 4;
+        out.gpu_addr = reinterpret_cast<uint64_t>(output);
+        out.size = 16;
+        for (uint32_t c = 0; c < 4; ++c) out.swizzle[c] = 4 + c;
+        table->resources.push_back(out);
+        const uint32_t code[] = {
+            0x7e0802ffu, x,           0x7e0a0282u, 0x7e0c0280u + face,   // v4, v5, v6 = x, 2, face
+            0xf0000f28u, 0x00000004u,   // image_load v[0:3], v[4:6], s[0:7] 2D array
+            0xbf8c3f70u,   // s_waitcnt
+            0x7e080280u, 0x7e0a0280u, 0xf0200f08u,
+            0x00020004u,   // image_store v[0:3], v[4:5], s[8:15] 2D
+            0xbf810000u,
+        };
+        ComputeItem item;
+        item.spirv = recompile_valu(code, std::size(code), 1, 0, table.get());
+        EXPECT_FALSE(item.spirv.empty());
+        item.resources = table;
+        item.launch.threads_x = 1;
+        item.launch.local_x = item.launch.local_y = item.launch.local_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        item.code_addr = 0x1890;
+        EXPECT_TRUE(prosper::frontend::execute_live_compute_items({item}));
+        return {static_cast<uint32_t>(std::lround(output[0] * 255.0f)),
+                static_cast<uint32_t>(std::lround(output[1] * 255.0f))};
+    }
+
+    static void expect_colour(Colour actual, Colour wanted) {
+        EXPECT_EQ(actual.red, wanted.red);
+        EXPECT_EQ(actual.green, wanted.green);
+    }
+
+    prosper::test::GuestFaultHandler faults_;   // before the mapping, which the watches must know
+    Shape shape_;
+    uint64_t guest_ = 0, physical_ = 0, stride_ = 0;
+};
+
+TEST_F(LayerWriteback, EveryFaceAndLevelReachesItsPlaceInGuestMemory) {
+    (void)render_submit_items(cube_draws(kMaxMip), kSize, kSize);
+    for (uint32_t level = 0; level <= kMaxMip; ++level) write_back_renderer_layers(faces(level));
+    for (uint32_t face = 0; face < kFaces; ++face)
+        for (uint32_t level = 0; level <= kMaxMip; ++level) {
+            const TiledMipLevelLayout place =
+                tiled_mip_level_layout(kSize, kSize, 4, kTile, kMaxMip, level);
+            const uint32_t size = kSize >> level;
+            const auto* chain = reinterpret_cast<const uint8_t*>(guest_ + face * stride_);
+            std::vector<uint8_t> texels(size_t{size} * size * 4u);
+            if (place.in_tail)
+                detile_surface_level(texels.data(), chain, 0x10000, size, size, kTile, 4,
+                                     place.tail_x, place.tail_y);
+            else
+                detile_surface(texels.data(), chain + place.byte_offset, size, size, kTile, 0, 4);
+            uint32_t wrong = 0;
+            for (size_t i = 0; i < texels.size(); i += 4)
+                wrong += texels[i] != colour_of(face, level).red ||
+                         texels[i + 1] != colour_of(face, level).green;
+            EXPECT_EQ(wrong, 0u) << "face " << face << " level " << level;
+        }
+}
+
+TEST_F(LayerWriteback, ALaterDrawOfTheSameSubmitSamplesTheFaces) {
+    for (const uint32_t level : {0u, 2u}) {   // level 2 lies in the packed tail
+        SCOPED_TRACE(level);
+        fill_guest(0xee);
+        std::vector<DrawItem> draws = cube_draws(2);
+        draws.push_back(sampling_draw(4, level, 0x77000000 + level * 0x10000));
+        const auto actual = render_submit_items(draws, kSize, kSize);
+        ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+        expect_colour({actual[0], actual[1]}, colour_of(4, level));
+    }
+}
+
+TEST_F(LayerWriteback, AComputeProgramLoadsTheFaces) {
+    (void)render_submit_items(cube_draws(2), kSize, kSize);
+    for (const uint32_t level : {0u, 1u, 2u}) {
+        SCOPED_TRACE(level);
+        expect_colour(computed(5, faces(level)), colour_of(5, level));
+    }
+    // One face alone: a level of the packed tail has no image lookup.
+    fill_guest(0xee);
+    (void)render_submit_items(cube_draws(2), kSize, kSize);
+    expect_colour(computed(0, faces(2, 3, 1)), colour_of(3, 2));
+    // Drawn again: what was written back before is old.
+    (void)render_submit_items({face_draw(5, 0, {200, 100})}, kSize, kSize);
+    expect_colour(computed(5, faces(0)), {200, 100});
+    expect_colour(computed(4, faces(0)), colour_of(4, 0));
+}
+
+TEST_F(LayerWriteback, AGuestWriteAfterTheDrawStays) {
+    (void)render_submit_items(cube_draws(0), kSize, kSize);
+    fill_guest(0x33);
+    expect_colour(computed(3, faces(0)), {0x33, 0x33});
+}
+
+TEST_F(LayerWriteback, WhatTheGameItselfWritesAfterTheDrawStays) {
+    (void)render_submit_items(cube_draws(0), kSize, kSize);
+    std::memset(reinterpret_cast<void*>(guest_ + 3 * stride_), 0x44, stride_);
+    expect_colour(computed(3, faces(0)), {0x44, 0x44});
+    expect_colour(computed(2, faces(0)), colour_of(2, 0));
+}
+
+// The older target starts at the higher address, inside the newer one.
+TEST_F(LayerWriteback, TheTargetDrawnLastOwnsTheMemory) {
+    const Colour newest{99, 77};
+    (void)render_submit_items(cube_draws(0), kSize, kSize);
+    shape_ = {2 * kSize, kSize, 0, 2, kTile};
+    (void)render_submit_items({face_draw(0, 0, newest), face_draw(1, 0, {1, 2})}, 2 * kSize, kSize);
+    const ShaderResource both = faces(0, 0, 2);
+    expect_colour(computed(0, both), newest);
+    expect_colour(computed(0, both, kSize + 3), newest);
+    // The older target is not written over it later either.
+    shape_ = {};
+    (void)computed(0, faces(0));
+    shape_ = {2 * kSize, kSize, 0, 2, kTile};
+    expect_colour(computed(0, both, kSize + 3), newest);
+}
+
+// Face 0 then has the address and extent of the whole cube.
+TEST_F(LayerWriteback, ACubeWithoutMipsIsMoreThanItsFirstFace) {
+    shape_.max_mip = 0;
+    std::vector<DrawItem> draws = cube_draws(0);
+    draws.push_back(sampling_draw(4, 0, 0x77100000));
+    const auto actual = render_submit_items(draws, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, colour_of(4, 0));
+}
+
+TEST_F(LayerWriteback, AResolveIntoAFaceCounts) {
+    constexpr uint64_t kSource = 0x77200000;
+    DrawItem source = face_draw(0, 0, {150, 60});
+    source.color0_base = source.color_targets[0].base = kSource;
+    source.color_targets[0].layer_layout = {};
+    const ColorTargetState face = face_target(3, 0);
+    DrawItem resolve = face_draw(0, 0, {1, 1});
+    resolve.color0_base = resolve.color_targets[0].base = kSource;
+    resolve.color_targets[0].layer_layout = {};
+    resolve.color1_base = resolve.color_targets[1].base = face.base;
+    resolve.color_targets[1].width = resolve.color_targets[1].height = kSize;
+    resolve.color_targets[1].layer_layout = color_target_guest_layout(face);
+    resolve.ps.cb_resolve = true;
+    (void)render_submit_items({source, resolve}, kSize, kSize);
+    expect_colour(computed(3, faces(0)), {150, 60});
+}
+
+// The first target at the address is twice as large as the second.
+TEST_F(LayerWriteback, AWriteBesideTheTargetIsNotAWriteToIt) {
+    shape_ = {2 * kSize, kSize, 0, 2, kTile};
+    (void)render_submit_items({face_draw(0, 0, {1, 2})}, 2 * kSize, kSize);
+    shape_.width = kSize;
+    (void)render_submit_items({face_draw(0, 0, {50, 60}), face_draw(1, 0, {70, 80})}, kSize, kSize);
+    std::memset(reinterpret_cast<void*>(guest_ + 0x10000), 0x44, 0x10000);
+    const ShaderResource both = faces(0, 0, 2);
+    expect_colour(computed(0, both), {50, 60});
+    expect_colour(computed(1, both), {0x44, 0x44});
+}
+
+TEST_F(LayerWriteback, FacesDrawnAgainInOneSubmitAreSampledAgain) {
+    for (const uint32_t level : {0u, 2u}) {
+        SCOPED_TRACE(level);
+        std::vector<DrawItem> draws = cube_draws(2);
+        draws.push_back(sampling_draw(4, level, 0x77400000));
+        draws.push_back(face_draw(4, level, {222, 111}));
+        draws.push_back(sampling_draw(4, level, 0x77500000));
+        const auto actual = render_submit_items(draws, kSize, kSize);
+        ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+        expect_colour({actual[0], actual[1]}, {222, 111});
+    }
+}
+
+// The clear came before the faces, and its metadata still covers all of them.
+TEST_F(LayerWriteback, ClearMetadataFromBeforeTheDrawDoesNotHideTheFaces) {
+    shape_.tile = 27;
+    ShaderResource cube = faces(0);
+    cube.img_dim = 3;
+    cube.compression_enabled = true;
+    cube.meta_pipe_aligned = true;
+    cube.metadata_addr = guest_ + kScratch + 0x20000;
+    ASSERT_NE(gpu_capture_dcc_metadata_footprint(cube), 0u);
+    std::memset(reinterpret_cast<void*>(cube.metadata_addr), 0, 0x10000);
+    for (const bool all : {false, true}) {   // with two faces drawn, the others are still cleared
+        SCOPED_TRACE(all);
+        std::vector<DrawItem> draws = cube_draws(0);
+        if (!all) draws.resize(2);
+        draws.push_back(sampling_draw(4, 0, 0x77300000));
+        draws.back().prt->resources[0] = cube;
+        draws.back().prt->resources[0].sgpr_base = 8;
+        const auto actual = render_submit_items(draws, kSize, kSize);
+        ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+        expect_colour({actual[0], actual[1]}, all ? colour_of(4, 0) : Colour{0, 0});
+    }
+}
+
+}   // namespace

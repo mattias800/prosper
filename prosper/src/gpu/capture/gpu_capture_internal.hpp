@@ -421,10 +421,11 @@ constexpr uint32_t kMaxComputes = 65536;
 constexpr uint32_t kMaxOperations = 131072;
 constexpr uint32_t kMaxResources = 65536;
 constexpr uint32_t kMaxShaderWords = 16u << 20;
-constexpr uint32_t kMaxRawShaderWords = 0x4000; // 64 KiB per raw stage
+constexpr uint32_t kMaxRawShaderWords = kMaxShaderDwords;   // per raw stage
 constexpr uint32_t kMaxFailureStages = 3;
 constexpr uint32_t kMaxStringBytes = 1u << 20;
-constexpr uint64_t kMaxTotalRttSeedBytes = 1ull << 30;
+constexpr uint64_t kMaxTotalRttSeedBytes = 3ull
+                                           << 30;   // the largest bundle: a UE5 frame needs 1.2 GiB
 constexpr uint64_t kMaxTotalDsSeedBytes = 1ull << 30;
 
 inline uint64_t checked_mul(uint64_t a, uint64_t b) {

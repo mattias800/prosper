@@ -13,6 +13,7 @@
 #include "shared/live/submit_renderer/guest_reads.hpp"
 #include "shared/live/submit_renderer/volume_chain_levels.hpp"
 #include "shared/live/submit_renderer/lazy_sampled_color_target.hpp"
+#include "shared/live/layer_writeback.hpp"
 #include "shared/live/volume_publisher.hpp"
 #include "diagnostics/readback_refusal.hpp"
 
@@ -537,6 +538,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       const long v = e ? std::strtol(e, nullptr, 10) : 1;
                       return v > 0 ? static_cast<uint32_t>(v) : 1u;
                   }();
+                  if (prosper::gpu::reads_several_layers_or_tail(r)) {
+                      // A decode from earlier in this callback asks the write journal from now on.
+                      if (prosper::frontend::write_back_layers(g_rtt, r, producer_batch))
+                          ++decode_span_ordinal;
+                      // The first layer's own image cannot stand for all of them.
+                      if (prosper::frontend::layer_is_in_guest_memory(g_rtt, sampled_source_addr))
+                          live_rtt = g_rtt.end();
+                  }
                   if (g_ever_volume_target && sampled_source_addr) {
                       const uint64_t sampled_bytes =
                           std::max<uint64_t>(1u, prosper::gpu::gpu_capture_resource_footprint(r));

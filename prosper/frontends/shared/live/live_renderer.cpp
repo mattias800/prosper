@@ -32,6 +32,7 @@
 #include "shared/live/depth_cube_quantize.hpp"
 #include "shared/live/decode_scratch.hpp"     // pooled full-surface decode intermediates
 #include "shared/live/claimed_volume_image.hpp"
+#include "shared/live/layer_writeback.hpp"
 #include "shared/live/volume_publisher.hpp"
 #include "shared/live/live_target_format.hpp"       // the one LiveTargetPixelFormat mapping (exhaustive)
 #include "shared/perf/performance_capture.hpp"      // bounded F8 post-trigger renderer timing
@@ -344,11 +345,8 @@ RendererMipChainLayout renderer_mip_chain_layout(uint64_t level_zero_address,
         const prosper::gpu::TiledMipLevelLayout layout =
             prosper::gpu::tiled_mip_level_layout(
                 width, height, bytes_per_texel, tile_mode, max_mip, level);
-        if (!layout.supported ||
-            (!layout.in_tail && layout.byte_offset > UINT64_MAX - allocation_base))
-            return {};
-        result.level_ids[level] = layout.in_tail
-            ? allocation_base : allocation_base + layout.byte_offset;
+        if (!layout.supported || layout.byte_offset > UINT64_MAX - allocation_base) return {};
+        result.level_ids[level] = allocation_base + layout.byte_offset;
     }
     result.level_count = declared_mip_levels;
     return result;
@@ -985,6 +983,11 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         drain_guest_gpu_writes(g_rtt, invalidate_ds);
         return prosper::frontend::publish_claimed_volumes(g_rtt, addr, bytes);
     });
+    prosper::gpu::set_renderer_layer_writeback(
+        [invalidate_ds](const prosper::gpu::ShaderResource& texture) {
+            drain_guest_gpu_writes(g_rtt, invalidate_ds);
+            prosper::frontend::write_back_layers(g_rtt, texture);
+        });
     prosper::gpu::set_live_target_reader(
         [invalidate_ds](uint64_t addr, prosper::gpu::LiveTargetSnapshot& snapshot) {
             drain_guest_gpu_writes(g_rtt, invalidate_ds);

@@ -26,14 +26,13 @@ using prosper::gpu::MipChainPlan;
 using prosper::gpu::ShaderResource;
 
 uint64_t level_address(const ShaderResource& resource, const MipChainPlan& plan, uint32_t level) {
-    return prosper::gpu::mip_chain_level_address(resource, plan, level);
+    return prosper::gpu::mip_chain_level_target_address(resource, plan, level);
 }
 
 enum class RendererLevel : uint8_t {
     None,
     Copied,
     Unusable,
-    OtherTailLevel,   // the renderer keeps one target per address, and the tail has one address
 };
 
 ChainNeed own_need(const prosper::gpu::SpirvDescriptorBinding& image,
@@ -46,17 +45,6 @@ ChainNeed own_need(const prosper::gpu::SpirvDescriptorBinding& image,
     return image.mip_sample || raised ? ChainNeed::Sampled : ChainNeed::BaseLevel;
 }
 
-bool other_tail_level(const MipChainPlan& plan, uint32_t level, const LiveTargetSnapshot& held) {
-    if (!plan.levels[level].in_tail) return false;
-    for (uint32_t other = 0; other < plan.level_count; ++other)
-        if (other != level && plan.levels[other].in_tail &&
-            held.width == plan.levels[other].width && held.height == plan.levels[other].height)
-            return true;
-    return false;
-}
-
-// Every level of the packed tail has the allocation's own address, so the extent decides which one
-// the renderer holds there.
 RendererLevel copy_renderer_level(const ShaderResource& resource, const MipChainPlan& plan,
                                   uint32_t level, uint8_t* destination) {
     const uint64_t address = level_address(resource, plan, level);
@@ -66,9 +54,7 @@ RendererLevel copy_renderer_level(const ShaderResource& resource, const MipChain
     if (!prosper::gpu::read_live_render_target(address, held) || !held.pixels)
         return RendererLevel::Unusable;
     const MipChainLevel& wanted = plan.levels[level];
-    if (held.width != wanted.width || held.height != wanted.height)
-        return other_tail_level(plan, level, held) ? RendererLevel::OtherTailLevel
-                                                   : RendererLevel::None;
+    if (held.width != wanted.width || held.height != wanted.height) return RendererLevel::None;
     const size_t bytes =
         size_t{wanted.width} * wanted.height * size_t{resource.mip_chain_bytes_per_block};
     if (resource.format == DataFormat::Float10_11_11)
@@ -196,10 +182,6 @@ const char* fill_chain_levels(const ShaderResource& resource, const MipChainPlan
                 return "a level of the mip chain is a render target of another format";
             announce_stale_level(resource, level, "it is a render target this view cannot read");
         }
-        if (held == RendererLevel::OtherTailLevel)
-            announce_stale_level(resource, level,
-                                 "the renderer holds another level of the packed tail, which has "
-                                 "the same address, so this one may have been rendered too");
         detile_level(resource, source, allocation_base, destination);
     }
     return nullptr;

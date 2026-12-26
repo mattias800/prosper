@@ -2280,7 +2280,7 @@ std::unique_ptr<PendingGpuCapture> begin_requested_gpu_capture(
     // they are still pre-submit. The set is the colour targets of the submit's draws (render state
     // per draw): a target this submit's draws never write is identical before and after it, so it
     // is still read live at finish. Snapshotting the whole cache is not an option: on GTA V it
-    // exceeds the 1 GiB seed limit. Output-triggered candidates are not snapshotted: most are
+    // can exceed the seed limit. Output-triggered candidates are not snapshotted: most are
     // rejected, and a readback per candidate submit would change the run being captured.
     if (defer_materialization && !output_triggered && semantic_state && g_rtt_seed_reader) {
         std::vector<uint64_t> bases;

@@ -320,6 +320,10 @@ void mark_loop_carried(RegState& rs, const Registers& carried, const std::vector
                        uint32_t lo, uint32_t hi, LoopBlanketCheck& blanket);
 bool scalar_is_lane_local(const RegState& rs, int sgpr);
 bool has_wave64_mask_half_pair(const RegState& rs, int base);
+
+// The lane mask in the pair whose word `in` copies (S_MOV_B32, V_WRITELANE): EXEC, VCC or a saved
+// mask. 0 when that pair holds none.
+uint32_t mask_of_copied_word(const RegState& rs, const Rdna2Inst& in);
 void expire_wave64_mask_half(RegState& rs, int reg, int preserved_pair = -1);
 bool sreg_word_absent_unmasked(const RegState& rs, int r);
 bool sreg_word_may_be_fabricated(const RegState& rs, int r);

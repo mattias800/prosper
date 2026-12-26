@@ -14,17 +14,6 @@
 #include "gpu/recompiler/rdna2_whole_lane_vgprs.hpp"
 
 namespace prosper::gpu::ir {
-namespace {
-// The mask that `in` parks half of, if no reload of it needs that half's word; otherwise 0.
-uint32_t parked_fragment_mask(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
-    const int root = in.src[0].value & ~1;
-    if (root == 126) return rs.exec;
-    if (root == 106) return rs.vcc;
-    const auto mask = rs.sreg_bool.find(root);
-    return mask == rs.sreg_bool.end() || rs.sreg_bool_b32.contains(root) ? 0 : mask->second;
-}
-}   // namespace
-
 std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
     // SCALAR-SPILL lane slots (#273): v_writelane_b32 (0x361) / v_readlane_b32 (0x360) with a
     // COMPILE-TIME lane index — the pack-scalars-into-a-VGPR's-lanes idiom (DOLL's big post PS
@@ -116,7 +105,7 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
             mask_source = true;
         } else if (b.fragment_parked_mask_pcs.contains(in.pc)) {
             // Nobody asked the mask's producer for its words, so there is only the mask to keep.
-            mask_value = parked_fragment_mask(b, rs, in);
+            mask_value = mask_of_copied_word(rs, in);
             mask_source = true;
             if (!mask_value) {
                 b.stage_reject_pc = in.pc;

@@ -114,6 +114,8 @@ TEST(SavedMaskWords, LaterSavedPairCopyReusesOriginalPhysicalWords) {
                                          mov(24, 20, true),
                                          mov(30, 24),
                                          mov(31, 25),
+                                         0x7e02021eu,   // v_mov_b32 v1, s30: the words are read
+                                         0x7e04021fu,   // v_mov_b32 v2, s31
                                          end};
         ASSERT_TRUE(e.run(code, [&](RegState& rs, const Rdna2Inst&) {
             if (rs.sreg.contains(20)) low = rs.sreg.at(20);

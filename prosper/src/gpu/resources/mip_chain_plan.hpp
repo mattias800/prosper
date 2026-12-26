@@ -36,6 +36,8 @@ struct MipChainLevel {
     uint32_t tail_x = 0;
     uint32_t tail_y = 0;
     uint32_t tail_block_bytes = 0;
+    uint64_t tail_byte_offset =
+        0;   // the same place in bytes, from the block's start (thin 2D only)
     bool in_tail = false;
     // Set for a 3D chain whose level zero is not itself in the tail. Its levels are interleaved per
     // slab, so byte_offset is 0, byte_size is the whole allocation and this places the texels.
@@ -101,6 +103,17 @@ bool shader_resource_host_data_covers_mip_chain(const ShaderResource& resource,
 inline uint64_t mip_chain_level_address(const ShaderResource& resource, const MipChainPlan& plan,
                                         uint32_t level) {
     return resource.gpu_addr - plan.levels[0].byte_offset + plan.levels[level].byte_offset;
+}
+
+// Whether a view reads more than one renderer image can serve, or a level that has no image lookup.
+inline bool reads_several_layers_or_tail(const ShaderResource& r) {
+    return r.in_mip_tail || (r.layer_stride_bytes && r.depth > 1u);
+}
+
+// The address of a colour target that selects this level: every tail level has its own.
+inline uint64_t mip_chain_level_target_address(const ShaderResource& resource,
+                                               const MipChainPlan& plan, uint32_t level) {
+    return mip_chain_level_address(resource, plan, level) + plan.levels[level].tail_byte_offset;
 }
 
 // The complete chain implied by a level-zero extent (floor(log2(max(w,h))) + 1).

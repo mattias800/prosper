@@ -6,10 +6,24 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace prosper::gpu {
+
+// Where the CPU snapshot read a register's word: the guest address, and the load's pc.
+struct DescriptorWordSource {
+    uint64_t addr = 0;
+    uint32_t pc = 0;
+};
+
+// A scalar the fold follows through a V_WRITELANE slot. Its source goes with it: a T# that comes back
+// from its lanes is still the one that was loaded, when the proof below says so.
+struct SpilledScalar {
+    uint32_t value = 0;
+    std::optional<DescriptorWordSource> source;
+};
 
 // Guest address range a storage-image instruction at `pc` can write, as a CONSERVATIVE superset
 // derived from the image's own T#. See storage_image_write_extent.
@@ -34,7 +48,7 @@ bool storage_image_write_extent(const std::array<uint32_t, 8>& t8, uint64_t& lo,
 struct SplitT8ProofCache;
 std::shared_ptr<SplitT8ProofCache> make_split_t8_proof_cache();
 // The largest program the proof analyses. A memory guard: with a cache the cost is paid once.
-inline constexpr size_t kSplitT8MaxDwords = 16384;
+inline constexpr size_t kSplitT8MaxDwords = 65536;
 
 // `dwords` may run past the program: only its own bytes are read.
 // `image_writes` lists the earlier storage-image uses whose extents are known. A write through one of

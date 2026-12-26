@@ -106,7 +106,8 @@ bool deserialize_gpu_capture(const std::vector<uint8_t>& bytes, GpuCaptureFile& 
             if (!validate_rtt_seed(seed, error)) return false;
             if (!addresses.insert(seed.guest_addr).second) { error = "duplicate RTT seed address"; return false; }
             if (seed_total > kMaxTotalRttSeedBytes - seed.rgba.size()) {
-                error = "capture RTT seed data exceeds 1 GiB"; return false;
+                error = "capture RTT seed data exceeds 3 GiB";
+                return false;
             }
             seed_total += seed.rgba.size();
         }

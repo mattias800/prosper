@@ -1,4 +1,5 @@
 // resolve_pass -- see resolve_pass.hpp. Moved verbatim out of per_target_passes.cpp (#3892).
+#include "shared/live/layer_writeback.hpp"
 #include "shared/live/submit_renderer/resolve_pass.hpp"
 
 namespace prosper::frontend::submit_renderer {
@@ -253,6 +254,8 @@ void resolve_pass(ResolvePassContext& ctx) {
         resolved.guest_memory_current = false;   // the source's memory, not this one's
         resolved.pixels_replaced();
         g_rtt[rdst] = std::move(resolved);    // dest inherits src content/extent/format
+        prosper::frontend::note_target_guest_layout(rdst, g_rtt[rdst],
+                                                    pass.front()->color_targets[1].layer_layout);
         // The one whole-entry copy into the cache: it may carry a footprint.
         if (g_rtt[rdst].volume_guest_bytes) g_volume_targets.note(rdst);
         if (producer_attempt.accepted) note_2d_target_over_volumes(g_rtt, rdst, destination_bytes);

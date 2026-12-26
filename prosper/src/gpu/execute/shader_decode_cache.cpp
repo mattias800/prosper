@@ -59,6 +59,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         // The fold ignores most vector/control/export instructions unless the decoder reports an SGPR
         // destination (the conservative unknown-value invalidation). Scalar lane spills are the exception:
         // retain their spill VGPR writes too, so an ordinary VGPR write invalidates any saved lane values.
+        result->constant_samplers = constant_samplers(decoded);
         std::set<int> scalar_spill_vgprs;
         std::set<int> fetch_vaddr_vgprs;
         std::set<int> zero_mip_vgprs;
@@ -208,6 +209,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                 sizeof(Rdna2Inst) +
             sizeof(result->scalar_spill_written_vgprs) + result->control_plan.allocated_bytes() +
             result->shader_constant_control_plan.allocated_bytes() +
+            result->constant_samplers.capacity() * sizeof(ConstantSampler) +
             (result->raw_wave_wide_data_load_pcs.capacity() +
              result->raw_wave_wide_data_load_pcs_wave64.capacity() +
              result->raw_x2_data_load_pcs.capacity() +

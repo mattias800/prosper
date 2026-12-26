@@ -996,7 +996,7 @@ bool capture_submit_items(const std::vector<DrawItem>& draws,
                 if (shader_resource_compute_mip_chain_levels(r) < 2u) continue;
                 const MipChainPlan plan = shader_resource_mip_chain_plan(r);
                 for (uint32_t level = 1; level < plan.level_count; ++level)
-                    candidates.push_back(mip_chain_level_address(r, plan, level));
+                    candidates.push_back(mip_chain_level_target_address(r, plan, level));
             }
         }
         std::sort(candidates.begin(), candidates.end());
@@ -1008,7 +1008,8 @@ bool capture_submit_items(const std::vector<DrawItem>& draws,
             if (seed.guest_addr != addr) { error = "RTT seed reader returned the wrong guest address"; return false; }
             if (!validate_rtt_seed(seed, error)) return false;
             if (total > kMaxTotalRttSeedBytes - seed.rgba.size()) {
-                error = "capture RTT seed data exceeds 1 GiB"; return false;
+                error = "capture RTT seed data exceeds 3 GiB";
+                return false;
             }
             total += seed.rgba.size(); out.rtt_seeds.push_back(std::move(seed));
         }

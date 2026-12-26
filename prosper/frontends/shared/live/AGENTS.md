@@ -73,6 +73,9 @@ found Vulkan.
   restores the CPU path for A/B runs.
 - `target_byte_reader.hpp` — guest bytes for a GPU copy, where the renderer may hold a newer version;
   writes a volume back first when the copy reads bytes the volume still owns.
+- `layer_writeback.hpp` — a cube face, array slice or packed-tail level the renderer drew is written
+  to its place in guest memory before a program reads several of them through one descriptor. It waits
+  for the GPU and tiles on the CPU, once per rendered content; `[render-layer]` names each target.
 - `submit_renderer/volume_target_contents` — the other direction: what a volume target starts from
   where the renderer holds no slice of it. Guest memory, detiled on the CPU, uploaded by
   `render_volume_slots.h`; a format or tiling it cannot read is reported and starts cleared.

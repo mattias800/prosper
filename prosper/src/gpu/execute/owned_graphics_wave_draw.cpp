@@ -21,14 +21,13 @@ extern "C" const void* prosper_agc_shader_header_for_code(uint64_t code_addr);
 namespace prosper::gpu {
 // Registered AGC headers publish the shader blob size in bytes. Dynamic descriptor folding used to
 // ignore it and hand the decoder a fixed 0x4000-dword window, allowing the walk to read up to 64 KiB
-// past a short shader. Retain that historical 64 KiB ceiling as a WORK bound too: CreateShader accepts
+// past a short shader. kMaxShaderDwords is a WORK bound on top of the published size: CreateShader accepts
 // guest metadata, so a corrupt multi-gigabyte shader_size must not become a page-probe/decode/OOM budget.
 // Truncate a non-dword-aligned tail rather than reading one byte beyond the blob, and refuse the bounded
 // span if it is not wholly readable. A zero result safely disables only the optional fold;
 // metadata-described resources remain available to build_stage_table.
 size_t dynamic_fold_shader_dwords(uint32_t shader_size_bytes) {
-    constexpr size_t kMaxDynamicFoldDwords = 0x4000;
-    return std::min<size_t>(shader_size_bytes / sizeof(uint32_t), kMaxDynamicFoldDwords);
+    return std::min<size_t>(shader_size_bytes / sizeof(uint32_t), kMaxShaderDwords);
 }
 
 size_t registered_shader_dwords(const AgcShaderHeader& header, uint64_t code_addr) {

@@ -53,6 +53,8 @@ struct ColorTargetState {
     uint32_t log2_samples = 0;
     uint32_t mip0_depth = 0, resource_type = 0;
     bool in_mip_tail = false;
+    // The view selects one layer and level of a flat single-sampled target, and `base` is where they start.
+    bool layer_placed = false;
     uint32_t mip_tail_offset = 0, mip_tail_x = 0, mip_tail_y = 0;
 };
 
@@ -76,6 +78,16 @@ enum class ColorExtentRefusal : uint8_t {
     Count
 };
 const char* color_extent_refusal_name(ColorExtentRefusal refusal);
+
+// Where the texels of a target that is one slice or level of a larger 2D texture lie in guest memory.
+struct TargetGuestLayout {
+    uint64_t block = 0;   // the level's own start, or the tail block's; 0: not such a target
+    uint32_t width = 0, height = 0;   // of the level
+    uint32_t tile_mode = 0, bytes_per_texel = 0;
+    uint32_t tail_x = 0, tail_y = 0;
+    bool in_tail = false;
+};
+TargetGuestLayout color_target_guest_layout(const ColorTargetState& target);
 
 // Complete physical extent of one supported native color view; zero means unproved. This
 // certificate is used before raw input snapshots, not a guess from a host image's linear size.
