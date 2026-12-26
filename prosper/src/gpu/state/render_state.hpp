@@ -79,13 +79,14 @@ enum class ColorExtentRefusal : uint8_t {
 };
 const char* color_extent_refusal_name(ColorExtentRefusal refusal);
 
-// Where the texels of a target that is one slice or level of a larger 2D texture lie in guest memory.
+// Where the texels of a single-sampled 2D target lie in guest memory.
 struct TargetGuestLayout {
-    uint64_t block = 0;   // the level's own start, or the tail block's; 0: not such a target
+    uint64_t block = 0;   // the level's own start, or the tail block's; 0: not known
     uint32_t width = 0, height = 0;   // of the level
     uint32_t tile_mode = 0, bytes_per_texel = 0;
     uint32_t tail_x = 0, tail_y = 0;
     bool in_tail = false;
+    bool one_of_several = false;   // a slice or a level of a larger texture
 };
 TargetGuestLayout color_target_guest_layout(const ColorTargetState& target);
 

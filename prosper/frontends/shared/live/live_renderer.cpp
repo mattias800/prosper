@@ -1385,6 +1385,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                 published.volume_depth = 0;
                 published.format = format;
                 published.written_as(format, write.guest_memory_current);
+                published.written_back = true;   // the dispatch wrote guest memory too
                 published.gpu_valid = false;
                 if (trace_write)
                     std::fprintf(stderr,
@@ -1416,6 +1417,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             published.volume_depth = 0;
             published.format = format;
             published.written_as(format, write.guest_memory_current);
+            published.written_back = true;   // the dispatch wrote guest memory too
             published.gpu_valid = true;
             if (trace_write)
                 std::fprintf(stderr,

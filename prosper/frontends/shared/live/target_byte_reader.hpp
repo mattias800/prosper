@@ -2,13 +2,70 @@
 #pragma once
 
 #include "gpu/execute/renderer_volume_publication.hpp"
+#include "shared/live/layer_writeback.hpp"
 #include "shared/live/live_renderer_internal.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <memory>
+#include <set>
 #include <vector>
 
 namespace prosper::frontend {
+
+struct Drawn {
+    uint64_t base;
+    RttSurf* surface;
+    LayerBytes range;
+};
+
+// Whether a copy of these bytes is of this target. One without a watch may be a dead one, and then a
+// copy that starts before it or ends behind it is of something else.
+inline bool copies_target(const RttSurf& surface, const LayerBytes& range, uint64_t addr,
+                          uint32_t bytes) {
+    return surface.drawn->since_drawn ||
+           (addr >= range.begin && addr + bytes <= range.begin + range.bytes);
+}
+
+// Guest memory with these targets laid over it, in the order they were drawn. Memory itself stays as
+// it is: a target may be a dead one whose bytes the game has since reused.
+inline prosper::gpu::LiveTargetByteReadResult read_drawn_bytes(std::vector<Drawn>& targets,
+                                                               uint64_t addr, uint32_t bytes,
+                                                               std::vector<uint8_t>& output) {
+    using Result = prosper::gpu::LiveTargetByteReadResult;
+    std::ranges::sort(targets, {}, [](const Drawn& t) { return t.surface->drawn->number; });
+    if (!prosper::gpu::guest_readable(addr, bytes)) return Result::InvalidRange;
+    const auto* memory = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(addr));
+    output.assign(memory, memory + bytes);
+    std::vector<uint8_t> texels;
+    std::vector<uint8_t> block;
+    bool missing = false;   // the whole copy is of a target that cannot give its bytes
+    for (const Drawn& target : targets) {
+        const auto& [base, surface, range] = target;
+        const bool whole = addr >= range.begin && addr + bytes <= range.begin + range.bytes;
+        if (const char* why_not = guest_texels(base, *surface, texels, nullptr, true)) {
+            missing |= whole;
+            static std::set<uint64_t> reported;
+            if (reported.size() < 64u && reported.insert(base).second)
+                std::fprintf(stderr, "[render-copy] a copy reads target 0x%llx %ux%u, but %s: %s\n",
+                             static_cast<unsigned long long>(base), surface->w, surface->h, why_not,
+                             whole ? "the copy is dropped" : "it gets guest memory there");
+            continue;
+        }
+        if (whole) missing = false;
+        const uint64_t begin = std::max(addr, range.begin);
+        const uint64_t size = std::min(addr + bytes, range.begin + range.bytes) - begin;
+        uint8_t* const copied = output.data() + (begin - addr);
+        block.assign(range.bytes, 0);
+        uint8_t* const drawn = block.data() + (begin - range.begin);
+        std::memcpy(drawn, copied, size);   // what lies between the texels stays
+        lay_out_as_guest(block.data(), block.size(), texels, surface->guest_layout);
+        std::memcpy(copied, drawn, size);
+    }
+    return missing ? Result::InvalidRange : Result::Success;
+}
 
 // `drain` applies the queued guest writes to the cache; writing a volume back queues one.
 // NotFound: guest memory is current. InvalidRange: it is not, and the renderer cannot give the bytes.
@@ -33,9 +90,21 @@ read_target_bytes(RttCache& cache, uint64_t addr, uint32_t bytes, std::vector<ui
         drain();
         if (blocked()) return Result::InvalidRange;
     }
+    std::vector<Drawn> drawn;
     for (auto& [base, surface] : cache) {
         // A volume's claim was judged above, and its slice 0 is no guest image.
-        if (addr < base || surface.volume_depth) continue;
+        if (surface.volume_depth) continue;
+        if (surface.drawn && surface.guest_layout.block) {
+            const LayerBytes range = layer_guest_bytes(surface.guest_layout);
+            if (!live_rtt_ranges_overlap(range.begin, range.bytes, addr, bytes)) continue;
+            // The memory of a target that is gone belongs to whatever the game put there.
+            surface.written_back |= surface.drawn->overwritten_by_game();
+            if (!surface.written_back && !surface.guest_memory_current &&
+                copies_target(surface, range, addr, bytes))
+                drawn.push_back({base, &surface, range});
+            continue;
+        }
+        if (addr < base || surface.written_back) continue;
         if (!surface.w || !surface.h) {
             if (addr == base) return Result::InvalidRange;
             continue;
@@ -83,7 +152,7 @@ read_target_bytes(RttCache& cache, uint64_t addr, uint32_t bytes, std::vector<ui
                           surface.rgba->begin() + static_cast<size_t>(offset + bytes));
         return Result::Success;
     }
-    return Result::NotFound;
+    return drawn.empty() ? Result::NotFound : read_drawn_bytes(drawn, addr, bytes, output);
 }
 
 }   // namespace prosper::frontend

@@ -9,23 +9,24 @@
 namespace prosper::gpu {
 struct SampledArrayContract {
     bool resource_arrayed = false;
-    bool graphics_float_array = false;
+    bool graphics_declared_array = false;   // the renderer makes the view that the shader declares
     bool declared_arrayed = false;
-    bool float_array_gather = false;
+    bool gather_has_layer = false;   // the address names a layer and the view has layers
+    bool float_array_gather = false;   // admitted with full-width operands and no controls
 };
 
 inline SampledArrayContract sampled_array_contract(const Rdna2Inst& in,
                                                    const ShaderResource& resource, bool compute) {
     SampledArrayContract result;
     // BC graphics arrays follow the uploaded resource shape, even for a layer-zero 2D read.
-    // A Float32 graphics DIM=2D read instead selects the renderer's retained base slice.
+    // A graphics DIM=2D read of any other format instead selects the renderer's base slice.
     result.resource_arrayed =
         guest_texture_is_uploaded_array(resource.img_dim, resource.depth, resource.format);
-    result.graphics_float_array = !compute && result.resource_arrayed &&
-                                  resource.format == DataFormat::Float32 &&
-                                  resource.cls == ResourceClass::Texture;
+    result.graphics_declared_array = !compute && result.resource_arrayed &&
+                                     guest_array_follows_declaration(resource.format) &&
+                                     resource.cls == ResourceClass::Texture;
     result.declared_arrayed =
-        result.resource_arrayed && !(result.graphics_float_array && in.mimg_dim == 1u);
+        result.resource_arrayed && !(result.graphics_declared_array && in.mimg_dim == 1u);
     const bool gather = in.opcode == 0x47u || in.opcode == 0x40u || in.opcode == 0x57u;
     // CONFIDENCE: HIGH — DIM5 gather consumes [u,v,layer] (after an optional spatial offset).
     // The retained compute invocation supplies a dynamic float layer on a Float16 T#. Compute
@@ -39,7 +40,10 @@ inline SampledArrayContract sampled_array_contract(const Rdna2Inst& in,
         (resource.format == DataFormat::Float16 || resource.format == DataFormat::Float32);
     result.declared_arrayed |= compute_float_array && (gather || in.opcode == 0x0eu);
     result.float_array_gather =
-        in.mimg_dim == 5u && gather && (result.graphics_float_array || compute_float_array);
+        in.mimg_dim == 5u && gather &&
+        ((result.graphics_declared_array && resource.format == DataFormat::Float32) ||
+         compute_float_array);
+    result.gather_has_layer = in.mimg_dim == 5u && gather && result.declared_arrayed;
     return result;
 }
 } // namespace prosper::gpu

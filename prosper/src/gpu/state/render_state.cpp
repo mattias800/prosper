@@ -276,7 +276,7 @@ const char* color_extent_refusal_name(ColorExtentRefusal refusal) {
 }
 
 TargetGuestLayout color_target_guest_layout(const ColorTargetState& target) {
-    if (!target.layer_placed || !(target.mip0_depth || target.max_mip)) return {};
+    if (!target.layer_placed) return {};
     return {target.in_mip_tail ? target.base - target.mip_tail_offset : target.base,
             target.width,
             target.height,
@@ -284,7 +284,8 @@ TargetGuestLayout color_target_guest_layout(const ColorTargetState& target) {
             color_format_bytes_per_texel(target.format, target.number_type, target.comp_swap),
             target.mip_tail_x,
             target.mip_tail_y,
-            target.in_mip_tail};
+            target.in_mip_tail,
+            target.mip0_depth || target.max_mip};
 }
 
 uint64_t color_target_physical_bytes(const ColorTargetState& target, ColorExtentRefusal* why) {

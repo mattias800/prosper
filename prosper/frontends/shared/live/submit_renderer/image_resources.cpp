@@ -3,6 +3,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "gpu/resources/volume_chain_upload.hpp"
 #include "shared/compute/kept_guest_inputs.hpp"
+#include "shared/live/submit_renderer/declared_array.hpp"
 #include "shared/live/submit_renderer/depth_array_color_overlap.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
@@ -144,6 +145,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               }
               const bool float32_array = float32_layered_texture &&
                   reflected_binding->image_arrayed;
+              const bool base_slice_declared =
+                  r.cls == RC::Texture && r.img_dim == 5u && r.depth > 1u &&
+                  prosper::gpu::guest_array_follows_declaration(r.format) &&
+                  !reflected_binding->image_arrayed;
+              const VkFormat array_format = declared_array_format(r);
               // AvPlayer exposes NV12 as an R8 luma plane followed by an RG8 UV plane.
               // Which resource IS that chroma plane — and why a candidate was rejected —
               // is decided by avplayer_plane_policy.hpp, which carries the reasoning and
@@ -812,7 +818,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // is silent, because vkCreateImage's result is discarded and the null handle
               // is used anyway (#3045).
               const uint64_t array_budget_bytes = array_decode_budget_bytes();
-              const uint32_t array_output_bpp = float32_array ? 16u : 4u;
+              const uint32_t array_output_bpp = declared_array_texel_bytes(array_format);
               const uint64_t array_texels = static_cast<uint64_t>(tw) * th;
               const uint64_t array_footprint =
                   array_texels > UINT64_MAX / array_output_bpp / std::max(r.depth, 1u)
@@ -1213,15 +1219,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // recompiler also answers, so it must not depend on anything the recompiler
               // cannot see. The budget below decides only how many layers we DECODE.
               const bool guest_array =
-                  prosper::gpu::guest_texture_is_uploaded_array(r.img_dim, r.depth,
-                                                                r.format) &&
-                  r.cls == RC::Texture &&
-                  (!float32_layered_texture || float32_array);
+                  prosper::gpu::guest_texture_is_uploaded_array(r.img_dim, r.depth, r.format) &&
+                  r.cls == RC::Texture && !base_slice_declared;
               fr.srgb = r.srgb;
               fr.guest_array =
                   guest_array || (fr.is_storage_image && reflected_binding->image_arrayed);
-              const bool is_array = guest_array &&
-                  array_footprint <= array_budget_bytes;
+              // One image that the renderer holds is one layer, and the view then has one.
+              const bool is_array = guest_array && array_footprint <= array_budget_bytes &&
+                                    !has_live_rtt && !has_ds_live;
               if (guest_array && array_footprint > array_budget_bytes) {
                   static uint32_t over_budget_reports = 0;
                   if (over_budget_reports++ < 16u)
@@ -1331,7 +1336,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   (sampled_source_bpt == 4 || sampled_source_bpt == 8 ||
                    sampled_source_bpt == 16);
               if (sampled_source_bpt == 0 ||
-                  (sampled_source_bpt > 4 && !sampled_source_f16 && !sampled_source_f32))
+                  (sampled_source_bpt > 4 && !sampled_source_f16 && !sampled_source_f32 &&
+                   !(is_array && r.format == prosper::gpu::DataFormat::Unorm16)))
                   sampled_source_bpt = 4;
               const bool persistent_format_supported =
                   persistent_unorm8_texture || persistent_fp16_texture ||
@@ -1605,7 +1611,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               const uint64_t packed_chain_base =
                   packed_plan ? sampled_source_addr - packed_plan->levels[0].byte_offset : 0u;
               const VkFormat decoded_texture_format =
-                  float32_array                ? VK_FORMAT_R32G32B32A32_SFLOAT
+                  is_array                     ? array_format
                   : has_cpu_live_rtt           ? live_rtt->second.format
                   : portable_raw_uvec4_storage ? VK_FORMAT_R32G32B32A32_UINT
                   : native_uint_sampled        ? uint_sampled_format
@@ -4062,16 +4068,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                               nbc_want && nbc_got < nbc_want)
                               slice_short[slice_short_count++] = fface;
                           if (float32_array) {
-                              // Preserve every source bit, including sub-half precision,
-                              // signed zero and NaNs. Missing channels follow texture defaults.
-                              const uint32_t nc = source_bpt / 4;
-                              for (size_t texel = 0; texel < (size_t)tw * th; ++texel) {
-                                  const uint32_t defaults[4] = {0, 0, 0, 0x3f800000u};
-                                  uint8_t* pixel = slice + texel * 16;
-                                  std::memcpy(pixel, defaults, sizeof(defaults));
-                                  std::memcpy(pixel, linear.data() + texel * source_bpt,
-                                              nc * sizeof(float));
-                              }
+                              expand_to_four_floats(slice, linear, source_bpt / 4u);
+                          } else if (output_bpp == 8u) {
+                              expand_to_four_halves(slice, linear, source_bpt / 2u, f16);
                           } else if (f16) {
                               const uint32_t nc = source_bpt / 2;
                               // Same-build performance control for the scalar float path.
@@ -4099,7 +4098,8 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                       }
                                   }
                               }
-                          } else if (source_bpt == 4) {
+                          } else if (source_bpt == 4 &&
+                                     r.format != prosper::gpu::DataFormat::Unorm16) {
                               std::memcpy(slice, linear.data(), linear.size());
                           } else {
                               const uint32_t component_bytes =
@@ -4769,7 +4769,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // contract above. The texel IS 4 bytes, so the generic read + auto-detile already
               // produced linear packed words; only unsupported shapes still narrow to RGBA8.
               if (!rtt_hit && !dcc_fast_clear_done && !portable_raw_uvec4_storage &&
-                  !native_r11_sampled &&
+                  !native_r11_sampled && fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM &&
                   r.format == prosper::gpu::DataFormat::Float10_11_11) {
                   uint8_t* tp = texture_pixels.data();
                   const size_t decoded_texels =
@@ -4789,7 +4789,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // outside the native upload above: the generic 4-B read and detile above preserve packed texels; normalize each
               // field to the RGBA8 image format used by this renderer before sampling.
               if (!rtt_hit && !dcc_fast_clear_done && !portable_raw_uvec4_storage &&
-                  !native_rgb10a2_sampled &&
+                  !native_rgb10a2_sampled && fr.texture_format == VK_FORMAT_R8G8B8A8_UNORM &&
                   r.format == prosper::gpu::DataFormat::Unorm2_10_10_10) {
                   uint8_t* tp = texture_pixels.data();
                   const size_t decoded_texels =
@@ -4959,7 +4959,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // slices are actually decoded: claiming layers we did not fill would upload
               // uninitialized memory, and the backend's span contract would reject it
               // anyway.
-              if (array_done) {
+              if (array_done || (is_array && dcc_fast_clear_done)) {
                   fr.sample_count = decoded_layers;
                   fr.tex_byte_size = texture_pixels.size();
               }

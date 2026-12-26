@@ -55,18 +55,18 @@
     // out[0..3] with the RGBA result components as raw VGPR bits. Implicit LOD is only legal in the
     // Fragment execution model (#151) — the compute/vertex shells have no derivatives, so there we
     // sample at explicit LOD 0 (what a non-pixel-shader image_sample resolves to without gradients).
-    void image_sample_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t out[4]);
+    void image_sample_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t out[4], uint32_t layer_bits = 0);
     // image_sample_d 2D: the guest supplies explicit normalized-coordinate derivatives in the
     // modifier-first vaddr slots. Preserve both vectors with the SPIR-V Grad image operand; using
     // implicit fragment-quad derivatives selects the wrong mip at seams and for uniform coordinates.
     void image_sample_grad_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
                               uint32_t dsdx_bits, uint32_t dtdx_bits,
-                              uint32_t dsdy_bits, uint32_t dtdy_bits, uint32_t out[4]);
+                              uint32_t dsdy_bits, uint32_t dtdy_bits, uint32_t out[4], uint32_t layer_bits = 0);
     // image_sample 3D: (u,v,w) float-BITS coords -> RGBA. Uses the Dim_3D sampled image; same
     // implicit-LOD-only-in-Fragment rule as image_sample_2d.
     void image_sample_3d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t w_bits, uint32_t out[4]);
     // image_sample_l / _lz: sample with an EXPLICIT LOD (lod_bits float). Stage-agnostic (no derivatives).
-    void image_sample_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t lod_bits, uint32_t out[4]);
+    void image_sample_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t lod_bits, uint32_t out[4], uint32_t layer_bits = 0);
     // A real 2D-array explicit-LOD sample. The layer is the third float coordinate; keeping it in
     // SPIR-V makes reflection require a matching 2D-array view instead of silently sampling layer 0.
     // IMAGE_SAMPLE from a 2D_ARRAY texture. The implicit-LOD sibling of the _lod_ form below, and
@@ -130,7 +130,7 @@
     // image_sample_b 2D: implicit-LOD sample with an LOD BIAS (bias_bits float). Bias only means
     // anything with implicit LOD (fragment derivatives); outside the fragment stage the op resolves
     // like the other samples there — explicit LOD 0 (bias dropped, matching image_sample_2d's rule).
-    void image_sample_bias_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t bias_bits, uint32_t out[4]);
+    void image_sample_bias_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits, uint32_t bias_bits, uint32_t out[4], uint32_t layer_bits = 0);
     // image_gather4_lz 2D: OpImageGather of component `comp` (0..3) — the 2x2 footprint's four texels
     // of one channel, in the DX/GL gather order ((0,1),(1,1),(1,0),(0,0)), which the AMD gather4
     // result order matches. Gather always samples the base level (== the _lz behavior). out[0..3] =
@@ -161,12 +161,12 @@
     // (u + ox/W)*W == u*W + ox). The level-0 size comes from OpImageQuerySizeLod (Cap ImageQuery).
     bool declared_image_query = false;
     void image_sample_lz_offset_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
-                                   uint32_t off_bits, uint32_t out[4]);
+                                   uint32_t off_bits, uint32_t out[4], uint32_t layer_bits = 0);
     // image_sample_o 2D on a ONE-level texture: the same level-0 fold, then an implicit-LOD sample
     // in a fragment stage (explicit LOD 0 elsewhere, as image_sample_2d). Only exact while the
     // texture has a single level -- the caller guarantees it (#4808).
     void image_sample_offset_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
-                                uint32_t off_bits, uint32_t out[4]);
+                                uint32_t off_bits, uint32_t out[4], uint32_t layer_bits = 0);
     // image_get_resinfo: query a sampled image's dimensions at the integer LOD carried in VADDR.
     // RDNA returns {width,height,depth-or-layers,mip-levels}; absent spatial axes are 1. The result is
     // integer data in ordinary VGPRs, so the signed SPIR-V query result is bitcast back to raw u32.

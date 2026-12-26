@@ -13,12 +13,20 @@ std::unordered_set<uint32_t> fragment_mask_test_branches(const std::vector<Rdna2
 
 // Only the fragment entry which actually validates and applies a PC-relative
 // dispatch may bind the original Bool-copy proof to its selected instruction stream.
+// How a compile of a pixel program takes its branches.
+enum class BranchRoute : uint8_t {
+    Usual,
+    NestedIfs,    // an execz branch inside another one's region is an if of its own
+    Dispatcher,   // no structured body, even where the control flow has one
+};
+
 class SavedMaskCopyFragmentDispatchScope {
     friend std::vector<uint32_t> recompile_fragment_impl(
         const uint32_t*, size_t, const ShaderResourceTable*, const PixelSystemInputMapping*,
         uint32_t, const FragmentInterpolationLayout*, uint32_t, const RecompileDiagnosticContext&,
         FragmentFloatMode, FloatTransportConfig, FragmentFloatFlags, FragmentExportFormats,
-        FragmentLaunchRsrc1, InterpolationWordUse::Lanes, bool);
+        FragmentLaunchRsrc1, InterpolationWordUse::Lanes, BranchRoute,
+        bool* arms_disagree_on_a_mask);
     SpirvCompute& builder_;
     std::shared_ptr<SavedMaskCopyFrame> frame_, previous_;
     SavedMaskCopyFragmentDispatchScope(SpirvCompute&, RegState&, const std::vector<Rdna2Inst>&,

@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -43,31 +43,46 @@ inline LayerBytes layer_guest_bytes(const prosper::gpu::TargetGuestLayout& layou
                                                              layout.bytes_per_texel)};
 }
 
-// What the renderer knows about one such target since it was last drawn.
-struct LayerTarget {
-    uint64_t drawn = 0;   // the later draw has the larger number
+// What the renderer knows about a target since it was last drawn.
+struct DrawnTarget {
+    uint64_t number = 0;   // the later draw has the larger one
     // Whether the game wrote to the memory after the draw. Only for a target with pages of its own.
     prosper::host::GuestWriteWatch since_drawn;
     LayerBytes watched;
+    bool overwritten_by_game() const {
+        return since_drawn && since_drawn.query() == prosper::host::GuestWriteWatchQuery::Dirty;
+    }
 };
-// Targets that were ever given such a layout. An entry may have been replaced since.
-inline std::map<uint64_t, LayerTarget> g_layer_targets;
+// Targets that were ever one layer or level of several. An entry may have been replaced since.
+inline std::set<uint64_t> g_layer_targets;
+
+// Pools that games stream into reuse the memory of small targets. A larger one has no watch: with
+// watches up to 64 MiB, three games were 3 to 11 % slower.
+inline constexpr uint64_t kWatchedPlainTargetBytes = 1u << 20;
 
 // A pass, or a resolve, just replaced the content of the target at `base`.
 inline void note_target_guest_layout(uint64_t base, RttSurf& surface,
                                      const prosper::gpu::TargetGuestLayout& layout) {
     surface.guest_layout = layout;
-    if (!layout.block) {
+    if (layout.one_of_several)
+        g_layer_targets.insert(base);
+    else
         g_layer_targets.erase(base);
+    if (!layout.block) {
+        surface.drawn.reset();
         return;
     }
     static uint64_t draws = 0;
-    LayerTarget& target = g_layer_targets[base];
-    target.drawn = ++draws;
+    // A resolve copies the record of its source.
+    if (!surface.drawn || surface.drawn.use_count() > 1)
+        surface.drawn = std::make_shared<DrawnTarget>();
+    DrawnTarget& target = *surface.drawn;
+    target.number = ++draws;
     const LayerBytes range = layer_guest_bytes(layout);
     if (std::exchange(target.watched, range) != range) target.since_drawn = {};
     constexpr uint64_t kPageMask = 0xfffu;
-    if (layout.in_tail || !range.bytes || ((range.begin | range.bytes) & kPageMask))
+    if (layout.in_tail || !range.bytes || ((range.begin | range.bytes) & kPageMask) ||
+        (!layout.one_of_several && range.bytes > kWatchedPlainTargetBytes))
         target.since_drawn = {};
     else if (!target.since_drawn || !target.since_drawn.rearm()) {
         target.since_drawn = prosper::host::GuestWriteWatch::create(range.begin, range.bytes);
@@ -80,49 +95,80 @@ inline void note_target_guest_layout(uint64_t base, RttSurf& surface,
         target.since_drawn = {};
 }
 
+// The texels of a target as the guest keeps them, row by row. Null when `texels` has them, else why
+// not.
+inline const char* guest_texels(uint64_t base, RttSurf& surface, std::vector<uint8_t>& texels,
+                                SubmissionBatch* batch, bool keep_readback = false) {
+    const prosper::gpu::TargetGuestLayout& layout = surface.guest_layout;
+    const VkFormat format = prosper::test::backend_color_format(surface.format);
+    if (!surface.gpu_valid && !surface.rgba && !surface.has_uniform_color)
+        return "its pixels are gone, or a clear of it is still to be applied";
+    if (surface.w != layout.width || surface.h != layout.height)
+        return "the renderer keeps it at another size";
+    const bool bgra_integer = guest_format_is_bgra_integer(surface.guest_format) &&
+                              color_texel_bytes(format) == 4u &&
+                              format != VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    if (!(bgra_integer || live_target_holds_guest_bits(surface.guest_format, format)) ||
+        color_texel_bytes(format) != layout.bytes_per_texel)
+        return "the renderer keeps it in another form";
+    const uint64_t bytes = uint64_t{surface.w} * surface.h * layout.bytes_per_texel;
+    if (surface.has_uniform_color) materialize_uniform_rtt(surface);
+    if (surface.rgba && surface.rgba->size() == bytes) {
+        texels = *surface.rgba;
+    } else {
+        std::string error;
+        if (!complete_batch(batch) ||
+            !prosper::test::readback_persistent_color_target(base, surface.w, surface.h, format,
+                                                             texels, error) ||
+            texels.size() != bytes)
+            return "its image could not be read";
+        if (keep_readback) surface.rgba = std::make_shared<const std::vector<uint8_t>>(texels);
+    }
+    if (bgra_integer || live_target_component_order_bgra(surface.guest_format, format)) {
+        if (format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
+            swap_rgb10a2_red_blue(texels);
+        else
+            swap_rgba8_red_blue(texels);
+    }
+    return nullptr;
+}
+
+// Puts them into `block`, a copy of the guest bytes that layer_guest_bytes() names or those
+// themselves. Sibling levels share a tail block and keep their bytes.
+inline void lay_out_as_guest(uint8_t* block, uint64_t block_bytes,
+                             const std::vector<uint8_t>& texels,
+                             const prosper::gpu::TargetGuestLayout& layout) {
+    const uint32_t bpt = layout.bytes_per_texel;
+    if (layout.in_tail) {
+        prosper::gpu::tile_surface_level(block, block_bytes, texels.data(), layout.width,
+                                         layout.height, layout.tile_mode, bpt, layout.tail_x,
+                                         layout.tail_y);
+    } else if (layout.tile_mode) {
+        prosper::gpu::tile_surface(block, texels.data(), layout.width, layout.height,
+                                   layout.tile_mode, 0, bpt);
+    } else {
+        const size_t row = size_t{layout.width} * bpt;
+        const size_t pitch = block_bytes / layout.height;
+        for (size_t y = 0; y < layout.height; ++y)
+            std::memcpy(block + y * pitch, texels.data() + y * row, row);
+    }
+}
+
 // Null when it was written, else why not.
 inline const char* write_back_layer(uint64_t base, RttSurf& surface, const LayerBytes& range,
                                     SubmissionBatch* batch) {
-    const prosper::gpu::TargetGuestLayout& layout = surface.guest_layout;
-    const VkFormat format = prosper::test::backend_color_format(surface.format);
-    if (!layout.tile_mode) return "a linear array";
-    if (surface.w != layout.width || surface.h != layout.height)
-        return "the renderer keeps it at another size";
-    if (!live_target_holds_guest_bits(surface.guest_format, format) ||
-        live_target_component_order_bgra(surface.guest_format, format) ||
-        color_texel_bytes(format) != layout.bytes_per_texel)
-        return "the renderer keeps it in another form";
+    if (!surface.guest_layout.tile_mode) return "a linear array";
+    std::vector<uint8_t> texels;
+    if (const char* why_not = guest_texels(base, surface, texels, batch)) return why_not;
     // A watch keeps its pages read-only until a write is announced.
     prosper::host::guest_write_watch_notify_host_write(range.begin, range.bytes);
     if (range.bytes > UINT32_MAX ||
         !prosper::gpu::guest_writable(range.begin, static_cast<uint32_t>(range.bytes)))
         return "its guest memory cannot be written";
-    const uint64_t linear_bytes = uint64_t{surface.w} * surface.h * layout.bytes_per_texel;
-    if (surface.has_uniform_color) materialize_uniform_rtt(surface);
-    std::vector<uint8_t> read;
-    const uint8_t* texels = nullptr;
-    if (surface.rgba && surface.rgba->size() == linear_bytes) {
-        texels = surface.rgba->data();
-    } else {
-        std::string error;
-        if (!complete_batch(batch) ||
-            !prosper::test::readback_persistent_color_target(base, surface.w, surface.h, format,
-                                                             read, error) ||
-            read.size() != linear_bytes)
-            return "its image could not be read";
-        texels = read.data();
-    }
-    auto* guest = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(range.begin));
-    // Sibling levels share the tail block and keep their bytes.
-    if (layout.in_tail) {
-        prosper::gpu::tile_surface_level(guest, range.bytes, texels, surface.w, surface.h,
-                                         layout.tile_mode, layout.bytes_per_texel, layout.tail_x,
-                                         layout.tail_y);
-    } else {
+    if (!surface.guest_layout.in_tail)
         prosper::host::guest_write_watch_notify_host_overwrite(range.begin, range.bytes);
-        prosper::gpu::tile_surface(guest, texels, surface.w, surface.h, layout.tile_mode, 0,
-                                   layout.bytes_per_texel);
-    }
+    lay_out_as_guest(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(range.begin)), range.bytes,
+                     texels, surface.guest_layout);
     prosper::host::guest_write_watch_notify_host_write_done(range.begin, range.bytes);
     prosper::gpu::note_guest_bytes_replaced(range.begin, range.bytes);
     surface.written_back = true;
@@ -137,17 +183,16 @@ inline bool levels_of_one_tail(const RttSurf& a, const RttSurf& b) {
            a.guest_layout.bytes_per_texel == b.guest_layout.bytes_per_texel;
 }
 
-// Whether a layer drawn later lies over these bytes: games reuse the memory of transient targets.
+// Whether a target drawn later lies over these bytes: games reuse the memory of transient targets.
 inline bool drawn_over(const RttCache& cache, const RttSurf& surface, const LayerBytes& range,
                        uint64_t drawn) {
-    return std::ranges::any_of(g_layer_targets, [&](const auto& entry) {
-        if (entry.second.drawn <= drawn) return false;
-        const auto later = cache.find(entry.first);
-        if (later == cache.end()) return false;
-        const LayerBytes other = layer_guest_bytes(later->second.guest_layout);
+    return std::ranges::any_of(cache, [&](const auto& entry) {
+        const RttSurf& later = entry.second;
+        if (!later.drawn || later.drawn->number <= drawn) return false;
+        const LayerBytes other = layer_guest_bytes(later.guest_layout);
         return other.bytes &&
                live_rtt_ranges_overlap(other.begin, other.bytes, range.begin, range.bytes) &&
-               !levels_of_one_tail(later->second, surface);
+               !levels_of_one_tail(later, surface);
     });
 }
 
@@ -174,7 +219,8 @@ inline void report_layer(uint64_t base, const RttSurf& surface, const char* why_
 // Whether memory has what the target at `base` holds, or something newer.
 inline bool layer_is_in_guest_memory(const RttCache& cache, uint64_t base) {
     const auto entry = cache.find(base);
-    return entry != cache.end() && entry->second.guest_layout.block && entry->second.written_back;
+    return entry != cache.end() && entry->second.guest_layout.one_of_several &&
+           entry->second.written_back;
 }
 
 // How many of the layers that `texture` reads memory has as the renderer drew them.
@@ -235,13 +281,15 @@ inline bool write_back_layers(RttCache& cache, const prosper::gpu::ShaderResourc
     std::vector<Layer> layers;
     // All of them are judged before the first write, which the watches of its neighbours may see.
     for (auto it = g_layer_targets.begin(); it != g_layer_targets.end();) {
-        const auto entry = cache.find(it->first);
-        if (entry == cache.end() || !entry->second.guest_layout.block) {
+        const auto entry = cache.find(*it);
+        if (entry == cache.end() || !entry->second.guest_layout.one_of_several ||
+            !entry->second.drawn) {
             it = g_layer_targets.erase(it);
             continue;
         }
-        const auto& [base, target] = *it++;
+        const uint64_t base = *it++;
         RttSurf& surface = entry->second;
+        const DrawnTarget& target = *surface.drawn;
         if (surface.written_back || surface.volume_depth || surface.dcc_metadata_dirty ||
             !(surface.gpu_valid || surface.rgba || surface.has_uniform_color))
             continue;
@@ -250,10 +298,9 @@ inline bool write_back_layers(RttCache& cache, const prosper::gpu::ShaderResourc
             !live_rtt_ranges_overlap(range.begin, range.bytes, texture.gpu_addr, bytes))
             continue;
         const char* why_not = nullptr;
-        if (target.since_drawn &&
-            target.since_drawn.query() == prosper::host::GuestWriteWatchQuery::Dirty)
+        if (target.overwritten_by_game())
             why_not = "the game wrote there after the draw";
-        else if (drawn_over(cache, surface, range, target.drawn))
+        else if (drawn_over(cache, surface, range, target.number))
             why_not = "a later target lies over it";
         surface.written_back = why_not != nullptr;   // memory has the newer content
         if (!why_not && guest_write_is_queued(range)) why_not = "a write there is still queued";
@@ -271,7 +318,7 @@ inline bool write_back_layers(RttCache& cache, const prosper::gpu::ShaderResourc
         const char* why_not = write_back_layer(layer.base, *layer.surface, layer.range, batch);
         written |= !why_not;
         // This write is no change by the game.
-        LayerTarget& target = g_layer_targets[layer.base];
+        DrawnTarget& target = *layer.surface->drawn;
         if (!why_not && target.since_drawn && !target.since_drawn.rearm()) target.since_drawn = {};
         report_layer(layer.base, *layer.surface, why_not);
     }

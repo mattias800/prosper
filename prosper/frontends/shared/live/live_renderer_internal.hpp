@@ -126,6 +126,7 @@ extern "C" uint64_t prosper_vo_buffer_addr(int i);
 extern "C" uint64_t prosper_vo_flip_count();
 
 namespace prosper::frontend {
+struct DrawnTarget;
 
 // Only live realization has the full CB allocation/array programming. A Vulkan extent or an
 // old capture's tiling-presence bit cannot replace this nonserialized, code-derived certificate.
@@ -193,7 +194,8 @@ struct RttSurf {
         written_back = false;
     }
     prosper::gpu::TargetGuestLayout guest_layout;
-    bool written_back = false;   // guest memory has the pixels as well (layer_writeback.hpp)
+    std::shared_ptr<prosper::frontend::DrawnTarget> drawn;   // layer_writeback.hpp
+    bool written_back = false;   // guest memory has the pixels as well, or something newer
     // The depth-write generation at the last write here: a depth target written later is newer.
     uint64_t written_depth_generation = 0;
     bool gpu_valid = false;

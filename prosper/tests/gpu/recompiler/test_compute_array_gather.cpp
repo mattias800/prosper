@@ -138,10 +138,18 @@ TEST(ComputeArrayGather, GraphicsBaseSliceAndOtherFormatsKeepTheirOwnContract) {
     ordinary.mimg_dim = 1u;
     EXPECT_FALSE(sampled_array_contract(ordinary, resource, false).declared_arrayed);
     EXPECT_TRUE(sampled_array_contract(image, resource, false).declared_arrayed);
-    resource.format = DataFormat::Float16;
-    EXPECT_FALSE(sampled_array_contract(image, resource, false).declared_arrayed);
-    resource.format = DataFormat::Unorm8;
+    for (const DataFormat format : {DataFormat::Float16, DataFormat::Unorm8}) {
+        resource.format = format;
+        EXPECT_FALSE(sampled_array_contract(ordinary, resource, false).declared_arrayed);
+        EXPECT_TRUE(sampled_array_contract(image, resource, false).declared_arrayed);
+        EXPECT_TRUE(sampled_array_contract(image, resource, false).gather_has_layer);
+        // D16 and the cache controls stay admitted for a gather from these.
+        EXPECT_FALSE(sampled_array_contract(image, resource, false).float_array_gather);
+    }
+    EXPECT_TRUE(sampled_array_contract(image, resource, true).gather_has_layer);
     EXPECT_FALSE(sampled_array_contract(image, resource, true).float_array_gather);
+    resource.format = DataFormat::Snorm8;   // no draw uploads its layers
+    EXPECT_FALSE(sampled_array_contract(image, resource, false).declared_arrayed);
     resource.format = DataFormat::Float16;
     resource.cls = ResourceClass::StorageImage;
     EXPECT_FALSE(sampled_array_contract(image, resource, true).float_array_gather);

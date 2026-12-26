@@ -386,6 +386,7 @@ bool RegionEmitter::emit_two_arms(const ForwardIf& F, uint32_t exec_cond, uint32
     for (int reg : then_written) rs.sreg_input.erase(reg);
     merge_ud_alias(rs, then_ud_alias);   // `rs` holds the else edge here (#1773)
     if (then_masks.b32 != rs.sreg_bool_b32) {
+        b.arms_disagree_on_a_mask = true;
         log_recompile_diagnostic(b.diagnostic, "compute-struct-reject", "terminal",
                                  "b32 mask domain differs across if/else pc=%u merge=%u",
                                  F.branch_pc, F.merge_pc);

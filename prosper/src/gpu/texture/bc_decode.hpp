@@ -33,9 +33,23 @@ uint32_t bc_block_bytes(DataFormat f);
 // BC arrays decode to RGBA8; Float32 arrays expand to RGBA32F without narrowing.
 // This is a descriptor-shape contract, independent of source residency or decode budget.
 // The uploader rejects unsupported Float32 component/layout contracts explicitly.
+//
+// Formats whose array a draw sees as what its shader declares: an array for a DIM=5 instruction, the
+// base slice for a DIM=2D one.
+inline bool guest_array_follows_declaration(DataFormat format) {
+    switch (format) {
+        case DataFormat::Float32:
+        case DataFormat::Float16:
+        case DataFormat::Unorm8:
+        case DataFormat::Unorm16:
+        case DataFormat::Unorm2_10_10_10:
+        case DataFormat::Float10_11_11: return true;
+        default: return false;
+    }
+}
 inline bool guest_texture_is_uploaded_array(uint32_t img_dim, uint32_t depth, DataFormat format) {
     return img_dim == 5u && depth > 1u &&
-        (bc_block_bytes(format) != 0u || format == DataFormat::Float32);
+           (bc_block_bytes(format) != 0u || guest_array_follows_declaration(format));
 }
 
 // Decode a block-compressed surface `src` (bc_block_bytes(fmt) per 4x4 block, blocks row-major over a

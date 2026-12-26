@@ -452,6 +452,11 @@
     // An s_wqm stands in a loop of a pixel module whose lanes leave it one by one: there a quad
     // operation would read lanes that are gone (rdna2_whole_quad_masks).
     bool loop_widens_quads = false;
+    // This compile follows a refusal in a structured body: the dispatcher takes the program.
+    bool structured_body_failed = false;
+    // A structured body was refused where two arms meet: one leaves a lane mask in a register, the
+    // other a number. The dispatcher joins each register by itself.
+    bool arms_disagree_on_a_mask = false;
     std::unordered_set<uint32_t> whole_quad_masks;   // masks whose quads are each all on or all off
     // When non-zero, the backend promises to create this compute pipeline with an exact required
     // subgroup size equal to the PS5 wave. Native votes/scans are then architecture-exact.

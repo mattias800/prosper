@@ -333,6 +333,20 @@ TEST_F(LayerWriteback, TheTargetDrawnLastOwnsTheMemory) {
     expect_colour(computed(0, both, kSize + 3), newest);
 }
 
+TEST_F(LayerWriteback, ATextureOfItsOwnDrawnOverAFaceCountsToo) {
+    shape_.max_mip = 0;
+    (void)render_submit_items({face_draw(1, 0, {1, 2})}, kSize, kSize);
+    const auto bytes = [&](uint64_t at) { return *reinterpret_cast<const uint8_t*>(guest_ + at); };
+    shape_ = {2 * kSize, kSize, 0, 2, kTile};
+    DrawItem over = face_draw(0, 0, {3, 4});
+    ASSERT_EQ(over.color_targets[0].base, guest_);
+    over.color_targets[0].layer_layout.one_of_several = false;
+    (void)render_submit_items({over}, 2 * kSize, kSize);
+    shape_ = {.max_mip = 0};
+    write_back_renderer_layers(faces(0, 0, 2));
+    EXPECT_EQ(bytes(0x10000), 0xee) << "the face is dead";
+}
+
 // Face 0 then has the address and extent of the whole cube.
 TEST_F(LayerWriteback, ACubeWithoutMipsIsMoreThanItsFirstFace) {
     shape_.max_mip = 0;

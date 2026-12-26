@@ -21,6 +21,21 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-26
 
+### The Pathless has its island, and we can walk on it
+
+We now reach gameplay: the Hunter lands and walks along the shore. The land takes its shape from
+textures with several layers, and prosper gave every one of them the first layer, so the mountains
+were missing and the Hunter stood knee-deep in the sand
+([tracker](https://github.com/mattias800/prosper/issues/1883)).
+
+![The Pathless, the island from the sea: before](assets/screenshots/pathless-sea-before-20261226.webp)
+![The Pathless, the island from the sea: after](assets/screenshots/pathless-sea-20261226.webp)
+
+![The Pathless, the shore: before](assets/screenshots/pathless-shore-before-20261226.webp)
+![The Pathless, the shore: after](assets/screenshots/pathless-shore-20261226.webp)
+
+The dark stripes across the sand do not belong there yet.
+
 ### The Forgotten City without the green light
 
 The snow, the rocks, the trees and the stranger are drawn, and the sky's light has its real colour:

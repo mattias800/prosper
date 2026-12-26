@@ -86,10 +86,10 @@ std::optional<bool> ImageCaseRoutes::classify_sampled_operation() {
     // mimg_single_level_implicit_form in rdna2_alu_support.hpp has the contract.
     is_sample_c = in.opcode == 0x28 && mimg_single_level_implicit_form(in, *res);
     is_sample_o = in.opcode == 0x30 && mimg_single_level_implicit_form(in, *res);
-    // These array lowerings preserve the guest's layer operand. The older generic
-    // bias/gradient/sample-offset helpers default arrays to layer zero, so do not admit
-    // those forms for the newly supported Float32 graphics representation.
-    if (array_contract.graphics_float_array && in.mimg_dim == 5u &&
+    // Float32 graphics arrays admit only the forms that a test covers for that representation. Every
+    // other format takes all forms, and each passes the guest's layer on.
+    if (array_contract.graphics_declared_array && res->format == DataFormat::Float32 &&
+        in.mimg_dim == 5u &&
         (in.mimg_a16 || (!is_load && !is_sample && !is_sample_l && !is_sample_lz &&
                          !is_sample_c_lz && !is_gather_lz && !is_gather && !is_gather_lz_o))) {
         return refuse_here();

@@ -269,7 +269,11 @@ bool emit_cfg_state_machine(
                             : std::nullopt;
     const std::vector<Rdna2Inst>& ins = useful ? *useful : guest_ins;
     ir::cfg::ExecRelationScope exec_relations(b);
-    const LinearizedWaterfalls none(b);
+    // A pixel or vertex dispatcher drops the `safe` branches (ServiceRecognizers::linearized_branch),
+    // an index waterfall's back edge among them; the compute one takes that edge.
+    const bool drops_safe = !b.has_workgroup_execution() && (b.is_fragment || b.is_vertex);
+    const LinearizedWaterfalls waterfalls(b, ins,
+                                          drops_safe ? safe : std::unordered_set<uint32_t>{});
     prepare_ngg_row_source_proof(b, initial, ins);
     PortableMaskHalfEntryScope half_entry_scope(b, initial_active);
     PortableMaskHalfBodyScope half_scope(b, initial, ins);

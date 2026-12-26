@@ -1726,15 +1726,15 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
             // which render_runner.h:188-192 documents as deliberate and which carries no
             // `guest_array` flag -- so a term built on the array predicate alone reports every
             // graphics MSAA-array fetch, a shape this repo asserts by pixels.
-            // Layered Float32 graphics textures follow reflection in live_renderer: a 2D
+            // Layered graphics textures of every other format follow reflection in live_renderer: a 2D
             // instruction can use the retained base-slice RTT, while an array instruction
             // requires a complete layered source. Mirror that explicit exception here.
-            const bool float32_base_slice = r.cls == ResourceClass::Texture &&
-                r.img_dim == 5u && r.depth > 1u && r.format == DataFormat::Float32 &&
-                !d.image_arrayed;
+            const bool declared_base_slice =
+                r.cls == ResourceClass::Texture && r.img_dim == 5u && r.depth > 1u &&
+                guest_array_follows_declaration(r.format) && !d.image_arrayed;
             const bool backend_builds_array =
                 (guest_texture_is_uploaded_array(r.img_dim, r.depth, r.format) &&
-                 r.cls == ResourceClass::Texture && !float32_base_slice) ||
+                 r.cls == ResourceClass::Texture && !declared_base_slice) ||
                 r.sample_count > 1u;
             if (graphics_stage && d.image_arrayed != backend_builds_array)
                 report.issues.push_back({DescriptorIssueCode::InvalidImageMetadata, false, d.set,
