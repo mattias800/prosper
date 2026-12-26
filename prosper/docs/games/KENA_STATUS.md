@@ -148,6 +148,31 @@ What remains is `ngg-abi-read-v4` (#4746).
 
 **Cost, still open.** Every replay re-runs the shell dispatch, so a cube costs six shell dispatches and six pass segments. A shell dispatched once and drawn six times is the next step.
 
+## The sky light had no value (2026-12-26, #3787)
+
+**Read this first for lighting.** The soft light in the title screen's shadows is there now. Three
+defects hid it, each enough on its own. Measured on Linux/RADV with `prosper-app` and a GPU timeline
+capture of the submission that builds the light.
+
+- **How the game computes it.** UE4 captures the scene into a cube. For each of nine coefficients it
+  draws the weighted cube into 32×32 faces and halves them down to one texel, reading each level of a
+  scratch cube by an explicit level. The nine sums go to a 9×1 RGBA16F target. The *CPU* reads those
+  (a protected page there faults in `memcpy` on `RenderThread 0`) and puts them into the View
+  constants at `0xb50`.
+- **Every cube read got level zero.** Only that level was uploaded, and the shader's level was dropped.
+  The chain therefore read black from the third step on. Draws now sample a real cube image with the
+  game's own levels (`src/gpu/resources/cube_sampling.hpp`).
+- **A DCC decompress was drawn.** AGC ends the nine draws with its rectangle under
+  `CB_COLOR_CONTROL.MODE` 6, with the last coefficient's pixel program still bound. It painted that
+  one sum over all nine (`is_agc_decompress_dcc_operation`).
+- **The 9×1 target stayed on the GPU.** Targets of at most 256 texels now go to guest memory when
+  their submission is drawn (`frontends/shared/live/small_target_writeback.hpp`).
+- **Result.** The mean brightness of the title screen goes from 35 to 51. The console picture has 42,
+  so shadows are now slightly too bright: the distance-field AO that should darken them is the next
+  section.
+- **Compute programs still read level zero of a cube.** The cave's lighting composite
+  (`0x5008750000`) is one; its rough reflections stay too sharp (#4768).
+
 ## The cave's distance-field AO is empty because the mesh-SDF atlas is never uploaded (2026-10-09, #4766; paused)
 
 **Read this first.** Kena's lighting is fully dynamic, so UE4's distance-field AO is what should occlude the
@@ -175,8 +200,8 @@ Measured on Linux/RADV, `prosper-app` in a visible window, `PROSPER_NULL_PAGE=1`
 - **Sky lighting is not darkened anyway, so this alone may not fix the brightness.** The composite
   `0x5008750000` still adds about 0.02 sky diffuse to the cave walls. How its contrast curve and
   distance fade use the near-zero AO was not settled. The sky-light constants (colour 0.041/0.060/0.100)
-  are small, so the SH irradiance source is the open question (see #4768: the sky cube is copied
-  into a cube by `0x5006e80000`, which was the #3742 gap; cubes can be stored since 2026-12-26).
+  are small, and the SH irradiance was zero until 2026-12-26 (section above). So this measurement
+  is from before the sky light worked: the AO now has something to darken.
 - **The fix that exists, and why it is not merged.** Branch `kena/dfao-int3d-wip` gives integer
   formats 3D support bits (25..28) and lets the recompiler declare R16ui/R32ui/R8ui 3D storage.
   - A test in `test_game_compute` pins it: a 3D R16 store reflects typed R16ui and writes tiled guest

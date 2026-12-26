@@ -10,6 +10,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstddef>
 #include <optional>
@@ -121,5 +122,52 @@ TEST(IrImageCubeCoordinates, EveryEmittedIntermediateMatchesEvaluationPerLane) {
             EXPECT_EQ(got[std::size_t{4} * lane + output], *want)
                 << "lane=" << lane << " output=" << output;
         }
+}
+
+// V_CUBEID, V_CUBESC, V_CUBETC and V_CUBEMA (AMD 70648), then the /|ma| + 1.5 that programs do.
+std::array<uint32_t, 3> cube_operands(const std::array<float, 3>& d) {
+    const float ax = std::fabs(d[0]), ay = std::fabs(d[1]), az = std::fabs(d[2]);
+    float sc = 0, tc = 0, ma = 0, id = 0;
+    if (az >= ax && az >= ay) {
+        id = d[2] < 0 ? 5.0f : 4.0f;
+        sc = d[2] < 0 ? -d[0] : d[0];
+        tc = -d[1];
+        ma = az;
+    } else if (ay >= ax) {
+        id = d[1] < 0 ? 3.0f : 2.0f;
+        sc = d[0];
+        tc = d[1] < 0 ? -d[2] : d[2];
+        ma = ay;
+    } else {
+        id = d[0] < 0 ? 1.0f : 0.0f;
+        sc = d[0] < 0 ? d[2] : -d[2];
+        tc = -d[1];
+        ma = ax;
+    }
+    // The evaluator leaves max(0, 0) open; a quarter rounds to face zero as well.
+    return {f(sc / (2.0f * ma) + 1.5f), f(tc / (2.0f * ma) + 1.5f), f(id == 0 ? 0.25f : id)};
+}
+
+TEST(IrImageCubeCoordinates, TheDirectionIsTheOneTheCubeInstructionsTookApart) {
+    for (const std::array<float, 3> d :
+         {std::array{4.0f, 1.0f, -2.0f}, std::array{4.0f, -3.0f, 1.0f},
+          std::array{-4.0f, 1.0f, -2.0f}, std::array{1.0f, 4.0f, -2.0f},
+          std::array{-3.0f, 4.0f, 1.0f}, std::array{1.0f, -4.0f, -2.0f},
+          std::array{1.0f, -2.0f, 4.0f}, std::array{-3.0f, 1.0f, 4.0f},
+          std::array{1.0f, -2.0f, -4.0f}}) {
+        SCOPED_TRACE(::testing::PrintToString(d));
+        const auto operands = cube_operands(d);
+        const auto direction = eval_image_cube_direction({operands[0], operands[1], operands[2]});
+        for (size_t i = 0; i < 3; ++i) EXPECT_EQ(direction[i], Known{f(d[i] / 4.0f)}) << i;
+    }
+}
+
+TEST(IrImageCubeCoordinates, ADirectionStaysOnItsFace) {
+    using D = std::array<Known, 3>;
+    EXPECT_EQ(eval_image_cube_direction({f(3.0f), f(0.5f), f(4.0f)}),
+              (D{f(1.0f), f(1.0f), f(1.0f)}));
+    EXPECT_EQ(eval_image_cube_direction({f(1.75f), f(1.75f), f(9.0f)}),
+              (D{f(-0.5f), f(-0.5f), f(-1.0f)}));
+    EXPECT_EQ(build_image_cube_direction(1).slots, (std::array<uint32_t, 3>{1u, 2u, 3u}));
 }
 }   // namespace

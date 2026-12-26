@@ -6,6 +6,7 @@
 // binary at startup, or a test via render_runner.h), so prosper_core links this without Vulkan.
 #include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
+#include "gpu/resources/cube_sampling.hpp"
 #include "gpu/resources/fold_control_plan.hpp"
 #include "build_revision.hpp"
 #include "gpu/capture/fold_capture.hpp"
@@ -1536,6 +1537,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         if (texture || storage_image) compiled.set_mip_shape(resource);
         compiled.compression_enabled = (texture || storage_image) && resource.compression_enabled;
         compiled.proven_zero_mip = (texture || storage_image) && resource.proven_zero_mip;
+        compiled.cube_image = draw_samples_cube_image(resource);
         compiled.binding = resource.binding;
         compiled.stride = resource.stride;
         const bool one_record_tail =

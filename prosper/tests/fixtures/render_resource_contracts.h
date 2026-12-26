@@ -331,5 +331,9 @@ std::array<uint32_t, 4> backend_sampled_component_swizzle(const FrameResource& r
 bool backend_storage_image_numeric_contract_valid(const FrameResource& resource);
 bool backend_texture_array_span_valid(const FrameResource& resource);
 bool backend_texture_plane_span_valid(const FrameResource& resource);
+// A real cube image: six square layers, each level holding all six faces one after the other.
+inline bool backend_is_cube_image(const FrameResource& resource) {
+    return resource.img_dim == 3u && resource.sample_count == 6u;
+}
 
 } // namespace prosper::test
