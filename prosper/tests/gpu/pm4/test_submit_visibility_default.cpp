@@ -28,6 +28,7 @@
 extern "C" void* prosper_agc_reg_defaults(unsigned int version);
 extern "C" void* prosper_agc_reg_defaults_internal(unsigned int version);
 extern "C" uint64_t prosper_gpu_write_trap_matches();
+extern "C" uint64_t prosper_vo_flip_count();
 
 namespace {
 using namespace prosper;
@@ -152,6 +153,43 @@ void check_import_visibility() {
 
 TEST(SubmitVisibilityDefault, BeforeAnySdkQuery) {
     check_import_visibility();
+}
+
+// The GPU goes on behind a flip packet and the flip completes at a later vertical blank, so a label
+// that the stream stores behind the packet is there when the guest sees the flip. Two flips, paced
+// at 4 per second: the second holds its place for a quarter of a second once it is counted.
+TEST(SubmitVisibilityDefault, AFlipIsReportedAfterTheLabelsBehindIt) {
+#ifdef _WIN32
+    _putenv_s("PROSPER_FLIP_PACE_FPS", "4");
+#else
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): no other thread runs yet
+    setenv("PROSPER_FLIP_PACE_FPS", "4", 1);
+#endif
+    register_builtin_hle();
+    const auto handle =
+        static_cast<uint32_t>(Hle::lookup(nid_hash("sceVideoOutOpen"))(0, 0, 0, 0, 0, 0));
+    alignas(8) uint64_t label = 0;
+    std::vector<uint32_t> stream;
+    for (uint32_t frame : {1u, 2u})
+        stream.insert(stream.end(), {header(6, R_FLIP), handle, 0xffffffffu, 1u, frame, 0u});
+    append_release(stream, &label, 7);
+    struct Packet {
+        uint32_t* address;
+        uint32_t words;
+        uint32_t padding;
+    } packet{stream.data(), static_cast<uint32_t>(stream.size()), 0};
+
+    const uint64_t flips = prosper_vo_flip_count();
+    ASSERT_EQ(Hle::lookup("UglJIZjGssM")(reinterpret_cast<uintptr_t>(&packet), 0, 0, 0, 0, 0), 0u);
+    SubmitReturn retirement{};   // drains before the label goes out of scope
+    EXPECT_EQ(prosper_vo_flip_count(), flips);
+    Hle::return_hook_of("UglJIZjGssM")();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (prosper_vo_flip_count() == flips && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_EQ(std::atomic_ref(label).load(), 7u);
+    prosper_gpu_drain_completion_writes();
+    EXPECT_EQ(prosper_vo_flip_count(), flips + 2);
 }
 
 TEST(SubmitVisibilityDefault, RawStackWaitScopesRetireBeforeAnyHleRegistration) {
