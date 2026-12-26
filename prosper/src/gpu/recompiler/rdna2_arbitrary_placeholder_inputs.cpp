@@ -15,6 +15,7 @@
 #include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_proved_words.hpp"
 #include "gpu/recompiler/rdna2_readfirst_route.hpp"
+#include "gpu/recompiler/rdna2_lost_scalar_words.hpp"
 #include "gpu/recompiler/rdna2_vector_old_word.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -234,6 +235,30 @@ bool refuse_arbitrary_placeholder_operand(SpirvCompute& b, const RegState& rs, c
         return false;
     }
     return reject_input(b, rs, in, word, roots, ok);
+}
+
+bool arbitrary_scalar_numbers(const SpirvCompute& b, const RegState& rs, const Rdna2Inst& in) {
+    if (!arbitrary_placeholder_retry_active() || b.is_fragment_packet()) return false;
+    const auto* program = rs.placeholder_origin_program ? rs.placeholder_origin_program.get()
+                                                        : b.placeholder_origin_program.get();
+    if (!program) return false;
+    const detail::PlaceholderOriginTrace trace(*program);
+    return std::all_of(in.src, in.src + in.n_src, [&](const Operand& operand) {
+        PlaceholderWord word;
+        bool missing = false;
+        const bool hard = hard_operand(rs, operand, word, missing);
+        if (missing ||
+            (word.file == PlaceholderFile::Scalar &&
+             (rs.sreg_bool.contains(operand.value) || scalar_word_lost(rs, operand.value))))
+            return false;
+        if (hard) return placeholder_roots_are_unloaded(trace.before(in.pc, {word}));
+        // What only a loop header assumed is checked at that loop's back edge.
+        if (word.file == PlaceholderFile::Scc)
+            b.loop_blanket_roots_read.insert(rs.scc_loop_blanket.begin(),
+                                             rs.scc_loop_blanket.end());
+        return word.file != PlaceholderFile::Scalar ||
+               scalar_words_defined_in_loop(b, rs, {operand});
+    });
 }
 
 bool refuse_arbitrary_placeholder_lane_read(SpirvCompute& b, const RegState& rs,

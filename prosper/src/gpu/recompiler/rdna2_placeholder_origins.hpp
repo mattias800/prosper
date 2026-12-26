@@ -7,6 +7,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace prosper::gpu {
@@ -51,6 +52,9 @@ struct PlaceholderOriginObservations {
     std::map<uint32_t, std::set<int>> relative_words;
     std::set<uint32_t> unbounded_relative;
     std::map<uint32_t, bool> arbitrary_memory_results;
+    // V_READFIRSTLANE pcs whose result the word analysis calls Arbitrary: nothing fixed which lane it
+    // takes, and prosper holds what those lanes have.
+    std::unordered_set<uint32_t> arbitrary_first_lanes;
 };
 namespace detail {
 struct PlaceholderTraceShape;

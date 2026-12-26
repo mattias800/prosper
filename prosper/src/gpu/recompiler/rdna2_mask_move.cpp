@@ -177,6 +177,17 @@ bool copy_s_mov_b64_scalar_pair(SpirvCompute& b, RegState& rs, const Rdna2Inst& 
 // logical lane, not a native fragment subgroup or the value of either source word as a Bool.
 bool emit_s_mov_b64_exec(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     const auto& source = in.src[0];
+    // VCC written as two constants, with no predicate of its own, is a pair like any other. A word
+    // that was computed needs the proof of s_mov_b64_numeric_mask_bit: it may differ per lane here.
+    const auto constant = [&](int reg) {
+        const auto word = rs.sreg.find(reg);
+        uint32_t value = 0;
+        return word != rs.sreg.end() && b.uconst_literal(word->second, &value);
+    };
+    const bool scalar_pair =
+        source.kind == OperandKind::SGPR ||
+        (source.kind == OperandKind::Special && source.value == 106 && !rs.vcc &&
+         numeric_vcc_move_has_lane_context(b) && constant(106) && constant(107));
     // The same proved current pair must reach either mask consumer. Numeric words take
     // precedence over a previous Bool view; missing/expired proofs keep existing fallbacks.
     if (!b.is_fragment_packet()) {
@@ -186,7 +197,7 @@ bool emit_s_mov_b64_exec(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
             return true;
         }
     }
-    if (uses_native_saved_mask_words(b) && source.kind == OperandKind::SGPR &&
+    if (uses_native_saved_mask_words(b) && scalar_pair &&
         (!rs.sreg_bool.contains(source.value) || rs.sreg_bool_b32.contains(source.value)) &&
         (rs.unavailable_saved_mask_words.contains(source.value) ||
          rs.unavailable_saved_mask_words.contains(source.value + 1))) {
@@ -209,7 +220,7 @@ bool emit_s_mov_b64_exec(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
         if (source.kind == OperandKind::InlineInt) return inline_int_mask_bit(b, source.value);
         return 0;
     };
-    if (ordinary_portable_wave64_masks(b) && source.kind == OperandKind::SGPR) {
+    if (ordinary_portable_wave64_masks(b) && scalar_pair) {
         // CONFIDENCE: HIGH -- ordinary compute retains the guest lane identity without a ballot.
         // Current numeric words take precedence over a competing older Bool spelling. Both must
         // exist in the current scalar file and pass its provenance guard; an entry-time input or
@@ -232,7 +243,7 @@ bool emit_s_mov_b64_exec(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
         b.stage_reject_reason = "portable-exec-mask-source-words-unavailable";
         return false;
     }
-    if (b.is_fragment_packet() && b.wave_size == 64 && source.kind == OperandKind::SGPR) {
+    if (b.is_fragment_packet() && b.wave_size == 64 && scalar_pair) {
         // Dispatcher reloads retain only MUST-reaching numeric words. The packet entry and
         // resource services publish current values in sreg; do NOT resurrect an entry-time
         // sreg_input after a later mask writer has overwritten its physical word.
@@ -259,7 +270,7 @@ bool emit_s_mov_b64_exec(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
     uint32_t m = src_mask();
     // A native saved pair can round-trip as genuine physical DATA through spill slots. Rebuild
     // only from its two current unmarked words; an old complete Bool needs no new ballot.
-    if (!m && uses_native_saved_mask_words(b) && b.is_compute && source.kind == OperandKind::SGPR &&
+    if (!m && uses_native_saved_mask_words(b) && b.is_compute && scalar_pair &&
         rs.sreg.contains(source.value) && rs.sreg.contains(source.value + 1))
         m = scalar_pair_lane_bit(b, rs, source);
     // Preserve the native-fragment route and its expression order. Its subgroup-local identity

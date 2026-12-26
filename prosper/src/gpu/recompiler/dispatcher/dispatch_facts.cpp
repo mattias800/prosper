@@ -126,7 +126,10 @@ void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const DispatchPla
                             SpirvCompute& b) {
     // A pc that an earlier attempt on this builder proved loses the proof if this one does not
     // repeat it.
+    auto* const observed =
+        b.placeholder_origin_program ? b.placeholder_origin_program->observations.get() : nullptr;
     for (const auto& in : ins) {
+        if (observed) observed->arbitrary_first_lanes.erase(in.pc);
         b.vcc_b32_scalar_result_pcs.erase(in.pc);
         b.vcc_b32_scalar_pair_pcs.erase(in.pc);
         b.vcc_bfe_u64_scalar_result_pcs.erase(in.pc);
@@ -135,6 +138,7 @@ void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const DispatchPla
     const auto add = [](auto& to, const auto& from) { to.insert(from.begin(), from.end()); };
     const auto& proofs = plan.validity.at_pc;
     const auto& tags = plan.tags;
+    if (observed) add(observed->arbitrary_first_lanes, proofs.first_lane_arbitrary);
     add(b.vcc_b32_scalar_result_pcs, proofs.vcc_b32_result);
     add(b.relative_indices, proofs.relative_indices);
     add(b.vcc_b32_scalar_pair_pcs, proofs.vcc_b32_pair);

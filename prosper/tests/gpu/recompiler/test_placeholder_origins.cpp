@@ -46,6 +46,19 @@ TEST(PlaceholderOrigins, APartialProfileDoesNotInventUnloadedRegisters) {
     EXPECT_EQ(roots(p, 0, {PlaceholderFile::Vector, 6}), "origin=unknown-launch word=v6 at=entry");
 }
 
+TEST(PlaceholderOrigins, TheFirstLanePicksItsWordByExec) {
+    // v1 = 3 | v_cmpx_ne_u32 0, v9 | s18 = readfirstlane v1
+    auto p = program({0x7e020283u, 0x7daa1280u, 0x7e240501u, 0xbf810000u});
+    // Unless the analysis says so, prosper may have lost the value.
+    EXPECT_EQ(roots(p, 3, {PlaceholderFile::Scalar, 18}), "origin=lost-definition word=s18 at=3");
+    p.observations->arbitrary_first_lanes = {2};
+    EXPECT_EQ(roots(p, 3, {PlaceholderFile::Scalar, 18}), "origin=unloaded word=s18 at=2");
+    // Every lane runs: whichever it takes was written.
+    const auto full = program({0x7e020283u, 0x7e240501u, 0xbf810000u});
+    EXPECT_EQ(roots(full, 2, {PlaceholderFile::Scalar, 18}),
+              "origin=lost-definition word=s18 at=2");
+}
+
 TEST(PlaceholderOrigins, AnUntrackedSpillSlotIsNotAnUnloadedVgpr) {
     const auto p = program({0x7d840d06u, 0xbf810000u});
     EXPECT_EQ(roots(p, 0, {PlaceholderFile::Spill, 20, 3}),

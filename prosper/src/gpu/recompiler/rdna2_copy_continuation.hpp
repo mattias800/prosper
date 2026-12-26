@@ -18,7 +18,7 @@ class SavedMaskCopyFragmentDispatchScope {
         const uint32_t*, size_t, const ShaderResourceTable*, const PixelSystemInputMapping*,
         uint32_t, const FragmentInterpolationLayout*, uint32_t, const RecompileDiagnosticContext&,
         FragmentFloatMode, FloatTransportConfig, FragmentFloatFlags, FragmentExportFormats,
-        FragmentLaunchRsrc1, InterpolationWordUse::Lanes);
+        FragmentLaunchRsrc1, InterpolationWordUse::Lanes, bool);
     SpirvCompute& builder_;
     std::shared_ptr<SavedMaskCopyFrame> frame_, previous_;
     SavedMaskCopyFragmentDispatchScope(SpirvCompute&, RegState&, const std::vector<Rdna2Inst>&,
