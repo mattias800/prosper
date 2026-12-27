@@ -464,12 +464,11 @@ void test_capture_roundtrip(const Shape& shape, const std::vector<uint32_t>& exa
               invalid_runtime_unused &&
               invalid_runtime_unused->blob_index == UINT32_MAX,
           "valid reflection still prunes unused candidates when the runtime table is invalid");
-    const DescriptorValidationReport malformed_report =
-        validate_spirv_descriptor_interface(
-            {0u}, invalid_runtime.resources.get(), 0u,
-            SpirvShaderStage::Compute, false);
+    const DescriptorValidationReport malformed_report = validate_spirv_descriptor_interface(
+        std::vector<uint32_t>{0u}, invalid_runtime.resources.get(), 0u, SpirvShaderStage::Compute,
+        false);
     ComputeItem malformed_compute = compute;
-    malformed_compute.spirv = {0u};
+    malformed_compute.spirv = std::vector<uint32_t>{0u};
     GpuCaptureFile malformed_capture;
     error.clear();
     CHECK(!spirv_descriptor_reflection_complete(malformed_report) &&
@@ -481,10 +480,11 @@ void test_capture_roundtrip(const Shape& shape, const std::vector<uint32_t>& exa
           "malformed SPIR-V takes the conservative path and rejects the oversized candidate");
 
     ComputeItem used_oversized = compute;
-    used_oversized.spirv = compute.spirv;
+    std::vector<uint32_t> retargeted_words = compute.spirv;
     GpuCaptureFile rejected_capture;
-    const bool retargeted = retarget_spirv_binding(
-        used_oversized.spirv, source_binding, unused_large_binding);
+    const bool retargeted =
+        retarget_spirv_binding(retargeted_words, source_binding, unused_large_binding);
+    used_oversized.spirv = std::move(retargeted_words);
     const DescriptorValidationReport retargeted_report =
         validate_spirv_descriptor_interface(
             used_oversized.spirv, used_oversized.resources.get(), 0u,

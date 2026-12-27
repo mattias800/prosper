@@ -23,6 +23,8 @@
 #include <utility>
 #include <vector>
 
+#include "gpu/resources/spirv_module.hpp"
+
 namespace prosper::gpu {
 
 // Element data format decoded from gfx1030's combined V#/T#/MTBUF format fields. Determines the
@@ -1389,6 +1391,20 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
     uint32_t expected_set,
     SpirvShaderStage expected_stage,
     bool report_unused = true);
+// The same for a shared module, whose own interface is read once.
+DescriptorValidationReport validate_spirv_descriptor_interface(const SpirvModule& module,
+                                                               const ShaderResourceTable* runtime,
+                                                               uint32_t expected_set,
+                                                               SpirvShaderStage expected_stage,
+                                                               bool report_unused = true);
+
+// What the words alone say. `whole` is false when they could not be read to the end.
+struct SpirvReflection {
+    DescriptorValidationReport report;
+    SpirvShaderStage stage = SpirvShaderStage::Unknown;
+    bool whole = false;
+};
+SpirvReflection reflect_spirv(const std::vector<uint32_t>& spirv);
 
 // Locate one binding in the reflected, statically-used descriptor interface. Runtime tables can
 // retain descriptor candidates recovered while folding the guest shader even when the final SPIR-V

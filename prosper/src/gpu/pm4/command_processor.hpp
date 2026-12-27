@@ -329,8 +329,7 @@ struct GpuState {
     std::vector<ParserStall> parser_stalls;
     // #3574 instrument: the command_order of the most recent packet that orders GPU work against the
     // COMMAND PROCESSOR's own reads -- a parser stall, an EOP/event release, or a register-memory
-    // wait. Kept as a scalar rather than scanned out of `parser_stalls`, because that vector is never
-    // cleared per submit and a linear scan would run on every predicated jump on a default path.
+    // wait. Kept as a scalar: it outlives the submit, and `parser_stalls` does not.
     // Zero means no such packet has been folded.
     uint64_t last_cp_sync_order = 0;
     uint64_t cp_sync_packets_seen = 0;      // positive control: distinguishes "none armed" from
@@ -375,6 +374,21 @@ struct GpuState {
         }
     };
     std::vector<MemoryEffect> ordered_memory_effects;
+
+    // Empties everything that belongs to one submit; registers and queue state stay. A list left
+    // out here is walked again by every later submit (parser stalls once were: 300,000 per frame
+    // after ten minutes of Kena).
+    void begin_submit() {
+        draws.clear();
+        dispatches.clear();
+        dma_copies.clear();
+        dma_data_records.clear();
+        dma_data_record_count = 0;
+        dma_data_records_truncated = false;
+        parser_stalls.clear();
+        dma_execution_rejected = false;
+        ordered_memory_effects.clear();
+    }
     uint64_t dispatch_count = 0;                          // process-lifetime DispatchDirect count
     uint64_t command_order = 0;                           // process-lifetime applied PM4 ordinal
 

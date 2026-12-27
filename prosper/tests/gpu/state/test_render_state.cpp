@@ -1317,6 +1317,24 @@ TEST(RenderState, ColorExtentRefusalNamesTheFirstFailingCheck) {
         EXPECT_STRNE(color_extent_refusal_name(static_cast<R>(r)), "?");
 }
 
+// Where a target's compression metadata lies, for each slot; nowhere while DCC is switched off.
+TEST(RenderState, AColorTargetNamesItsCompressionMetadata) {
+    namespace P = prosper::agc::Pm4;
+    GpuState st;
+    for (const uint32_t slot : {0u, 3u}) {
+        st.cx[P::CB_COLOR0_BASE + slot * 0xfu] = 0x1000;
+        st.cx[P::CB_COLOR0_INFO + slot * 0xfu] = P::CB_COLOR0_INFO_DCC_ENABLE_MASK
+                                                 << P::CB_COLOR0_INFO_DCC_ENABLE_SHIFT;
+        st.cx[P::CB_COLOR0_DCC_BASE + slot * 0xfu] = 0x51316700u + slot;
+        st.cx[P::CB_COLOR0_DCC_BASE_EXT + slot] = 0x1u;
+    }
+    const RenderState on = extract_render_state(st);
+    EXPECT_EQ(on.color_targets[0].dcc_base, 0x15131670000ull);
+    EXPECT_EQ(on.color_targets[3].dcc_base, 0x15131670300ull);
+    st.cx[P::CB_COLOR0_INFO] = 0;
+    EXPECT_EQ(extract_render_state(st).color_targets[0].dcc_base, 0u);
+}
+
 // #4457: the footprint bound is the exact extent where one is proved, a block-class bound where
 // only the sample count or swizzle mode lacks an exact size, and nothing for any other refusal.
 TEST(RenderState, ColorFootprintBoundExtendsOnlyTheSizeRefusals) {

@@ -35,7 +35,7 @@ inline bool compute_native_cube_sampled(
 // array, the dispatch gets a table that says so: binding, layer strides and writeback then all follow
 // the array route (#3742). Without such a binding, `table` itself.
 inline std::shared_ptr<prosper::gpu::ShaderResourceTable>
-storage_cubes_as_arrays(const std::vector<uint32_t>& words,
+storage_cubes_as_arrays(const prosper::gpu::SpirvModule& words,
                         const std::shared_ptr<prosper::gpu::ShaderResourceTable>& table) {
     using namespace prosper::gpu;
     if (!table || std::none_of(table->resources.begin(), table->resources.end(), [](const auto& r) {

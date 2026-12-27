@@ -1980,10 +1980,12 @@ std::vector<uint32_t> recompile_graphics_shader_cached(
     return words ? *words : std::vector<uint32_t>{};
 }
 
-std::vector<uint32_t> recompile_compute_shader_cached(
-        const uint32_t* code, size_t dwords, const ShaderResourceTable* resources,
-        const ComputeShaderConfig& config, uint64_t* cache_identity,
-        RecompileDiagnosticContext diagnostic, bool* writes_trip_witness) {
+SpirvModule recompile_compute_shader_cached(const uint32_t* code, size_t dwords,
+                                            const ShaderResourceTable* resources,
+                                            const ComputeShaderConfig& config,
+                                            uint64_t* cache_identity,
+                                            RecompileDiagnosticContext diagnostic,
+                                            bool* writes_trip_witness) {
     dwords = shader_source_dwords(uint64_t(uintptr_t(code)), dwords);
     if (cache_identity) *cache_identity = 0;
     if (writes_trip_witness) *writes_trip_witness = false;
@@ -2085,7 +2087,7 @@ std::vector<uint32_t> recompile_compute_shader_cached(
             return_witness(found->second);
             maybe_dump_successful_shader(ShaderProgramStage::Compute, key, *found->second.spirv,
                                         diagnostic.program_address, 0);
-            return *found->second.spirv;
+            return found->second.compute_module;
         }
     }
 
@@ -2099,11 +2101,12 @@ std::vector<uint32_t> recompile_compute_shader_cached(
         return_witness(double_check->second);
         maybe_dump_successful_shader(ShaderProgramStage::Compute, key, *double_check->second.spirv,
                                     diagnostic.program_address, 0);
-        return *double_check->second.spirv;
+        return double_check->second.compute_module;
     }
 
     const auto start = std::chrono::steady_clock::now();
-    auto spirv = std::make_shared<const std::vector<uint32_t>>(compile());
+    const SpirvModule module(compile());
+    const SharedShaderWords spirv = module.shared_words();
     // Retain the derived fact with its immutable module, including when this caller
     // did not request it. Later callers may request metadata on the same cache hit.
     const bool witness = analyze_witness(*spirv);
@@ -2141,6 +2144,7 @@ std::vector<uint32_t> recompile_compute_shader_cached(
     if (bytes <= limit && max_entries != 0) {
         CachedShader value;
         value.spirv = spirv;
+        value.compute_module = module;
         value.writes_trip_witness = witness;
         value.identity = cache.next_identity++;
         value.last_use.store(cache.use_counter.fetch_add(1, std::memory_order_relaxed),
@@ -2151,7 +2155,7 @@ std::vector<uint32_t> recompile_compute_shader_cached(
         cache.entries.emplace(std::move(key), std::move(value));
     }
     cache.stats.entries = cache.entries.size();
-    return *spirv;
+    return module;
 }
 
 // PROSPER_COMPUTE_DISPATCH_LOG=0xADDR[,0xADDR...]: one line per DISPATCH of the named programs,
@@ -9810,9 +9814,7 @@ OrderedSubmitResult execute_ordered_items_impl(
     if (!explicit_dma_operations)
         for (size_t i = 0; i < dma_copies.size(); ++i)
             executable.push_back({ExecutableKind::DmaCopy, i, dma_copies[i].command_order});
-    std::stable_sort(executable.begin(), executable.end(), [](const auto& a, const auto& b) {
-        return a.command_order < b.command_order;
-    });
+    std::ranges::stable_sort(executable, {}, &ExecutableOperation::command_order);
 
     size_t total_spans = 0;
     bool in_draw_span = false;
@@ -11196,9 +11198,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     for (size_t i = 0; i < st.ordered_memory_effects.size(); ++i)
         executable.push_back({RetainedSubmitKind::MemoryEffect, i,
                               st.ordered_memory_effects[i].cmd.stream_order});
-    std::stable_sort(executable.begin(), executable.end(), [](const auto& a, const auto& b) {
-        return a.command_order < b.command_order;
-    });
+    std::ranges::stable_sort(executable, {}, &RetainedSubmitOperation::command_order);
 
     std::unordered_map<size_t, size_t> eager_draw_by_index;
     if (eager_draws)

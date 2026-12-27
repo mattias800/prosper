@@ -311,7 +311,10 @@ TEST(DsLayerStride, Contract) {
 
         // The changed-origin arm is kept beside it so the assertion above cannot pass merely
         // because HTILE invalidation stopped firing at all -- which is the mutation that would
-        // otherwise satisfy it.
+        // otherwise satisfy it. The aspects must be valid again for it to take anything away.
+        image.depth_valid = true;
+        image.stencil_valid = true;
+        image.last_depth_present = prosper::gpu::present_count();
         prosper::gpu::set_guest_gpu_write_origin("compute-writeback(buffer-full)");
         const size_t changed =
             prosper::test::invalidate_persistent_ds_guest_write(kHtile, 4096);

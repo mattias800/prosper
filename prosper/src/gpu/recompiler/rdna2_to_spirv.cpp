@@ -613,6 +613,8 @@ uint32_t compute_spirv_min_subgroup_size(const std::vector<uint32_t>& spirv) {
         const uint32_t words = instruction >> 16;
         const uint32_t opcode = instruction & 0xffffu;
         if (!words || words > spirv.size() - offset) return 0;
+        // Module metadata comes before the first type.
+        if (opcode >= Op_TypeVoid && opcode <= Op_Function) break;
         if (opcode == Op_ModuleProcessed && words > 1) {
             const char* text = reinterpret_cast<const char*>(&spirv[offset + 1]);
             const size_t bytes = static_cast<size_t>(words - 1) * sizeof(uint32_t);

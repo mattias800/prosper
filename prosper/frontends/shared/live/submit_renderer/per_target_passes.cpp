@@ -950,10 +950,16 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
             volume_contents[slot] =
                 volume_target_contents(g_rtt, ctx.invalidate_ds,
                                        {pass_bases[slot], pass_formats[slot], slot_volumes[slot],
-                                        view.first_slice, view.slice_count},
+                                        view.first_slice, view.slice_count, view.dcc_base},
                                        batch_backend_submits ? &backend_submission : nullptr);
             const VolumeStart& start = volume_contents[slot];
-            if (start.image.valid())
+            if (start.clear) {
+                uniform_clear_storage[slot] = *start.clear;
+                (slot == 0   ? retained_uniform_clear
+                 : slot == 1 ? retained_uniform_clear1
+                             : backend_target.uniform_clear_slots[slot]) =
+                    uniform_clear_storage[slot].data();
+            } else if (start.image.valid())
                 backend_target.volume_images[slot] = {
                     static_cast<VkImage>(start.image.image),
                     static_cast<VkImageLayout>(start.image.layout), start.image.lease};

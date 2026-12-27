@@ -624,6 +624,10 @@ RenderState extract_render_state_uncached(const GpuState& st) {
         target.format = PM4_FIELD(info, CB_COLOR0_INFO, FORMAT);
         target.number_type = PM4_FIELD(info, CB_COLOR0_INFO, NUMBER_TYPE);
         target.comp_swap = PM4_FIELD(info, CB_COLOR0_INFO, COMP_SWAP);
+        if (PM4_FIELD(info, CB_COLOR0_INFO, DCC_ENABLE))
+            target.dcc_base =
+                (uint64_t{rd(st.cx, P::CB_COLOR0_DCC_BASE + slot * kColorRegisterStride)} << 8u) |
+                (uint64_t{rd(st.cx, P::CB_COLOR0_DCC_BASE_EXT + slot) & 0xffu} << 40u);
         const uint32_t view_reg = P::CB_COLOR0_VIEW + slot * kColorRegisterStride;
         const auto view_it = st.cx.find(view_reg);
         const uint32_t view = view_it == st.cx.end() ? 0u : view_it->second;

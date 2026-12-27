@@ -1062,6 +1062,7 @@ struct CachedComputePipeline {
     VkShaderModule shader = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
+    prosper::gpu::SpirvModule module;   // keeps the identity in the key alive
 };
 
 bool gpu_retile_census_enabled() {
@@ -5387,13 +5388,13 @@ struct RawStorageWriteMask {
 };
 struct PreparedStorageWriteMasks {
     std::shared_ptr<prosper::gpu::ShaderResourceTable> resources;
-    std::vector<uint32_t> words;
+    prosper::gpu::SpirvModule words;
     std::vector<RawStorageWriteMask> masks;
     std::string error;
 };
-PreparedStorageWriteMasks prepare_storage_write_masks(
-    const std::vector<uint32_t>& words,
-    const std::shared_ptr<prosper::gpu::ShaderResourceTable>& resources) {
+PreparedStorageWriteMasks
+prepare_storage_write_masks(const prosper::gpu::SpirvModule& words,
+                            const std::shared_ptr<prosper::gpu::ShaderResourceTable>& resources) {
     using namespace prosper::gpu;
     PreparedStorageWriteMasks out;
     out.resources = resources;
@@ -7107,7 +7108,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     const bool override_applies =
         !spirv_override.words.empty() &&
         (!spirv_override.targeted || spirv_override.code_addr == item.code_addr);
-    const auto& source_spirv = override_applies ? spirv_override.words : item.spirv;
+    static const prosper::gpu::SpirvModule override_module(spirv_override.words);
+    const auto& source_spirv = override_applies ? override_module : item.spirv;
     auto write_masks = prepare_storage_write_masks(
         source_spirv, prosper::frontend::storage_cubes_as_arrays(source_spirv, item.resources));
     if (!write_masks.error.empty()) {
@@ -11477,9 +11479,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         auto append_pipeline_key_u32 = [&](uint32_t value) {
             pipeline_key.append(reinterpret_cast<const char*>(&value), sizeof(value));
         };
-        append_pipeline_key_u32(static_cast<uint32_t>(spirv.size()));
-        pipeline_key.append(reinterpret_cast<const char*>(spirv.data()),
-                            spirv.size() * sizeof(uint32_t));
+        append_pipeline_key_u32(static_cast<uint32_t>(spirv.id()));
+        append_pipeline_key_u32(static_cast<uint32_t>(spirv.id() >> 32u));
         append_pipeline_key_u32(static_cast<uint32_t>(item.user_sgprs.size()));
         append_pipeline_key_u32(item.required_subgroup_size);
         append_pipeline_key_u32(static_cast<uint32_t>(layout_bindings.size()));
@@ -11659,8 +11660,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (!vk_ok(pipeline_result, "compute-pipeline")) break;
             if (trace) std::fprintf(stderr, "[compute]   compute pipeline ready\n");
             if (ctx.pipelines.size() < kMaxCachedComputePipelines) {
-                ctx.pipelines.emplace(std::move(pipeline_key), CachedComputePipeline{
-                    descriptor_layout, shader, pipeline_layout, pipeline});
+                ctx.pipelines.emplace(std::move(pipeline_key),
+                                      CachedComputePipeline{descriptor_layout, shader,
+                                                            pipeline_layout, pipeline, spirv});
                 pipeline_cached = true;
             }
         }
@@ -12622,7 +12624,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             site.submit_no = item.submit_no;
             site.draw_index = static_cast<uint32_t>(item.dispatch_index);
             site.program_addr = item.code_addr;
-            site.pipeline_hash = std::hash<std::string>{}(pipeline_key);
+            site.pipeline_hash = prosper::gpu::vk_name_spirv_digest(spirv.data(), spirv.size());
             if (prosper::gpu::gpu_labels_requested())
                 labelled = prosper::gpu::gpu_label_begin(ctx.device, command, site);
             breadcrumb = breadcrumbs.begin(ctx.device, command, site);

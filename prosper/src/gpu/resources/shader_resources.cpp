@@ -840,32 +840,15 @@ const char* descriptor_issue_name(DescriptorIssueCode code) {
     }
 }
 
-DescriptorValidationReport validate_spirv_descriptor_interface(
-    const std::vector<uint32_t>& spirv,
-    const ShaderResourceTable* runtime,
-    uint32_t expected_set,
-    SpirvShaderStage expected_stage,
-    bool report_unused) {
-    DescriptorValidationReport report;
-    SpirvShaderStage stage = SpirvShaderStage::Unknown;
-    const uint64_t reflection_hash = hash_buffer_words(spirv.data(), spirv.size());
-    bool reflection_cached = false;
-    {
-        DescriptorReflectionCache& cache = descriptor_reflection_cache();
-        std::lock_guard lock(cache.mutex);
-        auto found = cache.entries.find(reflection_hash);
-        // Equality is authoritative; the hash only selects a candidate, so collisions cannot reuse
-        // another module's descriptor contract.
-        if (found != cache.entries.end() && found->second.spirv == spirv) {
-            found->second.last_use = ++cache.use_clock;
-            report = found->second.reflection;
-            stage = found->second.stage;
-            reflection_cached = true;
-        }
+// NOLINTNEXTLINE(readability-function-size): the pre-existing module walk, moved out of its caller.
+SpirvReflection reflect_spirv(const std::vector<uint32_t>& spirv) {
+    SpirvReflection result;
+    DescriptorValidationReport& report = result.report;
+    SpirvShaderStage& stage = result.stage;
+    if (spirv.size() < 5 || spirv[0] != kSpirvMagic) {
+        add_malformed(report);
+        return result;
     }
-
-    if (!reflection_cached) {
-    if (spirv.size() < 5 || spirv[0] != kSpirvMagic) { add_malformed(report); return report; }
 
     std::vector<Instruction> insts;
     for (uint32_t off = 5; off < spirv.size();) {
@@ -873,7 +856,8 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
         uint16_t words = static_cast<uint16_t>(first >> 16);
         uint16_t opcode = static_cast<uint16_t>(first & 0xFFFFu);
         if (!words || static_cast<uint64_t>(off) + words > spirv.size()) {
-            add_malformed(report); return report;
+            add_malformed(report);
+            return result;
         }
         insts.push_back({off, words, opcode}); off += words;
     }
@@ -1401,37 +1385,16 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
     // expected stage/set are validated below on every call. Keeping those out of this cache lets a
     // shader dispatched against different guest allocations reuse the expensive instruction/type
     // walk without weakening any per-dispatch checks.
-    {
-        DescriptorReflectionCache& cache = descriptor_reflection_cache();
-        std::lock_guard lock(cache.mutex);
-        DescriptorReflectionCacheEntry entry;
-        entry.spirv = spirv;
-        entry.reflection = report;
-        entry.stage = stage;
-        entry.last_use = ++cache.use_clock;
-        constexpr uint64_t kCacheLimit = 64ull * 1024 * 1024;
-        constexpr size_t kMaxEntries = 4096;
-        const uint64_t entry_bytes = reflection_entry_bytes(entry);
-        auto collision = cache.entries.find(reflection_hash);
-        if (collision != cache.entries.end()) {
-            cache.bytes -= reflection_entry_bytes(collision->second);
-            cache.entries.erase(collision);
-        }
-        while (!cache.entries.empty() &&
-               (cache.entries.size() >= kMaxEntries || cache.bytes + entry_bytes > kCacheLimit)) {
-            auto oldest = cache.entries.begin();
-            for (auto it = std::next(cache.entries.begin()); it != cache.entries.end(); ++it)
-                if (it->second.last_use < oldest->second.last_use) oldest = it;
-            cache.bytes -= reflection_entry_bytes(oldest->second);
-            cache.entries.erase(oldest);
-        }
-        if (entry_bytes <= kCacheLimit) {
-            cache.bytes += entry_bytes;
-            cache.entries.emplace(reflection_hash, std::move(entry));
-        }
-    }
-    }
+    result.whole = true;
+    return result;
+}
 
+namespace {
+// Compares a module's interface with the table a draw or dispatch binds.
+DescriptorValidationReport
+check_descriptor_interface(DescriptorValidationReport report, SpirvShaderStage stage,
+                           const ShaderResourceTable* runtime, uint32_t expected_set,
+                           SpirvShaderStage expected_stage, bool report_unused) {
     if (stage != expected_stage)
         report.issues.push_back({DescriptorIssueCode::StageMismatch, true, expected_set, 0});
 
@@ -1762,6 +1725,80 @@ DescriptorValidationReport validate_spirv_descriptor_interface(
         }
     }
     return report;
+}
+}   // namespace
+
+DescriptorValidationReport validate_spirv_descriptor_interface(const SpirvModule& module,
+                                                               const ShaderResourceTable* runtime,
+                                                               uint32_t expected_set,
+                                                               SpirvShaderStage expected_stage,
+                                                               bool report_unused) {
+    const SpirvReflection& reflection = module.reflection();
+    if (!reflection.whole) return reflection.report;
+    return check_descriptor_interface(reflection.report, reflection.stage, runtime, expected_set,
+                                      expected_stage, report_unused);
+}
+
+DescriptorValidationReport validate_spirv_descriptor_interface(const std::vector<uint32_t>& spirv,
+                                                               const ShaderResourceTable* runtime,
+                                                               uint32_t expected_set,
+                                                               SpirvShaderStage expected_stage,
+                                                               bool report_unused) {
+    DescriptorValidationReport report;
+    SpirvShaderStage stage = SpirvShaderStage::Unknown;
+    const uint64_t reflection_hash = hash_buffer_words(spirv.data(), spirv.size());
+    bool reflection_cached = false;
+    {
+        DescriptorReflectionCache& cache = descriptor_reflection_cache();
+        std::lock_guard lock(cache.mutex);
+        auto found = cache.entries.find(reflection_hash);
+        // Equality is authoritative; the hash only selects a candidate, so collisions cannot reuse
+        // another module's descriptor contract.
+        if (found != cache.entries.end() && found->second.spirv == spirv) {
+            found->second.last_use = ++cache.use_clock;
+            report = found->second.reflection;
+            stage = found->second.stage;
+            reflection_cached = true;
+        }
+    }
+
+    if (!reflection_cached) {
+        SpirvReflection reflection = reflect_spirv(spirv);
+        if (!reflection.whole) return reflection.report;
+        report = std::move(reflection.report);
+        stage = reflection.stage;
+        {
+            DescriptorReflectionCache& cache = descriptor_reflection_cache();
+            std::lock_guard lock(cache.mutex);
+            DescriptorReflectionCacheEntry entry;
+            entry.spirv = spirv;
+            entry.reflection = report;
+            entry.stage = stage;
+            entry.last_use = ++cache.use_clock;
+            constexpr uint64_t kCacheLimit = 64ull * 1024 * 1024;
+            constexpr size_t kMaxEntries = 4096;
+            const uint64_t entry_bytes = reflection_entry_bytes(entry);
+            auto collision = cache.entries.find(reflection_hash);
+            if (collision != cache.entries.end()) {
+                cache.bytes -= reflection_entry_bytes(collision->second);
+                cache.entries.erase(collision);
+            }
+            while (!cache.entries.empty() && (cache.entries.size() >= kMaxEntries ||
+                                              cache.bytes + entry_bytes > kCacheLimit)) {
+                auto oldest = cache.entries.begin();
+                for (auto it = std::next(cache.entries.begin()); it != cache.entries.end(); ++it)
+                    if (it->second.last_use < oldest->second.last_use) oldest = it;
+                cache.bytes -= reflection_entry_bytes(oldest->second);
+                cache.entries.erase(oldest);
+            }
+            if (entry_bytes <= kCacheLimit) {
+                cache.bytes += entry_bytes;
+                cache.entries.emplace(reflection_hash, std::move(entry));
+            }
+        }
+    }
+    return check_descriptor_interface(std::move(report), stage, runtime, expected_set,
+                                      expected_stage, report_unused);
 }
 
 } // namespace prosper::gpu

@@ -11,7 +11,9 @@
 #include "shared/live/volume_publisher.hpp"
 #include "shared/rtt/volume_producer_shape.hpp"
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace prosper::frontend::submit_renderer {
@@ -22,6 +24,7 @@ struct VolumeSlotLoad {
     VkFormat guest_format = VK_FORMAT_UNDEFINED;
     VolumeProducerShape shape;
     uint32_t first_slice = 0, slice_count = 0;
+    uint64_t metadata = 0;   // where the target's compression metadata lies; zero: not compressed
 };
 
 // Makes the memory of a volume the renderer holds no slice of speak for it: a version memory has not
@@ -30,9 +33,11 @@ struct VolumeSlotLoad {
 const char* bring_volume_memory_current(RttCache& cache, bool invalidate_ds, uint64_t base,
                                         uint64_t bytes, SubmissionBatch* batch);
 
-// What a pass starts from: the image a dispatch stored the volume to, while that is still what memory
-// holds, else every slice read from memory, rows tight.
+// What a pass starts from: the colour the volume's compression metadata says it was cleared to, else
+// the image a dispatch stored it to, while that is still what memory holds, else every slice read from
+// memory, rows tight.
 struct VolumeStart {
+    std::optional<std::array<float, 4>> clear;
     LiveComputeImageImport image;
     std::vector<uint8_t> texels;
 };
