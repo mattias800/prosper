@@ -74,6 +74,7 @@ no list of services.
 | `s_endpgm` | `End` (also `s_endpgm_saved`, `_ordered_ps_done`, `s_code_end`) | `End` only for `is_end`; the other forms are ordinary instructions |
 | `s_trap` | `Trap`, block ends after it | `Trap`, and a block also starts **at** it |
 | Services | ordinary instructions | a block of their own, `service_event` = its pc |
+| A pc in `boundaries` (order between LDS accesses, #5710) | an ordinary instruction | begins a block, without being a service |
 | `s_setpc`, `s_rfe`, `s_swappc`, `s_call`, `s_cbranch_cdbg*` | `IndirectUnknown` | ordinary instructions: the dispatcher does not split at them |
 | A branch in `linearized` | a branch | an ordinary instruction (the stage predicates it) |
 | Target past `s_endpgm` | `succ[1]` when decoded there | no edge; `proven_exit_target` is the per-case emission's business |
