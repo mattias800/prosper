@@ -2,6 +2,7 @@
 #include "gpu/diagnostics/dropped_image_descriptor.hpp"
 
 #include "diagnostics/exit_census.hpp"
+#include "gpu/diagnostics/recent_guest_writes.hpp"
 #include "gpu/resources/descriptor_decline.hpp"
 
 #include <array>
@@ -91,13 +92,18 @@ private:
 }   // namespace
 
 bool note_dropped_image_descriptor(uint64_t program, uint32_t pc, int srsrc,
-                                   const std::array<uint32_t, 8>& words, const char* reason) {
+                                   const std::array<uint32_t, 8>& words, const char* reason,
+                                   uint64_t table) {
     // Not bounded by the print cap: a refusal must be able to name its reason late in a run.
     note_descriptor_decline(program, pc, words, reason);
     static BoundedSiteReport report;
     if (!report.admit(program, pc, reason)) return false;
     const std::string line = format_dropped_image_descriptor(program, pc, srsrc, words, reason);
     std::fprintf(stderr, "%s\n", line.c_str());
+    if (table)
+        std::fprintf(stderr, "[t8-dropped]   its table 0x%llx: %s\n",
+                     static_cast<unsigned long long>(table),
+                     describe_recent_guest_write(table, sizeof words).c_str());
     return true;
 }
 

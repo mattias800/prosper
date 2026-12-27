@@ -31,13 +31,15 @@
 namespace prosper {
 namespace {
 std::atomic<int> g_waiters{0};
-#ifdef _WIN32
+#if !defined(__GLIBC__)
 // Nanoseconds on std::chrono::steady_clock's epoch -- the same reading
 // prosper::host::sleep_until_steady_ns takes as its deadline (#3056).
 inline uint64_t steady_now_ns() {
     return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
                std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+#endif
+#ifdef _WIN32
 struct WaitSlot {
     std::atomic<uint64_t> publication{0};
     uint64_t next_publication = 0; // written only while publication holds the exclusive sentinel
@@ -619,6 +621,23 @@ void interruptible_cond_forget(pthread_cond_t* cond) {
 #endif
 }
 
+#if !defined(__GLIBC__)
+// Tries `mutex` until it is locked, for at most `ns`. A pending guest exception is served between
+// the tries.
+static int poll_mutex(pthread_mutex_t* mutex, uint64_t ns) {
+    const uint64_t start_ns = steady_now_ns();
+    for (;;) {
+        const int result = pthread_mutex_trylock(mutex);
+        if (result != EBUSY) return result;
+        dispatch_pending_guest_exception();
+        const uint64_t now_ns = steady_now_ns();
+        if (now_ns - start_ns >= ns) return ETIMEDOUT;
+        const uint64_t slice = host::poll_slice_ns(now_ns - start_ns, ~0ull);
+        host::sleep_until_steady_ns(now_ns + slice);
+    }
+}
+#endif
+
 int interruptible_mutex_lock(pthread_mutex_t* mutex) {
 #ifdef _WIN32
     // Winpthreads' timed mutex wait has remained inside WaitForSingleObject after its absolute
@@ -648,17 +667,22 @@ int interruptible_mutex_lock(pthread_mutex_t* mutex) {
     // next ::Sleep(1) tick. 15.6 ms -> 0.5-2 ms is therefore an improvement in GC delivery latency,
     // not only in what the timed-wait census attributes to a condition wait (raised in review of
     // #3235).
-    const uint64_t start_ns = steady_now_ns();
-    for (;;) {
-        const int result = pthread_mutex_trylock(mutex);
-        if (result != EBUSY) return result;
-        dispatch_pending_guest_exception();
-        const uint64_t now_ns = steady_now_ns();
-        const uint64_t slice = host::poll_slice_ns(now_ns - start_ns, ~0ull);
-        host::sleep_until_steady_ns(now_ns + slice);
-    }
+    return poll_mutex(mutex, UINT64_MAX);
 #else
     return pthread_mutex_lock(mutex);
+#endif
+}
+
+int interruptible_mutex_lock_for(pthread_mutex_t* mutex, uint64_t ns) {
+#if defined(__GLIBC__)
+    timespec until{};
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    const uint64_t end = static_cast<uint64_t>(until.tv_nsec) + ns;
+    until.tv_sec += static_cast<time_t>(end / 1000000000u);
+    until.tv_nsec = static_cast<long>(end % 1000000000u);
+    return pthread_mutex_clocklock(mutex, CLOCK_MONOTONIC, &until);
+#else
+    return poll_mutex(mutex, ns);
 #endif
 }
 

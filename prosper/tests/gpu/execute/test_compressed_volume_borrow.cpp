@@ -7,6 +7,7 @@
 #include "gpu/texture/tile.hpp"
 #include "shared/live/compressed_base_proof.hpp"
 #include "shared/live/live_compute.hpp"
+#include "shared/live/submit_renderer/volume_target_contents.hpp"
 #include "shared/live/live_renderer.hpp"
 
 #include <gtest/gtest.h>
@@ -40,7 +41,7 @@ struct Volume {
         texels.resize(gpu_capture_resource_footprint(image));
         plane.resize(gpu_capture_dcc_metadata_footprint(image), 0x40);
         image.gpu_addr = reinterpret_cast<uint64_t>(texels.data());
-        image.size = static_cast<uint32_t>(texels.size());
+        image.size = kWidth * kHeight * kSlices * 8;   // as the executor sizes a T#
         image.metadata_addr = reinterpret_cast<uint64_t>(plane.data());
         image.dcc_metadata_size = plane.size();
     }
@@ -51,7 +52,7 @@ struct Volume {
     }
     bool borrowed() const {
         live::LiveComputeImageImport lease;
-        return live::import_live_compute_storage_image(sampled(), image.size, lease) &&
+        return live::import_live_compute_storage_image(sampled(), texels.size(), lease) &&
                lease.valid() && lease.depth == kSlices;
     }
 };
@@ -127,4 +128,39 @@ TEST(CompressedVolumeProof, ADrawTakesTheVolumeComputeStored) {
     EXPECT_TRUE(stored) << "the store marks every slice uncompressed";
     EXPECT_TRUE(taken);
     EXPECT_FALSE(taken_when_encoded) << "a block of the last slice is compressed again";
+}
+
+// Kena's fog: a dispatch fills the volume, then a pass adds to it.
+TEST(CompressedVolumeProof, AVolumePassStartsFromTheStoredImageUntilMemoryIsWritten) {
+    if (!prosper::test::render_vk_ctx().ok) GTEST_SKIP() << "no Vulkan device";
+    Volume volume;
+    const ComputeItem item = store(volume);
+    ASSERT_FALSE(item.spirv.empty());
+    live::submit_renderer::VolumeSlotLoad load;
+    load.base = volume.image.gpu_addr;
+    load.guest_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    load.shape.depth = kSlices;
+    load.shape.physical_bytes = load.shape.guard_bytes = volume.texels.size();
+    load.shape.layout = {kWidth, kHeight, kSlices, volume.image.tile_mode, 8};
+    load.slice_count = 1;
+    live::RttCache cache;
+    const auto start = [&] {
+        return live::submit_renderer::volume_target_contents(cache, false, load, nullptr);
+    };
+    bool stored = false;
+    live::submit_renderer::VolumeStart lent, read;
+    execute_ordered_items(
+        {{SubmitOperationKind::Dispatch, item.dispatch_index, item.command_order}}, {}, {item},
+        [](const std::vector<DrawItem>&, uint32_t, uint32_t) { return RenderedFrame{}; },
+        [&](const std::vector<ComputeItem>& batch) {
+            stored = live::execute_live_compute_items(batch);
+            lent = start();
+            notify_guest_gpu_write(volume.image.gpu_addr, 4);
+            read = start();
+            return stored;
+        },
+        1, 1);
+    ASSERT_TRUE(stored);
+    EXPECT_TRUE(lent.image.valid() && lent.texels.empty());
+    EXPECT_FALSE(read.image.valid()) << "the image is older than memory";
 }

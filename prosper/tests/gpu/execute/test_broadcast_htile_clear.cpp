@@ -133,6 +133,16 @@ TEST(BroadcastHtileClear, Contract) {
     constants[2] = 0x12345678;
     check(run(item, 1) && std::all_of(metadata.begin(), metadata.end(),
           [](uint32_t v) { return v == 0x12345678; }), "broadcast carries nonzero runtime source value");
+    // Deferred draws may read the bytes in place: they finish before this fill writes on the CPU.
+    static const uint32_t* watched;
+    static std::vector<uint32_t> at_retire;
+    watched = metadata.data();
+    at_retire.clear();
+    metadata.fill(0xa5a5a5a5);
+    set_deferred_graphics_retirer(+[] { at_retire.push_back(*watched); });
+    check(run(item, 1) && at_retire == std::vector<uint32_t>{0xa5a5a5a5},
+          "the draws before a CPU fill finish before it writes");
+    set_deferred_graphics_retirer(nullptr);
     constants[0] = 65; metadata.fill(0xa5a5a5a5);
     check(run(item, 1) && metadata[64] == constants[2] && metadata[65] == 0xa5a5a5a5,
           "shader count bounds writes independently of the full workgroup extent");

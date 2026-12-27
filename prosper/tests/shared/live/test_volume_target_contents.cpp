@@ -59,7 +59,7 @@ protected:
     }
 
     std::vector<uint8_t> contents(const VolumeSlotLoad& load) {
-        return volume_target_contents(cache_, false, load, nullptr);
+        return volume_target_contents(cache_, false, load, nullptr).texels;
     }
     // A version of the volume that the renderer drew and memory has not seen.
     RttSurf& drawn() {

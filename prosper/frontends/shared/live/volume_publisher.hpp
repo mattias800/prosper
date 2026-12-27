@@ -33,11 +33,17 @@ inline prosper::gpu::VolumePublication publish_claimed_volume(const RttCache& ca
                                                               RttSurf& surface,
                                                               ClaimedVolume& volume,
                                                               SubmissionBatch* batch) {
-    volume = claimed_volume(cache, base, surface, &surface.volume_superseded);
+    VolumeSupersededRanges later = surface.volume_superseded.for_publication();
+    volume = claimed_volume(cache, base, surface, &later);
     const bool current = surface.gpu_valid && surface.volume_depth;
     const OverwrittenVolumeImage image =
         current ? volume_image_of(surface) : surface.overwritten_volume;
-    auto parts = surface.volume_superseded.remaining(base, surface.volume_guest_bytes);
+    for (const auto& [plane, bytes] : volume.depth_planes) later.add(plane, bytes);
+    // A write over the metadata of a later target would cost it its image.
+    for (const auto& [target, other] : cache)
+        if (later.holds_target(target))
+            later.add(other.dcc_metadata_addr, other.dcc_metadata_bytes);
+    auto parts = later.remaining(base, surface.volume_guest_bytes);
     if (!current && image.pages) parts = prosper::gpu::unchanged_volume_parts(*image.pages, parts);
     const auto result = prosper::gpu::publish_volume_to_guest(
         volume.source,
@@ -72,6 +78,7 @@ publish_claimed_volumes(RttCache& cache, uint64_t addr, uint64_t bytes,
         RttSurf& surface = cache[base];
         const uint64_t claimed_bytes = surface.volume_guest_bytes;
         const bool overwritten = !surface.gpu_valid || !surface.volume_depth;
+        const bool unsized = surface.volume_superseded.has_unsized_target();
         ClaimedVolume volume;
         const VolumePublication result =
             publish_claimed_volume(cache, base, surface, volume, batch);
@@ -80,13 +87,15 @@ publish_claimed_volumes(RttCache& cache, uint64_t addr, uint64_t bytes,
         if (logged.size() < 64u && logged.emplace(base, result).second)
             std::fprintf(stderr,
                          "[render-volume] publish target=0x%llx bytes=%llu %ux%ux%u%s tile=%u "
-                         "alias=0x%llx+%llu result=%s\n",
+                         "alias=0x%llx+%llu depth-planes-in-it=%zu later-target-of-unknown-size=%d "
+                         "result=%s\n",
                          static_cast<unsigned long long>(base),
                          static_cast<unsigned long long>(claimed_bytes), volume.source.image_width,
                          volume.source.image_height, volume.source.image_depth,
                          overwritten ? " (partly overwritten)" : "", volume.source.layout.tile_mode,
                          static_cast<unsigned long long>(volume.alias),
                          static_cast<unsigned long long>(volume.alias_bytes),
+                         volume.depth_planes.size(), unsized ? 1 : 0,
                          prosper::gpu::volume_publication_name(result));
         if (result != VolumePublication::Published) return result;
     }

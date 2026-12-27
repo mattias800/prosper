@@ -247,7 +247,7 @@ file-size|prosper/src/hle/memory/hle_kernel_mem.cpp 8458  # lowered: shared AMPR
 # Logical64 current READFIRST/raw-load results complete before normal guest attachment publication.
 # note: +6, every graphics draw pushes its vertex count (backend_draw.h).
 file-size|prosper/tests/fixtures/render_runner.h 15887  # #5519: +7, the barycentric extension is requested where the device enables the others; #4643: the segment helpers moved to render_pass_segments.h and the volume contract lives in render_volume_slots.h
-test-dep|prosper/frontends/shared/live/claimed_volume_image.hpp 7  # +1: the newer-depth-target check moved here from volume_publisher.hpp, so that both routes ask it; #4652: finds the claimed 3D target in the backend's persistent colour cache, which lives in prosper::test
+test-dep|prosper/frontends/shared/live/claimed_volume_image.hpp 7  # +1: the newer-depth-target check moved here from volume_publisher.hpp, so that both routes ask it; #4652: finds the claimed 3D target in the backend's persistent colour cache, which lives in prosper::test; the `backend` alias in newer_depth_planes_in stands for 4 more references
 test-dep|prosper/frontends/shared/live/layer_writeback.hpp 2  # reads a drawn cube face or slice back from the persistent colour cache, which lives in prosper::test
 test-dep|prosper/frontends/shared/live/live_renderer.cpp 72  # +1: compute asks whether an output covers a kept depth image's metadata; -1: the volume publisher moved to volume_publisher.hpp; +1 #4652: a compute dispatch pins the claimed 3D target it copies; +1 #4625: the volume publisher reads a claimed 3D target back (readback_persistent_color_target); a compute dispatch consumes the published bytes
 test-dep|prosper/frontends/shared/live/live_renderer_internal.hpp 21  # +2 #4625: a volume claim records the depth-write generation it was made at, and asks whether a newer depth target took its memory; both live in the persistent depth cache
@@ -272,7 +272,7 @@ test-dep|prosper/frontends/shared/live/submit_renderer/resolve_pass.cpp 24
 test-dep|prosper/frontends/shared/live/submit_renderer/resolve_pass.hpp 1
 test-dep|prosper/frontends/shared/live/submit_renderer/single_framebuffer.cpp 13
 test-dep|prosper/frontends/shared/live/submit_renderer/timing_report.cpp 2
-test-dep|prosper/frontends/shared/live/submit_renderer/volume_target_contents.cpp 5  # new file: asks the shared backend whether it holds the slices (its target cache and formats still live in prosper::test)
+test-dep|prosper/frontends/shared/live/submit_renderer/volume_target_contents.cpp 6  # new file: asks the shared backend whether it holds the slices (its target cache and formats still live in prosper::test); 6: the device the borrowed compute image must belong to
 test-dep|prosper/frontends/shared/live/target_byte_reader.hpp 3  # moved from live_renderer.cpp, net zero
 test-dep|prosper/frontends/shared/live/volume_publisher.hpp 5  # one moved from live_renderer.cpp; +4: completing the open batch moved here from image_resources.cpp
 test-dep|prosper/frontends/shared/present/compute_scanout.cpp 6

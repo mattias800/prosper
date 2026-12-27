@@ -20,18 +20,7 @@ namespace prosper::frontend {
 
 class VolumeSupersededRanges {
 public:
-    void add(uint64_t begin, uint64_t bytes) {
-        if (!begin || !bytes) return;
-        uint64_t end = end_of(begin, bytes);
-        auto first = std::find_if(ranges_.begin(), ranges_.end(),
-                                  [&](const Range& r) { return r.end >= begin; });
-        auto last = first;
-        for (; last != ranges_.end() && last->begin <= end; ++last) {
-            begin = std::min(begin, last->begin);
-            end = std::max(end, last->end);
-        }
-        ranges_.insert(ranges_.erase(first, last), Range{begin, end});
-    }
+    void add(uint64_t begin, uint64_t bytes) { merge(ranges_, begin, bytes); }
 
     // Is every byte the query shares with [base, base + bytes) superseded? True when they share none.
     bool cover_shared(uint64_t base, uint64_t bytes, uint64_t query, uint64_t query_bytes) const {
@@ -58,13 +47,26 @@ public:
     }
 
     // A renderer target written later at exactly this address. Its tiled size may be unknown; a
-    // reader whose view the target's own image serves needs no size.
-    void add_target(uint64_t base, bool size_known) {
+    // reader whose view the target's own image serves needs no size. `at_most` bounds an unknown one.
+    void add_target(uint64_t base, bool size_known, uint64_t at_most = 0) {
         if (base && !holds_target(base)) targets_.push_back(base);
-        unsized_target_ |= !size_known;
+        if (size_known) return;
+        unsized_target_ = true;
+        if (at_most)
+            merge(bounds_, base, at_most);
+        else
+            unbounded_target_ = true;
     }
     // Some later target's bytes are in no range, so remaining() may name bytes it owns.
     bool has_unsized_target() const { return unsized_target_; }
+    // What a publication leaves alone: a target of bounded size owns all of its bound. A few bytes
+    // beside it may then stay old in guest memory; refusing would lose the whole volume instead.
+    VolumeSupersededRanges for_publication() const {
+        VolumeSupersededRanges all = *this;
+        for (const Range& r : bounds_) all.add(r.begin, r.end - r.begin);
+        all.unsized_target_ = unbounded_target_;
+        return all;
+    }
     bool holds_target(uint64_t base) const {
         return std::find(targets_.begin(), targets_.end(), base) != targets_.end();
     }
@@ -72,7 +74,8 @@ public:
     void clear() {
         ranges_.clear();
         targets_.clear();
-        unsized_target_ = false;
+        bounds_.clear();
+        unsized_target_ = unbounded_target_ = false;
     }
     size_t size() const { return ranges_.size(); }
 
@@ -85,9 +88,22 @@ private:
     struct Range {
         uint64_t begin = 0, end = 0;
     };
+    static void merge(std::vector<Range>& ranges, uint64_t begin, uint64_t bytes) {
+        if (!begin || !bytes) return;
+        uint64_t end = end_of(begin, bytes);
+        auto first = std::find_if(ranges.begin(), ranges.end(),
+                                  [&](const Range& r) { return r.end >= begin; });
+        auto last = first;
+        for (; last != ranges.end() && last->begin <= end; ++last) {
+            begin = std::min(begin, last->begin);
+            end = std::max(end, last->end);
+        }
+        ranges.insert(ranges.erase(first, last), Range{begin, end});
+    }
     std::vector<Range> ranges_;
     std::vector<uint64_t> targets_;
-    bool unsized_target_ = false;
+    std::vector<Range> bounds_;   // of targets whose size is not known
+    bool unsized_target_ = false, unbounded_target_ = false;
 };
 
 }   // namespace prosper::frontend

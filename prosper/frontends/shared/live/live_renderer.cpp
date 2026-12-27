@@ -933,7 +933,11 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         auto it = g_rtt.find(addr);
         if (it == g_rtt.end()) return false;
         const RttSurf& surface = it->second;
-        if (surface.volume_guest_bytes) return true; // unsupported compute reads must not use stale guest bytes
+        // Unsupported compute reads must not use stale guest bytes. Something else may have written
+        // over the start of the volume since: those bytes are good, and a reader of more than them has
+        // the rest published (compute_renderer_volume_refusal).
+        if (surface.volume_guest_bytes && unpublished_volume_blocks_read(addr, surface, addr, 1))
+            return true;
         const VkFormat format = prosper::test::backend_color_format(surface.format);
         const uint32_t bytes_per_pixel =
             prosper::test::backend_color_bytes_per_pixel(format);
@@ -961,6 +965,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     prosper::gpu::set_renderer_layer_writeback(
         [invalidate_ds](const prosper::gpu::ShaderResource& texture) {
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
+            prosper::gpu::retire_deferred_graphics();   // its draws may read those bytes in place
             prosper::frontend::write_back_layers(g_rtt, texture);
         });
     prosper::gpu::set_live_target_reader(

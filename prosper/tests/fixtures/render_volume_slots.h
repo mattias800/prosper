@@ -150,23 +150,31 @@ struct VolumeContentsUpload {
     VkImage image = VK_NULL_HANDLE;
     VkImageLayout old_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     std::vector<VkBufferImageCopy> copies;
+    BackendColorTarget::VolumeImage from;   // copied instead of `staging`
+    std::vector<VkImageCopy> image_copies;
 
     // Marks the slices valid. The pass that calls this either records the copies or fails, and a
     // failed volume pass gives up every slice (VolumeAttemptGuard).
     template <class PickMemoryType>
     void plan(VkDevice dev, PersistentColorTargetImage* target, const BackendVolumeSlot& view,
-              const uint8_t* contents, uint32_t width, uint32_t height, VkDeviceSize texel_bytes,
-              PickMemoryType&& pick) {
-        if (!target || !contents || target->valid_volume_slices.size() != view.depth ||
+              const BackendColorTarget::VolumeImage& lent, const uint8_t* contents, uint32_t width,
+              uint32_t height, VkDeviceSize texel_bytes, PickMemoryType&& pick) {
+        if (!target || (!lent.image && !contents) ||
+            target->valid_volume_slices.size() != view.depth ||
             volume_view_slices_valid(*target, view))
             return;
         const VkDeviceSize slice_bytes = texel_bytes * width * height;
-        staging = acquire_mapped_staging(
-            dev, slice_bytes * view.depth, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, [&](uint32_t types) {
-                return pick(types, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-            });
-        if (!staging.mapped) return;
+        if (lent.image) {
+            from = lent;
+        } else {
+            staging = acquire_mapped_staging(
+                dev, slice_bytes * view.depth, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                [&](uint32_t types) {
+                    return pick(types, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                });
+            if (!staging.mapped) return;
+        }
         std::vector<uint8_t>& valid = target->valid_volume_slices;
         const bool keeps_some = std::ranges::any_of(valid, [](uint8_t v) { return v != 0; });
         for (uint32_t slice = 0; slice < view.depth;) {
@@ -181,9 +189,14 @@ struct VolumeContentsUpload {
             copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             copy.imageOffset = {0, 0, static_cast<int32_t>(slice)};
             copy.imageExtent = {width, height, end - slice};
-            std::memcpy(static_cast<uint8_t*>(staging.mapped) + copy.bufferOffset,
-                        contents + copy.bufferOffset, slice_bytes * (end - slice));
-            copies.push_back(copy);
+            if (from.image) {
+                image_copies.push_back({copy.imageSubresource, copy.imageOffset,
+                                        copy.imageSubresource, copy.imageOffset, copy.imageExtent});
+            } else {
+                std::memcpy(static_cast<uint8_t*>(staging.mapped) + copy.bufferOffset,
+                            contents + copy.bufferOffset, slice_bytes * (end - slice));
+                copies.push_back(copy);
+            }
             slice = end;
         }
         image = target->image;
@@ -193,7 +206,7 @@ struct VolumeContentsUpload {
 
     // Before the pass's own transition of the attachment, which starts where this one ends.
     void record(VkCommandBuffer cmd, VkPipelineStageFlags shader_stages) const {
-        if (copies.empty()) return;
+        if (copies.empty() && image_copies.empty()) return;
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         barrier.image = image;
         barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -206,8 +219,11 @@ struct VolumeContentsUpload {
         vkCmdPipelineBarrier(cmd, users | VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                              &barrier);
-        vkCmdCopyBufferToImage(cmd, staging.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                               static_cast<uint32_t>(copies.size()), copies.data());
+        if (from.image)
+            record_image_copies(cmd);
+        else
+            vkCmdCopyBufferToImage(cmd, staging.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   static_cast<uint32_t>(copies.size()), copies.data());
         barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -224,6 +240,33 @@ struct VolumeContentsUpload {
                                    staging.lease);
         staging = {};
         copies.clear();
+        from = {};
+        image_copies.clear();
+    }
+
+private:
+    // The dispatch that wrote the lent image has completed; other passes may still sample it.
+    void record_image_copies(VkCommandBuffer cmd) const {
+        constexpr VkPipelineStageFlags users = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                               VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |
+                                               VK_PIPELINE_STAGE_TRANSFER_BIT;
+        VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        barrier.image = from.image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        barrier.oldLayout = from.layout;
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, users, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
+                             1, &barrier);
+        vkCmdCopyImage(cmd, from.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       static_cast<uint32_t>(image_copies.size()), image_copies.data());
+        std::swap(barrier.oldLayout, barrier.newLayout);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, users, 0, 0, nullptr, 0, nullptr,
+                             1, &barrier);
     }
 };
 

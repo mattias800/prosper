@@ -392,15 +392,14 @@ int main(int argc, char** argv) {
                                 check(std::equal(expected.begin(), expected.end(), guest.begin()),
                                       "ordered producer publishes every expected renderer-seeded channel");
                                 {
-                                    // This completed result is for ordered compute transfer only.
-                                    // Even an exact graphics descriptor must not promote it into
-                                    // graphics-export/watch ownership. Release an unexpected lease
-                                    // before the consumer so the negative control keeps running.
+                                    // A draw of the same submission may borrow the result. The
+                                    // lease ends before the consumer runs.
                                     prosper::frontend::LiveComputeImageImport graphics_import;
                                     const bool exported = prosper::frontend::import_live_compute_storage_image(
                                         normalized_table.resources.back(), guest_bytes, graphics_import);
-                                    check(!exported && !graphics_import.valid(),
-                                          "renderer-seeded completed result refuses graphics export");
+                                    check(exported == !retention_off &&
+                                              graphics_import.valid() == exported,
+                                          "a draw borrows the renderer-seeded completed result");
                                     graphics_import = {};
                                 }
                                 if (guest_mutation) {
@@ -409,6 +408,11 @@ int main(int argc, char** argv) {
                                     guest[changed] ^= 0x5a;
                                     expected[changed] ^= 0x5a;
                                     notify_guest_gpu_write(address + changed, 1);
+                                    prosper::frontend::LiveComputeImageImport stale;
+                                    check(
+                                        !prosper::frontend::import_live_compute_storage_image(
+                                            normalized_table.resources.back(), guest_bytes, stale),
+                                        "a draw does not borrow it once memory was written");
                                 }
                             }
                             renderer_visible = false;
@@ -424,6 +428,10 @@ int main(int argc, char** argv) {
                     return true;
                 }, 1, 1);
             renderer_visible = true;
+            prosper::frontend::LiveComputeImageImport later;
+            check(!prosper::frontend::import_live_compute_storage_image(
+                      normalized_table.resources.back(), guest_bytes, later),
+                  "nothing watches the pages, so no draw borrows it after the submission");
             check(result.compute_executed && producers == 1 && consumers == 1,
                   "ordered regression executes exactly one producer then one consumer");
             check(reads == before_reads && imports == before_imports + 1 && imports == releases,

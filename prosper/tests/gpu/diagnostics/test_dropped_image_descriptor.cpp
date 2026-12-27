@@ -2,6 +2,7 @@
 // loses an image descriptor keeps the words that decide the fix, so the line must carry the raw
 // words and the fields the fold's gates read, and must stay bounded however often the site recurs.
 #include "gpu/diagnostics/dropped_image_descriptor.hpp"
+#include "gpu/diagnostics/recent_guest_writes.hpp"
 
 #include <gtest/gtest.h>
 
@@ -103,4 +104,15 @@ TEST(DroppedImageDescriptor, EveryUnboundUseIsCountedPastTheSiteDedupe) {
         note_unbound_image_descriptor(0x77000000ull, 9, kKenaNullShaped, "bad-image-type");
     EXPECT_EQ(unbound_image_descriptor_uses(), before + 3)
         << "a draw rescued every frame must count every frame, not once";
+}
+
+// The newest write that touches the table is named; one beside it is not.
+TEST(RecentGuestWrites, NamesTheLastWriteOverARange) {
+    note_recent_guest_write(0x7000, 0x100, "first", false);
+    note_recent_guest_write(0x7080, 0x10, "second", true);
+    note_recent_guest_write(0x70a0, 0x10, "beside", false);
+    const std::string text = describe_recent_guest_write(0x7084, 32 - 4);
+    EXPECT_NE(text.find("second 0x7080 +16 (bytes unchanged)"), std::string::npos) << text;
+    EXPECT_NE(describe_recent_guest_write(0x70f0, 32).find("first"), std::string::npos);
+    EXPECT_NE(describe_recent_guest_write(0x7100, 32).find("the guest did"), std::string::npos);
 }

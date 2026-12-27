@@ -2447,11 +2447,10 @@ struct VulkanComputeContext {
     // was evicted or invalidated between writeback and here leaves the consumer with nothing to
     // borrow, and that is a different failure from an ineligible binding (#3307).
     bool authorize_cached_image_export(const ComputeImageCacheKey& key,
-                                       uint64_t producer_command_order,
-                                       double* watch_ms = nullptr,
-                                       bool* watch_had = nullptr,
-                                       bool* watch_rearmed = nullptr,
-                                       bool require_prearmed_watch = false) {
+                                       uint64_t producer_command_order, double* watch_ms = nullptr,
+                                       bool* watch_had = nullptr, bool* watch_rearmed = nullptr,
+                                       bool require_prearmed_watch = false,
+                                       bool within_submission = false) {
         const auto found = image_cache.find(key);
         if (found == image_cache.end() || !found->second.content_valid || !found->second.image)
             return false;
@@ -2471,6 +2470,10 @@ struct VulkanComputeContext {
         found->second.graphics_export_command_order = producer_command_order;
         found->second.graphics_export_valid = true;
         if (holds_result) return true;
+        if (within_submission) {   // the ordered journal answers until this submission ends
+            found->second.write_watch.reset();
+            return true;
+        }
         const auto watch_start = watch_ms ? std::chrono::steady_clock::now() :
             std::chrono::steady_clock::time_point{};
         const bool had_watch = static_cast<bool>(found->second.write_watch);
@@ -4992,6 +4995,8 @@ std::optional<bool> execute_cpu_broadcast_fill(const prosper::gpu::ComputeItem& 
 
     notify_compute_authority_boundary({ComputeAuthorityBoundaryKind::Compute,
         item.submit_no, item.command_order, target->gpu_addr, bytes, true});
+    // This fill runs now, on the CPU: the draws before it, which may read the bytes in place, first.
+    prosper::gpu::retire_deferred_graphics();
     prosper::host::guest_write_watch_notify_host_overwrite(reinterpret_cast<uintptr_t>(destination),
                                                            static_cast<size_t>(bytes));
     if (!value) {
@@ -5144,6 +5149,8 @@ std::optional<bool> execute_cpu_fast_path(const prosper::gpu::ComputeItem& item,
 
     prepared.address = reinterpret_cast<uintptr_t>(destination);
     prepared.bytes = written_bytes;
+    // This fill runs now, on the CPU: the draws before it, which may read the bytes in place, first.
+    prosper::gpu::retire_deferred_graphics();
     prosper::host::guest_write_watch_notify_host_overwrite(prepared.address, prepared.bytes);
     const uint32_t pattern[4] = {
         item.user_sgprs[4], item.user_sgprs[5], item.user_sgprs[6], item.user_sgprs[7]};
@@ -6805,8 +6812,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             const bool publish_eligible = native_exact_storage && unique &&
                 image.cache_candidate && image.persistent;
             const auto transfer_start = image_timing ? ComputeClock::now() : ComputeClock::time_point{};
-            const bool graphics_export_candidate = publish_eligible &&
-                !image.renderer_seeded_result_candidate && image.graphics_sampled_usage;
+            const bool graphics_export_candidate = publish_eligible && image.graphics_sampled_usage;
             if (image.watch_backed_snapshot_skip_requested && !graphics_export_candidate)
                 ctx.invalidate_cached_image_source(image.cache_key);
             bool authorized = publish_eligible &&
@@ -6814,23 +6820,26 @@ static void finish_dispatch_tail(DispatchTailState& state) {
             const double transfer_ms = image_timing
                 ? std::chrono::duration<double, std::milli>(ComputeClock::now() - transfer_start).count()
                 : 0.0;
-            // Renderer-result retention serves the ordered compute handoff. Exporting these
-            // freshly replaced entries to graphics creates/destroys a full guest-page watch on
-            // every dispatch, exceeding the avoided conversion cost in the measured workload. Keep that path
-            // disabled here: compute uses the existing journal (or Windows exact mirror), and
-            // a borrower without current authority falls back to ordinary guest preparation.
+            // Renderer-result retention serves the ordered handoff to the next dispatch or draw.
+            // Its entries are replaced by every dispatch, and a full guest-page watch for each cost
+            // more than the conversion it avoided. So they have none: draws of the same submission
+            // may borrow them on the journal's word (Kena's fog volumes: cleared by a dispatch,
+            // then drawn into), and a borrower without current authority falls back to ordinary
+            // guest preparation.
             const auto export_start = image_timing ? ComputeClock::now() : ComputeClock::time_point{};
             double export_watch_ms = 0.0;
             bool export_watch_had = false;
             bool export_watch_rearmed = false;
-            const bool graphics_export_authorized = graphics_export_candidate &&
+            const bool graphics_export_authorized =
+                graphics_export_candidate &&
                 ctx.authorize_cached_image_export(
-                    image.cache_key, item.command_order,
-                    image_timing ? &export_watch_ms : nullptr,
+                    image.cache_key, item.command_order, image_timing ? &export_watch_ms : nullptr,
                     image_timing ? &export_watch_had : nullptr,
                     image_timing || image.watch_backed_snapshot_skip_requested
-                        ? &export_watch_rearmed : nullptr,
-                    image.watch_backed_snapshot_skip_requested);
+                        ? &export_watch_rearmed
+                        : nullptr,
+                    image.watch_backed_snapshot_skip_requested,
+                    image.renderer_seeded_result_candidate);
             if (image.watch_backed_snapshot_skip_requested && !graphics_export_authorized) {
                 ctx.invalidate_cached_image_source(image.cache_key);
                 authorized = false;

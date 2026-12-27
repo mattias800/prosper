@@ -3969,7 +3969,7 @@ struct LiveRenderPhase {
     // must synchronously read back this span instead of deferring their authoritative pixels.
     bool authoritative_readback = false;
     uint64_t source_submit = 0; // zero for direct/replay callbacks without a live guest submit
-    // #3948 stage 2 (PROSPER_GRAPHICS_DEFERRED_WAIT=1): the next ordered operation is a compute
+    // #3948 stage 2 (PROSPER_GRAPHICS_DEFERRED_WAIT): the next ordered operation is a compute
     // dispatch. The renderer may submit this span's graphics batch and return WITHOUT waiting for
     // its fence; the executor retires it (wait + completion bookkeeping) at the next non-dispatch
     // operation, the next render callback, or the end of the submit (retire_deferred_graphics).
@@ -3988,8 +3988,8 @@ struct LiveRenderPhase {
 // later operation may observe the batch's completion from the CPU. Executor thread only.
 void set_deferred_graphics_retirer(void (*fn)());
 void retire_deferred_graphics();
-// Same-binary switch, fixed at first use: PROSPER_GRAPHICS_DEFERRED_WAIT=1 lets the ordered
-// executor ask for deferral before a dispatch. Default OFF.
+// Whether the ordered executor asks for deferral before a dispatch. On unless
+// PROSPER_GRAPHICS_DEFERRED_WAIT=0, which is read at first use and is there for comparisons.
 bool graphics_deferred_wait_enabled();
 // Tests: -1 follows the environment (the default), 0 forces off, 1 forces on.
 void set_graphics_deferred_wait_for_test(int enabled);

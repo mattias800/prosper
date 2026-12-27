@@ -202,4 +202,16 @@ TEST_F(ComputeSamplesDrawnVolume, EverySliceComesFromTheRenderersImage) {
     EXPECT_EQ(layer(2), std::vector<uint16_t>(size_t{kOutSize} * kOutSize, red_of(2)));
     EXPECT_TRUE(memory_untouched());
 }
+
+// Kena's opening cutscene: a compute result was stored over the start of a volume drawn earlier, and
+// the programs that then read the result at that address were refused on every frame.
+TEST_F(ComputeSamplesDrawnVolume, BytesWrittenOverItsStartAreNotTheRenderersAnyMore) {
+    run();
+    ASSERT_TRUE(prosper::gpu::is_live_render_target(guest));
+    prosper::gpu::notify_guest_gpu_write(guest, 0x1000);
+    EXPECT_FALSE(prosper::gpu::is_live_render_target(guest));
+    EXPECT_FALSE(prosper::gpu::overlaps_unpublished_renderer_volume(guest, 0x1000));
+    EXPECT_TRUE(prosper::gpu::overlaps_unpublished_renderer_volume(guest, 0x2000))
+        << "a reader of more still gets the rest from the renderer";
+}
 }   // namespace

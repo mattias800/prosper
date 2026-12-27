@@ -61,8 +61,11 @@ std::string format_dropped_image_descriptor(uint64_t program, uint32_t pc, int s
 // one program, until kDroppedImageDescriptorMaxReports distinct
 // sites have been reported. `reason` must be a string literal (or otherwise outlive the process):
 // it is kept by pointer as part of the dedupe key. Returns whether this call printed. Thread-safe.
+// `table`: the guest address the words came from, 0 if unknown. A second line then says whether
+// prosper wrote there lately or the guest did (recent_guest_writes.hpp).
 bool note_dropped_image_descriptor(uint64_t program, uint32_t pc, int srsrc,
-                                   const std::array<uint32_t, 8>& words, const char* reason);
+                                   const std::array<uint32_t, 8>& words, const char* reason,
+                                   uint64_t table = 0);
 
 // #4775: the counterpart for a use that was NOT dropped. When an unusable T# is read only by an
 // instruction the program can skip, build_stage_table binds a null image instead of refusing the

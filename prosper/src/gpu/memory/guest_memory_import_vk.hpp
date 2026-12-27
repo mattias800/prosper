@@ -44,12 +44,17 @@ public:
 
     // `extensions_enabled`: the device was created with guest_memory_import_extensions.
     void init(VkPhysicalDevice physical, VkDevice device, bool extensions_enabled);
+    // This device binds guest memory at all.
+    bool ready() const { return device_ != VK_NULL_HANDLE; }
     // The device must be done with every window.
     void destroy();
 
     // Where [addr, addr+bytes) can be bound, or an empty window: not direct memory, not one
     // physical run, not aligned for a storage buffer, or not importable here.
     GuestMemoryWindow window(uint64_t addr, uint64_t bytes);
+
+    enum class Refusal : uint8_t { None, NotOneDirectRun, TooLarge, NotImportable, Misaligned };
+    Refusal last_refusal() const { return refusal_; }   // why the latest window was empty
 
 private:
     struct Import {
@@ -70,6 +75,7 @@ private:
     std::vector<Import> imports_;
     static constexpr size_t kMostRefusals = 32;   // then nothing more is asked for
     std::vector<Import> refused_;
+    Refusal refusal_ = Refusal::None;
 };
 
 namespace guest_memory_import_detail {
@@ -223,12 +229,18 @@ inline const GuestMemoryImport::Import* GuestMemoryImport::import_for(uint64_t p
 }
 
 inline GuestMemoryWindow GuestMemoryImport::window(uint64_t addr, uint64_t bytes) {
+    const auto refuse = [&](Refusal why) {
+        refusal_ = why;
+        return GuestMemoryWindow{};
+    };
     uint64_t phys = 0;
-    if (!device_ || !bytes || bytes > largest_binding_ ||
-        !host::guest_range_in_direct_memory(addr, bytes, phys))
-        return {};
+    if (!device_ || !bytes) return refuse(Refusal::None);
+    if (bytes > largest_binding_) return refuse(Refusal::TooLarge);
+    if (!host::guest_range_in_direct_memory(addr, bytes, phys))
+        return refuse(Refusal::NotOneDirectRun);
     const Import* import = import_for(phys, bytes);
-    if (!import || (phys - import->phys) % offset_alignment_) return {};
+    if (!import) return refuse(Refusal::NotImportable);
+    if ((phys - import->phys) % offset_alignment_) return refuse(Refusal::Misaligned);
     return {import->buffer, import->memory, phys - import->phys};
 }
 

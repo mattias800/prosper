@@ -416,7 +416,7 @@ PROSPER_GPU_TIMELINE_MRT_MIN_DRAWS  unclassified
 PROSPER_GPU_TIMELINE_MRT_SUBMIT  unclassified
 PROSPER_GRAB_BUNDLE_AFTER_MS  unclassified
 PROSPER_GRAB_BUNDLE_AT_FRAME  unclassified
-PROSPER_GRAPHICS_DEFERRED_WAIT  unclassified
+PROSPER_GRAPHICS_DEFERRED_WAIT  diagnostic  # =0 waits for each graphics batch, for comparisons (ADR 0009 stage 2)
 PROSPER_GRAPHICS_PIPELINE_CACHE_PATH  unclassified
 PROSPER_GTA5_SBUFFER_ACCEPT  unclassified
 PROSPER_GTA5_SBUFFER_REJECT  unclassified
@@ -525,7 +525,6 @@ PROSPER_MSAA_LOG  unclassified
 PROSPER_MUBUF_UNKNOWN_LOG  unclassified
 PROSPER_MUTEXLOG  unclassified
 PROSPER_MUTEX_FAILLOG  unclassified
-PROSPER_MUTEX_FAIR_US  unclassified
 PROSPER_MUTEX_TRACE  unclassified
 PROSPER_MUTEX_WAITLOG  unclassified
 PROSPER_NATIVE_BC_CHAIN_AUDIT  unclassified
@@ -653,6 +652,7 @@ PROSPER_NO_IDLE_COMPUTE_BUFFER_RECLAIM  unclassified
 PROSPER_NO_IMPORTED_IMAGE_GUEST_BYPASS  unclassified
 PROSPER_NO_INDEX_ARENA  unclassified
 PROSPER_NO_INDEX_COPY_BATCH  unclassified
+PROSPER_NO_IN_PLACE_DRAW_BUFFERS  diagnostic  # draws copy guest buffers as on a discrete GPU, for comparisons
 PROSPER_NO_INT41_SKIP  unclassified
 PROSPER_NO_INTERMEDIATE_SCANOUT_DEFER  unclassified
 PROSPER_NO_JUMP  unclassified
@@ -664,7 +664,6 @@ PROSPER_NO_MEMORY_POOL  unclassified
 PROSPER_NO_MESH_SHADER  unclassified
 PROSPER_NO_MRT  unclassified
 PROSPER_NO_MRT1  unclassified
-PROSPER_NO_MUTEX_FAIR  unclassified
 PROSPER_NO_NATIVE_2D_COMPUTE_TRANSFER  unclassified
 PROSPER_NO_NATIVE_3D_COMPUTE_TRANSFER  unclassified
 PROSPER_NO_NATIVE_BC  unclassified

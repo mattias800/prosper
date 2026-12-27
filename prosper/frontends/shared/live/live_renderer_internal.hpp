@@ -1331,11 +1331,20 @@ inline void note_2d_target_over_volumes(RttCache& cache, uint64_t base, uint64_t
     const auto target = cache.find(base);
     const uint64_t reach =
         bytes || target == cache.end() ? bytes : cpu_rtt_guest_write_bytes(target->second, nullptr);
+    const auto at_most = [](const RttSurf& surface) {
+        const uint32_t texel_bytes =
+            std::max(color_texel_bytes(surface.format), color_texel_bytes(surface.guest_format));
+        return texel_bytes
+                   ? surface.samples *
+                         prosper::gpu::padded_64k_surface_bytes(surface.w, surface.h, texel_bytes)
+                   : 0u;
+    };
+    const uint64_t bound = bytes || target == cache.end() ? 0 : at_most(target->second);
     any_volume_target(cache, [&](uint64_t volume_base, RttSurf& volume) {
         if (prosper::frontend::live_rtt_ranges_overlap(volume_base, volume.volume_guest_bytes, base,
                                                        std::max<uint64_t>(reach, 1u))) {
             volume.volume_superseded.add(base, bytes);
-            volume.volume_superseded.add_target(base, bytes != 0);
+            volume.volume_superseded.add_target(base, bytes != 0, bound);
         }
         return false;
     });
@@ -1354,7 +1363,7 @@ inline void note_volume_over_older_volumes(RttCache& cache, uint64_t base, const
             if (written.volume_footprint_proven)
                 older.volume_superseded.add(base, written.volume_guest_bytes);
             else
-                older.volume_superseded.add_target(base, false);
+                older.volume_superseded.add_target(base, false, written.volume_guest_bytes);
         }
         return false;
     });

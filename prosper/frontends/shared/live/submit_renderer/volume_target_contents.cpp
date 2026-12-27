@@ -1,6 +1,9 @@
 #include "shared/live/submit_renderer/volume_target_contents.hpp"
 
+#include "gpu/capture/color_target_formats.hpp"
+#include "gpu/diagnostics/recent_guest_writes.hpp"
 #include "gpu/texture/tile.hpp"
+#include "shared/compute/host_image_census.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/live/volume_publisher.hpp"
@@ -32,20 +35,51 @@ Held renderer_holds(const VolumeSlotLoad& load, VkFormat format) {
                : Held::None;
 }
 
-const char* read_volume(const VolumeSlotLoad& load, VkFormat format, std::vector<uint8_t>& texels) {
+// The volume as a sampled image of the format the target's texels have.
+bool describe_volume(const VolumeSlotLoad& load, VkFormat format,
+                     prosper::gpu::ShaderResource& source) {
     const prosper::gpu::VolumeGuestLayout& layout = load.shape.layout;
     prosper::gpu::LiveTargetPixelFormat readable{};
     if (!live_target_readable_format(load.guest_format, format, readable) ||
         live_target_component_order_bgra(load.guest_format, format) ||
         prosper::test::backend_color_bytes_per_pixel(format) != layout.bytes_per_texel)
-        return "format";
-    prosper::gpu::ShaderResource source;
+        return false;
+    source.cls = prosper::gpu::ResourceClass::Texture;
+    if (const auto* row = prosper::gpu::color_target_format(readable)) {
+        source.format = row->view;
+        source.num_components = row->components;
+    }
+    // As every T# is sized (its texels without the tiling's padding): part of an image's identity.
+    source.size = layout.width * layout.height * layout.depth * layout.bytes_per_texel;
     source.gpu_addr = load.base;
     source.img_dim = 2;
     source.tile_mode = layout.tile_mode;
     source.width = layout.width;
     source.height = layout.height;
     source.depth = layout.depth;
+    return true;
+}
+
+// The image a dispatch stored this volume to, if nothing has written the memory since.
+bool borrow_volume(const VolumeSlotLoad& load, VkFormat format,
+                   const prosper::gpu::ShaderResource& source, LiveComputeImageImport& image) {
+    const uint64_t bytes = live_compute_graphics_import_guest_bytes(
+        source, prosper::gpu::gpu_capture_resource_footprint(source));
+    if (!bytes || !import_live_compute_storage_image(source, bytes, image)) return false;
+    const auto& context = prosper::test::render_vk_ctx();
+    const bool usable =
+        image.valid() && context.ok && image.device == static_cast<void*>(context.dev) &&
+        image.native_format == static_cast<uint32_t>(format) &&
+        image.width == load.shape.layout.width && image.height == load.shape.layout.height &&
+        image.depth == load.shape.layout.depth;
+    live_compute_record_image_borrow_renderer_verdict(usable);
+    if (!usable) image = {};
+    return usable;
+}
+
+const char* read_volume(const VolumeSlotLoad& load, const prosper::gpu::ShaderResource& source,
+                        std::vector<uint8_t>& texels) {
+    const prosper::gpu::VolumeGuestLayout& layout = load.shape.layout;
     const size_t bytes = load.shape.physical_bytes;
     DecodeScratchPool::Lease lease;
     size_t got = 0;
@@ -59,6 +93,19 @@ const char* read_volume(const VolumeSlotLoad& load, VkFormat format, std::vector
         return nullptr;
     texels.clear();
     return "tiling";
+}
+
+// A volume that came from memory on the CPU, and who wrote it there: that write could have stayed
+// on the GPU.
+void note_volume_read(const prosper::gpu::ShaderResource& source, size_t bytes) {
+    host_image_census().note("draw-target", source, bytes, "no-compute-result-to-copy");
+    static std::atomic<uint32_t> reads{0};
+    if (const uint32_t n = reads.fetch_add(1, std::memory_order_relaxed); n < 16 || n % 4096 < 8)
+        std::fprintf(
+            stderr, "[render-volume] target 0x%llx %ux%ux%u was read from memory: %s\n",
+            static_cast<unsigned long long>(source.gpu_addr), source.width, source.height,
+            source.depth,
+            prosper::gpu::describe_recent_guest_write(source.gpu_addr, source.size).c_str());
 }
 
 }   // namespace
@@ -80,13 +127,13 @@ const char* bring_volume_memory_current(RttCache& cache, bool invalidate_ds, uin
     return claimed() ? "a renderer version of it cannot be written back" : nullptr;
 }
 
-std::vector<uint8_t> volume_target_contents(RttCache& cache, bool invalidate_ds,
-                                            const VolumeSlotLoad& load, SubmissionBatch* batch) {
-    std::vector<uint8_t> texels;
+VolumeStart volume_target_contents(RttCache& cache, bool invalidate_ds, const VolumeSlotLoad& load,
+                                   SubmissionBatch* batch) {
+    VolumeStart start;
     const VkFormat format = prosper::test::backend_color_format(load.guest_format);
-    if (!load.base || !load.shape.proven()) return texels;
+    if (!load.base || !load.shape.proven()) return start;
     const Held held = renderer_holds(load, format);
-    if (held == Held::View) return texels;
+    if (held == Held::View) return start;
     // Slices beside the view that it does hold mean an earlier pass started without memory, because
     // memory was not current: nothing has made it so since. With none left, a write may have ended a
     // version of which memory saw nothing.
@@ -94,7 +141,15 @@ std::vector<uint8_t> volume_target_contents(RttCache& cache, bool invalidate_ds,
                           ? "the renderer holds other slices of it"
                           : bring_volume_memory_current(cache, invalidate_ds, load.base,
                                                         load.shape.physical_bytes, batch);
-    if (!why) why = read_volume(load, format, texels);
+    if (!why) {
+        prosper::gpu::ShaderResource source;
+        if (!describe_volume(load, format, source))
+            why = "format";
+        else if (borrow_volume(load, format, source, start.image))
+            gpu_detile_counters().volumes_lent.fetch_add(1, std::memory_order_relaxed);
+        else if (why = read_volume(load, source, start.texels); !why)
+            note_volume_read(source, start.texels.size());
+    }
     if (why) {
         static std::atomic<uint32_t> reported{0};
         if (reported.fetch_add(1, std::memory_order_relaxed) < 32)
@@ -104,7 +159,7 @@ std::vector<uint8_t> volume_target_contents(RttCache& cache, bool invalidate_ds,
                          static_cast<unsigned long long>(load.base), load.shape.layout.width,
                          load.shape.layout.height, load.shape.layout.depth, why);
     }
-    return texels;
+    return start;
 }
 
 }   // namespace prosper::frontend::submit_renderer

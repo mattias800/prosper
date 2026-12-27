@@ -39,6 +39,7 @@
 #include "gpu/diagnostics/shader_dump_filter.hpp"  // PROSPER_SHADER_DUMP_PROGRAM address filter
 #include "gpu/resources/descriptor_decline.hpp"
 #include "gpu/diagnostics/dropped_image_descriptor.hpp"   // [t8-dropped] (#4700)
+#include "gpu/diagnostics/recent_guest_writes.hpp"
 #include "gpu/diagnostics/compute_tree_watch.hpp"
 #include "gpu/present/videoout_present.hpp"   // present_write_frame
 #include "gpu/timeline/menu_capture_runtime.hpp"
@@ -5167,7 +5168,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     if (t8_decline)
                         note_dropped_image_descriptor(
                             uint64_t(uintptr_t(code)), in.pc, tbase, live_t8,
-                            live_t8_known ? t8_decline : lost_words.reason(tbase, 8));
+                            live_t8_known ? t8_decline : lost_words.reason(tbase, 8),
+                            mapped_t8_source);
                     uint32_t tkey = 0xFFFFFFFFu;
                     if (t8 && have_key) {
                         uint32_t common_key = 0;
@@ -7892,7 +7894,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                         continue;
                     }
                     if (reject) {   // garbage/degenerate T#
-                        note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8, reject);
+                        note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8, reject,
+                                                      u.descriptor_source_addr);
                         continue;
                     }
                     // A previous use already produced a resource for this SAME selected view (address +
@@ -8370,6 +8373,22 @@ uint64_t compute_dispatch_code_addr(const GpuState& submit, const GpuState::Disp
            (static_cast<uint64_t>(reg(P::COMPUTE_PGM_HI) & 0xffu) << 40);
 }
 
+// Some of this program's loads are answered from bytes copied while its dispatch is realized.
+static bool snapshots_guest_memory(const DecodedShader& program) {
+    return !program.raw_nested_wide_data_load_pcs.empty() || !program.owned_raw_x2_chains.empty();
+}
+static bool dispatch_snapshots_guest_memory(uint64_t code_addr) {
+    const auto* header =
+        static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code(code_addr));
+    if (!header || !code_addr || !guest_readable(code_addr, sizeof(uint32_t))) return false;
+    const size_t dwords = registered_shader_dwords(*header, code_addr);
+    const auto program =
+        dwords
+            ? decode_shader_cached(reinterpret_cast<const uint32_t*>(uintptr_t(code_addr)), dwords)
+            : nullptr;
+    return program && snapshots_guest_memory(*program);
+}
+
 std::vector<ComputeItem>
 // NOLINTNEXTLINE(readability-function-size): Existing dispatch realization body; adds owned readpoint context.
 realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
@@ -8457,9 +8476,7 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                 ? decode_shader_cached(reinterpret_cast<const uint32_t*>(uintptr_t(code_addr)),
                                        shader_dwords)
                 : nullptr;
-        if (mapping_lease && raw_source &&
-            (!raw_source->raw_nested_wide_data_load_pcs.empty() ||
-             !raw_source->owned_raw_x2_chains.empty()))
+        if (mapping_lease && raw_source && snapshots_guest_memory(*raw_source))
             *mapping_lease = std::make_unique<GuestMappingLease>();
         std::unique_ptr<GraphicsNestedWideReader> raw_x2_reader;
 
@@ -8575,7 +8592,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     // The compute decline sites name their words too (#4796): a refused dispatch
                     // whose `[mimg-unresolved]` has no `[t8-dropped]` line was unreadable before.
                     if (reject) {   // garbage/degenerate T#
-                        note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8, reject);
+                        note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8, reject,
+                                                      u.descriptor_source_addr);
                         continue;
                     }
                     Gen5ImageFormatInfo fi;
@@ -8589,7 +8607,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                         continue;
                     }
                     if (mapped_fmt && fi.block_width > 1 && fi.snorm && u.is_storage_image) {
-                        note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8, "signed-bcn");
+                        note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8, "signed-bcn",
+                                                      u.descriptor_source_addr);
                         continue;
                     }
                     // The unmapped-format fallback builds a view by hand and therefore never applies
@@ -11732,11 +11751,14 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 // lease local to the ordered dispatch, so unrelated draws, DMA and presentation
                 // do not hold it. Byte stores and lazy faults have separate admission checks.
                 std::unique_ptr<GuestMappingLease> mapping_lease;
+                // Realizing this program copies guest memory a deferred span may still be writing.
+                if (dispatch_snapshots_guest_memory(current_compute_code))
+                    retire_deferred_graphics();
                 const auto completed = graphics_producer_status();
                 const GraphicsRawSnapshotContext raw_context{
-                    !defer_graphics_wait && producer_epoch_ok && graphics_epoch_ok &&
-                        indirect_dependencies_ok && graphics_epoch.known && completed.known &&
-                        !completed.pending && graphics_epoch.failures == completed.failures,
+                    producer_epoch_ok && graphics_epoch_ok && indirect_dependencies_ok &&
+                        graphics_epoch.known && completed.known && !completed.pending &&
+                        graphics_epoch.failures == completed.failures,
                     {}};
                 RetainedComputeRealization realization = RetainedComputeRealization::Failed;
                 // #3656: try the device-resolved route first. Realization happens here, with the
@@ -11757,7 +11779,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     const prosper::diagnostics::perf::SuppressDispatchSkipCounting provisional;
                     realization = realize_retained_compute(
                         st, operation.index, st.dispatches[operation.index], submit_no, item,
-                        nullptr, defer_graphics_wait ? nullptr : &mapping_lease, &raw_context);
+                        nullptr, &mapping_lease, &raw_context);
                     if (realization == RetainedComputeRealization::Realized &&
                         gpu_indirect_dispatch_launch_free(item) &&
                         !gpu_indirect_dispatch_args_alias_resource(item)) {
@@ -11845,12 +11867,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 if (!device_resolved)
                     realization = realize_retained_compute(
                         st, operation.index, resolved_dispatch, submit_no, item,
-                        capture_trace ? &failure : nullptr,
-                        // A deferred graphics producer may still be writing a guest source. Its
-                        // bridge establishes backend ordering, but a CPU snapshot taken during
-                        // realization bypasses that bridge. Keep this opt-in mode on the existing
-                        // unresolved path until such a snapshot can await the precise producer.
-                        defer_graphics_wait ? nullptr : &mapping_lease, &raw_context, &refused);
+                        capture_trace ? &failure : nullptr, &mapping_lease, &raw_context, &refused);
                 if (realization != RetainedComputeRealization::Realized)
                     producer_taint.failed(refused.writes, {current_compute_code});
                 if (realization == RetainedComputeRealization::Realized) {
@@ -12593,6 +12610,7 @@ void note_guest_bytes_replaced(uint64_t addr, uint64_t size) {
 void notify_guest_gpu_write(uint64_t addr, uint64_t size) {
     if (!addr || !size) return;
     report_guest_write_watch(addr, size, g_guest_write_origin);
+    note_recent_guest_write(addr, size, g_guest_write_origin, false);
     // Page-protection watches observe guest CPU stores, but device/DMA writes can mutate the same
     // direct-memory pages without a CPU protection fault. Mark the virtual range dirty as part of the
     // existing authoritative GPU-write notification so cross-submit texture/compute caches never trust
@@ -12604,6 +12622,7 @@ void notify_guest_gpu_write(uint64_t addr, uint64_t size) {
 void notify_guest_gpu_write_preserving_bytes(uint64_t addr, uint64_t size) {
     if (!addr || !size) return;
     report_guest_write_watch(addr, size, "gpu-preserving");
+    note_recent_guest_write(addr, size, g_guest_write_origin, true);
     // The observer owns renderer-resident aliases (color/depth targets and their CPU snapshots),
     // which may differ from the exact guest bytes even when a compute result does not. Guest-memory
     // caches, page watches, and the submit journal remain valid because the caller proved that those
@@ -12677,7 +12696,7 @@ bool graphics_deferred_wait_enabled() {
     if (forced >= 0) return forced != 0;
     static const bool enabled = [] {
         const char* v = std::getenv("PROSPER_GRAPHICS_DEFERRED_WAIT");
-        return v && v[0] == '1' && v[1] == '\0';
+        return !v || v[0] != '0' || v[1] != '\0';
     }();
     return enabled;
 }

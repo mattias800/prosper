@@ -35,8 +35,20 @@ constexpr uint32_t guest_depth_texel_bytes(uint32_t db_z_info) {
 // changes nothing, so the last pass to describe the plane decides.
 template <typename Entry>
 constexpr void note_guest_depth_format(Entry& entry, uint32_t db_z_info) {
-    if (const uint32_t bytes = guest_depth_texel_bytes(db_z_info))
+    if (const uint32_t bytes = guest_depth_texel_bytes(db_z_info)) {
         entry.guest_depth_texel_bytes = bytes;
+        entry.guest_depth_samples =
+            1u << ((db_z_info >> prosper::agc::Pm4::DB_Z_INFO_NUM_SAMPLES_SHIFT) &
+                   prosper::agc::Pm4::DB_Z_INFO_NUM_SAMPLES_MASK);
+    }
+}
+
+// Bytes of one single-sample layer, padded to 64 KiB blocks: 256x256 texels of one byte, 256x128 of
+// two, 128x128 of four, 128x64 of eight, 64x64 of sixteen. No layout with smaller blocks is larger.
+constexpr uint64_t padded_64k_surface_bytes(uint64_t width, uint64_t height, uint32_t texel_bytes) {
+    const uint64_t block_w = texel_bytes > 8u ? 64u : texel_bytes > 2u ? 128u : 256u;
+    const uint64_t block_h = texel_bytes > 4u ? 64u : texel_bytes > 1u ? 128u : 256u;
+    return (width + block_w - 1u) / block_w * ((height + block_h - 1u) / block_h) * 65536u;
 }
 
 // Bytes of guest memory that `pixels` texels of the entry's depth plane occupy. An entry no pass

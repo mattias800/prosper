@@ -5,10 +5,14 @@
 #include "gpu/texture/tile.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "shared/live/claimed_volume_image.hpp"
+#include "shared/live/volume_publisher.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -130,6 +134,93 @@ TEST_F(ClaimedVolumeImage, MemoryALaterTargetTookIsRefused) {
     EXPECT_EQ(refusal(), Refusal::None) << "the volume was drawn after the depth";
     ++depth.last_depth_write;
     EXPECT_EQ(refusal(), Refusal::NoAuthority) << "the depth was drawn after the volume";
+    depths.erase(key);
+}
+
+// The fixture's volume over real memory of eight 64 KiB blocks, all 0xab; its image holds zeros.
+class PublishedAround : public ClaimedVolumeImage {
+protected:
+    static constexpr uint64_t kBlock = 65536;
+    void SetUp() override {
+        ClaimedVolumeImage::SetUp();
+        if (IsSkipped() || HasFatalFailure()) return;
+        ASSERT_EQ(bytes_, 8 * kBlock);
+        memory_.assign(bytes_ + kBlock, 0xab);
+        void* aligned = memory_.data();
+        size_t space = memory_.size();
+        ASSERT_NE(std::align(kBlock, bytes_, aligned, space), nullptr);
+        guest_ = static_cast<const uint8_t*>(aligned);
+        base_ = reinterpret_cast<uint64_t>(aligned);
+        cache_[base_] = RttSurf{cache_[kBase]};
+        cache_.erase(kBase);
+        prosper::frontend::g_volume_targets.note(base_);
+        prosper::frontend::g_ever_volume_target = true;
+        auto& targets = prosper::test::persistent_color_target_cache();
+        targets[{base_, kW, kH, kFormat, kD}] = targets[{kBase, kW, kH, kFormat, kD}];
+    }
+    void TearDown() override {
+        prosper::test::persistent_color_target_cache().erase({base_, kW, kH, kFormat, kD});
+        ClaimedVolumeImage::TearDown();
+    }
+    // One letter per block: '0' published, '-' left alone, '?' neither.
+    std::string publish() {
+        EXPECT_EQ(prosper::frontend::publish_claimed_volumes(cache_, base_, bytes_),
+                  prosper::gpu::VolumePublication::Published);
+        EXPECT_EQ(cache_[base_].volume_guest_bytes, 0u) << "the claim ends";
+        std::string blocks;
+        for (const uint8_t* at = guest_; at != guest_ + bytes_; at += kBlock) {
+            const auto all = [&](uint8_t value) {
+                return std::all_of(at, at + kBlock, [&](uint8_t byte) { return byte == value; });
+            };
+            blocks += all(0) ? '0' : all(0xab) ? '-' : '?';
+        }
+        return blocks;
+    }
+
+    std::vector<uint8_t> memory_;
+    const uint8_t* guest_ = nullptr;
+    uint64_t base_ = 0;
+};
+
+TEST_F(PublishedAround, ANewerDepthTargetKeepsItsPlaneAndItsMetadata) {
+    auto& depths = prosper::test::persistent_ds_cache();
+    prosper::test::PersistentDsKey key{};
+    key.dr = key.dw = base_ + kBlock;
+    key.w = key.h = 100;   // one block of four-byte depth
+    key.htile = base_ + 3 * kBlock;
+    depths[key].depth_valid = true;
+    depths[key].last_depth_write = cache_[base_].volume_claim_depth_generation + 1;
+    EXPECT_EQ(publish(), "0-0?0000") << "the metadata is half a block";
+    EXPECT_TRUE(std::all_of(guest_ + 3 * kBlock, guest_ + 3 * kBlock + kBlock / 2,
+                            [](uint8_t byte) { return byte == 0xab; }));
+    depths.erase(key);
+}
+
+TEST_F(PublishedAround, ALaterColourTargetOfUnknownLayoutKeepsAllItCanCover) {
+    RttSurf& later = cache_[base_ + 2 * kBlock];
+    later.w = 200;   // two blocks at four bytes per texel
+    later.h = 100;
+    later.format = later.guest_format = VK_FORMAT_R8G8B8A8_UNORM;
+    later.dcc_metadata_addr = base_ + 6 * kBlock;
+    later.dcc_metadata_bytes = kBlock;
+    prosper::frontend::note_2d_target_over_volumes(cache_, base_ + 2 * kBlock, 0);
+    EXPECT_EQ(publish(), "00--00-0");
+}
+
+// The shadow map beside Kena's fog volume has two bytes per texel. Counted with four it reached into
+// the volume, and the fog program was refused on every frame of the opening cutscene.
+TEST_F(ClaimedVolumeImage, ADepthTargetThatEndsBeforeTheVolumeIsNoNeighbourInIt) {
+    auto& depths = prosper::test::persistent_ds_cache();
+    prosper::test::PersistentDsKey key{};
+    key.w = key.h = 2048;
+    key.dr = key.dw = kBase - uint64_t{2048} * 2048 * 2;
+    auto& depth = depths[key];
+    depth.depth_valid = true;
+    depth.last_depth_write = cache_[kBase].volume_claim_depth_generation + 1;
+    depth.guest_depth_texel_bytes = 2;
+    EXPECT_EQ(refusal(), Refusal::None);
+    depth.guest_depth_texel_bytes = 4;
+    EXPECT_EQ(refusal(), Refusal::NoAuthority) << "this one does reach into it";
     depths.erase(key);
 }
 

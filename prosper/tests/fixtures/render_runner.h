@@ -5338,6 +5338,7 @@ struct PersistentDsImage {
     bool guest_producer_seen = false;
     // Texel size of the GUEST plane; 0 until a pass has said (gpu/state/guest_depth_plane.hpp).
     uint32_t guest_depth_texel_bytes = 0;
+    uint32_t guest_depth_samples = 1;
 };
 
 inline uint64_t& persistent_ds_write_generation() {
@@ -7826,6 +7827,7 @@ inline bool backend_module_has_readonly_buffers(const std::vector<uint32_t>& wor
 }
 
 #include "fixtures/submit_buffer_copies.h"   // IWYU pragma: export
+#include "fixtures/draw_guest_memory.h"   // IWYU pragma: export
 #include "fixtures/backend_resource_order_check.h"
 
 // `submission_batch` is an explicit live-renderer ownership scope. Calls with no requested CPU
@@ -8571,7 +8573,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                           bool load) {
         if (load && volume_pass.volume(slot))
             volume_contents.slots[slot].plan(
-                dev, target, volume_pass.slots[slot], color_target->volume_contents[slot], W, H,
+                dev, target, volume_pass.slots[slot], color_target->volume_images[slot],
+                color_target->volume_contents[slot], W, H,
                 backend_color_bytes_per_pixel(color_formats[slot]), pick);
     };
     if (!img) {
@@ -9671,6 +9674,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         VkDeviceSize allocation_bytes = 0;
         bool pooled = false;
         bool arena = false;
+        bool in_place = false;   // guest memory's own window; not this pass's to free
         std::shared_ptr<ResidentRenderBuffer> resident;
     };
     struct SharedBufferArena {
@@ -11224,6 +11228,16 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     buffer_index = shared_buffers.size();
                     SharedBufferUpload upload;
                     const VkDeviceSize bytes = static_cast<VkDeviceSize>(word_count) * 4;
+                    prosper::gpu::GuestMemoryWindow in_place;
+                    if (shareable && direct_guest_addr && !buffer_verify_enabled)
+                        in_place = draw_guest_window(ctx, direct_guest_addr, bytes,
+                                                     pass_only_reads_buffers());
+                    if (in_place) {
+                        upload.in_place = true;
+                        upload.buffer = in_place.buffer;
+                        upload.offset = in_place.offset;
+                        upload.range = bytes;
+                    }
                     // Small uniforms keep the existing arena/hash route. The exact current
                     // materialized span is authoritative, including hosted sources and padded tails.
                     // Prefer one complete retained range over separate retained children. The
@@ -11231,15 +11245,17 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     // The existing watch delays arming until two equal byte comparisons have
                     // established stable contents. GPU notifications also follow physical aliases;
                     // when coverage is unknown, the cache falls back to exact comparison.
-                    const size_t group_index = direct_guest_addr && identity == direct_guest_addr &&
-                        reinterpret_cast<uintptr_t>(words) == direct_guest_addr && bytes >= 4096
-                        ? find_buffer_range(buffer_range_groups, direct_guest_addr, bytes,
-                                            storage_buffer_alignment)
-                        : buffer_range_groups.size();
-                    if (shareable && bytes >= 4096 && !readonly_buffer_pass &&
+                    const size_t group_index =
+                        !in_place && direct_guest_addr && identity == direct_guest_addr &&
+                                reinterpret_cast<uintptr_t>(words) == direct_guest_addr &&
+                                bytes >= 4096
+                            ? find_buffer_range(buffer_range_groups, direct_guest_addr, bytes,
+                                                storage_buffer_alignment)
+                            : buffer_range_groups.size();
+                    if (shareable && !in_place && bytes >= 4096 && !readonly_buffer_pass &&
                         group_index == buffer_range_groups.size())
                         resource_reuse_stats.buffer_resident_ineligible_bytes += bytes;
-                    bool range_shared = false;
+                    bool range_shared = static_cast<bool>(in_place);   // nothing left to upload
                     if (group_index != buffer_range_groups.size() && range_residency_limit &&
                         buffer_range_groups[group_index].bytes >= resident_render_buffer_range_min_bytes()) {
                         auto& owner = buffer_range_uploads[group_index];
@@ -11357,7 +11373,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                                                                &res_buffer_acquire_ms);
                         acquire_buffer_arena_slice(bytes, upload);
                     }
-                    if (!upload.resident && !upload.arena && reuse_host_buffers) {
+                    const bool placed = upload.resident || upload.arena || upload.in_place;
+                    if (!placed && reuse_host_buffers) {
                         const ResourcePhaseTimer phase_acquire(timing_enabled,
                                                                &res_buffer_acquire_ms);
                         RenderHostBuffer pooled = acquire_render_host_buffer(ctx, bytes);
@@ -11368,7 +11385,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         upload.allocation_bytes = pooled.allocation_bytes;
                         upload.pooled = upload.buffer && upload.memory && upload.mapped;
                     }
-                    if (!upload.resident && !upload.arena && !upload.pooled) {
+                    if (!placed && !upload.pooled) {
                         // create+allocate+map+copy, all of it. Neither `acquire` nor `copy` saw
                         // this branch, so a payload that misses both the arena and the pool cost
                         // a full Vulkan allocation that read as free.
@@ -15215,7 +15232,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 }
             }
             for (const SharedBufferUpload& upload : shared_buffers) {
-                if (upload.arena || upload.resident) {
+                if (upload.arena || upload.resident || upload.in_place) {
                     continue;
                 } else if (upload.pooled) {
                     release_render_host_buffer(

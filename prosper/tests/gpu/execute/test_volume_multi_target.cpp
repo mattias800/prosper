@@ -62,6 +62,7 @@ struct SlotView {
     uint64_t id = 0;
     uint32_t depth = 0, first = 0, count = 0;   // depth 0: a 2D slot
     const uint8_t* contents = nullptr;          // LOAD, from these where nothing is retained
+    BackendColorTarget::VolumeImage lent{};   // LOAD, from this image instead
 };
 
 // One layered mesh draw of `layers` work groups (work group L writes local layer L) into a
@@ -80,14 +81,15 @@ bool render_two_targets(const SlotView& slot0, const SlotView& slot1,
     BackendColorTarget target;
     target.persistent_id = slot0.id;
     target.volume_contents = {slot0.contents, slot1.contents};
-    target.load_existing = slot0.contents != nullptr;
+    target.volume_images = {slot0.lent, slot1.lent};
+    target.load_existing = slot0.contents || slot0.lent.image;
     target.readback = false;
     target.format = kFormat;
     target.volume_depth = slot0.depth;
     target.volume_first_slice = slot0.first;
     target.volume_slice_count = slot0.count;
     target.persistent_id1 = slot1.id;
-    target.load_existing1 = slot1.contents != nullptr;
+    target.load_existing1 = slot1.contents || slot1.lent.image;
     target.readback1 = false;
     target.format1 = kFormat;
     target.volume_slots[1] = {slot1.depth, slot1.first, slot1.count, 0};
@@ -312,6 +314,43 @@ TEST(VolumeMultiTarget, SlicesNobodyDrewStartAsMemoryHoldsThem) {
     EXPECT_TRUE(is_rgba(centre(bytes0, 0), 100, 0, 9, 77));
     EXPECT_TRUE(is_rgba(centre(bytes0, 2), 200, 80, 9, 77));
     EXPECT_TRUE(slot0_slice(bytes0, 3, 0));
+}
+
+// The same from an image of this device, as compute lends the volume a dispatch stored.
+TEST(VolumeMultiTarget, SlicesNobodyDrewStartAsALentImageHoldsThem) {
+    if (!device_ready()) GTEST_SKIP() << "no mesh-shader device with 2D views of 3D images";
+    constexpr uint64_t kFrom0 = 0x764d525432000201ull, kFrom1 = 0x764d525432000202ull,
+                       kId0 = 0x764d525432000203ull, kId1 = 0x764d525432000204ull;
+    const auto mesh = words(volume_fixture::param_mesh);
+    const auto fragment = words(volume_fixture::param_mrt2_fragment);
+    const std::vector<uint8_t> memory(size_t{kSize} * kSize * kDepth * 4, 60);
+    ASSERT_TRUE(render_two_targets({kFrom0, kDepth, 1, 1, memory.data()},
+                                   {kFrom1, kDepth, 1, 1, memory.data()}, mesh, fragment, 1));
+    const auto lease = std::make_shared<int>();
+    const auto lend = [&](uint64_t id) {
+        BackendColorTarget::VolumeImage lent;
+        for (const auto& [key, image] : persistent_color_target_cache())
+            if (key.id == id) lent = {image.image, image.layout, lease};
+        return lent;
+    };
+    ASSERT_TRUE(lend(kFrom0).image && lend(kFrom1).image);
+    // What memory says does not matter then.
+    const std::vector<uint8_t> stale(memory.size(), 200);
+    ASSERT_TRUE(render_two_targets({kId0, kDepth, 2, 1, stale.data(), lend(kFrom0)},
+                                   {kId1, kDepth, 2, 1, stale.data(), lend(kFrom1)}, mesh, fragment,
+                                   1));
+    EXPECT_EQ(lease.use_count(), 1) << "the pass has completed and still holds the image";
+    for (const uint64_t id : {kId0, kFrom0}) {   // and the lender's image is as it was
+        std::vector<uint8_t> bytes;
+        ASSERT_TRUE(readback(id, kDepth, bytes));
+        EXPECT_TRUE(is_rgba(centre(bytes, 0), 60, 60, 60, 60));
+        EXPECT_TRUE(slot0_slice(bytes, 1, 0)) << "drawn into the lender's image";
+        EXPECT_TRUE(is_rgba(centre(bytes, 3), 60, 60, 60, 60));
+    }
+    std::vector<uint8_t> bytes1;
+    ASSERT_TRUE(readback(kId1, kDepth, bytes1));
+    EXPECT_TRUE(slot1_slice(bytes1, 1, 0));
+    EXPECT_TRUE(slot1_slice(bytes1, 2, 0));
 }
 
 TEST(VolumeMultiTarget, EachSlotRoutesLayersFromItsOwnFirstSlice) {

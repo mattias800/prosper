@@ -3,6 +3,8 @@
 #include "diagnostics/exit_census.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -25,6 +27,17 @@ struct HostBufferCensus {
     std::mutex mutex;
     std::unordered_map<uint64_t, Row> rows;   // guest address, 0 = host-prepared words
     Row rest;                                 // small copies, and what is beyond kMaxRows
+
+    std::atomic<uint64_t> in_place{0}, in_place_bytes{0};   // bound over the guest's own pages
+
+    void note_in_place(uint64_t bytes) {
+        in_place.fetch_add(1, std::memory_order_relaxed);
+        in_place_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    }
+
+    // Large guest buffers a draw copied although the device binds guest memory, and why.
+    std::atomic<uint64_t> kept_for_store{0};
+    std::array<std::atomic<uint64_t>, 5> no_window{};   // by GuestMemoryImport::Refusal
 
     void note(uint64_t address, uint64_t bytes) {
         const std::lock_guard<std::mutex> lock(mutex);
@@ -54,7 +67,24 @@ struct HostBufferCensus {
             all.count += row.count;
             all.bytes += row.bytes;
         }
-        if (!all.count) return false;
+        const uint64_t direct = in_place.load(std::memory_order_relaxed);
+        if (direct)
+            std::fprintf(stderr, "[host-buffers] draws read %llu buffers in place, %.0f MiB\n",
+                         static_cast<unsigned long long>(direct),
+                         static_cast<double>(in_place_bytes.load(std::memory_order_relaxed)) /
+                             (1024.0 * 1024.0));
+        const auto refused = [&](size_t why) {
+            return static_cast<unsigned long long>(no_window[why].load(std::memory_order_relaxed));
+        };
+        const uint64_t stores = kept_for_store.load(std::memory_order_relaxed);
+        if (stores || refused(0) || refused(1) || refused(2) || refused(3) || refused(4))
+            std::fprintf(stderr,
+                         "[host-buffers] not in place: %llu in passes that write a guest buffer; "
+                         "%llu not one run of direct memory, %llu too large, %llu not importable, "
+                         "%llu misaligned, %llu other\n",
+                         static_cast<unsigned long long>(stores), refused(1), refused(2),
+                         refused(3), refused(4), refused(0));
+        if (!all.count) return direct != 0;
         std::ranges::sort(
             sorted, [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
         constexpr double kMiB = 1024.0 * 1024.0;

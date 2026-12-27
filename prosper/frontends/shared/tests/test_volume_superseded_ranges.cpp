@@ -94,3 +94,18 @@ TEST(VolumeSupersededRanges, ATargetOfUnknownSizeIsRemembered) {
     r.clear();
     EXPECT_FALSE(r.has_unsized_target());
 }
+
+TEST(VolumeSupersededRanges, APublicationLeavesABoundedTargetsWholeBoundAlone) {
+    using Parts = std::vector<std::pair<uint64_t, uint64_t>>;
+    VolumeSupersededRanges r;
+    r.add_target(kBase + 0x1000, false, 0x1000);
+    EXPECT_TRUE(r.has_unsized_target());
+    EXPECT_FALSE(r.cover_shared(kBase, kBytes, kBase + 0x1000, 0x1000)) << "a reader needs proof";
+    EXPECT_FALSE(r.for_publication().has_unsized_target());
+    EXPECT_EQ(r.for_publication().remaining(kBase, kBytes),
+              (Parts{{kBase, 0x1000}, {kBase + 0x2000, kBytes - 0x2000}}));
+    r.add_target(kBase, false);
+    EXPECT_TRUE(r.for_publication().has_unsized_target()) << "nothing bounds this one";
+    r.clear();
+    EXPECT_EQ(r.for_publication().remaining(kBase, kBytes), (Parts{{kBase, kBytes}}));
+}

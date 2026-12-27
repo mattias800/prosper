@@ -14,8 +14,8 @@ a `vkQueueSubmit` followed immediately by `vkWaitForFences`, every graphics batc
 waited in its destructor, and the GPU 5-15% busy (#3873). This is the `PERF-P1` and `PERF-P6`
 violation recorded in `docs/spec/performance.md`. #3948 is a staged design for removing it.
 Where it stands as of 2026-10-05: Stage 0 (the always-on sync-wait cost and the `gpu-sync-wait`
-alarm) has landed; **Stage 2 merged as #3964 on 2026-09-29**, behind `PROSPER_GRAPHICS_DEFERRED_WAIT=1`
-(default off), and its OFF/ON validation is still being posted on #3948; Stage 1 is not implemented.
+alarm) has landed; **Stage 2 merged as #3964 on 2026-09-29** and has been the default since 2026-12-27
+(`PROSPER_GRAPHICS_DEFERRED_WAIT=0` is the comparison arm); Stage 1 is not implemented.
 
 The order changed on the way. #3948's "Stage 1 design refinement" comment measured Stage 1's ceiling
 on *Grand Theft Auto V* gameplay: at most about 48% of dispatches can leave their completion pending,
@@ -37,8 +37,10 @@ today is internal and may be deferred.
 
 1. Stage 0 (landed): the always-on sync-wait cost and the `gpu-sync-wait` alarm are the stage-gate
    metric for everything after it.
-2. Stage 2 (landed behind a switch, #3964): graphics batch waits deferred to their next CPU
-   consumer. Its switch becomes the default, or is deleted, when #3948's validation settles it.
+2. Stage 2 (landed, #3964; the default since 2026-12-27): graphics batch waits deferred to their
+   next CPU consumer. Kena's cave went from 4.7 to 5.4 fps and GTA V's bank from 7.5 to 7.8 in
+   `prosper-app` on one unified-memory AMD machine; fourteen other titles kept their rate and
+   their picture.
 3. Stage 1, only after Stage 2 and only with write-after-write overlap measured too: compute
    dispatches pipelined within a submit, completion records retired at the first observation point
    (RAW/WAW overlap, a cache lookup, a graphics import, a pend-queue write, submit end), in submission

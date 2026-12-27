@@ -208,6 +208,15 @@ buffer a draw reads.
 5. Stage B in the recompiler, after the descriptor-provenance proof of ADR 0027 (`GPU-4`) exists.
 6. Delete each switch once its default is settled, with the verdict recorded.
 
+### Step 3 for draws (2026-12-27)
+
+A pass that writes no guest buffer binds large read-only buffers over the guest's pages on unified-memory GPUs
+(`tests/fixtures/draw_guest_memory.h`; `PROSPER_NO_IN_PLACE_DRAW_BUFFERS=1` is the comparison arm). In *Kena*'s
+cave (680 s) about half of the large buffers qualify and 268 GB fewer are copied. The rate did not change
+(4.9 fps in both arms): finding the window cost what the copies had. The windows are now remembered until a
+mapping changes or a compute result is hidden. The other half cannot be bound because their address range is
+not one physical run (the `[host-buffers] not in place` line counts them).
+
 ## Open questions
 
 - Do NVIDIA and AMD Windows drivers accept pointers into `MapViewOfFile` section views? If not,

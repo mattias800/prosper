@@ -2124,6 +2124,11 @@ if(TARGET prosper_core)
   target_link_libraries(test_c11_sync_bookkeeping PRIVATE prosper_core)
   add_test(NAME c11_sync_bookkeeping COMMAND test_c11_sync_bookkeeping)
   set_tests_properties(c11_sync_bookkeeping PROPERTIES TIMEOUT 120)
+  prosper_add_gtest(test_mutex_fairness
+    SOURCES tests/hle/sync/test_mutex_fairness.cpp
+    INCLUDES src
+    LIBRARIES prosper_core
+    PROPERTIES TIMEOUT 60)
 
   # libScePad controller input: ScePadData layout + HostPadState mapping + HLE fill contract (pure).
   # Includes a shared fixture, which resolves from the `tests` root.
@@ -6916,6 +6921,11 @@ endif()
       # then runs a real 3D storage dispatch on the published bytes through the live backend.
       prosper_add_gtest(test_in_place_guest_buffers
         SOURCES tests/gpu/execute/test_in_place_guest_buffers.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_in_place_draw_buffers
+        SOURCES tests/gpu/state/test_in_place_draw_buffers.cpp
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)
