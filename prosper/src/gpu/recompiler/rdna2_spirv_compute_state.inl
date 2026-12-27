@@ -95,6 +95,7 @@
     uint32_t t_half = 0, t_v2h_cache = 0, half_zero = 0;   // OpFConvert's half; types and Float16 on demand
     FloatModeVerdict float_mode_verdict;
     void realize_float_mode();
+    void flush_amplified_f32_inputs();
     // Binary64 (float64.cpp, float64_support.hpp). t_f64() declares Float64, DenormPreserve 64 and
     // the float-controls extension once, on first use; callers check float64_admitted() first.
     uint32_t t_f64_cache = 0;

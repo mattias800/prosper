@@ -41,7 +41,7 @@ is not.
 5. **Logged.** One `[wave64-route] route=partial-wave` line per program and a counter per use.
 6. **On by default** in the live frontends. `PROSPER_NO_PARTIAL_WAVE_FRAGMENT=1` turns it off for an
    A/B on one binary (a selector, #3464). Rule `GPU-5` lists this route as exact.
-7. Offline replay keeps the strict contract.
+7. Offline replay keeps the strict contract unless `gpu_replay --live-wave-policy` asks for the live one.
 
 ## Why this is correct
 

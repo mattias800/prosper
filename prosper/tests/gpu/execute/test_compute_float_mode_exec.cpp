@@ -60,9 +60,9 @@ uint32_t measured_support() {
 }
 
 // One value of `a` and `b` per lane, repeated.
-std::vector<uint32_t> run(uint32_t instruction, const std::vector<uint32_t>& a,
+std::vector<uint32_t> run(const std::vector<uint32_t>& instructions, const std::vector<uint32_t>& a,
                           const std::vector<uint32_t>& b, uint32_t mode, uint32_t wave) {
-    auto p = lane_program({instruction}, 64, wave);
+    auto p = lane_program(instructions, 64, wave);
     p.config.compute_pgm_rsrc1 = mode << 12;
     const auto module = recompile_compute(p.code.data(), p.code.size(), &p.table, p.config);
     if (module.empty()) return {};
@@ -125,7 +125,7 @@ TEST_F(ComputeFloatMode, ArithmeticFollowsEveryModeTheDeviceDeclares) {
             for (uint32_t wave : {64u, 32u}) {
                 if (wave == 32 && mode != 0xc0) continue;
                 const auto out =
-                    run(modes::word(c, kVdst, kVsrc0, kVsrc1), {c.a}, {c.b}, mode, wave);
+                    run({modes::word(c, kVdst, kVsrc0, kVsrc1)}, {c.a}, {c.b}, mode, wave);
                 ASSERT_EQ(out.size(), 64u) << c.name;
                 EXPECT_EQ(out, std::vector<uint32_t>(64, modes::answer(c, mode)))
                     << c.name << " mode 0x" << std::hex << mode << " wave" << std::dec << wave;
@@ -135,6 +135,40 @@ TEST_F(ComputeFloatMode, ArithmeticFollowsEveryModeTheDeviceDeclares) {
     if (!compared) GTEST_SKIP() << "this device can declare no whole FLOAT_MODE";
 }
 
+// `if (weight > 0) sum / weight` (#4059): a subnormal weight must fail the test, and its reciprocal
+// is an infinity by the mode, not a large number by the host. NVIDIA has no flushing mode, so there
+// the module flushes these inputs itself. Without that, only the reciprocal fails on NVIDIA. The
+// test runs on every device that publishes its controls.
+TEST_F(ComputeFloatMode, ASubnormalIsZeroWhereItWouldBeAmplified) {
+    if (!support) GTEST_SKIP() << "this device publishes no float controls";
+    const std::vector<uint32_t> values = {0x00000001u, 0x007fffffu, 0x80000001u, 0x00800000u,
+                                          0x3f800000u, 0x00000000u, 0x00400000u, 0x80800000u};
+    const auto vop1 = [](uint32_t op) {
+        return 0x7e000000u | (kVdst << 17) | (op << 9) | (256 + kVsrc0);
+    };
+    for (uint32_t wave : {64u, 32u}) {
+        const auto rcp = run({vop1(0x2a)}, values, {0}, 0xc0, wave);
+        const auto rsq = run({vop1(0x2e)}, values, {0}, 0xc0, wave);
+        // v_cmp_lt_f32 vcc, 0, vsrc0 ; v_cndmask_b32 vdst, 0, vsrc1
+        const auto positive = run({0x7c020000u | (kVsrc0 << 9) | 128,
+                                   0x02000000u | (kVdst << 17) | (kVsrc1 << 9) | 128},
+                                  values, {1}, 0xc0, wave);
+        ASSERT_EQ(positive.size(), 64u);
+        ASSERT_EQ(rcp.size(), 64u);
+        ASSERT_EQ(rsq.size(), 64u);
+        for (size_t lane = 0; lane < 64; ++lane) {
+            const uint32_t in = values[lane % values.size()];
+            EXPECT_EQ(positive[lane], (in & 0x7f800000u) && !(in >> 31)) << std::hex << in;
+            if (in & 0x7f800000u) {
+                EXPECT_NE(rcp[lane] & 0x7fffffffu, 0x7f800000u) << std::hex << in;
+            } else {
+                EXPECT_EQ(rcp[lane], 0x7f800000u | (in & 0x80000000u)) << std::hex << in;
+                EXPECT_EQ(rsq[lane] & 0x7fffffffu, 0x7f800000u) << std::hex << in;
+            }
+        }
+    }
+}
+
 TEST_F(ComputeFloatMode, HalfConversionRoundsAndFlushesAsTheModeSays) {
     std::vector<uint32_t> values;
     for (const auto& c : conversions()) values.push_back(c.single);
@@ -142,7 +176,7 @@ TEST_F(ComputeFloatMode, HalfConversionRoundsAndFlushesAsTheModeSays) {
     size_t compared = 0;
     for (const uint32_t mode : {0xc0u, 0xccu, 0x00u, 0x0cu}) {
         if (!realizable(mode)) continue;
-        const auto out = run(convert, values, {0}, mode, 64);
+        const auto out = run({convert}, values, {0}, mode, 64);
         ASSERT_EQ(out.size(), 64u);
         for (size_t lane = 0; lane < out.size(); ++lane, ++compared) {
             const auto& c = conversions()[lane % conversions().size()];
@@ -164,7 +198,7 @@ TEST_F(ComputeFloatMode, PkRtzTruncatesInEveryMode) {
     // v_cvt_pkrtz_f16_f32 vdst, vsrc0, vsrc1
     const uint32_t pack = (0x2fu << 25) | (kVdst << 17) | (kVsrc1 << 9) | (256 + kVsrc0);
     for (const uint32_t mode : {0xc0u, 0xccu}) {
-        const auto out = run(pack, low, high, mode, 64);
+        const auto out = run({pack}, low, high, mode, 64);
         ASSERT_EQ(out.size(), 64u);
         for (size_t lane = 0; lane < out.size(); ++lane) {
             const uint32_t half = conversions()[lane % conversions().size()].truncated;

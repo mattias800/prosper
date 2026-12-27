@@ -257,3 +257,29 @@ TEST(GpuReplayNativeTexels, Contract) {
 
     EXPECT_EQ(failures, 0);
 }
+
+TEST(GpuReplayNativeTexels, NonfiniteReportCountsEveryEncodingAndNamesThePlace) {
+    const float nan = std::nanf(""), inf = INFINITY;
+    const auto rgba = f32_bytes({1, 2, 3, 4, 1, 2, nan, 4, 1e38f, 0, 0, 0, -inf, 0, 0, 0});
+    const std::string s = format_nonfinite_texels(F::Rgba32Float, rgba.data(), rgba.size(), 2, 2, 8);
+    EXPECT_TRUE(has(s, "non-finite texels: 2 of 4")) << s;
+    EXPECT_TRUE(has(s, "(1,0)") && has(s, "(1,1)") && !has(s, "(0,1)")) << s;
+
+    // The largest finite half (0x7bff) beside an infinity (0x7c00).
+    const std::vector<uint8_t> half{0xff, 0x7b, 0x00, 0x7c};
+    EXPECT_TRUE(has(format_nonfinite_texels(F::R16Float, half.data(), half.size(), 2, 1, 8),
+                    "non-finite texels: 1 of 2"));
+
+    // One bad channel at a time, then the largest finite value of all three.
+    for (const uint32_t word : {0x7c1u, 0x3e0800u, 0xf8400000u}) {
+        std::vector<uint8_t> b(4);
+        std::memcpy(b.data(), &word, 4);
+        EXPECT_TRUE(has(format_nonfinite_texels(F::R11G11B10Float, b.data(), 4, 1, 1, 8), "1 of 1"));
+    }
+    const uint32_t finite = 0x7bfu | (0x7bfu << 11) | (0x3dfu << 22);
+    std::vector<uint8_t> b(4);
+    std::memcpy(b.data(), &finite, 4);
+    EXPECT_TRUE(has(format_nonfinite_texels(F::R11G11B10Float, b.data(), 4, 1, 1, 8), "0 of 1"));
+
+    EXPECT_TRUE(format_nonfinite_texels(F::Rgba8Unorm, b.data(), 4, 1, 1, 8).empty());
+}
