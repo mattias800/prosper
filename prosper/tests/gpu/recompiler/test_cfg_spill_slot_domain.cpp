@@ -9,7 +9,7 @@
 // the reload's VALU consumer at pc554 was refused.
 //
 // The Wave64 mask analysis now records each write whose source is, on every path, ordinary scalar
-// data (a MUST scalar word, no mask or ambiguous pair, and no V_READLANE that may have defined it)
+// data (a MUST scalar word, no mask pair, and no V_READLANE that may have defined it)
 // and gives those slots the data domain. Anything it cannot decide keeps the old rule.
 //
 // The reload side (#4600): the analysis also carries what each slot holds on every path
@@ -52,6 +52,16 @@ const uint32_t kDataSpillOfALaterMask[] = {
     0x7E000F00u, 0xBE9E0387u, 0xD7610014u, 0x0001381Eu, 0xBF068004u,
     0xBF840001u, 0x7E040281u, 0xD760000Eu, 0x00013914u, 0xD7600002u,
     0x00010100u, 0x4A06000Eu, 0x7E060D03u, 0xBE9E047Eu, 0xBF810000u,
+};
+// The same with the mask on one path BEFORE the spill, so s[30:31] is ambiguous at the join and the
+// one-word write of s30 there does not resolve the pair. Kena's light shader 0x8c08e80000 spills a
+// loop counter this way (pc1776) and was refused at its reload (pc514).
+// x = lane; if (s4 != 0) s[30:31] = exec; s30 = 7; v20[28] = s30; if (s5 == 0) v2 = 1;
+// join: s14 = v20[28]; s2 = v0[0]; v3 = float(s14 + x)
+const uint32_t kDataSpillOfAnAmbiguousPair[] = {
+    0x7E000F00u, 0xBF078004u, 0xBF840001u, 0xBE9E047Eu, 0xBE9E0387u, 0xD7610014u,
+    0x0001381Eu, 0xBF068005u, 0xBF840001u, 0x7E040281u, 0xD760000Eu, 0x00013914u,
+    0xD7600002u, 0x00010100u, 0x4A06000Eu, 0x7E060D03u, 0xBF810000u,
 };
 // The mask-domain arm. Restoring EXEC from a reloaded mask spill needs an exact native Wave64
 // subgroup (the portable dispatcher refuses `s_mov_b64 exec, s[14:15]` there), so it compiles
@@ -265,6 +275,19 @@ TEST(CfgSpillSlotDomain, MissingPhysicalHighMaskHalfStaysRefused) {
 TEST(CfgSpillSlotDomain, DataSpilledBeforeTheSameSgprBecomesAMaskSurvivesTheBlockEdge) {
     const std::vector<uint32_t> spv = compile(kDataSpillOfALaterMask);
     ASSERT_FALSE(spv.empty()) << "a data spill of an SGPR that is a mask only later must compile";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
+    std::vector<float> input(kLanes);
+    for (uint32_t lane = 0; lane < kLanes; ++lane) input[lane] = static_cast<float>(lane);
+    const std::vector<float> got = prosper::test::run_compute(spv, input, kLanes, kLanes);
+    if (got.empty()) GTEST_SKIP() << "no Vulkan compute device";
+    for (uint32_t lane = 0; lane < kLanes; ++lane)
+        EXPECT_FLOAT_EQ(got[lane], static_cast<float>(lane + 7u))
+            << "lane " << lane << ": the reloaded spill must be the stored 7";
+}
+
+TEST(CfgSpillSlotDomain, DataWrittenOverHalfAnAmbiguousPairIsADataSpill) {
+    const std::vector<uint32_t> spv = compile(kDataSpillOfAnAmbiguousPair);
+    ASSERT_FALSE(spv.empty()) << "s30 is a number on every path at the spill";
     EXPECT_TRUE(prosper::test::uses_dispatcher(spv)) << "it lowered through the CFG dispatcher";
     std::vector<float> input(kLanes);
     for (uint32_t lane = 0; lane < kLanes; ++lane) input[lane] = static_cast<float>(lane);

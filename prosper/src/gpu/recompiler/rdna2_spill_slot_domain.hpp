@@ -54,7 +54,7 @@ struct SpillSlotContext {
 // A current MUST scalar word is DATA when native word retention is active, even beside a Bool.
 // Otherwise require an ordinary scalar word outside a mask pair. Untyped READLANE never proves DATA.
 bool spill_source_is_scalar_data(const Rdna2Inst& in, const std::set<int>& masks,
-                                 const std::set<int>& ambiguous, const std::set<int>& scalar_words,
+                                 const std::set<int>& scalar_words,
                                  const std::set<int>& readlane_words,
                                  bool physical_saved_words = false);
 

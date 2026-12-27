@@ -338,7 +338,7 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     if (reads_ambiguous) return reject_cfg(b, in.pc, "wave64-ambiguous-mask-read");
     if (record_compare && in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361 &&
         in.src[1].kind == OperandKind::InlineInt &&
-        spill_source_is_scalar_data(in, masks, ambiguous, scalar_words, readlane_words,
+        spill_source_is_scalar_data(in, masks, scalar_words, readlane_words,
                                     slot_context.physical_saved_words) &&
         !mask_words)
         proofs.scalar_data_writelane.insert(in.pc);
