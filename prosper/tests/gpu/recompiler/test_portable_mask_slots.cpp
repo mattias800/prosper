@@ -230,7 +230,7 @@ TEST(PortableMaskSlots, WordTheArmsDisagreeOnStaysUnreadable) {
     auto code = mask_word_on_one_arm();
     code.push_back(0x7e080215u);   // v4 = s21
     base::sink(code, 126);
-    expect_refusal(code, "portable-mask-half-data-unavailable", true);
+    expect_refusal(code, "wave64-ambiguous-mask-read", true);
 }
 TEST(PortableMaskSlots, PairWithAWordTheArmsDisagreeOnStaysUnreadable) {
     auto code = mask_word_on_one_arm();
