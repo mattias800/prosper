@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gpu/execute/gpu_execute.hpp"
 #include "gpu/memory/guest_memory_import_vk.hpp"
 #include "gpu/resources/atomic_image_staging.hpp"
 #include "gpu/resources/shader_resources.hpp"
@@ -29,7 +30,10 @@ inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
         return binding;
     }
     const auto plan = prosper::gpu::plan_storage_buffer_materialization(descriptor, r);
-    if (plan.valid && !r.host_data && !plan.zero_padded_tail &&
+    // Only a copy can be compared with what was there.
+    const bool compared =
+        descriptor.writable && prosper::gpu::overlaps_retained_depth_metadata(r.gpu_addr, r.size);
+    if (plan.valid && !r.host_data && !plan.zero_padded_tail && !compared &&
         plan.logical_bytes == plan.binding_bytes)
         binding.window = memory.window(r.gpu_addr, plan.binding_bytes);
     return binding;

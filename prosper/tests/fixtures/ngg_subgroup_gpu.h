@@ -14,8 +14,10 @@
 // segment, so the work of earlier draws is complete in queue order and made visible to the shell
 // by this prelude's first barrier.
 //
-// SCRATCH comes from a ring of retained chunks: launch records and counters in host-visible
-// memory, export blocks in device-local memory. A slice returns to its chunk when the batch that
+// The launch records are kept with the mesh they belong to (ngg_launch_store.h).
+//
+// SCRATCH comes from a ring of retained chunks: counters in host-visible memory, export blocks in
+// device-local memory. A slice returns to its chunk when the batch that
 // used it has completed (or was never submitted); no Vulkan object is created per draw once the
 // ring and the per-shell pipelines are warm.
 //
@@ -412,8 +414,6 @@ public:
         // Reached only after the batch that used the slices completed or was discarded: the
         // completion callback holds this object until then (an abandoned batch leaks it).
         for (const Prelude& prelude : preludes_) {
-            for (const NggScratchSlice& slice : prelude.launch)
-                NggScratchRing::instance().release(slice);
             for (const NggScratchSlice& slice : prelude.exports)
                 NggScratchRing::instance().release(slice);
             NggScratchRing::instance().release(prelude.counters);
@@ -514,7 +514,7 @@ public:
         }
         for (size_t g = 0; g < prelude.pipelines.size(); ++g) {
             infos.push_back(
-                {prelude.launch[g].buffer(), prelude.launch[g].offset, prelude.launch[g].bytes});
+                {prelude.launch[g].buffer, prelude.launch[g].offset, prelude.launch[g].bytes});
             infos.push_back(
                 {prelude.exports[g].buffer(), prelude.exports[g].offset, prelude.exports[g].bytes});
             for (uint32_t k = 0; k < 2; ++k) {
@@ -661,7 +661,8 @@ private:
         std::shared_ptr<const prosper::gpu::NggSubgroupDraw> ngg;
         size_t first_draw = 0;
         std::vector<std::shared_ptr<const NggShellPipeline>> pipelines;   // per group
-        std::vector<NggScratchSlice> launch, exports;   // per group
+        std::vector<NggLaunchSlice> launch;   // per group; `ngg` keeps them
+        std::vector<NggScratchSlice> exports;   // per group
         NggScratchSlice counters;
         VkDescriptorSet guest_set = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> shell_sets;
@@ -694,32 +695,26 @@ private:
         prelude.ngg = draw.ngg_subgroup;
         prelude.first_draw = out.size();
         const auto release_all = [&] {
-            for (const NggScratchSlice& slice : prelude.launch)
-                NggScratchRing::instance().release(slice);
             for (const NggScratchSlice& slice : prelude.exports)
                 NggScratchRing::instance().release(slice);
             NggScratchRing::instance().release(prelude.counters);
         };
         auto& ring = NggScratchRing::instance();
         for (const NggSubgroupWaveGroup& group : ngg.groups) {
-            const VkDeviceSize launch_bytes = group.launch_words.size() * VkDeviceSize{4};
             const VkDeviceSize export_bytes = group.export_words * VkDeviceSize{4};
             // The workgroup and buffer limits were checked by ngg_device_refusal above.
             auto pipeline = ngg_shell_pipeline(ctx_, *group.stages, ngg.guest_bindings,
                                                static_cast<uint32_t>(ngg.push_constants.size()),
                                                ngg.native_wave64, ngg.wave_lanes);
             prelude.pipelines.push_back(pipeline);
-            prelude.launch.push_back(ring.acquire(ctx_, true, launch_bytes));
+            prelude.launch.push_back(NggLaunchStore::instance().of(ctx_, *group.launch));
             prelude.exports.push_back(ring.acquire(ctx_, false, export_bytes));
-            if (!pipeline || !prelude.launch.back().chunk || !prelude.exports.back().chunk) {
+            if (!pipeline || !prelude.launch.back().buffer || !prelude.exports.back().chunk) {
                 release_all();
                 return refuse(refusal, "ngg-backend-resources");
             }
             // Ring slices are rounded up; the descriptors cover exactly the meaningful words.
-            prelude.launch.back().bytes = launch_bytes;
             prelude.exports.back().bytes = export_bytes;
-            std::memcpy(prelude.launch.back().words(), group.launch_words.data(),
-                        static_cast<size_t>(launch_bytes));
         }
         if (ngg.count_violations) {
             constexpr VkDeviceSize kCounterBytes = VkDeviceSize{kNggViolationWords} * 4u;

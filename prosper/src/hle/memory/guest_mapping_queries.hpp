@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace prosper {
@@ -173,23 +174,30 @@ GuestMemoryTopologyRelation mapped_topology_relation(
     return GuestMemoryTopologyRelation::Disjoint;
 }
 
-template <typename Mapping>
-GuestMemoryTopologyRelation checked_topology_relation(
-        const std::vector<Mapping>& maps, std::mutex& mapping_mutex, uint32_t direct_flag,
-        uint64_t first_address, uint64_t first_size,
-        uint64_t second_address, uint64_t second_size) {
+// The relation of two ranges when their addresses alone decide it.
+inline std::optional<GuestMemoryTopologyRelation>
+topology_relation_of_addresses(uint64_t first_address, uint64_t first_size, uint64_t second_address,
+                               uint64_t second_size) {
     if (!first_address || !first_size || first_address > UINT64_MAX - first_size ||
         !second_address || !second_size || second_address > UINT64_MAX - second_size)
         return GuestMemoryTopologyRelation::Unknown;
-    const uint64_t first_end = first_address + first_size;
-    const uint64_t second_end = second_address + second_size;
-    if (first_address < second_end && second_address < first_end)
+    if (first_address < second_address + second_size && second_address < first_address + first_size)
         return GuestMemoryTopologyRelation::Overlap;
     if (guest_addresses_name_memory()) return GuestMemoryTopologyRelation::Disjoint;
+    return std::nullopt;
+}
 
-    std::lock_guard<std::mutex> lock(mapping_mutex);
-    return mapped_topology_relation(maps, direct_flag, first_address, first_end,
-                                    second_address, second_end);
+template <typename Mapping>
+GuestMemoryTopologyRelation
+checked_topology_relation(const std::vector<Mapping>& maps, std::mutex& mapping_mutex,
+                          uint32_t direct_flag, uint64_t first_address, uint64_t first_size,
+                          uint64_t second_address, uint64_t second_size) {
+    if (const auto decided =
+            topology_relation_of_addresses(first_address, first_size, second_address, second_size))
+        return *decided;
+    const std::scoped_lock lock(mapping_mutex);
+    return mapped_topology_relation(maps, direct_flag, first_address, first_address + first_size,
+                                    second_address, second_address + second_size);
 }
 
 } // namespace prosper

@@ -25,6 +25,7 @@
 // refused here). The draw carrying this description supplies them as its own set-0 resources.
 #pragma once
 
+#include "gpu/execute/ngg_subgroup_geometry.hpp"
 #include "gpu/execute/ngg_subgroup_plan.hpp"
 #include "gpu/recompiler/ngg_export_record.hpp"
 #include "gpu/recompiler/ngg_raster_commit.hpp"
@@ -62,20 +63,12 @@ struct NggSubgroupWaveGroup {
     uint32_t waves = 0;   // W, 1..4 (Wave64) or 1..8 (Wave32)
     uint32_t blocks = 0;   // subgroups of this W = workgroups dispatched = export blocks
     std::shared_ptr<const NggSubgroupStages> stages;
-    // kNggLaunchWordsPerLane words per invocation, blocks * LW invocations, plan order.
-    std::vector<uint32_t> launch_words;
+    std::shared_ptr<const NggLaunchWords> launch;   // shared with every draw of the same mesh
     uint32_t export_words = 0;   // blocks * layout.block_words(waves, L)
 };
 
-// A maximal stretch of consecutive plan subgroups with one wave count.
-struct NggSubgroupRun {
-    uint32_t group = 0;   // index into NggSubgroupDraw::groups
-    uint32_t first_block = 0;   // the run's first block within that group's export region
-    uint32_t blocks = 0;
-};
-
 struct NggSubgroupDraw {
-    NggSubgroupPlan plan;
+    uint32_t subgroups = 0;   // zero for a draw read back from a capture
     NggExportRecordLayout layout;
     NggOutputTopology topology = NggOutputTopology::TriangleList;
     NggLayerRoute route = NggLayerRoute::None;
@@ -100,6 +93,7 @@ struct NggSubgroupDrawRequest {
     NggSubgroupLimits limits;
     NggDrawShape shape;
     NggSubgroupBudget budget;
+    std::shared_ptr<const NggSubgroupGeometry> geometry;   // built from the three above when unset
     // `layout`, `waves` and `wave_lanes` are ignored: the builder fills them per group.
     NggRasterCommitConfig raster;
     // The interpolation geometry stage the draw's pixel stage needs, built against the vertex

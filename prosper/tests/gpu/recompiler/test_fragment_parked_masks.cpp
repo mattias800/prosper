@@ -1,6 +1,7 @@
 // A pixel program that runs out of SGPRs parks a lane mask in V_WRITELANE lanes, half by half, and
-// takes it back later, or copies it with two S_MOV_B32. The mask stays a mask through that: rdna2_parked_mask_reloads.hpp. A half
-// that is read as a number, or whose other half is gone, is a number and has to be one.
+// takes it back later, or copies it with two S_MOV_B32. The mask stays a mask through that:
+// rdna2_parked_mask_reloads.hpp. So does a half that is parked after its register pair has begun to
+// take another value. A half that is read as a number is a number and has to be one.
 // Each program goes through the check against a 64-lane wave (tools/shader_fuzz).
 #include "shader_fuzz/target.hpp"
 
@@ -107,12 +108,31 @@ std::vector<Case> cases() {
         // The halves are read as numbers after all.
         Case{"read_as_a_number",
              kMask + kPark + kClobber + kReload + "v_add_nc_u32_e32 v3, s6, v0\n"},
-        // s4 is another value by the time s5 is parked: the reloaded pair is two numbers.
+        // s4 is another value by the time s5 is parked; the two lanes are the mask all the same.
         Case{"other_half_overwritten_first", kMask + kParkOverwritten + kReload + kReadBoth},
         Case{"halves_of_two_masks", kMask + kParkTwo + kClobber + kReload + kReadBoth},
         Case{"halves_swapped", kMask + kPark + kClobber + kReloadSwapped + kReadBoth},
+        Case{"overwritten_as_a_mask", kMask + kParkOverwritten + kReload + kSelect},
+        Case{"high_half_overwritten_as_a_mask",
+             kMask + "v_writelane_b32 v9, s5, 4\ns_mov_b32 s5, 7\ns_mov_b32 s13, s5\n" +
+                 "v_writelane_b32 v9, s4, 3\n" + kNewMask + kReload + kSelect},
+        // Kena's pixel program 0x5008c40000 parks a selected mask this way.
+        Case{"selected_mask_overwritten",
+             kMask + "s_mov_b32 s12, 3\ns_cmp_eq_u32 s12, 3\ns_cselect_b64 s[4:5], s[4:5], 0\n" +
+                 kParkOverwritten + kReload + kSelect},
+        Case{"overwritten_in_a_loop",
+             kLoop + kParkOverwritten + kNewMask + kReload + kSum + kLoopEnd},
+        // The first mask's low half is overwritten twice; the second mask's high half is parked.
+        Case{"overwritten_after_a_new_mask",
+             kMask + "v_writelane_b32 v9, s4, 3\ns_mov_b32 s4, 7\n" + kNewMask +
+                 "s_mov_b32 s4, 7\nv_writelane_b32 v9, s5, 4\n" + kReload + kSelect,
+             Verdict::Refused},
         // Two numbers are no mask to select with.
-        Case{"overwritten_as_a_mask", kMask + kParkOverwritten + kReload + kSelect,
+        Case{"overwritten_before_a_branch",
+             kMask +
+                 "v_writelane_b32 v9, s4, 3\ns_mov_b32 s4, 7\ns_cmp_eq_u32 s4, 7\n"
+                 "s_cbranch_scc1 L1\nv_mov_b32_e32 v3, 5\nL1:\nv_writelane_b32 v9, s5, 4\n" +
+                 kReload + kSelect,
              Verdict::Refused},
         Case{"two_masks_as_one", kMask + kParkTwo + kClobber + kReload + kSelect, Verdict::Refused},
         Case{"swapped_as_a_mask", kMask + kPark + kClobber + kReloadSwapped + kSelect,
@@ -135,9 +155,29 @@ std::vector<Case> cases() {
                  "s_mov_b32 s7, 0\nv_readlane_b32 s6, v9, 3\n" +
                  kIntoExec,
              Verdict::Refused},
+        // Half of an EXEC, or of a VCC, that is gone by the time it is parked.
+        Case{"exec_overwritten",
+             kMask +
+                 "s_mov_b64 s[10:11], exec\ns_mov_b64 exec, s[4:5]\n"
+                 "v_writelane_b32 v9, exec_lo, 3\ns_mov_b32 exec_lo, 0\n"
+                 "v_writelane_b32 v9, exec_hi, 4\ns_mov_b64 exec, s[10:11]\n" +
+                 kReload + kSelect,
+             Verdict::Refused},
+        Case{"vcc_overwritten",
+             kMask +
+                 "s_mov_b64 vcc, s[4:5]\nv_writelane_b32 v9, vcc_lo, 3\n"
+                 "s_not_b32 vcc_lo, vcc_lo\nv_writelane_b32 v9, vcc_hi, 4\n" +
+                 kReload + kSelect,
+             Verdict::Refused},
         // Control flow without a structure: the parked mask goes from one dispatcher case to another.
         Case{"through_the_dispatcher",
              kMask + kPark +
+                 "s_mov_b32 s12, 0\ns_cmp_eq_u32 s12, 0\ns_cbranch_scc0 L5\ns_branch L6\n"
+                 "L1:\nL5:\nv_mov_b32_e32 v3, 7\nL6:\ns_add_u32 s12, s12, 1\n"
+                 "s_cmp_lt_u32 s12, 2\ns_cbranch_scc1 L1\n" +
+                 kReload + kIntoExec},
+        Case{"overwritten_through_the_dispatcher",
+             kMask + kParkOverwritten +
                  "s_mov_b32 s12, 0\ns_cmp_eq_u32 s12, 0\ns_cbranch_scc0 L5\ns_branch L6\n"
                  "L1:\nL5:\nv_mov_b32_e32 v3, 7\nL6:\ns_add_u32 s12, s12, 1\n"
                  "s_cmp_lt_u32 s12, 2\ns_cbranch_scc1 L1\n" +

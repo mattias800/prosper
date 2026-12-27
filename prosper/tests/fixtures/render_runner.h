@@ -3579,7 +3579,7 @@ inline size_t render_command_pool_cache_limit() {
         // env_numeric rather than strtoul: a malformed value must keep the default rather than wrap,
         // and 0 is a meaningful setting here (retain nothing) so it cannot be the failure value.
         const uint64_t parsed = prosper::diag::env_u64_or_default_capped(
-            "PROSPER_COMMAND_POOL_CACHE", value, 128ull, 1024ull, "pools");
+            "PROSPER_COMMAND_POOL_CACHE", value, 512ull, 1024ull, "pools");
         return static_cast<size_t>(parsed);
     }();
     return limit;
@@ -5786,6 +5786,21 @@ inline bool guest_ranges_overlap(uint64_t a, uint64_t a_size, uint64_t b, uint64
     return a < b + b_size && b < a + a_size;
 }
 
+inline uint64_t ds_htile_bytes(const PersistentDsKey& key) {
+    const uint64_t blocks =
+        ((static_cast<uint64_t>(key.w) + 7) / 8) * ((static_cast<uint64_t>(key.h) + 7) / 8);
+    return (blocks * 4 + 0x7fff) & ~0x7fffull;
+}
+inline bool retained_depth_metadata_in(uint64_t addr, uint64_t size) {
+    const BackendPersistentResourceGuard guard;
+    return std::ranges::any_of(persistent_ds_cache(), [&](const auto& entry) {
+        const auto& [key, image] = entry;
+        return key.htile && (image.depth_valid || image.stencil_valid) &&
+               prosper::gpu::guest_write_may_alias_plane(addr, size, key.htile,
+                                                         ds_htile_bytes(key));
+    });
+}
+
 // The host image is deliberately detached from guest tiled depth/stencil memory. A guest-side GPU
 // write therefore makes the corresponding cached Vulkan aspect stale. Keep the other aspect valid:
 // depth and stencil have independent guest allocations and Vulkan load/store operations, and a
@@ -5807,9 +5822,7 @@ inline size_t invalidate_persistent_ds_guest_write(uint64_t addr, uint64_t size)
             depth_extent_overflow ? UINT64_MAX
                                   : prosper::gpu::guest_depth_plane_bytes(image, pixels);
         const uint64_t stencil_size = pixels;
-        const uint64_t htile_blocks = ((static_cast<uint64_t>(key.w) + 7) / 8) *
-                                      ((static_cast<uint64_t>(key.h) + 7) / 8);
-        const uint64_t htile_size = (htile_blocks * 4 + 0x7fff) & ~0x7fffull;
+        const uint64_t htile_size = ds_htile_bytes(key);
         // Each slice owns its OWN bytes. Testing every face against the allocation's FIRST slice
         // meant one write evicted an entire cube -- and, symmetrically, a write to face 5's bytes
         // was attributed to face 0. GTA V's cube shadows lost faces this way faster than they were
@@ -7841,6 +7854,7 @@ inline uint64_t backend_pass_source_submit(std::span<const BackendDraw> draws) {
 #include "fixtures/fragment_draw_collect_gpu.h"
 #include "fixtures/fragment_draw_backend_transaction.h"
 #include "fixtures/owned_graphics_wave_gpu.h"
+#include "fixtures/ngg_launch_store.h"
 #include "fixtures/ngg_subgroup_gpu.h"
 
 inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> draws,
@@ -9370,7 +9384,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         }
     };
     struct TextureBindingKey {
-        std::array<uint64_t, 22> words{};
+        std::array<uint64_t, 24> words{};   // an even number, see the hash
         bool operator==(const TextureBindingKey&) const = default;
     };
     struct TextureBindingKeyHash {
@@ -12208,7 +12222,10 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                         backend_border_color(r.border_color_type, integer_view);
                     TextureBindingKey binding_key;
                     binding_key.words = {
-                        handle_bits(upload.image), static_cast<uint64_t>(view_type),
+                        handle_bits(upload.image),
+                        static_cast<uint64_t>(view_type),
+                        // Depth and stencil are two views of one image, and of one format.
+                        static_cast<uint64_t>(upload.borrowed_ds_stencil),
                         static_cast<uint64_t>(view_format),
                         static_cast<uint64_t>(components.r),
                         static_cast<uint64_t>(components.g),

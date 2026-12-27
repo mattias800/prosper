@@ -26,6 +26,7 @@
 #include "fixtures/ngg_raster_runner.h"
 #include "fixtures/ngg_subgroup_runner.h"
 #include "fixtures/test_data.h"
+#include "ngg_launch_probe.hpp"
 #include "gpu/diagnostics/draw_disposition.hpp"
 #include "gpu/execute/ngg_depth_slices.hpp"
 #include "gpu/execute/ngg_draw_indices.hpp"
@@ -295,7 +296,7 @@ TEST(NggSubgroupBackend, DescriptionGroupsWaveCountsAndOrdersRuns) {
     ASSERT_EQ(lut->groups.size(), 1u);
     EXPECT_EQ(lut->groups[0].waves, 1u);
     EXPECT_EQ(lut->groups[0].blocks, 32u);
-    EXPECT_EQ(lut->groups[0].launch_words.size(), 32u * 64u * kNggLaunchWordsPerLane);
+    EXPECT_EQ(lut->groups[0].launch->words.size(), 32u * 64u * kNggLaunchWordsPerLane);
     EXPECT_EQ(lut->runs.size(), 1u);
     // Binding 2 (the direct V# at s8) is declared but every load goes through the fetch-PC
     // entries: only ACCESSED bindings are guest bindings, as the frontend only builds those.
@@ -551,6 +552,35 @@ TEST(NggSubgroupBackend, SecondFrameReusesTheSliceAndSeesNoStaleExport) {
     EXPECT_EQ(NggScratchRing::instance().chunk_count(), chunks) << "no new scratch per frame";
     EXPECT_TRUE(lut_layers(frame2, 32, 16)) << "16 instances: layers 0..15 only";
     EXPECT_EQ(after.invalid - before.invalid, 0u) << "a stale GS_ALLOC_REQ count leaked";
+}
+
+// Two draws of one mesh read one copy of its launch records; the copy goes with the mesh.
+TEST(NggSubgroupBackend, AMeshIsCopiedToTheGpuOnce) {
+    const RenderVkCtx* ctx = backend();
+    if (!ctx) GTEST_SKIP() << "no backend device";
+    if (backend_route(*ctx) == NggLayerRoute::None) GTEST_SKIP() << "no layer route";
+    std::string why;
+    auto first = kena_draw(*ctx, 4, 32, 32, &why);
+    ASSERT_TRUE(first) << why;
+    auto second = std::make_shared<NggSubgroupDraw>(*first);
+    const ResolvedPipelineState state = flipped_state();
+    const auto records = ngg::vertex_records(ngg::kLutQuad);
+    const auto before = NggLaunchStore::instance().stats();
+    uint64_t address = 0x4e4747340020ull;
+    for (const auto& draw : {std::shared_ptr<const NggSubgroupDraw>(first),
+                             std::shared_ptr<const NggSubgroupDraw>(second)}) {
+        const BackendColorTarget target = volume_target(address++, 32);
+        const auto frame = render_draws_rgba({ngg_backend_draw(draw, records, &state)}, kSize,
+                                             kSize, nullptr, kClear, true, &target);
+        EXPECT_TRUE(lut_layers(frame, 32, 32));
+    }
+    const auto drawn = NggLaunchStore::instance().stats();
+    EXPECT_EQ(drawn.uploads, before.uploads + 1u);
+    EXPECT_EQ(drawn.used_bytes,
+              before.used_bytes + VkDeviceSize{32} * 64u * kNggLaunchWordsPerLane * 4u);
+    first.reset();
+    second.reset();
+    EXPECT_EQ(NggLaunchStore::instance().stats().used_bytes, before.used_bytes);
 }
 
 // ---- Lazy counters ---------------------------------------------------------------------------------
@@ -1003,8 +1033,9 @@ TEST(NggSubgroupBackend, IndexedListDrawsItsIndexedVerticesOnEveryInstanceLayer)
         std::string why;
         const auto ngg = kena_indexed_draw(*ctx, decoded(quad, w ? 4u : 2u), 5, 8, &why);
         ASSERT_TRUE(ngg) << why;
-        ASSERT_EQ(ngg->plan.subgroups.size(), 5u);
-        EXPECT_EQ(ngg->plan.subgroups[0].es_threads(), 4u) << "6 references, 4 ES lanes";
+        ASSERT_EQ(ngg->subgroups, 5u);
+        EXPECT_EQ(prosper::test::ngg_launched_subgroup(*ngg, 0).es_vertex.size(), 4u)
+            << "6 references, 4 ES lanes";
         const BackendColorTarget target = volume_target(0x4e4747340010ull + w, 8);
         const StatsSnapshot before = stats_now();
         by_width[w] = render_draws_rgba({ngg_backend_draw(ngg, records, &state)}, kSize, kSize,
@@ -1210,8 +1241,9 @@ TEST(NggSubgroupBackend, VsOnlyPrimitiveShaderDrawsItsTriangleIntoA2DTarget) {
     std::string why;
     const auto ngg = vs_only_draw({1, 3, 2}, &why);
     ASSERT_TRUE(ngg) << why;
-    ASSERT_EQ(ngg->plan.subgroups.size(), 1u);
-    EXPECT_EQ(ngg->plan.subgroups[0].es_vertex, (std::vector<uint32_t>{1, 3, 2}));
+    ASSERT_EQ(ngg->subgroups, 1u);
+    EXPECT_EQ(prosper::test::ngg_launched_subgroup(*ngg, 0).es_vertex,
+              (std::vector<uint32_t>{1, 3, 2}));
     const ResolvedPipelineState state = flipped_state();
     BackendDraw draw;
     draw.ngg_subgroup = ngg;
@@ -1436,8 +1468,8 @@ TEST(NggSubgroupBackend, ConditionalExecMoveOnTheEsCountEnablesAFullWave) {
         std::string why;
         const auto ngg = vs_only_draw(indices, &why, kVsOnlyCmovExec);
         ASSERT_TRUE(ngg) << why;
-        ASSERT_EQ(ngg->plan.subgroups.size(), 1u);
-        ASSERT_EQ(ngg->plan.subgroups[0].es_threads(), es);
+        ASSERT_EQ(ngg->subgroups, 1u);
+        ASSERT_EQ(prosper::test::ngg_launched_subgroup(*ngg, 0).es_vertex.size(), es);
         BackendDraw draw;
         draw.ngg_subgroup = ngg;
         draw.fs = ngg_param_fragment(0, false);
@@ -1555,8 +1587,9 @@ TEST(NggSubgroupBackend, Wave32PassthroughVsDrawsTheTriangleItsSecondWaveExports
         std::string why;
         const auto ngg = build(true, 32, native, &why);
         ASSERT_TRUE(ngg) << why;
-        ASSERT_EQ(ngg->plan.subgroups.size(), 1u);
-        EXPECT_EQ(ngg->plan.subgroups[0].waves, 2u) << "33 threads are two Wave32 waves";
+        ASSERT_EQ(ngg->subgroups, 1u);
+        EXPECT_EQ(prosper::test::ngg_launched_subgroup(*ngg, 0).waves, 2u)
+            << "33 threads are two Wave32 waves";
         EXPECT_EQ(ngg->wave_lanes, 32u);
         const StatsSnapshot before = stats_now();
         const auto bytes = render(ngg, 0x4e4747320001ull + (native ? 1u : 0u));

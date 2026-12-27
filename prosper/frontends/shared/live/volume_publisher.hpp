@@ -16,25 +16,6 @@
 
 namespace prosper::frontend {
 
-// Whether a depth target written after the claim shares bytes with the footprint. Its tiled size is only
-// bounded here (256 texels cover a 64 KiB block's edge), so its bytes cannot be left out of a
-// publication.
-inline bool newer_depth_target_in(uint64_t base, const RttSurf& surface) {
-    const auto& cache = prosper::test::persistent_ds_cache();
-    return std::ranges::any_of(cache, [&](const auto& entry) {
-        const auto& key = entry.first;
-        const auto padded = [](uint64_t extent) { return (extent + 255u) / 256u * 256u; };
-        const uint64_t texels = padded(key.w) * padded(key.h);
-        const auto shares = [&](uint64_t plane, uint64_t texel_bytes) {
-            return plane && live_rtt_ranges_overlap(plane, texels * texel_bytes, base,
-                                                    surface.volume_guest_bytes);
-        };
-        return (shares(key.dr, 4) || shares(key.dw, 4) || shares(key.sr, 1) || shares(key.sw, 1)) &&
-               entry.second.depth_valid &&
-               entry.second.last_depth_write > surface.volume_claim_depth_generation;
-    });
-}
-
 using SubmissionBatch = prosper::test::BackendSubmissionBatch;
 
 // Submits what `batch` holds and waits for it. False: something did not complete.
@@ -53,8 +34,6 @@ inline prosper::gpu::VolumePublication publish_claimed_volume(const RttCache& ca
                                                               ClaimedVolume& volume,
                                                               SubmissionBatch* batch) {
     volume = claimed_volume(cache, base, surface, &surface.volume_superseded);
-    volume.source.overlapping_alias |=
-        surface.volume_superseded.has_unsized_target() || newer_depth_target_in(base, surface);
     const bool current = surface.gpu_valid && surface.volume_depth;
     const OverwrittenVolumeImage image =
         current ? volume_image_of(surface) : surface.overwritten_volume;

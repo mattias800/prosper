@@ -6,6 +6,7 @@
 #include "gpu/execute/scalar_alu_fold.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/sopp_cfg.hpp"
+#include "gpu/resources/shader_resources.hpp"
 
 namespace prosper::gpu {
 
@@ -89,7 +90,7 @@ std::vector<ConstantSampler> constant_samplers(const std::vector<Rdna2Inst>& pro
             bool all = base >= 0 && base + 4 <= kSgprs;
             for (int k = 0; all && k < 4; ++k) {
                 const auto& word = words[static_cast<size_t>(base) + static_cast<size_t>(k)];
-                all = word.has_value();
+                all = word.has_value() || (k == 3 && !sampler_reads_border(sampler.words[0]));
                 sampler.words[static_cast<size_t>(k)] = word.value_or(0u);
             }
             if (all) found.push_back(sampler);

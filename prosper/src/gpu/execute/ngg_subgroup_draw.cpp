@@ -167,14 +167,13 @@ compile_ngg_subgroup_stages(const NggSubgroupDrawRequest& request, uint32_t wave
 std::shared_ptr<const NggSubgroupDraw>
 assemble_ngg_subgroup_draw(const NggSubgroupDrawRequest& request,
                            const NggSubgroupStagesSource& stages_for, std::string* refusal) {
-    // The launch record is v0..v8 then s3 (ngg_subgroup_shell.hpp); the shell derives s2.
-    static_assert(kNggLaunchWordsPerLane == std::size(NggLaneLaunch{}.v) + 1u &&
-                      kNggLaunchS3Word == std::size(NggLaneLaunch{}.v),
-                  "a launch record is the lane's VGPRs v0..v8 followed by s3");
     auto draw = std::make_shared<NggSubgroupDraw>();
-    draw->plan = plan_ngg_subgroups(request.shape, request.limits, request.budget);
-    if (!draw->plan.ok()) return fail(refusal, "ngg-draw-plan " + draw->plan.refusal);
-    if (draw->plan.subgroups.empty()) return fail(refusal, "ngg-draw-empty");
+    const auto geometry = request.geometry
+                              ? request.geometry
+                              : build_ngg_geometry(request.shape, request.limits, request.budget);
+    if (!geometry->refusal.empty()) return fail(refusal, geometry->refusal);
+    draw->subgroups = geometry->subgroups;
+    draw->runs = geometry->runs;
     const uint32_t push_words =
         request.shell.user_sgprs + (request.shell.user_data_address_known ? 2u : 0u);
     if (request.push_constants.size() != push_words)
@@ -193,13 +192,13 @@ assemble_ngg_subgroup_draw(const NggSubgroupDrawRequest& request,
     if (interpolation && request.raster.topology != NggOutputTopology::TriangleList)
         return fail(refusal, "ngg-interpolation-geometry-needs-triangles");
 
-    // One group per distinct wave count, ascending.
-    std::map<uint32_t, uint32_t> group_of;   // W -> group index
-    for (const NggSubgroup& subgroup : draw->plan.subgroups) group_of[subgroup.waves] = 0;
-    for (auto& [waves, index] : group_of) {
-        index = static_cast<uint32_t>(draw->groups.size());
+    draw->groups.reserve(geometry->groups.size());
+    for (const NggSubgroupGeometry::Group& vertices : geometry->groups) {
+        const uint32_t waves = vertices.waves;
         NggSubgroupWaveGroup group;
         group.waves = waves;
+        group.blocks = vertices.blocks;
+        group.launch = vertices.launch;
         std::string why;
         group.stages = stages_for(waves, &why);
         if (!group.stages || group.stages->waves != waves) {
@@ -219,26 +218,6 @@ assemble_ngg_subgroup_draw(const NggSubgroupDrawRequest& request,
         draw->groups.push_back(std::move(group));
     }
 
-    // Launch records per group in plan order, and the runs that draw them in plan order.
-    for (const NggSubgroup& subgroup : draw->plan.subgroups) {
-        const uint32_t index = group_of[subgroup.waves];
-        NggSubgroupWaveGroup& group = draw->groups[index];
-        const uint32_t lanes = request.limits.wave_lanes;
-        for (uint32_t wave = 0; wave < group.waves; ++wave) {
-            const uint32_t s3 = ngg_merged_wave_info(subgroup, wave, lanes);
-            for (uint32_t lane = 0; lane < lanes; ++lane) {
-                const NggLaneLaunch launch = ngg_lane_launch(subgroup, request.limits, wave, lane);
-                group.launch_words.insert(group.launch_words.end(), std::begin(launch.v),
-                                          std::end(launch.v));
-                group.launch_words.push_back(s3);
-            }
-        }
-        if (!draw->runs.empty() && draw->runs.back().group == index)
-            ++draw->runs.back().blocks;
-        else
-            draw->runs.push_back({index, group.blocks, 1u});
-        ++group.blocks;
-    }
     for (NggSubgroupWaveGroup& group : draw->groups)
         group.export_words = group.blocks * draw->layout.block_words(group.waves, draw->wave_lanes);
     return draw;

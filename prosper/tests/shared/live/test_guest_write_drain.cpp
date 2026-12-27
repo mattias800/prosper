@@ -158,6 +158,17 @@ int main(int argc, char** argv) {
     notify_guest_gpu_write(key.htile, 4); notify_guest_gpu_write(Miss, 4); drain();
     check(!ds.at(key).depth_valid && !ds.at(key).stencil_valid,
           "an ordinary HTILE write invalidates both aspects after the preserving write");
+    // The query as the compute backend asks it, through what the live renderer registered.
+    const auto metadata_in = [](uint64_t addr, uint64_t bytes) {
+        return prosper::gpu::overlaps_retained_depth_metadata(addr, bytes);
+    };
+    check(!metadata_in(key.htile, 4), "an image that lost both planes has no metadata to respect");
+    ds[key].stencil_valid = true;
+    check(metadata_in(key.htile, 4) && metadata_in(key.htile + 0x7ffc, 4) &&
+              metadata_in(key.sr, 0x10001),
+          "a write that touches a kept image's metadata is recognised");
+    check(!metadata_in(key.htile + 0x8000, 4) && !metadata_in(key.dr, 4) && !metadata_in(key.sr, 4),
+          "writes beside the metadata are not");
     colors.clear(); ds.clear();
 
     clear(); seed(A); seed(B);

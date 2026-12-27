@@ -55,9 +55,12 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
 - `ngg_subgroup_plan` — partitions a merged ES+GS NGG draw into guest subgroups and computes the
   launch SGPR s3 and VGPRs v0..v8 each wave receives (#3135 phase P1). Partition choices the public
   sources do not settle are an explicit, documented policy; anything unmodelled is a refusal.
+- `ngg_subgroup_geometry` — what a merged-NGG draw's vertices alone decide: the runs of subgroups and
+  the launch record of every lane. It names no program or address, so its cache serves every pass
+  and frame that draws a mesh. The renderer hangs its GPU copy on the same records, so one bound
+  covers both.
 - `ngg_subgroup_draw` — the immutable description of one merged-NGG draw the backend runs (P4): the
-  plan, the shell and pass-through stages compiled per wave count, the launch records, and the runs
-  that draw the subgroups back in plan order. `build_ngg_subgroup_draw` is what a producer calls;
+  shell and pass-through stages compiled per wave count, and the geometry they run on. `build_ngg_subgroup_draw` is what a producer calls;
   the Vulkan half is `tests/fixtures/ngg_subgroup_gpu.h`.
 - `layered_draw` — whether a draw's program picks the slice of its target. The per-vertex path cannot,
   so such a draw goes to the merged-NGG path without a per-vertex compile.
@@ -69,8 +72,7 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
   are, and at what size, is the ordinary path's rule (`resolve_draw_index_source`, gpu_execute.hpp).
   Do not give this path its own rule.
 - `ngg_live_draw` — the live producer (P5), called only where a linked vertex chain just failed the
-  ordinary per-vertex compile. It owns the bounded compile and description caches, so no draw
-  compiles once warm.
+  ordinary per-vertex compile. It owns the bounded compile cache, so no draw compiles once warm.
 - `renderer_volume_publication` — writing a renderer-claimed volume back to guest memory so a
   compute binding can read guest bytes (#4625). The plan names every refusal before any readback.
   The live renderer registers the publisher, and compute asks through

@@ -11,6 +11,7 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "host/image/exec_image.hpp"
 #include "fixtures/deferred_result_mapping.hpp"
+#include "shared/live/layer_writeback.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
@@ -393,6 +394,84 @@ TEST_F(LayerWriteback, ACubeWithoutMipsIsMoreThanItsFirstFace) {
     const auto actual = render_submit_items(draws, kSize, kSize);
     ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
     expect_colour({actual[0], actual[1]}, colour_of(4, 0));
+}
+
+// GTA V's reflection cube: each face is a target that does not say it belongs to one.
+TEST_F(LayerWriteback, FacesDrawnAsTexturesOfTheirOwnAreInTheCube) {
+    shape_.max_mip = 0;
+    std::vector<DrawItem> draws = cube_draws(0);
+    for (DrawItem& item : draws) item.color_targets[0].layer_layout.one_of_several = false;
+    for (const uint32_t face : {0u, 4u}) {
+        auto with_reader = draws;
+        with_reader.push_back(sampling_draw(face, 0, 0x77100000));
+        const auto actual = render_submit_items(with_reader, kSize, kSize);
+        ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+        expect_colour({actual[0], actual[1]}, colour_of(face, 0));
+    }
+}
+
+TEST_F(LayerWriteback, ATargetOfAnotherShapeIsNoFace) {
+    shape_.max_mip = 0;
+    ShaderResource cube = faces(0);
+    cube.img_dim = 3;
+    const auto bytes = [&](uint64_t at) { return *reinterpret_cast<const uint8_t*>(guest_ + at); };
+    shape_ = {.width = 2 * kSize, .max_mip = 0};
+    DrawItem wide = face_draw(0, 0, {3, 4});
+    ASSERT_EQ(wide.color_targets[0].base, guest_);
+    wide.color_targets[0].layer_layout.one_of_several = false;
+    (void)render_submit_items({wide}, 2 * kSize, kSize);
+    write_back_renderer_layers(cube);
+    EXPECT_EQ(bytes(0), 0xee);
+}
+
+// The same target is a face of the cube, and neither of a cube in another tiling nor of an array.
+TEST_F(LayerWriteback, OnlyACubeInTheTilingOfTheTargetTakesItAsItsFace) {
+    shape_.max_mip = 0;
+    DrawItem drawn = face_draw(0, 0, {3, 4});
+    drawn.color_targets[0].layer_layout.one_of_several = false;
+    (void)render_submit_items({drawn}, kSize, kSize);
+    const ShaderResource array = faces(0);
+    ASSERT_NE(array.img_dim, 3u);
+    ShaderResource cube = array;
+    cube.img_dim = 3;
+    ShaderResource other_tiling = cube;
+    other_tiling.tile_mode = kTile == 27u ? 24u : 27u;
+    const auto* const first = reinterpret_cast<const uint8_t*>(guest_);
+    write_back_renderer_layers(array);
+    EXPECT_EQ(*first, 0xee);
+    write_back_renderer_layers(other_tiling);
+    EXPECT_EQ(*first, 0xee);
+    write_back_renderer_layers(cube);
+    EXPECT_NE(*first, 0xee);
+}
+
+// A target too large for a watch: the game may have loaded another cube over it since.
+TEST(FacesDrawnAsPlainTargets, OneWithoutAWatchCountsOnlyWhenItWasDrawnJustNow) {
+    using namespace prosper::frontend;
+    ShaderResource cube;
+    cube.img_dim = 3;
+    cube.gpu_addr = 0x79000000;
+    cube.width = cube.height = 1024;
+    cube.tile_mode = kTile;
+    cube.layer_stride_bytes = 1024u * 1024u * 4u;
+    cube.format = DataFormat::Unorm8;
+    cube.num_components = 4;
+    const auto taken = [&](uint64_t frames_ago, uint32_t texel_bytes) {
+        RttCache cache;
+        RttSurf& surface = cache[cube.gpu_addr];
+        surface.guest_layout.block = cube.gpu_addr;
+        surface.guest_layout.width = surface.guest_layout.height = 1024;
+        surface.guest_layout.tile_mode = kTile;
+        surface.guest_layout.bytes_per_texel = texel_bytes;
+        surface.drawn = std::make_shared<DrawnTarget>();
+        surface.drawn->present = present_count() - frames_ago;
+        take_faces_drawn_as_plain_targets(cache, cube);
+        g_layer_targets.erase(cube.gpu_addr);
+        return std::pair{surface.guest_layout.one_of_several, surface.drawn->was_a_face};
+    };
+    EXPECT_EQ(taken(1, 4), std::pair(true, true));
+    EXPECT_EQ(taken(2, 4), std::pair(false, true)) << "its next draw is watched";
+    EXPECT_EQ(taken(0, 8), std::pair(false, false)) << "texels of another size";
 }
 
 TEST_F(LayerWriteback, AResolveIntoAFaceCounts) {

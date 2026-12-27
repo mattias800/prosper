@@ -698,6 +698,14 @@ inline bool has_srgb_form(DataFormat format) {
            format == DataFormat::Bc3 || format == DataFormat::Bc7;
 }
 
+// Whether the last word of an S#, the border colour, can show: only under one of the four address
+// modes with a border. GTA V puts a quad mask into that word for IMAGE_SAMPLE 0xa0, so it is not
+// known before the draw, and the other three words still are the whole sampler.
+inline bool sampler_reads_border(uint32_t first_word) {
+    constexpr uint32_t kBorderBitOfEachAxis = 0x4u | (0x4u << 3u) | (0x4u << 6u);
+    return (first_word & kBorderBitOfEachAxis) != 0;
+}
+
 // Decode the exact SQ_IMG_SAMP state consumed by one MIMG instruction. Metadata describes a
 // texture's usual paired sampler, but shaders may load or patch a different S# before the sample.
 // In that case instruction-time descriptor folding is authoritative.

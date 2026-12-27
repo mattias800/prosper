@@ -63,8 +63,8 @@ int main(int argc, char** argv) {
     auto center = [&](const std::vector<uint8_t>& image, unsigned color) {
         if (image.size() != W * H * 4) return false;
         const size_t at = (W * (H / 2) + W / 2) * 4;
-        return image[at] == color && image[at+1] == color &&
-            image[at+2] == color && image[at+3] == 255;
+        return image[at] == color && image[at + 1] == 0 &&   // one channel
+               image[at + 2] == 0 && image[at + 3] == 255;
     };
     auto seed_faces = [&](unsigned count, float value) {
         prosper::test::BackendPersistentResourceGuard guard;

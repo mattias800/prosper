@@ -56,10 +56,22 @@ public:
     Parking(const std::vector<Rdna2Inst>& program, const std::vector<std::vector<size_t>>& edges)
         : program_(program), edges_(edges) {}
 
-    std::vector<ParkedMaskReload> solve();
+    ParkedMasks solve();
 
 private:
-    using State = std::vector<Value>;   // the registers, then the slots
+    // The registers; the slots; and per register the value it kept when the other half of its pair
+    // got another one, in the same straight run of instructions.
+    using State = std::vector<Value>;
+    // Only pairs of plain SGPRs: the recompiler keeps the mask such a pair had, not an earlier EXEC
+    // or VCC.
+    static bool can_be_left(const Operand& word) {
+        return word.kind == OperandKind::SGPR && word.value >= 0 && word.value <= 105;
+    }
+    size_t left_at(int reg) const { return kRegisters + slots_.size() + static_cast<size_t>(reg); }
+    bool whole(const State& state, int reg) const {
+        const auto pair = static_cast<size_t>(reg & ~1);
+        return state[pair] >= 0 && state[pair + 1] == state[pair] + 1;
+    }
 
     int slot_at(const std::optional<Slot>& slot) const {
         const auto found = slot ? slots_.find(*slot) : slots_.end();
@@ -72,14 +84,31 @@ private:
         return static_cast<Value>((program_.size() + 1) * kWordsPerResult + i * kRegisters + reg);
     }
     void step(size_t i, State& state) const;
+    void transfer(size_t i, State& state) const;
+    bool runs_straight(size_t from, size_t to) const {
+        return to == from + 1 && edges_[from].size() == 1 && incoming_[to] == 1;
+    }
     bool join(size_t next, const State& state, State& into) const;
 
     const std::vector<Rdna2Inst>& program_;
     const std::vector<std::vector<size_t>>& edges_;
     std::map<Slot, int> slots_;
+    std::vector<uint32_t> incoming_;
 };
 
 void Parking::step(size_t i, State& state) const {
+    const State before = state;
+    transfer(i, state);
+    for (int reg = 0; reg < static_cast<int>(kRegisters); ++reg) {
+        const auto own = static_cast<size_t>(reg), other = static_cast<size_t>(reg ^ 1);
+        if (state[own] != before[own])
+            state[left_at(reg)] = kUnknown;
+        else if (whole(before, reg) && state[other] != before[other])
+            state[left_at(reg)] = state[own];
+    }
+}
+
+void Parking::transfer(size_t i, State& state) const {
     const Rdna2Inst& in = program_[i];
     if (in.fmt == Rdna2Format::Unknown || rdna2_escapes_decoded_effects(in)) {
         std::ranges::fill(state, kUnknown);
@@ -90,9 +119,9 @@ void Parking::step(size_t i, State& state) const {
         (word.kind == OperandKind::SGPR || word.kind == OperandKind::Special) && word.value >= 0 &&
         word.value < kRegisters;
     // A half whose other half is gone is no longer half of a mask that is there to be copied.
-    const auto pair = static_cast<size_t>(word.value & ~1);
-    const bool whole = names_register && state[pair] >= 0 && state[pair + 1] == state[pair] + 1;
-    const Value moved = whole ? state[static_cast<size_t>(word.value)] : kUnknown;
+    const Value moved = names_register && whole(state, word.value)
+                            ? state[static_cast<size_t>(word.value)]
+                            : kUnknown;
     if (moves_word(in)) {
         state[static_cast<size_t>(in.dst.value)] = moved;
         return;
@@ -103,7 +132,9 @@ void Parking::step(size_t i, State& state) const {
             for (const auto& [parked, at] : slots_)
                 if (parked.first == in.dst.value) state[static_cast<size_t>(at)] = kUnknown;
         } else if (const int at = slot_at(slot); at >= 0) {
-            state[static_cast<size_t>(at)] = moved;
+            // The mask was there to be copied until a moment ago (ParkedMasks::whole_before).
+            state[static_cast<size_t>(at)] =
+                moved == kUnknown && can_be_left(word) ? state[left_at(word.value)] : moved;
         }
         return;
     }
@@ -155,9 +186,10 @@ bool Parking::join(size_t next, const State& state, State& into) const {
     return changed;
 }
 
-std::vector<ParkedMaskReload> Parking::solve() {
+ParkedMasks Parking::solve() {
     const size_t count = program_.size();
-    std::vector<ParkedMaskReload> reloads(count);
+    ParkedMasks result_of{std::vector<ParkedMaskReload>(count), std::vector<int>(count, -1)};
+    auto& reloads = result_of.reloads;
     std::set<Slot> read;
     for (const Rdna2Inst& in : program_)
         if (const auto slot = reads_lane(in) ? fixed_lane(in) : std::nullopt) read.insert(*slot);
@@ -165,9 +197,12 @@ std::vector<ParkedMaskReload> Parking::solve() {
         if (const auto slot = writes_lane(in) ? fixed_lane(in) : std::nullopt;
             slot && read.contains(*slot))
             slots_.emplace(*slot, kRegisters + static_cast<int>(slots_.size()));
-    if (slots_.empty() && !moves_both_halves(program_)) return reloads;
+    if (slots_.empty() && !moves_both_halves(program_)) return result_of;
 
-    const size_t width = kRegisters + slots_.size();
+    incoming_.assign(count, 0);
+    for (const auto& next_of : edges_)
+        for (const size_t next : next_of) ++incoming_[next];
+    const size_t width = 2 * kRegisters + slots_.size();
     std::vector<State> before(count);
     before[0].assign(width, kUnknown);
     before[0][kExecLo] = result(count, 0);   // the EXEC the program starts with
@@ -178,8 +213,21 @@ std::vector<ParkedMaskReload> Parking::solve() {
         pending.erase(pending.begin());
         State state = before[i];
         step(i, state);
-        for (const size_t next : edges_[i])
+        for (const size_t next : edges_[i]) {
+            if (!runs_straight(i, next))
+                std::fill(state.end() - static_cast<ptrdiff_t>(kRegisters), state.end(), kUnknown);
             if (join(next, state, before[next])) pending.insert(next);
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const Operand& word = program_[i].src[0];
+        if (!writes_lane(program_[i]) || before[i].empty() ||
+            slot_at(fixed_lane(program_[i])) < 0 || !can_be_left(word) ||
+            whole(before[i], word.value) || before[i][left_at(word.value)] < 0)
+            continue;
+        size_t at = i;
+        while (at > 0 && !before[at].empty() && !whole(before[at], word.value)) --at;
+        result_of.whole_before[i] = static_cast<int>(at);
     }
     for (size_t i = 0; i < count; ++i) {
         if ((!reads_lane(program_[i]) && !moves_word(program_[i])) || before[i].empty()) continue;
@@ -204,7 +252,7 @@ std::vector<ParkedMaskReload> Parking::solve() {
         else if (word == 0)
             reloads[i] = {pair, producer, produced_at(program_[producer])};
     }
-    return reloads;
+    return result_of;
 }
 }   // namespace
 
@@ -227,9 +275,9 @@ std::optional<std::pair<int, int>> fixed_lane(const Rdna2Inst& in) {
     return std::pair{writes_lane(in) ? in.dst.value : in.src[0].value, lane.value};
 }
 
-std::vector<ParkedMaskReload> parked_mask_reloads(const std::vector<Rdna2Inst>& program,
-                                                  const std::vector<std::vector<size_t>>& edges) {
-    return program.empty() ? std::vector<ParkedMaskReload>{} : Parking(program, edges).solve();
+ParkedMasks parked_mask_reloads(const std::vector<Rdna2Inst>& program,
+                                const std::vector<std::vector<size_t>>& edges) {
+    return program.empty() ? ParkedMasks{} : Parking(program, edges).solve();
 }
 
 }   // namespace prosper::gpu

@@ -239,7 +239,7 @@ const char* ngg_device_refusal(const NggSubgroupDraw& draw, const NggHostCapabil
         draw.push_constants.size() * 4u > host.max_push_constants_size)
         return "ngg-backend-description";
     for (const NggSubgroupWaveGroup& group : draw.groups)
-        if (!group.stages || !group.stages->shell || !group.stages->raster_vertex)
+        if (!group.stages || !group.stages->shell || !group.stages->raster_vertex || !group.launch)
             return "ngg-backend-description";
     if (draw.count_violations && !host.vertex_pipeline_stores)
         return "ngg-backend-vertex-stores-unavailable";
@@ -261,7 +261,7 @@ const char* ngg_device_refusal(const NggSubgroupDraw& draw, const NggHostCapabil
             group.blocks > host.max_compute_workgroup_count_x ||
             (draw.native_wave64 && group.waves > host.max_compute_workgroup_subgroups))
             return "ngg-backend-workgroup-limit";
-        const uint64_t launch_bytes = uint64_t{group.launch_words.size()} * 4u;
+        const uint64_t launch_bytes = uint64_t{group.launch->words.size()} * 4u;
         const uint64_t export_bytes = uint64_t{group.export_words} * 4u;
         if (launch_bytes > host.max_storage_buffer_range ||
             export_bytes > host.max_storage_buffer_range)

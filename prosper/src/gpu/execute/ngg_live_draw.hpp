@@ -21,9 +21,8 @@
 // that path refuses a chain with owned raw inputs (Kena's) before it assigns one.
 // A refused compile is cached too, so a refused program is not recompiled per draw. Compilation
 // happens at first use inside realization, which runs on the draw realization workers like every
-// other shader compile in prosper; once warm, no draw compiles. The planner and the launch records
-// are rebuilt per distinct draw shape, and an assembled description is reused while the shape, the
-// push-constant words and (for an indexed draw) the index values repeat. Both caches are bounded (least recently used is evicted).
+// other shader compile in prosper; once warm, no draw compiles. The launch records are kept per
+// mesh (ngg_subgroup_geometry.hpp). Both caches are bounded (least recently used is evicted).
 #pragma once
 
 #include "gpu/execute/ngg_draw_admission.hpp"
@@ -121,7 +120,6 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
 
 struct NggLiveDrawCacheStats {
     uint64_t stage_hits = 0, stage_compiles = 0, stage_evictions = 0;
-    uint64_t draw_hits = 0, draw_assemblies = 0;
     uint64_t strip_draws = 0;   // admitted strip draws (see NggLiveDrawResult::strip)
     uint64_t indexed_draws = 0;   // admitted indexed draws
 };

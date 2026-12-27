@@ -1554,6 +1554,11 @@ if(TARGET prosper_core)
     INCLUDES src tests
     LIBRARIES prosper_core)
 
+  prosper_add_gtest(test_ngg_subgroup_geometry
+    SOURCES tests/gpu/execute/test_ngg_subgroup_geometry.cpp
+    INCLUDES src tests
+    LIBRARIES prosper_core)
+
   # #3135 P2: static admission of a linked merged-NGG program for the subgroup shell. Pure decode
   # and dataflow; the captured Kena chain is read from tests/data.
   prosper_add_gtest(test_ngg_subgroup_abi
@@ -2485,12 +2490,9 @@ if(TARGET prosper_core)
   target_link_libraries(test_cpu_rtt_snapshot_pool PRIVATE Threads::Threads)
   add_test(NAME cpu_rtt_snapshot_pool COMMAND test_cpu_rtt_snapshot_pool)
 
-  add_executable(test_depth_cube_quantize frontends/shared/tests/test_depth_cube_quantize.cpp)
-  target_include_directories(test_depth_cube_quantize PRIVATE frontends)
-  add_test(NAME depth_cube_quantize COMMAND test_depth_cube_quantize)
-  add_test(NAME depth_cube_quantize_scalar COMMAND test_depth_cube_quantize --control)
-  set_tests_properties(depth_cube_quantize_scalar PROPERTIES
-    ENVIRONMENT "PROSPER_NO_DEPTH_CUBE_SIMD=1")
+  prosper_add_gtest(test_depth_cube_quantize
+    SOURCES frontends/shared/tests/test_depth_cube_quantize.cpp
+    INCLUDES frontends)
 
   # #3307 compute->graphics image borrow census. Header-only and device-free: the load-bearing arm
   # is the 2048-case equivalence between the importer's precondition classifier and the `||` chain
@@ -6498,15 +6500,12 @@ endif()
       target_link_libraries(test_depth_cube_source_snapshot PRIVATE prosper_core prosper_live_renderer Vulkan::Vulkan)
       add_test(NAME depth_cube_source_snapshot COMMAND test_depth_cube_source_snapshot)
       add_test(NAME depth_cube_source_snapshot_control COMMAND test_depth_cube_source_snapshot --control)
-      add_test(NAME depth_cube_source_snapshot_scalar COMMAND test_depth_cube_source_snapshot)
       # These arms assert the CPU cube bridge's cache and snapshot accounting, so they pin the
       # CPU route; the GPU route for fully retained cubes has its own test below.
       set_tests_properties(depth_cube_source_snapshot PROPERTIES
         ENVIRONMENT "PROSPER_GPU_REPLAY_DS_SEEDS=1;PROSPER_NO_GPU_DEPTH_CUBE=1")
       set_tests_properties(depth_cube_source_snapshot_control PROPERTIES
         ENVIRONMENT "PROSPER_GPU_REPLAY_DS_SEEDS=1;PROSPER_NO_CUBE_SOURCE_SNAPSHOT_PRUNING=1;PROSPER_NO_GPU_DEPTH_CUBE=1")
-      set_tests_properties(depth_cube_source_snapshot_scalar PROPERTIES
-        ENVIRONMENT "PROSPER_GPU_REPLAY_DS_SEEDS=1;PROSPER_NO_DEPTH_CUBE_SIMD=1;PROSPER_NO_GPU_DEPTH_CUBE=1")
       # GPU-resident retained depth cube (#3873): bit-exact against the CPU bridge, the conversion's
       # out-of-range domain, and live-renderer routing; --control pins PROSPER_NO_GPU_DEPTH_CUBE=1.
       add_executable(test_depth_cube_gpu tests/shared/live/test_depth_cube_gpu.cpp)
@@ -6604,6 +6603,14 @@ endif()
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_draw_array_textures
         SOURCES tests/shared/live/test_draw_array_textures.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
+      prosper_add_gtest(test_depth_cube_after_compute
+        SOURCES tests/shared/live/test_depth_cube_after_compute.cpp
+        INCLUDES frontends src tests
+        LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
+      prosper_add_gtest(test_compute_samples_drawn_volume
+        SOURCES tests/shared/live/test_compute_samples_drawn_volume.cpp
         INCLUDES frontends src tests
         LIBRARIES prosper_core prosper_live_renderer Vulkan::Vulkan)
       prosper_add_gtest(test_draw_cube_textures

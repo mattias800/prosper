@@ -46,9 +46,11 @@ inline LayerBytes layer_guest_bytes(const prosper::gpu::TargetGuestLayout& layou
 // What the renderer knows about a target since it was last drawn.
 struct DrawnTarget {
     uint64_t number = 0;   // the later draw has the larger one
+    uint64_t present = 0;   // the presented frame of the last draw
     // Whether the game wrote to the memory after the draw. Only for a target with pages of its own.
     prosper::host::GuestWriteWatch since_drawn;
     LayerBytes watched;
+    bool was_a_face = false;   // see take_faces_drawn_as_plain_targets()
     bool overwritten_by_game() const {
         return since_drawn && since_drawn.query() == prosper::host::GuestWriteWatchQuery::Dirty;
     }
@@ -78,11 +80,12 @@ inline void note_target_guest_layout(uint64_t base, RttSurf& surface,
         surface.drawn = std::make_shared<DrawnTarget>();
     DrawnTarget& target = *surface.drawn;
     target.number = ++draws;
+    target.present = prosper::gpu::present_count();
     const LayerBytes range = layer_guest_bytes(layout);
     if (std::exchange(target.watched, range) != range) target.since_drawn = {};
     constexpr uint64_t kPageMask = 0xfffu;
     if (layout.in_tail || !range.bytes || ((range.begin | range.bytes) & kPageMask) ||
-        (!layout.one_of_several && range.bytes > kWatchedPlainTargetBytes))
+        (!layout.one_of_several && !target.was_a_face && range.bytes > kWatchedPlainTargetBytes))
         target.since_drawn = {};
     else if (!target.since_drawn || !target.since_drawn.rearm()) {
         target.since_drawn = prosper::host::GuestWriteWatch::create(range.begin, range.bytes);
@@ -295,11 +298,41 @@ inline void forget_clear_before_layers(const RttCache& cache,
     prosper::gpu::note_guest_bytes_replaced(texture.metadata_addr, plane.bytes);
 }
 
+// A game can draw a cube's faces as six 2D targets that say nothing of a cube. GTA V does so with its
+// reflections, and the cube then showed whatever its memory had held before. A target without a watch
+// may be a dead one whose memory has the texels of a newer cube, so it counts only when it was drawn
+// just now; its next draw gets a watch.
+inline void take_faces_drawn_as_plain_targets(RttCache& cache,
+                                              const prosper::gpu::ShaderResource& cube) {
+    if (cube.img_dim != 3u || cube.in_mip_tail || !cube.tile_mode || !cube.layer_stride_bytes)
+        return;
+    for (uint32_t face = 0; face < 6u; ++face) {
+        const uint64_t base =
+            cube.gpu_addr + cube.layer_mip_offset_bytes + uint64_t{face} * cube.layer_stride_bytes;
+        const auto entry = cache.find(base);
+        if (entry == cache.end() || !entry->second.drawn) continue;
+        RttSurf& surface = entry->second;
+        prosper::gpu::TargetGuestLayout& layout = surface.guest_layout;
+        if (layout.one_of_several || layout.block != base || layout.in_tail ||
+            layout.width != cube.width || layout.height != cube.height ||
+            layout.tile_mode != cube.tile_mode ||
+            layout.bytes_per_texel != guest_view_texel_bytes(cube.format, cube.num_components))
+            continue;
+        DrawnTarget& target = *surface.drawn;
+        target.was_a_face = true;
+        if (!target.since_drawn && prosper::gpu::present_count() - target.present > 1u) continue;
+        layout.one_of_several = true;
+        g_layer_targets.insert(base);
+    }
+}
+
 // Every such target that `texture` reads and guest memory does not have yet. True when memory changed:
 // whoever decoded these bytes before has to do it again.
 inline bool write_back_layers(RttCache& cache, const prosper::gpu::ShaderResource& texture,
                               SubmissionBatch* batch = nullptr) {
-    if (g_layer_targets.empty() || texture.host_data) return false;
+    if (texture.host_data) return false;
+    take_faces_drawn_as_plain_targets(cache, texture);
+    if (g_layer_targets.empty()) return false;
     const uint64_t bytes =
         std::max<uint64_t>(1u, prosper::gpu::gpu_capture_resource_footprint(texture));
     struct Layer {

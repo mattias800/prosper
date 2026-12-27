@@ -463,6 +463,15 @@ bool saved_mask_spill_uses_data(const RegState& rs, int word) {
 }
 
 void prepare_saved_mask_word_write(SpirvCompute& b, RegState& rs, const Rdna2Inst& in) {
+    if (const auto kept = b.fragment_kept_mask_roots.find(in.pc);
+        kept != b.fragment_kept_mask_roots.end())
+        for (const int root : kept->second) {
+            const auto mask = rs.sreg_bool.find(root);
+            if (mask == rs.sreg_bool.end() || rs.sreg_bool_b32.contains(root))
+                rs.kept_masks.erase(root);
+            else
+                rs.kept_masks[root] = mask->second;
+        }
     rs.native_saved_mask_words = uses_native_saved_mask_words(b);
     b.native_mask_runtime_write_pc =
         native_mask_participation_site(b, in) && native_mask_predicate_available(rs, in)

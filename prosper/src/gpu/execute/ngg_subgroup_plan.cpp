@@ -49,6 +49,40 @@ std::array<uint32_t, 3> prim_vertices(const NggDrawShape& draw, uint32_t p) {
     return at;
 }
 
+// The ES lane of each vertex in the subgroup being filled. A subgroup has at most 2047 ES threads
+// (an 11-bit limit), so the table stays at most half full.
+class VertexLanes {
+public:
+    static constexpr uint32_t kNone = UINT32_MAX;
+
+    uint32_t find(uint32_t vertex) const {
+        const Entry& entry = entries_[slot(vertex)];
+        return entry.subgroup == subgroup_ ? entry.lane : kNone;
+    }
+    void insert(uint32_t vertex, uint32_t lane) {
+        entries_[slot(vertex)] = {vertex, lane, subgroup_};
+    }
+    void next_subgroup() { ++subgroup_; }
+
+private:
+    struct Entry {
+        uint32_t vertex = 0;
+        uint32_t lane = 0;
+        uint32_t subgroup = 0;
+    };
+    static constexpr uint32_t kBits = 12;
+
+    uint32_t slot(uint32_t vertex) const {
+        uint32_t at = (vertex * 0x9E3779B1u) >> (32u - kBits);
+        while (entries_[at].subgroup == subgroup_ && entries_[at].vertex != vertex)
+            at = (at + 1u) & ((1u << kBits) - 1u);
+        return at;
+    }
+
+    std::array<Entry, 1u << kBits> entries_{};
+    uint32_t subgroup_ = 1;
+};
+
 uint32_t threads_of(const NggSubgroup& s, const NggSubgroupLimits& limits) {
     if (limits.vs_only) return std::max(s.es_threads(), s.gs_threads());
     return std::max({s.es_threads(), s.gs_threads(), s.gs_threads() * limits.gs_max_vert_out});
@@ -98,6 +132,7 @@ NggSubgroupPlan plan_ngg_subgroups(const NggDrawShape& draw, const NggSubgroupLi
     std::vector<NggSubgroup> one;
     NggSubgroup current;
     current.first_vertex = draw.first_vertex;
+    VertexLanes lanes_of;
     const auto close = [&]() -> bool {
         if (current.prim_slot.empty()) return true;
         const uint32_t threads = threads_of(current, limits);
@@ -118,8 +153,7 @@ NggSubgroupPlan plan_ngg_subgroups(const NggDrawShape& draw, const NggSubgroupLi
         const auto verts = prim_vertices(draw, p);
         uint32_t added = 0;
         for (uint32_t k = 0; k < 3u; ++k) {
-            const bool seen = std::find(current.es_vertex.begin(), current.es_vertex.end(),
-                                        verts[k]) != current.es_vertex.end();
+            const bool seen = lanes_of.find(verts[k]) != VertexLanes::kNone;
             // A vertex repeated inside one primitive counts once.
             const bool repeated =
                 (k >= 1u && verts[k] == verts[0]) || (k == 2u && verts[2] == verts[1]);
@@ -129,15 +163,17 @@ NggSubgroupPlan plan_ngg_subgroups(const NggDrawShape& draw, const NggSubgroupLi
             if (!close()) return plan;
             current = NggSubgroup{};
             current.first_vertex = draw.first_vertex;
+            lanes_of.next_subgroup();
         }
         if (current.prim_slot.empty()) current.first_prim = p;
         for (uint32_t v : verts) {
-            auto it = std::find(current.es_vertex.begin(), current.es_vertex.end(), v);
-            if (it == current.es_vertex.end()) {
+            uint32_t lane = lanes_of.find(v);
+            if (lane == VertexLanes::kNone) {
+                lane = current.es_threads();
                 current.es_vertex.push_back(v);
-                it = current.es_vertex.end() - 1;
+                lanes_of.insert(v, lane);
             }
-            current.prim_slot.push_back(static_cast<uint32_t>(it - current.es_vertex.begin()));
+            current.prim_slot.push_back(lane);
         }
         if (points) std::fill(current.prim_slot.end() - 2, current.prim_slot.end(), 0u);
     }

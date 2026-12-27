@@ -403,6 +403,10 @@
     // V_READLANEs after which an SGPR pair is that mask again.
     std::set<uint32_t> fragment_parked_mask_pcs;
     std::map<uint32_t, int> fragment_parked_reload_roots;
+    // Parking V_WRITELANEs of a half whose other half was overwritten just before; and, by the
+    // overwriting instruction, the pairs whose mask RegState::kept_masks has to hold for them.
+    std::set<uint32_t> fragment_late_parked_mask_pcs;
+    std::map<uint32_t, std::set<int>> fragment_kept_mask_roots;
     // V_CMP_{EQ,NE}_U64 of two masks.
     std::set<uint32_t> fragment_mask_compare_pcs;
     // Native NGG copies preserve only the same current whole-mask predicate generation.

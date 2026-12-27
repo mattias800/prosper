@@ -97,9 +97,11 @@ TEST(ScalarAluFold, AnUnknownSccOrAnotherOperationIsNotAnswered) {
 
 // The Forgotten City 0x500d180000: the sampler is built from constants, one word by S_BFM_B32.
 // The published sampler of the one sample in `head` + the sample, or nothing.
-std::optional<std::array<uint32_t, 4>> sampler_of(const std::vector<uint32_t>& head) {
+std::optional<std::array<uint32_t, 4>> sampler_of(const std::vector<uint32_t>& head,
+                                                  uint32_t fifth_word = 0) {
     alignas(16) static std::array<uint32_t, 8> table{};
     for (uint32_t i = 0; i < 8; ++i) table[i] = 0xD1000000u + i;
+    if (fifth_word) table[4] = fifth_word;
     const auto base = reinterpret_cast<uint64_t>(table.data());
     const std::array<uint32_t, 2> seed{static_cast<uint32_t>(base),
                                        static_cast<uint32_t>(base >> 32u)};
@@ -118,6 +120,7 @@ constexpr uint32_t kMov64 = 0xbe9204ffu, kMov64Literal = 0x05500000u;   // s_mov
 constexpr uint32_t kMovk = 0xb0100092u;   // s_movk_i32 s16, 0x92
 constexpr uint32_t kBfm = 0x92118c8cu;   // s_bfm_b32 s17, 12, 12
 constexpr uint32_t kSkipNext = 0xbf840001u;   // s_cbranch_scc0 +1
+constexpr uint32_t kBorderEverywhere = 0x1b6u;   // CLAMP_BORDER on all three axes
 
 TEST(ConstantSampler, WordsWrittenInTheSameBlockAreTheSampler) {
     const std::array<uint32_t, 4> built{0x92u, 0x00fff000u, 0x05500000u, 0u};
@@ -143,6 +146,23 @@ TEST(ConstantSampler, WordsThatDependOnTheWayHereAreNot) {
         << "the code behind the program's end may jump back";
     EXPECT_FALSE(sampler_of({kMov64, kMov64Literal, kMovk, kBfm, 0xf40c0301u, 0xfa000000u}))
         << "s_load_dwordx8 s[12:19], from an unknown address";
+}
+
+// GTA V ORs a quad mask into the last word, which holds nothing but the border colour.
+TEST(ConstantSampler, AnUnknownBorderColourCountsOnlyWhereABorderCanShow) {
+    constexpr uint32_t kUnknownLastWord = 0x7e260500u;   // v_readfirstlane_b32 s19, v0
+    EXPECT_EQ(sampler_of({kMov64, kMov64Literal, kMovk, kBfm, kUnknownLastWord}),
+              (std::array<uint32_t, 4>{0x92u, 0x00fff000u, 0x05500000u, 0u}));
+    EXPECT_FALSE(sampler_of(
+        {kMov64, kMov64Literal, 0xb0100000u | kBorderEverywhere, kBfm, kUnknownLastWord}));
+
+    // s_load_dwordx4 s[16:19], s[0:1], 16; s_or_b32 s19, s19, s30
+    const std::vector<uint32_t> loaded{0xf4080400u, 0xfa000010u, 0x87131e13u};
+    EXPECT_EQ(sampler_of(loaded, 0x92u),
+              (std::array<uint32_t, 4>{0x92u, 0xD1000005u, 0xD1000006u, 0u}));
+    EXPECT_FALSE(sampler_of(loaded, kBorderEverywhere));
+    // One axis is enough: s_movk_i32 s16, 4 << 3
+    EXPECT_FALSE(sampler_of({kMov64, kMov64Literal, 0xb0100020u, kBfm, kUnknownLastWord}));
 }
 
 }   // namespace

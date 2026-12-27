@@ -249,6 +249,8 @@ struct LogicalDataDemand {
     std::map<uint32_t, uint32_t> data_reader;
     std::set<uint32_t> fragment_saved_masks, ngg_copies;
     std::set<uint32_t> parked_masks;   // see SpirvCompute::fragment_parked_mask_pcs
+    std::set<uint32_t> late_parked_masks;   // see SpirvCompute::fragment_late_parked_mask_pcs
+    std::map<uint32_t, std::set<int>> kept_masks;   // see SpirvCompute::fragment_kept_mask_roots
     std::set<uint32_t> mask_compares;   // see SpirvCompute::fragment_mask_compare_pcs
     std::map<uint32_t, int> parked_reloads;   // see SpirvCompute::fragment_parked_reload_roots
 };
@@ -385,9 +387,11 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                                                in.opcode == kSop1OpcodeAndn1SaveexecB64 ||
                                                in.opcode == kSop1OpcodeOrn1SaveexecB64);
     };
-    const std::vector<ParkedMaskReload> reloaded = fragment_copy_domain(b)
-                                                       ? parked_mask_reloads(original, successors)
-                                                       : std::vector<ParkedMaskReload>(count);
+    const ParkedMasks parked =
+        fragment_copy_domain(b)
+            ? parked_mask_reloads(original, successors)
+            : ParkedMasks{std::vector<ParkedMaskReload>(count), std::vector<int>(count, -1)};
+    const std::vector<ParkedMaskReload>& reloaded = parked.reloads;
     for (size_t i = 0; i < count; ++i)
         if (reachable[i]) masks_after[i].set(), masks_before[i].set();
     bool masks_changed = true;
@@ -485,9 +489,11 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
     };
     const auto parks_mask = [&](size_t i) {
         const Operand& word = original[i].src[0];
+        const size_t whole_at =
+            parked.whole_before[i] < 0 ? i : static_cast<size_t>(parked.whole_before[i]);
         return copy_bit(i) >= 0 &&
                (word.kind == OperandKind::SGPR || word.kind == OperandKind::Special) &&
-               word.value >= 0 && word.value < 128 && masks_before[i].test(word.value & ~1);
+               word.value >= 0 && word.value < 128 && masks_before[whole_at].test(word.value & ~1);
     };
     std::vector<int> spill_read(count, -1);
     for (size_t i = 0; i < count; ++i) {
@@ -760,8 +766,14 @@ LogicalDataDemand analyze_logical_data_demand(const SpirvCompute& b,
                     result.fragment_saved_masks.insert(original[i].pc);
             });
         const auto& in = original[i];
-        if (reachable[i] && parks_mask(i) && !after[i].test(static_cast<size_t>(copy_bit(i))))
+        if (reachable[i] && parks_mask(i) && !after[i].test(static_cast<size_t>(copy_bit(i)))) {
             result.parked_masks.insert(in.pc);
+            if (const int whole = parked.whole_before[i]; whole >= 0) {
+                result.late_parked_masks.insert(in.pc);
+                result.kept_masks[original[static_cast<size_t>(whole)].pc].insert(in.src[0].value &
+                                                                                  ~1);
+            }
+        }
         if (reachable[i] && fragment_copy_domain(b) &&
             (compares_equality_of_u64(in) || vopc_mask_zero_compare_source(in) >= 0) &&
             mask_source(masks_before[i], in.src[0], in) &&
@@ -804,6 +816,8 @@ void initialize_native_logical_data_demand(SpirvCompute& b, const std::vector<Rd
     b.fragment_bool_only_vcc_copy_pcs.clear();
     b.fragment_bool_only_saved_mask_pcs.clear();
     b.fragment_parked_mask_pcs.clear();
+    b.fragment_kept_mask_roots.clear();
+    b.fragment_late_parked_mask_pcs.clear();
     b.fragment_mask_compare_pcs.clear();
     b.fragment_parked_reload_roots.clear();
     b.ngg_bool_only_vcc_copy_pcs.clear();
@@ -822,6 +836,8 @@ void initialize_native_logical_data_demand(SpirvCompute& b, const std::vector<Rd
     b.fragment_bool_only_saved_mask_pcs = result.fragment_saved_masks;
     b.ngg_bool_only_vcc_copy_pcs = result.ngg_copies;
     b.fragment_parked_mask_pcs = result.parked_masks;
+    b.fragment_kept_mask_roots = result.kept_masks;
+    b.fragment_late_parked_mask_pcs = result.late_parked_masks;
     b.fragment_mask_compare_pcs = result.mask_compares;
     b.fragment_parked_reload_roots = result.parked_reloads;
 }
@@ -858,6 +874,8 @@ void retain_fragment_copy_demand_intersection(SpirvCompute& b,
     if (!fragment_copy_domain(b) || !native_vcc_copy_entry_masks_match(b, original_entry)) {
         b.fragment_bool_only_vcc_copy_pcs.clear();
         b.fragment_parked_mask_pcs.clear();
+        b.fragment_kept_mask_roots.clear();
+        b.fragment_late_parked_mask_pcs.clear();
         b.fragment_mask_compare_pcs.clear();
         b.fragment_parked_reload_roots.clear();
         return;
@@ -869,8 +887,11 @@ void retain_fragment_copy_demand_intersection(SpirvCompute& b,
     const auto selected_demand = analyze_logical_data_demand(b, selected, original_entry);
     std::erase_if(b.fragment_bool_only_vcc_copy_pcs,
                   [&](uint32_t pc) { return !selected_demand.fragment_copies.contains(pc); });
-    std::erase_if(b.fragment_parked_mask_pcs,
-                  [&](uint32_t pc) { return !selected_demand.parked_masks.contains(pc); });
+    const auto parks_no_mask = [&](uint32_t pc) {
+        return !selected_demand.parked_masks.contains(pc);
+    };
+    std::erase_if(b.fragment_parked_mask_pcs, parks_no_mask);
+    std::erase_if(b.fragment_late_parked_mask_pcs, parks_no_mask);
     std::erase_if(b.fragment_mask_compare_pcs,
                   [&](uint32_t pc) { return !selected_demand.mask_compares.contains(pc); });
     std::erase_if(b.fragment_parked_reload_roots, [&](const auto& reload) {

@@ -114,6 +114,25 @@ TEST_F(ClaimedVolumeImage, AVolumeTheRendererCannotProveIsRefused) {
     EXPECT_EQ(refusal(), Refusal::None);
 }
 
+TEST_F(ClaimedVolumeImage, MemoryALaterTargetTookIsRefused) {
+    const RttSurf exact = cache_[kBase];
+    cache_[kBase].volume_superseded.add_target(kBase + 65536, /*size_known=*/false);
+    EXPECT_EQ(refusal(), Refusal::NoAuthority) << "a later target of unknown size";
+    cache_[kBase] = exact;
+
+    auto& depths = prosper::test::persistent_ds_cache();
+    prosper::test::PersistentDsKey key{};
+    key.dr = key.dw = kBase;
+    key.w = key.h = 64;
+    auto& depth = depths[key];
+    depth.depth_valid = true;
+    depth.last_depth_write = exact.volume_claim_depth_generation;
+    EXPECT_EQ(refusal(), Refusal::None) << "the volume was drawn after the depth";
+    ++depth.last_depth_write;
+    EXPECT_EQ(refusal(), Refusal::NoAuthority) << "the depth was drawn after the volume";
+    depths.erase(key);
+}
+
 TEST_F(ClaimedVolumeImage, NoClaimOrNoImageIsRefused) {
     auto& target = prosper::test::persistent_color_target_cache()[{kBase, kW, kH, kFormat, kD}];
     target.valid = false;

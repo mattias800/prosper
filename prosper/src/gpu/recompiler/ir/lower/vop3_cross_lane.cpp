@@ -105,7 +105,12 @@ std::optional<bool> Vop3CrossLaneLowering::route_writelane() {
             mask_source = true;
         } else if (b.fragment_parked_mask_pcs.contains(in.pc)) {
             // Nobody asked the mask's producer for its words, so there is only the mask to keep.
-            mask_value = mask_of_copied_word(rs, in);
+            if (b.fragment_late_parked_mask_pcs.contains(in.pc)) {
+                const auto kept = rs.kept_masks.find(in.src[0].value & ~1);
+                mask_value = kept == rs.kept_masks.end() ? 0 : kept->second;
+            } else {
+                mask_value = mask_of_copied_word(rs, in);
+            }
             mask_source = true;
             if (!mask_value) {
                 b.stage_reject_pc = in.pc;

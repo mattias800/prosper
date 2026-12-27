@@ -887,97 +887,40 @@ std::vector<uint32_t> emit_in_place_word_compute_end(Emitter& e, const InPlaceWo
     return e.assemble();
 }
 
-std::vector<uint32_t> build_compute_depth_to_rgba8() {
+std::vector<uint32_t> build_compute_depth_to_unorm16() {
     WordPassBuilder w;
     Emitter& e = w.e;
     const InPlaceWordComputeIds& ids = w.ids;
-    const auto& [void_t, fn_t, uint_t, bool_t, vec_t, input_ptr, gid, array_t, block_t, block_ptr,
-                 word_ptr, words, push_t, push_ptr, push_word, push, main, entry, body, done] = ids;
     auto& constant = w.constant;
     const auto [index, count] = emit_in_place_word_compute_begin(e, ids, constant(0));
     const auto texel_ptr = e.id(), bits = e.id();
-    Emitter::put(e.code, Op_AccessChain, {word_ptr, texel_ptr, words, constant(0), index});
-    Emitter::put(e.code, Op_Load, {uint_t, bits, texel_ptr});
-    // The CPU bridge rounds d*255 to binary32, then separately rounds +0.5 before truncating.
-    // Vulkan permits an implementation-defined float rounding mode without the optional
-    // shaderRoundingModeRTEFloat32 property. Reproduce the two round-to-even steps with integer
-    // operations on the D32 bits, so this path has the same finite [0,1] result on every device.
-    // For d < 2^-9 the output is zero. Otherwise d = mantissa * 2^(exp-150), where mantissa is
-    // 24 bits and mantissa*255 fits in 32 bits. The product is rounded to a 24-bit significand;
-    // adding 0.5 then needs at most one more bit of rounding. Clamp out-of-range values separately.
+    Emitter::put(e.code, Op_AccessChain, {ids.word_ptr, texel_ptr, ids.words, constant(0), index});
+    Emitter::put(e.code, Op_Load, {ids.uint_t, bits, texel_ptr});
+    // The steps of depth_bits_to_unorm16 (depth_cube_quantize.hpp).
     const auto exponent = w.binary(Op_ShiftRightLogical, bits, constant(23));
-    const auto low_exp = w.predicate(Op_ULessThan, exponent, constant(118));
-    const auto high_exp = w.predicate(Op_UGreaterThan, exponent, constant(127));
-    const auto bounded_exp =
-        w.select(low_exp, constant(118), w.select(high_exp, constant(127), exponent));
     const auto mantissa = w.binary(Op_BitwiseOr, w.binary(Op_BitwiseAnd, bits, constant(0x7fffffu)),
                                    constant(0x800000u));
-    const auto product = w.binary(Op_IMul, mantissa, constant(255));
-    const auto wide = w.predicate(Op_UGreaterThanEqual, product, constant(0x80000000u));
-    const auto shift = w.select(wide, constant(8), constant(7));
-    const auto product_m = w.binary(Op_ShiftRightLogical, product, shift);
-    const auto remainder =
-        w.binary(Op_BitwiseAnd, product,
-                 w.binary(Op_ISub, w.binary(Op_ShiftLeftLogical, constant(1), shift), constant(1)));
-    const auto half =
-        w.binary(Op_ShiftLeftLogical, constant(1), w.binary(Op_ISub, shift, constant(1)));
-    const auto round_product = w.predicate(
-        Op_LogicalOr, w.predicate(Op_UGreaterThan, remainder, half),
-        w.predicate(Op_LogicalAnd, w.predicate(Op_IEqual, remainder, half),
-                    w.predicate(Op_INotEqual, w.binary(Op_BitwiseAnd, product_m, constant(1)),
-                                constant(0))));
-    const auto product_rounded =
-        w.binary(Op_IAdd, product_m, w.select(round_product, constant(1), constant(0)));
-    const auto product_carry = w.predicate(Op_IEqual, product_rounded, constant(1u << 24));
-    const auto product_normal =
-        w.select(product_carry, w.binary(Op_ShiftRightLogical, product_rounded, constant(1)),
-                 product_rounded);
-    // Use exponent+2 to keep the small negative exponents unsigned. The clamped input makes every
-    // dynamic shift below fall in [14,25], even when the final out-of-range select discards it.
-    const auto exp_plus_two =
-        w.binary(Op_IAdd, w.binary(Op_ISub, w.binary(Op_IAdd, bounded_exp, shift), constant(125)),
-                 w.select(product_carry, constant(1), constant(0)));
-    const auto added = w.binary(
-        Op_IAdd, product_normal,
-        w.binary(Op_ShiftLeftLogical, constant(1), w.binary(Op_ISub, constant(24), exp_plus_two)));
-    const auto add_carry = w.predicate(Op_UGreaterThanEqual, added, constant(1u << 24));
-    const auto added_half = w.binary(Op_ShiftRightLogical, added, constant(1));
-    const auto round_add = w.predicate(
-        Op_LogicalAnd,
-        w.predicate(Op_INotEqual, w.binary(Op_BitwiseAnd, added, constant(1)), constant(0)),
-        w.predicate(Op_INotEqual, w.binary(Op_BitwiseAnd, added_half, constant(1)), constant(0)));
-    const auto added_m = w.select(
-        add_carry, w.binary(Op_IAdd, added_half, w.select(round_add, constant(1), constant(0))),
-        added);
-    const auto added_exp =
-        w.binary(Op_IAdd, exp_plus_two, w.select(add_carry, constant(1), constant(0)));
-    const auto second_carry = w.predicate(Op_IEqual, added_m, constant(1u << 24));
-    const auto final_m =
-        w.select(second_carry, w.binary(Op_ShiftRightLogical, added_m, constant(1)), added_m);
-    const auto final_exp =
-        w.binary(Op_IAdd, added_exp, w.select(second_carry, constant(1), constant(0)));
-    const auto finite_q =
-        w.binary(Op_ShiftRightLogical, final_m, w.binary(Op_ISub, constant(25), final_exp));
-    const auto at_least_one = w.predicate(Op_UGreaterThanEqual, bits, constant(0x3f800000u));
-    const auto nan =
-        w.predicate(Op_LogicalAnd,
-                    w.predicate(Op_IEqual, w.binary(Op_BitwiseAnd, bits, constant(0x7f800000u)),
-                                constant(0x7f800000u)),
-                    w.predicate(Op_INotEqual, w.binary(Op_BitwiseAnd, bits, constant(0x007fffffu)),
-                                constant(0)));
-    const auto negative = w.predicate(
-        Op_INotEqual, w.binary(Op_BitwiseAnd, bits, constant(0x80000000u)), constant(0));
-    const auto q =
-        w.select(w.predicate(Op_LogicalOr, negative, nan), constant(0),
-                 w.select(at_least_one, constant(255), w.select(low_exp, constant(0), finite_q)));
-    const auto packed =
-        w.binary(Op_BitwiseOr, w.binary(Op_IMul, q, constant(0x010101u)), constant(0xff000000u));
-    Emitter::put(e.code, Op_Store, {texel_ptr, packed});
-    Emitter::put(e.code, Op_Branch, {done});
-    Emitter::put(e.code, Op_Label, {done});
-    Emitter::put(e.code, Op_Return, {});
-    Emitter::put(e.code, Op_FunctionEnd, {});
-    return e.assemble();
+    const auto shift = [&](uint32_t op, uint32_t amount) {   // the unused direction stays defined
+        return w.binary(op, mantissa, w.binary(Op_BitwiseAnd, amount, constant(31)));
+    };
+    const auto scaled =
+        w.select(w.predicate(Op_UGreaterThanEqual, exponent, constant(118)),
+                 shift(Op_ShiftLeftLogical, w.binary(Op_ISub, exponent, constant(118))),
+                 shift(Op_ShiftRightLogical, w.binary(Op_ISub, constant(118), exponent)));
+    const auto rounded = w.binary(
+        Op_ShiftRightLogical,
+        w.binary(Op_IAdd,
+                 w.binary(Op_ISub, scaled, w.binary(Op_ShiftRightLogical, scaled, constant(16))),
+                 constant(0x8000u)),
+        constant(16));
+    const auto in_range =
+        w.select(w.predicate(Op_ULessThan, exponent, constant(94)), constant(0), rounded);
+    const auto positive = w.select(w.predicate(Op_UGreaterThanEqual, bits, constant(0x3f800000u)),
+                                   constant(0xffffu), in_range);
+    const auto texel =
+        w.select(w.predicate(Op_UGreaterThan, bits, constant(0x7f800000u)), constant(0), positive);
+    Emitter::put(e.code, Op_Store, {texel_ptr, texel});
+    return emit_in_place_word_compute_end(e, ids);
 }
 
 std::vector<uint32_t> build_compute_indirect_dispatch_validate() {
