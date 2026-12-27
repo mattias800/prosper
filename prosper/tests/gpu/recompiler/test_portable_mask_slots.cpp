@@ -36,8 +36,8 @@ void expect_refusal(const std::vector<uint32_t>& code, const char* reason,
     EXPECT_TRUE(attempt.module.empty());
     EXPECT_NE(attempt.refusal.find(reason), std::string::npos) << attempt.refusal;
 }
-void expect_numeric(const std::vector<uint32_t>& code, uint32_t value) {
-    const auto attempt = f::compile(code);
+void expect_numeric(const std::vector<uint32_t>& code, uint32_t value, bool dispatcher = false) {
+    const auto attempt = f::compile(code, dispatcher);
     ASSERT_FALSE(attempt.module.empty()) << attempt.refusal;
     bpermute_oracle::Interpreter oracle(attempt.module);
     const auto actual = oracle.run_buffers(64, {{3, std::vector<uint32_t>(64)}}, 3);
@@ -260,6 +260,18 @@ TEST(PortableMaskSlots, ExistingNumericHighSpillKeepsItsCurrentDataWord) {
     f::reload(code, 24, 1);
     code.insert(code.end(), {0x7e060218u, 0xe0702000u, 0x80020300u, base::end});
     expect_numeric(code, UINT32_MAX);
+}
+// s[20:21] is EXEC on one path only, so the pair is ambiguous at the join, and writing s20 there does
+// not resolve it. The spill of s20 is a number all the same. Kena's light shader 0x8c08e80000 spills
+// a loop counter this way (pc1776) and was refused at its reload (pc514).
+TEST(PortableMaskSlots, NumberWrittenOverHalfAnAmbiguousPairIsANumericSpill) {
+    std::vector<uint32_t> code{base::mov(126, 193, true), base::mov(0, 128), 0xbf068000u,
+                               0xbf840001u, base::mov(20, 126, true), base::mov(20, 135)};
+    f::spill(code, 20, 0);
+    code.insert(code.end(), {0xbf068000u, 0xbf840001u, base::mov(22, 128)});
+    f::reload(code, 24, 0);
+    code.insert(code.end(), {0x7e060218u, 0xe0702000u, 0x80020300u, base::end});
+    expect_numeric(code, 7, true);
 }
 TEST(PortableMaskSlots, CopiedNumericHighSpillKeepsItsCurrentDataWord) {
     std::vector<uint32_t> code{base::mov(126, 193, true), base::mov(20, 193, true),
