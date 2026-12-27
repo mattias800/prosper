@@ -152,6 +152,85 @@ TEST(PortableMaskSlots, DispatcherCopyCannotUseFunctionVariableZeros) {
     expect_values(code, 0xffffffff00000000ull, true);
     expect_values(code, 0xffffffff00000000ull, true, 26);
 }
+// Dragon Quest VII's fog program (hash b37ebd5df804a316) needs the four below. It keeps compare masks
+// in spill lanes for a whole loop and restores EXEC from them, so every step crosses blocks.
+namespace {
+void high_lanes_only(std::vector<uint32_t>& code) {   // EXEC and s[20:21] := the upper 32 lanes
+    code = {0x7e060280u, base::mov(126, 193, true), base::mov(126, 128), base::mov(20, 126, true)};
+}
+void next_block(std::vector<uint32_t>& code) {   // both arms of a runtime test meet here
+    code.insert(code.end(), {0xbf068000u, 0xbf840001u, 0xbf800000u});
+}
+}   // namespace
+TEST(PortableMaskSlots, SpilledHighWordOfASavedMaskReachesTheNextBlock) {
+    std::vector<uint32_t> code;
+    high_lanes_only(code);
+    f::spill(code, 21, 1);   // only s20, the root, is a mask register by itself
+    f::spill(code, 20, 0);
+    next_block(code);
+    f::reload(code, 24, 0);
+    f::reload(code, 25, 1);
+    base::sink(code, 24);
+    expect_values(code, 0xffffffff00000000ull, true);
+}
+TEST(PortableMaskSlots, VccRestoredFromTwoHalvesReachesTheNextBlock) {
+    std::vector<uint32_t> code;
+    high_lanes_only(code);
+    f::spill(code, 126, 0);
+    f::spill(code, 127, 1);
+    next_block(code);
+    f::reload(code, 24, 0);
+    f::reload(code, 25, 1);
+    code.push_back(base::mov(106, 24, true));
+    next_block(code);
+    base::sink(code, 106);
+    expect_values(code, 0xffffffff00000000ull, true);
+}
+TEST(PortableMaskSlots, SpilledMaskThatDependsOnALoadedWordIsStillAMask) {
+    std::vector<uint32_t> code;
+    high_lanes_only(code);
+    // s4 = buffer[0]; s[20:21] = s4 == 0 ? EXEC : 0
+    code.insert(code.end(), {0xf4200104u, 0xfa000000u, 0xbf068004u, 0x8594807eu});
+    f::spill(code, 20, 0);
+    f::spill(code, 21, 1);
+    next_block(code);
+    f::reload(code, 24, 0);
+    f::reload(code, 25, 1);
+    base::sink(code, 24);
+    const auto attempt = f::compile(code, true);
+    ASSERT_FALSE(attempt.module.empty()) << attempt.refusal;
+    for (const uint32_t loaded : {0u, 7u}) {
+        bpermute_oracle::Interpreter oracle(attempt.module);
+        const auto actual = oracle.run_buffers(64, {{3, std::vector<uint32_t>(64, loaded)}}, 3);
+        ASSERT_TRUE(oracle.error.empty()) << oracle.error;
+        ASSERT_EQ(actual.size(), 64u);
+        for (uint32_t lane = 0; lane < 64; ++lane)
+            EXPECT_EQ(actual[lane], loaded == 0 && lane >= 32 ? 9u : 0u) << "lane " << lane;
+    }
+}
+namespace {
+// s21 is a reloaded mask half on one arm and a number on the other.
+std::vector<uint32_t> mask_word_on_one_arm() {
+    std::vector<uint32_t> code;
+    high_lanes_only(code);
+    f::spill(code, 127, 1);
+    code.insert(code.end(), {base::mov(21, 128), base::mov(22, 128), 0xbf068000u, 0xbf840002u});
+    f::reload(code, 21, 1);
+    return code;
+}
+}   // namespace
+TEST(PortableMaskSlots, FreshMaskIsReadableBesideAWordTheArmsDisagreeOn) {
+    auto code = mask_word_on_one_arm();
+    code.push_back(base::mov(20, 126, true));   // replaces s21; the old pair s[21:22] is half gone
+    base::sink(code, 20);
+    expect_values(code, 0xffffffff00000000ull, true);
+}
+TEST(PortableMaskSlots, WordTheArmsDisagreeOnStaysUnreadable) {
+    auto code = mask_word_on_one_arm();
+    code.push_back(0x7e080215u);   // v4 = s21
+    base::sink(code, 126);
+    expect_refusal(code, "", true);
+}
 TEST(PortableMaskSlots, CopiedSlotsKeepTheirValueAfterTheOriginalWordChanges) {
     auto code = f::program(false, true);
     code.resize(11);

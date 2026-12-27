@@ -271,7 +271,9 @@ void GuestValidity::add_slots(const FactState& state, uint32_t block, const Bloc
             result.defined_slots.insert(slot);
             if (!typed) result.untyped_slots.insert(slot);
         }
-        if (state[i].loaded) result.loaded_slots.insert(slot);
+        // A slot typed as a mask holds a predicate of this wave, even one computed from loaded words.
+        if (state[i].loaded && !(typed && is_mask_domain(tag->second)))
+            result.loaded_slots.insert(slot);
     }
 }
 

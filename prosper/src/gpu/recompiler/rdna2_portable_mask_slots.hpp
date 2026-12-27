@@ -65,6 +65,8 @@ uint32_t portable_mask_common_mbcnt_source(const SpirvCompute&, const RegState&,
                                            int legacy_root);
 uint32_t portable_mask_half_pair_value(SpirvCompute&, const RegState&, uint32_t pc, int root);
 void add_portable_mask_half_keys(const SpirvCompute&, std::set<int>&);
+// Whether (root, root + 1) are the low and the high half of a mask here, on every path.
+bool portable_mask_half_pair_at(const SpirvCompute&, uint32_t pc, int root);
 bool portable_mask_half_at_entry(const SpirvCompute&, uint32_t pc, int word);
 void load_portable_mask_half_types(const SpirvCompute&, RegState&, uint32_t pc);
 }   // namespace prosper::gpu

@@ -313,6 +313,14 @@ void add_portable_mask_half_keys(const SpirvCompute& b, std::set<int>& keys) {
         for (const auto& [pc, types] : b.portable_mask_half_program->after)
             for (const auto& [word, role] : types.words) keys.insert(word);
 }
+bool portable_mask_half_pair_at(const SpirvCompute& b, uint32_t pc, int root) {
+    if (!ordinary_portable_wave64_masks(b) || !b.portable_mask_half_program) return false;
+    const auto state = b.portable_mask_half_program->before.find(pc);
+    if (state == b.portable_mask_half_program->before.end()) return false;
+    const auto& words = state->second.words;
+    const auto low = words.find(root), high = words.find(root + 1);
+    return low != words.end() && high != words.end() && low->second == 0 && high->second == 1;
+}
 bool portable_mask_half_at_entry(const SpirvCompute& b, uint32_t pc, int word) {
     if (!b.portable_mask_half_program) return false;
     const auto state = b.portable_mask_half_program->before.find(pc);
