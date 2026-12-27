@@ -312,9 +312,9 @@ Enforcement: adr:0023
 
 On a host without a native 64-lane subgroup for the stage, a Wave64 program runs only when its
 width independence is proven or an exact emulation route admits it; otherwise it is refused with a
-`[wave64-unsupported]` line. An approximate vote is only a default-OFF selector. Until the ADR is
-accepted the only admitting route for the width question is proof (`ProvenVotes`); the emulation
-routes do not exist yet. (`owned_graphics_wave_draw.cpp` admits wave-wide raw loads, not width
+`[wave64-unsupported]` line. An approximate vote is only a default-OFF selector. A fragment program
+without a proof (`ProvenVotes`) runs with each host subgroup as a partly filled guest wave, unless it
+names a lane by index (ADR 0041). (`owned_graphics_wave_draw.cpp` admits wave-wide raw loads, not width
 emulation.)
 Violated today, narrowed by #4714: every Wave64 compute/fragment path that turns scalar data into an
 EXEC/VCC lane bit consults the fabricated-zero mark, but the Wave32 mask forms (`allow_b32_masks`)

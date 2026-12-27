@@ -646,7 +646,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         ? prosper::gpu::FragmentWavePolicy::Strict : requested_wave_policy;
     const bool partial_wave_fragment =
         fragment_wave_policy == prosper::gpu::FragmentWavePolicy::ProvenVotes &&
-        PROSPER_ENV_ON("PROSPER_PARTIAL_WAVE_FRAGMENT");
+        !PROSPER_ENV_ON("PROSPER_NO_PARTIAL_WAVE_FRAGMENT");
     // Create (and thereby PUBLISH) the renderer's Vulkan device up front so the compute backend can
     // adopt it (#1091). Compute initializes lazily on its first dispatch, and titles routinely
     // dispatch before their first draw -- without this the compute device would be created first and

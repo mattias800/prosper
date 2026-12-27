@@ -44,8 +44,8 @@ struct BackendDraw {
     // Diagnostic/test-only: an output-width proof is not authority to change a vote.
     bool allow_native_fragment_vote_width = false;
     // ADR 0041: run a Wave64 program the certificates refuse with each narrower host subgroup as a
-    // partly filled guest wave. The words are not changed. A live frontend sets it only under
-    // PROSPER_PARTIAL_WAVE_FRAGMENT.
+    // partly filled guest wave. The words are not changed. Live frontends set it unless
+    // PROSPER_NO_PARTIAL_WAVE_FRAGMENT is set; replay and direct callers do not.
     bool allow_partial_wave_fragment = false;
     // Stable semantic draw ID from DrawItem::draw_index. Diagnostics must not use this backend
     // vector's pass-local offset: target/compute splitting can make that offset differ per pass.

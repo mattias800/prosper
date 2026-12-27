@@ -10542,7 +10542,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             // guest wave whose upper lanes are unpopulated, and lane id, vote, ballot and MBCNT all
             // compute that wave's answer exactly. The argument, and what it deliberately leaves out,
             // is at kFragmentWavePartialWaveExactReasons. Checked first because it needs no module
-            // analysis. Live frontends set it under PROSPER_PARTIAL_WAVE_FRAGMENT (ADR 0041), and it is
+            // analysis. Live frontends set it (ADR 0041; PROSPER_NO_PARTIAL_WAVE_FRAGMENT opts out), and it is
             // reached only by a program lower_fragment_votes refused.
             const bool partial_wave_exact = bd.allow_partial_wave_fragment &&
                 prosper::gpu::fragment_wave_exact_on_partial_wave(

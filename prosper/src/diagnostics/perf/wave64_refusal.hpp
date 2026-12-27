@@ -216,8 +216,9 @@ inline std::string fragment_wave64_host_line(const FragmentWave64Host& host) {
             "[render] WARNING: this GPU cannot run PS5 Wave64 fragment programs at their own "
             "width (fragment subgroups %u..%u, exact-size-control=%d fragment-exact-size=%d "
             "fragment-subgroup-ops=%d; 64 lanes are needed). Programs proven independent of the "
-            "wave width still run; every other one has its draws DROPPED, so affected titles "
-            "lose geometry or lighting. Each is named once by a [wave64-unsupported] "
+            "wave width run, and most others run as partly filled waves. One that names a lane "
+            "by index has its draws DROPPED, so an affected title loses geometry or lighting. "
+            "Each is named once by a [wave64-unsupported] "
             "refusal=fragment/subgroup-contract line. GPUs with 64-lane fragment subgroups run "
             "them all (AMD RDNA under RADV, for example).\n",
             host.min_size, host.max_size, static_cast<int>(host.size_control),
