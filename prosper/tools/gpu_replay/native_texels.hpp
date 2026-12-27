@@ -259,30 +259,33 @@ inline std::string format_native_texels_at(prosper::gpu::LiveTargetPixelFormat f
 // A picture shows both as black or white, and a filter spreads one bad texel into a disc, so the
 // operation to look for is the first whose target is not clean. Empty for a non-float format.
 inline std::string format_nonfinite_texels(prosper::gpu::LiveTargetPixelFormat format,
-                                           const uint8_t* bytes, size_t size,
-                                           uint32_t width, uint32_t height, size_t max_listed) {
+                                           const uint8_t* bytes, size_t size, uint32_t width,
+                                           uint32_t height, size_t max_listed) {
     using F = prosper::gpu::LiveTargetPixelFormat;
     const NativeTexelLayout layout = native_texel_layout(format);
     const bool half = format == F::R16Float || format == F::Rg16Float || format == F::Rgba16Float;
     const bool single = format == F::R32Float || format == F::Rg32Float || format == F::Rgba32Float;
     const bool packed = format == F::R11G11B10Float;
     if (!half && !single && !packed) return {};
-    const std::string problem =
+    std::string problem =
         native_readback_problem("non-finite texels", format, layout, bytes, size, width, height);
     if (!problem.empty()) return problem;
     // An all-ones exponent is an infinity or a NaN in every one of these encodings.
     const auto nonfinite = [&](const uint8_t* p) {
         if (packed) {
-            uint32_t w = 0; std::memcpy(&w, p, sizeof w);
+            uint32_t w = 0;
+            std::memcpy(&w, p, sizeof w);
             return (w & 0x7c0u) == 0x7c0u || (w & 0x3e0000u) == 0x3e0000u ||
                    (w & 0xf8000000u) == 0xf8000000u;
         }
         for (uint32_t c = 0; c < layout.components; ++c) {
             if (half) {
-                uint16_t v = 0; std::memcpy(&v, p + size_t{c} * 2, sizeof v);
+                uint16_t v = 0;
+                std::memcpy(&v, p + size_t{c} * 2, sizeof v);
                 if ((v & 0x7c00u) == 0x7c00u) return true;
             } else {
-                uint32_t v = 0; std::memcpy(&v, p + size_t{c} * 4, sizeof v);
+                uint32_t v = 0;
+                std::memcpy(&v, p + size_t{c} * 4, sizeof v);
                 if ((v & 0x7f800000u) == 0x7f800000u) return true;
             }
         }

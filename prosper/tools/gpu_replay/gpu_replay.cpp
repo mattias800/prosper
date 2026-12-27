@@ -8,6 +8,7 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "replay_output_extent.hpp"
@@ -40,7 +41,6 @@ namespace {
 // Strict: only what this device runs at the guest's own wave width. --live-wave-policy asks for what
 // prosper-app does (proven votes, and partly filled waves: ADR 0041).
 prosper::gpu::FragmentWavePolicy g_wave_policy = prosper::gpu::FragmentWavePolicy::Strict;
-
 
 const char* operation_kind_name(prosper::gpu::SubmitOperationKind kind) {
     switch (kind) {
@@ -358,7 +358,8 @@ bool read_exact_output_target(
     if (snapshot.pixels)
         std::fputs(prosper::gpu::replay_tool::format_nonfinite_texels(
                        snapshot.format, snapshot.pixels->data(), snapshot.pixels->size(),
-                       snapshot.width, snapshot.height, kNonfiniteTexelsListed).c_str(),
+                       snapshot.width, snapshot.height, kNonfiniteTexelsListed)
+                       .c_str(),
                    stderr);
     pixels = inspect_live_target(snapshot);
     const uint64_t expected_bytes =
@@ -4505,8 +4506,7 @@ int main(int argc, char** argv) {
                              "--validate, or --graph\n");
         return 2;
     }
-    if (!renderer_registered)
-        prosper::frontend::register_live_renderer(".", false, g_wave_policy);
+    if (!renderer_registered) prosper::frontend::register_live_renderer(".", false, g_wave_policy);
     std::unordered_set<uint64_t> predecessor_targets;
     if (!prepend_path.empty()) {
         if (!prosper::gpu::restore_gpu_replay_rtt_seeds(prepend.rtt_seeds, error)) {

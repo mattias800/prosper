@@ -110,8 +110,14 @@ TEST(Wave64RefusalLine, ASubgroupRefusalStillNamesTheHostRange) {
 // ADR 0028's route= field. The vocabulary is named before the routes exist, so the names are pinned
 // here: a census tool keys on them.
 TEST(Wave64RouteField, TheVocabularyIsFixedAndReservedNamesExist) {
-    const char* const expected[] = {"native",  "proven-width-independent", "workgroup-exchange",
-                                    "n-lanes", "fragment-promoted",        "owned-wave", "partial-wave", "refused"};
+    const char* const expected[] = {"native",
+                                    "proven-width-independent",
+                                    "workgroup-exchange",
+                                    "n-lanes",
+                                    "fragment-promoted",
+                                    "owned-wave",
+                                    "partial-wave",
+                                    "refused"};
     ASSERT_EQ(kWave64RouteCount, std::size(expected));
     for (size_t i = 0; i < kWave64RouteCount; ++i)
         EXPECT_STREQ(wave64_route_name(static_cast<Wave64Route>(i)), expected[i]);

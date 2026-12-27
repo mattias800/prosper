@@ -41,7 +41,8 @@ RegionFacts::RegionFacts(const SpirvCompute& b, const DispatchRequest& request,
     cfg = ir::cfg::build_guest_cfg(ins,
                                    {.split_at_services = true,
                                     .services = &plan.services.service_pcs,
-                                    .linearized = plan.shape.graphics ? &request.safe : nullptr});
+                                    .linearized = plan.shape.graphics ? &request.safe : nullptr,
+                                    .boundaries = &plan.services.lockstep_pcs});
     if (cfg.blocks.size() != plan.blocks.starts.size()) return;   // plan_blocks kept its own graph
     values = dispatcher_exec_values(cfg, ins, b.wave_size);
     RegionEntry from = region_entry(initial, b.wave_size, plan.registers.direct_descriptor_sregs);

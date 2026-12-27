@@ -265,8 +265,9 @@ TEST(PortableMaskSlots, ExistingNumericHighSpillKeepsItsCurrentDataWord) {
 // not resolve it. The spill of s20 is a number all the same. Kena's light shader 0x8c08e80000 spills
 // a loop counter this way (pc1776) and was refused at its reload (pc514).
 TEST(PortableMaskSlots, NumberWrittenOverHalfAnAmbiguousPairIsANumericSpill) {
-    std::vector<uint32_t> code{base::mov(126, 193, true), base::mov(0, 128), 0xbf068000u,
-                               0xbf840001u, base::mov(20, 126, true), base::mov(20, 135)};
+    std::vector<uint32_t> code{
+        base::mov(126, 193, true), base::mov(0, 128), 0xbf068000u, 0xbf840001u,
+        base::mov(20, 126, true),  base::mov(20, 135)};
     f::spill(code, 20, 0);
     code.insert(code.end(), {0xbf068000u, 0xbf840001u, base::mov(22, 128)});
     f::reload(code, 24, 0);

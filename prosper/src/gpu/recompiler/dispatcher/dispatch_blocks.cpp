@@ -106,6 +106,7 @@ DispatchBlocks plan_blocks(const SpirvCompute& b, const DispatchRequest& request
     split_policy.split_at_services = true;
     split_policy.services = &services.service_pcs;
     split_policy.linearized = shape.graphics ? &request.safe : nullptr;
+    split_policy.boundaries = &services.lockstep_pcs;
     // Identical by the guard, so block_for_pc and the vectors above stay valid.
     ir::cfg::adopt_guest_cfg_blocks(ins, split_policy, blocks.starts, blocks.successors);
     return blocks;

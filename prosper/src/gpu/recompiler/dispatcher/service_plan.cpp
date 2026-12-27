@@ -272,6 +272,7 @@ void ServiceDiscovery::lds_lockstep(size_t i) {
     const bool reads = ds_opcode_is_lds_read(in.opcode), writes = ds_opcode_is_lds_write(in.opcode);
     if ((reads && lds_written) || (writes && lds_read)) {
         services.start_set.insert(in.pc);
+        services.lockstep_pcs.insert(in.pc);
         lds_written = lds_read = false;
     }
     lds_written |= writes;

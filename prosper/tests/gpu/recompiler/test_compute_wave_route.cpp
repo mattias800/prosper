@@ -8,6 +8,7 @@
 // reach cheaply (a loop, a launch constraint) build the facts by hand instead.
 #include "gpu/recompiler/compute_wave_route.hpp"
 
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <map>
@@ -633,7 +634,8 @@ TEST(ComputeWaveRoute, APortableDispatcherSeparatesAStoreFromAnotherLanesLoad) {
         EXPECT_FALSE(module.empty());
         size_t most = 0;
         for (size_t at = 5; at < module.size() && (module[at] >> 16); at += module[at] >> 16)
-            if ((module[at] & 0xffffu) == 251) most = std::max<size_t>(most, (module[at] >> 16) - 3);
+            if ((module[at] & 0xffffu) == 251)
+                most = std::max<size_t>(most, (module[at] >> 16) - 3);
         return most / 2;   // (literal, label) pairs of the widest OpSwitch
     };
     const std::vector<uint32_t> store{0xd8340000u, 0x00000100u}, load{0xd8d80000u, 0x02000000u};
@@ -647,5 +649,6 @@ TEST(ComputeWaveRoute, APortableDispatcherSeparatesAStoreFromAnotherLanesLoad) {
     EXPECT_EQ(cases(join(store, load), 0), alone + 1);
     EXPECT_EQ(cases(join(load, store), 0), alone + 1);
     EXPECT_EQ(cases(join(join(store, load), load), 0), alone + 1);   // one boundary serves both
-    EXPECT_EQ(cases(join(store, load), 64), cases(store, 64));   // a native 64-lane wave is in lockstep
+    EXPECT_EQ(cases(join(store, load), 64),
+              cases(store, 64));   // a native 64-lane wave is in lockstep
 }

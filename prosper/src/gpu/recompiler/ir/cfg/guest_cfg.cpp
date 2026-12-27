@@ -193,6 +193,7 @@ std::set<uint32_t> dispatch_leaders(std::span<const Rdna2Inst> ins, size_t end,
     for (size_t i = 0; i < end; ++i) {
         const Rdna2Inst& in = ins[i];
         if (is_service(policy, in)) split_around(i);
+        if (policy.boundaries && policy.boundaries->contains(in.pc)) out.insert(in.pc);
         const Terminator term = terminator_of(in);
         if (term == Terminator::Trap) {
             split_around(i);

@@ -150,9 +150,9 @@ TEST_F(ComputeFloatMode, ASubnormalIsZeroWhereItWouldBeAmplified) {
         const auto rcp = run({vop1(0x2a)}, values, {0}, 0xc0, wave);
         const auto rsq = run({vop1(0x2e)}, values, {0}, 0xc0, wave);
         // v_cmp_lt_f32 vcc, 0, vsrc0 ; v_cndmask_b32 vdst, 0, vsrc1
-        const auto positive = run({0x7c020000u | (kVsrc0 << 9) | 128,
-                                   0x02000000u | (kVdst << 17) | (kVsrc1 << 9) | 128},
-                                  values, {1}, 0xc0, wave);
+        const auto positive = run(
+            {0x7c020000u | (kVsrc0 << 9) | 128, 0x02000000u | (kVdst << 17) | (kVsrc1 << 9) | 128},
+            values, {1}, 0xc0, wave);
         ASSERT_EQ(positive.size(), 64u);
         ASSERT_EQ(rcp.size(), 64u);
         ASSERT_EQ(rsq.size(), 64u);
@@ -161,6 +161,7 @@ TEST_F(ComputeFloatMode, ASubnormalIsZeroWhereItWouldBeAmplified) {
         for (size_t lane = 0; lane < 64; ++lane) {
             const uint32_t in = values[lane % values.size()];
             EXPECT_EQ(positive[lane], (in & 0x7f800000u) && !(in >> 31)) << std::hex << in;
+            // Measured, not promised: the pass leaves CEIL alone, and NVIDIA flushes its input itself.
             if (!(in & 0x7f800000u)) EXPECT_EQ(ceil[lane] & 0x7fffffffu, 0u) << std::hex << in;
             if (in & 0x7f800000u) {
                 EXPECT_NE(rcp[lane] & 0x7fffffffu, 0x7f800000u) << std::hex << in;

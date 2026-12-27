@@ -646,6 +646,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
         ? prosper::gpu::FragmentWavePolicy::Strict : requested_wave_policy;
     const bool partial_wave_fragment =
         fragment_wave_policy == prosper::gpu::FragmentWavePolicy::ProvenVotes &&
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): read at start-up; nothing sets it mid-run.
         !PROSPER_ENV_ON("PROSPER_NO_PARTIAL_WAVE_FRAGMENT");
     // Create (and thereby PUBLISH) the renderer's Vulkan device up front so the compute backend can
     // adopt it (#1091). Compute initializes lazily on its first dispatch, and titles routinely
@@ -1973,17 +1974,17 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             // Diagnostic shader/state overrides (REFVS, TESTPS, FS_SPV, NOPS, SKIP_DRAW, ...): see
             // load_shader_overrides. Computed once per callback, applied to every draw item.
             ShaderOverrides shader_overrides = load_shader_overrides();
-            BackendDrawContext backend_draw_ctx{
-                .fragment_wave_policy = fragment_wave_policy,
-                .partial_wave_fragment = partial_wave_fragment,
-                .phase = phase,
-                .rtt_log = rtt_log,
-                .pending_timing = pending_timing,
-                .timing_enabled = timing_enabled,
-                .use_direct_index_views = use_direct_index_views,
-                .descriptor_validate_mode = descriptor_validate_mode,
-                .draw_resource_ctx = draw_resource_ctx,
-                .overrides = shader_overrides};
+            BackendDrawContext backend_draw_ctx{.fragment_wave_policy = fragment_wave_policy,
+                                                .partial_wave_fragment = partial_wave_fragment,
+                                                .phase = phase,
+                                                .rtt_log = rtt_log,
+                                                .pending_timing = pending_timing,
+                                                .timing_enabled = timing_enabled,
+                                                .use_direct_index_views = use_direct_index_views,
+                                                .descriptor_validate_mode =
+                                                    descriptor_validate_mode,
+                                                .draw_resource_ctx = draw_resource_ctx,
+                                                .overrides = shader_overrides};
             // Declared beside pass_timing_start, not at the loop's end: the group loop lives in an
             // inner scope that closes before the pass span is accumulated, so a tail marker declared
             // there is out of scope where it is needed.

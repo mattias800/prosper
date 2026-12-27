@@ -49,8 +49,8 @@ SpillSlotDomain written_domain(const Rdna2Inst& in, const SpillSlotMustSets& set
         if (!sets.scalar_words.contains(source.value)) return SpillSlotDomain::MaskAny;
         return sets.masks.contains(source.value) ? SpillSlotDomain::Other : SpillSlotDomain::Data;
     }
-    if (spill_source_is_scalar_data(in, sets.masks, sets.scalar_words,
-                                    sets.readlane_words, context.physical_saved_words))
+    if (spill_source_is_scalar_data(in, sets.masks, sets.scalar_words, sets.readlane_words,
+                                    context.physical_saved_words))
         return SpillSlotDomain::Data;
     if (source.kind == OperandKind::SGPR && sets.masks.contains(source.value))
         // A mask the dispatcher cannot persist as a Bool reaches the write as a Bool only when it

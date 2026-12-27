@@ -3,6 +3,8 @@
 #include "gpu/recompiler/ir/lower/launch_float_mode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -51,7 +53,8 @@ void SpirvCompute::flush_amplified_f32_inputs() {
     constexpr uint32_t kOpBitcast = 124, kOpExtInst = 12, kLog = 28, kLog2 = 30, kSqrt = 31,
                        kInverseSqrt = 32;
     std::unordered_set<uint32_t> f32_values, u32_values;
-    std::unordered_map<uint32_t, uint32_t> cast_words;   // an f32 cast and the word it was cast from
+    // An f32 cast and the word it was cast from.
+    std::unordered_map<uint32_t, uint32_t> cast_words;
     std::unordered_set<uint32_t> normal_constants;   // casts of a literal that no flush changes
     std::vector<uint32_t> out;
     out.reserve(code.size() + code.size() / 8);

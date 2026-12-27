@@ -561,13 +561,14 @@ TEST(FragmentExecSkipEmitter, FlushedRelationsKeepTheirVoteProof) {
             request.set(CompilerChoice::FloatModeSupport, support);
             const CompilerChoiceScope supplied(request);
             const std::vector<uint32_t> code{
-                0x7e0002f2u, 0x7e0202f2u, 0x7e040280u, 0x7e0602f2u,   // v0, v1, v3 = 1.0, v2 = 0
+                0x7e0002f2u,           0x7e0202f2u, 0x7e040280u,
+                0x7e0602f2u,   // v0, v1, v3 = 1.0, v2 = 0
                 0x4a020281u,   // v_add_nc_u32 v1, 1, v1 : one value for the draw, no literal
                 0x7c020200u | literal,   // v_cmp_lt_f32 vcc, literal, v1
                 0xbf860002u,   // s_cbranch_vccz : the vote
                 0x7e0402f2u,   // v_mov_b32 v2, 1.0
                 0xbe850387u,   // s_mov_b32 s5, 7 : no skip evidence, so only the relation can prove it
-                0xf800180fu, 0x03020100u, 0xbf810000u};
+                0xf800180fu,           0x03020100u, 0xbf810000u};
             const auto module = recompile_fragment(
                 code.data(), code.size(), nullptr, &inputs, UINT32_MAX, nullptr, false,
                 {RecompileDiagnosticStage::Fragment, 0}, FragmentFloatMode{true, 0xc0},
