@@ -3820,6 +3820,8 @@ inline bool backend_submission_deferred() {
 // batch was pending. Usually free: the dispatch that followed the batch waited for its own fence,
 // which covers every earlier submission on the queue.
 inline bool retire_deferred_backend_submission() {
+    // Asked before every memory effect; an exchange waits for all earlier stores even for nothing.
+    if (!backend_submission_deferred()) return false;
     BackendSubmissionBatch* batch =
         deferred_backend_submission_slot().exchange(nullptr, std::memory_order_acq_rel);
     if (!batch) return false;
@@ -5280,12 +5282,16 @@ inline uint64_t ds_stride_identity_base(uint64_t depth_read_base, uint64_t depth
 //
 // There is exactly one authority: a consumer descriptor's layer_stride. See the note above the
 // registry for why the DB_DEPTH_SLICE-derived producer stride was removed rather than demoted.
-inline uint64_t ds_layer_stride_for(uint64_t base, uint32_t width, uint32_t height) {
+inline uint64_t ds_layer_stride_locked(const std::lock_guard<std::mutex>& /*held*/, uint64_t base,
+                                       uint32_t width, uint32_t height) {
     if (!base) return 0;
     const DsLayerStrideKey key{base, width, height};
-    std::lock_guard<std::mutex> lock(ds_layer_stride_mutex());
     const auto found = ds_layer_stride_registry().find(key);
     return found == ds_layer_stride_registry().end() ? 0 : found->second.consumer_stride;
+}
+inline uint64_t ds_layer_stride_for(uint64_t base, uint32_t width, uint32_t height) {
+    const std::lock_guard<std::mutex> lock(ds_layer_stride_mutex());
+    return ds_layer_stride_locked(lock, base, width, height);
 }
 
 // DB_DEPTH_VIEW.SLICE_START, including its two high bits (SLICE_START occupies bits 0..10 with
@@ -5816,7 +5822,9 @@ inline size_t invalidate_persistent_ds_guest_write(uint64_t addr, uint64_t size)
         history.write_generation = persistent_ds_write_generation();
     }
     size_t invalidated = 0;
+    const std::lock_guard<std::mutex> strides(ds_layer_stride_mutex());
     for (auto& [key, image] : persistent_ds_cache()) {
+        if (!image.depth_valid && !image.stencil_valid) continue;   // nothing left to take away
         const uint64_t pixels = static_cast<uint64_t>(key.w) * key.h;
         const bool depth_extent_overflow = pixels > UINT64_MAX / 4;
         const uint64_t depth_size =   // the GUEST plane's size, not the D32 host image's
@@ -5835,7 +5843,7 @@ inline size_t invalidate_persistent_ds_guest_write(uint64_t addr, uint64_t size)
         // the keys iterated by this loop are the ones stored at entry creation, so a stride carried
         // on the key was whatever the FIRST attachment saw, forever.
         const uint64_t learned =
-            ds_layer_stride_for(ds_stride_identity_base(key.dr, key.dw), key.w, key.h);
+            ds_layer_stride_locked(strides, ds_stride_identity_base(key.dr, key.dw), key.w, key.h);
         const bool slice_offset_overflow = learned && key.slice > UINT64_MAX / learned;
         const uint64_t slice_offset = slice_offset_overflow ? 0 :
             static_cast<uint64_t>(key.slice) * learned;
@@ -8006,9 +8014,18 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     const bool persistent_color_enabled = persistent_color_targets_enabled && color_target &&
                                           color_target->persistent_id;
     const bool use_color1 = out_rgba1 != nullptr || (mrt_outputs && mrt_outputs->color_count > 1);
+    // A pass that renders to no colour target and whose caller wants no colour has no colour
+    // attachment: Kena draws a thousand shadow cube faces a frame, and a 1024x1024 image created,
+    // cleared and thrown away for each was most of that frame. Reconstructed fragment draws are
+    // recorded against one attachment.
+    const bool colorless = !want_color_readback && !color_target && !use_color1 && !seed_rgba &&
+                           std::none_of(draws.begin(), draws.end(), [](const BackendDraw& draw) {
+                               return bool(draw.fragment_draw_inputs);
+                           });
     const uint32_t color_count =
-        mrt_outputs ? std::clamp(mrt_outputs->color_count, 1u, prosper::gpu::kColorTargetCount)
-                    : (use_color1 ? 2u : 1u);
+        colorless     ? 0u
+        : mrt_outputs ? std::clamp(mrt_outputs->color_count, 1u, prosper::gpu::kColorTargetCount)
+                      : (use_color1 ? 2u : 1u);
     // A slot-1 seed may arrive by either route; the explicit parameter wins when both are present,
     // since an argument is the caller being specific.
     const uint8_t* const effective_seed1 =
@@ -8577,7 +8594,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 color_target->volume_contents[slot], W, H,
                 backend_color_bytes_per_pixel(color_formats[slot]), pick);
     };
-    if (!img) {
+    if (!img && color_count) {
         VkImageCreateInfo imgci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         imgci.imageType = VK_IMAGE_TYPE_2D;
         imgci.format = FMT;
@@ -15037,7 +15054,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
     // that pixel — the kill index that turns (x,y) dark is the culprit. Reuses the built pipelines/
     // descriptors; a fresh clear each pass. Env-gated, no default behavior. Used to locate a stray primitive
     // such as the #298 menu focus-ring sliver. Dumps iso_kill_<k>.bmp to PROSPER_FRAME_DIR.
-    if (batch_completed && FMT == VK_FORMAT_R8G8B8A8_UNORM &&
+    if (batch_completed && color_count && FMT == VK_FORMAT_R8G8B8A8_UNORM &&
         getenv("PROSPER_DRAW_ISO") && getenv("PROSPER_ISO_AT")) {
         static bool iso_done = false;
         int tx = -1, ty = -1; sscanf(getenv("PROSPER_ISO_AT"), "%d,%d", &tx, &ty);

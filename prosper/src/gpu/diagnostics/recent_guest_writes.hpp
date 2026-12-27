@@ -1,7 +1,8 @@
 #pragma once
-// The guest-memory writes prosper made most recently, for one question: a descriptor table holds
-// garbage -- did prosper write over it, or did the guest reuse the memory? Always on: a write costs
-// one slot of a fixed ring, and the ring is only searched when something is reported.
+// The guest-memory writes prosper made most recently, for two questions: a descriptor table holds
+// garbage -- did prosper write over it, or did the guest reuse the memory? And of two ranges, which
+// one did prosper write last? Always on: a write costs
+// one slot of a fixed ring, and the ring is only searched on a rare path.
 #include <cstdint>
 #include <string>
 
@@ -9,6 +10,9 @@ namespace prosper::gpu {
 
 // `origin` must outlive the process (a literal). `preserving`: the bytes did not change.
 void note_recent_guest_write(uint64_t addr, uint64_t size, const char* origin, bool preserving);
+
+// The place in that order of the newest remembered write that touched [addr, addr + size); zero: none.
+uint64_t recent_guest_write_serial(uint64_t addr, uint64_t size);
 
 // "prosper last wrote here 12.3 ms ago: dma-data 0x... +4096", or that none of the writes still
 // remembered touched [addr, addr + size), with how far back they reach.

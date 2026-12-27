@@ -52,6 +52,7 @@ struct ColorTargetState {
     // guest footprint is `samples` times its single-sample size (#3906 overlap checks).
     uint32_t log2_samples = 0;
     uint32_t mip0_depth = 0, resource_type = 0;
+    uint64_t dcc_base = 0;   // the compression metadata of the allocation; zero: not compressed
     bool in_mip_tail = false;
     // The view selects one layer and level of a flat single-sampled target, and `base` is where they start.
     bool layer_placed = false;

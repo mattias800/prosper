@@ -1,13 +1,16 @@
 // A pass that adds to a volume starts from what the volume's memory holds, unless the renderer has
 // the slices itself (Stray: fog cells written by a dispatch, then drawn into).
 #include "fixtures/render_runner.h"
+#include "gpu/diagnostics/recent_guest_writes.hpp"
 #include "gpu/texture/tile.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "shared/live/submit_renderer/volume_target_contents.hpp"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -142,6 +145,102 @@ TEST_F(VolumeTargetContents, AMetadataClearIsNotReadAsOldTexels) {
     volume.volume_guest_bytes = 0;
     volume.dcc_uniform_write_byte = 0xff;
     EXPECT_EQ(contents(load_), texels_);
+}
+
+// Kena's light volume: the first pass that ever draws to it finds garbage in its memory, and metadata
+// that says it was cleared to black with alpha one.
+class VolumeWithMetadata : public VolumeTargetContents {
+protected:
+    void SetUp() override {
+        VolumeTargetContents::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        load_.metadata = load_.base + kGuestBytes / 2;
+        ASSERT_LE(load_.shape.physical_bytes, kGuestBytes / 2);
+        codes_ = prosper::gpu::gfx10_dcc_metadata_bytes(kW, kH, kD, kMode, kBpe, true);
+        ASSERT_NE(codes_, 0u);
+        ASSERT_LE(codes_, kGuestBytes / 2);
+        load_.first_slice = 0;
+        load_.slice_count = kD;
+    }
+    void write_codes(int code) const {
+        std::memset(reinterpret_cast<void*>(load_.metadata), code, codes_);
+        prosper::gpu::note_recent_guest_write(load_.metadata, codes_, "test", false);
+    }
+    VolumeStart start(const VolumeSlotLoad& load) {
+        return volume_target_contents(cache_, false, load, nullptr);
+    }
+    size_t codes_ = 0;
+    static constexpr std::array<float, 4> kBlackAlphaOne{0.0f, 0.0f, 0.0f, 1.0f};
+};
+
+TEST_F(VolumeWithMetadata, ItsFirstPassStartsFromTheClearAndNotFromTheTexels) {
+    write_codes(0x40);
+    const VolumeStart whole = start(load_);
+    ASSERT_TRUE(whole.clear.has_value());
+    EXPECT_EQ(whole.clear.value_or(std::array<float, 4>{}), kBlackAlphaOne);
+    EXPECT_TRUE(whole.texels.empty());
+}
+
+TEST_F(VolumeWithMetadata, APassOverSomeSlicesLeavesTheOthersClearedToo) {
+    write_codes(0x40);
+    VolumeSlotLoad part = load_;
+    part.first_slice = 2;
+    part.slice_count = 3;
+    const VolumeStart some = start(part);
+    EXPECT_FALSE(some.clear.has_value());
+    ASSERT_EQ(some.texels.size(), texels_.size());
+    const std::array<uint8_t, 8> texel{0, 0, 0, 0, 0, 0, 0x00, 0x3c};   // half floats 0, 0, 0, 1
+    for (size_t at = 0; at < some.texels.size(); at += texel.size())
+        ASSERT_EQ(std::memcmp(some.texels.data() + at, texel.data(), texel.size()), 0) << at;
+}
+
+TEST_F(VolumeWithMetadata, UncompressedOrMixedMetadataLeavesTheTexels) {
+    write_codes(0xff);
+    EXPECT_EQ(contents(load_), texels_);
+    write_codes(0x40);
+    reinterpret_cast<uint8_t*>(load_.metadata)[codes_ / 2] = 0xff;
+    EXPECT_EQ(contents(load_), texels_);
+}
+
+// prosper writes texels and never the metadata, so a dispatch's result does not end the clear there.
+TEST_F(VolumeWithMetadata, TexelsWrittenAfterTheClearAreKept) {
+    write_codes(0x40);
+    prosper::gpu::note_recent_guest_write(load_.base, load_.shape.physical_bytes, "test", false);
+    EXPECT_EQ(contents(load_), texels_);
+    write_codes(0x40);   // cleared again
+    EXPECT_TRUE(start(load_).clear.has_value());
+}
+
+// Nor does a clear whose turn is not known: the bytes may be a later result.
+TEST_F(VolumeWithMetadata, AClearThatIsForgottenOrTiedIsNotTrusted) {
+    write_codes(0x40);
+    ASSERT_TRUE(start(load_).clear.has_value());
+    prosper::gpu::note_recent_guest_write(load_.base, load_.metadata - load_.base + codes_, "test",
+                                          false);   // one write over both
+    EXPECT_EQ(contents(load_), texels_);
+    write_codes(0x40);
+    for (uint32_t i = 0; i < 1u << 16; ++i)
+        prosper::gpu::note_recent_guest_write(0x10, 4, "elsewhere", false);
+    EXPECT_FALSE(start(load_).clear.has_value());
+    EXPECT_EQ(contents(load_), texels_);
+}
+
+// An integer target has no colour that a clear code could mean here.
+TEST_F(VolumeWithMetadata, AnIntegerVolumeIsNotStartedFromAClear) {
+    write_codes(0xc0);
+    load_.guest_format = VK_FORMAT_R16G16B16A16_UINT;
+    EXPECT_FALSE(start(load_).clear.has_value());
+}
+
+TEST_F(VolumeWithMetadata, ATrackedVolumeIsClearedOnlyByItsFlags) {
+    RttSurf& volume = drawn();
+    volume.volume_guest_bytes = 0;
+    volume.dcc_metadata_addr = load_.metadata;
+    volume.dcc_metadata_bytes = codes_;
+    write_codes(0x40);
+    EXPECT_EQ(contents(load_), texels_);
+    volume.dcc_metadata_dirty = volume.dcc_metadata_written = true;
+    EXPECT_EQ(start(load_).clear.value_or(std::array<float, 4>{}), kBlackAlphaOne);
 }
 
 TEST_F(VolumeTargetContents, AnUnprovenLayoutOrFormatIsNotGuessed) {

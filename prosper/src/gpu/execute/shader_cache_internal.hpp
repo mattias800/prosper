@@ -567,6 +567,7 @@ struct ShaderCompileKeyHash {
 
 struct CachedShader {
     SharedShaderWords spirv;
+    SpirvModule compute_module;   // the same words, for a compute program
     std::shared_ptr<const FragmentCompileCase> fragment_case;
     uint64_t identity = 0;
     mutable std::atomic<uint64_t> last_use{0};
@@ -582,12 +583,14 @@ struct CachedShader {
     // ordering is irrelevant to correctness and the stronger one costs nothing measurable here.
     CachedShader() = default;
     CachedShader(CachedShader&& other) noexcept
-        : spirv(std::move(other.spirv)), fragment_case(std::move(other.fragment_case)),
-          identity(other.identity), last_use(other.last_use.load()), bytes(other.bytes),
+        : spirv(std::move(other.spirv)), compute_module(std::move(other.compute_module)),
+          fragment_case(std::move(other.fragment_case)), identity(other.identity),
+          last_use(other.last_use.load()), bytes(other.bytes),
           writes_trip_witness(other.writes_trip_witness) {}
     CachedShader& operator=(CachedShader&& other) noexcept {
         if (this != &other) {
             spirv = std::move(other.spirv);
+            compute_module = std::move(other.compute_module);
             fragment_case = std::move(other.fragment_case);
             identity = other.identity;
             last_use.store(other.last_use.load());
@@ -597,12 +600,14 @@ struct CachedShader {
         return *this;
     }
     CachedShader(const CachedShader& other)
-        : spirv(other.spirv), fragment_case(other.fragment_case), identity(other.identity),
+        : spirv(other.spirv), compute_module(other.compute_module),
+          fragment_case(other.fragment_case), identity(other.identity),
           last_use(other.last_use.load(std::memory_order_relaxed)), bytes(other.bytes),
           writes_trip_witness(other.writes_trip_witness) {}
     CachedShader& operator=(const CachedShader& other) {
         if (this != &other) {
             spirv = other.spirv;
+            compute_module = other.compute_module;
             fragment_case = other.fragment_case;
             identity = other.identity;
             last_use.store(other.last_use.load(std::memory_order_relaxed), std::memory_order_relaxed);

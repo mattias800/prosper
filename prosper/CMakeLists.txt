@@ -3845,6 +3845,10 @@ if(TARGET prosper_core)
     SOURCES tests/gpu/resources/test_compressed_source_authority.cpp
     LIBRARIES prosper_core)
 
+  prosper_add_gtest(test_spirv_module
+    SOURCES tests/gpu/resources/test_spirv_module.cpp
+    LIBRARIES prosper_core)
+
   prosper_add_gtest(test_metadata_kind_correlation
     SOURCES tests/gpu/resources/test_metadata_kind_correlation.cpp
     LIBRARIES prosper_core)
@@ -7000,6 +7004,12 @@ endif()
       # PersistentDsKey's field membership.
       # Includes a shared fixture, which resolves from the `tests` root.
       # Reaches `shared/...` through render_runner.h, which resolves from `frontends`.
+      # A pass that only writes depth has no colour attachment.
+      prosper_add_gtest(test_depth_only_pass
+        SOURCES tests/render/test_depth_only_pass.cpp
+        INCLUDES tests frontends
+        LIBRARIES prosper_core Vulkan::Vulkan)
+
       prosper_add_gtest(test_ds_layer_stride
         SOURCES tests/render/test_ds_layer_stride.cpp
         INCLUDES tests frontends

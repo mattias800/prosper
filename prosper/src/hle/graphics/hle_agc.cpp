@@ -2809,14 +2809,7 @@ static void run_submit_piece(gpu::SubmitStream& stream, gpu::WaitPause& pause,
     gpu::prosper_gpu_set_fold_origin(async_compute ? 2 : 1);
     // #312: flush any earlier stream paused on a WAIT_REG_MEM — this submit may be its producer.
     gpu::flush_deferred_streams();
-    state.draws.clear();
-    state.dispatches.clear();
-    state.dma_copies.clear();
-    state.dma_data_records.clear();
-    state.dma_data_record_count = 0;
-    state.dma_data_records_truncated = false;
-    state.dma_execution_rejected = false;
-    state.ordered_memory_effects.clear();
+    state.begin_submit();
     state.capture_dma_data_records = gpu::begin_gpu_timeline_submit(g_submit_count + 1);
     std::vector<size_t> consumed(buffer_count);
     size_t applied;

@@ -3007,7 +3007,7 @@ int main(int argc, char** argv) {
         prosper::test::kGta5Cf9200Program.size(), &cf9200_table, cf9200_config);
     if (empty_cf9200_shader) {
         std::printf("  [control] CF9200 shader setup returned an empty module\n");
-        cf9200_compute.spirv.clear();
+        cf9200_compute.spirv = {};
     }
     cf9200_compute.user_sgprs = cf9200_config.user_sgprs;
     cf9200_compute.resources = std::make_shared<ShaderResourceTable>(cf9200_table);

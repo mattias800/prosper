@@ -8,6 +8,7 @@
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/live/folded_target_bits.hpp"
 #include "shared/live/live_renderer_internal.hpp"
+#include "shared/live/retired_watches.hpp"
 #include "shared/live/storage_dcc_plane.hpp"
 #include "shared/live/volume_publisher.hpp"
 
@@ -22,11 +23,6 @@
 #include <vector>
 
 namespace prosper::frontend {
-
-struct LayerBytes {
-    uint64_t begin = 0, bytes = 0;   // what a write touches; the whole block for a tail level
-    bool operator==(const LayerBytes&) const = default;
-};
 
 inline LayerBytes layer_guest_bytes(const prosper::gpu::TargetGuestLayout& layout) {
     if (!layout.block || !layout.bytes_per_texel || !layout.width || !layout.height) return {};
@@ -45,6 +41,11 @@ inline LayerBytes layer_guest_bytes(const prosper::gpu::TargetGuestLayout& layou
 
 // What the renderer knows about a target since it was last drawn.
 struct DrawnTarget {
+    DrawnTarget() = default;
+    ~DrawnTarget() { retired_watches().keep(watched, std::move(since_drawn)); }
+    DrawnTarget(const DrawnTarget&) = delete;
+    DrawnTarget& operator=(const DrawnTarget&) = delete;
+
     uint64_t number = 0;   // the later draw has the larger one
     uint64_t present = 0;   // the presented frame of the last draw
     // Whether the game wrote to the memory after the draw. Only for a target with pages of its own.
@@ -88,7 +89,9 @@ inline void note_target_guest_layout(uint64_t base, RttSurf& surface,
         (!layout.one_of_several && !target.was_a_face && range.bytes > kWatchedPlainTargetBytes))
         target.since_drawn = {};
     else if (!target.since_drawn || !target.since_drawn.rearm()) {
-        target.since_drawn = prosper::host::GuestWriteWatch::create(range.begin, range.bytes);
+        target.since_drawn = retired_watches().take(range);
+        if (!target.since_drawn || !target.since_drawn.rearm())
+            target.since_drawn = prosper::host::GuestWriteWatch::create(range.begin, range.bytes);
         // Pages that another watch already saw change join as changed; the draw is newer than that.
         if (target.since_drawn) (void)target.since_drawn.rearm();
     }

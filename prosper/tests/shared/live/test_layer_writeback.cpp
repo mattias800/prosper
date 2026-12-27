@@ -563,6 +563,39 @@ TEST_F(LayerWriteback, ADrawSamplesTheLevelsDrawnBefore) {
 }
 
 // Kena's sky light: nine texels that the game reads on the CPU.
+// Kena draws its shadow cubes over the same few ranges with a new record each time.
+TEST_F(LayerWriteback, ANewTargetTakesOverTheWatchOfTheLastOneThere) {
+    prosper::gpu::TargetGuestLayout layout;
+    layout.block = guest_;
+    layout.width = layout.height = kSize;
+    layout.bytes_per_texel = 4;
+    layout.tile_mode = kTile;
+    layout.one_of_several = true;
+    const auto drawn = [&](prosper::frontend::RttSurf& surface) {
+        prosper::frontend::note_target_guest_layout(guest_, surface, layout);
+        return static_cast<bool>(surface.drawn->since_drawn);
+    };
+    const auto created = [] { return prosper::host::guest_write_watch_stats().create_attempts; };
+    auto* const memory = reinterpret_cast<volatile uint8_t*>(guest_);
+    {
+        prosper::frontend::RttSurf first;
+        if (!drawn(first)) GTEST_SKIP() << "no write watches on this host";
+    }
+    memory[0] = 1;   // between the two targets
+    const auto before = created();
+    prosper::frontend::RttSurf second;
+    ASSERT_TRUE(drawn(second));
+    EXPECT_EQ(created(), before) << "no watch was built";
+    EXPECT_FALSE(second.drawn->overwritten_by_game()) << "that write is older than this draw";
+
+    prosper::frontend::RttSurf beside;
+    ASSERT_TRUE(drawn(beside));
+    EXPECT_EQ(created(), before + 1) << "a watch in use is not shared";
+    memory[0] = 2;
+    EXPECT_TRUE(second.drawn->overwritten_by_game());
+    EXPECT_TRUE(beside.drawn->overwritten_by_game());
+}
+
 TEST_F(LayerWriteback, ASmallTargetIsInGuestMemoryAfterItsSubmission) {
     for (const uint32_t tile : {kTile, 0u}) {
         SCOPED_TRACE(tile);

@@ -22,6 +22,7 @@ if(TARGET Vulkan::Vulkan)
     test_depth_cube_gpu
     test_depth_cube_source_snapshot
     test_depth_only_attachment_extent
+    test_depth_only_pass
     test_descriptor_array_render
     test_draw_resource_status
     test_ds_guest_plane_bytes

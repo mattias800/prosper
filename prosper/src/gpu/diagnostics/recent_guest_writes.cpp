@@ -45,6 +45,20 @@ void note_recent_guest_write(uint64_t addr, uint64_t size, const char* origin, b
     slot.serial.store(serial, std::memory_order_release);
 }
 
+uint64_t recent_guest_write_serial(uint64_t addr, uint64_t size) {
+    uint64_t newest = 0;
+    for (const Slot& slot : ring().slots) {
+        const uint64_t serial = slot.serial.load(std::memory_order_acquire);
+        if (serial <= newest) continue;
+        const uint64_t a = slot.addr.load(std::memory_order_relaxed),
+                       n = slot.size.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (slot.serial.load(std::memory_order_relaxed) != serial) continue;
+        if (a < addr ? addr - a < n : a - addr < size) newest = serial;
+    }
+    return newest;
+}
+
 std::string describe_recent_guest_write(uint64_t addr, uint64_t size) {
     const Ring& r = ring();
     const int64_t now = now_ns();

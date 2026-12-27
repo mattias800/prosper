@@ -238,6 +238,7 @@ struct DrawItem {
         // Why that extent is zero, for the diagnostics that pay for an unproved one (#4457).
         ColorExtentRefusal footprint_refusal = ColorExtentRefusal::None;
         TargetGuestLayout layer_layout;   // live only: a capture does not carry it
+        uint64_t dcc_base = 0;   // live only too: compression metadata of a single level, or zero
         // Conservative upper bound on the same bytes, for overlap tests only (never a snapshot
         // extent): the exact extent when proved, else color_target_footprint_bound_bytes().
         uint64_t footprint_bound_bytes = 0;
@@ -713,7 +714,7 @@ struct ComputeProgramFacts;   // gpu/execute/compute_program_facts.hpp
 
 struct DispatchWriteProbe;   // producer_taint.hpp
 struct ComputeItem {
-    std::vector<uint32_t> spirv;
+    SpirvModule spirv;
     std::vector<uint32_t> user_sgprs;
     std::shared_ptr<ShaderResourceTable> resources;
     ComputeLaunchDimensions launch;
@@ -851,7 +852,7 @@ SharedShaderWords recompile_graphics_shader_cached_shared(
 // Conditional marker lowerings validate their value-dependent dispatch proof before cache lookup.
 // Optional witness metadata describes only the returned exact module. A caller replacing or
 // transforming those words must derive fresh metadata. Refusal resets the output to false.
-std::vector<uint32_t> recompile_compute_shader_cached(
+SpirvModule recompile_compute_shader_cached(
     const uint32_t* code, size_t dwords, const ShaderResourceTable* resources,
     const ComputeShaderConfig& config, uint64_t* cache_identity = nullptr,
     RecompileDiagnosticContext diagnostic = {RecompileDiagnosticStage::Compute, 0},
@@ -2003,6 +2004,9 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
             binding.mip_level = rs.color_targets[slot].mip_level;
             binding.in_mip_tail = rs.color_targets[slot].in_mip_tail;
             binding.layer_layout = color_target_guest_layout(rs.color_targets[slot]);
+            // Beside smaller mips, level 0's metadata does not start at the allocation's.
+            binding.dcc_base =
+                rs.color_targets[slot].max_mip ? 0u : rs.color_targets[slot].dcc_base;
             binding.native_layout_known = rs.color_targets[slot].has_attrib3;
             binding.raw_snapshot_footprint_bytes =
                 color_target_physical_bytes(rs.color_targets[slot], &binding.footprint_refusal);
@@ -3735,6 +3739,8 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
         binding.mip_level = rs.color_targets[slot].mip_level;
         binding.in_mip_tail = rs.color_targets[slot].in_mip_tail;
         binding.layer_layout = color_target_guest_layout(rs.color_targets[slot]);
+        // Beside smaller mips, level 0's metadata does not start at the allocation's.
+        binding.dcc_base = rs.color_targets[slot].max_mip ? 0u : rs.color_targets[slot].dcc_base;
         binding.native_layout_known = rs.color_targets[slot].has_attrib3;
         binding.raw_snapshot_footprint_bytes =
             color_target_physical_bytes(rs.color_targets[slot], &binding.footprint_refusal);

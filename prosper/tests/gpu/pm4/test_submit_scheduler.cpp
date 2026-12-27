@@ -50,6 +50,11 @@ struct Buffer {
                                    4u, kDmaDataAddressSource});
         return *this;
     }
+    // STALL_COMMAND_BUFFER_PARSER
+    Buffer& stall() {
+        words.insert(words.end(), {0xC0000000u | (0x42u << 8u), 0u});
+        return *this;
+    }
 };
 
 // A jump runs `target` and then goes on behind itself.
@@ -217,6 +222,36 @@ TEST(SubmitScheduler, AQueuedLabelIsSeenWhileTheWorkerWritesIt) {
     }
     prosper_gpu_drain_completion_writes();
     EXPECT_EQ(missed, 0);
+}
+
+// Each stall is one step of its own submission. They were kept, and walked again, for as long as the
+// game ran.
+TEST(SubmitSchedulerDriver, ASubmissionDoesNotRepeatTheStallsOfEarlierOnes) {
+    prosper::register_builtin_hle();
+    const auto submit =
+        reinterpret_cast<uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(
+            prosper::Hle::lookup("UglJIZjGssM"));   // sceAgcDriverSubmitDcb
+    ASSERT_NE(submit, nullptr);
+    alignas(8) static uint64_t from = 1, to = 0;
+    const auto buffer = Buffer{}.copy(&to, &from).stall().stall();
+    struct {
+        const uint32_t* address;
+        uint32_t dwords, pad;
+    } const packet{buffer.words.data(), static_cast<uint32_t>(buffer.words.size()), 0};
+    static int steps;   // the executor finishes earlier drawing at every stall
+    set_deferred_graphics_retirer([] { ++steps; });
+    const auto steps_of_a_submission = [&] {
+        steps = 0;
+        submit(reinterpret_cast<uintptr_t>(&packet), 0, 0, 0, 0, 0);
+        prosper::Hle::return_hook_of("UglJIZjGssM")();
+        prosper_gpu_drain_completion_writes();
+        return steps;
+    };
+    const int first = steps_of_a_submission();
+    EXPECT_GE(first, 2);
+    EXPECT_EQ(steps_of_a_submission(), first);
+    EXPECT_EQ(steps_of_a_submission(), first);
+    set_deferred_graphics_retirer(nullptr);
 }
 
 // Through the driver's own entry, whose executor runs the copy: it is still unordered with the pipe

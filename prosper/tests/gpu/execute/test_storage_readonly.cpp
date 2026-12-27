@@ -208,7 +208,11 @@ void writers(bool lower_binding, bool independent, bool copied) {
         table.resources.push_back(alias);
     }
     auto item = compile(table, f.native, copied ? 8 : 16);
-    if (copied) copy_write_objects(item.spirv);
+    if (copied) {
+        std::vector<uint32_t> words = item.spirv;
+        copy_write_objects(words);
+        item.spirv = std::move(words);
+    }
     const auto report = validate_spirv_descriptor_interface(item.spirv, &table, 0,
                                                            SpirvShaderStage::Compute, false);
     check(report.ok() && report.storage_image_writes_complete != copied,
