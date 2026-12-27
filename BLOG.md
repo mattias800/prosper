@@ -21,6 +21,19 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-27
 
+### NVIDIA cards draw what they used to skip
+
+*Dragon Quest VII*'s waves and *Evergate*'s sky and clouds now show on an NVIDIA card
+([Dragon Quest VII](https://github.com/mattias800/prosper/issues/1874),
+[Evergate](https://github.com/mattias800/prosper/issues/1868)).
+
+![Dragon Quest VII title screen on NVIDIA, with waves](assets/screenshots/dragon-quest-vii-title-nvidia-partial-wave-20261227.webp)
+![Evergate main menu on NVIDIA](assets/screenshots/evergate-menu-nvidia-partial-wave-20261227.webp)
+
+The PS5 shades pixels in groups of 64 and NVIDIA in groups of 32. We used to skip a shader whenever we
+could not prove that this makes no difference. A PS5 also starts groups that are not full, so its
+shaders have to cope with them, and now we run such a shader as if every group were half empty.
+
 ### Dragon Quest VII's title has its sky and sea on NVIDIA
 
 *Dragon Quest VII*'s title screen shows its sky, clouds, sea and birds on a Windows PC with an NVIDIA card,

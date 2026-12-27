@@ -9,9 +9,9 @@ status: current
 clouds and sea were black. They were drawn, and then multiplied by the game's fog volume, which said
 "fully opaque". The compute program that fills it (hash `b37ebd5df804a316`) was refused where a guest
 Wave64 has no 64-wide host subgroup, so its target kept the cleared alpha 1, an extinction of 1 per unit
-of distance. The program now compiles and the scene shows. What is still wrong there: three fragment
-programs with light loops are refused (#5604). With their votes forced on in a throwaway build the
-waves, the sun's glints and the white gulls appear too.
+of distance. The program now compiles and the scene shows. The waves, the sun's glints and the white
+gulls came back the same day: the three fragment programs with light loops that were still refused
+(#5604) run as partly filled waves (ADR 0041). No draw of the title screen is refused there now.
 
 **Status as of 2026-07-31.** Current master reaches the localized, animated title screen at native
 3840x2160 from a genuinely isolated save. The validated route sends seven Cross pulses at 3, 6, 9,
@@ -1122,8 +1122,7 @@ blocker.
 
 - **#5604 (partly)** — on NVIDIA (32-lane fragment subgroups) two of the title's fragment programs were refused
   because their subgroup votes could not be proved independent of the width. Admitting them restores the blue glow
-  behind the title logo. A third program, a light loop with votes inside, is still refused there. The missing sky and
-  sea are a separate, cross-platform defect (#5521).
+  behind the title logo. The rest, light loops with votes inside, run as partly filled waves since ADR 0041.
 - **#1411** — Gen5 virtual interpolant registers (`0x10000000+n` → `SPI_PS_INPUT_CNTL_0..31`). Fixed
   #1373's "mostly white" title. Necessary, not sufficient.
 - **#1483** — `vgpr_write_count()` counted `v_readlane_b32` (VOP3 `0x360`) as a VGPR write although it
