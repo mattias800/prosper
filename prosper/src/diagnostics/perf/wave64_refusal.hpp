@@ -24,8 +24,8 @@ inline constexpr Counter kWave64RefusalCounters[] = {
     Counter::Wave64FragmentSubgroup, Counter::Wave64ComputeSubgroup
 };
 
-// The route a guest Wave64 program took (ADR 0028, Decision). Only Native, ProvenWidthIndependent and
-// Refused exist today; the other names are reserved so the vocabulary is named before the routes
+// The route a guest Wave64 program took (ADR 0028, Decision). Native, ProvenWidthIndependent,
+// WorkgroupExchange, PartialWave (ADR 0041) and Refused exist; the other names are reserved so the vocabulary is named before the routes
 // land, and nothing emits or counts them. ADR route 5 has two sub-routes (full-screen promotion and
 // the owned-wave route of #4384), so both are named. The names are what a log reader and the census
 // tools key on; a reserved name is renamed only by the PR that implements its route.
@@ -36,13 +36,14 @@ enum class Wave64Route : uint8_t {
     NLanes,
     FragmentPromoted,
     OwnedWave,
+    PartialWave,
     Refused,
     Count
 };
 inline constexpr size_t kWave64RouteCount = static_cast<size_t>(Wave64Route::Count);
 inline constexpr const char* kWave64RouteNames[] = {
     "native",  "proven-width-independent", "workgroup-exchange",
-    "n-lanes", "fragment-promoted",        "owned-wave", "refused"};
+    "n-lanes", "fragment-promoted",        "owned-wave", "partial-wave", "refused"};
 inline const char* wave64_route_name(Wave64Route route) {
     const size_t i = static_cast<size_t>(route);
     return i < kWave64RouteCount ? kWave64RouteNames[i] : "unknown";
@@ -50,7 +51,7 @@ inline const char* wave64_route_name(Wave64Route route) {
 // True for the routes that exist today and admit a program.
 inline constexpr bool wave64_route_admits_today(Wave64Route route) {
     return route == Wave64Route::Native || route == Wave64Route::ProvenWidthIndependent ||
-           route == Wave64Route::WorkgroupExchange;
+           route == Wave64Route::WorkgroupExchange || route == Wave64Route::PartialWave;
 }
 // Uses by route over any counter source with a count(Counter) member (a ledger window). A reserved
 // route reports 0. Refused is the sum of the four refusal counters.
@@ -60,6 +61,7 @@ uint64_t wave64_route_uses(const Source& source, Wave64Route route) {
         case Wave64Route::Native: return source.count(Counter::Wave64RouteNative);
         case Wave64Route::ProvenWidthIndependent: return source.count(Counter::Wave64RouteProven);
         case Wave64Route::WorkgroupExchange: return source.count(Counter::Wave64RouteExchange);
+        case Wave64Route::PartialWave: return source.count(Counter::Wave64RoutePartial);
         case Wave64Route::Refused: {
             uint64_t total = 0;
             for (Counter counter : kWave64RefusalCounters) total += source.count(counter);
@@ -214,8 +216,9 @@ inline std::string fragment_wave64_host_line(const FragmentWave64Host& host) {
             "[render] WARNING: this GPU cannot run PS5 Wave64 fragment programs at their own "
             "width (fragment subgroups %u..%u, exact-size-control=%d fragment-exact-size=%d "
             "fragment-subgroup-ops=%d; 64 lanes are needed). Programs proven independent of the "
-            "wave width still run; every other one has its draws DROPPED, so affected titles "
-            "lose geometry or lighting. Each is named once by a [wave64-unsupported] "
+            "wave width run, and most others run as partly filled waves. One that names a lane "
+            "by index has its draws DROPPED, so an affected title loses geometry or lighting. "
+            "Each is named once by a [wave64-unsupported] "
             "refusal=fragment/subgroup-contract line. GPUs with 64-lane fragment subgroups run "
             "them all (AMD RDNA under RADV, for example).\n",
             host.min_size, host.max_size, static_cast<int>(host.size_control),
@@ -246,6 +249,7 @@ inline void note_wave64_route(Wave64Route route, bool compute, uint32_t guest_wa
     if (compute ? thread_dispatch_skip_suppression() : thread_draw_drop_suppression()) return;
     add(route == Wave64Route::Native              ? Counter::Wave64RouteNative
         : route == Wave64Route::WorkgroupExchange ? Counter::Wave64RouteExchange
+        : route == Wave64Route::PartialWave       ? Counter::Wave64RoutePartial
                                                   : Counter::Wave64RouteProven);
 }
 
@@ -289,6 +293,12 @@ inline void note_proven_fragment_wave64(bool admitted, bool first_sighting, uint
     note_wave64_route(Wave64Route::ProvenWidthIndependent, false, 64u);
     if (first_sighting)
         announce_wave64_route(Wave64Route::ProvenWidthIndependent, false, 64u, program, identity);
+}
+// ADR 0041: each host subgroup runs as a guest wave whose upper lanes are unpopulated.
+inline void note_partial_wave_fragment(bool first_sighting, uint64_t program, uint64_t identity) {
+    note_wave64_route(Wave64Route::PartialWave, false, 64u);
+    if (first_sighting)
+        announce_wave64_route(Wave64Route::PartialWave, false, 64u, program, identity);
 }
 // Route 1 needs a REQUIRED 64-lane subgroup the device offered, and no lowering of the votes.
 inline void note_native_fragment_wave64(bool admitted, bool votes_lowered,

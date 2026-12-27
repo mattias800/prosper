@@ -10532,8 +10532,7 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             // as over one 64-lane wave? See rdna2_to_spirv.hpp for the two grounds a vote clears on
             // and for why value reachability alone was not one of them.
             //
-            // Legacy diagnostic-only route; live frontends select ProvenVotes above, never these
-            // flags. The historical title staging list has been removed. Across four titles, 38 of 49 modules reporting
+            // Diagnostic-only: live frontends never set allow_native_fragment_vote_width. Across four titles, 38 of 49 modules reporting
             // exactly WaveAny are provably width-independent and 11 are not, and the split runs
             // through titles rather than between them (Blue Prince 18 of 22, Blasphemous 2 1 of 8).
             // A title-wide answer would be wrong in both directions.
@@ -10543,7 +10542,8 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             // guest wave whose upper lanes are unpopulated, and lane id, vote, ballot and MBCNT all
             // compute that wave's answer exactly. The argument, and what it deliberately leaves out,
             // is at kFragmentWavePartialWaveExactReasons. Checked first because it needs no module
-            // analysis; the vote tier remains for the opt-out A/B (PROSPER_NO_PARTIAL_WAVE_FRAGMENT).
+            // analysis. Live frontends set it (ADR 0041; PROSPER_NO_PARTIAL_WAVE_FRAGMENT opts out), and it is
+            // reached only by a program lower_fragment_votes refused.
             const bool partial_wave_exact = bd.allow_partial_wave_fragment &&
                 prosper::gpu::fragment_wave_exact_on_partial_wave(
                     subgroup_reasons, required_fragment_subgroup_size,
@@ -10557,7 +10557,11 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 static std::mutex native_width_log_mutex;
                 static std::unordered_set<uint64_t> native_width_logged;
                 std::lock_guard<std::mutex> lock(native_width_log_mutex);
-                if (native_width_logged.insert(shader_key).second) {
+                const bool first_sighting = native_width_logged.insert(shader_key).second;
+                if (partial_wave_exact)
+                    prosper::diagnostics::perf::note_partial_wave_fragment(
+                        first_sighting, bd.fs_guest_addr, bd.fs_identity);
+                if (first_sighting) {
                     // Two spellings, one per tier, so a survey can count them separately. The
                     // first is unchanged: skip_survey.py and the census tools key on it.
                     if (partial_wave_exact)

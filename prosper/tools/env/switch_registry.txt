@@ -678,6 +678,7 @@ PROSPER_NO_PACK_RANGE  unclassified
 PROSPER_NO_PAIRED_AVX2_DETILE  unclassified
 PROSPER_NO_PAIRED_AVX2_TILE  unclassified
 PROSPER_NO_PAIRED_TILE_COPY  unclassified
+PROSPER_NO_PARTIAL_WAVE_FRAGMENT  selector  #3464  # the control arm of ADR 0041: refuse the Wave64 pixel shaders that would run as partly filled waves
 PROSPER_NO_PASS_BREAK_CENSUS  unclassified
 PROSPER_NO_PERF_ALARMS  unclassified
 PROSPER_NO_PERSISTENT_COMPUTE_BUFFERS  unclassified

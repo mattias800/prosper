@@ -160,6 +160,7 @@ enum class Counter : uint8_t {
     Wave64RouteNative,   // a host that offers the required 64-lane subgroup (required size 64)
     Wave64RouteProven,   // proven width-independent (FragmentWavePolicy::ProvenVotes)
     Wave64RouteExchange,   // a compute dispatch admitted through PROSPER_WAVE64_EXCHANGE (#4753)
+    Wave64RoutePartial,   // a host subgroup run as a partly filled guest wave (ADR 0041)
     // Fresh direct-fold WAIT_REG_MEM predicate evaluations only. Ordered-effect acceptance,
     // queued-without-evaluation waits and deferred rechecks do not enter this denominator.
     WaitRegMemDirectEvaluations,
