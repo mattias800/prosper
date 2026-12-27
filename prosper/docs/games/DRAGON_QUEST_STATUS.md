@@ -5,6 +5,14 @@ status: current
 
 # Dragon Quest VII Reimagined (`PPSA17942`) — title/name-entry status
 
+**NVIDIA, 2026-12-27.** The title screen on an RTX 4090 (Windows, `prosper-app`) had only the logo: sky,
+clouds and sea were black. They were drawn, and then multiplied by the game's fog volume, which said
+"fully opaque". The compute program that fills it (hash `b37ebd5df804a316`) was refused where a guest
+Wave64 has no 64-wide host subgroup, so its target kept the cleared alpha 1, an extinction of 1 per unit
+of distance. The program now compiles and the scene shows. What is still wrong there: three fragment
+programs with light loops are refused (#5604). With their votes forced on in a throwaway build the
+waves, the sun's glints and the white gulls appear too.
+
 **Status as of 2026-07-31.** Current master reaches the localized, animated title screen at native
 3840x2160 from a genuinely isolated save. The validated route sends seven Cross pulses at 3, 6, 9,
 12, 15, 18, and 30 seconds; the title first appeared at about 34 seconds and remained animated through
@@ -814,6 +822,15 @@ route, settings and observed checkpoint; a run with opt-in `PROSPER_NULL_PAGE=1`
 by that setting. No new runtime result or rung change is claimed here.
 
 ## Ruled out — eliminated, do not re-run these
+- **Black sky and sea on the NVIDIA title screen (2026-12-27): the refused fog program was the cause, and
+  these were not it.** Same route and machine each time.
+  - *The dropped draws* (the light-loop fragment programs, #5604). Forcing all of them on without the fog
+    fix left the sky black.
+  - *Missing or clipped draws.* `PROSPER_DRAW_STATS=1` counts 8,258,244 passing samples for the sky dome,
+    and clouds and sea pass too. All viewports are full size, so #4610's cause is not back.
+  - *The exposure.* 1/8192 follows from the game's own brightness limits (1474.56 / 0.18). It measured
+    8 instead of about 1,500 because the scene was already black.
+  - *Two outputs that share one texture.* That is handled (`image-alias`).
 - **Startup hang with no pad read (#2448): one cause is fixed by #5636, and these are not it.**
   In a live hung process the main thread waited for shader preloads behind one 64 KiB read of
   `pakchunk0-ps5.pak`. The bytes had arrived; the read's batch was never submitted, because two empty
