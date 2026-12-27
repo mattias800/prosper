@@ -807,6 +807,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME windows_system_error_trace_logic
            COMMAND "${Python3_EXECUTABLE}" -m pytest -q
                    "${CMAKE_SOURCE_DIR}/tools/dbg/test_windows_system_error_trace.py")
+  add_test(NAME revision_dependency_names
+           COMMAND "${Python3_EXECUTABLE}" -m pytest -q
+                   "${CMAKE_SOURCE_DIR}/tools/revision/test_dependency_names.py")
   add_test(NAME rdna2_reference_logic
            COMMAND "${Python3_EXECUTABLE}" -m pytest -q
                    "${CMAKE_SOURCE_DIR}/tests/tools/test_rdna2_ref.py")

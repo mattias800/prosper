@@ -12,7 +12,7 @@ import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 MAX_UNITS, MAX_PATHS, MAX_BYTES = 1024, 16384, 256 * 1024 * 1024
@@ -112,6 +112,35 @@ def unwrap_compiler(args, search_path=None):
     return real, [str(real)] + list(rest[1:])
 
 
+ESCAPED = re.compile(r"\\([ \t#\\])")
+TOKEN = re.compile(r"(?:\\[ \t#\\]|\S)+")
+
+
+def make_tokens(text):
+    """Dependency names of one Make rule. Only escapes of whitespace, # and backslash are decoded."""
+    tokens = TOKEN.findall(text)
+    if any("$" in token for token in tokens):
+        raise ValueError("Make expansion dependency unsupported")
+    return [ESCAPED.sub(r"\1", token) for token in tokens]
+
+
+# Every unit names mostly the same headers, and one run is one point in time, so each path is resolved
+# once. Without this the resolving took most of the run on Windows (900 units, 500 headers each).
+@cache
+def resolved_dependency(path):
+    return path.resolve(strict=True)
+
+
+@cache
+def front_end(compiler):
+    """GCC's cc1plus behind `compiler`, or None when the driver has no separate front end."""
+    front = subprocess.run([str(compiler), "-print-prog-name=cc1plus"], capture_output=True,
+                           text=True, timeout=10)
+    if front.returncode == 0 and front.stdout.strip() != "cc1plus":
+        return Path(front.stdout.strip()).resolve(strict=True)
+    return None
+
+
 def dependencies(command):
     args = command.get("arguments") or argv(command["command"])
     if not args or any(x.startswith("@") for x in args):
@@ -142,25 +171,7 @@ def dependencies(command):
     # of whitespace/#/$/backslash are decoded. Literal dollar paths are unsupported rather than
     # mistaken for Make expansion. Dependency existence is checked before any hashing.
     text = text[len("prosper:"):].strip()
-    tokens, current = [], ""
-    k = 0
-    while k < len(text):
-        ch = text[k]
-        if ch == "\\" and k + 1 < len(text) and text[k + 1] in " \t#\\":
-            current += text[k + 1]
-            k += 2
-            continue
-        if ch.isspace():
-            if current:
-                tokens.append(current)
-                current = ""
-        else:
-            if ch == "$":
-                raise ValueError("Make expansion dependency unsupported")
-            current += ch
-        k += 1
-    if current:
-        tokens.append(current)
+    tokens = make_tokens(text)
     if not tokens or len(tokens) > MAX_PATHS:
         raise ValueError("compiler dependency count")
     paths = {compiler}
@@ -168,12 +179,11 @@ def dependencies(command):
         path = Path(token)
         if not path.is_absolute():
             path = Path(command["directory"]) / path
-        paths.add(path.resolve(strict=True))
+        paths.add(resolved_dependency(path))
     # GCC's actual front-end is separate from its driver; clang normally uses its driver binary.
-    front = subprocess.run([str(compiler), "-print-prog-name=cc1plus"], capture_output=True,
-                           text=True, timeout=10)
-    if front.returncode == 0 and front.stdout.strip() != "cc1plus":
-        paths.add(Path(front.stdout.strip()).resolve(strict=True))
+    front = front_end(compiler)
+    if front is not None:
+        paths.add(front)
     return paths
 
 
@@ -213,6 +223,7 @@ def secondary_commands(commands_path, root, required):
 
 
 def fingerprint(commands_file, root, secondary_required=False):
+    resolved_dependency.cache_clear()   # a second call in one process is a new point in time
     commands_path = Path(commands_file)
     root = Path(root).resolve(strict=True)   # see secondary_commands
     if commands_path.stat().st_size > 32 * 1024 * 1024:
@@ -224,7 +235,7 @@ def fingerprint(commands_file, root, secondary_required=False):
     if not selected or len(selected) > MAX_UNITS:
         raise ValueError("core command count")
     paths = set()
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=min(16, os.cpu_count() or 6)) as pool:
         for dependency_set in pool.map(dependencies, selected):
             paths.update(dependency_set)
             if len(paths) > MAX_PATHS:
