@@ -2366,9 +2366,13 @@ if(TARGET prosper_core)
   # ONE active-colour-binding policy, shared by pass grouping and same-pass feedback detection, built
   # from a real DrawItem. A second, looser copy of this rule classified stale named state as a live
   # binding (#2550 review).
-  prosper_add_gtest(test_mrt_binding
-    SOURCES frontends/shared/tests/test_mrt_binding.cpp
-    INCLUDES frontends src)
+  # The header names VkFormat, so the target needs the Vulkan include path.
+  if(TARGET Vulkan::Vulkan)
+    prosper_add_gtest(test_mrt_binding
+      SOURCES frontends/shared/tests/test_mrt_binding.cpp
+      INCLUDES frontends src
+      LIBRARIES Vulkan::Vulkan)
+  endif()
 
   # Retained clear ownership/admission and backend clear priority, without a device (#4624).
   prosper_add_gtest(test_color_slot_clear
