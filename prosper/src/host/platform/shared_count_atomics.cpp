@@ -8,11 +8,12 @@
 // that copy unrelated pointers wait for each other.
 //
 // These definitions replace the library's two. They are found first because the static libstdc++ is
-// searched after the program's own objects. A toolchain with the builtins inlines both and defines the
-// macro, so this file is empty there.
+// searched after the program's own objects. A toolchain with the builtins defines both inline, so this
+// file must be empty there. GCC 16 renamed the macro that says so; GCC 15 and older use the first name.
 #include <cstddef>   // defines __GLIBCXX__
 
-#if defined(__GLIBCXX__) && !defined(_GLIBCXX_ATOMIC_WORD_BUILTINS)
+#if defined(__GLIBCXX__) && !defined(_GLIBCXX_ATOMIC_BUILTINS) && \
+    !defined(_GLIBCXX_ATOMIC_WORD_BUILTINS)
 #include <ext/atomicity.h>
 
 namespace __gnu_cxx {

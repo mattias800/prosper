@@ -213,6 +213,7 @@ namespace {
 std::vector<uint32_t> mask_word_on_one_arm() {
     std::vector<uint32_t> code;
     high_lanes_only(code);
+    f::spill(code, 126, 0);
     f::spill(code, 127, 1);
     code.insert(code.end(), {base::mov(21, 128), base::mov(22, 128), 0xbf068000u, 0xbf840002u});
     f::reload(code, 21, 1);
@@ -229,7 +230,13 @@ TEST(PortableMaskSlots, WordTheArmsDisagreeOnStaysUnreadable) {
     auto code = mask_word_on_one_arm();
     code.push_back(0x7e080215u);   // v4 = s21
     base::sink(code, 126);
-    expect_refusal(code, "", true);
+    expect_refusal(code, "portable-mask-half-data-unavailable", true);
+}
+TEST(PortableMaskSlots, PairWithAWordTheArmsDisagreeOnStaysUnreadable) {
+    auto code = mask_word_on_one_arm();
+    f::reload(code, 20, 0);   // s20 is a mask half again; s21 is still open
+    base::sink(code, 20);
+    expect_refusal(code, "portable-mask-half-pair-unavailable", true);
 }
 TEST(PortableMaskSlots, CopiedSlotsKeepTheirValueAfterTheOriginalWordChanges) {
     auto code = f::program(false, true);

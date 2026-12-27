@@ -306,8 +306,9 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             continue;
         const ScalarSourceRead read = scalar_source_read(in, source);
         if (read == ScalarSourceRead::None) continue;
-        // A mask pair is listed only while the write that made it stands, on every path. So both its
-        // words are certain, whatever a neighbouring pair that shares one of them held before.
+        // A write of a whole mask pair made both its words certain, whatever a neighbouring pair that
+        // shares one of them held before. A one-word reload lists its pair too, with the other word
+        // still open: there the emitter refuses the read, because it needs the role of both words.
         if (read == ScalarSourceRead::Pair && source_is_mask(operand)) continue;
         const int first = operand.value;
         const int last = first + static_cast<int>(read);
