@@ -300,6 +300,15 @@ struct BackendColorTarget {
     // What each volume slot's memory holds: every slice, rows tight, in the attachment's texels. A
     // pass that LOADs starts the slices the backend holds no copy of from here. Null: nobody knows.
     std::array<const uint8_t*, prosper::gpu::kColorTargetCount> volume_contents{};
+    // The same as an image, and preferred: 3D, on this device, with the attachment's format and the
+    // volume's extent. It returns to `layout`. `lease` keeps it alive and unwritten until the pass
+    // completed.
+    struct VolumeImage {
+        VkImage image = VK_NULL_HANDLE;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
+        std::shared_ptr<void> lease;
+    };
+    std::array<VolumeImage, prosper::gpu::kColorTargetCount> volume_images{};
     // Zero means no complete guest layout bound, independently of native image validity.
     std::array<uint64_t, prosper::gpu::kColorTargetCount> guest_footprint_bytes{};
 };

@@ -164,6 +164,8 @@ inline const char* write_back_layer(uint64_t base, RttSurf& surface, const Layer
     if (linear && surface.guest_layout.one_of_several) return "a linear array";
     std::vector<uint8_t> texels;
     if (const char* why_not = guest_texels(base, surface, texels, batch)) return why_not;
+    // Draws recorded before this may read the bytes in place.
+    if (!complete_batch(batch)) return "the draws before it did not complete";
     // A watch keeps its pages read-only until a write is announced.
     prosper::host::guest_write_watch_notify_host_write(range.begin, range.bytes);
     if (range.bytes > UINT32_MAX ||

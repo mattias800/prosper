@@ -66,6 +66,8 @@ int interruptible_cond_broadcast(pthread_cond_t* cond);
 // No-op on native POSIX hosts.
 void interruptible_cond_forget(pthread_cond_t* cond);
 int interruptible_mutex_lock(pthread_mutex_t* mutex);
+// The same for at most `ns`, then ETIMEDOUT.
+int interruptible_mutex_lock_for(pthread_mutex_t* mutex, uint64_t ns);
 
 // Windows applies SetThreadContext only after a blocked syscall returns. Wake the target's exact
 // registered WaitOnAddress or pthread-condition wait so it can enter its redirected context.

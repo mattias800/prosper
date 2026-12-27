@@ -75,6 +75,11 @@ bool hidden_guest_pages_take_protection(uint64_t addr, uint64_t bytes, bool read
 // 0: nothing changed and the caller must copy.
 uint64_t defer_guest_result(const DeferredGuestResult& result);
 
+// Moves when a result is hidden behind guest pages or a mapping of direct memory changes. While it
+// stands still, a range that was brought home stays home and guest_range_in_direct_memory answers
+// the same.
+uint64_t guest_view_serial();
+
 // Copy home every deferred byte in [addr, addr+bytes) and open the pages.
 void bring_guest_bytes_home(uint64_t addr, uint64_t bytes, GuestResultReader reader);
 // The same for a physical range: ahead of a write that goes through the backing file.

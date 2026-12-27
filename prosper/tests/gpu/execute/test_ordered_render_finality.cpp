@@ -51,6 +51,12 @@ protected:
             0xf800180fu, 0x03020100u, 0xbf810000u,
         };
         const std::vector<uint32_t> cs{0x7e000280u, 0xbf810000u};
+        const std::vector<uint32_t> nested_cs{
+            0xf40c0600u, 0xfa000040u,   // T# s[24:31] from entry s[0:1]+64
+            0xf4080a00u, 0xfa000004u,   // the pixel program's two loads
+            0xf4080b14u, 0xfa000010u, 0x7e00022fu, 0x7e020280u, 0x7e040280u,
+            0x7e060280u,   // v0 = s47
+            0x7e080280u, 0x7e0a0280u, 0xf0200f08u, 0x00060004u, 0xbf810000u};   // image_store 0,0
         const auto create = prosper::Hle::lookup("f3dg2CSgRKY");
         ASSERT_TRUE(create);
         const auto register_program = [&](Program& program, const auto& code, uint32_t type,
@@ -81,6 +87,7 @@ protected:
         register_program(vertex_, vs, 2, P::SPI_SHADER_PGM_LO_ES, P::SPI_SHADER_PGM_HI_ES);
         register_program(fragment_, ps, 1, P::SPI_SHADER_PGM_LO_PS, P::SPI_SHADER_PGM_HI_PS);
         register_program(compute_, cs, 0, P::COMPUTE_PGM_LO, P::COMPUTE_PGM_HI);
+        register_program(nested_compute_, nested_cs, 0, P::COMPUTE_PGM_LO, P::COMPUTE_PGM_HI);
         register_program(flat_fragment_, flat_ps, 1, P::SPI_SHADER_PGM_LO_PS,
                          P::SPI_SHADER_PGM_HI_PS);
     }
@@ -229,7 +236,7 @@ protected:
         std::vector<uint32_t> draws;
         std::vector<uint32_t> words;
     };
-    static inline Program vertex_, fragment_, compute_, flat_fragment_;
+    static inline Program vertex_, fragment_, compute_, nested_compute_, flat_fragment_;
     static inline OrderedRenderFinality* active_ = nullptr;
     static constexpr uint64_t page_ = 0x10000u;
     static constexpr uint64_t submit_ = 4280u;
@@ -317,6 +324,42 @@ TEST_F(OrderedRenderFinality, DispatchTailRetiresBeforeEmptyFinalPublication) {
     const auto final = std::find(events_.begin(), events_.end(), 'F');
     ASSERT_NE(final, events_.end());
     EXPECT_LT(retired, final);
+}
+
+// Such a program is answered from bytes copied while its dispatch is prepared, and the draws before
+// it may still be writing them.
+TEST_F(OrderedRenderFinality, ADispatchThatCopiesGuestMemoryRunsAfterTheDeferredDraws) {
+    auto state = two_draws();
+    for (const auto& reg : nested_compute_.registers) state.sh[reg.offset] = reg.value;
+    state.sh[P::COMPUTE_USER_DATA_0] = static_cast<uint32_t>(guest_);
+    state.sh[P::COMPUTE_USER_DATA_0 + 1u] = static_cast<uint32_t>(guest_ >> 32u);
+    state.sh[P::COMPUTE_PGM_RSRC2] = 2u << P::COMPUTE_PGM_RSRC2_USER_SGPR_SHIFT;
+    const uint64_t image = guest_ + 0x3000u;   // RGBA8 4x4, 4 KiB tiles
+    const std::array<uint32_t, 8> descriptor{static_cast<uint32_t>(image >> 8u),
+                                             static_cast<uint32_t>(image >> 40u) | 56u << 20u |
+                                                 3u << 30u,
+                                             3u << 14u, 0xfacu | 5u << 20u | 9u << 28u};
+    std::memcpy(reinterpret_cast<void*>(guest_ + 64u), descriptor.data(), sizeof descriptor);
+    GpuState::Dispatch dispatch;
+    dispatch.threads_x = dispatch.threads_y = dispatch.threads_z = 1;
+    dispatch.command_order = 300;
+    state.dispatches.push_back(dispatch);
+    bool copied = false;
+    set_submit_compute([&](const std::vector<ComputeItem>& items) {
+        events_.push_back('C');
+        const ShaderResource* child =
+            items.front().resources ? items.front().resources->by_fetch_pc(4) : nullptr;
+        copied = child && child->host_data;
+        return true;
+    });
+    set_graphics_deferred_wait_for_test(1);
+    execute(state);
+    ASSERT_GE(observations_.size(), 2u);
+    EXPECT_TRUE(observations_[1].phase.defer_batch_completion);
+    const auto compute = std::find(events_.begin(), events_.end(), 'C');
+    ASSERT_NE(compute, events_.end());
+    EXPECT_EQ(*(compute - 1), 'T') << "the draws were still running";
+    EXPECT_TRUE(copied) << "the program's nested load has no source";
 }
 
 TEST_F(OrderedRenderFinality, RefusedDispatchTailStillFinalizesEarlierDraws) {

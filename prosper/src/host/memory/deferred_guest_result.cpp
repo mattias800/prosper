@@ -93,6 +93,10 @@ State& state() {
 SignalSafeLock g_lock;
 // Lets every hook on a hot path return without the lock when nothing is hidden.
 std::atomic<uint64_t> g_hidden_pages{0};
+std::atomic<uint64_t> g_view_serial{1};
+void views_changed() {
+    g_view_serial.fetch_add(1, std::memory_order_release);
+}
 std::atomic<bool> g_stopped{false};
 std::atomic<uint64_t> g_eager_results{0}, g_eager_bytes{0};
 std::atomic<uint64_t> g_refused_calls{0};
@@ -305,6 +309,7 @@ void bring_range_home(State& s, uint64_t begin, uint64_t end, GuestResultReader 
 }
 
 void insert_alias(State& s, const Alias& alias) {
+    views_changed();
     if (s.alias_count == kMaxAliases) {
         s.aliases_complete = false;   // an unknown view cannot be hidden: stop deferring
         return;
@@ -327,6 +332,7 @@ void split_alias(State& s, uint64_t addr) {
     insert_alias(s, upper);
 }
 void remove_aliases(State& s, uint64_t begin, uint64_t end) {
+    views_changed();
     split_alias(s, begin);
     split_alias(s, end);
     Alias* first = alias_after(s, begin);
@@ -366,6 +372,7 @@ bool hide(State& s, const Span& span, uint32_t index, uint64_t first_page,
         page->index = static_cast<uint32_t>((span.addr + done - first_page) / kPage) & 0x7fffffffu;
     }
     set_hidden_pages(s, s.hidden_pages + span.bytes / kPage - replaced);
+    views_changed();
     if (open_begin == open_end) return true;
     // Before the pages close, so that whoever finds them closed also finds the generation moved.
     // guest_memory_map.hpp asks for the other order because of remembered answers; these are about
@@ -443,6 +450,7 @@ void deferred_guest_results_set_backing(int fd, uint64_t size) {
     bring_results_home(s);
     s.backing = usable ? fd : -1;
     ++s.backing_serial;
+    views_changed();
     s.backing_bytes = usable ? pages * kPage : 0;
 }
 
@@ -604,6 +612,10 @@ uint64_t defer_guest_result(const DeferredGuestResult& made) {
     }
     enforce_budget(version);
     return version;
+}
+
+uint64_t guest_view_serial() {
+    return g_view_serial.load(std::memory_order_acquire);
 }
 
 void bring_guest_bytes_home(uint64_t addr, uint64_t bytes, GuestResultReader reader) {

@@ -253,12 +253,6 @@ static uint64_t default_on_old(const char* t) {
     return (!t || std::strtol(t, nullptr, 0) != 0) ? 1 : 0;
 }
 
-// --- src/hle/kernel/hle_kernel.cpp : PROSPER_MUTEX_FAIR_US -------------------------------------
-static uint64_t fair_us_new(const char* n, const char* t) {
-    return env_u64_or_default_capped(n, t, 3000ull, INT_MAX, "us");
-}
-static uint64_t fair_us_old(const char* t) { return t ? (uint64_t)(unsigned)std::atoi(t) : 3000ull; }
-
 // --- src/hle/input/hle_pad.cpp : PROSPER_PAD_FRAME_HOLD / PROSPER_PAD_READ_HOLD ----------------
 static uint64_t pad_frame_hold_new(const char* n, const char* t) {
     return env_u64_or_default_capped(n, t, 8ull, INT64_MAX, "flips");
@@ -524,9 +518,6 @@ static const Site kSites[] = {
      default_on_old, "true", 1, "0", 0},
     {"mb3_freelist.cpp PROSPER_MB3_TRACK_TLS", "PROSPER_MB3_TRACK_TLS", default_on_new,
      default_on_old, "enabled", 1, "0", 0},
-
-    {"hle_kernel.cpp PROSPER_MUTEX_FAIR_US", "PROSPER_MUTEX_FAIR_US", fair_us_new, fair_us_old,
-     "3ms", 3000ull, "500", 500ull},
 
     {"hle_pad.cpp PROSPER_PAD_FRAME_HOLD", "PROSPER_PAD_FRAME_HOLD", pad_frame_hold_new,
      pad_hold_old, "16 flips", 8ull, "16", 16ull},

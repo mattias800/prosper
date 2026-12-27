@@ -28,7 +28,8 @@ One run per row, from a build with #4635 (open, under review) applied. The break
   the wait is mostly latency and serial CPU work, not a saturated GPU.
 - Cheap local wins were tried first in #4635 (shared constant-ring arena, block-granular refresh). What
   remains is per-dispatch serial work that only overlap can hide.
-- **Stage 2 (`PROSPER_GRAPHICS_DEFERRED_WAIT=1`): no failure observed.** An earlier version of this note
+- **Stage 2: no failure observed.** (It is the default since 2026-12-27, after 14 titles compared
+  equal on Linux/RADV; `PROSPER_GRAPHICS_DEFERRED_WAIT=0` waits after each span as before.) An earlier version of this note
   claimed Stage 2 breaks the title. That was wrong. The log line it relied on, `WaitRegMem ... NOT
   satisfied at fold time ... dependency violated`, is the default fold's message (printed when
   `PROSPER_WAIT_DEFER`, a different switch, is unset); it appears without Stage 2, 40 lines per 45 s run.
@@ -178,3 +179,12 @@ and writeback work, not overlapping it; the first such cut is the GPU retile of 
 No speed-up is measured here. The ceiling for Stage 1 on GTA V was bounded at about 5 % of wall time in
 #3948; Black Flag's compute-heavy frame may be higher, but that is a hypothesis until step 2's observation
 mode reports how many dispatches could actually have stayed pending.
+
+## Kena's cave: overlapping independent dispatches is not worth it (2026-12-27)
+
+`PROSPER_PIPELINE_OBSERVE=1`, *Kena* cave route, 640 s, Linux/RADV, 331,776 dispatches. Compute took 167.7 s
+of the submission thread's time. The optimistic model (ranges only, depth 64) predicts 91% of that, the
+pessimistic one (every graphics span and DMA a retirement point) 94%: at most 15 s of 640 s, 2.4%. The reason
+is in the retire counts: 269,816 of the retirements are range conflicts, i.e. a dispatch that reads what an
+earlier one wrote. What would help such a chain is recording it behind a barrier with the intermediate result
+left on the GPU, not retiring out of the way; the queue above does not model that.

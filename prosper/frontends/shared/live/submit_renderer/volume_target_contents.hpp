@@ -6,6 +6,7 @@
 // hid the whole scene.
 #pragma once
 
+#include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer_internal.hpp"
 #include "shared/live/volume_publisher.hpp"
 #include "shared/rtt/volume_producer_shape.hpp"
@@ -29,10 +30,17 @@ struct VolumeSlotLoad {
 const char* bring_volume_memory_current(RttCache& cache, bool invalidate_ds, uint64_t base,
                                         uint64_t bytes, SubmissionBatch* batch);
 
-// Every slice of the volume, rows tight, or nothing when the renderer already holds the view's
-// slices or the memory cannot be read as this target (which is reported). May drain guest writes and
-// so erase entries of `cache`. `batch`: recorded work not submitted yet, which may have drawn it.
-std::vector<uint8_t> volume_target_contents(RttCache& cache, bool invalidate_ds,
-                                            const VolumeSlotLoad& load, SubmissionBatch* batch);
+// What a pass starts from: the image a dispatch stored the volume to, while that is still what memory
+// holds, else every slice read from memory, rows tight.
+struct VolumeStart {
+    LiveComputeImageImport image;
+    std::vector<uint8_t> texels;
+};
+
+// Nothing when the renderer already holds the view's slices or the memory cannot be read as this
+// target (which is reported). May drain guest writes and so erase entries of `cache`. `batch`:
+// recorded work not submitted yet, which may have drawn it.
+VolumeStart volume_target_contents(RttCache& cache, bool invalidate_ds, const VolumeSlotLoad& load,
+                                   SubmissionBatch* batch);
 
 }   // namespace prosper::frontend::submit_renderer

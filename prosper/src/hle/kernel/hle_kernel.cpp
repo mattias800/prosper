@@ -8,7 +8,7 @@
 #include "hle/dispatch/nid.hpp"
 #include "hle/kernel/guest_thread_handle.hpp"   // Windows: guest-readable ScePthread objects
 #include "hle/kernel/sce_errno.hpp"
-#include "diagnostics/env_numeric.hpp"   // #3267: a typo must not remove the fairness yield
+#include "hle/sync/mutex_fairness.hpp"
 #include "diagnostics/native_host_wait.hpp"
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
 #include "host/image/exec_image.hpp"      // describe_code_address (host frame naming)
@@ -543,13 +543,11 @@ namespace {
             found->second.depth = 1;
         }
     }
-    // True when this thread holds the mutex at depth > 1: an inner unlock of a recursive guest
-    // mutex would leave the lock held, so the fairness sleep must not fire on it (#2988 review A).
-    bool guest_mutex_held_recursively(pthread_mutex_t* mutex) {
+    bool guest_mutex_held_by_self(pthread_mutex_t* mutex) {
         std::lock_guard<std::mutex> lock(g_guest_mutex_state_mutex);
         auto found = g_guest_mutex_states.find(mutex);
         return found != g_guest_mutex_states.end() &&
-               found->second.owner == (uint64_t)pthread_self() && found->second.depth > 1;
+               found->second.owner == (uint64_t)pthread_self();
     }
     bool guest_mutex_released(pthread_mutex_t* mutex) {
         std::lock_guard<std::mutex> lock(g_guest_mutex_state_mutex);
@@ -570,7 +568,15 @@ namespace {
     inline bool guest_mutex_self_deadlock(pthread_mutex_t*) { return false; }
     inline bool guest_mutex_not_owned_by_self(pthread_mutex_t*) { return false; }
     inline void guest_mutex_acquired(pthread_mutex_t*) {}
-    inline bool guest_mutex_held_recursively(pthread_mutex_t*) { return false; }
+    // Only asked about a mutex somebody has waited long for.
+    inline bool guest_mutex_held_by_self(pthread_mutex_t* mutex) {
+#if defined(__GLIBC__)
+        return __atomic_load_n(&mutex->__data.__owner, __ATOMIC_RELAXED) == (int)sctid();
+#else
+        (void)mutex;
+        return true;   // unknown: never stand back from a lock that may be the caller's own
+#endif
+    }
     inline bool guest_mutex_released(pthread_mutex_t*) { return false; }
 #endif
 #ifdef _WIN32
@@ -879,7 +885,7 @@ uint64_t guest_mutex_lock_slot(uint64_t slot_addr) {
     auto* m = ensure_mutex(slot_addr); if (!m) return 0x16;
     if (guest_mutex_self_deadlock(m)) return mtx_report("lock", slot_addr, m, EDEADLK);
     mtx_waitlog_report_block(m, slot_addr);
-    const int result = interruptible_mutex_lock(m);
+    const int result = lock_guest_mutex_fairly(m, guest_mutex_held_by_self);
     if (result == 0) {
         guest_mutex_acquired(m); mtx_waitlog_record(m);
         // PROSPER_SYNCLOG: record the true host TID at acquisition for AK-range slots so a later
@@ -900,64 +906,9 @@ uint64_t guest_mutex_lock_slot(uint64_t slot_addr) {
 uint64_t guest_mutex_unlock_slot(uint64_t slot_addr) {
     HostTcbScope host_tcb;                      // #3623
     auto* m = ensure_mutex(slot_addr); if (!m) return 0x16;
-    // PROSPER_MUTEX_FAIR: glibc's futex handoff is not FIFO — an unlocker that re-locks in a tight
-    // pump (Wwise's 187 Hz render loop vs its BankManager) can starve a woken waiter indefinitely,
-    // because the wake is asynchronous and the unlocker's cmpxchg wins every race. Scoped to the
-    // AkSoundEngine slot range that owns the contended lock (#2981); penalizing every guest mutex
-    // system-wide costs throughput for no benefit here.
-    // DEFAULT ON since #3090. It was opt-in, and GRIS therefore shipped deadlocked: its opening FMV
-    // froze the whole guest -- all 72 threads asleep, no thread in state R, the render thread making
-    // no HLE calls at all because it was parked on a futex nobody would release. Measured on a New
-    // Game route, 180 s, three runs each:
-    //
-    //     off  10,620 frames   48 "Forcing submitDone to avoid TRC R4089 breach"   (frozen)
-    //     on   23,700-42,300   0-1                                                 (plays through)
-    //
-    // The freeze is what this fairness sleep already existed to prevent -- the comment below has
-    // named GRIS's bank commit since #2981 -- so the defect was the DEFAULT, not the mechanism.
-    // Leaving a fix for a known deadlock behind an environment variable means every user meets the
-    // deadlock and nobody meets the fix.
-    //
-    // Turning it on is cheap because the effect is already address-scoped to the AkSoundEngine slot
-    // range below: a title that does not use Wwise never reaches the sleep. Verified on Alex Kidd
-    // (no Wwise), which is unaffected: 10,920 frames off, 13,800 on.
-    const bool fair = [] {
-        static const bool off = getenv("PROSPER_NO_MUTEX_FAIR") != nullptr;
-        return !off;
-    }();
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__GLIBC__)
-    // glibc layout only: bit1 of the first word is the waiters flag. On other libc/platforms the
-    // first word means something else entirely (macOS: a signature constant with that bit set,
-    // which would make the predicate always-true), so fairness stays off there. The read is a
-    // racy single word — diagnostic-grade, not synchronization.
-    // Recursive mutexes (guest type 2): an inner unlock leaves the lock held, so the sleep must
-    // not fire on one. That question is answered from the depth this file tracks — sampled BEFORE
-    // the unlock, because a post-unlock lock-word read races the very waiter that acquired the
-    // lock and would suppress the sleep exactly when it matters (#2988 review A).
-    const bool had_waiters = fair && slot_addr >= BOOT_AKSOUNDENGINE && slot_addr < BOOT_LIBC &&
-                             !guest_mutex_held_recursively(m) &&
-                             (*(volatile uint32_t*)(void*)m & 2u) != 0;   // bit1 = waiters
-#else
-    const bool had_waiters = false; (void)fair;
-#endif
     const int result = pthread_mutex_unlock(m);
     if (result == 0) {
-        // Bookkeeping BEFORE the sleep: during the 3 ms window another thread can acquire and
-        // record itself; clearing afterwards would erase that entry and corrupt [mtx-wait].
         guest_mutex_released(m); mtx_waitlog_clear(m);
-        // A bounded sleep, not sched_yield (with 32 hw threads the yielder comes right back) and
-        // not a strict futex park (parking the render thread on every contended unlock starves
-        // the state-machine thread the BankManager itself waits on — measured worse). 3 ms:
-        // GRIS's bank commit lands ≤30 s (#2981). Tunable: smaller values land the commit
-        // earlier, but below ~300 us the render pump (5.33 ms period) starts winning the re-lock
-        // race again and the commit re-starves.
-        if (had_waiters) {
-            // 0 is not "off" -- sleep_for(0us) returns immediately, so a typo removes the yield
-            // entirely and GRIS's bank commit re-starves against the render pump (#2981, #3267).
-            static const int fair_us = static_cast<int>(prosper::diag::env_u64_or_default_capped(
-                "PROSPER_MUTEX_FAIR_US", getenv("PROSPER_MUTEX_FAIR_US"), 3000ull, INT32_MAX, "us"));
-            std::this_thread::sleep_for(std::chrono::microseconds(fair_us));
-        }
     }
     return mtx_report("unlock", slot_addr, m, result);
 }

@@ -12,31 +12,46 @@
 
 namespace prosper::frontend {
 
-// Whether a depth target written after the claim shares bytes with the footprint. Its tiled size is only
-// bounded here (256 texels cover a 64 KiB block's edge), so its bytes cannot be left out of a
-// publication.
-inline bool newer_depth_target_in(uint64_t base, const RttSurf& surface) {
-    const auto& cache = prosper::test::persistent_ds_cache();
-    return std::ranges::any_of(cache, [&](const auto& entry) {
-        const auto& key = entry.first;
-        const auto padded = [](uint64_t extent) { return (extent + 255u) / 256u * 256u; };
-        const uint64_t texels = padded(key.w) * padded(key.h);
-        const auto shares = [&](uint64_t plane, uint64_t texel_bytes) {
-            return plane && live_rtt_ranges_overlap(plane, texels * texel_bytes, base,
-                                                    surface.volume_guest_bytes);
+// The planes and metadata, as {address, bytes}, of the depth targets written after the claim that
+// reach into the footprint.
+inline prosper::gpu::VolumeParts newer_depth_planes_in(uint64_t base, const RttSurf& surface) {
+    namespace backend = prosper::test;
+    prosper::gpu::VolumeParts planes;
+    for (const auto& [key, image] : backend::persistent_ds_cache()) {
+        if (!image.depth_valid || image.last_depth_write <= surface.volume_claim_depth_generation)
+            continue;
+        const auto add = [&](uint64_t plane, uint64_t bytes) {
+            if (plane && live_rtt_ranges_overlap(plane, bytes, base, surface.volume_guest_bytes))
+                planes.emplace_back(plane, bytes);
         };
-        return (shares(key.dr, 4) || shares(key.dw, 4) || shares(key.sr, 1) || shares(key.sw, 1)) &&
-               entry.second.depth_valid &&
-               entry.second.last_depth_write > surface.volume_claim_depth_generation;
-    });
+        const uint64_t slices = uint64_t{std::max(key.slice, image.programmed_slice_max)} + 1u;
+        const uint64_t stride = backend::ds_layer_stride_for(
+            backend::ds_stride_identity_base(key.dr, key.dw), key.w, key.h);
+        const auto plane_bytes = [&](uint32_t texel_bytes) {
+            return slices * std::max(stride, prosper::gpu::padded_64k_surface_bytes(key.w, key.h,
+                                                                                    texel_bytes) *
+                                                 image.guest_depth_samples);
+        };
+        const uint64_t depth =
+            plane_bytes(image.guest_depth_texel_bytes ? image.guest_depth_texel_bytes : 4u);
+        const uint64_t stencil = plane_bytes(1);
+        add(key.dr, depth);
+        if (key.dw != key.dr) add(key.dw, depth);
+        add(key.sr, stencil);
+        if (key.sw != key.sr) add(key.sw, stencil);
+        add(key.htile, backend::ds_htile_bytes(key));
+    }
+    return planes;
 }
 
 struct ClaimedVolume {
     prosper::gpu::VolumePublicationSource source;
     uint64_t alias = 0, alias_bytes = 0;   // another surface that may share the footprint
+    prosper::gpu::VolumeParts depth_planes;   // of depth targets written later
 };
 
 // `superseded`: leave out the surfaces inside what later writes took over (volume_publication_alias).
+// The caller then also leaves out `depth_planes`.
 inline ClaimedVolume claimed_volume(const RttCache& cache, uint64_t base, const RttSurf& surface,
                                     const VolumeSupersededRanges* superseded = nullptr) {
     ClaimedVolume volume;
@@ -45,9 +60,11 @@ inline ClaimedVolume claimed_volume(const RttCache& cache, uint64_t base, const 
         cache, base, surface.volume_guest_bytes,
         [](const RttSurf& other) { return cpu_rtt_guest_write_bytes(other, nullptr); },
         unpublished_volume_may_overlap, superseded);
-    volume.source.overlapping_alias = volume.alias != 0 ||
-                                      surface.volume_superseded.has_unsized_target() ||
-                                      newer_depth_target_in(base, surface);
+    volume.depth_planes = newer_depth_planes_in(base, surface);
+    volume.source.overlapping_alias =
+        volume.alias != 0 ||
+        (superseded ? *superseded : surface.volume_superseded).has_unsized_target() ||
+        (!superseded && !volume.depth_planes.empty());
     return volume;
 }
 

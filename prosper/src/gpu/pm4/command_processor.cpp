@@ -3270,8 +3270,8 @@ void publish_resource_writes_before(uint64_t command_order) {
             const std::scoped_lock lk(p.mx);
             if (!p.inflight && !p.q.has_renderer_write(place)) return;
         }
-        // Observe topology before taking the completion lock. Mapping transactions cannot replace
-        // these physical identities while selection and resource publication use them.
+        retire_deferred_graphics();   // its draws come first and may read the bytes in place
+        // Before the completion lock. No mapping changes while selection and publication use it.
         const GuestMappingLease lease;
         std::unique_lock<std::mutex> lk(p.mx);
         if (p.inflight > 0) {

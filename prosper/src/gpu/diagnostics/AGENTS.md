@@ -48,6 +48,8 @@ reasons cannot drift from the decision. Editing it changes what the fold publish
 changes nothing the guest sees (#4700).
 
 - `diagnostic_selectors` — choosing what to observe.
+- `recent_guest_writes` — a ring of the last 65,536 guest writes prosper made, always on. It answers
+  one question for a report about garbage in guest memory: did prosper write there, or the guest?
 - `fence_build_journal` — default-on, bounded build-time label observations used by the command
   processor's diagnostics. It never rewrites a packet or completes a fence. Lookup requires a
   complete fault-safe eight-byte sample; unavailable and colliding replacements cannot expose

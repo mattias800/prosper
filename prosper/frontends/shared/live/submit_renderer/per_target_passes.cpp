@@ -938,7 +938,7 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                 slot_volumes[slot].depth, uniform_clear_storage[slot]);
         }
         // A volume's own slices come first, then a clear its metadata records, then its memory.
-        std::array<std::vector<uint8_t>, prosper::gpu::kColorTargetCount> volume_contents{};
+        std::array<VolumeStart, prosper::gpu::kColorTargetCount> volume_contents{};
         for (uint32_t slot = 0; slot < mrt_count; ++slot) {
             const float* const cleared = slot == 0   ? retained_uniform_clear
                                          : slot == 1 ? retained_uniform_clear1
@@ -952,8 +952,13 @@ void render_per_target_passes(PerTargetPassContext& ctx) {
                                        {pass_bases[slot], pass_formats[slot], slot_volumes[slot],
                                         view.first_slice, view.slice_count},
                                        batch_backend_submits ? &backend_submission : nullptr);
-            if (!volume_contents[slot].empty())
-                backend_target.volume_contents[slot] = volume_contents[slot].data();
+            const VolumeStart& start = volume_contents[slot];
+            if (start.image.valid())
+                backend_target.volume_images[slot] = {
+                    static_cast<VkImage>(start.image.image),
+                    static_cast<VkImageLayout>(start.image.layout), start.image.lease};
+            else if (!start.texels.empty())
+                backend_target.volume_contents[slot] = start.texels.data();
         }
         const auto build_done = timing_enabled || perf_build_clock
             ? RenderClock::now() : RenderClock::time_point{};
