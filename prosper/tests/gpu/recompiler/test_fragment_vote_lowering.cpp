@@ -79,6 +79,22 @@ TEST(FragmentVoteLowering, Contract) {
     EXPECT_EQ(failures, 0);
 }
 
+// Barycentric inputs belong to one pixel, like FragCoord. Subgroup inputs do depend on the wave width.
+TEST(FragmentVoteLowering, OnlyInputsOfThePixelItselfAreAdmitted) {
+    using namespace prosper::gpu;
+    namespace f = prosper::test::fragment_votes;
+    const auto with_input = [](uint32_t builtin) {
+        auto words = f::fixtures().front().words;
+        f::insert(words, f::find(words, 71), {(4u << 16) | 71u, 1, 11, builtin});
+        return lower_fragment_votes(words, true, true).refusal;
+    };
+    for (const uint32_t builtin : {15u, 5286u, 5287u})   // FragCoord, BaryCoord, BaryCoordNoPersp
+        EXPECT_EQ(with_input(builtin), FragmentVoteRefusal::None) << builtin;
+    // SubgroupSize, SubgroupLocalInvocationId, SubgroupEqMask, and one nobody has classified
+    for (const uint32_t builtin : {36u, 41u, 4416u, 5288u})
+        EXPECT_EQ(with_input(builtin), FragmentVoteRefusal::UnsupportedWaveOperation) << builtin;
+}
+
 // #5638: a store of a transported value defines nothing, so it is not a second, malformed transport.
 TEST(FragmentVoteLowering, ATransportedValueMayBeStoredDirectly) {
     using namespace prosper::gpu;

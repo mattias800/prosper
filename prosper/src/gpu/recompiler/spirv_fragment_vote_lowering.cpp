@@ -122,6 +122,8 @@ bool is_fragment_builtin(uint32_t builtin) {
     switch (builtin) {
         case 7: case 9: case 10: case 15: case 16: case 17:
         case 18: case 19: case 20: case 22: case 23:
+        // BaryCoordKHR, BaryCoordNoPerspKHR: the pixel's own position in its triangle.
+        case 5286: case 5287:
             return true;
         default: return false; // subgroup IDs/masks and unclassified extension builtins fail closed
     }
