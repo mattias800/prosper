@@ -156,9 +156,12 @@ TEST_F(ComputeFloatMode, ASubnormalIsZeroWhereItWouldBeAmplified) {
         ASSERT_EQ(positive.size(), 64u);
         ASSERT_EQ(rcp.size(), 64u);
         ASSERT_EQ(rsq.size(), 64u);
+        const auto ceil = run({vop1(0x22)}, values, {0}, 0xc0, wave);
+        ASSERT_EQ(ceil.size(), 64u);
         for (size_t lane = 0; lane < 64; ++lane) {
             const uint32_t in = values[lane % values.size()];
             EXPECT_EQ(positive[lane], (in & 0x7f800000u) && !(in >> 31)) << std::hex << in;
+            if (!(in & 0x7f800000u)) EXPECT_EQ(ceil[lane] & 0x7fffffffu, 0u) << std::hex << in;
             if (in & 0x7f800000u) {
                 EXPECT_NE(rcp[lane] & 0x7fffffffu, 0x7f800000u) << std::hex << in;
             } else {

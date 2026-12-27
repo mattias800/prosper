@@ -647,4 +647,5 @@ TEST(ComputeWaveRoute, APortableDispatcherSeparatesAStoreFromAnotherLanesLoad) {
     EXPECT_EQ(cases(join(store, load), 0), alone + 1);
     EXPECT_EQ(cases(join(load, store), 0), alone + 1);
     EXPECT_EQ(cases(join(join(store, load), load), 0), alone + 1);   // one boundary serves both
+    EXPECT_EQ(cases(join(store, load), 64), cases(store, 64));   // a native 64-lane wave is in lockstep
 }

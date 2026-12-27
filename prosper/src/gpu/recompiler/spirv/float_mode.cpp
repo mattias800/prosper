@@ -4,6 +4,7 @@
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -43,28 +44,38 @@ void SpirvCompute::realize_float_mode() {
 // Flushes subnormal f32 inputs where one changes the answer beyond rounding: a relation, a divisor,
 // a square root, a logarithm. Without the control a host may flush in one instruction and not in the
 // next: NVIDIA's compare was measured reading a subnormal as zero and its reciprocal not, which
-// broke `if (weight > 0) sum / weight` (#4059, Kena's black discs). A subnormal in a sum or a
-// product stays below every normal value, so those keep the host's behaviour and the verdict still
-// names the missing control.
+// broke `if (weight > 0) sum / weight` (#4059, Kena's black discs). Sums and products keep the host's
+// behaviour: a subnormal vanishes in a normal sum, and a product needs a huge factor to lift one.
+// The verdict still names the missing control.
 void SpirvCompute::flush_amplified_f32_inputs() {
     constexpr uint32_t kOpBitcast = 124, kOpExtInst = 12, kLog = 28, kLog2 = 30, kSqrt = 31,
                        kInverseSqrt = 32;
-    std::unordered_set<uint32_t> f32_values;
+    std::unordered_set<uint32_t> f32_values, u32_values;
+    std::unordered_map<uint32_t, uint32_t> cast_words;   // an f32 cast and the word it was cast from
+    std::unordered_set<uint32_t> normal_constants;   // casts of a literal that no flush changes
     std::vector<uint32_t> out;
     out.reserve(code.size() + code.size() / 8);
     const std::vector<uint32_t> source = std::move(code);
     code.clear();
     const uint32_t exponent = uconst(0x7f800000u), sign = uconst(0x80000000u), zero = uconst(0);
     const auto flushed = [&](uint32_t value) {
-        if (!f32_values.contains(value)) return value;   // a constant, or another width
-        const uint32_t bits = id(), high = id(), small = id(), signed_zero = id(), kept = id(),
-                       result = id();
-        put(out, kOpBitcast, {t_u32, bits, value});
+        // A constant, or another width. The vote proofs read a relation's literal side, so a cast
+        // of one stays as it is.
+        if (!f32_values.contains(value) || normal_constants.contains(value)) return value;
+        const uint32_t high = id(), small = id(), signed_zero = id(), kept = id(), result = id();
+        // The word itself where there is one: a vote proof does not follow a cast from f32.
+        const auto word = cast_words.find(value);
+        const uint32_t bits = word != cast_words.end() ? word->second : id();
+        if (word == cast_words.end()) {
+            put(out, kOpBitcast, {t_u32, bits, value});
+            decorate_float_transport(bits);
+        }
         put(out, Op_BitwiseAnd, {t_u32, high, bits, exponent});
         put(out, Op_IEqual, {t_bool, small, high, zero});
         put(out, Op_BitwiseAnd, {t_u32, signed_zero, bits, sign});
         put(out, Op_Select, {t_u32, kept, small, signed_zero, bits});
         put(out, kOpBitcast, {t_f32, result, kept});
+        decorate_float_transport(result);   // the operand may be a NaN or an infinity
         return result;
     };
     for (size_t at = 0; at < source.size();) {
@@ -86,6 +97,14 @@ void SpirvCompute::flush_amplified_f32_inputs() {
         }
         // Function code names the f32 type only as a result type.
         if (length >= 3 && words[1] == t_f32) f32_values.insert(words[2]);
+        if (length >= 3 && words[1] == t_u32) u32_values.insert(words[2]);
+        if (op == kOpBitcast && length == 4 && words[1] == t_f32 && u32_values.contains(words[3]))
+            cast_words.emplace(words[2], words[3]);
+        uint32_t literal = 0;
+        if (op == kOpBitcast && length == 4 && words[1] == t_f32 &&
+            uconst_literal(words[3], &literal) &&
+            ((literal & 0x7f800000u) || !(literal & 0x7fffffffu)))
+            normal_constants.insert(words[2]);
         out.insert(out.end(), words.begin(), words.end());
         at += length;
     }

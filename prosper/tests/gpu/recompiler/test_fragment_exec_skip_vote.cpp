@@ -550,6 +550,36 @@ TEST(FragmentExecSkipEmitter, HalfResultsDoNotPreventTheVoteLowering) {
         }
 }
 
+// Where the device cannot flush, the module flushes the operands of a relation itself (#4059). The
+// proof still has to see a transported word on one side and the literal on the other.
+TEST(FragmentExecSkipEmitter, FlushedRelationsKeepTheirVoteProof) {
+    const auto inputs = pixel_depth_input();
+    for (const uint32_t support : {kFloatModeSupportAll & ~(kFloatFlush32 | kFloatPreserve32),
+                                   uint32_t{kFloatModeSupportAll}})
+        for (const uint32_t literal : {128u /* 0 */, 242u /* 1.0 */}) {
+            CompilerChoiceSet request;
+            request.set(CompilerChoice::FloatModeSupport, support);
+            const CompilerChoiceScope supplied(request);
+            const std::vector<uint32_t> code{
+                0x7e0002f2u, 0x7e0202f2u, 0x7e040280u, 0x7e0602f2u,   // v0, v1, v3 = 1.0, v2 = 0
+                0x4a020281u,   // v_add_nc_u32 v1, 1, v1 : one value for the draw, no literal
+                0x7c020200u | literal,   // v_cmp_lt_f32 vcc, literal, v1
+                0xbf860002u,   // s_cbranch_vccz : the vote
+                0x7e0402f2u,   // v_mov_b32 v2, 1.0
+                0xbe850387u,   // s_mov_b32 s5, 7 : no skip evidence, so only the relation can prove it
+                0xf800180fu, 0x03020100u, 0xbf810000u};
+            const auto module = recompile_fragment(
+                code.data(), code.size(), nullptr, &inputs, UINT32_MAX, nullptr, false,
+                {RecompileDiagnosticStage::Fragment, 0}, FragmentFloatMode{true, 0xc0},
+                {FloatTransportProfile::ExplicitNonFinite32});
+            ASSERT_FALSE(module.empty());
+            ASSERT_EQ(evidence(module).votes.size(), 1u);
+            ASSERT_TRUE(evidence(module).marked.empty());
+            EXPECT_EQ(lower_fragment_votes(module).refusal, FragmentVoteRefusal::None)
+                << "support " << std::hex << support << " literal " << literal;
+        }
+}
+
 TEST(FragmentExecSkipEmitter, LaneIdInTheRegionCarriesNoEvidenceAndIsRefused) {
     const auto lower = [](const std::vector<uint32_t>& region) {
         const auto inputs = pixel_depth_input();

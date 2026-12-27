@@ -27,6 +27,8 @@ from the tracker issues, and still gated, because it is a projection of state ra
 used to be black; it runs at about one frame per second
 ([tracker](https://github.com/mattias800/prosper/issues/3787)).
 
+The first picture is from the finished build; the other three were taken an hour earlier.
+
 ![Kena, title screen on NVIDIA](assets/screenshots/kena-nvidia-title-20261227.webp)
 ![Kena, opening cutscene on NVIDIA](assets/screenshots/kena-nvidia-cutscene-20261227.webp)
 ![Kena, the first Pulse prompt on NVIDIA](assets/screenshots/kena-nvidia-pulse-prompt-20261227.webp)

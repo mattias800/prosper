@@ -12,7 +12,7 @@ Linux/AMD title-menu investigations are recorded below.
 ## NVIDIA draws the world (2026-12-27)
 
 Windows, RTX 4090, `prosper-app`, played by hand from the title screen into the cave. **Rung 3 there
-too**, at about 1 fps. Four causes, none of them present on a 64-lane AMD host:
+too**, at about 1 fps. Four causes; AMD, which runs 64 lanes and can flush, showed none of these symptoms:
 
 1. **24 pixel programs were refused** for their subgroup votes. They run as partly filled waves (ADR 0041).
 2. **The light shader `0x8c08e80000` was refused**, so the sky light and the fog were missing and a
