@@ -146,7 +146,13 @@ int main() {
         check(is_blue_clear(&strict[(H / 2 * W + W / 2) * 4]),
               "without the tier a narrow host still skips the Wave64 draw fail-visible");
 
+    const auto partial = [] {
+        return ledger().counters[static_cast<size_t>(Counter::Wave64RoutePartial)].load();
+    };
+    const uint64_t before_partial = partial();
     const std::vector<uint8_t> px = render(vs, fs, true, W, H);
+    check(partial() == before_partial + (native64 ? 0u : 1u),
+          "only a narrow host counts the partial-wave route");
     check(refused() == before_strict + (native64 ? 0u : 1u),
           "faithful partial-wave admission does not feed the unsupported alarm");
     check(px.size() == W * H * 4, "partial-wave arm rendered a target");

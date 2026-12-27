@@ -2038,6 +2038,18 @@ void test_wave64_routes() {
         check("an admitted exchange dispatch is counted per use, lock-free",
               count(Counter::Wave64RouteExchange) == exchange_before + 2);
     }
+    {
+        const uint64_t partial_before = count(Counter::Wave64RoutePartial);
+        testing::internal::CaptureStderr();
+        note_partial_wave_fragment(true, 0x41000001, 0x41000002);
+        note_partial_wave_fragment(false, 0x41000001, 0x41000002);
+        const std::string line = testing::internal::GetCapturedStderr();
+        const size_t at = line.find("identity=0x41000002 route=partial-wave");
+        check("a partial-wave fragment is counted per use and named once",
+              count(Counter::Wave64RoutePartial) == partial_before + 2 &&
+                  at != std::string::npos && line.find("route=partial-wave", at + 40) ==
+                                                 std::string::npos);
+    }
     for (Wave64Route reserved : {NLanes, FragmentPromoted, OwnedWave, Refused})
         note_wave64_route(reserved, false, 64);
     check("reserved routes and Refused are ignored by the admitting hook",
@@ -2106,11 +2118,13 @@ void test_wave64_routes() {
     source.counts[static_cast<size_t>(Counter::Wave64ComputeRecompile)] = 3;
     source.counts[static_cast<size_t>(Counter::Wave64ComputeSubgroup)] = 4;
     source.counts[static_cast<size_t>(Counter::Wave64RouteExchange)] = 4;
+    source.counts[static_cast<size_t>(Counter::Wave64RoutePartial)] = 6;
     check("route totals: admitted routes by counter, refused as the four refusals' sum",
           wave64_route_uses(source, Native) == 5 &&
               wave64_route_uses(source, ProvenWidthIndependent) == 2 &&
               wave64_route_uses(source, Refused) == 10 &&
               wave64_route_uses(source, WorkgroupExchange) == 4 &&
+              wave64_route_uses(source, PartialWave) == 6 &&
               wave64_route_uses(source, NLanes) == 0 &&
               wave64_route_uses(source, FragmentPromoted) == 0 &&
               wave64_route_uses(source, OwnedWave) == 0);

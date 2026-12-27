@@ -644,6 +644,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     // direct callers remain Strict by default; a diagnostic opt-out cannot opt them into lowering.
     const auto fragment_wave_policy = PROSPER_ENV_VALUE("PROSPER_STRICT_FRAGMENT_WAVE_WIDTH")
         ? prosper::gpu::FragmentWavePolicy::Strict : requested_wave_policy;
+    const bool partial_wave_fragment =
+        fragment_wave_policy == prosper::gpu::FragmentWavePolicy::ProvenVotes &&
+        PROSPER_ENV_ON("PROSPER_PARTIAL_WAVE_FRAGMENT");
     // Create (and thereby PUBLISH) the renderer's Vulkan device up front so the compute backend can
     // adopt it (#1091). Compute initializes lazily on its first dispatch, and titles routinely
     // dispatch before their first draw -- without this the compute device would be created first and
@@ -1543,7 +1546,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     // Every registration shares process state; taking this reference initializes only empty slots.
     auto* const callback_state = &CallbackState::instance();
     prosper::gpu::set_submit_renderer(
-        [frame_dir, dump_bmps, invalidate_ds, fragment_wave_policy,
+        [frame_dir, dump_bmps, invalidate_ds, fragment_wave_policy, partial_wave_fragment,
          callback_state](const std::vector<prosper::gpu::DrawItem>& items, uint32_t w,
                          uint32_t h) -> prosper::gpu::RenderedFrame {
             const prosper::host::GpuResultReaderScope result_reader(
@@ -1972,6 +1975,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             ShaderOverrides shader_overrides = load_shader_overrides();
             BackendDrawContext backend_draw_ctx{
                 .fragment_wave_policy = fragment_wave_policy,
+                .partial_wave_fragment = partial_wave_fragment,
                 .phase = phase,
                 .rtt_log = rtt_log,
                 .pending_timing = pending_timing,

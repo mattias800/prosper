@@ -111,7 +111,7 @@ TEST(Wave64RefusalLine, ASubgroupRefusalStillNamesTheHostRange) {
 // here: a census tool keys on them.
 TEST(Wave64RouteField, TheVocabularyIsFixedAndReservedNamesExist) {
     const char* const expected[] = {"native",  "proven-width-independent", "workgroup-exchange",
-                                    "n-lanes", "fragment-promoted",        "owned-wave", "refused"};
+                                    "n-lanes", "fragment-promoted",        "owned-wave", "partial-wave", "refused"};
     ASSERT_EQ(kWave64RouteCount, std::size(expected));
     for (size_t i = 0; i < kWave64RouteCount; ++i)
         EXPECT_STREQ(wave64_route_name(static_cast<Wave64Route>(i)), expected[i]);
@@ -145,6 +145,12 @@ TEST(Wave64RouteField, TheExchangeRoutePrintsItsOwnLine) {
     const std::string line = wave64_route_line(Wave64Route::WorkgroupExchange, true, 0x5028, 0);
     EXPECT_TRUE(has(line, "[wave64-route] stage=compute program=0x5028 ")) << line;
     EXPECT_TRUE(has(line, "route=workgroup-exchange ")) << line;
+}
+
+TEST(Wave64RouteField, ThePartialWaveRoutePrintsItsOwnLine) {
+    const std::string line = wave64_route_line(Wave64Route::PartialWave, false, 0x4071, 0x29);
+    EXPECT_TRUE(has(line, "[wave64-route] stage=fragment program=0x4071 identity=0x29 ")) << line;
+    EXPECT_TRUE(has(line, "route=partial-wave ")) << line;
 }
 
 TEST(Wave64RouteField, ARouteThatDoesNotExistYetPrintsNothing) {

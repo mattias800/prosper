@@ -760,6 +760,7 @@ PROSPER_PAD_SCRIPT_LOG  unclassified
 PROSPER_PAD_SCRIPT_RELOAD  unclassified
 PROSPER_PAGEWATCH  unclassified
 PROSPER_PALETTELOG  unclassified
+PROSPER_PARTIAL_WAVE_FRAGMENT  selector  #3464  # ADR 0041: run a refused Wave64 pixel shader with each narrower host subgroup as a partly filled guest wave
 PROSPER_PASS_LOG  unclassified
 PROSPER_PASS_LOG_NODEFER  unclassified
 PROSPER_PASS_TIMING  unclassified

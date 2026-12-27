@@ -211,6 +211,7 @@ std::vector<prosper::test::BackendDraw> build_backend_draws(BackendDrawContext& 
         bd.fs_identity = fs_ov ? 0 : it.fs_identity;
         bd.fs_guest_addr = fs_ov ? 0 : it.fs_guest_addr;
         bd.fragment_wave_policy = fs_ov ? prosper::gpu::FragmentWavePolicy::Strict : fragment_wave_policy;
+        bd.allow_partial_wave_fragment = !fs_ov && ctx.partial_wave_fragment;
         bd.draw_index = it.draw_index;
         bd.command_order = it.command_order;
         bd.vcount = refvs ? 3u : it.vertex_count;
