@@ -5232,7 +5232,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         const bool seed_s4 = !have_s4 && untouched_seed_range(samp_base, 4);
                         bool live_s4_known = true;
                         for (int k = 0; k < 4; ++k)
-                            live_s4_known &= known(samp_base + k, u.s4[(size_t)k]);
+                            live_s4_known &= known(samp_base + k, u.s4[(size_t)k]) ||
+                                             (k == 3 && !sampler_reads_border(u.s4[0]));
                         if (samples && live_s4_known && (have_s4 || seed_s4)) {
                             // Like the T#, sampler words are read live. This avoids retaining a stale
                             // x16 load snapshot if scalar code patches or invalidates the paired S#.
@@ -12336,6 +12337,13 @@ static LiveTargetQueryFn g_live_target_query;   // registered by the live render
 void set_live_target_query(LiveTargetQueryFn fn) { g_live_target_query = std::move(fn); }
 bool is_live_render_target(uint64_t gpu_addr) {
     return g_live_target_query && g_live_target_query(gpu_addr);
+}
+static RetainedDepthMetadataQueryFn g_retained_depth_metadata_query;
+void set_retained_depth_metadata_query(RetainedDepthMetadataQueryFn fn) {
+    g_retained_depth_metadata_query = std::move(fn);
+}
+bool overlaps_retained_depth_metadata(uint64_t gpu_addr, uint64_t bytes) {
+    return g_retained_depth_metadata_query && g_retained_depth_metadata_query(gpu_addr, bytes);
 }
 static UnpublishedVolumeQueryFn g_unpublished_volume_query;
 void set_unpublished_volume_query(UnpublishedVolumeQueryFn fn) {

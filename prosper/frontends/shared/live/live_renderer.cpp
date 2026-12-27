@@ -950,6 +950,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
             return unpublished_volume_blocks_read(base, surface, addr, bytes);
         });
     });
+    prosper::gpu::set_retained_depth_metadata_query(prosper::test::retained_depth_metadata_in);
     // #4625: a consumer that needs guest bytes asks for the claimed volumes it overlaps to be
     // written back. Each is read back, tiled into the producer's native layout, and its claim
     // released; the write notification then retires the retained image like any guest write.

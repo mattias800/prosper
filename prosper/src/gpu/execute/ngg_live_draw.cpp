@@ -35,7 +35,6 @@ namespace {
 namespace P = prosper::agc::Pm4;
 
 constexpr size_t kStageEntries = 64;
-constexpr size_t kDrawEntries = 128;
 constexpr uint32_t kMaxWaves = 8;   // four Wave64 or eight Wave32 guest waves (256 threads)
 
 uint64_t mix(uint64_t hash, uint64_t value) {
@@ -147,43 +146,10 @@ struct StageEntry {
     uint64_t last_use = 0;
 };
 
-struct DrawKey {
-    const StageEntry* stages = nullptr;   // pinned by the stage cache entry, see `stage_owner`
-    uint32_t vertices = 0, instances = 0;
-    uint8_t topology = 0;
-    std::array<uint32_t, 9> limits{};
-    std::vector<uint32_t> push_constants;
-    // An indexed draw's index VALUES (#3135 P6): the plan, and so every launch record, depends on
-    // them. Keyed by a hash computed once per draw, with the decoded vector itself held by
-    // reference (never copied into the key); two keys whose hashes match are compared exactly, so a
-    // collision is never a hit. An indexed draw never keys equal to a non-indexed one (`indexed`).
-    bool indexed = false;
-    uint64_t index_hash = 0;
-    std::shared_ptr<const std::vector<uint32_t>> indices;
-    auto tie() const {
-        return std::tie(stages, vertices, instances, topology, limits, push_constants, indexed,
-                        index_hash);
-    }
-    bool operator<(const DrawKey& other) const {
-        const auto a = tie(), b = other.tie();
-        if (a < b) return true;
-        if (b < a || indices == other.indices) return false;
-        if (!indices || !other.indices) return !indices;
-        return *indices < *other.indices;
-    }
-};
-
-struct DrawEntry {
-    std::shared_ptr<StageEntry> stage_owner;
-    std::shared_ptr<const NggSubgroupDraw> draw;
-    uint64_t last_use = 0;
-};
-
 struct Cache {
     std::mutex mutex;
     uint64_t clock = 0;
     std::unordered_map<StageKey, std::shared_ptr<StageEntry>, StageKeyHash> stages;
-    std::map<DrawKey, DrawEntry> draws;
     NggLiveDrawCacheStats stats;
 };
 
@@ -194,9 +160,6 @@ Cache& cache() {
 
 uint64_t last_use_of(const std::shared_ptr<StageEntry>& entry) {
     return entry->last_use;
-}
-uint64_t last_use_of(const DrawEntry& entry) {
-    return entry.last_use;
 }
 
 template <typename Map>
@@ -497,43 +460,7 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
         evict(c.stages, kStageEntries, &c.stats.stage_evictions);
     }
 
-    // The draw cache: a repeated shape with the same push-constant words reuses its description.
-    DrawKey draw_key;
-    draw_key.stages = entry.get();
-    draw_key.vertices = admission.shape.vertex_count;
-    draw_key.instances = admission.shape.instance_count;
-    draw_key.topology = static_cast<uint8_t>(admission.shape.topology);
-    draw_key.limits = {admission.limits.es_verts_per_subgroup,
-                       admission.limits.gs_prims_per_subgroup,
-                       admission.limits.prim_group_size,
-                       admission.limits.vert_group_size,
-                       admission.limits.max_out_verts_per_subgroup,
-                       admission.limits.gs_max_vert_out,
-                       admission.limits.esgs_item_size,
-                       admission.limits.wave_lanes,
-                       admission.limits.passthrough ? 1u : 0u};
-    draw_key.push_constants = request.push_constants;
-    draw_key.indexed = admission.shape.indices != nullptr;
-    if (admission.shape.indices) {
-        draw_key.index_hash = 1469598103934665603ull;
-        for (uint32_t index : *admission.shape.indices)
-            draw_key.index_hash = (draw_key.index_hash ^ index) * 1099511628211ull;
-        draw_key.indices = admission.shape.indices;
-    }
-    {
-        const std::lock_guard lock(c.mutex);
-        const auto found = c.draws.find(draw_key);
-        if (found != c.draws.end() && found->second.stage_owner == entry) {
-            found->second.last_use = ++c.clock;
-            ++c.stats.draw_hits;
-            c.stats.strip_draws += result.strip ? 1u : 0u;
-            c.stats.indexed_draws += result.indexed ? 1u : 0u;
-            result.draw = found->second.draw;
-            result.depth_slice_count = admission.depth_slice_fanout;
-            result.depth_first_slice = admission.depth_first_slice;
-            return result;
-        }
-    }
+    request.geometry = cached_ngg_geometry(request.shape, request.limits, request.budget);
 
     const auto stages_for = [&](uint32_t waves,
                                 std::string* why) -> std::shared_ptr<const NggSubgroupStages> {
@@ -563,16 +490,6 @@ NggLiveDrawResult realize_ngg_live_draw(const NggLiveDrawInput& input,
     auto draw = assemble_ngg_subgroup_draw(request, stages_for, &why);
     if (!draw) return refuse(intern_reason(why), why);
     if (const char* device = ngg_device_refusal(*draw, host)) return refuse(device);
-    {
-        const std::lock_guard lock(c.mutex);
-        ++c.stats.draw_assemblies;
-        DrawEntry stored;
-        stored.stage_owner = entry;
-        stored.draw = draw;
-        stored.last_use = ++c.clock;
-        c.draws[std::move(draw_key)] = std::move(stored);
-        evict(c.draws, kDrawEntries, nullptr);
-    }
     if (result.strip || result.indexed) {
         const std::lock_guard lock(c.mutex);
         c.stats.strip_draws += result.strip ? 1u : 0u;
@@ -595,7 +512,6 @@ NggLiveDrawCacheStats ngg_live_draw_cache_stats() {
 void reset_ngg_live_draw_cache_for_test() {
     Cache& c = cache();
     const std::lock_guard lock(c.mutex);
-    c.draws.clear();
     c.stages.clear();
     c.stats = {};
 }

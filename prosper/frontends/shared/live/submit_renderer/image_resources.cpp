@@ -1387,9 +1387,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   (!r.host_data || r.linear_row_pitch_bytes != 0) && !r.compression_enabled &&
                   linear_dst_row != 0 && linear_src_row > linear_dst_row;
               // Texels Vulkan has a format for stay as they are. An array has chosen its format, a
-              // retained depth cube is built as RGBA8, and so are a volume's packed levels.
+              // retained depth cube is a stack built from its faces, and so are a volume's packed levels.
               const bool cube_over_retained_depth =
                   is_cube && prosper::test::is_retained_ds_plane(r.gpu_addr);
+              // A Z16 depth cube over faces this renderer drew: a stack of R16G16 texels.
+              const bool depth_cube_stack = cube_over_retained_depth && r.cls == RC::Texture &&
+                                            r.format == prosper::gpu::DataFormat::Unorm16 &&
+                                            r.num_components == 1u;
               const VkFormat native_texels =
                   is_array || fr.is_storage_image || cube_over_retained_depth
                       ? VK_FORMAT_UNDEFINED
@@ -1559,6 +1563,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   : native_texel_upload        ? native_texels
                   : native_bc_sampled          ? native_bc_format
                   : sampled_source_f32         ? VK_FORMAT_R16G16B16A16_SFLOAT
+                  : depth_cube_stack           ? VK_FORMAT_R16G16_UNORM
                                                : VK_FORMAT_R8G8B8A8_UNORM;
               // A LINEAR, unpadded native BC surface is uploaded byte-for-byte as the guest
               // stores it, so the cached pixels are themselves the validation source.
@@ -1770,7 +1775,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       prosper::test::select_persistent_ds_cube_depth_after(
                           r.gpu_addr, tw, th,
                           compute_image_import.producer_command_order);
-                  if (overlay.present_mask) {
+                  if (overlay.present_mask == 0x3fu && retained_depth_cube_cache_candidate &&
+                      retained_depth_cube.present_mask == 0x3fu) {
+                      // Every face was drawn after the compute program ran, so nothing of its
+                      // result is left: this is an ordinary cube of drawn faces.
+                      compute_image_import = {};
+                      resource_compute_image_hit = false;
+                  } else if (overlay.present_mask) {
                       resource_compute_depth_hybrid = true;
                       resource_compute_producer_order =
                           compute_image_import.producer_command_order;
@@ -2526,14 +2537,14 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               } else if (retained_depth_cube_gpu) {
                   // GPU-gathered vertical stack of all six retained faces, filled by a
                   // command buffer queued earlier in this callback's ordered batch. Same
-                  // representation the CPU cube bridge uploads: R8G8B8A8_UNORM,
+                  // representation the CPU cube bridge uploads: R16G16_UNORM,
                   // tw x 6th, face-major. Never entered into a guest-byte cache.
                   fr.borrowed_compute_image = retained_depth_cube_gpu->image();
                   fr.borrowed_compute_device = prosper::test::render_vk_ctx().dev;
                   fr.borrowed_compute_image_layout =
                       static_cast<uint32_t>(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                   fr.borrowed_compute_image_lease = retained_depth_cube_gpu;
-                  fr.texture_format = VK_FORMAT_R8G8B8A8_UNORM;
+                  fr.texture_format = VK_FORMAT_R16G16_UNORM;
                   fr.tw = tw;
                   fr.th = th * 6u;
                   fr.td = 1;
@@ -3656,9 +3667,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // host attachments to D32_SFLOAT, so the conversion is NUMERIC -- clamp to
               // [0,1] and quantise -- not a bit reinterpretation, and it must not invert:
               // reversed-Z is already carried by the stored values and by the comparison
-              // direction. CONFIDENCE: MED on the 8-bit staging below; the value is
-              // faithful, the precision is not the guest's, and a shadow compare is
-              // precision-sensitive. Recorded rather than hidden.
+              // direction.
               bool cube_depth_bridged = false;
               bool renderer_cube_snapshot_ready = false;
               if (cube_over_retained_depth && !rtt_hit && !resource_compute_depth_hybrid &&
@@ -3763,11 +3772,11 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                   ? mapped_faces[face].count : faces[face].size();
                               const size_t pixels = std::min(static_cast<size_t>(tw) * th, count);
                               if (use_mapped_depth_cube)
-                                  quantize_depth_cube_rgba8(
+                                  depth_to_cube_texels(
                                       dst, static_cast<const uint8_t*>(mapped_faces[face].mapped),
                                       pixels);
                               else
-                                  quantize_depth_cube_rgba8(
+                                  depth_to_cube_texels(
                                       dst, reinterpret_cast<const uint8_t*>(faces[face].data()),
                                       pixels);
                           } else {
@@ -3787,21 +3796,12 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                                   std::memcpy(linear.data(), traw.data(), linear.size());
                               }
                               if (got >= linear.size()) {
-                                  const uint16_t* u16 = reinterpret_cast<const uint16_t*>(linear.data());
-                                  for (size_t i = 0; i < static_cast<size_t>(tw) * th; ++i) {
-                                      const uint8_t q = static_cast<uint8_t>((u16[i] >> 8) & 0xffu);
-                                      dst[i * 4 + 0] = q;
-                                      dst[i * 4 + 1] = q;
-                                      dst[i * 4 + 2] = q;
-                                      dst[i * 4 + 3] = 0xffu;
-                                  }
-                              } else {
-                                  for (size_t i = 0; i < static_cast<size_t>(tw) * th; ++i) {
-                                      dst[i * 4 + 0] = 0xffu;
-                                      dst[i * 4 + 1] = 0xffu;
-                                      dst[i * 4 + 2] = 0xffu;
-                                      dst[i * 4 + 3] = 0xffu;
-                                  }
+                                  unorm16_to_cube_texels(dst, linear.data(),
+                                                         static_cast<size_t>(tw) * th);
+                              } else {   // unreadable: as far away as it can be
+                                  const std::vector<uint8_t> far_texels(linear_bytes, 0xffu);
+                                  unorm16_to_cube_texels(dst, far_texels.data(),
+                                                         static_cast<size_t>(tw) * th);
                               }
                           }
                       }
@@ -4005,7 +4005,10 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           if (slice_short_count < slice_count &&
                               nbc_want && nbc_got < nbc_want)
                               slice_short[slice_short_count++] = fface;
-                          if (float32_array) {
+                          if (depth_cube_stack) {
+                              unorm16_to_cube_texels(slice, linear.data(),
+                                                     static_cast<size_t>(tw) * th);
+                          } else if (float32_array) {
                               expand_to_four_floats(slice, linear, source_bpt / 4u);
                           } else if (output_bpp == 8u) {
                               expand_to_four_halves(slice, linear, source_bpt / 2u, f16);
@@ -4127,25 +4130,17 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                               if (!(overlay_mask & (1u << face))) continue;
                               uint8_t* dst = texture_pixels.data() +
                                   static_cast<size_t>(face) * tw * th * 4u;
-                              const size_t count = use_mapped_depth_cube
-                                  ? mapped_faces[face].count : overlay_faces[face].size();
-                              auto quantize = [&](auto read_depth) {
-                                  for (size_t i = 0;
-                                       i < static_cast<size_t>(tw) * th && i < count;
-                                       ++i) {
-                                      const float d = std::clamp(read_depth(i), 0.0f, 1.0f);
-                                      const uint8_t q = static_cast<uint8_t>(
-                                          d * 255.0f + 0.5f);
-                                      dst[i * 4 + 0] = q;
-                                      dst[i * 4 + 1] = q;
-                                      dst[i * 4 + 2] = q;
-                                      dst[i * 4 + 3] = 0xffu;
-                                  }
-                              };
-                              if (use_mapped_depth_cube)
-                                  quantize([&](size_t i) { return mapped_faces[face].at(i); });
-                              else
-                                  quantize([&](size_t i) { return overlay_faces[face][i]; });
+                              const size_t count =
+                                  std::min(static_cast<size_t>(tw) * th,
+                                           use_mapped_depth_cube ? mapped_faces[face].count
+                                                                 : overlay_faces[face].size());
+                              depth_to_cube_texels(
+                                  dst,
+                                  static_cast<const uint8_t*>(
+                                      use_mapped_depth_cube
+                                          ? mapped_faces[face].mapped
+                                          : static_cast<const void*>(overlay_faces[face].data())),
+                                  count);
                           }
                           static std::mutex hybrid_log_mutex;
                           static std::map<uint64_t, uint64_t> hybrid_counts;

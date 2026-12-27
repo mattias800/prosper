@@ -1,13 +1,10 @@
 // GPU-resident retained depth cube (#3873 plan item 5, tests/fixtures/retained_depth_cube_gpu.h).
 //
 // Three questions, each with an arm that fails if the answer is wrong:
-//   1. EXACTNESS. The GPU gather + compute quantise produces the same bytes as the CPU bridge
-//      (read the six faces back, quantise with depth_cube_quantize.hpp) for every texel of a cube
-//      seeded with rounding-boundary depths (every (k+0.5)/255 and its float neighbours) and
-//      random depths.
-//   2. DOMAIN. The conversion alone matches the CPU quantiser for finite out-of-range values,
-//      infinities and subnormals. NaN has a separate deterministic zero expectation because the
-//      CPU's NaN-to-uint8 cast is undefined.
+//   1. EXACTNESS. The GPU gather and conversion give the same texels as the CPU bridge (read the six
+//      faces back, convert with depth_cube_quantize.hpp) for a cube of rounding-boundary and random
+//      depths.
+//   2. DOMAIN. The conversion alone matches the CPU's for any float, including NaN and infinities.
 //   3. ROUTING. Through the live renderer, a fully renderer-owned cube is served by the GPU route
 //      (one gather per ordered batch, zero CPU decodes, same pixels), while a mixed cube, a forced
 //      fallback and the PROSPER_NO_GPU_DEPTH_CUBE control stay on the CPU bridge with identical output.
@@ -158,7 +155,7 @@ int main(int argc, char** argv) {
     auto center = [&](const std::vector<uint8_t>& image) -> int {
         if (image.size() != TW * TH * 4) return -1;
         const size_t at = (TW * (TH / 2) + TW / 2) * 4;
-        if (image[at] != image[at + 1] || image[at] != image[at + 2] || image[at + 3] != 255)
+        if (image[at + 1] != 0 || image[at + 2] != 0 || image[at + 3] != 255)   // one channel
             return -2;
         return image[at];
     };
@@ -213,8 +210,8 @@ int main(int argc, char** argv) {
     // In-range values only: a D32_SFLOAT attachment holds [0, 1] (Vulkan leaves copies of other
     // values undefined without depth_range_unrestricted), and rasterised depth is clamped there.
     std::vector<float> values;
-    for (uint32_t k = 0; k < 255; ++k) {
-        const float mid = (k + 0.5f) / 255.0f;
+    for (uint32_t k = 0; k < 65535; k += 257) {
+        const float mid = (static_cast<float>(k) + 0.5f) / 65535.0f;
         values.push_back(mid);
         values.push_back(std::nextafter(mid, 0.0f));
         values.push_back(std::nextafter(mid, 1.0f));
@@ -240,8 +237,8 @@ int main(int argc, char** argv) {
     check(read_ok && present == 0x3fu, "CPU bridge reads all six retained faces");
     std::vector<uint8_t> expected(6u * W * H * 4u);
     for (uint32_t face = 0; face < 6u && read_ok; ++face)
-        quantize_depth_cube_rgba8_scalar(expected.data() + face * W * H * 4u,
-            reinterpret_cast<const uint8_t*>(faces[face].data()), W * H);
+        depth_to_cube_texels(expected.data() + size_t{face} * W * H * 4u,
+                             reinterpret_cast<const uint8_t*>(faces[face].data()), size_t{W} * H);
     if (!control) {
         BackendSubmissionBatch batch, other;
         std::shared_ptr<PersistentDsDepthCubeGpuImage> snapshot;
@@ -324,19 +321,8 @@ int main(int argc, char** argv) {
             wild.push_back(std::bit_cast<float>(bits_state));
         }
         std::vector<uint8_t> wild_expected(wild.size() * 4u);
-        for (size_t i = 0; i < wild.size(); ++i) {
-            const uint32_t bits = std::bit_cast<uint32_t>(wild[i]);
-            const bool nan = (bits & 0x7f800000u) == 0x7f800000u &&
-                             (bits & 0x007fffffu) != 0;
-            if (nan) {
-                wild_expected[i * 4 + 0] = wild_expected[i * 4 + 1] =
-                    wild_expected[i * 4 + 2] = 0;
-                wild_expected[i * 4 + 3] = 255;
-            } else {
-                quantize_depth_cube_rgba8_scalar(wild_expected.data() + i * 4,
-                    reinterpret_cast<const uint8_t*>(&wild[i]), 1);
-            }
-        }
+        depth_to_cube_texels(wild_expected.data(), reinterpret_cast<const uint8_t*>(wild.data()),
+                             wild.size());
         HostBuffer staging;
         const VkDeviceSize wild_bytes = wild.size() * sizeof(float);
         const bool staged = slot && make_host_buffer(ctx, wild_bytes, staging);
@@ -379,8 +365,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        check(converted && wild_mismatches == 0,
-              "finite conversion matches CPU; NaN uses the deterministic zero policy");
+        check(converted && wild_mismatches == 0, "every bit pattern converts as on the CPU");
     }
 
     // ---- 3. ROUTING through the live renderer. ----

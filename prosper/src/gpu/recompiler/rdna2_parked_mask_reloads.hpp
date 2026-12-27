@@ -29,9 +29,18 @@ struct ParkedMaskReload {
     bool joined = false;
 };
 
-// For each instruction of `program`: the pair it completes on every path to it, if any. That pair is a
-// mask when the one it holds was. `edges[i]` are the instructions that may follow i.
-std::vector<ParkedMaskReload> parked_mask_reloads(const std::vector<Rdna2Inst>& program,
-                                                  const std::vector<std::vector<size_t>>& edges);
+struct ParkedMasks {
+    // For each instruction: the pair it completes on every path to it, if any. That pair is a mask
+    // when the one it holds was.
+    std::vector<ParkedMaskReload> reloads;
+    // For a V_WRITELANE that parks one half after the other half's register got another value: the
+    // instruction that overwrote it, in front of which the pair was whole. -1 for all others. The
+    // two are in one straight run of instructions.
+    std::vector<int> whole_before;
+};
+
+// `edges[i]` are the instructions of `program` that may follow i.
+ParkedMasks parked_mask_reloads(const std::vector<Rdna2Inst>& program,
+                                const std::vector<std::vector<size_t>>& edges);
 
 }   // namespace prosper::gpu

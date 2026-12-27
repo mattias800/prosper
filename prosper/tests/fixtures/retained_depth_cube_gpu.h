@@ -2,9 +2,9 @@
 //
 // A guest depth cube is one six-face allocation whose faces prosper renders as separate retained
 // D32 images (one per DB_DEPTH_VIEW slice). The recompiler lowers a cube sample onto a single
-// vertically stacked `w x 6h` RGBA8 image, so the six faces must be gathered, converted and
+// vertically stacked `w x 6h` image, so the six faces must be gathered, converted and
 // restacked. The original bridge (the cube-depth block in live_renderer.cpp) does that on the CPU:
-// six synchronous readbacks, a CPU quantise into replicated RGBA8 (depth_cube_quantize.hpp), then
+// six synchronous readbacks, a CPU conversion to R16G16 texels (depth_cube_quantize.hpp), then
 // the backend stages and uploads the result again. Outer Wilds pays that for its shadow cube about
 // once per frame.
 //
@@ -12,16 +12,11 @@
 // as the producer and consumer passes (queue order replaces the readback's fence wait):
 //   1. copy each face's depth aspect into one device-local buffer, one packed plane per face, in
 //      face order -- exactly the byte layout of the CPU's stacked payload before conversion;
-//   2. a compute pass converts every float in place to `q | q<<8 | q<<16 | 0xff000000` with
-//      q = trunc(clamp(d, 0, 1) * 255 + 0.5), reproducing the CPU's separate round-to-even
-//      float32 multiply and add using integer operations (build_compute_depth_to_rgba8);
-//   3. copy the buffer into an R8G8B8A8_UNORM `w x 6h` image that rests in
+//   2. a compute pass converts every float in place to an R16G16_UNORM texel, the depth as 16 bits
+//      in the first channel (build_compute_depth_to_unorm16: the integer steps of the CPU route);
+//   3. copy the buffer into an R16G16_UNORM `w x 6h` image that rests in
 //      SHADER_READ_ONLY_OPTIMAL, bound by the backend's borrowed-image route.
-// CONFIDENCE: HIGH for finite depth: step 1 copies stored float bits and step 2 implements the
-// CPU's two float32 rounding steps without depending on Vulkan's optional rounding-mode property.
-// tests/shared/live/test_depth_cube_gpu.cpp compares every texel near quantisation boundaries and
-// random depths. NaN maps to zero by an explicit GPU policy; the CPU's NaN-to-uint8 cast is
-// undefined and is not used as an oracle.
+// tests/shared/live/test_depth_cube_gpu.cpp compares every texel with the CPU route. NaN is 0.
 //
 // Scope is deliberately the fully renderer-owned cube (all six faces retained). A mixed cube
 // (missing faces decoded from guest bytes) and the compute/DS hybrid keep the CPU path unchanged,
@@ -116,7 +111,7 @@ inline const DepthCubeGpuPipeline* depth_cube_gpu_pipeline(const RenderVkCtx& ct
     layout_info.pPushConstantRanges = &push;
     if (vkCreatePipelineLayout(ctx.dev, &layout_info, nullptr, &state->layout) != VK_SUCCESS)
         return nullptr;
-    const std::vector<uint32_t> words = prosper::gpu::build_compute_depth_to_rgba8();
+    const std::vector<uint32_t> words = prosper::gpu::build_compute_depth_to_unorm16();
     VkShaderModuleCreateInfo module_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     module_info.codeSize = words.size() * sizeof(uint32_t);
     module_info.pCode = words.data();
@@ -141,9 +136,9 @@ inline const DepthCubeGpuPipeline* depth_cube_gpu_pipeline(const RenderVkCtx& ct
 struct DepthCubeGpuSlot {
     VkDevice device = VK_NULL_HANDLE;
     uint32_t width = 0, height = 0;
-    VkImage image = VK_NULL_HANDLE;           // sampled R8G8B8A8_UNORM, width x (6 * height)
+    VkImage image = VK_NULL_HANDLE;           // sampled R16G16_UNORM, width x (6 * height)
     VkDeviceMemory image_memory = VK_NULL_HANDLE;
-    VkBuffer buffer = VK_NULL_HANDLE;         // six depth planes in, packed RGBA8 texels out
+    VkBuffer buffer = VK_NULL_HANDLE;         // six depth planes in, packed R16G16 texels out
     VkDeviceMemory buffer_memory = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
     VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
@@ -232,7 +227,7 @@ inline std::unique_ptr<DepthCubeGpuSlot> depth_cube_gpu_slot(
     slot->height = height;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = VK_IMAGE_TYPE_2D;
-    info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    info.format = VK_FORMAT_R16G16_UNORM;
     info.extent = {width, height * 6u, 1};
     info.mipLevels = 1;
     info.arrayLayers = 1;
@@ -292,7 +287,7 @@ inline std::unique_ptr<DepthCubeGpuSlot> depth_cube_gpu_slot(
     return slot;
 }
 
-// The in-place conversion of `count` float depth words in the slot's buffer to packed RGBA8.
+// The in-place conversion of `count` float depth words in the slot's buffer to R16G16 texels.
 // The caller orders the buffer's writes before and its reads after this dispatch. Exposed so the
 // execution test can drive it with depth values no attachment could hold (NaN, negative, > 1).
 inline void record_depth_cube_quantize(VkCommandBuffer command,
@@ -309,7 +304,7 @@ inline void record_depth_cube_quantize(VkCommandBuffer command,
 enum class DepthCubeGpuResult { Ready, Fallback };
 
 // Record the gather of a fully retained cube into `batch`. On Ready, `output` owns a `w x 6h`
-// RGBA8 image that the batch fills before any later command buffer in it runs. Fallback means
+// image that the batch fills before any later command buffer in it runs. Fallback means
 // "use the CPU path" and has changed nothing -- including when the selection is not six retained
 // faces, which the CPU path handles by mixing in guest-decoded faces. The caller must not hold
 // BackendPersistentResourceGuard.

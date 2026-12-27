@@ -12,6 +12,7 @@
 //
 // Also here, because the merged-NGG fetch and the ordinary fetch share it: the index-source rule's
 // DrawIndexOffset branch, the only one where the 2- and 4-byte addresses differ.
+#include "ngg_launch_probe.hpp"
 #include "gpu/diagnostics/lost_draw_programs.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 
@@ -320,9 +321,9 @@ TEST_F(NggIndexedRealize, AnIndexedMergedDrawIsRealizedThroughTheSubgroupPath) {
     ASSERT_TRUE(item.vrt);
     EXPECT_EQ(item.vrt->vertices_per_instance, 13u) << "the fold is sized by the vertex range";
     const NggSubgroupDraw& ngg = *item.ngg_subgroup;
-    ASSERT_EQ(ngg.plan.subgroups.size(), 2u) << "one subgroup per instance";
+    ASSERT_EQ(ngg.subgroups, 2u) << "one subgroup per instance";
     ASSERT_EQ(ngg.groups.size(), 1u);
-    const std::vector<uint32_t>& launch = ngg.groups[0].launch_words;
+    const std::vector<uint32_t>& launch = ngg.groups[0].launch->words;
     const uint32_t expect[4] = {7, 3, 12, 9};
     for (uint32_t block = 0; block < 2u; ++block)
         for (uint32_t lane = 0; lane < 4u; ++lane) {
@@ -347,8 +348,9 @@ TEST_F(NggIndexedRealize, AFrontHalfEndingInSwappcNullIsLinked) {
     DrawItem swappc, setpc;
     ASSERT_TRUE(realize(st, kIndices, 6, 2, swappc));
     ASSERT_TRUE(realize(merged_state(), kIndices, 6, 2, setpc));
-    ASSERT_TRUE(swappc.ngg_subgroup);
-    EXPECT_EQ(swappc.ngg_subgroup, setpc.ngg_subgroup) << "the linked words are the same program";
+    ASSERT_TRUE(swappc.ngg_subgroup && setpc.ngg_subgroup);
+    EXPECT_EQ(swappc.ngg_subgroup->groups[0].stages, setpc.ngg_subgroup->groups[0].stages)
+        << "the linked words are the same program";
 }
 
 // #3135: a main that reads s0:s1 is admitted when the GS user-data address is in the draw state.
@@ -686,10 +688,11 @@ TEST_F(NggIndexedRealize, AVsOnlyNggDrawIsRealizedThroughTheSubgroupPath) {
     ASSERT_TRUE(realize(vs_only_state(), kIndices, 3, 1, item));
     ASSERT_TRUE(item.ngg_subgroup) << "the VS-only draw was not realized through the subgroup path";
     const NggSubgroupDraw& ngg = *item.ngg_subgroup;
-    ASSERT_EQ(ngg.plan.subgroups.size(), 1u);
-    EXPECT_EQ(ngg.plan.subgroups[0].es_vertex, (std::vector<uint32_t>{1, 3, 2}));
+    ASSERT_EQ(ngg.subgroups, 1u);
+    EXPECT_EQ(prosper::test::ngg_launched_subgroup(ngg, 0).es_vertex,
+              (std::vector<uint32_t>{1, 3, 2}));
     ASSERT_EQ(ngg.groups.size(), 1u);
-    const std::vector<uint32_t>& launch = ngg.groups[0].launch_words;
+    const std::vector<uint32_t>& launch = ngg.groups[0].launch->words;
     EXPECT_EQ(launch[0], 0u | (4u << 16)) << "lane 0's v0: slots 0 and 1 scaled by ITEMSIZE";
     EXPECT_EQ(launch[1], 8u) << "lane 0's v1: slot 2 x 4";
 
@@ -1131,8 +1134,9 @@ TEST_F(NggIndexedRealize, AResolvedArgumentAddressDoesNotMakeTheLaunchIndirect) 
     DrawItem item;
     ASSERT_TRUE(realize_draw_item(state, &draw, 3, 0x10000u, false, item));
     ASSERT_TRUE(item.ngg_subgroup);
-    ASSERT_EQ(item.ngg_subgroup->plan.subgroups.size(), 2u);
-    EXPECT_EQ(item.ngg_subgroup->plan.subgroups[0].es_vertex, (std::vector<uint32_t>{1, 3, 2}));
+    ASSERT_EQ(item.ngg_subgroup->subgroups, 2u);
+    EXPECT_EQ(prosper::test::ngg_launched_subgroup(*item.ngg_subgroup, 0).es_vertex,
+              (std::vector<uint32_t>{1, 3, 2}));
 }
 
 TEST_F(NggIndexedRealize, AnUnresolvedIndirectLaunchStillRefuses) {
@@ -1163,10 +1167,11 @@ TEST_F(NggIndexedRealize, OrderedIndexedArgumentsReachNggAfterTheirDmaProducer) 
     EXPECT_EQ(item.instance_count, 2u);
     EXPECT_EQ(item.vertex_offset, 0);
     EXPECT_EQ(item.vertex_count, 4u);
-    ASSERT_EQ(item.ngg_subgroup->plan.subgroups.size(), 2u);
-    EXPECT_EQ(item.ngg_subgroup->plan.subgroups[0].es_vertex, (std::vector<uint32_t>{1, 3, 2}))
+    ASSERT_EQ(item.ngg_subgroup->subgroups, 2u);
+    EXPECT_EQ(prosper::test::ngg_launched_subgroup(*item.ngg_subgroup, 0).es_vertex,
+              (std::vector<uint32_t>{1, 3, 2}))
         << "firstIndex moves the index read";
-    EXPECT_EQ(item.ngg_subgroup->plan.subgroups[1].instance, 1u);
+    EXPECT_EQ(prosper::test::ngg_launched_subgroup(*item.ngg_subgroup, 1).instance, 1u);
     EXPECT_TRUE(state.draws[0].indirect) << "the retained source record stays original";
     EXPECT_EQ(state.draws[0].indirect_args_addr, reinterpret_cast<uint64_t>(args));
     EXPECT_EQ(std::memcmp(args, generated, sizeof(args)), 0);
@@ -1181,8 +1186,9 @@ TEST_F(NggIndexedRealize, OrderedNonindexedFourWordArgumentsReachNgg) {
     EXPECT_FALSE(item.raw_indexed);
     EXPECT_EQ(item.raw_draw_count, 3u);
     EXPECT_EQ(item.instance_count, 2u);
-    ASSERT_EQ(item.ngg_subgroup->plan.subgroups.size(), 2u);
-    EXPECT_EQ(item.ngg_subgroup->plan.subgroups[0].es_vertex, (std::vector<uint32_t>{0, 1, 2}));
+    ASSERT_EQ(item.ngg_subgroup->subgroups, 2u);
+    EXPECT_EQ(prosper::test::ngg_launched_subgroup(*item.ngg_subgroup, 0).es_vertex,
+              (std::vector<uint32_t>{0, 1, 2}));
 }
 
 TEST_F(NggIndexedRealize, IndirectZeroCountsRemainNoops) {

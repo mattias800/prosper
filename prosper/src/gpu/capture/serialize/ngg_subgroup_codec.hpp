@@ -74,11 +74,12 @@ inline bool write_ngg_subgroup_draw(Writer& w, const std::shared_ptr<const NggSu
     w.words(draw->push_constants);
     w.u32(static_cast<uint32_t>(draw->groups.size()));
     for (const NggSubgroupWaveGroup& group : draw->groups) {
-        if (!group.stages || !group.stages->shell || !group.stages->raster_vertex) return false;
+        if (!group.stages || !group.stages->shell || !group.stages->raster_vertex || !group.launch)
+            return false;
         w.u32(group.waves);
         w.u32(group.blocks);
         w.u32(group.export_words);
-        w.words(group.launch_words);
+        w.words(group.launch->words);
         w.words(*group.stages->shell);
         w.words(*group.stages->raster_vertex);
         w.words(group.stages->raster_geometry);
@@ -121,13 +122,14 @@ inline bool read_ngg_subgroup_draw(Reader& r, std::shared_ptr<const NggSubgroupD
     for (uint32_t g = 0; g < groups; ++g) {
         NggSubgroupWaveGroup group;
         auto stages = std::make_shared<NggSubgroupStages>();
+        auto launch = std::make_shared<NggLaunchWords>();
         std::vector<uint32_t> shell, vertex;
         if (!r.u32(group.waves) || !group.waves || group.waves > max_waves ||
             !r.u32(group.blocks) || !group.blocks || !r.u32(group.export_words) ||
-            !r.words(group.launch_words) || !r.words(shell) || shell.empty() || !r.words(vertex) ||
+            !r.words(launch->words) || !r.words(shell) || shell.empty() || !r.words(vertex) ||
             vertex.empty() || !r.words(stages->raster_geometry))
             return false;
-        if (group.launch_words.size() !=
+        if (launch->words.size() !=
                 uint64_t{group.blocks} * draw->wave_lanes * group.waves * kNggLaunchWordsPerLane ||
             group.export_words !=
                 uint64_t{group.blocks} * draw->layout.block_words(group.waves, draw->wave_lanes))
@@ -140,6 +142,7 @@ inline bool read_ngg_subgroup_draw(Reader& r, std::shared_ptr<const NggSubgroupD
         stages->guest_bindings = draw->guest_bindings;
         stages->vertices_per_primitive = draw->vertices_per_primitive;
         group.stages = std::move(stages);
+        group.launch = std::move(launch);
         draw->groups.push_back(std::move(group));
     }
     if (!r.u32(runs) || !runs || runs > kNggCodecMaxRuns || uint64_t{runs} * 12u > r.left)

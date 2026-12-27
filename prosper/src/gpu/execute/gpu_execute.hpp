@@ -1329,6 +1329,12 @@ void register_live_rtt_dcc_plane(uint64_t gpu_addr, uint64_t metadata_addr,
 using UnpublishedVolumeQueryFn = std::function<bool(uint64_t gpu_addr, uint64_t bytes)>;
 void set_unpublished_volume_query(UnpublishedVolumeQueryFn fn);
 bool overlaps_unpublished_renderer_volume(uint64_t gpu_addr, uint64_t bytes);
+// Whether these bytes may hold the metadata of a depth image the renderer keeps. A pass that stores
+// the same metadata again leaves that image alone, one that changes it ends the image, so whoever
+// writes there has to be able to tell the two apart.
+using RetainedDepthMetadataQueryFn = std::function<bool(uint64_t gpu_addr, uint64_t bytes)>;
+void set_retained_depth_metadata_query(RetainedDepthMetadataQueryFn fn);
+bool overlaps_retained_depth_metadata(uint64_t gpu_addr, uint64_t bytes);
 enum class LiveTargetPixelFormat : uint8_t {
     Rgba8Unorm,
     Rgba16Float,
@@ -2959,7 +2965,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                     static_cast<unsigned long long>(chain_addr),
                     static_cast<unsigned long long>(rs.ps_addr),
                     ngg.facts.indices ? ngg.facts.indices->size() : size_t{0}, ngg_vertex_range,
-                    ngg.facts.instance_count, ngg_subgroup->plan.subgroups.size(),
+                    ngg.facts.instance_count, size_t{ngg_subgroup->subgroups},
                     static_cast<unsigned long long>(rs.color0_base), ngg.facts.target_slices);
         }
         // Always on, bounded like [ngg-indexed]: an admitted VS-only NGG program, once, with the
@@ -2980,7 +2986,7 @@ realize_draw_item(const GpuState& ds, const GpuState::Draw* draw, uint32_t vcoun
                     static_cast<unsigned long long>(rs.es_addr),
                     static_cast<unsigned long long>(rs.ps_addr), rs.prim_type,
                     ngg.facts.vertex_count, ngg.facts.instance_count, ngg.facts.indexed ? 1 : 0,
-                    ngg_subgroup->plan.subgroups.size(), ngg.registers.vgt_gs_onchip_cntl,
+                    size_t{ngg_subgroup->subgroups}, ngg.registers.vgt_gs_onchip_cntl,
                     ngg.registers.ge_cntl, ngg.registers.ge_max_output_per_subgroup,
                     ngg.registers.vgt_esgs_ring_itemsize, ngg.registers.vgt_gs_out_prim_type,
                     size_t{ngg_depth_slice_count}, ngg_depth_first_slice);

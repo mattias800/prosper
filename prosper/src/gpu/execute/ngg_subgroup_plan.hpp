@@ -63,6 +63,7 @@ struct NggSubgroupLimits {
     // without touching it. CONFIDENCE: MED (two compilers and the guest agree; the RDNA2 ISA does
     // not describe NGG launch VGPRs).
     bool passthrough = false;
+    bool operator==(const NggSubgroupLimits&) const = default;
 };
 
 NggSubgroupLimits decode_ngg_subgroup_limits(uint32_t vgt_gs_onchip_cntl, uint32_t ge_cntl,
@@ -95,6 +96,7 @@ struct NggSubgroupBudget {
     // the same thread budget (twice the waves). Wave counts above 15 are clamped: s3 carries the
     // wave count in four bits.
     uint32_t max_waves_per_subgroup = 4;
+    bool operator==(const NggSubgroupBudget&) const = default;
 };
 
 // One guest subgroup: a run of consecutive input primitives of one instance.

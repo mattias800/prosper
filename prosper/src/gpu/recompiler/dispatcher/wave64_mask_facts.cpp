@@ -297,7 +297,10 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             (in.opcode == 0x365 || in.opcode == 0x366) &&
             (operand.value == (in.opcode == 0x366 ? 127 : 126) ||
              operand.value == (in.opcode == 0x366 ? 107 : 106) || masks.contains(mbcnt_root));
-        if (b64_logical_mask_source || mbcnt_mask_source || (source == 0 && packet_wqm_mask_source))
+        // This spill stores the mask that RegState kept, not a word of the broken pair.
+        const bool late_parked = source == 0 && b.fragment_late_parked_mask_pcs.contains(in.pc);
+        if (b64_logical_mask_source || mbcnt_mask_source || late_parked ||
+            (source == 0 && packet_wqm_mask_source))
             continue;
         const ScalarSourceRead read = scalar_source_read(in, source);
         if (read == ScalarSourceRead::None) continue;

@@ -138,6 +138,7 @@ of its manifest.
 | Bendy and the Ink Machine | `PPSA27616` | 3 | `123---` | - | - | none | [#1178](https://github.com/mattias800/prosper/issues/1178), [#1177](https://github.com/mattias800/prosper/issues/1177) | [#1881](https://github.com/mattias800/prosper/issues/1881) | - |
 | Beneath | `PPSA27640` | 3 | `123---` | - | - | none | [#2813](https://github.com/mattias800/prosper/issues/2813), [#2815](https://github.com/mattias800/prosper/issues/2815) | [#1898](https://github.com/mattias800/prosper/issues/1898) | [`BENEATH_STATUS.md`](prosper/docs/games/BENEATH_STATUS.md) |
 | Grand Theft Auto V | `PPSA04263` | 3 | `123---` | - | - | none | [#3407](https://github.com/mattias800/prosper/issues/3407), [#2542](https://github.com/mattias800/prosper/issues/2542), [#2690](https://github.com/mattias800/prosper/issues/2690), [#2429](https://github.com/mattias800/prosper/issues/2429) | [#1873](https://github.com/mattias800/prosper/issues/1873) | [`GAME_COMPAT_ORCHESTRATION.md`](prosper/docs/process/GAME_COMPAT_ORCHESTRATION.md) |
+| Kena: Bridge of Spirits | `PPSA01802` | 3 | `123---` | - | - | - | - | [#3787](https://github.com/mattias800/prosper/issues/3787) | [`KENA_STATUS.md`](prosper/docs/games/KENA_STATUS.md) |
 | MOUSE: P.I. For Hire | `PPSA26578` | 3 | `123---` | - | - | - | [#4612](https://github.com/mattias800/prosper/issues/4612), [#4620](https://github.com/mattias800/prosper/issues/4620), [#4554](https://github.com/mattias800/prosper/issues/4554) | [#4556](https://github.com/mattias800/prosper/issues/4556) | [`MOUSE_PI_STATUS.md`](prosper/docs/games/MOUSE_PI_STATUS.md) |
 | R-Type Delta: HD Boosted | `PPSA26414` | 3 | `123---` | - | - | none | [#1746](https://github.com/mattias800/prosper/issues/1746), [#1591](https://github.com/mattias800/prosper/issues/1591) | [#1810](https://github.com/mattias800/prosper/issues/1810) | [`R_TYPE_DELTA_STATUS.md`](prosper/docs/games/R_TYPE_DELTA_STATUS.md) |
 | Rayman 30th Anniversary Edition | `PPSA33016` | 3 | `123---` | - | - | - | - | [#4552](https://github.com/mattias800/prosper/issues/4552) | - |
@@ -154,7 +155,6 @@ of its manifest.
 | Dragon Quest VII Reimagined | `PPSA17942` | 2 | `12----` | - | - | none | [#1486](https://github.com/mattias800/prosper/issues/1486), [#1588](https://github.com/mattias800/prosper/issues/1588), [#1706](https://github.com/mattias800/prosper/issues/1706), [#2778](https://github.com/mattias800/prosper/issues/2778) | [#1874](https://github.com/mattias800/prosper/issues/1874) | [`DRAGON_QUEST_STATUS.md`](prosper/docs/games/DRAGON_QUEST_STATUS.md) |
 | Earthion | `PPSA28061` | 2 | `12----` | - | - | none | - | [#1880](https://github.com/mattias800/prosper/issues/1880) | - |
 | Hi-Fi RUSH | `PPSA17168` | 2 | `12----` | **0.5** fps · 9% active · 4K · title screen, default launch, no pad · tools/screenshot · 2026-08-21 | - | none | - | [#2891](https://github.com/mattias800/prosper/issues/2891) | - |
-| Kena: Bridge of Spirits | `PPSA01802` | 2 | `12----` | - | - | - | [#2147](https://github.com/mattias800/prosper/issues/2147) | [#3787](https://github.com/mattias800/prosper/issues/3787) | [`KENA_STATUS.md`](prosper/docs/games/KENA_STATUS.md) |
 | Little Nightmares III | `PPSA05143` | 2 | `12----` | - | - | none | [#2014](https://github.com/mattias800/prosper/issues/2014), [#2022](https://github.com/mattias800/prosper/issues/2022), [#2028](https://github.com/mattias800/prosper/issues/2028), [#1977](https://github.com/mattias800/prosper/issues/1977) | [#1893](https://github.com/mattias800/prosper/issues/1893) | [`LITTLE_NIGHTMARES_3_STATUS.md`](prosper/docs/games/LITTLE_NIGHTMARES_3_STATUS.md) |
 | Nikoderiko: The Magical World | `PPSA23760` | 2 | `12----` | - | - | none | [#1607](https://github.com/mattias800/prosper/issues/1607) | [#1885](https://github.com/mattias800/prosper/issues/1885) | [`NIKODERIKO_STATUS.md`](prosper/docs/games/NIKODERIKO_STATUS.md) |
 | PGA TOUR 2K25 | `PPSA17952` | 2 | `12----` | none | - | none | - | [#2895](https://github.com/mattias800/prosper/issues/2895) | [`PGA_TOUR_2K25_STATUS.md`](prosper/docs/games/PGA_TOUR_2K25_STATUS.md) |
@@ -207,8 +207,8 @@ of its manifest.
 | 6 -- reviewed automatic gameplay snapshot guard | 14 |
 | 5 -- PS5 hardware-oracle comparison | 1 |
 | 4 -- manual visual verification | 3 |
-| 3 -- gameplay with the scene rendering | 13 |
-| 2 -- title screen | 22 |
+| 3 -- gameplay with the scene rendering | 14 |
+| 2 -- title screen | 21 |
 | 1 -- any real graphics | 11 |
 | 0 -- not started | 20 |
 

@@ -17,6 +17,7 @@
 #include "hle/memory/guest_mapping_queries.hpp"
 #include "hle/memory/renderer_tracked_mapping.hpp"
 #include "hle/memory/renderer_tracked_mapping_cache.hpp"
+#include "hle/memory/resolved_range_cache.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/kernel/sce_errno.hpp"
 #include "host/image/boot_program.hpp"   // #1659: shared guest-module labelling
@@ -8334,6 +8335,13 @@ GuestMemoryTopologyRelation guest_memory_direct_allocation_relation(
 GuestMemoryTopologyRelation guest_memory_topology_relation(
         uint64_t first_address, uint64_t first_size,
         uint64_t second_address, uint64_t second_size) {
+    if (const auto decided =
+            topology_relation_of_addresses(first_address, first_size, second_address, second_size))
+        return *decided;
+    GuestMemoryTopologyRelation relation{};
+    if (detail::cached_topology_relation(g_maps, g_mx, kVirtualQueryDirect, first_address,
+                                         first_size, second_address, second_size, relation))
+        return relation;
     return checked_topology_relation(g_maps, g_mx, kVirtualQueryDirect,
                                      first_address, first_size,
                                      second_address, second_size);

@@ -112,10 +112,10 @@ static uint64_t copy_threads_new(const char* n, const char* t) {
 // the site uses env_numeric rather than strtoul. The old spelling wrapped "-1" to a huge retention
 // count; a reader setting -1 to "turn it off" would have got the opposite of off.
 static uint64_t command_pool_cache_new(const char* n, const char* t) {
-    return env_u64_or_default_capped(n, t, 128ull, 1024ull, "pools");
+    return env_u64_or_default_capped(n, t, 512ull, 1024ull, "pools");
 }
 static uint64_t command_pool_cache_old(const char* t) {
-    if (!t || !*t) return 128ull;
+    if (!t || !*t) return 512ull;
     const unsigned long parsed = std::strtoul(t, nullptr, 10);
     return parsed > 1024ul ? 1024ull : static_cast<uint64_t>(parsed);
 }
@@ -458,6 +458,8 @@ static const Site kSites[] = {
      "PROSPER_ARRAY_DECODE_BUDGET_MIB", array_budget_new, array_budget_old, "1gib", 1024ull << 20,
      "512", 512ull << 20},
 
+    {"ngg_subgroup_geometry.cpp PROSPER_NGG_GEOMETRY_CACHE_MB", "PROSPER_NGG_GEOMETRY_CACHE_MB",
+     mib_cap_new<256>, mib_cap_old<256>, "-1", 256ull * kMiB, "128", 128ull * kMiB},
     {"live_compute.cpp PROSPER_COMPUTE_BUFFER_CACHE_MB", "PROSPER_COMPUTE_BUFFER_CACHE_MB",
      mib_cap_new<512>, mib_cap_old<512>, "-1", 512ull * kMiB, "256", 256ull * kMiB},
     {"live_compute.cpp PROSPER_COMPUTE_MEMORY_POOL_MB", "PROSPER_COMPUTE_MEMORY_POOL_MB",
@@ -484,7 +486,7 @@ static const Site kSites[] = {
     {"render_runner.h PROSPER_RENDER_COPY_THREADS", "PROSPER_RENDER_COPY_THREADS", copy_threads_new,
      copy_threads_old, "-1", 0ull, "4", 4ull},
     {"render_runner.h PROSPER_COMMAND_POOL_CACHE", "PROSPER_COMMAND_POOL_CACHE",
-     command_pool_cache_new, command_pool_cache_old, "-1", 128ull, "16", 16ull},
+     command_pool_cache_new, command_pool_cache_old, "-1", 512ull, "16", 16ull},
 
     {"render_runner.h PROSPER_BACKEND_BUFFER_ARENA_KB", "PROSPER_BACKEND_BUFFER_ARENA_KB",
      arena_new, arena_old, "4mb", 1024ull * 1024ull, "2048", 2048ull * 1024ull},

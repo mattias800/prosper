@@ -76,7 +76,7 @@ TEST(NggSubgroupCodec, KenaRoundTripsFieldForField) {
         EXPECT_EQ(b.waves, a.waves);
         EXPECT_EQ(b.blocks, a.blocks);
         EXPECT_EQ(b.export_words, a.export_words);
-        EXPECT_EQ(b.launch_words, a.launch_words);
+        EXPECT_EQ(b.launch->words, a.launch->words);
         EXPECT_EQ(*b.stages->shell, *a.stages->shell);
         EXPECT_EQ(*b.stages->raster_vertex, *a.stages->raster_vertex);
         EXPECT_EQ(b.stages->raster_geometry, a.stages->raster_geometry);
@@ -156,7 +156,9 @@ TEST(NggSubgroupCodec, AWave32DescriptionKeepsItsWidth) {
     w32->wave_lanes = 32;
     for (NggSubgroupWaveGroup& group : w32->groups) {
         group.waves = 5;   // more than Wave64's four
-        group.launch_words.assign(size_t{group.blocks} * 32u * 5u * kNggLaunchWordsPerLane, 7u);
+        auto launch = std::make_shared<NggLaunchWords>();
+        launch->words.assign(size_t{group.blocks} * 32u * 5u * kNggLaunchWordsPerLane, 7u);
+        group.launch = std::move(launch);
         group.export_words = group.blocks * w32->layout.block_words(5, 32);
     }
     std::shared_ptr<const NggSubgroupDraw> back;
@@ -165,7 +167,7 @@ TEST(NggSubgroupCodec, AWave32DescriptionKeepsItsWidth) {
     ASSERT_TRUE(back);
     EXPECT_EQ(back->wave_lanes, 32u);
     EXPECT_EQ(back->groups.at(0).waves, 5u);
-    EXPECT_EQ(back->groups.at(0).launch_words, w32->groups.at(0).launch_words);
+    EXPECT_EQ(back->groups.at(0).launch->words, w32->groups.at(0).launch->words);
 
     ASSERT_TRUE(decode(encode(draw), back));
     EXPECT_EQ(back->wave_lanes, 64u) << "a Wave64 description reads back as Wave64";

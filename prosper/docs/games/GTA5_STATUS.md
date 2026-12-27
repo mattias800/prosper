@@ -82,6 +82,26 @@ project owner on a routed `reach-performance-story.pad` run with the bank interi
 Historical design note for the descriptor work: `docs/gpu/FLAT_LOAD_DESIGN.md`. Do not start from it; the
 descriptor-array lift it describes is complete.
 
+## Three regressions in the bank, and how they stayed unseen (2026-12-27)
+
+The bank scene was wrong on `main` from #5669 on. The checks of those changes compared flip counts and
+start-up pictures, and none of them looked at the bank. Look at the bank picture after every shared GPU
+change (`scripts/gta5/reach-performance-story.pad`, about 300 s).
+
+- **Dark, with 1,730 lost dispatches (since #5669).** A compute pass stores the metadata of the scene's
+  depth image again, with the same bytes. Bound in guest memory in place, nothing could tell that the
+  bytes were the same, and the depth image ended. Such an output is copied and compared now.
+- **Rainbow colours (since #5701).** The six faces of the reflection cube are drawn as plain 2D targets
+  that say nothing of a cube. The cube was read from guest memory, where they never arrived. A cube now
+  takes such targets as its faces.
+- **The lamp over the desk was off (since #5680, which was right).** Lamps light only what the scene's
+  stencil marks as interior. A pass shares views by image, format and sampler, and the key did not say
+  whether the view is of the depth or of the stencil plane, so the stencil read got the depth view and
+  returned 0. Before #5680 stray words in place of a sampler kept the two apart by accident.
+
+**Ruled out for the lamp:** the frame rate (the scene stays dark when slowed to 2.5 fps), and the shadow
+cubes (the copies are identical in the lit and the dark picture).
+
 ## The bank is sharp again: the depth and stencil copy runs (2026-12-22, #5584)
 
 `cs_4042f49a00` (`0x2042f49a00` in older entries) copies the 2560x1440 depth and stencil buffers to plain

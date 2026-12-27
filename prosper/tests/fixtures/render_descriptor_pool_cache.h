@@ -31,7 +31,7 @@ struct RenderDescriptorPoolCacheStats {
 
 class RenderDescriptorPoolCache {
 public:
-    static constexpr size_t kMaxIdle = 128;
+    static constexpr size_t kMaxIdle = 512;
 
     static RenderDescriptorPoolSize rounded(uint32_t sets, uint32_t buffers, uint32_t sampled,
                                             uint32_t storage_images) {

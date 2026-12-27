@@ -20,7 +20,6 @@ frontends/prosper-app/test_present_policy.cpp
 frontends/prosper-app/test_snap_author.cpp
 frontends/prosper-app/test_window_controls.cpp
 frontends/shared/tests/test_cpu_rtt_snapshot_pool.cpp
-frontends/shared/tests/test_depth_cube_quantize.cpp
 frontends/shared/tests/test_frame_dump_policy.cpp
 frontends/shared/tests/test_performance_capture.cpp
 frontends/shared/tests/test_pipeline_cache_file.cpp

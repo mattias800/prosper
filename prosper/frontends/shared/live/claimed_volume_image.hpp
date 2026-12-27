@@ -6,10 +6,30 @@
 #include "shared/live/live_target_format.hpp"
 #include "shared/rtt/volume_publication_source.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <tuple>
 
 namespace prosper::frontend {
+
+// Whether a depth target written after the claim shares bytes with the footprint. Its tiled size is only
+// bounded here (256 texels cover a 64 KiB block's edge), so its bytes cannot be left out of a
+// publication.
+inline bool newer_depth_target_in(uint64_t base, const RttSurf& surface) {
+    const auto& cache = prosper::test::persistent_ds_cache();
+    return std::ranges::any_of(cache, [&](const auto& entry) {
+        const auto& key = entry.first;
+        const auto padded = [](uint64_t extent) { return (extent + 255u) / 256u * 256u; };
+        const uint64_t texels = padded(key.w) * padded(key.h);
+        const auto shares = [&](uint64_t plane, uint64_t texel_bytes) {
+            return plane && live_rtt_ranges_overlap(plane, texels * texel_bytes, base,
+                                                    surface.volume_guest_bytes);
+        };
+        return (shares(key.dr, 4) || shares(key.dw, 4) || shares(key.sr, 1) || shares(key.sw, 1)) &&
+               entry.second.depth_valid &&
+               entry.second.last_depth_write > surface.volume_claim_depth_generation;
+    });
+}
 
 struct ClaimedVolume {
     prosper::gpu::VolumePublicationSource source;
@@ -25,7 +45,9 @@ inline ClaimedVolume claimed_volume(const RttCache& cache, uint64_t base, const 
         cache, base, surface.volume_guest_bytes,
         [](const RttSurf& other) { return cpu_rtt_guest_write_bytes(other, nullptr); },
         unpublished_volume_may_overlap, superseded);
-    volume.source.overlapping_alias = volume.alias != 0;
+    volume.source.overlapping_alias = volume.alias != 0 ||
+                                      surface.volume_superseded.has_unsized_target() ||
+                                      newer_depth_target_in(base, surface);
     return volume;
 }
 

@@ -41,14 +41,11 @@ std::vector<uint32_t>
 build_compute_detile_float16(uint32_t components = 4,
                              Float16DetileOutput output = Float16DetileOutput::Halves);
 
-// Quantise D32 float depth to the retained depth-cube bridge's replicated RGBA8 in place.
-// Binding 0: storage buffer of uint32 words (float bits in, packed texels out); push constant:
-// texel count. Each texel becomes q | q<<8 | q<<16 | 0xff000000 with
-// q = trunc(clamp(d, 0, 1) * 255 + 0.5), with both float32 operations rounded to nearest-even
-// by integer arithmetic. This matches depth_cube_quantize.hpp for finite depth on devices whose
-// native float rounding mode differs from the CPU's. NaN deterministically maps to zero; the CPU
-// scalar cast from NaN has no defined result. Local size 128.
-std::vector<uint32_t> build_compute_depth_to_rgba8();
+// D32 float depth to the texels of a retained depth cube, in place. Binding 0: storage buffer of
+// uint32 words (float bits in, R16G16_UNORM texels out); push constant: texel count. The low half
+// is clamp(d, 0, 1) * 65535 rounded to nearest, the high half zero; NaN gives 0. Integer steps
+// only, so every device and depth_cube_quantize.hpp give the same texels. Local size 128.
+std::vector<uint32_t> build_compute_depth_to_unorm16();
 
 // #3656: bound a device-produced vkCmdDispatchIndirect argument record before the dispatch reads it.
 // Binding 0: storage buffer of at least seven uint32 words -- x, y, z group counts, an output flag,

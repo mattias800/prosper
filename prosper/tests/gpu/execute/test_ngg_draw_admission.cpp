@@ -448,7 +448,7 @@ TEST_F(NggLiveDraw, KenaMatchesTheDirectBuilder) {
     for (size_t g = 0; g < a.groups.size(); ++g) {
         EXPECT_EQ(a.groups[g].waves, b.groups[g].waves);
         EXPECT_EQ(a.groups[g].blocks, b.groups[g].blocks);
-        EXPECT_EQ(a.groups[g].launch_words, b.groups[g].launch_words);
+        EXPECT_EQ(a.groups[g].launch->words, b.groups[g].launch->words);
         EXPECT_EQ(a.groups[g].export_words, b.groups[g].export_words);
         EXPECT_EQ(*a.groups[g].stages->shell, *b.groups[g].stages->shell);
         EXPECT_EQ(*a.groups[g].stages->raster_vertex, *b.groups[g].stages->raster_vertex);
@@ -536,7 +536,11 @@ TEST_F(NggLiveDraw, Rte32PublicationInvalidatesCachedRefusalsAndAcceptedDraws) {
     publish_float32_rte_support(true, true, true);
     const auto supported = realize_ngg_live_draw(input, radv());
     EXPECT_TRUE(supported.draw) << supported.detail;
-    if (supported.draw) EXPECT_EQ(realize_ngg_live_draw(input, radv()).draw, supported.draw);
+    if (supported.draw) {
+        const auto again = realize_ngg_live_draw(input, radv());
+        ASSERT_TRUE(again.draw);
+        EXPECT_EQ(again.draw->groups[0].stages, supported.draw->groups[0].stages);
+    }
 
     // A cold capable invocation independently proves this program is in the supported domain.
     reset_ngg_live_draw_cache_for_test();
@@ -586,17 +590,19 @@ TEST_F(NggLiveDraw, NothingCompilesOnceWarm) {
     ASSERT_TRUE(first.draw);
     const auto warm = ngg_live_draw_cache_stats();
     EXPECT_EQ(warm.stage_compiles, 1u) << "one wave count";
-    EXPECT_EQ(warm.draw_assemblies, 1u);
 
     const auto again = realize_ngg_live_draw(kena_input(), radv());
-    EXPECT_EQ(again.draw, first.draw) << "a repeated draw reuses its description";
-    EXPECT_EQ(ngg_live_draw_cache_stats().draw_hits, warm.draw_hits + 1);
+    ASSERT_TRUE(again.draw);
+    EXPECT_EQ(again.draw->groups[0].launch, first.draw->groups[0].launch)
+        << "a repeated mesh keeps its launch records";
+    EXPECT_EQ(again.draw->groups[0].stages, first.draw->groups[0].stages);
 
     // A different shape and different push-constant words: a new description, no new compile.
     const auto other = realize_ngg_live_draw(kena_input(7, 0x55), radv());
     ASSERT_TRUE(other.draw);
     EXPECT_NE(other.draw, first.draw);
     EXPECT_EQ(other.draw->groups[0].blocks, 7u);
+    EXPECT_NE(other.draw->groups[0].launch, first.draw->groups[0].launch);
     EXPECT_EQ(other.draw->push_constants, std::vector<uint32_t>(8, 0x55u));
     EXPECT_EQ(other.draw->groups[0].stages, first.draw->groups[0].stages)
         << "the compiled stages are shared";
@@ -667,16 +673,19 @@ TEST_F(NggLiveDraw, IndexedDrawsAreCachedByTheirIndexValues) {
     ASSERT_TRUE(first.draw) << (first.refusal ? first.refusal : "") << " " << first.detail;
     EXPECT_TRUE(first.indexed);
     const auto launch_v5 = [](const NggSubgroupDraw& draw, uint32_t lane) {
-        return draw.groups[0].launch_words[lane * kNggLaunchWordsPerLane + 5u];
+        return draw.groups[0].launch->words[lane * kNggLaunchWordsPerLane + 5u];
     };
     EXPECT_EQ(launch_v5(*first.draw, 3), 3u);
 
     const auto same = realize_ngg_live_draw(with({0, 1, 2, 2, 1, 3}), radv());
-    EXPECT_EQ(same.draw, first.draw) << "the same index values reuse the description";
+    ASSERT_TRUE(same.draw);
+    EXPECT_EQ(same.draw->groups[0].launch, first.draw->groups[0].launch)
+        << "the same index values reuse the launch records";
 
     const auto other = realize_ngg_live_draw(with({0, 1, 2, 2, 1, 7}), radv());
     ASSERT_TRUE(other.draw);
-    EXPECT_NE(other.draw, first.draw) << "different index values are a different plan";
+    EXPECT_NE(other.draw->groups[0].launch, first.draw->groups[0].launch)
+        << "different index values are a different plan";
     EXPECT_EQ(launch_v5(*other.draw, 3), 7u) << "lane 3 runs index 7";
     EXPECT_EQ(other.draw->groups[0].stages, first.draw->groups[0].stages)
         << "indices never reach the compiled stages";
@@ -687,7 +696,7 @@ TEST_F(NggLiveDraw, IndexedDrawsAreCachedByTheirIndexValues) {
     plain.facts.vertex_count = 6;
     const auto unindexed = realize_ngg_live_draw(plain, radv());
     ASSERT_TRUE(unindexed.draw);
-    EXPECT_NE(unindexed.draw, first.draw);
+    EXPECT_NE(unindexed.draw->groups[0].launch, first.draw->groups[0].launch);
     EXPECT_FALSE(unindexed.indexed);
     EXPECT_EQ(ngg_live_draw_cache_stats().indexed_draws, 3u) << "first, same and other";
 }
@@ -782,6 +791,7 @@ TEST_F(NggLiveDraw, DeviceRefusals) {
     expect("ngg-backend-no-compute", [](auto& h) { h.compute = false; }, none);
     expect("ngg-backend-description", [](auto& h) { h.max_push_constants_size = 16; }, none);
     expect("ngg-backend-description", none, [](auto& d) { d.runs.clear(); });
+    expect("ngg-backend-description", none, [](auto& d) { d.groups[0].launch = nullptr; });
     expect(
         "ngg-backend-vertex-stores-unavailable", [](auto& h) { h.vertex_pipeline_stores = false; },
         none);

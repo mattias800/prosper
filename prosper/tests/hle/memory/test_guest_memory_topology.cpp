@@ -76,3 +76,57 @@ TEST(GuestMemoryTopology, Contract) {
     release(physical, 2 * span, 0, 0, 0, 0);
     EXPECT_EQ(failures, 0);
 }
+
+// The answers come from a cache per thread, so every one of them is asked for twice.
+TEST(GuestMemoryTopology, RemembersARangeUntilTheMappingsChange) {
+    register_builtin_hle();
+    const auto allocate = Hle::lookup(nid_hash("sceKernelAllocateDirectMemory"));
+    const auto map = Hle::lookup(nid_hash("sceKernelMapDirectMemory"));
+    const auto unmap = Hle::lookup(nid_hash("sceKernelMunmap"));
+    const auto release = Hle::lookup(nid_hash("sceKernelReleaseDirectMemory"));
+    ASSERT_TRUE(allocate && map && unmap && release);
+    constexpr uint64_t page = 0x10000;
+    uint64_t physical = 0;
+    ASSERT_EQ(allocate(0, 0x200000000ull, 8 * page, page, 0, reinterpret_cast<uint64_t>(&physical)),
+              0u);
+    const auto mapped = [&](uint64_t address, uint64_t pages, uint64_t first_page) {
+        constexpr uint64_t kReadWrite = 2, kFixed = 0x10;
+        const uint64_t flags = address ? kFixed : 0u;
+        EXPECT_EQ(map(reinterpret_cast<uint64_t>(&address), pages * page, kReadWrite, flags,
+                      physical + first_page * page, page),
+                  0u);
+        return address;
+    };
+    const uint64_t a = mapped(0, 4, 0), b = mapped(0, 2, 4), alias = mapped(0, 1, 1);
+    ASSERT_TRUE(a && b && alias);
+    const auto twice = [&](uint64_t first, uint64_t first_pages, uint64_t second,
+                           uint64_t second_pages) {
+        const auto ask = [&] {
+            return guest_memory_topology_relation(first, first_pages * page, second,
+                                                  second_pages * page);
+        };
+        const auto answer = ask();
+        EXPECT_EQ(ask(), answer);
+        return answer;
+    };
+    using Relation = GuestMemoryTopologyRelation;
+    EXPECT_EQ(twice(a, 4, b, 2), Relation::Disjoint);
+    EXPECT_EQ(twice(a, 4, alias, 1), Relation::Overlap);
+    EXPECT_EQ(twice(a + 2 * page, 2, alias, 1), Relation::Disjoint)
+        << "the same start is not needed";
+    EXPECT_EQ(twice(a, 1, alias, 1), Relation::Disjoint) << "a shorter range at a known address";
+
+    // Page 0 of `b` now shows page 1 of the memory, page 1 of `b` still its own.
+    EXPECT_EQ(mapped(b, 1, 1), b);
+    EXPECT_EQ(twice(a, 4, b, 2), Relation::Overlap) << "two runs of physical memory in one range";
+    EXPECT_EQ(twice(b + page, 1, alias, 1), Relation::Disjoint);
+    EXPECT_EQ(twice(b, 1, alias, 1), Relation::Overlap);
+    EXPECT_EQ(unmap(b, page, 0, 0, 0, 0), 0u);
+    EXPECT_EQ(twice(a, 4, b, 2), Relation::Unknown) << "part of the range is gone";
+    EXPECT_EQ(twice(a, 4, b + page, 1), Relation::Disjoint);
+
+    unmap(a, 4 * page, 0, 0, 0, 0);
+    unmap(b + page, page, 0, 0, 0, 0);
+    unmap(alias, page, 0, 0, 0, 0);
+    release(physical, 8 * page, 0, 0, 0, 0);
+}

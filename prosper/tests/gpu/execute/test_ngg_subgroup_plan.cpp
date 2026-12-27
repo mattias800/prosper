@@ -6,8 +6,10 @@
 #include "gpu/execute/ngg_subgroup_plan.hpp"
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -299,6 +301,45 @@ TEST(NggSubgroupPlan, IndexedDeduplicationDecidesThePartition) {
         next_prim += s.gs_threads();
     }
     EXPECT_EQ(next_prim, 64u);
+}
+
+// Scattered indices, far apart and colliding in any small table: each subgroup lists its vertices
+// once, in first-use order, and closes exactly where a primitive's new vertices no longer fit.
+TEST(NggSubgroupPlan, ScatteredIndicesPartitionLikeAPlainSearch) {
+    std::vector<uint32_t> values;
+    constexpr uint32_t kTriangles = 4000;
+    values.reserve(size_t{kTriangles} * 3u);
+    uint32_t state = 12345;
+    for (uint32_t i = 0; i < kTriangles * 3u; ++i) {
+        state = state * 1664525u + 1013904223u;
+        const uint32_t near = (i / 3u) % 700u + (state >> 28u);
+        values.push_back((state >> 20u) % 3u == 0 ? near << 12u : near);
+    }
+    NggDrawShape draw;
+    draw.indices = indices(values);
+    draw.vertex_count = static_cast<uint32_t>(values.size());
+    const NggSubgroupPlan plan = plan_ngg_subgroups(draw, kena_limits());
+    ASSERT_TRUE(plan.ok()) << plan.refusal;
+
+    size_t at = 0;
+    for (const NggSubgroup& subgroup : plan.subgroups) {
+        std::vector<uint32_t> seen;
+        const size_t end = at + subgroup.prim_slot.size();
+        ASSERT_LE(end, values.size());
+        for (size_t i = at; i < end; ++i) {
+            auto found = std::find(seen.begin(), seen.end(), values[i]);
+            if (found == seen.end()) found = seen.insert(seen.end(), values[i]);
+            ASSERT_EQ(subgroup.prim_slot[i - at], static_cast<uint32_t>(found - seen.begin()));
+        }
+        ASSERT_EQ(subgroup.es_vertex, seen);
+        if (end < values.size() && subgroup.gs_threads() < kena_limits().gs_prims_per_subgroup) {
+            std::set<uint32_t> with_next(seen.begin(), seen.end());
+            with_next.insert({values[end], values[end + 1], values[end + 2]});
+            EXPECT_GT(with_next.size(), kena_limits().es_verts_per_subgroup);
+        }
+        at = end;
+    }
+    EXPECT_EQ(at, values.size());
 }
 
 // A degenerate primitive (a repeated index) runs its vertex once; an indexed STRIP maps strip

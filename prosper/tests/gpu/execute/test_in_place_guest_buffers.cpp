@@ -17,7 +17,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
-#include <vector>
+#include <utility>
 #include <vector>
 
 using namespace prosper::gpu;
@@ -165,6 +165,34 @@ TEST_F(InPlaceGuestBuffers, AnyoneWatchingTheOutputHearsOfIt) {
     EXPECT_NE(guest_gpu_writes_since(snapshot, reinterpret_cast<uint64_t>(at(kTarget)), kBytes),
               GuestGpuWriteQuery::Unchanged);
     EXPECT_EQ(words_at(at(kTarget)), (Words{1, 2, 3, 4}));
+}
+
+// The renderer keeps a depth image through a pass that stores the metadata it already had, and only
+// a copy shows that nothing changed. GTA V's lit scene is lost otherwise.
+TEST_F(InPlaceGuestBuffers, AnOutputOverDepthMetadataIsComparedWithWhatWasThere) {
+    const auto target = reinterpret_cast<uint64_t>(at(kTarget));
+    std::vector<std::string> told;
+    set_guest_gpu_write_observer([&](uint64_t addr, uint64_t, const char* origin) {
+        if (addr == target) told.emplace_back(origin);
+    });
+    set_retained_depth_metadata_query([&](uint64_t addr, uint64_t bytes) {
+        return addr < target + kBytes && target < addr + bytes;
+    });
+    const uint64_t before = live::live_compute_in_place_buffers();
+    const bool same = dispatch();
+    const auto told_same = std::exchange(told, {});
+    put(kSource, {3, 1, 4, 1});
+    const bool other = dispatch();
+    set_retained_depth_metadata_query({});
+    set_guest_gpu_write_observer({});
+
+    ASSERT_TRUE(same && other);
+    EXPECT_EQ(live::live_compute_in_place_buffers(), before + 2) << "the two inputs only";
+    ASSERT_EQ(told_same.size(), 1u);
+    EXPECT_EQ(told_same[0], "gpu-preserving");
+    ASSERT_FALSE(told.empty());
+    EXPECT_NE(told.back(), "gpu-preserving");
+    EXPECT_EQ(words_at(at(kTarget)), (Words{3, 1, 4, 1}));
 }
 
 // Released memory reads zero for its next tenant, and the GPU still works on the tenant's pages.

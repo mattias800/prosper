@@ -4,67 +4,65 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include <cstdint>
+#include <gtest/gtest.h>
 #include <limits>
 #include <vector>
 
-using prosper::frontend::depth_cube_avx2_available;
-using prosper::frontend::depth_cube_simd_enabled;
-using prosper::frontend::quantize_depth_cube_rgba8;
-using prosper::frontend::quantize_depth_cube_rgba8_scalar;
+namespace {
+using prosper::frontend::depth_bits_to_unorm16;
 
-static int failures = 0;
-static void check(bool condition, const char* reason) {
-    if (!condition) {
-        std::fprintf(stderr, "FAIL: %s\n", reason);
-        ++failures;
-    }
+uint32_t converted(float depth) {
+    return depth_bits_to_unorm16(std::bit_cast<uint32_t>(depth));
 }
 
-int main(int argc, char** argv) {
-    const bool control = argc == 2 && std::strcmp(argv[1], "--control") == 0;
-    check(depth_cube_simd_enabled() == (depth_cube_avx2_available() && !control),
-          "selected implementation follows the CPU capability and same-binary control");
+TEST(DepthCubeTexels, KnownDepths) {
+    constexpr float kInfinity = std::numeric_limits<float>::infinity();
+    EXPECT_EQ(converted(-kInfinity), 0u);
+    EXPECT_EQ(converted(-0.25f), 0u);
+    EXPECT_EQ(converted(-0.0f), 0u);
+    EXPECT_EQ(converted(0.0f), 0u);
+    EXPECT_EQ(converted(std::numeric_limits<float>::denorm_min()), 0u);
+    EXPECT_EQ(converted(0.25f), 16384u);
+    EXPECT_EQ(converted(0.5f), 32768u);
+    EXPECT_EQ(converted(0.75f), 49151u);
+    EXPECT_EQ(converted(std::nextafter(1.0f, 0.0f)), 65535u);
+    EXPECT_EQ(converted(1.0f), 65535u);
+    EXPECT_EQ(converted(1.25f), 65535u);
+    EXPECT_EQ(converted(kInfinity), 65535u);
+    EXPECT_EQ(converted(std::numeric_limits<float>::quiet_NaN()), 0u);
+    EXPECT_EQ(converted(-std::numeric_limits<float>::quiet_NaN()), 0u);
+}
 
-    const std::array<float, 13> edges{
-        -std::numeric_limits<float>::infinity(), -0.25f, -0.0f, 0.0f,
-        0.49f / 255.0f, 0.5f / 255.0f, 0.51f / 255.0f,
-        0.25f, 0.5f, 0.75f, 1.0f, 1.25f,
-        std::numeric_limits<float>::infinity()};
-    constexpr std::array<uint8_t, 13> expected{
-        0, 0, 0, 0, 0, 1, 1, 64, 128, 191, 255, 255, 255};
-    std::vector<float> values(edges.begin(), edges.end());
-    // A multiply/add rounding boundary where x87 extended precision and SSE
-    // can disagree. The fast path is deliberately unavailable on 32-bit x86.
-    values.push_back(std::bit_cast<float>(0x3f010101u));
-    // Bit-pattern coverage includes subnormals and out-of-range finite values, and
-    // exercises many SIMD batches plus scalar tails without relying on a game image.
+TEST(DepthCubeTexels, EveryStoredValueComesBack) {
+    for (uint32_t value = 0; value <= 65535u; ++value)
+        ASSERT_EQ(converted(static_cast<float>(value) / 65535.0f), value);
+}
+
+TEST(DepthCubeTexels, RoundsToTheNearestValue) {
     uint32_t state = 0x7a92b16cu;
-    for (size_t i = 0; i < 32768; ++i) {
-        state ^= state << 13; state ^= state >> 17; state ^= state << 5;
-        const float value = std::bit_cast<float>(state);
-        if (std::isfinite(value)) values.push_back(value);
+    for (int i = 0; i < 200000; ++i) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        const float depth = std::bit_cast<float>(state);
+        if (std::isnan(depth)) continue;
+        const double exact = std::clamp(static_cast<double>(depth), 0.0, 1.0) * 65535.0;
+        ASSERT_LE(std::abs(converted(depth) - exact), 0.50001) << depth;
     }
-    std::vector<uint8_t> source(values.size() * sizeof(float));
-    std::memcpy(source.data(), values.data(), source.size());
-    for (size_t count : {size_t{0}, size_t{1}, size_t{7}, size_t{8}, size_t{9},
-                         size_t{13}, size_t{31}, values.size()}) {
-        std::vector<uint8_t> reference(count * 4 + 16, 0x5au);
-        std::vector<uint8_t> result(count * 4 + 16, 0x5au);
-        quantize_depth_cube_rgba8_scalar(reference.data(), source.data(), count);
-        quantize_depth_cube_rgba8(result.data(), source.data(), count);
-        check(result == reference, "selected conversion matches scalar bytes and preserves the tail");
-        for (size_t i = 0; i < std::min(count, edges.size()); ++i)
-            if (result[i * 4] != expected[i] || result[i * 4 + 1] != expected[i] ||
-                result[i * 4 + 2] != expected[i] || result[i * 4 + 3] != 255) {
-                std::fprintf(stderr, "edge %zu value %.9g expected %u got %u\n",
-                             i, edges[i], expected[i], result[i * 4]);
-                check(false, "known depth values retain the numeric RGBA8 contract");
-            }
-    }
-    std::printf("depth cube quantize: %d failures; avx2=%d selected=%d\n",
-                failures, depth_cube_avx2_available(), depth_cube_simd_enabled());
-    return failures ? 1 : 0;
 }
+
+TEST(DepthCubeTexels, OnlyTheFirstChannelIsWritten) {
+    const std::array<float, 2> depths{1.0f, 0.5f};
+    std::array<uint8_t, 12> texels{};
+    texels.fill(0x5a);
+    prosper::frontend::depth_to_cube_texels(
+        texels.data(), reinterpret_cast<const uint8_t*>(depths.data()), depths.size());
+    EXPECT_EQ(texels, (std::array<uint8_t, 12>{0xff, 0xff, 0, 0, 0x00, 0x80, 0, 0, 0x5a, 0x5a, 0x5a,
+                                               0x5a}));
+    const std::array<uint8_t, 4> guest{0x34, 0x12, 0xff, 0xff};
+    prosper::frontend::unorm16_to_cube_texels(texels.data(), guest.data(), 2);
+    EXPECT_EQ(texels, (std::array<uint8_t, 12>{0x34, 0x12, 0, 0, 0xff, 0xff, 0, 0, 0x5a, 0x5a, 0x5a,
+                                               0x5a}));
+}
+}  // namespace

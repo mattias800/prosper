@@ -62,6 +62,17 @@ protected:
         draw_depth_and_stencil();
     }
 
+    static DrawItem covering_draw() {
+        static constexpr uint32_t kVs[]{0x36020081u, 0x2C040081u, 0x7E020D01u, 0x7E040D02u,
+                                        0x7E0A02F6u, 0x7E0C02F2u, 0x10020B01u, 0x08020D01u,
+                                        0x10040B02u, 0x08040D02u, 0x7E060280u, 0x7E0802F2u,
+                                        0xF80008CFu, 0x04030201u, 0xBF810000u};
+        DrawItem draw;
+        draw.vs = recompile_vertex(kVs, std::size(kVs));
+        draw.vertex_count = 3;
+        draw.ps.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        return draw;
+    }
     [[nodiscard]] uint64_t depth() const { return guest_.base; }
     [[nodiscard]] uint64_t stencil() const { return guest_.base + kPlaneStride; }
     [[nodiscard]] uint64_t undrawn() const { return guest_.base + 2 * kPlaneStride; }
@@ -164,18 +175,11 @@ protected:
 
 private:
     void draw_depth_and_stencil() const {
-        static constexpr uint32_t kVs[]{0x36020081u, 0x2C040081u, 0x7E020D01u, 0x7E040D02u,
-                                        0x7E0A02F6u, 0x7E0C02F2u, 0x10020B01u, 0x08020D01u,
-                                        0x10040B02u, 0x08040D02u, 0x7E060280u, 0x7E0802F2u,
-                                        0xF80008CFu, 0x04030201u, 0xBF810000u};
         static constexpr uint32_t kFs[]{0x7E0002F2u, 0x7E020280u, 0x7E040280u, 0x7E0602F2u,
                                         0xF800180Fu, 0x03020100u, 0xBF810000u};
-        DrawItem draw;
-        draw.vs = recompile_vertex(kVs, std::size(kVs));
+        DrawItem draw = covering_draw();
         draw.fs = recompile_fragment(kFs, std::size(kFs));
         ASSERT_FALSE(draw.vs.empty() || draw.fs.empty());
-        draw.vertex_count = 3;
-        draw.ps.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         draw.ps.color_write_mask = 0;
         draw.ps.depth_test_enable = draw.ps.depth_write_enable = true;
         draw.ps.depth_compare_op = VK_COMPARE_OP_ALWAYS;
@@ -292,6 +296,36 @@ TEST_F(DepthStencilCopy, ColourMetadataThatProvesPlainTexelsAdmitsTheSource) {
     std::memset(reinterpret_cast<void*>(metadata()), 0x33, kPlaneStride);   // still encoded
     EXPECT_FALSE(copy(source));
     set_metadata_kind_query({});
+}
+
+// GTA V's lamps read the scene's stencil in a pass whose other draws read its depth: two views of one
+// Vulkan image, here with equal samplers too.
+TEST_F(DepthStencilCopy, ADrawReadsBothPlanesOfOneSurface) {
+    // v2 = depth and v3 = stencil under the pixel; exports (depth, stencil / 255) twice.
+    static constexpr uint32_t kFs[] = {
+        0x7e000f00u, 0x7e020f01u, 0xf0001108u, 0x00000200u, 0xf0001108u, 0x00020300u, 0xbf8c3f70u,
+        0x7e062303u, 0x100606ffu, 0x3b808081u, 0xf800180fu, 0x03020302u, 0xbf810000u};
+    auto table = std::make_shared<ShaderResourceTable>();
+    ShaderResource from_depth = image(4, DataFormat::Float32, depth());
+    from_depth.fetch_pc = 2;
+    ShaderResource from_stencil = image(4, DataFormat::Uint8, stencil());
+    from_stencil.binding = 5;
+    from_stencil.sgpr_base = 8;
+    from_stencil.fetch_pc = 4;
+    table->resources = {from_depth, from_stencil};
+    const PixelSystemInputMapping positions{0x300u, 0x300u};
+    DrawItem draw = covering_draw();
+    draw.fs = recompile_fragment(kFs, std::size(kFs), table.get(), &positions);
+    ASSERT_FALSE(draw.fs.empty());
+    draw.prt = table;
+    draw.ps.color_write_mask = 15;
+    draw.color0_base = 0x72000000;
+    draw.color0_width = kWidth;
+    draw.color0_height = kHeight;
+    const std::vector<uint8_t> image = render_submit_items({draw}, kWidth, kHeight);
+    ASSERT_EQ(image.size(), size_t{kWidth} * kHeight * 4u);
+    EXPECT_EQ(image[0], 64);   // 0.25
+    EXPECT_EQ(image[1], kStencil);
 }
 
 TEST(CompressedLoadMip, TheGraphicsStageStillRefusesIt) {

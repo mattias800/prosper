@@ -16,7 +16,7 @@ namespace prosper::gpu {
 
 struct ConstantSampler {
     uint32_t pc = 0;   // the sampling instruction
-    std::array<uint32_t, 4> words{};
+    std::array<uint32_t, 4> words{};   // the last is 0 when it is unknown and cannot show
 };
 
 // Every such use, in program order. Nothing when the program can enter a block in a way the decoded

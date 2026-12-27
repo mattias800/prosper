@@ -292,6 +292,7 @@ struct RegState {
     std::unordered_map<int, std::unordered_map<int, uint32_t>> vgpr_lane_slots;
     // EXEC/VCC/saved-mask spills use the same fixed lanes but remain bool-domain values.
     std::unordered_map<int, std::unordered_map<int, uint32_t>> vgpr_lane_mask_slots;
+    std::unordered_map<int, uint32_t> kept_masks;   // see SpirvCompute::fragment_kept_mask_roots
     uint32_t parked_reload = 0;   // from a V_READLANE's lowering to publish_parked_reload()
     // An ordinary VALU write ends a spill-array lifetime. Keep a tombstone so a later static
     // v_readlane cannot reinterpret the recycled per-lane VGPR as a generic subgroup shuffle.

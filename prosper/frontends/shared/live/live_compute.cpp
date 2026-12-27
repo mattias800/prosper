@@ -8388,9 +8388,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 1u, gpu_capture_resource_footprint(*r));
             if (prosper::gpu::reads_several_layers_or_tail(*r))
                 prosper::gpu::write_back_renderer_layers(*r);
-            const bool volume_seed = renderer_owned && prosper::frontend::seed_from_claimed_volume(
-                                                           bi, *r, image_descriptors[i],
-                                                           native_storage_format, ctx.device);
+            const bool volume_seed =
+                renderer_owned &&
+                (prosper::frontend::seed_from_claimed_volume(bi, *r, image_descriptors[i],
+                                                             native_storage_format, ctx.device) ||
+                 prosper::frontend::bind_claimed_volume(bi, *r, image_descriptors[i], ctx.device));
             if (const char* why =
                     volume_seed ? nullptr
                                 : compute_renderer_volume_refusal(
@@ -8657,7 +8659,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // earlier in this dispatch may already have borrowed those pixels directly from the
             // renderer. Seed the private writable image from that Vulkan image below instead of
             // materializing the complete RTT on the CPU and immediately uploading it again.
-            if (renderer_owned && bi.storage && bi.native_float_storage && !bi.storage_write_mask) {
+            if (renderer_owned && !volume_seed && bi.storage && bi.native_float_storage &&
+                !bi.storage_write_mask) {
                 for (size_t j = 0; j < i; ++j) {
                     const BoundImage& source = images[j];
                     const ShaderResource* p = source.resource;

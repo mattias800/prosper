@@ -135,7 +135,7 @@ TEST(NggVolumeSliceGs, AnInstancedQuadFillsOneSlicePerInstance) {
     constexpr uint32_t kInstances = 5, kSlices = 8;
     const SliceDraw slice = slice_draw(ctx, kInstances, kSlices);
     ASSERT_TRUE(slice.draw) << slice.why;
-    EXPECT_EQ(slice.draw->plan.subgroups.size(), kInstances) << "instances are never packed";
+    EXPECT_EQ(slice.draw->subgroups, kInstances) << "instances are never packed";
 
     ResolvedPipelineState state;
     state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
