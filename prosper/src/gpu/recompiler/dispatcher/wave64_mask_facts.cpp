@@ -22,6 +22,7 @@
 #include "gpu/recompiler/rdna2_native_parameter_base.hpp"
 #include "gpu/recompiler/rdna2_packet_raw_masks.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_dispatch.hpp"
+#include "gpu/recompiler/rdna2_portable_mask_slots.hpp"
 #include "gpu/recompiler/rdna2_saved_mask_words.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include "gpu/recompiler/rdna2_cfg_use_proofs.hpp"
@@ -253,7 +254,8 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         if (source.kind == OperandKind::InlineInt) return true;
         if (source.kind != OperandKind::SGPR && source.kind != OperandKind::Special) return false;
         if (source.value == 126 || source.value == 127) return true;
-        return masks.contains(source.value);
+        // Two halves reloaded from spill lanes are a mask as well: the emitter joins them again.
+        return masks.contains(source.value) || portable_mask_half_pair_at(b, in.pc, source.value);
     };
     // Packet WQM consumes an architectural full mask OR two MUST-defined scalar words.
     // Check the live domain before generic physical-word ambiguity handling. A destroyed
@@ -304,6 +306,10 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
             continue;
         const ScalarSourceRead read = scalar_source_read(in, source);
         if (read == ScalarSourceRead::None) continue;
+        // A write of a whole mask pair made both its words certain, whatever a neighbouring pair that
+        // shares one of them held before. A one-word reload lists its pair too, with the other word
+        // still open: there the emitter refuses the read, because it needs the role of both words.
+        if (read == ScalarSourceRead::Pair && source_is_mask(operand)) continue;
         const int first = operand.value;
         const int last = first + static_cast<int>(read);
         for (int base : ambiguous) {
@@ -711,6 +717,13 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
     }
     refine_portable_mask_dispatch(b, in, writes_exact_wave_scc, relay_sources, halves,
                                   slot_domains);
+    // The emitter stores a proved half as a Bool. Without this pc in the list the slot gets only a
+    // data variable, and the half is lost at the end of the block.
+    if (record_compare && in.fmt == Rdna2Format::VOP3 && in.opcode == 0x361) {
+        const auto stored = slot_domains.find({in.dst.value, in.src[1].value});
+        if (stored != slot_domains.end() && is_mask_domain(stored->second))
+            tags.mask_writelane_pcs.insert(in.pc);
+    }
     if (record_compare && in.fmt == Rdna2Format::SOPP && (in.opcode == 0x04 || in.opcode == 0x05) &&
         definite_scc)
         proofs.scc_branch.insert(in.pc);

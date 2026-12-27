@@ -48,6 +48,9 @@ hands the guest random bytes. Use it rather than another per-file BCryptGenRando
 **`null_device.hpp`** opens the host null device read-only above stdio, for an HLE object that
 needs a real descriptor but answers its own reads (the guest's served `/dev/urandom`).
 
+**`shared_count_atomics.cpp`** has no header. It replaces two libstdc++ functions so that `std::shared_ptr`
+counts are atomic on MinGW, where the library's own lose updates; it is empty on every other toolchain.
+
 **`hidden_pages.hpp`** is what a kept compute result needs from the host: change page protection,
 write and compare bytes through the backing file, and a lock that is safe inside a fault handler.
 `kCanHidePages` is false where the host cannot do it. The rules are in `src/host/memory`.

@@ -19,6 +19,16 @@ from the tracker issues, and still gated, because it is a projection of state ra
 > title's current state — for that, read the tracker. Nothing is ever removed when a title moves on,
 > because the point of a blog is that it records *when* things happened.
 
+## 2026-12-27
+
+### Dragon Quest VII's title has its sky and sea on NVIDIA
+
+*Dragon Quest VII*'s title screen shows its sky, clouds, sea and birds on a Windows PC with an NVIDIA card,
+where it was a logo on black; the waves are still missing
+([tracker](https://github.com/mattias800/prosper/issues/1874)).
+
+![Dragon Quest VII title screen on NVIDIA](assets/screenshots/dragon-quest-vii-title-nvidia-20261227.webp)
+
 ## 2026-12-26
 
 ### Kena's opening cave, whole

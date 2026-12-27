@@ -1241,6 +1241,11 @@ if(TARGET prosper_core)
     SOURCES tests/host/platform/test_shared_workers.cpp
     LIBRARIES prosper_core)
 
+  # std::shared_ptr counts under copies and weak_ptr::lock() on several threads at once.
+  prosper_add_gtest(test_shared_count_atomics
+    SOURCES tests/host/platform/test_shared_count_atomics.cpp
+    LIBRARIES prosper_core)
+
   # GPU submit gate (#3225): the counted region + bounded drain prosper-app runs before std::_Exit,
   # so a detached guest thread cannot be killed inside an amdgpu submission (which parks the task in
   # __drm_exec_lock_obj and takes the host compositor down with it). Pure — no Vulkan, no dump — so
@@ -2364,9 +2369,13 @@ if(TARGET prosper_core)
   # ONE active-colour-binding policy, shared by pass grouping and same-pass feedback detection, built
   # from a real DrawItem. A second, looser copy of this rule classified stale named state as a live
   # binding (#2550 review).
-  prosper_add_gtest(test_mrt_binding
-    SOURCES frontends/shared/tests/test_mrt_binding.cpp
-    INCLUDES frontends src)
+  # The header names VkFormat, so the target needs the Vulkan include path.
+  if(TARGET Vulkan::Vulkan)
+    prosper_add_gtest(test_mrt_binding
+      SOURCES frontends/shared/tests/test_mrt_binding.cpp
+      INCLUDES frontends src
+      LIBRARIES Vulkan::Vulkan)
+  endif()
 
   # Retained clear ownership/admission and backend clear priority, without a device (#4624).
   prosper_add_gtest(test_color_slot_clear
