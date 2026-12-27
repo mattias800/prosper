@@ -10,27 +10,29 @@
 namespace {
 
 TEST(SharedCountAtomics, CopiesAndWeakLocksOnManyThreadsKeepTheCount) {
-    constexpr int kThreads = 4, kRounds = 300000;
+    constexpr size_t kThreads = 4, kRounds = 300000;
     // The spare owners keep the object alive where updates are lost, so that the test fails instead of
     // crashing.
     std::vector<std::shared_ptr<int>> owners(kThreads * kRounds, std::make_shared<int>(7));
     const std::weak_ptr<int> weak = owners.front();
-    std::atomic<int> ready{0}, missing{0};
+    std::atomic<size_t> ready{0}, missing{0};
     std::vector<std::thread> threads;
     threads.reserve(kThreads);
-    for (int i = 0; i < kThreads; ++i)
+    for (size_t i = 0; i < kThreads; ++i)
         threads.emplace_back([&] {
+            // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): the copy is the test
             const std::shared_ptr<int> own = owners.front();
             for (++ready; ready.load() < kThreads;) {}
-            for (int round = 0; round < kRounds; ++round) {
+            for (size_t round = 0; round < kRounds; ++round) {
                 const auto locked = weak.lock();
+                // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): the copy is the test
                 const std::shared_ptr<int> copied = own;
                 if (!locked || *copied != 7) ++missing;
             }
         });
     for (auto& thread : threads) thread.join();
-    EXPECT_EQ(missing.load(), 0);
-    EXPECT_EQ(owners.front().use_count(), kThreads * kRounds);
+    EXPECT_EQ(missing.load(), 0u);
+    EXPECT_EQ(owners.front().use_count(), static_cast<long>(kThreads * kRounds));
 }
 
 }   // namespace
