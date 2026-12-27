@@ -1,5 +1,6 @@
 // service_plan.cpp -- finds every cross-lane operation of a region, gives each one an event, and
 // splits the blocks around it.
+#include "gpu/recompiler/compute_wave_route.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
 #include "gpu/recompiler/dispatcher/service_recognizers.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -103,6 +104,7 @@ private:
     void portable_masks(size_t i);
     bool readlanes(size_t i);
     bool synchronized_lds(size_t i);
+    void lds_lockstep(size_t i);
     void compares_and_branches(size_t i);
 
     const SpirvCompute& b;
@@ -113,6 +115,7 @@ private:
     ServicePlan& services;
     const std::vector<Rdna2Inst>& ins;
     uint32_t next_compute_dpp_event = 1;
+    bool lds_written = false, lds_read = false;   // since the last boundary lds_lockstep() added
     // A VGPR written by V_WRITELANE is a scalar spill array. Its lane slots must remain in one
     // dispatcher case so the exact slot lowering can resolve them; only ordinary VGPR lifetimes
     // use the synchronized generic readlane phase.
@@ -257,6 +260,25 @@ bool ServiceDiscovery::synchronized_lds(size_t i) {
     return true;
 }
 
+// The lanes of a guest wave run in lockstep, so a compiler needs no s_barrier between a shared write
+// and another lane's read of it when the workgroup is one wave. Narrower host subgroups do not: a
+// case boundary, which every lane passes through a workgroup barrier, puts the order back. Two
+// writes of one word by different lanes keep no order here.
+void ServiceDiscovery::lds_lockstep(size_t i) {
+    const auto& in = ins[i];
+    if (b.native_subgroup_size || !b.is_compute || !b.has_workgroup_execution() ||
+        b.ngg_private_lds || in.fmt != Rdna2Format::DS || in.ds_gds)
+        return;
+    const bool reads = ds_opcode_is_lds_read(in.opcode), writes = ds_opcode_is_lds_write(in.opcode);
+    if ((reads && lds_written) || (writes && lds_read)) {
+        services.start_set.insert(in.pc);
+        services.lockstep_pcs.insert(in.pc);
+        lds_written = lds_read = false;
+    }
+    lds_written |= writes;
+    lds_read |= reads;
+}
+
 void ServiceDiscovery::compares_and_branches(size_t i) {
     const auto& in = ins[i];
     if (recognize.mask_zero_compare_candidate_source(in) >= 0) split_service(i);
@@ -290,6 +312,7 @@ bool ServiceDiscovery::run() {
         dpp_rows(i);
         portable_masks(i);
         if (!readlanes(i) || !synchronized_lds(i)) return false;
+        lds_lockstep(i);
         compares_and_branches(i);
     }
     return true;

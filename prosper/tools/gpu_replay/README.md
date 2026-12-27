@@ -282,6 +282,9 @@ Create a capsule with the native-speed workflow in
 ./build-linux/gpu_replay --prepend /tmp/producer.prgcap /tmp/consumer.prgcap /tmp/closure.bmp
 ./build-linux/gpu_replay --bundle /tmp/window.prgbundle /tmp/closure.bmp
 ./build-linux/gpu_replay --bundle /tmp/window.prgbundle --bundle-tail 2 /tmp/tail.bmp
+# On a device without 64-lane fragment subgroups (NVIDIA), draw what prosper-app draws. The default
+# is strict: a Wave64 pixel shader that needs a proof or a partly filled wave (ADR 0041) is refused.
+./build-linux/gpu_replay --live-wave-policy --bundle /tmp/window.prgbundle /tmp/closure.bmp
 ./build-linux/gpu_replay --bundle /tmp/window.prgbundle \
   --bundle-intermediate-through-target 642x362 /tmp/closure.bmp
 ./build-linux/gpu_replay --bundle /tmp/window.prgbundle \
@@ -1056,6 +1059,10 @@ render target written at guest address `ADDR` by semantic operation `OP`:
 ```bash
 tools/gpu_replay --output-target-after 6:0x2011800000 capture.prgcap resolved.bmp
 ```
+
+For a float target it also prints `non-finite texels: N of M` with the first of them. One NaN is
+black on screen and a blur spreads it into a disc, so to find where black dots come from, walk the
+operations back to the first target whose count is not zero.
 
 The image is an RGBA8 picture of the target, available for **every** capture format (single-channel
 formats render as gray, two-channel as R/G with B = 0; #3765). A picture clamps to 0..1, so for

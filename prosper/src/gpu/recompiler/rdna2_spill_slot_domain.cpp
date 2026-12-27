@@ -49,8 +49,8 @@ SpillSlotDomain written_domain(const Rdna2Inst& in, const SpillSlotMustSets& set
         if (!sets.scalar_words.contains(source.value)) return SpillSlotDomain::MaskAny;
         return sets.masks.contains(source.value) ? SpillSlotDomain::Other : SpillSlotDomain::Data;
     }
-    if (spill_source_is_scalar_data(in, sets.masks, sets.ambiguous, sets.scalar_words,
-                                    sets.readlane_words, context.physical_saved_words))
+    if (spill_source_is_scalar_data(in, sets.masks, sets.scalar_words, sets.readlane_words,
+                                    context.physical_saved_words))
         return SpillSlotDomain::Data;
     if (source.kind == OperandKind::SGPR && sets.masks.contains(source.value))
         // A mask the dispatcher cannot persist as a Bool reaches the write as a Bool only when it
@@ -115,15 +115,15 @@ void meet_spill_slot_domains(SpillSlotDomains& into, const SpillSlotDomains& inc
 }
 
 bool spill_source_is_scalar_data(const Rdna2Inst& in, const std::set<int>& masks,
-                                 const std::set<int>& ambiguous, const std::set<int>& scalar_words,
+                                 const std::set<int>& scalar_words,
                                  const std::set<int>& readlane_words, bool physical_saved_words) {
     if (in.src[0].kind != OperandKind::SGPR) return false;
     const int source = in.src[0].value;
-    const auto in_pair = [&](const std::set<int>& pairs) {
-        return pairs.contains(source) || (source > 0 && pairs.contains(source - 1));
-    };
-    return scalar_words.contains(source) &&
-           (physical_saved_words || (!in_pair(masks) && !in_pair(ambiguous))) &&
+    // An ambiguous pair does not count: no case loads its Bool, and a MUST scalar word in it was
+    // written on every path. Kena's light shader 0x8c08e80000 counts a loop in s14, saves EXEC into
+    // s[14:15] on some paths of the body, and spills the counter at pc1776.
+    const bool in_mask = masks.contains(source) || (source > 0 && masks.contains(source - 1));
+    return scalar_words.contains(source) && (physical_saved_words || !in_mask) &&
            !readlane_words.contains(source);
 }
 

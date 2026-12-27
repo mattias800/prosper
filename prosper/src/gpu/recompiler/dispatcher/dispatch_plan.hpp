@@ -74,6 +74,7 @@ struct ServicePlan {
     // The services this dispatcher synchronizes: the service predicate that SplitPolicy carries
     // into build_guest_cfg (IR_CONTROL_FLOW_PLAN step 5).
     std::unordered_set<uint32_t> service_pcs;
+    std::unordered_set<uint32_t> lockstep_pcs;   // begin a block only to order LDS accesses
     std::unordered_set<uint32_t> native_b32_mask_scc_vote_pcs, b64_mask_scc_vote_pcs;
     EventForPc mbcnt_event_for_pc, append_event_for_pc;   // 0-based, unlike the others
     bool has_gds_append = false, has_lds_append = false;

@@ -330,9 +330,11 @@ bool emit_cfg_state_machine(
     plan.blocks =
         dispatcher::plan_blocks(b, request, shape, plan.services, recognize, plan.registers);
     if (plan.blocks.starts.empty()) return false;
-    ir::cfg::ServiceObservation observation(
-        ins, {true, &plan.services.service_pcs, shape.graphics ? &safe : nullptr},
-        packet_raw_masks.sites.size());
+    ir::cfg::ServiceObservation observation(ins,
+                                            {true, &plan.services.service_pcs,
+                                             shape.graphics ? &safe : nullptr,
+                                             &plan.services.lockstep_pcs},
+                                            packet_raw_masks.sites.size());
     dispatcher::CrossLaneServices services{quad_or, packet_raw_masks};
     if (!dispatcher::plan_state(b, request, initial, recognize, services, plan)) return false;
 

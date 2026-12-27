@@ -255,4 +255,56 @@ inline std::string format_native_texels_at(prosper::gpu::LiveTargetPixelFormat f
     return out;
 }
 
+// How many texels of a float target hold a NaN or an infinity, and where the first of them are.
+// A picture shows both as black or white, and a filter spreads one bad texel into a disc, so the
+// operation to look for is the first whose target is not clean. Empty for a non-float format.
+inline std::string format_nonfinite_texels(prosper::gpu::LiveTargetPixelFormat format,
+                                           const uint8_t* bytes, size_t size, uint32_t width,
+                                           uint32_t height, size_t max_listed) {
+    using F = prosper::gpu::LiveTargetPixelFormat;
+    const NativeTexelLayout layout = native_texel_layout(format);
+    const bool half = format == F::R16Float || format == F::Rg16Float || format == F::Rgba16Float;
+    const bool single = format == F::R32Float || format == F::Rg32Float || format == F::Rgba32Float;
+    const bool packed = format == F::R11G11B10Float;
+    if (!half && !single && !packed) return {};
+    std::string problem =
+        native_readback_problem("non-finite texels", format, layout, bytes, size, width, height);
+    if (!problem.empty()) return problem;
+    // An all-ones exponent is an infinity or a NaN in every one of these encodings.
+    const auto nonfinite = [&](const uint8_t* p) {
+        if (packed) {
+            uint32_t w = 0;
+            std::memcpy(&w, p, sizeof w);
+            return (w & 0x7c0u) == 0x7c0u || (w & 0x3e0000u) == 0x3e0000u ||
+                   (w & 0xf8000000u) == 0xf8000000u;
+        }
+        for (uint32_t c = 0; c < layout.components; ++c) {
+            if (half) {
+                uint16_t v = 0;
+                std::memcpy(&v, p + size_t{c} * 2, sizeof v);
+                if ((v & 0x7c00u) == 0x7c00u) return true;
+            } else {
+                uint32_t v = 0;
+                std::memcpy(&v, p + size_t{c} * 4, sizeof v);
+                if ((v & 0x7f800000u) == 0x7f800000u) return true;
+            }
+        }
+        return false;
+    };
+    const uint64_t texels = static_cast<uint64_t>(width) * height;
+    uint64_t count = 0;
+    std::string listed;
+    for (uint64_t t = 0; t < texels; ++t) {
+        const uint8_t* p = bytes + t * layout.bytes;
+        if (!nonfinite(p)) continue;
+        if (count++ < max_listed)
+            listed += native_texel_line(format, layout, p, t, t % width, t / width);
+    }
+    char head[160];
+    std::snprintf(head, sizeof head, "  non-finite texels: %llu of %llu (%s %ux%u)\n",
+                  static_cast<unsigned long long>(count), static_cast<unsigned long long>(texels),
+                  layout.name, width, height);
+    return head + listed;
+}
+
 }  // namespace prosper::gpu::replay_tool

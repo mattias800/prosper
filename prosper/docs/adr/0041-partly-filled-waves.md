@@ -41,7 +41,7 @@ is not.
 5. **Logged.** One `[wave64-route] route=partial-wave` line per program and a counter per use.
 6. **On by default** in the live frontends. `PROSPER_NO_PARTIAL_WAVE_FRAGMENT=1` turns it off for an
    A/B on one binary (a selector, #3464). Rule `GPU-5` lists this route as exact.
-7. Offline replay keeps the strict contract.
+7. Offline replay keeps the strict contract unless `gpu_replay --live-wave-policy` asks for the live one.
 
 ## Why this is correct
 
@@ -86,8 +86,8 @@ PC:
 | *Evergate* menu | 6 refused, 85,438 draws dropped, plain blue background | 0 dropped, sky, clouds and tree are drawn |
 | *Blasphemous 2* to first gameplay | 5 refused, 11,469 draws dropped | 0 dropped, no visible difference; 36-38 against 32-35 fps |
 
-*Kena*'s scene still has a green glow, black spots and no soft ambient light. One compute program is
-refused there in both arms. Whether AMD shows the glow and the spots has not been checked.
+*Kena*'s green glow, black spots and missing ambient light in these runs were not this route's doing:
+a refused compute program, unflushed subnormals and a shared-memory race (`KENA_STATUS.md`).
 
 ## Alternatives considered
 

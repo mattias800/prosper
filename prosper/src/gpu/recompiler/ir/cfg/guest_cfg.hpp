@@ -89,6 +89,9 @@ struct SplitPolicy {
     // split_at_services only. SOPP pcs the dispatcher linearizes rather than branches on (the
     // graphics stages' `safe` set). Null: none.
     const std::unordered_set<uint32_t>* linearized = nullptr;
+    // split_at_services only. The pcs that begin a block without being a service (the dispatcher's
+    // lockstep points). Null: none.
+    const std::unordered_set<uint32_t>* boundaries = nullptr;
 };
 
 GuestCfg build_guest_cfg(std::span<const Rdna2Inst> ins, const SplitPolicy& policy);

@@ -8,6 +8,7 @@
 // reach cheaply (a loop, a launch constraint) build the facts by hand instead.
 #include "gpu/recompiler/compute_wave_route.hpp"
 
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <map>
@@ -616,4 +617,38 @@ TEST(ComputeWaveRoute, AWideLdsStoreAndLoadWithoutABarrierIsNotWidthIndependent)
 TEST(ComputeWaveRoute, ASaveExecWithAnSgprSourceIsAMaskSite) {
     // s_and_saveexec_b64 s[8:9], s[10:11] writes EXEC implicitly.
     EXPECT_TRUE(has_kind(analyze({0xbe88240au, kEnd}), ComputeCrossLaneKind::MaskScc));
+}
+
+// The guest's lockstep puts every lane's store before any lane's load. Host subgroups narrower than
+// the wave do not, so the portable dispatcher begins a block, and with it passes a workgroup
+// barrier, between the two. Kena's temporal upscaler read stale words of the other half wave.
+TEST(ComputeWaveRoute, APortableDispatcherSeparatesAStoreFromAnotherLanesLoad) {
+    const auto cases = [](const std::vector<uint32_t>& ds, uint32_t native) {
+        ComputeShaderConfig config;
+        config.lds_bytes = 1024;
+        config.force_exchange_dispatcher = true;
+        config.native_subgroup_size = native;
+        std::vector<uint32_t> code = ds;
+        code.push_back(kEnd);
+        const auto module = recompile_compute(code.data(), code.size(), nullptr, config);
+        EXPECT_FALSE(module.empty());
+        size_t most = 0;
+        for (size_t at = 5; at < module.size() && (module[at] >> 16); at += module[at] >> 16)
+            if ((module[at] & 0xffffu) == 251)
+                most = std::max<size_t>(most, (module[at] >> 16) - 3);
+        return most / 2;   // (literal, label) pairs of the widest OpSwitch
+    };
+    const std::vector<uint32_t> store{0xd8340000u, 0x00000100u}, load{0xd8d80000u, 0x02000000u};
+    const auto join = [](std::vector<uint32_t> a, const std::vector<uint32_t>& b) {
+        a.insert(a.end(), b.begin(), b.end());
+        return a;
+    };
+    const size_t alone = cases(store, 0);
+    EXPECT_EQ(cases(join(store, store), 0), alone);
+    EXPECT_EQ(cases(join(load, load), 0), alone);
+    EXPECT_EQ(cases(join(store, load), 0), alone + 1);
+    EXPECT_EQ(cases(join(load, store), 0), alone + 1);
+    EXPECT_EQ(cases(join(join(store, load), load), 0), alone + 1);   // one boundary serves both
+    EXPECT_EQ(cases(join(store, load), 64),
+              cases(store, 64));   // a native 64-lane wave is in lockstep
 }

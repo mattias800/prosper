@@ -9,7 +9,7 @@
 // the reload's VALU consumer at pc554 was refused.
 //
 // The Wave64 mask analysis now records each write whose source is, on every path, ordinary scalar
-// data (a MUST scalar word, no mask or ambiguous pair, and no V_READLANE that may have defined it)
+// data (a MUST scalar word, no mask pair, and no V_READLANE that may have defined it)
 // and gives those slots the data domain. Anything it cannot decide keeps the old rule.
 //
 // The reload side (#4600): the analysis also carries what each slot holds on every path

@@ -8,6 +8,7 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/spirv_fragment_vote_lowering.hpp"
 #include "shared/live/live_renderer.hpp"
 #include "shared/live/live_target_format.hpp"
 #include "replay_output_extent.hpp"
@@ -37,6 +38,9 @@
 #include <vector>
 
 namespace {
+// Strict: only what this device runs at the guest's own wave width. --live-wave-policy asks for what
+// prosper-app does (proven votes, and partly filled waves: ADR 0041).
+prosper::gpu::FragmentWavePolicy g_wave_policy = prosper::gpu::FragmentWavePolicy::Strict;
 
 const char* operation_kind_name(prosper::gpu::SubmitOperationKind kind) {
     switch (kind) {
@@ -212,6 +216,7 @@ void usage(const char* argv0) {
 // Small enough that the report stays readable on a scalar or a tiny reduction result, which is
 // the only place the numbers matter more than the picture.
 constexpr uint64_t kNativeTexelReportLimit = 64;
+constexpr size_t kNonfiniteTexelsListed = 24;
 
 // `--native-texel X,Y` points, read back in the exact output target's native type whatever its
 // size (#3765). The first-N report above cannot reach a chosen texel of a large HDR target.
@@ -349,6 +354,12 @@ bool read_exact_output_target(
         std::fputs(prosper::gpu::replay_tool::format_native_texels_at(
                        snapshot.format, snapshot.pixels->data(), snapshot.pixels->size(),
                        snapshot.width, snapshot.height, g_native_texel_points).c_str(),
+                   stderr);
+    if (snapshot.pixels)
+        std::fputs(prosper::gpu::replay_tool::format_nonfinite_texels(
+                       snapshot.format, snapshot.pixels->data(), snapshot.pixels->size(),
+                       snapshot.width, snapshot.height, kNonfiniteTexelsListed)
+                       .c_str(),
                    stderr);
     pixels = inspect_live_target(snapshot);
     const uint64_t expected_bytes =
@@ -1768,7 +1779,7 @@ int replay_bundle(const std::string& path, const char* output_path, bool zero_bo
         set_environment("PROSPER_GPU_REPLAY_EXPORT_RTT", "1");
         set_environment("PROSPER_GPU_REPLAY_EXPORT_DS", "1");
     }
-    prosper::frontend::register_live_renderer(".", false);
+    prosper::frontend::register_live_renderer(".", false, g_wave_policy);
     final_capture = {};
 
     std::vector<BundleTarget> prior_targets;
@@ -2526,6 +2537,8 @@ int main(int argc, char** argv) {
         }
         else if (std::string(argv[i]) == "--allow-mismatch") allow_mismatch = true;
         else if (std::string(argv[i]) == "--recompile-raw") recompile_raw = true;
+        else if (std::string(argv[i]) == "--live-wave-policy")
+            g_wave_policy = prosper::gpu::FragmentWavePolicy::ProvenVotes;
         else if (std::string(argv[i]) == "--legacy-htile-before-stencil")
             legacy_htile_before_stencil = true;
         else if (std::string(argv[i]) == "--bundle" && i + 1 < argc) bundle_path = argv[++i];
@@ -3326,7 +3339,7 @@ int main(int argc, char** argv) {
     }
     if (recompile_raw && capture.format_version >= 39 &&
         prosper::tools::replay_will_render(render_intent)) {
-        prosper::frontend::register_live_renderer(".", false);
+        prosper::frontend::register_live_renderer(".", false, g_wave_policy);
         renderer_registered = true;
     }
     if (recompile_raw && capture.format_version < 36) {
@@ -4493,8 +4506,7 @@ int main(int argc, char** argv) {
                              "--validate, or --graph\n");
         return 2;
     }
-    if (!renderer_registered)
-        prosper::frontend::register_live_renderer(".", false);
+    if (!renderer_registered) prosper::frontend::register_live_renderer(".", false, g_wave_policy);
     std::unordered_set<uint64_t> predecessor_targets;
     if (!prepend_path.empty()) {
         if (!prosper::gpu::restore_gpu_replay_rtt_seeds(prepend.rtt_seeds, error)) {

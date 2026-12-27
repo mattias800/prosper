@@ -41,9 +41,14 @@ enum class Wave64Route : uint8_t {
     Count
 };
 inline constexpr size_t kWave64RouteCount = static_cast<size_t>(Wave64Route::Count);
-inline constexpr const char* kWave64RouteNames[] = {
-    "native",  "proven-width-independent", "workgroup-exchange",
-    "n-lanes", "fragment-promoted",        "owned-wave", "partial-wave", "refused"};
+inline constexpr const char* kWave64RouteNames[] = {"native",
+                                                    "proven-width-independent",
+                                                    "workgroup-exchange",
+                                                    "n-lanes",
+                                                    "fragment-promoted",
+                                                    "owned-wave",
+                                                    "partial-wave",
+                                                    "refused"};
 inline const char* wave64_route_name(Wave64Route route) {
     const size_t i = static_cast<size_t>(route);
     return i < kWave64RouteCount ? kWave64RouteNames[i] : "unknown";

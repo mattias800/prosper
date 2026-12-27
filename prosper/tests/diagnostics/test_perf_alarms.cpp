@@ -2046,9 +2046,8 @@ void test_wave64_routes() {
         const std::string line = testing::internal::GetCapturedStderr();
         const size_t at = line.find("identity=0x41000002 route=partial-wave");
         check("a partial-wave fragment is counted per use and named once",
-              count(Counter::Wave64RoutePartial) == partial_before + 2 &&
-                  at != std::string::npos && line.find("route=partial-wave", at + 40) ==
-                                                 std::string::npos);
+              count(Counter::Wave64RoutePartial) == partial_before + 2 && at != std::string::npos &&
+                  line.find("route=partial-wave", at + 40) == std::string::npos);
     }
     for (Wave64Route reserved : {NLanes, FragmentPromoted, OwnedWave, Refused})
         note_wave64_route(reserved, false, 64);

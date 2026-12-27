@@ -9,6 +9,29 @@ Unreal Engine 4 (Ember Lab), one 28.5 GB `kena-ps5.pak` (no IoStore), Wwise, SDK
 [#3787](https://github.com/mattias800/prosper/issues/3787). Brought up on Windows 11 / RTX 4090;
 Linux/AMD title-menu investigations are recorded below.
 
+## NVIDIA draws the world (2026-12-27)
+
+Windows, RTX 4090, `prosper-app`, played by hand from the title screen into the cave. **Rung 3 there
+too**, at about 1 fps. Four causes; AMD, which runs 64 lanes and can flush, showed none of these symptoms:
+
+1. **24 pixel programs were refused** for their subgroup votes. They run as partly filled waves (ADR 0041).
+2. **The light shader `0x8c08e80000` was refused**, so the sky light and the fog were missing and a
+   green glow covered the scene. It spills a loop counter from half of a register pair that holds EXEC
+   on another path; the recompiler took the number for a mask.
+3. **Black discs in the grass.** NVIDIA cannot be told to flush 32-bit subnormals (#4059). A denoise
+   shader's `if (weight > 0) sum / weight` got a subnormal weight and an infinite reciprocal: 65 pixels
+   of the half-resolution target `0x8c8da70000`, each spread to a disc by the depth of field.
+4. **Dashes on blurred edges.** The temporal upscaler `0x8c0b1e0000` read a neighbour's shared memory
+   before it was written (#5710). Two runs of one frame gave different pictures; now they are identical.
+
+| title screen, grass area, black pixels per frame | frames | range |
+| --- | --- | --- |
+| before 3 | 19 | 210 to 39,483 |
+| with 3 and 4 | 20 | 0 to 5 |
+
+**Not checked:** bright green specks were seen while playing, before fixes 3 and 4. They did not show
+on the title screen in either build. The cutscene and cave pictures of that date are from before 3 and 4.
+
 ## The cave is whole, and the level load no longer sticks (2026-12-26)
 
 On Linux/AMD, `prosper-app`, `scripts/kena/linux-reach-pulse.pad`, the opening cave now renders with Kena

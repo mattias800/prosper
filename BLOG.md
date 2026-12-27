@@ -21,6 +21,24 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-27
 
+### Kena draws its world on NVIDIA
+
+*Kena* plays from the title screen into the cave on a Windows PC with an NVIDIA card, where the world
+used to be black; it runs at about one frame per second
+([tracker](https://github.com/mattias800/prosper/issues/3787)).
+
+The first picture is from the finished build; the other three were taken an hour earlier.
+
+![Kena, title screen on NVIDIA](assets/screenshots/kena-nvidia-title-20261227.webp)
+![Kena, opening cutscene on NVIDIA](assets/screenshots/kena-nvidia-cutscene-20261227.webp)
+![Kena, the first Pulse prompt on NVIDIA](assets/screenshots/kena-nvidia-pulse-prompt-20261227.webp)
+![Kena, the cave on NVIDIA](assets/screenshots/kena-nvidia-cave-20261227.webp)
+
+An hour earlier the grass had black holes in it: a number too small for the PS5 to notice turned into
+infinity on NVIDIA, and the camera blur smeared it into discs.
+
+![Kena, title screen on NVIDIA with black discs in the grass](assets/screenshots/kena-nvidia-title-dots-20261227.webp)
+
 ### NVIDIA cards draw what they used to skip
 
 *Dragon Quest VII*'s waves and *Evergate*'s sky and clouds now show on an NVIDIA card
