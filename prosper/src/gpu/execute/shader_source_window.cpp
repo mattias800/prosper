@@ -9,6 +9,7 @@
 #include <array>
 #include <cinttypes>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <set>
 #include <string>
@@ -25,10 +26,11 @@ size_t shader_source_dwords(uint64_t address, size_t maximum_dwords,
         address > UINT64_MAX - maximum_dwords * sizeof(uint32_t))
         return 0;
     if (registered_header) {
+        // Asked at every draw, so not with a system call: the same check the code below reads after.
         AgcShaderHeader header{};
-        if (!host::guest_read_exact(uint64_t(uintptr_t(registered_header)), &header,
-                                    sizeof(header)) ||
-            uint64_t(uintptr_t(header.code)) != address || header.shader_size < sizeof(uint32_t) ||
+        if (!guest_readable(uint64_t(uintptr_t(registered_header)), sizeof(header))) return 0;
+        std::memcpy(&header, registered_header, sizeof(header));
+        if (uint64_t(uintptr_t(header.code)) != address || header.shader_size < sizeof(uint32_t) ||
             address > UINT64_MAX - header.shader_size ||
             !guest_readable(address, header.shader_size))
             return 0;

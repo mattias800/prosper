@@ -221,7 +221,8 @@ bool ImageStorageRoutes::lower() {
         uint32_t result;
         if (wide_atomic) {
             const uint32_t layers = ncoord != 3 ? 0u : res->depth ? res->depth : 1u;
-            const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers});
+            const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers},
+                                                 atomic_image_guest_layout(*res));
             const uint32_t active =
                 rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds;
             const uint32_t before = b.cbuf_atomic_x2_rtn(
@@ -234,10 +235,8 @@ bool ImageStorageRoutes::lower() {
             return true;
         }
         if (compute_atomic_buffer) {
-            // #2265: the backend stages an arrayed view as layers tightly packed in
-            // layer-major order (live_compute.cpp detiles each slice from its physical
-            // stride into w*h*4 of linear), so the flat index is
-            // (z*height + y)*width + x. The layer MUST be in the bound as well as the
+            // The buffer holds the guest bytes (atomic_image_guest_layout), or layers tightly packed
+            // in layer-major order. The layer MUST be in the bound as well as the
             // index: Vulkan leaves an out-of-bounds image atomic undefined, robust
             // buffer access does not cover atomics, and the 2D path's own comment
             // records that RADV can spend seconds in one before resetting the device.
@@ -251,7 +250,8 @@ bool ImageStorageRoutes::lower() {
             // `ShaderResourceCompileKey` has a defaulted member-wise `operator==`. Check
             // that still holds before baking a fourth quantity in here.
             const uint32_t layers = ncoord != 3 ? 0u : res->depth ? res->depth : 1u;
-            const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers});
+            const auto texel = emit_linear_texel(b, coords, {res->width, res->height, layers},
+                                                 atomic_image_guest_layout(*res));
             const uint32_t active =
                 rs.exec_narrowed ? b.land(rs.exec, texel.in_bounds) : texel.in_bounds;
             result = b.cbuf_atomic_rtn(atomic_op, texel.index, vread(vd), res->binding, true,

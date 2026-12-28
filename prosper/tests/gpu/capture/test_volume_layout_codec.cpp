@@ -73,6 +73,22 @@ TEST(VolumeLayoutCodec, OnlyAFrameWithAKnownVolumeLayoutNeedsTheVersion) {
     EXPECT_EQ(gpu_capture_version_for(only_failed), 83u);
 }
 
+// The version is all an old replay's modules and a new one's differ in.
+TEST(CaptureVersion, SaysInWhichOrderAnAtomicImageIsIndexed) {
+    GpuCaptureFile c = without_layouts();
+    c.computes.resize(1);
+    c.computes[0].resources.resources.resize(1);
+    auto& image = c.computes[0].resources.resources[0].resource;
+    image.cls = ResourceClass::StorageImage;
+    image.format = DataFormat::Uint32;
+    image.num_components = 1;
+    image.img_dim = image.depth = 1;
+    image.width = image.height = 64;
+    EXPECT_LT(gpu_capture_version_for(c), 83u) << "rows are the same in both orders";
+    image.tile_mode = 27;
+    EXPECT_EQ(gpu_capture_version_for(c), 84u);
+}
+
 TEST(VolumeLayoutCodec, EveryVolumeKeepsItsTilingLevelAndTail) {
     GpuCaptureFile c = without_layouts();
     ASSERT_TRUE(decode(encode(frame()), c));

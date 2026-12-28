@@ -126,12 +126,11 @@ merge_outputs(const std::shared_ptr<const std::vector<prosper::GuestDirectAlloca
 }   // namespace
 
 bool draw_requires_original_scalar_bank(const GpuState& state) {
-    const auto render = extract_render_state(state);
+    const auto programs = extract_draw_programs(state);
     // Scheduling hint ONLY: do not inspect shader bytes before their ordered operation or add
     // another warm cache validation. Missing physical Wave32 metadata conservatively routes
     // ordered. The actual issuer/manifest/seal remains the sole bank admission observation.
-    return render.ps_addr &&
-           (!render.ps_raster_launch.ps_in_control_available || !render.ps_wave32);
+    return programs.ps_addr && (!programs.ps_in_control_available || !programs.ps_wave32);
 }
 
 bool draw_can_take_scalar_read_point(const GpuState& state) {

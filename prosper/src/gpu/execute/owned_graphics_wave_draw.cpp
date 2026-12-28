@@ -52,24 +52,35 @@ LaunchWidth vertex_launch_width(const GpuState& state) {
     return wave32 ? LaunchWidth::Wave32 : LaunchWidth::Vertex64;
 }
 
-bool graphics_program_requires_owned_waves(uint64_t address, LaunchWidth width) {
+std::shared_ptr<const DecodedShader> registered_graphics_program(uint64_t address) {
     const auto* header =
         static_cast<const AgcShaderHeader*>(prosper_agc_shader_header_for_code(address));
-    if (!header) return false;
-    const auto source = registered_graphics_read_source(address);
-    if (!source.words || !source.decoded) return false;
+    if (!header || !guest_readable(reinterpret_cast<uint64_t>(header), sizeof(*header))) return {};
+    const size_t words = registered_shader_dwords(*header, address);
+    if (!words) return {};
+    return decode_shader_cached(reinterpret_cast<const uint32_t*>(uintptr_t(address)), words);
+}
+
+bool graphics_program_requires_owned_waves(uint64_t address, LaunchWidth width) {
+    const auto program = registered_graphics_program(address);
+    return program && graphics_program_requires_owned_waves(*program, width);
+}
+
+bool graphics_program_requires_owned_waves(const DecodedShader& program, LaunchWidth width) {
+    const std::vector<uint32_t>& code = program.code;
+    if (code.empty()) return false;
     if (PROSPER_ENV_ON("PROSPER_OWNED_WAVE_CLASSIFY_RECOMPUTE")) {
         std::vector<Rdna2Inst> original;
-        const size_t consumed = rdna2_walk(source.words->data(), source.words->size(), original);
+        const size_t consumed = rdna2_walk(code.data(), code.size(), original);
         const bool wave64 = width == LaunchWidth::Vertex64 ||
                             (width == LaunchWidth::Fragment64 &&
-                             rdna2_fragment_compiles_wave64(source.words->data(), consumed));
+                             rdna2_fragment_compiles_wave64(code.data(), consumed));
         const WaveWidth lanes = wave64                         ? WaveWidth::Wave64
                                 : width == LaunchWidth::Wave32 ? WaveWidth::Wave32
                                                                : WaveWidth::Unknown;
         return !rdna2_raw_wave_wide_data_loads(original, lanes).empty();
     }
-    return source.decoded->requires_owned_waves(width);
+    return program.requires_owned_waves(width);
 }
 
 const char* owned_wave_draw_state_refusal(const GpuState& state, bool fragment) {

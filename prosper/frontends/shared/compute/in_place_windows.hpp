@@ -36,8 +36,19 @@ inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
         return binding;
     }
     if (descriptor.atomic_access && prosper::gpu::shader_resource_supports_atomic_image_buffer(r)) {
-        binding.bytes = prosper::gpu::atomic_image_staging_extents(r).guest_bytes;
-        binding.why_copied = "an atomic image";
+        const auto image = prosper::gpu::atomic_image_staging_extents(r);
+        binding.bytes = image.guest_bytes;
+        if (!image.valid || !image.guest_order || r.host_data) {
+            binding.why_copied = "an atomic image in another order";
+        } else if (r.compression_enabled) {
+            binding.why_copied = "a compressed atomic image";
+        } else if (!loads_by_address &&
+                   prosper::gpu::overlaps_retained_depth_metadata(r.gpu_addr, image.guest_bytes)) {
+            binding.why_copied = "it overlaps kept depth metadata";
+        } else {
+            binding.window = memory.window(r.gpu_addr, image.guest_bytes);
+            if (!binding.window) binding.why_copied = memory.last_refusal_name();
+        }
         return binding;
     }
     const auto plan = prosper::gpu::plan_storage_buffer_materialization(descriptor, r);

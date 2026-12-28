@@ -493,6 +493,9 @@ bool capture_gpustate_target_submit(const GpuState& state, uint64_t submit_no,
                                     uint32_t target_width, uint32_t target_height,
                                     const GpuCaptureMetadata& metadata,
                                     GpuCaptureFile& out, std::string& error);
+// Is there a compute dispatch with a tiled image that atomic operations would reach through a buffer?
+// Its module in a capture below v84 expects that buffer in linear order: only a recompile replays it.
+bool capture_has_guest_order_atomics(const GpuCaptureFile& capture);
 bool serialize_gpu_capture(const GpuCaptureFile& capture, std::vector<uint8_t>& bytes,
                            std::string& error);
 bool deserialize_gpu_capture(const std::vector<uint8_t>& bytes, GpuCaptureFile& capture,

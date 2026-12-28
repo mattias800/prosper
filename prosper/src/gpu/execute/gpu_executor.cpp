@@ -1550,6 +1550,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.num_components = resource.num_components;
         compiled.width = (atomic_extent || normalize_unnormalized) ? resource.width : 0u;
         compiled.height = (atomic_extent || normalize_unnormalized) ? resource.height : 0u;
+        compiled.atomic_guest_tile_mode = atomic_extent ? resource.tile_mode : 0u;
         compiled.depth = (storage_image || normalize_unnormalized) ? resource.depth : 0u;
         compiled.img_dim = (texture || storage_image) ? resource.img_dim : 0u;
         compiled.sample_count = (texture || storage_image) ? resource.sample_count : 1u;
@@ -6944,7 +6945,7 @@ OwnedSnapshotNeeds owned_snapshot_needs(const GpuState& state,
                                         const OrderedScalarBankReadPoint* captured,
                                         uint64_t command_order) {
     OwnedSnapshotNeeds needs;
-    const auto render = extract_render_state(state);
+    const auto render = extract_draw_programs(state);
     const bool captured_draw =
         captured && captured->belongs_to_draw(state, captured->source_submit(), command_order,
                                               render.ps_addr);
@@ -6962,13 +6963,9 @@ OwnedSnapshotNeeds owned_snapshot_needs(const GpuState& state,
             waves = decoded->requires_owned_waves(width);
             needs.other |= !decoded->owned_nested_wide_chains.empty();
         } else {
-            waves = graphics_program_requires_owned_waves(address, width);
-            const auto* header = static_cast<const AgcShaderHeader*>(
-                prosper_agc_shader_header_for_code(address));
-            const auto words = header ? registered_shader_dwords(*header, address) : 0;
-            needs.other |= words && !decode_shader_cached(
-                                         reinterpret_cast<const uint32_t*>(uintptr_t(address)),
-                                         words)->owned_nested_wide_chains.empty();
+            const auto program = registered_graphics_program(address);
+            waves = program && graphics_program_requires_owned_waves(*program, width);
+            needs.other |= program && !program->owned_nested_wide_chains.empty();
         }
         (fragment ? needs.fragment_waves : needs.vertex_waves) |= waves;
     }
@@ -12767,21 +12764,23 @@ bool execute_ordered_and_present(const GpuState& st, uint32_t width, uint32_t he
                                          [](const auto& draw) { return draw.indirect; }) ||
                               std::any_of(st.dispatches.begin(), st.dispatches.end(),
                                          [](const auto& dispatch) { return dispatch.indirect; });
+    // Each question below asks every draw about its programs, and either answer means the same:
+    // ordered, and not eager. So ask only while that is still open.
+    const bool order_settled = has_ordered_dma || has_indirect;
+    const auto any_draw = [&](const auto& test) {
+        return std::any_of(st.draws.begin(), st.draws.end(), [&](const auto& draw) {
+            const size_t index = static_cast<size_t>(&draw - st.draws.data());
+            return test(use_per_draw_policy(st) ? st.state_at_draw(index) : st);
+        });
+    };
+    // A code-free hint. Actual nested effects are classified from the genuine source at that later
+    // Draw boundary, not here.
+    const bool has_scalar_bank_inputs = !order_settled && any_draw([](const GpuState& state) {
+        return draw_requires_original_scalar_bank(state);
+    });
     const bool has_nested_inputs =
-        std::any_of(st.draws.begin(), st.draws.end(), [&](const auto& draw) {
-            const size_t index = static_cast<size_t>(&draw - st.draws.data());
-            const auto& source_state = use_per_draw_policy(st) ? st.state_at_draw(index) : st;
-            // The code-free hint already selects ordered realization. Actual nested effects
-            // are classified from the genuine source at that later Draw boundary, not here.
-            if (draw_requires_original_scalar_bank(source_state)) return false;
-            return draw_requires_owned_nested_snapshot(source_state);
-        });
-    const bool has_scalar_bank_inputs =
-        std::any_of(st.draws.begin(), st.draws.end(), [&](const auto& draw) {
-            const size_t index = static_cast<size_t>(&draw - st.draws.data());
-            return draw_requires_original_scalar_bank(
-                use_per_draw_policy(st) ? st.state_at_draw(index) : st);
-        });
+        !order_settled && !has_scalar_bank_inputs &&
+        any_draw([](const GpuState& state) { return draw_requires_owned_nested_snapshot(state); });
     const bool needs_ordered_realization = has_ordered_dma || has_indirect ||
                                            !st.dispatches.empty() || has_nested_inputs ||
                                            has_scalar_bank_inputs;

@@ -43,7 +43,7 @@ struct BoundBuffer {
     size_t guest_bytes = 0;             // physical guest backing (may exceed logical image bytes)
     bool output_conflict = false;       // independent buffer writeback can overwrite this range
     bool writable = false;              // reflected OpStore/writing-atomic reachability
-    bool atomic_image = false;           // R32_UINT StorageImage exposed as a linear atomic SSBO
+    bool atomic_image = false;   // an integer image exposed as an atomic SSBO
     uint32_t atomic_layers = 1;          // #2265: array layers staged for that view (1 when plain 2D)
     size_t atomic_slice_bytes = 0;       // physical guest bytes PER LAYER (tiled slices are padded)
     prosper::frontend::StorageDccPlane dcc;   // of a compressed atomic image
@@ -57,7 +57,7 @@ struct BoundBuffer {
     uint32_t total_watch_chunks = 0;
     ComputeBufferTiming timing;
     ComputeBufferCacheKey cache_key{};
-    std::vector<uint8_t> linear_seed;    // detiled upload for an atomic-image buffer
+    std::vector<uint8_t> linear_seed;   // upload for an atomic-image buffer
     uint64_t before_hash = 0, after_hash = 0;
     uint64_t changed_bytes = 0;
 
