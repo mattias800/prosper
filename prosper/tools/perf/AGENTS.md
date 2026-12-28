@@ -25,6 +25,10 @@ attributable reports zeros for every field; `coverage` is null only where the zo
 wall time is itself zero, which touching renderer spans produce and which is unmeasurable rather
 than zero. The probe is a measurement aid, not a game FPS benchmark; see `PERF_F8_GAP.md`.
 
+`win_stack_profile.py` samples the stacks of a running prosper on Windows, from outside and without
+administrator rights: which functions its busiest threads run or wait in, and who called them. Shares
+are of wall time, not CPU time. See `docs/performance/THREAD_WAIT_PROFILING.md` §5b.
+
 Keep missing measurements distinct from measured zeros, and retain signed timing residuals.
 Nested CPU timers and GPU intervals cannot be added as independent work. Buffer comparison byte
 counts are requested spans, not physical memory traffic or the bytes an early-exiting comparison

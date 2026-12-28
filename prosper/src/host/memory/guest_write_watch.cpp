@@ -251,6 +251,11 @@ struct WatchState {
     // unindex_page_addr_locked(); a chunk is erased when its count reaches zero, so "present" always
     // means "at least one watched page inside".
     std::unordered_map<uint64_t, uint32_t> page_chunks;
+    // How many chunks of `page_chunks` fall on each slot, for no_page_is_watched_near(). Written under
+    // `mutex`, read without it.
+    std::array<std::atomic<uint32_t>, 4096> chunks_in_slot{};
+    // The diagnostic trace was set up at some time, so every announcement has to reach it.
+    std::atomic<bool> trace_was_configured{false};
     std::unordered_map<uint64_t, Registration> registrations;
     // #3681: registration ids bucketed by the VA chunks they span, plus the ones too large to bucket.
     // notify_gpu_write() used to test every live registration: measured 65,442,919 registration
@@ -324,6 +329,10 @@ constexpr uint64_t kMaxQueryChunks = 4096;        // 8 GiB
 
 inline uint64_t index_chunk_of(uint64_t addr) { return addr / kIndexChunk; }
 
+std::atomic<uint32_t>& chunk_slot(WatchState& w, uint64_t chunk) {
+    return w.chunks_in_slot[chunk % w.chunks_in_slot.size()];
+}
+
 void index_page_addr_locked(WatchState& w, uint64_t va, WatchedPage* page) {
     // emplace, not operator[]: the count must follow the KEY's existence, not the number of times a
     // VA was indexed. Re-indexing an already-present VA (two PageAlias entries at one page-aligned
@@ -331,15 +340,31 @@ void index_page_addr_locked(WatchState& w, uint64_t va, WatchedPage* page) {
     // above zero is scanned forever. The drift is conservative -- an over-counted chunk is scanned and
     // misses -- but it degrades the index toward the walk it replaced.
     const auto inserted = w.pages_by_addr.emplace(va, page);
-    if (inserted.second) ++w.page_chunks[index_chunk_of(va)];
-    else inserted.first->second = page;
+    if (!inserted.second)
+        inserted.first->second = page;
+    else if (w.page_chunks[index_chunk_of(va)]++ == 0)
+        ++chunk_slot(w, index_chunk_of(va));
 }
 
 void unindex_page_addr_locked(WatchState& w, uint64_t va) {
     if (!w.pages_by_addr.erase(va)) return;
     const auto found = w.page_chunks.find(index_chunk_of(va));
     if (found == w.page_chunks.end()) return;
-    if (--found->second == 0) w.page_chunks.erase(found);
+    if (--found->second != 0) return;
+    w.page_chunks.erase(found);
+    --chunk_slot(w, index_chunk_of(va));
+}
+
+// Whether no page in the chunks of this range is watched. Takes no lock: games poll functions whose
+// results are a few bytes on a stack, and Kena's audio thread kept the state lock from the renderer
+// that way. A watch made at the same time is no new case: the caller writes after this returns, so
+// even under the lock a watch could always come between the two.
+bool no_page_is_watched_near(WatchState& w, uint64_t begin, uint64_t end) {
+    const uint64_t first = index_chunk_of(begin), last = index_chunk_of(end - 1);
+    if (last - first >= w.chunks_in_slot.size()) return false;
+    for (uint64_t chunk = first; chunk <= last; ++chunk)
+        if (chunk_slot(w, chunk).load() != 0) return false;
+    return true;
 }
 
 // Every transition that can make a covering registration read Dirty routes through here: a
@@ -1383,6 +1408,7 @@ bool guest_dmem_write_trace_configure(const GuestDmemWriteTraceConfig& config) {
     w.pending_trace_step_tid.store(0, std::memory_order_release);
     w.trace = {};
     w.trace.config = config;
+    w.trace_was_configured = true;
     if (!trace_config_valid(config)) {
         w.trace.status = GuestDmemWriteTraceStatus::Invalid;
         w.trace.invalid_reason = GuestDmemWriteTraceInvalidReason::InvalidConfig;
@@ -1954,6 +1980,14 @@ void guest_write_watch_notify_host_write(uint64_t addr, uint64_t size) {
     // Hot path: the HLE calls this before EVERY read()/pread(), mostly into non-dmem heap buffers. When
     // the feature is off (the default) nothing is ever armed, so skip without even taking the lock.
     if (!w.fault_onstack.load(std::memory_order_acquire)) return;
+    bump(stats().host_write_notifies);
+    const uint64_t begin = addr & ~(kPage - 1);
+    const uint64_t end = (addr + size + kPage - 1) & ~(kPage - 1);
+    const bool traced = w.trace_was_configured.load(std::memory_order_acquire);
+    if (!traced && begin < end && no_page_is_watched_near(w, begin, end)) {
+        bump(stats().host_write_no_alias);
+        return;
+    }
     // try_lock first purely to COUNT contention: `query()` holds this same mutex while walking every
     // page of a registration, so a notification can spend its whole duration waiting rather than
     // working -- and `watch_ms` cannot tell those apart. Costs one uncontended atomic exchange when
@@ -1963,16 +1997,12 @@ void guest_write_watch_notify_host_write(uint64_t addr, uint64_t size) {
         bump(stats().host_write_lock_contended);
         lock.lock();
     }
-    bump(stats().host_write_notifies);
     // A host/kernel store into an armed (read-only) guest page would EFAULT — e.g. sceKernelPread
     // streaming texture bytes straight into a watched dmem buffer returns an I/O error where real
     // hardware succeeds (review B5). The HLE calls this by guest VA range BEFORE such a write: restore
     // write on the overlapping pages so the store lands, and bump their generation so the watch reads
     // Dirty (the bytes are about to change). Runs in normal context, so set_pages_armed may allocate.
-    const uint64_t begin = addr & ~(kPage - 1);
-    const uint64_t end = (addr + size + kPage - 1) & ~(kPage - 1);
-    // not a dmem buffer -> skip the per-page scan
-    if (!va_range_has_alias(w, begin, end)) { bump(stats().host_write_no_alias); return; }
+    if (traced && !va_range_has_alias(w, begin, end)) return;
     if (w.trace.status == GuestDmemWriteTraceStatus::Armed ||
         w.trace.status == GuestDmemWriteTraceStatus::Stepping) {
         uint64_t ignored_phys = 0;

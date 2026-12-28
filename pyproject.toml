@@ -59,6 +59,7 @@ testpaths = [
     "prosper/tools/dbg/test_windows_system_error_trace.py",
     "prosper/tools/docs/test_check_arch_docs.py",
     "prosper/tools/docs/test_check_doc_meta.py",
+    "prosper/tools/perf/test_win_stack_profile.py",
     "prosper/tools/screenshots/test_check_screenshot_paths.py",
     "prosper/tools/env/test_check_switch_registry.py",
     "prosper/tools/docs/test_confidence_ledger.py",

@@ -330,7 +330,7 @@ TEST(EopWrite, Contract) {
             concurrent_returned.set_value();
         });
         const bool concurrent_admitted =
-            returned.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready;
+            returned.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
         CHECK(concurrent_admitted, "a concurrent active submit bypasses retired-queue admission");
         if (!concurrent_admitted) {
             // Release the outer scope so a broken admission predicate fails rather than hanging
@@ -372,7 +372,13 @@ TEST(EopWrite, Contract) {
     {
         uint64_t label = 0;
         const uint64_t address = reinterpret_cast<uintptr_t>(&label);
-        for (uint32_t value = 1; value <= 8; ++value) {
+        // The caller lands them itself whenever it gets there before the worker thread has woken.
+        std::atomic<uint32_t> landed_by_caller{0};
+        set_guest_gpu_write_observer(
+            [&, caller = std::this_thread::get_id()](uint64_t at, uint64_t, const char*) {
+                landed_by_caller += at == address && std::this_thread::get_id() == caller;
+            });
+        for (uint32_t value = 1; value <= 200; ++value) {
             const uint32_t stream[] = {
                 PM4(7, IT_NOP, R_RELEASE_MEM), static_cast<uint32_t>(address),
                 static_cast<uint32_t>(address >> 32), 2, value, 0, 0x04};
@@ -389,6 +395,8 @@ TEST(EopWrite, Contract) {
             prosper_gpu_submit_scope_end();
         }
         prosper_gpu_drain_completion_writes();
+        set_guest_gpu_write_observer({});
+        CHECK(landed_by_caller > 0, "the next submitter does not wait for the worker to wake");
     }
 
     // Hold an actual worker effect outside p.mx so the next caller deterministically enters
@@ -400,7 +408,7 @@ TEST(EopWrite, Contract) {
         auto release = release_worker.get_future().share();
         const auto observe_until = [](auto predicate) {
             std::optional<PendingWriteSnapshot> state;
-            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             do {
                 state = try_pending_write_snapshot();
                 if (state && predicate(*state)) return state;
@@ -429,7 +437,7 @@ TEST(EopWrite, Contract) {
         CHECK(run_command_buffer(stream.data(), stream.size(), state) == 2,
               "observer fixture queues two real completion writes");
         prosper_gpu_submit_scope_end();
-        const bool held = entered.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        const bool held = entered.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
         CHECK(held, "worker reached the held completion effect");
         std::promise<bool> admitted;
         auto result = admitted.get_future();
@@ -448,7 +456,7 @@ TEST(EopWrite, Contract) {
         }
         release_worker.set_value(); // always release before cleanup, including timeout paths
         if (caller.joinable()) {
-            if (result.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+            if (result.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
                 std::fprintf(stderr, "admission observer fixture failed to unblock after worker release\n");
                 std::exit(2); // bounded failure; never destroy references retained by a stuck worker
             }

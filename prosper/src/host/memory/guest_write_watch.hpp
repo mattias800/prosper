@@ -43,8 +43,8 @@ struct GuestWriteWatchStats {
     // for a 64 MiB range: walking the page index costs 0.05 ms even when every page is watched,
     // while one mprotect over it costs 0.39 ms idle and 0.63 ms under load. So `pages_hit` (and the
     // mprotect volume below) is what says which of the two `watch_ms` is.
-    uint64_t host_write_notifies = 0;      // reached the state lock (the feature is armed)
-    uint64_t host_write_no_alias = 0;      // ...and returned early: not a dmem range at all
+    uint64_t host_write_notifies = 0;   // with the feature armed
+    uint64_t host_write_no_alias = 0;   // ...and no watched page near: the state lock is not taken
     uint64_t host_write_pages_hit = 0;     // watched page aliases found inside the notified range
     // The remaining candidate once `pages_hit` and `protect_calls` are known. This function takes
     // the one global state mutex, and `GuestWriteWatch::query()` holds that same mutex while walking

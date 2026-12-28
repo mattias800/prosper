@@ -105,6 +105,31 @@ TEST_F(WriteWatchWindows, AStoreBesideTheRangeLeavesItUnchanged) {
     EXPECT_EQ(watch.query(), Query::Unchanged);
 }
 
+// Games poll functions that write a few bytes to a stack. Kena's audio thread kept the watches' lock
+// from the renderer with that.
+TEST_F(WriteWatchWindows, AnAnnouncementFarFromEveryWatchedPageTakesNoLock) {
+    const auto unwatched = [] { return guest_write_watch_stats().host_write_no_alias; };
+    constexpr uint64_t kFar = 64ull << 20;
+    uint64_t far_away = address(views_[0]) + kFar;
+    if (far_away / kFar == address(views_[1]) / kFar) far_away += kFar;
+    for (uint8_t* view : views_) {
+        GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), 2 * kPage);
+        uint64_t before = unwatched();
+        guest_write_watch_notify_host_write(far_away, 4);
+        EXPECT_EQ(unwatched(), before + 1);
+        EXPECT_EQ(watch.query(), Query::Unchanged);
+        // Both views of the watched page are near it, and so is a range that only ends there.
+        before = unwatched();
+        guest_write_watch_notify_host_write(address(view) - (8ull << 20), (8ull << 20) + 1);
+        EXPECT_EQ(unwatched(), before);
+        EXPECT_EQ(watch.query(), Query::Dirty);
+        EXPECT_EQ(protection_of(view), DWORD{PAGE_READWRITE});
+        watch.reset();
+        guest_write_watch_notify_host_write(address(view), 4);
+        EXPECT_EQ(unwatched(), before + 1);
+    }
+}
+
 // A movie decoder fills a watched frame from start to end: one fault, not one per page.
 TEST_F(WriteWatchWindows, FillingAWatchedRangeTakesOneFault) {
     GuestWriteWatch whole = GuestWriteWatch::create(address(views_[0]), kSize);
