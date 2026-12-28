@@ -1634,11 +1634,11 @@ void guest_write_watch_set_fault_onstack(bool on_altstack) {
         trace_invalidate_locked(w, GuestDmemWriteTraceInvalidReason::NoAlternateSignalStack);
     }
 #else
-    // Only Linux wires handle_fault to the write-protect fault (SIGSEGV). Darwin delivers a
+    // Linux and Windows wire handle_fault to the write-protect fault. Darwin delivers a
     // write-to-read-only-page fault as SIGBUS, which this handler is NOT hooked for, so an armed page's
     // first guest store would crash. macOS uses SA_ONSTACK unconditionally, so without this guard the
-    // watch would arm and crash there. Keep fault_onstack false off Linux -> create() refuses to arm and
-    // callers keep the exact byte-comparison fallback (matching Windows). This is also the single switch
+    // watch would arm and crash there. Keep fault_onstack false here -> create() refuses to arm and
+    // callers keep the exact byte-comparison fallback. This is also the single switch
     // that makes the whole watch (arming + the notify bookkeeping below) a no-op when the feature is off.
     (void)on_altstack;
 #endif

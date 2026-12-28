@@ -2076,7 +2076,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                               cached->second.source_watch_stable_validations);
                       };
                       auto validate_exact = [&] {
-                          // A successfully promoted Linux watch may own the mutation proof
+                          // A successfully promoted watch may own the mutation proof
                           // without retaining a second encoded copy. Dirty/Unknown must miss;
                           // there is deliberately no probabilistic hash fallback here.
                           if (cached->second.source_watch_only) {
