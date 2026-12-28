@@ -26,4 +26,14 @@ inline bool draw_samples_cube_image(const ShaderResource& r) {
     }
 }
 
+// The faces a cube texture has in memory: six, or six of every cube of an array.
+inline uint32_t cube_faces(const ShaderResource& r) {
+    return r.depth > 6u ? r.depth / 6u * 6u : 6u;
+}
+
+// Such a cube is an array of cubes, and the shader says which one it wants.
+inline bool draw_samples_cube_array(const ShaderResource& r) {
+    return draw_samples_cube_image(r) && cube_faces(r) > 6u;
+}
+
 }   // namespace prosper::gpu

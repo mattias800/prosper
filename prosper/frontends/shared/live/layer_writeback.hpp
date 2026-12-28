@@ -6,6 +6,7 @@
 // Forgotten City's sky light read the colour its cube had been cleared to before the sky was drawn
 // (#1890).
 #include "gpu/execute/renderer_volume_publication.hpp"
+#include "gpu/resources/cube_sampling.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/live/folded_target_bits.hpp"
 #include "shared/live/live_renderer_internal.hpp"
@@ -347,7 +348,8 @@ inline void forget_clear_before_layers(const RttCache& cache,
         !plane.data ||
         !(storage_dcc_plane_is_zero_clear(plane) || storage_dcc_plane_is_colour_clear(plane)))
         return;
-    const uint32_t layers = texture.img_dim == 3u ? 6u : std::max(texture.depth, 1u);
+    const uint32_t layers =
+        texture.img_dim == 3u ? prosper::gpu::cube_faces(texture) : std::max(texture.depth, 1u);
     const uint32_t drawn = layers_in_guest_memory(cache, texture, layers);
     if (drawn != layers) {
         static std::set<uint64_t> reported;
@@ -375,7 +377,7 @@ inline void take_faces_drawn_as_plain_targets(RttCache& cache,
                                               const prosper::gpu::ShaderResource& cube) {
     if (cube.img_dim != 3u || cube.in_mip_tail || !cube.tile_mode || !cube.layer_stride_bytes)
         return;
-    for (uint32_t face = 0; face < 6u; ++face) {
+    for (uint32_t face = 0; face < prosper::gpu::cube_faces(cube); ++face) {
         const uint64_t base =
             cube.gpu_addr + cube.layer_mip_offset_bytes + uint64_t{face} * cube.layer_stride_bytes;
         const auto entry = cache.find(base);

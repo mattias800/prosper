@@ -35,8 +35,8 @@ void PrintTo(const Case& c, std::ostream* out) {
     *out << c.name;
 }
 
-constexpr uint32_t red_of(uint32_t face) {
-    return face * 40 + 10;
+constexpr uint32_t red_of(uint32_t face, uint32_t cube = 0) {
+    return face * 40 + 10 + cube * 12;
 }
 constexpr uint32_t green_of(uint32_t level) {
     return level * 30 + 5;
@@ -101,32 +101,40 @@ protected:
         ASSERT_TRUE(plan.valid);
         ASSERT_EQ(plan.level_count, kLevels);
         stride_ = plan.allocation_bytes;
-        guest_.assign(stride_ * kFaces, 0xee);
-        for (uint32_t face = 0; face < kFaces; ++face)
+        cube_.layer_stride_bytes = static_cast<uint32_t>(stride_);
+        cube_.layer_mip_offset_bytes = static_cast<uint32_t>(plan.levels[0].byte_offset);
+        plan_ = plan;
+        cube_.img_dim = 3;
+        cube_.gpu_addr = 0x79000000;
+        fill(1);
+    }
+
+    // An array of this many cubes.
+    void fill(uint32_t cubes) {
+        const Case& c = GetParam();
+        const uint32_t block = bc_block_bytes(c.format) ? 4u : 1u;
+        guest_.assign(stride_ * kFaces * cubes, 0xee);
+        for (uint32_t layer = 0; layer < kFaces * cubes; ++layer)
             for (uint32_t level = 0; level < kLevels; ++level) {
-                const MipChainLevel& at = plan.levels[level];
+                const MipChainLevel& at = plan_.levels[level];
                 const uint32_t side = (at.width + block - 1u) / block;
                 std::vector<uint8_t> texels(size_t{side} * side * c.element_bytes);
                 for (uint32_t i = 0; i < side * side; ++i) {
                     // Level zero tells the quarters of the face apart, too.
                     const uint32_t quarter = (i % side * 2u / side) + (i / side * 2u / side) * 2u;
-                    const auto bytes =
-                        element(c, red_of(face), green_of(level) + (level ? 0u : quarter * 60u));
+                    const auto bytes = element(c, red_of(layer % kFaces, layer / kFaces),
+                                               green_of(level) + (level ? 0u : quarter * 60u));
                     std::memcpy(&texels[size_t{i} * c.element_bytes], bytes.data(),
                                 c.element_bytes);
                 }
-                uint8_t* allocation = guest_.data() + face * stride_ + at.byte_offset;
+                uint8_t* allocation = guest_.data() + layer * stride_ + at.byte_offset;
                 if (at.in_tail)
                     tile_surface_level(allocation, at.tail_block_bytes, texels.data(), side, side,
                                        c.tile, c.element_bytes, at.tail_x, at.tail_y);
                 else
                     tile_surface(allocation, texels.data(), side, side, c.tile, 0, c.element_bytes);
             }
-        cube_.img_dim = 3;
-        cube_.depth = kFaces;
-        cube_.layer_stride_bytes = static_cast<uint32_t>(stride_);
-        cube_.layer_mip_offset_bytes = static_cast<uint32_t>(plan.levels[0].byte_offset);
-        cube_.gpu_addr = 0x79000000;
+        cube_.depth = kFaces * cubes;
         cube_.size = static_cast<uint32_t>(guest_.size());
         cube_.host_data = guest_.data();
         cube_.host_data_size = guest_.size();
@@ -134,8 +142,10 @@ protected:
 
     static uint32_t bits(float value) { return std::bit_cast<uint32_t>(value); }
 
-    // Red and green out of 255 of pixel (4, 4). `coordinates` leaves the address in v[4:7].
-    std::array<uint32_t, 2> sampled(std::vector<uint32_t> ps, uint32_t opcode) {
+    // Red and green out of 255 of pixel (4, 4). `ps` leaves the address in v[4:7], and `after` may
+    // change the result in v0 and v1.
+    std::array<uint32_t, 2> sampled(std::vector<uint32_t> ps, uint32_t opcode,
+                                    const std::vector<uint32_t>& after = {}) {
         const float scale = GetParam().format == DataFormat::Float16 ? 0.125f : 1.0f;
         const uint32_t rest[] = {0xf0000f18u | (opcode << 18u),
                                  0x00820004u,
@@ -143,13 +153,11 @@ protected:
                                  0x100000ffu,
                                  bits(scale),
                                  0x100202ffu,
-                                 bits(scale),
-                                 0x7e040280u,
-                                 0x7e0602f2u,
-                                 0xf800180fu,
-                                 0x03020100u,
-                                 0xbf810000u};
+                                 bits(scale)};
+        const uint32_t output[] = {0x7e040280u, 0x7e0602f2u, 0xf800180fu, 0x03020100u, 0xbf810000u};
         ps.insert(ps.end(), std::begin(rest), std::end(rest));
+        ps.insert(ps.end(), after.begin(), after.end());
+        ps.insert(ps.end(), std::begin(output), std::end(output));
         static const uint32_t vs[] = {
             0x36020081u, 0x2C040081u, 0x7E020D01u, 0x7E040D02u, 0x7E0A02F6u,
             0x7E0C02F2u, 0x10020B01u, 0x08020D01u, 0x10040B02u, 0x08040D02u,
@@ -190,6 +198,7 @@ protected:
     static constexpr uint32_t kSample = 0x20, kSampleL = 0x24, kSampleB = 0x25, kSampleLz = 0x27;
 
     ShaderResource cube_{};
+    MipChainPlan plan_;
     uint64_t stride_ = 0;
     std::vector<uint8_t> guest_;
 };
@@ -212,6 +221,41 @@ TEST_P(DrawCubeTextures, AFaceIsNeitherTurnedNorMirrored) {
             expect_colour(sampled(at(x, y, face, 5.0f), kSampleLz), red_of(face),
                           green_of(0) + quarter * 60u);
         }
+}
+
+// The face operand of an array is 8 * cube + face. Every read used to get face five of the first cube:
+// Dragon Quest VII reflected a daylight sky at night, and the picture was white.
+TEST_P(DrawCubeTextures, TheShaderPicksTheCubeOfAnArray) {
+    fill(3);
+    for (uint32_t cube = 0; cube < 3; ++cube)
+        for (uint32_t face = 0; face < kFaces; ++face)
+            for (const uint32_t level : {0u, 3u, kLevels - 1u}) {
+                SCOPED_TRACE(::testing::Message()
+                             << "cube " << cube << " face " << face << " level " << level);
+                expect_colour(
+                    sampled(at(1.25f, 1.25f, cube * 8 + face, static_cast<float>(level)), kSampleL),
+                    red_of(face, cube), green_of(level));
+            }
+    // Beyond the last cube is the last one.
+    expect_colour(sampled(at(1.25f, 1.25f, 7 * 8 + 4, 2.0f), kSampleL), red_of(4, 2), green_of(2));
+}
+
+// The size query and the sample have to agree on what the texture is.
+TEST_P(DrawCubeTextures, AnArrayReportsItsFaces) {
+    fill(3);
+    std::vector<uint32_t> ps = at(1.25f, 1.25f, 8 + 2, 1.0f);
+    // v_mov_b32 v9, 0; image_get_resinfo v8, v9, s[8:15] dmask:z dim:CUBE
+    ps.insert(ps.end(), {0x7e120280u, 0xf0380418u, 0x00020809u});
+    // v0 = float(v8) / 255
+    expect_colour(sampled(ps, kSampleL, {0x7e000d08u, 0x100000ffu, bits(1.0f / 255.0f)}), 18,
+                  green_of(1));
+}
+
+TEST_P(DrawCubeTextures, ACaptureHoldsEveryCubeOfAnArray) {
+    cube_.size = 0;
+    const uint64_t one = gpu_capture_resource_footprint(cube_);
+    cube_.depth = 3 * kFaces;
+    EXPECT_EQ(gpu_capture_resource_footprint(cube_), one + 2 * kFaces * stride_);
 }
 
 // One pixel covers an eighth of the face, 16 texels: level 4.
@@ -288,5 +332,20 @@ TEST(DrawCubeSampling, DepthCubesAndComparisonsKeepTheStackedFaces) {
     EXPECT_FALSE(with([](ShaderResource& r) { r.height = 32; }));
     EXPECT_FALSE(with([](ShaderResource& r) { r.img_dim = 5; }));
     EXPECT_FALSE(with([](ShaderResource& r) { r.cls = ResourceClass::StorageImage; }));
+}
+
+TEST(DrawCubeSampling, OnlyWholeCubesOfAnArrayCount) {
+    ShaderResource cube{};
+    cube.cls = ResourceClass::Texture;
+    cube.img_dim = 3;
+    cube.width = cube.height = 64;
+    cube.format = DataFormat::Bc6;
+    cube.num_components = 3;
+    for (const auto& [depth, faces] : {std::pair{6u, 6u}, {11u, 6u}, {12u, 12u}, {102u, 102u}}) {
+        SCOPED_TRACE(depth);
+        cube.depth = depth;
+        EXPECT_EQ(cube_faces(cube), faces);
+        EXPECT_EQ(draw_samples_cube_array(cube), faces > 6u);
+    }
 }
 }   // namespace

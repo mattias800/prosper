@@ -1,5 +1,6 @@
 #include "shared/live/submit_renderer/guest_cube_image.hpp"
 
+#include "gpu/resources/cube_sampling.hpp"
 #include "gpu/resources/linear_row_pitch.hpp"
 #include "gpu/resources/mip_chain_plan.hpp"
 #include "gpu/texture/bc_decode.hpp"
@@ -30,7 +31,7 @@ using prosper::gpu::MipChainLevel;
 using prosper::gpu::MipChainPlan;
 using prosper::gpu::ShaderResource;
 
-constexpr uint32_t kFaces = 6;
+constexpr uint32_t kFaces = 6;   // of one cube
 
 struct CubeFormat {
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -123,11 +124,14 @@ struct CubeSource {
     MipChainPlan plan;
     uint64_t face_base = 0;   // where the first face's levels start
     uint64_t face_stride = 0;
-    uint64_t bytes() const { return face_stride * (kFaces - 1u) + plan.allocation_bytes; }
+    uint32_t faces = kFaces;   // of all cubes
+    uint64_t bytes() const { return face_stride * (faces - 1u) + plan.allocation_bytes; }
 };
 
-CubeSource cube_source(const ShaderResource& cube, bool (*can_sample_blocks)(VkFormat)) {
+CubeSource cube_source(const ShaderResource& cube, uint32_t faces,
+                       bool (*can_sample_blocks)(VkFormat)) {
     CubeSource out;
+    out.faces = faces;
     out.face = face_of(cube);
     out.format = cube_format(out.face, can_sample_blocks);
     out.plan = face_levels(out.face);
@@ -186,13 +190,13 @@ std::shared_ptr<const std::vector<uint8_t>> read_cube(const ShaderResource& cube
     size_t face_bytes = 0;
     for (const MipChainLevel& level : source.plan.levels)
         face_bytes += level_bytes(level, format.block, format.image_element_bytes);
-    std::vector<uint8_t> pixels(face_bytes * kFaces);
+    std::vector<uint8_t> pixels(face_bytes * source.faces);
     if (metadata == Metadata::Cleared) {
         fill_cleared_native_texels(format.format, clear, pixels);
         return std::make_shared<const std::vector<uint8_t>>(std::move(pixels));
     }
     const uint32_t block = prosper::gpu::bc_block_bytes(source.face.format) ? 4u : 1u;
-    for (uint32_t face = 0; face < kFaces; ++face) {
+    for (uint32_t face = 0; face < source.faces; ++face) {
         const std::vector<uint8_t> guest = read_face(cube, source, face);
         size_t in = 0, out = 0;
         for (const MipChainLevel& level : source.plan.levels) {
@@ -201,7 +205,7 @@ std::shared_ptr<const std::vector<uint8_t>> read_cube(const ShaderResource& cube
             convert_level(source, level, guest.data() + in, in_bytes,
                           pixels.data() + out + face * out_bytes, out_bytes);
             in += in_bytes;
-            out += out_bytes * kFaces;
+            out += out_bytes * source.faces;
         }
     }
     return std::make_shared<const std::vector<uint8_t>>(std::move(pixels));
@@ -213,12 +217,12 @@ struct CubeKey {
     uintptr_t captured = 0;
     uint32_t size = 0, format = 0, channels = 0, tile = 0, levels = 0, row_pitch = 0;
     uint32_t layer_stride = 0, layer_offset = 0, tail_x = 0, tail_y = 0, tail_bytes = 0;
-    uint32_t base_level = 0;
+    uint32_t base_level = 0, faces = 0;
     bool in_tail = false, srgb = false;
     auto operator<=>(const CubeKey&) const = default;
 };
 
-CubeKey cube_key(const ShaderResource& cube) {
+CubeKey cube_key(const ShaderResource& cube, uint32_t faces) {
     return {.address = cube.gpu_addr,
             .captured = reinterpret_cast<uintptr_t>(cube.host_data),
             .size = cube.width,
@@ -233,6 +237,7 @@ CubeKey cube_key(const ShaderResource& cube) {
             .tail_y = cube.mip_tail_y,
             .tail_bytes = cube.mip_tail_bytes,
             .base_level = cube.mip_chain_base_level,
+            .faces = faces,
             .in_tail = cube.in_mip_tail,
             .srgb = cube.srgb};
 }
@@ -289,16 +294,17 @@ bool unchanged(const CachedCube& cached, uint64_t span) {
 }   // namespace
 
 GuestCube load_guest_cube(const ShaderResource& cube, uint64_t span,
-                          bool (*can_sample_blocks)(VkFormat)) {
+                          bool (*can_sample_blocks)(VkFormat), bool array) {
     CubeCache& cache = cube_cache();
     const std::lock_guard<std::mutex> lock(cache.mutex);
     if (!cube.width || !cube.gpu_addr) {   // a null descriptor reads as zero
         static const auto nothing = std::make_shared<const std::vector<uint8_t>>(kFaces * 4u);
         return {.pixels = nothing, .size = 1u, .id = uint64_t{1} << 62, .version = 1u};
     }
-    CachedCube& cached = cache.cubes[cube_key(cube)];
+    const uint32_t faces = array ? prosper::gpu::cube_faces(cube) : kFaces;
+    CachedCube& cached = cache.cubes[cube_key(cube, faces)];
     cached.last_use = ++cache.uses;
-    if (!cached.source) cached.source = cube_source(cube, can_sample_blocks);
+    if (!cached.source) cached.source = cube_source(cube, faces, can_sample_blocks);
     const CubeSource& source = *cached.source;
 
     std::vector<uint8_t> metadata;
@@ -349,6 +355,7 @@ GuestCube load_guest_cube(const ShaderResource& cube, uint64_t span,
                   .format = source.format.format,
                   .size = cube.width,
                   .levels = source.plan.level_count,
+                  .faces = faces,
                   .id = cached.id,
                   .version = cached.version,
                   .reused = reused};

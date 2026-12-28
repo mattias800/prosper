@@ -1148,6 +1148,8 @@ inline const RenderVkCtx& render_vk_ctx() {
         if (supported.independentBlend) feats.independentBlend = VK_TRUE;
         // Dynamic texel offsets on OpImageGather require ImageGatherExtended (#3417).
         feats.shaderImageGatherExtended = supported.shaderImageGatherExtended;
+        // Shaders that sample an array of cubes declare SampledCubeArray (#4767).
+        feats.imageCubeArray = supported.imageCubeArray;
         // Guest BCn textures upload natively when the device can sample them (lavapipe may not).
         feats.textureCompressionBC = supported.textureCompressionBC;
         r.texture_compression_bc = supported.textureCompressionBC;
@@ -12116,8 +12118,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     // uploads share the recompiler's array predicate (#325). A one-layer ARRAY view
                     // is legal, but img_dim=5 alone also occurs with non-arrayed base-slice shaders.
                     const VkImageViewType view_type =
-                        r.img_dim == 2                           ? VK_IMAGE_VIEW_TYPE_3D
-                        : backend_is_cube_image(r)               ? VK_IMAGE_VIEW_TYPE_CUBE
+                        r.img_dim == 2             ? VK_IMAGE_VIEW_TYPE_3D
+                        : backend_is_cube_image(r) ? (r.guest_array ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
+                                                                    : VK_IMAGE_VIEW_TYPE_CUBE)
                         : (r.guest_array || r.sample_count > 1u) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
                                                                  : VK_IMAGE_VIEW_TYPE_2D;
                     const VkFormat view_format =
