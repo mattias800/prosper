@@ -221,7 +221,8 @@ struct ComparePipeline {
             bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
         VkDescriptorSetLayoutCreateInfo sli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        sli.bindingCount = 4; sli.pBindings = bindings;
+        sli.bindingCount = 4;
+        sli.pBindings = bindings;
         if (vkCreateDescriptorSetLayout(d.device, &sli, nullptr, &set_layout) != VK_SUCCESS) return false;
         VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t)};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -273,8 +274,9 @@ struct RetileStep {
 // shared buffer at `target_index * compare_flag_stride()`, so the dword beside a flag is another
 // target's flag rather than allocation padding. `home` is the second buffer that gets the changes;
 // without one that is `b` again, as in production.
-bool run_compare(Device& d, ComparePipeline& p, Buffer& a, Buffer& b, Buffer& flag,
-                 uint32_t count, VkDeviceSize flag_offset = 0, double* elapsed_ms = nullptr, double* gpu_ms = nullptr, const RetileStep* retile = nullptr,
+bool run_compare(Device& d, ComparePipeline& p, Buffer& a, Buffer& b, Buffer& flag, uint32_t count,
+                 VkDeviceSize flag_offset = 0, double* elapsed_ms = nullptr,
+                 double* gpu_ms = nullptr, const RetileStep* retile = nullptr,
                  Buffer* home = nullptr) {
     VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dai.descriptorPool = p.descriptor_pool; dai.descriptorSetCount = 1; dai.pSetLayouts = &p.set_layout;

@@ -1,15 +1,66 @@
 // submitted_work.cpp -- waiting for GPU commands that were submitted and not waited for (#3948). Who may
 // go on without waiting, and who has to wait when: docs/gpu/DEFERRED_GUEST_RESULTS.md.
 #include "diagnostics/env_submit.hpp"
+#include "diagnostics/exit_census.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "host/memory/gpu_completion.hpp"
 
+#include <array>
 #include <atomic>
+#include <chrono>
+#include <cstdio>
 
 namespace prosper::gpu {
 namespace {
 std::atomic<void (*)()> g_deferred_graphics_retirer{nullptr};
 std::atomic<void (*)()> g_chained_compute_retirer{nullptr};
+
+struct RetireCensus {
+    struct Row {
+        std::atomic<uint64_t> calls{0}, waits{0}, nanoseconds{0};
+    };
+    std::array<Row, static_cast<size_t>(RetireReason::kCount)> rows;
+
+    void add(RetireReason reason, std::chrono::nanoseconds took) {
+        Row& row = rows[static_cast<size_t>(reason)];
+        row.calls.fetch_add(1, std::memory_order_relaxed);
+        if (took < std::chrono::microseconds{5}) return;   // nothing was pending
+        row.waits.fetch_add(1, std::memory_order_relaxed);
+        row.nanoseconds.fetch_add(static_cast<uint64_t>(took.count()), std::memory_order_relaxed);
+    }
+    bool print() const {
+        static constexpr std::array names{"the end of a submit",
+                                          "labels and memory writes",
+                                          "copies",
+                                          "parser stalls",
+                                          "shader inputs read by the CPU",
+                                          "renderer results made guest bytes",
+                                          "fills on the CPU",
+                                          "layers written back"};
+        static_assert(names.size() == static_cast<size_t>(RetireReason::kCount));
+        bool any = false;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const uint64_t waits = rows[i].waits.load(std::memory_order_relaxed);
+            if (!waits) continue;
+            any = true;
+            std::fprintf(
+                stderr, "[submitted-work] waited %.1f s, %llu of %llu times: before %s\n",
+                static_cast<double>(rows[i].nanoseconds.load(std::memory_order_relaxed)) / 1e9,
+                static_cast<unsigned long long>(waits),
+                static_cast<unsigned long long>(rows[i].calls.load(std::memory_order_relaxed)),
+                names[i]);
+        }
+        return any;
+    }
+};
+RetireCensus& retire_census() {
+    static RetireCensus* const census = [] {
+        auto* made = new RetireCensus;   // read by an exit report, so never destroyed
+        diagnostics::register_census(nullptr, [made] { return made->print(); });
+        return made;
+    }();
+    return *census;
+}
 }   // namespace
 
 void set_deferred_graphics_retirer(void (*fn)()) {
@@ -21,9 +72,11 @@ void retire_deferred_graphics() {
 void set_chained_compute_retirer(void (*fn)()) {
     g_chained_compute_retirer.store(fn, std::memory_order_release);
 }
-void retire_submitted_work() {
+void retire_submitted_work(RetireReason reason) {
+    const auto began = std::chrono::steady_clock::now();
     retire_deferred_graphics();
     if (auto* fn = g_chained_compute_retirer.load(std::memory_order_acquire)) fn();
+    retire_census().add(reason, std::chrono::steady_clock::now() - began);
 }
 bool compute_chaining_enabled() {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): sampled per submit, so that a test can set it

@@ -110,6 +110,8 @@ struct BoundImage {
     bool storage = false;               // descriptor/representation, independent of access
     bool storage_writeback = false;     // whole-alias output obligation, conservatively proven
     bool prior_output_conflict = false; // earlier writeback can invalidate setup-time equality
+    bool overlaps_other_output = false;   // one of the two, and not just as levels of one mip tail
+    VkBuffer tail_store = VK_NULL_HANDLE;   // guest memory the GPU stores this level to itself
     bool final_output_conflict = false; // later writeback or self metadata changes final interpretation
     bool native_float_storage = false;  // Vulkan performs exact UNORM/float conversion at native width
     bool native_uint_storage = false;   // exact guest-width integer texels

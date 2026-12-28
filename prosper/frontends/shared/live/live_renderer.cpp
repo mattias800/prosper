@@ -970,7 +970,9 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
     prosper::gpu::set_renderer_layer_writeback(
         [invalidate_ds](const prosper::gpu::ShaderResource& texture) {
             drain_guest_gpu_writes(g_rtt, invalidate_ds);
-            prosper::gpu::retire_submitted_work();   // its draws may read those bytes in place
+            prosper::gpu::retire_submitted_work(
+                prosper::gpu::RetireReason::
+                    LayerWriteback);   // its draws may read those bytes in place
             prosper::frontend::write_back_layers(g_rtt, texture);
         });
     prosper::gpu::set_live_target_reader(
@@ -1492,6 +1494,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                        legacy_capture_readback;
         in.timeline_capture_permits = timeline_capture_permits_live_targets;
         in.gpu_capture_requested = gpu_capture_requested;
+        // NOLINTBEGIN(concurrency-mt-unsafe): read at most once per submit, nothing sets them meanwhile
         in.replay_export_rtt = PROSPER_ENV_VALUE("PROSPER_GPU_REPLAY_EXPORT_RTT") != nullptr;
         in.replay_rtt_seeds = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GPU_REPLAY_RTT_SEEDS");
         in.replay_live_targets = replay_live_targets;
@@ -1502,6 +1505,7 @@ void register_live_renderer(const std::string& frame_dir, bool dump_bmps_request
                                        PROSPER_ENV_VALUE("PROSPER_RESOURCE_HASH_DIM") ||
                                        PROSPER_ENV_VALUE("PROSPER_TARGET_STEP_HASH_DIM") ||
                                        PROSPER_ENV_VALUE("PROSPER_RTTLOG");
+        // NOLINTEND(concurrency-mt-unsafe)
         return in;
     }();
     static const bool live_gpu_targets =
