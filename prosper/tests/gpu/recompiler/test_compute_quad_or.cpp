@@ -212,17 +212,26 @@ TEST(ComputeQuadOr, UnsupportedFetchBoundsMasksAndModifiersRemainRefused) {
     }
     compiles(fixture::Shape::Plain);
 }
-TEST(ComputeQuadOr, MissingPartialAndMismatchedGenerationsRefuseBeforeEmission) {
-    for (auto shape :
-         {fixture::Shape::MissingArm, fixture::Shape::NewGeneration, fixture::Shape::Absent,
-          fixture::Shape::Partial, fixture::Shape::Cyclic, fixture::Shape::TooManyGenerations}) {
+// The original-program proof ends at a loop and at the ninth EXEC. The words are defined all the
+// same, and what the emitter knows of them says so.
+TEST(ComputeQuadOr, DefinedWordsBeyondTheProofAreRead) {
+    for (auto shape : {fixture::Shape::Cyclic, fixture::Shape::TooManyGenerations}) {
+        SCOPED_TRACE(int(shape));
+        Entry e;
+        EXPECT_TRUE(e.proof(fixture::program(shape)).empty());
+        compiles(shape);
+    }
+}
+TEST(ComputeQuadOr, MissingPartialAndMismatchedGenerationsAreRefused) {
+    for (auto shape : {fixture::Shape::MissingArm, fixture::Shape::NewGeneration,
+                       fixture::Shape::Absent, fixture::Shape::Partial}) {
         SCOPED_TRACE(int(shape));
         const auto p = fixture::program(shape);
         const auto addr = fixture::address();
         Entry e;
         EXPECT_TRUE(e.proof(p).empty());
         EXPECT_TRUE(fixture::compile(p, fixture::table(), fixture::config(), addr).empty());
-        EXPECT_NE(last_terminal_reject_reason(addr).find("dpp-quad-or-source-uninitialized"),
+        EXPECT_NE(last_terminal_reject_reason(addr).find("dpp-quad-or-source-provenance"),
                   std::string::npos);
     }
 }
@@ -288,7 +297,7 @@ TEST(ComputeQuadOr, ExecIgnoringWriteLaneRetiresInitializationUntilFullReplaceme
     EXPECT_TRUE(entry.proof(program).empty());
     const auto rejected = fixture::address();
     EXPECT_TRUE(fixture::compile(program, fixture::table(), fixture::config(64), rejected).empty());
-    EXPECT_NE(last_terminal_reject_reason(rejected).find("dpp-quad-or-source-uninitialized"),
+    EXPECT_NE(last_terminal_reject_reason(rejected).find("dpp-quad-or-source-provenance"),
               std::string::npos);
     // A later full genuine writer terminates this unproved generation without laundering it.
     program.insert(program.begin() + site->pc + prefix.size(), {0x7e0202ffu, 42u});

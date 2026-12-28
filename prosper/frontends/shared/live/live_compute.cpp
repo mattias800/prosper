@@ -453,6 +453,16 @@ VkFormat native_storage_vk_format(prosper::gpu::DataFormat format, uint32_t comp
     return VK_FORMAT_UNDEFINED;
 }
 
+VkFormat sampled_snorm_vk_format(prosper::gpu::DataFormat format, uint32_t components) {
+    const bool wide = format == prosper::gpu::DataFormat::Snorm16;
+    switch (components) {
+    case 1: return wide ? VK_FORMAT_R16_SNORM : VK_FORMAT_R8_SNORM;
+    case 2: return wide ? VK_FORMAT_R16G16_SNORM : VK_FORMAT_R8G8_SNORM;
+    case 4: return wide ? VK_FORMAT_R16G16B16A16_SNORM : VK_FORMAT_R8G8B8A8_SNORM;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
 // The exact R11G11B10 storage lowering deliberately writes packed words through R32_UINT to avoid
 // driver-dependent float rounding. Vulkan image copies are bit-preserving between these equal-size
 // uncompressed texel formats, so a later B10G11R11 sampled image may be seeded without round-tripping
@@ -9190,6 +9200,13 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             const bool sampled_unorm16_native = !bi.storage && r->format == DataFormat::Unorm16 &&
                                                 (sampled_components == 1 || sampled_components == 2 ||
                                                  sampled_components == 4);
+            // The guest's signed value v is read as max(v / 127, -1) or max(v / 32767, -1), as Vulkan
+            // reads it, so the texels are copied. A renderer's target has no such layout: its
+            // texels would need a conversion, and the format is refused below.
+            const bool sampled_snorm_native =
+                !bi.storage && !renderer_owned &&
+                (r->format == DataFormat::Snorm8 || r->format == DataFormat::Snorm16) &&
+                (sampled_components == 1 || sampled_components == 2 || sampled_components == 4);
             const bool sampled_uint8_native = !bi.storage && r->format == DataFormat::Uint8 &&
                                               (sampled_components == 1 || sampled_components == 2 ||
                                                sampled_components == 4);
@@ -9227,6 +9244,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                          : sampled_uint32_native    ? sampled_components * 4u
                                          : sampled_uint16_native    ? sampled_components * 2u
                                          : sampled_unorm16_native   ? sampled_components * 2u
+                                         : sampled_snorm_native
+                                             ? sampled_components * data_format_bytes(r->format)
                                          : sampled_uint8_native     ? sampled_components
                                          : sampled_unorm8_native    ? sampled_components
                                                                     : 4u;
@@ -9280,6 +9299,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     ? (sampled_components == 1   ? VK_FORMAT_R16_UNORM
                        : sampled_components == 2 ? VK_FORMAT_R16G16_UNORM
                                                  : VK_FORMAT_R16G16B16A16_UNORM)
+                : sampled_snorm_native ? sampled_snorm_vk_format(r->format, sampled_components)
                 : sampled_float32_native
                     ? (sampled_components == 1   ? VK_FORMAT_R32_SFLOAT
                        : sampled_components == 2 ? VK_FORMAT_R32G32_SFLOAT
@@ -9477,7 +9497,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 } else if (sampled_rgba8 || sampled_uint8 || sampled_r8 || sampled_f16 ||
                            sampled_f32 || sampled_r11g11b10 || sampled_unorm8_native ||
                            sampled_unorm2_10_10_10 || sampled_uint2_10_10_10 ||
-                           sampled_uint10_11_11 || sampled_unorm16_native || sampled_uint8_native ||
+                           sampled_uint10_11_11 || sampled_unorm16_native || sampled_snorm_native ||
+                           sampled_uint8_native ||
                            sampled_uint16_native || sampled_uint32_native || sampled_depth) {
                     const uint32_t bpt = (sampled_r11g11b10 || sampled_unorm2_10_10_10 ||
                                           sampled_uint2_10_10_10 || sampled_uint10_11_11)
@@ -10714,7 +10735,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     }
                     const bool native_texels =
                         rgba8 || uint8 || r11g11b10 || unorm2_10_10_10 || sampled_uint2_10_10_10 ||
-                        sampled_unorm8_native || sampled_unorm16_native || sampled_uint8_native ||
+                        sampled_unorm8_native || sampled_unorm16_native || sampled_snorm_native ||
+                        sampled_uint8_native ||
                         sampled_uint16_native || sampled_uint32_native || sampled_float32_native ||
                         sampled_float16_native || sampled_depth;
                     const bool sampled_array = dim_2d_array && sampled_layers > 1;

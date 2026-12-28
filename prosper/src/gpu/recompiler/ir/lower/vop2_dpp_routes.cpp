@@ -46,6 +46,12 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
         const bool fop = in.opcode == 0x03 || in.opcode == 0x04 || in.opcode == 0x05 ||
                          in.opcode == 0x08 || in.opcode == 0x0F || in.opcode == 0x10 ||
                          in.opcode == 0x1F || in.opcode == 0x2B;
+        // CONFIDENCE: HIGH -- QUAD_PERM and ROW_SHR change where SRC0 comes from and nothing else.
+        // When a host subgroup is the guest wave, all its lanes stand at this instruction, so the
+        // integer operations that write VDST alone need no more than the float ones.
+        const bool integer_op = (in.opcode >= 0x11 && in.opcode <= 0x1e) ||
+                                (in.opcode >= 0x25 && in.opcode <= 0x27);
+        const bool whole_wave = b.is_compute && b.native_subgroup_size == b.wave_size;
         if (row_ror8) {
             // The decoder admits only GTA V's full-mask, BC1, FI0 MIN/MAX packets here.
             // Direct subgroup shuffle is valid only when one native subgroup is exactly one
@@ -97,7 +103,10 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
                 dpp_active = source.has_source;
                 a = source.word;
             } else {
-                if (!b.is_compute || !fop) { ok = false; return true; }
+                if (!b.is_compute || !(fop || (integer_op && whole_wave))) {
+                    ok = false;
+                    return true;
+                }
                 // ROW_SHR:N reads SRC0 from lane-N inside each architectural 16-lane row.
                 // BOUND_CTRL=1 substitutes zero before the row; BOUND_CTRL=0 disables the
                 // instruction for those lanes, preserving the old destination exactly.
@@ -108,12 +117,6 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
                 a = source.word;
             }
         } else {
-            // CONFIDENCE: HIGH -- QUAD_PERM changes where SRC0 comes from and nothing else. When a
-            // host subgroup is the guest wave, all its lanes stand at this instruction, so the
-            // integer operations that write VDST alone need no more than the float ones.
-            const bool integer_op = (in.opcode >= 0x11 && in.opcode <= 0x1e) ||
-                                    (in.opcode >= 0x25 && in.opcode <= 0x27);
-            const bool whole_wave = b.is_compute && b.native_subgroup_size == b.wave_size;
             // The add and subtract with carry also write VCC. With BOUND_CTRL every active lane
             // writes both results; without it a lane whose source is off would keep its VCC bit.
             const bool carry_op = in.opcode >= 0x28 && in.opcode <= 0x2a && in.dpp_bound_ctrl;
