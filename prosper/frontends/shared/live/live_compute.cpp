@@ -1611,8 +1611,7 @@ struct VulkanComputeContext {
         if (allocation_result != VK_SUCCESS && allocation_result != VK_ERROR_DEVICE_LOST &&
             compute_memory_pool_enabled()) {
             // Cached allocations are expendable. Under real heap pressure, release them before
-            // propagating OOM so an enlarged reuse cache can never strand memory needed now. So are
-            // the device copies of buffers that no dispatch is using.
+            // propagating OOM so an enlarged reuse cache can never strand memory needed now.
             size_t released = 0;
             for (auto& [key, cached] : buffer_cache)
                 if (!cached.pins && cached.device_copy.storage.memory) {

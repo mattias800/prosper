@@ -8,14 +8,15 @@ writes it word by word is not. So on a discrete GPU a compute shader works on co
 own memory, and one bulk copy each way moves the bytes. An integrated GPU shares its memory with
 the host and keeps the direct binding.
 
-`PROSPER_NO_COMPUTE_DEVICE_BUFFERS=1` switches all of it off; it is the control arm
-(guest-visible results are identical).
+`PROSPER_NO_COMPUTE_DEVICE_BUFFERS=1` is the control arm (guest-visible results are identical). It
+puts the shader's buffers, the input of untiling and the row-major input of tiling back in host
+memory. The output of tiling and untiling stays in device memory (#5613).
 
 ## Rules
 
 - **Buffers.** A cached host buffer keeps a lasting copy with a flag that says whether it matches.
-  Other buffers share one block that every dispatch refills. A small read-only buffer gets a copy
-  at its second use, unless the bytes are known to be unchanged.
+  Other buffers share one block that every dispatch refills. A cached read-only buffer larger
+  than `kOnceBytes` gets a copy only when it is used again with its bytes unchanged.
 - **One dispatch sees one buffer.** All windows of a cached buffer that the dispatch writes are in
   the same place: the device copy, or host memory when the buffer is larger than `kWritableBytes`.
 - **Tiling and untiling** read and write device memory. The tiled bytes go home in one copy.
