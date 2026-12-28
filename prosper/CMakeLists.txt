@@ -8440,6 +8440,11 @@ if(TARGET prosper_live_renderer AND TARGET Vulkan::Vulkan)
   add_test(NAME compute_retile_result_compare COMMAND test_compute_result_compare --retile)
   set_tests_properties(compute_result_compare compute_retile_result_compare PROPERTIES SKIP_RETURN_CODE 77)
 
+  # Discrete GPUs: compute shaders work on copies in device memory.
+  prosper_add_gtest(test_dispatch_device_buffers
+    SOURCES tests/gpu/execute/test_dispatch_device_buffers.cpp
+    INCLUDES tests frontends
+    LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan)
   add_executable(test_gpu_retile tests/gpu/execute/test_gpu_retile.cpp)
   target_include_directories(test_gpu_retile PRIVATE tests frontends)
   target_link_libraries(test_gpu_retile PRIVATE prosper_live_renderer Vulkan::Vulkan)

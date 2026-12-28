@@ -1,0 +1,194 @@
+// The device copies that compute shaders work on instead of host buffers
+// (shared/live/dispatch_device_buffers.hpp): which buffers get one, when it is filled again, and on
+// a real GPU that a dispatch reads and leaves exactly the bytes it would without them.
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/resources/shader_resources.hpp"
+#include "shared/live/dispatch_device_buffers.hpp"
+#include "shared/live/live_compute.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <iterator>
+#include <memory>
+#include <vector>
+
+namespace {
+
+using namespace prosper::frontend;
+constexpr VkDeviceSize kMiB = VkDeviceSize{1} << 20;
+
+VkBuffer fake(uintptr_t id) {
+    return reinterpret_cast<VkBuffer>(id);
+}
+
+// A device that has no memory left. Copies that exist already stay usable.
+struct NoMemory {
+    VkDevice device = VK_NULL_HANDLE;
+    VkPhysicalDeviceMemoryProperties memory{};
+    DeviceMemoryBackoff device_memory_backoff{.skip = 1000};
+    static VkDeviceMemory allocate_memory(VkDeviceSize, uint32_t) { return VK_NULL_HANDLE; }
+    static void release_memory(VkDeviceMemory) {}
+};
+
+class DeviceBufferPlan : public ::testing::Test {
+protected:
+    static CachedDeviceCopy existing(VkDeviceSize bytes, bool current) {
+        return {.storage = {.buffer = fake(0x20), .bytes = bytes}, .current = current};
+    }
+    static DispatchDeviceBinding whole(VkDeviceSize bytes, CachedDeviceCopy* copy, bool writable) {
+        return {.host = fake(0x10),
+                .bytes = bytes,
+                .host_bytes = bytes,
+                .cached = copy,
+                .writable = writable};
+    }
+    VkBuffer planned(DispatchDeviceBinding binding) {
+        std::vector<DispatchDeviceBinding> bindings{binding};
+        plan_ = {};
+        plan_.plan(gpu_, shared_, 256, bindings);
+        return bindings[0].shader_buffer;
+    }
+    NoMemory gpu_;
+    DeviceBuffer shared_;
+    DispatchDeviceBuffers plan_;
+};
+
+TEST_F(DeviceBufferPlan, ACopyIsTrustedOnlyAfterTheDispatchCompleted) {
+    CachedDeviceCopy copy = existing(kMiB, true);
+    EXPECT_EQ(planned(whole(kMiB, &copy, true)), fake(0x20));
+    EXPECT_FALSE(copy.current) << "the dispatch may fail and leave anything behind";
+    plan_.completed();
+    EXPECT_TRUE(copy.current);
+}
+
+TEST_F(DeviceBufferPlan, ALargeInputIsCopiedWhenItIsUsedAgainUnchanged) {
+    CachedDeviceCopy copy = existing(8 * kMiB, false);
+    DispatchDeviceBinding input = whole(8 * kMiB, &copy, false);
+    EXPECT_EQ(planned(input), fake(0x10));
+    EXPECT_FALSE(copy.current);
+    input.unchanged = true;
+    EXPECT_EQ(planned(input), fake(0x20));
+    plan_.completed();
+    input.unchanged = false;
+    EXPECT_EQ(planned(input), fake(0x20)) << "the copy still matches, whatever the caller knows";
+}
+
+TEST_F(DeviceBufferPlan, AVeryLargeOutputStaysInHostMemoryAndEndsTheCopy) {
+    const VkDeviceSize bytes = DispatchDeviceBuffers::kWritableBytes + 16;
+    CachedDeviceCopy copy = existing(bytes, true);
+    EXPECT_EQ(planned(whole(bytes, &copy, true)), fake(0x10));
+    plan_.completed();
+    EXPECT_FALSE(copy.current) << "the shader wrote the host buffer only";
+}
+
+TEST_F(DeviceBufferPlan, WithoutDeviceMemoryTheWindowInHostMemoryIsBound) {
+    CachedDeviceCopy none;
+    EXPECT_EQ(planned(whole(4096, &none, true)), fake(0x10));
+    std::vector<DispatchDeviceBinding> bindings{whole(4096, nullptr, true)};
+    bindings[0].offset = 512;
+    DispatchDeviceBuffers plan;
+    plan.plan(gpu_, shared_, 256, bindings);
+    EXPECT_EQ(bindings[0].shader_buffer, fake(0x10));
+    EXPECT_EQ(bindings[0].shader_offset, 512u);
+}
+
+// out[0] += in[0], on four words. Everything else in the buffers has to stay as it is.
+constexpr uint32_t kAccumulate[] = {0x7e080280u,   // v4 = 0
+                                    0xe00c2000u, 0x80000004u,   // v0..3 = in[0]
+                                    0xe00c2000u, 0x80010504u,   // v5..8 = out[0]
+                                    0xbf8c0000u,   // wait for the loads
+                                    0x4a000b00u, 0x4a020d01u,
+                                    0x4a040f02u, 0x4a061103u,   // v0..3 += v5..8
+                                    0xe01c2000u, 0x80010004u,   // out[0] = v0..3
+                                    0xbf810000u};
+
+class DeviceBufferDispatch : public ::testing::TestWithParam<uint32_t> {
+protected:
+    void SetUp() override {
+        const uint32_t words = GetParam() / 4;
+        in_.resize(words);
+        out_.resize(words);
+        for (uint32_t i = 0; i < words; ++i) {
+            in_[i] = i * 7 + 1;
+            out_[i] = i ^ 0x5a5a5a5au;
+        }
+        expected_ = out_;
+    }
+    void TearDown() override { gpu_retile_device_output_failure_for_test() = false; }
+
+    void dispatch() {
+        using namespace prosper::gpu;
+        auto table = std::make_shared<ShaderResourceTable>();
+        for (uint32_t binding = 0; binding < 2; ++binding) {
+            auto& guest = binding ? out_ : in_;
+            ShaderResource r{};
+            r.cls = ResourceClass::ConstantBuffer;
+            r.format = DataFormat::Uint32;
+            r.num_components = 4;
+            r.binding = binding;
+            r.sgpr_base = binding * 4;
+            r.stride = 16;
+            r.gpu_addr = reinterpret_cast<uint64_t>(guest.data());
+            r.size = static_cast<uint32_t>(guest.size() * 4);
+            table->resources.push_back(r);
+        }
+        ComputeShaderConfig config;
+        config.local_x = 1;
+        config.user_sgprs.resize(8);
+        ComputeItem item;
+        item.spirv = recompile_compute(kAccumulate, std::size(kAccumulate), table.get(), config);
+        ASSERT_FALSE(item.spirv.empty());
+        item.resources = table;
+        item.user_sgprs = config.user_sgprs;
+        item.code_addr = 0x5641300;
+        item.launch.threads_x = item.launch.threads_y = item.launch.threads_z = 1;
+        item.launch.local_x = item.launch.local_y = item.launch.local_z = 1;
+        item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+        item.submit_no = item.dispatch_index = ++count_;
+        for (int i = 0; i < 4; ++i) expected_[i] += in_[i];
+        ASSERT_TRUE(execute_live_compute_items({item}));
+        EXPECT_EQ(out_, expected_) << "dispatch " << count_;
+    }
+    void guest_writes(std::vector<uint32_t>& buffer, size_t word, uint32_t value) {
+        buffer[word] = value;
+        if (&buffer == &out_) expected_[word] = value;
+    }
+
+    std::vector<uint32_t> in_, out_, expected_;
+    uint64_t count_ = 0;
+};
+
+TEST_P(DeviceBufferDispatch, SeesEveryGuestWriteAndPublishesEveryResult) {
+    const uint64_t before = dispatch_device_buffer_stats().dispatches;
+    for (int i = 0; i < 3; ++i) dispatch();
+    guest_writes(in_, 1, 1000);
+    dispatch();
+    guest_writes(out_, 2, 5);
+    guest_writes(out_, out_.size() - 1, 6);
+    dispatch();
+    dispatch();
+    guest_writes(in_, 0, 77);
+    guest_writes(out_, 0, 78);
+    dispatch();
+    if (dispatch_device_buffer_stats().dispatches == before)
+        GTEST_SKIP() << "this GPU shares its memory with the host; the bytes were checked";
+    EXPECT_EQ(dispatch_device_buffer_stats().dispatches - before, count_);
+}
+
+TEST_P(DeviceBufferDispatch, MayMoveFromHostToDeviceMemoryAtAnyDispatch) {
+    gpu_retile_device_output_failure_for_test() = true;
+    dispatch();
+    guest_writes(in_, 3, 9);
+    dispatch();
+    gpu_retile_device_output_failure_for_test() = false;
+    dispatch();
+    guest_writes(out_, 3, 4);
+    dispatch();
+}
+
+INSTANTIATE_TEST_SUITE_P(Sizes, DeviceBufferDispatch,
+                         ::testing::Values(256u, 256u << 10, 2u << 20, 6u << 20));
+
+}   // namespace

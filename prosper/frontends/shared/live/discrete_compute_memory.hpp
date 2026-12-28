@@ -1,12 +1,13 @@
-// Where compute result buffers live when the GPU has its own memory (#5613).
+// Where compute result buffers live when the GPU has its own memory (#5613, #5718).
 //
-// On a discrete GPU every host-cached buffer is across a bus. Two of prosper's own writes are many
+// On a discrete GPU every host-cached buffer is across a bus. Some of prosper's own work is many
 // small operations, which a bus carries far slower than one bulk copy of the same bytes: the
-// retile shader's word stores in tiled order, and the result comparison's atomic on one changed
-// word. Those two go to device memory here, and so does the previous result of a BUFFER that the
+// retile shader's word loads and stores, and the result comparison's atomic on one changed
+// word. Those go to device memory here, and so does the previous result of a BUFFER that the
 // comparison reads; a storage image's previous result is its host staging buffer and stays there.
 // Unified memory keeps the single host buffer.
 #pragma once
+#include "diagnostics/env_cache.hpp"
 #include "gpu/execute/host_read_barrier.hpp"
 #include "gpu/memory/memory_type_select.hpp"
 
@@ -22,7 +23,7 @@ inline std::atomic<uint64_t>& gpu_retile_device_output_copies() {
     return count;
 }
 
-// Makes every retile's device allocation fail, as on a full card.
+// Makes every device allocation of a retile or a dispatch's buffers fail, as on a full card.
 inline std::atomic<bool>& gpu_retile_device_output_failure_for_test() {
     static std::atomic<bool> fail{false};
     return fail;
@@ -111,50 +112,57 @@ inline uint32_t retile_output_memory_type(const VkPhysicalDeviceMemoryProperties
     return type;
 }
 
-// Optional device-memory target of one retile. Absent, the shader writes the host buffer itself.
-struct RetileDeviceOutput {
+// Whether shaders on a discrete GPU work on device copies of what used to be bound from the host.
+inline bool compute_device_buffers_enabled() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+    static const bool enabled = !PROSPER_ENV_ON("PROSPER_NO_COMPUTE_DEVICE_BUFFERS");
+    return enabled;
+}
+
+// A buffer in the card's own memory that only shaders and copies use.
+struct DeviceBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize bytes = 0;
 
-    // Stays absent when host memory is not across a bus, or on any failure. `Context` supplies
-    // `device`, `memory`, `device_memory_backoff`, `allocate_memory(bytes, type)` (null on failure)
-    // and `release_memory(memory)`.
+    // `Context` supplies `device`, `memory`, `device_memory_backoff`, `allocate_memory(bytes, type)`
+    // (null on failure) and `release_memory(memory)`.
     template <class Context>
-    void prepare(Context& ctx, bool discrete, uint32_t host_buffer_type_bits, VkDeviceSize bytes) {
-        if (!host_memory_crosses_bus(discrete, ctx.memory, host_buffer_type_bits) ||
+    bool create(Context& ctx, VkDeviceSize size, const char* what) {
+        if (gpu_retile_device_output_failure_for_test().load(std::memory_order_relaxed) ||
             !ctx.device_memory_backoff.allowed())
-            return;
+            return false;
         VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        ci.size = bytes;
+        ci.size = size;
         ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                    VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (vkCreateBuffer(ctx.device, &ci, nullptr, &buffer) != VK_SUCCESS) {
             buffer = VK_NULL_HANDLE;
-            return;
+            return false;
         }
         VkMemoryRequirements requirements{};
         vkGetBufferMemoryRequirements(ctx.device, buffer, &requirements);
         const uint32_t type = retile_output_memory_type(ctx.memory, requirements.memoryTypeBits);
-        if (type != UINT32_MAX && !gpu_retile_device_output_failure_for_test().load())
-            memory = ctx.allocate_memory(requirements.size, type);
+        if (type != UINT32_MAX) memory = ctx.allocate_memory(requirements.size, type);
         if (!memory || vkBindBufferMemory(ctx.device, buffer, memory, 0) != VK_SUCCESS) {
             destroy(ctx);
-            ctx.device_memory_backoff.failed("a retile");
+            ctx.device_memory_backoff.failed(what);
+            return false;
         }
+        bytes = size;
+        return true;
     }
 
-    // Only for work that was never submitted or has completed.
+    // Only when no submitted work uses it any more.
     template <class Context>
     void destroy(Context& ctx) {
         if (buffer) vkDestroyBuffer(ctx.device, buffer, nullptr);
         if (memory) ctx.release_memory(memory);
-        buffer = VK_NULL_HANDLE;
-        memory = VK_NULL_HANDLE;
+        *this = {};
     }
 
-    // Move the finished retile to the buffer the host maps. Record it inside the caller's retile
-    // timestamp span, so gpu_retile_ms keeps covering the whole cost.
-    void record_copy_to(VkCommandBuffer command, VkBuffer host_output, VkDeviceSize bytes) const {
+    // Bulk copy of what shaders or copies wrote here to a buffer the host maps.
+    void record_copy_to(VkCommandBuffer command, VkBuffer host, VkDeviceSize size) const {
         if (!buffer) return;
         VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -162,10 +170,21 @@ struct RetileDeviceOutput {
         vkCmdPipelineBarrier(command,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr);
-        const VkBufferCopy copy{0, 0, bytes};
-        vkCmdCopyBuffer(command, buffer, host_output, 1, &copy);
-        prosper::gpu::record_host_read_barrier(command, host_output);
-        gpu_retile_device_output_copies().fetch_add(1, std::memory_order_relaxed);
+        const VkBufferCopy copy{0, 0, size};
+        vkCmdCopyBuffer(command, buffer, host, 1, &copy);
+        prosper::gpu::record_host_read_barrier(command, host);
+    }
+};
+
+// One side of a retile or detile in device memory. The shader moves single words in an order a bus
+// carries badly, so it reads and writes here, and bulk copies cross the bus. Absent, the shader uses
+// the host buffer.
+struct RetileDeviceBuffer : DeviceBuffer {
+    // Stays absent when host memory is not across a bus, or on any failure.
+    template <class Context>
+    void prepare(Context& ctx, bool discrete, uint32_t host_buffer_type_bits, VkDeviceSize size) {
+        if (host_memory_crosses_bus(discrete, ctx.memory, host_buffer_type_bits))
+            create(ctx, size, "a retile");
     }
 };
 
