@@ -20,6 +20,7 @@ namespace prosper::video {
 struct StreamInfo {
     uint32_t width = 0, height = 0;
     float    fps = 0.0f;
+    float pixel_aspect = 1.0f;   // width / height of one PIXEL; 1 for nearly every movie
     bool     has_audio = false;
     uint32_t audio_channels = 0, audio_rate = 0;
     uint64_t duration_us = 0;

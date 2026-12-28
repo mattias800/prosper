@@ -8,8 +8,8 @@ way — the HLE cannot tell them apart and must not need to.
 Two pipelines live here, because the guest has two different shapes of request:
 
 - `media_foundation_backend` — **sceAvPlayer**: the guest names a whole media file and prosper does
-  demux, decode and pacing. Media Foundation's Source Reader does all three, on a worker thread per
-  stream. Hardware decode is required unless `PROSPER_AVP_ALLOW_SOFTWARE=1`.
+  demux, decode and pacing. Media Foundation's Source Reader demuxes and decodes on a worker thread
+  per stream; the HLE paces, by looking at the next frame's time (`peek_video`) before it takes it. Hardware decode is required unless `PROSPER_AVP_ALLOW_SOFTWARE=1`.
 - `mf_access_unit_decoder` — **sceVideodec2** (#2983): the guest demuxes itself and submits one
   access unit at a time. There is no file for a Source Reader, so this drives a decoder MFT directly.
   DXVA is requested and software is the fallback, as on Linux; `AuPicture::hardware` reports which

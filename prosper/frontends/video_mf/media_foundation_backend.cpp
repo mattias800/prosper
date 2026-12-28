@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -132,6 +133,7 @@ struct MfSession {
 
     std::deque<VideoPacket> video_queue;
     std::deque<AudioPacket> audio_queue;
+    std::chrono::steady_clock::time_point audio_pull_at{};   // when the title last asked for sound
     VideoPacket last_video;
     AudioPacket last_audio;
     std::jthread thread;
@@ -192,6 +194,8 @@ bool configure_video(IMFSourceReader* reader, Session& session) {
         width == 0 || height == 0) return false;
     UINT32 numerator = 0, denominator = 0;
     MFGetAttributeRatio(current.get(), MF_MT_FRAME_RATE, &numerator, &denominator);
+    UINT32 pixel_w = 0, pixel_h = 0;
+    MFGetAttributeRatio(current.get(), MF_MT_PIXEL_ASPECT_RATIO, &pixel_w, &pixel_h);
     UINT32 stride_bits = width;
     current->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride_bits);
     const int32_t signed_stride = static_cast<int32_t>(stride_bits);
@@ -200,6 +204,9 @@ bool configure_video(IMFSourceReader* reader, Session& session) {
     session.stream_info.width = width;
     session.stream_info.height = height;
     session.stream_info.fps = denominator ? static_cast<float>(numerator) / denominator : 0.0f;
+    if (pixel_w && pixel_h)
+        session.stream_info.pixel_aspect =
+            static_cast<float>(pixel_w) / static_cast<float>(pixel_h);
     session.video_stride = static_cast<uint32_t>(signed_stride);
     return true;
 }
@@ -347,7 +354,9 @@ bool copy_dxgi_video_sample(IMFMediaBuffer* buffer, D3DDecodeContext& d3d,
         for (uint32_t row = 0; row < height; ++row)
             std::memcpy(packet.bytes.data() + static_cast<size_t>(row) * width,
                         source + static_cast<size_t>(row) * mapped.RowPitch, width);
-        const auto* source_uv = source + static_cast<size_t>(mapped.RowPitch) * height;
+        // The colour rows follow ALL the surface's rows, and a 1080-row H.264 picture lies in a
+        // surface of 1088.
+        const auto* source_uv = source + static_cast<size_t>(mapped.RowPitch) * source_desc.Height;
         auto* destination_uv = packet.bytes.data() + static_cast<size_t>(width) * height;
         for (uint32_t row = 0; row < uv_rows; ++row)
             std::memcpy(destination_uv + static_cast<size_t>(row) * width,
@@ -377,7 +386,9 @@ bool copy_cpu_video_sample(IMFMediaBuffer* buffer, Session& session, VideoPacket
         for (uint32_t row = 0; row < height; ++row)
             std::memcpy(packet.bytes.data() + static_cast<size_t>(row) * width,
                         data + static_cast<size_t>(row) * session.video_stride, width);
-        const auto* source_uv = data + static_cast<size_t>(session.video_stride) * height;
+        // As above: the buffer may hold more rows than the picture, and its size tells how many.
+        const size_t stored_rows = std::max<size_t>(height, current / session.video_stride * 2 / 3);
+        const auto* source_uv = data + static_cast<size_t>(session.video_stride) * stored_rows;
         auto* destination_uv = packet.bytes.data() + static_cast<size_t>(width) * height;
         for (uint32_t row = 0; row < uv_rows; ++row)
             std::memcpy(destination_uv + static_cast<size_t>(row) * width,
@@ -435,6 +446,17 @@ void finish_initialization(Session& session, bool ok, HRESULT error) {
     session.init_error = error;
     if (!ok) session.decode_done = true;
     session.cv.notify_all();
+}
+
+// One worker fills both queues, so a full picture queue that nobody empties also stops the sound.
+// Unity's movie player asks for the next picture only once the sound has moved on, which makes that a
+// deadlock. A title that asked for sound within this time and has none left is waiting for it. The
+// Linux backend has the same rule and the measurement behind it (audio_consumer_is_starved, #2899).
+constexpr auto kAudioConsumerWindow = std::chrono::milliseconds(500);
+
+bool audio_consumer_is_starved(const Session& session) {
+    return session.stream_info.has_audio && !session.audio_eof && session.audio_queue.empty() &&
+           std::chrono::steady_clock::now() - session.audio_pull_at < kAudioConsumerWindow;
 }
 
 // The reader finds the container format from the bytes; the name's extension is a hint for it.
@@ -623,10 +645,13 @@ void decode_session_com(Session& session) {
             std::unique_lock<std::mutex> lock(session.mutex);
             session.cv.wait(lock, [&] {
                 return session.stopping || session.seek_pending ||
-                       session.video_queue.size() < kVideoQueueCapacity;
+                       session.video_queue.size() < kVideoQueueCapacity ||
+                       audio_consumer_is_starved(session);
             });
             if (session.stopping) break;
             if (session.seek_pending) continue;
+            // Only the starved case gets here with a full queue; it pays with the oldest picture.
+            if (session.video_queue.size() >= kVideoQueueCapacity) session.video_queue.pop_front();
             session.video_queue.push_back(std::move(packet));
             session.cv.notify_all();
         } else if (actual_stream == session.audio_stream) {
@@ -823,6 +848,9 @@ bool MediaFoundationBackend::seek(int id, uint64_t position_us) {
     std::lock_guard<std::mutex> one_at_a_time(session->seek_mutex);
     std::unique_lock<std::mutex> lock(session->mutex);
     if (session->stopping || session->worker_done) return false;
+    // Media Foundation refuses this one, and asking it would cost the frame the worker holds.
+    const uint64_t duration_us = session->stream_info.duration_us;
+    if (duration_us && position_us > duration_us) return false;
     session->seek_target_us = position_us;
     session->seek_ok = false;
     session->seek_pending = true;
@@ -835,6 +863,9 @@ bool MediaFoundationBackend::next_audio(int id, AudioFrame& out) {
     auto session = impl_->get(id);
     if (!session) return false;
     std::lock_guard<std::mutex> lock(session->mutex);
+    // A refused request counts too: it is the title saying that it has run out.
+    session->audio_pull_at = std::chrono::steady_clock::now();
+    session->cv.notify_all();
     if (session->audio_queue.empty()) return false;
     session->last_audio = std::move(session->audio_queue.front());
     session->audio_queue.pop_front();

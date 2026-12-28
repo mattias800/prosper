@@ -8727,7 +8727,8 @@ if(WIN32 AND TARGET prosper_core)
     SOURCES frontends/video_mf/test_mf_movie_position.cpp
     LIBRARIES prosper_video_mf)
   target_compile_definitions(test_mf_movie_position PRIVATE
-    PROSPER_TEST_H264_AAC_ASSET="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets/h264_aac_testpattern.mp4")
+    PROSPER_TEST_H264_AAC_ASSET="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets/h264_aac_testpattern.mp4"
+    PROSPER_TEST_H264_CROP_ASSET="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets/h264_crop_testpattern.mp4")
 
   # The join test_video_mf and test_videodec2_decode each stop short of: the guest's own Videodec2
   # lifecycle (CreateDecoder with codec 2382845, Decode, DeleteDecoder) on the real Media Foundation

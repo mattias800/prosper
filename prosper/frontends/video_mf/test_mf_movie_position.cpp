@@ -136,6 +136,64 @@ TEST_F(MfMoviePosition, AMovieInMemoryPlaysLikeTheFileAndCanBeRewound) {
     EXPECT_LT(movie->open_memory("garbage.mp4", garbage, sizeof garbage), 0);
 }
 
+// A title that asks for sound only, as Unity's player does until the sound moves on. The full picture
+// queue must not stop the worker that also fills the sound queue.
+TEST_F(MfMoviePosition, SoundKeepsComingWhenNobodyTakesPictures) {
+    StreamInfo info;
+    ASSERT_TRUE(movie->info(id, info));
+    ASSERT_TRUE(info.has_audio);
+    uint64_t samples = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (samples < info.audio_rate * 9ull / 10 && std::chrono::steady_clock::now() < deadline) {
+        AudioFrame sound;
+        if (movie->next_audio(id, sound))
+            samples += sound.samples;
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_GE(samples, info.audio_rate * 9ull / 10) << "the movie is one second long";
+}
+
+// The other half: without a waiting listener, no picture may be thrown away.
+TEST_F(MfMoviePosition, NoPictureIsLostWhenNobodyTakesSound) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const std::vector<Seen> late = rest(id);
+    ASSERT_TRUE(movie->seek(id, 0));
+    EXPECT_EQ(rest(id), late);
+    StreamInfo info;
+    ASSERT_TRUE(movie->info(id, info));
+    EXPECT_GE(late.size() + 1, static_cast<size_t>(info.fps * info.duration_us / 1e6f));
+}
+
+TEST_F(MfMoviePosition, APositionPastTheEndIsRefusedAndNothingIsLost) {
+    Seen first;
+    ASSERT_TRUE(next(id, first));
+    StreamInfo info;
+    ASSERT_TRUE(movie->info(id, info));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the worker holds a frame now
+    EXPECT_FALSE(movie->seek(id, info.duration_us + 1'000'000));
+    std::vector<Seen> all{first};
+    for (const Seen& seen : rest(id)) all.push_back(seen);
+    ASSERT_TRUE(movie->seek(id, 0));
+    EXPECT_EQ(rest(id), all);
+}
+
+// 126x94 pictures lie in surfaces of 128x96, so the colour rows start after row 96, not after row 94.
+// The expected hash is of the first picture as FFmpeg decodes it; H.264 decoding is exact.
+TEST_F(MfMoviePosition, APictureSmallerThanItsSurfaceKeepsItsColoursInPlace) {
+    const int cropped = movie->open(PROSPER_TEST_H264_CROP_ASSET);
+    ASSERT_GE(cropped, 0);
+    StreamInfo info;
+    ASSERT_TRUE(movie->info(cropped, info));
+    EXPECT_EQ(info.width, 126u);
+    EXPECT_EQ(info.height, 94u);
+    EXPECT_FLOAT_EQ(info.pixel_aspect, 1.0f);
+    Seen first;
+    ASSERT_TRUE(next(cropped, first));
+    EXPECT_EQ(first.hash, 10531053426502057630ull);
+    movie->close(cropped);
+}
+
 TEST_F(MfMoviePosition, AClosedMovieCannotBeMoved) {
     const int closed = id;
     movie->close(id);
