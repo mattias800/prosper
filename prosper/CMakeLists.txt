@@ -4857,6 +4857,10 @@ if(TARGET prosper_core)
   prosper_add_gtest(test_raw_wide_disjoint_paths
     SOURCES tests/gpu/recompiler/test_raw_wide_disjoint_paths.cpp
     LIBRARIES prosper_core)
+  prosper_add_gtest(test_wave_event_flow
+    SOURCES tests/gpu/recompiler/test_wave_event_flow.cpp
+    INCLUDES src
+    LIBRARIES prosper_core)
   prosper_add_gtest(test_raw_wide_loop_after_load
     SOURCES tests/gpu/recompiler/test_raw_wide_loop_after_load.cpp
     INCLUDES src

@@ -61,6 +61,23 @@ INSTANTIATE_TEST_SUITE_P(
                                                      "v_mov_b32_e32 v3, v4\n"
                                                      "s_mov_b64 exec, s[18:19]\n"
                                                      "v_xor_b32_e32 v3, v3, v4\n"},
+                    // Killed twice: what the first quads wrote is there for the fewer of the second.
+                    Case{"a_pixel_that_is_killed_twice", "v_mov_b32_e32 v3, 7\n"
+                                                         "v_mov_b32_e32 v4, 0\n"
+                                                         "s_mov_b64 s[18:19], exec\n"
+                                                         "v_cmp_le_u32_e64 s[16:17], 23, v0\n"
+                                                         "s_and_b64 s[14:15], s[18:19], s[16:17]\n"
+                                                         "s_wqm_b64 exec, s[14:15]\n"
+                                                         "v_add_nc_u32_e32 v5, 5, v0\n"
+                                                         "v_cmp_gt_u32_e64 s[16:17], 50, v0\n"
+                                                         "s_and_b64 s[14:15], s[14:15], s[16:17]\n"
+                                                         "s_wqm_b64 exec, s[14:15]\n"
+                                                         "v_cmp_lt_u32_e64 s[16:17], 40, v5\n"
+                                                         "v_cndmask_b32_e64 v4, 1, 2, s[16:17]\n"
+                                                         "s_mov_b64 exec, s[14:15]\n"
+                                                         "v_mov_b32_e32 v3, v4\n"
+                                                         "s_mov_b64 exec, s[18:19]\n"
+                                                         "v_xor_b32_e32 v3, v3, v4\n"},
                     Case{"every_lane_on", "s_wqm_b64 s[16:17], exec\n"
                                           "v_mov_b32_e32 v1, 1\n"
                                           "v_cndmask_b32_e64 v3, 0, v1, s[16:17]\n"},
@@ -102,4 +119,22 @@ TEST(WholeQuadMaskRelations, TheMaskLiesWithinItsQuadsAndThoseWithinTheEntryMask
     EXPECT_FALSE(values.within(entry, quads));
     EXPECT_EQ(values.representative(values.exec_after[3]), values.representative(quads))
         << "whole quads stay as they are";
+}
+
+TEST(WholeQuadMaskRelations, TheQuadsOfANarrowerMaskLieWithinThoseOfTheWiderOne) {
+    using namespace prosper::gpu;
+    const auto code = encode(read("s_and_b64 s[14:15], exec, s[16:17]\n"
+                                  "s_wqm_b64 exec, s[14:15]\n"
+                                  "s_and_b64 s[20:21], s[14:15], s[18:19]\n"
+                                  "s_wqm_b64 exec, s[20:21]\n"
+                                  "s_wqm_b64 exec, s[18:19]\n"));
+    if (!code) FAIL() << "not a program";
+    std::vector<Rdna2Inst> ins;
+    rdna2_walk(code->data(), code->size(), ins);
+    const auto values = ir::cfg::build_exec_values(ir::cfg::build_guest_cfg(ins, {}), ins);
+    const uint32_t first = values.exec_after[1], second = values.exec_after[3],
+                   unrelated = values.exec_after[4];
+    EXPECT_TRUE(values.within(second, first));
+    EXPECT_FALSE(values.within(first, second));
+    EXPECT_FALSE(values.within(unrelated, first));
 }

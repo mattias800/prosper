@@ -173,7 +173,7 @@ struct ShaderResourceCompileKey {
     uint32_t addr_u = 0;
     uint32_t addr_v = 0;
     uint32_t border_color_type = 0;
-    GatherLodTerms gather_lod;   // only for a program that issues IMAGE_GATHER4_L
+    GatherLodTerms gather_lod;   // only for a program that issues IMAGE_GATHER4_L or _SAMPLE_L_O
     bool normalize_unnormalized_coordinates = false;
     // Packed T#/V# DST_SEL (3 bits per channel) for resources whose emission reads it: storage
     // image stores route VDATA through it and MUBUF format loads route returned channels. 0 for

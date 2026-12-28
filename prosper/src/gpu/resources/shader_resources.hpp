@@ -749,7 +749,8 @@ inline void apply_sampler_descriptor(ShaderResource& resource, const uint32_t sa
     resource.border_color_type  = (sampler[3] >> 30) & 0x3u;
 }
 
-// The sampler LOD terms IMAGE_GATHER4_L folds into its module, and so into the compile key.
+// The sampler LOD terms IMAGE_GATHER4_L and IMAGE_SAMPLE_L_O fold into their module, and so into the
+// compile key.
 // `max_lod` is infinite when it cannot clamp a level the descriptor declares. `blends_levels`: a
 // linear mip filter and a limit between two levels. The gather reads one whole level, but the
 // sampler would clamp that level to the limit and blend its two neighbours.

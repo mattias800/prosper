@@ -197,6 +197,45 @@ void SpirvCompute::image_gather_2d(uint32_t binding, uint32_t u_bits, uint32_t v
         unpack_texture_result(binding, res, out);
     }
 
+    uint32_t SpirvCompute::nearest_sampled_level(uint32_t image, uint32_t lod_bits,
+                                                 const GatherLodTerms& terms) {
+        const auto real = [&](float value) { return bcu(fconstf(value)); };
+        const uint32_t levels = id();
+        put(code, Op_ImageQueryLevels, {t_i32, levels, image});
+        uint32_t lod = lod_bits;
+        if (terms.bias != 0.0f) lod = fbin(Op_FAdd, lod, real(terms.bias));
+        lod = fext2(Glsl_NMax, lod, real(terms.min_lod));   // a NaN level reads the lowest one
+        if (std::isfinite(terms.max_lod)) lod = fext2(Glsl_NMin, lod, real(terms.max_lod));
+        const uint32_t last = fbin(Op_FSub, cvt_i2f(i2u(levels)), real(1.0f));
+        return fext2(Glsl_NMin, fext1(Glsl_Floor, fbin(Op_FAdd, lod, real(0.5f))), last);
+    }
+
+    void SpirvCompute::image_sample_lod_offset_2d(uint32_t binding, uint32_t u_bits,
+                                                  uint32_t v_bits, uint32_t lod_bits,
+                                                  const GatherLodTerms& terms, uint32_t off_bits,
+                                                  uint32_t out[4]) {
+        if (!declared_image_query) {
+            put(caps, Op_Capability, {Cap_ImageQuery});
+            declared_image_query = true;
+        }
+        const uint32_t simg = id();
+        put(code, Op_Load, {tex_binding_simg[binding], simg, tex_var[binding]});
+        const uint32_t img = id();
+        put(code, Op_Image, {tex_binding_img[binding], img, simg});
+        const uint32_t level = nearest_sampled_level(img, lod_bits, terms);
+        const uint32_t size = id();
+        put(code, Op_ImageQuerySizeLod,
+            {tex_is_arrayed(binding) ? t_v3i() : t_v2i(), size, img, cvt_f2i(level)});
+        const auto moved = [&](uint32_t coordinate, uint32_t component, uint32_t first_bit) {
+            const uint32_t extent = id();
+            put(code, Op_CompositeExtract, {t_i32, extent, size, component});
+            const uint32_t texels = cvt_i2f(bfe_s(off_bits, uconst(first_bit), uconst(6)));
+            return fbin(Op_FAdd, coordinate, fbin(Op_FDiv, texels, cvt_i2f(i2u(extent))));
+        };
+        const uint32_t u = moved(u_bits, 0, 0), v = moved(v_bits, 1, 8);
+        image_sample_lod_2d(binding, u, v, lod_bits, out);
+    }
+
     void SpirvCompute::image_gather_lod_2d(uint32_t binding, uint32_t u_bits, uint32_t v_bits,
                                            uint32_t lod_bits, const GatherLodTerms& terms,
                                            uint32_t comp, uint32_t out[4]) {
@@ -209,16 +248,7 @@ void SpirvCompute::image_gather_2d(uint32_t binding, uint32_t u_bits, uint32_t v
         put(code, Op_Load, {tex_binding_simg[binding], simg, tex_var[binding]});
         const uint32_t img = id();
         put(code, Op_Image, {tex_binding_img[binding], img, simg});
-        const uint32_t levels = id();
-        put(code, Op_ImageQueryLevels, {t_i32, levels, img});
-
-        uint32_t lod = lod_bits;
-        if (terms.bias != 0.0f) lod = fbin(Op_FAdd, lod, real(terms.bias));
-        lod = fext2(Glsl_NMax, lod, real(terms.min_lod));   // a NaN level reads the lowest one
-        if (std::isfinite(terms.max_lod)) lod = fext2(Glsl_NMin, lod, real(terms.max_lod));
-        const uint32_t last = fbin(Op_FSub, cvt_i2f(i2u(levels)), real(1.0f));
-        const uint32_t level =
-            fext2(Glsl_NMin, fext1(Glsl_Floor, fbin(Op_FAdd, lod, real(0.5f))), last);
+        const uint32_t level = nearest_sampled_level(img, lod_bits, terms);
         // The sampler adds its bias to an explicit level as well.
         const uint32_t sampled =
             terms.bias != 0.0f ? fbin(Op_FSub, level, real(terms.bias)) : level;

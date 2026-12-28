@@ -148,6 +148,35 @@ TEST(IrImageMipClampExecution, GatherAtALevelReadsThatLevelsFourTexels) {
         }
 }
 
+// IMAGE_SAMPLE_L_O counts its offset in texels of the level it reads, not of the first one.
+TEST(IrImageMipClampExecution, SampleAtALevelMovesByThatLevelsTexels) {
+    constexpr int kRight = 3, kUp = -2;
+    const LaneInputs in = level_inputs();
+    for (uint32_t variant = 0; variant < 3; ++variant) {
+        SCOPED_TRACE(testing::Message() << "variant " << variant);
+        cases::Geometry g = level_geometry(0x34, 0);
+        // v6 = the packed offset; v1 = op [v6, v2, v3, v5].
+        g.op = {vop1(1u, 6u, 255u), 0x3e03u, 0xf0d0010au, 0x00c40106u, 0x00050302u};
+        if (variant == 1) g.lod_bias = 1.0f;
+        if (variant == 2) g.min_lod = 1.0f, g.max_lod = 3.0f;
+        const auto out = run(true, 7, 64, in, g);
+        ASSERT_EQ(out.size(), cases::kLanes);
+        for (uint32_t lane = 0; lane < std::size(kLevelSamples); ++lane) {
+            const LevelSample& s = kLevelSamples[lane];
+            const float lod = std::min(std::max(s.lod + g.lod_bias, g.min_lod), g.max_lod);
+            const int level = static_cast<int>(std::min(std::floor(lod + 0.5f), 6.0f));
+            const int width = 64 >> level;
+            const auto place = [&](float at, int moved) {
+                const float texel = std::floor(at * static_cast<float>(width));
+                return std::clamp(static_cast<int>(texel) + moved, 0, width - 1);
+            };
+            EXPECT_EQ(std::bit_cast<float>(out[lane]),
+                      static_cast<float>(place(s.u, kRight) + 64 * place(s.v, kUp) + 4096 * level))
+                << "sample " << lane;
+        }
+    }
+}
+
 // With a linear mip filter the sampler clamps the chosen level again: a limit between two levels
 // would blend them, so that gather is refused. A limit on a whole level, or above the last declared
 // one (UE's MAX_LOD 15.996), cannot blend.

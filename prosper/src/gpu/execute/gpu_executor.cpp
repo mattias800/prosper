@@ -7052,35 +7052,14 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
         for (uint32_t slot = 0; slot < render.color_targets.size(); ++slot) {
             const auto& target = render.color_targets[slot];
             if (!target.base) continue;
-            const uint64_t physical_bytes = color_target_physical_bytes(target);
-            if (!physical_bytes) stage_context.producers_complete = false;
-            stage_context.output_allocations.emplace_back(target.base, physical_bytes);
-            const auto reg = [&](uint32_t index) {
-                const auto it = st.cx.find(index);
-                return it == st.cx.end() ? 0u : it->second;
-            };
-            // CMASK/FMASK/DCC can live in separate allocations. A selected pixel address alone
-            // cannot prove those output metadata allocations disjoint from an input snapshot.
-            for (const auto [low, high] : {
-                    std::pair{P::CB_COLOR0_CMASK + slot * 0xfu, P::CB_COLOR0_CMASK_BASE_EXT + slot},
-                    std::pair{P::CB_COLOR0_FMASK + slot * 0xfu, P::CB_COLOR0_FMASK_BASE_EXT + slot},
-                    std::pair{P::CB_COLOR0_DCC_BASE + slot * 0xfu, P::CB_COLOR0_DCC_BASE_EXT + slot}}) {
-                const uint64_t address = (uint64_t(reg(low)) << 8u) |
-                                         (uint64_t(reg(high) & 0xffu) << 40u);
-                if (address) {
-                    // No complete CMASK/FMASK/DCC write-layout certificate exists at this seam.
-                    stage_context.producers_complete = false;
-                    stage_context.output_allocations.emplace_back(address, 0u);
-                }
-            }
+            // An attachment whose extent is known must not overlap the words read here. The others
+            // (CMASK, FMASK, DCC, depth, stencil, HTILE, unusual colour layouts) are not refused for
+            // it: the load reads through the scalar cache and nothing in a draw makes its own colour
+            // or depth writes visible there, so the words of before the draw are the right ones
+            // wherever they lie. Refusing them dropped every draw with a depth buffer.
+            if (const uint64_t physical_bytes = color_target_physical_bytes(target))
+                stage_context.output_allocations.emplace_back(target.base, physical_bytes);
         }
-        for (uint64_t address : {render.depth_read_base, render.depth_write_base,
-                                render.stencil_read_base, render.stencil_write_base,
-                                render.htile_data_base})
-            if (address) {
-                stage_context.producers_complete = false; // unproved native DS/HTILE physical layout
-                stage_context.output_allocations.emplace_back(address, 0u);
-            }
         if (raw_context && raw_context->requires_ordered_read_point)
             nested_reader = std::make_unique<GraphicsNestedWideReader>(
                 full_source->owned_nested_wide_chains, &stage_context, code_addr,

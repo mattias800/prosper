@@ -286,6 +286,7 @@ inline constexpr uint32_t kMubufOpcodeAtomicInc         = 0x3c;
 inline constexpr uint32_t kMubufOpcodeAtomicDec         = 0x3d;
 inline constexpr uint32_t kMubufOpcodeAtomicFmin        = 0x3f;
 inline constexpr uint32_t kMimgOpcodeGather4L = 0x44;
+inline constexpr uint32_t kMimgOpcodeSampleLO = 0x34;   // explicit level and a texel offset
 inline constexpr uint32_t kMimgOpcodeLoadMip = 0x01;
 inline constexpr uint32_t kMubufOpcodeAtomicFmax        = 0x40;
 inline constexpr uint32_t kMubufOpcodeAtomicSwapX2      = 0x50;
