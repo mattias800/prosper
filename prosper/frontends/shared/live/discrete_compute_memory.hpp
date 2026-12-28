@@ -125,6 +125,25 @@ inline bool compute_device_buffers_enabled() {
     return enabled;
 }
 
+// Whether a result that repeats is left on the card instead of being copied to host memory again.
+inline bool unchanged_results_stay_on_card() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+    static const bool enabled = !PROSPER_ENV_ON("PROSPER_COPY_UNCHANGED_COMPUTE_RESULTS");
+    return enabled;
+}
+
+// The smallest buffer, in MiB, whose previous result is kept so that the GPU can compare the next one
+// with it. In the card's own memory the comparison costs next to nothing, while the alternative is a
+// copy over the bus and a comparison by the CPU.
+inline uint64_t compared_buffer_minimum_mib(bool discrete,
+                                            const VkPhysicalDeviceMemoryProperties& props,
+                                            VkDeviceSize bytes) {
+    const bool on_card = compute_device_buffers_enabled() && unchanged_results_stay_on_card() &&
+                         compare_memory_type(discrete, props, {bytes, 0, UINT32_MAX}) !=
+                             host_read_memory_type(props, UINT32_MAX);
+    return on_card ? 1 : 8;
+}
+
 // A buffer in the card's own memory that only shaders and copies use.
 struct DeviceBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;

@@ -24,6 +24,11 @@ memory. The output of tiling and untiling stays in device memory (#5613).
   decides that while the dispatch is recorded. A new CPU reader of `layout_source` has to be added
   there, or it finds a null pointer. The hand-over to the renderer shares one function with it
   (`renderer_takes_cpu_snapshot`) for that reason.
+- **A buffer result that repeats is not copied home.** The previous result is kept on the card from
+  1 MiB up (8 MiB where the comparison would cross the bus). After one unchanged result the next one
+  gets no copy: the comparison writes the 16-byte words that changed to the host buffer as well. The
+  host buffer holds the previous result at that point, because only an unchanged source is compared.
+  `PROSPER_COPY_UNCHANGED_COMPUTE_RESULTS=1` is the control arm.
 - **Memory pressure.** Device copies are dropped before an allocation is given up.
 
 ## Ruled out

@@ -111,6 +111,18 @@ TEST_F(DeviceBufferPlan, WithoutDeviceMemoryTheWindowInHostMemoryIsBound) {
     EXPECT_EQ(bindings[0].shader_offset, 512u);
 }
 
+TEST_F(DeviceBufferPlan, OnlyACopyOfTheWholeResultCanBeLeftToTheComparison) {
+    CachedDeviceCopy copy = existing(8 * kMiB, true);
+    EXPECT_EQ(planned(whole(8 * kMiB, &copy, true)), fake(0x20));
+    EXPECT_FALSE(plan_.leave_to_comparison(fake(0x10), 4 * kMiB)) << "part of it would be lost";
+    EXPECT_FALSE(plan_.leave_to_comparison(fake(0x11), 8 * kMiB)) << "nothing is copied there";
+    EXPECT_TRUE(plan_.leave_to_comparison(fake(0x10), 8 * kMiB));
+    EXPECT_FALSE(plan_.leave_to_comparison(fake(0x10), 8 * kMiB)) << "no copy is left";
+
+    EXPECT_EQ(planned(whole(8 * kMiB, &copy, false)), fake(0x20));
+    EXPECT_FALSE(plan_.leave_to_comparison(fake(0x10), 8 * kMiB)) << "an input is not a result";
+}
+
 // out[0] += in[0], on four words. Everything else in the buffers has to stay as it is.
 constexpr uint32_t kAccumulate[] = {0x7e080280u,   // v4 = 0
                                     0xe00c2000u, 0x80000004u,   // v0..3 = in[0]
@@ -196,6 +208,35 @@ TEST_P(DeviceBufferDispatch, SeesEveryGuestWriteAndPublishesEveryResult) {
     if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
         GTEST_SKIP() << "this GPU shares its memory with the host; the bytes were checked";
     EXPECT_EQ(dispatch_device_buffer_stats().dispatches - before, count_);
+}
+
+// Adding zero repeats the result, so after a while no copy of it is made. Every change after that has
+// to arrive all the same, whoever makes it.
+TEST_P(DeviceBufferDispatch, PublishesAChangeAfterResultsThatStayedTheSame) {
+    const auto add = [&](uint32_t value) {
+        for (size_t word = 0; word < 4; ++word) guest_writes(in_, word, value);
+    };
+    const auto uncopied = [] { return dispatch_device_buffer_stats().uncopied_bytes.load(); };
+    const uint64_t before = uncopied();
+    add(0);
+    for (int i = 0; i < 4; ++i) dispatch();
+    const uint64_t repeated = uncopied() - before;
+    add(3);
+    dispatch();   // changed, though the last one was not
+    dispatch();   // changed again
+    add(0);
+    for (int i = 0; i < 3; ++i) dispatch();
+    guest_writes(out_, out_.size() - 1, 6);   // the guest changes what the comparison goes by
+    dispatch();
+    add(1);
+    dispatch();
+
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(
+        static_cast<VkPhysicalDevice>(live_compute_physical_device_for_test()), &properties);
+    if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU || GetParam() < kMiB)
+        GTEST_SKIP() << "every result was copied here; the bytes were checked";
+    EXPECT_GE(repeated, GetParam()) << "a repeated result was copied every time";
 }
 
 TEST_P(DeviceBufferDispatch, MayMoveFromHostToDeviceMemoryAtAnyDispatch) {

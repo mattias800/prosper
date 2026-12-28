@@ -813,24 +813,19 @@ bool persistent_compute_buffer_enabled(uint32_t bytes) {
     return enabled && bytes >= (1u << 20);
 }
 
-bool persistent_compute_buffer_result_enabled(uint32_t bytes) {
+bool persistent_compute_buffer_result_enabled(uint32_t bytes, uint64_t default_minimum_mib) {
     static const bool enabled =
         std::getenv("PROSPER_NO_PERSISTENT_COMPUTE_BUFFER_RESULTS") == nullptr;
-    static const uint64_t minimum = [] {
+    static const std::optional<uint64_t> requested = []() -> std::optional<uint64_t> {
         const char* value = std::getenv("PROSPER_COMPUTE_BUFFER_RESULT_MIN_MB");
-        uint64_t mib = 8;
-        if (value && *value) {
-            char* end = nullptr;
-            const uint64_t parsed = std::strtoull(value, &end, 10);
-            if (end && !*end) mib = parsed;
-        }
-        return mib > UINT64_MAX / (1024ull * 1024ull)
-            ? UINT64_MAX : mib * 1024ull * 1024ull;
+        if (!value || !*value) return std::nullopt;
+        char* end = nullptr;
+        const uint64_t parsed = std::strtoull(value, &end, 10);
+        return end && !*end ? std::optional(parsed) : std::nullopt;
     }();
     // Budgeted near-16 MiB owners benefit from exact GPU comparison once idle owners retire.
-    // Keep sub-8 MiB bindings on the CPU; the crossover remains configurable for other devices
-    // and compact production-backend tests.
-    return enabled && bytes >= minimum;
+    // The crossover remains configurable for other devices and compact production-backend tests.
+    return enabled && (bytes >> 20) >= requested.value_or(default_minimum_mib);
 }
 
 VkDeviceSize largest_device_local_heap(const VkPhysicalDeviceMemoryProperties& memory) {
@@ -2210,7 +2205,10 @@ struct VulkanComputeContext {
                                      const uint8_t* result, ComputeBufferTiming& timing) {
         ComputeBufferCostScope cost(timing.enabled, timing.baseline_ms);
         timing.baseline = "disabled";
-        if (!persistent_compute_buffer_result_enabled(key.bytes)) return false;
+        if (!persistent_compute_buffer_result_enabled(
+                key.bytes, prosper::frontend::compared_buffer_minimum_mib(
+                               compute_memory_is_discrete(), this->memory, key.bytes)))
+            return false;
         timing.baseline = "invalid";
         if (!result || !key.bytes || (key.bytes & 15u)) return false;
         timing.baseline = "device-limit";
@@ -3220,15 +3218,15 @@ struct VulkanComputeContext {
 
     bool prepare_compare_pipeline() {
         if (compare_pipeline) return true;
-        VkDescriptorSetLayoutBinding bindings[3]{};
-        for (uint32_t i = 0; i < 3; ++i) {
+        VkDescriptorSetLayoutBinding bindings[4]{};
+        for (uint32_t i = 0; i < 4; ++i) {
             bindings[i].binding = i;
             bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
         VkDescriptorSetLayoutCreateInfo dlci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        dlci.bindingCount = 3;
+        dlci.bindingCount = 4;
         dlci.pBindings = bindings;
         if (vkCreateDescriptorSetLayout(device, &dlci, nullptr,
                                         &compare_descriptor_layout) != VK_SUCCESS)
@@ -5818,7 +5816,7 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                     uint32_t changed = 0;
                     std::memcpy(&changed, flag_bytes + j * flag_stride, sizeof(changed));
                     if (target.buffer) {
-                        target.buffer->gpu_result_unchanged = changed == 0;
+                        prosper::frontend::note_compared_result(ctx, *target.buffer, changed == 0);
                         target.buffer->timing.gpu_compare = changed ? "changed" : "unchanged";
                     }
                     if (target.image) target.image->gpu_result_unchanged = changed == 0;
@@ -11724,9 +11722,8 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                                "compare-flags-bind");
             }
             if (compare_ready) {
-                VkDescriptorPoolSize size{
-                    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                    static_cast<uint32_t>(compare_targets.size() * 3)};
+                VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                          static_cast<uint32_t>(compare_targets.size() * 4)};
                 VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
                 dpci.maxSets = static_cast<uint32_t>(compare_targets.size());
                 dpci.poolSizeCount = 1;
@@ -11756,16 +11753,21 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     "compare-descriptor-sets");
             }
             if (compare_ready) {
-                std::vector<std::array<VkDescriptorBufferInfo, 3>> infos(compare_targets.size());
-                std::vector<VkWriteDescriptorSet> writes(compare_targets.size() * 3);
+                std::vector<std::array<VkDescriptorBufferInfo, 4>> infos(compare_targets.size());
+                std::vector<VkWriteDescriptorSet> writes(compare_targets.size() * 4);
                 for (size_t j = 0; j < compare_targets.size(); ++j) {
                     CompareTarget& target = compare_targets[j];
                     infos[j][0] = {target.current, 0, target.bytes};
                     infos[j][1] = {target.baseline, 0, target.bytes};
                     infos[j][2] = {compare_flags, j * ctx.compare_flag_stride(),
                                    sizeof(uint32_t)};
-                    for (uint32_t binding = 0; binding < 3; ++binding) {
-                        VkWriteDescriptorSet& write = writes[j * 3 + binding];
+                    const VkBuffer home = target.buffer
+                                              ? compared_host_buffer(ctx, *target.buffer,
+                                                                     target.bytes, device_buffers)
+                                              : VK_NULL_HANDLE;
+                    infos[j][3] = {home ? home : target.baseline, 0, target.bytes};
+                    for (uint32_t binding = 0; binding < 4; ++binding) {
+                        VkWriteDescriptorSet& write = writes[j * 4 + binding];
                         write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                         write.dstSet = compare_descriptor_sets[j];
                         write.dstBinding = binding;
@@ -12947,6 +12949,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 prosper::gpu::record_host_read_barrier(command, target.baseline,
                                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                                        VK_ACCESS_SHADER_WRITE_BIT);
+            device_buffers.record_compared(command);
         }
         if (perf_gpu_timing)
             vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
