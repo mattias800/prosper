@@ -169,6 +169,9 @@ struct GpuRetileParameters {
     // The layout of a whole tiled plane, array or volume, as its T# gives it.
     bool initialize_tiled(const prosper::gpu::ShaderResource& r, uint32_t bpe, bool array,
                           bool volume, const VkPhysicalDeviceLimits& limits) {
+        if (r.in_mip_tail)
+            return !array && !volume && !r.layer_mip_offset_bytes &&
+                   initialize_tail(r, bpe, limits);
         if (volume) return initialize_volume(r.width, r.height, r.depth, bpe, r.tile_mode, limits);
         if (!array && (r.tile_mode == uint32_t(prosper::gpu::TileMode::Sw4KbS) ||
                        (bpe < 4 && r.tile_mode == uint32_t(prosper::gpu::TileMode::Sw64KbS))))
@@ -178,6 +181,49 @@ struct GpuRetileParameters {
                                            r.tile_mode, limits);
         return array ? initialize_word_array(r.width, r.height, r.depth, bpe, r.tile_mode, limits)
                      : initialize(r.width, r.height, bpe, r.tile_mode, limits);
+    }
+    // One level of a mip tail, somewhere inside a 64 KiB block that other levels share.
+    bool initialize_tail(const prosper::gpu::ShaderResource& r, uint32_t bpe,
+                         const VkPhysicalDeviceLimits& limits) {
+        *this = {};
+        std::array<uint32_t, 16> equation{};
+        uint32_t bw = 0, bh = 0;
+        const bool packed = bpe == 1 || bpe == 2;
+        if (!r.width || !r.height ||
+            !(packed ? prosper::gpu::tile64_packed_equation(r.tile_mode, bpe, equation, bw, bh)
+                     : prosper::gpu::tile64_word_equation(r.tile_mode, bpe, equation, bw, bh)) ||
+            r.width > bw || r.mip_tail_x > bw - r.width || r.height > bh ||
+            r.mip_tail_y > bh - r.height)
+            return false;
+        // Whole words only: a narrower level would need the texels next to it.
+        const uint32_t texels_per_word = packed ? 4 / bpe : 1;
+        if (r.width % texels_per_word || r.mip_tail_x % texels_per_word) return false;
+        const uint32_t row_words = packed ? r.width / texels_per_word : r.width * (bpe / 4);
+        linear_bytes = uint64_t{4} * row_words * r.height;
+        tiled_bytes = 65536;
+        if (limits.maxComputeWorkGroupSize[0] < 128 ||
+            limits.maxComputeWorkGroupInvocations < 128 ||
+            limits.maxPushConstantsSize < sizeof(words) ||
+            tiled_bytes > limits.maxStorageBufferRange)
+            return false;
+        words[0] = r.width;
+        words[1] = r.height;
+        words[2] = std::countr_zero(packed ? texels_per_word : bpe / 4);
+        words[3] = std::countr_zero(bw);
+        words[4] = std::countr_zero(bh);
+        words[5] = 1;
+        std::copy(equation.begin(), equation.end(), words.begin() + 6);
+        words[22] = r.mip_tail_x;
+        words[23] = r.mip_tail_y;
+        groups_x = (row_words + 127) / 128;
+        groups_y = r.height;
+        kind = packed ? prosper::gpu::RetileShaderKind::TailPacked
+                      : prosper::gpu::RetileShaderKind::TailWords;
+        return true;
+    }
+    bool writes_whole_blocks() const {
+        return kind != prosper::gpu::RetileShaderKind::TailWords &&
+               kind != prosper::gpu::RetileShaderKind::TailPacked;
     }
     bool initialize_volume(uint32_t width, uint32_t height, uint32_t depth,
                            uint32_t bpe, uint32_t mode, const VkPhysicalDeviceLimits& limits) {
@@ -411,8 +457,9 @@ struct GpuRetilePipeline {
                 0, 0, nullptr, 2, before, 0, nullptr);
         }
         // A pooled allocation can have a previous device writer under a different
-        // buffer handle. Every output word, including padding, is shader-written.
-        if (gpu_retile_poison_output_for_test().load(std::memory_order_relaxed)) {
+        // buffer handle. Every word of a whole block, including padding, is shader-written.
+        if (gpu_retile_poison_output_for_test().load(std::memory_order_relaxed) &&
+            p.writes_whole_blocks()) {
             // Dirty padding makes a missing shader store fail even on fresh memory.
             record_recycled_output_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                            VK_ACCESS_TRANSFER_WRITE_BIT);

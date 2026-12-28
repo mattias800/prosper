@@ -149,6 +149,10 @@ thread goes on (`PROSPER_NO_COMPUTE_CHAINING=1` waits for each one, as before; #
   the kept bytes no longer count as the contents, and a lookup does not find them.
 - A wait gives up after 12 s and says so. The GPU has hung by then, and the waiting thread may be the
   one that would have noticed; other threads wait 20 s for the handler's lock.
+- **The smallest mip levels are stored in place** (`tail_store_in_place.hpp`). They share one 64 KiB
+  block, so a kept result for one of them would cover the bytes of the others. The GPU writes the
+  texels of the level into the guest's block and nothing else, and reads such a level from there too.
+  Only where guest memory is imported; elsewhere the CPU stores it.
 - Buffers, images and kept results that a dispatch uses live until it is complete. At most 16 are
   outstanding.
 - A dispatch is waited for as before when the CPU has to read or compare its result, when it works on

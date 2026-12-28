@@ -65,14 +65,18 @@ std::vector<uint32_t> build_compute_indirect_dispatch_validate();
 // linear words/layer and tiled words/layer. Each layer is an ordinary 2D tile plane.
 // PackedQuadArray is the same for bytes that a tiled word holds as a 2x2 square, not as a row;
 // an invocation covers two rows, so dispatch half the padded height.
+// The Tail kinds work on one level of a mip tail: push words 22 and 23 say where it begins in the
+// block, and nothing outside the level is written.
 enum class RetileShaderKind {
     Words2D,
     Volume3D,
     PackedSubwordArray,
     PackedVolume3D,
-    PackedQuadArray
+    PackedQuadArray,
+    TailWords,
+    TailPacked
 };
-inline constexpr size_t kRetileShaderKinds = 5;
+inline constexpr size_t kRetileShaderKinds = 7;
 enum class RetileImageSource { LinearBuffer, R32Uint, Rgba8Uint };
 // Image variants also publish exact row-major words for existing result baselines.
 // compare_result compares/adopts exact linear words at binding 3 and atomically sets

@@ -35,8 +35,10 @@ inline DispatchResult dispatch_result_kind(const std::vector<BoundBuffer>& buffe
     const auto at_least = [&](DispatchResult other) { kind = std::max(kind, other); };
     for (const BoundImage& image : images)
         if (image.storage_writeback && image.alias_of == SIZE_MAX && !image.imported)
-            at_least(image.retile_buffer && !image.storage_write_mask ? DispatchResult::KeptOnGpu
-                                                                      : DispatchResult::ImageCopy);
+            at_least(image.tail_store ? DispatchResult::InPlace
+                     : image.retile_buffer && !image.storage_write_mask
+                         ? DispatchResult::KeptOnGpu
+                         : DispatchResult::ImageCopy);
     for (const BoundBuffer& buffer : buffers)
         if (buffer.writable && buffer.alias_of == SIZE_MAX && !buffer.in_place)
             at_least(DispatchResult::BufferCopy);

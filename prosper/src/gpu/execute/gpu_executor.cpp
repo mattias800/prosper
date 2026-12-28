@@ -11237,7 +11237,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     // before this submit returns, even on a path that leaves the loop early (declared after the
     // guest-write scope, so it runs first).
     struct DeferredGraphicsRetireGuard {
-        ~DeferredGraphicsRetireGuard() { retire_submitted_work(); }
+        ~DeferredGraphicsRetireGuard() { retire_submitted_work(RetireReason::SubmitEnd); }
     } deferred_graphics_retire_guard;
     const bool defer_graphics_wait = graphics_deferred_wait_enabled();
     auto flush_span = [&](bool authoritative_readback = false, bool before_dispatch = false,
@@ -11562,7 +11562,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     read_points.advance();
                     scalar_inputs = {};
                     flush_span(true);
-                    retire_submitted_work();
+                    retire_submitted_work(RetireReason::ProgramInputs);
                     const auto completed = graphics_producer_status();
                     raw_context.producers_complete =
                         producer_epoch_ok && graphics_epoch_ok && indirect_dependencies_ok &&
@@ -11752,7 +11752,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 // do not hold it. Byte stores and lazy faults have separate admission checks.
                 std::unique_ptr<GuestMappingLease> mapping_lease;
                 // Realizing this program copies guest memory a deferred span may still be writing.
-                if (dispatch_snapshots_guest_memory(current_compute_code)) retire_submitted_work();
+                if (dispatch_snapshots_guest_memory(current_compute_code))
+                    retire_submitted_work(RetireReason::ProgramInputs);
                 const auto completed = graphics_producer_status();
                 const GraphicsRawSnapshotContext raw_context{
                     producer_epoch_ok && graphics_epoch_ok && indirect_dependencies_ok &&
@@ -12133,7 +12134,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 if (const auto observer = g_ordered_operation_observer.load(std::memory_order_relaxed))
                     observer(OrderedOperationKind::Dma, 1u);
                 flush_span(dma_flush_authoritative(span, copy));
-                retire_submitted_work();   // #3948 stage 2: CPU reads of target bytes follow
+                retire_submitted_work(
+                    RetireReason::DmaCopy);   // #3948 stage 2: CPU reads of target bytes follow
                 publish_resource_writes_before(operation.command_order);
                 // Distinct ordered consumers: neither may hide that the other overlaps.
                 const bool source_gds = ((copy.sels >> 8u) & 0xffu) == 1u;
@@ -12184,7 +12186,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
             }
             case RetainedSubmitKind::ParserStall:
                 flush_span();
-                retire_submitted_work();   // #3948 stage 2
+                retire_submitted_work(RetireReason::ParserStall);   // #3948 stage 2
                 // Once an argument-producing epoch fails, a later empty/redundant stall cannot
                 // make the stale bytes trustworthy again. Keep the submit poisoned until it ends.
                 indirect_dependencies_ok &= producer_epoch_ok;
@@ -12194,7 +12196,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 flush_span();
                 // #3948 stage 2: a label/EOP/WRITE_DATA write tells the guest everything before it
                 // is done, so no graphics batch may still be pending when it lands.
-                retire_submitted_work();
+                retire_submitted_work(RetireReason::MemoryEffect);
                 {
                     const GpuState::MemoryEffect& effect =
                         st.ordered_memory_effects[operation.index];
@@ -12263,7 +12265,8 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 break;
         }
     }
-    retire_submitted_work();   // #3948 stage 2 (the guard above covers early exits)
+    retire_submitted_work(
+        RetireReason::SubmitEnd);   // #3948 stage 2 (the guard above covers early exits)
     // Snapshot observations can split adjacent semantic draws, and later draws/dispatches can
     // refuse or do no work. Only the actual end of ordered execution is final. If the last producer
     // was already flushed, this empty callback publishes cached scanout without rerendering it.
