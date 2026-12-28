@@ -59,7 +59,7 @@ public:
 
     // `extensions_enabled`: the device was created with guest_memory_import_extensions.
     void init(VkPhysicalDevice physical, VkDevice device, bool extensions_enabled,
-              GuestMemoryUse use = GuestMemoryUse::InShaders);
+              GuestMemoryUse use);
     // This device binds guest memory at all.
     bool ready() const { return device_ != VK_NULL_HANDLE; }
     // Windows are what copies read and write, not shaders.

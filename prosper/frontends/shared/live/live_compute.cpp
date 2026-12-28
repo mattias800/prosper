@@ -3652,7 +3652,8 @@ struct VulkanComputeContext : DispatchObjects {
         dci.enabledExtensionCount = (uint32_t)dev_exts.size();
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
         if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return false;
-        guest_memory.init(physical, device, !import_exts.empty());
+        guest_memory.init(physical, device, !import_exts.empty(),
+                          prosper::gpu::GuestMemoryUse::InShadersOrCopies);
         if (prosper::gpu::breadcrumbs_requested())
             prosper::gpu::breadcrumb_arm_device(device, physical, breadcrumb_support,
                                                 breadcrumb_fault_enabled, "compute");
