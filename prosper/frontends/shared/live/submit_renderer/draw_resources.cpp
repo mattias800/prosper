@@ -2,6 +2,7 @@
 #include "shared/live/submit_renderer/draw_resources.hpp"
 
 #include "gpu/resources/graphics_user_data.hpp"
+#include "host/memory/direct_memory_export.hpp"
 #include "shared/live/submit_renderer/image_resources.hpp"
 #include "shared/compute/host_image_census.hpp"
 #include "shared/live/submit_renderer/plain_storage_image.hpp"
@@ -138,7 +139,8 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
     uint32_t nb = materialization.zero_padded_tail
         ? static_cast<uint32_t>(materialization.binding_bytes)
         : prosper::frontend::buffer_upload_bytes(requested_bytes);
-    if (nb < (requested_bytes & ~3u)) {
+    const auto report_truncation = [&] {
+        if (nb >= (requested_bytes & ~3u)) return;
         static std::set<uint64_t> truncated_reported;
         if (truncated_reported.size() < 32 &&
             truncated_reported.insert(r.gpu_addr).second)
@@ -148,7 +150,17 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
                     "collapse geometry (#1427)\n",
                     set, r.binding, (unsigned long long)r.gpu_addr,
                     requested_bytes, nb);
-    }
+    };
+    // The ceiling is one for copies. The GPU reads a buffer in direct memory where it is, whatever its
+    // size. What cannot be borrowed below goes back to the ceiling; so does what the backend copies.
+    const uint32_t copied_bytes = nb;
+    if (uint64_t physical = 0;
+        nb < (requested_bytes & ~3u) && use_direct_buffer_views && !r.host_data &&
+        !reflected_binding->writable && !reflected_binding->atomic_access &&
+        prosper::gpu::shared_vulkan_context().guest_memory_import &&
+        prosper::host::guest_range_in_direct_memory(r.gpu_addr, requested_bytes & ~3u, physical))
+        nb = requested_bytes & ~3u;
+    report_truncation();
     // A definitely unmapped source cannot contribute a byte. Preserve the
     // renderer's established all-zero fallback without allocating/probing the
     // descriptor's potentially corrupt declared size; robust buffer access makes
@@ -161,6 +173,19 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
     const bool unavailable_guest_buffer = source_gate.unavailable;
     if (timing_enabled)
         pending_timing.buffer_source_gate.record(source_gate);
+    const auto borrow_whole = [&] {
+        const uint8_t* source = direct_resource(r.gpu_addr, nb);
+        if (!source) return false;
+        fr.dwords_view = reinterpret_cast<const uint32_t*>(source);
+        fr.dwords_view_count = nb / sizeof(uint32_t);
+        // Hosted/capture views can advertise the same guest identity while
+        // supplying different bytes. Only this actual guest mapping may
+        // authorize write-watch validation in the retained-upload backend.
+        if (!r.host_data && reinterpret_cast<uintptr_t>(source) == r.gpu_addr)
+            fr.direct_guest_buffer_addr = r.gpu_addr;
+        resource_buffer_view = true;
+        return true;
+    };
     if (materialization.zero_padded_tail) {
         uint8_t logical[2] = {};
         const auto record_bytes = static_cast<size_t>(materialization.logical_bytes);
@@ -190,15 +215,8 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
     } else if (use_direct_buffer_views && nb >= 4) {
         const auto probe_start = timing_enabled
             ? RenderClock::now() : RenderClock::time_point{};
-        if (const uint8_t* source = direct_resource(r.gpu_addr, nb)) {
-            fr.dwords_view = reinterpret_cast<const uint32_t*>(source);
-            fr.dwords_view_count = nb / sizeof(uint32_t);
-            // Hosted/capture views can advertise the same guest identity while
-            // supplying different bytes. Only this actual guest mapping may
-            // authorize write-watch validation in the retained-upload backend.
-            if (!r.host_data && reinterpret_cast<uintptr_t>(source) == r.gpu_addr)
-                fr.direct_guest_buffer_addr = r.gpu_addr;
-            resource_buffer_view = true;
+        if (borrow_whole()) {
+            // Nothing to copy.
         } else if (const size_t readable = prosper::gpu::device_reads_zero_past_a_binding() &&
                                                    !reflected_binding->writable &&
                                                    !reflected_binding->atomic_access
@@ -229,6 +247,14 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
             resource_buffer_probe_ms =
                 std::chrono::duration<double, std::milli>(
                     RenderClock::now() - probe_start).count();
+    }
+    if (nb > copied_bytes && !fr.dwords_view_count) {
+        nb = copied_bytes;
+        report_truncation();
+        // The part that fits may still be shared.
+        if (!unavailable_guest_buffer && !materialization.zero_padded_tail &&
+            use_direct_buffer_views)
+            borrow_whole();
     }
     const auto copy_start = timing_enabled
         ? RenderClock::now() : RenderClock::time_point{};

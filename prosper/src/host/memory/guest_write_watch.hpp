@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
+#include <optional>
 #include <memory>
 #include <vector>
 
@@ -236,6 +238,12 @@ public:
     static GuestWriteWatch create(uint64_t addr, uint64_t size);
     explicit operator bool() const { return id_ != 0; }
     GuestWriteWatchQuery query() const;
+    // Otherwise the first write opens every page, and later ones cost no fault. Call it on a new watch,
+    // before the next `rearm`.
+    void track_each_page();
+    // The 4 KiB pages written since the watch was last clean, as {address, bytes} runs, whatever was
+    // written to them. Null where nothing watches them (any more), or not each of them.
+    std::optional<std::vector<std::pair<uint64_t, uint64_t>>> written_pages() const;
     // A removed/replaced original mapping or a changed alias protection requires reset/create;
     // rearm cannot retarget a watch to new physical memory or bless stale protection metadata.
     bool rearm();
@@ -417,6 +425,8 @@ void guest_dmem_write_trace_unlock_state_for_test();
 // default-on handler has SA_ONSTACK; a diagnostic opt-out makes `create` refuse to arm so callers
 // retain the exact byte-comparison fallback. No-op on other platforms.
 void guest_write_watch_set_fault_onstack(bool on_altstack);
+// Whether pages can be watched at all in this run. Without it, only comparing bytes proves anything.
+bool guest_write_watch_available();
 // The other way round, during a run: opens every closed page and closes none again. Watches answer
 // Dirty and can neither be made nor renewed. Faults already under way are still answered.
 void guest_write_watch_stop_closing_pages();

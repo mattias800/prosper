@@ -2515,12 +2515,15 @@ struct VulkanComputeContext {
             return false;
         CachedComputeImage& cached = found->second;
 #if defined(_WIN32)
-        // Windows deliberately cannot page-protect guest mappings for dirty tracking: a VEH frame
-        // is built below the interrupted SysV RSP and would corrupt the guest's live red zone. Keep
-        // one exact guest-format mirror for exportable compute results instead. A changed full-
-        // overwrite result clears the old snapshot before this point; an unchanged result can keep
-        // it. The later borrower validates with memcmp, so direct CPU writes still fail closed.
-        if (!key.host_data && cached.source_snapshot.empty() &&
+        // Without the fault helper Windows cannot page-protect guest mappings for dirty tracking: a
+        // VEH frame is built below the interrupted SysV RSP and would corrupt the guest's live red
+        // zone. Then keep one exact guest-format mirror for exportable compute results. With the
+        // helper the journal and the watch decide, as on Linux, and reading a kept result here would
+        // copy it home at once. A changed full-overwrite result clears the old snapshot before this
+        // point; an unchanged result can keep it. The later borrower validates with memcmp, so
+        // direct CPU writes still fail closed.
+        if (!key.host_data && !prosper::host::guest_write_watch_available() &&
+            cached.source_snapshot.empty() &&
             prosper::gpu::guest_readable(key.gpu_addr, key.guest_bytes)) {
             remember_image_source_snapshot(
                 cached, reinterpret_cast<const uint8_t*>(uintptr_t(key.gpu_addr)),
@@ -2656,17 +2659,18 @@ struct VulkanComputeContext {
 #if !defined(_WIN32)
         // Linux has the ordered journal plus page-protection write watch. Falling back to byte
         // equality after either authority becomes unknown would revive a retained image after an
-        // explicitly notified architectural writer. The mirror exists solely for Windows, where
-        // protecting guest pages would corrupt the SysV red zone under VEH.
+        // explicitly notified architectural writer. The mirror exists solely for Windows without
+        // the fault helper, where protecting guest pages would corrupt the SysV red zone under VEH.
         (void)key;
         (void)cached;
         return false;
 #else
-        return !key.host_data && cached.source_snapshot.size() == key.guest_bytes &&
-            prosper::gpu::guest_readable(key.gpu_addr, key.guest_bytes) &&
-            std::memcmp(cached.source_snapshot.data(),
-                        reinterpret_cast<const void*>(uintptr_t(key.gpu_addr)),
-                        key.guest_bytes) == 0;
+        return !key.host_data && !prosper::host::guest_write_watch_available() &&
+               cached.source_snapshot.size() == key.guest_bytes &&
+               prosper::gpu::guest_readable(key.gpu_addr, key.guest_bytes) &&
+               std::memcmp(cached.source_snapshot.data(),
+                           reinterpret_cast<const void*>(uintptr_t(key.gpu_addr)),
+                           key.guest_bytes) == 0;
 #endif
     }
 

@@ -181,6 +181,9 @@ struct Registration {
     // construction: a spurious set costs one extra rearm, a missed set would publish a stale
     // Unchanged -- which is why PROSPER_WATCH_QUERY_AUDIT exists to re-derive it against the walk.
     bool pages_dirty = false;
+    bool each_page = false;   // GuestWriteWatch::track_each_page
+    // Pages changed generation with no write behind it, so `written_pages` cannot tell until `rearm`.
+    bool pages_unknown = false;
 };
 
 struct DmemTracePage {
@@ -667,6 +670,9 @@ void purge_va_range_locked(WatchState& w, uint64_t begin, uint64_t end, bool rem
             update_multi_alias_pages(w, aliases_before, page->aliases.size());
             page->generation++;
             mark_page_changed_locked(w, page);
+            for (const uint64_t id : page->registrations)
+                if (const auto found = w.registrations.find(id); found != w.registrations.end())
+                    found->second.pages_unknown = true;
             if (!page->references) recovery.push_back(page);
         }
     }
@@ -1263,6 +1269,38 @@ GuestWriteWatchQuery GuestWriteWatch::query() const {
     return GuestWriteWatchQuery::Unchanged;
 }
 
+void GuestWriteWatch::track_each_page() {
+    WatchState& w = state();
+    const std::scoped_lock lock(w.mutex);
+    const auto found = w.registrations.find(id_);
+    if (found != w.registrations.end()) found->second.each_page = true;
+}
+
+std::optional<std::vector<std::pair<uint64_t, uint64_t>>> GuestWriteWatch::written_pages() const {
+    if (!id_) return std::nullopt;
+    WatchState& w = state();
+    const std::scoped_lock lock(w.mutex);
+    const auto found = w.registrations.find(id_);
+    if (found == w.registrations.end() || !found->second.mapping_valid ||
+        !found->second.each_page || found->second.pages_unknown)
+        return std::nullopt;
+    std::vector<std::pair<uint64_t, uint64_t>> runs;
+    if (!found->second.pages_dirty) return runs;
+    uint64_t address = found->second.begin & ~(kPage - 1);
+    for (const RegistrationPage& covered : found->second.pages) {
+        const WatchedPage* page = covered.page;
+        if (!page || !page->armed || page->coverage_incomplete ||
+            page->generation != covered.generation) {
+            if (!runs.empty() && runs.back().first + runs.back().second == address)
+                runs.back().second += kPage;
+            else
+                runs.emplace_back(address, kPage);
+        }
+        address += kPage;
+    }
+    return runs;
+}
+
 bool GuestWriteWatch::rearm() {
     if (!id_) return false;
     WatchState& w = state();
@@ -1293,6 +1331,7 @@ bool GuestWriteWatch::rearm() {
     // A complete pass just armed every page and resynced every generation: this registration is
     // verified clean by construction, whatever marked it dirty before.
     found->second.pages_dirty = false;
+    found->second.pages_unknown = false;
     bump(stats().rearms);
     return true;
 }
@@ -1577,6 +1616,10 @@ void guest_write_watch_set_fault_onstack(bool on_altstack) {
     // that makes the whole watch (arming + the notify bookkeeping below) a no-op when the feature is off.
     (void)on_altstack;
 #endif
+}
+
+bool guest_write_watch_available() {
+    return state().fault_onstack.load(std::memory_order_acquire);
 }
 
 void guest_write_watch_notify_direct_mapping_added(uint64_t addr, uint64_t size, uint64_t phys,
@@ -2218,6 +2261,7 @@ static void open_all_pages_locked(WatchState& w) {
     // it before this returns, because the clear only happens in rearm() under this same lock. A second
     // walk of `hit` would be one more pass over ~2,500 pages per notification for no state change.
     for (WatchedPage* page : all) page->generation++;
+    for (auto& [id, registration] : w.registrations) registration.pages_unknown = true;
 }
 
 void guest_write_watch_invalidate_all() {
@@ -2267,7 +2311,8 @@ static void open_pages_only_dirty_registrations_watch_locked(WatchState& w,
                std::all_of(page->registrations.begin(), page->registrations.end(),
                            [&](uint64_t id) {
                                const auto found = w.registrations.find(id);
-                               return found == w.registrations.end() || found->second.pages_dirty;
+                               return found == w.registrations.end() ||
+                                      (found->second.pages_dirty && !found->second.each_page);
                            });
     };
     const auto follows = [](const WatchedPage& page, const WatchedPage& next) {

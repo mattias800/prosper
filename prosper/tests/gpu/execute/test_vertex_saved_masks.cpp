@@ -63,6 +63,29 @@ std::vector<uint32_t> exec_spill_program(uint32_t first_half_lane, uint32_t seco
     };
 }
 
+// VCC ("vertex 1") spilled, another comparison, and VCC reloaded: whole, or its low half only.
+std::vector<uint32_t> vcc_reload_program(bool both_halves) {
+    std::vector<uint32_t> code{
+        0x7d840081u,   // v_cmp_eq_u32 vcc, 1, v0
+        0xd7610010u, 0x0001026bu,   // v_writelane_b32 v16, vcc_hi, 1
+        0xd7610010u, 0x0001006au,   // v_writelane_b32 v16, vcc_lo, 0
+        0x7d840082u,   // v_cmp_eq_u32 vcc, 2, v0
+        0x7e0402f3u, 0x7e0602f6u,   // v2 = -1.0; v3 = 4.0
+        0x020406f3u,   // v2 = vcc ? v3 : -1.0
+        0xd760006au, 0x00010110u,   // v_readlane_b32 vcc_lo, v16, 0
+    };
+    if (both_halves) code.insert(code.end(), {0xd760006bu, 0x00010310u});   // vcc_hi, v16, 1
+    code.insert(code.end(), {
+                                0x020206f3u,   // v1 = vcc ? v3 : -1.0
+                                0x7e060280u,
+                                0x7e0802f2u,   // v3 = 0; v4 = 1.0
+                                0xf80008cfu,
+                                0x04030201u,   // exp pos0 v1, v2, v3, v4 done
+                                0xbf810000u,
+                            });
+    return code;
+}
+
 void expect_a_covered_target(const std::vector<uint32_t>& code) {
     prosper::test::BackendDraw draw;
     draw.vs = recompile_vertex(code.data(), code.size());
@@ -85,6 +108,13 @@ TEST(VertexSavedMasks, AMaskSurvivesTheLanesItWasSavedIn) {
 
 TEST(VertexSavedMasks, ExecSurvivesTheLanesItWasSpilledTo) {
     expect_a_covered_target(exec_spill_program(0, 1));
+}
+
+TEST(VertexSavedMasks, AReloadIntoVccEndsTheComparisonThatWasThere) {
+    for (const bool both_halves : {false, true}) {
+        const auto code = vcc_reload_program(both_halves);
+        EXPECT_TRUE(recompile_vertex(code.data(), code.size()).empty()) << both_halves;
+    }
 }
 
 // The upper half is no mask on its own, and half of one mask does not complete another.

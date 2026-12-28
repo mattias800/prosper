@@ -64,6 +64,7 @@
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"     // recompile_compute
 #include "gpu/capture/writer_provenance.hpp"
+#include "host/memory/committed_section.hpp"
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/gpu_result_read_census.hpp"
 #include "host/memory/guest_memory_map.hpp"
@@ -2537,25 +2538,20 @@ bool guest_readable(uint64_t a, uint32_t n) {
 #else
 extern "C" int prosper_try_commit_dmem(uint64_t addr, uint64_t len, int write);
 
-bool guest_readable(uint64_t a, uint32_t n) {
-    if (a < 0x1000 || n == 0 || a + n < a) return false;
-    const uint64_t end = a + n;
-    if (guest_range_cache_hit(a, end)) return true;
+static bool host_readable(uint64_t a, uint64_t end) {
     uint64_t cursor = a;
     while (cursor < end) {
         MEMORY_BASIC_INFORMATION mbi{};
         if (g_guest_readable_cache.active) ++g_guest_readable_cache.os_probes;
         if (!VirtualQuery((const void*)(uintptr_t)cursor, &mbi, sizeof(mbi))) return false;
-        const DWORD blocked = PAGE_NOACCESS | PAGE_GUARD;
         if (mbi.State != MEM_COMMIT) {
             if (!prosper_try_commit_dmem(cursor, end - cursor, 0)) return false;
             if (g_guest_readable_cache.active) ++g_guest_readable_cache.os_probes;
             if (!VirtualQuery((const void*)(uintptr_t)cursor, &mbi, sizeof(mbi))) return false;
         }
-        if (mbi.State != MEM_COMMIT || (mbi.Protect & blocked)) return false;
-        const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                               PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if (!(mbi.Protect & readable)) return false;
+        // Closed only over a kept compute result: the first access opens it.
+        if (host::skip_kept_run(mbi.Protect, cursor, end, /*write=*/false)) continue;
+        if (!host::region_allows(mbi.State, mbi.Protect, /*write=*/false)) return false;
         const uint64_t region_end = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
         if (region_end <= cursor) return false;
         const uint64_t query_end = std::min(end, region_end);
@@ -2564,6 +2560,13 @@ bool guest_readable(uint64_t a, uint32_t n) {
         cursor = query_end;
     }
     return true;
+}
+
+bool guest_readable(uint64_t a, uint32_t n) {
+    if (a < 0x1000 || n == 0 || a + n < a) return false;
+    const uint64_t end = a + n;
+    if (guest_range_cache_hit(a, end)) return true;
+    return host::settled_permission([&] { return host_readable(a, end); });
 }
 #endif
 
@@ -2576,6 +2579,7 @@ static bool host_writable(uint64_t a, uint64_t end) {
     uint64_t span_lo = a, span_hi = a;
 #ifdef _WIN32
     uint64_t cursor = a;
+    bool kept = false;
     while (cursor < end) {
         MEMORY_BASIC_INFORMATION mbi{};
         ++g_guest_writable_cache.os_probes;
@@ -2584,11 +2588,11 @@ static bool host_writable(uint64_t a, uint64_t end) {
             if (!prosper_try_commit_dmem(cursor, end - cursor, 1) ||
                 !VirtualQuery((const void*)(uintptr_t)cursor, &mbi, sizeof(mbi))) return false;
         }
-        const DWORD blocked = PAGE_NOACCESS | PAGE_GUARD;
-        const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY |
-                               PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if (mbi.State != MEM_COMMIT || (mbi.Protect & blocked) || !(mbi.Protect & writable))
-            return false;
+        if (host::skip_kept_run(mbi.Protect, cursor, end, /*write=*/true)) {
+            kept = true;   // so nothing is cached
+            continue;
+        }
+        if (!host::region_allows(mbi.State, mbi.Protect, /*write=*/true)) return false;
         const uint64_t region_end = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
         if (region_end <= cursor) return false;
         const uint64_t region_lo = (uint64_t)(uintptr_t)mbi.BaseAddress;
@@ -2596,7 +2600,7 @@ static bool host_writable(uint64_t a, uint64_t end) {
         span_hi = region_end;
         cursor = std::min(end, region_end);
     }
-    cache_guest_writable_range(span_lo, span_hi);   // #2387
+    if (!kept) cache_guest_writable_range(span_lo, span_hi);   // #2387
     return true;
 #elif defined(__APPLE__)
     uint64_t cursor = a;
@@ -2900,9 +2904,14 @@ static uint32_t exact_atomic_x2_record_count(
     return exact ? descriptor.num_records : 0u;
 }
 
-// For compute, whose buffer cache uploads what changed. A draw's upload has a ceiling of its own.
+// For compute, whose buffer cache uploads what changed.
 static uint64_t largest_buffer_bytes(const SrtUse& use) {
     return use.large_window ? kLargestRawBufferBytes : kPlainBufferBytes;
+}
+// A draw reads a large window only where it is: a copy has a ceiling of its own.
+static uint64_t largest_draw_buffer_bytes(const SrtUse& use) {
+    return shared_vulkan_context().guest_memory_import ? largest_buffer_bytes(use)
+                                                       : kPlainBufferBytes;
 }
 
 static bool gta_optional_null_descriptor_shape(
@@ -7708,10 +7717,11 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     if (u.scalar_buffer_dword_count && !scalar_buffer_dwords) continue;
                     uint32_t resource_size = d.size_bytes;
                     uint32_t resource_stride = d.stride;
+                    const uint64_t largest = largest_draw_buffer_bytes(u);
                     if (scalar_buffer_dwords && resource_size > 0x10000000u) {
                         continue;
                     } else if (!scalar_buffer_dwords &&
-                               (resource_size == 0 || resource_size > 0x10000000u)) {
+                               (resource_size == 0 || resource_size > largest)) {
                         // Scalar SMEM only needs V#.Base plus the consuming load's exact byte span.
                         // DOLL uses base-valid sharps whose other words do not describe a conventional
                         // bounded buffer. Cap the pc-keyed upload to the observed access; the renderer's

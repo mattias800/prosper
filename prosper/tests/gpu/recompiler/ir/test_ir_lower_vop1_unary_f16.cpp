@@ -64,7 +64,7 @@ TEST(IrLowerVop1UnaryF16, SdwaAndPlainModifiersFallBack) {
         auto in = instruction();
         in.has_sdwa = sdwa;
         in.clamp = !sdwa;
-        in.src_neg[0] = sdwa;
+        in.omod = sdwa ? 1 : 0;
         const auto old = t.b.uconst(7);
         t.rs.vreg[1] = old;
         auto& d = t.rs.vreg[1];

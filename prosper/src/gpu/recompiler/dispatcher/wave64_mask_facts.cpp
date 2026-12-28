@@ -139,19 +139,33 @@ void Wave64MaskFlow::join_words(BlockTags& met, const BlockTags& ours,
     const auto both_hold = [&](int word) {
         return holds_word(ours, word) && holds_word(theirs, word);
     };
+    // A word that nothing reads as a number has no variable (one of a descriptor, say), and no mask can
+    // be made of it (store_other_form).
+    const auto has_dword = [&](int word) {
+        return unloaded_words_flow || word > 105 || registers.sregs.contains(word);
+    };
+    const auto gives_mask = [&](const BlockTags& tags, int base) {
+        return tags.mask_pairs.contains(base) || (has_dword(base) && has_dword(base + 1));
+    };
     std::set<int> words;
     for (const BlockTags* side : {&ours, &theirs}) {
         words.insert(side->scalar_words.begin(), side->scalar_words.end());
         for (const int base : side->mask_pairs) {
             words.insert({base, base + 1});
-            if (both_hold(base) && both_hold(base + 1)) { met.mask_pairs.insert(base); }
+            if (both_hold(base) && both_hold(base + 1) && gives_mask(ours, base) &&
+                gives_mask(theirs, base))
+                met.mask_pairs.insert(base);
         }
     }
+    const auto is_word = [&](int word) {
+        return both_hold(word) && (has_dword(word) || (ours.scalar_words.contains(word) &&
+                                                       theirs.scalar_words.contains(word)));
+    };
     // Nothing is ambiguous here: a word that one side lacks is absent, like any unwritten register.
     met.ambiguous_pairs.clear();
     met.scalar_words.clear();
     for (const int word : words)
-        if (both_hold(word) && !met.mask_pairs.contains(word) && !met.mask_pairs.contains(word - 1))
+        if (is_word(word) && !met.mask_pairs.contains(word) && !met.mask_pairs.contains(word - 1))
             met.scalar_words.insert(word);
 }
 
@@ -390,9 +404,12 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
          portable_mask_common_pair_is_proven(b, in, pair_compare[1],
                                              masks.contains(pair_compare[1])));
 
-    // The last active lane: both words of EXEC are read as numbers (Sop1Lowering::route_flbit).
-    const bool scans_exec = in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeFlbitI32B64 &&
-                            in.src[0].kind == OperandKind::Special && in.src[0].value == 126;
+    // The last lane of a mask: both its words are read as numbers (Sop1Lowering::route_bit_scan), and
+    // the whole wave in one subgroup has them.
+    const bool whole_wave_words = b.is_compute && b.wave_size == 64 && b.native_subgroup_size == 64;
+    const bool scans_mask = whole_wave_words && in.fmt == Rdna2Format::SOP1 &&
+                            in.opcode == kSop1OpcodeFlbitI32B64 &&
+                            (in.src[0].value == 126 || masks.contains(in.src[0].value));
     // Retain computed DATA independently of relay marks. SCC and mask proofs still
     // require genuine sources.
     auto source_is_scalar_range = [&](const Operand& source, uint32_t width,
@@ -405,8 +422,8 @@ bool Wave64MaskFlow::advance(Wave64BlockFacts& state, const Rdna2Inst& in, bool 
         if (source.kind == OperandKind::Special && source.value == 253)
             return width == 1 && definite_scc;
         if (source.kind == OperandKind::Special && (source.value == 126 || source.value == 127))
-            return (width == 1 || scans_exec) && b.is_compute && b.wave_size == 64 &&
-                   b.native_subgroup_size == 64;
+            return (width == 1 || scans_mask) && whole_wave_words;
+        if (scans_mask && width == 2) return true;
         for (uint32_t word = 0; word < std::max(width, 1u); ++word) {
             const int reg = source.value + static_cast<int>(word);
             if (value_only ? !holds_word(state.tags, reg) : !definite_word(reg)) return false;

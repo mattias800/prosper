@@ -25,6 +25,8 @@ namespace {
 constexpr uint32_t kSide = 16;
 constexpr size_t kBytes = 8192;   // over 4 KiB: smaller ones are hashed, which reads them too
 constexpr uint64_t kVertices = 0x10040;   // not page-aligned
+constexpr uint64_t kLarge = 0x40000;   // a buffer larger than what a draw copies of one
+constexpr size_t kLargeBytes = kLargestCopiedDrawBuffer + 0x40000;
 
 using Quad = std::array<float, 8>;
 constexpr Quad kCovers{-1, -1, -1, 1, 1, 1, 1, -1}, kOutside{9, 9, 9, 11, 11, 11, 11, 9};
@@ -72,24 +74,30 @@ protected:
     void put(const Quad& quad) const { std::memcpy(at(kVertices), quad.data(), sizeof quad); }
     static uint64_t in_place() { return prosper::frontend::host_buffer_census().in_place.load(); }
 
-    static FrameResource whole(uint32_t set, uint32_t binding, const uint8_t* guest) {
+    static FrameResource whole(uint32_t set, uint32_t binding, const uint8_t* guest,
+                               size_t bytes = kBytes) {
         FrameResource r;
         r.set = set;
         r.binding = binding;
         r.dwords_view = reinterpret_cast<const uint32_t*>(guest);
-        r.dwords_view_count = kBytes / 4;
+        r.dwords_view_count = bytes / 4;
         r.buffer_identity = r.direct_guest_buffer_addr = reinterpret_cast<uint64_t>(guest);
         return r;
     }
     // A pass of its own. Is the target green?
-    bool green(bool stores = false) const {
+    bool green(bool stores = false, uint32_t first_vertex = 0) const {
         BackendDraw draw;
         draw.vs = vs_;
         draw.fs = stores ? storing_fs_ : fs_;
         draw.ps = &state_;
         draw.vcount = 4;
         draw.indices = {0, 1, 2, 2, 3, 0};
-        draw.R.push_back(whole(0, 3, at(kVertices)));
+        if (first_vertex) {
+            for (uint32_t& index : draw.indices) index += first_vertex;
+            draw.vcount += first_vertex;
+        }
+        draw.R.push_back(first_vertex ? whole(0, 3, at(kLarge), kLargeBytes)
+                                      : whole(0, 3, at(kVertices)));
         if (stores) draw.R.push_back(whole(1, 4, at(0x30000)));
         const float blue[4]{0, 0, 1, 1};
         const auto image = render_draws_rgba({draw}, kSide, kSide, nullptr, blue);
@@ -97,7 +105,7 @@ protected:
         return !image.empty() && image[1] > 247 && image[2] < 8;
     }
 
-    DeferredResultMapping memory_{0x40000};
+    DeferredResultMapping memory_{kLarge + kLargeBytes};
     std::vector<uint32_t> vs_, fs_, storing_fs_;
     ResolvedPipelineState state_;
 };
@@ -144,4 +152,16 @@ TEST_F(InPlaceDrawBuffers, APassThatStoresWorksOnCopies) {
     const uint64_t before = in_place();
     EXPECT_TRUE(green(true));
     EXPECT_EQ(in_place(), before);
+}
+
+// Silent Hill 2 draws from a 576 MiB geometry pool, Syberia from one of 122 MiB. A draw copies 64 MiB
+// of a buffer at most; bound in place, it has all of it.
+TEST_F(InPlaceDrawBuffers, ALargeBufferHasNoCeiling) {
+    constexpr uint64_t kPastTheCopy = kLargestCopiedDrawBuffer + 0x1000;
+    std::memcpy(at(kLarge + kPastTheCopy), kCovers.data(), sizeof kCovers);
+    const uint64_t before = in_place();
+    EXPECT_TRUE(green(false, kPastTheCopy / sizeof(float[2])));
+    EXPECT_GT(in_place(), before);
+    // A pass that stores works on copies, and says that it cut this one.
+    EXPECT_FALSE(green(true, kPastTheCopy / sizeof(float[2])));
 }

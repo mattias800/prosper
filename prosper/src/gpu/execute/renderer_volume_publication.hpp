@@ -21,6 +21,7 @@
 // Every refusal is named: a claim that cannot be published exactly keeps the dispatch skipped.
 #pragma once
 
+#include "host/memory/guest_write_watch.hpp"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -73,6 +74,26 @@ std::shared_ptr<const VolumePageSamples> sample_volume_pages(uint64_t base, uint
 // `parts` without the pages whose sample changed. A page only partly in `parts` is not checked: the
 // write that owns the rest of it changed the page.
 VolumeParts unchanged_volume_parts(const VolumePageSamples& samples, const VolumeParts& parts);
+
+// Tells which guest pages under a claimed volume the game has written since the volume was rendered. A
+// game that frees the volume loads something else there, and a later publication would put the old volume
+// over it: Little Nightmares III lost its title logo to one.
+class VolumeGuestPages {
+public:
+    VolumeGuestPages(uint64_t base, uint64_t bytes) : base_(base), bytes_(bytes) {}
+    // The tracker of this footprint; it outlives the claim, so that a volume published in every frame
+    // does not register its pages in every frame.
+    static std::shared_ptr<VolumeGuestPages> of(uint64_t base, uint64_t bytes);
+    // The volume was rendered: from here it is newer than all of its guest memory.
+    void volume_is_newest();
+    // `parts` without what the game wrote since.
+    VolumeParts still_the_volumes(const VolumeParts& parts) const;
+
+private:
+    uint64_t base_, bytes_;
+    host::GuestWriteWatch watch_;
+    std::shared_ptr<const VolumePageSamples> samples_;   // for where no watch can answer
+};
 
 // What the renderer knows about one claimed volume.
 struct VolumePublicationSource {

@@ -112,6 +112,24 @@ uint64_t mapped_readable_prefix(const std::vector<Mapping>& maps, std::mutex& ma
     return cursor - address;
 }
 
+// The first committed byte of [address, end), whatever its protection, or `end`. A reservation is
+// skipped: nothing stands behind it until something maps memory there, which changes the table.
+template <typename Mapping>
+uint64_t next_committed_byte(const std::vector<Mapping>& maps, std::mutex& mapping_mutex,
+                             uint64_t address, uint64_t end) {
+    const std::scoped_lock lock(mapping_mutex);
+    auto mapping = std::upper_bound(
+        maps.begin(), maps.end(), address,
+        [](uint64_t value, const Mapping& candidate) { return value < candidate.base; });
+    if (mapping != maps.begin()) --mapping;
+    for (; mapping != maps.end() && mapping->base < end; ++mapping) {
+        const bool ends_before =
+            mapping->base <= address && address - mapping->base >= mapping->size;
+        if (mapping->committed && !ends_before) return std::max(address, mapping->base);
+    }
+    return end;
+}
+
 // A protection change or a partial remap splits one guest allocation into several mapping
 // records. Physical-alias queries must examine every covered segment: the first record's extent
 // and physical offset say nothing about its neighbors. The caller holds the mapping-table lock.

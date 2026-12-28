@@ -474,8 +474,9 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
             masks.insert(tags->mask_pairs.begin(), tags->mask_pairs.end());
             words.insert(tags->scalar_words.begin(), tags->scalar_words.end());
         }
-    const auto refuse = [&](const char* reason) {
-        return reject_cfg(b, e.plan.blocks.starts[last], reason);
+    const auto refuse = [&](const char* reason, char kind, int word) {
+        const std::string text = std::string(reason) + ' ' + kind + std::to_string(word);
+        return reject_cfg(b, e.plan.blocks.starts[last], text.c_str());
     };
     // A launch value stays outside `sreg` until something is written there.
     const auto dword = [&](int word) -> std::optional<uint32_t> {
@@ -485,8 +486,9 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         if (launch != state.sreg_input.end()) return launch->second;
         // The flow counts a register that was never loaded as a word. Without a variable nothing
         // reads it as one: it is the zero that stands for it (Wave64MaskFlow::seed_unloaded_words).
+        // A register that was written may have held half a mask, which is lost.
         if (arbitrary_placeholder_retry_active() && stored.came_in(word) &&
-            !e.vars.sgprs.contains(word))
+            !e.vars.sgprs.contains(word) && !state.sreg_written.contains(word))
             return b.uconst(0);
         return std::nullopt;
     };
@@ -500,11 +502,11 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         if (service_words.contains(base) || service_words.contains(base + 1)) {
             // The common phase stores a mask that a service gives.
             if (own || (!state.sreg.contains(base) && !state.sreg.contains(base + 1))) continue;
-            return refuse("mask-form-after-service");
+            return refuse("mask-form-after-service", 'm', base);
         }
         if (!own) {
             const auto lo = dword(base), hi = dword(base + 1);
-            if (!lo || !hi) return refuse("mask-form-unavailable");
+            if (!lo || !hi) return refuse("mask-form-unavailable", 'm', base);
             // Whether the two dwords have a value is judged where they are read (EntryValidity).
             own = lane_bit_of_words(b, *lo, *hi);
         }
@@ -518,14 +520,14 @@ bool store_other_form(DispatchEmission& e, RegState& state, uint32_t dispatch,
         const uint32_t value = held ? state.sreg.at(word) : mask_word_by_ballot(b, state, word);
         if (service_words.contains(word)) {
             if (held || !value) continue;   // the common phase stores it
-            return refuse("mask-form-after-service");
+            return refuse("mask-form-after-service", 's', word);
         }
         if (value) b.store_function(e.vars.sgprs.at(word), value);
         // save_state marked a word whose value is lost, and nothing changed one the case never had.
         else if (!stored.came_in(word) && !stored.writes.contains(word) &&
                  !scalar_word_lost(state, word)) {
             if (state.sreg_merge_placeholder.contains(word)) doubt_unwritten_word();
-            return refuse("mask-form-unavailable");
+            return refuse("mask-form-unavailable", 's', word);
         }
     }
     return true;

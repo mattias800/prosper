@@ -115,6 +115,8 @@ namespace {
     uint64_t windows_prepare_guest_write_prefix(uint64_t dst, uint64_t bytes) {
         if (!bytes) return 0;
         if (!dst || dst + bytes < dst) return 0;
+        const host::GuestBufferInKernel open((void*)(uintptr_t)dst,
+                                             bytes);   // for the questions below
         host::guest_write_watch_notify_host_write(dst, bytes);   // its closed pages look read-only
         prosper_try_commit_dmem(dst, bytes, 1);
         const uint64_t end = dst + bytes;
@@ -1989,6 +1991,7 @@ int windows_io_errno(DWORD error) {
     case ERROR_LOCK_VIOLATION:      return EACCES;
     case ERROR_INVALID_PARAMETER:
     case ERROR_INVALID_USER_BUFFER: return EINVAL;
+    case ERROR_NOACCESS: return EFAULT;
     case ERROR_NOT_ENOUGH_MEMORY:
     case ERROR_OUTOFMEMORY:         return ENOMEM;
     case ERROR_DISK_FULL:
@@ -2054,8 +2057,13 @@ HLE(f_readv)  { ScopedCrtInvalidParameterHandler suppress_invalid_parameter;
                 return (uint64_t)tot; }
 HLE(f_writev) { ScopedCrtInvalidParameterHandler suppress_invalid_parameter;
                 auto* v = (GIovec*)P(a1); int nc = (int)a2; int64_t tot = 0;
-                for (int i = 0; i < nc; i++) { int64_t w = (int64_t)(int)::write((int)a0, v[i].base, (unsigned)v[i].len);
-                    if (w < 0) return tot ? (uint64_t)tot : (uint64_t)-1; tot += w; if ((size_t)w < v[i].len) break; }
+                for (int i = 0; i < nc; i++) {
+                    const host::GuestBufferInKernel in_kernel(v[i].base, v[i].len);
+                    int64_t w = (int64_t)(int)::write((int)a0, v[i].base, (unsigned)v[i].len);
+                    if (w < 0) return tot ? (uint64_t)tot : (uint64_t)-1;
+                    tot += w;
+                    if ((size_t)w < v[i].len) break;
+                }
                 return (uint64_t)tot; }
 HLE(f_preadv) { auto* v = (GIovec*)P(a1); int nc = (int)a2; uint64_t off = (uint64_t)a3; int64_t tot = 0;
                 for (int i = 0; i < nc; i++) { int64_t r = win_pio((int)a0, v[i].base, v[i].len, off + (uint64_t)tot, false);
@@ -4095,7 +4103,7 @@ static bool apr_write_guest_dst(uint64_t dst, void* buf, uint64_t size) {
 // defect ever needs this, ReadProcessMemory against the current process is the sibling to add.
 static bool apr_write_guest_dst(uint64_t dst, void* src, uint64_t bytes) {
     if (!bytes) return true;
-    host::guest_write_watch_notify_host_write(dst, bytes);
+    const host::KernelWritesGuestBuffer open((void*)(uintptr_t)dst, bytes);
     if (!windows_prepare_guest_write(dst, bytes)) return false;
     memcpy((void*)(uintptr_t)dst, src, (size_t)bytes);
     return true;

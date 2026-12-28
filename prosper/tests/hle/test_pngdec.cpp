@@ -824,8 +824,7 @@ TEST(PngDec, ClutFormatIsValidatedThenRefused) {
 
 #if defined(__linux__)
 // P3: decoding into a page the renderer's write-watch has armed read-only must succeed and mark
-// the watch dirty. Without the notify bracket the store goes through process_vm_writev, which
-// returns EFAULT on the read-only page, and the decode fails with ADDR.
+// the watch dirty, although the kernel refuses a plain store to it.
 TEST(PngDec, DecodeIntoAWatchedTextureDisarmsAndDirtiesIt) {
     const Api api = registered();
     ASSERT_TRUE(api_ok(api));
@@ -844,9 +843,12 @@ TEST(PngDec, DecodeIntoAWatchedTextureDisarmsAndDirtiesIt) {
         ASSERT_TRUE(static_cast<bool>(watch)) << "the watch arms";
         ASSERT_EQ(watch.query(), host::GuestWriteWatchQuery::Unchanged);
         // Positive control: the page really is armed, so an unbracketed store is refused.
-        const uint8_t probe = 1;
-        EXPECT_FALSE(host::guest_write_exact(addr(tex) + page - 1, &probe, 1))
+        std::array<int, 2> ends{};
+        ASSERT_EQ(pipe(ends.data()), 0);
+        ASSERT_EQ(write(ends[1], "x", 1), 1);
+        EXPECT_EQ(read(ends[0], tex + page - 1, 1), -1)
             << "control: a plain host store to the armed page fails";
+        for (const int end : ends) close(end);
 
         const std::vector<uint8_t> png = encode(rgba_spec(4, 4));
         DecodeParam p{};

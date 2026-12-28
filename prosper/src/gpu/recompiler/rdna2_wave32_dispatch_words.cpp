@@ -1,6 +1,7 @@
 #include "gpu/recompiler/rdna2_wave32_dispatch_words.hpp"
 #include "gpu/recompiler/rdna2_wave32_spill_words.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
+#include "gpu/recompiler/rdna2_cfg_branch_helpers.hpp"
 #include "gpu/recompiler/rdna2_cfg_registers.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_plan.hpp"
@@ -19,6 +20,14 @@
 #include <vector>
 namespace prosper::gpu {
 namespace {
+// Whether control arrives at `successor` from this branch only while VCC is zero.
+bool edge_has_zero_vcc(const Rdna2Inst& branch, uint32_t successor) {
+    if (branch.fmt != Rdna2Format::SOPP || (branch.opcode != 0x06 && branch.opcode != 0x07))
+        return false;
+    const uint32_t target = branch_target(branch);
+    const uint32_t next = branch.pc + branch.len_dwords;
+    return target != next && successor == (branch.opcode == 0x06 ? target : next);
+}
 bool native_wave32_vote_launch(const SpirvCompute& b) {
     const auto& launch = b.guest_compute_launch;
     if (!b.is_compute || b.is_fragment || b.is_vertex || b.is_fragment_packet() ||
@@ -36,6 +45,10 @@ Wave32DispatchWords::Wave32DispatchWords(std::size_t count)
     : masks(count), ambiguous(count), pairs(count), ambiguous_pairs(count), scalar_words(count),
       reachable(count, false), scalar_scc(count, false), data_slots(count), mask_slots(count),
       untyped_reloads(count) {}
+bool keeps_zero_vcc_word(const SpirvCompute& b) {
+    return b.is_compute && !b.is_fragment && b.wave_size == 32 && b.native_subgroup_size == 32;
+}
+
 bool analyze_wave32_dispatch_words(
     const SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const RegState& initial,
     const std::vector<uint32_t>& starts, const std::vector<std::vector<uint32_t>>& successors,
@@ -75,6 +88,9 @@ bool analyze_wave32_dispatch_words(
             words.scalar_scc.front() = initial.scc && !initial.scc_merge_placeholder;
         }
         b32_mask_reachable.front() = true;
+        // VCC_LO holds a number: it was written as one, or the branch taken proved it empty.
+        std::vector<bool> vcc_number_in(starts.size());
+        vcc_number_in.front() = track_words && !initial.vcc && initial.sreg.contains(106);
         auto implicit_vcc_mask_source = [](const Rdna2Inst& in) -> int {
             if (in.fmt == Rdna2Format::SOPP && (in.opcode == 0x06 || in.opcode == 0x07))
                 return 106;   // s_cbranch_vccz/nz
@@ -105,13 +121,16 @@ bool analyze_wave32_dispatch_words(
             std::set<int> b64_masks = b64_mask_in[block];
             std::set<int> b64_ambiguous = b64_mask_ambiguous_in[block];
             auto scalar_words = words.scalar_words[block];
+            bool vcc_number = vcc_number_in[block];
             SpillWords spills{words.data_slots[block], words.mask_slots[block],
                               words.untyped_reloads[block]};
             bool scalar_scc = words.scalar_scc[block];
             const uint32_t lo = starts[block];
             const uint32_t hi = block + 1 < starts.size() ? starts[block + 1] : UINT32_MAX;
+            const Rdna2Inst* last = nullptr;
             for (const auto& in : ins) {
                 if (in.pc < lo || in.pc >= hi || in.is_end) continue;
+                last = &in;
 
                 // Snapshot actual consumed word domains before an overlapping destination write.
                 std::set<int> source_words;
@@ -351,6 +370,12 @@ bool analyze_wave32_dispatch_words(
                     for (const auto& [base, width] : scalar_writes)
                         for (uint32_t word = 0; word < width; ++word)
                             scalar_words.insert(base + static_cast<int>(word));
+                    if (writes_vcc_as_mask(in)) vcc_number = false;
+                    if (std::ranges::any_of(scalar_writes, [](const auto& write) {
+                            return write.first <= 106 &&
+                                   write.first + static_cast<int>(write.second) > 106;
+                        }))
+                        vcc_number = is_data(106);
                     if (scalar_instruction_writes_scc(in)) {
                         // The numeric inputs must be genuine AND the current lowering must publish
                         // scalar SCC, not the backing false used for an unavailable mask reduction.
@@ -378,8 +403,14 @@ bool analyze_wave32_dispatch_words(
             }
 
             for (uint32_t successor : successors[block]) {
+                const bool zero_vcc = track_words && keeps_zero_vcc_word(b) && last &&
+                                      edge_has_zero_vcc(*last, starts[successor]);
+                const bool edge_vcc_number = vcc_number || zero_vcc;
+                auto edge_words = scalar_words;
+                if (zero_vcc) edge_words.insert(106);
                 if (!b32_mask_reachable[successor]) {
-                    words.scalar_words[successor] = scalar_words;
+                    words.scalar_words[successor] = edge_words;
+                    vcc_number_in[successor] = edge_vcc_number;
                     words.scalar_scc[successor] = scalar_scc;
                     words.data_slots[successor] = spills.data_slots;
                     words.mask_slots[successor] = spills.mask_slots;
@@ -396,10 +427,16 @@ bool analyze_wave32_dispatch_words(
                     std::set_intersection(b32_mask_in[successor].begin(),
                                           b32_mask_in[successor].end(), masks.begin(), masks.end(),
                                           std::inserter(joined_masks, joined_masks.end()));
+                    // An empty VCC is the number zero as well: next to a number it is one.
+                    const auto number_on_both = [&](int reg) {
+                        return reg == 106 && edge_vcc_number && vcc_number_in[successor];
+                    };
                     for (int reg : b32_mask_in[successor])
-                        if (!masks.contains(reg)) joined_ambiguous.insert(reg);
+                        if (!masks.contains(reg) && !number_on_both(reg))
+                            joined_ambiguous.insert(reg);
                     for (int reg : masks)
-                        if (!b32_mask_in[successor].contains(reg)) joined_ambiguous.insert(reg);
+                        if (!b32_mask_in[successor].contains(reg) && !number_on_both(reg))
+                            joined_ambiguous.insert(reg);
                     joined_ambiguous.insert(ambiguous.begin(), ambiguous.end());
                     for (int reg : joined_ambiguous) joined_masks.erase(reg);
                     std::set<int> joined_b64_masks;
@@ -415,8 +452,8 @@ bool analyze_wave32_dispatch_words(
                     joined_b64_ambiguous.insert(b64_ambiguous.begin(), b64_ambiguous.end());
                     for (int reg : joined_b64_ambiguous) joined_b64_masks.erase(reg);
                     auto joined_words = words.scalar_words[successor];
-                    std::erase_if(joined_words,
-                                  [&](int reg) { return !scalar_words.contains(reg); });
+                    std::erase_if(joined_words, [&](int reg) { return !edge_words.contains(reg); });
+                    const bool joined_vcc_number = vcc_number_in[successor] && edge_vcc_number;
                     const bool joined_scc = words.scalar_scc[successor] && scalar_scc;
                     const SpillWords before{words.data_slots[successor],
                                             words.mask_slots[successor],
@@ -424,12 +461,14 @@ bool analyze_wave32_dispatch_words(
                     SpillWords joined_spills = before;
                     joined_spills.meet(spills);
                     if (joined_words != words.scalar_words[successor] ||
+                        joined_vcc_number != vcc_number_in[successor] ||
                         joined_scc != words.scalar_scc[successor] || joined_spills != before ||
                         joined_masks != b32_mask_in[successor] ||
                         joined_ambiguous != b32_mask_ambiguous_in[successor] ||
                         joined_b64_masks != b64_mask_in[successor] ||
                         joined_b64_ambiguous != b64_mask_ambiguous_in[successor]) {
                         words.scalar_words[successor] = std::move(joined_words);
+                        vcc_number_in[successor] = joined_vcc_number;
                         words.scalar_scc[successor] = joined_scc;
                         words.data_slots[successor] = std::move(joined_spills.data_slots);
                         words.mask_slots[successor] = std::move(joined_spills.mask_slots);

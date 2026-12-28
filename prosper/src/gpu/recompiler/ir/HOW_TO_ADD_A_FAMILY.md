@@ -384,7 +384,7 @@ Changing any of them is a mask or proof change, not family work, even when it lo
 2. In `lower/vopc_compare_values.cpp`, delete the group's `case` labels and its function. The
    definition lookup runs first, so they are dead once the definitions exist.
 3. **Admit nothing new.** Only the opcodes the old switch handled get definitions. The switch
-   handles the F16 group only at 0xC9-0xCE (LT, EQ, LE, GT, LG, GE), and it had no F64 (now
+   handled the F16 group only at 0xC9-0xCE (all sixteen relations are admitted now) and had no F64 (now
    admitted, see "F64 values"), no `class_f16` and no `v_cmp_f/t` for the integer types. Adding any of those is a behaviour change:
    do it in a separate, explained PR, as in Group 5.
 4. Run the corpus gate, a witness corpus and the controls (below).
