@@ -516,8 +516,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   uint64_t live_image_addr = sampled_source_addr;
                   auto live_rtt = rtt_on ? g_rtt.find(sampled_source_addr) : g_rtt.end();
                   const uint32_t render_scale = configured_render_scale();
-                  const uint32_t view_bytes =
-                      prosper::gpu::data_format_bytes(r.format) * r.num_components;
+                  const uint32_t view_bytes = data_format_bytes(r.format) * r.num_components;
                   const auto image_serves = [&](uint64_t at, const RttSurf& surface) {
                       return !draw_reads_guest_memory_instead(surface, *reflected_binding) &&
                              live_rtt_serves_sampled_view(surface, at, tw, th, render_scale,
