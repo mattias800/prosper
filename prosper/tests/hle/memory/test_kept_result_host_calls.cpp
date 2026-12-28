@@ -16,9 +16,11 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
+#ifdef __linux__
 #include <sys/syscall.h>
 #include <unistd.h>
-#include <vector>
+#endif
 
 namespace {
 
@@ -42,6 +44,18 @@ uint64_t call(const char* name, uint64_t a0 = 0, uint64_t a1 = 0, uint64_t a2 = 
     return fn ? fn(a0, a1, a2, a3, a4, a5) : ~0ull;
 }
 
+// An empty file that is gone after fclose.
+std::FILE* temporary_file() {
+#ifdef _WIN32
+    char folder[MAX_PATH] = {}, name[MAX_PATH] = {};
+    if (!GetTempPathA(sizeof folder, folder) || !GetTempFileNameA(folder, "kep", 0, name))
+        return nullptr;
+    return std::fopen(name, "w+bD");
+#else
+    return std::tmpfile();
+#endif
+}
+
 class KeptResultHostCalls : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -58,7 +72,7 @@ protected:
 TEST_F(KeptResultHostCalls, FreadStoresTheFile) {
     std::vector<uint8_t> bytes(kBytes);
     for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<uint8_t>(i * 7 + i / 255);
-    FILE* file = std::tmpfile();
+    FILE* file = temporary_file();
     ASSERT_NE(file, nullptr);
     ASSERT_EQ(std::fwrite(bytes.data(), 1, kBytes, file), kBytes);
     EXPECT_EQ(std::fseek(file, 0, SEEK_SET), 0);
@@ -86,6 +100,7 @@ TEST_F(KeptResultHostCalls, AWaitOnAWordInTheResultWaits) {
         << "the word has the awaited value, so anything but a timeout is a wake nobody sent";
 }
 
+#ifdef __linux__   // on Windows the C library has no EFAULT for this
 TEST_F(KeptResultHostCalls, AMissedCallIsReportedWhenTheGuestLooks) {
     FILE* file = std::tmpfile();
     ASSERT_NE(file, nullptr);
@@ -105,6 +120,7 @@ TEST_F(KeptResultHostCalls, AMissedCallIsReportedWhenTheGuestLooks) {
     EXPECT_EQ(slot, address(&errno));
     EXPECT_EQ(host::deferred_guest_result_stats().refused_calls, 1u);
 }
+#endif
 
 TEST_F(KeptResultHostCalls, AFileCallThatAnswersEfaultIsReported) {
     const auto fd = static_cast<int>(call("sceKernelOpen", address("/dev/urandom"), 0, 0));
@@ -125,6 +141,7 @@ TEST_F(KeptResultHostCalls, WithoutAKeptResultEfaultIsTheGuestsOwnMistake) {
     EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
 }
 
+#ifdef __linux__
 // Two views of one piece of direct memory, made by the memory library itself.
 TEST(KeptResultUnmap, AViewTheHostWouldNotUnmapStaysKnown) {
 #ifndef SYS_mseal
@@ -154,5 +171,6 @@ TEST(KeptResultUnmap, AViewTheHostWouldNotUnmapStaysKnown) {
     EXPECT_EQ(*reinterpret_cast<const volatile uint8_t*>(other + 9 * kPage), 'n');
     host::bring_all_guest_results_home();
 }
+#endif
 
 }   // namespace

@@ -2503,9 +2503,9 @@ struct VulkanComputeContext {
         // VEH frame is built below the interrupted SysV RSP and would corrupt the guest's live red
         // zone. Then keep one exact guest-format mirror for exportable compute results. With the
         // helper the journal and the watch decide, as on Linux, and reading a kept result here would
-        // copy it home at once. A changed full-
-        // overwrite result clears the old snapshot before this point; an unchanged result can keep
-        // it. The later borrower validates with memcmp, so direct CPU writes still fail closed.
+        // copy it home at once. A changed full-overwrite result clears the old snapshot before this
+        // point; an unchanged result can keep it. The later borrower validates with memcmp, so
+        // direct CPU writes still fail closed.
         if (!key.host_data && !prosper::host::guest_write_watch_available() &&
             cached.source_snapshot.empty() &&
             prosper::gpu::guest_readable(key.gpu_addr, key.guest_bytes)) {
