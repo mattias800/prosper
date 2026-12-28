@@ -11,7 +11,6 @@
 #include "gpu/execute/host_read_barrier.hpp"
 #include "gpu/memory/memory_type_select.hpp"
 
-#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
