@@ -20,10 +20,15 @@ public:
 
     bool available() const;
     int open(const std::string& host_path) override;
+    int open_memory(const std::string& debug_name, const uint8_t* data, size_t bytes) override;
     bool info(int id, StreamInfo& out) override;
     bool next_video(int id, VideoFrame& out) override;
+    bool peek_video(int id, VideoFrame& out) override;
+    bool can_peek_video() const override { return true; }
+    int video_queue_depth(int id) override;
     bool next_audio(int id, AudioFrame& out) override;
     bool eof(int id) override;
+    bool seek(int id, uint64_t position_us) override;
     void close(int id) override;
 
     // sceVideodec2's access-unit path (#2983). Forwarded to mf_access_unit_decoder, which drives a
@@ -38,6 +43,7 @@ public:
 
 private:
     struct Impl;
+    int start(const std::shared_ptr<struct MfSession>& session);
     std::unique_ptr<Impl> impl_;
 };
 
