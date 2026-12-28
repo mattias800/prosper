@@ -1,6 +1,7 @@
 // Which memory prosper's compute retile output and result comparison use (#5613), over synthetic
 // memory layouts. No device is created. Each expected index is read off the layout by hand.
 #include "shared/live/discrete_compute_memory.hpp"
+#include "shared/live/idle_compute_memory.hpp"
 
 #include <gtest/gtest.h>
 
@@ -23,6 +24,13 @@ constexpr VkMemoryPropertyFlags kHost =
     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 constexpr VkMemoryPropertyFlags kCached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 constexpr uint32_t kAnyType = UINT32_MAX;
+
+VkDeviceMemory handle(uint64_t id) {
+    return reinterpret_cast<VkDeviceMemory>(id);
+}
+uint64_t id_of(VkDeviceMemory memory) {
+    return reinterpret_cast<uint64_t>(memory);
+}
 
 constexpr VkPhysicalDeviceMemoryProperties
 layout(std::initializer_list<VkMemoryPropertyFlags> types) {
@@ -65,6 +73,53 @@ TEST(DiscreteComputeMemory, RetileOutputNeverSharesATypeWithMappedUploads) {
     EXPECT_EQ(retile_output_memory_type(kNvidia, kAnyType), 1u);
     EXPECT_EQ(retile_output_memory_type(kNvidia, 0b11101), UINT32_MAX);  // only type 4 is near
     EXPECT_EQ(retile_output_memory_type(kNvidia, 0b01100), UINT32_MAX);   // no device memory at all
+}
+
+// Each place frees only its own memory, the size unused for longest first.
+TEST(IdleComputeMemory, TheCardAndThePcDoNotPushEachOtherOut) {
+    using Idle = prosper::frontend::IdleComputeMemory;
+    using enum Idle::Place;
+    Idle idle;
+    std::vector<uint64_t> freed;
+    const auto keep = [&](Idle::Place place, uint64_t id, VkDeviceSize bytes, VkDeviceSize limit) {
+        return idle.keep(place, {{bytes, place == Card ? 0u : 1u}, handle(id)}, limit,
+                         [&](VkDeviceMemory memory) { freed.push_back(id_of(memory)); });
+    };
+    EXPECT_TRUE(keep(Host, 1, 60, 100));
+    EXPECT_TRUE(keep(Card, 2, 500, 1000));
+    EXPECT_TRUE(keep(Card, 3, 400, 1000));
+    EXPECT_TRUE(freed.empty()) << "a full card is no reason to give up RAM";
+    EXPECT_TRUE(keep(Host, 4, 70, 100));
+    EXPECT_EQ(freed, std::vector<uint64_t>{1});
+    EXPECT_TRUE(keep(Card, 5, 300, 1000));
+    EXPECT_EQ(freed, (std::vector<uint64_t>{1, 2}));
+    EXPECT_FALSE(keep(Host, 6, 101, 100));
+    EXPECT_EQ(idle.bytes(Host), 70u);
+    EXPECT_EQ(idle.bytes(Card), 700u);
+
+    freed.clear();
+    EXPECT_EQ(idle.release(Card, [&](VkDeviceMemory memory) { freed.push_back(id_of(memory)); }),
+              2u);
+    EXPECT_EQ(idle.count(), 1u);
+    EXPECT_EQ(idle.bytes(Card), 0u);
+    EXPECT_EQ(idle.bytes(Host), 70u);
+}
+
+TEST(IdleComputeMemory, ReusesTheSmallestThatIsLargeEnough) {
+    using Idle = prosper::frontend::IdleComputeMemory;
+    Idle idle;
+    const auto none = [](VkDeviceMemory) { ADD_FAILURE(); };
+    for (const uint64_t bytes : {300, 100, 200})
+        ASSERT_TRUE(idle.keep(Idle::Place::Card, {{bytes, 0}, handle(bytes)}, 1000, none));
+    ASSERT_TRUE(idle.keep(Idle::Place::Card, {{150, 7}, handle(7)}, 1000, none));
+    EXPECT_FALSE(idle.take(Idle::Place::Card, {150, 0}, true));
+    EXPECT_FALSE(idle.take(Idle::Place::Host, {150, 0}, false));
+    const auto block = idle.take(Idle::Place::Card, {150, 0}, false);
+    ASSERT_TRUE(block);
+    EXPECT_EQ(id_of(block->memory), 200u);
+    EXPECT_EQ(block->key.bytes, 200u);
+    EXPECT_EQ(idle.bytes(Idle::Place::Card), 550u);
+    EXPECT_FALSE(idle.take(Idle::Place::Card, {301, 0}, false));
 }
 
 TEST(DiscreteComputeMemory, IntegratedGpuKeepsOneHostBuffer) {

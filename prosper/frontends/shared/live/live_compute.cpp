@@ -36,6 +36,7 @@
 #include "shared/live/layered_image_sources.hpp"
 #include "shared/live/gpu_home_copies.hpp"
 #include "shared/live/home_copy_census.hpp"
+#include "shared/live/idle_compute_memory.hpp"
 #include "shared/live/kept_retile_output.hpp"
 #include "shared/live/live_compute_bound_resources.hpp"
 #include "shared/live/sampled_clear_color.hpp"
@@ -73,7 +74,7 @@
 #include "shared/perf/performance_capture.hpp"      // bounded F8 post-trigger compute timing
 #include "shared/perf/performance_timing_policy.hpp" // F8 measures without enabling verbose timing logs
 
-#include "gpu/memory/memory_pool_recency.hpp"
+#include "gpu/memory/idle_memory_release.hpp"
 #include "gpu/texture/srgb_views_vk.hpp"
 #include "gpu/texture/bc_decode.hpp"
 #include "gpu/diagnostics/vk_object_names.hpp"   // #3578
@@ -555,36 +556,23 @@ bool backend_uses_2d_array(const prosper::gpu::ShaderResource& resource) {
     return resource.img_dim == 5 &&
            (resource.depth_compare || resource.depth > 1 || resource.layer_stride_bytes != 0);
 }
-struct ComputeMemoryKey {
-    VkDeviceSize bytes = 0;
-    uint32_t memory_type = UINT32_MAX;
-    bool operator==(const ComputeMemoryKey& other) const {
-        return bytes == other.bytes && memory_type == other.memory_type;
-    }
-};
-
-struct ComputeMemoryKeyHash {
-    size_t operator()(const ComputeMemoryKey& key) const {
-        return std::hash<uint64_t>{}(static_cast<uint64_t>(key.bytes)) ^
-               (std::hash<uint32_t>{}(key.memory_type) << 1);
-    }
-};
+using prosper::frontend::ComputeMemoryKey;
+using prosper::frontend::ComputeMemoryKeyHash;
+using prosper::frontend::IdleComputeMemory;
 
 struct ComputeMemoryPool {
     std::mutex mutex;
-    std::unordered_map<ComputeMemoryKey, std::vector<VkDeviceMemory>, ComputeMemoryKeyHash> available;
+    IdleComputeMemory idle;
     std::unordered_map<VkDeviceMemory, ComputeMemoryKey> active;
-    prosper::gpu::MemoryPoolRecency<ComputeMemoryKey, ComputeMemoryKeyHash> recency;
     std::unordered_map<VkDeviceMemory, void*> persistent_mappings;
-    VkDeviceSize cached_bytes = 0;
-    size_t cached_allocations = 0;
     uint64_t hits = 0;
     uint64_t misses = 0;
     uint64_t discarded = 0;
 };
 
 struct ComputeMemoryPoolStats {
-    VkDeviceSize cached_bytes = 0;
+    VkDeviceSize card_bytes = 0;
+    VkDeviceSize host_bytes = 0;
     size_t cached_allocations = 0;
     uint64_t hits = 0;
     uint64_t misses = 0;
@@ -1022,13 +1010,11 @@ bool compute_memory_pool_enabled() {
     return enabled;
 }
 
+// For the card and for the PC's memory each. Astro Bot settles at about 614 MiB of images and staging
+// buffers of different sizes; 256 MiB threw about 200 allocations away and paid for their pages again.
 VkDeviceSize compute_memory_pool_limit() {
     static const VkDeviceSize limit = []() -> VkDeviceSize {
         const char* value = std::getenv("PROSPER_COMPUTE_MEMORY_POOL_MB");
-        // Astro Bot's first 120 frames stabilize at about 614 MiB of differently-sized image and
-        // staging allocations. A 256 MiB cache discarded about 200 allocations and repeatedly paid
-        // AMD BO page initialization; 640 MiB holds that measured working set with zero discards,
-        // while remaining a bounded fraction of the renderer's persistent-target budget.
         const uint64_t mib = prosper::diag::env_u64_or_default_capped(
             "PROSPER_COMPUTE_MEMORY_POOL_MB", value, 640ull,
             UINT64_MAX / (1024ull * 1024ull), "MiB");
@@ -1503,24 +1489,32 @@ struct VulkanComputeContext : DispatchObjects {
         return enabled;
     }
 
-    size_t release_available_memory() {
-        if (!device) return 0;
+    // Without a discrete GPU there is one memory, and one share of the pool.
+    IdleComputeMemory::Place memory_place(uint32_t memory_type) const {
+        return compute_memory_is_discrete() && memory_type < memory.memoryTypeCount &&
+                       (memory.memoryTypes[memory_type].propertyFlags &
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                   ? IdleComputeMemory::Place::Card
+                   : IdleComputeMemory::Place::Host;
+    }
+
+    // Needs `memory_pool.mutex`.
+    void free_pooled_memory(VkDeviceMemory allocation) {
+        if (memory_pool.persistent_mappings.erase(allocation)) vkUnmapMemory(device, allocation);
+        prosper::gpu::free_device_memory(device, allocation);
+    }
+
+    size_t release_idle_memory(IdleComputeMemory::Place place) {
         std::lock_guard<std::mutex> lock(memory_pool.mutex);
-        size_t released = 0;
-        for (const auto& [key, allocations] : memory_pool.available) {
-            (void)key;
-            for (VkDeviceMemory allocation : allocations) {
-                if (memory_pool.persistent_mappings.erase(allocation))
-                    vkUnmapMemory(device, allocation);
-                prosper::gpu::free_device_memory(device, allocation);
-                ++released;
-            }
-        }
-        memory_pool.available.clear();
-        memory_pool.cached_bytes = 0;
-        memory_pool.cached_allocations = 0;
+        const size_t released = memory_pool.idle.release(
+            place, [this](VkDeviceMemory allocation) { free_pooled_memory(allocation); });
         memory_pool.discarded += released;
         return released;
+    }
+
+    size_t release_available_memory() {
+        return release_idle_memory(IdleComputeMemory::Place::Card) +
+               release_idle_memory(IdleComputeMemory::Place::Host);
     }
 
     // `allocation_status`, when given, receives the ALLOCATION's result only (VK_SUCCESS for a pool
@@ -1558,34 +1552,13 @@ struct VulkanComputeContext : DispatchObjects {
             std::getenv("PROSPER_COMPUTE_MEMORY_POOL_EXACT") == nullptr;
         if (compute_memory_pool_enabled()) {
             std::lock_guard<std::mutex> lock(memory_pool.mutex);
-            auto found = memory_pool.available.find(key);
-            // Vulkan permits binding an allocation larger than the resource's memory requirement.
             // Exact-size-only reuse fragmented Astro Bot's 256 MiB pool across many nearly-identical
             // image/staging sizes, forcing hundreds of fresh AMD BO allocations and kernel page-zero
-            // passes. On an exact miss, reuse the smallest available allocation of the same memory
-            // type that is large enough. Keep its REAL size in active so release/accounting remain
-            // exact and a large allocation is never accidentally treated as a smaller one.
-            if ((found == memory_pool.available.end() || found->second.empty()) &&
-                best_fit_reuse) {
-                auto best = memory_pool.available.end();
-                for (auto candidate = memory_pool.available.begin();
-                     candidate != memory_pool.available.end(); ++candidate) {
-                    if (candidate->second.empty() || candidate->first.memory_type != memory_type ||
-                        candidate->first.bytes < bytes)
-                        continue;
-                    if (best == memory_pool.available.end() ||
-                        candidate->first.bytes < best->first.bytes)
-                        best = candidate;
-                }
-                found = best;
-            }
-            if (found != memory_pool.available.end() && !found->second.empty()) {
-                const ComputeMemoryKey allocation_key = found->first;
-                const VkDeviceMemory allocation = found->second.back();
-                found->second.pop_back();
-                if (found->second.empty()) memory_pool.available.erase(found);
-                memory_pool.cached_bytes -= allocation_key.bytes;
-                --memory_pool.cached_allocations;
+            // passes. The block keeps its REAL size in active so release/accounting remain exact and a
+            // large allocation is never accidentally treated as a smaller one.
+            if (const auto idle =
+                    memory_pool.idle.take(memory_place(memory_type), key, !best_fit_reuse)) {
+                const auto& [allocation_key, allocation] = *idle;
                 ++memory_pool.hits;
                 memory_pool.active.emplace(allocation, allocation_key);
                 if (persistently_map && persistent_mapping_enabled() &&
@@ -1684,61 +1657,37 @@ struct VulkanComputeContext : DispatchObjects {
         }
         const ComputeMemoryKey key = found->second;
         memory_pool.active.erase(found);
-        constexpr size_t max_cached_allocations = 2048;
-        const VkDeviceSize limit = compute_memory_pool_limit();
-        memory_pool.recency.touch(key);
-        const auto fits = [&] {
-            return memory_pool.cached_allocations < max_cached_allocations && key.bytes <= limit &&
-                   memory_pool.cached_bytes <= limit - key.bytes;
-        };
-        const auto discard = [&](VkDeviceMemory memory) {
+        const auto discard = [this](VkDeviceMemory memory) {
             ++memory_pool.discarded;
-            if (memory_pool.persistent_mappings.erase(memory)) vkUnmapMemory(device, memory);
-            prosper::gpu::free_device_memory(device, memory);
+            free_pooled_memory(memory);
         };
-        const auto evict = [&](const ComputeMemoryKey& old, VkDeviceMemory memory) {
-            memory_pool.cached_bytes -= old.bytes;
-            --memory_pool.cached_allocations;
-            discard(memory);
-        };
-        if (key.bytes > limit ||
-            !memory_pool.recency.make_room(memory_pool.available, key, fits, evict)) {
+        const IdleComputeMemory::Place place = memory_place(key.memory_type);
+        if (!memory_pool.idle.keep(place, {key, allocation}, compute_memory_pool_limit(), discard))
             discard(allocation);
-            return;
-        }
-        memory_pool.available[key].push_back(allocation);
-        memory_pool.cached_bytes += key.bytes;
-        ++memory_pool.cached_allocations;
     }
 
     ComputeMemoryPoolStats memory_pool_stats() {
         std::lock_guard<std::mutex> lock(memory_pool.mutex);
-        return {memory_pool.cached_bytes, memory_pool.cached_allocations, memory_pool.hits,
-                memory_pool.misses, memory_pool.discarded};
+        return {memory_pool.idle.bytes(IdleComputeMemory::Place::Card),
+                memory_pool.idle.bytes(IdleComputeMemory::Place::Host),
+                memory_pool.idle.count(),
+                memory_pool.hits,
+                memory_pool.misses,
+                memory_pool.discarded};
     }
 
     void release_cached_memory() {
         if (!device) return;
+        release_available_memory();
         std::lock_guard<std::mutex> lock(memory_pool.mutex);
-        for (const auto& [key, allocations] : memory_pool.available) {
-            (void)key;
-            for (VkDeviceMemory allocation : allocations) {
-                if (memory_pool.persistent_mappings.erase(allocation))
-                    vkUnmapMemory(device, allocation);
-                prosper::gpu::free_device_memory(device, allocation);
-            }
-        }
         for (const auto& [allocation, key] : memory_pool.active) {
             (void)key;
             if (memory_pool.persistent_mappings.erase(allocation))
                 vkUnmapMemory(device, allocation);
             prosper::gpu::free_device_memory(device, allocation);
         }
-        memory_pool.available.clear();
         memory_pool.active.clear();
         memory_pool.persistent_mappings.clear();
-        memory_pool.cached_bytes = 0;
-        memory_pool.cached_allocations = 0;
     }
 
     void release_cached_buffers() {
@@ -14326,12 +14275,26 @@ bool execute_live_compute_items(const std::vector<prosper::gpu::ComputeItem>& it
     static VulkanComputeContext* context_ptr = new VulkanComputeContext();
     static const bool context_ready = [] {
         const bool ok = context_ptr->init();
+        if (ok)
+            prosper::gpu::idle_compute_memory_release().store(
+                [](VkDevice device) -> size_t {
+                    VulkanComputeContext* const context =
+                        g_live_compute_context.load(std::memory_order_acquire);
+                    // On a GPU without memory of its own, everything idle is in the way.
+                    return !context || context->device != device ? 0
+                           : compute_memory_is_discrete()
+                               ? context->release_idle_memory(IdleComputeMemory::Place::Card)
+                               : context->release_available_memory();
+                },
+                std::memory_order_release);
         // Registered even when init() failed: partially constructed Vulkan state still has to be
         // released while the loader is alive. If std::atexit itself fails there is nothing useful
         // to do but say so — the context then simply outlives the process, as RenderVkCtx does.
         if (std::atexit([] {
                 VulkanComputeContext* doomed = context_ptr;
                 context_ptr = nullptr;
+                prosper::gpu::idle_compute_memory_release().store(nullptr,
+                                                                  std::memory_order_release);
                 g_live_compute_context.store(nullptr, std::memory_order_release);
                 // Returning early from ~VulkanComputeContext would still destroy all of its member
                 // caches after the destructor body. When a lost-device submission has no completion
@@ -14520,12 +14483,13 @@ bool execute_live_compute_items(const std::vector<prosper::gpu::ComputeItem>& it
                     (unsigned long long)gpu_retile_compare_recordings().load(std::memory_order_relaxed));
                 const ComputeMemoryPoolStats pool = context.memory_pool_stats();
                 std::fprintf(stderr,
-                    "[render-timing] compute_memory_pool hits=%llu misses=%llu cached=%zu "
-                    "%.1f MiB discarded=%llu\n",
-                    (unsigned long long)pool.hits, (unsigned long long)pool.misses,
-                    pool.cached_allocations,
-                    static_cast<double>(pool.cached_bytes) / (1024.0 * 1024.0),
-                    (unsigned long long)pool.discarded);
+                             "[render-timing] compute_memory_pool hits=%llu misses=%llu cached=%zu "
+                             "card %.1f MiB host %.1f MiB discarded=%llu\n",
+                             (unsigned long long)pool.hits, (unsigned long long)pool.misses,
+                             pool.cached_allocations,
+                             static_cast<double>(pool.card_bytes) / (1024.0 * 1024.0),
+                             static_cast<double>(pool.host_bytes) / (1024.0 * 1024.0),
+                             (unsigned long long)pool.discarded);
                 std::fprintf(stderr,
                     "[render-timing] compute_image_source snapshots=%llu %.1f MiB "
                     "storage_results=%llu %.1f MiB result_fallbacks=%llu %.1f MiB "
