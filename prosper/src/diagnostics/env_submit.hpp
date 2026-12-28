@@ -82,6 +82,12 @@ struct SubmitEnvScope {
     SubmitEnvScope& operator=(const SubmitEnvScope&) = delete;
 };
 
+// The read behind the two macros below. prosper changes its own environment before the guest starts,
+// and tests do so between submits, never while another thread reads it.
+inline const char* read_switch(const char* name) {
+    return std::getenv(name);   // NOLINT(concurrency-mt-unsafe): nobody edits it concurrently
+}
+
 // What `read` answers, asked again once per submit and thread, and at every call outside a submit. Each
 // lambda has its own memory, so it must depend on nothing but the environment.
 template <typename Read>
@@ -104,9 +110,9 @@ auto once_per_submit(Read read) {
 // IS THE CALL SITE, as it is for PROSPER_ENV_ON: each textual expansion owns its own thread_local
 // pair, so two sites reading the same name sample independently and neither can freeze the other.
 #define PROSPER_ENV_ON_PER_SUBMIT(name)                                                            \
-    (prosper::diag::once_per_submit([] { return std::getenv(name) != nullptr; }))
+    (prosper::diag::once_per_submit([] { return prosper::diag::read_switch(name) != nullptr; }))
 
 // The value, for a switch that carries one. Only its absence is remembered, the usual and expensive
 // case; a switch that is set is read live, so no pointer into the environment is kept.
 #define PROSPER_ENV_VALUE_PER_SUBMIT(name)                                                         \
-    (PROSPER_ENV_ON_PER_SUBMIT(name) ? std::getenv(name) : nullptr)
+    (PROSPER_ENV_ON_PER_SUBMIT(name) ? prosper::diag::read_switch(name) : nullptr)

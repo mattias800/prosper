@@ -105,10 +105,12 @@ bool writer_provenance_enabled() {
     // Asked once per draw, and it reads four environment names.
     return diag::once_per_submit([] {
         const auto given = [](const char* text) { return text && *text; };
+        // NOLINTBEGIN(concurrency-mt-unsafe): nobody edits the environment concurrently
         return writer_provenance_full_enabled() || provenance_addr_watch().active ||
                given(std::getenv("PROSPER_PROVENANCE_DIM")) ||
                given(std::getenv("PROSPER_RESOURCE_HASH_DIM")) ||
                given(std::getenv("PROSPER_GPU_TIMELINE_DEPTH_HASH_DIM"));
+        // NOLINTEND(concurrency-mt-unsafe)
     });
 }
 

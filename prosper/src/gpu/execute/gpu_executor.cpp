@@ -10529,8 +10529,8 @@ bool realize_retained_draw(const GpuState& st, size_t index, float scale_x, floa
     GpuState::Draw draw;
     if (!resolve_indirect_draw_arguments(st, st.draws[index], draw))
         return note(RealizationFailureReason::IndirectArguments);
-    const bool log =
-        PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") || PROSPER_ENV_ON("PROSPER_EXECLOG");
+    const bool log = PROSPER_ENV_ON_PER_SUBMIT("PROSPER_GFXLOG") ||
+                     PROSPER_ENV_ON("PROSPER_EXECLOG");   // NOLINT(concurrency-mt-unsafe): cached
     const host::GpuResultReaderScope result_reader(host::GpuResultReader::Graphics);
     if (!realize_draw_item(draw_state, &draw, draw.index_count, 0x10000, log, item, failure, true,
                            nullptr, raw_context, std::move(scalar.point), std::move(scalar.bank))) {
