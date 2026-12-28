@@ -88,7 +88,8 @@ struct BoundImage {
     GpuRetilePipeline* fused_retile = nullptr;
     GpuRetileParameters retile_parameters{};
     bool direct_retile = false;
-    bool shader_wrote_staging() const { return direct_retile && !retile_device_linear.buffer; }
+    // The row-major result is in retile_device_linear and was not copied to the staging buffer.
+    bool linear_on_device = false;
     uint32_t image_retile_index = 0;
     VkFormat materialized_format = VK_FORMAT_UNDEFINED;
     bool storage = false;               // descriptor/representation, independent of access

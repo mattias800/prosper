@@ -210,4 +210,43 @@ private:
     std::vector<CachedDeviceCopy*> used_;   // map nodes: pinned by the dispatch, so they stay put
 };
 
+// Chooses what the shader is given for every buffer of a dispatch.
+// `Context` also supplies `buffer_cache`, `shared_device_buffer` and `storage_buffer_offset_alignment`.
+template <class Context, class Buffers>
+void plan_device_buffers(Context& ctx, Buffers& buffers, bool discrete,
+                         DispatchDeviceBuffers& device_buffers) {
+    for (auto& buffer : buffers) {
+        buffer.shader_buffer = buffer.buffer;
+        buffer.shader_offset = buffer.buffer_offset;
+    }
+    if (!compute_device_buffers_enabled() ||
+        !host_memory_crosses_bus(discrete, ctx.memory, UINT32_MAX))
+        return;
+    std::vector<DispatchDeviceBinding> bindings(buffers.size());
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        const auto& buffer = buffers[i];
+        // Guest memory bound in place has to be seen as it changes.
+        if (buffer.alias_of != SIZE_MAX || buffer.in_place) continue;
+        auto& binding = bindings[i];
+        binding.host = buffer.buffer;
+        binding.offset = buffer.buffer_offset;
+        binding.bytes = binding.host_bytes = buffer.bytes;
+        binding.writable = buffer.writable;
+        binding.unchanged = buffer.upload_skipped;
+        if (!buffer.persistent) continue;
+        const auto cached = ctx.buffer_cache.find(buffer.cache_key);
+        if (cached == ctx.buffer_cache.end()) continue;
+        binding.cached = &cached->second.device_copy;
+        binding.host_bytes = cached->first.bytes;
+    }
+    device_buffers.plan(ctx, ctx.shared_device_buffer, ctx.storage_buffer_offset_alignment,
+                        bindings);
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        const size_t owner = buffers[i].alias_of == SIZE_MAX ? i : buffers[i].alias_of;
+        if (!bindings[owner].host) continue;
+        buffers[i].shader_buffer = bindings[owner].shader_buffer;
+        buffers[i].shader_offset = bindings[owner].shader_offset;
+    }
+}
+
 }   // namespace prosper::frontend

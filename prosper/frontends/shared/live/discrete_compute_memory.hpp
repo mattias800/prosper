@@ -112,6 +112,12 @@ inline uint32_t retile_output_memory_type(const VkPhysicalDeviceMemoryProperties
     return type;
 }
 
+// Row-major results that no CPU reads, so they never crossed the bus. For tests.
+inline std::atomic<uint64_t>& row_major_results_left_on_device() {
+    static std::atomic<uint64_t> count{0};
+    return count;
+}
+
 // Whether shaders on a discrete GPU work on device copies of what used to be bound from the host.
 inline bool compute_device_buffers_enabled() {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
