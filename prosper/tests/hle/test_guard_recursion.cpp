@@ -13,6 +13,7 @@
 #include "host/platform/detached_thread.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
+#include "guest_entry.hpp"
 
 #include <gtest/gtest.h>
 
@@ -154,12 +155,16 @@ TEST(GuardRecursion, SameThreadCallOnceRecursionRunsTheCallbackOnceAndReportsDon
     ASSERT_NE(g_once, nullptr);
     uint32_t flag = 0;
     g_once_flag_addr = U(&flag);
-    g_once_cb_addr = U((void*)&once_recursive_cb);
+    g_once_cb_addr = test::GuestEntry<&once_recursive_cb>::address();
     g_once_cb_calls.store(0);
     g_once_recursive_ret.store(~0ull);
     std::atomic<uint64_t> outer{~0ull};
     const bool done = run_bounded(
-        [&] { outer.store(g_once(U(&flag), U((void*)&once_recursive_cb), 0, 0, 0, 0)); }, 3000);
+        [&] {
+            outer.store(
+                g_once(U(&flag), test::GuestEntry<&once_recursive_cb>::address(), 0, 0, 0, 0));
+        },
+        3000);
     EXPECT_TRUE(done) << "recursive std::call_once returns (no self-deadlock)";
     if (!done) exit_with_blocked_worker("recursive std::call_once");
     EXPECT_EQ(g_once_cb_calls.load(), 1) << "call_once callback runs exactly once under recursion";
@@ -177,7 +182,8 @@ TEST(GuardRecursion, ConcurrentCallOnceRaceRunsTheCallbackExactlyOnceForBothThre
     const bool done = run_bounded(
         [&] {
             auto worker = [&] {
-                uint64_t r = g_once(U(&flag), U((void*)&once_plain_cb), 0, 0, 0, 0);
+                uint64_t r =
+                    g_once(U(&flag), test::GuestEntry<&once_plain_cb>::address(), 0, 0, 0, 0);
                 if (r == 1) ones.fetch_add(1);
             };
             std::thread a(worker), b(worker);
@@ -190,4 +196,57 @@ TEST(GuardRecursion, ConcurrentCallOnceRaceRunsTheCallbackExactlyOnceForBothThre
     EXPECT_EQ(g_once_plain_calls.load(), 1)
         << "call_once callback runs exactly once across threads";
     EXPECT_EQ(ones.load(), 2) << "both threads see call_once as done (return 1)";
+}
+
+namespace {
+void* g_once_seen[3] = {};
+int once_arguments_cb(void* flag, void* arg, void** context) {
+    g_once_seen[0] = flag;
+    g_once_seen[1] = arg;
+    g_once_seen[2] = context ? *context : arg;
+    return 1;
+}
+}   // namespace
+
+// The callback is guest code: it reads its arguments from the guest's registers and may overwrite
+// registers a Windows callee must keep, so the flag has to be the caller's own afterwards.
+TEST(GuardRecursion, CallOncePassesTheGuestItsArgumentsAndMarksTheRightFlag) {
+    resolve_handlers();
+    ASSERT_NE(g_once, nullptr);
+    uint32_t flag = 0;
+    int argument = 0;
+    EXPECT_EQ(
+        g_once(U(&flag), test::GuestEntry<&once_arguments_cb>::address(), U(&argument), 0, 0, 0),
+        1u);
+    EXPECT_EQ(g_once_seen[0], &flag);
+    EXPECT_EQ(g_once_seen[1], &argument);
+    EXPECT_EQ(g_once_seen[2], nullptr) << "the context slot exists and starts empty";
+    EXPECT_EQ(flag, 1u);
+}
+
+namespace {
+std::atomic<int> g_pthread_once_calls{0};
+void pthread_once_init() {
+    g_pthread_once_calls.fetch_add(1);
+}
+}   // namespace
+
+// Same boundary for scePthreadOnce. The guest libc's allocator setup goes through it: "done" stored
+// anywhere but in the control word leaves the word at 2, and the second call waits for ever.
+TEST(GuardRecursion, PthreadOnceMarksTheRightControlAndTheSecondCallReturns) {
+    resolve_handlers();
+    static HleFn once;
+    once = Hle::lookup(nid_hash("scePthreadOnce"));
+    ASSERT_NE(once, nullptr);
+    static std::atomic<int> control{0};
+    const bool done = run_bounded(
+        [] {
+            for (int i = 0; i < 2; i++)
+                once(U(&control), test::GuestEntry<&pthread_once_init>::address(), 0, 0, 0, 0);
+        },
+        3000);
+    EXPECT_EQ(control.load(), 1);
+    EXPECT_EQ(g_pthread_once_calls.load(), 1);
+    EXPECT_TRUE(done) << "the second scePthreadOnce returns";
+    if (!done) exit_with_blocked_worker("second scePthreadOnce");
 }

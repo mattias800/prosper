@@ -8,6 +8,7 @@
 #include "fixtures/test_scratch.h"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
+#include "hle/guest_entry.hpp"
 #include <gtest/gtest.h>
 #include <windows.h>
 #include <pthread.h>
@@ -232,13 +233,13 @@ TEST_F(NativeHostWaitProducers, ContendedOnceNamesOnlyTheWaitingControlAndPreser
     std::thread owner([&] {
         WorkerRegistration registration;
         owner_id.store(registration.native_id, std::memory_order_release);
-        first = once((uint64_t)&control, (uint64_t)&held_once_init, 0, 0, 0, 0);
+        first = once((uint64_t)&control, test::GuestEntry<&held_once_init>::address(), 0, 0, 0, 0);
     });
     EXPECT_TRUE(await([&] { return once_entered.load(std::memory_order_acquire); }));
     std::thread waiter([&] {
         WorkerRegistration registration;
         waiter_id.store(registration.native_id, std::memory_order_release);
-        second = once((uint64_t)&control, (uint64_t)&held_once_init, 0, 0, 0, 0);
+        second = once((uint64_t)&control, test::GuestEntry<&held_once_init>::address(), 0, 0, 0, 0);
     });
     NativeHostWaitRecord record{};
     EXPECT_TRUE(await([&] {
@@ -250,7 +251,9 @@ TEST_F(NativeHostWaitProducers, ContendedOnceNamesOnlyTheWaitingControlAndPreser
     EXPECT_EQ(record.timeout_us, 0u);
     EXPECT_EQ(native_host_wait_registry().snapshot(owner_id.load(), {}).found, 0u)
         << "running the initializer is not the contended wait site";
-    EXPECT_EQ(once((uint64_t)&independent, (uint64_t)&independent_once_init, 0, 0, 0, 0), 0u);
+    EXPECT_EQ(once((uint64_t)&independent, test::GuestEntry<&independent_once_init>::address(), 0,
+                   0, 0, 0),
+              0u);
     EXPECT_EQ(independent_calls.load(), 1u)
         << "diagnostics must not serialize independent controls";
     once_release.store(true, std::memory_order_release);
@@ -262,8 +265,9 @@ TEST_F(NativeHostWaitProducers, ContendedOnceNamesOnlyTheWaitingControlAndPreser
     EXPECT_EQ(once_calls.load(), 1u);
     EXPECT_EQ(native_host_wait_registry().snapshot(waiter_id.load(), {}).found, 0u);
     const auto before = native_host_wait_registry().snapshot(GetCurrentThreadId(), {});
-    EXPECT_EQ(once((uint64_t)&control, (uint64_t)&held_once_init, 0, 0, 0, 0), 0u);
+    EXPECT_EQ(once((uint64_t)&control, test::GuestEntry<&held_once_init>::address(), 0, 0, 0, 0),
+              0u);
     EXPECT_EQ(native_host_wait_registry().snapshot(GetCurrentThreadId(), {}).entered_run,
               before.entered_run);
-    EXPECT_EQ(once(0, (uint64_t)&held_once_init, 0, 0, 0, 0), 0x80020016ull);
+    EXPECT_EQ(once(0, test::GuestEntry<&held_once_init>::address(), 0, 0, 0, 0), 0x80020016ull);
 }
