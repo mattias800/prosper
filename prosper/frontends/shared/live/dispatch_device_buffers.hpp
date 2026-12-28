@@ -203,7 +203,6 @@ public:
                 command, host, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     }
 
-
     bool in_use() const { return !fills_.empty() || !returns_.empty() || !used_.empty(); }
     // The dispatch has completed, results included. Without this call no lasting copy is trusted.
     void completed() {
