@@ -5,6 +5,18 @@ status: current
 
 # Dragon Quest VII Reimagined (`PPSA17942`) — title/name-entry status
 
+**2026-12-28: the opening movie plays, and the world is no longer white.** Two causes, both in prosper:
+- *The black screen with music after the logos is the opening movie* (`sms_opening_en.usm`). prosper
+  decoded it and then lost each picture: a depth-only pass that still names the movie's 1920x1080 surface
+  replaced it with an empty 3840x2160 one (#5740, fixed by #5743). Older text here called that black
+  screen "authored"; it is corrected below.
+- *Buildings, cliffs and whole scenes blown to white* were reflections read from the wrong cube. The game
+  keeps its reflection probes in one array of cubes, and prosper gave every draw the first cube's six
+  faces (#4767, fixed by #5741).
+
+Seen on Windows, RTX 4090, from a saved game in Pilchard Bay. For about 40 s after loading the picture is
+still nearly white, at 1 to 2 frames per second; that is not explained. Not looked at on AMD yet.
+
 **NVIDIA, 2026-12-27.** The title screen on an RTX 4090 (Windows, `prosper-app`) had only the logo: sky,
 clouds and sea were black. They were drawn, and then multiplied by the game's fog volume, which said
 "fully opaque". The compute program that fills it (hash `b37ebd5df804a316`) was refused where a guest
@@ -38,10 +50,9 @@ in this flow; #1553 incorrectly attributed the already-visible post-Cross prompt
 press. The Cross-only continuation validates the next confirmation through name entry, but the
 name-entry screen is not a gameplay milestone.
 
-The same build can remain black after the startup sequence when run with **no input**. That is authored
-Slate state, not a lost final composite: current-master operation-prefix replay shows a coherent
-sky/ocean/title scene after draw 92, then draw 94 deliberately covers it with opaque black. Routed input
-changes the foreground lifecycle and reveals the title. The remaining visual/performance work is tracked
+With **no input** the screen used to stay black after the startup sequence. That was the opening movie, lost
+by prosper (#5740): draw 94 covers the title scene with opaque black, and draw 95 lays the movie picture on
+top. Cross skips the movie and shows the title. The remaining visual/performance work is tracked
 by #1486; the earlier recompiler gap was fixed by #1483.
 
 > Naming note: this dump is labelled `DOLL` in the older docs (`DOLL_LOADING_PROGRESSION.md`,
@@ -250,6 +261,10 @@ per submit continuously from t≈5 s to the end of the run. The black frames are
 guest, but they are also not evidence that the rendered scene is missing.
 
 ## Historical no-input black-frame investigation
+
+**Superseded 2026-12-28.** Draw 95 is the opening movie, and its empty 1920x1080 sample was prosper's defect
+(#5740), not the game's state. The first suspicion below, that a later 3840x2160 pass replaced the
+1920x1080 surface at one address, was right.
 
 This section preserves the investigation that localized the late no-input composite. Its original
 draw-95 conclusion was wrong and is corrected in **What is actually established** below.
@@ -462,7 +477,7 @@ Exported alpha is `s18 * clamp(sampled)`. The surface it samples decodes to all 
 `med3(-2.0, 0, 1.0) == 0`, alpha is 0, and under its `SRC_ALPHA`/`ONE_MINUS_SRC_ALPHA` blend the draw is
 a **no-op**. It cannot be blacking the frame.
 
-**Withdrawn: "the 4K composite underneath is over-exposed."** Same provenance, not re-measured on a
+**Withdrawn, then confirmed in gameplay (#4767, 2026-12-28): "the 4K composite underneath is over-exposed."** At the time: same provenance, not re-measured on a
 current build.
 
 ## What is actually established (measured, current)
@@ -480,8 +495,9 @@ current build.
   40-byte Slate vertex records carry packed color `0xFF000000` = `(0,0,0,1)`. The vertex and fragment
   shaders decode and multiply that value normally. Suppressing this draw would discard guest-authored
   UI state.
-- **Draw 95 is the foreground layer.** In the no-input capture its sample is empty and its computed
-  alpha is zero, so it is a no-op and draw 94 remains visible. In an older visible capture the same
+- **Draw 95 is the foreground layer, and without input that is the opening movie.** In the no-input capture
+  its sample is empty, because prosper had lost the movie picture (#5740). Its computed alpha is then
+  zero, so it is a no-op and draw 94 remains visible. In an older visible capture the same
   draw/state samples a non-empty 3840x2160 foreground surface. Routed input changes this lifecycle and
   exposes the title.
 - **The remaining zero-clear compute is separate.** Its live direct descriptor decodes to a bounded
@@ -733,6 +749,9 @@ upper-right, a cliff face enters from the left, and the minimap scrolls to match
 
 ### The composite: geometry is correct, the lit-material shading is not
 
+**Fixed 2026-12-28 by #5741.** The lit surfaces took their reflections from the wrong cube of a cube array
+(#4767). What follows was measured before that.
+
 Reviewed by eye on the checked-in captures, and the distinction matters for where to look next.
 **The geometry is right** — the harbour house, its door and windows, the rowing boat, the cliffs,
 the foliage and the character are all in the correct places at the correct shapes. **The 2D/UI path
@@ -822,6 +841,11 @@ route, settings and observed checkpoint; a run with opt-in `PROSPER_NULL_PAGE=1`
 by that setting. No new runtime result or rung change is claimed here.
 
 ## Ruled out — eliminated, do not re-run these
+- **The black screen without input: not authored by the game (2026-12-28).** The trace of its 1920x1080 surface
+  shows a movie picture drawn into it, and then a pass with color writes off that replaces it at
+  3840x2160. A replay of the same frame shows the movie. #5740, #5743.
+- **The white world: not the exposure and not the fog (2026-12-28).** A replay of a white frame with only the
+  cube-array change shows the scene in normal colors. #4767, #5741.
 - **Pale sea and grey clouds on the title screen (2026-12-27): not wrong shader values and not the fog
   constants.** The draws ran with context registers an earlier pass had left behind. The game asks AGC to
   save, reset and restore them (NID `qj7QZpgr9Uw`), and prosper ignored the call. Fixed by #5714.
@@ -1111,8 +1135,8 @@ blocker.
    wrong. **Every routed capture in this project is timing-dependent, so add no logging variable to a
    scripted route without re-establishing the baseline under the same variable.** This nearly produced a
    phantom title-screen regression report on a clean master.
-8. **A no-input black frame here is the authored Slate state, and it will invert a cross-platform
-   conclusion if taken as data.** Also 2026-08-10: a default 90 s launch is black with
+8. **A no-input black frame here was the lost opening movie (#5740; this item first said "the authored Slate
+   state"), and it will invert a cross-platform conclusion if taken as data.** Also 2026-08-10: a default 90 s launch is black with
    `pixel-distinct=1`, and it was one step away from being published as "Linux composites black with zero
    wave64 skips, therefore wave64 cannot explain the Windows black composite" — a *falsification* of the
    leading hypothesis (#2448) drawn entirely from a state this document and
@@ -1123,6 +1147,10 @@ blocker.
 
 ## What has been fixed
 
+- **#4767 (by #5741)** — draws read the cube they ask for from an array of cubes. Before, every draw got the
+  first cube, and lit surfaces blew out to white.
+- **#5740 (by #5743)** — a depth-only pass that grows past the color target it names leaves that target alone.
+  Before, it wiped every picture of the opening movie.
 - **#5604 (partly)** — on NVIDIA (32-lane fragment subgroups) two of the title's fragment programs were refused
   because their subgroup votes could not be proved independent of the width. Admitting them restores the blue glow
   behind the title logo. The rest, light loops with votes inside, run as partly filled waves since ADR 0041.
@@ -1165,9 +1193,9 @@ blocker.
 
 - The "mostly white" title composition (#1373) — fixed by #1411. The checked-in screenshot now shows
   the localized title rather than `MENUNAME_Title_001`.
-- The premise that no-input black means the title scene failed to render. Use the checked-in route;
-  draw 92 already contains the coherent scene and authored draw 94 covers it while that UI state is
-  active.
+- The premise that no-input black means the title scene failed to render, or that the game wants it black.
+  Draw 92 already contains the coherent scene; draws 94 and 95 lay the opening movie over it, and prosper
+  lost the movie until #5743.
 - Everything in the **Ruled out** section above.
 - The two withdrawn conclusions in **Superseded analysis** — in particular, do not re-derive "draw 95
   blacks the frame"; its shader has been read and it is a no-op with the texels it receives.

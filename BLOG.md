@@ -21,6 +21,19 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-28
 
+### Dragon Quest VII plays its opening movie, and its world has colors again
+
+*Dragon Quest VII Reimagined* now shows its opening movie, where there was a black screen with music, and
+the town of Pilchard Bay, where there was mostly white
+([tracker](https://github.com/mattias800/prosper/issues/1874)).
+
+![Dragon Quest VII, the opening movie: Estard as a small island](assets/screenshots/dragon-quest-vii-opening-movie-1-20261228.webp)
+![Dragon Quest VII, the opening movie: a temple with torches](assets/screenshots/dragon-quest-vii-opening-movie-2-20261228.webp)
+![Dragon Quest VII, the opening movie: running from slimes](assets/screenshots/dragon-quest-vii-opening-movie-3-20261228.webp)
+![Dragon Quest VII, Pilchard Bay by day](assets/screenshots/dragon-quest-vii-pilchard-bay-20261228.webp)
+![Dragon Quest VII, a cave by the beach](assets/screenshots/dragon-quest-vii-cave-20261228.webp)
+![Dragon Quest VII, the sea at night](assets/screenshots/dragon-quest-vii-night-sea-20261228.webp)
+
 ### Earthion plays
 
 The television is on: *Earthion* now shows its title screen, its story and the first stage, where
