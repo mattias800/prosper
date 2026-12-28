@@ -295,10 +295,11 @@ protected:
 // The guest changes the inputs while earlier dispatches may still read them. On a discrete GPU all of
 // them go through one block of card memory, which has to grow for the larger ones.
 TEST_F(LiveComputeUnwaited, EachDispatchReadsItsOwnInputs) {
-    std::vector<uint32_t> small(16), one(200'000), two(200'000);
+    std::vector<uint32_t> small(16), tiny(16), one(200'000), two(200'000);
     for (uint32_t i = 1; i <= 5; ++i) {
         store(small, i << 24);
-        write_image(small, small);
+        store(tiny, i << 18);
+        write_image(small, tiny);
         store(small, i << 24 | 0x5a0000u);
         store(one, i << 20);
         write_image(small, one);

@@ -113,6 +113,15 @@ TEST_F(DeviceBufferPlan, WithoutDeviceMemoryTheWindowInHostMemoryIsBound) {
     EXPECT_EQ(bindings[0].shader_offset, 512u);
 }
 
+TEST_F(DeviceBufferPlan, ABlockTheGpuMayStillUseIsNeitherGrownNorDestroyed) {
+    shared_.buffer = fake(0x30);
+    shared_.bytes = kMiB;
+    EXPECT_EQ(planned(whole(kMiB, nullptr, false)), fake(0x30));
+    gpu_.completion_unproven = true;
+    EXPECT_EQ(planned(whole(2 * kMiB, nullptr, false)), fake(0x10));
+    EXPECT_EQ(shared_.buffer, fake(0x30));
+}
+
 TEST_F(DeviceBufferPlan, OnlyACopyOfTheWholeResultCanBeLeftToTheComparison) {
     CachedDeviceCopy copy = existing(8 * kMiB, true);
     EXPECT_EQ(planned(whole(8 * kMiB, &copy, true)), fake(0x20));
