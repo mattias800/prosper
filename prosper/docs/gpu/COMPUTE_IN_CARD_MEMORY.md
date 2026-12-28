@@ -24,6 +24,16 @@ memory. The output of tiling and untiling stays in device memory (#5613).
   decides that while the dispatch is recorded. A new CPU reader of `layout_source` has to be added
   there, or it finds a null pointer. The hand-over to the renderer shares one function with it
   (`renderer_takes_cpu_snapshot`) for that reason.
+- **A buffer result that repeats is not copied home.** The previous result is kept on the card from
+  1 MiB up (8 MiB where the comparison would cross the bus). After one unchanged result the next one
+  gets no copy: the comparison writes the 16-byte words that changed to the host buffer as well. So
+  the host buffer has to hold the previous result at that point. An unchanged source does not prove
+  that: a dispatch that only reads the buffer may have uploaded newer guest bytes in between.
+  `result_current` in the buffer cache does.
+  `PROSPER_COPY_UNCHANGED_COMPUTE_RESULTS=1` is the control arm.
+- **An image copied to another by way of a buffer** (`bridged_image_copy.hpp`) uses a buffer on the
+  card. An RTX 4090 needs 5.2 ms to write a 3200x1800 stencil plane to host memory and 0.06 ms to
+  its own; a depth plane differs far less (0.88 and 0.69 ms).
 - **Memory pressure.** Device copies are dropped before an allocation is given up.
 
 ## Ruled out

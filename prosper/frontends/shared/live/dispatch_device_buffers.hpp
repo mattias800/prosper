@@ -12,6 +12,10 @@
 // - The others share one block that the context keeps and every dispatch fills anew. That works
 //   because a dispatch completes before the next one is recorded.
 // - Whatever finds no device memory is bound from host memory, as before.
+// - A result that was the same as the one before last time is probably the same again. Then no copy
+//   brings it back: the comparison of the two, which runs on the card, writes the words that did
+//   change to the host buffer. That is slower than a copy if everything changed, and it is nothing
+//   at all if nothing did.
 #pragma once
 #include "diagnostics/exit_census.hpp"
 #include "shared/live/discrete_compute_memory.hpp"
@@ -25,6 +29,7 @@ namespace prosper::frontend {
 struct DispatchDeviceBufferStats {
     std::atomic<uint64_t> dispatches{0}, filled_bytes{0}, returned_bytes{0};
     std::atomic<uint64_t> host_bindings{0};   // bound from host memory although a card has its own
+    std::atomic<uint64_t> uncopied_bytes{0};   // results the comparison brings home
 };
 // Never destroyed: the report runs at exit.
 inline DispatchDeviceBufferStats& dispatch_device_buffer_stats() {
@@ -35,10 +40,12 @@ inline DispatchDeviceBufferStats& dispatch_device_buffer_stats() {
             if (!dispatches) return false;
             std::fprintf(stderr,
                          "[device-buffers] %llu compute dispatches worked in device memory: "
-                         "%.1f MiB copied in, %.1f MiB back; %llu buffers stayed in host memory\n",
+                         "%.1f MiB copied in, %.1f MiB back, %.1f MiB not copied back because only "
+                         "changes were written; %llu buffers stayed in host memory\n",
                          static_cast<unsigned long long>(dispatches),
                          static_cast<double>(all.filled_bytes.load()) / 1048576.0,
                          static_cast<double>(all.returned_bytes.load()) / 1048576.0,
+                         static_cast<double>(all.uncopied_bytes.load()) / 1048576.0,
                          static_cast<unsigned long long>(all.host_bindings.load()));
             return true;
         });
@@ -51,6 +58,7 @@ inline DispatchDeviceBufferStats& dispatch_device_buffer_stats() {
 struct CachedDeviceCopy {
     DeviceBuffer storage;
     bool current = false;   // holds the bytes of the host buffer
+    bool result_repeats = false;   // the last comparison found the result unchanged
     // Only while no dispatch uses it.
     template <class Context>
     void drop(Context& ctx) {
@@ -147,9 +155,32 @@ public:
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
 
-    // After the dispatch: afterwards the host buffers hold the results, readable by the host and by
-    // later commands.
+    // Call after plan(). True: `host` gets no copy, and the comparison has to write every change of
+    // the result to it. The host buffer must hold the previous result now.
+    bool leave_to_comparison(VkBuffer host, VkDeviceSize bytes) {
+        const auto of_host = [&](const Copy& copy) { return copy.to == host; };
+        const auto partial = [&](const Copy& copy) {
+            return of_host(copy) && (copy.region.dstOffset || copy.region.size != bytes);
+        };
+        if (std::none_of(returns_.begin(), returns_.end(), of_host) ||
+            std::any_of(returns_.begin(), returns_.end(), partial))
+            return false;
+        std::erase_if(returns_, of_host);
+        compared_.push_back(host);
+        dispatch_device_buffer_stats().uncopied_bytes.fetch_add(bytes, std::memory_order_relaxed);
+        return true;
+    }
+
+    // After the dispatch and before the comparison: afterwards the host buffers hold the results,
+    // readable by the host and by later commands.
     void record_return(VkCommandBuffer command) const {
+        if (!compared_.empty())
+            barrier(command,
+                    VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
+                        VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
         if (returns_.empty()) return;
         barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -159,6 +190,17 @@ public:
                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
         for (const Copy& copy : returns_) prosper::gpu::record_host_read_barrier(command, copy.to);
+    }
+
+    // After the comparison: the same for the results that were left to it.
+    void record_compared(VkCommandBuffer command) const {
+        if (compared_.empty()) return;
+        barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+        for (const VkBuffer host : compared_)
+            prosper::gpu::record_host_read_barrier(
+                command, host, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     }
 
     bool in_use() const { return !fills_.empty() || !returns_.empty() || !used_.empty(); }
@@ -226,6 +268,7 @@ private:
     }
 
     std::vector<Copy> fills_, returns_;
+    std::vector<VkBuffer> compared_;   // host buffers the comparison writes changes to
     std::vector<CachedDeviceCopy*> used_;   // map nodes: pinned by the dispatch, so they stay put
 };
 
@@ -266,6 +309,28 @@ void plan_device_buffers(Context& ctx, Buffers& buffers, bool discrete,
         buffers[i].shader_buffer = bindings[owner].shader_buffer;
         buffers[i].shader_offset = bindings[owner].shader_offset;
     }
+}
+
+// The host buffer that the comparison of `buffer` should write changes to. Null: it is not needed,
+// because the host buffer is what the shader wrote or gets a copy.
+template <class Context, class Buffer>
+VkBuffer compared_host_buffer(Context& ctx, const Buffer& buffer, VkDeviceSize bytes,
+                              DispatchDeviceBuffers& device_buffers) {
+    if (!unchanged_results_stay_on_card() || buffer.shader_buffer == buffer.buffer)
+        return VK_NULL_HANDLE;
+    const auto cached = ctx.buffer_cache.find(buffer.cache_key);
+    if (cached == ctx.buffer_cache.end() || !cached->second.device_copy.result_repeats ||
+        !device_buffers.leave_to_comparison(buffer.buffer, bytes))
+        return VK_NULL_HANDLE;
+    return buffer.buffer;
+}
+
+// What the comparison of a completed dispatch found.
+template <class Context, class Buffer>
+void note_compared_result(Context& ctx, Buffer& buffer, bool unchanged) {
+    buffer.gpu_result_unchanged = unchanged;
+    const auto cached = ctx.buffer_cache.find(buffer.cache_key);
+    if (cached != ctx.buffer_cache.end()) cached->second.device_copy.result_repeats = unchanged;
 }
 
 }   // namespace prosper::frontend

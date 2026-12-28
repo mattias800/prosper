@@ -70,7 +70,7 @@ inline bool host_memory_crosses_bus(bool discrete, const VkPhysicalDeviceMemoryP
 //
 // A device without resizable BAR maps only a small window of its memory, which the driver needs
 // too. One buffer may take at most 1/64 of the heap. That admits the flags everywhere, and a previous
-// result (8 MiB or more by default) only on a heap of at least 512 MiB.
+// result of 8 MiB only on a heap of at least 512 MiB.
 inline uint32_t compare_memory_type(bool discrete, const VkPhysicalDeviceMemoryProperties& props,
                                     const VkMemoryRequirements& requirements) {
     const uint32_t bits = requirements.memoryTypeBits;
@@ -123,6 +123,26 @@ inline bool compute_device_buffers_enabled() {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
     static const bool enabled = !PROSPER_ENV_ON("PROSPER_NO_COMPUTE_DEVICE_BUFFERS");
     return enabled;
+}
+
+// Whether a result that repeats is left on the card instead of being copied to host memory again.
+inline bool unchanged_results_stay_on_card() {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
+    static const bool enabled = !PROSPER_ENV_ON("PROSPER_COPY_UNCHANGED_COMPUTE_RESULTS");
+    return enabled;
+}
+
+// The smallest buffer, in MiB, whose previous result is kept so that the GPU can compare the next one
+// with it. In the card's own memory the comparison costs next to nothing, while the alternative is a
+// copy over the bus and a comparison by the CPU. A heap too small for one of 8 MiB gets no crowd of
+// smaller ones either.
+inline uint64_t compared_buffer_minimum_mib(bool discrete,
+                                            const VkPhysicalDeviceMemoryProperties& props) {
+    const bool on_card =
+        compute_device_buffers_enabled() && unchanged_results_stay_on_card() &&
+        compare_memory_type(discrete, props, {VkDeviceSize{8} << 20, 0, UINT32_MAX}) !=
+            host_read_memory_type(props, UINT32_MAX);
+    return on_card ? 1 : 8;
 }
 
 // A buffer in the card's own memory that only shaders and copies use.
@@ -188,9 +208,10 @@ struct DeviceBuffer {
 struct RetileDeviceBuffer : DeviceBuffer {
     // Stays absent when host memory is not across a bus, or on any failure.
     template <class Context>
-    void prepare(Context& ctx, bool discrete, uint32_t host_buffer_type_bits, VkDeviceSize size) {
+    void prepare(Context& ctx, bool discrete, uint32_t host_buffer_type_bits, VkDeviceSize size,
+                 const char* what = "a retile") {
         if (host_memory_crosses_bus(discrete, ctx.memory, host_buffer_type_bits))
-            create(ctx, size, "a retile");
+            create(ctx, size, what);
     }
 };
 

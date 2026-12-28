@@ -52,7 +52,8 @@ the existing baseline-first/LRU eviction and accounting machinery reclaims enoug
 admission retains its existing policy. The result is still an exact byte baseline, never a hash.
 
 `PROSPER_NO_IDLE_COMPUTE_BUFFER_RECLAIM=1` restores spare-capacity-only baseline admission.
-The default comparison threshold is 8 MiB; `PROSPER_COMPUTE_BUFFER_RESULT_MIN_MB` remains
+The default comparison threshold is 8 MiB (since December 2026: 1 MiB on a discrete GPU, see
+`COMPUTE_IN_CARD_MEMORY.md`); `PROSPER_COMPUTE_BUFFER_RESULT_MIN_MB` remains
 configurable. All current output-overlap vetoes, content validation, watches, host-read barriers,
 completion pins and architectural notifications remain in force. No guest publication is deferred.
 Requested cache charges are Vulkan resource requirements; pooled physical allocations may be larger.

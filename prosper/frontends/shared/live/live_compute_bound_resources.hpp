@@ -80,6 +80,7 @@ struct BoundImage {
     VkDeviceMemory retile_memory = VK_NULL_HANDLE;
     // Discrete GPUs: the retile shader's row-major and tiled side.
     RetileDeviceBuffer retile_device_linear, retile_device_output;
+    RetileDeviceBuffer bridge;   // see record_bridged_image_copy
     VkBuffer retile_linear(VkBuffer staging) const {
         return retile_device_linear.buffer ? retile_device_linear.buffer : staging;
     }

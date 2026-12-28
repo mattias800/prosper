@@ -9,6 +9,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/texture/tile.hpp"
 #include "hle/dispatch/dispatch.hpp"
+#include "shared/live/bridged_image_copy.hpp"
 #include "shared/live/compressed_base_proof.hpp"
 #include "shared/live/live_compute.hpp"
 #include "shared/live/live_renderer.hpp"
@@ -212,6 +213,30 @@ TEST_F(DepthStencilCopy, ReadsTheRenderersPlanesThroughCompressedDescriptors) {
     EXPECT_TRUE(row_is<uint32_t>(kDepthBits));
     EXPECT_TRUE(copy(compressed(DataFormat::Uint8, stencil())));
     EXPECT_TRUE(row_is<uint8_t>(kStencil));
+}
+
+// On a discrete GPU the planes must not cross the bus. When the card is full they may.
+TEST_F(DepthStencilCopy, ThePlanesStayOnTheCardWhileItHasRoom) {
+    const auto both = [&] {
+        EXPECT_TRUE(
+            add(compressed(DataFormat::Uint32, depth()), compressed(DataFormat::Uint8, stencil())));
+        EXPECT_TRUE(row_is<uint32_t>(kDepthBits + kStencil));
+    };
+    auto& on_card = prosper::frontend::bridged_copies_on_device();
+    auto& full = prosper::frontend::gpu_retile_device_output_failure_for_test();
+    const uint64_t before = on_card;
+    full = true;
+    both();
+    full = false;
+    EXPECT_EQ(on_card, before);
+    both();
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(
+        static_cast<VkPhysicalDevice>(prosper::frontend::live_compute_physical_device_for_test()),
+        &properties);
+    if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+        GTEST_SKIP() << "this GPU shares its memory with the host; the texels were checked";
+    EXPECT_EQ(on_card, before + 2);
 }
 
 TEST_F(DepthStencilCopy, OneDispatchReadsBothPlanes) {

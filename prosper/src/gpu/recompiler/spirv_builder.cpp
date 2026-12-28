@@ -145,7 +145,7 @@ std::vector<uint32_t> build_compute_compare_uvec4() {
     const uint32_t t_v3u = e.id(), t_v4u = e.id(), t_v4bool = e.id();
     const uint32_t t_ptr_in_v3u = e.id(), v_gid = e.id();
     const uint32_t t_rta = e.id(), t_buffer = e.id(), t_ptr_buffer = e.id();
-    const uint32_t v_a = e.id(), v_b = e.id();
+    const uint32_t v_a = e.id(), v_b = e.id(), v_home = e.id();
     const uint32_t t_ptr_buffer_u32 = e.id(), t_ptr_buffer_v4u = e.id();
     // The changed-flag buffer is its own block. It is bound as a single 4-byte range (one dword per
     // compare target — see live_compute.cpp's compare_flags descriptor), so it is NOT the uvec4
@@ -190,10 +190,14 @@ std::vector<uint32_t> build_compute_compare_uvec4() {
     Emitter::put(e.deco, Op_MemberDecorate, {t_flag, 0, Dec_Offset, 0});
     Emitter::put(e.deco, Op_Decorate, {t_flag, Dec_Block});
     for (const auto [variable, binding] :
-         {std::pair{v_a, 0u}, std::pair{v_b, 1u}, std::pair{v_flag, 2u}}) {
+         {std::pair{v_a, 0u}, std::pair{v_b, 1u}, std::pair{v_flag, 2u}, std::pair{v_home, 3u}}) {
         Emitter::put(e.deco, Op_Decorate, {variable, Dec_DescriptorSet, 0});
         Emitter::put(e.deco, Op_Decorate, {variable, Dec_Binding, binding});
     }
+    // Without a buffer of its own, binding 3 is binding 1 once more.
+    constexpr uint32_t Dec_Aliased = 20;
+    for (const uint32_t variable : {v_b, v_home})
+        Emitter::put(e.deco, Op_Decorate, {variable, Dec_Aliased});
     Emitter::put(e.deco, Op_MemberDecorate, {t_push, 0, Dec_Offset, 0});
     Emitter::put(e.deco, Op_Decorate, {t_push, Dec_Block});
 
@@ -212,6 +216,7 @@ std::vector<uint32_t> build_compute_compare_uvec4() {
     Emitter::put(e.types, Op_TypePointer, {t_ptr_buffer, SC_StorageBuffer, t_buffer});
     Emitter::put(e.types, Op_Variable, {t_ptr_buffer, v_a, SC_StorageBuffer});
     Emitter::put(e.types, Op_Variable, {t_ptr_buffer, v_b, SC_StorageBuffer});
+    Emitter::put(e.types, Op_Variable, {t_ptr_buffer, v_home, SC_StorageBuffer});
     Emitter::put(e.types, Op_TypePointer, {t_ptr_buffer_u32, SC_StorageBuffer, t_u32});
     Emitter::put(e.types, Op_TypePointer, {t_ptr_buffer_v4u, SC_StorageBuffer, t_v4u});
     Emitter::put(e.types, Op_TypeStruct, {t_flag, t_u32});
@@ -259,6 +264,10 @@ std::vector<uint32_t> build_compute_compare_uvec4() {
     // Fold baseline maintenance into the comparison. Identical results issue no large transfer;
     // changed words update themselves while the flag preserves the CPU-visible reduction.
     Emitter::put(e.code, Op_Store, {p_b, a});
+    // The same words again for the copy the host reads, so that it needs no transfer either.
+    const uint32_t p_home = e.id();
+    Emitter::putv(e.code, Op_AccessChain, {t_ptr_buffer_v4u, p_home, v_home, c_u0, index});
+    Emitter::put(e.code, Op_Store, {p_home, a});
     const uint32_t p_flag = e.id();
     // One index: member 0 of the flag block, which IS the uint the atomic exchanges. Indexing
     // v_flag as if it were the uvec4 array walked struct -> runtime array -> uvec4 and then claimed

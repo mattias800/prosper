@@ -26,6 +26,8 @@ found Vulkan.
 - `discrete_compute_memory.hpp` — which memory the compute retile output and the comparison flags
   use. On a discrete GPU both are device memory (the retile is then copied to the host buffer
   once), because per-word shader stores and atomics are very slow over PCIe (#5613).
+- `bridged_image_copy.hpp` — image to image by way of a buffer, where Vulkan has no direct copy
+  (stencil and depth planes, packed float texels). The buffer is in device memory on a discrete GPU.
 - `dispatch_device_buffers.hpp` — on a discrete GPU, which of a dispatch's buffers the shader sees as
   a copy in device memory, and the copies in and out. Rules and findings:
   `docs/gpu/COMPUTE_IN_CARD_MEMORY.md`.

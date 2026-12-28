@@ -204,7 +204,7 @@ struct Buffer {
     }
 };
 
-// Three storage bindings and a one-uint push constant, matching the production layout.
+// Four storage bindings and a one-uint push constant, matching the production layout.
 struct ComparePipeline {
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -213,15 +213,16 @@ struct ComparePipeline {
     VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
 
     bool create(Device& d, uint32_t max_sets) {
-        VkDescriptorSetLayoutBinding bindings[3]{};
-        for (uint32_t i = 0; i < 3; ++i) {
+        VkDescriptorSetLayoutBinding bindings[4]{};
+        for (uint32_t i = 0; i < 4; ++i) {
             bindings[i].binding = i;
             bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
         VkDescriptorSetLayoutCreateInfo sli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        sli.bindingCount = 3; sli.pBindings = bindings;
+        sli.bindingCount = 4;
+        sli.pBindings = bindings;
         if (vkCreateDescriptorSetLayout(d.device, &sli, nullptr, &set_layout) != VK_SUCCESS) return false;
         VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t)};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -246,7 +247,7 @@ struct ComparePipeline {
         // destroys the pool). Calling vkFreeDescriptorSets on a pool lacking that bit is undefined
         // behaviour, and the Vulkan validation scan fails the build for it; the first version of this
         // file did exactly that and turned the Linux job red.
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * max_sets};
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * max_sets};
         VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dpi.maxSets = max_sets; dpi.poolSizeCount = 1; dpi.pPoolSizes = &size;
         return vkCreateDescriptorPool(d.device, &dpi, nullptr, &descriptor_pool) == VK_SUCCESS;
@@ -271,23 +272,29 @@ struct RetileStep {
 // it; the buffers may be longer than count, which is how the out-of-range cases are built.
 // `flag_offset` binds the changed flag at a nonzero offset the way production does -- it slices ONE
 // shared buffer at `target_index * compare_flag_stride()`, so the dword beside a flag is another
-// target's flag rather than allocation padding.
-bool run_compare(Device& d, ComparePipeline& p, Buffer& a, Buffer& b, Buffer& flag,
-                 uint32_t count, VkDeviceSize flag_offset = 0, double* elapsed_ms = nullptr, double* gpu_ms = nullptr, const RetileStep* retile = nullptr) {
+// target's flag rather than allocation padding. `home` is the second buffer that gets the changes;
+// without one that is `b` again, as in production.
+bool run_compare(Device& d, ComparePipeline& p, Buffer& a, Buffer& b, Buffer& flag, uint32_t count,
+                 VkDeviceSize flag_offset = 0, double* elapsed_ms = nullptr,
+                 double* gpu_ms = nullptr, const RetileStep* retile = nullptr,
+                 Buffer* home = nullptr) {
     VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dai.descriptorPool = p.descriptor_pool; dai.descriptorSetCount = 1; dai.pSetLayouts = &p.set_layout;
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (vkAllocateDescriptorSets(d.device, &dai, &set) != VK_SUCCESS) return false;
-    VkDescriptorBufferInfo infos[3] = {
-        {a.buffer, 0, a.bytes}, {b.buffer, 0, b.bytes}, {flag.buffer, flag_offset, sizeof(uint32_t)}};
-    VkWriteDescriptorSet writes[3]{};
-    for (uint32_t i = 0; i < 3; ++i) {
+    const Buffer& changes = home ? *home : b;
+    VkDescriptorBufferInfo infos[4] = {{a.buffer, 0, a.bytes},
+                                       {b.buffer, 0, b.bytes},
+                                       {flag.buffer, flag_offset, sizeof(uint32_t)},
+                                       {changes.buffer, 0, changes.bytes}};
+    VkWriteDescriptorSet writes[4]{};
+    for (uint32_t i = 0; i < 4; ++i) {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = set; writes[i].dstBinding = i; writes[i].descriptorCount = 1;
         writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[i].pBufferInfo = &infos[i];
     }
-    vkUpdateDescriptorSets(d.device, 3, writes, 0, nullptr);
+    vkUpdateDescriptorSets(d.device, 4, writes, 0, nullptr);
 
     VkCommandBufferAllocateInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     cbi.commandPool = d.pool; cbi.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cbi.commandBufferCount = 1;
@@ -354,6 +361,10 @@ bool run_compare(Device& d, ComparePipeline& p, Buffer& a, Buffer& b, Buffer& fl
                                                VK_ACCESS_SHADER_WRITE_BIT);
         prosper::gpu::record_host_read_barrier(cmd, flag.buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                                VK_ACCESS_SHADER_WRITE_BIT);
+        if (home)
+            prosper::gpu::record_host_read_barrier(cmd, home->buffer,
+                                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                                   VK_ACCESS_SHADER_WRITE_BIT);
     }
     if (gpu_ms && retile)
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, d.timestamps, 1);
@@ -595,6 +606,33 @@ int main(int argc, char** argv) {
     check(*fv == 1, "all-different: flag raised");
     check(std::memcmp(bv, av, bytes) == 0, "all-different: the whole baseline adopts the new result");
     check(canaries_intact(), "all-different: the neighbouring flag slots are untouched");
+
+    // ---- a second buffer for the changes --------------------------------------------------------
+    // It gets the changed words and nothing else: its other words are different on purpose.
+    {
+        Buffer home;
+        check(home.create(d, bytes), "second buffer: allocated");
+        auto* hv = static_cast<Uvec4*>(home.mapped);
+        fill(av, 11);
+        fill(bv, 11);
+        fill(hv, 33);
+        *fv = 0;
+        arm_canaries();
+        std::vector<Uvec4> expected(hv, hv + kWords);
+        for (const uint32_t index : {0u, 255u, 256u, 700u, kWords - 1}) {
+            av[index].w ^= 1;
+            expected[index] = av[index];
+        }
+        check(run_compare(d, p, a, b, flags, kWords, kFlagSlot * flag_stride, nullptr, nullptr,
+                          nullptr, &home),
+              "second buffer: dispatch completed");
+        check(*fv == 1 && std::memcmp(bv, av, bytes) == 0,
+              "second buffer: the flag and the baseline are as without it");
+        check(std::memcmp(hv, expected.data(), bytes) == 0,
+              "second buffer: exactly the changed words arrive");
+        check(canaries_intact(), "second buffer: flag neighbours untouched");
+        home.destroy(d);
+    }
 
     // ---- out of range: words at or beyond `count` are untouched even when they differ ------------
     // 300 is deliberately not a multiple of 256, so the final workgroup launches 256 invocations of
