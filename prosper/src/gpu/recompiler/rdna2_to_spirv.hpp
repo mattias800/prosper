@@ -229,6 +229,14 @@ std::vector<uint32_t> rdna2_proven_raw_x2_data_loads(const std::vector<Rdna2Inst
 // answer is always a subset of the default one.
 std::vector<uint32_t> rdna2_raw_wide_data_loads(const std::vector<Rdna2Inst>& instructions,
                                                 WaveWidth width = WaveWidth::Unknown);
+// The raw loads at a constant offset, two to sixteen words wide, whose words the program may use as
+// data. When the address is known, such a load gets a buffer of its own at its PC; without one it is
+// refused. The loads whose words must come from one shared observation are left to their own lists.
+std::vector<uint32_t> rdna2_raw_data_loads(const std::vector<Rdna2Inst>& instructions);
+// An s_load_dwordx2 at a register offset whose words are only ever read as part of a descriptor. The
+// descriptor resolves where it is used, so the load itself needs no memory.
+bool rdna2_x2_load_is_half_a_descriptor(const std::vector<Rdna2Inst>& instructions,
+                                        size_t load_index);
 // WHY each of those loads is classified as numeric data: the first instruction that stopped the
 // "may the words be replaced by a descriptor placeholder" walk, and the first that stopped the
 // "is there a numeric reader or an uncertain path" walk. Diagnostics only (#4499) -- it runs the
@@ -302,10 +310,6 @@ std::vector<RawNestedWideChain> rdna2_owned_nested_wide_chains(
 // own both effective eight-byte observations, authenticate producers and exclude write aliases.
 std::vector<RawNestedWideChain>
 rdna2_owned_raw_x2_chains(const std::vector<Rdna2Inst>& instructions);
-// Refusal census only: numeric immediate x4/x8 loads whose pointer words may be written by
-// earlier code. This conservative set confers no reaching-definition or ownership authority.
-std::vector<uint32_t> rdna2_raw_nested_numeric_loads(const std::vector<Rdna2Inst>& ins,
-                                                     WaveWidth width = WaveWidth::Unknown);
 bool rdna2_may_write_guest_memory(const Rdna2Inst& instruction);
 
 // Per-invocation provenance for fail-visible shader diagnostics. This is observation-only metadata:

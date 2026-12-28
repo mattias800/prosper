@@ -44,6 +44,8 @@ struct PlaceholderRoot {
 };
 using PlaceholderRoots = std::set<PlaceholderRoot>;
 struct PlaceholderOriginObservations {
+    // Whoever changes anything below raises it: kept traces rest on these facts.
+    uint64_t revision = 1;
     bool native_entry_checked = false;
     std::set<int> supplied_special_words;
     std::map<uint32_t, bool> genuine_resources;
@@ -58,6 +60,7 @@ struct PlaceholderOriginObservations {
 };
 namespace detail {
 struct PlaceholderTraceShape;
+class PlaceholderTraceMemo;
 }
 struct PlaceholderOriginProgram {
     std::vector<Rdna2Inst> instructions;
@@ -73,6 +76,7 @@ struct PlaceholderOriginProgram {
     // Built by the first trace and rebuilt when it no longer describes this program (a copy). A
     // program belongs to one compile, so to one thread.
     mutable std::shared_ptr<const detail::PlaceholderTraceShape> trace_shape;
+    mutable std::shared_ptr<detail::PlaceholderTraceMemo> trace_memo;   // likewise
 };
 void seed_placeholder_origins(RegState&, const std::vector<Rdna2Inst>&,
                               const std::vector<LaunchVgpr>*, bool native_interpolation);

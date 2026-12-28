@@ -18,6 +18,7 @@
 #include "gpu/recompiler/rdna2_loop_blanket_words.hpp"
 #include "gpu/recompiler/rdna2_diagnostic_attempt.hpp"
 #include "gpu/recompiler/rdna2_portable_mask_slots.hpp"
+#include "gpu/recompiler/texture_table.hpp"
 
 // Lifted out of rdna2_to_spirv.cpp's anonymous namespaces so the emit functions that
 // operate on them can live in their own translation units. These are INTERNAL to the
@@ -399,6 +400,7 @@ enum : uint32_t {
 enum : uint32_t {
     Cap_SampleRateShading = 35,
     Cap_FragmentBarycentricKHR = 5284,
+    Cap_StencilExportEXT = 5013,
     BI_BaryCoordKHR = 5286,
     BI_BaryCoordNoPerspKHR = 5287,
 };
@@ -443,6 +445,7 @@ enum : uint32_t {
     EM_Invocations = 0,
     EM_OriginUpperLeft = 7,
     EM_DepthReplacing = 12,
+    EM_StencilRefReplacingEXT = 5027,
     EM_LocalSize = 17,
     EM_Triangles = 22,
     EM_OutputVertices = 26,
@@ -517,6 +520,7 @@ enum : uint32_t {
     BI_FragCoord = 15,
     BI_SampleMask = 20,
     BI_FragDepth = 22,
+    BI_FragStencilRefEXT = 5014,
     BI_HelperInvocation = 23,
     BI_WorkgroupId = 26,
     BI_LocalInvocationId = 27,

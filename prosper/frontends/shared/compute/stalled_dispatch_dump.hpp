@@ -18,6 +18,7 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace prosper::frontend {
 
@@ -45,6 +46,14 @@ inline std::string write_stalled_dispatch(const gpu::ComputeItem& item, const st
         out.write(reinterpret_cast<const char*>(address), bytes);
         return out.good();
     };
+    // The program that hung, as the GPU got it.
+    {
+        std::ofstream module(directory / "module.spv", std::ios::binary);
+        const std::vector<uint32_t>& words = item.spirv;
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the words' own bytes.
+        module.write(reinterpret_cast<const char*>(words.data()),
+                     static_cast<std::streamsize>(words.size() * sizeof(uint32_t)));
+    }
     std::ofstream text(directory / "dispatch.txt");
     text << std::hex << "program 0x" << item.code_addr << std::dec << " submit " << item.submit_no
          << " dispatch " << item.dispatch_index << " order " << item.command_order << "\ngroups "

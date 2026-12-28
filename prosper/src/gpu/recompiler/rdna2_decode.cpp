@@ -100,7 +100,7 @@ bool rdna2_instruction_may_change_exec(const Rdna2Inst& in) {
 
 static bool mimg_opcode_only_reads(uint32_t opcode) {
     if (opcode <= 0x05u || opcode == 0x0eu || opcode == 0x80u || opcode == 0xe6u ||
-        opcode == 0xe7u || opcode == kMimgOpcodeSampleA0)
+        opcode == 0xe7u || rdna2_mimg_sample_opcode(opcode) != opcode)
         return true;
     if (opcode < 0x20u || opcode > 0x6fu) return false;
     // Unassigned slots inside the sample/gather range.
@@ -128,7 +128,7 @@ bool rdna2_instruction_may_write_memory(const Rdna2Inst& in) {
             // A READER list, so an unlisted opcode stays a writer. Every entry was disassembled
             // with llvm-mc -mcpu=gfx1030: image_load* 0x00-0x05, image_get_resinfo 0x0e, the
             // sample/gather/get_lod family in 0x20-0x6f (its invalid holes stay writers),
-            // the 0xa0 sample, image_msaa_load 0x80 and image_bvh[64]_intersect_ray 0xe6/0xe7. The stores
+            // the 0xa0 and 0xb0 samples, image_msaa_load 0x80 and image_bvh[64]_intersect_ray 0xe6/0xe7. The stores
             // 0x08-0x0b and every atomic 0x0f-0x1f, including cmpswap, inc/dec and the float
             // atomics, are writers.
             return !mimg_opcode_only_reads(in.opcode);
@@ -614,7 +614,11 @@ void decode_operands(Rdna2Inst& i) {
                     // V_CNDMASK_B32 moves bits: a select on it zero-extends alike (Silent Hill
                     // 2's `v_cndmask_b32_sdwa v0, v0, v1, vcc src0_sel:WORD_0`). Its sub-dword
                     // destinations are admitted below.
-                    const bool selects_dword = op == 0x01u && dsel == 6u && !s0_sext && !s1_sext;
+                    // CONFIDENCE: MED -- SEXT extends the field there as it does for an integer.
+                    // llvm-mc has no spelling for it on this opcode, but Bink's decoder (Demon's
+                    // Souls, 0x021816f9 0x0d0c060c) selects between the signed 16-bit halves that
+                    // its neighbours read with `v_mov_b32_sdwa ..., sext(v12)`.
+                    const bool selects_dword = op == 0x01u && dsel == 6u;
                     if ((integer_op || selects_dword) && dsel <= 6u && (dun == 0u || dun == 2u) &&
                         s0sel <= 6u && s1sel <= 6u && !(s0_sext && s0sel == 6u) &&
                         !(s1_sext && s1sel == 6u) && !((sd >> 20) & 0x7u) && !((sd >> 28) & 0x7u) &&
@@ -1376,16 +1380,22 @@ bool rdna2_mimg_zero_mip_shape(const Rdna2Inst& in, uint32_t* mip_vgpr) {
         // IMAGE_LOAD_MIP: 2D=[x,y,mip], 2D_ARRAY=[x,y,slice,mip].
         reg = static_cast<uint32_t>(in.src[0].value) +
               (in.mimg_dim == 5u ? 3u : 2u);
-    } else if (in.opcode == 0x09u && in.mimg_unorm && in.mimg_glc &&
-               (in.mimg_dmask == 1u || in.mimg_dmask == 0xfu) &&
-               in.mimg_dim == 1u &&
-               in.mimg_nsa == 1u && in.len_dwords == 3u &&
-               (in.words[2] & 0xffff0000u) == 0u) {
-        // IMAGE_STORE_MIP NSA 2D: coord0 is VADDR, then word2 bytes name y and mip.
-        reg = (in.words[2] >> 8) & 0xffu;
-    } else if (in.opcode == 0x01u && !in.mimg_unorm && !in.mimg_glc &&
-               in.mimg_dmask == 0x7u && in.mimg_dim == 1u &&
-               in.mimg_nsa == 1u && in.len_dwords == 3u &&
+    } else if (in.opcode == 0x09u &&
+               (in.mimg_dim == 1u || in.mimg_dim == 2u || in.mimg_dim == 5u)) {
+        // IMAGE_STORE_MIP: the level follows the coordinates, 2D=[x,y,mip], 3D and
+        // 2D_ARRAY=[x,y,z,mip]. Under NSA the first address is VADDR and word 2 names the rest.
+        const uint32_t extra = in.mimg_dim == 1u ? 2u : 3u;
+        if (!in.mimg_dmask) return false;
+        if (in.mimg_nsa == 0u && in.len_dwords == 2u) {
+            reg = static_cast<uint32_t>(in.src[0].value) + extra;
+        } else if (in.mimg_nsa == 1u && in.len_dwords == 3u &&
+                   (in.words[2] >> 8u >> (8u * extra - 8u)) == 0u) {
+            reg = (in.words[2] >> (8u * (extra - 1u))) & 0xffu;
+        } else {
+            return false;
+        }
+    } else if (in.opcode == 0x01u && !in.mimg_unorm && !in.mimg_glc && in.mimg_dmask == 0x7u &&
+               in.mimg_dim == 1u && in.mimg_nsa == 1u && in.len_dwords == 3u &&
                (in.words[2] & 0xffff0000u) == 0u) {
         // IMAGE_LOAD_MIP NSA 2D (#3134, Stray PPSA02101): the same NSA arity/dword the
         // IMAGE_STORE_MIP NSA branch above already uses, one opcode over -- coord0 is VADDR (x),
@@ -1469,23 +1479,26 @@ uint32_t rdna2_mimg_read_address_count(const Rdna2Inst& in) {
     static constexpr uint32_t kBody[8] = {1u, 2u, 3u, 3u, 2u, 3u, 3u, 4u};
     const uint32_t body = kBody[in.mimg_dim & 7u];
     uint32_t count = 0;
+    const uint32_t sample = rdna2_mimg_sample_opcode(in.opcode);
     if (in.opcode == 0x00u) {
         count = body;   // IMAGE_LOAD
     } else if (in.opcode == 0x01u) {
         count = body + 1u;   // IMAGE_LOAD_MIP: the mip level follows the body
-    } else if (in.opcode == kMimgOpcodeSampleA0 && in.mimg_dim < 6u) {
-        count = body;   // operands of IMAGE_SAMPLE
-    } else if (in.opcode >= 0x20u && in.opcode <= 0x5fu && in.mimg_dim < 6u) {
+    } else if (sample >= 0x20u && sample <= 0x5fu && in.mimg_dim < 6u) {
         // Sample (0x20-0x3F) and gather4 (0x40-0x5F): bit 4 = _O, bit 3 = _C, and the low three
-        // bits select none, _CL, _D, _D_CL, _L, _B, _B_CL, _LZ. Derivative forms are not modelled
-        // (gather4 has none: those slots are unassigned).
-        const uint32_t variant = in.opcode & 7u;
-        if (variant == 2u || variant == 3u) return 0;
-        const uint32_t offset = (in.opcode >> 4) & 1u;
-        const uint32_t compare = (in.opcode >> 3) & 1u;
+        // bits select none, _CL, _D, _D_CL, _L, _B, _B_CL, _LZ. The derivatives of the body's
+        // plane in X and then in Y stand before the body; gather4 has no such form.
+        static constexpr uint32_t kGradients[6] = {2u, 4u, 6u, 4u, 2u, 4u};
+        const uint32_t variant = sample & 7u;
+        const bool derivatives = variant == 2u || variant == 3u;
+        if (derivatives && sample >= 0x40u) return 0;
+        const uint32_t offset = (sample >> 4) & 1u;
+        const uint32_t compare = (sample >> 3) & 1u;
         const uint32_t bias = variant == 5u || variant == 6u ? 1u : 0u;
-        const uint32_t level = variant == 1u || variant == 4u || variant == 6u ? 1u : 0u;
-        count = offset + bias + compare + body + level;
+        const uint32_t level =
+            variant == 1u || variant == 3u || variant == 4u || variant == 6u ? 1u : 0u;
+        count =
+            offset + bias + compare + (derivatives ? kGradients[in.mimg_dim] : 0u) + body + level;
     } else if (rdna2_mimg_is_bvh(in)) {
         // Node pointer (two dwords for BVH64), extent, origin, direction and inverse direction.
         count = in.opcode == kMimgOpcodeBvhIntersectRay ? 11u : 12u;

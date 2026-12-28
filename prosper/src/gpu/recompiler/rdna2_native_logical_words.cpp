@@ -941,7 +941,7 @@ void initialize_native_logical_uniform_entry_proof(SpirvCompute& b,
                     break;
             } else if (in.opcode != 0x00 && in.opcode != 0x02 && in.opcode != 0x0a &&
                        in.opcode != 0x0c && in.opcode != 0x20 && in.opcode != 0x21 &&
-                       in.opcode != 0x22)
+                       in.opcode != 0x22 && in.opcode != 0x23)
                 break;
         }
         if (in.fmt == Rdna2Format::SOPK && in.opcode == kSopkOpcodeSetregB32) break;

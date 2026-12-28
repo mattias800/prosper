@@ -1278,6 +1278,7 @@ ResolvedPipelineState resolve_pipeline_state(const RenderState& rs) {
             ps.stencil_op_val[1]        = ps.stencil_op_val[0];
             ps.stencil_compare_mask[1]  = ps.stencil_compare_mask[0];
             ps.stencil_write_mask[1]    = ps.stencil_write_mask[0];
+            for (int k = 0; k < 3; k++) ps.raw_stencil_op[1][k] = ps.raw_stencil_op[0][k];
         }
     }
 

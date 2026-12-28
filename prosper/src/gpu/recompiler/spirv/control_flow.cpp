@@ -8,18 +8,20 @@ namespace prosper::gpu {
 uint32_t SpirvCompute::emit_phi2(uint32_t type, uint32_t v0, uint32_t l0, size_t& patch_off) {
         uint32_t r = id();
         put(code, Op_Phi, {type, r, v0, l0, 0u, 0u});
-        patch_off = code.size() - 2;   // the trailing {v1, l1} placeholders
+        // The trailing {v1, l1} placeholders. Counted from the end of the local variables, as
+        // function_var() may add one before the phi is patched and moves all code after it.
+        patch_off = code.size() - 2 - function_var_insert;
         propagate_fragment_wave_vote(r, v0);
         fragment_wave_vote_phi_patch_results[patch_off] = r;
         return r;
     }
 
 void SpirvCompute::patch_phi(size_t patch_off, uint32_t v1, uint32_t l1) {
-        code[patch_off] = v1;
-        code[patch_off + 1] = l1;
-        const auto result = fragment_wave_vote_phi_patch_results.find(patch_off);
-        if (result != fragment_wave_vote_phi_patch_results.end())
-            propagate_fragment_wave_vote(result->second, v1);
+    code[function_var_insert + patch_off] = v1;
+    code[function_var_insert + patch_off + 1] = l1;
+    const auto result = fragment_wave_vote_phi_patch_results.find(patch_off);
+    if (result != fragment_wave_vote_phi_patch_results.end())
+        propagate_fragment_wave_vote(result->second, v1);
     }
 
 void SpirvCompute::emit_switch(uint32_t selector, uint32_t fallback,
@@ -147,11 +149,13 @@ std::vector<uint32_t> SpirvCompute::finish() {
         for (const auto& [binding, semantic] : cbuf_zero_pad_candidates) {
             if (cbuf_ordinary_accesses.count(binding)) continue;
             char marker[96];
-            const char* token = semantic == StorageBufferTailSemantic::Uint16 ? "u16" :
-                                semantic == StorageBufferTailSemantic::Float16 ? "f16" : nullptr;
+            const char* token = semantic == StorageBufferTailSemantic::Uint16    ? "u16"
+                                : semantic == StorageBufferTailSemantic::Float16 ? "f16"
+                                : semantic == StorageBufferTailSemantic::Uint8   ? "u8"
+                                                                                 : nullptr;
             if (!token) continue;
-            std::snprintf(marker, sizeof marker, "Prosper.StorageBufferZeroPad=%u,%u,2,4,%s",
-                          desc_set, binding, token);
+            std::snprintf(marker, sizeof marker, "Prosper.StorageBufferZeroPad=%u,%u,%u,4,%s",
+                          desc_set, binding, storage_buffer_tail_record_bytes(semantic), token);
             std::vector<uint32_t> words;
             pstr(words, marker);
             putv(debug, Op_ModuleProcessed, words);

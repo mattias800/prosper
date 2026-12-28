@@ -191,7 +191,14 @@ TEST(DispatcherEntryActiveWords, ImageAddressCountsMatchTheRangesTheAssemblerReq
         {{0xf0900f18u, 0x00c40800u}, 4u},   // image_sample_l CUBE
         {{0xf11c0108u, 0x00c40800u}, 2u},   // image_gather4_lz 2D
         {{0xf17c0108u, 0x00c40800u}, 4u},   // image_gather4_c_lz_o 2D
+        {{0xf0880700u, 0x00400004u}, 3u},   // image_sample_d 1D
+        {{0xf0880720u, 0x00400004u}, 4u},   // image_sample_d 1D_ARRAY
+        {{0xf0880718u, 0x00400004u}, 7u},   // image_sample_d CUBE
+        {{0xf0880728u, 0x00400004u}, 7u},   // image_sample_d 2D_ARRAY
+        {{0xf0880710u, 0x00400004u}, 9u},   // image_sample_d 3D
+        {{0xf0ec0108u, 0x00400004u}, 9u},   // image_sample_c_d_cl_o 2D
         // NSA: VADDR, then one byte per further address.
+        {{0xf088072cu, 0x01600022u, 0x21252324u, 0x00000002u}, 7u},   // image_sample_d 2D_ARRAY
         {{0xf000010au, 0x00040800u, 0x00000014u}, 2u},   // [v0, v20]
         {{0xf0fc0f0au, 0x00c40804u, 0x00030201u}, 4u},   // c_lz_o [v4, v1, v2, v3]
         {{0xf0f80f14u, 0x00c40804u, 0x05030201u, 0x00000706u}, 7u},   // c_b_cl_o 3D, two dwords
@@ -209,7 +216,7 @@ TEST(DispatcherEntryActiveWords, ImageAddressCountsMatchTheRangesTheAssemblerReq
 
 TEST(DispatcherEntryActiveWords, UnmodelledImageAddressShapesAreUnknown) {
     for (const Words& words : {
-             Words{0xf0880f08u, 0x00c40800u},   // image_sample_d: derivatives are not modelled
+             Words{0xf1080f08u, 0x00c40800u},   // 0x42: gather4 has no derivative form
              Words{0xf1800308u, 0x00c40800u},   // image_get_lod
              Words{0xf0000108u, 0x40040800u},   // image_load 2D a16: one packed address VGPR
              Words{0xf000010au, 0x00040800u, 0x00001400u},   // NSA with a non-zero padding byte

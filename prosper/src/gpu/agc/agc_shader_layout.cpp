@@ -251,6 +251,24 @@ DecodedBufferDescriptor decode_buffer_descriptor(const uint32_t v[4]) {
     return d;
 }
 
+uint32_t buffer_element_bytes(DataFormat format, uint32_t components) {
+    const bool packed_word =
+        format == DataFormat::Float10_11_11 || format == DataFormat::Unorm2_10_10_10 ||
+        format == DataFormat::Snorm2_10_10_10 || format == DataFormat::Uint2_10_10_10 ||
+        format == DataFormat::Sint2_10_10_10;
+    return packed_word ? 4u : data_format_bytes(format) * components;
+}
+
+uint32_t buffer_bytes_with_whole_elements(const DecodedBufferDescriptor& d, uint32_t word3,
+                                          uint32_t element_bytes) {
+    const uint32_t out_of_bounds_select = (word3 >> 28) & 3u;
+    const bool by_index_only = out_of_bounds_select == 1u || out_of_bounds_select == 2u;
+    if (!d.num_records || !by_index_only) return d.size_bytes;
+    const uint64_t last = static_cast<uint64_t>(d.num_records - 1u) * d.stride + element_bytes;
+    return static_cast<uint32_t>(
+        std::min<uint64_t>(std::max<uint64_t>(last, d.size_bytes), UINT32_MAX));
+}
+
 DecodedBvhDescriptor decode_bvh_descriptor(const uint32_t v[4]) {
     DecodedBvhDescriptor d;
     const uint64_t base_256 = static_cast<uint64_t>(v[0]) |
@@ -394,6 +412,15 @@ void tdump_report(const uint32_t t[8], const DecodedImageDescriptor& d) {
             d.base_level, d.last_level, d.max_mip, d.depth, d.base_array);
 }
 } // namespace
+
+bool select_image_level(std::array<uint32_t, 8>& t8, uint32_t mip) {
+    const DecodedImageDescriptor d = decode_image_descriptor(t8.data());
+    const uint32_t level = d.base_level + mip;
+    // A multisampled image keeps its sample count where others keep LAST_LEVEL.
+    if (d.type == 14 || d.type == 15 || level > d.last_level) return false;
+    t8[3] = (t8[3] & ~0x000FF000u) | (level << 12u) | (level << 16u);
+    return true;
+}
 
 DecodedImageDescriptor decode_image_descriptor(const uint32_t t[8]) {
     DecodedImageDescriptor d;

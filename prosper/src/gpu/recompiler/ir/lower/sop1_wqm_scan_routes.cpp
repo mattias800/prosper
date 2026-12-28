@@ -3,6 +3,8 @@
 // These routes still emit SPIR-V directly; they are the mask-domain and proof-carrying shapes the
 // IR does not model yet. Each returns nullopt when the instruction is not its shape.
 #include "gpu/recompiler/ir/lower/scalar_lowering_internal.hpp"
+#include "gpu/recompiler/rdna2_alu_support.hpp"
+#include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 
 namespace prosper::gpu::ir {
 
@@ -188,7 +190,7 @@ std::optional<bool> Sop1Lowering::route_ff1_b64_native64() {
 }
 
 std::optional<bool> Sop1Lowering::route_ff1_b32_data() {
-    if (in.opcode == 0x13 && in.dst.value >= 0 && in.dst.value <= 105) {
+    if (in.opcode == 0x13 && in.dst.value >= 0 && in.dst.value <= 107) {
         // AMD RDNA2 70648, 12.3 p113: FF1_B32 scans one scalar word from the LSB,
         // returns all ones for zero, and leaves SCC alone. Numeric data needs no vote.
         // Keep the existing mask path below: a Bool or a CFG placeholder is not a word.
@@ -197,8 +199,12 @@ std::optional<bool> Sop1Lowering::route_ff1_b32_data() {
         if (source.kind == OperandKind::InlineInt ||
             source.kind == OperandKind::InlineFloat || source.kind == OperandKind::Literal) {
             word = val(source);
-        } else if (source.kind == OperandKind::SGPR && source.value >= 0 &&
-                   source.value <= 105 && !rs.sreg_bool.contains(source.value) &&
+        } else if (((source.kind == OperandKind::SGPR && source.value >= 0 &&
+                     source.value <= 105) ||
+                    // VCC is a number only while a scalar write to it is the last one.
+                    ((source.value == 106 || source.value == 107) &&
+                     rs.sreg.contains(source.value))) &&
+                   !rs.sreg_bool.contains(source.value) &&
                    !(source.value > 0 && rs.sreg_bool.contains(source.value - 1) &&
                      !rs.sreg_bool_b32.contains(source.value - 1)) &&
                    !rs.sreg_wave64_mask_half.contains(source.value) &&
@@ -211,6 +217,12 @@ std::optional<bool> Sop1Lowering::route_ff1_b32_data() {
                 const auto input = rs.sreg_input.find(source.value);
                 if (input != rs.sreg_input.end()) word = input->second;
             }
+            // CONFIDENCE: HIGH -- the scan reads one register, so only that one has to hold a number.
+            // Merges elsewhere in the program say nothing about it.
+            if (!word && !rs.unavailable_saved_mask_words.contains(source.value) &&
+                (scalar_words_defined_in_loop(b, rs, {source}) ||
+                 arbitrary_scalar_numbers(b, rs, in)))
+                word = val(source);
         }
         if (word) {
             // Capture first, including a self-source, then end every overlapping complete
@@ -229,6 +241,8 @@ std::optional<bool> Sop1Lowering::route_ff1_b32_data() {
             if (dst > 0 && !rs.sreg_bool_b32.contains(dst - 1)) erase_mask(dst - 1);
             rs.sreg[dst] = result;
             rs.sreg_srt.erase(dst);
+            // A number in a VCC half ends the predicate: a later mask read is refused.
+            if (dst == 106 || dst == 107) rs.vcc = 0;
             return true;
         }
     }

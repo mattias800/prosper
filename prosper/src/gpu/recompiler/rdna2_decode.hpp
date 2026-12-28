@@ -32,6 +32,15 @@ enum class Rdna2Format : uint8_t {
 // it does not have. llvm-mc gfx1030 does not name it; GTA V samples its scene textures with it
 // (#1140). It reads memory and never writes it; emit_alu lowers it as 0x20.
 inline constexpr uint32_t kMimgOpcodeSampleA0 = 0xa0;
+// The same bit on IMAGE_SAMPLE_O (0x30). Metaphor's 2x2 box filters load (-1,-1), (-1,0) and (0,-1)
+// as packed offsets into the first address register of three of these beside one plain sample.
+inline constexpr uint32_t kMimgOpcodeSampleOB0 = 0xb0;
+
+// The sample a MIMG opcode performs once the bit above is dropped where it changes nothing.
+constexpr uint32_t rdna2_mimg_sample_opcode(uint32_t opcode) {
+    return opcode == kMimgOpcodeSampleA0 || opcode == kMimgOpcodeSampleOB0 ? opcode & 0x7fu
+                                                                           : opcode;
+}
 
 // GFX10.3 scalar ALU opcodes shared by emission and source-lifetime analysis.
 inline constexpr uint32_t kSop1OpcodeMovB32 = 0x03;
@@ -588,10 +597,9 @@ size_t rdna2_walk(const uint32_t* code, size_t dwords, std::vector<Rdna2Inst>& o
 // first is safe to report as success.
 bool rdna2_program_is_terminator_only(const uint32_t* code, size_t dwords);
 
-// Exact IMAGE_LOAD_MIP / IMAGE_STORE_MIP packet subset whose mip operand may be specialized after
+// IMAGE_STORE_MIP, and the exact IMAGE_LOAD_MIP packets, whose mip operand may be specialized after
 // an independent value proof. Returns the dimension-specific mip VGPR when requested. This checks
-// only packet shape; callers must still prove that VGPR is zero and that the resource has one
-// materialized, uncompressed mip.
+// only packet shape; callers must still prove that VGPR's value and that the resource is that level.
 bool rdna2_mimg_zero_mip_shape(const Rdna2Inst& in, uint32_t* mip_vgpr = nullptr);
 
 // The GENERAL IMAGE_LOAD_MIP address shape, whose mip operand is a real runtime value rather than
@@ -618,11 +626,11 @@ constexpr uint32_t rdna2_mimg_resource_words(const Rdna2Inst& in) {
 }
 
 // The address VGPRs an ordinary image READ consumes, in RDNA2 ISA 70648 MIMG address order:
-// [offset] [bias] [z-compare] body coordinates [lod | clamp | mip]. Covers IMAGE_LOAD and
-// IMAGE_LOAD_MIP over every dimension, and the sample/gather families (0x20-0x5F) without
-// derivatives over the non-MSAA dimensions, all with 32-bit addresses, and the operands of the two
+// [offset] [bias] [z-compare] [derivatives] body coordinates [lod | clamp | mip]. Covers IMAGE_LOAD
+// and IMAGE_LOAD_MIP over every dimension, and the sample/gather families (0x20-0x5F)
+// over the non-MSAA dimensions, all with 32-bit addresses, and the operands of the two
 // ray instructions (ISA 70648 8.2.10). Returns 0 for anything
-// else (A16, derivative/CD forms, get_lod, msaa_load, resinfo, packed loads, stores and
+// else (A16, coarse and 16-bit derivatives, get_lod, msaa_load, resinfo, packed loads, stores and
 // atomics), and for an NSA packet whose extra dwords do not carry exactly that many addresses
 // with zero padding. CONFIDENCE: HIGH -- every shape was checked against the vaddr range llvm-mc
 // gfx1030 prints for the consecutive encoding (test_rdna2_decode).

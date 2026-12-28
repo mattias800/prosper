@@ -179,16 +179,29 @@ TEST(SavedMaskPhi, CompletedSelfAndIdenticalIncomingValuesRetainTheirSeed) {
     f.b.patch_phi(f.patch, f.cohort, f.back);
     EXPECT_EQ(saved_mask_phi_identity(f.b, f.phi), f.cohort);
 }
+// A register first needed inside the loop gets its variable at the top of the function, which moves
+// everything after it, the phi included.
+TEST(SavedMaskPhi, AVariableMadeBeforeThePatchDoesNotMoveThePhiAway) {
+    PhiFixture f;
+    uint32_t pointer = 0;
+    f.b.function_var(f.b.t_u32, pointer);
+    f.b.patch_phi(f.patch, f.cohort, f.back);
+    const size_t at = f.b.function_var_insert + f.patch;
+    EXPECT_EQ(f.b.code[at], f.cohort);
+    EXPECT_EQ(f.b.code[at + 1], f.back);
+    EXPECT_EQ(saved_mask_phi_identity(f.b, f.phi), f.cohort);
+}
 TEST(SavedMaskPhi, PendingChangedUntypedAndUnclosedPhisProvideNoIdentity) {
     for (unsigned mutation = 0; mutation < 8; ++mutation) {
         PhiFixture f;
+        const size_t at = f.b.function_var_insert + f.patch;   // the patch position is relative
         switch (mutation) {
-            case 0: f.b.code[f.patch] = 0; break;
-            case 1: f.b.code[f.patch + 1] = 0; break;
+            case 0: f.b.code[at] = 0; break;
+            case 1: f.b.code[at + 1] = 0; break;
             case 2: f.b.patch_phi(f.patch, f.b.btrue(), f.back); break;
-            case 3: f.b.code[f.patch - 2] = f.phi; break;
-            case 4: f.b.code[f.patch - 4] = f.b.t_u32; break;
-            case 5: f.b.code[f.patch + 1] = f.entry; break;
+            case 3: f.b.code[at - 2] = f.phi; break;
+            case 4: f.b.code[at - 4] = f.b.t_u32; break;
+            case 5: f.b.code[at + 1] = f.entry; break;
             case 6: f.b.code[f.back_branch + 1] = f.exit; break;
             case 7: f.b.code.push_back(0); break;
         }

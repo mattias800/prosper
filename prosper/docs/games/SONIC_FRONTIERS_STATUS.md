@@ -11,7 +11,23 @@ own embedded shader source paths (`Library\hedgehog\…`, `Library\needle\…`) 
 `NeedleShader.pac` / `raw/hedgehog/` asset trees, not assumed from the publisher. *Sonic Origins*
 (#1871) and *Sonic Racing: CrossWorlds* (#1895) share parts of the same stack.
 
-## Current state — gameplay world visible, shader failures remain
+## Current state — rung 3, the stage renders (2026-12-27)
+
+The first Cyber Space stage renders in full colour: Sonic, terrain, shadows, rings, sky and HUD, on the
+routed `prosper-app` run. Two defects had hidden it:
+
+- **AGC's context-state operation was a no-op.** The game brackets its clear helper with "push and
+  clear" and "pop" (NID `qj7QZpgr9Uw`). Ignored, the helper's registers, `DEPTH_CLEAR_ENABLE` among
+  them, leaked into every later draw. The washed-out world of September was visible because of that
+  leak, not because its depth was right.
+- **A depth clear wrote the rectangle's own depth.** The helper draws at depth 0.5 with
+  `DB_DEPTH_CLEAR` = 0. prosper stored 0.5, and the reverse-Z world behind it failed its depth test. A
+  clear draw now writes the register (`src/gpu/state/depth_stencil_clear.hpp`).
+
+Not yet done: a comparison against the PS5 reference pictures, and play beyond the start of the stage.
+The sections below are the history of the black world.
+
+## September 2026 — gameplay world visible, shader failures remain
 
 On 2026-09-19 the project owner confirmed that **Sonic's world is visible with #3731**, although
 some shaders still fail. This supersedes the black-world state described below; it does not claim
@@ -337,7 +353,7 @@ windows drive a CPU-only arm at ~30 flips/s and a live 3840x2160 arm at ~3 flips
 is why it needs no per-host tuning, and also why `--warmup-seconds` breaks it: moving the flip rate
 relative to wall clock moves every window off the guest state it was authored for.
 
-## The world is black in the stage — 16 of 32 compute programs never execute (#2790)
+## History: the world was black in the stage — 16 of 32 compute programs never execute (#2790)
 
 The gameplay HUD is correct and complete; behind it the frame is black. The cause is upstream of the
 composite: with `PROSPER_COMPUTE_PROGRAM_CENSUS=1` in the stage the final census block reads
@@ -869,6 +885,9 @@ being closed; the rest are this document's own. **Do not restate the row count i
 a stated total is stale as soon as the next lane appends, and every lane that adds a row would have
 to remember to update it. The last one did not (review of #2820).
 
+- **"The saturated band and the black world come from skipped compute programs or the post-process
+  chain (#2790)."** False (2026-12-27). Replaying the scene submit alone gave the correct picture;
+  replaying the depth-clear submit before it made it black. The cause is the clear value, above.
 - **Private completion writes for SDK < 13 make this title die at start ([#2223](https://github.com/mattias800/prosper/issues/2223))** —
   not with the contract as it is now ([#2220](https://github.com/mattias800/prosper/issues/2220)). The
   earlier version died in 3 of 12 starts against 0 of 12. On 2026-12-23, one binary with the rule

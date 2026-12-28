@@ -432,6 +432,8 @@ bool parse_storage_buffer_zero_pad_marker(const std::string& text,
     const std::string_view token(cursor, static_cast<size_t>(end - cursor));
     if (token == "u16") marker.semantic = StorageBufferTailSemantic::Uint16;
     else if (token == "f16") marker.semantic = StorageBufferTailSemantic::Float16;
+    else if (token == "u8")
+        marker.semantic = StorageBufferTailSemantic::Uint8;
     else return false;
     return true;
 }
@@ -738,10 +740,8 @@ StorageBufferMaterializationPlan plan_storage_buffer_materialization(
     const bool buffer_resource = resource.cls == ResourceClass::ConstantBuffer ||
                                  resource.cls == ResourceClass::VertexBuffer;
     const bool semantic_matches =
-        (descriptor.zero_pad_semantic == StorageBufferTailSemantic::Uint16 &&
-         resource.format == DataFormat::Uint16) ||
-        (descriptor.zero_pad_semantic == StorageBufferTailSemantic::Float16 &&
-         resource.format == DataFormat::Float16);
+        descriptor.zero_pad_semantic == storage_buffer_tail_semantic(resource.format);
+    const uint32_t record_bytes = storage_buffer_tail_record_bytes(descriptor.zero_pad_semantic);
     // `resource.size` is the RESOURCE's byte count, not the shader's. It used to be pinned to
     // exactly 2 -- one Float16/Uint16 record -- which silently excluded every guest buffer that
     // holds a record ARRAY and is read at element zero. The shader's own access is already bounded
@@ -758,13 +758,13 @@ StorageBufferMaterializationPlan plan_storage_buffer_materialization(
     if (descriptor.kind != SpirvDescriptorKind::StorageBuffer || !buffer_resource ||
         !descriptor.readable || descriptor.writable || descriptor.atomic_access ||
         descriptor.dynamic_access || descriptor.required_bytes != 4u ||
-        descriptor.zero_pad_logical_bytes != 2u ||
-        descriptor.zero_pad_binding_bytes != 4u ||
-        !semantic_matches || resource.num_components != 1u ||
-        resource.stride != 2u || resource.size < 2u || (resource.size % 2u) != 0u)
+        descriptor.zero_pad_logical_bytes != record_bytes ||
+        descriptor.zero_pad_binding_bytes != 4u || !semantic_matches ||
+        resource.num_components != 1u || resource.stride != record_bytes ||
+        resource.size < record_bytes || (resource.size % record_bytes) != 0u)
         return plan;
 
-    plan.logical_bytes = 2;
+    plan.logical_bytes = record_bytes;
     plan.binding_bytes = 4;
     plan.semantic = descriptor.zero_pad_semantic;
     plan.zero_padded_tail = true;
@@ -957,8 +957,8 @@ SpirvReflection reflect_spirv(const std::vector<uint32_t>& spirv) {
                 if (!marker_text.starts_with(kPrefix)) break;
                 StorageBufferZeroPadMarker marker;
                 if (!parse_storage_buffer_zero_pad_marker(marker_text, marker) ||
-                    marker.logical_bytes != 2u || marker.binding_bytes != 4u ||
-                    marker.semantic == StorageBufferTailSemantic::None) {
+                    marker.logical_bytes != storage_buffer_tail_record_bytes(marker.semantic) ||
+                    marker.binding_bytes != 4u) {
                     malformed_zero_pad_marker = true;
                     break;
                 }

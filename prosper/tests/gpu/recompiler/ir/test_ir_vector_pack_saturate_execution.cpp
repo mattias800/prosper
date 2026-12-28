@@ -36,7 +36,8 @@ LaneInputs inputs(uint32_t seed) {
     }
     return in;
 }
-std::vector<uint32_t> words(uint32_t mode = 0) {
+constexpr uint32_t kUnsigned = 0x36a, kSigned = 0x36b;
+std::vector<uint32_t> words(uint32_t mode = 0, uint32_t opcode = kUnsigned) {
     const uint32_t a = mode == 1 || mode == 3 ? 135
                        : mode == 4            ? 193
                        : mode == 5            ? 255
@@ -47,7 +48,7 @@ std::vector<uint32_t> words(uint32_t mode = 0) {
                        : mode == 6            ? 255
                        : mode == 8            ? 244
                                               : 256 + kVsrc1;
-    std::vector<uint32_t> out = {0xd76a0000u | kVdst, a | (b << 9)};
+    std::vector<uint32_t> out = {0xd4000000u | (opcode << 16) | kVdst, a | (b << 9)};
     if (mode == 5 || mode == 6) out.push_back(mode == 5 ? 0x00010000u : 0xffff0000u);
     return out;
 }
@@ -66,7 +67,7 @@ std::array<Known, 3> sources(const LaneInputs& in, size_t lane, uint32_t mode = 
 }
 void compare(const TernaryIntegerDef& def, uint32_t seed, uint32_t wave, uint32_t mode = 0) {
     const auto in = inputs(seed);
-    const auto run = run_vector_op_per_lane(words(mode), in, wave);
+    const auto run = run_vector_op_per_lane(words(mode, def.opcode), in, wave);
     ASSERT_TRUE(run.error.empty()) << run.error;
     ASSERT_EQ(run.d.size(), in.lanes());
     for (size_t lane = 0; lane < in.lanes(); ++lane) {
@@ -82,7 +83,7 @@ void compare(const TernaryIntegerDef& def, uint32_t seed, uint32_t wave, uint32_
 }   // namespace
 TEST(IrVectorPackSaturateExecution, EveryDefinitionMatchesMixedNarrowAndWideLanesInBothWaves) {
     for (const auto& def : vector_pack_saturate_defs()) {
-        const auto code = words();
+        const auto code = words(0, def.opcode);
         std::vector<Rdna2Inst> decoded;
         ASSERT_EQ(rdna2_walk(code.data(), code.size(), decoded), code.size());
         ASSERT_EQ(decoded.size(), 1u);
@@ -127,6 +128,30 @@ TEST(IrVectorPackSaturateExecution, HandWorkedIsaUnsignedOverflowAndHalfOrderExa
         std::fill(in.s1.begin(), in.s1.end(), x.b);
         for (uint32_t wave : {64u, 32u}) {
             const auto run = run_vector_op_per_lane(words(), in, wave);
+            ASSERT_TRUE(run.error.empty()) << run.error;
+            for (size_t lane = 0; lane < in.lanes(); ++lane)
+                EXPECT_EQ(run.d[lane], in.active[lane] ? x.want : in.old_d[lane]);
+        }
+    }
+}
+// The results an RDNA3.5 GPU gave (tools/re/isa_probe), and the edges next to them.
+TEST(IrVectorPackSaturateExecution, SignedWordsClampAtTheEdgesOfSixteenBits) {
+    struct Example {
+        uint32_t a, b, want;
+    };
+    const auto* def = find_vector_pack_saturate_op(Rdna2Format::VOP3, kSigned);
+    ASSERT_NE(def, nullptr);
+    for (auto x :
+         {Example{1, 2, 0x00020001}, Example{0x7fff, 0x8000, 0x7fff7fff},
+          Example{0xffffffff, 0xffff8000, 0x8000ffff}, Example{0xffff7fff, 100000, 0x7fff8000},
+          Example{0x80000000, 0x7fffffff, 0x7fff8000}, Example{0xffff8001, 0xfffffffe, 0xfffe8001},
+          Example{0x7ffe, 0xffff7ffe, 0x80007ffe}}) {
+        EXPECT_EQ(eval_ternary_integer_op(*def, {x.a, x.b, std::nullopt}), Known(x.want));
+        auto in = inputs(31);
+        std::fill(in.s0.begin(), in.s0.end(), x.a);
+        std::fill(in.s1.begin(), in.s1.end(), x.b);
+        for (uint32_t wave : {64u, 32u}) {
+            const auto run = run_vector_op_per_lane(words(0, kSigned), in, wave);
             ASSERT_TRUE(run.error.empty()) << run.error;
             for (size_t lane = 0; lane < in.lanes(); ++lane)
                 EXPECT_EQ(run.d[lane], in.active[lane] ? x.want : in.old_d[lane]);
@@ -186,8 +211,9 @@ TEST(IrVectorPackSaturateExecution, EffectsTwoSourceDemandAndAllValueOpcodesAreC
         EXPECT_FALSE(eval_ternary_integer_op(def, {7u, std::nullopt, std::nullopt}));
         EXPECT_EQ(eval_ternary_integer_op(def, {7u, 9u, std::nullopt}), Known(0x00090007));
     }
-    for (auto op : {Opcode::UMin, Opcode::Shl, Opcode::Or}) EXPECT_TRUE(seen.contains(op));
-    EXPECT_EQ(find_vector_pack_saturate_op(Rdna2Format::VOP3, 0x36b), nullptr);
+    for (auto op : {Opcode::UMin, Opcode::SMin, Opcode::SMax, Opcode::And, Opcode::Shl, Opcode::Or})
+        EXPECT_TRUE(seen.contains(op));
+    EXPECT_EQ(find_vector_pack_saturate_op(Rdna2Format::VOP3, 0x36c), nullptr);
     EXPECT_EQ(find_vector_pack_saturate_op(Rdna2Format::VOP3P, 0x36a), nullptr);
 }
 // Export the existing operand forms in both waves using the execution harness's exact bindings.
@@ -210,7 +236,7 @@ TEST(IrVectorPackSaturateExecution, ExportsBothWaveFormsForTheCorpusGate) {
     for (const auto& def : vector_pack_saturate_defs())
         for (uint32_t wave : {64u, 32u})
             for (uint32_t mode : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u}) {
-                const auto program = lane_program(words(mode), 64, wave, false);
+                const auto program = lane_program(words(mode, def.opcode), 64, wave, false);
                 const uint64_t address = 0x5259000000ull + count * 0x100;
                 const fs::path stem =
                     dump / ("cs_" + std::to_string(address) + "_" + std::to_string(count));
@@ -230,5 +256,5 @@ TEST(IrVectorPackSaturateExecution, ExportsBothWaveFormsForTheCorpusGate) {
                 EXPECT_TRUE(replay.incomplete.empty()) << replay.incomplete;
                 ++count;
             }
-    EXPECT_EQ(count, 18u);
+    EXPECT_EQ(count, 36u);
 }

@@ -34,6 +34,7 @@ bool SoppCaseRoutes::lower() {
         case 0x20:   // s_inst_prefetch  (I-cache hint)
         case 0x21:   // s_clause         (memory-clause scheduling hint)
         case 0x22:   // s_wait_idle
+        case 0x23:   // s_waitcnt_depctr (pipeline hazard wait: writes nothing)
             break;   // (s_waitcnt_vscnt is SOPK on gfx10, not SOPP 0x7d — see the SOPK case)
         case 0x08:                                          // s_cbranch_execz
             if (in.simm16 < 0) ok = false;                 // backward = loop -> unsupported

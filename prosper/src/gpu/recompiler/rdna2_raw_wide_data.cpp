@@ -1664,26 +1664,6 @@ std::vector<uint32_t> rdna2_proven_raw_nested_wide_data_loads(
     return proven;
 }
 
-std::vector<uint32_t> rdna2_raw_nested_numeric_loads(const std::vector<Rdna2Inst>& ins,
-                                                     WaveWidth width) {
-    const auto numeric = rdna2_raw_wide_data_loads(ins, width);
-    std::vector<uint32_t> result;
-    for (size_t index = 0; index < ins.size(); ++index) {
-        const auto& load = ins[index];
-        if (load.fmt != Rdna2Format::SMEM || load.src[0].kind != OperandKind::SGPR ||
-            load.src[1].kind != OperandKind::Special || load.src[1].value != 125 ||
-            !std::binary_search(numeric.begin(), numeric.end(), load.pc)) continue;
-        bool written = false;
-        for (size_t before = 0; before < index; ++before)
-            for_each_scalar_write(ins[before], [&](int base, uint32_t width) {
-                written |= base < load.src[0].value + 2 &&
-                           load.src[0].value < base + static_cast<int>(width);
-            });
-        if (written) result.push_back(load.pc);
-    }
-    return result;
-}
-
 std::vector<RawNestedWideChain> rdna2_owned_nested_wide_chains(
         const std::vector<Rdna2Inst>& ins) {
     if (std::any_of(ins.begin(), ins.end(), rdna2_may_write_guest_memory)) return {};

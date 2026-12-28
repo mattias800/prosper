@@ -2350,11 +2350,11 @@ bool detile_volume_mip_level(uint8_t* dst, const uint8_t* src, size_t src_bytes,
     return true;
 }
 
-bool detile_volume_tail_level(uint8_t* dst, const uint8_t* src, size_t src_bytes, uint32_t width,
-                              uint32_t height, uint32_t depth, uint32_t tile_mode,
-                              uint32_t bytes_per_texel, uint32_t tail_x, uint32_t tail_y) {
-    tile_census_note("detile_volume_tail_level", width, census_rows(height, depth), bytes_per_texel,
-                     tile_mode);
+namespace {
+template <bool ToTiled>
+bool volume_tail_copy(uint8_t* dst, const uint8_t* src, size_t tiled_bytes, uint32_t width,
+                      uint32_t height, uint32_t depth, uint32_t tile_mode, uint32_t bytes_per_texel,
+                      uint32_t tail_x, uint32_t tail_y) {
     if (!width || !height || !depth || !bytes_per_texel) return false;
     if (tile_mode != (uint32_t)TileMode::Sw64KbS) return false;
     const uint32_t el = sw64kb_elem_log2(bytes_per_texel);
@@ -2388,16 +2388,42 @@ bool detile_volume_tail_level(uint8_t* dst, const uint8_t* src, size_t src_bytes
                 for (uint32_t i = el; i < 16u; ++i)
                     fx |= static_cast<uint32_t>(__builtin_popcount(xx & pat[i].x) & 1) << i;
                 const uint64_t tiled = static_cast<uint64_t>(fx ^ fzy);
-                uint8_t* out =
-                    dst + ((static_cast<size_t>(z) * height + y) * width + x) * bytes_per_texel;
-                if (tiled + bytes_per_texel <= src_bytes)
-                    std::memcpy(out, src + tiled, bytes_per_texel);
-                else
-                    std::memset(out, 0, bytes_per_texel);
+                const size_t linear =
+                    ((static_cast<size_t>(z) * height + y) * width + x) * bytes_per_texel;
+                const bool inside = tiled + bytes_per_texel <= tiled_bytes;
+                if constexpr (ToTiled) {
+                    if (!inside) return false;
+                    std::memcpy(dst + tiled, src + linear, bytes_per_texel);
+                } else if (inside) {
+                    std::memcpy(dst + linear, src + tiled, bytes_per_texel);
+                } else {
+                    std::memset(dst + linear, 0, bytes_per_texel);
+                }
             }
         }
     }
     return true;
+}
+}   // namespace
+
+bool detile_volume_tail_level(uint8_t* dst, const uint8_t* src, size_t src_bytes, uint32_t width,
+                              uint32_t height, uint32_t depth, uint32_t tile_mode,
+                              uint32_t bytes_per_texel, uint32_t tail_x, uint32_t tail_y) {
+    tile_census_note("detile_volume_tail_level", width, census_rows(height, depth), bytes_per_texel,
+                     tile_mode);
+    return volume_tail_copy<false>(dst, src, src_bytes, width, height, depth, tile_mode,
+                                   bytes_per_texel, tail_x, tail_y);
+}
+
+bool tile_volume_tail_level(uint8_t* dst, size_t dst_bytes, const uint8_t* src, uint32_t width,
+                            uint32_t height, uint32_t depth, uint32_t tile_mode,
+                            uint32_t bytes_per_texel, uint32_t tail_x, uint32_t tail_y) {
+    tile_census_note("tile_volume_tail_level", width, census_rows(height, depth), bytes_per_texel,
+                     tile_mode);
+    // A short destination is refused before the first byte is written.
+    if (dst_bytes < (size_t{1} << 16)) return false;
+    return volume_tail_copy<true>(dst, src, dst_bytes, width, height, depth, tile_mode,
+                                  bytes_per_texel, tail_x, tail_y);
 }
 
 TileCensusScope::TileCensusScope(const char* who) : prev(g_tile_census_tag) {

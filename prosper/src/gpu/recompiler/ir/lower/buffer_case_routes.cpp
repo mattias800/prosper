@@ -280,21 +280,20 @@ bool BufferCaseRoutes::access() {
         is_format && !raw_subword && (is_uint || is_sint) && (comp_bytes == 1 || comp_bytes == 2);
     const bool zero_soffset = (in.src[2].kind == OperandKind::Special && in.src[2].value == 125) ||
                               (in.src[2].kind == OperandKind::InlineInt && in.src[2].value == 0);
-    // Vulkan exposes storage buffers as u32 arrays in Prosper's portable ABI. Admit a two-byte
-    // guest range only for Plucky Squire's exact one-record UINT16/FLOAT16 scalar format fetch:
-    // the original element index itself is checked against zero, the sole load is constant
-    // dword 0, and the host supplies a zero upper half. No raw/store/atomic/offset variant can
-    // inherit this contract.
+    // Vulkan exposes storage buffers as u32 arrays in Prosper's portable ABI. Admit a guest range
+    // below one dword only for a one-record scalar format fetch (UINT16/FLOAT16 in Plucky Squire,
+    // UINT8 in Demon's Souls' tile lighting): the original element index itself is checked against
+    // zero, the sole load is constant dword 0, and the host supplies zeros above the record. No
+    // raw/store/atomic/offset variant can inherit this contract.
     const StorageBufferTailSemantic one_record_tail_semantic =
-        !resolved_buffer                                 ? StorageBufferTailSemantic::None
-        : resolved_buffer->format == DataFormat::Uint16  ? StorageBufferTailSemantic::Uint16
-        : resolved_buffer->format == DataFormat::Float16 ? StorageBufferTailSemantic::Float16
-                                                         : StorageBufferTailSemantic::None;
-    const bool one_record_16bit_tail =
+        resolved_buffer ? storage_buffer_tail_semantic(resolved_buffer->format)
+                        : StorageBufferTailSemantic::None;
+    const uint32_t tail_bytes = storage_buffer_tail_record_bytes(one_record_tail_semantic);
+    const bool one_record_tail =
         in.fmt == Rdna2Format::MUBUF && in.opcode == 0u && n == 1u &&
         one_record_tail_semantic != StorageBufferTailSemantic::None &&
-        resolved_buffer->num_components == 1u && resolved_buffer->stride == 2u &&
-        resolved_buffer->size == 2u && idxen && !offen && offset == 0u && zero_soffset &&
+        resolved_buffer->num_components == 1u && resolved_buffer->stride == tail_bytes &&
+        resolved_buffer->size == tail_bytes && idxen && !offen && offset == 0u && zero_soffset &&
         !folded_vfetch && in.src[0].kind == OperandKind::VGPR;
     // V# DST_SEL channel routing (#2869). The descriptor names, per RETURNED channel, which
     // STORED component it takes -- SQ_SEL 4/5/6/7 = R/G/B/A -- or that the channel is the
@@ -364,7 +363,7 @@ bool BufferCaseRoutes::access() {
          .packed_10_11_11 = packed_10_11_11,
          .is_snorm = is_snorm,
          .dst_sel_routed = dst_sel_routed,
-         .one_record_16bit_tail = one_record_16bit_tail,
+         .one_record_tail = one_record_tail,
          .raw_signed = raw_signed,
          .dst_sel = dst_sel,
          .buf_op = {buf_op.how}}}

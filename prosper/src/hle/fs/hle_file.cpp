@@ -3243,11 +3243,19 @@ static uint64_t apr_resolve_impl(const char* prefix, const char** paths, int cou
         // because the legacy size fallback cannot choose safely if an unknown id reaches it.
         std::string clash; int same_size = prosper_apr_match_by_size(size, &clash);
         id = prosper_apr_register(host, size);
-        if (same_size > 0 && clash != host)
-            fprintf(stderr, "[apr] WARNING: %s and %s share byte size %llu -- ID-resolved reads "
-                    "remain valid; unresolved-id size fallback will be refused as ambiguous "
-                    "(issue #1901)\n",
-                    host.c_str(), clash.c_str(), (unsigned long long)size);
+        if (same_size > 0 && clash != host) {
+            // A title with tens of thousands of files prints this for most of them (Demon's Souls:
+            // 82,000 lines), so after the first few only every doubling of the count is reported.
+            static std::atomic<uint64_t> collisions{0};
+            const uint64_t count = collisions.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (count <= 8 || std::has_single_bit(count))
+                fprintf(stderr,
+                        "[apr] WARNING #%llu: %s and %s share byte size %llu -- ID-resolved "
+                        "reads remain valid; unresolved-id size fallback will be refused as "
+                        "ambiguous (issue #1901)\n",
+                        (unsigned long long)count, host.c_str(), clash.c_str(),
+                        (unsigned long long)size);
+        }
         if (out_ids)   out_ids[i]   = id;
         if (out_sizes) out_sizes[i] = size;
         if (filelog()) fprintf(stderr, "[apr] resolve %s -> id=%u size=%llu\n", guest.c_str(), id, (unsigned long long)size);

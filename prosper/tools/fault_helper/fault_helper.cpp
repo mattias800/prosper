@@ -170,10 +170,12 @@ private:
         context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
         if (!thread || !GetThreadContext(thread, &context))
             return let_it_crash(event, DBG_EXCEPTION_NOT_HANDLED);
-        const auto address = reinterpret_cast<uintptr_t>(record.ExceptionAddress);
-        // The thread stands behind an int3. A breakpoint from RaiseException is raised again, below.
-        if (record.ExceptionCode == EXCEPTION_BREAKPOINT && context.Rip == address + 1) {
-            context.Rip = address;
+        // An int3 happens again at its own place. A breakpoint from RaiseException does not.
+        uint8_t instruction = 0;
+        if (record.ExceptionCode == EXCEPTION_BREAKPOINT &&
+            ReadProcessMemory(process_, record.ExceptionAddress, &instruction, 1, nullptr) &&
+            instruction == 0xcc) {
+            context.Rip = reinterpret_cast<uintptr_t>(record.ExceptionAddress);
             SetThreadContext(thread, &context);
             return let_it_crash(event, DBG_CONTINUE);
         }

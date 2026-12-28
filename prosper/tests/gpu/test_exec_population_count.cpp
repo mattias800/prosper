@@ -17,6 +17,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <gtest/gtest.h>
 #include "gpu/resources/shader_resources.hpp"
+#include "fixtures/scalar_load_buffers.hpp"
 #include "fixtures/test_data.h"
 
 #include <cstdint>
@@ -158,6 +159,7 @@ ComputeShaderConfig routed_config() {
 TEST(ExecPopulationCount, Contract) {
     const std::vector<uint32_t> code = program();
     ShaderResourceTable table = routed_table();
+    prosper::test::bind_remaining_scalar_loads(table, code);
     const ComputeShaderConfig config = routed_config();
     const std::vector<uint32_t> spirv =
         recompile_compute(code.data(), code.size(), &table, config);

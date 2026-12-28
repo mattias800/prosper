@@ -498,8 +498,9 @@ struct ShaderResource {
     uint32_t      layer_mip_offset_bytes = 0;
     // Instruction-scoped proof for IMAGE_LOAD_MIP / IMAGE_STORE_MIP. This is compile semantics,
     // not descriptor metadata: only the exact fetch_pc whose dimension-specific mip VGPR has a
-    // same-block plain-v_mov zero proof may set it. Cache/capture identity must preserve the marker
-    // so a zero-specialized module can never be reused for a dynamic or nonzero mip.
+    // same-block plain-v_mov proof may set it: for a load, that the level is zero; for a store, that
+    // this resource is the one level written. Cache/capture identity must preserve the marker so a
+    // specialized module can never be reused for a dynamic mip.
     bool          proven_zero_mip   = false;
     bool          srgb              = false;              // T# is a gamma-encoded (sRGB) surface — sample with sRGB->linear (#263)
     uint32_t      sampler_sgpr_base = 0xFFFFFFFFu;
@@ -1177,7 +1178,22 @@ enum class StorageBufferTailSemantic : uint32_t {
     None = 0,
     Uint16,
     Float16,
+    Uint8,
 };
+
+// How many bytes of the guest's one record such a binding carries; the rest of its dword is zero.
+constexpr uint32_t storage_buffer_tail_record_bytes(StorageBufferTailSemantic semantic) {
+    return semantic == StorageBufferTailSemantic::None    ? 0u
+           : semantic == StorageBufferTailSemantic::Uint8 ? 1u
+                                                          : 2u;
+}
+// The rule a buffer of this element format falls under when it holds one scalar record.
+constexpr StorageBufferTailSemantic storage_buffer_tail_semantic(DataFormat format) {
+    return format == DataFormat::Uint16    ? StorageBufferTailSemantic::Uint16
+           : format == DataFormat::Float16 ? StorageBufferTailSemantic::Float16
+           : format == DataFormat::Uint8   ? StorageBufferTailSemantic::Uint8
+                                           : StorageBufferTailSemantic::None;
+}
 
 // A declared descriptor-array length that reflection could not read (#2412). Distinct from 0, which
 // means exactly `OpTypeRuntimeArray` -- a length deliberately supplied at bind time and therefore
@@ -1298,7 +1314,7 @@ struct StorageBufferMaterializationPlan {
 uint64_t shader_resource_buffer_binding_bytes(const ShaderResource& resource);
 
 // Derive the exact host binding range from reflected shader semantics plus the runtime V#. Admitted
-// expansions are the read-only one-record Uint16/Float16 FORMAT tail (zero-padded 2 -> 4 bytes), and
+// expansions are the read-only one-record Uint8/Uint16/Float16 FORMAT tail (zero-padded to 4 bytes), and
 // a read-only scalar S_BUFFER whose dword-addressable span exceeds its ordinary V# byte footprint.
 // Any marker/runtime mismatch fails closed. Ordinary buffers keep logical==binding==resource.size.
 StorageBufferMaterializationPlan plan_storage_buffer_materialization(

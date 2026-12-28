@@ -178,6 +178,11 @@
     std::map<uint32_t, uint32_t> cbuf_table_selector_block;
     std::map<uint32_t, uint32_t> cbuf_table_selector_var;
     uint32_t t_ptr_fn_selector = 0;
+    // Image instructions whose texture the program picks from a table, and by load pc the variable
+    // that holds the register offset the load last used (texture_table.hpp).
+    std::map<uint32_t, TextureTableUse> texture_tables;
+    std::map<uint32_t, uint32_t> texture_table_offsets;
+    void keep_texture_table_offset(const RegState& rs, const Rdna2Inst& in);
     // The loads, by pc, from a buffer that is chosen like this among those of a table. The binding has
     // all of them and keeps the choice among them, so no value of the descriptor words is a hazard.
     std::set<uint32_t> chosen_buffer_reads;
@@ -379,6 +384,8 @@
     bool dispatcher_holds_whole_wave = false;
     std::set<int> saved_mask_word_roots;
     std::set<int> native_logical_word_roots;
+    // The registers [first, end) that a compute launch fills after the user data.
+    std::pair<int, int> launch_system_sgprs;
     std::set<uint32_t> native_logical_data_demand_pcs;
     // The subset of native_logical_data_demand_pcs whose DATA is read by something other than a
     // spill of a saved-mask half (native_logical_data_demanded).

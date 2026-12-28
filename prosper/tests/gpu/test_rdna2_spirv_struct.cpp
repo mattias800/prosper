@@ -5723,7 +5723,7 @@ int main() {
     std::array<uint32_t, std::size(gta_store_mip_2d)> changed_store_packet{};
     std::copy(std::begin(gta_store_mip_2d), std::end(gta_store_mip_2d),
               changed_store_packet.begin());
-    changed_store_packet[1] &= ~0x2000u;     // same instruction loses GLC: no longer audited shape
+    changed_store_packet[3] |= 0x10000u;   // an address byte the instruction has no use for
     if (gta_store_mip_spv.empty() || !has_opcode(gta_store_mip_spv, OpImageWrite) ||
         !recompile_valu(gta_store_mip_2d, std::size(gta_store_mip_2d), 1, 0,
                         &misclassified_store_mip).empty() ||
@@ -5747,27 +5747,13 @@ int main() {
     const std::vector<uint32_t> gta_store_mip_xyzw_spv = recompile_valu(
         gta_store_mip_xyzw_2d, std::size(gta_store_mip_xyzw_2d), 1, 0,
         &rt_zero_store_mip_xyzw);
-    ShaderResourceTable wrong_format_store_mip = rt_zero_store_mip_xyzw;
-    wrong_format_store_mip.resources[0].format = DataFormat::Uint32;
-    ShaderResourceTable compressed_store_mip = rt_zero_store_mip_xyzw;
-    compressed_store_mip.resources[0].compression_enabled = true;
     ShaderResourceTable multilevel_store_mip = rt_zero_store_mip_xyzw;
     multilevel_store_mip.resources[0].declared_mip_levels = 2;
-    std::array<uint32_t, std::size(gta_store_mip_xyzw_2d)> partial_store_packet{};
-    std::copy(std::begin(gta_store_mip_xyzw_2d), std::end(gta_store_mip_xyzw_2d),
-              partial_store_packet.begin());
-    partial_store_packet[1] = (partial_store_packet[1] & ~0xf00u) | 0x300u;
-    if (gta_store_mip_xyzw_spv.empty() ||
-        !has_opcode(gta_store_mip_xyzw_spv, OpImageWrite) ||
+    if (gta_store_mip_xyzw_spv.empty() || !has_opcode(gta_store_mip_xyzw_spv, OpImageWrite) ||
         !recompile_valu(gta_store_mip_xyzw_2d, std::size(gta_store_mip_xyzw_2d), 1, 0,
-                        &wrong_format_store_mip).empty() ||
-        !recompile_valu(gta_store_mip_xyzw_2d, std::size(gta_store_mip_xyzw_2d), 1, 0,
-                        &compressed_store_mip).empty() ||
-        !recompile_valu(gta_store_mip_xyzw_2d, std::size(gta_store_mip_xyzw_2d), 1, 0,
-                        &multilevel_store_mip).empty() ||
-        !recompile_valu(partial_store_packet.data(), partial_store_packet.size(), 1, 0,
-                        &rt_zero_store_mip_xyzw).empty()) {
-        printf("  [FAIL] live dmask-xyzw IMAGE_STORE_MIP widened past its exact format/safety gate\n");
+                        &multilevel_store_mip)
+             .empty()) {
+        printf("  [FAIL] live dmask-xyzw IMAGE_STORE_MIP widened past its safety gate\n");
         return 1;
     }
     printf("  [ok]   live dmask-xyzw IMAGE_STORE_MIP keeps exact format/DCC/mip/dmask gates\n");

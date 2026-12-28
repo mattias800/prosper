@@ -74,7 +74,8 @@ void plan_registers(const SpirvCompute& b, const DispatchRequest& request, const
     // protect v_writelane spill lifetimes must invalidate that full range as well, or a dynamic
     // ordinary write can leave a stale mask-half proof attached to an erased slot.
     registers.max_observable_vgpr = allocated_vgpr_max(ins, b.allocated_vgprs);
-    registers.direct_descriptor_sregs = cfg_direct_descriptor_sregs(request.rt);
+    registers.direct_descriptor_sregs =
+        cfg_direct_descriptor_sregs(request.rt, b.launch_system_sgprs);
 }
 
 }   // namespace prosper::gpu::dispatcher

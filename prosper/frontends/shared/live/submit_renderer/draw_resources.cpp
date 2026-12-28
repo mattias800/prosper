@@ -163,20 +163,19 @@ ResourceOutcome materialize_buffer_resource(BufferResourceContext& ctx, CopyReso
         pending_timing.buffer_source_gate.record(source_gate);
     if (materialization.zero_padded_tail) {
         uint8_t logical[2] = {};
+        const auto record_bytes = static_cast<size_t>(materialization.logical_bytes);
         const uint8_t* logical_source = nullptr;
-        if (r.host_data && r.host_data_size >= sizeof(logical)) {
+        if (r.host_data && r.host_data_size >= record_bytes) {
             logical_source = r.host_data;
-        } else if (!r.host_data && !unavailable_guest_buffer &&
-                   copy_resource(logical, r.gpu_addr, sizeof(logical)) ==
-                       sizeof(logical)) {
+        } else if (!r.host_data && !unavailable_guest_buffer && record_bytes <= sizeof(logical) &&
+                   copy_resource(logical, r.gpu_addr, record_bytes) == record_bytes) {
             logical_source = logical;
         }
         fr.dwords.assign(1, 0);
         if (!logical_source ||
             !prosper::gpu::materialize_storage_buffer_bytes(
-                materialization, logical_source, sizeof(logical),
-                reinterpret_cast<uint8_t*>(fr.dwords.data()),
-                sizeof(uint32_t))) {
+                materialization, logical_source, record_bytes,
+                reinterpret_cast<uint8_t*>(fr.dwords.data()), sizeof(uint32_t))) {
             fprintf(stderr,
                     "[buffer-materialization-reject] set=%u binding=%u "
                     "two-byte source unavailable\n",

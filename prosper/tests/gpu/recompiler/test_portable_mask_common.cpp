@@ -250,6 +250,29 @@ TEST(PortableMaskCommon, GenuineNumericControlKeepsPartialWaveRoutes) {
     for (uint32_t local : {32u, 65u})
         local_values(c::branch({0x7e060280u, base::mov(20, 193, true)}), local, 9);
 }
+// v3 = vcc_lo or vcc_hi behind `compare` (EXEC full before it), stored by every lane.
+std::vector<uint32_t> vcc_half(std::vector<uint32_t> compare, bool high) {
+    compare.insert(compare.end(), {0xbefe04c1u, 0x7e060200u | (high ? 107u : 106u)});
+    c::store(compare);
+    return compare;
+}
+TEST(PortableMaskCommon, AMoveReadsTheHalfOfVccThatACompareLeft) {
+    const std::vector<uint32_t> below_5{0x7d880085u};    // v_cmp_gt_u32 vcc, 5, v0
+    const std::vector<uint32_t> above_40{0x7d8200a8u};   // v_cmp_lt_u32 vcc, 40, v0
+    local_values(vcc_half(below_5, false), 64, 0x1fu);
+    local_values(vcc_half(below_5, false), 32, 0x1fu);
+    local_values(vcc_half(above_40, false), 64, 0u);
+    local_values(vcc_half(above_40, true), 64, 0xfffffe00u);
+    local_values(vcc_half(above_40, true), 32, 0u);
+}
+TEST(PortableMaskCommon, AMaskThatNamesAbsentLanesIsNoWord) {
+    // s_mov_b64 vcc, -1: all 64 bits are set, also those of the 32 lanes nobody launched.
+    const auto attempt = c::compile(vcc_half({0x7d880085u, 0xbeea04c1u}, true), 32, true);
+    if (attempt.module.empty()) return;
+    bpermute_oracle::Interpreter oracle(attempt.module);
+    const auto actual = oracle.run_buffers(32, {{3, std::vector<uint32_t>(32, 0)}}, 3);
+    EXPECT_EQ(actual, std::vector<uint32_t>(32, UINT32_MAX)) << oracle.error;
+}
 TEST(PortableMaskCommon, LegacyWholeBoolControlKeepsPartialWaveRoutes) {
     for (uint32_t local : {32u, 65u})
         local_values(c::branch({0x7e060280u, base::mov(126, 193, true), base::mov(20, 126, true)}),

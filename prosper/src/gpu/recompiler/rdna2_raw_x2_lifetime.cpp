@@ -49,15 +49,85 @@ namespace prosper::gpu {
 // holds, the scan already refuses if ANY instruction anywhere reads the pair as data, and a read
 // that belongs to a later definition is either another SBASE use (harmless) or a data read (which
 // rejects us conservatively). Dropping the check is strictly more permissive and equally sound.
-std::unordered_set<uint32_t> rdna2_proven_smem_pointer_loads(const std::vector<Rdna2Inst>& ins) {
-    std::unordered_set<uint32_t> proven;
-    if (ins.empty()) return proven;
+namespace {
+// How a program reads the two words of the x2 load at `load_index`, over every instruction: control
+// flow and later definitions of the pair do not matter.
+struct PairUses {
+    bool pointer = false, descriptor = false, data = false;
+};
 
-    auto scalar_operand = [](const Operand& operand) {
+PairUses x2_pair_uses(const std::vector<Rdna2Inst>& ins, size_t load_index) {
+    const Rdna2Inst& load = ins[load_index];
+    const auto scalar_operand = [](const Operand& operand) {
         return operand.kind == OperandKind::SGPR || (operand.kind == OperandKind::Special &&
                                                      operand.value >= 106 && operand.value <= 124);
     };
+    const int lo = load.dst.value, hi = lo + 1;
+    auto touches = [&](int first, uint32_t words) {
+        if (first < 0 || !words) return false;
+        return first <= hi && first + static_cast<int>(words) > lo;
+    };
 
+    PairUses uses;
+    for (size_t index = 0; !uses.data && index < ins.size(); ++index) {
+        if (index == load_index) continue;
+        const Rdna2Inst& in = ins[index];
+        if (in.is_end) continue;
+
+        if (in.fmt == Rdna2Format::SMEM) {
+            // SBASE is 2 dwords for a raw s_load and 4 for an s_buffer_load's V#. Only the raw
+            // form, naming the pair exactly, is the pointer use admitted here.
+            const bool raw_pointer_base =
+                in.opcode < 0x08u && scalar_operand(in.src[0]) && in.src[0].value == lo;
+            if (raw_pointer_base) uses.pointer = true;
+            const uint32_t base_words = in.opcode >= 0x08u ? 4u : 2u;
+            if (!raw_pointer_base && scalar_operand(in.src[0]) &&
+                touches(in.src[0].value, base_words))
+                (in.opcode >= 0x08u ? uses.descriptor : uses.data) = true;
+            if (scalar_operand(in.src[1]) && touches(in.src[1].value, 1)) uses.data = true;
+            continue;
+        }
+        if (in.fmt == Rdna2Format::MIMG) {
+            if ((in.src[1].kind == OperandKind::SGPR && touches(in.src[1].value, 8)) ||
+                (scalar_operand(in.src[2]) && touches(in.src[2].value, 4)))
+                uses.descriptor = true;
+            continue;
+        }
+        if (in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) {
+            if (in.src[1].kind == OperandKind::SGPR && touches(in.src[1].value, 4))
+                uses.descriptor = true;
+            if (scalar_operand(in.src[2]) && touches(in.src[2].value, 1)) uses.data = true;
+            continue;
+        }
+        // An instruction can read its own DESTINATION without naming it as a source, and the
+        // loop below cannot see that: SOPK decodes no source operands at all (`n_src` stays 0),
+        // so `s_cmpk_eq_i32 s2, 0`, `s_addk_i32`, `s_mulk_i32` and `s_cmovk_i32` -- and SOP1's
+        // conditional moves and bitset forms -- would read the pointer pair as ordinary data
+        // with this proof none the wiser. It would then be admitted, placeholdered with zero,
+        // and the shader would compute on that zero and render silently wrong, which is exactly
+        // the outcome the whole proof exists to prevent. The sibling x16 proof already makes
+        // this check; the helper was written for this case and says so.
+        const uint32_t implicit_read = scalar_implicit_destination_read_width(in);
+        if (implicit_read && touches(in.dst.value, implicit_read)) {
+            uses.data = true;
+            break;
+        }
+        for (uint32_t source = 0; !uses.data && source < in.n_src; ++source) {
+            if (!scalar_operand(in.src[source])) continue;
+            const uint32_t words = in.fmt == Rdna2Format::SOP1 || in.fmt == Rdna2Format::SOP2 ||
+                                           in.fmt == Rdna2Format::SOPC ||
+                                           in.fmt == Rdna2Format::VOP3
+                                       ? 2u
+                                       : 1u;
+            if (touches(in.src[source].value, words)) uses.data = true;
+        }
+    }
+    return uses;
+}
+}   // namespace
+
+std::unordered_set<uint32_t> rdna2_proven_smem_pointer_loads(const std::vector<Rdna2Inst>& ins) {
+    std::unordered_set<uint32_t> proven;
     for (size_t load_index = 0; load_index < ins.size(); ++load_index) {
         const Rdna2Inst& load = ins[load_index];
         if (load.is_end || load.fmt != Rdna2Format::SMEM || load.opcode != kSmemOpcodeLoadDwordX2 ||
@@ -66,71 +136,22 @@ std::unordered_set<uint32_t> rdna2_proven_smem_pointer_loads(const std::vector<R
             load.src[1].kind != OperandKind::Special || load.src[1].value != 125 ||
             static_cast<int32_t>(load.literal) < 0)
             continue;
-
-        const int lo = load.dst.value, hi = lo + 1;
-        auto touches = [&](int first, uint32_t words) {
-            if (first < 0 || !words) return false;
-            return first <= hi && first + static_cast<int>(words) > lo;
-        };
-
-        bool valid = true, used_as_pointer = false;
-        for (size_t index = 0; valid && index < ins.size(); ++index) {
-            if (index == load_index) continue;
-            const Rdna2Inst& in = ins[index];
-            if (in.is_end) continue;
-
-            if (in.fmt == Rdna2Format::SMEM) {
-                // SBASE is 2 dwords for a raw s_load and 4 for an s_buffer_load's V#. Only the raw
-                // form, naming the pair exactly, is the pointer use admitted here.
-                const bool raw_pointer_base =
-                    in.opcode < 0x08u && scalar_operand(in.src[0]) && in.src[0].value == lo;
-                if (raw_pointer_base) used_as_pointer = true;
-                const uint32_t base_words = in.opcode >= 0x08u ? 4u : 2u;
-                if (!raw_pointer_base && scalar_operand(in.src[0]) &&
-                    touches(in.src[0].value, base_words))
-                    valid = false;
-                if (valid && scalar_operand(in.src[1]) && touches(in.src[1].value, 1))
-                    valid = false;
-                continue;
-            }
-            if (in.fmt == Rdna2Format::MIMG) {
-                if ((in.src[1].kind == OperandKind::SGPR && touches(in.src[1].value, 8)) ||
-                    (scalar_operand(in.src[2]) && touches(in.src[2].value, 4)))
-                    valid = false;
-                continue;
-            }
-            if (in.fmt == Rdna2Format::MUBUF || in.fmt == Rdna2Format::MTBUF) {
-                if ((in.src[1].kind == OperandKind::SGPR && touches(in.src[1].value, 4)) ||
-                    (scalar_operand(in.src[2]) && touches(in.src[2].value, 1)))
-                    valid = false;
-                continue;
-            }
-            // An instruction can read its own DESTINATION without naming it as a source, and the
-            // loop below cannot see that: SOPK decodes no source operands at all (`n_src` stays 0),
-            // so `s_cmpk_eq_i32 s2, 0`, `s_addk_i32`, `s_mulk_i32` and `s_cmovk_i32` -- and SOP1's
-            // conditional moves and bitset forms -- would read the pointer pair as ordinary data
-            // with this proof none the wiser. It would then be admitted, placeholdered with zero,
-            // and the shader would compute on that zero and render silently wrong, which is exactly
-            // the outcome the whole proof exists to prevent. The sibling x16 proof already makes
-            // this check; the helper was written for this case and says so.
-            const uint32_t implicit_read = scalar_implicit_destination_read_width(in);
-            if (implicit_read && touches(in.dst.value, implicit_read)) {
-                valid = false;
-                break;
-            }
-            for (uint32_t source = 0; valid && source < in.n_src; ++source) {
-                if (!scalar_operand(in.src[source])) continue;
-                const uint32_t words = in.fmt == Rdna2Format::SOP1 || in.fmt == Rdna2Format::SOP2 ||
-                                               in.fmt == Rdna2Format::SOPC ||
-                                               in.fmt == Rdna2Format::VOP3
-                                           ? 2u
-                                           : 1u;
-                if (touches(in.src[source].value, words)) valid = false;
-            }
-        }
-        if (valid && used_as_pointer) proven.insert(load.pc);
+        const PairUses uses = x2_pair_uses(ins, load_index);
+        if (uses.pointer && !uses.descriptor && !uses.data) proven.insert(load.pc);
     }
     return proven;
+}
+
+bool rdna2_x2_load_is_half_a_descriptor(const std::vector<Rdna2Inst>& ins, size_t load_index) {
+    const Rdna2Inst& load = ins[load_index];
+    const Operand& offset = load.src[1];
+    const bool register_offset = offset.kind == OperandKind::SGPR ||
+                                 (offset.kind == OperandKind::Special && offset.value < 125);
+    if (load.fmt != Rdna2Format::SMEM || load.opcode != kSmemOpcodeLoadDwordX2 ||
+        load.dst.kind != OperandKind::SGPR || !register_offset)
+        return false;
+    const PairUses uses = x2_pair_uses(ins, load_index);
+    return uses.descriptor && !uses.data && !uses.pointer;
 }
 
 // A raw x2 load often supplies pointer/descriptor provenance; merely having a known SBASE
@@ -516,7 +537,8 @@ std::vector<RawNestedWideChain> rdna2_owned_raw_x2_chains(const std::vector<Rdna
 }
 
 void end_smem_vcc_data_lifetime(RegState& rs, const Rdna2Inst& in, uint32_t n) {
-    if (n != 2u || in.dst.value != 106 || !rs.smem_raw_x2_data_loads.contains(in.pc)) return;
+    // Loaded words replace the predicate. Without one, a later mask read is refused.
+    if (in.dst.value > 106 || in.dst.value + static_cast<int>(n) <= 107) return;
     rs.vcc = 0;
     rs.vcc_wave_uniform = 0;
     for (int reg = 105; reg <= 107; ++reg) {

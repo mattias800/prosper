@@ -5,6 +5,7 @@
 #include "gpu/recompiler/gta5/rdna2_gta5_packed_pointer.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include "fixtures/scalar_load_buffers.hpp"
 #include "fixtures/test_data.h"
 
 #include <algorithm>
@@ -114,6 +115,7 @@ struct Fixture {
         add(305u, 604u, 4u);
         for (uint32_t pc : {321u, 329u, 331u, 333u, 336u, 338u}) add(pc, 24u, 4u);
         add(353u, 28u, 0u);
+        prosper::test::bind_remaining_scalar_loads(table, program());
 
         config.user_sgprs.resize(14u);
         config.local_x = 64u;

@@ -249,6 +249,16 @@ TEST_F(OffStackFaultsDeathTest, SoDoesABreakpointAndNamesItsPlace) {
         },
         testing::ExitedWithCode(7), "own crash report");
 }
+TEST_F(OffStackFaultsDeathTest, SoDoesABreakpointThatWasRaised) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+        {
+            SetUnhandledExceptionFilter(report);
+            RaiseException(EXCEPTION_BREAKPOINT, 0, 0, nullptr);
+            std::_Exit(9);
+        },
+        testing::ExitedWithCode(7), "own crash report");
+}
 TEST_F(OffStackFaultsDeathTest, SoDoesAStackOverflow) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(

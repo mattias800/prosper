@@ -8,6 +8,7 @@
 #include "gpu/recompiler/rdna2_native_fragment_collectives.hpp"
 #include "gpu/recompiler/rdna2_lane_slot_carry.hpp"
 #include "gpu/recompiler/rdna2_loop_vcc_carry.hpp"
+#include "gpu/recompiler/rdna2_structured_saved_masks.hpp"
 #include "gpu/recompiler/structured/loop_full_masks.hpp"
 #include "gpu/recompiler/structured/loop_phis.hpp"
 #include "gpu/recompiler/structured/overwritten_numbers.hpp"
@@ -158,8 +159,7 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
     numbers.note_edge(rs, written_s);
     const uint32_t then_scc = rs.scc, then_vcc = rs.vcc, then_exec = rs.exec;
     const bool then_narrowed = rs.exec_narrowed;
-    const auto then_bool = rs.sreg_bool;
-    const auto then_bool_b32 = rs.sreg_bool_b32;
+    const StructuredSavedMaskEdge then_masks = structured_saved_mask_edge(b, rs);
     const auto then_written = rs.sreg_written;
     const auto then_ud_alias = rs.sreg_ud_alias;   // the then edge's copy-alias claims
     b.emit_branch(merge_label);
@@ -168,6 +168,7 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
     b.emit_label(else_label);
     if (F.has_else && !walk.emit(F.target_pc, merge_pc)) return false;
     const uint32_t else_block = b.cur_block;
+    const StructuredSavedMaskEdge else_masks = structured_saved_mask_edge(b, rs);
     numbers.note_edge(rs, written_s);
     std::unordered_map<int, uint32_t> else_s;
     for (int reg : written_s) else_s[reg] = walk.sget(reg);
@@ -200,17 +201,15 @@ bool emit_prelude_choice(RangeEmitter& walk, const CountedLoop& L,
     if (then_exec != rs.exec)
         rs.exec = b.emit_phi_2way(b.t_bool, then_exec, then_block, rs.exec, else_block);
     for (const ScalarScopeJoin& scope : scopes) publish_scalar_scope_join(rs, scope);
+    if (!join_structured_saved_masks(b, rs, then_masks, else_masks, then_block, else_block, ins,
+                                     F.branch_pc, merge_pc))
+        return false;
     numbers.leave_if(rs);
     join_lane_slots(b, rs, then_slots, LaneSlotEdge::of(rs, else_block), F.branch_pc);
     rs.exec_narrowed = then_narrowed || rs.exec_narrowed;
     rs.sreg_written.insert(then_written.begin(), then_written.end());
     for (int reg : then_written) rs.sreg_input.erase(reg);
     merge_ud_alias(rs, then_ud_alias);   // `rs` holds the else edge here (#1773)
-    if (then_bool != rs.sreg_bool || then_bool_b32 != rs.sreg_bool_b32) {
-        log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
-                                 "counted-loop prelude changes mask domain");
-        return false;   // no mask-domain PHIs in this narrow composition
-    }
     return walk.emit(merge_pc, L.header_pc);
 }
 

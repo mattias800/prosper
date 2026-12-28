@@ -5,6 +5,7 @@
 #include "gpu/recompiler/indirect/rdna2_indirect_pointer_analysis.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
+#include "fixtures/scalar_load_buffers.hpp"
 #include "fixtures/test_data.h"
 
 #include <algorithm>
@@ -463,6 +464,7 @@ int main() {
               exact.data(), exact.size(), live.config, copied),
           "resource-table copies retain carrier lifetime and validation authority");
     assign_convention_bindings(copied, 2u);
+    prosper::test::bind_remaining_scalar_loads(copied, exact);
     const std::vector<uint32_t> spirv = recompile_compute(
         exact.data(), exact.size(), &copied, live.config,
         {RecompileDiagnosticStage::Compute, 0u});

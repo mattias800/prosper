@@ -3,6 +3,9 @@
 
 #include "gpu/state/vk_translate.hpp"
 
+#include <atomic>
+#include <cstdio>
+
 namespace prosper::gpu {
 
 FragmentOutputClass color_format_output_class(uint32_t vk_format) {
@@ -33,6 +36,57 @@ FragmentOutputClass color_format_output_class(uint32_t vk_format) {
     }
 }
 
+namespace {
+std::atomic<bool> stencil_export_supported{false};
+
+// What the one Vulkan reference of a face stands for, the way resolve_pipeline_state chose it.
+StencilExport face_reference(const ResolvedPipelineState& pipeline, uint32_t face) {
+    bool ones = false, test = false, op = false;
+    for (const uint32_t raw : pipeline.raw_stencil_op[face]) {
+        ones |= raw == 2u;
+        test |= raw == 3u;
+        op |= raw == 4u;
+    }
+    if (ones) return StencilExport::Unused;   // the constant 0xff
+    return op && !test ? StencilExport::OpValue : StencilExport::TestValue;
+}
+}   // namespace
+
+void publish_stencil_export_support(bool supported) {
+    stencil_export_supported.store(supported, std::memory_order_relaxed);
+}
+
+StencilExport stencil_export_use(const ResolvedPipelineState& pipeline) {
+    // Only a draw that enables an exported value gets an answer, so that every other draw keeps
+    // the compile key it has always had.
+    if (!pipeline.stencil_test_val_export_enable && !pipeline.stencil_op_val_export_enable)
+        return StencilExport::Refused;
+    if (!pipeline.stencil_enable) return StencilExport::Unused;
+    const auto exported = [&](uint32_t face) {
+        const StencilExport reference = face_reference(pipeline, face);
+        const bool replaced =
+            (reference == StencilExport::TestValue && pipeline.stencil_test_val_export_enable) ||
+            (reference == StencilExport::OpValue && pipeline.stencil_op_val_export_enable);
+        return replaced ? reference : StencilExport::Unused;
+    };
+    // The shader's value replaces the reference of both faces. Without BACKFACE_ENABLE the back
+    // state is a copy of the front one.
+    const StencilExport front = exported(0);
+    const StencilExport back = exported(1);
+    if (front == StencilExport::Unused && back == StencilExport::Unused) return front;
+    if (front != back || !stencil_export_supported.load(std::memory_order_relaxed)) {
+        static std::atomic_flag logged = ATOMIC_FLAG_INIT;
+        if (!logged.test_and_set())
+            std::fprintf(stderr,
+                         "[stencil-export] a draw takes its stencil reference from the pixel "
+                         "shader and cannot be drawn: %s\n",
+                         front != back ? "the two faces want different values"
+                                       : "the device has no VK_EXT_shader_stencil_export");
+        return StencilExport::Refused;
+    }
+    return front;
+}
+
 FragmentExportFormats fragment_export_formats(const ResolvedPipelineState& pipeline) {
     FragmentOutputClass classes[8]{};
     for (uint32_t mrt = 0; mrt < 8u && mrt < pipeline.color_targets.size(); ++mrt) {
@@ -42,7 +96,9 @@ FragmentExportFormats fragment_export_formats(const ResolvedPipelineState& pipel
         if (!format && mrt == 1) format = pipeline.color1_format;
         classes[mrt] = color_format_output_class(format);
     }
-    return make_fragment_export_formats(pipeline.spi_shader_col_format, classes);
+    auto formats = make_fragment_export_formats(pipeline.spi_shader_col_format, classes);
+    formats.stencil = stencil_export_use(pipeline);
+    return formats;
 }
 
 } // namespace prosper::gpu

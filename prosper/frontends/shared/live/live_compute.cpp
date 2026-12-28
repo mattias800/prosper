@@ -6421,8 +6421,8 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 retile_copy_ms += std::chrono::duration<double, std::milli>(
                     ComputeClock::now() - retile_copy_start).count();
             } else if (r->tile_mode && r->img_dim == 2 && r->depth > 1) {
-                if (!tile_volume(destination, bi.guest_bytes, layout_source, r->width, r->height,
-                                 r->depth, r->tile_mode, static_cast<uint32_t>(guest_texel))) {
+                if (!prosper::gpu::tile_volume_source(destination, bi.guest_bytes, layout_source,
+                                                      *r, static_cast<uint32_t>(guest_texel))) {
                     readback_ok = false;
                     ctx.unmap_memory(staging_memory[i]);
                     break;
@@ -10153,9 +10153,9 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                         unpack_source = linear.get();
                     } else if (r->tile_mode && dim_3d && r->depth > 1) {
                         if (trace) bi.before_hash = fnv1a(src, guest_bytes);
-                        if (!detile_volume(linear.get(), src, guest_bytes, r->width, r->height,
-                                           r->depth, r->tile_mode,
-                                           static_cast<uint32_t>(guest_texel))) {
+                        if (!prosper::gpu::detile_volume_source(
+                                linear.get(), src, guest_bytes, *r,
+                                static_cast<uint32_t>(guest_texel))) {
                             skip_image(r, "storage volume detile failed");
                             break;
                         }
@@ -13563,9 +13563,12 @@ bool storage_image_materialize_raw_uvec4(
     std::vector<uint8_t> linear(linear_bytes);
     bool detiled = true;
     if (depth > 1u) {
-        detiled = prosper::gpu::detile_volume(
-            linear.data(), source, source_bytes, width, height, depth,
-            tile_mode, guest_texel);
+        detiled = in_mip_tail
+                      ? prosper::gpu::detile_volume_tail_level(linear.data(), source, source_bytes,
+                                                               width, height, depth, tile_mode,
+                                                               guest_texel, mip_tail_x, mip_tail_y)
+                      : prosper::gpu::detile_volume(linear.data(), source, source_bytes, width,
+                                                    height, depth, tile_mode, guest_texel);
     } else if (in_mip_tail) {
         prosper::gpu::detile_surface_level(
             linear.data(), source, source_bytes, width, height, tile_mode,
@@ -13615,9 +13618,12 @@ bool storage_image_writeback_raw_uvec4(const uint32_t* channels, size_t channel_
         return true;
     }
     if (depth > 1u)
-        return prosper::gpu::tile_volume(
-            destination, destination_bytes, linear.data(),
-            width, height, depth, tile_mode, guest_texel);
+        return in_mip_tail
+                   ? prosper::gpu::tile_volume_tail_level(
+                         destination, destination_bytes, linear.data(), width, height, depth,
+                         tile_mode, guest_texel, mip_tail_x, mip_tail_y)
+                   : prosper::gpu::tile_volume(destination, destination_bytes, linear.data(), width,
+                                               height, depth, tile_mode, guest_texel);
     if (in_mip_tail) {
         prosper::gpu::tile_surface_level(
             destination, destination_bytes, linear.data(), width, height,

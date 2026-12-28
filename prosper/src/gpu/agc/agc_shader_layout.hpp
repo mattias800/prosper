@@ -131,6 +131,15 @@ struct DecodedBufferDescriptor {
 
 // Decode a 4-dword V# (RDNA2/Gen5 buffer resource). Pure; exposed for reuse + testing.
 DecodedBufferDescriptor decode_buffer_descriptor(const uint32_t v[4]);
+// The bytes of one typed element, packed formats included.
+uint32_t buffer_element_bytes(DataFormat format, uint32_t components);
+// The bytes that typed loads through a V# can reach. With OOB_SELECT 1 and 2 (WORD3 [29:28]) the
+// hardware checks the record index and not where the element ends, so the last record's element
+// counts whole even if it is longer than the stride. The case that matters is stride 0 with one
+// record: a value for the whole draw, where NUM_RECORDS alone reads as one byte. Unreal Engine 5
+// passes each draw's place in the scene's instance list that way.
+uint32_t buffer_bytes_with_whole_elements(const DecodedBufferDescriptor& d, uint32_t word3,
+                                          uint32_t element_bytes);
 
 // Carry a decoded V#'s DST_SEL into the ShaderResource the recompiler consumes. Every site that
 // builds a buffer-class ShaderResource from a V# must call this: `ShaderResource::swizzle` defaults
@@ -240,6 +249,11 @@ struct Gen5ImageFormatInfo {
                                // UNORM8 upload path can't carry signed samples, so callers keep
                                // skipping these (the UNORM decode would be numerically wrong).
 };
+
+inline constexpr uint32_t kMaxImageLevels = 16;
+// Makes the T# name the one level `mip` levels above its BASE_LEVEL. False, and unchanged, when the
+// chain has no such level: a store there is dropped by the hardware.
+bool select_image_level(std::array<uint32_t, 8>& t8, uint32_t mip);
 
 // The single mip level Prosper uploads for a T# view. GFX10 descriptor BASE_ADDRESS names the
 // entire allocation, whose mip-tail-first layout can put BASE_LEVEL at a non-zero byte offset.

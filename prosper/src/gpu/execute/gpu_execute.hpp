@@ -473,7 +473,8 @@ struct SrtUse {
     // IMAGE_LOAD_MIP / IMAGE_STORE_MIP have one more address operand than their base-level
     // siblings. The current Vulkan compute backend materializes one mip only, so the fold may
     // specialize that operand away only after proving its exact VGPR was written in the same basic
-    // block by a plain v_mov_b32 from a known-zero wave-uniform SGPR.
+    // block by a plain v_mov_b32 of a known value: zero for a load, any level for a store, whose
+    // t8 is then narrowed to that level.
     bool proven_zero_mip = false;
     // The consuming MIMG opcode is a comparison/depth sample (IMAGE_SAMPLE_C*). This is a
     // property of the use, not merely the S# compare function: NEVER is a valid compare op.

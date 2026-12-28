@@ -67,4 +67,21 @@ TEST(DescriptorClamp, Contract) {
               "V# max stride*records: size_bytes clamped to 0xFFFFFFFF (uint64 no-wrap)");
     }
 
+    // 4. One value for a whole draw: stride 0 and one record. The index is what the hardware checks
+    //    with OOB_SELECT 1 and 2, so the element is read whole; modes 0 and 3 check the bytes too.
+    {
+        const auto bytes = [](uint32_t stride, uint32_t records, uint32_t select,
+                              uint32_t element) {
+            const uint32_t v[4] = {0x1000, stride << 16, records, select << 28};
+            return buffer_bytes_with_whole_elements(decode_buffer_descriptor(v), v[3], element);
+        };
+        check(bytes(0, 1, 1, 4) == 4u, "stride 0, one record, index check: the whole element");
+        check(bytes(0, 1, 2, 16) == 16u, "stride 0, one record, empty check: the whole element");
+        check(bytes(0, 1, 0, 4) == bytes(0, 1, 3, 4) && bytes(0, 1, 0, 4) < 4u,
+              "a V# that checks bytes keeps its byte size");
+        check(bytes(4, 10, 1, 16) == 52u, "the last record's element counts beyond the stride");
+        check(bytes(16, 10, 1, 4) == 160u, "a short element does not shrink the buffer");
+        check(bytes(0, 0, 1, 4) == 0u, "no records: nothing to read");
+        check(bytes(0x3FFF, 0xFFFFFFFFu, 1, 16) == 0xFFFFFFFFu, "the size does not wrap");
+    }
 }

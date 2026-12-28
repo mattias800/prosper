@@ -148,6 +148,11 @@ TEST(MimgNsaFormsRender, SampleOShiftsTheSplitByItsTexelOffset) {
     EXPECT_TRUE(span_is(shifted, 4, W / 4 - 4, false))
         << "u < 0.25 + 2 texels still reads columns 2-3";
     EXPECT_TRUE(span_is(shifted, W / 4 + 4, W - 4, true)) << "u >= 0.25 now reads columns 4+";
+    // Opcode bit 7 (word bit 0) on a sample without derivatives changes nothing: Metaphor's 0xb0.
+    const auto high =
+        render_row(pixel_shader(kMovV1Two, kSampleO[0] | 1u, kSampleO[1], kSampleO[2]),
+                   texture_table(false, 1));
+    EXPECT_EQ(high, shifted);
     const auto plain = render_row(pixel_shader(kMovV1Zero, kSampleO[0], kSampleO[1], kSampleO[2]),
                                   texture_table(false, 1));
     ASSERT_EQ(plain.size(), W);

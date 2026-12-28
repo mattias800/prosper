@@ -146,7 +146,6 @@ PROSPER_COMPUTE_BUFFER_CACHE_MB  unclassified
 PROSPER_COMPUTE_BUFFER_RESULT_MIN_MB  unclassified
 PROSPER_COMPUTE_BUFFER_TIMING  unclassified
 PROSPER_COMPUTE_CONVERSION_THREADS  unclassified
-PROSPER_COMPUTE_DESCRIPTOR_DETAIL  unclassified
 PROSPER_COMPUTE_DEST_TRACE_ADDR  unclassified
 PROSPER_COMPUTE_DISPATCH_LOG  unclassified
 PROSPER_COMPUTE_FAST_COMPILE_LARGE  unclassified
@@ -211,7 +210,6 @@ PROSPER_DETILE_STATS  unclassified
 PROSPER_DETILE_THREADS  unclassified
 PROSPER_DET_CLOCK  unclassified
 PROSPER_DET_FPS  unclassified
-PROSPER_DIAG_CLEAR_OVERWRITE  unclassified
 PROSPER_DISABLE_COMPUTE_TILED_2D_STORAGE  unclassified
 PROSPER_DISK_PIPELINE_CACHE  unclassified
 PROSPER_DISPATCH_SWITCH  diagnostic  # comparison arm: every CFG dispatcher region keeps the loop around a switch; guest-visible result identical. Deleted with that form for direct dispatch
@@ -462,6 +460,7 @@ PROSPER_IGNORE_EMPTY_SCISSOR  unclassified
 PROSPER_IL2CPP_SYMBOLS  unclassified
 PROSPER_IME_AUTOKEY  unclassified
 PROSPER_IME_AUTOKEY_HID  unclassified
+PROSPER_IME_DIALOG_TEXT  diagnostic  # answers every text-entry dialog of a scripted run; input replay, like PROSPER_PAD_SCRIPT
 PROSPER_IME_SCRIPT  unclassified
 PROSPER_INDEXTYPE_LOG  unclassified
 PROSPER_INDEX_DETECT_CENSUS  diagnostic  # why an unannounced indexed draw stayed 16-bit (#4637)
@@ -782,6 +781,7 @@ PROSPER_PIPELINE_OBSERVE  diagnostic  # ADR 0009 step 2: report what pipelining 
 PROSPER_PIPELOG  unclassified
 PROSPER_PIPETRACE  unclassified
 PROSPER_PITCH  unclassified
+PROSPER_PM4_TRACE  diagnostic  # FIRST:LAST: every folded command in that range of stream orders; word:HEX: those around a word's first uses
 PROSPER_POLLWATCH  unclassified
 PROSPER_POOLSHIFT  unclassified
 PROSPER_POOLSHIFT_WINDOW  unclassified

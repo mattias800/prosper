@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <bitset>
 #include <cstdint>
 #include <cstdio>
@@ -173,6 +174,9 @@ uint32_t demanded_bits(const Rdna2Inst& in, uint32_t index) {
     if (in.fmt == Rdna2Format::SOP2 && in.opcode == 0x0e && index == 1 &&
         constant_operand(in, in.src[0], c))
         return c;
+    // A shift reads five bits of its amount, six for a 64-bit value.
+    if (in.fmt == Rdna2Format::SOP2 && index == 1 && in.opcode >= 0x1e && in.opcode <= 0x23)
+        return in.opcode & 1u ? 0x3fu : 0x1fu;
     // s_bfm_b32 / s_bfm_b64 read only the low 5 / 6 bits of each source (the field width and
     // offset). The ES prolog's `s_bfm_b64 exec, s3, 0` takes the wave's ES thread count from s3[5:0]
     // (#4808, The Pathless).
@@ -500,7 +504,8 @@ Reads instruction_reads(const Rdna2Inst& in, bool wave32) {
                 for (uint32_t b = 0; b < 4; ++b)
                     reads.vgpr.push_back(static_cast<int>((in.words[2 + k] >> (8 * b)) & 0xffu));
             add_scalar(reads, in, in.src[1], rdna2_mimg_resource_words(in), 1);
-            if ((in.opcode >= 0x20 && in.opcode <= 0x6f) || in.opcode == kMimgOpcodeSampleA0)
+            if (const uint32_t sample = rdna2_mimg_sample_opcode(in.opcode);
+                sample >= 0x20 && sample <= 0x6f)
                 add_scalar(reads, in, in.src[2], 4, 2);
             if (rdna2_instruction_may_write_memory(in) || in.mimg_d16)
                 add_vgpr(reads, in.dst, std::max(1u, rdna2_vgpr_destination_span(in)));
@@ -531,6 +536,18 @@ int sgpr_pair(const Operand& op) {
                    (op.value & 1) == 0
                ? op.value
                : -1;
+}
+
+// Visits every scalar register `in` overwrites. In Wave32 the mask a vector instruction makes is one
+// word, whichever instruction it is; a word taken for overwritten would hide a later read of it.
+template <typename Visitor>
+void for_each_overwritten_sgpr(const Rdna2Inst& in, bool wave32, Visitor&& visit) {
+    const bool scalar = in.fmt == Rdna2Format::SOP1 || in.fmt == Rdna2Format::SOP2 ||
+                        in.fmt == Rdna2Format::SOPK || in.fmt == Rdna2Format::SMEM;
+    for_each_scalar_write(in, [&](int base, uint32_t width) {
+        const uint32_t words = wave32 && !scalar ? 1u : width;
+        for (uint32_t word = 0; word < words; ++word) visit(base + static_cast<int>(word));
+    });
 }
 
 void transfer(State& s, const Rdna2Inst& in, bool wave32) {
@@ -567,16 +584,13 @@ void transfer(State& s, const Rdna2Inst& in, bool wave32) {
                 if (slot.pair >= 0 && slot.exec_equal) slot.vcur |= bit;
         }
     }
-    for_each_scalar_write(in, [&](int base, uint32_t width) {
-        for (uint32_t w = 0; w < width; ++w) {
-            const int reg = base + static_cast<int>(w);
-            if (reg >= 0 && reg <= kExecHi) s.sdef.set(static_cast<size_t>(reg));
-            if (reg == 3) s.s3_overwritten = true;
-            if (reg == 2) s.s2_overwritten = true;
-            for (State::SavedExec& slot : s.saved)
-                if (slot.pair >= 0 && (reg == slot.pair || reg == slot.pair + 1))
-                    slot = State::SavedExec{};   // the copy is gone
-        }
+    for_each_overwritten_sgpr(in, wave32, [&](int reg) {
+        if (reg >= 0 && reg <= kExecHi) s.sdef.set(static_cast<size_t>(reg));
+        if (reg == 3) s.s3_overwritten = true;
+        if (reg == 2) s.s2_overwritten = true;
+        for (State::SavedExec& slot : s.saved)
+            if (slot.pair >= 0 && (reg == slot.pair || reg == slot.pair + 1))
+                slot = State::SavedExec{};   // the copy is gone
     });
     // A save of EXEC: s_mov_b64 sP, exec (EXEC unchanged), or a SAVEEXEC (sP = the EXEC before
     // the instruction changes it).
@@ -668,6 +682,55 @@ void refuse(NggSubgroupAbiFacts& facts, const char* reason, uint32_t pc, const c
     std::snprintf(text, sizeof(text), "reason=%s pc=%u%s%s", reason, pc, fmt ? " " : "", detail);
     facts.reason = reason;
     facts.refusal = text;
+}
+
+// Nothing reads the SCC that `ins[at]` writes.
+bool scc_unread_after(const std::vector<Rdna2Inst>& ins, size_t at) {
+    for (size_t i = at + 1; i < ins.size(); ++i) {
+        if (ins[i].is_end) return true;
+        if (reads_scc(ins[i]) || is_branch(ins[i])) return false;
+        if (writes_scc(ins[i])) return true;
+    }
+    return false;
+}
+
+uint32_t observed_through(const std::vector<Rdna2Inst>& ins, size_t at, bool wave32, int depth);
+
+// The bits of scalar register `reg` that the instructions from `from` on can observe before one
+// overwrites it. Every bit once the program branches with the register alive.
+uint32_t observed_bits(const std::vector<Rdna2Inst>& ins, size_t from, int reg, bool wave32,
+                       int depth) {
+    uint32_t bits = 0;
+    for (size_t i = from; i < ins.size(); ++i) {
+        const Rdna2Inst& in = ins[i];
+        if (in.is_end) return bits;
+        if (is_branch(in)) break;
+        for (const ScalarRead& read : instruction_reads(in, wave32).scalar)
+            if (read.reg == reg) bits |= read.demanded & observed_through(ins, i, wave32, depth);
+        bool overwritten = false;
+        for_each_overwritten_sgpr(in, wave32, [&](int written) { overwritten |= written == reg; });
+        if (overwritten || bits == 0xffffffffu) return bits;
+    }
+    return 0xffffffffu;
+}
+
+// The bits of its scalar sources that can show in what `ins[at]` computes, given who reads the
+// result. Unreal Engine's NGG prologue masks EXEC with `-1 >> -(s3 >> 8)`: the whole s3 is an
+// operand, but a 64-bit shift reads six bits of its amount, so only s3[13:8] matters.
+uint32_t observed_through(const std::vector<Rdna2Inst>& ins, size_t at, bool wave32, int depth) {
+    constexpr uint32_t kAll = 0xffffffffu;
+    const Rdna2Inst& in = ins[at];
+    uint32_t amount = 0;
+    const bool sum = in.fmt == Rdna2Format::SOP2 && in.opcode <= 0x03;   // s_{add,sub}_{u,i}32
+    const bool right_shift =
+        in.fmt == Rdna2Format::SOP2 && in.opcode == 0x20 && constant_operand(in, in.src[1], amount);
+    if (depth == 0 || (!sum && !right_shift) || in.dst.value < 0 || in.dst.value > kVcc + 1 ||
+        !scc_unread_after(ins, at))
+        return kAll;
+    const uint32_t result = observed_bits(ins, at + 1, in.dst.value, wave32, depth - 1);
+    if (right_shift) return result << (amount & 31u);
+    // A carry only goes up: a sum's bit depends on the bits at and below it.
+    return result ? kAll >> std::countl_zero(result) : 0u;
 }
 
 }   // namespace
@@ -831,12 +894,14 @@ NggSubgroupAbiFacts analyze_ngg_subgroup_abi(const std::vector<Rdna2Inst>& ins,
             return facts;
         }
         for (const ScalarRead& read : reads.scalar) {
-            if (read.reg == 2 && !s.s2_overwritten && (read.demanded & ~kS2Supplied)) {
+            if (read.reg == 2 && !s.s2_overwritten && (read.demanded & ~kS2Supplied) &&
+                (read.demanded & observed_through(ins, i, launch.wave32, 4) & ~kS2Supplied)) {
                 refuse(facts, "ngg-abi-read-s2", in.pc, "demanded=0x%08x",
                        static_cast<int>(read.demanded));
                 return facts;
             }
-            if (read.reg == 3 && !s.s3_overwritten && (read.demanded & kS3GsWaveId)) {
+            if (read.reg == 3 && !s.s3_overwritten && (read.demanded & kS3GsWaveId) &&
+                (read.demanded & observed_through(ins, i, launch.wave32, 4) & kS3GsWaveId)) {
                 refuse(facts, "ngg-abi-read-s3-gs-wave-id", in.pc, "demanded=0x%08x",
                        static_cast<int>(read.demanded));
                 return facts;

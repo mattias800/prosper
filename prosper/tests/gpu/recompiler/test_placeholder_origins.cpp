@@ -5,9 +5,11 @@
 #include "gpu/recompiler/rdna2_placeholder_origins.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_memory.hpp"
 #include "gpu/recompiler/rdna2_placeholder_origin_trace.hpp"
+#include "gpu/recompiler/rdna2_placeholder_trace_memo.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_launch_vgprs.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <gtest/gtest.h>
@@ -25,6 +27,7 @@ PlaceholderOriginProgram program(const std::vector<uint32_t>& words) {
     return p;
 }
 std::string roots(const PlaceholderOriginProgram& p, uint32_t pc, PlaceholderWord word) {
+    ++p.observations->revision;   // tests change the facts in place
     return format_placeholder_origins(placeholder_roots_before(p, pc, {word}));
 }
 } // namespace
@@ -224,7 +227,7 @@ TEST(PlaceholderOrigins, AWorkLimitReportsAnIncompleteTraceInsteadOfUnloaded) {
     const detail::PlaceholderOriginTrace trace(p);
     const auto text =
         format_placeholder_origins(trace.before(2, {{PlaceholderFile::Scalar, 11}}, 1));
-    EXPECT_EQ(text, "origin=trace-budget word=s10 at=0");
+    EXPECT_EQ(text, "origin=trace-budget word=s11 at=2");
 }
 
 TEST(PlaceholderOrigins, TheRootThatRefusesIsNamedBeforeManyUnloadedOnes) {
@@ -454,4 +457,58 @@ TEST(PlaceholderOrigins, ScalarLoadPublicationCannotAuthenticateAMissingResult) 
     rs.sreg_merge_placeholder.insert(20);
     note_placeholder_scalar_load(b, rs, in);
     EXPECT_FALSE(p->observations->native_inputs.contains(0));
+}
+
+namespace {
+// A loop over registers that each take what the next one held, with an indexed read in it.
+std::vector<uint32_t> rotating_registers(uint32_t count) {
+    std::vector<uint32_t> words;
+    words.reserve(count + 4);
+    for (uint32_t reg = 8; reg < 8 + count; ++reg)
+        words.push_back(0x7e000300u | reg << 17u | (reg + 1));   // v_mov_b32 vN, vN+1
+    words.push_back(0x7e008708u);   // v_movrels_b32 v0, v8
+    words.push_back(0xbf850000u | (0xffffu - count - 1u));   // s_cbranch_scc1 to the start
+    words.push_back(0x7d840d06u);
+    words.push_back(0xbf810000u);
+    return words;
+}
+}   // namespace
+
+TEST(PlaceholderOrigins, KeptAnswersAreTheOnesAFreshTraceGives) {
+    constexpr uint32_t kCount = 24;
+    const auto words = rotating_registers(kCount);
+    const auto kept = program(words);
+    const auto compare = [&] {
+        for (uint32_t pc : {kCount, kCount + 1u, kCount / 2u, kCount + 2u})
+            for (int reg = 0; reg < 40; ++reg) {
+                auto fresh = program(words);
+                *fresh.observations = *kept.observations;
+                const PlaceholderWord word{PlaceholderFile::Vector, reg};
+                ASSERT_EQ(placeholder_roots_before(kept, pc, {word}),
+                          placeholder_roots_before(fresh, pc, {word}))
+                    << "v" << reg << " at " << pc;
+            }
+    };
+    const auto reaches_v40 = [&] {
+        return placeholder_roots_before(kept, kCount + 1, {{PlaceholderFile::Vector, 0}})
+            .contains({PlaceholderOrigin::Unloaded, {PlaceholderFile::Vector, 40}});
+    };
+    compare();
+    EXPECT_TRUE(reaches_v40());
+    // Emitting the indexed read bounds what it can select.
+    kept.observations->relative_words[kCount] = {8, 9};
+    ++kept.observations->revision;
+    compare();
+    EXPECT_FALSE(reaches_v40());
+}
+
+TEST(PlaceholderOrigins, AskingForEveryRegisterWalksTheProgramOnce) {
+    const auto p = program(rotating_registers(100));
+    const detail::PlaceholderOriginTrace trace(p);
+    for (int reg = 8; reg < 108; ++reg) trace.before(100, {{PlaceholderFile::Vector, reg}});
+    const size_t once = p.trace_memo->walked();
+    for (int reg = 8; reg < 108; ++reg) trace.before(100, {{PlaceholderFile::Vector, reg}});
+    EXPECT_EQ(p.trace_memo->walked(), once);
+    // One walk each would be a hundred times the program.
+    EXPECT_LT(once, 1000u);
 }

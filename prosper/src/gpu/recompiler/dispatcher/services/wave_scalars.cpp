@@ -238,6 +238,7 @@ void MaskFfbhService::declare(DispatchEmission& e) {
     pending_var = e.bool_var();
     mask_var = e.bool_var();
     write_var = e.bool_var();
+    if (e.plan.services.vcc_half_moves) move_var = e.bool_var();
     event_var = e.word_var();
     half_var = e.word_var();
     dst_var = e.word_var();
@@ -261,7 +262,10 @@ void MaskFfbhService::reset(const DispatchEmission& e) const {
 bool MaskFfbhService::publish(DispatchEmission& e, RegState& state, const Rdna2Inst& in) const {
     auto& b = e.b;
     const auto& services = e.plan.services;
-    const auto [mask, half] = portable_mask_common_ffbh_source(b, state, in);
+    const bool move = e.recognize.portable_vcc_half_move_candidate(in);
+    const auto [mask, half] = move ? std::pair{state.vcc, in.src[0].value == 107 ? 1u : 0u}
+                                   : portable_mask_common_ffbh_source(b, state, in);
+    if (move_var) b.store_function(move_var, move ? e.yes : e.no);
     const auto event = services.portable_mask_ffbh_event_for_pc.find(in.pc);
     if (!mask || event == services.portable_mask_ffbh_event_for_pc.end())
         return reject_cfg(b, in.pc, "mask-ffbh-source");
@@ -282,7 +286,7 @@ bool MaskFfbhService::emit_phase(DispatchEmission& e, const WavePosition& at) co
     if (!emit_cfg_mask_ffbh_phase(b, pending_var, mask_var, write_var, event_var, half_var, dst_var,
                                   at.lane, at.wave, scratch.wave_result_base,
                                   services.portable_mask_ffbh_dsts, e.vars.vgprs, e.vars.lane_words,
-                                  e.vars.lane_masks))
+                                  e.vars.lane_masks, move_var))
         return reject_cfg(b, 0, "missing-mask-ffbh-dst");
     return true;
 }

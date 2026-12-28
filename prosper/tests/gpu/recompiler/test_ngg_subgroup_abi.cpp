@@ -159,7 +159,7 @@ TEST(NggSubgroupAbi, UserSgprsAboveTheSuppliedRangeAreRefused) {
 
 TEST(NggSubgroupAbi, S3IsAdmittedOnlyWithoutItsGsWaveIdBits) {
     // s_lshr_b32 s20, s3, 16 demands [31:16]; shifting by 24 demands only [31:24].
-    EXPECT_EQ(analyze(program({0x90149003u})).reason, "ngg-abi-read-s3-gs-wave-id");
+    EXPECT_EQ(analyze(program({0x90149003u, 0xbe950314u})).reason, "ngg-abi-read-s3-gs-wave-id");
     EXPECT_TRUE(analyze(program({0x90149803u})).ok());
     // s_bfe_u32 s20, s3: wave index [27:24] is admitted, [23:16] is not.
     EXPECT_TRUE(analyze(program({0x9394ff03u, 0x00040018u})).ok());
@@ -183,6 +183,44 @@ TEST(NggSubgroupAbi, S3BitFieldMaskAndBitTestDemandOnlyTheirBits) {
         << "s_bitcmp1_b32 s3, 16 tests a GS wave id bit";
     EXPECT_EQ(analyze(program({0xbf0d0303u})).reason, "ngg-abi-read-s3-gs-wave-id")
         << "a bit index from an SGPR can test any bit";
+}
+
+// Unreal Engine's NGG prologue: s_lshr_b32 vcc_lo, s3, 8; s_sub_i32 vcc_lo, 0, vcc_lo;
+// s_lshr_b64 exec, -1, vcc_lo. The shift reads six bits of its amount.
+TEST(NggSubgroupAbi, S3BitsThatNoResultShowsAreNotDemanded) {
+    constexpr uint32_t kShift = 0x906a8803u;
+    constexpr uint32_t kNegate = 0x81ea6a80u;
+    constexpr uint32_t kMask = 0x90fe6ac1u;
+    constexpr uint32_t kOverwrite = 0xbeea0380u;   // s_mov_b32 vcc_lo, 0
+    EXPECT_EQ(analyze(program({kShift, kNegate, kMask, kOverwrite})).reason, "");
+    // s_mov_b32 s20, vcc_lo reads all of it; s_cselect_b32 s20, 0, 0 reads the last SCC.
+    EXPECT_EQ(analyze(program({kShift, kNegate, kMask, 0xbe94036au})).reason,
+              "ngg-abi-read-s3-gs-wave-id");
+    EXPECT_EQ(analyze(program({kShift, 0x85148080u, kNegate, kMask, kOverwrite})).reason,
+              "ngg-abi-read-s3-gs-wave-id");
+    // A shift by 16 brings the wave id down into the six bits.
+    EXPECT_EQ(analyze(program({0x906a9003u, kNegate, kMask, kOverwrite})).reason,
+              "ngg-abi-read-s3-gs-wave-id");
+}
+
+// s21 = s3 >> 8, then a vector mask into s20 and a read of s21: in Wave64 the mask covers s21, in
+// Wave32 it is one word, and the read sees the wave id.
+TEST(NggSubgroupAbi, AWave32MaskOverwritesOneWord) {
+    constexpr uint32_t kShift = 0x90158803u, kRead = 0xbe960315u;
+    const std::vector<std::vector<uint32_t>> masks = {
+        {0xd4c40014u, 0x00010080u},   // v_cmp_gt_u32_e64 s20, 0, 0
+        {0xd5761400u, 0x02010080u},   // v_mad_u64_u32 v[0:1], s20, 0, 0, 0
+    };
+    for (const auto& mask : masks) {
+        EXPECT_EQ(analyze(program({kShift, mask[0], mask[1], kRead})).reason, "");
+        EXPECT_EQ(analyze(program({kShift, mask[0], mask[1], kRead}), 0, false, true).reason,
+                  "ngg-abi-read-s3-gs-wave-id");
+        // The other place that forgets a register: s3 itself is not overwritten by a mask in s2.
+        const uint32_t into_s2 = mask[0] == 0xd4c40014u ? 0xd4c40002u : 0xd5760200u;
+        EXPECT_EQ(analyze(program({into_s2, mask[1], 0xbe960303u})).reason, "");
+        EXPECT_EQ(analyze(program({into_s2, mask[1], 0xbe960303u}), 0, false, true).reason,
+                  "ngg-abi-read-s3-gs-wave-id");
+    }
 }
 
 TEST(NggSubgroupAbi, ExecMustBeWrittenBeforeAnyVectorInstruction) {

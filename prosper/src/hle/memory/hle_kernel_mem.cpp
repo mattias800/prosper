@@ -5,6 +5,7 @@
 // log/debug the guest's address-space construction.
 #include "hle/memory/ampr_command_buffer_internal.hpp"
 #include "hle/memory/ordered_ranges.hpp"
+#include "hle/memory/prt_holes.hpp"
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/kernel/apr_submission.hpp"
 #include "hle/kernel/apr_event_dialect.hpp"   // AprDialect, stored on each binding
@@ -983,6 +984,7 @@ namespace {
             detail::advance_renderer_tracked_mapping_generation();
         }
         host::notify_guest_mapping_added(base, size, committed && (prot & 0x1));
+        if (!committed) prt_range_reserved(base, size);
         // Flexible memory has no physical alias identity, but it is still ordinary guest memory
         // whose CPU writes must invalidate persistent sampled-texture cache entries.  Use its VA as
         // a stable synthetic physical identity.  Direct mappings are registered by map_phys_at()
@@ -1826,18 +1828,22 @@ HLE(k_pool_commit) {
 // unmap inside what prosper owns.
 //
 // g_maps is kept in base order by insert_mapping_by_base, so the result comes out in address order.
-std::vector<std::pair<uint64_t, uint64_t>> committed_parts_in(uint64_t base, uint64_t len) {
+std::vector<std::pair<uint64_t, uint64_t>> parts_in_locked(uint64_t base, uint64_t len,
+                                                           bool committed) {
     std::vector<std::pair<uint64_t, uint64_t>> parts;
     if (!len || base > UINT64_MAX - len) return parts;
     const uint64_t end = base + len;
-    std::lock_guard<std::mutex> lk(g_mx);
     for (const auto& m : g_maps) {
-        if (!m.committed) continue;
+        if (m.committed != committed) continue;
         const uint64_t lo = m.base > base ? m.base : base;
         const uint64_t hi = (m.base + m.size) < end ? (m.base + m.size) : end;
         if (lo < hi) parts.emplace_back(lo, hi - lo);
     }
     return parts;
+}
+std::vector<std::pair<uint64_t, uint64_t>> committed_parts_in(uint64_t base, uint64_t len) {
+    const std::lock_guard<std::mutex> lk(g_mx);
+    return parts_in_locked(base, len, true);
 }
 
 // sceKernelMemoryPoolDecommit(void* addr, size_t len, int flags) -- the fourth member of the pool
@@ -3440,6 +3446,14 @@ HLE(k_release_dmem) {
 // file-read destination commit either. Called from a signal handler on the FAULTING thread — that
 // thread is in guest code, so it cannot itself hold g_mx (only HLE memory entry points take it,
 // briefly); a contended lock just waits for the other thread's release.
+std::vector<std::pair<uint64_t, uint64_t>>
+protect_reserved_parts_in(uint64_t base, uint64_t size,
+                          bool (*protect)(uint64_t base, uint64_t size)) {
+    const std::lock_guard<std::mutex> lk(g_mx);
+    auto parts = parts_in_locked(base, size, false);
+    std::erase_if(parts, [&](const auto& part) { return !protect(part.first, part.second); });
+    return parts;
+}
 extern "C" int prosper_reserved_range_state(uint64_t addr) {
     std::lock_guard<std::mutex> lk(g_mx);
     const auto after = std::upper_bound(
@@ -4449,6 +4463,7 @@ namespace {
         }
         host::notify_guest_mapping_added(base, size,
                                          committed && host_readable && (prot & 0x1));
+        if (!committed) prt_range_reserved(base, size);
     }
     void untrack(uint64_t base, uint64_t len) {
         if (!len) return;
@@ -7038,17 +7053,29 @@ HLE(k_pool_commit) {
 // unmap inside what prosper owns.
 //
 // g_maps is kept in base order by insert_mapping_by_base, so the result comes out in address order.
-std::vector<std::pair<uint64_t, uint64_t>> committed_parts_in(uint64_t base, uint64_t len) {
+std::vector<std::pair<uint64_t, uint64_t>> parts_in_locked(uint64_t base, uint64_t len,
+                                                           bool committed) {
     std::vector<std::pair<uint64_t, uint64_t>> parts;
     if (!len || base > UINT64_MAX - len) return parts;
     const uint64_t end = base + len;
-    std::lock_guard<std::mutex> lk(g_mx);
     for (const auto& m : g_maps) {
-        if (!m.committed) continue;
+        if (m.committed != committed) continue;
         const uint64_t lo = m.base > base ? m.base : base;
         const uint64_t hi = (m.base + m.size) < end ? (m.base + m.size) : end;
         if (lo < hi) parts.emplace_back(lo, hi - lo);
     }
+    return parts;
+}
+std::vector<std::pair<uint64_t, uint64_t>> committed_parts_in(uint64_t base, uint64_t len) {
+    const std::lock_guard<std::mutex> lk(g_mx);
+    return parts_in_locked(base, len, true);
+}
+std::vector<std::pair<uint64_t, uint64_t>>
+protect_reserved_parts_in(uint64_t base, uint64_t size,
+                          bool (*protect)(uint64_t base, uint64_t size)) {
+    const std::lock_guard<std::mutex> lk(g_mx);
+    auto parts = parts_in_locked(base, size, false);
+    std::erase_if(parts, [&](const auto& part) { return !protect(part.first, part.second); });
     return parts;
 }
 

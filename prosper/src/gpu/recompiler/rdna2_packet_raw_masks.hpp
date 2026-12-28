@@ -31,5 +31,6 @@ bool emit_cfg_mask_ffbh_phase(SpirvCompute&, uint32_t pending_var, uint32_t mask
                               uint32_t result_base, const std::set<int>& destinations,
                               const std::map<int, uint32_t>& vector_vars,
                               const std::map<std::pair<int, int>, uint32_t>& spill_vars,
-                              const std::map<std::pair<int, int>, uint32_t>& spill_mask_vars);
+                              const std::map<std::pair<int, int>, uint32_t>& spill_mask_vars,
+                              uint32_t move_var = 0);   // set: the lane wants the word itself
 }   // namespace prosper::gpu

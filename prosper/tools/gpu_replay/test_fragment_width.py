@@ -211,7 +211,7 @@ def expected_output(width, lane, tap=False):
     # Wave32 invocation can have those IDs. MBCNT_HI(mask=1, accumulator=0) becomes one only
     # after lane32, and Wave32 never consumes the high-half mask.
     red = 0x3f800000 if width == 64 and lane >= 33 else 0
-    return (red, 0 if tap else 0x3f800000, 0, 0 if tap else 0x3f800000)
+    return (red, 0 if tap else 0x3f800000, 0, 0x3f800000)
 
 
 mutation_controls = set()

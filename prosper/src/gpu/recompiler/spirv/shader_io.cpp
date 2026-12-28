@@ -75,6 +75,23 @@ void SpirvCompute::export_depth(uint32_t z_bits) {
         put(code, Op_Store, {v_fragdepth, bcf(z_bits)});
     }
 
+    void SpirvCompute::export_stencil(uint32_t value) {
+        if (!v_fragstencil) {
+            put(caps, Op_Capability, {Cap_StencilExportEXT});
+            std::vector<uint32_t> extension;
+            pstr(extension, "SPV_EXT_shader_stencil_export");
+            putv(exts, Op_Extension, extension);
+            const uint32_t pointer = id();
+            put(types, Op_TypePointer, {pointer, SC_Output, t_u32});
+            v_fragstencil = id();
+            put(types, Op_Variable, {pointer, v_fragstencil, SC_Output});
+            put(deco, Op_Decorate, {v_fragstencil, Dec_BuiltIn, BI_FragStencilRefEXT});
+            put(exec, Op_ExecutionMode, {f_main, EM_StencilRefReplacingEXT});
+            iface.push_back(v_fragstencil);
+        }
+        put(code, Op_Store, {v_fragstencil, value});
+    }
+
 void SpirvCompute::export_sample_mask(uint32_t mask_bits) {
         if (!v_sample_mask) {
             t_sample_mask = id();

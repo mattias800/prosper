@@ -121,7 +121,8 @@
     void emit_condbranch(uint32_t c, uint32_t t, uint32_t f) { put(code, Op_BranchConditional, {c, t, f}); }
     void emit_loopmerge(uint32_t m, uint32_t c)              { put(code, Op_LoopMerge, {m, c, 0}); }
     // OpPhi with two predecessors; the back-edge (value,label) is patched later via patch_phi(). Returns
-    // the phi result id and sets `patch_off` to the code index of the placeholder back-edge value word.
+    // the phi result id and sets `patch_off` to where the placeholder back-edge value word is, counted from
+    // `function_var_insert`: a variable made later moves both.
     uint32_t emit_phi2(uint32_t type, uint32_t v0, uint32_t l0, size_t& patch_off);
     void patch_phi(size_t patch_off, uint32_t v1, uint32_t l1);
     void emit_selmerge(uint32_t m) { put(code, Op_SelectionMerge, {m, 0}); }   // structured if (before condbranch)

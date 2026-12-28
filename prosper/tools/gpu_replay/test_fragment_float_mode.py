@@ -215,7 +215,7 @@ with tempfile.TemporaryDirectory(prefix="fragment-mode-",dir=scratch) as directo
                         # Independent category semantics: the raw word1 is a nonzero subnormal.
                         # Flush-input becomes zero/equal; preserve-input remains nonzero/not equal.
                         red=0x3f800000 if mode==0 else 0
-                        expected=(red,0,0,0) if route=="fs-tap" else (red,0,0,0x3f800000)
+                        expected=(red,0,0,0x3f800000)
                         check(actual==expected,label+" actual live MRT0 matches independent subnormal category semantics")
                     except ValueError as error:
                         check(False,label+" fail-closed output oracle: "+str(error))

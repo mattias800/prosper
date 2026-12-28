@@ -91,6 +91,11 @@ TEST(Rdna2MemoryEffects, NamedRowsMatchTheIndependentLlvmSweep) {
             EXPECT_STREQ(row.effects.name, "image_sample_a0");
             continue;
         }
+        // The same bit on IMAGE_SAMPLE_O, in Metaphor's box filters.
+        if (row.fmt == Rdna2Format::MIMG && row.opcode == 0xb0u) {
+            EXPECT_STREQ(row.effects.name, "image_sample_o_b0");
+            continue;
+        }
         ++found;
         EXPECT_EQ(expected.count({row.fmt, row.opcode}), 1u) << row.effects.name;
     }

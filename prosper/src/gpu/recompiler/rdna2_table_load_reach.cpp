@@ -7,10 +7,10 @@
 
 namespace prosper::gpu {
 namespace {
-bool writes_descriptor(const Rdna2Inst& in, int descriptor, bool wave32) {
+bool writes_descriptor(const Rdna2Inst& in, int descriptor, int words, bool wave32) {
     bool writes = false;
     const auto visit = [&](int base, uint32_t width) {
-        writes |= base < descriptor + 4 && descriptor < base + static_cast<int>(width);
+        writes |= base < descriptor + words && descriptor < base + static_cast<int>(width);
     };
     for_each_scalar_write(in, visit, wave32);
     for (const auto& result : vector_scalar_results(in, wave32)) visit(result.base, result.width);
@@ -27,8 +27,10 @@ bool table_load_reaches_read(const std::vector<Rdna2Inst>& program, uint32_t loa
     if (home == cfg.blocks.end() || !cfg.reachable[home - cfg.blocks.begin()]) return true;
     uint32_t read = home->first;
     while (read < home->last && program[read].pc != read_pc) ++read;
-    if (program[read].pc != read_pc || program[read].fmt != Rdna2Format::MUBUF) return true;
-    const int descriptor = program[read].src[1].value;
+    const bool image = program[read].fmt == Rdna2Format::MIMG;
+    if (program[read].pc != read_pc || (!image && program[read].fmt != Rdna2Format::MUBUF))
+        return true;
+    const int descriptor = program[read].src[1].value, words = image ? 8 : 4;
 
     std::vector<uint32_t> before{read};   // look at what stands in front of these instructions
     std::vector<uint32_t> block_of(program.size(), 0);
@@ -40,7 +42,7 @@ bool table_load_reaches_read(const std::vector<Rdna2Inst>& program, uint32_t loa
         before.pop_back();
         const uint32_t block = block_of[at];
         const uint32_t first = cfg.blocks[block].first;
-        while (at > first && !writes_descriptor(program[at - 1], descriptor, wave32)) --at;
+        while (at > first && !writes_descriptor(program[at - 1], descriptor, words, wave32)) --at;
         if (at > first) {
             const Rdna2Inst& writer = program[at - 1];
             if (writer.pc != load_pc || writer.dst.value != descriptor) return false;
@@ -51,7 +53,7 @@ bool table_load_reaches_read(const std::vector<Rdna2Inst>& program, uint32_t loa
             if (done[from] || !cfg.reachable[from]) continue;
             done[from] = true;
             const uint32_t last = cfg.blocks[from].last;
-            if (writes_descriptor(program[last], descriptor, wave32)) {
+            if (writes_descriptor(program[last], descriptor, words, wave32)) {
                 if (program[last].pc != load_pc || program[last].dst.value != descriptor)
                     return false;
                 continue;

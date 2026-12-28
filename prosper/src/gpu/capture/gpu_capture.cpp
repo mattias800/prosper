@@ -550,15 +550,6 @@ public:
         const size_t consumed = rdna2_walk(raw.data(), raw.size(), decoded);
         const auto chains = compute_x2 ? rdna2_owned_raw_x2_chains(decoded)
                                        : rdna2_owned_nested_wide_chains(decoded);
-        const auto numeric =
-            compute_x2 ? std::vector<uint32_t>{} : rdna2_raw_nested_numeric_loads(decoded, width);
-        if (std::any_of(numeric.begin(), numeric.end(), [&](uint32_t pc) {
-                return std::none_of(chains.begin(), chains.end(),
-                    [pc](const auto& chain) { return chain.child_pc == pc; });
-            })) {
-            error = "nested numeric replay lacks original one-hop no-writer authority";
-            return false;
-        }
         if ((marked || !chains.empty()) && (!consumed ||
                 rdna2_recompile_code_span(raw.data(), raw.size()) != raw.size() || !resources)) {
             error = "owned nested replay lacks complete original shader or resource table";

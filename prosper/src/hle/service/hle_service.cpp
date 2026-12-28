@@ -1249,6 +1249,13 @@ HLE(s_errdialog_init)   {
 HLE(s_errdialog_open)   {
     errdialog_close_owner();
     g_error_dialog_background_phase.store(ErrorDialogIdle);
+    uint32_t code = 0;
+    if (svc_ptrish(a0)) code = *(const uint32_t*)((const char*)PW(a0) + 4);
+    // The title was given this code by a call of ours, so it names an answer to look at.
+    fprintf(stderr,
+            "[svc] sceErrorDialogOpen(errorCode=%#x): the title shows an error it got from a "
+            "library call; PROSPER_SVCLOG=1 names the call\n",
+            code);
     // Offer the error dialog to a registered PlatformUi first (a real message box); else auto-dismiss.
     {
         auto ui = platform_ui_lease();
@@ -1260,8 +1267,6 @@ HLE(s_errdialog_open)   {
             }
         }
     }
-    uint32_t code = 0;
-    if (svc_ptrish(a0)) code = *(const uint32_t*)((const char*)PW(a0) + 4);
     fprintf(stderr, "[svc] sceErrorDialogOpen(errorCode=%#x) -> auto-dismiss FINISHED\n", code);
     // Arm first: publishing FINISHED before this release lets another guest thread act on dialog
     // completion while SystemService still exposes the pre-dialog idle state.

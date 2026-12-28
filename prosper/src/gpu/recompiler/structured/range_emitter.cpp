@@ -146,7 +146,7 @@ bool RangeEmitter::emit_instruction(const Rdna2Inst& in) {
             return it == rs.vreg.end() ? b.uconst(0) : it->second;
         };
         b.set_tap(tv(in.dst.value), tv(in.dst.value + 1), tv(in.dst.value + 2),
-                  tv(in.dst.value + 3));
+                  b.is_fragment ? b.uconst(0x3f800000u) : tv(in.dst.value + 3));   // see README
     }
     return in.pc != b.ngg_probe_trace_pc || store_ngg_trace(in, trace_entry_exec);
 }
