@@ -37,7 +37,7 @@ size away instead kept a dead scene's sizes and re-allocated every live one per 
 
 `guest_memory_import_vk` is the one file here that does call Vulkan (header-only, like the other
 `*_vk` headers, because the core library does not link it): the guest's direct memory as buffers the
-GPU works on in place (ADR 0033). It answers "can this range be bound as it is, and where"; the
+GPU works on in place, or on a discrete GPU copies from and to (ADR 0033; `copies_only`). It answers "can this range be bound as it is, and where"; the
 caller still owns what a copy would have done on the side, which is telling everyone who holds a copy
 of the bytes that they changed. The pages come from `src/host/memory/direct_memory_export`, and they
 stay the guest's pages because releasing direct memory clears exported pages instead of cutting them

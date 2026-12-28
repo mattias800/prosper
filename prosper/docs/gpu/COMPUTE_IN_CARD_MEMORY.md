@@ -34,9 +34,22 @@ memory. The output of tiling and untiling stays in device memory (#5613).
 - **An image copied to another by way of a buffer** (`bridged_image_copy.hpp`) uses a buffer on the
   card. An RTX 4090 needs 5.2 ms to write a 3200x1800 stencil plane to host memory and 0.06 ms to
   its own; a depth plane differs far less (0.88 and 0.69 ms).
+- **The GPU copies from and to guest memory itself** where the driver imports it (ADR 0033, "Across a
+  bus"). The block that a dispatch refills is then filled from the guest's pages, and an output goes
+  back there, all in the dispatch's own commands. The CPU neither copies nor waits, so the dispatch can
+  be left running. `keep_windows_worth_copying` decides per range: outputs up to 32 MiB that usually
+  change, and inputs that an earlier dispatch is still writing. Other inputs stay in the buffer cache,
+  which knows when there is nothing to copy.
+- **Whether an output usually changes** is what `ResultHistory` remembers. A copy by the GPU does not
+  tell, and everything made from those bytes is then made again. So a range goes through the CPU until
+  a result has changed something, and then one time in 64.
 - **Memory pressure.** Device copies are dropped before an allocation is given up.
 
 ## Ruled out
+
+- **"Let the GPU copy every output into guest memory."** Kena became 9 to 11% faster, but Dragon Quest
+  VII 15 to 17% slower (30.4 to 25.3 and 25.5 to 21.6 fps). Most of its results repeat, and nobody
+  noticed any more.
 
 - **"Copies for read-only buffers are enough."** They gave no measurable gain on Kena. The costly
   shaders also write.
