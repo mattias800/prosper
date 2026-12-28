@@ -21,6 +21,22 @@ from the tracker issues, and still gated, because it is a projection of state ra
 
 ## 2026-12-27
 
+### Sonic Frontiers has a world
+
+*Sonic Frontiers*' first Cyber Space stage now renders: Sonic, grass, shadows, rings and sky, where
+there was a HUD over black ([tracker](https://github.com/mattias800/prosper/issues/1891)).
+
+![Sonic Frontiers, first Cyber Space stage](assets/screenshots/sonic-frontiers-cyberspace-gameplay-20261227.webp)
+![Sonic Frontiers, the same stage a few seconds later](assets/screenshots/sonic-frontiers-cyberspace-idle-20261227.webp)
+
+### Title screens with their scenes behind them
+
+*Dragon Quest VII*'s title has its blue sea and white clouds, and *The Pathless* shows its 3D scene
+for the first time.
+
+![Dragon Quest VII Reimagined, title screen](assets/screenshots/dragon-quest-vii-title-sky-20261227.webp)
+![The Pathless, title screen](assets/screenshots/pathless-title-3d-20261227.webp)
+
 ### Kena draws its world on NVIDIA
 
 *Kena* plays from the title screen into the cave on a Windows PC with an NVIDIA card, where the world

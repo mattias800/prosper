@@ -10,6 +10,7 @@
 #include "gpu/resources/fold_control_plan.hpp"
 #include "build_revision.hpp"
 #include "gpu/capture/fold_capture.hpp"
+#include "gpu/execute/pointer_window.hpp"
 #include "gpu/execute/producer_taint.hpp"
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/execute/draw_realization_pool.hpp"
@@ -47,8 +48,10 @@
 #include "gpu/resources/mip_chain_plan.hpp"  // shader_resource_compute_mip_chain_levels (#3048)
 #include "gpu/pm4/pm4_registers.hpp"      // SPI_SHADER_USER_DATA_* offsets
 #include "gpu/recompiler/rdna2_decode.hpp"       // rdna2_walk (for the vertex-fetch const-eval)
+#include "gpu/recompiler/rdna2_instruction_effects.hpp"
 #include "gpu/recompiler/rdna2_vector_scalar_results.hpp"
-#include "gpu/recompiler/scalar_offset_form.hpp"
+#include "gpu/recompiler/texture_table.hpp"
+#include "gpu/execute/fold_table_source.hpp"
 #include "gpu/recompiler/sopp_cfg.hpp"   // direct-branch CFG helpers
 #include "gpu/execute/skippable_instruction.hpp"   // SkippableInstructionQuery (#4796)
 #include "gpu/execute/scalar_alu_fold.hpp"
@@ -130,12 +133,13 @@ static bool t8_samples_constant_zero(const std::array<uint32_t, 8>& t8) {
     return t8[0] == 0u && (t8[1] & 0xffu) == 0u && (t8[3] & 0xfffu) == 0u;
 }
 // MIMG ops whose result is texels routed through DST_SEL: image_load/load_mip (0x00/0x01) and the
-// sample and gather4 families (0x20-0x5f, and the 0xa0 sample). The constant-zero argument holds only for these: a query
+// sample and gather4 families (0x20-0x5f, and the 0xa0 and 0xb0 samples). The constant-zero argument holds only for these: a query
 // such as image_get_resinfo (0x0e, the descriptor's dimensions) or image_get_lod (0x60, computed from
 // the image size) reads fields DST_SEL does not touch, and writers and atomics are never null
 // reads. Every other op keeps the exact all-zero rule, whose words also describe a 1x1 image.
 static bool mimg_op_returns_selected_texels(uint32_t opcode) {
-    return opcode <= 0x01u || (opcode >= 0x20u && opcode <= 0x5fu) || opcode == kMimgOpcodeSampleA0;
+    const uint32_t sample = rdna2_mimg_sample_opcode(opcode);
+    return opcode <= 0x01u || (sample >= 0x20u && sample <= 0x5fu);
 }
 static bool t8_is_null_for_op(const std::array<uint32_t, 8>& t8, bool texel_read) {
     if (texel_read) return t8_samples_constant_zero(t8);
@@ -1541,14 +1545,12 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.cube_image = draw_samples_cube_image(resource);
         compiled.binding = resource.binding;
         compiled.stride = resource.stride;
-        const bool one_record_tail =
-            resource.num_components == 1u && resource.stride == 2u && resource.size == 2u;
+        const StorageBufferTailSemantic tail = storage_buffer_tail_semantic(resource.format);
+        const uint32_t tail_bytes = storage_buffer_tail_record_bytes(tail);
+        const bool one_record_tail = tail_bytes && resource.num_components == 1u &&
+                                     resource.stride == tail_bytes && resource.size == tail_bytes;
         compiled.one_record_tail_semantic =
-            static_cast<uint32_t>(one_record_tail && resource.format == DataFormat::Uint16
-                                      ? StorageBufferTailSemantic::Uint16
-                                  : one_record_tail && resource.format == DataFormat::Float16
-                                      ? StorageBufferTailSemantic::Float16
-                                      : StorageBufferTailSemantic::None);
+            static_cast<uint32_t>(one_record_tail ? tail : StorageBufferTailSemantic::None);
         // A warm cache hit bypasses emitter-side resource revalidation. Partition on the
         // complete resource-side admission result, not the serialized marker alone, so an
         // opaque/corrupt marker cannot borrow a valid module across size, alignment, or array
@@ -3096,13 +3098,6 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     // MUBUF consumer of these SGPRs can publish the whole declared table plus the exact instruction
     // whose live scalar value selects within it. Deliberately kept apart from `descr`: that promises
     // "the descriptor IS these words", this promises "the descriptor is one of these N".
-    struct FoldTableSource {
-        uint32_t load_pc = 0xFFFFFFFFu;
-        uint64_t base = 0;
-        uint32_t stride = 0;
-        uint32_t records = 0;
-        uint32_t element_offset = 0;   // byte offset of the V# inside each table record
-    };
     std::array<FoldTableSource, kFoldSgprs> table_source{};
     std::bitset<kFoldSgprs> table_source_known;
     // Descriptor-TABLE provenance (#294): for each snapshotted 4/8-dword s_load, the load's IMMEDIATE
@@ -3115,13 +3110,14 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     std::bitset<kFoldSgprs> descr8_from_x16;
     std::array<uint32_t, kFoldSgprs> descr8_key{};
     std::bitset<kFoldSgprs> descr8_key_known;
-    // Exact source address and producer PC of each CURRENT scalar word from a mapped x4/x8/x16 load. The
+    // Exact source address and producer PC of each CURRENT scalar word from a mapped x2 to x16 load. The
     // address follows only bit-preserving scalar moves and is cleared by every other write. A live
     // T# receives one contiguous source only when word k still comes from base + 4*k; reorders and
     // duplicates therefore fail closed even when every word came from the same load window.
     std::array<uint64_t, kFoldSgprs> descriptor_word_source_addr{};
     std::array<uint32_t, kFoldSgprs> descriptor_word_source_pc{};
     std::bitset<kFoldSgprs> descriptor_word_source_known;
+    std::vector<DescriptorLoad> descriptor_loads;
     // Exact null-pointer dataflow for guarded BVHs. Each mapped zero qword load receives a unique
     // origin; failed dereferences and scalar address/descriptor ALU retain that origin. A null BVH is
     // published only when all four live descriptor words carry the SAME origin, so an unrelated
@@ -3265,12 +3261,13 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
             mask_state[(size_t)r] = FoldMask::Unknown;
         }
     };
-    const auto word_source = [&](const Operand& word) -> std::optional<DescriptorWordSource> {
-        const auto r = static_cast<size_t>(word.value);
-        if (word.kind != OperandKind::SGPR || !valid_reg(word.value) ||
-            !descriptor_word_source_known.test(r))
-            return std::nullopt;
+    const auto word_source_at = [&](int reg) -> std::optional<DescriptorWordSource> {
+        const auto r = static_cast<size_t>(reg);
+        if (!valid_reg(reg) || !descriptor_word_source_known.test(r)) return std::nullopt;
         return DescriptorWordSource{descriptor_word_source_addr[r], descriptor_word_source_pc[r]};
+    };
+    const auto word_source = [&](const Operand& word) {
+        return word.kind == OperandKind::SGPR ? word_source_at(word.value) : std::nullopt;
     };
     const auto keep_word_source = [&](int r, const std::optional<DescriptorWordSource>& source) {
         if (!source || !valid_reg(r)) return;
@@ -3609,11 +3606,11 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
     // Track plain scalar-to-vector zero moves inside one basic block and clear the proof on every
     // block boundary or possible overlapping write. Branch targets and branch fall-throughs both
     // begin blocks; indirect control flow makes this finite edge inventory incomplete and disables
-    // the proof for the whole program. Any EXEC writer also disables later proofs globally: without
-    // a mask dataflow model, a subsequent v_mov may still execute on only a subset of lanes.
+    // the proof for the whole program. A fact lasts until EXEC changes: the lanes that use the
+    // register are then exactly the lanes that wrote it.
     const bool zero_mip_cfg_known = control_plan->cfg_known;
-    std::bitset<256> same_block_zero_vgprs;
-    bool zero_mip_exec_pristine = true;
+    std::bitset<256> same_block_mips;
+    std::array<uint8_t, 256> same_block_mip_value;   // valid where the bit above is set
 
     size_t instruction_index = 0;
     for (; instruction_index < ins.size(); ++instruction_index) {
@@ -3623,18 +3620,13 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
         watch_len = in.len_dwords;
         if (in.is_end) break;
         const FoldControlStep& control = control_plan->steps[instruction_index];
-        if (control.reset_zero_mip) same_block_zero_vgprs.reset();
-        // A plain v_mov is still lane-predicated by EXEC. Without tracking the active mask and its
-        // later restoration, no pre-mutation all-lanes zero fact can survive any explicit or
+        if (control.reset_zero_mip) same_block_mips.reset();
+        // A plain v_mov is lane-predicated by EXEC, so its fact does not survive any explicit or
         // implicit EXEC write (including every v_cmpx encoding).
-        if (control.changes_exec) {
-            same_block_zero_vgprs.reset();
-            zero_mip_exec_pristine = false;
-        }
+        if (control.changes_exec) same_block_mips.reset();
         const uint32_t mip_vgpr = control.zero_mip_vgpr;
-        const bool proven_zero_mip_at_use =
-            mip_vgpr != UINT16_MAX &&
-            same_block_zero_vgprs.test(mip_vgpr);
+        const bool mip_known_at_use = mip_vgpr != UINT16_MAX && same_block_mips.test(mip_vgpr);
+        const uint32_t mip_at_use = mip_known_at_use ? same_block_mip_value[mip_vgpr] : 0u;
         // Why the proof failed, at the site that knows. `[mimg-mip]` downstream reports
         // `proven_zero_mip=0` and stops there, which is the bool this line produced -- it cannot say
         // whether the mip register was never written in this block, was written from a scalar the
@@ -3655,11 +3647,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
             if (first)
                 std::fprintf(stderr,
                              "[mimg-mip-why] program=0x%llx pc=%u proven_at_use=%d mip_vgpr=v%u "
-                             "in_zero_set=%d exec_pristine=%d cfg_known=%d\n",
-                             (unsigned long long)(uintptr_t)code, in.pc,
-                             (int)proven_zero_mip_at_use, mip_vgpr,
-                             mip_vgpr < 256 ? (int)same_block_zero_vgprs.test(mip_vgpr) : -1,
-                             (int)zero_mip_exec_pristine, (int)zero_mip_cfg_known);
+                             "mip=%u cfg_known=%d\n",
+                             (unsigned long long)(uintptr_t)code, in.pc, (int)mip_known_at_use,
+                             mip_vgpr, mip_at_use, (int)zero_mip_cfg_known);
         }
         // #2132. RESTORE FIRST, THEN SAVE — the order is load-bearing and getting it wrong
         // reproduces the very defect this rule exists to fix (#2202 review, B3). One instruction can
@@ -3735,24 +3725,27 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                 // individual zero fact is safe across the dynamic destination write. Keep this
                 // separate from the consecutive-width inventory; CFG phi discovery models the
                 // same instruction dynamically through loop_written_regs.
-                same_block_zero_vgprs.reset();
+                same_block_mips.reset();
             } else {
                 const uint32_t write_count = rdna2_vgpr_write_count(in);
                 for (int reg = in.dst.value;
                      reg < in.dst.value + static_cast<int>(write_count) && reg < 256; ++reg)
-                    same_block_zero_vgprs.reset(static_cast<size_t>(reg));
+                    same_block_mips.reset(static_cast<size_t>(reg));
                 const int tfe_status = rdna2_tfe_status_vgpr(in);
                 if (tfe_status >= 0 && tfe_status < 256)
-                    same_block_zero_vgprs.reset(static_cast<size_t>(tfe_status));
+                    same_block_mips.reset(static_cast<size_t>(tfe_status));
             }
         }
-        if (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x01u &&
-            in.len_dwords == 1u && !in.has_modifier &&
-            in.dst.kind == OperandKind::VGPR && in.dst.value >= 0 && in.dst.value < 256 &&
-            in.src[0].kind == OperandKind::SGPR) {
-            uint32_t scalar = 1;
-            if (zero_mip_exec_pristine && known(in.src[0].value, scalar) && scalar == 0u)
-                same_block_zero_vgprs.set(static_cast<size_t>(in.dst.value));
+        if (in.fmt == Rdna2Format::VOP1 && in.opcode == 0x01u && in.len_dwords == 1u &&
+            !in.has_modifier && in.dst.kind == OperandKind::VGPR && in.dst.value >= 0 &&
+            in.dst.value < 256 &&
+            (in.src[0].kind == OperandKind::SGPR || in.src[0].kind == OperandKind::InlineInt)) {
+            uint32_t level = UINT32_MAX;
+            if (srcval(in.src[0], level) && level < kMaxImageLevels) {
+                same_block_mips.set(static_cast<size_t>(in.dst.value));
+                same_block_mip_value[static_cast<size_t>(in.dst.value)] =
+                    static_cast<uint8_t>(level);
+            }
         }
         switch (in.fmt) {
             case Rdna2Format::SOP1:
@@ -3936,22 +3929,17 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     forget(in.dst.value + 1);
                     if (valid_reg(in.dst.value))
                         mask_state[(size_t)in.dst.value] = FoldMask::All;
-                } else if (in.dst.kind == OperandKind::SGPR &&
-                           sop1_opcode_writes_exec_b32(in.opcode)) {
-                    // The Wave32 SAVEEXEC/WREXEC encodings write exactly one physical SGPR.
-                    // Treating every unmodeled SOP1 as a possible pair write erased an untouched
-                    // descriptor word when the destination immediately preceded its SRSRC. The
-                    // scalar mask value remains outside this fold, but only SDST is unknown.
-                    forget(in.dst.value);
                 } else if (in.dst.kind == OperandKind::SGPR) {
-                    // Not a modeled scalar move -> the dest is unknown. Erase the PAIR: 64-bit SOP1 ops
-                    // (s_getpc_b64, s_and/or/xor/not_b64, s_*_saveexec_b64, …) write
-                    // S[dst:dst+1], so leaving a stale "known" val[dst+1] let a later instruction fold a
-                    // confidently-wrong 64-bit base/offset -> a wrong V#/T# read from the wrong guest
-                    // address (#460). Over-erasing dst+1 for a 32-bit SOP1 only loses a fold opportunity
-                    // (never fabricates a value) — matching the SOP2 s_bfe_u64 pair-erase.
-                    forget(in.dst.value);
-                    forget(in.dst.value + 1);
+                    // Not a modelled scalar move: what it wrote is unknown, and nothing else is.
+                    // Forgetting too little leaves a stale half of a 64-bit base (#460); forgetting
+                    // too much loses the pointer beside a 32-bit result.
+                    const Rdna2InstructionEffects& effects = rdna2_instruction_effects(in);
+                    const bool indexed =
+                        in.opcode == 0x30 || in.opcode == 0x31 || in.opcode == 0x49;
+                    if (indexed)   // s_movreld_b32/_b64, s_movrelsd_2_b32: S[dst + M0]
+                        for (size_t r = 0; r < kFoldSgprs; ++r) forget(static_cast<int>(r));
+                    for (uint32_t k = 0; k < (effects.known() ? effects.sdst_dwords : 2u); ++k)
+                        forget(in.dst.value + static_cast<int>(k));
                 }
                 // Several SOP1 ops write SCC (s_abs_i32, s_not_b32, s_and_saveexec_*, …). Only the moves
                 // (s_mov_b32 0x03 / s_mov_b64 0x04) are known not to — anything else invalidates the
@@ -4131,11 +4119,11 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                 if (ok) {
                     set_value(d, r);
                     if (wrote_pair) set_value(d + 1, hi64);
+                } else {   // a 64-bit operation loses both words, whichever source was unknown
+                    const Rdna2InstructionEffects& effects = rdna2_instruction_effects(in);
+                    forget(d);
+                    if (!effects.known() || effects.sdst_dwords > 1u) forget(d + 1);
                 }
-                // A 64-bit-dst op invalidates BOTH dwords even when its source was unknown (the
-                // opcode switch may not have reached the point that marks wrote_pair).
-                else    { forget(d); if (wrote_pair || in.opcode == 0x1F || in.opcode == 0x21 ||
-                                         in.opcode == 0x29) forget(d + 1); }
                 mark_null_origin(d, propagated_null_origin);
                 if (wrote_pair || in.opcode == 0x1F || in.opcode == 0x21 || in.opcode == 0x29)
                     mark_null_origin(d + 1, propagated_null_origin);
@@ -4353,20 +4341,23 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                 // performs, never for a slot that merely parses. A declaration-driven version of this
                 // idea was tried in build_shader_resources and regressed the frame (#2412) precisely
                 // because it lacked that condition.
-                // Wider raw loads usually carry pointer/descriptor provenance. An x2 pair is
-                // admitted only when the full decoded stream observes both words directly
-                // through supported B32 scalar operations before control transfer. The
-                // cache owns that immutable analysis; this fold still supplies the CURRENT base,
-                // offset and guest bytes for the exact invocation.
-                const bool raw_scalar_data = n == 1 ||
+                // Wider loads often fetch only descriptors and pointers, which resolve elsewhere.
+                const bool raw_scalar_data =
+                    n == 1 ||
                     (n == 2 && std::binary_search(decoded->raw_x2_data_load_pcs.begin(),
-                                                   decoded->raw_x2_data_load_pcs.end(), in.pc)) ||
-                    ((n == 4 || n == 8) && std::binary_search(
-                        decoded->raw_immediate_wide_data_load_pcs.begin(),
-                        decoded->raw_immediate_wide_data_load_pcs.end(), in.pc)) ||
-                    ((n == 4 || n == 8) && std::binary_search(
-                        decoded->raw_nested_wide_data_load_pcs.begin(),
-                        decoded->raw_nested_wide_data_load_pcs.end(), in.pc));
+                                                  decoded->raw_x2_data_load_pcs.end(), in.pc)) ||
+                    ((n == 4 || n == 8) &&
+                     std::binary_search(decoded->raw_immediate_wide_data_load_pcs.begin(),
+                                        decoded->raw_immediate_wide_data_load_pcs.end(), in.pc)) ||
+                    ((n == 4 || n == 8) &&
+                     std::binary_search(decoded->raw_nested_wide_data_load_pcs.begin(),
+                                        decoded->raw_nested_wide_data_load_pcs.end(), in.pc)) ||
+                    (static_cast<int32_t>(in.literal) >= 0 &&
+                     std::binary_search(decoded->raw_data_load_pcs.begin(),
+                                        decoded->raw_data_load_pcs.end(), in.pc) &&
+                     !(soff_ok &&
+                       std::binary_search(decoded->raw_register_wide_data_load_pcs.begin(),
+                                          decoded->raw_register_wide_data_load_pcs.end(), in.pc)));
                 const bool latched_offset_source =
                     !is_buffer && (n == 1u || n == 2u) && soff_field == 125u &&
                     static_cast<int32_t>(in.literal) >= 0 && (in.literal & 3u) == 0u &&
@@ -4382,22 +4373,10 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     val_known.test((size_t)sbase) && val_known.test((size_t)(sbase + 1))) {
                     const uint64_t ptr = (uint64_t)val[(size_t)sbase] |
                                          ((uint64_t)val[(size_t)(sbase + 1)] << 32);
-                    const uint64_t wide_span =
-                        static_cast<uint64_t>(in.literal) + n * sizeof(uint32_t);
-                    const bool wide_address_valid = n < 4 ||
-                        (static_cast<int32_t>(in.literal) >= 0 &&
-                         (in.literal & 3u) == 0u && (ptr & 3u) == 0u &&
-                         ptr <= UINT64_MAX - wide_span && wide_span <= UINT32_MAX &&
-                         guest_readable(ptr, static_cast<uint32_t>(wide_span)));
-                    if (ptr > 0x10000 && wide_address_valid) {
-                        pending_srt_use = SrtUse{};
-                        pending_srt_use.kind = 1;
-                        pending_srt_use.key = 0xFFFFFFFFu;         // no SRT tag: resolved by use_pc
-                        pending_srt_use.v4[0] = (uint32_t)(ptr & 0xFFFFFFFFu);
-                        pending_srt_use.v4[1] = (uint32_t)(ptr >> 32);
-                        pending_srt_use.v4[2] = 0;                 // size comes from required_size
-                        pending_srt_use.v4[3] = 0;
-                        pending_srt_use.use_pc = in.pc;
+                    // The walk does not see a VALU write to VCC, so a wide load trusts its register
+                    // offset only with a proof, and those loads have taken the route above.
+                    if (const auto use = scalar_pointer_use(ins, in, n, ptr, soff_ok && n <= 2u)) {
+                        pending_srt_use = *use;
                         have_pending_srt_use = true;
                         if (trc)
                             fprintf(stderr,
@@ -4405,6 +4384,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                     in.pc, sbase, (unsigned long long)ptr, in.literal);
                     }
                 }
+                if (srt_uses && !is_buffer && raw_scalar_data && n <= 2u && null_base_origin &&
+                    !have_pending_srt_use)
+                    srt_uses->push_back(null_pointer_use(in.pc));
                 for (uint32_t k = 0; k < n; k++)
                     if (valid_reg(sdst + (int)k)) reloaded.set((size_t)(sdst + (int)k));
                 uint64_t base = 0; bool base_ok;
@@ -4462,49 +4444,27 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         mark_null_origin(sdst + (int)k, null_base_origin);
                     }
                     lost_words.lost(sdst, n, cause);
-                    // #2481: the offset is unknown, but the OUTER V# is fully known and bounded, so
-                    // this x4 load names one entry of a declared descriptor table. Record that
-                    // provenance for the destination quad; a MUBUF consumer republishes it as a
-                    // table-indexed binding and the emitter selects with this instruction's own
-                    // runtime scalar value. `forget` above already cleared any stale entry, so this
-                    // runs after it. Every bound here is the guest's own declaration — never an
-                    // inferred one — and an element that does not fit its record rejects.
-                    if (is_buffer && n == 4u && live_sbase_vsharp_known &&
-                        valid_reg(sdst) && valid_reg(sdst + 3)) {
-                        const DecodedBufferDescriptor& outer = live_sbase_descriptor;
-                        // The register holds record * stride, and may add the V#'s place in the record.
-                        const ScalarOffsetForm form = scalar_offset_form(
-                            ins, instruction_index, static_cast<int>(soff_field));
-                        // The emitter picks record SOFFSET / stride, so only the rest is a place in it.
-                        const bool whole_records =
-                            outer.stride && form.multiple % outer.stride == 0u;
-                        const uint32_t element =
-                            in.literal + (whole_records ? form.constant_in(outer.stride) : 0u);
-                        const bool bounded_table =
-                            outer.base > 0x10000u && outer.stride >= 16u &&
-                            outer.size_bytes != 0u &&
-                            outer.size_bytes % outer.stride == 0u &&
-                            static_cast<int32_t>(in.literal) >= 0 &&
-                            (element % 4u) == 0u &&
-                            static_cast<uint64_t>(element) + 16u <= outer.stride;
-                        const uint32_t records =
-                            bounded_table ? outer.size_bytes / outer.stride : 0u;
-                        if (bounded_table && records >= 1u && records <= kMaxSelectedTableRecords) {
-                            FoldTableSource source;
-                            source.load_pc = in.pc;
-                            source.base = outer.base;
-                            source.stride = outer.stride;
-                            source.records = records;
-                            source.element_offset = element;
-                            table_source[(size_t)sdst] = source;
-                            table_source_known.set((size_t)sdst);
-                            if (trc)
-                                fprintf(stderr,
-                                        "[dyntrace] selected-table pc=%u s%d base=0x%llx stride=%u "
-                                        "records=%u element=+0x%x\n",
-                                        in.pc, sdst, (unsigned long long)outer.base, outer.stride,
-                                        records, element);
-                        }
+                    // #2481: the offset is unknown but the table it reads from is known, so the load
+                    // names one descriptor of that table. Its consumer publishes the table and the
+                    // emitter selects with the offset the load has at run time. `forget` above
+                    // cleared any stale entry, so this comes after it.
+                    const DecodedBufferDescriptor* outer =
+                        is_buffer && live_sbase_vsharp_known ? &live_sbase_descriptor : nullptr;
+                    std::optional<FoldTableSource> selected;
+                    if (n == 4u && outer)
+                        selected = fold_buffer_table(ins, instruction_index, *outer);
+                    else if (n == 8u && base_ok && (outer || !is_buffer))
+                        selected = fold_texture_table(ins, instruction_index,
+                                                      outer ? outer->base : base, outer);
+                    if (selected && valid_reg(sdst) && valid_reg(sdst + static_cast<int>(n) - 1)) {
+                        table_source[(size_t)sdst] = *selected;
+                        table_source_known.set((size_t)sdst);
+                        if (trc)
+                            fprintf(stderr,
+                                    "[dyntrace] selected-table pc=%u s%d base=0x%llx stride=%u "
+                                    "records=%u element=+0x%x\n",
+                                    in.pc, sdst, (unsigned long long)selected->base,
+                                    selected->stride, selected->records, selected->element_offset);
                     }
                     break;
                 }
@@ -4529,7 +4489,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     const int64_t required = byte_off + (int64_t)n * 4;
                     bool measured_required_size = false;
                     if (required > 0 && required <= (int64_t)UINT32_MAX) {
-                        pending_srt_use.required_size = (uint32_t)required;
+                        pending_srt_use.required_size =
+                            std::max(pending_srt_use.required_size, (uint32_t)required);
                         measured_required_size = true;
                     }
                     // A bounded V# is publishable from its own declaration even when the requested
@@ -4771,6 +4732,9 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     bvh_build_origin[(size_t)sbase] ==
                         bvh_build_origin[(size_t)(sbase + 1)])
                     bvh_count_origin = bvh_build_origin[(size_t)sbase];
+                if (!is_buffer && n >= 2 && imm_only)
+                    descriptor_loads.push_back(
+                        {in.pc, addr, word_source_at(sbase), word_source_at(sbase + 1)});
                 for (uint32_t k = 0; k < n; k++) set_value(sdst + (int)k, mem[k]);
                 if (trc) {
                     // Report the consumed fold value; reading mem[k] again would reread the guest.
@@ -4855,7 +4819,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         mark_optional_null_role(sdst + 1, OptionalNullRole::BaseHi);
                     }
                 }
-                if ((n == 4 || n == 8 || n == 16) && scalar_in_range_dwords == n) {
+                if (n >= 2 && scalar_in_range_dwords == n) {
                     // The per-register tags were cleared by set_value(); install exact lanes only
                     // after this successful mapped read. A T# may span adjacent x8 and x4 loads;
                     // their live words retain one contiguous source only if none was overwritten.
@@ -5161,7 +5125,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                              code, dwords, in.pc, tbase, mapped_t8_pcs,
                                              mapped_t8_addrs, user_sgprs, nsgpr, user_sgpr_base,
                                              image_writes, decoded->split_t8_cache.get(),
-                                             {system_sgprs, system_sgprs ? nsystem_sgprs : 0u});
+                                             {system_sgprs, system_sgprs ? nsystem_sgprs : 0u},
+                                             descriptor_loads);
                     }
                     // The admission predicate lives in fold_t8_decline_reason so every decline
                     // names its gate in the [t8-dropped] witness (#4700).
@@ -5212,11 +5177,14 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                         }
                         fputc('\n', stderr);
                     }
-                    if (t8) {
-                        SrtUse u; u.kind = 0; u.t8 = *t8;
-                        u.descriptor_source_addr = t8_source_addr;
-                        u.key = tkey;
-                        u.use_pc = in.pc;
+                    const auto publish_image = [&](const std::array<uint32_t, 8>& words,
+                                                   uint64_t words_addr, uint32_t key, uint32_t pc) {
+                        SrtUse u;
+                        u.kind = 0;
+                        u.t8 = words;
+                        u.descriptor_source_addr = words_addr;
+                        u.key = key;
+                        u.use_pc = pc;
                         // image_store plus EVERY integer image atomic -- an atomic is a read-modify-write, so a
                         // resource one targets can never be a sampled texture. This list used to be 0x08/0x0f/0x11,
                         // which is exactly the set the RECOMPILER emitted: classifier and emitter kept in lockstep,
@@ -5226,9 +5194,15 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                              in.opcode == 0x0f ||
                                              (in.opcode >= 0x11 && in.opcode <= 0x1a && in.opcode != 0x13);
                         u.mimg_dim = in.mimg_dim;   // #3577: the shape the SPIR-V will declare
-                        u.proven_zero_mip = proven_zero_mip_at_use;
+                        if (u.is_storage_image && mip_known_at_use)
+                            u.proven_zero_mip = select_image_level(u.t8, mip_at_use);
+                        else
+                            u.proven_zero_mip = mip_known_at_use && mip_at_use == 0u;
+                        // The table key names the whole chain, which other uses may still want.
+                        if (u.is_storage_image && u.proven_zero_mip) u.key = 0xFFFFFFFFu;
                         u.is_depth_compare = (in.opcode >= 0x28 && in.opcode <= 0x2f) ||
                                              (in.opcode >= 0x38 && in.opcode <= 0x3f) ||
+                                             (in.opcode >= 0x48 && in.opcode <= 0x4f) ||
                                              (in.opcode >= 0x58 && in.opcode <= 0x5f);
                         // A load, store or atomic has no S#: its SSAMP bits are 0, which would name
                         // s0..s3, and whatever those hold became the resource's sampler state.
@@ -5251,8 +5225,36 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             u.has_samp = true;
                         }
                         srt_uses->push_back(u);
+                    };
+                    if (t8) publish_image(*t8, t8_source_addr, tkey, in.pc);
+                    // One of a table's textures: each gets a use of its own (texture_table.hpp).
+                    if (!live_t8_known && valid_reg(tbase) &&
+                        table_source_known.test((size_t)tbase) &&
+                        table_source[(size_t)tbase].textures &&
+                        !rdna2_instruction_may_write_memory(in)) {
+                        const auto read = [&](uint64_t addr) -> std::optional<TextureWords> {
+                            if (!readable(addr, sizeof(TextureWords))) return std::nullopt;
+                            const FoldWords mem(reader, in.pc, addr);
+                            TextureWords words;
+                            for (uint32_t k = 0; k < words.size(); ++k) words[k] = mem[k];
+                            return words;
+                        };
+                        std::string what;
+                        for (const auto& [element, words] :
+                             read_texture_table(table_source[(size_t)tbase], read, &what))
+                            publish_image(words, 0, UINT32_MAX,
+                                          texture_table_element_pc(in.pc, element));
+                        note_texture_table(uint64_t(uintptr_t(code)), in.pc, what);
                     }
                 }
+                break;
+            }
+            case Rdna2Format::FLAT: {
+                uint32_t lo = 0, hi = 0;
+                if (srt_uses && global_load_has_scalar_base(in) && known(in.src[1].value, lo) &&
+                    known(in.src[1].value + 1, hi))
+                    if (const auto use = global_pointer_use(in, lo | (uint64_t{hi} << 32u)))
+                        srt_uses->push_back(*use);
                 break;
             }
             case Rdna2Format::MUBUF:
@@ -5337,7 +5339,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                     // construction: `forget` cleared those words when the offset proved dynamic.
                     if (!current_known && srt_uses && valid_reg(srsrc) &&
                         table_source_known.test((size_t)srsrc) &&
-                        in.fmt == Rdna2Format::MUBUF && !is_mtbuf &&
+                        !table_source[(size_t)srsrc].textures && in.fmt == Rdna2Format::MUBUF &&
+                        !is_mtbuf &&
                         (in.opcode == kMubufOpcodeLoadDword ||
                          in.opcode == kMubufOpcodeLoadDwordX2 ||
                          in.opcode == kMubufOpcodeLoadDwordX3 ||
@@ -6114,6 +6117,10 @@ set_owned_raw_snapshot_requirements(ShaderResourceTable& table, const uint32_t* 
 bool shader_resource_allows_zero_mip_specialization(
     const SrtUse& use, const DecodedImageDescriptor& descriptor,
     const DecodedImageView& view) {
+    // A store's descriptor already names the one level the instruction writes.
+    if (use.is_storage_image)
+        return use.proven_zero_mip && descriptor.sample_count == 1u &&
+               descriptor.base_level == descriptor.last_level;
     return use.proven_zero_mip && descriptor.sample_count == 1u && descriptor.base_level == 0u &&
            descriptor.last_level == 0u && descriptor.max_mip == 0u && !view.in_mip_tail;
 }
@@ -7025,17 +7032,6 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
     const LaunchWidth launch_width =
         is_ps ? fragment_launch_width(extract_render_state(st).ps_wave32) : vertex_launch_width(st);
     const bool wave32 = launch_width == LaunchWidth::Wave32;
-    const auto& nested_numeric = full_source->nested_numeric_loads(launch_width);
-    if (std::any_of(nested_numeric.begin(), nested_numeric.end(), [&](uint32_t pc) {
-            return std::none_of(full_source->owned_nested_wide_chains.begin(),
-                full_source->owned_nested_wide_chains.end(),
-                [pc](const auto& chain) { return chain.child_pc == pc; });
-        })) {
-        // Unsupported numeric pointers, including writers in the ORIGINAL stream, cannot enter
-        // the ordinary fold and consume bytes before admission. A non-null empty table makes its
-        // compiler backstop refuse instead of selecting the no-table descriptor fallback.
-        return std::make_shared<ShaderResourceTable>();
-    }
     std::unique_ptr<GraphicsNestedWideReader> nested_reader;
     if (!full_source->owned_nested_wide_chains.empty()) {
         GraphicsRawSnapshotContext stage_context;
@@ -7600,7 +7596,8 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
             }
             r.gpu_addr      = d.base;
             if (d.size_bytes) {
-                r.size = d.size_bytes;
+                r.size = buffer_bytes_with_whole_elements(
+                    d, kv.desc_v3, buffer_element_bytes(r.format, r.num_components));
             } else if (is_ps) {
                 // A pixel-stage buffer_load_format_* retains its real VADDR/stride addressing as a
                 // ConstantBuffer. Fragment/material indices are unrelated to submitted vertex count,
@@ -7609,14 +7606,7 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                 // prove an access range, and surface the uncertainty below.
                 r.size = d.stride ? d.stride * 4u : 128u;
             } else {
-                const bool packed_word =
-                    r.format == DataFormat::Float10_11_11 ||
-                    r.format == DataFormat::Unorm2_10_10_10 ||
-                    r.format == DataFormat::Snorm2_10_10_10 ||
-                    r.format == DataFormat::Uint2_10_10_10 ||
-                    r.format == DataFormat::Sint2_10_10_10;
-                const uint64_t element_bytes = packed_word ? 4u :
-                    static_cast<uint64_t>(data_format_bytes(r.format)) * r.num_components;
+                const uint64_t element_bytes = buffer_element_bytes(r.format, r.num_components);
                 const uint64_t record_bytes = d.stride ? d.stride : element_bytes;
                 const uint64_t draw_bytes = record_bytes * draw_vertex_count;
                 r.size = static_cast<uint32_t>(std::min<uint64_t>(draw_bytes, 0x10000000ull));
@@ -8631,11 +8621,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     }
                     const ResourceClass wanted = u.is_storage_image ? ResourceClass::StorageImage
                                                                    : ResourceClass::Texture;
-                    // Same storage hazard as the header builder's equivalent arm (a 3D tail
-                    // view shares its block; seed and writeback do not use the tail origin).
-                    // Placed after `wanted`: the sampled use of the same view stays admitted.
+                    // A tail level is stored through its place in the shared block. One slice alone
+                    // would be stored as a 2D surface, and nothing stores a chain.
                     if (wanted == ResourceClass::StorageImage && d.type == 10 &&
-                        (view.in_mip_tail || view.volume_chain)) {
+                        (view.volume_chain || (view.in_mip_tail && view.depth <= 1u))) {
                         note_dropped_image_descriptor(code_addr, u.use_pc, -1, u.t8,
                                                       view.volume_chain
                                                           ? "3d-mip-chain-storage-unproven"
@@ -9440,20 +9429,10 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
             if (logged.insert(code_addr).second) {
                 std::fprintf(stderr, "[compute] skip invalid descriptor contract for program 0x%llx\n",
                              (unsigned long long)code_addr);
-                // WHICH binding, and why. The detail below existed already and was reachable only
-                // through PROSPER_DBG, whose output on a routed title runs to hundreds of thousands
-                // of lines -- so the one thing a reader needs in order to FIX a declined dispatch
-                // cost a firehose, and the bare skip line above (once per program, by design) was
-                // what people quoted instead. `PROSPER_COMPUTE_DESCRIPTOR_DETAIL=1` is the same
-                // report under its own switch; PROSPER_DBG keeps working unchanged. It fires at most
-                // once per program, so it cannot become a firehose itself.
-                // Motivating case: Astro Bot's world-map light-list producer 0x5006e8500 is declined
-                // here, which is why the pixel shader's per-tile walk chases an all-zero pool and
-                // hangs the device (#3214).
-                static const bool descriptor_detail =
-                    std::getenv("PROSPER_DBG") != nullptr ||
-                    std::getenv("PROSPER_COMPUTE_DESCRIPTOR_DETAIL") != nullptr;
-                if (descriptor_detail) for (const auto& issue : report.issues) {
+                // Which binding, and why: once per program. Without it a declined dispatch cannot be
+                // fixed from the log (#3214).
+                for (const auto& issue : report.issues) {
+                    if (!issue.error) continue;
                     std::fprintf(stderr,
                                  "[compute-descriptor] %s binding=%u expected=%s actual=%s required=%llu available=%llu error=%d\n",
                                  descriptor_issue_name(issue.code), issue.binding,

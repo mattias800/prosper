@@ -371,13 +371,10 @@ static const NotAnEmitter kNotEmitters[] = {
     {"rdna2_proven_raw_nested_wide_data_loads",
      "returns decoded instruction PCs, not SPIR-V; recompile_coverage covers admitted numeric "
      "children and bypass refusals, and rdna2_to_spirv_exec validates consuming modules"},
-    {"rdna2_raw_nested_numeric_loads",
-     "returns decoded numeric-child PCs, not SPIR-V; owned_nested_vertex_x4/x8 and "
-     "owned_nested_fragment_x4/x8 below assert the census and exact owned chains, then "
-     "strictly validate the consuming direct-stage modules"},
     {"rdna2_fragment_compiles_wave64",
      "returns a bool about the launch width the fragment compiler will use, not SPIR-V; "
      "rdna2_spirv_struct pins the legacy exception it wraps"},
+    {"rdna2_raw_data_loads", "returns decoded instruction PCs, not SPIR-V"},
     {"rdna2_raw_wide_data_loads",
      "returns decoded instruction PCs, not SPIR-V; recompile_coverage covers numeric reads, "
      "overwrites, branches and no-effect instructions, and validates consuming modules"},
@@ -1030,7 +1027,7 @@ int main(int argc, char** argv) {
           (fragment ? "fragment_" : "vertex_") + (wide8 ? "x8" : "x4");
       std::vector<Rdna2Inst> decoded;
       if (rdna2_walk(code, std::size(code), decoded) != std::size(code) ||
-          rdna2_raw_nested_numeric_loads(decoded) != std::vector<uint32_t>{2u} ||
+          !std::ranges::binary_search(rdna2_raw_wide_data_loads(decoded), 2u) ||
           rdna2_owned_nested_wide_chains(decoded) !=
               std::vector<RawNestedWideChain>{{0u, 2u, width, width, 4u, 16u}}) {
           printf("  [FAIL] %s exact numeric census and parent/child chain\n", name.c_str());

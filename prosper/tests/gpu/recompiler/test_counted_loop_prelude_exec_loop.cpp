@@ -132,3 +132,90 @@ TEST(CountedLoopPreludeExecLoop, FallsBackToTheGeneralRouteAndRunsBothLoops) {
         EXPECT_FLOAT_EQ(got[lane], static_cast<float>(std::min(lane + 1u, 6u) + 30u))
             << "lane " << lane;
 }
+
+namespace {
+
+// v0 = lane; v3 = 0; s20 = choice; if (s20 == 1) s[30:31] = 8 > v0; else <other arm>; <after>
+// for (s22 = 0; s22 < 3; ++s22) <body: v3 += 10>; out = float(v3 + (s[30:31] ? 1 : 0))
+std::vector<uint32_t> choice_before_loop(uint32_t choice, const std::vector<uint32_t>& other_arm,
+                                         const std::vector<uint32_t>& after,
+                                         const std::vector<uint32_t>& body = {0x4a06068au}) {
+    std::vector<uint32_t> code = {0x7e000f00u, 0x7e060280u, 0xbe940380u | choice, 0xbf068114u,
+                                  0xbf840003u, 0xd4c4001eu, 0x00020088u,          0xbf820000u};
+    code.back() |= static_cast<uint32_t>(other_arm.size());
+    code.insert(code.end(), other_arm.begin(), other_arm.end());
+    code.insert(code.end(), after.begin(), after.end());
+    const auto words = static_cast<uint32_t>(body.size());
+    code.insert(code.end(), {0xbe960380u, 0xbf0a8316u, 0xbf840002u + words});
+    code.insert(code.end(), body.begin(), body.end());
+    code.insert(code.end(), {0x81168116u, 0xbf82fffcu - words, 0xd5010004u, 0x00790280u,
+                             0x4a060903u, 0x7e060d03u, 0xbf810000u});
+    return code;
+}
+std::vector<uint32_t> mask_of_4() {
+    return {0xd4c4001eu, 0x00020084u};
+}
+std::vector<uint32_t> mask_of_16() {
+    return {0xd4c4001eu, 0x00020090u};
+}
+std::vector<uint32_t> no_mask() {
+    return {0x7e0a0280u};
+}   // v_mov_b32 v5, 0
+std::vector<uint32_t> nop() {
+    return {0xbf800000u};
+}
+
+void expect_mask_of(const std::vector<uint32_t>& code, uint32_t lanes_in_mask) {
+    const auto spv = recompile_valu(code.data(), code.size(), 1, 3);
+    ASSERT_FALSE(spv.empty());
+    const auto got = prosper::test::run_compute(spv, lane_indices(), kLanes, kLanes);
+    if (got.empty()) GTEST_SKIP() << "no Vulkan compute device";
+    for (uint32_t lane = 0; lane < kLanes; ++lane)
+        EXPECT_EQ(got[lane], lane < lanes_in_mask ? 31.0f : 30.0f) << "lane " << lane;
+}
+
+}   // namespace
+
+// Hi-Fi Rush's NGG programs pick a vertex format this way and keep a mask in each arm.
+TEST(CountedLoopPreludeChoice, TheMaskOfTheArmThatRanIsReadBehindTheLoop) {
+    expect_mask_of(choice_before_loop(1, mask_of_16(), nop()), 8);
+    expect_mask_of(choice_before_loop(0, mask_of_16(), nop()), 16);
+}
+
+// The loop reads the mask itself: v4 = s[30:31] ? 10 : 0; v3 += v4.
+TEST(CountedLoopPreludeChoice, TheLoopReadsTheMaskOfTheArmThatRan) {
+    const std::vector<uint32_t> body = {0xd5010004u, 0x00791480u, 0x4a060903u};
+    for (const uint32_t choice : {1u, 0u}) {
+        const auto code = choice_before_loop(choice, mask_of_16(), nop(), body);
+        const auto spv = recompile_valu(code.data(), code.size(), 1, 3);
+        ASSERT_FALSE(spv.empty());
+        const auto got = prosper::test::run_compute(spv, lane_indices(), kLanes, kLanes);
+        if (got.empty()) GTEST_SKIP() << "no Vulkan compute device";
+        for (uint32_t lane = 0; lane < kLanes; ++lane)
+            EXPECT_EQ(got[lane], lane < (choice ? 8u : 16u) ? 31.0f : 0.0f) << "lane " << lane;
+    }
+}
+
+// The loop reads a dword of the mask, v3 += s30: the word of the arm that ran, or no module.
+TEST(CountedLoopPreludeChoice, ADwordOfTheMaskIsNeverAnotherArms) {
+    for (const uint32_t choice : {1u, 0u}) {
+        const auto code = choice_before_loop(choice, mask_of_16(), nop(), {0x4a06061eu});
+        const auto spv = recompile_valu(code.data(), code.size(), 1, 3);
+        if (spv.empty()) continue;
+        const auto got = prosper::test::run_compute(spv, lane_indices(), kLanes, kLanes);
+        if (got.empty()) GTEST_SKIP() << "no Vulkan compute device";
+        const float word = choice ? 255.0f : 65535.0f;
+        for (uint32_t lane = 0; lane < kLanes; ++lane)
+            EXPECT_EQ(got[lane], 3 * word + (lane < (choice ? 8u : 16u) ? 1.0f : 0.0f));
+    }
+}
+
+TEST(CountedLoopPreludeChoice, AMaskOfOneArmMayBeReplacedBeforeItsRead) {
+    expect_mask_of(choice_before_loop(1, no_mask(), mask_of_4()), 4);
+    expect_mask_of(choice_before_loop(0, no_mask(), mask_of_4()), 4);
+}
+
+TEST(CountedLoopPreludeChoice, AMaskOnlyOneArmWroteIsNotInvented) {
+    const auto code = choice_before_loop(1, no_mask(), nop());
+    EXPECT_TRUE(recompile_valu(code.data(), code.size(), 1, 3).empty());
+}

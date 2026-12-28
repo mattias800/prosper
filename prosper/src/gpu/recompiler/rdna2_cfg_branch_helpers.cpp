@@ -15,6 +15,7 @@ bool sopp_is_noop(const Rdna2Inst& in) {
         case 0x20:   // s_inst_prefetch
         case 0x21:   // s_clause
         case 0x22:   // s_wait_idle
+        case 0x23:   // s_waitcnt_depctr: waits for the pipeline, computes nothing
             // NOTE: s_waitcnt_vscnt is NOT SOPP on gfx10 — it is SOPK opcode 0x17
             // (round-trip: llvm-mc gfx1010 encodes it 0xBBFD0000). Handled in the SOPK case.
             return true;

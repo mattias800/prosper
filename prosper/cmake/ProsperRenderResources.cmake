@@ -96,6 +96,7 @@ if(TARGET Vulkan::Vulkan)
     test_scc_do_while_loops
     test_shadow_compare_render
     test_shared_vulkan_device
+    test_stencil_export
     test_storage_metadata_borrow
     test_storage_rtt_gpu_seed
     test_submit_gate_wiring

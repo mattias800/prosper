@@ -64,6 +64,8 @@ struct RenderVkCtx {
     // VK_EXT_shader_viewport_index_layer enabled: a vertex stage may write gl_Layer (#3135 P3's
     // ShaderOutputLayer route in gpu/recompiler/ngg_raster_commit.hpp). Nothing consumes it yet.
     bool shader_output_layer_enabled = false;
+    // VK_EXT_shader_stencil_export enabled: a pixel shader may write the stencil reference.
+    bool shader_stencil_export_enabled = false;
     bool fragment_stores_atomics = false;
     // vertexPipelineStoresAndAtomics enabled: the merged-NGG pass-through vertex stage may count
     // protocol violations (ngg_subgroup_gpu.h).

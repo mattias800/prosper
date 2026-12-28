@@ -129,6 +129,28 @@ TEST(IrLowerDsAddress, PairedWrappersRetainOffsetUnitsAndSourceReadOrder) {
                 {192, 320});
 }
 
+// ds_write2st64_b64 and ds_read2st64_b64 count their offsets in 64 pairs of dwords.
+TEST(IrLowerDsAddress, TheWidePairsOfSixtyFourStepByAHundredAndTwentyEightDwords) {
+    const auto input = lanes();
+    Rdna2Inst in{};
+    in.src[0].value = 27;
+    in.literal = 0x0503u;
+    in.opcode = 0x4f;
+    pair_result(input, "write2-st64-b64",
+                [in](SpirvCompute& b, const Read& read) {
+                    const auto pair = lower_ds_write2_b64_address(b, in, read);
+                    return std::vector<uint32_t>{pair.first, pair.second};
+                },
+                {384, 640});
+    in.opcode = 0x78;
+    pair_result(input, "read2-st64-b64",
+                [in](SpirvCompute& b, const Read& read) {
+                    const auto words = lower_ds_read2_b64_address(b, in, read);
+                    return std::vector<uint32_t>{words[0], words[2]};
+                },
+                {384, 640});
+}
+
 TEST(IrLowerDsAddress, Read2B64BuildsBothAdjacentWordsAndEqualOffsetsStayEqual) {
     for (uint32_t wave : {32u, 64u}) {
         Rdna2Inst in{};

@@ -156,15 +156,13 @@ void PacketRawMasks::phase(SpirvCompute& b, const std::map<int, uint32_t>& scala
     // Reuse of the shared service plane waits for every participant's reads, including ended peers.
     b.barrier();
 }
-bool emit_cfg_mask_ffbh_phase(SpirvCompute& b, uint32_t mask_ffbh_pending_var,
-                              uint32_t mask_ffbh_mask_var, uint32_t mask_ffbh_write_var,
-                              uint32_t mask_ffbh_event_var, uint32_t mask_ffbh_half_var,
-                              uint32_t mask_ffbh_dst_var, uint32_t mbcnt_lane,
-                              uint32_t mbcnt_wave_index, uint32_t wave_result_base,
-                              const std::set<int>& portable_mask_ffbh_dsts,
-                              const std::map<int, uint32_t>& vv,
-                              const std::map<std::pair<int, int>, uint32_t>& lv,
-                              const std::map<std::pair<int, int>, uint32_t>& lmv) {
+bool emit_cfg_mask_ffbh_phase(
+    SpirvCompute& b, uint32_t mask_ffbh_pending_var, uint32_t mask_ffbh_mask_var,
+    uint32_t mask_ffbh_write_var, uint32_t mask_ffbh_event_var, uint32_t mask_ffbh_half_var,
+    uint32_t mask_ffbh_dst_var, uint32_t mbcnt_lane, uint32_t mbcnt_wave_index,
+    uint32_t wave_result_base, const std::set<int>& portable_mask_ffbh_dsts,
+    const std::map<int, uint32_t>& vv, const std::map<std::pair<int, int>, uint32_t>& lv,
+    const std::map<std::pair<int, int>, uint32_t>& lmv, uint32_t move_var) {
     const uint32_t zero = b.uconst(0), no = b.bfalse();
     // Portable Wave64 saved-mask FFBH phase. Each publishing lane contributes its one predicate bit
     // with a static-event tag. Lane zero assembles the selected architectural 32-bit half in LDS,
@@ -195,7 +193,11 @@ bool emit_cfg_mask_ffbh_phase(SpirvCompute& b, uint32_t mask_ffbh_pending_var,
         const uint32_t candidate_lane = b.ibin(
             Op_IAdd, b.uconst(bit), b.ibin(Op_ShiftLeftLogical, mask_ffbh_half, b.uconst(5)));
         const uint32_t candidate_index = b.ibin(Op_IAdd, mask_ffbh_wave_base, candidate_lane);
-        const uint32_t candidate = b.cfg_scratch_load(candidate_index);
+        const uint32_t candidate = b.cfg_scratch_load(
+            b.local_count % 64 == 0
+                ? candidate_index
+                : b.sel(b.ucmp(Op_ULessThan, candidate_index, b.uconst(b.local_count)),
+                        candidate_index, zero));
         const uint32_t candidate_tag = b.ibin(Op_ShiftRightLogical, candidate, b.uconst(1));
         uint32_t include = b.ucmp(Op_IEqual, candidate_tag, mask_ffbh_tag);
         include = b.land(include, b.ucmp(Op_ULessThan, candidate_index, b.uconst(b.local_count)));
@@ -209,8 +211,12 @@ bool emit_cfg_mask_ffbh_phase(SpirvCompute& b, uint32_t mask_ffbh_pending_var,
     b.emit_label(mask_ffbh_assembled);
     b.barrier();
 
-    const uint32_t mask_ffbh_result = b.ffbh_u32(
-        b.cfg_scratch_load(b.ibin(Op_IAdd, b.uconst(wave_result_base), mbcnt_wave_index)));
+    const uint32_t mask_half_word =
+        b.cfg_scratch_load(b.ibin(Op_IAdd, b.uconst(wave_result_base), mbcnt_wave_index));
+    uint32_t mask_ffbh_result = b.ffbh_u32(mask_half_word);
+    if (move_var)
+        mask_ffbh_result =
+            b.sel(b.load_function(b.t_bool, move_var), mask_half_word, mask_ffbh_result);
     const uint32_t mask_ffbh_dst = b.load_function(b.t_u32, mask_ffbh_dst_var);
     const uint32_t mask_ffbh_write =
         b.land(mask_ffbh_pending, b.load_function(b.t_bool, mask_ffbh_write_var));

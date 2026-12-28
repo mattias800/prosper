@@ -6,9 +6,21 @@
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
+#include <array>
+#include <cstdint>
 #include <optional>
 
 namespace prosper::gpu {
+namespace {
+
+// The s_load of a null_pointer_use: one or two words, with no descriptor at all.
+bool reads_through_null(const Rdna2Inst& load, const SrtUse& use) {
+    return load.fmt == Rdna2Format::SMEM && load.opcode <= 0x1u && use.key == UINT32_MAX &&
+           use.v4 == std::array<uint32_t, 4>{};
+}
+
+}   // namespace
+
 std::optional<ShaderResource> empty_scalar_buffer_resource(const SrtUse& use, const uint32_t* code,
                                                            size_t dwords) {
     if (!code || use.kind != 1 || !use.zero_record_raw || use.instruction_format != UINT32_MAX ||
@@ -19,8 +31,9 @@ std::optional<ShaderResource> empty_scalar_buffer_resource(const SrtUse& use, co
     auto instruction = rdna2_decode_one(code + use.use_pc, dwords - use.use_pc);
     instruction.pc = use.use_pc;
     if (!instruction.len_dwords || instruction.len_dwords > dwords - use.use_pc ||
-        !sbuffer_access_is_fully_oob(instruction, descriptor, use.scalar_oob_offset_known,
-                                     use.scalar_oob_byte_offset))
+        (!reads_through_null(instruction, use) &&
+         !sbuffer_access_is_fully_oob(instruction, descriptor, use.scalar_oob_offset_known,
+                                      use.scalar_oob_byte_offset)))
         return std::nullopt;
     // CONFIDENCE: HIGH for this existing fold/materializer contract, shared with compute.
     // A no-backing per-PC marker reaches the emitter's constant-zero path without an SRT tag.

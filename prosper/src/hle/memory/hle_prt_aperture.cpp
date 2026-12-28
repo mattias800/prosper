@@ -2,9 +2,8 @@
 //
 // A PRT (partially resident texture) aperture is a window of the guest's virtual address space that
 // the GPU treats as sparsely backed. prosper's guest memory is host memory and its GPU path resolves
-// textures from guest addresses directly, so an aperture needs no host-side mapping: the useful and
-// observable behaviour is the contract of the two calls themselves, which is bookkeeping with a fixed
-// number of slots. These used to fall through to the "unimplemented, returning 0" logger, which gets
+// textures from guest addresses directly. What an aperture changes on the host is that its unbacked
+// pages read as zero (prt_holes.hpp); the calls themselves are bookkeeping with a fixed number of slots. These used to fall through to the "unimplemented, returning 0" logger, which gets
 // a valid call right and gets two things wrong: an out-of-range slot index is accepted, and a
 // GetPrtAperture reads back nothing.
 //
@@ -18,6 +17,7 @@
 #include "hle/dispatch/dispatch.hpp"
 #include "hle/dispatch/nid.hpp"
 #include "hle/kernel/sce_errno.hpp"
+#include "hle/memory/prt_holes.hpp"
 
 #include <cstdint>
 #include <mutex>
@@ -50,8 +50,11 @@ HLE(k_set_prt_aperture) {
     (void)a3; (void)a4; (void)a5;
     int index = 0;
     if (!valid_index(a0, &index)) return prosper::hle::kSceKernelErrorEINVAL;
-    std::lock_guard<std::mutex> lock(g_prt_mutex);
-    g_prt_apertures[index] = {a1, a2};
+    {
+        const std::scoped_lock lock(g_prt_mutex);
+        g_prt_apertures[index] = {a1, a2};
+    }
+    prt_aperture_set(index, a1, a2);
     return 0;
 }
 

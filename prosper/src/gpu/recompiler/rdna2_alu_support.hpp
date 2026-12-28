@@ -318,7 +318,7 @@ bool emit_image_get_lod(SpirvCompute& b, RegState& rs, const Rdna2Inst& in,
 // already read it); HIGH on the single-level equivalence.
 inline bool mimg_single_level_implicit_form(const Rdna2Inst& in, const ShaderResource& res) {
     if (in.mimg_dim != 1u || res.declared_mip_levels != 1u) return false;
-    if (in.opcode == 0x30) return true;
+    if (rdna2_mimg_sample_opcode(in.opcode) == 0x30) return true;
     return in.opcode == 0x28 && res.min_filter == res.mag_filter && !res.max_aniso_ratio;
 }
 

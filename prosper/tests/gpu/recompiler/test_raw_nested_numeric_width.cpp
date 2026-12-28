@@ -1,4 +1,4 @@
-// The nested raw loads a graphics draw must supply depend on the launch width: a compare writes one
+// Which wide loads are read as data depends on the launch width: a compare writes one
 // mask word in a 32-lane wave and two in a 64-lane wave.
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -23,8 +23,8 @@ TEST(RawNestedNumericWidth, ACompareOverBothLoadedWordsEndsThemOnlyInA64LaneWave
     // clang-format on
     std::vector<Rdna2Inst> ins;
     ASSERT_EQ(rdna2_walk(code.data(), code.size(), ins), code.size());
-    EXPECT_TRUE(rdna2_raw_nested_numeric_loads(ins, WaveWidth::Wave64).empty());
-    EXPECT_EQ(rdna2_raw_nested_numeric_loads(ins), std::vector<uint32_t>{2u})
+    EXPECT_TRUE(rdna2_raw_wide_data_loads(ins, WaveWidth::Wave64).empty());
+    EXPECT_EQ(rdna2_raw_wide_data_loads(ins), std::vector<uint32_t>{2u})
         << "s11 is still the loaded word after a 32-lane compare";
 }
 

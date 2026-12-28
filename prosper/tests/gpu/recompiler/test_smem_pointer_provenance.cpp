@@ -17,9 +17,11 @@
 //
 // Pure (no Vulkan), so it runs in CI.
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
+#include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
 #include <gtest/gtest.h>
 #include "gpu/resources/shader_resources.hpp"
 
+#include <array>
 #include <cstdio>
 #include <vector>
 
@@ -115,4 +117,34 @@ TEST(SmemPointerProvenance, Contract) {
     CHECK(!recompiles(pointer_chase({sopk(kSopkCmpkEqI32, /*sdst=*/3, 0)})),
           "the high word of the pair is covered too, not just the base register");
 
+}
+
+// Two loads through one pointer read the same memory only while the pointer is the launch's.
+TEST(SmemPointerProvenance, ALoopThatMovesThePointerEndsItsLaunchValue) {
+    // s_load_dword s8, s[0:1], 0; s_mov_b32 s0, 0; [s_cbranch_scc1 back to the load]; s_endpgm
+    const auto is_launch_base = [](uint32_t third_word) {
+        const std::array<uint32_t, 5> code = {0xf4000200u, 0xfa000000u, 0xbe800380u, third_word,
+                                              0xbf810000u};
+        std::vector<Rdna2Inst> ins;
+        rdna2_walk(code.data(), code.size(), ins);
+        RegState state;
+        seed_smem_pointer_provenance(state, ins, 64);
+        return state.smem_launch_bases.contains(0);
+    };
+    EXPECT_TRUE(is_launch_base(0xbf800000u)) << "nothing runs again";
+    EXPECT_FALSE(is_launch_base(0xbf85fffcu)) << "the second round loads through the new pointer";
+}
+
+// The body's last block may stand behind the branch back.
+TEST(SmemPointerProvenance, ABlockBehindTheBranchBackBelongsToTheLoop) {
+    // 0 s_load_dword s8, s[0:1], 0; 2 s_cbranch_scc0 6; 3 s_nop; 4 s_cbranch_vccz 0; 5 s_branch 8;
+    // 6 s_mov_b32 s0, 0; 7 s_branch 3; 8 s_endpgm
+    const std::array<uint32_t, 9> code = {0xf4000200u, 0xfa000000u, 0xbf840003u,
+                                          0xbf800000u, 0xbf86fffbu, 0xbf820002u,
+                                          0xbe800380u, 0xbf82fffbu, 0xbf810000u};
+    std::vector<Rdna2Inst> ins;
+    rdna2_walk(code.data(), code.size(), ins);
+    RegState state;
+    seed_smem_pointer_provenance(state, ins, 64);
+    EXPECT_FALSE(state.smem_launch_bases.contains(0));
 }

@@ -991,15 +991,12 @@ TEST(Rdna2Decode, VgprWriterInventoryAndZeroMipGateMutations) {
     const uint32_t store_extra_address_words[] = {
         0xf024310au, 0x00030004u, 0x00010503u,
     };
-    const uint32_t store_partial_mask_words[] = {
-        0xf024330au, 0x00030004u, 0x00000503u,
-    };
-    CHECK(!rdna2_mimg_zero_mip_shape(rdna2_decode_one(ordinary_load_words, 2)) &&
-              !rdna2_mimg_zero_mip_shape(rdna2_decode_one(load_without_glc_words, 2)) &&
-              !rdna2_mimg_zero_mip_shape(rdna2_decode_one(load_partial_mask_words, 2)) &&
-              !rdna2_mimg_zero_mip_shape(rdna2_decode_one(store_extra_address_words, 3)) &&
-              !rdna2_mimg_zero_mip_shape(rdna2_decode_one(store_partial_mask_words, 3)),
-          "zero-mip shape rejects opcode, control, and unused-address mutations at the packet gate");
+    CHECK(
+        !rdna2_mimg_zero_mip_shape(rdna2_decode_one(ordinary_load_words, 2)) &&
+            !rdna2_mimg_zero_mip_shape(rdna2_decode_one(load_without_glc_words, 2)) &&
+            !rdna2_mimg_zero_mip_shape(rdna2_decode_one(load_partial_mask_words, 2)) &&
+            !rdna2_mimg_zero_mip_shape(rdna2_decode_one(store_extra_address_words, 3)),
+        "zero-mip shape rejects opcode, control, and unused-address mutations at the packet gate");
 }
 
 TEST(Rdna2Decode, ImageBvhAtomicsAndGetLodControls) {

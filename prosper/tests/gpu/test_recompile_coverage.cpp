@@ -1181,9 +1181,15 @@ int main() {
                           1, 0, &nested_backed_table).empty(),
           "exact child PC with owned bytes enters the numeric SMEM path");
     nested_backed_table.resources.back().host_data = nullptr;
-    CHECK(recompile_valu(nested_x4_numeric.data(), nested_x4_numeric.size(),
-                         1, 0, &nested_backed_table).empty(),
-          "unowned child bytes cannot use the new backing path");
+    CHECK(!recompile_valu(nested_x4_numeric.data(), nested_x4_numeric.size(), 1, 0,
+                          &nested_backed_table)
+               .empty(),
+          "a buffer bound at the child's own PC needs no captured bytes");
+    nested_backed_table.resources.back().size = 12;
+    CHECK(recompile_valu(nested_x4_numeric.data(), nested_x4_numeric.size(), 1, 0,
+                         &nested_backed_table)
+              .empty(),
+          "a buffer too short for the child load is refused");
     const std::array<uint32_t, 7> nested_clobbered = {
         nested_x4_numeric[0], nested_x4_numeric[1],
         0xbea80300u, // overwrite s40 after the parent

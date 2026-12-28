@@ -1187,6 +1187,29 @@ namespace {
 }
 // Tracked-mapping state probe for the lazy-commit fault path (hle_kernel_mem.cpp).
 extern "C" int prosper_reserved_range_state(uint64_t addr);
+
+// Makes the reserved pages of the 64 KiB block at `block` usable, so that the access at `fault` can
+// run again. A page of it may be in use already: it was backed here before, and a PRT aperture over
+// the range has made it read-only since (prt_holes.cpp). So the protection changes and the bytes
+// stay; only a page the reservation left unmapped gets a new mapping. Signal-safe.
+static bool back_reserved_pages(void* block, uint64_t fault) {
+    constexpr uint64_t kBlock = 0x10000, kGuestPage = 0x4000;
+    constexpr int kReadWrite = PROT_READ | PROT_WRITE;
+    auto* const first = static_cast<uint8_t*>(block);
+    bool backed = false;
+    for (uint64_t offset = 0; offset < kBlock; offset += kGuestPage) {
+        uint8_t* const page = first + offset;
+        const auto address = reinterpret_cast<uint64_t>(page);
+        const bool faulted = fault - address < kGuestPage;
+        if (!faulted && prosper_reserved_range_state(address) != 1) continue;
+        const bool usable = watch_mprotect(page, kGuestPage, kReadWrite) == 0 ||
+                            mmap(page, kGuestPage, kReadWrite,
+                                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == page;
+        if (faulted) backed = usable;
+    }
+    prosper::host::notify_guest_page_protection_changed();   // also where mmap did it
+    return backed;
+}
 namespace {
 
     // no_stack_protector: this handler can be entered while the faulting thread runs on the GUEST %fs and
@@ -2312,9 +2335,7 @@ namespace {
                 // no separate high-half test is needed.
                 const bool forged_shape = ((uint32_t)a) <= 0xffffu;
                 bool ok = false;
-                if (!g_lazy_commit_strict)
-                    ok = mmap(page, 0x10000, PROT_READ | PROT_WRITE,
-                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == page;
+                if (!g_lazy_commit_strict) ok = back_reserved_pages(page, a);
                 // 320, not 256: the worst-case line is ~228 bytes (max ordinal + two 16-digit
                 // addresses + rip + the FORGED-PTR-SHAPE suffix). The write below is clamped, so a
                 // suffix edit that pushed past the buffer now costs a visibly truncated line rather

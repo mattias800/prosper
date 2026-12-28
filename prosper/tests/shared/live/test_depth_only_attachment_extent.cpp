@@ -208,6 +208,7 @@ int main(int argc, char** argv) {
     clear.color0_base = StaleColor;
     clear.color0_width = StaleColorW; clear.color0_height = StaleColorH;
     clear.ps.depth_clear_enable = true;
+    clear.ps.has_depth_clear = true;
     clear.ps.depth_clear_value = 0.75f;
     (void)render_submit_items({clear}, StaleColorW, StaleColorH);
     check(read(MainDepth, values) && depth_is(values, DepthW, DepthH, 0.75f, 0.75f),

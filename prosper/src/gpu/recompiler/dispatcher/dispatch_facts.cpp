@@ -128,6 +128,7 @@ void publish_emitter_proofs(const std::vector<Rdna2Inst>& ins, const DispatchPla
     // repeat it.
     auto* const observed =
         b.placeholder_origin_program ? b.placeholder_origin_program->observations.get() : nullptr;
+    if (observed) ++observed->revision;
     for (const auto& in : ins) {
         if (observed) observed->arbitrary_first_lanes.erase(in.pc);
         b.vcc_b32_scalar_result_pcs.erase(in.pc);

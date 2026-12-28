@@ -295,9 +295,10 @@ TEST(ShadowCompareRender, Contract) {
               true, true, true, VK_COMPARE_OP_ALWAYS),
           "a real clear draw (test+write+ALWAYS) claims writer recency");
     CHECK(!prosper::test::depth_clear_effective(true, false, false, VK_COMPARE_OP_NEVER) &&
-          !prosper::test::depth_clear_effective(true, false, false, VK_COMPARE_OP_ALWAYS) &&
-          prosper::test::depth_clear_effective(true, true, true, VK_COMPARE_OP_ALWAYS),
-          "depth_clear_effective requires the enabled write path");
+              !prosper::test::depth_clear_effective(true, false, false, VK_COMPARE_OP_ALWAYS) &&
+              !prosper::test::depth_clear_effective(true, true, true, VK_COMPARE_OP_LESS) &&
+              prosper::test::depth_clear_effective(true, true, true, VK_COMPARE_OP_ALWAYS),
+          "depth_clear_effective requires the enabled write path and compare ALWAYS");
     CHECK(prosper::test::persistent_ds_pass_may_write_depth(
               false, true, true, VK_COMPARE_OP_ALWAYS),
           "depth writes claim writer recency");

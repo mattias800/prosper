@@ -95,6 +95,40 @@ TEST(ScalarAluFold, AnUnknownSccOrAnotherOperationIsNotAnswered) {
     EXPECT_EQ(fold_sop2_b32(0x24, 1, 2, -1).value_or(FoldedScalar{0, 7}).scc, -1);
 }
 
+// The address `s_load_dword s6, <pair>, 4` reads, after `middle` ran with a pointer in s[4:5].
+std::optional<uint64_t> address_after(const std::vector<uint32_t>& middle, uint32_t load) {
+    alignas(16) static std::array<uint64_t, 4> table{};
+    const auto base = reinterpret_cast<uint64_t>(table.data());
+    table.fill(base);
+    const std::array<uint32_t, 2> seed{static_cast<uint32_t>(base),
+                                       static_cast<uint32_t>(base >> 32u)};
+    std::vector<uint32_t> code{0xf4040100u, 0xfa000000u};   // s_load_dwordx2 s[4:5], s[0:1], 0
+    code.insert(code.end(), middle.begin(), middle.end());
+    const auto pc = static_cast<uint32_t>(code.size());
+    code.insert(code.end(), {load, 0xfa000004u, 0xbf810000u});
+    std::vector<SrtUse> uses;
+    resolve_dynamic_fetch(code.data(), code.size(), seed.data(), 2, 0, &uses);
+    const auto use = std::ranges::find(uses, pc, &SrtUse::use_pc);
+    if (use == uses.end()) return std::nullopt;
+    EXPECT_EQ((use->v4[0] | uint64_t{use->v4[1] & 0xffffu} << 32u) & ~uint64_t{31},
+              base & ~uint64_t{31});
+    return base;
+}
+
+constexpr uint32_t kLoadThroughS4 = 0xf4000182u, kLoadThroughS8 = 0xf4000184u;
+
+// Demon's Souls 0x404892b200 lost its launch pointer in s[72:73] to `s_ff1_i32_b32 s71`.
+TEST(ScalarAluFold, AnUnknownOperationForgetsExactlyWhatItWrites) {
+    EXPECT_TRUE(address_after({}, kLoadThroughS4));
+    EXPECT_TRUE(address_after({0xbe831302u}, kLoadThroughS4)) << "s_ff1_i32_b32 s3, s2";
+    EXPECT_FALSE(address_after({0xbe823003u}, kLoadThroughS4)) << "s_movreld_b32 s2: S[2 + M0]";
+    const uint32_t copy = 0xbe880404u,
+                   low = 0xbe880304u;   // s_mov_b64 s[8:9], s[4:5]; s_mov_b32 s8, s4
+    EXPECT_TRUE(address_after({copy, low}, kLoadThroughS8));
+    EXPECT_FALSE(address_after({copy, 0x87886a6au, low}, kLoadThroughS8))
+        << "s_and_b64 s[8:9], vcc, vcc also writes s9";
+}
+
 // The Forgotten City 0x500d180000: the sampler is built from constants, one word by S_BFM_B32.
 // The published sampler of the one sample in `head` + the sample, or nothing.
 std::optional<std::array<uint32_t, 4>> sampler_of(const std::vector<uint32_t>& head,

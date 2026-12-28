@@ -114,7 +114,10 @@ std::optional<bool> Vop2Lowering::stage_dpp_source() {
             const bool integer_op = (in.opcode >= 0x11 && in.opcode <= 0x1e) ||
                                     (in.opcode >= 0x25 && in.opcode <= 0x27);
             const bool whole_wave = b.is_compute && b.native_subgroup_size == b.wave_size;
-            if (!fop && !(integer_op && whole_wave)) {
+            // The add and subtract with carry also write VCC. With BOUND_CTRL every active lane
+            // writes both results; without it a lane whose source is off would keep its VCC bit.
+            const bool carry_op = in.opcode >= 0x28 && in.opcode <= 0x2a && in.dpp_bound_ctrl;
+            if (!fop && !((integer_op || carry_op) && whole_wave)) {
                 ok = false;
                 return true;
             }

@@ -18,6 +18,13 @@ struct DescriptorWordSource {
     uint32_t pc = 0;
 };
 
+// A scalar load as the fold ran it: where it read, and where its pointer pair had come from.
+struct DescriptorLoad {
+    uint32_t pc = 0;
+    uint64_t addr = 0;
+    std::optional<DescriptorWordSource> pointer_lo, pointer_hi;
+};
+
 // A scalar the fold follows through a V_WRITELANE slot. Its source goes with it: a T# that comes back
 // from its lanes is still the one that was loaded, when the proof below says so.
 struct SpilledScalar {
@@ -53,13 +60,12 @@ inline constexpr size_t kSplitT8MaxDwords = 65536;
 // `dwords` may run past the program: only its own bytes are read.
 // `image_writes` lists the earlier storage-image uses whose extents are known. A write through one of
 // them that cannot reach the descriptor bytes does not revoke the proof; any other writer still does.
-bool mapped_split_t8_reaches_use(const uint32_t* code, size_t dwords, uint32_t use_pc, int tbase,
-                                 const std::array<uint32_t, 8>& source_pc,
-                                 const std::array<uint64_t, 8>& source_addr,
-                                 const uint32_t* user_sgprs, uint32_t nsgpr,
-                                 uint32_t user_sgpr_base,
-                                 const std::vector<ImageWriteExtent>& image_writes = {},
-                                 SplitT8ProofCache* cache = nullptr,
-                                 std::span<const uint32_t> system_sgprs = {});
+// `loads` lists the scalar loads the fold ran before the use, for a pointer that was itself loaded.
+bool mapped_split_t8_reaches_use(
+    const uint32_t* code, size_t dwords, uint32_t use_pc, int tbase,
+    const std::array<uint32_t, 8>& source_pc, const std::array<uint64_t, 8>& source_addr,
+    const uint32_t* user_sgprs, uint32_t nsgpr, uint32_t user_sgpr_base,
+    const std::vector<ImageWriteExtent>& image_writes = {}, SplitT8ProofCache* cache = nullptr,
+    std::span<const uint32_t> system_sgprs = {}, std::span<const DescriptorLoad> loads = {});
 
 } // namespace prosper::gpu

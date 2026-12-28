@@ -88,6 +88,7 @@ bool memory_read_completes_active_word(const Rdna2Inst& in) {
         case 0x38:   // ds_read2st64_b32
         case 0x76:   // ds_read_b64
         case 0x77:   // ds_read2_b64
+        case 0x78:   // ds_read2st64_b64
         case 0xfe:   // ds_read_b96
         case 0xff:   // ds_read_b128
         // CONFIDENCE: HIGH -- ds_read_addtid_b32 (RDNA2 ISA 70648 DS, 0xB1) reads one dword per

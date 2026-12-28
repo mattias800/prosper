@@ -145,15 +145,26 @@ std::optional<bool> FlatCaseRoutes::window() {
                                 in.src[1].kind == OperandKind::Special && in.src[1].value == 125)
                                    ? rt->by_fetch_pc(in.pc)
                                    : nullptr;
-    if (fw && fw->flat_base_sgpr != 0xFFFFFFFFu) {
-        const uint32_t addr_lo = val(in.src[0]);   // low dword of the address
-        const uint32_t base_lo = b.load_push_constant(fw->flat_base_sgpr);
+    // `global_load vD, vOffset, s[base:base+1]`: the front half bound the memory at base + immediate
+    // under this pc, so the VGPR is the byte offset. Without that binding the load is refused.
+    const bool scalar_base = in.flat_segment == 2u && in.src[0].kind == OperandKind::VGPR &&
+                             (in.src[1].kind == OperandKind::SGPR ||
+                              (in.src[1].kind == OperandKind::Special && in.src[1].value == 106));
+    if (rt && access.valid && !access.store && !in.flat_lds && scalar_base) {
+        const ShaderResource* bound = rt->by_fetch_pc(in.pc);
+        if (bound && bound->cls == ResourceClass::ConstantBuffer) fw = bound;
+    }
+    if (fw && (scalar_base || fw->flat_base_sgpr != 0xFFFFFFFFu)) {
+        const uint32_t addr_lo = val(in.src[0]);   // low dword of the address, or the offset
         // Byte offset in the window: (address - base) mod 2^32, which equals the true offset for
         // any 0 <= offset < window <= 256 MiB (the low-dword subtraction wraps complementarily to
         // the address's own IAdd). A negative offset (address < base) becomes a huge unsigned index
         // -> out-of-window -> robustBufferAccess returns 0 (defined, but a loose-bounds divergence
         // from HW; decode kernels use non-negative offsets).
-        const uint32_t byte0 = ir::lower_flat_window_byte_offset(b, addr_lo, base_lo);
+        const uint32_t byte0 = scalar_base
+                                   ? addr_lo
+                                   : ir::lower_flat_window_byte_offset(
+                                         b, addr_lo, b.load_push_constant(fw->flat_base_sgpr));
         for (uint32_t c = 0; c < access.components; ++c) {
             const auto [addr, idx] = ir::lower_flat_window_component(b, byte0, access, c);
             uint32_t value;

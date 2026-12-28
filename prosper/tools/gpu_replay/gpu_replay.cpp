@@ -1053,14 +1053,16 @@ void inspect_frame(const prosper::gpu::GpuReplayFrame& replay, uint32_t format_v
                         pipeline.src_alpha_blend_factor, pipeline.dst_alpha_blend_factor,
                         pipeline.alpha_blend_op, pipeline.has_clear, pipeline.disable_rop3);
         }
-        std::printf("  stencil clear=%u cmp=%u/%u fail=%u/%u pass=%u/%u zfail=%u/%u "
+        std::printf("  depth clear=%g stencil clear=%u cmp=%u/%u fail=%u/%u pass=%u/%u zfail=%u/%u "
                     "ref=%u/%u opval=%u/%u cmask=%02x/%02x wmask=%02x/%02x\n",
-                    d.ps.stencil_clear_value, d.ps.stencil_compare_op[0], d.ps.stencil_compare_op[1],
-                    d.ps.stencil_fail_op[0], d.ps.stencil_fail_op[1], d.ps.stencil_pass_op[0],
-                    d.ps.stencil_pass_op[1], d.ps.stencil_depth_fail_op[0], d.ps.stencil_depth_fail_op[1],
-                    d.ps.stencil_ref[0], d.ps.stencil_ref[1], d.ps.stencil_op_val[0], d.ps.stencil_op_val[1],
-                    d.ps.stencil_compare_mask[0], d.ps.stencil_compare_mask[1],
-                    d.ps.stencil_write_mask[0], d.ps.stencil_write_mask[1]);
+                    static_cast<double>(d.ps.depth_clear_value), d.ps.stencil_clear_value,
+                    d.ps.stencil_compare_op[0], d.ps.stencil_compare_op[1], d.ps.stencil_fail_op[0],
+                    d.ps.stencil_fail_op[1], d.ps.stencil_pass_op[0], d.ps.stencil_pass_op[1],
+                    d.ps.stencil_depth_fail_op[0], d.ps.stencil_depth_fail_op[1],
+                    d.ps.stencil_ref[0], d.ps.stencil_ref[1], d.ps.stencil_op_val[0],
+                    d.ps.stencil_op_val[1], d.ps.stencil_compare_mask[0],
+                    d.ps.stencil_compare_mask[1], d.ps.stencil_write_mask[0],
+                    d.ps.stencil_write_mask[1]);
         std::printf("  ds rc=%08x clear=%d/%d programmed=%d/%d base z=%016llx/%016llx s=%016llx/%016llx "
                     "rawops=%u,%u,%u/%u,%u,%u shaderctl=%08x stexport=%d/%d\n",
                     d.ps.db_render_control, d.ps.depth_clear_enable, d.ps.stencil_clear_enable,

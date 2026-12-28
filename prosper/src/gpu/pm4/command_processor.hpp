@@ -194,6 +194,8 @@ struct WaitPause {
 };
 
 struct GpuState {
+    std::vector<RegisterFile> saved_cx;   // ContextState Push/Pop
+    void apply_context_state(uint32_t op);
     RegisterFile cx, sh, uc;   // register files by offset (#2395: was unordered_map)
     // PROSPER_UDPROV=1 (issue #305) or an armed resource-provenance selector (#1853): per-SH-register
     // last-write provenance. Resolved register VALUES cannot distinguish "this draw's bind wrote this dword"

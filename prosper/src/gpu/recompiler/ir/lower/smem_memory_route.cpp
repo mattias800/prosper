@@ -15,6 +15,7 @@
 namespace prosper::gpu::ir {
 // NOLINTBEGIN(concurrency-mt-unsafe): existing diagnostic reads retain their timing.
 bool SmemCaseRoutes::memory(uint32_t n) {
+    b.keep_texture_table_offset(rs, in);
     // SOFFSET handling. Immediate-only loads encode SOFFSET = SGPR_NULL (125). A register
     // SOFFSET adds an SGPR-computed byte offset:
     //  * a descriptor-only s_load (x4/x8 = V#/T#) with a computed offset can be resolved
@@ -134,7 +135,14 @@ bool SmemCaseRoutes::memory(uint32_t n) {
              exact->host_data_size >= exact->size &&
              shader_resource_buffer_binding_bytes(*exact) >=
                  static_cast<uint64_t>(in.literal) + n * sizeof(uint32_t));
-        if (!backed_immediate_wide && !backed_nested_wide && !backed_register_wide) {
+        // The front half followed the pointer and bound the words this very load reads.
+        const bool backed_at_its_pc =
+            exact && exact->fetch_pc == in.pc && !exact->raw_register_snapshot &&
+            exact->cls == ResourceClass::ConstantBuffer && static_cast<int32_t>(in.literal) >= 0 &&
+            shader_resource_buffer_binding_bytes(*exact) >=
+                static_cast<uint64_t>(in.literal) + n * sizeof(uint32_t);
+        if (!backed_immediate_wide && !backed_nested_wide && !backed_register_wide &&
+            !backed_at_its_pc) {
             if (getenv("PROSPER_DBG"))
                 fprintf(stderr,
                         "[smem-reject] pc=%u reason=raw-wide-data-requires-backing "
@@ -145,8 +153,14 @@ bool SmemCaseRoutes::memory(uint32_t n) {
             return true;
         }
     }
+    // The front half bound the memory from the pointer onwards; the offset is this program's own.
+    const bool windowed_load =
+        !soff_null && in.opcode >= 0x1 && in.opcode <= 0x4 && register_source &&
+        !backed_register_wide && register_source->fetch_pc == in.pc &&
+        register_source->cls == ResourceClass::ConstantBuffer &&
+        !register_source->raw_register_snapshot && static_cast<int32_t>(in.literal) >= 0;
     if (!soff_null && !backed_register_wide) {
-        if (rt && (in.opcode == 0x2 || in.opcode == 0x3)) {
+        if (rt && (in.opcode == 0x2 || in.opcode == 0x3) && !windowed_load) {
             // An x4/x8 DESCRIPTOR load with a non-null soffset leaves here with placeholders
             // and NO SRT tag, so every MIMG that consumes one of its descriptors reports
             // srt_tag=NONE and cannot resolve. Say so when asked: whether the soffset is a
@@ -201,12 +215,9 @@ bool SmemCaseRoutes::memory(uint32_t n) {
         // and the dword index is `(soffset + imm) >> 2` either way. An UNTRACKED offset
         // still rejects, for both forms: never fold an unknown runtime offset as 0.
         //
-        // Only `s_load_dword` (opcode 0x0), because that is exactly as far as the
-        // provenance reaches. The fold publishes raw-pointer ConstantBuffers for
-        // single-dword loads and use-proved immediate x2 scalar observations. A dynamic
-        // SOFFSET on x2/x4/x8/x16 has no such binding; admitting it here would let it
-        // fall to an unrelated binding-2 buffer. The bound is the fold's own.
-        if (in.opcode == 0x0 || (in.opcode >= 0x8 && in.opcode <= 0xC)) {
+        // A wider raw load needs the binding the fold published at its own pc: without one
+        // it would fall to an unrelated binding-2 buffer.
+        if (in.opcode == 0x0 || windowed_load || (in.opcode >= 0x8 && in.opcode <= 0xC)) {
             if (in.src[1].kind == OperandKind::SGPR ||
                 (in.src[1].kind == OperandKind::Special && in.src[1].value >= 106 &&
                  in.src[1].value <= 123)) {
@@ -313,23 +324,28 @@ bool SmemCaseRoutes::memory(uint32_t n) {
     // this path legitimately; PS tables start at 32, where keeping the fallback would emit an
     // interface the renderer cannot satisfy (#719).
     if (rt && !cbuf_resolved) {
+        // A buffer bound for one instruction belongs to it. Another load may read it when both go
+        // through the same launch registers and it reaches far enough.
+        const auto reads_this_memory = [&](const ShaderResource& resource) {
+            if (resource.fetch_pc == in.pc || resource.fetch_pc == UINT32_MAX) return true;
+            const auto mine = rs.smem_launch_bases.find(in.pc);
+            const auto other = rs.smem_launch_bases.find(resource.fetch_pc);
+            return mine != rs.smem_launch_bases.end() && other != rs.smem_launch_bases.end() &&
+                   mine->second == other->second && !resource.raw_register_snapshot &&
+                   !rs.smem_raw_offset_scalar_source_pcs.contains(resource.fetch_pc) &&
+                   (soff_dyn || shader_resource_buffer_binding_bytes(resource) >=
+                                    static_cast<uint64_t>(in.literal) + n * sizeof(uint32_t));
+        };
         const auto fallback = std::find_if(
             rt->resources.begin(), rt->resources.end(), [&](const ShaderResource& resource) {
-                return resource.binding == 2 &&
-                       // Preserve the historical binding-2 convention for other resources.
-                       // A newly admitted raw x2 data resource belongs to its own load;
-                       // borrowing it here would silently make an unrelated load succeed.
-                       (resource.fetch_pc == in.pc ||
-                        !rs.smem_raw_x2_data_loads.contains(resource.fetch_pc) &&
-                            !rs.smem_raw_offset_scalar_source_pcs.contains(resource.fetch_pc) &&
-                            !rs.smem_raw_owned_wide_data_loads.contains(resource.fetch_pc) &&
-                            !resource.owned_nested_snapshot_bytes &&
-                            !rs.smem_raw_register_wide_data_loads.contains(resource.fetch_pc) &&
-                            !rs.smem_raw_immediate_wide_data_loads.contains(resource.fetch_pc)) &&
+                return resource.binding == 2 && reads_this_memory(resource) &&
                        (resource.cls == ResourceClass::ConstantBuffer ||
                         resource.cls == ResourceClass::VertexBuffer);
             });
-        const bool fallback_bound = fallback != rt->resources.end();
+        // A pointer the program loaded itself never names the launch's first buffer.
+        const bool fallback_bound =
+            fallback != rt->resources.end() &&
+            (in.opcode >= 0x8u || !sreg_range_written(rs, in.src[0].value, 2));
         if (!fallback_bound) {
             if (getenv("PROSPER_DBG"))
                 fprintf(stderr,

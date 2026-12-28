@@ -37,6 +37,7 @@ struct LostScalarWords {
         // The lane mask that the word is the ballot of, or whose "any lane set" is the SCC; or 0.
         uint32_t mask = 0;
         size_t at = 0;   // where the ballot goes
+        bool high = false;   // the word is the upper half of the mask
     };
     // One case of a dispatcher: where its code is, and the cases that may run after it.
     struct Case {
@@ -60,7 +61,8 @@ struct LostScalarWords {
 // Whether the guest has written `reg` on some path to here and `rs` has no dword for it.
 bool scalar_word_lost(const RegState& rs, int reg);
 uint32_t lost_scalar_marker(SpirvCompute&, int reg);
-// The marker of an edge that leaves the current block: VCC may still be a lane mask there.
+// The marker of an edge that leaves the current block: the word may still be half of a lane mask
+// there, in VCC or in the pair of SGPRs it belongs to.
 uint32_t lost_scalar_edge_marker(SpirvCompute&, const RegState&, int reg);
 // The Bool marker of an edge that leaves the current block with an SCC that no lowering kept; false
 // where nothing uses it. `mask`: the lane mask whose "any lane set" is that SCC, or 0.

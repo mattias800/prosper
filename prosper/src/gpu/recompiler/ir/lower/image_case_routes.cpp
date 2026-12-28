@@ -127,6 +127,8 @@ bool ImageCaseRoutes::lower() {
     // diff; do not attach a reachability story to it that has not been traced. #3126/#1634.
     res = rt->image_by_fetch_pc(in.pc, image_requirement);
     const bool resolved_for_this_pc = res != nullptr;
+    if (!res)
+        if (const auto routed = chosen_texture(image_requirement)) return *routed;
     if (!res) {
         uint32_t srt_tag = 0;
         if (sreg_srt_range_tag(rs, in.src[1].value, 8, srt_tag))
@@ -146,13 +148,16 @@ bool ImageCaseRoutes::lower() {
                 .route())
         return *routed;
     if (!res) { return refuse_here(); }
+    return lower_resolved(resolved_for_this_pc);
+}
+
+bool ImageCaseRoutes::lower_resolved(bool for_this_pc) {
     // An entry found by its registers describes the sampler they held at launch, or the one a load
     // brought in whole. Only an entry for this pc speaks for words the program put there itself.
     // A pixel program that computes a word from the launch keeps its table sampler (#5616).
     uint32_t sampler_tag = 0;
     int sampler_origin = 0;
-    if (!b.is_fragment && !resolved_for_this_pc &&
-        rdna2_instruction_effects(in).memory.image_sampler &&
+    if (!b.is_fragment && !for_this_pc && rdna2_instruction_effects(in).memory.image_sampler &&
         sreg_range_written(rs, in.src[2].value, 4) &&
         !sreg_srt_range_tag(rs, in.src[2].value, 4, sampler_tag) &&
         !sreg_range_ud_alias(rs, in.src[2].value, 4, sampler_origin)) {

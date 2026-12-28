@@ -104,9 +104,9 @@ bool prepare_lds_fminmax_synchronization(std::vector<Rdna2Inst>& ins,
         // Whatever is added here MUST also gain a `store_data_registers` case below: that helper
         // returning {} makes store_data_are_wave_uniform() iterate nothing and answer true
         // vacuously, i.e. the store would be atomicized on a proof that never ran.
-        return in.opcode == 0x0d || in.opcode == 0x0e || in.opcode == 0x0f ||
-               in.opcode == 0x4d || in.opcode == 0x4e ||
-               in.opcode == 0xb0 || in.opcode == 0xde || in.opcode == 0xdf;
+        return in.opcode == 0x0d || in.opcode == 0x0e || in.opcode == 0x0f || in.opcode == 0x4d ||
+               in.opcode == 0x4e || in.opcode == 0x4f || in.opcode == 0xb0 || in.opcode == 0xde ||
+               in.opcode == 0xdf;
     };
     auto float_lds_atomic = [](const Rdna2Inst& in) {
         return in.fmt == Rdna2Format::DS && !in.ds_gds &&
@@ -129,6 +129,7 @@ bool prepare_lds_fminmax_synchronization(std::vector<Rdna2Inst>& ins,
                 break;
             case 0x4d: append(in.src[1].value, 2); break;
             case 0x4e:
+            case 0x4f:
                 append(in.src[1].value, 2);
                 if ((in.literal & 0xffu) != ((in.literal >> 8u) & 0xffu))
                     append(in.src[2].value, 2);
@@ -996,6 +997,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
         return {};
     const StaticScratchLayout scratch = analyze_static_scratch(ins);
     SpirvCompute b;
+    b.texture_tables = texture_table_uses(ins, rt, wave_size == 32);
     b.spilled_mask_bool_halves = attempt.spilled_mask_bool_halves;
     b.mask_words_by_ballot = attempt.mask_words_by_ballot;
     b.atomicized_lds_store_pcs = lds_fminmax_synchronization.atomicized_store_pcs;
@@ -1254,6 +1256,7 @@ recompile_compute_once(const uint32_t* code, size_t dwords, const ShaderResource
     if (config.tgid_y_en) rs.sreg[system_sgpr++] = b.groupid[1];
     if (config.tgid_z_en) rs.sreg[system_sgpr++] = b.groupid[2];
     if (config.tg_size_en) rs.sreg[system_sgpr++] = b.uconst(local_x * local_y * local_z);
+    b.launch_system_sgprs = {static_cast<int>(config.user_sgprs.size()), system_sgpr};
     // CONFIDENCE: HIGH -- RDNA2 ISA 70648, compute SGPR launch state: the wave's scratch offset comes
     // last, and a program can only use scratch when it is given one. prosper's lanes have scratch
     // memory of their own, in which every wave begins at 0.
@@ -1502,7 +1505,8 @@ RecompileCoverage recompile_coverage(const uint32_t* code, size_t dwords,
                         return i.mimg_dim == 1u || i.mimg_dim == 3u || i.mimg_dim == 5u;
                     if (i.opcode == kMimgOpcodeGather4L) return i.mimg_dim == 1u;
                     if (i.opcode == 0x24u || i.opcode == 0x25u || i.opcode == 0x40u ||
-                        i.opcode == 0x47u || i.opcode == 0x57u)
+                        i.opcode == 0x47u || i.opcode == 0x57u || i.opcode == 0x4fu ||
+                        i.opcode == 0x5fu)
                         return i.mimg_dim == 1u || i.mimg_dim == 5u;
                     return false;
                 }

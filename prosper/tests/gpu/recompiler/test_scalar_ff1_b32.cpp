@@ -33,7 +33,7 @@ static std::vector<uint32_t> compile(const std::vector<uint32_t>& code,
 // Exercise the actual emitter with explicit competing representations. A source has the same
 // numeric SSA word in each control; only the provenance claim changes.
 static void state_contracts(const Rdna2Inst& ff1) {
-    for (int arm = 0; arm < 7; ++arm) {
+    for (int arm = 0; arm < 8; ++arm) {
         SpirvCompute b;
         b.begin(0);
         b.is_compute = true;
@@ -46,11 +46,16 @@ static void state_contracts(const Rdna2Inst& ff1) {
         if (arm == 4) rs.sreg_srt[36] = 0;
         if (arm == 5) { rs.sreg.erase(36); rs.sreg_entry_m0.insert(36); }
         if (arm == 6) rs.sreg_wave64_mask_half[36] = b.btrue();
+        if (arm == 7) {
+            rs.scalar_presence_has_no_placeholders = false;
+            rs.sreg_merge_placeholder.insert(36);
+        }
         const uint32_t scc = rs.scc = b.bfalse();
         bool ok = true;
         const bool handled = emit_alu(b, rs, ff1, ok, true);
-        CHECK(arm == 0 ? handled && ok : !handled || !ok,
-              "only the represented ordinary word is admitted; placeholders/tokens/masks reject");
+        CHECK(arm <= 1 ? handled && ok : !handled || !ok,
+              "a represented word is admitted whatever was merged elsewhere; tokens and masks "
+              "reject");
         CHECK(rs.scc == scc, "FF1 never changes SCC, including refused operands");
     }
     // Both controls contain the same represented source word. The existing uniformity predicate
@@ -190,5 +195,18 @@ TEST(ScalarFf1B32, Contract) {
     CHECK(compile({captured, 0xbf810000u}).empty(), "unknown SGPR never becomes a fabricated zero");
     CHECK(compile({0xbea5137eu, 0xbf810000u}).empty(), "EXEC scalar placeholders remain unavailable");
     CHECK(compile({0xbefe1381u, 0xbf810000u}).empty(), "FF1 numeric writes to EXEC remain refused");
-    CHECK(compile({0xbeea1381u, 0xbf810000u}).empty(), "new numeric path does not invent VCC mask bits");
+    CHECK(compile({0xbeea1381u, 0x02000100u, 0xbf810000u}).empty(),
+          "a number in VCC is not a mask: v_cndmask_b32 cannot select with it");
+}
+
+// Demon's Souls' light loop: v_readfirstlane_b32 vcc_lo; s_ff1_i32_b32 vcc_lo, vcc_lo.
+TEST(ScalarFf1B32, AHalfOfVccIsAWordOnlyAfterAScalarWrite) {
+    for (uint32_t half : {106u, 107u}) {
+        const uint32_t move = 0xbe8003ffu | (half << 16), scan = 0xbea51300u | half;
+        const auto word = compile({move, 0x10000u, scan, 0xbf810000u});
+        EXPECT_EQ(instructions(word, 12, 73), 1u) << half;
+        EXPECT_FALSE(word.empty()) << half;
+        // v_cmp_eq_u32 vcc, 0, v0: the halves are lanes of a mask, not a number
+        EXPECT_TRUE(compile({move, 0x10000u, 0x7d840080u, scan, 0xbf810000u}).empty()) << half;
+    }
 }

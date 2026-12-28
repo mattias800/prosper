@@ -23,6 +23,7 @@
 #include "host/platform/posix_shim.hpp"   // Darwin process_vm_readv shim + asm portability
 #include "host/image/boot_program.hpp"  // guest_module_name: is a callback target guest code?
 #include "host/platform/lifecycle.hpp"  // cooperative stop when the guest reports its own crash (#3119)
+#include <array>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -181,6 +182,24 @@ HLE(s_savedlg_open) {
         (void)svc_copy_bytes(a0 + 0x70, &user_data, sizeof user_data);
         g_savedatadialog_mode.store(mode);
         g_savedatadialog_user_data.store(user_data);
+        // Mode 4 shows a code the title got from one of our answers, so it names one to look at.
+        uint64_t error_param = 0;
+        int32_t error_code = 0;
+        if (svc_copy_bytes(a0 + 0x60, &error_param, sizeof error_param) && error_param)
+            (void)svc_copy_bytes(error_param, &error_code, sizeof error_code);
+        fprintf(stderr, "[svc] sceSaveDataDialogOpen(mode=%u errorCode=%#x)%s\n", mode,
+                static_cast<uint32_t>(error_code),
+                mode == 4u ? ": the title shows an error it got from a library call" : "");
+        // Mode 2 shows a sentence of the title's own, often about an answer of ours as well.
+        uint64_t user_param = 0;
+        uint64_t text = 0;
+        if (mode == 2u && svc_copy_bytes(a0 + 0x50, &user_param, sizeof user_param) && user_param &&
+            svc_copy_bytes(user_param + 8, &text, sizeof text) && text) {
+            std::array<char, 200> message{};
+            for (size_t i = 0; i + 1 < message.size(); ++i)
+                if (!svc_copy_bytes(text + i, &message.at(i), 1) || !message.at(i)) break;
+            fprintf(stderr, "[svc]   the message: %s\n", message.data());
+        }
     } else {
         g_savedatadialog_mode.store(0);
         g_savedatadialog_user_data.store(0);

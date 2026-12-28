@@ -1,3 +1,4 @@
+#include "gpu/execute/pointer_window.hpp"
 #include "gpu/execute/shader_cache_internal.hpp"
 #include "diagnostics/exit_reports.hpp"
 #include "diagnostics/perf/perf_ledger.hpp"
@@ -148,7 +149,8 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
                 if (fold_format || rdna2_instruction_may_change_exec(instruction) || scalar_spill ||
                     vector_index_select || fetch_vaddr_write || scalar_spill_invalidation ||
                     zero_mip_definition || zero_mip_intervening_write ||
-                    instruction.dst.kind == OperandKind::SGPR || values.replaced_by(instruction))
+                    instruction.dst.kind == OperandKind::SGPR || values.replaced_by(instruction) ||
+                    global_load_has_scalar_base(instruction))
                     retained.push_back(instruction);
             }
         };
@@ -171,6 +173,7 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
             std::any_of(decoded.begin(), decoded.end(), [](const Rdna2Inst& in) {
                 return in.fmt == Rdna2Format::MIMG && in.opcode == kMimgOpcodeGather4L;
             });
+        result->raw_data_load_pcs = rdna2_raw_data_loads(decoded);
         result->raw_x2_data_load_pcs = rdna2_proven_raw_x2_data_loads(decoded);
         result->raw_immediate_wide_data_load_pcs =
             rdna2_proven_raw_immediate_wide_data_loads(decoded);
@@ -185,13 +188,6 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
         if (!result->owned_raw_x2_chains.empty())
             result->owned_raw_x2_write_plan =
                 raw_snapshot_write_plan(decoded, result->owned_raw_x2_chains);
-        result->raw_nested_numeric_load_pcs = rdna2_raw_nested_numeric_loads(decoded);
-        if (!result->raw_nested_numeric_load_pcs.empty()) {
-            result->raw_nested_numeric_load_pcs_wave64 =
-                rdna2_raw_nested_numeric_loads(decoded, WaveWidth::Wave64);
-            result->raw_nested_numeric_load_pcs_wave32 =
-                rdna2_raw_nested_numeric_loads(decoded, WaveWidth::Wave32);
-        }
         retain_fold_instructions(decoded, result->instructions);
         if (!decoded.empty() && decoded.back().is_end) {
             result->fold_tail.end_pc = decoded.back().pc + decoded.back().len_dwords;
@@ -230,14 +226,12 @@ std::shared_ptr<const DecodedShader> decode_shader_cached(const uint32_t* code, 
             result->constant_samplers.capacity() * sizeof(ConstantSampler) +
             (result->raw_wave_wide_data_load_pcs.capacity() +
              result->raw_wave_wide_data_load_pcs_wave64.capacity() +
-             result->raw_x2_data_load_pcs.capacity() +
+             result->raw_data_load_pcs.capacity() + result->raw_x2_data_load_pcs.capacity() +
              result->raw_immediate_wide_data_load_pcs.capacity() +
              result->raw_register_wide_data_load_pcs.capacity() +
              result->raw_offset_scalar_source_pcs.capacity() +
              result->raw_owned_wide_data_load_pcs.capacity() +
              result->raw_nested_wide_data_load_pcs.capacity() +
-             result->raw_nested_numeric_load_pcs.capacity() +
-             result->raw_nested_numeric_load_pcs_wave64.capacity() +
              result->owned_raw_x2_write_plan.descriptor_pcs.capacity() +
              result->owned_raw_x2_write_plan.storage_write_pcs.capacity()) *
                 sizeof(uint32_t) +

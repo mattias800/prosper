@@ -106,7 +106,7 @@ getenv|prosper/src/gpu/diagnostics/shader_dump_filter.cpp 1
 getenv|prosper/src/gpu/execute/compute_program_facts.cpp 1
 getenv|prosper/src/gpu/execute/draw_realization_pool.cpp 4  # moved with the draw realization pool from gpu_executor.cpp, whose row drops by the same 4
 getenv|prosper/src/gpu/execute/gpu_execute.hpp 11
-getenv|prosper/src/gpu/execute/gpu_executor.cpp 81
+getenv|prosper/src/gpu/execute/gpu_executor.cpp 79
 # note: moved verbatim with diagnose_compute_dispatches from gpu_executor.cpp
 # (86 there, down from 89); tree total conserved, no new raw environment read.
 getenv|prosper/src/gpu/execute/gpu_executor_diagnostics.cpp 3
@@ -116,7 +116,7 @@ getenv|prosper/src/gpu/execute/shader_cache_internal.hpp 3
 # #4322: unchanged decode-cache opt-out moved mechanically to its sole cache-owning companion.
 # This renames one existing site; no new raw environment read or switch was introduced.
 getenv|prosper/src/gpu/execute/shader_decode_cache.cpp 1
-getenv|prosper/src/gpu/pm4/command_processor.cpp 58
+getenv|prosper/src/gpu/pm4/command_processor.cpp 57
 getenv|prosper/src/gpu/present/videoout_present.cpp 1
 getenv|prosper/src/gpu/recompiler/compiler_choice_environment.cpp 5  # +1: PROSPER_DISPATCH_SWITCH, the comparison arm of the structured dispatcher; it goes with the switch form. ADR 0006: the four switch-type choices (PROSPER_FORCE_LAYER, _VCC_SCALAR_DATA_MERGE, _MIMG_SOFT, _NO_UNNORMALIZED_COORD_NORMALIZE) moved here from rdna2_cfg_support, rdna2_emit_alu (2) and rdna2_to_spirv_internal; net zero. The adapter leaves the recompiler when the last stage supplies its own choices.
 getenv|prosper/src/gpu/recompiler/diagnostics_enabled.cpp 1  # note: the PROSPER_DBG reads of rdna2_emit_cfg.cpp became one accessor; the count drops.
@@ -156,7 +156,7 @@ getenv|prosper/src/hle/graphics/hle_agc.cpp 49
 getenv|prosper/src/hle/graphics/hle_graphics.cpp 15
 getenv|prosper/src/hle/input/hle_pad.cpp 10
 getenv|prosper/src/hle/input/ime.cpp 3
-getenv|prosper/src/hle/kernel/hle_kernel.cpp 36
+getenv|prosper/src/hle/kernel/hle_kernel.cpp 34
 getenv|prosper/src/hle/kernel/hle_kernel_time.cpp 17
 # note: unchanged per-publication TLS diagnostic read moved from hle_kernel.cpp; net zero.
 getenv|prosper/src/hle/kernel/kernel_tls.cpp 1
@@ -181,7 +181,7 @@ getenv|prosper/src/host/symbols/il2cpp_symbols.cpp 1
 getenv|prosper/src/host/tls/guest_tls.cpp 6
 getenv|prosper/src/loader/linker.cpp 1
 getenv|prosper/src/self/module.cpp 5
-getenv|prosper/tests/fixtures/render_runner.h 77
+getenv|prosper/tests/fixtures/render_runner.h 76
 blocking-sync|prosper/frontends/prosper-app/fps_overlay.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/prosper-app/library_media.cpp|vkDeviceWaitIdle 1
 blocking-sync|prosper/frontends/prosper-app/library_media.cpp|vkWaitForFences 1
@@ -232,7 +232,7 @@ file-size|prosper/src/gpu/pm4/command_processor.cpp 5539
 # dispatcher boundary, preserving the empty native callback and scalar lifetime invalidation.
 # note #5201: two hook lines (an include and one call) route a compute EXEC loop with a live-out
 # wave scalar to the exact dispatcher; the rule lives in rdna2_loop_wave_scalar_route.cpp.
-file-size|prosper/src/hle/kernel/hle_kernel.cpp 5473  # lowered: shared TLS registries and entry bodies moved verbatim to kernel_tls.cpp
+file-size|prosper/src/hle/kernel/hle_kernel.cpp 5338  # the three suspend handlers report where a thread on a work stack left its own
 # note #4200: fourteen net lines retain the APR binding/submit/tail dialect and test observer,
 # including changed-line formatting; other memory behavior is unchanged.
 # note #3951: 118 additional lines, including ten scoped-format wraps, authenticate finite readable
@@ -241,13 +241,13 @@ file-size|prosper/src/hle/kernel/hle_kernel.cpp 5473  # lowered: shared TLS regi
 # note #4796: +7 lines for guest_virtual_address_tracked, the one query that must read the private
 # mapping table (g_maps under g_mx): whether ANY guest mapping covers an address, whatever its CPU
 # protection. Host readability cannot answer it for GPU-only memory (#4801 review B1).
-file-size|prosper/src/hle/memory/hle_kernel_mem.cpp 8458  # lowered: shared AMPR command-buffer accounting moved verbatim to ampr_command_buffer.cpp
+file-size|prosper/src/hle/memory/hle_kernel_mem.cpp 8463  # reserved pages under a PRT aperture, listed and protected under the mapping lock
 # note #3951: eighteen net lines, including two scoped-format wraps, connect owned input/output
 # plans to the existing renderer companion.
 # Logical64 current READFIRST/raw-load results complete before normal guest attachment publication.
 # note: +6, every graphics draw pushes its vertex count (backend_draw.h).
 file-size|prosper/tests/fixtures/render_runner.h 15887  # #5519: +7, the barycentric extension is requested where the device enables the others; #4643: the segment helpers moved to render_pass_segments.h and the volume contract lives in render_volume_slots.h
-test-dep|prosper/frontends/shared/live/claimed_volume_image.hpp 7  # +1: the newer-depth-target check moved here from volume_publisher.hpp, so that both routes ask it; #4652: finds the claimed 3D target in the backend's persistent colour cache, which lives in prosper::test; the `backend` alias in newer_depth_planes_in stands for 4 more references
+test-dep|prosper/frontends/shared/live/claimed_volume_image.hpp 6  # +1: the newer-depth-target check moved here from volume_publisher.hpp, so that both routes ask it; #4652: finds the claimed 3D target in the backend's persistent colour cache, which lives in prosper::test; the `backend` alias in newer_depth_planes_in stands for 4 more references
 test-dep|prosper/frontends/shared/live/layer_writeback.hpp 2  # reads a drawn cube face or slice back from the persistent colour cache, which lives in prosper::test
 test-dep|prosper/frontends/shared/live/live_renderer.cpp 72  # +1: compute asks whether an output covers a kept depth image's metadata; -1: the volume publisher moved to volume_publisher.hpp; +1 #4652: a compute dispatch pins the claimed 3D target it copies; +1 #4625: the volume publisher reads a claimed 3D target back (readback_persistent_color_target); a compute dispatch consumes the published bytes
 test-dep|prosper/frontends/shared/live/live_renderer_internal.hpp 21  # +2 #4625: a volume claim records the depth-write generation it was made at, and asks whether a newer depth target took its memory; both live in the persistent depth cache
@@ -304,7 +304,7 @@ platform-ifdef|prosper/src/hle/graphics/hle_agc.cpp 5
 platform-ifdef|prosper/src/hle/input/ime.cpp 8
 platform-ifdef|prosper/src/hle/kernel/guest_thread_handle.cpp 1
 platform-ifdef|prosper/src/hle/kernel/guest_thread_handle.hpp 1
-platform-ifdef|prosper/src/hle/kernel/hle_kernel.cpp 52
+platform-ifdef|prosper/src/hle/kernel/hle_kernel.cpp 51
 platform-ifdef|prosper/src/hle/kernel/hle_kernel_time.cpp 9
 # note: original pre-include Windows feature guard moved to the shared private interface; net zero.
 platform-ifdef|prosper/src/hle/kernel/kernel_tls_internal.hpp 1
@@ -404,5 +404,4 @@ vk-object|prosper/frontends/shared/live/live_compute.cpp|vkCreateFence 1
 vk-object|prosper/frontends/shared/present/compute_scanout.cpp|vkCreateFence 1
 vk-object|prosper/frontends/shared/present/present_blit.cpp|vkCreateFence 1
 vk-object|prosper/src/gpu/diagnostics/gpu_memory_budget_vk.hpp|vkAllocateMemory 1
-vk-object|prosper/tests/fixtures/render_runner.h|vkCreateDescriptorPool 1
 vk-object|prosper/tests/fixtures/render_runner.h|vkCreateFence 5

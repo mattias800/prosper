@@ -320,12 +320,12 @@ bool refuse_arbitrary_placeholder_old_destination(SpirvCompute& b, const RegStat
     const bool native_interpolation = rs.vector_native_interpolation &&
                                       in.fmt == Rdna2Format::VINTRP &&
                                       (in.opcode == 1 || in.opcode == 2);
-    // With BOUND_CTRL a quad permute writes every active lane: a disabled source lane counts as 0.
-    const bool quad_perm = in.has_dpp && in.dpp_ctrl <= 0xffu && in.dpp_bound_ctrl;
-    const bool lane_wise = !in.has_modifier && (!in.has_dpp || quad_perm) &&
-                           (rdna2_valu_lane_mapped(in.fmt, in.opcode) == Rdna2Answer::Yes ||
-                            // V_MOVRELS chooses its source with M0; its VDST is an ordinary one.
-                            rdna2_instruction_effects(in).m0_relative == Rdna2M0Relative::Source);
+    const bool lane_wise =
+        !in.has_modifier &&
+        (reads_active_lanes_only(in) ||
+         (!in.has_dpp && (rdna2_valu_lane_mapped(in.fmt, in.opcode) == Rdna2Answer::Yes ||
+                          // V_MOVRELS chooses its source with M0; its VDST is an ordinary one.
+                          rdna2_instruction_effects(in).m0_relative == Rdna2M0Relative::Source)));
     const bool inactive_only =
         (native_interpolation || lane_wise || load_replaces_active_words(in)) &&
         !vector_write_depends_on_old_word(in, /*full_exec=*/true);

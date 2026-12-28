@@ -117,6 +117,10 @@ ServiceKind select_wave_scalar(const DispatchEmission& e, const RegState& state,
             return ServiceKind::MaskFfbh;
         }
     }
+    if (recognize.portable_vcc_half_move_candidate(in) &&
+        services.portable_mask_ffbh_event_for_pc.contains(in.pc) && state.vcc &&
+        !state.sreg.contains(in.src[0].value))
+        return ServiceKind::MaskFfbh;
     if (services.portable_readfirstlane_event_for_pc.contains(in.pc))
         return ServiceKind::Readfirstlane;
     if (services.portable_readlane_event_for_pc.contains(in.pc) &&

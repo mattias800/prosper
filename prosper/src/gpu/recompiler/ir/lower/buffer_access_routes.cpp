@@ -316,14 +316,16 @@ bool BufferAccessRoutes::lower() {
         } else if (is_format && fmt_ncomp && sk >= fmt_ncomp) {
             uint32_t one = fmt_is_int ? 1u : 0x3f800000u;   // integer 1 vs float 1.0 (raw bits)
             value = b.uconst(in.fmt != Rdna2Format::MTBUF && sk == 3 ? one : 0u);
-        } else if (one_record_16bit_tail) {
+        } else if (one_record_tail) {
             const uint32_t packed_value =
                 b.cbuf_load_zero_padded_tail(binding, one_record_tail_semantic, coherent_load);
             const uint32_t in_bounds = b.ucmp(Op_IEqual, val(in.src[0]), b.uconst(0));
             const uint32_t typed_value =
                 one_record_tail_semantic == StorageBufferTailSemantic::Float16
                     ? b.unpack_format_half(packed_value, 0)
-                    : b.bfe_u(packed_value, b.uconst(0), b.uconst(16));
+                    : b.bfe_u(packed_value, b.uconst(0),
+                              b.uconst(8u *
+                                       storage_buffer_tail_record_bytes(one_record_tail_semantic)));
             value = b.sel(in_bounds, typed_value, b.uconst(0));
         } else if (raw_subword) {
             // Raw byte/short loads use their full byte address, unlike typed packed-format

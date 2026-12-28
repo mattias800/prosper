@@ -241,6 +241,7 @@ struct MaskFfbhService {
     uint32_t event_var = 0;
     uint32_t half_var = 0;
     uint32_t dst_var = 0;
+    uint32_t move_var = 0;
 
     void declare(DispatchEmission& e);
     void initialize(const DispatchEmission& e) const;

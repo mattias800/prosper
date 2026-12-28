@@ -290,4 +290,16 @@ uint32_t rdna2_valu_vgpr_source_span(const Rdna2Inst& in, uint32_t source);
 // such a write as reaching every VGPR from the encoded register up.
 bool rdna2_writes_m0_relative_vgpr(const Rdna2Inst& in);
 
+// Whether an instruction that takes SRC0 from another lane reads zero when that lane is off, so that
+// every active lane takes only words of active lanes and is written. RDNA2 ISA 70648: BOUND_CTRL=1
+// with FETCH_INACTIVE=0 does that for DPP16 -- QUAD_PERM, ROW_SHR, ROW_ROR:8 and ROW_XMASK are the
+// forms the decoder admits with it -- and for V_PERMLANE16/X16.
+inline bool reads_active_lanes_only(const Rdna2Inst& in) {
+    if (in.fmt == Rdna2Format::VOP3 && (in.opcode == 0x377 || in.opcode == 0x378))
+        return in.permlane_bound_ctrl && !in.permlane_fetch_inactive;
+    return in.has_dpp && in.dpp_bound_ctrl && in.dpp_row_mask == 0xf && in.dpp_bank_mask == 0xf &&
+           (in.dpp_ctrl <= 0xffu || (in.dpp_ctrl >= 0x111u && in.dpp_ctrl <= 0x11fu) ||
+            in.dpp_ctrl == 0x128u || (in.dpp_ctrl >= 0x160u && in.dpp_ctrl <= 0x16fu));
+}
+
 }   // namespace prosper::gpu

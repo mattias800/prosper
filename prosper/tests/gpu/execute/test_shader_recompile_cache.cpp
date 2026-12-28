@@ -2700,6 +2700,7 @@ int main(int argc, char** argv) {
     refused_nested.resources[1].nested_raw_snapshot_admitted = false;
     refused_nested.resources[1].host_data = nullptr;
     refused_nested.resources[1].host_data_size = 0;
+    refused_nested.resources[1].size = 12;
     const auto nested_refused = recompile_compute_shader_cached(
         kNestedRaw, std::size(kNestedRaw), &refused_nested, compute_config);
     const auto nested_positive_again = recompile_compute_shader_cached(

@@ -140,7 +140,7 @@ TEST(IrLowerVop3PackSaturate, CallerKeepsExecVccSccAndFinalPredication) {
     EXPECT_EQ(ops.at(t.rs.vreg.at(1)).opcode, Op_BitwiseOr);
 }
 TEST(IrLowerVop3PackSaturate, OtherOperationsAndFormatsFallBackWithoutSideEffects) {
-    for (auto in : {instruction(0x369), instruction(0x36b), instruction(kVop3OpcodeAddCoU32),
+    for (auto in : {instruction(0x369), instruction(0x36c), instruction(kVop3OpcodeAddCoU32),
                     instruction(0x311)}) {
         LoweringFixture t;
         const auto begin = t.code_words();

@@ -16,6 +16,10 @@ uint32_t word_index(SpirvCompute& b, uint32_t idx, int k) {
     return emit_ds_address_values(b, build_ds_word_index(static_cast<uint32_t>(k)),
                                   [&](uint32_t) { return idx; })[0];
 }
+// The dwords that one step of an 8-bit offset of a 64-bit pair access spans.
+uint32_t pair_stride(const Rdna2Inst& in) {
+    return in.opcode == 0x4f || in.opcode == 0x78 ? 128u : 2u;
+}
 } // namespace
 DsAddressPair lower_ds_write2_b32_address(SpirvCompute& b, const Rdna2Inst& in,
                                           const DsAddressRead& vread) {
@@ -28,11 +32,13 @@ DsAddressPair lower_ds_write2st64_b32_address(SpirvCompute& b, const Rdna2Inst& 
 }
 DsAddressPair lower_ds_write2_b64_address(SpirvCompute& b, const Rdna2Inst& in,
                                           const DsAddressRead& vread) {
-    return pair(b, in, vread, (in.literal & 255u) * 2u, ((in.literal >> 8) & 255u) * 2u);
+    return pair(b, in, vread, (in.literal & 255u) * pair_stride(in),
+                ((in.literal >> 8) & 255u) * pair_stride(in));
 }
 std::array<uint32_t, 4> lower_ds_read2_b64_address(SpirvCompute& b, const Rdna2Inst& in,
                                                    const DsAddressRead& vread) {
-    const auto idx = pair(b, in, vread, (in.literal & 255u) * 2u, ((in.literal >> 8) & 255u) * 2u);
+    const auto idx = pair(b, in, vread, (in.literal & 255u) * pair_stride(in),
+                          ((in.literal >> 8) & 255u) * pair_stride(in));
     const auto ids = emit_ds_address_values(
         b, build_ds_pair_words(), [&](uint32_t slot) { return slot ? idx.second : idx.first; });
     return {ids[0], ids[1], ids[2], ids[3]};

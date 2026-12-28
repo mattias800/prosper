@@ -82,8 +82,15 @@ int main(int argc, char** argv) {
 
     auto firstlane = x4;
     firstlane.insert(firstlane.begin(), 0x7e040500u); // v_readfirstlane_b32 s2,v0
-    CHECK(proof(firstlane).empty() && !table_for(firstlane).by_fetch_pc(2),
-          "offset dependency from readfirstlane remains unbacked");
+    // Without a proof of the offset the CPU selects no bytes. The load gets the pointer's own memory and
+    // the program's own offset.
+    const auto windowed_at = [&](const auto& code, uint32_t pc) {
+        const auto unproven = table_for(code);
+        const auto* window = unproven.by_fetch_pc(pc);
+        return proof(code).empty() && window && !window->raw_register_snapshot &&
+               window->gpu_addr == address;
+    };
+    CHECK(windowed_at(firstlane, 2), "an offset from readfirstlane selects no bytes on the CPU");
     // A code certificate is separate from realizing memory or stage membership. The raw source
     // can be any u32 in any guest lane; AND bounds every selected value and the checked shift
     // proves alignment without looking at synthetic inputs. No graphics first-lane shortcut is
@@ -197,15 +204,14 @@ int main(int argc, char** argv) {
           "Wave64 explicitly scalar-defined VCC offset has the same real backing");
     auto compare = vcc;
     compare.insert(compare.begin() + 1, 0x7da80484u); // implicit VCC writer after scalar definition
-    CHECK(proof(compare).empty() && !table_for(compare).by_fetch_pc(2),
+    CHECK(windowed_at(compare, 2),
           "implicit VALU VCC clobber invalidates the offset even if the compact fold omits it");
     auto carry = vcc;
     carry.insert(carry.begin() + 1, 0x50000300u); // implicit VOP2 carry writer
     CHECK(proof(carry).empty(), "implicit VOP2 carry cannot preserve a scalar VCC offset");
     auto store = x4;
     store.insert(store.begin() + 1, {0xe0700000u, 0x80000000u});
-    CHECK(proof(store).empty() && !table_for(store).by_fetch_pc(3),
-          "a possible pre-load guest store forbids dispatch-time backing");
+    CHECK(windowed_at(store, 3), "a possible pre-load guest store forbids a snapshot of the bytes");
     auto pointer_write = x4;
     pointer_write.insert(pointer_write.begin(), 0xbe800380u); // s_mov_b32 s0,0
     CHECK(proof(pointer_write).empty(), "entry pointer clobber refuses the snapshot");

@@ -270,7 +270,12 @@ TEST(MemoryFedRawWide, Contract) {
     CHECK(proof(store).empty(), "a possible guest store between the two reads invalidates the snapshot");
     auto compare = code;
     compare.insert(compare.begin() + 7, 0x7da80484u);
-    CHECK(proof(compare).empty() && !table_for(compare).by_fetch_pc(8u),
+    // Without the proof the load may still run, but only over the pointer's own memory: the CPU's idea
+    // of the offset is stale, so nothing may be resolved from it.
+    const auto compared = table_for(compare);
+    const auto* window = compared.by_fetch_pc(8u);
+    CHECK(proof(compare).empty() && window && !window->raw_register_snapshot &&
+              window->gpu_addr == address,
           "implicit VALU VCC overwrite invalidates memory-fed VCC too");
     auto dynamic = code;
     dynamic.insert(dynamic.begin() + 2, 0x7e080500u); // v_readfirstlane_b32 s4,v0
@@ -317,8 +322,13 @@ TEST(MemoryFedRawWide, Contract) {
     ShaderResourceTable invalid_source;
     add_compute_buffer_resources(invalid_source, code.data(), code.size(),
                                  invalid_user.data(), invalid_user.size());
-    CHECK(!invalid_source.by_fetch_pc(0u) && !invalid_source.by_fetch_pc(7u),
-          "an overflowing x1 source range cannot publish either backing");
+    const auto* unselected = invalid_source.by_fetch_pc(7u);
+    CHECK(!invalid_source.by_fetch_pc(0u) &&
+              (!unselected || !valid_raw_register_snapshot_resource(*unselected)),
+          "an overflowing x1 source range selects no wide bytes");
+    assign_convention_bindings(invalid_source, 2u);
+    CHECK(recompile_valu(code.data(), code.size(), 1u, 0u, &invalid_source).empty(),
+          "and the x1 load does not borrow the wide load's buffer");
     invalid_user = user;
     invalid_user[0] = 0xfffffffcu;
     invalid_user[1] = 0xffffffffu;

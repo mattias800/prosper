@@ -30,6 +30,8 @@ bool defer_dispatcher_retry();
 // attempt may assume it holds: a module is returned only if every such load was then emitted under
 // that contract, each time. False outside an attempt.
 bool assume_memory_contract(uint32_t pc);
+// Changes whenever the assumptions so far stop counting; one kept from before must be made again.
+uint64_t memory_contract_epoch();
 void settle_memory_contract(uint32_t pc, bool holds);
 // One emission of a program that is emitted in several forms: what it assumed is its own to prove.
 class MemoryContractScope {

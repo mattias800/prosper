@@ -55,6 +55,10 @@ counts are atomic on MinGW, where the library's own lose updates; it is empty on
 write and compare bytes through the backing file, and a lock that is safe inside a fault handler.
 `kCanHidePages` is false where the host cannot do it. The rules are in `src/host/memory`.
 
+**`host_work_stack.hpp`** runs heavy host work on a stack of prosper's own when the guest thread
+calling in has little left: a job system's 64 KiB fiber cannot hold the renderer's frames, and running
+off its end overwrites the neighbouring fiber. Wrap any library call that may render or compile.
+
 **This folder is also where the host-platform seam grows**: one interface per OS service (virtual
 memory, futex, threads, fibers, fault install, clocks, files) with one backend file per OS, so
 `src/hle`, `src/loader`, `src/self` and `src/gpu` stop carrying `#ifdef _WIN32` arms. The design,

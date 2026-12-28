@@ -31,6 +31,17 @@ size_t decode_pm4(const uint32_t* buf, size_t dwords, std::vector<Pm4Command>& o
             // walk, so a 1-dword pad does not truncate the rest of the submit (#401). Any OTHER
             // non-type-3 dword (type-0 register writes we never emit, zero padding, garbage) still
             // ends the walk as before.
+            if (is_context_state_word(h)) {
+                Pm4Command state;
+                state.kind = Pm4Command::Kind::ContextState;
+                state.header = h;
+                state.len = 1;
+                state.payload = buf + i + 1;
+                state.context_state_op = h & 0xffu;
+                out.push_back(state);
+                i += 1;
+                continue;
+            }
             if ((h & 0xC0000000u) == 0x80000000u) { i += 1; continue; }
             break;                                     // not a packet -> stop (pad/garbage)
         }
