@@ -24,29 +24,32 @@ struct DrawRealizationBatch {
     DrawCallback draw = nullptr;
     Callback end = nullptr;
     size_t count = 0;
-    size_t worker_participants = 0;
     std::atomic<size_t> next{0};
-    std::atomic<size_t> remaining{0};
-    std::mutex done_mutex;
-    std::condition_variable done_cv;
+    std::mutex workers_mutex;
+    std::condition_variable workers_left;
+    size_t most_workers = 0;   // these three under workers_mutex while run() is active
+    size_t joined = 0;   // workers that ever took part; the n-th one owns measurement slot n
+    size_t inside = 0;   // workers taking part now
     std::mutex error_mutex;
     std::exception_ptr error;
 };
 
 // One process-lifetime worker set avoids creating dozens of host threads for every guest submit.
 // The pool deliberately supports one batch at a time; callers are serialized at run() even when
-// independent submit threads arrive concurrently. The submit thread participates as slot zero;
-// each persistent worker owns a stable measurement slot.
+// independent submit threads arrive concurrently. The submit thread participates as slot zero.
+// Workers join a batch while it still has draws to hand out. One that the system wakes later than that
+// takes no part and is not waited for.
 class DrawRealizationPool {
 public:
     explicit DrawRealizationPool(size_t workers);
     ~DrawRealizationPool();
     size_t worker_count() const { return workers_.size(); }
-    // Returns when every selected worker has finished; rethrows the first exception of the batch.
+    // At most `workers_to_use` workers help. Returns when all draws are done and every worker that
+    // joined has left; rethrows the first exception of the batch.
     void run(const std::shared_ptr<DrawRealizationBatch>& batch, size_t workers_to_use);
 
 private:
-    void worker_main(size_t worker_index);
+    void worker_main();
 
     std::vector<std::thread> workers_;
     std::mutex run_mutex_;
