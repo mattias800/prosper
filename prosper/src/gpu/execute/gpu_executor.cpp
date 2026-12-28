@@ -2900,9 +2900,14 @@ static uint32_t exact_atomic_x2_record_count(
     return exact ? descriptor.num_records : 0u;
 }
 
-// For compute, whose buffer cache uploads what changed. A draw's upload has a ceiling of its own.
+// For compute, whose buffer cache uploads what changed.
 static uint64_t largest_buffer_bytes(const SrtUse& use) {
     return use.large_window ? kLargestRawBufferBytes : kPlainBufferBytes;
+}
+// A draw reads a large window only where it is: a copy has a ceiling of its own.
+static uint64_t largest_draw_buffer_bytes(const SrtUse& use) {
+    return shared_vulkan_context().guest_memory_import ? largest_buffer_bytes(use)
+                                                       : kPlainBufferBytes;
 }
 
 static bool gta_optional_null_descriptor_shape(
@@ -7708,10 +7713,11 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     if (u.scalar_buffer_dword_count && !scalar_buffer_dwords) continue;
                     uint32_t resource_size = d.size_bytes;
                     uint32_t resource_stride = d.stride;
+                    const uint64_t largest = largest_draw_buffer_bytes(u);
                     if (scalar_buffer_dwords && resource_size > 0x10000000u) {
                         continue;
                     } else if (!scalar_buffer_dwords &&
-                               (resource_size == 0 || resource_size > 0x10000000u)) {
+                               (resource_size == 0 || resource_size > largest)) {
                         // Scalar SMEM only needs V#.Base plus the consuming load's exact byte span.
                         // DOLL uses base-valid sharps whose other words do not describe a conventional
                         // bounded buffer. Cap the pc-keyed upload to the observed access; the renderer's

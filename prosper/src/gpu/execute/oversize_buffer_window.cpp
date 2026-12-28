@@ -4,15 +4,21 @@
 #include "gpu/execute/gpu_execute.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/resources/descriptor_decline.hpp"
+#include "host/memory/direct_memory_export.hpp"
 
+#include <algorithm>
+#include <cstdio>
+#include <format>
 #include <map>
 #include <mutex>
+#include <set>
+#include <string>
 #include <utility>
 
 // Implemented by the HLE memory tracker (hle/memory/renderer_tracked_mapping.hpp). Declared here rather
 // than included so the gpu layer does not gain an include edge into hle/.
 extern "C" uint64_t prosper_renderer_guest_mapped_readable_prefix(uint64_t addr, uint64_t bytes);
-extern "C" int prosper_renderer_guest_address_tracked(uint64_t addr);
+extern "C" uint64_t prosper_renderer_next_committed_guest_byte(uint64_t addr, uint64_t end);
 extern "C" uint64_t prosper_renderer_tracked_mapping_generation();
 
 namespace prosper::gpu {
@@ -35,9 +41,9 @@ uint64_t buffer_descriptor_window_bytes(const uint32_t v[4]) {
 
 bool oversized_window_mapped_run(uint64_t base, uint64_t window_bytes, BufferWindowCaps caps,
                                  const MappedMemoryProbe& probe, uint64_t& run_bytes) {
-    if (window_bytes <= caps.window || window_bytes > kMaxScannedWindow) return false;
+    if (window_bytes <= caps.window) return false;
     if (!base || base > UINT64_MAX - window_bytes) return false;
-    if (!probe.readable_prefix || !probe.any_mapped) return false;
+    if (!probe.readable_prefix || !probe.next_mapped) return false;
 
     const uint64_t prefix = probe.readable_prefix(base, window_bytes);
     if (!prefix || prefix > caps.run || prefix > window_bytes) return false;
@@ -45,9 +51,7 @@ bool oversized_window_mapped_run(uint64_t base, uint64_t window_bytes, BufferWin
     // Nothing else in the window may be mapped: an island past the leading run is memory the shader
     // could legitimately read, and clamping would turn it into silent zeros.
     const uint64_t end = base + window_bytes;
-    uint64_t addr = (base + prefix + kMappingGranule - 1) / kMappingGranule * kMappingGranule;
-    for (; addr < end; addr += kMappingGranule)
-        if (probe.any_mapped(addr, kMappingGranule)) return false;
+    if (prefix < window_bytes && probe.next_mapped(base + prefix, end) < end) return false;
 
     run_bytes = prefix;
     return true;
@@ -106,12 +110,60 @@ MappedMemoryProbe live_probe() {
     probe.readable_prefix = [](uint64_t addr, uint64_t bytes) {
         return prosper_renderer_guest_mapped_readable_prefix(addr, bytes);
     };
-    // Probing both ends of the granule covers a mapping that starts inside it.
-    probe.any_mapped = [](uint64_t addr, uint64_t bytes) {
-        return prosper_renderer_guest_address_tracked(addr) != 0 ||
-               prosper_renderer_guest_address_tracked(addr + bytes - 1) != 0;
+    probe.next_mapped = [](uint64_t addr, uint64_t end) {
+        return prosper_renderer_next_committed_guest_byte(addr, end);
     };
     return probe;
+}
+
+// Says once per window what is mapped in one that was refused: how much, in how many runs, and how much
+// of it is direct memory, which is what the GPU can bind in place.
+void log_refused_window(uint64_t base, uint64_t window_bytes, const MappedMemoryProbe& probe) {
+    static std::mutex mutex;
+    static std::set<std::pair<uint64_t, uint64_t>> logged;
+    {
+        std::scoped_lock const lock(mutex);
+        if (logged.size() >= 16 || !logged.emplace(base, window_bytes).second) return;
+    }
+    constexpr uint64_t kPage = 0x4000;   // the guest's
+    constexpr size_t kMostRunsShown = 6;
+    uint64_t mapped = 0, direct = 0;
+    uint64_t hidden = 0, first_hidden = 0;   // mapped, and the CPU cannot read it
+    size_t runs = 0;
+    std::string shown;
+    const uint64_t end = base + window_bytes;
+    for (uint64_t at = base; (at = probe.next_mapped(at, end)) < end;) {
+        const uint64_t run = probe.readable_prefix(at, end - at);
+        if (!run) {
+            if (!hidden) first_hidden = at - base;
+            hidden += kPage;
+            at += kPage;
+            continue;
+        }
+        uint64_t in_direct = 0, phys = 0;
+        for (uint64_t step = at; step < at + run; step += kPage) {
+            const uint64_t bytes = std::min(kPage, at + run - step);
+            if (host::guest_range_in_direct_memory(step, bytes, phys)) in_direct += bytes;
+        }
+        if (runs++ < kMostRunsShown)
+            shown += std::format(" +0x{:x}:0x{:x}{}", at - base, run,
+                                 in_direct == run ? ""
+                                 : in_direct      ? "(part direct)"
+                                                  : "(not direct)");
+        mapped += run;
+        direct += in_direct;
+        at += run;
+    }
+    std::fprintf(stderr,
+                 "[oversize-window] refused 0x%llx, %llu MiB declared: %zu mapped runs, %llu MiB, "
+                 "%llu MiB of "
+                 "it direct memory;%s%s; mapped but not readable %llu KiB, first at +0x%llx\n",
+                 static_cast<unsigned long long>(base),
+                 static_cast<unsigned long long>(window_bytes >> 20), runs,
+                 static_cast<unsigned long long>(mapped >> 20),
+                 static_cast<unsigned long long>(direct >> 20), shown.c_str(),
+                 runs > kMostRunsShown ? " ..." : "", static_cast<unsigned long long>(hidden >> 10),
+                 static_cast<unsigned long long>(first_hidden));
 }
 
 bool live_mapped_run(uint64_t base, uint64_t window_bytes, BufferWindowCaps caps,
@@ -133,6 +185,7 @@ bool live_mapped_run(uint64_t base, uint64_t window_bytes, BufferWindowCaps caps
     // Cached for every kind of access, so with the largest run any of them may have.
     const bool ok = oversized_window_mapped_run(
         base, window_bytes, {kPlainBufferBytes, kLargestRawBufferBytes}, live_probe(), run);
+    if (!ok) log_refused_window(base, window_bytes, live_probe());
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (cache.size() > 256)

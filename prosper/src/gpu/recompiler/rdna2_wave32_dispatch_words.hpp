@@ -23,6 +23,9 @@ struct Wave32DispatchWords {
     std::unordered_set<uint32_t> data_writelanes;   // V_WRITELANE that stores data on every path
     explicit Wave32DispatchWords(std::size_t count);
 };
+// Whether a branch on VCC leaves VCC_LO's word zero where it finds the mask empty (case_exit.cpp).
+// Without the guest's wave as the subgroup, only the common phase after the case knows the answer.
+bool keeps_zero_vcc_word(const SpirvCompute& b);
 // `guest` answers whether a word is genuine. Null for a vertex program, whose words are not tracked.
 bool analyze_wave32_dispatch_words(
     const SpirvCompute& b, const std::vector<Rdna2Inst>& ins, const RegState& initial,

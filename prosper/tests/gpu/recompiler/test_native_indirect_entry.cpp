@@ -186,6 +186,26 @@ TEST(NativeIndirectEntry, AuthenticLocalWordsProveOnlyConditionalEntry) {
         EXPECT_FALSE(compute_dispatch_has_complete_groups(config));
     }
 }
+// EXEC of a Wave32 launch is known too, but the Wave64 mask proofs stay with Wave64.
+TEST(NativeIndirectEntry, AFullWave32LaunchIsKnownWithoutTheWave64Proofs) {
+    const auto launches = [](uint32_t local_x, uint32_t native) {
+        auto config = canonical();
+        config.wave_size = 32;
+        config.native_subgroup_size = native;
+        config.dispatch_launch.initiator = 0x8001;   // CS_W32_EN
+        config.local_x = local_x;
+        config.local_y = config.local_z = 1;
+        config.dispatch_launch.num_thread = {local_x, 1, 1};
+        Emitter e(config);
+        EXPECT_FALSE(native_compute_has_complete_entry(e.b));
+        return native_compute_launches_full_waves(e.b);
+    };
+    EXPECT_TRUE(launches(32, 32));
+    EXPECT_TRUE(launches(96, 32));
+    EXPECT_FALSE(launches(48, 32)) << "the second wave has 16 lanes";
+    EXPECT_FALSE(launches(32, 64)) << "the subgroup is not the guest's wave";
+    EXPECT_TRUE(native_compute_launches_full_waves(Emitter().b));
+}
 TEST(NativeIndirectEntry, OriginalPrefixRetainsItsExistingCodeAndProducerProof) {
     Emitter e;
     const auto words = program();

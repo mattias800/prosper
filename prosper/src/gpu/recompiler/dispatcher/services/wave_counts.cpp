@@ -54,12 +54,11 @@ bool MbcntService::publish(DispatchEmission& e, RegState& state, const Rdna2Inst
     const uint32_t acc = operand_bits(b, state, in, in.src[1], &operand_ok);
     const auto event = services.mbcnt_event_for_pc.find(in.pc);
     if (!mask || !operand_ok || event == services.mbcnt_event_for_pc.end()) {
-        if (b.is_fragment_packet())
-            return reject_cfg(b, in.pc,
-                              !mask         ? "packet-mbcnt-mask-state-unavailable"
-                              : !operand_ok ? "packet-mbcnt-accumulator-state-unavailable"
-                                            : "packet-mbcnt-event-unavailable");
-        return false;
+        const bool packet = b.is_fragment_packet();
+        const char* reason = !mask         ? "packet-mbcnt-mask-state-unavailable"
+                             : !operand_ok ? "packet-mbcnt-accumulator-state-unavailable"
+                                           : "packet-mbcnt-event-unavailable";
+        return reject_cfg(b, in.pc, packet ? reason : reason + sizeof("packet-") - 1);
     }
     if (b.native_subgroup_size) {
         // The switch selector is scalar within this exact-size subgroup, so every guest

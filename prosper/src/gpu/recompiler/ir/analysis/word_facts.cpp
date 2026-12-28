@@ -21,15 +21,18 @@ bool taken_with_exec_empty(const GuestBlock& from, uint32_t to) {
            (from.term == Terminator::CondExecnz && from.succ[0] == to);
 }
 
+bool taken_with_vcc_zero(const GuestBlock& from, uint32_t to) {
+    if (from.succ[0] == from.succ[1]) return false;
+    return (from.term == Terminator::CondVccz && from.succ[1] == to) ||
+           (from.term == Terminator::CondVccnz && from.succ[0] == to);
+}
+
 // The branch on VCC being zero, where EXEC has just been ANDed with that VCC.
 // CONFIDENCE: HIGH -- ISA 70648 4.3: VCCZ is "VCC == 0".
 bool vccz_says_exec_empty(const GuestBlock& from, uint32_t block, uint32_t to,
                           std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
                           uint32_t wave_size) {
-    if (from.succ[0] == from.succ[1] || block >= values.vcc_out.size() ||
-        !((from.term == Terminator::CondVccz && from.succ[1] == to) ||
-          (from.term == Terminator::CondVccnz && from.succ[0] == to)))
-        return false;
+    if (block >= values.vcc_out.size() || !taken_with_vcc_zero(from, to)) return false;
     const uint32_t zero = values.vcc_out[block], exec = values.exec_after[from.last];
     if (zero == cfg::kNone || exec == cfg::kNone) return false;
     const cfg::ExecValue& made = values.values[values.representative(exec)];
@@ -338,12 +341,24 @@ void WordFacts::note_hard_writes(uint32_t block, FactState state) {
 
 FactState WordFacts::join(uint32_t block) const {
     std::vector<IncomingEdge> edges;
+    std::vector<FactState> vcc_zero;   // the exits of predecessors, with what the branch proved
+    vcc_zero.reserve(cfg_.preds[block].size());
     if (block == 0) edges.push_back({&launch_, 0, lanes_.of(0)});
     for (uint32_t pred : cfg_.preds[block]) {
         if (!cfg_.reachable[pred] || exit_[pred].empty()) continue;
         if (std::ranges::binary_search(never_taken_, std::pair(pred, block))) continue;
         const GuestBlock& from = cfg_.blocks[pred];
-        edges.push_back({&exit_[pred], pred, lanes_.of(values_.exec_after[from.last]),
+        const FactState* facts = &exit_[pred];
+        if (taken_with_vcc_zero(from, block)) {
+            // Whatever VCC was made of, here it is zero, in every lane.
+            facts = &vcc_zero.emplace_back(*facts);
+            const WordId last = options_.wave_size == 32 ? kVccWord : kVccWord + 1;
+            for (WordId word = kVccWord; word <= last; ++word)
+                if (const auto index = program_.words.index(word); index < facts->size())
+                    vcc_zero.back()[index].defined_in = vcc_zero.back()[index].no_hard_in =
+                        kAllLanes;
+        }
+        edges.push_back({facts, pred, lanes_.of(values_.exec_after[from.last]),
                          std::ranges::binary_search(exec_empty_edges_, std::pair(pred, block)),
                          lanes_.dominates(block, pred)});
     }

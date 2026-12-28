@@ -48,7 +48,6 @@ constexpr uint64_t kBase = 0x103dc00000ull;
 // A table of mapped [begin, end) ranges standing in for the guest mapping registry.
 struct FakeMap {
     std::vector<std::pair<uint64_t, uint64_t>> runs;
-    uint64_t scans = 0;
 
     MappedMemoryProbe probe() {
         MappedMemoryProbe p;
@@ -66,11 +65,10 @@ struct FakeMap {
             }
             return got;
         };
-        p.any_mapped = [this](uint64_t addr, uint64_t bytes) {
-            ++scans;
+        p.next_mapped = [this](uint64_t addr, uint64_t end) {
             for (const auto& r : runs)
-                if (addr < r.second && r.first < addr + bytes) return true;
-            return false;
+                if (addr < r.second && r.first < end) end = std::max(addr, r.first);
+            return end;
         };
         return p;
     }
@@ -149,6 +147,36 @@ TEST(OversizeBufferWindow, LiveWindowIsCachedUntilMappingsChange) {
     EXPECT_EQ(unmap(addr, 0x400000, 0, 0, 0, 0), 0u);
 }
 
+// The Blood of Dawnwalker reserves four gigabytes and maps 528 MiB at their start: the reservation has
+// no memory, so the window is what is mapped. A mapping inside it that nobody may read is memory.
+TEST(OversizeBufferWindow, AReservationBehindTheRunIsNotMemory) {
+    register_builtin_hle();
+    HleFn reserve = Hle::lookup(nid_hash("sceKernelReserveVirtualRange"));
+    HleFn flex = Hle::lookup(nid_hash("sceKernelMapNamedFlexibleMemory"));
+    HleFn unmap = Hle::lookup(nid_hash("sceKernelMunmap"));
+    ASSERT_TRUE(reserve && flex && unmap);
+    constexpr uint64_t kSpan = 1024 * kMiB, kFixed = 0x10, kIsland = 512 * kMiB, kPage = 0x4000;
+    uint64_t base = 0;
+    ASSERT_EQ(reserve(reinterpret_cast<uintptr_t>(&base), kSpan, 0, 0x200000, 0, 0), 0u);
+    uint64_t run = base;
+    ASSERT_EQ(flex(reinterpret_cast<uintptr_t>(&run), 0x400000, 3, kFixed,
+                   reinterpret_cast<uintptr_t>("w"), 0),
+              0u);
+    ASSERT_EQ(run, base);
+
+    uint64_t clamped = 0;
+    ASSERT_TRUE(clamp_oversized_buffer_window_live(base, kSpan, 4, kCap, clamped));
+    EXPECT_EQ(clamped, 0x400000u);
+
+    uint64_t island = base + kIsland;
+    ASSERT_EQ(flex(reinterpret_cast<uintptr_t>(&island), kPage, 0, kFixed,
+                   reinterpret_cast<uintptr_t>("i"), 0),
+              0u);
+    ASSERT_EQ(island, base + kIsland);
+    EXPECT_FALSE(clamp_oversized_buffer_window_live(base, kSpan, 4, kCap, clamped));
+    EXPECT_EQ(unmap(base, kSpan, 0, 0, 0, 0), 0u);
+}
+
 namespace {
 
 // A raw V#: Base48, 14-bit stride, NUM_RECORDS, and a word 3 the raw-load path does not interpret.
@@ -171,12 +199,11 @@ TEST(OversizeBufferWindow, WholeApertureWindowIsMeasuredInSixtyFourBits) {
     EXPECT_FALSE(clamp_oversized_buffer_descriptor(v.data(), kCap, island.probe(), records))
         << "an island 5 GiB into a 64 GiB window is memory the shader may read";
 
-    // A window past the scan limit is refused whole: scanning 64 GiB is four million granules.
     FakeMap run_only{{{kBase, kBase + 12 * kMiB}}};
-    EXPECT_FALSE(clamp_oversized_buffer_descriptor(v.data(), kCap, run_only.probe(), records));
-    EXPECT_EQ(run_only.scans, 0u) << "refused before any granule is probed";
+    ASSERT_TRUE(clamp_oversized_buffer_descriptor(v.data(), kCap, run_only.probe(), records));
+    EXPECT_EQ(records, 12 * kMiB / 16);
 
-    // Positive control on the same path: a 2 GiB window (stride 4) with only its leading run mapped.
+    // A 2 GiB window (stride 4) with only its leading run mapped.
     const auto two_gib = raw_v(kBase, 4, static_cast<uint32_t>(2 * kGiB / 4));
     ASSERT_TRUE(clamp_oversized_buffer_descriptor(two_gib.data(), kCap, run_only.probe(), records));
     EXPECT_EQ(records, 12 * kMiB / 4);

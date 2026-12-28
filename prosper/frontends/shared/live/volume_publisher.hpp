@@ -11,6 +11,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -45,6 +46,9 @@ inline prosper::gpu::VolumePublication publish_claimed_volume(const RttCache& ca
             later.add(other.dcc_metadata_addr, other.dcc_metadata_bytes);
     auto parts = later.remaining(base, surface.volume_guest_bytes);
     if (!current && image.pages) parts = prosper::gpu::unchanged_volume_parts(*image.pages, parts);
+    if (surface.volume_guest_pages) parts = surface.volume_guest_pages->still_the_volumes(parts);
+    volume.published_bytes = 0;
+    for (const auto& [address, bytes] : parts) volume.published_bytes += bytes;
     const auto result = prosper::gpu::publish_volume_to_guest(
         volume.source,
         [&](std::vector<uint8_t>& linear) {
@@ -82,21 +86,23 @@ publish_claimed_volumes(RttCache& cache, uint64_t addr, uint64_t bytes,
         ClaimedVolume volume;
         const VolumePublication result =
             publish_claimed_volume(cache, base, surface, volume, batch);
-        // Once per volume and outcome, so that a refusal is seen however many publications precede it.
-        static std::set<std::pair<uint64_t, VolumePublication>> logged;
-        if (logged.size() < 64u && logged.emplace(base, result).second)
-            std::fprintf(stderr,
-                         "[render-volume] publish target=0x%llx bytes=%llu %ux%ux%u%s tile=%u "
-                         "alias=0x%llx+%llu depth-planes-in-it=%zu later-target-of-unknown-size=%d "
-                         "result=%s\n",
-                         static_cast<unsigned long long>(base),
-                         static_cast<unsigned long long>(claimed_bytes), volume.source.image_width,
-                         volume.source.image_height, volume.source.image_depth,
-                         overwritten ? " (partly overwritten)" : "", volume.source.layout.tile_mode,
-                         static_cast<unsigned long long>(volume.alias),
-                         static_cast<unsigned long long>(volume.alias_bytes),
-                         volume.depth_planes.size(), unsized ? 1 : 0,
-                         prosper::gpu::volume_publication_name(result));
+        // Once per volume and outcome (all of it, or a part), so that a refusal is seen however many publications precede it.
+        static std::set<std::tuple<uint64_t, VolumePublication, bool>> logged;
+        if (logged.size() < 64u &&
+            logged.emplace(base, result, volume.published_bytes < claimed_bytes).second)
+            std::fprintf(
+                stderr,
+                "[render-volume] publish target=0x%llx bytes=%llu of %llu %ux%ux%u%s tile=%u "
+                "alias=0x%llx+%llu depth-planes-in-it=%zu later-target-of-unknown-size=%d "
+                "result=%s\n",
+                static_cast<unsigned long long>(base),
+                static_cast<unsigned long long>(volume.published_bytes),
+                static_cast<unsigned long long>(claimed_bytes), volume.source.image_width,
+                volume.source.image_height, volume.source.image_depth,
+                overwritten ? " (partly overwritten)" : "", volume.source.layout.tile_mode,
+                static_cast<unsigned long long>(volume.alias),
+                static_cast<unsigned long long>(volume.alias_bytes), volume.depth_planes.size(),
+                unsized ? 1 : 0, prosper::gpu::volume_publication_name(result));
         if (result != VolumePublication::Published) return result;
     }
     return VolumePublication::Published;

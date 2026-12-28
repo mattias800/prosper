@@ -254,6 +254,12 @@ TEST(RendererVolumePublication, OnlyThePartsNobodyWroteSinceArePublished) {
     EXPECT_EQ(publish_volume_to_guest(source, readback, guest.data(), &parts),
               VolumePublication::Published);
     EXPECT_TRUE(guest == expected);
+    // Nothing is left of it: that is no failure, and nothing needs reading back.
+    const VolumeParts none;
+    EXPECT_EQ(publish_volume_to_guest(
+                  source, [](std::vector<uint8_t>&) { return false; }, guest.data(), &none),
+              VolumePublication::Published);
+    EXPECT_TRUE(guest == expected);
     const VolumeParts outside{{source.base + 0x1000, source.claimed_bytes}};
     EXPECT_NE(publish_volume_to_guest(source, readback, guest.data(), &outside),
               VolumePublication::Published);
@@ -274,6 +280,22 @@ TEST(RendererVolumePublication, APageTheGuestWroteSinceIsLeftOut) {
     const VolumeParts half{{base + 0x2800, 0x2800}};
     EXPECT_EQ(unchanged_volume_parts(*samples, half), half);
     EXPECT_EQ(sample_volume_pages(0x10, 0x1000), nullptr) << "not mapped";
+}
+
+// Where no watch can answer, the pages between two that changed are taken for written as well.
+TEST(RendererVolumePublication, WithoutAWatchTheWholeRunBetweenChangesIsTheGames) {
+    std::vector<uint8_t> guest(0x6000, 0);
+    const auto base = reinterpret_cast<uint64_t>(guest.data());
+    const VolumeParts all{{base, guest.size()}};
+    VolumeGuestPages pages(base, guest.size());
+    EXPECT_EQ(pages.still_the_volumes(all), all) << "nothing is known yet";
+    pages.volume_is_newest();
+    EXPECT_EQ(pages.still_the_volumes(all), all);
+    std::memset(guest.data() + 0x1000, 0x22, 0x1000);
+    std::memset(guest.data() + 0x3000, 0x22, 0x1000);
+    EXPECT_EQ(pages.still_the_volumes(all), (VolumeParts{{base, 0x1000}, {base + 0x4000, 0x2000}}));
+    std::memset(guest.data(), 0x22, guest.size());
+    EXPECT_TRUE(pages.still_the_volumes(all).empty());
 }
 
 TEST(RendererVolumePublication, ComputeGateAsksThePublisherAndRechecksTheClaim) {
@@ -488,53 +510,121 @@ TEST(RendererVolumePublication, PublicationForgetsAnOlderKeptResult) {
     EXPECT_EQ(std::memcmp(memory.view(1), expected.data(), expected.size()), 0);
 }
 
+namespace {
+// Direct memory of the guest, with the fault handler that write watches need.
+struct WatchedGuest {
+    stack_t old_stack{};
+    struct sigaction old_action{};
+    prosper::HleFn map = nullptr, unmap = nullptr, release = nullptr;
+    uint64_t physical = 0, guest = 0, bytes = 0;
+    bool handling = false, allocated = false;
+
+    void set_up() {
+        static uint8_t alt_stack[256 * 1024];
+        stack_t stack{};
+        stack.ss_sp = alt_stack;
+        stack.ss_size = sizeof(alt_stack);
+        struct sigaction action{};
+        action.sa_sigaction = watch_fault;
+        action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&action.sa_mask);
+        ASSERT_EQ(sigaltstack(&stack, &old_stack), 0);
+        ASSERT_EQ(sigaction(SIGSEGV, &action, &old_action), 0);
+        handling = true;
+        prosper::host::guest_write_watch_set_fault_onstack(true);
+        prosper::register_builtin_hle();
+        const auto allocate =
+            prosper::Hle::lookup(prosper::nid_hash("sceKernelAllocateDirectMemory"));
+        map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapDirectMemory"));
+        unmap = prosper::Hle::lookup(prosper::nid_hash("sceKernelMunmap"));
+        release = prosper::Hle::lookup(prosper::nid_hash("sceKernelReleaseDirectMemory"));
+        ASSERT_TRUE(allocate && map && unmap && release);
+        bytes = (tiled_bytes() + 0xffffu) & ~uint64_t{0xffff};
+        ASSERT_EQ(
+            allocate(0, 0x200000000ull, bytes, 0x10000, 0, reinterpret_cast<uint64_t>(&physical)),
+            0);
+        allocated = true;
+        ASSERT_EQ(map(reinterpret_cast<uint64_t>(&guest), bytes, 2, 0, physical, 0x10000), 0);
+    }
+    ~WatchedGuest() {
+        if (guest) unmap(guest, bytes, 0, 0, 0, 0);
+        if (allocated) release(physical, bytes, 0, 0, 0, 0);
+        if (!handling) return;
+        prosper::host::guest_write_watch_set_fault_onstack(false);
+        sigaction(SIGSEGV, &old_action, nullptr);
+        sigaltstack(&old_stack, nullptr);
+    }
+};
+}   // namespace
+
+// Little Nightmares III frees a volume it drew and loads its title logo there: the volume must not come
+// back over the logo. The watch counts every page written, even with the bytes it already had.
+TEST(RendererVolumePublication, APageTheGameWroteIsNoLongerTheVolumes) {
+    WatchedGuest memory;
+    memory.set_up();
+    if (HasFatalFailure()) return;
+    ASSERT_GE(tiled_bytes(), 0x4000u);
+    const uint64_t base = memory.guest;
+    const VolumeParts all{{base, tiled_bytes()}};
+    if (!prosper::host::GuestWriteWatch::create(base, tiled_bytes()))
+        GTEST_SKIP() << "page-protection write watches are unavailable here";
+    VolumeGuestPages pages(base, tiled_bytes());
+    pages.volume_is_newest();
+    EXPECT_EQ(pages.still_the_volumes(all), all);
+    auto* bytes = reinterpret_cast<volatile uint8_t*>(base);
+    bytes[0x1004] = bytes[0x1004];
+    bytes[0x2ffc] = 1;
+    EXPECT_EQ(pages.still_the_volumes(all),
+              (VolumeParts{{base, 0x1000}, {base + 0x3000, tiled_bytes() - 0x3000}}));
+    // Drawn again, the volume is the newest version of all its bytes.
+    pages.volume_is_newest();
+    EXPECT_EQ(pages.still_the_volumes(all), all);
+    bytes[0] = 3;
+    EXPECT_EQ(pages.still_the_volumes(all), (VolumeParts{{base + 0x1000, tiled_bytes() - 0x1000}}));
+}
+
+// Found in review: the watch counts all pages as changed then, and the volume would have been lost.
+TEST(RendererVolumePublication, UnmappingAnotherViewWritesNothing) {
+    WatchedGuest memory;
+    memory.set_up();
+    if (HasFatalFailure()) return;
+    uint64_t other = 0;
+    ASSERT_EQ(memory.map(reinterpret_cast<uint64_t>(&other), memory.bytes, 2, 0, memory.physical,
+                         0x10000),
+              0);
+    const VolumeParts all{{memory.guest, tiled_bytes()}};
+    VolumeGuestPages pages(memory.guest, tiled_bytes());
+    pages.volume_is_newest();
+    ASSERT_EQ(memory.unmap(other, memory.bytes, 0, 0, 0, 0), 0);
+    EXPECT_EQ(pages.still_the_volumes(all), all);
+    pages.volume_is_newest();
+    reinterpret_cast<volatile uint8_t*>(memory.guest)[0] = 3;
+    EXPECT_EQ(pages.still_the_volumes(all),
+              (VolumeParts{{memory.guest + 0x1000, tiled_bytes() - 0x1000}}));
+}
+
 // A publication is a host store into guest memory: it must open write-watched pages before it
 // writes (no page fault per page), and the watch must still read Dirty afterwards.
+// Found in review: the comparison read the pages of memory the game had unmapped.
+TEST(RendererVolumePublication, UnmappedMemoryIsNotCompared) {
+    WatchedGuest memory;
+    memory.set_up();
+    if (testing::Test::HasFatalFailure()) return;
+    const VolumeParts all{{memory.guest, memory.bytes}};
+    VolumeGuestPages pages(memory.guest, memory.bytes);
+    pages.volume_is_newest();
+    const auto samples = sample_volume_pages(memory.guest, memory.bytes);
+    ASSERT_TRUE(samples);
+    ASSERT_EQ(memory.unmap(memory.guest, memory.bytes, 0, 0, 0, 0), 0);
+    EXPECT_EQ(pages.still_the_volumes(all), all);
+    EXPECT_EQ(unchanged_volume_parts(*samples, all), all);
+}
+
 TEST(RendererVolumePublication, PublicationAnnouncesItsHostWriteToTheWriteWatch) {
-    static uint8_t alt_stack[256 * 1024];
-    stack_t stack{}, old_stack{};
-    stack.ss_sp = alt_stack;
-    stack.ss_size = sizeof(alt_stack);
-    struct sigaction action{}, old_action{};
-    action.sa_sigaction = watch_fault;
-    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sigemptyset(&action.sa_mask);
-    ASSERT_EQ(sigaltstack(&stack, &old_stack), 0);
-    ASSERT_EQ(sigaction(SIGSEGV, &action, &old_action), 0);
-    prosper::host::guest_write_watch_set_fault_onstack(true);
-    struct Restore {
-        stack_t stack;
-        struct sigaction action;
-        ~Restore() {
-            prosper::host::guest_write_watch_set_fault_onstack(false);
-            sigaction(SIGSEGV, &action, nullptr);
-            sigaltstack(&stack, nullptr);
-        }
-    } restore{old_stack, old_action};
-
-    prosper::register_builtin_hle();
-    const auto allocate = prosper::Hle::lookup(prosper::nid_hash("sceKernelAllocateDirectMemory"));
-    const auto map = prosper::Hle::lookup(prosper::nid_hash("sceKernelMapDirectMemory"));
-    const auto unmap = prosper::Hle::lookup(prosper::nid_hash("sceKernelMunmap"));
-    const auto release = prosper::Hle::lookup(prosper::nid_hash("sceKernelReleaseDirectMemory"));
-    ASSERT_TRUE(allocate && map && unmap && release);
-    const uint64_t mapping_bytes = (tiled_bytes() + 0xffffu) & ~uint64_t{0xffff};
-    uint64_t physical = 0, guest_address = 0;
-    ASSERT_EQ(allocate(0, 0x200000000ull, mapping_bytes, 0x10000, 0,
-                       reinterpret_cast<uint64_t>(&physical)),
-              0);
-    struct Backing {
-        prosper::HleFn unmap, release;
-        uint64_t physical, guest, bytes;
-        ~Backing() {
-            if (guest) unmap(guest, bytes, 0, 0, 0, 0);
-            release(physical, bytes, 0, 0, 0, 0);
-        }
-    } backing{unmap, release, physical, 0, mapping_bytes};
-    ASSERT_EQ(
-        map(reinterpret_cast<uint64_t>(&guest_address), mapping_bytes, 2, 0, physical, 0x10000), 0);
-    backing.guest = guest_address;
-
+    WatchedGuest memory;
+    memory.set_up();
+    if (HasFatalFailure()) return;
+    const uint64_t guest_address = memory.guest;
     auto watch = prosper::host::GuestWriteWatch::create(guest_address, tiled_bytes());
     if (!watch) GTEST_SKIP() << "page-protection write watches are unavailable here";
     ASSERT_EQ(watch.query(), prosper::host::GuestWriteWatchQuery::Unchanged);

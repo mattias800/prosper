@@ -45,6 +45,7 @@ TEST(DelayedCall, RunsInTheOrderTheyFallDueOnOneThread) {
 
 TEST(DelayedCall, NeverRunsEarly) {
     Ran ran;
+    size_t asked_for = 0;
     for (const auto delay : {0us, 1us, 900us, 2000us, 15000us}) {
         const auto asked = std::chrono::steady_clock::now();
         std::chrono::steady_clock::time_point at;
@@ -52,7 +53,7 @@ TEST(DelayedCall, NeverRunsEarly) {
             at = std::chrono::steady_clock::now();
             ran.add(0);
         });
-        ASSERT_TRUE(ran.wait_for(ran.order.size() + 1));
+        ASSERT_TRUE(ran.wait_for(++asked_for));   // it may have run already
         EXPECT_GE(at - asked, delay);
     }
 }
