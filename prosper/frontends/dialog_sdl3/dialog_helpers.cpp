@@ -352,8 +352,18 @@ SaveDataRequest read_savedata_request(uint64_t param, SaveDataSlotTimeLookup slo
         if (!error) return request;
         uint32_t code = 0;
         if (!guest_read_bytes(error, &code, sizeof code)) return request;
-        char message[96];
-        std::snprintf(message, sizeof message, "An error occurred.\n\nError code: 0x%08X", code);
+        char message[192];
+        // A save that does not exist is the one code prosper itself answers with, and titles show it for a
+        // PS4 save they wanted to import (CrossWorlds, on its first start): say so instead of only a number.
+        if (code == 0x809F0008u)
+            std::snprintf(message, sizeof message,
+                          "The game asked for save data that does not exist here.\nThis is normal "
+                          "when it looks "
+                          "for a save of the PS4 version.\n\nError code: 0x%08X",
+                          code);
+        else
+            std::snprintf(message, sizeof message, "An error occurred.\n\nError code: 0x%08X",
+                          code);
         request.message = message;
         request.buttons = save_user_buttons(0);
         request.error = true;

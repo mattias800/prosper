@@ -465,7 +465,9 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
     const bool quads = kind == RetileShaderKind::PackedQuadArray;
     const bool layered = kind == RetileShaderKind::PackedSubwordArray || quads;
     // Several texels share one output word, so an invocation owns a horizontal group.
-    const bool packed = layered || kind == RetileShaderKind::PackedVolume3D;
+    const bool tail = kind == RetileShaderKind::TailWords || kind == RetileShaderKind::TailPacked;
+    const bool packed =
+        layered || kind == RetileShaderKind::PackedVolume3D || kind == RetileShaderKind::TailPacked;
     Emitter e;
     const auto void_t = e.id(), fn_t = e.id(), bool_t = e.id(), uint_t = e.id();
     const auto v3_t = e.id(), input_ptr = e.id(), gid = e.id();
@@ -593,8 +595,9 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
     const auto padded_height = binary(Op_ShiftLeftLogical,
         binary(Op_ShiftRightLogical, binary(Op_IAdd, params[1], height_mask), params[4]), params[4]);
     const auto x_valid = e.id(), y_valid = e.id(), valid = e.id();
-    Emitter::put(e.code, Op_ULessThan, {bool_t, x_valid, word_x, padded_row_words});
-    Emitter::put(e.code, Op_ULessThan, {bool_t, y_valid, y, padded_height});
+    Emitter::put(e.code, Op_ULessThan,
+                 {bool_t, x_valid, word_x, tail ? row_words : padded_row_words});
+    Emitter::put(e.code, Op_ULessThan, {bool_t, y_valid, y, tail ? params[1] : padded_height});
     Emitter::put(e.code, Op_LogicalAnd, {bool_t, valid, x_valid, y_valid});
     auto in_bounds = valid;
     if (layered) {
@@ -615,8 +618,12 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
         block_row = binary(Op_IAdd, block_row,
             binary(Op_IMul, binary(Op_ShiftRightLogical, z, block_depth), blocks_y));
     const auto tiled_word = [&](uint32_t column) {
-        const auto block = binary(Op_IAdd, binary(Op_IMul, block_row, params[5]),
-                                  binary(Op_ShiftRightLogical, column, params[3]));
+        const auto block = tail ? constant(0)
+                                : binary(Op_IAdd, binary(Op_IMul, block_row, params[5]),
+                                         binary(Op_ShiftRightLogical, column, params[3]));
+        const auto block_x =
+            tail ? binary(Op_IAdd, column, load(push, push_word, constant(22))) : column;
+        const auto block_y = tail ? binary(Op_IAdd, y, load(push, push_word, constant(23))) : y;
         uint32_t byte_offset = binary(Op_ShiftLeftLogical, component, constant(2));
         for (uint32_t bit = 2; bit < 16; ++bit) {
             const auto equation = load(push, push_word, constant(bit + 6));
@@ -633,10 +640,11 @@ static std::vector<uint32_t> build_tiling_words(RetileShaderKind kind,
                     Op_BitwiseXor, xy,
                     binary(Op_BitwiseAnd, z, binary(Op_ShiftRightLogical, equation, constant(16))));
             } else {
-                coordinate = binary(
-                    Op_BitwiseXor,
-                    binary(Op_BitwiseAnd, column, binary(Op_BitwiseAnd, equation, constant(65535))),
-                    binary(Op_BitwiseAnd, y, binary(Op_ShiftRightLogical, equation, constant(16))));
+                coordinate = binary(Op_BitwiseXor,
+                                    binary(Op_BitwiseAnd, block_x,
+                                           binary(Op_BitwiseAnd, equation, constant(65535))),
+                                    binary(Op_BitwiseAnd, block_y,
+                                           binary(Op_ShiftRightLogical, equation, constant(16))));
             }
             const auto population = e.id();
             Emitter::put(e.code, Op_BitCount, {uint_t, population, coordinate});

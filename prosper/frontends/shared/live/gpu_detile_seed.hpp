@@ -40,7 +40,7 @@ struct GpuDetileSeed {
         // dispatch of any size.
         const bool gpu_is_writing = host::pending_gpu_write(r.gpu_addr, q.guest_bytes) != 0;
         if ((q.guest_bytes < gpu_detile_fewest_bytes() && !gpu_is_writing) || !staging ||
-            !r.tile_mode || r.in_mip_tail || r.layer_mip_offset_bytes || r.sample_count > 1)
+            !r.tile_mode || r.layer_mip_offset_bytes || r.sample_count > 1)
             return false;
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(ctx.physical, &properties);

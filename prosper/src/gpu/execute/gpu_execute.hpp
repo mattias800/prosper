@@ -4014,9 +4014,21 @@ void set_deferred_graphics_retirer(void (*fn)());
 void retire_deferred_graphics();
 // The same for dispatches that were submitted and not waited for (ComputeItem::may_be_chained).
 void set_chained_compute_retirer(void (*fn)());
+// Why the CPU waited for everything submitted so far; the exit report `[submitted-work]` counts by it.
+enum class RetireReason : uint8_t {
+    SubmitEnd,
+    MemoryEffect,   // a label, an end-of-pipe write, WRITE_DATA or an ordered copy
+    DmaCopy,
+    ParserStall,
+    ProgramInputs,   // a draw's or dispatch's own shader reads guest memory while it is prepared
+    ResourceWrites,   // renderer results that become guest bytes at this point of the order
+    ComputeFill,   // a dispatch prosper executes itself, on the CPU
+    LayerWriteback,
+    kCount
+};
 // Both: every GPU command submitted so far is complete. Ahead of an ordered operation whose effect
 // the guest may see, and of a store by prosper in guest order.
-void retire_submitted_work();
+void retire_submitted_work(RetireReason reason);
 // On unless PROSPER_NO_COMPUTE_CHAINING, which is there for comparisons.
 bool compute_chaining_enabled();
 // Whether the ordered executor asks for deferral before a dispatch. On unless
