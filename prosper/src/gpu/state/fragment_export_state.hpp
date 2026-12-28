@@ -26,6 +26,10 @@ StencilExport stencil_export_use(const ResolvedPipelineState& pipeline);
 // The backend says whether it enabled VK_EXT_shader_stencil_export.
 void publish_stencil_export_support(bool supported);
 
+// Is target 0 blended with a second colour of the same pixel (a SRC1 factor)? The program exports
+// that colour as MRT1. It then has the type of target 0, and no other target is written.
+bool blends_second_color(const ResolvedPipelineState& pipeline);
+
 FragmentExportFormats fragment_export_formats(const ResolvedPipelineState& pipeline);
 
 }   // namespace prosper::gpu

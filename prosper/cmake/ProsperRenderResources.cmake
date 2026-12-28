@@ -10,6 +10,7 @@ if(TARGET Vulkan::Vulkan)
     test_broadcast_htile_clear
     test_cached_compute_fill
     test_color_target_create_failure
+    test_dual_source_blend
     test_command_pool_reuse
     test_compute_linear_row_pitch
     test_compute_mip_chain_sources

@@ -1,5 +1,6 @@
 // render_state.cpp — see render_state.hpp.
 #include "gpu/state/render_state.hpp"
+#include "gpu/state/fragment_export_state.hpp"
 #include "gpu/state/graphics_float_mode.hpp"
 
 #include <cstdlib>
@@ -1393,6 +1394,11 @@ ResolvedPipelineState resolve_pipeline_state(const RenderState& rs) {
     out1.dst_alpha_blend_factor = ps.dst_alpha_blend_factor1;
     out1.alpha_blend_op = ps.alpha_blend_op1;
     out1.write_mask = ps.color1_write_mask; out1.disable_rop3 = rs.disable_rop3_1;
+    if (blends_second_color(ps)) {
+        ps.color1_write_mask = 0;
+        for (uint32_t slot = 1; slot < ps.color_targets.size(); ++slot)
+            ps.color_targets[slot].write_mask = 0;
+    }
 
     // #1724: the color write mask comes from CB_TARGET_MASK & CB_SHADER_MASK above.
     // CB_COLOR_CONTROL.MODE selects a color-block OPERATION and is not consulted for the mask.
