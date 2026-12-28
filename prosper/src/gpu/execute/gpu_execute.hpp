@@ -78,7 +78,11 @@ struct Rdna2Inst;
 
 // Generation-scoped host-readability guard used while a synchronous GPU submit is active. Positive
 // mapping ranges are cached for that submit only and discarded before guest code can reuse an address.
+// Waits for dispatches that still write the range in place (host/memory/gpu_completion.hpp).
 bool guest_readable(uint64_t address, uint32_t bytes);
+// The same without the wait, for a range that the GPU will read, or that the caller waits for where
+// it reads it (host::await_pending_gpu_writes).
+bool guest_mapped_readable(uint64_t address, uint32_t bytes);
 
 using SharedShaderWords = std::shared_ptr<const std::vector<uint32_t>>;
 struct FragmentPacketVgprRequirements;
@@ -733,6 +737,9 @@ struct ComputeItem {
     // `indirect` cleared before it reaches this item. F8 uses this provenance to label a launch
     // shape as direct or resolved-indirect without re-reading mutable guest argument memory.
     bool indirect_dispatch = false;
+    // The caller goes on without waiting for this dispatch and calls retire_submitted_work() before
+    // anything whose effect the guest may see. Without it the dispatch is complete on return.
+    bool may_be_chained = false;
     // #3656: non-zero when the DEVICE reads the workgroup counts from the 12-byte triplet at this
     // guest address (vkCmdDispatchIndirect) instead of the executor copying them on the CPU.
     // `launch.groups_*` and `launch.threads_*` are then ZERO, meaning "unknown at realization", and
@@ -4005,6 +4012,13 @@ struct LiveRenderPhase {
 // later operation may observe the batch's completion from the CPU. Executor thread only.
 void set_deferred_graphics_retirer(void (*fn)());
 void retire_deferred_graphics();
+// The same for dispatches that were submitted and not waited for (ComputeItem::may_be_chained).
+void set_chained_compute_retirer(void (*fn)());
+// Both: every GPU command submitted so far is complete. Ahead of an ordered operation whose effect
+// the guest may see, and of a store by prosper in guest order.
+void retire_submitted_work();
+// On unless PROSPER_NO_COMPUTE_CHAINING, which is there for comparisons.
+bool compute_chaining_enabled();
 // Whether the ordered executor asks for deferral before a dispatch. On unless
 // PROSPER_GRAPHICS_DEFERRED_WAIT=0, which is read at first use and is there for comparisons.
 bool graphics_deferred_wait_enabled();

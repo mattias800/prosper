@@ -96,15 +96,16 @@ from `ferror`, is not announced.
 
 ## Ordering
 
-- A result is registered only after its fence has signalled and before the submit thread goes on to
-  labels or end-of-pipe writes. So when the guest sees "done", the bytes are either home or one plain
-  copy away. A fault never waits for the GPU.
+- A result is registered before the submit thread goes on to labels or end-of-pipe writes, and those
+  wait until every earlier dispatch is complete. So when the guest sees "done", the bytes are either
+  home or one plain copy away. Only a guest that reads ahead of "done" can find a result that is
+  still being made; see *Dispatches that nobody waits for*.
 - The fault handler takes one lock, and nothing under that lock allocates, prints, or touches guest
   memory. A guest thread can fault while it holds any host lock, malloc's included, so the handler
   may need none of those. All tables have a fixed size and live in static storage. When a table is
   full, the result is written back at once.
 - The lock holds signals back on its thread, so no handler can run on top of the holder. A wait is
-  bounded, and one that takes longer than 2 s is announced.
+  bounded, and one that takes longer than 2 s is announced (`gpu_completion.cpp`).
 - The write watch's lock and HLE's mapping lock are taken before this one, never after.
 - Several threads may read one hidden page at once. One opens it, the others find it open and try
   again. A thread that keeps faulting on one address is only taken for a crash when no page changed
@@ -119,9 +120,41 @@ from `ferror`, is not announced.
   next guest store is still seen. A kept result counts as a device write, a fault for a read does not
   count as a write.
 
-- **Vulkan never sees guest pages.** prosper imports no host memory
-  (`VK_EXT_external_memory_host` is used nowhere), so no device access can meet a hidden page. If
-  such an import is ever added, its pages must be excluded here.
+- **Hidden pages and the GPU.** Page protection means nothing to the GPU. Where guest memory is
+  imported (ADR 0033), a dispatch that works on it in place first needs the kept bytes there: the CPU
+  brings them home, or the GPU copies them (next section).
+
+## Dispatches that nobody waits for
+
+A dispatch whose results stay with the GPU, or are written in place, is submitted and the submit
+thread goes on (`PROSPER_NO_COMPUTE_CHAINING=1` waits for each one, as before; #3948).
+
+- Every such dispatch has a number. Its last command writes the number into a word that the CPU can
+  read (`src/host/memory/gpu_completion.hpp`). Waiting is reading that word, so a fault handler may
+  do it: no Vulkan, no lock of the driver.
+- The next work on the queue is ordered by a barrier at the end of each dispatch, so the GPU waits
+  for nobody and the CPU does not have to know what depends on what.
+- The CPU waits where it reads: a kept result (`GuestResultView::wait`), guest memory that is
+  written in place (`guest_readable`, `await_pending_gpu_writes`), and everything outstanding ahead of
+  an operation whose effect the guest may see (`retire_submitted_work`: labels, end-of-pipe writes,
+  flips, DMA). A draw needs no such wait: the queue puts it behind the dispatches, and what the CPU
+  reads for it is waited for as above. `guest_mapped_readable` is the question without the wait, for
+  a range that only the GPU will read.
+- **The GPU brings a kept result home** when a later dispatch works on those pages in place
+  (`gpu_home_copies.hpp`). The copies are planned and recorded first. Then all pages are promised in
+  one step (`promise_guest_results_home`) and the dispatch is submitted at once: from the promise on,
+  whoever touches one of the pages holds the handler's lock and waits for that dispatch, so nothing in
+  between may need that lock. If the submit fails, the CPU does the copies. The pages stay closed
+  until somebody touches them, who then finds the memory as it is. If the dispatch also writes there,
+  the kept bytes no longer count as the contents, and a lookup does not find them.
+- A wait gives up after 12 s and says so. The GPU has hung by then, and the waiting thread may be the
+  one that would have noticed; other threads wait 20 s for the handler's lock.
+- Buffers, images and kept results that a dispatch uses live until it is complete. At most 16 are
+  outstanding.
+- A dispatch is waited for as before when the CPU has to read or compare its result, when it works on
+  a copy in card memory, or when its workgroup counts come from the GPU.
+- The exit line `[compute-waits] N dispatches were not waited for. Waits later on: ...` names what was waited
+  for after all, and `[kept-result-copied]` names the bindings whose kept bytes the CPU had to copy.
 
 ## Lifetime and memory
 

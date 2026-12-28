@@ -142,6 +142,8 @@ comparisons; `compute_witness_analyses` counts actual cache-entry-point parser i
   the backend proves it from the in-submit write journal (`guest_gpu_writes_since`), which answers
   Unknown outside `execute_ordered_items`, so a test must run producer and consumer in one ordered
   submit. `indirect_dispatch_stats()` counts the two routes without a log.
+- `submitted_work` — waiting for draws and dispatches that the submit thread went on without, ahead of
+  anything whose effect the guest may see.
 - `gpu_dependency_graph` — ordering and dependencies between submitted work.
 - `fragment_packet_preparation` — consumed producing-draw entry and bounded resource identity for
   the refused-draw raster collector. A canonical source-associated RSRC2 count proves only the

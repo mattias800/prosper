@@ -8,6 +8,7 @@
 #include "gpu/execute/gpu_execute.hpp"               // shared_present_submit_mutex
 #include "gpu/present/videoout_present.hpp"
 #include "gpu/texture/tile.hpp"                      // videoout_scanout_tile_mode
+#include "host/memory/gpu_completion.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "diagnostics/exit_census.hpp"
 
@@ -99,8 +100,8 @@ bool ensure_image(Mirror& m, VkDevice device, VkPhysicalDevice phys, uint32_t w,
                   VkFormat format) {
     if (m.image && m.device == device && m.width == w && m.height == h && m.format == format)
         return true;
-    // Dispatches and publishes are synchronous (each waits its own fence) and run on the thread
-    // that executes ordered GPU work, so no GPU work can still reference the old image here.
+    // Publishes wait for their own fence. A dispatch that copies into the old image may still run.
+    prosper::host::wait_for_submitted_gpu_work();
     destroy_image(m);
     m.device = device;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -283,7 +284,8 @@ void compute_scanout_retain_registered(const uint64_t* registered, size_t count)
         bool live = false;
         for (size_t i = 0; i < count && !live; ++i) live = registered[i] == it->first;
         if (live) { ++it; continue; }
-        // Publishes and dispatches wait their own fences, so nothing still uses this image.
+        // Publishes wait for their own fence. A dispatch that copies into the image may still run.
+        prosper::host::wait_for_submitted_gpu_work();
         it->second.watch.reset();
         destroy_image(it->second);
         it = s.mirrors.erase(it);
