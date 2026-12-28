@@ -1991,6 +1991,7 @@ int windows_io_errno(DWORD error) {
     case ERROR_LOCK_VIOLATION:      return EACCES;
     case ERROR_INVALID_PARAMETER:
     case ERROR_INVALID_USER_BUFFER: return EINVAL;
+    case ERROR_NOACCESS: return EFAULT;
     case ERROR_NOT_ENOUGH_MEMORY:
     case ERROR_OUTOFMEMORY:         return ENOMEM;
     case ERROR_DISK_FULL:

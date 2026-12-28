@@ -5795,7 +5795,9 @@ namespace {
             for (const DmemView& view : g_dviews) {
                 if (view.guest_base != hint || view.guest_size != len || view.phys != phys)
                     continue;
+                const host::GuestBufferInKernel changing(reinterpret_cast<const void*>(hint), len);
                 if (!protect_committed_regions(hint, len, hp)) return nullptr;
+                host::guest_write_watch_notify_direct_mapping_protection(hint, len, hp);
                 MLOG("map_dmem FIXED identical view already present va=0x%llx len=0x%llx "
                      "phys=0x%llx\n",
                      (unsigned long long)hint, (unsigned long long)len,

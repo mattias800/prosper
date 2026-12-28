@@ -1,6 +1,7 @@
 #include "host/memory/committed_section.hpp"
 
 #include "host/memory/deferred_guest_result.hpp"
+#include "host/memory/guest_page_probe.hpp"
 #include "host/platform/hidden_pages.hpp"
 
 #include <windows.h>
@@ -8,10 +9,9 @@
 #include <algorithm>
 
 namespace prosper::host {
+namespace {
 
-bool committed_section_range(uint64_t address, uint64_t bytes, uint64_t view_base) {
-    if (address < 0x1000 || !bytes || address > UINT64_MAX - bytes || !view_base) return false;
-    const uint64_t end = address + bytes;
+bool committed_now(uint64_t address, uint64_t end, uint64_t view_base) {
     while (address < end) {
         MEMORY_BASIC_INFORMATION info{};
         if (VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(address)), &info,
@@ -24,22 +24,23 @@ bool committed_section_range(uint64_t address, uint64_t bytes, uint64_t view_bas
         // VirtualQuery keeps reporting MEM_MAPPED after COW becomes private. Both current and
         // original COW refuse, but this is not a history detector: HLE producers never install COW.
         const DWORD access = info.Protect & 0xffu;
-        // Closed over a compute result that waits for its first reader: a load opens it.
-        const bool kept =
-            access == PAGE_NOACCESS && hidden_guest_range_allows(address, 1, /*write=*/false);
-        if (!kept && access != PAGE_READONLY && access != PAGE_READWRITE &&
-            access != PAGE_EXECUTE_READ && access != PAGE_EXECUTE_READWRITE)
-            return false;
         const uint64_t begin = reinterpret_cast<uintptr_t>(info.BaseAddress);
         if (!info.RegionSize || begin > address || begin > UINT64_MAX - info.RegionSize ||
             begin + info.RegionSize <= address)
             return false;
-        address = std::min(end, begin + info.RegionSize);
+        const uint64_t stop = std::min(end, begin + info.RegionSize);
+        // Closed over a compute result that waits for its first reader: a load opens it.
+        const bool kept = access == PAGE_NOACCESS &&
+                          hidden_guest_range_allows(address, stop - address, /*write=*/false);
+        if (!kept && access != PAGE_READONLY && access != PAGE_READWRITE &&
+            access != PAGE_EXECUTE_READ && access != PAGE_EXECUTE_READWRITE)
+            return false;
+        address = stop;
     }
     return true;
 }
 
-bool readable_section_region(uint64_t at, uint64_t& begin, uint64_t& end) {
+bool readable_now(uint64_t at, uint64_t& begin, uint64_t& end) {
     MEMORY_BASIC_INFORMATION info{};
     constexpr DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
                                PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
@@ -47,13 +48,24 @@ bool readable_section_region(uint64_t at, uint64_t& begin, uint64_t& end) {
                       sizeof(info)) ||
         info.State != MEM_COMMIT || info.Type != MEM_MAPPED || (info.Protect & PAGE_GUARD))
         return false;
-    // A page closed over a compute result is readable: the first load opens it.
-    if (!(info.Protect & readable) && !hidden_guest_range_allows(at, 1, /*write=*/false))
-        return false;
     begin = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info.BaseAddress));
     if (!info.RegionSize || begin > UINT64_MAX - info.RegionSize) return false;
     end = begin + info.RegionSize;
-    return begin <= at && at < end;
+    // Pages closed over a compute result are readable: the first load opens them.
+    return begin <= at && at < end &&
+           ((info.Protect & readable) ||
+            hidden_guest_range_allows(begin, info.RegionSize, /*write=*/false));
+}
+
+}   // namespace
+
+bool committed_section_range(uint64_t address, uint64_t bytes, uint64_t view_base) {
+    if (address < 0x1000 || !bytes || address > UINT64_MAX - bytes || !view_base) return false;
+    return settled_permission([&] { return committed_now(address, address + bytes, view_base); });
+}
+
+bool readable_section_region(uint64_t at, uint64_t& begin, uint64_t& end) {
+    return settled_permission([&] { return readable_now(at, begin, end); });
 }
 
 void back_guest_results_with(void* section, uint64_t physical, uint64_t bytes) {

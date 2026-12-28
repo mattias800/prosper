@@ -62,6 +62,8 @@ struct DirectMemoryBacking {
 };
 DirectMemoryBacking direct_memory_backing();
 bool deferred_guest_results_enabled();
+// False: no page is closed, and none will be. "Enabled" may end while pages are still closed.
+bool guest_results_may_be_hidden();
 
 // Which guest addresses show which physical pages. `protection` is in mmap's PROT_ bits. `map` comes
 // after the mapping exists; `unmap` before it goes away, `reprotect` after it changed.

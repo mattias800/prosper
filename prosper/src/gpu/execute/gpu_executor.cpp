@@ -2537,6 +2537,15 @@ bool guest_readable(uint64_t a, uint32_t n) {
 #else
 extern "C" int prosper_try_commit_dmem(uint64_t addr, uint64_t len, int write);
 
+// Whether this region is closed only over a kept compute result: then the first access opens it.
+// Nothing is cached for it.
+static bool kept_region(const MEMORY_BASIC_INFORMATION& mbi, uint64_t from, uint64_t end,
+                        bool write) {
+    const uint64_t region_end = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+    return mbi.State == MEM_COMMIT && from < region_end &&
+           host::hidden_guest_range_allows(from, std::min(end, region_end) - from, write);
+}
+
 static bool host_readable(uint64_t a, uint64_t end) {
     uint64_t cursor = a;
     while (cursor < end) {
@@ -2548,6 +2557,10 @@ static bool host_readable(uint64_t a, uint64_t end) {
             if (!prosper_try_commit_dmem(cursor, end - cursor, 0)) return false;
             if (g_guest_readable_cache.active) ++g_guest_readable_cache.os_probes;
             if (!VirtualQuery((const void*)(uintptr_t)cursor, &mbi, sizeof(mbi))) return false;
+        }
+        if ((mbi.Protect & PAGE_NOACCESS) && kept_region(mbi, cursor, end, /*write=*/false)) {
+            cursor = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+            continue;
         }
         if (mbi.State != MEM_COMMIT || (mbi.Protect & blocked)) return false;
         const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
@@ -2582,6 +2595,7 @@ static bool host_writable(uint64_t a, uint64_t end) {
     uint64_t span_lo = a, span_hi = a;
 #ifdef _WIN32
     uint64_t cursor = a;
+    bool kept = false;
     while (cursor < end) {
         MEMORY_BASIC_INFORMATION mbi{};
         ++g_guest_writable_cache.os_probes;
@@ -2589,6 +2603,11 @@ static bool host_writable(uint64_t a, uint64_t end) {
         if (mbi.State != MEM_COMMIT) {
             if (!prosper_try_commit_dmem(cursor, end - cursor, 1) ||
                 !VirtualQuery((const void*)(uintptr_t)cursor, &mbi, sizeof(mbi))) return false;
+        }
+        if ((mbi.Protect & PAGE_NOACCESS) && kept_region(mbi, cursor, end, /*write=*/true)) {
+            cursor = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+            kept = true;
+            continue;
         }
         const DWORD blocked = PAGE_NOACCESS | PAGE_GUARD;
         const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY |
@@ -2602,7 +2621,7 @@ static bool host_writable(uint64_t a, uint64_t end) {
         span_hi = region_end;
         cursor = std::min(end, region_end);
     }
-    cache_guest_writable_range(span_lo, span_hi);   // #2387
+    if (!kept) cache_guest_writable_range(span_lo, span_hi);   // #2387
     return true;
 #elif defined(__APPLE__)
     uint64_t cursor = a;

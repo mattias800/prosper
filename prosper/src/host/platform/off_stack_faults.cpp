@@ -231,8 +231,10 @@ bool off_stack_faults_running() {
     const bool gone = WaitForSingleObject(g_helper, 0) != WAIT_TIMEOUT;
     if (!gone && !g_shared->undelivered.load(std::memory_order_relaxed)) return true;
     if (g_running.exchange(false))
-        std::fprintf(stderr, "[fault-helper] ERROR: %s. Guest pages are no longer tracked\n",
-                     gone ? "the helper process went away" : "a fault could not be moved");
+        signal_safe_message(gone ? "[fault-helper] ERROR: the helper process went away. Guest "
+                                   "pages are no longer tracked\n"
+                                 : "[fault-helper] ERROR: a fault could not be moved. Guest pages "
+                                   "are no longer tracked\n");   // a fault handler may ask
     return false;
 }
 

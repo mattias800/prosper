@@ -141,6 +141,32 @@ TEST_F(KeptResultHostCalls, WithoutAKeptResultEfaultIsTheGuestsOwnMistake) {
     EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
 }
 
+// The guest may send one fixed map twice (GTA V does). The view stays, and its pages come back open.
+TEST(KeptResultMap, TheSameFixedMapAgainShowsTheResult) {
+    register_builtin_hle();
+    const test::GuestFaultHandler faults;
+    ASSERT_TRUE(faults.ok());
+    uint64_t physical = 0, view = 0;
+    ASSERT_EQ(call("sceKernelAllocateDirectMemory", 0, 0x200000000ull, kBytes, 0x10000, 0,
+                   address(&physical)),
+              0u);
+    ASSERT_EQ(call("sceKernelMapDirectMemory", address(&view), kBytes, 3, 0, physical, 0x10000),
+              0u);
+    auto* const at = reinterpret_cast<uint8_t*>(view);
+    std::memset(at, 'o', kBytes);
+    ASSERT_NE(keep_result(at, 'n'), 0u);
+    ASSERT_TRUE(closed(at));
+    ASSERT_EQ(call("sceKernelMapDirectMemory", address(&view), kBytes, 3, 0x10, physical, 0x10000),
+              0u);
+    volatile uint8_t* const guest = at;
+    EXPECT_EQ(guest[0], 'n');
+    EXPECT_EQ(guest[kBytes - 1], 'n');
+    guest[5 * kPage] = 'g';
+    host::bring_all_guest_results_home();
+    EXPECT_EQ(guest[5 * kPage], 'g') << "the result went home over a newer store";
+    EXPECT_EQ(call("sceKernelMunmap", view, kBytes), 0u);
+}
+
 #ifdef __linux__
 // Two views of one piece of direct memory, made by the memory library itself.
 TEST(KeptResultUnmap, AViewTheHostWouldNotUnmapStaysKnown) {
@@ -170,6 +196,27 @@ TEST(KeptResultUnmap, AViewTheHostWouldNotUnmapStaysKnown) {
     EXPECT_EQ(*reinterpret_cast<const volatile uint8_t*>(sealed + 9 * kPage), 'n');
     EXPECT_EQ(*reinterpret_cast<const volatile uint8_t*>(other + 9 * kPage), 'n');
     host::bring_all_guest_results_home();
+}
+#endif
+
+#ifdef _WIN32
+// Last: from here on nothing is kept. The pages that are closed already still have to open.
+class KeptResultsWithoutHelper : public KeptResultHostCalls {};
+TEST_F(KeptResultsWithoutHelper, ClosedPagesStillOpen) {
+    ASSERT_TRUE(host::stop_off_stack_fault_helper_for_test());
+    ASSERT_FALSE(host::deferred_guest_results_enabled());
+    ASSERT_TRUE(closed(at_));
+    EXPECT_TRUE(host::guest_results_may_be_hidden());
+    FILE* file = temporary_file();
+    ASSERT_NE(file, nullptr);
+    EXPECT_EQ(call("fwrite", address(at_), 1, kBytes, address(file)), kBytes);
+    std::vector<uint8_t> bytes(kBytes);
+    EXPECT_EQ(std::fseek(file, 0, SEEK_SET), 0);
+    EXPECT_EQ(std::fread(bytes.data(), 1, kBytes, file), kBytes);
+    std::fclose(file);
+    EXPECT_EQ(bytes, std::vector<uint8_t>(kBytes, 'k'));
+    // A second thread that faulted while the page was still closed asks this after it has opened.
+    EXPECT_TRUE(host::deferred_guest_result_fault_settled(address(at_), /*write=*/false));
 }
 #endif
 

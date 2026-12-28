@@ -486,6 +486,10 @@ bool deferred_guest_results_enabled() {
            !gpu_result_read_census_enabled() && kCanHidePages && can_hide_pages_now();
 }
 
+bool guest_results_may_be_hidden() {
+    return !nothing_hidden() || deferred_guest_results_enabled();
+}
+
 void deferred_guest_results_map(uint64_t addr, uint64_t bytes, uint64_t phys, int protection) {
     if (!kCanHidePages || !addr || !bytes || addr > UINT64_MAX - bytes || phys > UINT64_MAX - bytes)
         return;
@@ -629,7 +633,7 @@ void bring_guest_bytes_home(uint64_t addr, uint64_t bytes, GuestResultReader rea
 
 GuestBufferInKernel::GuestBufferInKernel(const void* buffer, uint64_t bytes) {
     const uint64_t addr = reinterpret_cast<uintptr_t>(buffer);
-    if (!addr || !bytes || addr > UINT64_MAX - bytes - kPage || !deferred_guest_results_enabled())
+    if (!addr || !bytes || addr > UINT64_MAX - bytes - kPage || !guest_results_may_be_hidden())
         return;
     const Locked locked;
     State& s = state();
@@ -796,7 +800,7 @@ bool deferred_guest_result_handle_fault(uint64_t addr, bool guest_code) {
 }
 
 bool deferred_guest_result_fault_settled(uint64_t addr, bool write) {
-    if (!deferred_guest_results_enabled()) return false;
+    // Asked even when nothing is kept any more: another thread may have opened the page just now.
     // A thread may read one address after every new result and lose the race for the page each time.
     // Only faults that repeat while no page changed its protection say that nobody will open it.
     // One word per thread: a mix of the two in the upper bits, and how often it came back.
