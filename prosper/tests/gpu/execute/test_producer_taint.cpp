@@ -134,6 +134,21 @@ TEST(ProducerTaint, ABufferOfPointersMayLeadToAnyStaleRange) {
     EXPECT_TRUE(taint.may_be_stale(0x40000u, 12u));
 }
 
+// The guest memory table (ADR 0042) is every address, and none of it is an output.
+TEST(ProducerTaint, AProgramThatLoadsByAddressMayMeetAnyStaleRange) {
+    ShaderResource memory = buffer(0x10000u, 0x100u);
+    memory.guest_table = 2u;
+    ShaderResourceTable reader;
+    reader.resources = {memory, buffer(0x40000u, 0x100u)};
+    ProducerTaint taint;
+    taint.executed(&reader, {});
+    EXPECT_FALSE(taint.may_be_stale(0x40000u, 12u));
+    taint.failed_range(0x70000u, 0x100u);
+    taint.executed(&reader, {});
+    EXPECT_TRUE(taint.may_be_stale(0x40000u, 12u));
+    EXPECT_FALSE(taint.may_be_stale(0x10000u, 12u));
+}
+
 // The same direct memory mapped twice: a failed write through one mapping, a reader through the other.
 TEST(ProducerTaint, StalenessFollowsAnotherMappingOfTheSameMemory) {
     const auto hle = [](const char* name) { return prosper::Hle::lookup(prosper::nid_hash(name)); };

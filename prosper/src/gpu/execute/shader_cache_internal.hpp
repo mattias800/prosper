@@ -141,6 +141,7 @@ struct ShaderResourceCompileKey {
     uint32_t table_load_pc = UINT32_MAX;
     bool table_contract_valid = true;
     uint32_t flat_base_sgpr = 0;
+    uint32_t guest_table = 0;
     uint32_t bvh_box_grow = 0;
     bool bvh_sort_enabled = false;
     bool null_bvh = false;
@@ -512,6 +513,7 @@ struct ShaderCompileKeyHash {
             hash = hash_mix(hash, resource.table_load_pc);
             hash = hash_mix(hash, resource.table_contract_valid);
             hash = hash_mix(hash, resource.flat_base_sgpr);
+            hash = hash_mix(hash, resource.guest_table);
             hash = hash_mix(hash, resource.bvh_box_grow);
             hash = hash_mix(hash, resource.bvh_sort_enabled);
             hash = hash_mix(hash, resource.user_data_bytes);

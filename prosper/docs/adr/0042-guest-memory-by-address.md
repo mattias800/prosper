@@ -1,0 +1,76 @@
+---
+kind: adr
+status: accepted
+date: 2026-12-28
+---
+
+# ADR 0042: Shaders read guest memory through a page table when no window covers the address
+
+## Context
+
+A `global_load` reads a 64-bit guest address. prosper binds the memory behind it as a buffer when it
+can prove which allocation the address is in (`docs/gpu/FLAT_LOAD_DESIGN.md`). That needs a base that is
+a launch argument or a constant.
+
+Programs that walk a pointer structure have none. *Little Nightmares II* `0x500c550000` and
+`0x500c580000` and *Little Nightmares III* `0x4186c2200`, `0x4186c8a00` and `0x5010f70000` build and
+walk ray-tracing trees: they read node addresses out of an instance buffer, or compute them as
+`node << 3`. They are refused, and so is every dispatch whose indirect arguments they write: about 4,300
+dispatches in 150 seconds of *Little Nightmares III*.
+
+The addresses are data. No proof will name the allocation.
+
+## Decision
+
+A module may declare the *guest memory table*: read access to all guest direct memory by address.
+
+- **Bindings.** One storage buffer, the directory, names for each 16 KiB guest page the block of physical
+  memory it shows and the page in that block. One array of storage buffers holds the 64 MiB blocks that
+  some page shows, in the steps that `GuestMemoryImport` already imports. A load looks up its page, picks
+  the block and reads the dword (`gpu/memory/guest_memory_table.hpp`).
+- **Physical blocks, not mappings.** *Little Nightmares III* maps its memory in about 5,000 pieces that
+  are not adjacent physically. An element per mapping would not fit in any descriptor array; an element
+  per block is bounded by the console's memory. The array length is part of the module, so it is rounded
+  up to a power of two of at least 256.
+- **Misses.** An address that is not mapped direct memory gives zero, and the shader notes the address and
+  its pc in a third buffer. The host reports the first 32 (`[guest-table-miss]`). There is one note, so of
+  many lanes that miss one is named, and its address and pc may come from two of them. When there is no
+  table at all, `[guest-table]` says why.
+- **Ray tests.** `image_bvh_intersect_ray` and the 64-bit form read their node the same way when the BVH
+  descriptor is only known to the shader. The descriptor's box growth, sorting and triangle mode are then
+  read from its words.
+- **Use.** Only a load that has no proven window uses the table. A proven window stays cheaper: no lookup,
+  and the resource is known to the dependency tracking.
+- **Ordering.** Before such a dispatch, results that prosper still keeps on the GPU side go home
+  (`bring_all_guest_results_home`), and earlier work has completed. What it can read
+  is unknown, so everything counts as read.
+- **Its own outputs.** A program may load what it stored. So every guest buffer that it writes must be
+  bound in place too; when one works on a copy, the dispatch is declined. Storage images are not
+  checked: they reach guest memory only after the dispatch.
+- **Stale inputs.** For the tracking of failed producers such a program has read everything.
+- **Loads only.** Stores and atomics by address stay refused until a program needs them. A store would
+  have to announce which pages it wrote.
+- **Devices.** The table needs memory import (ADR 0033). A device without it keeps refusing the program,
+  with that reason.
+
+The table is rebuilt when the list of mappings changes, and not per dispatch. Captures leave it out: it is
+all of guest memory. A recorded refusal is replayed against a made-up table of one page, which gives the
+same module.
+
+## Alternatives
+
+- **`buffer_device_address`.** The guest address would still have to be translated: the host cannot place
+  an import at a chosen device address. It would replace the descriptor array, not the table, and needs
+  another SPIR-V addressing model in every such module.
+- **A sparse buffer over the guest's address range.** Works on RADV (a probe bound direct memory at 4 KiB
+  granularity). A storage buffer reaches 4 GiB and guest direct memory is spread over far more address
+  space, so an array and a lookup are needed all the same. It also adds a queue bind per mapping change.
+- **Read the memory on the CPU ahead of the dispatch.** The addresses come from buffers that the GPU wrote
+  earlier in the same submit.
+
+## Consequences
+
+- One load costs two table reads and a non-uniform buffer index. These programs run a few times a frame.
+- Importing a step pins its 64 MiB. Only steps with a mapping are imported.
+- Dependency tracking treats the dispatch as reading everything. If a title runs many of them, that drain
+  is the first cost to look at.

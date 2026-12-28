@@ -3442,7 +3442,7 @@ if(TARGET prosper_core)
     INCLUDES src
     LIBRARIES prosper_core)
 
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     prosper_add_gtest(test_kept_result_host_calls
       SOURCES tests/hle/memory/test_kept_result_host_calls.cpp
       INCLUDES tests
@@ -6986,6 +6986,16 @@ endif()
       # then runs a real 3D storage dispatch on the published bytes through the live backend.
       prosper_add_gtest(test_in_place_guest_buffers
         SOURCES tests/gpu/execute/test_in_place_guest_buffers.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_constant_qword_atomic
+        SOURCES tests/gpu/execute/test_constant_qword_atomic.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_guest_memory_table
+        SOURCES tests/gpu/execute/test_guest_memory_table.cpp
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)

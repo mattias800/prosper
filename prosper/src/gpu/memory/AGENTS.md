@@ -41,3 +41,8 @@ caller still owns what a copy would have done on the side, which is telling ever
 of the bytes that they changed. The pages come from `src/host/memory/direct_memory_export`, and they
 stay the guest's pages because releasing direct memory clears exported pages instead of cutting them
 out of the file. Do not punch holes into the backing file anywhere else.
+
+`guest_memory_table` is all of direct memory for one shader (ADR 0042): a directory from guest page to
+physical block and page, and the blocks as one array of buffers. It is for loads whose address is itself
+data; a load with a known allocation keeps its own window. The shader half is
+`../recompiler/ir/lower/guest_table_load.cpp`, and the layout struct is shared by both.

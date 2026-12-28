@@ -115,7 +115,7 @@ std::string format_unbound_image_descriptor(uint64_t program, uint32_t pc,
     constexpr std::string_view kDropped = "[t8-dropped]";
     if (line.compare(0, kDropped.size(), kDropped) == 0)
         line.replace(0, kDropped.size(), "[t8-unbound]");
-    return line + " -> null image (skippable instruction)";
+    return line + " -> null image";
 }
 
 namespace {
@@ -129,11 +129,12 @@ std::atomic<uint64_t> g_unbound_sites{0};
 bool print_unbound_total() {
     const uint64_t uses = g_unbound_uses.load(std::memory_order_relaxed);
     if (!uses) return false;
-    std::fprintf(stderr,
-                 "[t8-unbound] RUN TOTAL null-bound uses=%llu sites=%llu (T# words that are not a "
-                 "descriptor, read only by a scalar-skippable instruction; #4796)\n",
-                 static_cast<unsigned long long>(uses),
-                 static_cast<unsigned long long>(g_unbound_sites.load(std::memory_order_relaxed)));
+    std::fprintf(
+        stderr,
+        "[t8-unbound] RUN TOTAL null-bound uses=%llu sites=%llu (T# words that are not a "
+        "descriptor: in user data, or read only by a scalar-skippable instruction; #4796)\n",
+        static_cast<unsigned long long>(uses),
+        static_cast<unsigned long long>(g_unbound_sites.load(std::memory_order_relaxed)));
     return true;
 }
 

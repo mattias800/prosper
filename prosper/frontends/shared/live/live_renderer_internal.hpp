@@ -602,12 +602,22 @@ invalidate_cpu_rtt_entry(RttCache& cache, RttCache::iterator it,
             // renderer-only slices valid guest bytes. The written ones are.
             it->second.volume_superseded.add(addr, size);
             // A write that only aliases the volume physically names none of its addresses.
+            const bool by_address = prosper::frontend::live_rtt_ranges_overlap(
+                it->first, it->second.volume_guest_bytes, addr, size);
+            static std::atomic<int> reports{0};
+            if (!by_address && it->second.gpu_valid && reports.fetch_add(1) < 32) {
+                const char* const origin = prosper::gpu::guest_gpu_write_origin();
+                std::fprintf(
+                    stderr,
+                    "[render-volume] target=0x%llx (%llu bytes) loses its image to a write at "
+                    "0x%llx (%llu bytes, %s)\n",
+                    static_cast<unsigned long long>(it->first),
+                    static_cast<unsigned long long>(it->second.volume_guest_bytes),
+                    static_cast<unsigned long long>(addr), static_cast<unsigned long long>(size),
+                    origin ? origin : "unnamed");
+            }
             prosper::frontend::keep_overwritten_volume(
-                it->first, it->second,
-                prosper::frontend::live_rtt_ranges_overlap(it->first, it->second.volume_guest_bytes,
-                                                           addr, size)
-                    ? nullptr
-                    : "a write to an alias of its memory");
+                it->first, it->second, by_address ? nullptr : "a write to an alias of its memory");
             prosper::test::invalidate_persistent_color_target(it->first);
             it->second.rgba.reset();
             it->second.has_uniform_color = false;

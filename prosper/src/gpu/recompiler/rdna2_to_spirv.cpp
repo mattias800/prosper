@@ -448,6 +448,18 @@ bool compute_shader_prefers_native_multiwave(const uint32_t* code, size_t dwords
 // (the address adds sit in the same block immediately before the load) and the base is a loop-invariant
 // kernel-arg pointer, so the resolved base is stable across loop iterations; the executor's
 // guest_readable_mapping_containing validation is the runtime backstop against a bogus base.
+bool has_unresolved_address_load(const std::vector<Rdna2Inst>& ins,
+                                 const ShaderResourceTable& resources) {
+    return std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
+        const FlatAccessInfo access = flat_access_info(in.opcode);
+        const bool by_address =
+            in.fmt == Rdna2Format::FLAT
+                ? in.flat_segment != 1u && access.valid && !access.store && !in.flat_lds
+                : rdna2_mimg_is_bvh(in);
+        return by_address && !resources.by_fetch_pc(in.pc);
+    });
+}
+
 FlatLoadAnalysis analyze_flat_loads(const uint32_t* code, size_t dwords, uint32_t user_sgpr_count) {
     std::vector<Rdna2Inst> ins;
     rdna2_walk(code, dwords, ins);

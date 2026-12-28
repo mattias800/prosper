@@ -85,44 +85,44 @@ public:
     // A moved-from file is empty, so it must not go on answering to the id of what it held.
     RegisterFile(RegisterFile&& other) noexcept
         : entries_(std::move(other.entries_)), content_id_(std::exchange(other.content_id_, 0u)) {
-        other.entries_.clear();
+        other.entries_ = nullptr;
     }
     RegisterFile& operator=(RegisterFile&& other) noexcept {
         if (this != &other) {
             entries_ = std::move(other.entries_);
-            other.entries_.clear();
+            other.entries_ = nullptr;
             content_id_ = std::exchange(other.content_id_, 0u);
         }
         return *this;
     }
 
-    const_iterator begin() const { return entries_.begin(); }
-    const_iterator end() const { return entries_.end(); }
-    size_t size() const { return entries_.size(); }
-    bool empty() const { return entries_.empty(); }
+    const_iterator begin() const { return entries().begin(); }
+    const_iterator end() const { return entries().end(); }
+    size_t size() const { return entries().size(); }
+    bool empty() const { return entries().empty(); }
     void clear() {
-        entries_.clear();
+        entries_ = nullptr;
         content_id_ = 0;
     }
     uint64_t content_id() const { return content_id_; }
 
     const_iterator find(uint32_t offset) const {
         const auto it = lower(offset);
-        return (it != entries_.end() && it->first == offset) ? it : entries_.end();
+        return (it != end() && it->first == offset) ? it : end();
     }
-    size_t count(uint32_t offset) const { return find(offset) != entries_.end() ? 1u : 0u; }
+    size_t count(uint32_t offset) const { return find(offset) != end() ? 1u : 0u; }
 
     // Same contract as std::unordered_map::at — THROWS on an absent offset rather than inserting or
     // reading zero. Kept faithful because tests use it as an assertion that a register was written;
     // returning 0 for a missing one would turn those into silent passes.
     const uint32_t& at(uint32_t offset) const {
         const auto it = find(offset);
-        if (it == entries_.end()) throw std::out_of_range("RegisterFile::at: register not set");
+        if (it == end()) throw std::out_of_range("RegisterFile::at: register not set");
         return it->second;
     }
     uint32_t& at(uint32_t offset) {
-        const auto it = lower(offset);
-        if (it == entries_.end() || it->first != offset)
+        const auto it = lower_owned(offset);
+        if (it == entries_->end() || it->first != offset)
             throw std::out_of_range("RegisterFile::at: register not set");
         content_id_ = fresh_content_id();
         return it->second;
@@ -131,9 +131,9 @@ public:
     // Erases an offset, making it ABSENT again (not zero). Used by tests that check the
     // fallback path taken when a register was never written.
     size_t erase(uint32_t offset) {
-        const auto it = lower(offset);
-        if (it == entries_.end() || it->first != offset) return 0;
-        entries_.erase(it);
+        const auto it = lower_owned(offset);
+        if (it == entries_->end() || it->first != offset) return 0;
+        entries_->erase(it);
         content_id_ = fresh_content_id();
         return 1;
     }
@@ -143,18 +143,21 @@ public:
     // common insert lands at or near the end and the memmove is short.
     uint32_t& operator[](uint32_t offset) {
         content_id_ = fresh_content_id();
-        const auto it = lower(offset);
-        if (it != entries_.end() && it->first == offset) return it->second;
-        return entries_.insert(it, value_type{offset, 0u})->second;
+        const auto it = lower_owned(offset);
+        if (it != entries_->end() && it->first == offset) return it->second;
+        return entries_->insert(it, value_type{offset, 0u})->second;
     }
 
-    // Writes one register, inserting it when absent. The id is fresh only once the value is in.
+    // Writes one register, inserting it when absent. The id is fresh only once the value is in; a
+    // write of the value that is there already leaves the contents, and so the id, as they are.
     void set(uint32_t offset, uint32_t value) {
-        const auto it = lower(offset);
-        if (it != entries_.end() && it->first == offset)
+        const auto held = find(offset);
+        if (held != end() && held->second == value) return;
+        const auto it = lower_owned(offset);
+        if (it != entries_->end() && it->first == offset)
             it->second = value;
         else
-            entries_.insert(it, value_type{offset, value});
+            entries_->insert(it, value_type{offset, value});
         content_id_ = fresh_content_id();
     }
 
@@ -164,15 +167,29 @@ private:
         static std::atomic<uint64_t> issued{0};
         return issued.fetch_add(1, std::memory_order_relaxed) + 1u;
     }
-    std::vector<value_type>::iterator lower(uint32_t offset) {
-        return std::lower_bound(entries_.begin(), entries_.end(), offset,
+    const std::vector<value_type>& entries() const {
+        static const std::vector<value_type> none;
+        return entries_ ? *entries_ : none;
+    }
+    // For writing: the entries become this file's alone.
+    std::vector<value_type>::iterator lower_owned(uint32_t offset) {
+        if (!entries_)
+            entries_ = std::make_shared<std::vector<value_type>>();
+        else if (entries_.use_count() != 1)
+            entries_ = std::make_shared<std::vector<value_type>>(*entries_);
+        else
+            // The last other owner may have been a thread that read them a moment ago.
+            std::atomic_thread_fence(std::memory_order_acquire);
+        return std::lower_bound(entries_->begin(), entries_->end(), offset,
                                 [](const value_type& e, uint32_t k) { return e.first < k; });
     }
     const_iterator lower(uint32_t offset) const {
-        return std::lower_bound(entries_.begin(), entries_.end(), offset,
+        return std::lower_bound(begin(), end(), offset,
                                 [](const value_type& e, uint32_t k) { return e.first < k; });
     }
-    std::vector<value_type> entries_;   // sorted by offset, unique
+    // Sorted by offset, unique. Copies of a file share them until one is written: a draw keeps a copy of
+    // all three files, and from one draw to the next most of a few hundred registers stay the same.
+    std::shared_ptr<std::vector<value_type>> entries_;   // null when empty
     uint64_t content_id_ = 0;   // see CONTENT IDENTITY above
 };
 

@@ -226,6 +226,50 @@ TEST(RegisterFileContentId, SetWritesTheValueAndRenamesTheFile) {
     EXPECT_EQ(color0(state), 0x567800u);
 }
 
+// Games write the same state again for most draws; that is no change.
+TEST(RegisterFileContentId, WritingWhatIsThereKeepsTheId) {
+    RegisterFile file;
+    file.set(0x10, 0u);   // absent before, so this is a change even though it reads zero
+    const uint64_t first = file.content_id();
+    EXPECT_NE(first, 0u);
+    file.set(0x10, 0u);
+    EXPECT_EQ(file.content_id(), first);
+    file.set(0x10, 1u);
+    EXPECT_NE(file.content_id(), first);
+}
+
+// Copies share their entries, and every way to write one leaves the others as they were.
+TEST(RegisterFile, ACopyKeepsWhatItsSourceHeldThroughEveryKindOfWrite) {
+    RegisterFile file;
+    for (uint32_t i = 0; i < 8; ++i) file.set(i * 2, i);
+    const RegisterFile copy = file;
+    EXPECT_EQ(&*copy.begin(), &*std::as_const(file).begin()) << "nothing was copied yet";
+    const std::vector<RegisterFile::value_type> held(copy.begin(), copy.end());
+    const auto unchanged = [&] {
+        return std::vector<RegisterFile::value_type>(copy.begin(), copy.end()) == held;
+    };
+    RegisterFile written = copy;
+    written.set(4, 99u);
+    EXPECT_TRUE(unchanged()) << "set";
+    written = copy;
+    written[5] = 99u;
+    EXPECT_TRUE(unchanged()) << "operator[]";
+    written = copy;
+    written.at(4) = 99u;
+    EXPECT_TRUE(unchanged()) << "at";
+    written = copy;
+    EXPECT_EQ(written.erase(4), 1u);
+    EXPECT_TRUE(unchanged()) << "erase";
+    written = copy;
+    written.clear();
+    EXPECT_TRUE(unchanged()) << "clear";
+    RegisterFile moved = std::move(file);
+    EXPECT_TRUE(file.empty());   // NOLINT(bugprone-use-after-move): the subject
+    file.set(4, 99u);
+    EXPECT_TRUE(unchanged()) << "a moved-from source";
+    EXPECT_EQ(moved.size(), 8u);
+}
+
 // Move assignment empties its source. Onto itself, that must not empty the file.
 TEST(RegisterFileContentId, MovingAFileOntoItselfKeepsItWhole) {
     RegisterFile file;
@@ -295,6 +339,33 @@ TEST(RenderStateMemo, TwoAlternatingStatesAreEachComputedOnce) {
     EXPECT_EQ(render_state_computations() - before, 2u);
 }
 
+// Most draws change user data, a program or an index offset only. None of that is worth computing the
+// rest again, and all of it is the draw's own.
+TEST(RenderStateMemo, ADrawThatLeavesTheContextRegistersComputesNothing) {
+    namespace P = prosper::agc::Pm4;
+    GpuState state = with_color0(0x5001u);
+    (void)extract_render_state(state);
+    const uint64_t before = render_state_computations();
+    for (uint32_t i = 1; i < 50; ++i) {
+        state.sh.set(P::SPI_SHADER_PGM_LO_PS, i);
+        state.sh.set(P::SPI_SHADER_PGM_LO_ES, i + 1000);
+        state.sh.set(P::SPI_SHADER_PGM_RSRC1_PS, i << 12);
+        state.uc.set(P::GE_INDX_OFFSET, i * 3);
+        state.uc.set(P::VGT_PRIMITIVE_TYPE, i & 15u);
+        const RenderState draw = extract_render_state(state);
+        EXPECT_EQ(draw.ps_addr, i * 0x100ull);
+        EXPECT_EQ(draw.es_addr, (i + 1000) * 0x100ull);
+        EXPECT_TRUE(draw.ps_launch_rsrc1.available);
+        EXPECT_EQ(draw.ps_launch_rsrc1.value, i << 12);
+        EXPECT_EQ(draw.ge_indx_offset, i * 3);
+        EXPECT_EQ(draw.prim_type, i & 15u);
+    }
+    state.sh.clear();
+    EXPECT_FALSE(extract_render_state(state).ps_launch_rsrc1.available);
+    EXPECT_EQ(extract_render_state(state).ps_addr, 0u);
+    EXPECT_EQ(render_state_computations() - before, 0u);
+}
+
 // Each pass over a submit asks for the state of every draw in turn. With only a few answers kept,
 // every pass computes all of them again; so it does when draws that each write the same number of
 // registers all land on the same few entries.
@@ -304,7 +375,7 @@ TEST(RenderStateMemo, ASecondPassOverManyDrawsComputesNearlyNothing) {
         draws.reserve(400);
         GpuState state = with_color0(0x3000u);
         for (uint32_t i = 0; i < 400; ++i) {
-            for (uint32_t n = 0; n < writes; ++n) state.sh.set(0x200u + n, i + n);
+            for (uint32_t n = 0; n < writes; ++n) state.cx.set(0x200u + n, i + n);
             draws.push_back(state);
         }
         for (const GpuState& draw : draws) (void)extract_render_state(draw);

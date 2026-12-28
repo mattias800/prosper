@@ -29,7 +29,6 @@
 #include "host/fault/win_recovery.hpp"
 #include "host/platform/off_stack_faults.hpp"
 #include "host/platform/immortal.hpp"   // #2613: registries a guest thread can reach after exit()
-#include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "host/tls/thread_pointer_load.hpp"
 #include "host/x86/sse4a.hpp"
@@ -967,15 +966,6 @@ namespace {
     extern "C" int prosper_try_commit_dmem(uint64_t addr, uint64_t len, int write);
     extern "C" int prosper_try_commit_reserved_placeholder(uint64_t addr, uint64_t len);
 
-    // A page that prosper closed, in the order of the Linux handler: a compute result that waits for
-    // its first reader, then the write watch, then a page that another thread has opened meanwhile.
-    bool handle_closed_page(const host::OffStackFault& fault) {
-        return host::deferred_guest_result_handle_fault(fault.address,
-                                                        guest_va_in_module_code(fault.rip)) ||
-               (fault.write && host::guest_write_watch_handle_fault(fault.address)) ||
-               host::deferred_guest_result_fault_settled(fault.address, fault.write);
-    }
-
     LONG CALLBACK veh(EXCEPTION_POINTERS* ep) {
         CONTEXT* c = ep->ContextRecord;
         DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -1067,12 +1057,9 @@ namespace {
                 return EXCEPTION_CONTINUE_EXECUTION;
             // Normally off_stack_fault has seen it. Here the stack is already written to, so when the
             // helper is gone or failed, no page may be left closed for the next one.
-            if (handle_closed_page(
-                    {a, c->Rip, ep->ExceptionRecord->ExceptionInformation[0] == 1})) {
-                if (!host::off_stack_faults_running()) {
-                    host::guest_write_watch_stop_closing_pages();
-                    host::deferred_guest_results_stop_hiding();
-                }
+            if (ep->ExceptionRecord->ExceptionInformation[0] == 1 &&
+                host::guest_write_watch_handle_fault(a)) {
+                if (!host::off_stack_faults_running()) host::guest_write_watch_stop_closing_pages();
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
             // Direct-memory views are allowed below the historical 64 GiB GPU-VA window. Astro's
@@ -1442,7 +1429,9 @@ void install_trap_handler() {
     installed = true;
     AddVectoredExceptionHandler(1 /*first*/, veh);
     // Pages may only be closed under a guest whose red zone survives the fault.
-    if (host::start_off_stack_faults(handle_closed_page))
+    if (host::start_off_stack_faults([](const host::OffStackFault& fault) {
+            return fault.write && host::guest_write_watch_handle_fault(fault.address);
+        }))
         host::guest_write_watch_set_fault_onstack(true);
 }
 

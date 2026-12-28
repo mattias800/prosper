@@ -35,9 +35,8 @@ void cover_off_stack_faults(uint64_t begin, uint64_t end);
 // and must not be redirected.
 bool on_off_stack_fault_stack(uint64_t stack_pointer);
 #ifdef _WIN32
-// SuspendThread's answer, with the thread anywhere but on a handler stack or at a SignalSafeLock.
-// From the first it is about to return to the instruction that faulted, and a new context would be
-// lost or corrupt the handler. With the second in its hands it would leave every fault waiting.
+// SuspendThread's answer, with the thread anywhere but on a handler stack: from there it is about to
+// return to the instruction that faulted, and a new context would be lost or corrupt the handler.
 // The handler is short; a thread that stays in it is reported as suspended by someone else.
 unsigned long suspend_outside_fault_handler(void* thread);
 #endif

@@ -1273,6 +1273,9 @@ struct FlatLoadAnalysis {
 // `user_sgpr_pair + offset`, leaves `all_resolved=false` and the caller keeps rejecting the shader.
 FlatLoadAnalysis analyze_flat_loads(const uint32_t* code, size_t dwords, uint32_t user_sgpr_count);
 FlatLoadAnalysis analyze_flat_loads(const std::vector<Rdna2Inst>& ins, uint32_t user_sgpr_count);
+// Whether some FLAT/GLOBAL load or ray test has no buffer of its own (by its pc) in the table.
+bool has_unresolved_address_load(const std::vector<Rdna2Inst>& ins,
+                                 const ShaderResourceTable& resources);
 
 // Test hook (#1183): the set of forward s_cbranch_execz pcs the recompiler classifies as safe to
 // linearize (drop the branch, run the block under per-lane EXEC). A loop-EXIT execz — one enclosed by a

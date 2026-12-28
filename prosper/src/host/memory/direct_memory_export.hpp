@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace prosper::host {
 
@@ -15,6 +16,14 @@ constexpr uint64_t kDirectMemoryExportStep = 64ull << 20;
 
 // Physical address of [addr, addr+bytes) when all of it is direct memory in one physical run.
 bool guest_range_in_direct_memory(uint64_t addr, uint64_t bytes, uint64_t& phys);
+
+// Every guest view of direct memory, ordered by address; neighbours that are one physical run are one
+// entry. Empty when the views are not all known.
+struct DirectMemoryRun {
+    uint64_t addr = 0, bytes = 0, phys = 0;
+    bool operator==(const DirectMemoryRun&) const = default;
+};
+std::vector<DirectMemoryRun> direct_memory_runs();
 
 // Whether this machine lets the process export direct memory; says why not on the first call.
 bool direct_memory_export_available();

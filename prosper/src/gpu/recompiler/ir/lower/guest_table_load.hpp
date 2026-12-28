@@ -1,0 +1,38 @@
+#pragma once
+// Reads guest memory by address, through the guest memory table (gpu/memory/guest_memory_table.hpp).
+#include <cstdint>
+#include <optional>
+
+namespace prosper::gpu {
+struct SpirvCompute;
+struct RegState;
+struct ShaderResourceTable;
+enum class GuestTableNote : uint32_t;
+}   // namespace prosper::gpu
+
+namespace prosper::gpu::ir {
+struct GuestAddress {
+    uint32_t lo, hi;
+    GuestAddress plus(SpirvCompute& b, uint32_t low, uint32_t high) const;
+};
+
+struct GuestTableReader {
+    SpirvCompute& b;
+    uint32_t directory, memory, misses;   // bindings
+
+    // Empty when the module was not offered the table.
+    static std::optional<GuestTableReader> of(SpirvCompute& b,
+                                              const ShaderResourceTable& resources);
+
+    // Where the dword at `at` is. The rest of its 16 KiB page follows it.
+    struct Place {
+        uint32_t present, element, index;
+    };
+    Place find(GuestAddress at) const;
+    // Zero when not present. `coherent`: it must see what other workgroups stored.
+    uint32_t load(const Place& place, uint32_t dword, bool coherent = false) const;
+    // Tells the host, for the lanes in `when` that run.
+    void note(const RegState& rs, uint32_t when, GuestTableNote what, GuestAddress at,
+              uint32_t pc) const;
+};
+}   // namespace prosper::gpu::ir

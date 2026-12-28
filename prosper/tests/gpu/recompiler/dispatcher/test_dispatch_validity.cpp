@@ -31,13 +31,18 @@ struct Verdict {
     uint64_t arbitrary_reads = 0;   // reads that take a register for never loaded
 };
 
-Verdict compile(const Words& code) {
+Verdict compile(const Words& code, uint32_t wave = 0) {
     static uint64_t address = 0x7d2a000000ull;
     const auto resources = prosper::test::arbitrary_placeholder::table();
     const MissingRegisterReadCapture reads;
+    auto config = prosper::test::arbitrary_placeholder::config();
+    if (wave) {   // two waves, so that a barrier ends a phase
+        config.wave_size = wave;
+        config.local_x = 2 * wave;
+        prosper::test::complete_compute_launch(config);
+    }
     Verdict out;
-    out.module = recompile_compute(code.data(), code.size(), &resources,
-                                   prosper::test::arbitrary_placeholder::config(),
+    out.module = recompile_compute(code.data(), code.size(), &resources, config,
                                    {RecompileDiagnosticStage::Compute, ++address});
     if (out.module.empty()) out.rejection = last_terminal_reject_reason(address);
     out.dispatched = prosper::test::uses_dispatcher(out.module);
@@ -252,6 +257,32 @@ TEST(DispatchValidity, AnSccWrittenBeforeABarrierDecidesABranchBehindIt) {
     const auto never = compile(program(kNothing));
     EXPECT_TRUE(never.module.empty());
     EXPECT_NE(never.rejection.find("poisoned-scc"), std::string::npos) << never.rejection;
+}
+
+// The same for a lane mask in VCC: behind the barrier it is the EXEC under which v20 is loaded and
+// then compared.
+TEST(DispatchValidity, AVccWrittenBeforeABarrierIsAMaskBehindIt) {
+    constexpr uint32_t kCmpV1 = 0x7d880300u, kCmpUnloaded = 0x7d883d00u;   // vcc = v0 > v1, v30
+    for (const uint32_t wave : {32u, 64u}) {
+        SCOPED_TRACE(wave);
+        const auto program = [&](uint32_t define_vcc) {
+            Words code{v_mov(1, 150),
+                       // Three blocks no structured form takes.
+                       0x7c020100u, kVcczSkipsOne, v_mov(2, kOne), 0x7d840100u, 0xbf870001u,
+                       0xbf82fffdu, define_vcc,
+                       0xbf8a0000u,   // s_barrier
+                       wave == 64 ? 0xbefe046au : 0xbefe036au,   // s_mov exec, vcc
+                       v_mov(20, kSeven), kNextBlock,
+                       0x7da42887u,   // v_cmpx_eq_u32 7, v20
+                       v_mov(1, kSeven)};
+            fixture::append_dispatched_output(code);
+            return code;
+        };
+        const auto defined = compile(program(kCmpV1), wave);
+        EXPECT_FALSE(defined.module.empty()) << defined.rejection;
+        const auto unproved = compile(program(kCmpUnloaded), wave);
+        EXPECT_TRUE(unproved.module.empty() || unproved.missing_reads) << "v30 is announced";
+    }
 }
 
 // v9 is marked and has no value, so the dispatcher keeps no variable for it. The code after the

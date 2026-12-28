@@ -215,6 +215,10 @@ bool valid_shader_buffer_table_contract(const ShaderResource& resource) {
                 resource.table_load_pc == UINT32_MAX)
                 return false;
             break;
+        case BufferTableSelectorMode::GuestAddress:
+            if (resource.table_index_sgpr != UINT32_MAX || resource.table_load_pc != UINT32_MAX)
+                return false;
+            break;
         case BufferTableSelectorMode::None:
         default:
             return false;

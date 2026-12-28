@@ -237,6 +237,14 @@ const char* image_descriptor_reject_reason(const DecodedImageDescriptor& d);
 // Unknown reasons answer false, so a new reject reason is fail-visible until someone classifies it.
 bool image_reject_reason_is_not_a_descriptor(const char* reason);
 
+// The TYPE field of these T# words is a buffer's (0..7), so whatever they are, they name no image.
+// CONFIDENCE: MED that sampling one reads zeros. The ISA (70648, chapter 8) says so of an all-zero
+// resource and of an invalid format only. Earthion binds leftover stack bytes with type 0 in its
+// afterglow pass, every frame: on the console that neither faults nor ruins the picture.
+inline bool image_descriptor_names_no_image(const std::array<uint32_t, 8>& t8) {
+    return t8[3] >> 28 < 8u;
+}
+
 // A Gen5/GFX10 T# IMG_FMT (the 9-bit combined format field) decoded to sizing + conversion info.
 // bytes_per_block is the byte size of one block_width x block_height texel block — for uncompressed
 // formats block dims are 1x1 and it equals bytes-per-texel; for BCn blocks are 4x4.
