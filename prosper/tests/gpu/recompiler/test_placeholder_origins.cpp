@@ -270,7 +270,7 @@ TEST(PlaceholderOrigins, AWave32CarryDoesNotReadTheNumericVccHighWord) {
     EXPECT_EQ(fresh_placeholder_origins(rs, p.instructions.front()),
               "origin=unloaded word=v8 at=entry");
     p.wave_size = 64;
-    EXPECT_NE(roots(p, 1, {PlaceholderFile::Vector, 6}).find("origin=unknown-launch word=s107"),
+    EXPECT_NE(roots(p, 1, {PlaceholderFile::Vector, 6}).find("origin=unloaded word=s107"),
               std::string::npos);
 }
 

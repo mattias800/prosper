@@ -1197,6 +1197,13 @@ TEST(Rdna2Decode, IsaAuditDecodeFixes) {
           "DS GDS flag (bit 17) decodes: ds_add_u32 vs ds_add_u32 gds");
 }
 
+TEST(Rdna2Decode, GetpcHasNoSource) {
+    const uint32_t word = 0xbea41f00u;   // s_getpc_b64 s[36:37]; the SSRC field is zero, not s0
+    const auto in = prosper::gpu::rdna2_decode_one(&word, 1);
+    EXPECT_EQ(in.dst.value, 36);
+    EXPECT_EQ(in.n_src, 0u);
+}
+
 TEST(Rdna2Decode, TerminatorOnlyProof) {
     // rdna2_program_is_terminator_only — the proof that a guest compute program does nothing at all.
     //

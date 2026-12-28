@@ -2,7 +2,6 @@
 // Execute the production integer words independently; partial and marked mask-only sources stay DATA gaps.
 #include "bpermute_spirv_oracle.hpp"
 #include "fixtures/checked_compute_launch.hpp"
-#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_cfg_support.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -357,9 +356,7 @@ TEST(NativeLogicalWords, BothMaskCselectPropagatesLaterPhysicalDataDemand) {
     EXPECT_EQ(e.b.stage_reject_reason, "native-logical-data-words-unavailable");
 }
 
-// The same programs with the validity analysis in place of the plan's marks.
-TEST(NativeLogicalWords, TheValidityAnalysisAlsoRefusesDataFromAMarkedPeer) {
-    const dispatcher::ValiditySourceScope scope(dispatcher::ValiditySource::Analysis);
+TEST(NativeLogicalWords, TheDispatcherRefusesDataFromAMarkedPeer) {
     const std::vector<uint32_t> programs[] = {
         {logical(0x0f), 0xbf800000u, 0xbe9e0314u, end},
         {logical(0x0f), 0xbf060202u, logical(0x0b, 22, 20, 4), logical(0x11, 24, 22, 2), end},
@@ -373,8 +370,6 @@ TEST(NativeLogicalWords, TheValidityAnalysisAlsoRefusesDataFromAMarkedPeer) {
             EXPECT_EQ(run_dispatcher(e, program), !marked) << e.b.stage_reject_reason;
         }
     }
-    EXPECT_EQ(scope.regions, 4u);
-    EXPECT_EQ(scope.fallbacks, 0u);
 }
 
 TEST(NativeLogicalWords, MixedCselectChargesWordsEvenWithOnlyLaterBoolConsumption) {

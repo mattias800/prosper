@@ -1,6 +1,6 @@
 // test_graphics_user_data_shell -- what the vertex and fragment shells do with the draw's user
 // SGPR words (#5608): load the ones the program reads as values, and refuse them as lane masks.
-#include "gpu/recompiler/dispatcher/validity_source.hpp"
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/graphics_user_data_entry.hpp"
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
@@ -145,14 +145,11 @@ TEST(GraphicsUserDataShell, AUserWordIsNoLaneMaskInADispatchedPixelShader) {
                         0xBF85FFFAu,   // s_cbranch_scc1 -6
                         0x7E000202u};   // v_mov_b32 v0, s2
     const Words mask = program(loop, {0x87FE027Eu});   // s_and_b64 exec, exec, s[2:3]
-    using prosper::gpu::dispatcher::ValiditySource;
-    for (const ValiditySource source : {ValiditySource::Plan, ValiditySource::Analysis}) {
-        const prosper::gpu::dispatcher::ValiditySourceScope scope(source);
-        EXPECT_EQ(missing(program(loop, export_pixel()), &table), "");
-        EXPECT_EQ(missing(program(mask, export_pixel()), &table), "refused");
-        EXPECT_GE(scope.regions, 2u) << "the program does not reach the dispatcher";
-        EXPECT_EQ(scope.fallbacks, 0u);
-    }
+    const Words accepted = program(loop, export_pixel());
+    EXPECT_EQ(missing(accepted, &table), "");
+    EXPECT_TRUE(prosper::test::uses_dispatcher(
+        prosper::gpu::recompile_fragment(accepted.data(), accepted.size(), &table)));
+    EXPECT_EQ(missing(program(mask, export_pixel()), &table), "refused");
 }
 
 }   // namespace

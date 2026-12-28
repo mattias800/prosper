@@ -1095,22 +1095,10 @@ TEST(GapOpcodeRefusals, DsWrxchg2Refuse) {
                        9, {xchg2_b64[0], xchg2_b64[1]}, Rdna2Format::DS, 0x6eu);
 }
 
-// Fragment IMAGE_LOAD_MIP on a genuinely multi-level resource must refuse
-// fail-visibly. Live shape: Stray's fragment 0x30be800000 (6 real levels; see
-// RECOMPILER_REMAINING.md "Stray's rejected IMAGE_LOAD_MIP" / #2818). The words
-// are the live GTA V 2D packet (test_dynfetch_fold.cpp): mip address VGPR v2,
-// T# s[20:27]. Compute already lowers a multi-level runtime mip through the
-// dynamic-mip route (test_game_compute.cpp), which is compute-only by design, so
-// the gap pinned here is the fragment stage. The table sets proven_zero_mip, so
-// the refused program and the single-level control differ ONLY in the declared
-// level count: the refusal is the zero-mip gate's `declared_mip_levels != 1`
-// term. (The recompiler never evaluates v2; it reads the table's
-// proven_zero_mip bit, which a correct executor would not set for v2 = 1.)
-// The plain IMAGE_LOAD sibling against the multi-level table is a second
-// control that rules out the packet, table and export. WHEN a fragment
-// multi-level mip lowering lands, THIS ARM GOES RED; replace it with an
-// execution test of the new lowering.
-TEST(GapOpcodeRefusals, ImageLoadMipMultiLevelRefusesFragment) {
+// Fragment IMAGE_LOAD_MIP on a multi-level resource. The words are the live GTA V 2D packet
+// (test_dynfetch_fold.cpp): mip address VGPR v2, T# s[20:27]. The level is fetched in
+// test_texture_mip_render.
+TEST(GapOpcodeRefusals, ImageLoadMipMultiLevelTranslatesInAFragment) {
     static const uint32_t w[2] = {0xf0043108u, 0x00050000u};
     static const uint32_t plain[2] = {0xf0003108u, 0x00050000u};
     static const uint32_t exp_mrt0[2] = {0xf800180fu, 0x03020100u};   // exp mrt0 v0-v3 done vm
@@ -1145,8 +1133,9 @@ TEST(GapOpcodeRefusals, ImageLoadMipMultiLevelRefusesFragment) {
         code.push_back(kEndpgm);
         return code;
     };
-    EXPECT_TRUE(recompile_fragment(with_export(w).data(), prologue.size() + 5u, &multi_rt).empty())
-        << "fragment IMAGE_LOAD_MIP on a multi-level resource must refuse";
+    // A draw binds every level the guest declares (test_texture_mip_render fetches them).
+    EXPECT_FALSE(recompile_fragment(with_export(w).data(), prologue.size() + 5u, &multi_rt).empty())
+        << "fragment IMAGE_LOAD_MIP on a multi-level resource";
     const ShaderResourceTable single_rt = table(1u);
     EXPECT_FALSE(
         recompile_fragment(with_export(w).data(), prologue.size() + 5u, &single_rt).empty())

@@ -162,6 +162,30 @@ v_xor_b32_e32 v3, v2, v3
     EXPECT_EQ(name(outcome.verdict), "pass") << outcome.detail;
 }
 
+// Seed 946607364. The lane number is a scalar the loop computes; lane 0 leaves after one round and
+// the later rounds write its word.
+TEST(ShaderFuzzFound, ALoopWritesTheWordOfALaneItComputes) {
+    const auto outcome = outcome_of(R"(v_mov_b32_e32 v3, 0
+v_mov_b32_e32 v2, 19
+s_mov_b32 s23, 6
+v_readfirstlane_b32 s21, v0
+s_mov_b32 s30, 0
+L0:
+v_cmpx_le_u32_e32 s30, v0
+s_cbranch_execz L1
+s_add_u32 s22, 0, s23
+s_addc_u32 s23, 0, s21
+v_writelane_b32 v2, s22, s22
+s_add_i32 s30, s30, 35
+s_branch L0
+L1:
+s_mov_b64 exec, 1
+v_xor_b32_e32 v3, v2, v3
+)",
+                                    Target::Compute64);
+    EXPECT_NE(name(outcome.verdict), "wrong") << outcome.detail;
+}
+
 TEST(ShaderFuzzKnown, EveryListedProgramStillFailsTheWayTheListSays) {
     std::set<std::string> names;
     for (const auto& entry : known_failures()) {

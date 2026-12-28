@@ -29,28 +29,14 @@ LaneSet nonempty_on_entry(const ir::cfg::GuestCfg& cfg, const WordFacts& facts, 
 }
 
 int register_number(WordId word) {
-    return word == kSccWord ? kRelayedScc : word;
-}
-
-// What a phase that ends at a barrier tells the next one.
-void hand_over(const EntryValidity& end, SpilledMaskHalves& marks) {
-    marks.relayed_vectors = end.missing_vectors;
-    marks.nonarbitrary_vectors = end.hard_vectors;
-    marks.memory_vectors = end.loaded_vectors;
-    marks.relayed_words = end.missing_scalars;
-    marks.memory_words = end.loaded_scalars;
-    marks.defined_slots = end.defined_slots;
-    marks.memory_slots = end.loaded_slots;
+    return word == kSccWord ? kSccOperand : word;
 }
 
 }   // namespace
 
 GuestValidity::GuestValidity(const SpirvCompute& b, const DispatchRequest& request,
                              const RegState& initial, const DispatchPlan& plan)
-    : ins_(request.ins),
-      region_(b, request, initial, plan, /*guest_words*/ true),   // DispatchTags says what is held
-      mask_words_(mask_gives_words(b)) {
-    if (!solved()) return;
+    : ins_(request.ins), region_(b, request, initial, plan), mask_words_(mask_gives_words(b)) {
     if (!word_questions().empty() || record_word_losses())
         answer_word_questions(*region_.facts, region_.cfg, ins_);
     keep_unnamed(initial, plan.registers);
@@ -234,7 +220,7 @@ EntryValidity GuestValidity::entry(uint32_t block, const BlockTags& tags,
         if (reg <= last && !held(reg) && scalar_defined(facts.fact(state, scalar_word(reg)), block))
             result.lost_scalars.insert(reg);
     if (tags.scalar_scc && !scalar_defined(facts.fact(state, kSccWord), block))
-        result.missing_scalars.insert(kRelayedScc);
+        result.missing_scalars.insert(kSccOperand);
     for (int reg : registers.vregs) {
         const WordFact fact = facts.fact(state, vgpr_word(reg));
         const Validity everywhere = facts.lanes().validity(fact, kAllLanes);
@@ -279,7 +265,6 @@ void GuestValidity::add_slots(const FactState& state, uint32_t block, const Bloc
 
 void GuestValidity::publish(DispatchPlan& plan) const {
     auto& validity = plan.validity;
-    validity.from_analysis = validity.tracks_exec_vectors = true;
     validity.exec_vectors_after = exec_vectors_after_;
     validity.exec_scalars_after = exec_scalars_after_;
     validity.at_pc.first_lane_defined = first_lanes_defined_;
@@ -292,9 +277,6 @@ void GuestValidity::publish(DispatchPlan& plan) const {
         if (tags && region_.facts->facts_at_entry(block))
             validity.in[block] = entry(block, *tags, plan.registers);
     }
-    if (validity.barrier_handoff)
-        if (const EntryValidity* end = validity.at(plan.blocks.block_for_pc.at(plan.shape.end_pc)))
-            hand_over(*end, *validity.barrier_handoff);
 }
 
 }   // namespace prosper::gpu::dispatcher

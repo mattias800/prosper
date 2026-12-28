@@ -169,11 +169,12 @@ PlaceholderRoots PlaceholderOriginTrace::entry(PlaceholderWord word) const {
     // The compute request records the enabled user/system prefix, but not SCRATCH_EN; a program that
     // uses scratch gets the offset from the shell all the same (rdna2_recompile_compute.cpp).
     // Hardware can append one scratch-offset SGPR (RDNA2 ISA 3.12.2); that word remains
-    // unknown. The prefix also says nothing about special-register initialization.
+    // unknown. VCC is SGPRs 106 and 107, and neither the state a wave starts with (table 6) nor the
+    // loaded SGPRs include it. EXEC and M0 are not covered here.
     const int possible_scratch =
         program.loaded_scalars.empty() ? 0 : *program.loaded_scalars.rbegin() + 1;
     const bool unloaded = program.scalar_profile_known && word.file == PlaceholderFile::Scalar &&
-                          word.reg >= 0 && word.reg <= 105 && word.reg != possible_scratch;
+                          word.reg >= 0 && word.reg <= 107 && word.reg != possible_scratch;
     return {{unloaded ? PlaceholderOrigin::Unloaded : PlaceholderOrigin::UnknownLaunch, word}};
 }
 }   // namespace prosper::gpu::detail

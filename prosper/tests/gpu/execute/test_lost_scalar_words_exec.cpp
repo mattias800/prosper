@@ -40,8 +40,8 @@ bool phis_come_first(const Words& spirv) {
     return true;
 }
 
-void execute(const Words& code, const Words& expected, uint64_t address, uint32_t wave = 64) {
-    auto launch = fixture::config();
+void execute(const Words& code, const Words& expected, uint64_t address, uint32_t wave = 64,
+             ComputeShaderConfig launch = fixture::config()) {
     launch.wave_size = launch.native_subgroup_size = wave;
     ASSERT_TRUE(prosper::test::render_vk_ctx().ok);
     const auto shared = shared_vulkan_context();
@@ -131,4 +131,33 @@ TEST(LostScalarWords, AWave32MergeTakesEachWavesOwnMask) {
         execute(route(words_else_mask(10)), masks(2), address + 2, 32);
         execute(route(words_else_mask(11)), lane_plus(7 + 1), address + 3, 32);
     }
+}
+
+// s42 and vcc_hi are written where bit 13 of s0 is set, and their difference is taken either way. A
+// select on the same bit takes it, or five. Silent Hill 2's cluster culling computes its vertex count
+// so, in an indirect dispatch.
+TEST(LostScalarWords, ASelectLeavesTheDifferenceOfRegistersThatWereNeverLoaded) {
+    const Words code{
+        0xbe9e0380u,   // s30 = 0
+        0xbf06821eu, 0xbf850004u,   // a loop with two ways out: s_cmp_eq_u32 s30, 2
+        0x811e811eu,   // s30 = s30 + 1
+        0xbf068000u, 0xbf850001u,   // s_cmp_eq_u32 s0, 0
+        0xbf82fffau, 0x8715ff00u, 0x00002000u, 0xbf840002u,   // s21 = s0 & 0x2000; s_cbranch_scc0
+        0x902a9000u, 0x996b8000u,   // s42 = s0 >> 16; vcc_hi = s0 & 0xffff
+        0x80a52a6bu,   // s37 = vcc_hi - s42
+        0xbeea0385u,   // vcc_lo = 5
+        0xbf078015u, 0x85226a25u,   // s34 = s21 != 0 ? s37 : vcc_lo
+        0x4a020022u,   // v1 = s34 + v0
+        0xe0702000u, 0x80020100u, 0xbf810000u,
+    };
+    auto launch = fixture::config();
+    launch.mask_words_retry = true;
+    launch.dispatch_launch.known &=
+        ~(ComputeDispatchLaunchState::kDimX | ComputeDispatchLaunchState::kDimY |
+          ComputeDispatchLaunchState::kDimZ);
+    launch.dispatch_launch.dimensions = {};
+    launch.user_sgprs[0] = 0x00032007u;
+    execute(code, lane_plus(0x2004), 0x5586000c00ull, 64, launch);
+    launch.user_sgprs[0] = 7;
+    execute(code, lane_plus(5), 0x5586000c01ull, 64, launch);
 }

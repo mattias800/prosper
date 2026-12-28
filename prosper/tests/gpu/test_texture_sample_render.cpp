@@ -1889,6 +1889,59 @@ int main(int argc, char** argv) {
               "unsupported host sample-plane counts remain fail-visible at the backend boundary");
     }
 
+    // One sample per pixel: the frontend binds a plain 2D image, and the multisample form of the
+    // load reads it. Hi-Fi Rush's depth copy uses both address forms (0xf0000132 / 0xf0000130).
+    {
+        ShaderResourceTable one_sample;
+        {
+            ShaderResource image{};
+            image.cls = ResourceClass::Texture;
+            image.format = DataFormat::Float32;
+            image.num_components = 1;
+            image.binding = 4;
+            image.sgpr_base = 0;
+            image.img_dim = 1;
+            image.width = 2;
+            image.height = 2;
+            image.depth = 1;
+            image.sample_count = 1;
+            image.declared_mip_levels = 1;
+            one_sample.resources.push_back(image);
+        }
+        const float texels[4] = {0.125f, 0.375f, 0.625f, 0.875f};
+        prosper::test::FrameResource resource;
+        resource.binding = 4;
+        resource.set = 1;
+        resource.tex_rgba = reinterpret_cast<const uint8_t*>(texels);
+        resource.tex_byte_size = sizeof(texels);
+        resource.tw = 2;
+        resource.th = 2;
+        resource.td = 1;
+        resource.img_dim = 1;
+        resource.texture_format = VK_FORMAT_R32_SFLOAT;
+        resource.mag_filter = resource.min_filter = 0;
+        for (const bool nsa : {false, true}) {
+            // v5 = x = 1; v6 = y = 0; v7 = sample = 0; v0 = texel; v1 = v2 = 0; v3 = 1.0
+            std::vector<uint32_t> ps = {0x7e0a0281u, 0x7e0c0280u, 0x7e0e0280u};
+            if (nsa)
+                ps.insert(ps.end(), {0xf0000132u, 0x00000305u, 0x00000706u});
+            else
+                ps.insert(ps.end(), {0xf0000130u, 0x00000305u});
+            ps.insert(ps.end(), {0x7e000303u, 0x7e020280u, 0x7e040280u, 0x7e0602f2u, 0xf800000fu,
+                                 0x03020100u, 0xbf810000u});
+            prosper::test::BackendDraw draw;
+            draw.vs = vert;
+            draw.fs = recompile_fragment(ps.data(), ps.size(), &one_sample);
+            draw.R = {resource};
+            draw.vcount = 3;
+            const auto pixels = prosper::test::render_draws_rgba({draw}, W, H);
+            const size_t center = (static_cast<size_t>(H / 2) * W + W / 2) * 4;
+            CHECK(!draw.fs.empty() && pixels.size() == static_cast<size_t>(W) * H * 4 &&
+                      std::abs(static_cast<int>(pixels[center]) - 96) <= 2,
+                  "a one-sample 2D_MSAA IMAGE_LOAD reads texel (1,0) of the plain image");
+        }
+    }
+
     // #325: a guest 2D_ARRAY rides the same `sample_count` layer channel as the MSAA plane array.
     // The span predicate admitted sample_count > 1 ONLY for the four-plane R32F MSAA shape, so it
     // is what a frontend publishing a layer count would run into first. It was NOT what made

@@ -6,8 +6,7 @@
 
 namespace prosper::gpu {
 struct SpilledMaskHalves;
-void seed_native_logical_entry_marks(SpilledMaskHalves& marks, const RegState& initial);
-void seed_native_logical_entry_domains(SpilledMaskHalves& marks, const RegState& initial,
+void seed_native_logical_entry_domains(const RegState& initial,
                                        const std::set<int>& direct_descriptor_sregs,
                                        std::set<int>& masks, std::set<int>& scalar_words);
 // Native scalar logical DATA is independent of the lanes participating at this operation.

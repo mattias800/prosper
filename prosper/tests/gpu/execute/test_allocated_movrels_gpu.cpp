@@ -1,7 +1,7 @@
 // Execute the same declared-bank boundary on hardware, including both halves of Wave64.
 #include "fixtures/allocated_movrels.hpp"
 #include "fixtures/compute_runner.h"
-#include "gpu/recompiler/dispatcher/validity_source.hpp"
+#include "fixtures/dispatcher_route.hpp"
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include <gtest/gtest.h>
 #include <cstdint>
@@ -85,12 +85,11 @@ TEST(AllocatedMovrelsGpu, ABoundedIndexReachesOnlyItsRegisters) {
     }
     const auto resources = prosper::test::arbitrary_placeholder::table();
     const auto config = fixture::config(0);
-    const prosper::gpu::dispatcher::ValiditySourceScope scope(
-        prosper::gpu::dispatcher::ValiditySource::Analysis);
     const auto module =
         prosper::gpu::recompile_compute(words.data(), words.size(), &resources, config);
     ASSERT_FALSE(module.empty());
-    EXPECT_GT(scope.regions, 0u) << "only the dispatcher asks for the bounds";
+    EXPECT_TRUE(prosper::test::uses_dispatcher(module))
+        << "only the dispatcher asks for the bounds";
     std::vector<uint32_t> output;
     prosper::test::run_compute(module, {0.0f}, 64, 1, {}, std::vector<uint32_t>(64, 0xdeadbeefu),
                                &output, 64, nullptr, nullptr, nullptr, 64, nullptr,

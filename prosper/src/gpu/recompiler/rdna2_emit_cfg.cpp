@@ -70,7 +70,8 @@ void prepare_body_proofs(SpirvCompute& b, RegState& rs, const std::vector<Rdna2I
     rs.chosen_buffer_reads = b.chosen_buffer_reads;
     // Fold PC-relative embedded-table loads (s_getpc_b64-built V#s) before the walk — emit_alu's
     // SMEM/MUBUF/SOP1 handlers consult the proven table maps (#273/#1054).
-    if (code) {
+    if (code && rs.pcrel_tables_code != code) {
+        rs.pcrel_tables_code = code;
         PcrelTables tables = detect_pcrel_tables(ins, code, dwords);
         rs.mubuf_pcrel_tables = std::move(tables.mubuf);
         rs.smem_pcrel_tables = std::move(tables.smem);

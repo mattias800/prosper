@@ -850,7 +850,7 @@ static std::vector<uint32_t> recompile_vertex_impl(
             in.pc > ngg_output_gate_begin && in.pc < ngg_output_gate_end;
         if (state.exec_narrowed && !terminal_ngg_output &&
             (in.exp_target >= 32 || (in.exp_target >= 12 && in.exp_target <= 16)) &&
-            !exports_under_launch_exec(ins).contains(in.pc)) {
+            !exports_under_launch_exec(ins, b.wave_size).contains(in.pc)) {
             log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",
                                      "vertex export under narrowed exec pc=%u target=%u",
                                      in.pc, in.exp_target);

@@ -913,6 +913,8 @@ void decode_operands(Rdna2Inst& i) {
         }
         case Rdna2Format::SOP1:
             i.opcode = (w >> 8) & 0xFFu;  i.dst = sgpr(w >> 16);
+            // S_GETPC_B64 has no source; its SSRC field is zero and would name s0.
+            if (i.opcode == kSop1OpcodeGetpcB64) break;
             i.src[0] = decode_src_field(w & 0xFFu); i.n_src = 1; break;
         case Rdna2Format::SOP2:
             i.opcode = (w >> 23) & 0x7Fu; i.dst = sgpr(w >> 16);

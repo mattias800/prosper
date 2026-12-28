@@ -220,8 +220,6 @@
     uint32_t dispatcher_pc = 0;   // the instruction the dispatcher emits, for a refusal without a reason
     // The next emit_body hands its whole region to the dispatcher (recompile_compute's last retry).
     bool whole_body_dispatcher = false;
-    // The dispatcher skips scalar work that nothing uses (dispatcher/unused_scalars.hpp).
-    bool without_unused_scalars = false;
     // Whether this module was offered to the dispatcher at all.
     bool dispatcher_entered = false;
     // Private attempt result, never an admission fact: the original closed store loop may retry
@@ -415,6 +413,10 @@
     // overwriting instruction, the pairs whose mask RegState::kept_masks has to hold for them.
     std::set<uint32_t> fragment_late_parked_mask_pcs;
     std::map<uint32_t, std::set<int>> fragment_kept_mask_roots;
+    // Plain vertex stage: the value a lane keeps for the HIGH half of a saved mask -> that mask.
+    // A value of its own, so that nothing can take it for the low half, which is the mask itself.
+    std::map<uint32_t, uint32_t> mask_high_halves;
+    uint32_t mask_high_half(uint32_t mask);
     // V_CMP_{EQ,NE}_U64 of two masks.
     std::set<uint32_t> fragment_mask_compare_pcs;
     // Native NGG copies preserve only the same current whole-mask predicate generation.

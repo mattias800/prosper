@@ -4,8 +4,8 @@
 // While a census is active on this thread, the emitter's hooks report three things to it
 // (the same hooks independently feed the guarded consumer):
 //   - the program each route is about to emit (place_state for the structured route,
-//     adopt_guest_cfg_blocks for the dispatcher, whose blocks are its cases), for which the census
-//     builds the static values;
+//     plan_blocks for the dispatcher, whose blocks are its cases), for which the census builds the
+//     static values;
 //   - around every emit_alu, the SPIR-V ids in EXEC, VCC and the saved masks, which it maps to the
 //     static value in that location before or after that instruction;
 //   - every exec_within call and every read of exec_complement_in, which it answers again from the

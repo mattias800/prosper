@@ -129,3 +129,20 @@ TEST(AtomicImageStaging, Contract) {
     }
 
 }
+
+// Unreal's Lumen (Beast 0x48000ba600, Silent Hill 2 0x47c0e50c00): a tiled volume's slices share its
+// swizzle, so its footprint is the volume's own and not a stride times the slice count.
+TEST(AtomicImageStaging, ATiledVolumeIsStagedWhole) {
+    ShaderResource r = crossworlds_surface();
+    r.img_dim = 2;
+    r.width = r.height = 36;
+    r.depth = 144;
+    ASSERT_TRUE(shader_resource_supports_atomic_image_buffer(r));
+    const AtomicImageStagingExtents e = atomic_image_staging_extents(r);
+    EXPECT_TRUE(e.valid);
+    EXPECT_EQ(e.layers, 144u);
+    EXPECT_EQ(e.linear_bytes, 36u * 36u * 144u * 4u);
+    EXPECT_EQ(e.guest_bytes, tiled_volume_bytes(36, 36, 144, 27, 4));
+    r.declared_mip_levels = 2;
+    EXPECT_FALSE(shader_resource_supports_atomic_image_buffer(r));
+}

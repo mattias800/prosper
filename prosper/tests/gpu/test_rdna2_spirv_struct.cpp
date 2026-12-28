@@ -5558,7 +5558,8 @@ int main() {
     printf("  [ok]   GTA EASU D16 gather preserves its two-VGPR packed result contract\n");
 
     // GTA V gameplay's exact single-level IMAGE_LOAD_MIP / IMAGE_STORE_MIP subset. The resource
-    // marker is the independent materialization proof; removing it, changing the descriptor to DCC,
+    // marker is the independent materialization proof; it does not matter for a texture that declares
+    // one level, where every request clamps to that level. Declaring more, changing the descriptor to DCC,
     // or changing the storage classification must reject instead of silently treating mip as zero.
     constexpr uint32_t OpImageFetch = 95, OpImageWrite = 99;
     const uint32_t gta_load_mip_2d[] = {
@@ -5584,13 +5585,13 @@ int main() {
     compressed_load_mip.resources[0].compression_enabled = true;
     ShaderResourceTable multilevel_load_mip = rt_zero_mip_2d;
     multilevel_load_mip.resources[0].declared_mip_levels = 2;
-    if (!recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0, &unproven_load_mip)
-             .empty() ||
+    if (recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0, &unproven_load_mip) !=
+            gta_load_mip_spv ||
         recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0, &compressed_load_mip) !=
             gta_load_mip_spv ||
         !recompile_valu(gta_load_mip_2d, std::size(gta_load_mip_2d), 1, 0, &multilevel_load_mip)
              .empty()) {
-        printf("  [FAIL] IMAGE_LOAD_MIP accepted an unproven or multilevel resource, or let "
+        printf("  [FAIL] IMAGE_LOAD_MIP accepted a multilevel resource, or let the proof or "
                "compression change the program\n");
         return 1;
     }

@@ -101,6 +101,7 @@ if(TARGET Vulkan::Vulkan)
     test_storage_rtt_gpu_seed
     test_submit_gate_wiring
     test_texture_mip_render
+    test_vertex_saved_masks
     test_texture_sample_render
     test_textured_interp_render
     test_vertex_fetch_render

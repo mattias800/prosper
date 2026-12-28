@@ -125,18 +125,26 @@ bool scalar_scope_local_index_waterfall(const SpirvCompute& b, const Rdna2Inst& 
     // The existing fragment waterfall route executes once for this invocation's index.
     // Unlike a general READFIRSTLANE, its local scalar is unobservable after the body.
     const bool first = read.fmt == Rdna2Format::VOP1 && rdna2_lane_read_writes_sgpr(read);
-    const bool ordinary64 = b.wave_size == 64 && !b.is_compute && !b.is_fragment_packet() &&
-                            !b.ngg_workgroup_shell && !b.ngg_one_lane;
+    const bool ordinary64 =
+        b.wave_size == 64 && !b.is_fragment_packet() && !b.ngg_workgroup_shell && !b.ngg_one_lane;
     const bool m0 = ordinary64 && read.fmt == Rdna2Format::SOP1 &&
                     read.opcode == kSop1OpcodeMovB32 && read.dst.value == 124;
     const bool relative = ordinary64 && read.fmt == Rdna2Format::VOP1 && read.opcode == 0x43;
-    if (!b.is_fragment || (b.wave_size != 32 && b.wave_size != 64) || (!first && !m0 && !relative))
+    // CONFIDENCE: HIGH -- a compute lane that reads its own index makes the same one body execution,
+    // with or without the back edge: the compare holds in every lane, so none is left for a second.
+    const bool compute = b.is_compute && !b.ngg_workgroup_shell && !b.ngg_one_lane;
+    if ((!b.is_fragment && !compute) || (b.wave_size != 32 && b.wave_size != 64) ||
+        (!first && !m0 && !relative))
         return false;
     const auto& words = b.saved_mask_original_words;
     // Fragment kill tails can follow the first END. Reuse the emitter's validated
     // liveness inventory so a tail read cannot appear dead in a truncated prefix.
     auto instructions = b.saved_mask_liveness_instructions;
     if (instructions.empty()) rdna2_walk(words.data(), words.size(), instructions);
+    // A compute module that keeps its masks per lane never recorded the words.
+    if (compute && words.empty() && b.placeholder_origin_program)
+        return local_index_waterfall_read_pc(b.placeholder_origin_program->instructions, read) !=
+               UINT32_MAX;
     for (const auto& in : instructions) {
         if (in.pc >= words.size()) return false;
         auto original = rdna2_decode_one(words.data() + in.pc, words.size() - in.pc);

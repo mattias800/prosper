@@ -449,18 +449,6 @@ TEST(FreshMaskLaneWiseRelay, AddtidWritesAndGdsReadsStayIncomplete) {
     EXPECT_TRUE(vector_read_completes_active_word(decode({addtid_v8, addtid_v8_dst})[0]));
 }
 
-TEST(FreshMaskLaneWiseRelay, ADispatcherAddtidReadNeedsAGenuineUnrelayedM0) {
-    const auto read = decode({addtid_v8, addtid_v8_dst});
-    ASSERT_EQ(read.size(), 1u);
-    const ActiveVectorWords state;
-    const std::set<int> none;
-    EXPECT_TRUE(active_vector_sources_defined(state, read[0], none, none, {124}, none, true));
-    EXPECT_FALSE(active_vector_sources_defined(state, read[0], none, none, {}, none, true))
-        << "M0 is not a MUST scalar word";
-    EXPECT_FALSE(active_vector_sources_defined(state, read[0], none, none, {124}, {124}, true))
-        << "M0 was relayed from a possibly fabricated source";
-}
-
 TEST(FreshMaskLaneWiseRelay, PublicCompilerAdmitsAnAddtidReadOverAHardOldWord) {
     // v8 first holds an LDS atomic's return at the never-written address v19 (hard, #5193); under
     // A the ADDTID read replaces every active lane, so the compare under A reads only genuine

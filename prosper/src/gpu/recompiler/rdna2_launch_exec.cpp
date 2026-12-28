@@ -15,10 +15,12 @@ bool sets_launch_mask(const Rdna2Inst& in) {
 
 }   // namespace
 
-std::unordered_set<uint32_t> exports_under_launch_exec(std::span<const Rdna2Inst> ins) {
+std::unordered_set<uint32_t> exports_under_launch_exec(std::span<const Rdna2Inst> ins,
+                                                       uint32_t wave_size) {
     using Kind = ir::cfg::ExecValue::Kind;
     const auto cfg = ir::cfg::build_guest_cfg(ins, {});
-    const auto masks = ir::cfg::build_exec_values(cfg, ins, {.ancestor_relations = true});
+    const auto masks = ir::cfg::build_exec_values(
+        cfg, ins, {.ancestor_relations = true, .mask_halves = wave_size == 64});
     const auto launch_exec = [&](uint32_t value) {
         // Each step goes to an earlier definition; the bound is for a loop that packs EXEC anew.
         for (size_t hop = 0; hop < ins.size() && value != ir::cfg::kNone; ++hop) {

@@ -61,9 +61,8 @@ bool valu_lane_mask_source(const Rdna2Inst& in, uint32_t source);
 // where the width-free form charges every lane mask the Wave64 pair (#5202). Any other wave_size
 // value (64, or unknown) keeps the pair.
 uint32_t scalar_alu_source_words(const Rdna2Inst& in, uint32_t source, uint32_t wave_size);
-// The words the source MARKS charge (scalar_source_marks and the dispatcher's
-// spilled_vector_source_marks): the wave-aware width, except that a Wave32 VCC_LO lane mask still
-// charges VCC_HI, the only witness the marks have of an unprovided entry VCC.
+// The words the source MARKS charge (scalar_source_marks): the wave-aware width, except that a Wave32
+// VCC_LO lane mask still charges VCC_HI, the only witness the marks have of an unprovided entry VCC.
 uint32_t scalar_source_mark_words(const Rdna2Inst& in, uint32_t source, uint32_t wave_size);
 bool vcc_branch_is_workgroup_uniform(const std::vector<Rdna2Inst>& ins, uint32_t branch_pc);
 // Same proof, applied to a scalar branch's SCC instead of a VCC lane mask (#3713).

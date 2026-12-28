@@ -2,7 +2,6 @@
 // it returns.
 #include "diagnostics/perf/perf_ledger.hpp"
 #include "fixtures/arbitrary_placeholder.hpp"
-#include "gpu/recompiler/dispatcher/validity_source.hpp"
 #include "gpu/recompiler/rdna2_arbitrary_placeholder.hpp"
 #include "gpu/recompiler/rdna2_missing_register_reads.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -16,8 +15,6 @@
 
 namespace {
 using namespace prosper::gpu;
-using prosper::gpu::dispatcher::ValiditySource;
-using prosper::gpu::dispatcher::ValiditySourceScope;
 namespace fixture = prosper::test::arbitrary_placeholder;
 using Words = std::vector<uint32_t>;
 
@@ -146,13 +143,15 @@ TEST(MissingRegisterReads, NamesAGraphicsUserSgprNoResourceNames) {
     EXPECT_EQ(text(capture.reads()), "s5@0:launch-unknown");
 }
 
-// #3867: the join reads 0 on the path that did write s30 as well. EXEC enables every lane, so that
-// is the only path the guest takes; the validity analysis knows it and refuses the program
-// (DispatchValiditySource.ADefinedWordNoVariableHoldsIsRefused).
-TEST(MissingRegisterReads, NamesAScalarTheDispatcherLosesAtAJoin) {
-    const ValiditySourceScope scope(ValiditySource::Plan);
-    EXPECT_EQ(dispatched_reads(kSetS30, kReadS30), "s30@5:lost-write");
+// #3867: were it s30 that one path writes, the dispatcher would refuse the program
+// (DispatchValidity.ADefinedWordNoVariableHoldsIsRefused).
+TEST(MissingRegisterReads, NamesAScalarTheDispatcherHasNoVariableFor) {
     EXPECT_EQ(dispatched_reads(kSetS31, kReadS30), "s30@5:launch-unknown");
+}
+
+TEST(MissingRegisterReads, NamesAWordTheProgramWroteAsLost) {
+    const Words code{kSetS30, kReadS30, kEnd};
+    EXPECT_EQ(explained(code, {{1, kScalar, 30}}), "s30@1:lost-write");
 }
 
 // The dispatcher's variable for v40 starts as zero, so the zero arrives there as a loaded value.

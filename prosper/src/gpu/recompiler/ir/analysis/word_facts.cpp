@@ -2,6 +2,7 @@
 #include "gpu/recompiler/ir/analysis/word_facts.hpp"
 
 #include "gpu/recompiler/ir/analysis/spill_slots.hpp"
+#include "gpu/recompiler/rdna2_instruction_effects.hpp"
 
 #include <algorithm>
 #include <map>
@@ -40,6 +41,55 @@ bool vccz_says_exec_empty(const GuestBlock& from, uint32_t block, uint32_t to,
         return mask != cfg::kNone && values.representative(mask) == values.representative(zero);
     };
     return is_zero(values.operands[made.inst].left) || is_zero(values.operands[made.inst].right);
+}
+
+// Whether `in` is a logical operation on whole lane masks of the wave: SCC = (result != 0), and the
+// result is D, or EXEC for the forms that name it.
+bool scc_is_mask_nonzero(const Rdna2Inst& in, uint32_t wave_size) {
+    const bool wide = wave_size == 64;
+    if (in.fmt == Rdna2Format::SOP2)   // s_and_b32 .. s_xnor_b64: the B64 forms are odd
+        return in.opcode >= kSop2OpcodeAndB64 - 1 && in.opcode <= 0x1d &&
+               (in.opcode % 2 != 0) == wide;
+    if (in.fmt != Rdna2Format::SOP1) return false;
+    if (in.opcode == (wide ? 0x08u : 0x07u)) return true;   // s_not
+    // The S_*_SAVEEXEC and S_*_WREXEC forms.
+    return wide ? (in.opcode >= 0x24 && in.opcode <= 0x2b) ||
+                      (in.opcode >= 0x37 && in.opcode <= 0x3a)
+                : in.opcode >= 0x3c && in.opcode <= 0x47;
+}
+
+// The branch on SCC being zero, where SCC still says whether the mask that is now EXEC has a lane:
+// `s_andn2_b64 left, left, exec; s_mov_b64 exec, left; s_cbranch_scc1 again` ends a waterfall.
+// CONFIDENCE: HIGH -- ISA 70648 5.7: these operations set SCC if the result is non-zero.
+bool scc_says_exec_empty(const cfg::GuestCfg& cfg, uint32_t block, uint32_t to,
+                         std::span<const Rdna2Inst> ins, const cfg::ExecValues& values,
+                         uint32_t wave_size) {
+    const GuestBlock& from = cfg.blocks[block];
+    if (from.succ[0] == from.succ[1] ||
+        !((from.term == Terminator::CondScc0 && from.succ[1] == to) ||
+          (from.term == Terminator::CondScc1 && from.succ[0] == to)))
+        return false;
+    const uint32_t exec = values.exec_after[from.last];
+    if (exec == cfg::kNone) return false;
+    const auto is_exec = [&](uint32_t mask) {
+        return mask != cfg::kNone && values.representative(mask) == values.representative(exec);
+    };
+    // The dispatcher splits a straight line of code at its services: go back through those.
+    constexpr int kBlocks = 16;
+    for (int hop = 0; hop < kBlocks; ++hop) {
+        for (uint32_t i = cfg.blocks[block].last + 1; i-- > cfg.blocks[block].first;) {
+            const auto& row = rdna2_instruction_effects(ins[i]);
+            if (!row.known()) return false;
+            if (!(row.implicit_writes & kRdna2ImplicitScc)) continue;
+            if (!scc_is_mask_nonzero(ins[i], wave_size)) return false;
+            if (row.exec != Rdna2ExecEffect::None) return is_exec(values.exec_after[i]);
+            return std::ranges::any_of(values.defined[i],
+                                       [&](const auto& made) { return is_exec(made.second); });
+        }
+        if (cfg.preds[block].size() != 1 || !cfg.reachable[cfg.preds[block].front()]) return false;
+        block = cfg.preds[block].front();
+    }
+    return false;
 }
 
 // v_readlane_b32 of the first or last lane of an EXEC that the current one is within: like
@@ -99,14 +149,14 @@ WordFacts::WordFacts(const cfg::GuestCfg& cfg, std::span<const Rdna2Inst> ins,
               !options.ablations.inverted_exec_unknown, !options.ablations.lane_flags_unread,
               options.lanes_from_zero, options.v0_at_entry}),
       addtid_slots_(options.addtid_is_spill_slot ? addtid_slots(cfg, ins) : std::vector<WordId>{}),
-      program_(build_steps(
-          ins,
-          {options.wave_size, options.native_interpolation, options.guest_words,
-           options.followed_slots, options.ablations.unruled_results, options.ablations.whole_vgprs,
-           options.ablations.as_good_as_exec, options.ablations.image_address_not_listed,
-           options.lane_write_drops_vgpr, options.vcc_dwords_need_proof, options_.bool_vcc_halves,
-           options_.own_lane_readfirsts, options_.never_empty_readfirsts, addtid_slots_,
-           &options_.relative_indices, options.allocated_vgprs, options_.chosen_buffer_reads})),
+      program_(build_steps(ins, {options.wave_size, options.native_interpolation,
+                                 options.guest_words, options.followed_slots,
+                                 options.ablations.unruled_results, options.ablations.whole_vgprs,
+                                 options.ablations.as_good_as_exec, options.lane_write_drops_vgpr,
+                                 options.vcc_dwords_need_proof, options_.bool_vcc_halves,
+                                 options_.own_lane_readfirsts, options_.never_empty_readfirsts,
+                                 addtid_slots_, &options_.relative_indices, options.allocated_vgprs,
+                                 options_.chosen_buffer_reads})),
       entry_fact_([entry, options, lanes = lanes_.of(0)](WordId word) {
           // CONFIDENCE: HIGH -- a region is entered with an EXEC, and the lane sets are stated
           // relative to it. Wave32 ignores the upper half (ISA 70648 2.1).
@@ -165,7 +215,8 @@ void WordFacts::find_edges(std::span<const Rdna2Inst> ins) {
                 never_taken_.emplace_back(from, to);
             else if (to != cfg::kNone &&
                      (taken_with_exec_empty(block, to) ||
-                      vccz_says_exec_empty(block, from, to, ins, values_, options_.wave_size)))
+                      vccz_says_exec_empty(block, from, to, ins, values_, options_.wave_size) ||
+                      scc_says_exec_empty(cfg_, from, to, ins, values_, options_.wave_size)))
                 exec_empty_edges_.emplace_back(from, to);
     }
     std::ranges::sort(exec_empty_edges_);

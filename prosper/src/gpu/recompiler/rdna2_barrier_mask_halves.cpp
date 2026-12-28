@@ -72,34 +72,16 @@ bool NativeBarrierHalfProof::begin_phase(SpirvCompute& b, const std::vector<Rdna
     return true;
 }
 
-void NativeBarrierHalfProof::seed_entry(SpilledMaskHalves& into, SpillSlotDomains& domains) const {
+void NativeBarrierHalfProof::seed_entry(SpillSlotDomains& domains) const {
     if (!valid_ || !phase_open_) return;
-    // Preserve MAY poison independently of the imported half facts. Copying a storage slot cannot
-    // erase a relay/memory mark from the preceding phase or the current entry state.
-    into.relayed_words.insert(marks_.relayed_words.begin(), marks_.relayed_words.end());
-    into.lane_written_vgprs.insert(marks_.lane_written_vgprs.begin(),
-                                   marks_.lane_written_vgprs.end());
-    into.relayed_vectors.insert(marks_.relayed_vectors.begin(), marks_.relayed_vectors.end());
-    into.nonarbitrary_vectors.insert(marks_.nonarbitrary_vectors.begin(),
-                                     marks_.nonarbitrary_vectors.end());
-    into.memory_vectors.insert(marks_.memory_vectors.begin(), marks_.memory_vectors.end());
-    into.memory_words.insert(marks_.memory_words.begin(), marks_.memory_words.end());
-    into.memory_slots.insert(marks_.memory_slots.begin(), marks_.memory_slots.end());
-    // A genuine numeric spill must accompany its MAY owner with the terminal MUST definition
-    // and current domain. Otherwise importing the owner alone newly poisons its scalar/SCC use.
-    for (const auto& [slot, domain] : domains_) {
-        into.defined_slots.insert(slot);
-        domains[slot] = domain;
-    }
-    for (const auto& [slot, half] : slots_) {
-        into.defined_slots.insert(slot);
+    for (const auto& [slot, domain] : domains_) domains[slot] = domain;
+    for (const auto& [slot, half] : slots_)
         domains[slot] = half ? SpillSlotDomain::MaskHi : SpillSlotDomain::MaskLo;
-    }
 }
 
 void NativeBarrierHalfProof::finish_phase(const std::vector<Rdna2Inst>& ins,
                                           const PhysicalMaskHalfSlots& halves,
-                                          const SpilledMaskHalves& marks,
+                                          const SpillSlots& defined, const SpillSlots& loaded,
                                           const SpillSlotDomains& domains) {
     if (!valid_ || !phase_open_) return;
     phase_open_ = false;
@@ -113,8 +95,7 @@ void NativeBarrierHalfProof::finish_phase(const std::vector<Rdna2Inst>& ins,
         valid_ = false;
         return;
     }
-    marks_ = marks;
-    for (const auto& slot : marks.defined_slots) {
+    for (const auto& slot : defined) {
         const auto domain = domains.find(slot);
         if (domain != domains.end() &&
             (domain->second == SpillSlotDomain::Data || is_mask_domain(domain->second)))
@@ -122,7 +103,7 @@ void NativeBarrierHalfProof::finish_phase(const std::vector<Rdna2Inst>& ins,
     }
     for (const auto& [slot, half] : halves) {
         const auto domain = domains.find(slot);
-        if (half <= 1 && marks.defined_slots.contains(slot) && !marks.memory_slots.contains(slot) &&
+        if (half <= 1 && defined.contains(slot) && !loaded.contains(slot) &&
             domain != domains.end() &&
             (domain->second == SpillSlotDomain::MaskAny ||
              domain->second == (half ? SpillSlotDomain::MaskHi : SpillSlotDomain::MaskLo)))

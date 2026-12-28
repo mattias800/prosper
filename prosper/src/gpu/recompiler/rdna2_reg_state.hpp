@@ -286,6 +286,9 @@ struct RegState {
     // Typed consumer of the same idiom, admitted only for conversion-free 32-bit formats (#2859).
     std::unordered_map<uint32_t, std::vector<uint32_t>> mtbuf_pcrel_tables;
     std::set<uint32_t> pcrel_address_pcs;   // PcrelTables::address_pcs
+    // The stream the tables above were proven over. A slice of it (a loop's prelude) keeps them: it may
+    // hold the s_getpc_b64 without the load, and it does not see every branch into it.
+    const uint32_t* pcrel_tables_code = nullptr;
     std::set<uint32_t> chosen_buffer_reads;   // SpirvCompute::chosen_buffer_reads
     // SCALAR-SPILL VGPR (#273 — DOLL's big post PS): the compiler packs excess wave-uniform scalars
     // into one VGPR's lanes via `v_writelane_b32 vN, sX, <const lane>` and reads them back with
@@ -295,6 +298,9 @@ struct RegState {
     std::unordered_map<int, std::unordered_map<int, uint32_t>> vgpr_lane_slots;
     // EXEC/VCC/saved-mask spills use the same fixed lanes but remain bool-domain values.
     std::unordered_map<int, std::unordered_map<int, uint32_t>> vgpr_lane_mask_slots;
+    // The V_READLANE just lowered was the second half of a vertex program's mask: the mask in its pair
+    // is whole and stays, though the register got no dword (reload_vertex_mask_half).
+    bool reload_completed_mask = false;
     std::unordered_map<int, uint32_t> kept_masks;   // see SpirvCompute::fragment_kept_mask_roots
     uint32_t parked_reload = 0;   // from a V_READLANE's lowering to publish_parked_reload()
     // An ordinary VALU write ends a spill-array lifetime. Keep a tombstone so a later static

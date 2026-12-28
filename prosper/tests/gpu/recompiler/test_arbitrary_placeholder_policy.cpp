@@ -419,7 +419,8 @@ TEST(ArbitraryPlaceholderPolicy, ADirectExportCannotPublishAnUnsuppliedLaunchWor
     }
 }
 
-TEST(ArbitraryPlaceholderPolicy, ADroppedDefinitionDoesNotBecomeUnloadedAtTheJoin) {
+// s40 is 7 on one path and was never loaded on the other: the join keeps the 7.
+TEST(ArbitraryPlaceholderPolicy, AWordWrittenOnOneSideSurvivesAJoinWithAnUnloadedOne) {
     namespace fixture = prosper::test::arbitrary_placeholder;
     const auto words = fixture::dropped_definition_after_join();
     const auto resources = fixture::table();
@@ -427,22 +428,14 @@ TEST(ArbitraryPlaceholderPolicy, ADroppedDefinitionDoesNotBecomeUnloadedAtTheJoi
         auto launch = fixture::config();
         launch.user_sgprs[4] = path;
         launch.force_exchange_dispatcher = true;
-        TerminalRejectCapture capture;
         const auto module = recompile_compute(words.data(), words.size(), &resources, launch);
-        EXPECT_TRUE(module.empty());
-        if (!module.empty()) {
-            bpermute_oracle::Interpreter vm(module);
-            vm.native_subgroup_width = 64;
-            vm.supplied_push_constants = launch.user_sgprs;
-            const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
-            ASSERT_TRUE(vm.error.empty()) << vm.error;
-            EXPECT_EQ(actual, fixture::Words(64, path ? 11 : 22));
-        } else {
-            std::string reason;
-            for (const auto& [tag, payload] : capture.take()) reason += tag + payload;
-            EXPECT_NE(reason.find("origin=lost-definition word=s40 at=2"), std::string::npos)
-                << reason;
-        }
+        ASSERT_FALSE(module.empty());
+        bpermute_oracle::Interpreter vm(module);
+        vm.native_subgroup_width = 64;
+        vm.supplied_push_constants = launch.user_sgprs;
+        const auto actual = vm.run(64, fixture::Words(64, 0xdeadbeefu));
+        ASSERT_TRUE(vm.error.empty()) << vm.error;
+        EXPECT_EQ(actual, fixture::Words(64, path ? 11 : 22));
     }
 }
 

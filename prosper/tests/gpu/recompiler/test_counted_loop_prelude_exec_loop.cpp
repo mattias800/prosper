@@ -219,3 +219,24 @@ TEST(CountedLoopPreludeChoice, AMaskOnlyOneArmWroteIsNotInvented) {
     const auto code = choice_before_loop(1, no_mask(), nop());
     EXPECT_TRUE(recompile_valu(code.data(), code.size(), 1, 3).empty());
 }
+
+// A constant table behind the program, addressed anew in every iteration of a bottom-tested loop
+// that two ifs precede:
+//   s0 = 0; v1 = 0; if (s1 == 5) v1 += 1; if (s1 == 6) v1 += 2
+//   L: s_getpc_b64 s[4:5]; s4 += 0x40; s[4:7] = V# of 16 bytes; v1 += table[s0]; if (++s0 < 4) goto L; export v1
+// Code before the loop is emitted as a body of its own. It must keep what was proven over the whole
+// program: on its own it has no table, and the loop's s_getpc_b64 was then refused (Astro Bot
+// 0x500694000).
+TEST(CountedLoopPreludeExecLoop, ATableReadInTheLoopIsTheWholeProgramsFact) {
+    const uint32_t code[] = {
+        0xbe800380u, 0x7e020280u, 0xbe810385u, 0xbf068501u, 0xbf840001u, 0x060202f2u, 0xbf068601u,
+        0xbf840001u, 0x060202f4u, 0x7e040280u, 0xbe841f00u, 0x800404c0u, 0x82050580u, 0x8f6a8200u,
+        0xbe8703ffu, 0x10005004u, 0xb0060010u, 0xf4200202u, 0xd4000000u, 0xbf8cc07fu, 0x06020208u,
+        0x81008100u, 0xbf048400u, 0xbf85fff2u, 0xf800180fu, 0x01010101u, 0xbf810000u, 0x3f800000u,
+        0x40000000u, 0x40400000u, 0x41000000u};
+    const auto module = recompile_fragment(code, std::size(code));
+    ASSERT_FALSE(module.empty());
+    for (size_t entry = std::size(code) - 4; entry < std::size(code); ++entry)
+        EXPECT_NE(std::ranges::find(module, code[entry]), module.end())
+            << "a constant of the table";
+}

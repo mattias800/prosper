@@ -219,6 +219,7 @@ private:
     void relate_whole_quads(uint32_t result, uint32_t source);
     void relate_inst(uint32_t inst);
     bool relate_pass();
+    void name_equal_phis();
 
     const GuestCfg& cfg_;
     std::span<const Rdna2Inst> ins_;
@@ -666,7 +667,8 @@ bool Builder::relate_pass() {
         if (phi_[block] != kNone) relate_phi(block);
         for (auto it = mask_phi_.lower_bound({block, INT_MIN});
              it != mask_phi_.end() && it->first.first == block; ++it)
-            relate_mask_phi(block, it->first.second, it->second);
+            if (out_.values[it->second].same_as == kNone)
+                relate_mask_phi(block, it->first.second, it->second);
         const GuestBlock& b = cfg_.blocks[block];
         for (uint32_t inst = b.first; inst <= b.last && inst < ins_.size(); ++inst)
             relate_inst(inst);
@@ -688,6 +690,27 @@ bool Builder::relate_pass() {
     return held;
 }
 
+// CONFIDENCE: HIGH -- two values that merge in one block and are the same value on every way into it
+// are one value there: a waterfall that keeps the lanes it still serves in a mask and copies it into
+// EXEC at the end of each pass.
+void Builder::name_equal_phis() {
+    const auto same_everywhere = [&](uint32_t block, const auto& a, const auto& b) {
+        return std::ranges::all_of(cfg_.preds[block], [&](uint32_t pred) {
+            if (!cfg_.reachable[pred] || !has_out_[pred]) return true;
+            const uint32_t left = a(pred), right = b(pred);
+            return left != kNone && right != kNone && rep(left) == rep(right);
+        });
+    };
+    for (const auto& [where, value] : mask_phi_) {
+        const auto [block, location] = where;
+        if (out_.values[value].same_as != kNone) continue;
+        const auto mask = [&](uint32_t pred) { return lookup(block_out_[pred], location); };
+        if (phi_[block] != kNone &&
+            same_everywhere(block, mask, [&](uint32_t pred) { return pred_exec(pred); }))
+            out_.values[value].same_as = phi_[block];
+    }
+}
+
 ExecValues Builder::run() {
     const size_t blocks = cfg_.blocks.size();
     out_.exec_before.assign(ins_.size(), kNone);
@@ -706,6 +729,7 @@ ExecValues Builder::run() {
     // the bound is a backstop.
     const size_t passes = (options_.ancestor_relations ? 64 : 4) * blocks + 8;
     for (size_t pass = 0; pass < passes && solve_pass(); ++pass) {}
+    if (options_.ancestor_relations) name_equal_phis();
     out_.subset_of.assign(out_.values.size(), kNone);
     out_.complement_in.assign(out_.values.size(), {});
     // Each failed round refuses one more loop header.

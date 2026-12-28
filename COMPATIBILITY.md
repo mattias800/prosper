@@ -33,7 +33,7 @@ Last updated: 2026-10-12
 | *Space Adventure Cobra — The Awakening* | `PPSA17337` | Unity / IL2CPP | 🚧 Tutorial combat on the reviewed revision. The black-frame regression is **fixed**: the route that produced one uniformly black frame now produces 26 of 26 pixel-distinct composited frames. The `cobra-gameplay` guard is **still red** on structure alone, and on 2026-09-05 the scene drew **without its HUD and with a seam in the sky** ([#2899](https://github.com/mattias800/prosper/issues/2899)). **2026-10-05:** most of the in-game 3D had since been dropped by two recompiler defects and renders again at full resolution — ship, characters, terrain and deck, and the health bar is drawn ([#4508](https://github.com/mattias800/prosper/issues/4508), [#4519](https://github.com/mattias800/prosper/issues/4519)). The guard stays red: at its render scale (4) the sky and lighting come out black ([#4525](https://github.com/mattias800/prosper/issues/4525)) | [#1870](https://github.com/mattias800/prosper/issues/1870) |
 | *Sonic Origins* | `PPSA05325` | Hedgehog Engine | 🚧 4K title screen on a one-button route; a default launch stops at the game's own auto-save notice, which waits for Cross | [#1871](https://github.com/mattias800/prosper/issues/1871) |
 | *Sonic Frontiers* | `PPSA03831` | Hedgehog Engine 2 (Needle) | 🚧 Full 4K opening sequence, title screen and main menu; a route reaches Cyber Space gameplay, and the stage renders in full colour with Sonic, shadows and HUD | [#1891](https://github.com/mattias800/prosper/issues/1891) |
-| *Sonic Racing: CrossWorlds* | `PPSA08804` | Unreal Engine 5 | 🔬 4K title screen and menus with a pad route; needs input to advance past the logos | [#1895](https://github.com/mattias800/prosper/issues/1895) |
+| *Sonic Racing: CrossWorlds* | `PPSA08804` | Unreal Engine 5 | 🚧 4K title screen, lobby, driving tutorial and the start of the first Grand Prix with a pad route | [#1895](https://github.com/mattias800/prosper/issues/1895) |
 | *Terminator 2D: NO FATE* | `PPSA25872` | Unity / IL2CPP | ✅ Main menu and attract-mode gameplay | [#1872](https://github.com/mattias800/prosper/issues/1872) |
 | *Blue Prince* | `PPSA25009` | Unity | 🚧 Manor entrance-hall gameplay | [#1808](https://github.com/mattias800/prosper/issues/1808) |
 | *Grand Theft Auto V* | `PPSA04263` | RAGE | 🚧 Rung 3 — the prologue bank heist renders in full colour, on a default launch with the game's own **Performance** graphics mode chosen from the landing menu (the default is Fidelity, where the world stays dark — a route property, not a build property) | [#1873](https://github.com/mattias800/prosper/issues/1873) |
@@ -356,6 +356,7 @@ and the Needle stack is shared with *Sonic Origins* and *Sonic Racing: CrossWorl
 
 ## Sonic Racing: CrossWorlds — `PPSA08804`
 
+<p align="center"><img src="assets/screenshots/sonic-crossworlds-lobby-20261228.webp" alt="Sonic Racing: CrossWorlds — the lobby"></p>
 <p align="center"><img src="assets/screenshots/sonic-crossworlds-title.webp" alt="Sonic Racing: CrossWorlds — title screen"></p>
 
 The title screen, composited by the live renderer at 3840×2160 — the full 3D scene, every character,

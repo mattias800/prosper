@@ -42,6 +42,13 @@ std::vector<LaneSet> all_sets(const Program& p) {
         const LaneSet set = p.lanes().of(id);
         if (std::find(sets.begin(), sets.end(), set) == sets.end()) sets.push_back(set);
     }
+    // Unions of two and of three.
+    for (size_t round = 0; round < 2; ++round)
+        for (const LaneSet a : std::vector<LaneSet>(sets))
+            for (const LaneSet b : std::vector<LaneSet>(sets)) {
+                const LaneSet both = p.lanes().unite(a, b);
+                if (std::find(sets.begin(), sets.end(), both) == sets.end()) sets.push_back(both);
+            }
     return sets;
 }
 
@@ -115,6 +122,27 @@ TEST(IrWordFacts, TheSecondArmOfAPartitionCompletesTheSavedMask) {
     EXPECT_EQ(p->at(6, vgpr_word(3)), D);
 }
 
+// if (a) x = .. else if (b) x = .. else x = ..: before the last arm x is known in two sets of lanes
+// and in no one that holds both. Demon's Souls' compute program 0x4048952300 (pc 404-606).
+TEST(IrWordFacts, ArmsWithinTheSecondArmCompleteEveryLane) {
+    for (const int missing : {-1, 1, 5, 7}) {
+        std::vector<uint32_t> words = {v_cmpx(v(0), 0),
+                                       v_mov(3, 128),
+                                       sop1(0x08, kExec, kExec),   // s_not_b64 exec, exec
+                                       s_mov64(0, kExec),
+                                       v_cmpx(v(1), 0),
+                                       v_mov(3, 129),
+                                       s_andn2_64(kExec, 0, kExec),
+                                       v_mov(3, 130),
+                                       s_mov64(kExec, 193),
+                                       v_mov(4, v(3)),
+                                       kEndpgm};
+        if (missing >= 0) words[static_cast<size_t>(missing)] = kNop;
+        const auto p = analyze(words, {{vgpr_word(0), D}, {vgpr_word(1), D}});
+        EXPECT_EQ(p->at(9, vgpr_word(3)), missing < 0 ? D : H) << "without step " << missing;
+    }
+}
+
 TEST(IrWordFacts, OneArmLeavesTheOtherLanesHard) {
     const auto p = analyze({s_mov64(0, kExec), v_cmpx(v(0), 0), v_mov(3, 128), s_mov64(kExec, 0),
                             v_mov(4, v(3)), kEndpgm},
@@ -161,6 +189,43 @@ TEST(IrWordFacts, TheExeczSkipEdgeKeepsTheArmsOwner) {
     WordFactOptions plain;
     plain.ablations.no_exec_empty_edges = true;
     EXPECT_EQ(analyze(words, {{vgpr_word(0), D}}, plain)->at(3, vgpr_word(3)), H);
+}
+
+// The index waterfall of Little Nightmares III's compute program 0x418795600: s[24:25] holds the lanes
+// still to serve, and SCC says whether one is left. v3 is known in every lane once none is.
+TEST(IrWordFacts, SccSaysThatAWaterfallHasServedEveryLane) {
+    constexpr uint32_t kSkipWait = 0xbf8c0000u;   // s_waitcnt: leaves SCC alone
+    const auto after = [&](uint32_t take_out, uint32_t between) {
+        const std::vector<uint32_t> words = {s_mov64(6, kExec),   // 0
+                                             s_mov64(24, kExec),
+                                             v_readfirstlane(5, 14),   // 2, the header
+                                             v_cmpx(5, 14),
+                                             v_mov(3, 128),
+                                             take_out,   // 5
+                                             s_mov64(kExec, 24),
+                                             between,
+                                             sopp(kScc1, -7),   // 8: to 2
+                                             s_mov64(kExec, 6),
+                                             v_mov(4, v(3)),   // 10
+                                             kEndpgm};
+        return analyze(words, {{vgpr_word(14), D}, {kSccWord, D}})->at(10, vgpr_word(3));
+    };
+    const uint32_t served = s_andn2_64(24, 24, kExec);
+    EXPECT_EQ(after(served, kSkipWait), D);
+    EXPECT_EQ(after(served, s_add32(9, 128, 128)), H) << "SCC is the sum's";
+    EXPECT_EQ(after(sop2(0x0f, 24, 24, kExec), kSkipWait), H) << "the lanes served stay on";
+}
+
+// s_and_saveexec_b64 sets SCC from the new EXEC.
+TEST(IrWordFacts, ASavedExecAndSccSayThatNoLaneIsOn) {
+    const auto merged = [](uint32_t term) {
+        return analyze({v_cmp(v(0), 0), s_and_saveexec(2, kVcc), sopp(term, 1), v_mov(3, 128),
+                        v_mov(4, v(3)), kEndpgm},
+                       {{vgpr_word(0), D}})
+            ->at(4, vgpr_word(3));
+    };
+    EXPECT_EQ(merged(kScc0), D);
+    EXPECT_EQ(merged(kScc1), H) << "skipped with lanes on";
 }
 
 // The refused twin: an ordinary branch over the write skips it with lanes active.

@@ -51,17 +51,16 @@ bool join_structured_saved_masks(SpirvCompute& b, RegState& current,
         const bool left_b32 = left_defined && other.b32.contains(key);
         const bool right_b32 = right_defined && here.b32.contains(key);
         if (!left_defined || !right_defined || left_b32 != right_b32) {
-            // CONFIDENCE: HIGH -- a genuine complete DATA pair on BOTH predecessors already
-            // has its ordinary scalar PHIs. Retire the competing Bool and let its later numeric
+            // CONFIDENCE: HIGH -- a word that is genuine DATA on BOTH predecessors already
+            // has its ordinary scalar PHI. Retire the competing Bool and let its later numeric
             // consumer read those actual words; do not project a Bool, seed a sibling or ballot.
             // This deliberately covers only ordinary portable Wave64 and pixel waves of 64, not
             // B32/mixed-width views.
-            const auto both_words = [&](int word) {
-                return other.current_data_words.contains(word) &&
+            // One half can be DATA on both while the other is dead: a dword loaded into VCC_LO.
+            const auto numeric = [&](int word) {
+                return !left_b32 && !right_b32 && other.current_data_words.contains(word) &&
                        here.current_data_words.contains(word);
             };
-            const bool numeric_pair =
-                !left_b32 && !right_b32 && both_words(key) && both_words(key + 1);
             // CONFIDENCE: HIGH -- literal false loses genuine incoming bits (#4957).
             // Without both complete current DATA pairs, a missing Bool domain may hold an
             // incomplete pair or an undefined value. Neither a merge-filled scalar nor an old
@@ -69,7 +68,8 @@ bool join_structured_saved_masks(SpirvCompute& b, RegState& current,
             // A B32 predicate owns only LOW. Its neighboring physical DATA word can remain live.
             // Conversely, any surviving B64 edge still owns HIGH even if the other edge is B32.
             const bool owns_high = (left_defined && !left_b32) || (right_defined && !right_b32);
-            if (!numeric_pair && (!dead(key) || (owns_high && !dead(key + 1)))) {
+            const auto missing = [&](int word) { return !numeric(word) && !dead(word); };
+            if (missing(key) || (owns_high && missing(key + 1))) {
                 b.stage_reject_pc = branch_pc;
                 b.stage_reject_reason = "structured-saved-mask-domain-missing-edge";
                 log_recompile_diagnostic(b.diagnostic, "recompile-reject", "terminal",

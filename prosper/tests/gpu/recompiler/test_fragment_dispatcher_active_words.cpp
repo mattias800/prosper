@@ -142,11 +142,6 @@ void refused_reload_at(const Result& result, uint32_t pc) {
     refused_at(result, pc, "addtid-reload-without-a-proven-spill");
 }
 
-Rdna2Inst decode(uint32_t word) {
-    std::vector<Rdna2Inst> instructions;
-    EXPECT_EQ(rdna2_walk(&word, 1, instructions), 1u);
-    return instructions.empty() ? Rdna2Inst{} : instructions.front();
-}
 }   // namespace
 
 TEST(FragmentDispatcherActiveWords, ASampledWordIsGenuineInTheNextCase) {
@@ -433,88 +428,4 @@ TEST(FragmentDispatcherActiveWords, ASpillEndsAnOverlappingSlot) {
     const Words through_m0{0xbefc0384u, 0xdac00000u, kSpillV6, 0xbefc0380u};
     EXPECT_TRUE(compile(same_case(through_m0)).module.empty());
     accepted(same_case({0xbefc0380u, 0xdac00100u, kSpillV6, 0xbefc0380u}));
-}
-
-// The slot's lifetime in the facts alone: the emitter refuses some of these for its own reasons.
-TEST(FragmentDispatcherActiveWords, ASpillSlotEndsWithAnUnprovenSpillOrAnM0Write) {
-    std::vector<Rdna2Inst> spill;
-    constexpr uint32_t words[] = {0xdac00000u, 0x00000500u};
-    ASSERT_EQ(rdna2_walk(words, 2, spill), 2u);
-    const int slot = addtid_spill_word(spill.front());
-    const auto spilled_slot = [&] {
-        ActiveVectorWords facts;
-        facts.enabled = facts.addtid_is_spill_slot = true;
-        facts.masks[42];
-        advance_active_vector_words(facts, spill.front(), {}, {}, -1, true, false);
-        facts.masks[42] = facts.current;
-        return facts;
-    };
-    ASSERT_TRUE(spilled_slot().current.contains(slot));
-    auto facts = spilled_slot();
-    advance_active_vector_words(facts, spill.front(), {}, {}, -1, false, false);
-    EXPECT_FALSE(facts.current.contains(slot) || facts.masks[42].contains(slot));
-    facts = spilled_slot();
-    advance_active_vector_words(facts, decode(0xbefc0384u), {{124, 1}}, {}, -1, false, false);
-    EXPECT_FALSE(facts.current.contains(slot) || facts.masks[42].contains(slot));   // s_mov m0, 4
-    facts = spilled_slot();
-    advance_active_vector_words(facts, decode(0xbe8a0384u), {{10, 1}}, {}, -1, false, false);
-    EXPECT_TRUE(facts.current.contains(slot) && facts.masks[42].contains(slot));   // s_mov s10, 4
-    // In compute the same instruction writes real LDS and publishes nothing.
-    ActiveVectorWords compute;
-    compute.enabled = true;
-    advance_active_vector_words(compute, spill.front(), {}, {}, -1, true, false);
-    EXPECT_TRUE(compute.current.empty());
-}
-
-TEST(FragmentDispatcherActiveWords, OnlyComputeReadsAddtidFromLds) {
-    std::vector<Rdna2Inst> read;
-    constexpr uint32_t words[] = {0xdac40000u, 0x01000000u};
-    ASSERT_EQ(rdna2_walk(words, 2, read), 2u);
-    ActiveVectorWords facts;
-    facts.enabled = true;
-    EXPECT_TRUE(active_vector_sources_defined(facts, read.front(), {}, {}, {124}, {}, true));
-    facts.addtid_is_spill_slot = true;
-    EXPECT_FALSE(active_vector_sources_defined(facts, read.front(), {}, {}, {124}, {}, true));
-    facts.current.insert(addtid_spill_word(read.front()));
-    EXPECT_TRUE(active_vector_sources_defined(facts, read.front(), {}, {}, {124}, {}, true));
-    EXPECT_FALSE(
-        active_vector_sources_defined(facts, read.front(), {}, {}, {}, {}, true));   // no M0
-}
-
-TEST(FragmentDispatcherActiveWords, AWordReplacedBeforeTheDispatcherIsNotLaunchData) {
-    SpirvCompute builder;
-    auto program = std::make_shared<PlaceholderOriginProgram>();
-    program->loaded_scalars = {16, 17, 18};
-    builder.placeholder_origin_program = program;
-    RegState initial;
-    initial.sreg_written = {17};
-    ActiveVectorWords facts;
-    seed_active_vector_words(builder, facts, initial, {});
-    EXPECT_EQ(facts.launch_scalars, (std::set<int>{16, 18}));
-}
-
-TEST(FragmentDispatcherActiveWords, EveryScalarWriterRetiresTheLaunchWordsItMayReplace) {
-    const std::set<int> launch{8, 9, 10, 11, 12};
-    const auto after = [&](uint32_t word, const std::vector<std::pair<int, uint32_t>>& writes,
-                           int mask) {
-        ActiveVectorWords facts;
-        facts.enabled = true;
-        facts.launch_scalars = launch;
-        advance_active_vector_words(facts, decode(word), writes, {}, mask, false, false);
-        return facts.launch_scalars;
-    };
-    EXPECT_EQ(after(kNop, {}, -1), launch);
-    EXPECT_EQ(after(kNop, {{9, 2}}, -1), (std::set<int>{8, 11, 12}));
-    EXPECT_EQ(after(kNop, {}, 10), (std::set<int>{8, 9, 12}));
-    EXPECT_TRUE(after(0xbe883000u, {{8, 1}}, -1).empty());   // s_movreld_b32 s8, s0
-}
-
-TEST(FragmentDispatcherActiveWords, AJoinKeepsOnlyTheLaunchWordsBothPathsStillHold) {
-    // The end-to-end join above is also refused by the relay fact, so pin the meet on its own.
-    ActiveVectorWords into, incoming;
-    into.enabled = incoming.enabled = true;
-    into.launch_scalars = {8, 9, 10};
-    incoming.launch_scalars = {9, 10, 11};
-    meet_active_vector_words(into, incoming);
-    EXPECT_EQ(into.launch_scalars, (std::set<int>{9, 10}));
 }

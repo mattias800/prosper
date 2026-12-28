@@ -48,7 +48,7 @@ int scalar_read_not_kept(const Rdna2Inst& in, const KeptWords& kept, const Guest
         return !held && guest.defined(in, reg);
     });
     if (word >= 0 || in.fmt == Rdna2Format::SMEM || in.fmt == Rdna2Format::MIMG) return word;
-    return scalar_reads_scc(in) && !kept.scc && guest.defined(in, kRelayedScc) ? kRelayedScc : -1;
+    return scalar_reads_scc(in) && !kept.scc && guest.defined(in, kSccOperand) ? kSccOperand : -1;
 }
 
 bool reads_lost_word(const SpirvCompute& b, const RegState& state, const Rdna2Inst& in) {

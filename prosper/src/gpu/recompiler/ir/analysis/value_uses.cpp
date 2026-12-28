@@ -72,6 +72,16 @@ void add_read(const Rdna2Inst& in, const WordRead& read, ScalarWords& values,
         if (word <= kSccWord) words.set(word);
 }
 
+// CONFIDENCE: HIGH -- ISA 70648 12.1, 12.3: bitwise operations, a move and a select. SCC, where one
+// writes it, depends on both words.
+bool works_word_by_word(const Rdna2Inst& in) {
+    if (in.fmt == Rdna2Format::SOP1)
+        return in.opcode == kSop1OpcodeMovB64 || in.opcode == kSop1OpcodeNotB64;
+    return in.fmt == Rdna2Format::SOP2 &&
+           (in.opcode == 0x0b ||   // s_cselect_b64, s_and_b64 .. s_xnor_b64
+            (in.opcode >= kSop2OpcodeAndB64 && in.opcode <= 0x1d && in.opcode % 2 != 0));
+}
+
 }   // namespace
 
 ScalarWords scalar_reads(const Rdna2Inst& in, const StepProgram& program, const Step& step) {
@@ -128,7 +138,24 @@ ValueUses::Effect ValueUses::effect_of(const Rdna2Inst& in, const StepProgram& p
                             in.fmt == Rdna2Format::SOPK || in.fmt == Rdna2Format::SOPC;
     effect.passes_on = scalar_alu && described && whole && !relative && effect.results.any() &&
                        row.control == Rdna2ControlFlow::None;
+    if (effect.passes_on && works_word_by_word(in) && in.dst.value >= 0 &&
+        in.dst.value + 1 < static_cast<int>(kSccWord)) {
+        effect.half_result = static_cast<WordId>(in.dst.value);
+        for (uint32_t k = 0; k < in.n_src && k < std::size(in.src); ++k)
+            if (in.src[k].kind == OperandKind::SGPR || in.src[k].kind == OperandKind::Special)
+                for (int half = 0; half < 2; ++half)
+                    add_range(effect.halves[half], in.src[k].value + half, 1);
+    }
     return effect;
+}
+
+ScalarWords ValueUses::needed(const Effect& effect, const ScalarWords& after) {
+    if (effect.half_result == kNoWord || (effect.results.test(kSccWord) && after.test(kSccWord)))
+        return effect.values;
+    ScalarWords words = effect.values & ~(effect.halves[0] | effect.halves[1]);   // SCC
+    for (size_t half = 0; half < 2; ++half)
+        if (after.test(effect.half_result + half)) words |= effect.halves[half] & effect.values;
+    return words;
 }
 
 ValueUses::ValueUses(std::span<const Rdna2Inst> ins, const StepOptions& options, Use kind) {
@@ -138,7 +165,14 @@ ValueUses::ValueUses(std::span<const Rdna2Inst> ins, const StepOptions& options,
     for (size_t i = 0; i < ins.size(); ++i)
         effects_.push_back(effect_of(ins[i], program, program.steps[i]));
     if (kind != Use::Value)
-        for (Effect& effect : effects_) effect.values |= std::exchange(effect.resources, {});
+        for (size_t i = 0; i < ins.size(); ++i) {
+            effects_[i].values |= std::exchange(effects_[i].resources, {});
+            // The step of a store names no descriptor.
+            for (uint32_t k = 0; k < ins[i].n_src && k < std::size(ins[i].src); ++k)
+                if (resource_operand(ins[i], k) && (ins[i].src[k].kind == OperandKind::SGPR ||
+                                                    ins[i].src[k].kind == OperandKind::Special))
+                    add_range(effects_[i].values, ins[i].src[k].value, resource_words(ins[i], k));
+        }
     if (kind == Use::AnyRead)
         for (Effect& effect : effects_) effect.passes_on = false;
     after_.resize(ins.size());
@@ -169,7 +203,7 @@ void ValueUses::solve(std::span<const Rdna2Inst> ins) {
                 const Effect& effect = effects_[i];
                 const bool uses = used(effect, words);
                 words &= ~effect.kills;
-                if (uses) words |= effect.values;
+                if (uses) words |= needed(effect, after_[i]);
             }
             changed |= words != live[at];
             live[at] = words;
@@ -182,17 +216,12 @@ bool ValueUses::reads_value(uint32_t inst, WordId word) const {
     if (inst >= effects_.size() || word > kSccWord) return true;
     const Effect& effect = effects_[inst];
     if (!used(effect, after_[inst])) return false;
-    return effect.values.test(word) || !effect.resources.test(word);
+    return needed(effect, after_[inst]).test(word) ||
+           (!effect.values.test(word) && !effect.resources.test(word));
 }
 
 bool ValueUses::has_effect(uint32_t inst) const {
     return inst >= effects_.size() || used(effects_[inst], after_[inst]);
-}
-
-bool ValueUses::updates_used_word(uint32_t inst) const {
-    if (inst >= effects_.size()) return true;
-    const Effect& effect = effects_[inst];
-    return (effect.results & effect.values & after_[inst]).any();
 }
 
 }   // namespace prosper::gpu::ir::analysis

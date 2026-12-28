@@ -245,63 +245,6 @@ TEST(DispatcherEntryActiveWords, TheRegisterInventoryCountsEveryImageAddress) {
 
 // ---- which memory reads complete the current EXEC's words -------------------------------------
 
-struct Facts {
-    ActiveVectorWords state;
-    std::set<int> relayed = {1, 2, 8, 9, 20};   // never written on some path
-    std::set<int> masks;
-    std::set<int> scalar_words;
-    Facts() {
-        state.enabled = true;
-        state.current = {0, 1};   // v1 is relayed but genuine wherever the current EXEC runs
-        for (int reg = 0; reg < 28; ++reg) scalar_words.insert(reg);
-    }
-    bool defined(const Words& words) {
-        return active_vector_sources_defined(state, decode(words), relayed, masks, scalar_words, {},
-                                             true);
-    }
-};
-
-TEST(DispatcherEntryActiveWords, LdsReadsWithACurrentAddressAreGenuineInTheCurrentExec) {
-    Facts facts;
-    EXPECT_TRUE(facts.defined(lds_v8()));
-    EXPECT_FALSE(facts.defined(lds_v8_v20())) << "the address is missing in the current EXEC";
-    EXPECT_FALSE(facts.defined({0xd8d40000u, 0x08000000u})) << "ds_swizzle reads other lanes";
-    EXPECT_FALSE(facts.defined({0xd8da0000u, 0x08000000u})) << "GDS is device-global";
-}
-
-TEST(DispatcherEntryActiveWords, ImageReadsNeedEveryAddressAndDescriptorWord) {
-    Facts facts;
-    EXPECT_TRUE(facts.defined(image_v8()));
-    EXPECT_TRUE(facts.defined({0xf0000108u, 0x00040800u}));   // consecutive v[0:1]
-    EXPECT_FALSE(facts.defined(image_v8_v20())) << "the second address is missing";
-    facts.relayed.erase(20);
-    EXPECT_FALSE(facts.defined(image_v8_v20()))
-        << "an address must be current, not merely unrelayed";
-    facts.relayed.insert(20);
-    EXPECT_FALSE(facts.defined({0xf0000110u, 0x00040800u})) << "3D reads v2, never written";
-    EXPECT_FALSE(facts.defined({0xf0000108u, 0x40040800u})) << "an A16 layout is not modelled";
-    EXPECT_FALSE(facts.defined({0xf0000108u, 0x80040800u})) << "D16 keeps half of each word";
-    EXPECT_FALSE(facts.defined({0xf0010108u, 0x00040800u})) << "TFE adds a status word";
-    EXPECT_FALSE(facts.defined({0xf0200108u, 0x00040800u})) << "image_store writes no result";
-    facts.scalar_words.erase(19);
-    EXPECT_FALSE(facts.defined(image_v8())) << "a T# word without a value";
-    facts.scalar_words.insert(19);
-    EXPECT_TRUE(facts.defined({0xf09c0f08u, 0x00c40800u}));   // image_sample_lz, sampler s[24:27]
-    facts.scalar_words.erase(24);
-    EXPECT_FALSE(facts.defined({0xf09c0f08u, 0x00c40800u})) << "an S# word without a value";
-}
-
-TEST(DispatcherEntryActiveWords, FormatLoadsAreCompleteButTheirStatusFormsAreNot) {
-    Facts facts;
-    EXPECT_TRUE(facts.defined({0xe0002000u, 0x80020800u}));   // buffer_load_format_x v8, v0
-    EXPECT_TRUE(facts.defined({0xe00c2000u, 0x80020800u}));   // buffer_load_format_xyzw
-    EXPECT_TRUE(facts.defined({0xe8b02000u, 0x80020800u}));   // tbuffer_load_format_x
-    EXPECT_FALSE(facts.defined({0xe0002000u, 0x80820800u})) << "MUBUF TFE";
-    EXPECT_FALSE(facts.defined({0xe8b02000u, 0x80820800u})) << "MTBUF TFE";
-    EXPECT_FALSE(facts.defined({0xe2002000u, 0x80020800u})) << "buffer_load_format_d16_x";
-    EXPECT_FALSE(facts.defined({0xe0002000u, 0x80020814u})) << "v20 address";
-}
-
 // ---- A: a memory read completed under A survives the dispatcher edge under A ------------------
 
 // save; A; execz R; <read v8>; [edge: execz R]; compare v8; R: restore.
@@ -546,26 +489,6 @@ TEST(DispatcherEntryActiveWords, ALaneMaskSelectKeepsItsSelectedWordsGenuine) {
     // An absent mask, and one defined on one path only, are refused at the select itself.
     refused(compile(selected_edge(cat({mask28(), select_v8_30()}))), 7);
     refused(compile(selected_edge(cat({{scalar_test, 0xbf850002u}, mask28(), select_v8_28()}))), 9);
-}
-
-// The rule itself: the MASK must be a live MUST mask with no relayed word, and only SRC2 of
-// v_cndmask_b32 is read that way.
-TEST(DispatcherEntryActiveWords, OnlyALiveUnrelayedMaskIsALaneWiseSelector) {
-    Facts facts;
-    facts.state.current = {0, 8};
-    const auto defined = [&](const Words& words, const std::set<int>& relayed_words = {}) {
-        return active_vector_sources_defined(facts.state, decode(words), facts.relayed, facts.masks,
-                                             facts.scalar_words, relayed_words, true);
-    };
-    for (int reg = 0; reg < 32; ++reg) facts.scalar_words.erase(reg);
-    EXPECT_FALSE(defined(select_v8_28())) << "s[28:29] is not a mask";
-    facts.masks.insert(28);
-    EXPECT_TRUE(defined(select_v8_28()));
-    EXPECT_FALSE(defined(select_v8_28(), {29})) << "a relayed high word";
-    EXPECT_FALSE(defined(select_v8_28(), {28})) << "a relayed low word";
-    EXPECT_FALSE(defined(select_v20_28())) << "v20 is relayed and not current";
-    // v_add_f32_e64 v10, v8, s28: an ordinary scalar DATA source is not a mask read.
-    EXPECT_FALSE(defined({0xd503000au, 0x00003908u}));
 }
 
 }   // namespace

@@ -51,6 +51,22 @@ INSTANTIATE_TEST_SUITE_P(
              saved_mask("5") +
                  "s_mov_b64 vcc, s[4:5]\ns_cbranch_vccz L1\ns_mov_b32 vcc_lo, 9\nL1:\n" +
                  kReadBoth},
+        // Only the word that both paths have as a number is read behind the branch.
+        Case{"one_word_read",
+             saved_mask("5") +
+                 "s_mov_b64 vcc, s[4:5]\ns_cbranch_vccz L1\ns_mul_i32 vcc_lo, 9, 1\nL1:\n"
+                 "v_add_nc_u32_e32 v3, vcc_lo, v0\n"},
+        // A number computed into one half ends the mask. A later reader of the mask must not get the
+        // old one; making it from the number and the half that is left is not implemented.
+        Case{"half_a_mask_replaced",
+             saved_mask("5") + "s_mov_b64 vcc, s[4:5]\ns_mul_i32 vcc_hi, 9, 1\n"
+                               "v_cndmask_b32_e64 v3, 3, 7, vcc\n",
+             Verdict::Refused},
+        // A half reloaded from a lane ends the comparison that was in VCC in the same way.
+        Case{"half_a_mask_reloaded",
+             saved_mask("5") + "v_writelane_b32 v5, exec_hi, 0\ns_mov_b64 vcc, s[4:5]\n"
+                               "v_readlane_b32 vcc_hi, v5, 0\nv_cndmask_b32_e64 v3, 3, 7, vcc\n",
+             Verdict::Refused},
         // The branch that is taken when VCC is NOT empty proves nothing about its words.
         Case{"skips_when_set",
              saved_mask("5") +

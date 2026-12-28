@@ -1,0 +1,77 @@
+// unused_scalars.cpp -- see unused_scalars.hpp.
+#include "gpu/recompiler/unused_scalars.hpp"
+
+#include "gpu/recompiler/ir/analysis/value_uses.hpp"
+#include "gpu/recompiler/rdna2_decode.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <optional>
+
+namespace prosper::gpu {
+namespace {
+
+constexpr uint32_t kNop = 0xbf800000u;
+
+constinit std::atomic<bool> as_written{false};
+
+// S_MOV_B64 and S_CSELECT_B64 as their B32 form. Neither writes SCC. CONFIDENCE: HIGH -- an inline
+// float is a double in the B64 form, so its low word is another number there; every other source
+// here has the same low word in both forms.
+std::optional<uint32_t> low_word_form(const Rdna2Inst& in) {
+    const bool move = in.fmt == Rdna2Format::SOP1 && in.opcode == kSop1OpcodeMovB64;
+    const bool select = in.fmt == Rdna2Format::SOP2 && in.opcode == kSop2OpcodeCselectB64;
+    if (!move && !select) return std::nullopt;
+    for (uint32_t k = 0; k < in.n_src; ++k) {
+        const Operand& source = in.src[k];
+        const bool vcc = source.kind == OperandKind::Special && source.value == 106;
+        if (source.kind != OperandKind::SGPR && source.kind != OperandKind::InlineInt &&
+            source.kind != OperandKind::Literal && !vcc)
+            return std::nullopt;
+    }
+    return in.words[0] - (move ? 1u << 8 : 1u << 23);   // one less in the opcode field
+}
+
+// The walk ends at the first s_endpgm. What stands behind it can use any word.
+bool leaves_the_walk(const std::vector<Rdna2Inst>& ins) {
+    return std::ranges::any_of(ins, [&](const Rdna2Inst& in) {
+        return in.fmt == Rdna2Format::SOPP && in.opcode >= 0x02 && in.opcode <= 0x09 &&
+               in.opcode != 0x03 && int64_t{in.pc} + 1 + in.simm16 > int64_t{ins.back().pc};
+    });
+}
+
+}   // namespace
+
+void translate_programs_as_written() noexcept {
+    as_written.store(true, std::memory_order_relaxed);
+}
+
+std::vector<uint32_t> without_unused_scalars(const uint32_t* code, size_t dwords,
+                                             uint32_t wave_size) {
+    if (as_written.load(std::memory_order_relaxed)) return {};
+    std::vector<Rdna2Inst> ins;
+    rdna2_walk(code, dwords, ins);
+    if (ins.empty() || ins.back().fmt != Rdna2Format::SOPP || ins.back().opcode != 0x01 ||
+        leaves_the_walk(ins))
+        return {};
+    const ir::analysis::ValueUses uses(ins, {.wave_size = wave_size},
+                                       ir::analysis::Use::ValueOrResource);
+    std::vector<uint32_t> out;
+    for (uint32_t i = 0; i < ins.size(); ++i) {
+        const Rdna2Inst& in = ins[i];
+        const bool unused = !uses.has_effect(i);
+        std::optional<uint32_t> narrow;
+        if (!unused && in.dst.value >= 0 && in.dst.value <= 106 &&
+            !uses.live_after(i).test(static_cast<size_t>(in.dst.value) + 1))
+            narrow = low_word_form(in);
+        if (!unused && !narrow) continue;
+        if (out.empty()) out.assign(code, code + dwords);
+        if (unused)
+            std::fill_n(out.begin() + in.pc, in.len_dwords, kNop);
+        else
+            out[in.pc] = *narrow;
+    }
+    return out;
+}
+
+}   // namespace prosper::gpu

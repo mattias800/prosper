@@ -59,6 +59,10 @@ bool arbitrary_placeholder_retry_active() {
     return current && current->allow;
 }
 
+void doubt_unwritten_word() {
+    if (current) current->doubted = true;
+}
+
 bool defer_dispatcher_retry() {
     if (!current || !current->structured_first ||
         !(current->allow || current->eligible || current->doubted))

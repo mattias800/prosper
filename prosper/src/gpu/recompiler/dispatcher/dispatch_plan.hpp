@@ -4,6 +4,7 @@
 
 #include "gpu/recompiler/diagnostics_enabled.hpp"
 #include "gpu/recompiler/dispatcher/dispatch_facts.hpp"
+#include "gpu/recompiler/ir/cfg/guest_cfg.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 
 #include <cstddef>
@@ -70,7 +71,6 @@ struct DispatchShape {
 using EventForPc = std::unordered_map<uint32_t, uint32_t>;
 
 struct ServicePlan {
-    std::set<uint32_t> start_set;   // guest PCs that begin a block
     // The services this dispatcher synchronizes: the service predicate that SplitPolicy carries
     // into build_guest_cfg (IR_CONTROL_FLOW_PLAN step 5).
     std::unordered_set<uint32_t> service_pcs;
@@ -119,6 +119,7 @@ struct ScratchLayout {
 
 // The dispatcher's basic blocks, one switch case candidate each, in program order.
 struct DispatchBlocks {
+    ir::cfg::GuestCfg cfg;   // the graph; `starts` and `successors` are read from it
     std::vector<uint32_t> starts;
     std::unordered_map<uint32_t, uint32_t> block_for_pc;
     std::vector<std::vector<uint32_t>> successors;
@@ -231,7 +232,7 @@ std::set<int> find_static_mask_keys(const std::vector<Rdna2Inst>& ins, const Reg
 // Leaves blocks.starts empty when the region has no usable first block.
 DispatchBlocks plan_blocks(const SpirvCompute& b, const DispatchRequest& request,
                            const DispatchShape& shape, const ServicePlan& services,
-                           const ServiceRecognizers& recognize, const DispatchRegisters& registers);
+                           const DispatchRegisters& registers);
 void plan_registers(const SpirvCompute& b, const DispatchRequest& request, const RegState& initial,
                     const DispatchShape& shape, DispatchRegisters& registers);
 EntryM0Tokens plan_entry_m0_tokens(const std::vector<Rdna2Inst>& ins, const RegState& initial,

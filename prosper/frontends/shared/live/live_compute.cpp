@@ -5965,28 +5965,10 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                     prosper::host::guest_write_watch_notify_host_write(
                         reinterpret_cast<uintptr_t>(destination), buffer.guest_bytes);
                 }
-                // #2265: mirror of the upload -- per-layer 2D retile at the physical slice stride.
-                const uint32_t texel_bytes = shader_resource_atomic_texel_bytes(*buffer.resource);
-                const size_t layer_linear_bytes = static_cast<size_t>(buffer.resource->width) *
-                                                  buffer.resource->height * texel_bytes;
                 {
                     ComputeBufferCostScope cost(timing.enabled, timing.guest_layout_ms);
-                    for (uint32_t layer = 0; layer < buffer.atomic_layers; ++layer) {
-                        uint8_t* dst = destination + layer * buffer.atomic_slice_bytes;
-                        const uint8_t* src = result + layer * layer_linear_bytes;
-                        if (buffer.resource->tile_mode) {
-                            tile_surface(dst, src, buffer.resource->width, buffer.resource->height,
-                                         buffer.resource->tile_mode, 0, texel_bytes);
-                        } else {
-                            const size_t tight_pitch =
-                                static_cast<size_t>(buffer.resource->width) * texel_bytes;
-                            const size_t destination_pitch = buffer.resource->linear_row_pitch_bytes
-                                ? buffer.resource->linear_row_pitch_bytes : tight_pitch;
-                            for (uint32_t y = 0; y < buffer.resource->height; ++y)
-                                std::memcpy(dst + y * destination_pitch,
-                                            src + y * tight_pitch, tight_pitch);
-                        }
-                    }
+                    tile_atomic_image(destination, result, *buffer.resource,
+                                      atomic_image_staging_extents(*buffer.resource));
                 }
                 {
                     ComputeBufferCostScope cost(timing.enabled, timing.result_map_ms);
@@ -7826,29 +7808,11 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                 const uint8_t* source = resource_bytes_for(resource, buffers[i].guest_bytes);
                 if (buffers[i].atomic_image) {
                     buffers[i].linear_seed.resize(buffers[i].bytes);
-                    // #2265: per-layer 2D detile at the physical slice stride, into a tightly
-                    // packed linear volume. Deliberately NOT detile_volume(): that is for a 3D
-                    // texture, where Z participates in the mode-27 pipe-XOR swizzle. A 2D_ARRAY's
-                    // slices are independently tiled 2D surfaces separated by a stride, so using
-                    // the volume path here would compile, run, and produce plausible garbage.
-                    const uint32_t texel_bytes = shader_resource_atomic_texel_bytes(*resource);
-                    const size_t layer_linear_bytes =
-                        static_cast<size_t>(resource->width) * resource->height * texel_bytes;
-                    for (uint32_t layer = 0; layer < buffers[i].atomic_layers; ++layer) {
-                        uint8_t* dst = buffers[i].linear_seed.data() + layer * layer_linear_bytes;
-                        const uint8_t* src = source + layer * buffers[i].atomic_slice_bytes;
-                        if (resource->tile_mode) {
-                            detile_surface(dst, src, resource->width, resource->height,
-                                           resource->tile_mode, 0, texel_bytes);
-                        } else {
-                            const size_t tight_pitch =
-                                static_cast<size_t>(resource->width) * texel_bytes;
-                            const size_t source_pitch = resource->linear_row_pitch_bytes
-                                ? resource->linear_row_pitch_bytes : tight_pitch;
-                            for (uint32_t y = 0; y < resource->height; ++y)
-                                std::memcpy(dst + y * tight_pitch,
-                                            src + y * source_pitch, tight_pitch);
-                        }
+                    if (!detile_atomic_image(buffers[i].linear_seed.data(), source, *resource,
+                                             staging)) {
+                        skip_buffer(descriptor.binding, resource,
+                                    "atomic-image layout without a detiler");
+                        break;
                     }
                     if (prosper::frontend::storage_dcc_plane_is_zero_clear(buffers[i].dcc))
                         std::fill(buffers[i].linear_seed.begin(), buffers[i].linear_seed.end(), 0);

@@ -283,6 +283,7 @@ enum : uint32_t {
     Op_Bitcast = 124,
     Op_CompositeConstruct = 80,
     Op_CompositeExtract = 81,
+    Op_CopyObject = 83,
     Op_IAdd = 128,
     Op_FAdd = 129,
     Op_ISub = 130,
@@ -1053,6 +1054,7 @@ inline bool ordinary_portable_wave64_masks(const SpirvCompute& b) {
 }
 
 struct SavedB64MaskSnapshot {
+    uint32_t vcc = 0;   // the mask in VCC
     // Instruction-order architectural writes only; load_state does not use this snapshot.
     bool portable_numeric_replacement = false;
     // Agreement proof for this exact READFIRSTLANE input, captured before emission.
@@ -1068,6 +1070,17 @@ struct SavedB64MaskSnapshot {
     ScalarSourceMarks condition_marks;
     RelativeBankPublication relative_bank_publication;
 };
+
+// The same for VCC, whose mask is not in `sreg_bool` alone: a dword written to either half ends the
+// mask that was there, unless the lowering of `in` made a new one.
+inline void expire_vcc_mask(RegState& rs, const SavedB64MaskSnapshot& before, int reg) {
+    if ((reg != 106 && reg != 107) || rs.vector_wave_size == 32 || !rs.vcc ||
+        rs.vcc != before.vcc || rs.sreg_bool_b32.contains(106))
+        return;
+    rs.vcc = 0;
+    rs.sreg_bool.erase(106);
+    rs.sreg_bool_narrowed.erase(106);
+}
 
 inline void expire_saved_b64_mask(RegState& rs, const SavedB64MaskSnapshot& before, int reg,
                                   int preserved_pair = -1, bool mask_slot_reload = false) {
@@ -1592,6 +1605,10 @@ inline void record_scalar_write(RegState& rs, const Rdna2Inst& in,
                     writes_b64_mask || publishes_reloaded_mask || publishes_portable_half ? base
                                                                                           : -1,
                     publishes_reloaded_mask);
+                const bool completes_mask = std::exchange(rs.reload_completed_mask, false);
+                if (!writes_b64_mask && !publishes_reloaded_mask && !publishes_portable_half &&
+                    !completes_mask)
+                    expire_vcc_mask(rs, saved_b64_masks_before, reg);
             }
             if (!rs.sreg_bool_b32.contains(reg) ||
                 ((writes_b32_mask || keeps_b32_reload) && reg == base))

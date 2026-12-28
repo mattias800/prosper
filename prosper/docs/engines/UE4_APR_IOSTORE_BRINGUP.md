@@ -998,7 +998,7 @@ flush-async-loading shape: the game thread polls package-loading state that the 
 never advance. The question for the next session is which completion/user-event the async-loading
 pipeline is missing (the IoDispatcher threads wait on their OWN user-event equeues, AddUserEvent
 id=-1 — force-posting those was already shown in #180 to wake them to empty queues). Also worth
-wiring: new unimplemented NIDs on this path — libSceAgc dbOlWdppb4o, qj7QZpgr9Uw, bbFueFP+J4k,
+wiring: new unimplemented NIDs on this path — libSceAgc dbOlWdppb4o, qj7QZpgr9Uw (context save/restore, since #5714), bbFueFP+J4k,
 xSAR0LTcRKM, w6Dj1VJt5qY; libSceVideoOut MTxxrOCeSig, U2JJtSqNKZI; plus the
 sceVideoOutGetOutputStatus struct fill (issue #82) which this boot now hits with a warning.
 
