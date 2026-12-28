@@ -24,7 +24,8 @@ struct Shared {
     // Covered faults that could not be moved off their stack, for want of a handler stack mostly.
     std::atomic<uint64_t> undelivered{0};
     // The fault the slot's handler declined. When it comes back it goes to the ordinary handlers.
-    // Any other fault means that the instruction got through meanwhile. Written by the thread
+    // Any other fault means that the instruction got through meanwhile, which is rare: a fault that
+    // cured itself is repeated without a decline, up to a limit. Written by the thread
     // itself, read while the process is stopped.
     struct Declined {
         uint64_t rip = 0, address = 0;

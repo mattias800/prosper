@@ -13,7 +13,7 @@
 namespace prosper::gpu {
 
 bool guest_readable(uint64_t address, uint32_t bytes);
-bool guest_writable(uint64_t address, uint32_t bytes);
+bool guest_store_allowed(uint64_t address, uint32_t bytes);
 
 namespace {
 
@@ -114,17 +114,16 @@ bool atomic_source_shape(const ShaderResource& resource, bool expanded) {
         resource.host_data_size >= kGta5PackedPointerAtomicBindingBytes;
     return resource.cls == ResourceClass::ConstantBuffer &&
            resource.fetch_pc == kGta5PackedPointerAtomicSourcePc &&
-           resource.size == expected_size &&
-           resource.stride == 0u && resource.table_index_count == 0u &&
-           resource.srt_offset == UINT32_MAX && resource.sgpr_base == UINT32_MAX &&
-           resource.gpu_addr > 0x10000u && (resource.gpu_addr & 7u) == 0u &&
-           resource.scalar_raw_pointer_word_hi != UINT32_MAX &&
+           resource.size == expected_size && resource.stride == 0u &&
+           resource.table_index_count == 0u && resource.srt_offset == UINT32_MAX &&
+           resource.sgpr_base == UINT32_MAX && resource.gpu_addr > 0x10000u &&
+           (resource.gpu_addr & 7u) == 0u && resource.scalar_raw_pointer_word_hi != UINT32_MAX &&
            (resource.scalar_raw_pointer_word_hi & 0xffffu) ==
                static_cast<uint32_t>(resource.gpu_addr >> 32u) &&
            (resource.scalar_raw_pointer_word_hi & kGta5PackedPointerRawWordHiMetadataMask) == 0u &&
            (complete_host ||
             (guest_readable(resource.gpu_addr, kGta5PackedPointerAtomicBindingBytes) &&
-             guest_writable(resource.gpu_addr, kGta5PackedPointerAtomicBindingBytes)));
+             guest_store_allowed(resource.gpu_addr, kGta5PackedPointerAtomicBindingBytes)));
 }
 
 const uint8_t* complete_source_bytes(const ShaderResource& source) {

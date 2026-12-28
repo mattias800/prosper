@@ -234,6 +234,21 @@ TEST_F(OffStackFaultsDeathTest, SoDoesARaisedException) {
         },
         testing::ExitedWithCode(7), "own crash report");
 }
+LONG WINAPI report_breakpoint(EXCEPTION_POINTERS* info) {
+    const auto* const at = static_cast<const uint8_t*>(info->ExceptionRecord->ExceptionAddress);
+    if (info->ExceptionRecord->ExceptionCode != EXCEPTION_BREAKPOINT || *at != 0xcc) std::_Exit(6);
+    return report(info);
+}
+TEST_F(OffStackFaultsDeathTest, SoDoesABreakpointAndNamesItsPlace) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+        {
+            SetUnhandledExceptionFilter(report_breakpoint);
+            __asm__ volatile("int3");
+            std::_Exit(9);
+        },
+        testing::ExitedWithCode(7), "own crash report");
+}
 TEST_F(OffStackFaultsDeathTest, SoDoesAStackOverflow) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(

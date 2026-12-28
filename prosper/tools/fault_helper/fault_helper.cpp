@@ -170,6 +170,11 @@ private:
         context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
         if (!thread || !GetThreadContext(thread, &context))
             return let_it_crash(event, DBG_EXCEPTION_NOT_HANDLED);
+        if (record.ExceptionCode == EXCEPTION_BREAKPOINT) {   // the thread stands behind it
+            context.Rip = reinterpret_cast<uintptr_t>(record.ExceptionAddress);
+            SetThreadContext(thread, &context);
+            return let_it_crash(event, DBG_CONTINUE);
+        }
         context.Rip = reinterpret_cast<uintptr_t>(&RaiseException);   // the same in every process
         context.Rsp = (context.Rsp & ~uint64_t{15}) - 8;   // as after a call
         context.Rcx = record.ExceptionCode;

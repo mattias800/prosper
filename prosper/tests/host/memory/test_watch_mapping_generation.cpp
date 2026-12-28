@@ -256,18 +256,20 @@ void test_production_wiring() {
     check_wrapped(watch, "mprotect(", "watch_",
                   "wiring: every protection change in guest_write_watch.cpp's POSIX arm routes "
                   "through watch_mprotect()");
-    check_wrapped(watch, "VirtualProtect(", "watch_virtual_",
-                  "wiring: every protection change in guest_write_watch.cpp's Windows arm routes "
-                  "through watch_virtual_protect()");
-    // The ordering, pinned on BOTH of this file's wrappers exactly as it is on the handler's.
+    // Windows changes protections in hidden_pages.cpp, behind protect_pages(). One call of it here,
+    // in the wrapper, and none past it.
+    check(watch.find("VirtualProtect(") == std::string::npos,
+          "wiring: guest_write_watch.cpp does not call VirtualProtect() behind the wrapper's back");
+    // The ordering, pinned on BOTH arms of this file's wrapper exactly as it is on the handler's.
     // This replaces a "the notifier is mentioned somewhere in this file" check, which was green
     // for every arrangement of these five lines including the broken one.
     check_notify_after(watch, "int watch_mprotect(void* addr, size_t len, int prot)", "mprotect(",
                        "wiring: guest_write_watch.cpp's watch_mprotect() publishes AFTER the "
                        "mprotect");
-    check_notify_after(watch, "BOOL watch_virtual_protect(", "VirtualProtect(",
-                       "wiring: guest_write_watch.cpp's watch_virtual_protect() publishes AFTER "
-                       "the VirtualProtect");
+    check_notify_after(watch, "int watch_mprotect(void* addr, size_t len, int prot)",
+                       " protect_pages(",
+                       "wiring: guest_write_watch.cpp's watch_mprotect() publishes AFTER the "
+                       "Windows protect_pages()");
 
     std::string header;
     if (!read_file(PROSPER_GUEST_MEMORY_MAP_SOURCE, header)) {

@@ -177,10 +177,10 @@ bool udprov_collection_enabled() {
 }
 } // namespace
 
-// Readability probe (gpu_executor.cpp, declared in gpu_execute.hpp): page-granular check that a
-// guest range is mapped, so the Jump fold below never walks an unmapped segment address.
+// Page-granular checks (gpu_execute.hpp); the Jump fold below never walks an unmapped segment.
 bool guest_readable(uint64_t addr, uint32_t bytes);
-bool guest_writable(uint64_t addr, uint32_t bytes);
+bool guest_store_allowed(uint64_t addr, uint32_t bytes);
+bool open_for_guest_store(uint64_t addr, uint32_t bytes);
 // Guest GPU writes invalidate renderer-owned copies of overlapping resources.
 void notify_guest_gpu_write(uint64_t addr, uint64_t size);
 static void notify_pending_writer_store(const Pm4Command& c, uint64_t addr, uint64_t size) {
@@ -2584,7 +2584,7 @@ static DmaDataForm dma_data_form(const Pm4Command& c, bool source_materialized =
         return pending_memory_ranges_accepted(
             {c.dd_dst, c.dd_bytes}, ranges, [readable](uint64_t address, uint32_t bytes) {
                 return (!readable || guest_readable(address, bytes)) &&
-                       (guest_writable(address, bytes) ||
+                       (guest_store_allowed(address, bytes) ||
                         prosper::guest_memory_gpu_write_supported(address, bytes));
             });
     };
@@ -2629,7 +2629,7 @@ static void report_invalid_dma_data(const Pm4Command& c, const char* reason = nu
                                     bool has_source = false) {
     // A skipped immediate init leaves the label pointer-valued; a failed copy has no such protocol.
     if (dma_data_immediate_source(c)) label_hist_dma_skip(c.dd_dst);
-    const bool writable = guest_writable(c.dd_dst, c.dd_bytes) ||
+    const bool writable = guest_store_allowed(c.dd_dst, c.dd_bytes) ||
                           prosper::guest_memory_gpu_write_supported(c.dd_dst, c.dd_bytes);
     report_dropped_dma_data(c, reason, !has_source && dma_data_address_source(c), writable);
 }
@@ -2641,7 +2641,7 @@ static bool dma_store_ranges(const Pm4Command& c, const uint8_t* source,
     std::vector<uint8_t> fill;
     for (const auto& range : ranges) {
         const uint64_t address = c.dd_dst + range.offset;
-        if (guest_writable(address, range.bytes) && !force_backing) {
+        if (!force_backing && open_for_guest_store(address, range.bytes)) {
             auto* target = reinterpret_cast<uint8_t*>(address);
             if (source)
                 memmove(target, source + range.offset, range.bytes);
@@ -2821,8 +2821,8 @@ static bool honor_dma_data(const Pm4Command& c, uint64_t retained_packet_addr = 
         // Different writable guest VAs can still overlap in the same physical direct backing.
         // std::memmove sees only the virtual ranges and cannot choose the physical copy direction,
         // so route that exact topology through the backing-aware helper as well.
-        const bool hidden_direct_overlap = !authoritative_source &&
-            guest_writable(c.dd_dst, c.dd_bytes) &&
+        const bool hidden_direct_overlap =
+            !authoritative_source && guest_store_allowed(c.dd_dst, c.dd_bytes) &&
             prosper::guest_memory_gpu_write_supported(c.dd_dst, c.dd_bytes) &&
             prosper::guest_memory_topology_relation(c.dd_dst, c.dd_bytes, c.dd_src, c.dd_bytes) ==
                 prosper::GuestMemoryTopologyRelation::Overlap;
