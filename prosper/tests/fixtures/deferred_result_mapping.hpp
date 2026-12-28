@@ -79,7 +79,7 @@ inline bool page_writable(uint8_t* at) {
 
 class DeferredResultMapping {
 public:
-    static constexpr uint64_t kPhys = 0x100000;
+    static constexpr uint64_t kPhys = 0x100000, kGuestPage = 0x4000;   // the console's page
 
     explicit DeferredResultMapping(uint64_t size) : size_(size) {
         fd_ = memfd_create("results", MFD_ALLOW_SEALING);
@@ -99,12 +99,33 @@ public:
     bool ok() const { return ok_ && view_[0] && view_[1]; }
     uint8_t* view(int i) const { return view_[i]; }
     uint8_t* map() {
-        void* view = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, kPhys);
-        if (view == MAP_FAILED) return nullptr;
-        host::deferred_guest_results_map(reinterpret_cast<uint64_t>(view), size_, kPhys, 3);
-        host::guest_write_watch_notify_direct_mapping_added(reinterpret_cast<uint64_t>(view), size_,
-                                                            kPhys, 3);
-        return static_cast<uint8_t*>(view);
+        return map([](uint64_t page) { return page; });
+    }
+    // A view that shows the 16 KiB pages of the memory in another order.
+    template <typename Order>
+    uint8_t* map(Order&& shown_at) {
+        const uint64_t pages = size_ / kGuestPage;
+        void* room =
+            mmap(nullptr, size_ + kGuestPage, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (room == MAP_FAILED) return nullptr;
+        const uint64_t skew =
+            (kGuestPage - reinterpret_cast<uint64_t>(room) % kGuestPage) % kGuestPage;
+        uint8_t* view = static_cast<uint8_t*>(room) + skew;
+        // One mapping for each run of pages.
+        for (uint64_t first = 0, past = 0; first * kGuestPage < size_; first = past) {
+            const uint64_t phys = kPhys + shown_at(first) * kGuestPage;
+            for (past = first + 1; past < pages && shown_at(past) == shown_at(past - 1) + 1;)
+                ++past;
+            uint8_t* at = view + first * kGuestPage;
+            const uint64_t bytes = (past < pages ? past * kGuestPage : size_) - first * kGuestPage;
+            if (mmap(at, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd_,
+                     static_cast<off_t>(phys)) == MAP_FAILED)
+                return nullptr;
+            host::deferred_guest_results_map(reinterpret_cast<uint64_t>(at), bytes, phys, 3);
+            host::guest_write_watch_notify_direct_mapping_added(reinterpret_cast<uint64_t>(at),
+                                                                bytes, phys, 3);
+        }
+        return view;
     }
     void unmap(uint8_t* view) const {
         if (!view) return;

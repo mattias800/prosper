@@ -1,3 +1,6 @@
+#include "gpu/memory/guest_memory_table.hpp"
+#include "gpu/recompiler/rdna2_decode.hpp"
+#include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/recompiler/rdna2_relative_vgpr_source.hpp"
 #include "gpu/recompiler/compiler_choices.hpp"
 #include "gpu/diagnostics/refused_shader_inputs.hpp"
@@ -7,6 +10,8 @@
 #include "gpu/recompiler/compiler_resource_access.hpp"
 #include "gpu/recompiler/compute_dispatch_launch.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -170,6 +175,18 @@ FragmentCompileCase carrier_for(uint64_t address, const ShaderResourceTable* tab
     c.reason = kCarrierReason;
     c.compiler = "refused-shader-inputs";
     c.program_address = address;
+    // The guest memory table is all of guest memory. A replay makes one of its own.
+    std::optional<ShaderResourceTable> without_guest_memory;
+    if (table && std::ranges::any_of(table->resources, &ShaderResource::guest_table)) {
+        without_guest_memory.emplace(*table);
+        std::erase_if(without_guest_memory->resources,
+                      [](const ShaderResource& r) { return r.guest_table != 0u; });
+        const auto directory =
+            guest_table_resource(*table, GuestTableResource::Directory)->host_data;
+        std::erase_if(without_guest_memory->owned_host_data,
+                      [&](const auto& bytes) { return bytes && bytes->data() == directory; });
+        table = &*without_guest_memory;
+    }
     own_fragment_compile_case_resources(c, table);
     uint64_t payload = 0;
     for (const auto& blob : c.blobs)
@@ -379,6 +396,23 @@ bool write_refused_compute_inputs(const std::filesystem::path& path, uint64_t pr
     return installed;
 }
 
+namespace {
+// What the live front end offers a program that loads by address (ADR 0042), over one made-up page:
+// the module does not depend on what is mapped.
+void offer_replay_guest_table(const std::vector<uint32_t>& code, ShaderResourceTable& resources) {
+    std::vector<Rdna2Inst> program;
+    rdna2_walk(code.data(), code.size(), program);
+    if (!has_unresolved_address_load(program, resources)) return;
+    const std::array<host::DirectMemoryRun, 1> page{{{0x4000000000ull, 0x4000, 0}}};
+    uint32_t binding = 4;
+    for (const ShaderResource& r : resources.resources) binding = std::max(binding, r.binding + 1);
+    const size_t first = resources.resources.size();
+    add_guest_memory_table(resources, *build_guest_memory_table(page, 0x4000));
+    for (size_t i = first; i < resources.resources.size(); ++i)
+        resources.resources[i].binding = binding++;
+}
+}   // namespace
+
 RefusedShaderReplay replay_refused_shader_inputs(const std::vector<uint32_t>& code,
                                                  const RefusedShaderInputs& inputs,
                                                  bool use_inputs) {
@@ -391,9 +425,15 @@ RefusedShaderReplay replay_refused_shader_inputs(const std::vector<uint32_t>& co
     if (use_inputs && !inputs.incomplete.empty()) replay.incomplete = inputs.incomplete;
     const bool table = use_inputs && inputs.has_resources;
     std::vector<CompilerResourceAccess> access;
+    ShaderResourceTable resources = inputs.resources;
+    if (table) offer_replay_guest_table(code, resources);
     if (table) {
-        for (size_t k = 0; k < inputs.resources.resources.size(); ++k) {
-            const ShaderResource& r = inputs.resources.resources[k];
+        for (size_t k = 0; k < resources.resources.size(); ++k) {
+            const ShaderResource& r = resources.resources[k];
+            if (k >= inputs.resources.resources.size()) {
+                access.push_back({&r, true, false, {}});
+                continue;
+            }
             const bool present = k < inputs.backing_present.size() && inputs.backing_present[k];
             const bool owned = present && inputs.backing_owned[k] && r.host_data;
             access.push_back({&r, present, owned,
@@ -414,7 +454,7 @@ RefusedShaderReplay replay_refused_shader_inputs(const std::vector<uint32_t>& co
         // The live compile key holds the recompile span (to S_ENDPGM, plus a proven PC-relative
         // table), not the dump's whole readable window: its length is part of the reject text.
         const size_t dwords = rdna2_recompile_code_span(code.data(), code.size());
-        spirv = recompile_compute(code.data(), dwords, table ? &inputs.resources : nullptr,
+        spirv = recompile_compute(code.data(), dwords, table ? &resources : nullptr,
                                   use_inputs ? inputs.compute : ComputeShaderConfig{},
                                   {RecompileDiagnosticStage::Compute, inputs.program_address});
     } catch (const std::exception& e) {

@@ -24,7 +24,9 @@ ScalarResults vector_scalar_results(const Rdna2Inst& in, bool wave32) {
         if (results.count < results.ranges.size())
             results.ranges[results.count++] = {base, wave32 ? 1u : 2u};
     };
-    if (writes_vcc_as_mask(in)) mask(106);
+    // In Wave32 a compare may name VCC_HI alone, and VCC_LO keeps what it holds.
+    const bool high = wave32 && in.fmt == Rdna2Format::VOPC && in.dst.value == 107;
+    if (writes_vcc_as_mask(in)) mask(high ? 107 : 106);
     if (rdna2_instruction_may_change_exec(in)) mask(126);
     return results;
 }

@@ -63,13 +63,13 @@ ScalarSourceRead scalar_source_read(const Rdna2Inst& in, uint32_t source) {
             // Storage/load/resinfo/BVH packets have no sampler, while sampled operations
             // consume the complete four-word S#.
             if (source == 1)
-                return in.opcode == 0xe6 ? ScalarSourceRead::Quad : ScalarSourceRead::Oct;
+                return rdna2_mimg_is_bvh(in) ? ScalarSourceRead::Quad : ScalarSourceRead::Oct;
             const bool storage_only_op =
                 in.opcode == 0x08 || in.opcode == 0x09 || in.opcode == 0x0f ||
                 (in.opcode >= 0x11 && in.opcode <= 0x1a && in.opcode != 0x13);
             if (source == 2)
                 return in.opcode == 0x00 || in.opcode == 0x01 || in.opcode == 0x0e ||
-                               in.opcode == 0xe6 || storage_only_op
+                               rdna2_mimg_is_bvh(in) || storage_only_op
                            ? ScalarSourceRead::None
                            : ScalarSourceRead::Quad;
             return ScalarSourceRead::B32;

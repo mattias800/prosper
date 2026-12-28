@@ -8,13 +8,19 @@ status: current
 Ancient's own engine on direct AGC, presented inside a CRT bezel with a retro-collection style
 wrapper (the guest creates `Rewind`, `Save Thread`, `Leaderboards Thread` and `TrophyThread`).
 
-**Rung 2** — the committed route reaches the wrapper's title/main menu and its HOW TO PLAY page in
-full colour at native 3840x2160. Tracker [#1880]; route `scripts/earthion/reach-title-menu.pad`.
+**Rung 3** (2026-12-28) — the first stage plays in full colour on
+`scripts/earthion/reach-gameplay.pad`, on a default launch at native 3840x2160. Tracker [#1880].
 
-Read this before forming a hypothesis about why the *game picture* is black. The single most
-expensive mistake available on this title is to attribute that blackness to the recompiler; that
-inference has now been tried and measured twice, and it has been wrong both times (#1590, and
-#1773 below).
+**What kept the picture black was one refused draw.** The pixel program `0x4101c1f00` puts the CRT
+afterglow over the game picture: `out = current + persistence * clamp(previous - current)`. The guest
+asks a render target group for a texture it does not have, ignores the error, and binds the words its
+stack happened to hold (#1590). Those words have the TYPE of a buffer. prosper refused the program for
+them, in every frame, and with it the only draw that carries the picture. Reading zeros there (an
+unbound texture) leaves the current picture without afterglow. The run log still names the site:
+`[t8-unbound] ... reason=no-image-in-user-data`.
+
+Open: whether the console's own garbage gives any afterglow is unknown; the calls listed at the end
+of this page are still unanswered.
 
 ## What is established
 
@@ -47,7 +53,7 @@ Consequences, both confirmed by measurement:
 name was added: a screen gated on the touch-pad click is unreachable by any scripted run, and the
 failure is silent because an unknown name parses as neutral.
 
-### The game picture is black except for the narration crawl
+### Before 2026-12-28: the game picture was black except for the narration crawl
 
 Measured inside the bezel interior (crop, downsample to 160x120, non-black threshold luma > 8):
 
@@ -112,6 +118,7 @@ One line per dead hypothesis, the evidence, and where it lives. Do not re-derive
 | The rung-3 wall is **menu navigation** — the main menu needs Up/Down plus Cross to start a game | **Falsified.** The menu is the wrapper's options menu and has no start item; its seven rows are all wrapper controls. The game's own HOW TO PLAY page binds **Start to the TOUCHPAD**, not to any menu row. Adding directional navigation to the committed route cannot reach gameplay. | this PR |
 | Pressing Start (touchpad) leaves the narration and reaches the title screen | **Not observed, and the route is proven to have been delivered.** 13 touch-pad presses read by the guest (`PROSPER_PAD_SCRIPT_LOG=1`, `buttons=touchpad`) across 320 s; every frame black inside the bezel bar one narration line. Distinguish this from a route that never arrived — that check is why the log flag exists. | this PR |
 | The committed route's **OPTIONS presses are what hold the title at the menu**, so a Cross-only route would reach gameplay | **Falsified.** Cross-only, 28 frames / 336 s: no menu ever appears (which is the evidence that OPTIONS is the opener), and the picture is black throughout except one narration line at the end. Removing OPTIONS removes the menu, not the blackness. | this PR |
+| The afterglow draw's refusal (`pc=28`) is **not** why the picture is black, because clearing the #1773 decline changed nothing | **Falsified (2026-12-28).** The draw was still refused afterwards, for the words themselves (`direct-seed-implausible`). Binding them as an unbound texture shows the title screen, the story and the first stage. | this page, #1590 |
 | **#1773** — the `s_mov_b32` descriptor-copy provenance gap — is what drops Earthion's `pc=28` draw | **Falsified by fixing it.** With `sreg_ud_alias` live the alias resolves correctly to `s9`, and the draw is still declined because `by_sgpr_base(9)` finds nothing: the resource is dropped upstream by the degenerate-T# guard (#1590, a guest defect). The composite does not change and no new content appears. Two independent causes; this removed one. Same shape as instrument trap 54. | this PR, #1773, #1590 |
 | A recompiler reject census on the gameplay route will name the blocker | **Void as run — there is nothing to census.** On the touch-pad route the entire run produces exactly **one** diagnostic line (`[mimg-unresolved]`) and **zero** `[recompile-reject]` / `[exec-recompile-reject]` lines. The route README's "rejected every frame, `occurrence=32768` in five minutes" describes the **menu** route, which exercises a different program set. Name the route before quoting a reject volume. | this PR |
 
@@ -133,21 +140,8 @@ One line per dead hypothesis, the evidence, and where it lives. Do not re-derive
 
 ## What the next lane should do
 
-The frontier is **not** the recompiler and **not** input routing. It is that the game picture never
-leaves the narration sequence. Two concrete openings, in order of cheapness:
-
-1. **Find out whether the wrapper ever starts the inner game.** The narration recurs on a ~60 s
-   cycle and the picture is otherwise black; establish whether that is an attract loop whose other
-   phases fail to draw, or a sequence that restarts. A dense, non-commensurate sampling sweep plus a
-   draw census per phase answers it. Do not reuse a 12 s grid.
-2. **`libScePad::n3kSX62fgNo` is unimplemented** (returns 0) and is not in `../PS5-3.20_Libs/`, so it
-   is newer than 3.20. Given that Start is the touch-pad click, a pad function this title calls and
-   prosper answers with 0 is worth naming before anything else is attempted. `libSceVideoOut`'s
-   `MCJ8SkzsQxY` / `eb-gvTYQcoY` and `libSceAgcDriver`'s `U9ueyEhSkF4` / `JQc0956gCf0` /
-   `F0ZXt5q0ZTA` are unresolved in the same way.
-
-`#1590` remains the record of the descriptor defect (closed, routed past in #1775). It is a guest
-defect, so the fix is on prosper's side only in the sense that the render-target group must answer
-the guest's index-1 request the way hardware does.
+Unimplemented calls this title makes, all answered 0: `libScePad::n3kSX62fgNo` (not in
+`../PS5-3.20_Libs/`, so newer than 3.20), `libSceVideoOut`'s `MCJ8SkzsQxY` / `eb-gvTYQcoY` and
+`libSceAgcDriver`'s `U9ueyEhSkF4` / `JQc0956gCf0` / `F0ZXt5q0ZTA`.
 
 [#1880]: https://github.com/mattias800/prosper/issues/1880

@@ -10,7 +10,7 @@
 
 namespace prosper::gpu {
 namespace {
-constexpr uint32_t kFoldFileVersion = 3;
+constexpr uint32_t kFoldFileVersion = 4;
 void check(bool ok, const char* text) { if (!ok) throw std::runtime_error(text); }
 uint64_t checksum(std::span<const uint8_t> data) {
     uint64_t hash = 14695981039346656037ull;
@@ -35,7 +35,7 @@ template<class A, class T> void use(A& a, T& d) {
       d.scalar_buffer_dword_count, d.optional_null_raw_load, d.proven_null_guarded_raw_store,
       d.proven_null_nullable_raw_buffer, d.has_samp, d.s4, d.required_size,
       d.atomic_x2_record_count, d.use_pc, d.is_storage_image, d.mimg_dim, d.proven_zero_mip,
-      d.is_depth_compare, d.oversize_window);
+      d.is_depth_compare, d.oversize_window, d.no_image_user_data_word);
 }
 template<class A, class T> void event(A& a, T& e) {
     a(e.kind, e.probe, e.pc, e.bytes, e.address, e.readable);

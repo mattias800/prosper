@@ -20,7 +20,7 @@ namespace prosper::gpu {
 // CONFIDENCE: MED (a byte fingerprint, not an explicit guest index-width declaration).
 bool index_buffer_is_unannounced_32bit(const uint16_t* p16, const uint32_t* p32, uint32_t n) {
     if (n < 2) return false;                         // need at least one odd word to test
-    bool odd_zero = true, all_small = true, any_nonzero = false, has_odd = false;
+    bool any_nonzero = false, has_odd = false;
     // memcpy loads, NOT typed derefs: p16/p32 view the SAME guest bytes, and reading one object
     // through both element types is strict-aliasing UB — Apple Clang 21 at -O2 proved it and
     // compiled the caller into ud2 (found by the macOS port; Linux GCC happened to tolerate it).
@@ -30,14 +30,14 @@ bool index_buffer_is_unannounced_32bit(const uint16_t* p16, const uint32_t* p32,
             has_odd = true;
             // NOLINTNEXTLINE(bugprone-implicit-widening-of-multiplication-result): preserve original uint32_t byte-offset arithmetic.
             uint16_t w; memcpy(&w, (const char*)p16 + 2u * i, 2);
-            if (w != 0) odd_zero = false;
+            if (w != 0) return false;
         }
         // NOLINTNEXTLINE(bugprone-implicit-widening-of-multiplication-result): preserve original uint32_t byte-offset arithmetic.
         uint32_t d; memcpy(&d, (const char*)p32 + 4u * i, 4);
-        if (d >= 0x10000u) all_small = false;
+        if (d >= 0x10000u) return false;
         if (d != 0) any_nonzero = true;
     }
-    return has_odd && odd_zero && all_small && any_nonzero;
+    return has_odd && any_nonzero;
 }
 
 // #304, part two: the SAME unannounced 32-bit index buffer, but with indices at or above 0x10000.

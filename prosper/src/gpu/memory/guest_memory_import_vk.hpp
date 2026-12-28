@@ -52,9 +52,21 @@ public:
     // Where [addr, addr+bytes) can be bound, or an empty window: not direct memory, not one
     // physical run, not aligned for a storage buffer, or not importable here.
     GuestMemoryWindow window(uint64_t addr, uint64_t bytes);
+    // The same for physical [phys, phys+bytes).
+    GuestMemoryWindow physical_window(uint64_t phys, uint64_t bytes);
 
     enum class Refusal : uint8_t { None, NotOneDirectRun, TooLarge, NotImportable, Misaligned };
     Refusal last_refusal() const { return refusal_; }   // why the latest window was empty
+    const char* last_refusal_name() const {
+        switch (refusal_) {
+            case Refusal::NotOneDirectRun: return "it is not one run of direct memory";
+            case Refusal::TooLarge: return "it is too large";
+            case Refusal::NotImportable: return "its memory cannot be imported";
+            case Refusal::Misaligned: return "it is misaligned";
+            case Refusal::None: break;
+        }
+        return "guest memory is not imported";
+    }
 
 private:
     struct Import {
@@ -66,6 +78,10 @@ private:
     const Import* import_for(uint64_t phys, uint64_t bytes);
     bool create(Import& import);
     void release_imports();
+    GuestMemoryWindow refuse(Refusal why) {
+        refusal_ = why;
+        return {};
+    }
 
     VkDevice device_ = VK_NULL_HANDLE;
     PFN_vkGetMemoryFdPropertiesKHR fd_properties_ = nullptr;
@@ -229,15 +245,17 @@ inline const GuestMemoryImport::Import* GuestMemoryImport::import_for(uint64_t p
 }
 
 inline GuestMemoryWindow GuestMemoryImport::window(uint64_t addr, uint64_t bytes) {
-    const auto refuse = [&](Refusal why) {
-        refusal_ = why;
-        return GuestMemoryWindow{};
-    };
     uint64_t phys = 0;
     if (!device_ || !bytes) return refuse(Refusal::None);
     if (bytes > largest_binding_) return refuse(Refusal::TooLarge);
     if (!host::guest_range_in_direct_memory(addr, bytes, phys))
         return refuse(Refusal::NotOneDirectRun);
+    return physical_window(phys, bytes);
+}
+
+inline GuestMemoryWindow GuestMemoryImport::physical_window(uint64_t phys, uint64_t bytes) {
+    if (!device_ || !bytes) return refuse(Refusal::None);
+    if (bytes > largest_binding_) return refuse(Refusal::TooLarge);
     const Import* import = import_for(phys, bytes);
     if (!import) return refuse(Refusal::NotImportable);
     if ((phys - import->phys) % offset_alignment_) return refuse(Refusal::Misaligned);

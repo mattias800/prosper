@@ -56,6 +56,8 @@
 #include "gpu/execute/skippable_instruction.hpp"   // SkippableInstructionQuery (#4796)
 #include "gpu/execute/scalar_alu_fold.hpp"
 #include "gpu/execute/split_t8_proof.hpp"      // mapped_split_t8_reaches_use
+#include "gpu/execute/guest_table_offer.hpp"
+#include "gpu/execute/qword_atomic_shape.hpp"
 #include "gpu/execute/oversize_buffer_window.hpp"   // resolve_oversized_buffer_windows
 #include "gpu/recompiler/gta5/rdna2_gta5_cf9200_contract.hpp"
 #include "gpu/recompiler/gta5/rdna2_gta5_compute_contracts.hpp"
@@ -406,6 +408,15 @@ private:
 // diagnostics companions via gpu_execute.hpp (kUserSgprs/read_user_sgprs).
 void read_user_sgprs(const RegisterFile& sh, uint32_t base, uint32_t out[kUserSgprs]) {
     for (uint32_t i = 0; i < kUserSgprs; i++) { auto it = sh.find(base + i); out[i] = it == sh.end() ? 0u : it->second; }
+}
+
+// Whether the guest wrote `count` user data words from `first` on. UINT32_MAX names no word.
+static bool user_data_words_written(const RegisterFile& sh, uint32_t base, uint32_t first,
+                                    uint32_t count) {
+    if (first >= kUserSgprs || count > kUserSgprs - first) return false;
+    for (uint32_t i = 0; i < count; ++i)
+        if (sh.find(base + first + i) == sh.end()) return false;
+    return true;
 }
 
 // PROSPER_DYNTRACE_FAIL support: while true, resolve_dynamic_fetch traces its walk and
@@ -1644,6 +1655,7 @@ void append_shader_resource_compile_keys(ShaderProgramStage stage,
         compiled.table_load_pc = resource.table_load_pc;
         compiled.table_contract_valid = valid_shader_buffer_table_contract(resource);
         compiled.flat_base_sgpr = resource.flat_base_sgpr;
+        compiled.guest_table = resource.guest_table;
         compiled.bvh_box_grow = resource.bvh_box_grow;
         compiled.bvh_sort_enabled = resource.bvh_sort_enabled;
         compiled.null_bvh = is_proven_null_bvh(resource);
@@ -2874,40 +2886,11 @@ static bool zero_record_format_selectors_are_zero(const Rdna2Inst& in,
     return true;
 }
 
-// GTA V rebuilds the same linear qword-atomic V# shape with dispatch-sized record counts (the routed
-// scene exercises 25, 2, 3, and 1). RDNA2 range-checks INDEX against NUM_RECORDS and OFFSET against
-// STRIDE, so the exact concrete count can be compiled as the all-or-nothing qword bound. Keep every
-// other packet/descriptor control deliberately narrow; SLC/TFE/reserved dword1 variants have
-// different or invalid contracts and the decoder does not otherwise retain those bits.
-static uint32_t exact_atomic_x2_record_count(
-        const Rdna2Inst& in, const DecodedBufferDescriptor& descriptor,
-        const uint32_t descriptor_words[4]) {
-    const uint32_t offset = in.literal & 0xfffu;
-    const bool offen = ((in.literal >> 12u) & 1u) != 0;
-    const bool idxen = ((in.literal >> 13u) & 1u) != 0;
-    const bool zero_soffset =
-        (in.src[2].kind == OperandKind::Special && in.src[2].value == 125) ||
-        (in.src[2].kind == OperandKind::InlineInt && in.src[2].value == 0);
-    const bool supported_opcode = in.opcode == 0x50u || in.opcode == 0x5au;
-    const bool exact = in.fmt == Rdna2Format::MUBUF && supported_opcode &&
-           idxen && !offen && offset == 0u && zero_soffset &&
-           !in.mubuf_dlc && !in.mubuf_lds && (in.words[0] & 0x00020000u) == 0u &&
-           (in.words[1] & 0x00e00000u) == 0u &&
-           in.src[0].kind == OperandKind::VGPR && descriptor.base > 0x10000u &&
-           (descriptor.base & 7u) == 0u && descriptor.stride == 8u &&
-           descriptor.num_records != 0u && descriptor.num_records <= 0x02000000u &&
-           descriptor.size_bytes == static_cast<uint64_t>(descriptor.num_records) * 8u &&
-           (descriptor_words[1] & 0xc0000000u) == 0u && // no swizzled addressing
-           // Exact observed upper controls: no INDEX_STRIDE/ADD_TID/RESOURCE_LEVEL/reserved bits,
-           // OOB_SELECT=0, and buffer TYPE=0. The normalized ShaderResource retains none of these.
-           (descriptor_words[3] & 0xfff80000u) == 0u;
-    return exact ? descriptor.num_records : 0u;
-}
-
 // For compute, whose buffer cache uploads what changed.
 static uint64_t largest_buffer_bytes(const SrtUse& use) {
     return use.large_window ? kLargestRawBufferBytes : kPlainBufferBytes;
 }
+
 // A draw reads a large window only where it is: a copy has a ceiling of its own.
 static uint64_t largest_draw_buffer_bytes(const SrtUse& use) {
     return shared_vulkan_context().guest_memory_import ? largest_buffer_bytes(use)
@@ -5147,11 +5130,16 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                              {system_sgprs, system_sgprs ? nsystem_sgprs : 0u},
                                              descriptor_loads);
                     }
+                    // The guest's own words only: one the shader computed can look like anything.
+                    const bool no_image_seed = seed_provenance && live_t8_known &&
+                                               consecutive_seed_copy_range(tbase, 8) &&
+                                               image_descriptor_names_no_image(live_t8) &&
+                                               mimg_op_returns_selected_texels(in.opcode);
                     // The admission predicate lives in fold_t8_decline_reason so every decline
                     // names its gate in the [t8-dropped] witness (#4700).
                     const char* t8_decline = fold_t8_decline_reason(
                         {live_t8_known, have_t8, mapped_t8, branchy_x16, seed_provenance,
-                         plausible_seed || exact_null_seed});
+                         plausible_seed || exact_null_seed || no_image_seed});
                     const std::array<uint32_t, 8>* t8 = t8_decline ? nullptr : &live_t8;
                     if (t8_decline)
                         note_dropped_image_descriptor(
@@ -5213,6 +5201,8 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                                              in.opcode == 0x0f ||
                                              (in.opcode >= 0x11 && in.opcode <= 0x1a && in.opcode != 0x13);
                         u.mimg_dim = in.mimg_dim;   // #3577: the shape the SPIR-V will declare
+                        if (no_image_seed)
+                            u.no_image_user_data_word = val_seed_origin[(size_t)tbase];
                         if (u.is_storage_image && mip_known_at_use)
                             u.proven_zero_mip = select_image_level(u.t8, mip_at_use);
                         else
@@ -5411,6 +5401,7 @@ resolve_dynamic_fetch_fold(const uint32_t* code, size_t dwords, const uint32_t* 
                             // must then resolve through this consuming instruction's exact pc.
                             if (have_common_key) u.key = common_key;
                         }
+                        if (atomic_x2_candidate) bind_constant_qword(in, u.v4);
                         const DecodedBufferDescriptor d = decode_buffer_descriptor(u.v4.data());
                         const uint32_t atomic_x2_record_count = atomic_x2_candidate
                             ? exact_atomic_x2_record_count(in, d, u.v4.data()) : 0u;
@@ -7836,8 +7827,16 @@ build_stage_table(const GpuState& st, uint64_t code_addr, bool is_ps, uint32_t d
                     // ever made cannot be a texture, while one at GPU-only or lazily committed
                     // guest memory (host-unreadable) still is, and keeps its ordinary route.
                     const char* unbound_reason = nullptr;
-                    if (!exact_null_t8 && !u.is_storage_image && pure_read_use &&
-                        skippable.may_skip(u.use_pc)) {
+                    // No table was recycled here, but a register nobody wrote reads as zero, and
+                    // zero names no image either: the guest must have set all eight. A wrong
+                    // register offset (#305) can still look like this; the line below names the
+                    // words, and the exit total counts them.
+                    if (!exact_null_t8 && pure_read_use &&
+                        user_data_words_written(st.sh, bases[0] + tail_prefix,
+                                                u.no_image_user_data_word, 8)) {
+                        unbound_reason = "no-image-in-user-data";
+                    } else if (!exact_null_t8 && !u.is_storage_image && pure_read_use &&
+                               skippable.may_skip(u.use_pc)) {
                         if (image_reject_reason_is_not_a_descriptor(reject))
                             unbound_reason = reject;
                         else if (!guest_readable(d.base, 1) &&
@@ -8821,6 +8820,8 @@ realize_compute_dispatches(const GpuState& st, uint64_t submit_no,
                     std::fprintf(stderr, "[flat-window] pc=%u base=s%d addr=0x%llx size=%u\n",
                                  fl.load_pc, fl.base_sgpr, (unsigned long long)base, w.size);
             }
+            if (has_unresolved_address_load(facts->decoded, *table))
+                offer_guest_memory_table(*table, code_addr);
         }
         bool native_multiwave_wave_work = false;
         {

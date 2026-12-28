@@ -111,6 +111,8 @@ enum class BufferTableSelectorMode : uint32_t {
     None = 0,
     UserSgprIndex = 1,
     DynamicSbufferByteOffset = 2,
+    // The elements are guest memory itself, looked up by address (gpu/memory/guest_memory_table.hpp).
+    GuestAddress = 3,
 };
 
 // One concrete V# in a runtime-selected buffer descriptor table. The raw words are the input-side
@@ -449,6 +451,9 @@ struct ShaderResource {
     // divert the base pointer into sreg_input; the emitter reads it straight from the push constants.
     // 0xFFFFFFFF = not a flat window.
     uint32_t      flat_base_sgpr = 0xFFFFFFFFu;
+
+    // Which part of the guest memory table this is, as GuestTableResource + 1; 0 for none.
+    uint32_t guest_table = 0;
 
     // Texture-only (cls == Texture). img_dim mirrors the MIMG dim field (1D=0, 2D=1, 3D=2, ...).
     // width/height/depth are the complete base-level extent (depth is >1 for 3D only), used by image

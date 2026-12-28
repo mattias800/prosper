@@ -115,7 +115,8 @@ DispatchWrites possible_dispatch_writes(const ShaderResourceTable& table) {
     writes.complete = true;
     for (const ShaderResource& resource : table.resources) {
         if (resource.binding == kComputeInternalGdsBinding) writes.gds = true;
-        if (resource.cls == ResourceClass::Texture || resource.host_data) continue;
+        if (resource.cls == ResourceClass::Texture || resource.host_data || resource.guest_table)
+            continue;
         for_each_range(resource, [&](uint64_t base, uint64_t bytes) {
             writes.ranges.push_back({base, bytes});
         });
@@ -146,9 +147,11 @@ void ProducerTaint::executed(const ShaderResourceTable* table,
         if (input) break;
         if (resource.binding == kComputeInternalGdsBinding && gds_) input = gds_origin_;
         // A resource with host_data is a copy of the guest bytes at gpu_addr. One that carries guest
-        // pointers brings along whatever they point to, which the table does not name.
-        for_each_range(resource, read);
-        const bool follows_pointers = resource.indirect_buffer_contract_tag ||
+        // pointers brings along whatever they point to, which the table does not name. The guest
+        // memory table is all of memory, under addresses that are not the guest's.
+        if (!resource.guest_table) for_each_range(resource, read);
+        const bool follows_pointers = resource.guest_table ||
+                                      resource.indirect_buffer_contract_tag ||
                                       resource.indirect_pointer_relocation.proof_schema;
         if (follows_pointers && !input && !stale_.empty()) input = stale_.begin()->second.origin;
     }

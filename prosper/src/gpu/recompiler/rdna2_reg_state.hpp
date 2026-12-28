@@ -141,6 +141,7 @@ struct RegState {
     // starts with. Bools only; a dword has marks of its own.
     struct PhaseEndProof {
         uint32_t scc = 0;
+        uint32_t vcc = 0;   // the whole lane mask: one word in Wave32, both halves in Wave64
         std::map<std::pair<int, int>, uint32_t> mask_slots;   // vgpr_lane_mask_slots
     } phase_end_proof;
     // Whether SCC carries marks of what its writers were computed from. On for every compute and

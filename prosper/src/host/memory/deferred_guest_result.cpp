@@ -478,6 +478,36 @@ bool guest_range_in_direct_memory(uint64_t addr, uint64_t bytes, uint64_t& phys)
     return one_run && cursor == addr + bytes && phys + bytes <= s.backing_bytes;
 }
 
+std::vector<DirectMemoryRun> direct_memory_runs() {
+    std::vector<DirectMemoryRun> runs;
+    if (!kCanHidePages) return runs;
+    // The fault handler takes this lock too, so nothing allocates while it is held.
+    for (size_t needed = 256; needed > runs.size();) {
+        runs.assign(needed, {});
+        size_t count = 0;
+        {
+            const Locked locked;
+            State& s = state();
+            if (s.backing < 0 || !s.aliases_complete) return {};
+            for_guest_range(s, 0, UINT64_MAX,
+                            [&](uint64_t at, uint64_t size, uint64_t phys, const Alias&) {
+                                DirectMemoryRun* last =
+                                    count && count <= runs.size() ? &runs[count - 1] : nullptr;
+                                if (last && last->addr + last->bytes == at &&
+                                    last->phys + last->bytes == phys) {
+                                    last->bytes += size;
+                                    return;
+                                }
+                                if (count < runs.size()) runs[count] = {at, size, phys};
+                                ++count;
+                            });
+        }
+        needed = count;
+        if (count <= runs.size()) runs.resize(count);
+    }
+    return runs;
+}
+
 bool deferred_guest_results_enabled() {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): one process-lifetime read; nothing sets it mid-run.
     static const bool disabled = PROSPER_ENV_ON("PROSPER_NO_DEFERRED_GUEST_RESULTS");

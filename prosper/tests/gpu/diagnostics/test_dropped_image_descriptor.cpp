@@ -94,7 +94,7 @@ TEST(DroppedImageDescriptor, UnboundLineNamesItsVerdict) {
         format_unbound_image_descriptor(0x5007ae0000ull, 73, kKenaNullShaped, "bad-image-type");
     EXPECT_EQ(line.rfind("[t8-unbound] program=0x5007ae0000 pc=73 ", 0), 0u) << line;
     EXPECT_NE(line.find("reason=bad-image-type"), std::string::npos) << line;
-    EXPECT_NE(line.find("-> null image (skippable instruction)"), std::string::npos) << line;
+    EXPECT_NE(line.find("-> null image"), std::string::npos) << line;
     EXPECT_EQ(line.find("[t8-dropped]"), std::string::npos) << line;
 }
 

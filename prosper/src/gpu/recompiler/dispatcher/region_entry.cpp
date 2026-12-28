@@ -51,6 +51,7 @@ void add_masks(const RegState& rs, uint32_t wave_size, RegionEntry& entry) {
     };
     for (const auto& [base, value] : rs.sreg_bool)
         if (value && base < kVccWord) add(base, rs.sreg_bool_b32.contains(base));
+    if (rs.vcc && rs.vcc == rs.phase_end_proof.vcc) add(kVccWord, wave_size == 32);
 }
 
 // CONFIDENCE: HIGH -- the marks' own meaning (ScalarSourceMarks): a hard placeholder misses lanes
@@ -90,9 +91,9 @@ RegionEntry region_entry(const RegState& initial, uint32_t wave_size,
     add_masks(initial, wave_size, entry);
     // CONFIDENCE: HIGH -- every shell starts with a false VCC mask and SCC of its own making, which
     // no launch provides, and RegState does not say whether an id is that false, was merged with it
-    // or was handed on by a phase that never wrote it. So neither is a value here, except an SCC the
-    // phase before proved. VCC words held as scalar data have marks of their own and are answered
-    // above.
+    // or was handed on by a phase that never wrote it. So neither is a value here, except one that
+    // the phase before proved (VCC: add_masks). VCC words held as scalar data have marks of their
+    // own and are answered above.
     const auto& proof = initial.phase_end_proof;
     const bool scc = initial.scc && initial.scc == proof.scc && !initial.scc_merge_placeholder;
     entry.words[kSccWord] = uniform_fact(scc ? Validity::Defined : Validity::Hard);

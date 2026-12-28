@@ -30,7 +30,8 @@ inline void print_compute_resources(const prosper::gpu::ComputeItem& item,
                      static_cast<ull>(r.gpu_addr), r.size, r.stride, r.fetch_pc, r.srt_offset,
                      r.sgpr_base, r.table_index_count, r.table_entries.size());
         // A buffer array that the program indexes keeps its addresses here, not in the parent.
-        for (size_t e = 0; e < r.table_entries.size(); ++e)
+        // The guest memory table's name blocks of physical memory, hundreds of them.
+        for (size_t e = 0; e < r.table_entries.size() && !r.guest_table; ++e)
             std::fprintf(stderr,
                          "[compute]       entry[%zu] binding=%u addr=0x%llx size=%u stride=%u\n", e,
                          r.binding, static_cast<ull>(r.table_entries[e].gpu_addr),

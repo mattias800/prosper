@@ -1150,7 +1150,8 @@ TEST(AgcShader, Contract) {
     CHECK(constant_direct && constant_direct->cls == prosper::gpu::ResourceClass::Texture &&
               constant_direct->gpu_addr == 0 && constant_direct->size == 0,
           "a direct base-zero T# with constant-zero selectors is the same null sampled image");
-    direct_null_state.sh[kNullImagePsUser + 3] = 0xfacu;   // identity selectors: reads memory
+    // Identity selectors read memory, and TYPE 9 makes it an image.
+    direct_null_state.sh[kNullImagePsUser + 3] = 0x90000facu;
     testing::internal::CaptureStderr();
     auto mutated_direct_null_resources = prosper::gpu::build_stage_table(
         direct_null_state, reinterpret_cast<uint64_t>(direct_null_sample_shader), true, 3);
@@ -1166,10 +1167,53 @@ TEST(AgcShader, Contract) {
         "[t8-dropped] program=0x%llx pc=0 srsrc=s0 reason=direct-seed-implausible",
         static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(direct_null_sample_shader)));
     CHECK(mutated_direct_null_log.find(t8_dropped_expect) != std::string::npos &&
-              mutated_direct_null_log.find("raw 00000000 00fff000 06f00000 00000fac") !=
+              mutated_direct_null_log.find("raw 00000000 00fff000 06f00000 90000fac") !=
                   std::string::npos,
           "the declined direct T# is reported with its gate and its raw words");
     for (uint32_t k : {1u, 2u, 3u, 7u}) direct_null_state.sh.erase(kNullImagePsUser + k);
+
+    // Earthion's afterglow pass binds leftover stack bytes: words of the command stream, whose TYPE
+    // (0) is a buffer's. Every path samples them, and the read returns zeros.
+    const auto earthion_direct = [&](uint32_t type, const uint32_t* program, uint32_t pc = 0,
+                                     bool all_written = true) {
+        const uint32_t words[8] = {0x4f525000u, 0x52455053u, 0xf4bffee0u, type << 28 | 0x7f31u,
+                                   0x10012255u, 4u,          0x26e0u,     0u};
+        for (uint32_t k = 0; k < 8; ++k) direct_null_state.sh[kNullImagePsUser + k] = words[k];
+        if (!all_written) direct_null_state.sh.erase(kNullImagePsUser + 7);
+        const auto resources = prosper::gpu::build_stage_table(
+            direct_null_state, reinterpret_cast<uint64_t>(program), true, 3);
+        const auto* image = resources ? resources->by_fetch_pc(pc) : nullptr;
+        for (uint32_t k = 0; k < 8; ++k) direct_null_state.sh.erase(kNullImagePsUser + k);
+        return image && image->cls == prosper::gpu::ResourceClass::Texture &&
+               image->gpu_addr == 0 && image->size == 0;
+    };
+    CHECK(earthion_direct(0, direct_null_sample_shader),
+          "user data that names no image is an unbound sampled image");
+    CHECK(earthion_direct(7, direct_null_sample_shader), "TYPE 7 names no image either");
+    CHECK(!earthion_direct(9, direct_null_sample_shader),
+          "the same bytes with an image TYPE stay fail-visible");
+    CHECK(!earthion_direct(0, direct_null_sample_shader, 0, false),
+          "a word the guest never wrote is not its descriptor");
+    // The guest's words name an image; the program itself then makes word 3 zero. That is no
+    // descriptor of the guest's, so nothing says it means unbound.
+    static const uint32_t patched_sample_shader[] = {
+        0xBE830380u,   // pc0: s_mov_b32 s3, 0
+        0xF0800F08u,
+        0x00400000u,   // pc1: image_sample ..., s[0:7], s[8:11]
+        0xBF810000u,
+    };
+    static Shader patched_sample{};
+    patched_sample.file_header = 0x34333231u;
+    patched_sample.version = 0x18u;
+    patched_sample.shader_size = sizeof(patched_sample_shader);
+    patched_sample.type = 1;
+    dst = nullptr;
+    rc =
+        create_shader(reinterpret_cast<uint64_t>(&dst), reinterpret_cast<uint64_t>(&patched_sample),
+                      reinterpret_cast<uint64_t>(patched_sample_shader), 0, 0, 0);
+    CHECK(rc == 0 && dst == &patched_sample, "the patching shader enters the AGC registry");
+    CHECK(!earthion_direct(9, patched_sample_shader, 1),
+          "a word the program computed is not the guest's descriptor");
 
     const uint32_t direct_null_store_shader[] = {
         0xF0200F08u,
@@ -1187,6 +1231,8 @@ TEST(AgcShader, Contract) {
                        reinterpret_cast<uint64_t>(direct_null_store_shader), 0, 0, 0);
     CHECK(rc == 0 && dst == &direct_null_store,
           "direct null-image storage shader enters the AGC registry");
+    CHECK(!earthion_direct(0, direct_null_store_shader),
+          "a store through such words stays fail-visible");
     auto direct_null_store_resources = prosper::gpu::build_stage_table(
         direct_null_state, reinterpret_cast<uint64_t>(direct_null_store_shader), true, 3);
     CHECK(!direct_null_store_resources || !direct_null_store_resources->by_fetch_pc(0),

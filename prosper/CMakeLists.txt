@@ -6989,6 +6989,16 @@ endif()
         INCLUDES src tests frontends
         LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
         PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_constant_qword_atomic
+        SOURCES tests/gpu/execute/test_constant_qword_atomic.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
+      prosper_add_gtest(test_guest_memory_table
+        SOURCES tests/gpu/execute/test_guest_memory_table.cpp
+        INCLUDES src tests frontends
+        LIBRARIES prosper_live_renderer prosper_core Vulkan::Vulkan
+        PROPERTIES TIMEOUT 120)
       prosper_add_gtest(test_in_place_draw_buffers
         SOURCES tests/gpu/state/test_in_place_draw_buffers.cpp
         INCLUDES src tests frontends

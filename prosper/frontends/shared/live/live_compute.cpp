@@ -14,6 +14,7 @@
 #include "shared/compute/kept_guest_inputs.hpp"
 #include "shared/compute/host_image_census.hpp"
 #include "shared/compute/native_bc_compute.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
 #include "shared/compute/in_place_windows.hpp"
 #include "shared/compute/write_watch_settings.hpp"
 #include "shared/compute/storage_materialize_census.hpp"
@@ -7722,11 +7723,25 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
         }
         // A recognised fill (a depth or metadata clear) keeps its own buffer: the proof of what it
         // holds is what tells the renderer to clear, and what skips the fill next time.
-        std::vector<InPlaceBinding> in_place(trace || known_fill ? 0 : buffers.size());
+        const bool reads_all_memory =
+            std::ranges::any_of(buffer_resources, [](const ShaderResource& r) {
+                return prosper::gpu::guest_table_element(r).has_value();
+            });
+        std::vector<InPlaceBinding> in_place(
+            (trace || known_fill) && !reads_all_memory ? 0 : buffers.size());
         for (size_t k = 0; k < in_place.size(); ++k)
-            in_place[k] = in_place_binding(
-                ctx.guest_memory, descriptors[buffers[k].descriptor_index], buffer_resources[k]);
+            in_place[k] =
+                in_place_binding(ctx.guest_memory, descriptors[buffers[k].descriptor_index],
+                                 buffer_resources[k], reads_all_memory);
         drop_overwritten_windows(in_place);
+        // What it stores into a copy, it could not load again by address.
+        const InPlaceBinding* stores_elsewhere = nullptr;
+        for (size_t k = 0; k < in_place.size() && reads_all_memory && !stores_elsewhere; ++k)
+            if (in_place[k].writable && !in_place[k].window && !buffer_resources[k].host_data &&
+                in_place[k].addr)
+                stores_elsewhere = &in_place[k];
+        // Any of the results that are kept elsewhere may be what the shader looks for.
+        if (reads_all_memory) prosper::host::bring_all_guest_results_home();
         for (size_t i = 0; i < buffers.size(); i++) {
             const size_t descriptor_index = buffers[i].descriptor_index;
             const SpirvDescriptorBinding& descriptor = descriptors[descriptor_index];
@@ -7734,6 +7749,32 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             if (!resource) {
                 skip_buffer(descriptor.binding, resource, "missing resource");
                 break;
+            }
+            // Guest memory as a whole is only ever bound where it is.
+            if (prosper::gpu::guest_table_element(*resource)) {
+                if (stores_elsewhere) {
+                    static std::atomic<int> reports{0};
+                    if (reports.fetch_add(1) < 32)
+                        std::fprintf(
+                            stderr,
+                            "[compute] program 0x%llx loads by address, but works on a copy "
+                            "of its output 0x%llx (%llu bytes): %s\n",
+                            static_cast<unsigned long long>(item.code_addr),
+                            static_cast<unsigned long long>(stores_elsewhere->addr),
+                            static_cast<unsigned long long>(stores_elsewhere->bytes),
+                            stores_elsewhere->why_copied);
+                }
+                if (!in_place[i].window || stores_elsewhere) {
+                    skip_buffer(descriptor.binding, resource,
+                                stores_elsewhere
+                                    ? "an output is a copy that loads by address would not see"
+                                    : "guest memory table cannot be imported");
+                    break;
+                }
+                buffers[i].resource = resource;
+                buffers[i].bytes = buffers[i].guest_bytes = resource->size;
+                buffers[i].bind(in_place[i].window);
+                continue;
             }
             const StorageBufferMaterializationPlan materialization =
                 plan_storage_buffer_materialization(descriptor, *resource);
@@ -7839,10 +7880,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
                     prosper::host::bring_guest_bytes_home(
                         resource->gpu_addr, buffers[i].bytes,
                         prosper::host::GuestResultReader::Compute);
-                    buffers[i].buffer = in_place[i].window.buffer;
-                    buffers[i].memory = in_place[i].window.memory;
-                    buffers[i].buffer_offset = in_place[i].window.offset;
-                    buffers[i].in_place = true;
+                    buffers[i].bind(in_place[i].window);
                     g_in_place_buffers.fetch_add(1, std::memory_order_relaxed);
                     timing.cache = "in-place";
                     continue;
@@ -13206,6 +13244,7 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
     if (trace) {
         for (const auto& buffer : buffers) {
             if (!buffer.resource || buffer.alias_of != SIZE_MAX) continue;
+            if (prosper::gpu::guest_table_element(*buffer.resource)) continue;   // no host address
             const uint8_t* bytes = resource_bytes(buffer.resource);
             // POST-dispatch half of PROSPER_COMPUTE_PARENTSCAN. The pre-dispatch scan says whether a
             // dispatch's INPUT was cyclic; this says whether its OUTPUT is. A dispatch whose input was

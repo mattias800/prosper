@@ -1,5 +1,7 @@
 // Mechanical relocation of the existing MIMG BVH lowering.
 #include "gpu/recompiler/ir/lower/bvh_case_routes.hpp"
+#include "gpu/memory/guest_memory_table.hpp"
+#include "gpu/recompiler/ir/lower/guest_table_load.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
 #include "gpu/recompiler/rdna2_decode.hpp"
 #include "gpu/recompiler/rdna2_to_spirv_internal.hpp"
@@ -12,7 +14,9 @@
 
 namespace prosper::gpu::ir {
 std::optional<bool> BvhCaseRoutes::route() {
-    if (in.opcode == 0xe6u) { return load(); }
+    if (!rdna2_mimg_is_bvh(in)) return std::nullopt;
+    if (!rt->by_fetch_pc(in.pc) && load_by_address()) return true;
+    if (in.opcode == kMimgOpcodeBvhIntersectRay) { return load(); }
     return std::nullopt;
 }
 
@@ -69,6 +73,65 @@ bool BvhCaseRoutes::load() {
     for (uint32_t k = 0; k < 28; ++k) w[k] = load_node(k);
 
     return setup(node_type, valid64, valid128, w, a, bvh);
+}
+
+// A descriptor or a node pointer that is data: the nodes come through the guest memory table.
+bool BvhCaseRoutes::load_by_address() {
+    const auto table = GuestTableReader::of(b, *rt);
+    const bool wide = in.opcode == kMimgOpcodeBvh64IntersectRay;
+    if (!table || in.mimg_dmask != 0xfu || !in.mimg_unorm || in.mimg_dim != 0u || in.mimg_glc ||
+        in.mimg_a16 || in.src[2].value != 0)
+        return false;
+    uint32_t d[4]{};
+    for (int k = 0; k < 4; ++k) d[k] = sread(in.src[1].value + k);
+    const uint32_t node = vread(mimg_address_vgpr(rs, in, 0));
+    const uint32_t node_hi = wide ? vread(mimg_address_vgpr(rs, in, 1)) : b.uconst(0);
+    uint32_t a[11]{node};
+    for (uint32_t k = 1; k < 11; ++k) a[k] = vread(mimg_address_vgpr(rs, in, k + (wide ? 1 : 0)));
+
+    const auto bits = [&](uint32_t word, uint32_t first, uint32_t count) {
+        return b.bfe_u(word, b.uconst(first), b.uconst(count));
+    };
+    const auto shl = [&](uint32_t word, uint32_t by) {
+        return b.ibin(Op_ShiftLeftLogical, word, b.uconst(by));
+    };
+    const auto shr = [&](uint32_t word, uint32_t by) {
+        return b.ibin(Op_ShiftRightLogical, word, b.uconst(by));
+    };
+    // The pointer counts 64-byte units above its three type bits, the base 256-byte units.
+    const uint32_t offset = b.ibin(Op_BitwiseAnd, node, b.uconst(~7u));
+    const GuestAddress base{shl(d[0], 8),
+                            b.ibin(Op_BitwiseOr, shr(d[0], 24), shl(bits(d[1], 0, 8), 8))};
+    const GuestAddress at =
+        base.plus(b, shl(offset, 3), b.ibin(Op_BitwiseOr, shl(node_hi, 3), shr(offset, 29)));
+    const auto first = table->find(at);
+    const auto second = table->find(at.plus(b, b.uconst(64), b.uconst(0)));
+    uint32_t w[28]{};
+    for (uint32_t k = 0; k < 28; ++k)
+        w[k] = k < 16 ? table->load(first, k) : table->load(second, k - 16);
+
+    // Type 8, triangle results as numerators and a denominator, box nodes as they are.
+    const uint32_t known = b.ucmp(Op_IEqual, b.ibin(Op_BitwiseAnd, d[3], b.uconst(0xf1100000u)),
+                                  b.uconst(0x81000000u));
+    box_multiplier = b.fbin(Op_FAdd, b.uconst(std::bit_cast<uint32_t>(1.0f)),
+                            b.fbin(Op_FMul, b.cvt_u2f(bits(d[1], 23, 8)),
+                                   b.uconst(std::bit_cast<uint32_t>(1.0f / 16777216.0f))));
+    sorted = b.ucmp(Op_INotEqual, shr(d[1], 31), b.uconst(0));
+    const uint32_t node_type = b.ibin(Op_BitwiseAnd, node, b.uconst(7u));
+    const auto is_type = [&](uint32_t type) {
+        return b.ucmp(Op_IEqual, node_type, b.uconst(type));
+    };
+    const uint32_t box32 = is_type(5);
+    const uint32_t reads = b.lor(b.lor(is_type(0), is_type(1)), b.lor(is_type(4), box32));
+    const uint32_t both = b.land(first.present, second.present);
+    table->note(rs,
+                b.land(reads, b.logical_not(b.land(first.present,
+                                                   b.lor(b.logical_not(box32), second.present)))),
+                GuestTableNote::NoMemory, at, in.pc);
+    table->note(rs, b.land(reads, b.logical_not(known)), GuestTableNote::UnknownBvhDescriptor, at,
+                in.pc);
+    const ShaderResource* none = nullptr;
+    return setup(node_type, b.land(known, first.present), b.land(known, both), w, a, none);
 }
 
 bool BvhCaseRoutes::setup(const uint32_t& node_type, const uint32_t& valid64,
@@ -231,12 +294,13 @@ bool BvhCaseRoutes::boxes(uint32_t (&a)[11], uint32_t (&w)[28], const uint32_t& 
         const uint32_t nan_interval =
             b.lor(b.fcmp(Op_FUnordNotEqual, near_unclamped, near_unclamped),
                   b.fcmp(Op_FUnordNotEqual, far_unclamped, far_unclamped));
-        const float box_multiplier =
-            1.0f + static_cast<float>(bvh->bvh_box_grow) * (1.0f / 16777216.0f);
-        const uint32_t hit =
-            b.land(b.logical_not(nan_interval),
-                   b.fcmp(Op_FOrdLessThanEqual, near_t,
-                          fmul(far_t, b.uconst(std::bit_cast<uint32_t>(box_multiplier)))));
+        const uint32_t grown =
+            box_multiplier
+                ? box_multiplier
+                : b.uconst(std::bit_cast<uint32_t>(1.0f + static_cast<float>(bvh->bvh_box_grow) *
+                                                              (1.0f / 16777216.0f)));
+        const uint32_t hit = b.land(b.logical_not(nan_interval),
+                                    b.fcmp(Op_FOrdLessThanEqual, near_t, fmul(far_t, grown)));
         const uint32_t valid_hit = b.land(box_valid, hit);
         box_out[child] = b.sel(valid_hit, w[child], invalid);
         box_key[child] = b.sel(valid_hit, near_t, b.uconst(0x7f800000u));
@@ -247,13 +311,14 @@ bool BvhCaseRoutes::boxes(uint32_t (&a)[11], uint32_t (&w)[28], const uint32_t& 
 bool BvhCaseRoutes::finish(const ShaderResource*& bvh, uint32_t (&box_key)[4],
                            uint32_t (&box_out)[4], const uint32_t& tri_valid,
                            uint32_t (&tri_out)[4]) {
-    if (bvh->bvh_sort_enabled) {
+    if (sorted || bvh->bvh_sort_enabled) {
         auto compare_swap = [&](uint32_t left, uint32_t right) {
             const uint32_t left_key = box_key[left];
             const uint32_t right_key = box_key[right];
             const uint32_t left_out = box_out[left];
             const uint32_t right_out = box_out[right];
-            const uint32_t swap = b.fcmp(Op_FOrdGreaterThan, left_key, right_key);
+            uint32_t swap = b.fcmp(Op_FOrdGreaterThan, left_key, right_key);
+            if (sorted) swap = b.land(sorted, swap);
             box_key[left] = b.sel(swap, right_key, left_key);
             box_key[right] = b.sel(swap, left_key, right_key);
             box_out[left] = b.sel(swap, right_out, left_out);
