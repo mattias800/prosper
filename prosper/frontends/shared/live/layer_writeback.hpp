@@ -1,9 +1,10 @@
 #pragma once
 // Writes array slices, cube faces and mip levels that the renderer drew back to guest memory.
-// The renderer keeps each as a 2D image of its own, at the address where its bytes start. A reader of
-// exactly one is served that image. A reader of all six faces of a cube, or of a level inside the
-// packed mip tail, takes guest memory, which does not have them: The Forgotten City's sky light read
-// the colour its cube had been cleared to before the sky was drawn (#1890).
+// The renderer keeps each as a 2D image of its own, at the address where its bytes start. A draw that
+// reads exactly one is served that image, see tail_level_target() for a level inside the packed mip
+// tail. A reader of all six faces of a cube takes guest memory, which does not have them: The
+// Forgotten City's sky light read the colour its cube had been cleared to before the sky was drawn
+// (#1890).
 #include "gpu/execute/renderer_volume_publication.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "shared/live/folded_target_bits.hpp"
@@ -49,7 +50,8 @@ struct DrawnTarget {
 
     uint64_t number = 0;   // the later draw has the larger one
     uint64_t present = 0;   // the presented frame of the last draw
-    // Whether the game wrote to the memory after the draw. Only for a target with pages of its own.
+    // Whether the game wrote to the memory after the draw. Only for a target with pages of its own, or
+    // that shares them with nothing but the other levels of its tail.
     prosper::host::GuestWriteWatch since_drawn;
     LayerBytes watched;
     bool was_a_face = false;   // see take_faces_drawn_as_plain_targets()
@@ -86,7 +88,7 @@ inline void note_target_guest_layout(uint64_t base, RttSurf& surface,
     const LayerBytes range = layer_guest_bytes(layout);
     if (std::exchange(target.watched, range) != range) target.since_drawn = {};
     constexpr uint64_t kPageMask = 0xfffu;
-    if (layout.in_tail || !range.bytes || ((range.begin | range.bytes) & kPageMask) ||
+    if (!range.bytes || ((range.begin | range.bytes) & kPageMask) ||
         (!layout.one_of_several && !target.was_a_face && range.bytes > kWatchedPlainTargetBytes))
         target.since_drawn = {};
     else if (!target.since_drawn || !target.since_drawn.rearm()) {
@@ -196,6 +198,19 @@ inline bool levels_of_one_tail(const RttSurf& a, const RttSurf& b) {
            a.guest_layout.bytes_per_texel == b.guest_layout.bytes_per_texel;
 }
 
+// The watches of the levels that share a tail block with `surface`, itself included, and that saw no
+// write by the game: writing one level back is no change to the others.
+inline std::vector<DrawnTarget*> clean_watches_of_tail(const RttCache& cache,
+                                                       const RttSurf& surface) {
+    std::vector<DrawnTarget*> clean;
+    if (!surface.guest_layout.in_tail) return clean;
+    for (const auto& [base, level] : cache)
+        if (level.drawn && levels_of_one_tail(level, surface) && level.drawn->since_drawn &&
+            !level.drawn->overwritten_by_game())
+            clean.push_back(level.drawn.get());
+    return clean;
+}
+
 // Whether a target drawn later lies over these bytes: games reuse the memory of transient targets.
 inline bool drawn_over(const RttCache& cache, const RttSurf& surface, const LayerBytes& range,
                        uint64_t drawn) {
@@ -251,7 +266,8 @@ inline std::atomic<uint64_t>& tail_levels_sampled_in_place() {
 
 // The target that is exactly the one tail level `texture` reads, when nothing newer is in guest
 // memory and `usable(address, target)` says that the draw can bind it; else the cache's end. Guest
-// memory is then left stale, so the caller must take the image. A game that builds a mip chain draws
+// memory is then left stale, so the caller must take the image. Without a watch nobody would know that
+// the game has since put something else there. A game that builds a mip chain draws
 // each level from the one before, and the way through guest memory costs, for every level, a wait for
 // the GPU, two copies and tiling there and back on the CPU.
 template <typename Usable>
@@ -269,9 +285,12 @@ tail_level_target(RttCache& cache, const prosper::gpu::ShaderResource& texture, 
     if (!layout.in_tail || layout.block != texture.gpu_addr || layout.width != texture.width ||
         layout.height != texture.height || layout.tile_mode != texture.tile_mode ||
         layout.tail_x != texture.mip_tail_x || layout.tail_y != texture.mip_tail_y ||
-        layout.bytes_per_texel != guest_view_texel_bytes(texture.format, texture.num_components) ||
+        !live_target_is_viewed_as_drawn(surface.guest_format,
+                                        prosper::test::backend_color_format(surface.format),
+                                        texture.format, texture.num_components) ||
         surface.w != layout.width || surface.h != layout.height || !surface.gpu_valid ||
-        !may_be_written_back(surface) || !usable(entry->first, surface) ||
+        !may_be_written_back(surface) || !surface.drawn->since_drawn ||
+        !usable(entry->first, surface) ||
         why_memory_keeps_its_bytes(cache, surface, layer_guest_bytes(layout)))
         return cache.end();
     tail_levels_sampled_in_place().fetch_add(1, std::memory_order_relaxed);
@@ -404,7 +423,10 @@ inline bool write_back_layers(RttCache& cache, const prosper::gpu::ShaderResourc
     }
     bool written = false;
     for (const Layer& layer : layers) {
+        const std::vector<DrawnTarget*> clean = clean_watches_of_tail(cache, *layer.surface);
         const char* why_not = write_back_layer(layer.base, *layer.surface, layer.range, batch);
+        for (DrawnTarget* level : clean)
+            if (!level->since_drawn.rearm()) level->since_drawn = {};
         written |= !why_not;
         report_layer(layer.base, *layer.surface, why_not);
     }

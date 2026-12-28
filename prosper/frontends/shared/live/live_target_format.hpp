@@ -414,6 +414,18 @@ inline bool live_target_format_matches_declaration(prosper::gpu::LiveTargetPixel
                    target_bytes_match(target, declared, components));
 }
 
+// Whether a view reads the target in the format it was drawn in, and the renderer keeps it in that one.
+// Only then does the image itself give the view what the guest's bytes would.
+inline bool live_target_is_viewed_as_drawn(VkFormat guest, VkFormat host,
+                                           prosper::gpu::DataFormat view, uint32_t components) {
+    prosper::gpu::LiveTargetPixelFormat format;
+    if (guest != host || !live_target_pixel_format_from_vk(guest, format)) return false;
+    const auto* row = prosper::gpu::color_target_format(format);
+    return row && row->view == view &&
+           (row->components == components ||
+            (view == prosper::gpu::DataFormat::Float10_11_11 && components == 4u));
+}
+
 // The renderer format an exact storage result of `r` is published in, if any.
 inline std::optional<prosper::gpu::LiveTargetPixelFormat>
 storage_target_format(const prosper::gpu::ShaderResource& r) {

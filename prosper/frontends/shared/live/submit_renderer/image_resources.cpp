@@ -517,9 +517,9 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                   const uint32_t render_scale = configured_render_scale();
                   const uint32_t view_bytes =
                       prosper::gpu::data_format_bytes(r.format) * r.num_components;
-                  const auto image_serves = [&](const RttSurf& surface) {
+                  const auto image_serves = [&](uint64_t at, const RttSurf& surface) {
                       return !draw_reads_guest_memory_instead(surface, *reflected_binding) &&
-                             live_rtt_serves_sampled_view(surface, live_image_addr, tw, th,
+                             live_rtt_serves_sampled_view(surface, at, tw, th,
                                                           render_scale, normalized_sampling,
                                                           view_bytes);
                   };
@@ -531,7 +531,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       g_rtt, r, [&](uint64_t at, const RttSurf& surface) {
                           return rtt_on && live_gpu_targets && !fr.is_storage_image &&
                                  !draw_binds_color_target(draw, at, tw, th) &&
-                                 image_serves(surface) && retained(at, surface, 0u);
+                                 image_serves(at, surface) && retained(at, surface, 0u);
                       });
                   if (tail_level != g_rtt.end()) {
                       live_image_addr = tail_level->first;
@@ -563,7 +563,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // A newer 2D target at the volume's own address is in no guest bytes either.
               const bool only_volume_at_address =
                   sampled_retained_volume && live_rtt->second.volume_depth != 0u;
-              if (live_rtt != g_rtt.end() && !image_serves(live_rtt->second))
+              if (live_rtt != g_rtt.end() && !image_serves(live_image_addr, live_rtt->second))
                   live_rtt = g_rtt.end();
               if (sampled_retained_volume && live_rtt == g_rtt.end() &&
                   !(only_volume_at_address &&

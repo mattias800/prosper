@@ -81,7 +81,8 @@ found Vulkan.
   to its place in guest memory before a program reads several of them through one descriptor. It waits
   for the GPU and tiles on the CPU, once per rendered content; `[render-layer]` names each target.
   A draw that samples exactly one packed-tail level skips all that and binds the renderer's image of
-  it (`tail_level_target`); `PROSPER_NO_TAIL_LEVEL_SAMPLING=1` is the control arm.
+  it (`tail_level_target`); `PROSPER_NO_TAIL_LEVEL_SAMPLING=1` is the control arm. Guest memory
+  then keeps the old level, and a frame capture (F9) reads guest memory: capture with the control on.
 - `submit_renderer/volume_target_contents` — the other direction: what a volume target starts from
   where the renderer holds no slice of it. Guest memory, detiled on the CPU, uploaded by
   `render_volume_slots.h`; a format or tiling it cannot read is reported and starts cleared.

@@ -291,7 +291,7 @@ int run_case(int argc, char** argv) {
                                         {DataFormat::Unorm8, 4, 4},  {DataFormat::Float16, 4, 8},
                                         {DataFormat::Uint16, 2, 4},  {DataFormat::Uint16, 4, 8},
                                         {DataFormat::Uint32, 2, 8},  {DataFormat::Uint32, 4, 16},
-                                        {DataFormat::Float32, 4, 16}}
+                                        {DataFormat::Float32, 4, 16}, {DataFormat::Unorm8, 1, 1}}
                   : std::vector<Format>{{DataFormat::Uint32, 1, 4},
                                         {DataFormat::Uint8, 4, 4},
                                         {DataFormat::Unorm8, 4, 4},
@@ -354,7 +354,7 @@ int run_case(int argc, char** argv) {
         // two-byte texels are packed on the GPU as well (--volume-subword).
         const bool native_volume = native_storage_3d_format_support_bit(
             format.format, format.components) != 0;
-        const bool packed_row = !subword || width % (4 / format.bpe) == 0;
+        const bool packed_row = format.bpe >= 4 || width % (4 / format.bpe) == 0;
         const bool single_layer_array_native_disabled =
             std::getenv("PROSPER_NO_NATIVE_SINGLE_LAYER_ARRAY_STORAGE") != nullptr;
         // An odd width ends inside a word only for texels narrower than one; the even extent has a

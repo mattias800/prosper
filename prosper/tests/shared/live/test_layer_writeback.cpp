@@ -111,6 +111,7 @@ protected:
         item.vertex_count = 3;
         item.ps.topology = 3;
         item.ps.color_write_mask = 15;
+        item.ps.color0_format = VK_FORMAT_R8G8B8A8_UNORM;
         item.color0_base = target;
         item.color0_width = width;
         item.color0_height = height;
@@ -379,6 +380,53 @@ TEST_F(LayerWriteback, ATailLevelTheGpuWroteAfterTheDrawIsReadFromMemory) {
     const auto actual = render_submit_items({level_sampling_draw(3, 0x77210000)}, kSize, kSize);
     ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
     expect_colour({actual[0], actual[1]}, {0x33, 0x33});
+}
+
+TEST_F(LayerWriteback, ATailLevelTheGameWroteAfterItWasSampledInPlaceStaysTheGames) {
+    shape_ = {.layers = 1};
+    const auto& in_place = prosper::frontend::tail_levels_sampled_in_place();
+    const uint64_t before = in_place.load();
+    (void)render_submit_items(
+        {face_draw(0, 3, {200, 100}), level_sampling_draw(3, 0x77230000)}, kSize, kSize);
+    ASSERT_EQ(in_place.load(), before + 1);
+    std::memset(reinterpret_cast<void*>(guest_), 0x44, 0x10000);   // not announced to anyone
+    const auto actual = render_submit_items({level_sampling_draw(3, 0x77240000)}, kSize, kSize);
+    ASSERT_EQ(actual.size(), size_t{kTarget} * kTarget * 4u);
+    expect_colour({actual[0], actual[1]}, {0x44, 0x44});
+    expect_colour(computed(0, faces(3, 0, 1)), {0x44, 0x44});
+}
+
+// Writing one level back is no write by the game into the levels that share its block.
+TEST_F(LayerWriteback, LevelsOfATailAreWrittenBackOneAfterTheOther) {
+    shape_ = {.layers = 1};
+    (void)render_submit_items({face_draw(0, 3, {200, 100}), face_draw(0, 4, {60, 70})}, kSize, kSize);
+    write_back_renderer_layers(faces(3, 0, 1));
+    expect_colour(computed(0, faces(3, 0, 1)), {200, 100});
+    expect_colour(computed(0, faces(4, 0, 1)), {60, 70});
+}
+
+// The image would give a float where the program wants the bits.
+TEST_F(LayerWriteback, ATailLevelReadInAnotherFormatIsReadFromMemory) {
+    using prosper::frontend::live_target_is_viewed_as_drawn;
+    const VkFormat rgba8 = VK_FORMAT_R8G8B8A8_UNORM;
+    EXPECT_TRUE(live_target_is_viewed_as_drawn(rgba8, rgba8, DataFormat::Unorm8, 4));
+    EXPECT_FALSE(live_target_is_viewed_as_drawn(rgba8, rgba8, DataFormat::Uint8, 4));
+    EXPECT_FALSE(live_target_is_viewed_as_drawn(rgba8, rgba8, DataFormat::Uint32, 1));
+    EXPECT_FALSE(live_target_is_viewed_as_drawn(VK_FORMAT_R8G8B8A8_SNORM, rgba8,
+                                                DataFormat::Snorm8, 4));
+    const VkFormat packed = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    EXPECT_TRUE(live_target_is_viewed_as_drawn(packed, packed, DataFormat::Float10_11_11, 3));
+    EXPECT_FALSE(live_target_is_viewed_as_drawn(packed, packed, DataFormat::Unorm8, 4));
+
+    shape_ = {.layers = 1};
+    const auto& in_place = prosper::frontend::tail_levels_sampled_in_place();
+    const uint64_t before = in_place.load();
+    DrawItem reader = level_sampling_draw(3, 0x77250000);
+    ShaderResource& view = reader.prt->resources[0];
+    view.format = DataFormat::Float32;
+    view.num_components = 1;
+    (void)render_submit_items({face_draw(0, 3, {0, 0}), reader}, kSize, kSize);
+    EXPECT_EQ(in_place.load(), before);
 }
 
 // The other levels share the block, not the bytes.
