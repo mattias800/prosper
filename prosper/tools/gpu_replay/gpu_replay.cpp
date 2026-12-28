@@ -3326,6 +3326,13 @@ int main(int argc, char** argv) {
     render_intent.retry_failed_chain = !retry_failed_chain_spec.empty();
     render_intent.retry_failed_stage = !retry_failed_stage_spec.empty();
     prosper::tools::ReplayFragmentWaveSelection raw_fragment_wave;
+    if (!recompile_raw && capture.format_version < 84 && capture_has_guest_order_atomics(capture))
+        std::fprintf(
+            stderr,
+            "[gpu-replay] WARNING capture v%u: its compute modules look for the texels of a "
+            "tiled atomic image in linear order, and v84 gives them the guest's order. Use "
+            "--recompile-raw, or that image comes out scrambled\n",
+            capture.format_version);
     // Validate this diagnostic before Vulkan initialization can obscure a malformed request.
     if (recompile_raw && capture.format_version >= 36 &&
         !select_fragment_wave_size("recompile-raw", raw_fragment_wave)) return 2;

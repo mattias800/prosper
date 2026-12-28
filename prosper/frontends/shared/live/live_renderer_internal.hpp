@@ -1189,6 +1189,9 @@ struct PersistentDecodedTexture {
     uint32_t source_watch_stable_validations = 0;
     bool source_watch_only = false;
     bool source_watch_disabled = false;
+    // The GPU untiles the image from guest memory by now (changing_textures.hpp). `pixels` are an
+    // older picture then, whatever the watch says: only a new decode may replace the entry.
+    bool left_behind = false;
 
     size_t bytes() const { return source_prefix.size() + (pixels ? pixels->size() : 0); }
 };

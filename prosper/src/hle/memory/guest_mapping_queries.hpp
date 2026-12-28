@@ -3,6 +3,7 @@
 // Templates over the mapping record so the Linux and Windows tables in hle_kernel_mem.cpp share one
 // definition. The caller of each owns the table; these only lock the mutex they are handed.
 
+#include "host/memory/guest_memory_map.hpp"
 #include "host/memory/guest_memory_topology.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -91,9 +92,11 @@ bool mapped_memory_slices(const std::vector<Mapping>& maps, std::mutex& mapping_
 // Renderer reads must stop at the first reserved or unreadable guest byte. Mapping records can
 // split at a 16 KiB guest page, so sampling one address per 64 KiB can silently cross a hole.
 // Adjacent committed records remain one readable prefix even when protection split them.
+// `records`, when given, gets the whole range of the records the prefix lies in.
 template <typename Mapping>
 uint64_t mapped_readable_prefix(const std::vector<Mapping>& maps, std::mutex& mapping_mutex,
-                                uint64_t address, uint64_t bytes, int read_protection) {
+                                uint64_t address, uint64_t bytes, int read_protection,
+                                host::GuestReadableRange* records = nullptr) {
     if (address < 0x1000 || !bytes || address > UINT64_MAX - bytes) return 0;
     std::lock_guard<std::mutex> lock(mapping_mutex);
     const auto after = std::upper_bound(
@@ -106,6 +109,10 @@ uint64_t mapped_readable_prefix(const std::vector<Mapping>& maps, std::mutex& ma
         if (mapping->base > cursor || cursor - mapping->base >= mapping->size ||
             mapping->size > UINT64_MAX - mapping->base || !mapping->committed ||
             !(mapping->prot & read_protection)) break;
+        if (records) {
+            if (cursor == address) records->begin = mapping->base;
+            records->end = mapping->base + mapping->size;
+        }
         cursor = std::min(end, mapping->base + mapping->size);
         ++mapping;
     }

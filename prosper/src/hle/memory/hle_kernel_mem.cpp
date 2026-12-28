@@ -3473,7 +3473,7 @@ extern "C" int prosper_reserved_range_state(uint64_t addr) {
 
 extern "C" uint64_t prosper_renderer_guest_mapped_readable_prefix(
         uint64_t addr, uint64_t bytes) {
-    return mapped_readable_prefix(g_maps, g_mx, addr, bytes, PROT_READ);
+    return detail::remembered_mapped_readable_prefix(g_maps, g_mx, addr, bytes, PROT_READ);
 }
 
 // sceKernelBatchMap(SceKernelBatchMapEntry* entries, int numberOfEntries, int* numberOfEntriesOut)
@@ -6874,7 +6874,7 @@ extern "C" int prosper_reserved_range_state(uint64_t addr) {
 
 extern "C" uint64_t prosper_renderer_guest_mapped_readable_prefix(
         uint64_t addr, uint64_t bytes) {
-    return mapped_readable_prefix(g_maps, g_mx, addr, bytes, HP_R);
+    return detail::remembered_mapped_readable_prefix(g_maps, g_mx, addr, bytes, HP_R);
 }
 
 // --- Handlers: Win32 versions of the Linux memory HLE, same Sony contracts -------------------

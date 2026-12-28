@@ -1072,6 +1072,19 @@ RenderState extract_render_state_uncached(const GpuState& st) {
 // writing at that moment used to be wrong for one call and is now wrong until the ids move on.
 // Every reader of a state that is still being folded holds the submit lock today; one that did
 // not would have to stop reusing.
+DrawPrograms extract_draw_programs(const GpuState& st) {
+    DrawPrograms programs;
+    programs.ps_addr =
+        addr_of(rd(st.sh, P::SPI_SHADER_PGM_LO_PS), rd(st.sh, P::SPI_SHADER_PGM_HI_PS));
+    programs.es_addr =
+        addr_of(rd(st.sh, P::SPI_SHADER_PGM_LO_ES), rd(st.sh, P::SPI_SHADER_PGM_HI_ES));
+    const auto control = st.cx.find(P::SPI_PS_IN_CONTROL);
+    programs.ps_in_control_available = control != st.cx.end();
+    programs.ps_wave32 = programs.ps_in_control_available &&
+                         PM4_FIELD(control->second, SPI_PS_IN_CONTROL, PS_W32_EN) != 0;
+    return programs;
+}
+
 RenderState extract_render_state(const GpuState& st) {
     // NOLINTBEGIN(concurrency-mt-unsafe): four cached environment reads, made once
     static const bool every_call =
