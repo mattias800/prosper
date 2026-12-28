@@ -68,6 +68,19 @@ bool readable_section_region(uint64_t at, uint64_t& begin, uint64_t& end) {
     return settled_permission([&] { return readable_now(at, begin, end); });
 }
 
+bool skip_kept_run(unsigned long protection, uint64_t& at, uint64_t end, bool write) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (!(protection & PAGE_NOACCESS) ||
+        !VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(at)), &info,
+                      sizeof info))
+        return false;
+    const uint64_t stop =
+        std::min(end, reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize);
+    if (at >= stop || !hidden_guest_range_allows(at, stop - at, write)) return false;
+    at = stop;
+    return true;
+}
+
 void back_guest_results_with(void* section, uint64_t physical, uint64_t bytes) {
     if (void* const all = map_section_out_of_the_way(section, bytes))
         deferred_guest_results_set_backing(
