@@ -91,7 +91,7 @@ struct Rendezvous {
         fixture_post_cv_park = true;
         fixture_cv.notify_all();
         if (!fixture_cv.wait_for(lock, std::chrono::seconds(10),
-                [&] { return fixture_resume_drainer; }))
+                                 [&] { return fixture_resume_drainer; }))
             apparatus_failure("post-CV rendezvous was not released");
     }
     void finish() {
@@ -132,14 +132,14 @@ void modern_control() {
             rendezvous.fixture_a_landed = true;
             rendezvous.fixture_cv.notify_all();
             if (!rendezvous.fixture_cv.wait_for(lock, std::chrono::seconds(10),
-                    [&] { return rendezvous.fixture_release_a; }))
+                                                [&] { return rendezvous.fixture_release_a; }))
                 apparatus_failure("worker A rendezvous was not released");
         } else if (active) {
             ++rendezvous.fixture_private_publications;
             rendezvous.fixture_outcome = Outcome::EarlyPublication;
             rendezvous.fixture_cv.notify_all();
             if (!rendezvous.fixture_cv.wait_for(lock, std::chrono::seconds(10),
-                    [&] { return rendezvous.fixture_release_b; }))
+                                                [&] { return rendezvous.fixture_release_b; }))
                 apparatus_failure("early B publication was not released for cleanup");
         }
     });

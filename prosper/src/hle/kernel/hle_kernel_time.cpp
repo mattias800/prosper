@@ -1930,11 +1930,12 @@ void prosper_eq_add_eop(uint64_t eq, int64_t id, uint64_t udata) {
 // binaries that link the kernel HLE without the gpu lib still link.
 extern "C" void prosper_gpu_drain_completion_writes() __attribute__((weak));
 extern "C" bool prosper_gpu_submit_scope_active() __attribute__((weak));
+// Waits until the writes queued before a completion have landed; every poster calls it first.
+static void eop_wait_for_writes() {
+    if (prosper_gpu_drain_completion_writes) prosper_gpu_drain_completion_writes();
+}
 namespace {
-    void eop_wait_for_writes() {
-        if (prosper_gpu_drain_completion_writes) prosper_gpu_drain_completion_writes();
-    }
-    // Posts one EOP completion to every registered equeue. The caller waited for its writes.
+    // Actually post one EOP completion to every registered equeue (the worker below calls this).
     void eop_post_now() {
         // Deliver EVERY GPU-completion event as a DISTINCT equeue entry (coalesce=false). All EOP events
         // share the same (ident, EVFILT_GRAPHICS_CORE), so coalescing collapses N submit-completions into
@@ -1993,7 +1994,7 @@ namespace {
     // #232/#241). Deferring only the EVENT (label/fence WRITES stay synchronous — they are data
     // dependencies, not lifecycle signals) restores the real ordering: the submit returns first, then
     // the completion interrupt fires ~1 ms later. Completion writes now share the same post-submit
-    // visibility gate, and the worker drains them before publishing the event. A single FIFO
+    // visibility gate, and eop_worker drains them before publishing the event. A single FIFO
     // worker preserves inter-submit order
     // (#236 needs every completion delivered distinctly and in order). PROSPER_EOP_SYNC=1 restores
     // synchronous delivery only outside a live submit scope; an in-submit request still queues to
