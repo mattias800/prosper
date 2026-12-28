@@ -51,6 +51,12 @@ inline DispatchDeviceBufferStats& dispatch_device_buffer_stats() {
 struct CachedDeviceCopy {
     DeviceBuffer storage;
     bool current = false;   // holds the bytes of the host buffer
+    // Only while no dispatch uses it.
+    template <class Context>
+    void drop(Context& ctx) {
+        storage.destroy(ctx);
+        current = false;
+    }
 };
 
 // One binding: in, what the dispatch has; out, what the shader is given.
@@ -84,10 +90,12 @@ public:
             binding.shader_buffer = binding.host;
             binding.shader_offset = binding.offset;
             if (!binding.host) continue;
-            if (binding.writable && binding.host_bytes > kWritableBytes) {
+            // Every window of a written buffer gets the same place: one dispatch sees one buffer.
+            const bool written = is_written(binding, bindings);
+            if (written && binding.host_bytes > kWritableBytes) {
                 abandon(binding);
             } else if (binding.cached) {
-                plan_cached(ctx, binding);
+                plan_cached(ctx, binding, written);
             } else if (shared_bytes + binding.bytes <= kSharedBytes) {
                 binding.shader_buffer = VK_NULL_HANDLE;   // filled in below
                 binding.shader_offset = shared_bytes;
@@ -164,16 +172,26 @@ private:
         VkBufferCopy region;
     };
 
+    // Through this binding or another window of the same cached buffer.
+    static bool is_written(const DispatchDeviceBinding& binding,
+                           const std::vector<DispatchDeviceBinding>& bindings) {
+        return binding.writable ||
+               (binding.cached &&
+                std::any_of(bindings.begin(), bindings.end(), [&](const auto& other) {
+                    return other.writable && other.cached == binding.cached;
+                }));
+    }
+
     // The shader writes the host buffer itself, so a lasting copy no longer matches.
     static void abandon(const DispatchDeviceBinding& binding) {
         if (binding.cached) binding.cached->current = false;
     }
 
     template <class Context>
-    void plan_cached(Context& ctx, DispatchDeviceBinding& binding) {
+    void plan_cached(Context& ctx, DispatchDeviceBinding& binding, bool written) {
         CachedDeviceCopy& copy = *binding.cached;
         const bool known = std::find(used_.begin(), used_.end(), &copy) != used_.end();
-        if (!known && !copy.current && !binding.writable && !binding.unchanged &&
+        if (!known && !copy.current && !written && !binding.unchanged &&
             binding.host_bytes > kOnceBytes)
             return;
         if (!copy.storage.buffer &&

@@ -1611,7 +1611,10 @@ struct VulkanComputeContext {
         if (allocation_result != VK_SUCCESS && allocation_result != VK_ERROR_DEVICE_LOST &&
             compute_memory_pool_enabled()) {
             // Cached allocations are expendable. Under real heap pressure, release them before
-            // propagating OOM so an enlarged reuse cache can never strand memory needed now.
+            // propagating OOM so an enlarged reuse cache can never strand memory needed now. So are
+            // the device copies of buffers that no dispatch is using.
+            for (auto& [key, cached] : buffer_cache)
+                if (!cached.pins) cached.device_copy.drop(*this);
             const size_t released = release_available_memory();
             if (released) {
                 fprintf(stderr,
@@ -3152,7 +3155,9 @@ struct VulkanComputeContext {
     // or trace looks at them.
     bool host_reads_row_major_result(const BoundImage& bi, bool watched) {
         const auto found = image_cache.find(bi.cache_key);
+        prosper::gpu::LiveTargetPixelFormat format{};
         return watched || bi.storage_write_mask || !bi.exact_storage_bytes() ||
+               prosper::frontend::renderer_takes_cpu_snapshot(bi, *bi.resource, format) ||
                (found != image_cache.end() && !found->second.result_snapshot.empty()) ||
                (bi.persistent && bi.exact_result_bytes <= max_gpu_compare_image_bytes() &&
                 (!result_compare_group_count(bi.exact_result_bytes) ||
@@ -6347,7 +6352,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                 tiled_mapping.memory = bi.retile_memory;
                 if (!vk_ok(ctx.map_memory(bi.retile_memory, 0, bi.retile_parameters.tiled_bytes,
                         &tiled_mapping.data), "retile-readback-map")) {
-                    ctx.unmap_memory(staging_memory[i]); readback_ok = false; break;
+                    if (!bi.linear_on_device) ctx.unmap_memory(staging_memory[i]);
+                    readback_ok = false;
+                    break;
                 }
             } else if (bi.exact_storage_bytes()) {
                 // The typed Vulkan image has already applied the PS5 descriptor's UNORM/float
@@ -6539,10 +6546,9 @@ static void finish_dispatch_tail(DispatchTailState& state) {
                                  "binding=%u addr=0x%llx extent=%ux%u\n",
                                  bi.binding, (unsigned long long)r->gpu_addr,
                                  mirror.imported_width, mirror.imported_height);
-            } else if (bi.storage && layout_source && r->width && r->height && r->depth == 1 &&
-                       !r->in_mip_tail && !r->layer_mip_offset_bytes && !r->mip_chain_base_level) {
+            } else if (layout_source) {
                 LiveTargetPixelFormat target_format{};
-                if (prosper::frontend::snapshot_result_format(bi, *r, target_format)) {
+                if (prosper::frontend::renderer_takes_cpu_snapshot(bi, *r, target_format)) {
                     // This snapshot is distinct from architectural guest writeback. This
                     // opt-in per-record diagnostic is intrusive: it times allocation plus copy
                     // and writes one line per snapshot. Bound its observation window externally.

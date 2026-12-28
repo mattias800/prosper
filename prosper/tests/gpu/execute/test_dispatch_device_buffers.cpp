@@ -83,6 +83,23 @@ TEST_F(DeviceBufferPlan, AVeryLargeOutputStaysInHostMemoryAndEndsTheCopy) {
     EXPECT_FALSE(copy.current) << "the shader wrote the host buffer only";
 }
 
+TEST_F(DeviceBufferPlan, EveryWindowOfAWrittenBufferIsInTheSamePlace) {
+    for (const bool large : {true, false}) {
+        SCOPED_TRACE(large);
+        const VkDeviceSize bytes = large ? DispatchDeviceBuffers::kWritableBytes + 16 : 8 * kMiB;
+        // The reader comes first. On its own it would use a current copy, or wait for its second use.
+        CachedDeviceCopy copy = existing(bytes, large);
+        std::vector<DispatchDeviceBinding> bindings{whole(bytes, &copy, false),
+                                                    whole(bytes, &copy, true)};
+        DispatchDeviceBuffers plan;
+        plan.plan(gpu_, shared_, 256, bindings);
+        EXPECT_EQ(bindings[0].shader_buffer, fake(large ? 0x10 : 0x20));
+        EXPECT_EQ(bindings[1].shader_buffer, bindings[0].shader_buffer);
+        plan.completed();
+        EXPECT_EQ(copy.current, !large);
+    }
+}
+
 TEST_F(DeviceBufferPlan, WithoutDeviceMemoryTheWindowInHostMemoryIsBound) {
     CachedDeviceCopy none;
     EXPECT_EQ(planned(whole(4096, &none, true)), fake(0x10));
@@ -172,7 +189,11 @@ TEST_P(DeviceBufferDispatch, SeesEveryGuestWriteAndPublishesEveryResult) {
     guest_writes(in_, 0, 77);
     guest_writes(out_, 0, 78);
     dispatch();
-    if (dispatch_device_buffer_stats().dispatches == before)
+    // Read off the device itself, not off the production rule.
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(
+        static_cast<VkPhysicalDevice>(live_compute_physical_device_for_test()), &properties);
+    if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
         GTEST_SKIP() << "this GPU shares its memory with the host; the bytes were checked";
     EXPECT_EQ(dispatch_device_buffer_stats().dispatches - before, count_);
 }
