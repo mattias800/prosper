@@ -288,6 +288,11 @@ add_executable(test_storage_write_mask_spirv frontends/shared/tests/test_storage
 target_include_directories(test_storage_write_mask_spirv PRIVATE frontends)
 add_test(NAME storage_write_mask_spirv COMMAND test_storage_write_mask_spirv)
 
+prosper_add_gtest(test_draw_realization_pool
+  SOURCES tests/gpu/execute/test_draw_realization_pool.cpp
+  INCLUDES src
+  LIBRARIES prosper_core
+  PROPERTIES TIMEOUT 60)
 prosper_add_gtest(test_stalled_dispatch_dump
   SOURCES tests/shared/compute/test_stalled_dispatch_dump.cpp
   INCLUDES src frontends

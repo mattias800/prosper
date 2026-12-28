@@ -10164,7 +10164,7 @@ void run_parallel_draws(ParallelDrawContext& context, DrawRealizationBatch::Draw
         std::lock_guard lock(stats.mutex);
         ++stats.totals.batches;
         stats.totals.semantic_draws += context.slots.size();
-        stats.totals.worker_threads += worker_count + 1;
+        stats.totals.worker_threads += batch->joined + 1;
         stats.totals.wall_ms +=
             std::chrono::duration<double, std::milli>(end - begin).count();
     }
