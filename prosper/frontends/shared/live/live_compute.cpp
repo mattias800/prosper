@@ -2650,11 +2650,11 @@ struct VulkanComputeContext {
         return false;
 #else
         return !key.host_data && !prosper::host::guest_write_watch_available() &&
-            cached.source_snapshot.size() == key.guest_bytes &&
-            prosper::gpu::guest_readable(key.gpu_addr, key.guest_bytes) &&
-            std::memcmp(cached.source_snapshot.data(),
-                        reinterpret_cast<const void*>(uintptr_t(key.gpu_addr)),
-                        key.guest_bytes) == 0;
+               cached.source_snapshot.size() == key.guest_bytes &&
+               prosper::gpu::guest_readable(key.gpu_addr, key.guest_bytes) &&
+               std::memcmp(cached.source_snapshot.data(),
+                           reinterpret_cast<const void*>(uintptr_t(key.gpu_addr)),
+                           key.guest_bytes) == 0;
 #endif
     }
 

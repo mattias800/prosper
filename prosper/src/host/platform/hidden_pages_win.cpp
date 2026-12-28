@@ -77,12 +77,10 @@ bool protect_pages_with_key(uint64_t, uint64_t, int, int) {
 void* map_section_out_of_the_way(void* section, uint64_t bytes) {
     // There is no "map from the top", so ask where that would be. Another thread may take the place.
     for (int tries = 0; tries < 16; ++tries) {
-        void* const place =
-            VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS);
+        void* const place = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS);
         if (!place) return nullptr;
         VirtualFree(place, 0, MEM_RELEASE);
-        if (void* const view =
-                MapViewOfFileEx(section, FILE_MAP_ALL_ACCESS, 0, 0, bytes, place))
+        if (void* const view = MapViewOfFileEx(section, FILE_MAP_ALL_ACCESS, 0, 0, bytes, place))
             return view;
     }
     return nullptr;

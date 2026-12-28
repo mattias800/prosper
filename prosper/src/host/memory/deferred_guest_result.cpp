@@ -786,7 +786,8 @@ bool deferred_guest_result_handle_fault(uint64_t addr, bool guest_code) {
             uint64_t from = here, to = here + kPage;
             while (from > begin && page_of(s, from - kPage)->slot == slot) from -= kPage;
             while (to < std::min(end, s.backing_bytes) && page_of(s, to)->slot == slot) to += kPage;
-            bring_home(s, from, to - from, guest_code ? GuestResultReader::GuestCpu : current_reader());
+            bring_home(s, from, to - from,
+                       guest_code ? GuestResultReader::GuestCpu : current_reader());
             handled = true;
         }
     }
@@ -799,8 +800,9 @@ bool deferred_guest_result_fault_settled(uint64_t addr, bool write) {
     // A thread may read one address after every new result and lose the race for the page each time.
     // Only faults that repeat while no page changed its protection say that nobody will open it.
     // One word per thread: a mix of the two in the upper bits, and how often it came back.
-    const uint64_t mixed = (addr ^ (guest_mapping_generation() * 0x9e3779b97f4a7c15u)) *
-                           0xff51afd7ed558ccdu & ~uint64_t{0xff};
+    const uint64_t mixed =
+        (addr ^ (guest_mapping_generation() * 0x9e3779b97f4a7c15u)) * 0xff51afd7ed558ccdu &
+        ~uint64_t{0xff};
     const uint64_t last = thread_word(ThreadWord::SettledFault);
     const uint64_t repeats = (last & ~uint64_t{0xff}) == mixed ? (last & 0xff) + 1 : 0;
     set_thread_word(ThreadWord::SettledFault, mixed | std::min<uint64_t>(repeats, 0xff));

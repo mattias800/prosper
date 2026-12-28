@@ -1067,8 +1067,8 @@ namespace {
                 return EXCEPTION_CONTINUE_EXECUTION;
             // Normally off_stack_fault has seen it. Here the stack is already written to, so when the
             // helper is gone or failed, no page may be left closed for the next one.
-            if (handle_closed_page({a, c->Rip,
-                                    ep->ExceptionRecord->ExceptionInformation[0] == 1})) {
+            if (handle_closed_page(
+                    {a, c->Rip, ep->ExceptionRecord->ExceptionInformation[0] == 1})) {
                 if (!host::off_stack_faults_running()) {
                     host::guest_write_watch_stop_closing_pages();
                     host::deferred_guest_results_stop_hiding();

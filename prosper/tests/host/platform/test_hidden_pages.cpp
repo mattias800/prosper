@@ -69,8 +69,8 @@ TEST(SignalSafeLock, ItsHolderIsKnownToWhoeverWouldRedirectIt) {
 
 TEST(ThreadWord, EveryThreadHasItsOwn) {
     using prosper::host::set_thread_word;
-    using prosper::host::ThreadWord;
     using prosper::host::thread_word;
+    using prosper::host::ThreadWord;
     set_thread_word(ThreadWord::SettledFault, ~uint64_t{0});
     EXPECT_EQ(thread_word(ThreadWord::ResultReader), 0u);
     std::thread([] { EXPECT_EQ(thread_word(ThreadWord::SettledFault), 0u); }).join();

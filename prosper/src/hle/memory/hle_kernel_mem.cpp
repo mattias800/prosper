@@ -29,7 +29,6 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "host/memory/direct_memory_export.hpp"
 #include "host/memory/kernel_guest_buffer.hpp"
-#include "host/platform/hidden_pages.hpp"
 #include "hle/memory/direct_views.hpp"
 #include "host/memory/guest_write_watch.hpp"
 #include "gpu/texture/guest_texture_layout.hpp"   // retire a stated linear pitch on unmap
@@ -4698,12 +4697,7 @@ namespace {
                             static_cast<DWORD>(kDmemTotal >> 32),
                             static_cast<DWORD>(kDmemTotal & 0xffffffffu), nullptr);
                         if (section) {
-                            // Offset 0 of the section is physical kDmemBase.
-                            if (void* all = host::map_section_out_of_the_way(section, kDmemTotal))
-                                host::deferred_guest_results_set_backing(
-                                    static_cast<host::BackingHandle>(
-                                        reinterpret_cast<uintptr_t>(all) - kDmemBase),
-                                    kDmemBase + kDmemTotal);
+                            host::back_guest_results_with(section, kDmemBase, kDmemTotal);
                             return DmemSectionState{file, section};
                         }
                     }
@@ -8277,21 +8271,7 @@ GuestDirectReadableWindow guest_memory_direct_readable_window(const GuestMapping
     (void)lease;
     const auto committed_region = [](uint64_t at, uint64_t& begin, uint64_t& end) {
 #if defined(_WIN32)
-        MEMORY_BASIC_INFORMATION info{};
-        constexpr DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                                   PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
-                                   PAGE_EXECUTE_WRITECOPY;
-        if (!VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(at)), &info,
-                          sizeof(info)) ||
-            info.State != MEM_COMMIT || info.Type != MEM_MAPPED || (info.Protect & PAGE_GUARD))
-            return false;
-        // A page closed over a compute result is readable: the first load opens it.
-        if (!(info.Protect & readable) && !host::hidden_guest_range_allows(at, 1, /*write=*/false))
-            return false;
-        begin = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info.BaseAddress));
-        if (!info.RegionSize || begin > UINT64_MAX - info.RegionSize) return false;
-        end = begin + info.RegionSize;
-        return begin <= at && at < end;
+        return host::readable_section_region(at, begin, end);
 #else
         mach_vm_address_t region = (mach_vm_address_t)at;
         mach_vm_size_t size = 0;

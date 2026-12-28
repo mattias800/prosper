@@ -258,8 +258,8 @@ public:
 private:
     static constexpr uint64_t kGap = 0x10000;
     bool map_half(uint8_t* view, uint64_t offset) const {
-        return MapViewOfFileEx(section_, FILE_MAP_ALL_ACCESS, 0,
-                               static_cast<DWORD>(kPhys + offset), size_ / 2, view + offset);
+        return MapViewOfFileEx(section_, FILE_MAP_ALL_ACCESS, 0, static_cast<DWORD>(kPhys + offset),
+                               size_ / 2, view + offset);
     }
 
     GuestFaultHandler faults_;

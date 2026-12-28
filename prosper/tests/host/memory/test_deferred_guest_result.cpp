@@ -483,7 +483,8 @@ TEST_F(DeferredGuestResultTest, LosingTheBackingLeavesTheOwnersToTheirThread) {
     const std::weak_ptr<std::vector<uint8_t>> held = source;
     ASSERT_TRUE(defer(view_[0], source));
     source.reset();
-    deferred_guest_results_set_backing(kNoBacking, 0);   // a guest thread's mapping call may do this
+    deferred_guest_results_set_backing(kNoBacking,
+                                       0);   // a guest thread's mapping call may do this
     EXPECT_EQ(load(view_[0] + 7 * kPage), 8);
     EXPECT_FALSE(held.expired()) << "the owner is a Vulkan buffer";
     release_finished_guest_results();
