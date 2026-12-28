@@ -324,11 +324,12 @@ int run_case(int argc, char** argv) {
     auto depth_limits = limits; depth_limits.maxComputeWorkGroupCount[2] = 21;
     check(!params.initialize_volume(67, 19, 21, 8, 9, depth_limits),
           "3D workgroup limit applies to padded depth");
-    const std::vector<uint32_t> modes = ((subword && !volume) || array16)
-                                            ? std::vector<uint32_t>{24, 27}
-                                        : mixed  ? std::vector<uint32_t>{9}
-                                        : volume ? std::vector<uint32_t>{5, 9, 27}
-                                                 : std::vector<uint32_t>{9, 24, 27};
+    const std::vector<uint32_t> modes =
+        ((subword && !volume) || array16)
+            ? (subword ? std::vector<uint32_t>{9, 24, 27, 5} : std::vector<uint32_t>{24, 27})
+        : mixed  ? std::vector<uint32_t>{9}
+        : volume ? std::vector<uint32_t>{5, 9, 27}
+                 : std::vector<uint32_t>{9, 24, 27, 5};
     const std::vector<std::pair<uint32_t, uint32_t>> extents =
         subword && !volume
             ? std::vector<std::pair<uint32_t, uint32_t>>{{260, 131}, {512, 512}, {259, 131}}
@@ -350,6 +351,8 @@ int run_case(int argc, char** argv) {
         if (view == 3 && format.format != DataFormat::Float16 &&
             format.format != DataFormat::Uint32) continue;
         if (mixed && !array16 && format.format != DataFormat::Float16) continue;
+        // Of an array, 4 KiB blocks and small texels in SW_64KB_S are left to the CPU.
+        if (!volume && view && (mode == 5 || (subword && mode == 9))) continue;
         // Word-width unsigned volumes use device-gated typed storage. Volumes with one- and
         // two-byte texels are packed on the GPU as well (--volume-subword).
         const bool native_volume = native_storage_3d_format_support_bit(
@@ -440,7 +443,10 @@ int run_case(int argc, char** argv) {
         const uint64_t output_images =
             std::getenv("PROSPER_NO_READONLY_STORAGE_WRITEBACK_SKIP") ? 2 : 1;
         const auto before = gpu_retile_recordings().load();
-        const bool direct_format = direct && !std::getenv("PROSPER_NO_DIRECT_IMAGE_RETILE") &&
+        const bool direct_format =
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): a test process that sets it before the first run
+            direct && !std::getenv("PROSPER_NO_DIRECT_IMAGE_RETILE") &&
+            mode != 5 &&   // the image kernels know 64 KiB blocks
             (format.format == DataFormat::Uint32 || format.format == DataFormat::Uint8);
         const auto direct_before = gpu_direct_retile_recordings().load();
         uint64_t extra_recordings = 0, transfer_failures = 0;

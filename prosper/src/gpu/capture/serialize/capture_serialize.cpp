@@ -51,6 +51,7 @@
 #include "host/platform/posix_shim.hpp"
 #endif
 #include "gpu/capture/gpu_capture_internal.hpp"
+#include "gpu/resources/atomic_image_staging.hpp"
 #include "gpu/capture/serialize/capture_codecs.hpp"
 #include "gpu/capture/serialize/ngg_subgroup_codec.hpp"
 
@@ -60,6 +61,14 @@ namespace {
 
 
 } // namespace
+
+bool capture_has_guest_order_atomics(const GpuCaptureFile& capture) {
+    return std::ranges::any_of(capture.computes, [](const GpuCapturedCompute& compute) {
+        return std::ranges::any_of(compute.resources.resources, [](const auto& captured) {
+            return atomic_image_guest_layout(captured.resource).has_value();
+        });
+    });
+}
 
 bool serialize_gpu_capture(const GpuCaptureFile& c, std::vector<uint8_t>& bytes, std::string& error) {
     error.clear();

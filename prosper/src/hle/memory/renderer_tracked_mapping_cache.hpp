@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hle/memory/guest_mapping_queries.hpp"
 #include "hle/memory/renderer_tracked_mapping.hpp"
 #include "host/memory/guest_memory_map.hpp"
 
@@ -51,6 +52,28 @@ ProsperRendererTrackedMappingResult renderer_guest_address_tracked(
     if (ranges.range_count() >= kMaxCachedTrackedRanges) ranges.clear();
     ranges.insert(mapping.base, mapping.base + mapping.size);
     return ProsperRendererTrackedMappingResult::AuthoritativeTracked;
+}
+
+// mapped_readable_prefix for a caller that asks per draw resource. A range that was wholly readable
+// stays so until the table changes, and every change advances the generation: protection too.
+template <typename Mapping>
+uint64_t remembered_mapped_readable_prefix(const std::vector<Mapping>& mappings,
+                                           std::mutex& mapping_mutex, uint64_t address,
+                                           uint64_t bytes, int read_protection) {
+    if (!bytes || address > UINT64_MAX - bytes) return 0;
+    static thread_local host::GuestReadableRangeCache ranges;
+    constexpr size_t kMaxRanges = 4096;
+    // Read before the table: a change in between leaves an old number, which the next call drops.
+    ranges.sync_generation(renderer_tracked_mapping_generation().load());
+    if (ranges.contains(address, address + bytes)) return bytes;
+    host::GuestReadableRange records;
+    const uint64_t prefix =
+        mapped_readable_prefix(mappings, mapping_mutex, address, bytes, read_protection, &records);
+    if (prefix == bytes) {
+        if (ranges.range_count() >= kMaxRanges) ranges.clear();
+        ranges.insert(records.begin, records.end);
+    }
+    return prefix;
 }
 
 } // namespace prosper::detail

@@ -30,6 +30,9 @@ reference binding sites.
 - `integer_sampled_upload.{hpp,cpp}` — a pixel or vertex shader's unsigned integer texture: its
   Vulkan format, its level-zero read, its DCC clear value, and the one log line for a sampled
   image whose numeric class is not the one the shader declares.
+- `changing_textures.{hpp,cpp}` — which textures have new texels at every use (movie planes, simulated
+  surfaces). The GPU copies or untiles those from the guest's own pages (`fixtures/guest_page_detile.h`)
+  and the kept decode is left behind. `PROSPER_NO_CHANGING_TEXTURE_DETILE=1` is the A/B arm.
 - `guest_reads.hpp` — `safe_span` / `safe_copy` / `safe_equal`, the bounds-checked guest reads.
   `safe_equal` optionally returns observations of its existing comparison calls. Its legacy matched
   prefix and equality result remain the cache authority; comparison argument extents include a

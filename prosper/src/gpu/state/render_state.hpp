@@ -340,6 +340,12 @@ struct RenderState {
 // Extract the render-state from a folded GpuState (pure; reads register files only).
 // Repeated calls for unchanged registers reuse the answer (render_state.cpp).
 RenderState extract_render_state(const GpuState& st);
+// Which programs the draw runs: the same answer as those four fields, without the rest of the state.
+struct DrawPrograms {
+    uint64_t es_addr = 0, ps_addr = 0;
+    bool ps_wave32 = false, ps_in_control_available = false;
+};
+DrawPrograms extract_draw_programs(const GpuState& st);
 // The same answer, always computed. For the comparison arm and for a test that needs a
 // diagnostic inside the extraction to run; nothing on a draw path should call it.
 RenderState extract_render_state_uncached(const GpuState& st);

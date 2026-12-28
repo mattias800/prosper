@@ -111,6 +111,7 @@ struct ShaderResourceCompileKey {
     uint32_t img_dim = 0;
     uint32_t sample_count = 1;
     uint32_t declared_mip_levels = 1;   // set_mip_shape
+    uint32_t atomic_guest_tile_mode = 0;   // of an atomic image's texel index in the module
     // #3048: how many levels the compute backend materializes for this resource. The emitted module
     // bakes it in (the IMAGE_LOAD_MIP LOD clamp is a literal), so two descriptors that differ only
     // in their allocation-wide mip placement must not share a compiled module.
@@ -477,80 +478,90 @@ struct ShaderCompileKeyHash {
         hash = hash_mix(hash, key.chain_code_hash);
         hash = hash_mix(hash, key.resources.size());
         for (const auto& resource : key.resources) {
-            hash = hash_mix(hash, resource.cls);
-            hash = hash_mix(hash, resource.format);
-            hash = hash_mix(hash, resource.num_components);
-            hash = hash_mix(hash, resource.width);
-            hash = hash_mix(hash, resource.height);
-            hash = hash_mix(hash, resource.depth);
-            hash = hash_mix(hash, resource.img_dim);
-            hash = hash_mix(hash, resource.sample_count);
-            hash = hash_mix(hash, resource.declared_mip_levels);
-            hash = hash_mix(hash, resource.materialized_mip_levels);
-            hash = hash_mix(hash, resource.in_mip_tail);
-            hash = hash_mix(hash, resource.compression_enabled);
-            hash = hash_mix(hash, resource.proven_zero_mip);
-            hash = hash_mix(hash, resource.cube_image);
-            hash = hash_mix(hash, resource.binding);
-            hash = hash_mix(hash, resource.stride);
-            hash = hash_mix(hash, resource.one_record_tail_semantic);
-            hash = hash_mix(hash, resource.atomic_x2_record_count);
-            hash = hash_mix(hash, resource.scalar_buffer_dword_count);
-            hash = hash_mix(hash, resource.scalar_buffer_contract_valid);
-            hash = hash_mix(hash, resource.srt_offset);
-            hash = hash_mix(hash, resource.sgpr_base);
-            hash = hash_mix(hash, resource.fetch_pc);
-            hash = hash_mix(hash, resource.nested_raw_snapshot_bytes);
-            hash = hash_mix(hash, resource.owned_nested_snapshot_bytes);
-            hash = hash_mix(hash, resource.raw_register_snapshot_bytes);
-            hash = hash_mix(hash, resource.raw_offset_scalar_snapshot_bytes);
-            hash = hash_mix(hash, resource.raw_owned_wide_snapshot_bytes);
-            hash = hash_mix(hash, resource.fetch_index_mode);
-            hash = hash_mix(hash, resource.table_index_count);
-            hash = hash_mix(hash, resource.table_entry_stride);
-            hash = hash_mix(hash, resource.table_index_sgpr);
-            hash = hash_mix(hash, resource.table_selector_mode);
-            hash = hash_mix(hash, resource.table_load_pc);
-            hash = hash_mix(hash, resource.table_contract_valid);
-            hash = hash_mix(hash, resource.flat_base_sgpr);
-            hash = hash_mix(hash, resource.guest_table);
-            hash = hash_mix(hash, resource.bvh_box_grow);
-            hash = hash_mix(hash, resource.bvh_sort_enabled);
-            hash = hash_mix(hash, resource.user_data_bytes);
-            hash = hash_mix(hash, resource.null_bvh);
-            hash = hash_mix(hash, resource.zero_record_raw);
-            hash = hash_mix(hash, resource.optional_null_raw_load);
-            hash = hash_mix(hash, resource.proven_null_guarded_raw_store);
-            hash = hash_mix(hash, resource.proven_null_nullable_raw_buffer);
-            hash = hash_mix(hash, resource.gta5_cf9200_no_backing);
-            hash = hash_mix(hash, resource.selected_sbuffer_soffset);
-            for (const uint32_t word : resource.selected_sbuffer_words)
-                hash = hash_mix(hash, word);
-            hash = hash_mix(hash, resource.indirect_buffer_contract_tag);
-            hash = hash_mix(hash, resource.indirect_buffer_binding_bytes);
-            hash = hash_mix(hash, resource.indirect_buffer_slot_count);
-            hash = hash_mix(hash, resource.indirect_buffer_header_bytes);
-            hash = hash_mix(hash, resource.indirect_buffer_slot_bytes);
-            hash = hash_mix(hash, resource.indirect_pointer_carrier_version);
-            hash = hash_mix(hash, resource.indirect_pointer_proof_schema);
-            hash = hash_mix(hash, resource.indirect_pointer_binding_bytes);
-            hash = hash_mix(hash, resource.indirect_pointer_record_count);
-            hash = hash_mix(hash, resource.indirect_pointer_segment_count);
-            hash = hash_mix(
-                hash, resource.indirect_pointer_segment_directory_byte_offset);
-            hash = hash_mix(hash, resource.indirect_pointer_proof_fingerprint);
-            hash = hash_mix(hash, resource.srgb);
-            hash = hash_mix(hash, resource.depth_compare);
-            hash = hash_mix(hash, resource.depth_compare_func);
-            hash = hash_mix(hash, resource.mag_filter);
-            hash = hash_mix(hash, resource.addr_u);
-            hash = hash_mix(hash, resource.addr_v);
-            hash = hash_mix(hash, resource.border_color_type);
-            hash = hash_mix(hash, std::bit_cast<uint32_t>(resource.gather_lod.bias));
-            hash = hash_mix(hash, std::bit_cast<uint32_t>(resource.gather_lod.min_lod));
-            hash = hash_mix(hash, std::bit_cast<uint32_t>(resource.gather_lod.max_lod));
-            hash = hash_mix(hash, resource.normalize_unnormalized_coordinates);
-            hash = hash_mix(hash, resource.emitted_dst_sel);
+            // A sum of products, so that the fields of one resource do not wait for each other: a
+            // draw's keys hold two dozen resources of eighty fields, and are made anew every draw.
+            uint64_t sum = 0, factor = 0x9e3779b97f4a7c15ull;
+            const auto field = [&](uint64_t value) {
+                if constexpr (!WordHash) {
+                    hash = hash_mix(hash, value);
+                } else {
+                    sum += value * factor;
+                    factor *= 0x2545f4914f6cdd1dull;   // odd, so the factor stays odd
+                }
+            };
+            field(resource.cls);
+            field(resource.format);
+            field(resource.num_components);
+            field(resource.width);
+            field(resource.height);
+            field(resource.depth);
+            field(resource.img_dim);
+            field(resource.sample_count);
+            field(resource.declared_mip_levels);
+            field(resource.materialized_mip_levels);
+            field(resource.in_mip_tail);
+            field(resource.compression_enabled);
+            field(resource.proven_zero_mip);
+            field(resource.cube_image);
+            field(resource.binding);
+            field(resource.stride);
+            field(resource.one_record_tail_semantic);
+            field(resource.atomic_x2_record_count);
+            field(resource.scalar_buffer_dword_count);
+            field(resource.scalar_buffer_contract_valid);
+            field(resource.srt_offset);
+            field(resource.sgpr_base);
+            field(resource.fetch_pc);
+            field(resource.nested_raw_snapshot_bytes);
+            field(resource.owned_nested_snapshot_bytes);
+            field(resource.raw_register_snapshot_bytes);
+            field(resource.raw_offset_scalar_snapshot_bytes);
+            field(resource.raw_owned_wide_snapshot_bytes);
+            field(resource.fetch_index_mode);
+            field(resource.table_index_count);
+            field(resource.table_entry_stride);
+            field(resource.table_index_sgpr);
+            field(resource.table_selector_mode);
+            field(resource.table_load_pc);
+            field(resource.table_contract_valid);
+            field(resource.flat_base_sgpr);
+            field(resource.guest_table);
+            field(resource.bvh_box_grow);
+            field(resource.bvh_sort_enabled);
+            field(resource.user_data_bytes);
+            field(resource.null_bvh);
+            field(resource.zero_record_raw);
+            field(resource.optional_null_raw_load);
+            field(resource.proven_null_guarded_raw_store);
+            field(resource.proven_null_nullable_raw_buffer);
+            field(resource.gta5_cf9200_no_backing);
+            field(resource.selected_sbuffer_soffset);
+            for (const uint32_t word : resource.selected_sbuffer_words) field(word);
+            field(resource.indirect_buffer_contract_tag);
+            field(resource.indirect_buffer_binding_bytes);
+            field(resource.indirect_buffer_slot_count);
+            field(resource.indirect_buffer_header_bytes);
+            field(resource.indirect_buffer_slot_bytes);
+            field(resource.indirect_pointer_carrier_version);
+            field(resource.indirect_pointer_proof_schema);
+            field(resource.indirect_pointer_binding_bytes);
+            field(resource.indirect_pointer_record_count);
+            field(resource.indirect_pointer_segment_count);
+            field(resource.indirect_pointer_segment_directory_byte_offset);
+            field(resource.indirect_pointer_proof_fingerprint);
+            field(resource.srgb);
+            field(resource.depth_compare);
+            field(resource.depth_compare_func);
+            field(resource.mag_filter);
+            field(resource.addr_u);
+            field(resource.addr_v);
+            field(resource.border_color_type);
+            field(std::bit_cast<uint32_t>(resource.gather_lod.bias));
+            field(std::bit_cast<uint32_t>(resource.gather_lod.min_lod));
+            field(std::bit_cast<uint32_t>(resource.gather_lod.max_lod));
+            field(resource.normalize_unnormalized_coordinates);
+            field(resource.emitted_dst_sel);
+            if constexpr (WordHash) hash = hash_mix(hash, sum ^ (sum >> 32));
         }
         if constexpr (WordHash) {
             // Avalanche once after the field walk, including upper bits in bucket selection.
@@ -699,6 +710,11 @@ struct DecodedShader {
     bool terminated = false;
     uint64_t bytes = 0;
 };
+
+// The registered graphics program at `address` as decoded now, or null: no header, unreadable, or
+// without words. What a per-draw question about a program needs; it copies nothing.
+std::shared_ptr<const DecodedShader> registered_graphics_program(uint64_t address);
+bool graphics_program_requires_owned_waves(const DecodedShader& program, LaunchWidth width);
 
 struct DecodedShaderEntry {
     std::shared_ptr<const DecodedShader> shader;

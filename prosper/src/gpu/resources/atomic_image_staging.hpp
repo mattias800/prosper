@@ -1,11 +1,12 @@
 #pragma once
-// Staging EXTENTS for an R32_UINT or R32G32_UINT StorageImage lowered to a linear atomic SSBO (#2265's transform,
+// Where a texel of an atomic image is in its guest bytes, and for a layout without an equation the
+// staging EXTENTS for an R32_UINT or R32G32_UINT StorageImage lowered to a linear atomic SSBO (#2265's transform,
 // extracted by #3195 so the extent contract can be stated and tested).
 //
 // Two byte counts live here, and confusing them is the failure this header exists to prevent:
 //
 //   * `linear_bytes` -- LOGICAL. Tightly packed w*h*layers*texel, the shape the shader indexes and the
-//     size of the host staging buffer the dispatch reads and writes.
+//     size of the host staging buffer when it is not in guest order (`buffer_bytes`).
 //   * `slice_bytes` / `guest_bytes` -- PHYSICAL. What the guest surface actually occupies. A tiled
 //     slice is padded up to whole micro-tiles, so it is strictly LARGER than the logical w*h*4:
 //     measured for Sonic Racing: CrossWorlds' (3840, 2160, bpe 4, tile 27), physical 33,423,360
@@ -29,11 +30,60 @@
 #include "gpu/resources/shader_resources.hpp"
 #include "gpu/texture/tile.hpp"
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 
 namespace prosper::gpu {
+
+// Where a texel of a tiled image is in its guest bytes, for a shader that finds it by itself and so
+// works on the guest's own bytes: in place, or on a copy that nobody has to untile. In texels.
+struct GuestTexelLayout {
+    // Bit k of the position in its block is the parity of the coordinates, packed `coordinate_bits`
+    // apart, under mask[k].
+    std::array<uint32_t, 16> mask{};
+    uint32_t mask_count = 0, coordinate_bits = 16;
+    uint32_t block_width_log2 = 0, block_height_log2 = 0, block_depth_log2 = 0;
+    uint32_t blocks_x = 0, blocks_y = 0;
+    uint32_t layer_texels = 0;   // from one array layer to the next; 0 when z is within the blocks
+};
+
+// Nothing for rows one after another, whose index is the linear one, nor for a layout without an
+// equation, which is staged in linear order.
+inline std::optional<GuestTexelLayout> atomic_image_guest_layout(const ShaderResource& resource) {
+    if (!resource.tile_mode || !shader_resource_supports_atomic_image_buffer(resource)) return {};
+    const uint32_t texel = shader_resource_atomic_texel_bytes(resource);
+    const bool volume = resource.img_dim == 2u;
+    std::array<uint32_t, 16> equation{};
+    uint32_t bw = 0, bh = 0, bd = 1, bits = 16;
+    GuestTexelLayout layout;
+    if (volume ? !tile_volume_word_equation(resource.tile_mode, texel, equation, bw, bh, bd, bits)
+               : !tile64_word_equation(resource.tile_mode, texel, equation, bw, bh)) {
+        if (volume ||
+            !tile_plane_standard_equation(resource.tile_mode, texel, equation, bw, bh, bits))
+            return {};
+        layout.coordinate_bits = 8;
+    }
+    if (volume) layout.coordinate_bits = 8;
+    if (!std::has_single_bit(bw) || !std::has_single_bit(bh) || !std::has_single_bit(bd)) return {};
+    const auto texel_bits = static_cast<uint32_t>(std::countr_zero(texel));
+    for (uint32_t bit = 0; bit < texel_bits; ++bit)
+        if (equation[bit]) return {};
+    layout.mask_count = bits - texel_bits;
+    std::copy_n(equation.begin() + texel_bits, layout.mask_count, layout.mask.begin());
+    layout.block_width_log2 = static_cast<uint32_t>(std::countr_zero(bw));
+    layout.block_height_log2 = static_cast<uint32_t>(std::countr_zero(bh));
+    layout.block_depth_log2 = static_cast<uint32_t>(std::countr_zero(bd));
+    layout.blocks_x = (resource.width + bw - 1) / bw;
+    layout.blocks_y = (resource.height + bh - 1) / bh;
+    if (resource.img_dim == 5u)
+        layout.layer_texels = (layout.blocks_x * layout.blocks_y) << layout.mask_count;
+    return layout;
+}
 
 struct AtomicImageStagingExtents {
     uint32_t layers      = 1;   // array layers staged (1 for a plain 2D view)
@@ -41,6 +91,8 @@ struct AtomicImageStagingExtents {
         0;   // PHYSICAL guest bytes per layer, padding included; 0 for a tiled volume
     size_t guest_bytes = 0;   // the guest footprint to prove readable
     uint64_t linear_bytes = 0;   // LOGICAL w*h*layers*texel -- the tightly packed staging buffer
+    bool guest_order = false;   // the shader's buffer holds the guest bytes as they are
+    uint64_t buffer_bytes() const { return guest_order ? guest_bytes : linear_bytes; }
     bool     valid       = false;
 };
 
@@ -74,6 +126,8 @@ inline AtomicImageStagingExtents atomic_image_staging_extents(const ShaderResour
                 (!resource.tile_mode && resource.linear_row_pitch_bytes &&
                  resource.linear_row_pitch_bytes < tight_pitch) ||
                 !e.guest_bytes || e.guest_bytes > UINT32_MAX);
+    e.guest_order = resource.tile_mode ? atomic_image_guest_layout(resource).has_value()
+                                       : e.guest_bytes == e.linear_bytes;
     return e;
 }
 
@@ -100,11 +154,15 @@ void for_each_atomic_image_part(const ShaderResource& resource, const AtomicImag
 }
 }   // namespace detail
 
-// Guest bytes to the tightly packed texels the shader indexes. `e` is this resource's own and valid.
+// Guest bytes to the buffer the shader indexes. `e` is this resource's own and valid.
 inline bool detile_atomic_image(uint8_t* linear, const uint8_t* guest,
                                 const ShaderResource& resource,
                                 const AtomicImageStagingExtents& e) {
     const uint32_t texel_bytes = shader_resource_atomic_texel_bytes(resource);
+    if (e.guest_order) {
+        std::memcpy(linear, guest, e.guest_bytes);
+        return true;
+    }
     if (resource.img_dim == 2u && resource.tile_mode)
         return detile_volume(linear, guest, e.guest_bytes, resource.width, resource.height,
                              resource.depth, resource.tile_mode, texel_bytes);
@@ -120,10 +178,14 @@ inline bool detile_atomic_image(uint8_t* linear, const uint8_t* guest,
     return true;
 }
 
-// The way back. Padding keeps its bytes.
+// The way back. Padding keeps the bytes `linear` was seeded with, or its own in linear order.
 inline bool tile_atomic_image(uint8_t* guest, const uint8_t* linear, const ShaderResource& resource,
                               const AtomicImageStagingExtents& e) {
     const uint32_t texel_bytes = shader_resource_atomic_texel_bytes(resource);
+    if (e.guest_order) {
+        std::memcpy(guest, linear, e.guest_bytes);
+        return true;
+    }
     if (resource.img_dim == 2u && resource.tile_mode)
         return tile_volume(guest, e.guest_bytes, linear, resource.width, resource.height,
                            resource.depth, resource.tile_mode, texel_bytes);

@@ -1,9 +1,12 @@
-// Submission-owned tile27 FP16 -> sampled RGBA8 or raw storage float-bit upload.
+// Submission-owned images that leave guest tiling on the GPU: tile27 FP16 from a snapshot of the
+// guest's bytes, and any layout of gpu_retile.hpp from the guest's own pages (guest_page_detile.h).
 #pragma once
 #include "gpu/recompiler/spirv_builder.hpp"
 #include "gpu/texture/tile.hpp"
 #include "diagnostics/env_cache.hpp"
 #include "mapped_staging.h"
+#include "gpu/resources/linear_row_pitch.hpp"
+#include "shared/live/gpu_retile.hpp"
 #include <vulkan/vulkan.h>
 #include <array>
 #include <atomic>
@@ -105,8 +108,41 @@ struct GpuDetileUpload {
     VkDescriptorSet descriptors = VK_NULL_HANDLE;
     uint32_t width = 0, height = 0, faces = 0, count = 0;
     VkDeviceSize source_bytes = 0, output_bytes = 0;
+    // The other kind: no `program`, no `input`, but the guest's pages where they are.
+    struct GuestPages {
+        const prosper::frontend::GpuRetilePipeline* kernel = nullptr;   // none for linear rows
+        prosper::frontend::GpuRetileParameters layout;
+        VkBuffer pages = VK_NULL_HANDLE;
+        VkDeviceSize offset = 0;   // of linear rows in `pages`
+        uint32_t row_texels = 0;   // from one linear row to the next
+        VkFormat format = VK_FORMAT_UNDEFINED;   // what the texels are, unchanged
+        void (*give_back_output)(VkDevice, VkDeviceSize, VkBuffer, VkDeviceMemory) = nullptr;
+    } guest;
+    VkFormat output_format() const {
+        return guest.pages ? guest.format
+               : program   ? program->output_format()
+                           : VK_FORMAT_UNDEFINED;
+    }
+    bool complete() const {
+        if (guest.pages && !guest.kernel) return guest.row_texels >= width;
+        return output && descriptors &&
+               (guest.pages ? guest.kernel->pipeline != VK_NULL_HANDLE
+                            : program && program->pipeline && input);
+    }
+    // Where the image is copied from, once record() is in the command buffer.
+    VkBuffer copy_source(VkBufferImageCopy& region) const {
+        if (!guest.row_texels) return output;
+        region.bufferOffset = guest.offset;
+        region.bufferRowLength = guest.row_texels;
+        return guest.pages;
+    }
     ~GpuDetileUpload() {
         if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
+        if (guest.give_back_output && output && output_memory) {
+            guest.give_back_output(device, output_bytes, output, output_memory);
+            output = VK_NULL_HANDLE;
+            output_memory = VK_NULL_HANDLE;
+        }
         // Submission cleanup retains this object until completion is proven. Reuse
         // is safe only here, after the LAST owner releases the immutable snapshot.
         if (!release_mapped_staging(device, input, input_memory, input_mapped, input_lease,
@@ -133,6 +169,7 @@ struct GpuDetileUpload {
                          static_cast<unsigned long long>(ordinal), width, height, faces,
                          static_cast<unsigned long long>(source_bytes),
                          static_cast<unsigned long long>(output_bytes));
+        if (guest.pages) return record_guest_pages(cmd);
         VkBufferMemoryBarrier before[2]{};
         for (auto& barrier : before) {
             barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -162,6 +199,32 @@ struct GpuDetileUpload {
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                              0, nullptr, 1, &after, 0, nullptr);
+    }
+
+private:
+    void record_guest_pages(VkCommandBuffer cmd) const {
+        // The pages may hold what an earlier dispatch of this submission stored in place, and the
+        // output may still be read by the copy of an earlier pass.
+        VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        before.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        before.dstAccessMask = guest.kernel ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+                                            : VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                             guest.kernel ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                                          : VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 1, &before, 0, nullptr, 0, nullptr);
+        if (!guest.kernel) return;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, guest.kernel->pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, guest.kernel->layout, 0, 1,
+                                &descriptors, 0, nullptr);
+        vkCmdPushConstants(cmd, guest.kernel->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                           sizeof(guest.layout.words), guest.layout.words.data());
+        vkCmdDispatch(cmd, guest.layout.groups_x, guest.layout.groups_y, guest.layout.groups_z);
+        VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        after.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        after.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &after, 0, nullptr, 0, nullptr);
     }
 };
 

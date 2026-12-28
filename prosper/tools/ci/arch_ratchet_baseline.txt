@@ -258,6 +258,8 @@ test-dep|prosper/frontends/shared/live/submit_renderer/backend_timing.hpp 4
 test-dep|prosper/frontends/shared/live/submit_renderer/callback_diagnostics.cpp 1
 test-dep|prosper/frontends/shared/live/submit_renderer/callback_prelude.cpp 2
 test-dep|prosper/frontends/shared/live/submit_renderer/callback_types.hpp 6
+test-dep|prosper/frontends/shared/live/submit_renderer/changing_textures.cpp 3  # the same call and its result type
+test-dep|prosper/frontends/shared/live/submit_renderer/changing_textures.hpp 1  # the image it fills
 test-dep|prosper/frontends/shared/live/submit_renderer/draw_resources.cpp 7
 test-dep|prosper/frontends/shared/live/submit_renderer/draw_resources.hpp 2
 test-dep|prosper/frontends/shared/live/submit_renderer/final_span_present.cpp 6
@@ -389,6 +391,7 @@ fixture-include|prosper/frontends/prosper-app/test_frame_grab_match.cpp 1
 fixture-include|prosper/frontends/shared/live/live_renderer.cpp 3
 fixture-include|prosper/frontends/shared/live/live_renderer_internal.hpp 3
 fixture-include|prosper/frontends/shared/live/submit_renderer/callback_types.hpp 3
+fixture-include|prosper/frontends/shared/live/submit_renderer/changing_textures.cpp 1  # hands the draw backend an upload that untiles on the GPU; the backend still lives in tests/fixtures
 fixture-include|prosper/frontends/shared/present/compute_scanout.cpp 1
 fixture-include|prosper/frontends/shared/present/present_blit.cpp 1
 fixture-include|prosper/frontends/shared/tests/test_buffer_range_plan.cpp 1

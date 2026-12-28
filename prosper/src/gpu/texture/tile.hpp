@@ -74,6 +74,13 @@ bool tile_volume_word_equation(uint32_t tile_mode, uint32_t bytes_per_texel,
                                uint32_t& block_width, uint32_t& block_height,
                                uint32_t& block_depth, uint32_t& block_bits);
 
+// A plane in SW_4KB_S or SW_64KB_S, in the terms of tile_volume_word_equation: a volume of blocks one
+// texel deep. False for another mode and unless the texel is 1, 2, 4, 8 or 16 bytes. The texels of
+// one 32-bit word are always horizontal neighbours.
+bool tile_plane_standard_equation(uint32_t tile_mode, uint32_t bytes_per_texel,
+                                  std::array<uint32_t, 16>& equation, uint32_t& block_width,
+                                  uint32_t& block_height, uint32_t& block_bits);
+
 // The same volume layouts for 1- and 2-byte texels, for a writer that stores whole 32-bit words:
 // refused unless each output word holds horizontal neighbours only.
 bool tile_volume_packed_equation(uint32_t tile_mode, uint32_t bytes_per_texel,

@@ -728,6 +728,9 @@ fragment compiler. This does not recover other missing compilation inputs, inclu
 ```
 
 A capsule stores already-recompiled SPIR-V, so recompiler changes are invisible to a default replay.
+One such change needs a recompile: since 2026-12-28 a compute shader finds the texels of a tiled atomic
+image in guest order (capture v84). An older capsule with such a dispatch needs `--recompile-raw`; the
+replay warns about it.
 `--recompile-raw` re-recompiles **every** retained raw VS/FS with the current recompiler and substitutes the
 results — a v36+ capsule supplies raw graphics programs and the retained pixel-stage inputs for offline work
 (compare the replay hashes / BMPs), instead of a multi-minute live route per experiment. This was the

@@ -1410,6 +1410,29 @@ bool tile_volume_word_equation(uint32_t mode, uint32_t bpe, std::array<uint32_t,
            volume_equation(mode, bpe, equation, bw, bh, bd, bits);
 }
 
+bool tile_plane_standard_equation(uint32_t mode, uint32_t bpe, std::array<uint32_t, 16>& equation,
+                                  uint32_t& bw, uint32_t& bh, uint32_t& bits) {
+    equation = {};
+    const bool small = mode == uint32_t(TileMode::Sw4KbS);
+    if ((!small && mode != uint32_t(TileMode::Sw64KbS)) || !std::has_single_bit(bpe) || bpe > 16)
+        return false;
+    // 4 KiB blocks take the low twelve address bits of the 64 KiB pattern, as in sw4kb_morton.
+    bits = small ? 12 : 16;
+    const uint32_t element_bits = std::countr_zero(bpe);
+    if (small) {
+        uint32_t bx = 0, by = 0;
+        sw4kb_dims(bpe, bx, by);
+        bw = 1u << bx;
+        bh = 1u << by;
+    } else {
+        sw64kb_dims(element_bits, bw, bh);
+    }
+    for (uint32_t bit = element_bits; bit < bits; ++bit)
+        equation[bit] =
+            uint32_t(kSw64kS[element_bits][bit].x) | (uint32_t(kSw64kS[element_bits][bit].y) << 8);
+    return true;
+}
+
 bool tile_volume_packed_equation(uint32_t mode, uint32_t bpe, std::array<uint32_t, 16>& equation,
                                  uint32_t& bw, uint32_t& bh, uint32_t& bd, uint32_t& bits) {
     if ((bpe != 1 && bpe != 2) || !volume_equation(mode, bpe, equation, bw, bh, bd, bits))

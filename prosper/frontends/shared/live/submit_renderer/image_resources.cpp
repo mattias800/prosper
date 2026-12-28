@@ -3,6 +3,7 @@
 #include "host/memory/deferred_guest_result.hpp"
 #include "gpu/resources/volume_chain_upload.hpp"
 #include "shared/compute/kept_guest_inputs.hpp"
+#include "shared/live/submit_renderer/changing_textures.hpp"
 #include "shared/live/submit_renderer/declared_array.hpp"
 #include "shared/live/submit_renderer/depth_array_color_overlap.hpp"
 #include "shared/live/submit_renderer/draw_resources.hpp"
@@ -2040,15 +2041,18 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       persistent_content_version = prosper::frontend::kept_result_version(
                           persistent_source_addr, persistent_source_size);
                   auto cached = persistent_decoded_textures.find(decode_key);
-                  if (cached != persistent_decoded_textures.end() &&
-                      cached->second.source_addr == persistent_source_addr &&
-                      cached->second.source_size == persistent_source_size &&
-                      native_bc_entry_matches(cached->second.texture_format,
-                                              cached->second.packed_mip_levels) &&
-                      (!retained_depth_cube_cache_eligible ||
-                       (depth_cube_source_layout_valid && cached->second.depth_cube_source.active &&
-                        cached->second.depth_cube_source.renderer_mask ==
-                            retained_depth_cube.present_mask))) {
+                  if (cached != persistent_decoded_textures.end() && cached->second.left_behind) {
+                      resource_persistent_invalidation = true;
+                  } else if (cached != persistent_decoded_textures.end() &&
+                             cached->second.source_addr == persistent_source_addr &&
+                             cached->second.source_size == persistent_source_size &&
+                             native_bc_entry_matches(cached->second.texture_format,
+                                                     cached->second.packed_mip_levels) &&
+                             (!retained_depth_cube_cache_eligible ||
+                              (depth_cube_source_layout_valid &&
+                               cached->second.depth_cube_source.active &&
+                               cached->second.depth_cube_source.renderer_mask ==
+                                   retained_depth_cube.present_mask))) {
                       resource_texture_watch_active =
                           static_cast<bool>(cached->second.source_watch);
                       resource_texture_watch_disabled =
@@ -2319,16 +2323,13 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                           persistent_reuse.pixels_bytes = cached->second.pixels ? cached->second.pixels->size() : 0;
                           decoded_reuse = &persistent_reuse;
                           resource_persistent_hit = true;
+                          changing_textures().unchanged(TextureDecodeKeyHash{}(decode_key));
                           if (timing_enabled) pending_timing.persistent_hits++;
                       } else {
                           resource_persistent_invalidation = true;
                           if (timing_enabled)
                               pending_timing.persistent_invalidations++;
-                          // #3891 texture-validation-churn: charge the failed validation's
-                          // route-specific prefix count. Direct/depth comparisons exclude
-                          // the first differing chunk; scratch validation counts copied bytes.
-                          // A failed validation can also mean an incomplete readable prefix,
-                          // so neither source mutation nor total comparison traffic is proved.
+                          // #3891: bytes accepted before a difference, or before a short prefix.
                           if (resource_texture_exact_validation) {
                               prosper::diagnostics::perf::add(
                                   prosper::diagnostics::perf::Counter::TextureValidationFailures);
@@ -3054,8 +3055,7 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       fflush(stderr);
                   }
               }
-              // Keep established persistent CPU decodes: replacing a cache miss with an
-              // unretained GPU conversion would repeat that work on every later submit.
+              // Keep persistent CPU decodes: an unretained GPU conversion repeats on each submit.
               const bool gpu_detile_2d_shape =
                   ((r.cls == RC::Texture && !persistent_cache_eligible) ||
                    (portable_raw_uvec4_storage && portable_storage_shape &&
@@ -3079,14 +3079,18 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
               // The intervening materializers can use CPU scratch for RTT or
               // retained depth. Defer its allocation only when neither owns this
               // address; failed GPU preflight allocates it at the fallback below.
-              const bool defer_detile_pixels = gpu_detile_shape &&
-                  !resource_compute_depth_hybrid && !resource_compute_image_hit &&
-                  live_rtt == g_rtt.end() &&
-                  !prosper::test::is_retained_ds_plane(r.gpu_addr);
-              const size_t volume_texels = (size_t)tw * th * (is_volume ? r.depth : 1u);
               fr.texture_format = decoded_texture_format;
               const uint32_t output_bpp =
                   prosper::test::backend_color_bytes_per_pixel(decoded_texture_format);
+              const bool guest_page_detile =
+                  resource_persistent_invalidation && !decode_key.renderer_overlay_version &&
+                  !cpu_rtt_copy_diagnostics &&
+                  left_to_the_gpu(r, fr.texture_format, TextureDecodeKeyHash{}(decode_key));
+              const bool defer_detile_pixels =
+                  (gpu_detile_shape || guest_page_detile) && !resource_compute_depth_hybrid &&
+                  !resource_compute_image_hit && live_rtt == g_rtt.end() &&
+                  !prosper::test::is_retained_ds_plane(r.gpu_addr);
+              const size_t volume_texels = (size_t)tw * th * (is_volume ? r.depth : 1u);
               // A native BC surface holds ceil(w/4) x ceil(h/4) blocks, not texels
               // (output_bpp is 0 for a block format by design).
               size_t nb =
@@ -3829,13 +3833,17 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       cube_done = true;
                   }
               }
-              // The existing authority checks above own renderer/compute-produced
-              // data. Only an ordinary guest-backed FP16 surface reaches this conversion.
-              // The faces of a cube are stacked vertically.
+              // The authority checks above own renderer/compute-produced data: only ordinary guest
+              // surfaces reach these conversions. The faces of a cube are stacked vertically.
               const bool gpu_detile_candidate = gpu_detile_shape && !rtt_hit &&
                   !dcc_fast_clear_done && !cube_depth_bridged &&
                   !resource_compute_depth_hybrid;
-              if (gpu_detile_candidate) {
+              if (guest_page_detile && !rtt_hit && !dcc_fast_clear_done &&
+                  !resource_compute_depth_hybrid) {
+                  fr.gpu_detile = upload_guest_pages(r, sampled_source_addr, fr.texture_format);
+                  const auto kept = persistent_decoded_textures.find(decode_key);
+                  if (kept != persistent_decoded_textures.end()) kept->second.left_behind = true;
+              } else if (gpu_detile_candidate) {
                   fr.gpu_detile = prosper::test::prepare_render_gpu_detile(
                       tw, th, is_cube ? 6u : 1u, is_cube ? r.gpu_addr : sampled_source_addr,
                       r.layer_stride_bytes, r.layer_mip_offset_bytes, copy_resource,
@@ -3843,20 +3851,18 @@ ImageResourceStatus materialize_image_resource(DrawResourceContext& ctx, ImageBi
                       portable_raw_uvec4_storage ? prosper::gpu::Float16DetileOutput::RawUvec4
                                                  : prosper::gpu::Float16DetileOutput::Halves,
                       writable_storage_image);
-                  if (fr.gpu_detile) {
-                      if (timing_enabled) {
-                          ++pending_timing.gpu_detile_preparations;
-                          pending_timing.gpu_detile_2d_preparations += !is_cube;
-                          pending_timing.gpu_detile_source_bytes += fr.gpu_detile->source_bytes;
-                      }
-                      cube_done = is_cube;
-                      texture_pixels.clear();
-                      fr.persistent_texture_id = 0;
-                      fr.persistent_texture_version = 0;
-                  }
               }
-              // Short backing or unsupported device limits must restore CPU scratch
-              // for both ordinary 2D and cube recovery before either writes pixels.
+              if (fr.gpu_detile) {
+                  if (timing_enabled) {
+                      ++pending_timing.gpu_detile_preparations;
+                      pending_timing.gpu_detile_2d_preparations += !is_cube;
+                      pending_timing.gpu_detile_source_bytes += fr.gpu_detile->source_bytes;
+                  }
+                  cube_done = is_cube;
+                  texture_pixels.clear();
+                  fr.persistent_texture_id = 0;
+                  fr.persistent_texture_version = 0;
+              }
               if (defer_detile_pixels && !fr.gpu_detile) texture_pixels.resize(nb);
               if ((is_cube || is_array) && !cube_done && !rtt_hit && !dcc_fast_clear_done &&
                   !cube_depth_bridged) {

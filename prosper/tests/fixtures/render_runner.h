@@ -8,6 +8,7 @@
 #include "host/memory/guest_memory_map.hpp"    // mapping generation for opt-in range census
 #include "hle/memory/guest_memory_topology.hpp" // authoritative physical aliases for DS invalidation
 #include "shared/compute/host_buffer_census.hpp"
+#include "shared/compute/host_image_census.hpp"
 #include "shared/rtt/mrt_extent.hpp"
 #include <vulkan/vulkan.h>
 #include "gpu_detile_upload.h"
@@ -7810,6 +7811,7 @@ inline bool backend_module_has_readonly_buffers(const std::vector<uint32_t>& wor
 
 #include "fixtures/submit_buffer_copies.h"   // IWYU pragma: export
 #include "fixtures/draw_guest_memory.h"   // IWYU pragma: export
+#include "fixtures/guest_page_detile.h"   // IWYU pragma: export
 #include "fixtures/backend_resource_order_check.h"
 
 // `submission_batch` is an explicit live-renderer ownership scope. Calls with no requested CPU
@@ -7949,8 +7951,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
         (ctx.mesh_shader_enabled ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT : 0u);
     for (const auto& draw : draws)
         for (const auto& resource : draw.R)
-            if (resource.gpu_detile && (resource.gpu_detile->device != ctx.dev ||
-                                        resource.gpu_detile->program->device != ctx.dev))
+            if (resource.gpu_detile &&
+                (resource.gpu_detile->device != ctx.dev ||
+                 (resource.gpu_detile->program && resource.gpu_detile->program->device != ctx.dev)))
                 return disposition.refuse(DD::DetileDevice, out);
     BackendSubmissionBatch direct_submission;
     BackendSubmissionBatch& active_submission = submission_batch
@@ -11164,8 +11167,14 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                 // happens. Small buffers (per-draw UBO-sized, the tests' contract) keep the full
                 // hash + memcmp dedup exactly as before.
                 constexpr size_t kSharedBufferHashDedupMaxDwords = 1024;   // 4 KiB
+                // Asked first: what the GPU reads where it is has no upload to save by comparing bytes.
+                prosper::gpu::GuestMemoryWindow in_place;
+                if (shareable && direct_guest_addr && !buffer_verify_enabled)
+                    in_place = draw_guest_window(ctx, direct_guest_addr,
+                                                 static_cast<VkDeviceSize>(word_count) * 4,
+                                                 pass_only_reads_buffers());
                 const bool hash_dedup =
-                    shareable && word_count <= kSharedBufferHashDedupMaxDwords;
+                    shareable && !in_place && word_count <= kSharedBufferHashDedupMaxDwords;
                 uint64_t content_hash = 0;
                 if (hash_dedup) {
                     const ResourcePhaseTimer phase_hash(timing_enabled, &res_buffer_hash_ms);
@@ -11199,10 +11208,6 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     buffer_index = shared_buffers.size();
                     SharedBufferUpload upload;
                     const VkDeviceSize bytes = static_cast<VkDeviceSize>(word_count) * 4;
-                    prosper::gpu::GuestMemoryWindow in_place;
-                    if (shareable && direct_guest_addr && !buffer_verify_enabled)
-                        in_place = draw_guest_window(ctx, direct_guest_addr, bytes,
-                                                     pass_only_reads_buffers());
                     if (in_place) {
                         upload.in_place = true;
                         upload.buffer = in_place.buffer;
@@ -13391,8 +13396,9 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
             tc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
                                    upload.key.sample_count};
             tc.imageExtent = {upload.key.width, upload.key.height, upload.key.depth};
-            vkCmdCopyBufferToImage(cmd, upload.gpu_detile ? upload.gpu_detile->output : upload.staging, upload.image,
-                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &tc);
+            vkCmdCopyBufferToImage(
+                cmd, upload.gpu_detile ? upload.gpu_detile->copy_source(tc) : upload.staging,
+                upload.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &tc);
         }
         if (upload.assembled_target_mips) {
             // Each source is an independent one-level persistent color target resting in its

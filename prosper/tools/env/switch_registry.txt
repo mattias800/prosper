@@ -568,6 +568,7 @@ PROSPER_NO_BLEND  unclassified
 PROSPER_NO_BRANCH_EXCLUSIVE  unclassified
 PROSPER_NO_BUFFER_LOOKUP_ARENA  unclassified
 PROSPER_NO_CACHED_COMPUTE_FILL  unclassified
+PROSPER_NO_CHANGING_TEXTURE_DETILE  diagnostic  # textures the guest rewrites every frame are untiled on the CPU, for comparisons
 PROSPER_NO_COMMAND_POOL_REUSE  unclassified
 PROSPER_NO_COMPACT_BUFFER_RESOURCES  unclassified
 PROSPER_NO_COMPACT_DEPTH_ARRAY_SNAPSHOT  unclassified
