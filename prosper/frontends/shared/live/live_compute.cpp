@@ -3342,7 +3342,7 @@ struct VulkanComputeContext : DispatchObjects {
             bc_formats.probe(physical, shared.texture_compression_bc);
             guest_memory.init(physical, device,
                               shared.guest_memory_import || shared.guest_memory_copies,
-                              prosper::gpu::GuestMemoryUse::InShadersOrCopies);
+                              prosper::gpu::GuestMemoryUse::Copies);
             image_support = storage_image_features.storage_image_capable();
             mutable_storage_image_device() = {storage_image_features, true, true};
             record_compare_memory_topology(physical);
@@ -3608,7 +3608,7 @@ struct VulkanComputeContext : DispatchObjects {
         dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
         if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return false;
         guest_memory.init(physical, device, !import_exts.empty(),
-                          prosper::gpu::GuestMemoryUse::InShadersOrCopies);
+                          prosper::gpu::GuestMemoryUse::Copies);
         if (prosper::gpu::breadcrumbs_requested())
             prosper::gpu::breadcrumb_arm_device(device, physical, breadcrumb_support,
                                                 breadcrumb_fault_enabled, "compute");
@@ -7798,18 +7798,23 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             std::ranges::any_of(buffer_resources, [](const ShaderResource& r) {
                 return prosper::gpu::guest_table_element(r).has_value();
             });
+        const bool choose_windows = ctx.guest_memory.copies_only() && !reads_all_memory;
         std::vector<InPlaceBinding> in_place(
             (trace || known_fill) && !reads_all_memory ? 0 : buffers.size());
         for (size_t k = 0; k < in_place.size(); ++k)
             in_place[k] =
                 in_place_binding(ctx.guest_memory, descriptors[buffers[k].descriptor_index],
-                                 buffer_resources[k], reads_all_memory);
+                                 buffer_resources[k], reads_all_memory, !choose_windows);
         drop_overwritten_windows(in_place);
-        if (ctx.guest_memory.copies_only() && !reads_all_memory) {
+        if (choose_windows) {
             const auto awaited = [](uint64_t addr, uint64_t bytes) {
                 return prosper::host::pending_gpu_write(addr, bytes) != 0;
             };
-            prosper::frontend::keep_windows_worth_copying(in_place, ctx.result_history, awaited);
+            const auto window = [&](uint64_t addr, uint64_t bytes) {
+                return ctx.guest_memory.window(addr, bytes);
+            };
+            prosper::frontend::take_windows_worth_copying(in_place, ctx.result_history, awaited,
+                                                          window);
         }
         // What it stores into a copy, it could not load again by address.
         const InPlaceBinding* stores_elsewhere = nullptr;
@@ -13264,14 +13269,14 @@ bool execute_item(VulkanComputeContext& ctx, const prosper::gpu::ComputeItem& it
             // Before anything of this dispatch is announced: a reader waits from here on.
             for (const BoundBuffer& buffer : buffers)
                 if (running && buffer.in_place && buffer.writable && buffer.alias_of == SIZE_MAX &&
-                    !prosper::host::add_pending_gpu_write(buffer.resource->gpu_addr, buffer.bytes,
-                                                          running) &&
+                    !prosper::host::add_pending_gpu_write_in_all_views(buffer.resource->gpu_addr,
+                                                                       buffer.bytes, running) &&
                     !settle())
                     break;
             for (const BoundImage& image : images)
                 if (running && image.tail_store &&
-                    !prosper::host::add_pending_gpu_write(image.resource->gpu_addr,
-                                                          image.guest_bytes, running) &&
+                    !prosper::host::add_pending_gpu_write_in_all_views(
+                        image.resource->gpu_addr, image.guest_bytes, running) &&
                     !settle())
                     break;
             if (ctx.completion_unproven || ctx.device_lost) break;

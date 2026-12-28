@@ -22,15 +22,23 @@ struct InPlaceBinding {
     bool writable = false;
     prosper::gpu::GuestMemoryWindow window;
     const char* why_copied = "";   // where there is no window
+    bool possible = false;   // nothing but guest bytes, so a window of them would do
 };
+
+inline void take_window(prosper::gpu::GuestMemoryImport& memory, InPlaceBinding& binding) {
+    if (!binding.possible) return;
+    binding.window = memory.window(binding.addr, binding.bytes);
+    if (!binding.window) binding.why_copied = memory.last_refusal_name();
+}
 
 // A storage buffer that is nothing but a window of guest memory, with that window. `loads_by_address`:
 // the program can meet its own outputs in guest memory, so even one that would rather be compared goes
-// there, and counts as changed.
+// there, and counts as changed. Without `take`, only `possible` is answered: a window makes the driver
+// import the memory around it.
 inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
                                        const prosper::gpu::SpirvDescriptorBinding& descriptor,
                                        const prosper::gpu::ShaderResource& r,
-                                       bool loads_by_address = false) {
+                                       bool loads_by_address = false, bool take = true) {
     InPlaceBinding binding{r.gpu_addr, r.size, descriptor.writable, {}, ""};
     if (const auto phys = prosper::gpu::guest_table_element(r)) {
         binding.window = memory.physical_window(*phys, r.size);
@@ -47,9 +55,9 @@ inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
                    prosper::gpu::overlaps_retained_depth_metadata(r.gpu_addr, image.guest_bytes)) {
             binding.why_copied = "it overlaps kept depth metadata";
         } else {
-            binding.window = memory.window(r.gpu_addr, image.guest_bytes);
-            if (!binding.window) binding.why_copied = memory.last_refusal_name();
+            binding.possible = true;
         }
+        if (take) take_window(memory, binding);
         return binding;
     }
     const auto plan = prosper::gpu::plan_storage_buffer_materialization(descriptor, r);
@@ -62,9 +70,9 @@ inline InPlaceBinding in_place_binding(prosper::gpu::GuestMemoryImport& memory,
                plan.logical_bytes != plan.binding_bytes) {
         binding.why_copied = "it is not plain guest bytes";
     } else {
-        binding.window = memory.window(r.gpu_addr, plan.binding_bytes);
-        if (!binding.window) binding.why_copied = memory.last_refusal_name();
+        binding.possible = true;
     }
+    if (take) take_window(memory, binding);
     return binding;
 }
 
@@ -107,38 +115,51 @@ inline void drop_overwritten_windows(std::vector<InPlaceBinding>& bindings) {
 // keeps to the buffer cache, which knows when nothing changed and nothing has to be copied. So does an
 // output whose results usually repeat (`history`): only a comparison shows that nothing changed.
 //
-// Two outputs that overlap without being the same would each bring back stale bytes of the other.
-template <class Awaited>
-void keep_windows_worth_copying(std::vector<InPlaceBinding>& bindings, ResultHistory& history,
-                                Awaited&& awaited) {
+// `window` is asked last: it locks memory and takes time the first time. The bindings have to agree on
+// who is `writable` (drop_overwritten_windows).
+template <class Awaited, class Window>
+void take_windows_worth_copying(std::vector<InPlaceBinding>& bindings, ResultHistory& history,
+                                Awaited&& awaited, Window&& window) {
     constexpr uint64_t kLargest = uint64_t{32} << 20;   // as for copies from host buffers
+    // All of them share one block with what is copied from host buffers. What does not fit there is
+    // bound where it lies, and the shader would fetch it over the bus.
+    constexpr uint64_t kTogether = uint64_t{48} << 20;
+    uint64_t taken = 0;
     for (size_t i = 0; i < bindings.size(); ++i) {
         InPlaceBinding& binding = bindings[i];
-        if (!binding.window) continue;
-        // Bindings of one range share one buffer.
+        if (!binding.possible) continue;
+        // One range gets one answer.
         const auto same = std::find_if(bindings.begin(), bindings.begin() + i, [&](const auto& b) {
-            return b.addr == binding.addr && b.bytes == binding.bytes;
+            return b.possible && b.addr == binding.addr && b.bytes == binding.bytes;
         });
         if (same != bindings.begin() + i) {
             binding.window = same->window;
             binding.why_copied = same->why_copied;
             continue;
         }
+        // Two outputs that overlap without being the same would each bring back stale bytes of the
+        // other.
         const bool clash =
             binding.writable && std::ranges::any_of(bindings, [&](const InPlaceBinding& other) {
                 return other.writable && other.addr && other.bytes &&
                        (other.addr != binding.addr || other.bytes != binding.bytes) &&
                        windows_overlap(binding, other);
             });
-        if (clash || binding.bytes > kLargest)
-            binding.why_copied = clash ? "it overlaps another output" : "it is large";
-        else if (binding.writable ? history.may_go_unseen(binding.addr, binding.bytes)
-                                  : awaited(binding.addr, binding.bytes))
-            continue;
-        else
-            binding.why_copied = binding.writable ? "its result may be the same again"
-                                                  : "it is an input that no dispatch writes";
-        binding.window = {};
+        if (clash)
+            binding.why_copied = "it overlaps another output";
+        else if (binding.bytes > kLargest || taken + binding.bytes > kTogether)
+            binding.why_copied = "it is large";
+        else if (!binding.writable && !awaited(binding.addr, binding.bytes))
+            binding.why_copied = "it is an input that no dispatch writes";
+        else if (binding.writable && !history.may_go_unseen(binding.addr, binding.bytes))
+            binding.why_copied = "its result may be the same again";
+        else {
+            binding.window = window(binding.addr, binding.bytes);
+            if (binding.window)
+                taken += binding.bytes;
+            else
+                binding.why_copied = "guest memory cannot be imported there";
+        }
     }
 }
 

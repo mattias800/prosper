@@ -37,9 +37,9 @@ memory. The output of tiling and untiling stays in device memory (#5613).
 - **The GPU copies from and to guest memory itself** where the driver imports it (ADR 0033, "Across a
   bus"). The block that a dispatch refills is then filled from the guest's pages, and an output goes
   back there, all in the dispatch's own commands. The CPU neither copies nor waits, so the dispatch can
-  be left running. `keep_windows_worth_copying` decides per range: outputs up to 32 MiB that usually
+  be left running. `take_windows_worth_copying` decides per range: outputs up to 32 MiB that usually
   change, and inputs that an earlier dispatch is still writing. Other inputs stay in the buffer cache,
-  which knows when there is nothing to copy.
+  which knows when there is nothing to copy. The decision comes before the import, which locks memory.
 - **Whether an output usually changes** is what `ResultHistory` remembers. A copy by the GPU does not
   tell, and everything made from those bytes is then made again. So a range goes through the CPU until
   a result has changed something, and then one time in 64.

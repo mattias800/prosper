@@ -163,21 +163,22 @@ the CPU (`src/gpu/memory/guest_memory_import_vk.hpp`, `src/host/memory/direct_me
 *Silent Hill 2*, same route and 150 s: time in buffers fell from 41 s to 11 s and the run completed
 31% more dispatches (43,045 to 56,615).
 
+Still copied: atomic images, buffers that end past mapped memory, images (all of them), and every
+buffer a draw reads.
+
 ### Across a bus (2026-12-28)
 
 A discrete GPU imports guest memory for **copies**: the commands of a dispatch copy a range from the
 guest's pages to the card and an output back. That is item 3's "resident copy", filled by the GPU.
-Which ranges, and what it gained: `docs/gpu/COMPUTE_IN_CARD_MEMORY.md`.
+Which ranges, and what it gained: `docs/gpu/COMPUTE_IN_CARD_MEMORY.md`. On by default on Windows. On
+Linux `PROSPER_GUEST_MEMORY_COPIES=1` turns it on; nobody has measured a discrete GPU there.
 
-Windows has no dma-buf. There the address of prosper's view of the section is imported with
+Windows has no dma-buf. There, on discrete GPUs only, the address of prosper's view of the section is imported with
 `VK_EXT_external_memory_host`. Measured on an RTX 4090 in a separate program: a view of a sparse temporary
 file is accepted, importing 64 MiB takes about 37 ms and 4 GiB in 64 steps worked, copies run at 11 to
 15 GB/s, other views see the bytes, and `VirtualProtect` on other views does not matter. An import
 locks its pages in memory. AMD and Intel drivers on Windows were not tried; one that refuses keeps the
 copies by the CPU.
-
-Still copied: atomic images, buffers that end past mapped memory, images (all of them), and every
-buffer a draw reads.
 
 ## Consequences
 

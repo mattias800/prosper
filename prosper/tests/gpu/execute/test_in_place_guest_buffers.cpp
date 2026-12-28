@@ -71,6 +71,8 @@ Words words_at(const uint8_t* bytes) {
     return words;
 }
 
+const GuestMemoryWindow kSomeWindow{reinterpret_cast<VkBuffer>(uint64_t{1}), VK_NULL_HANDLE, 0};
+
 class InPlaceGuestBuffers : public testing::Test {
 protected:
     void SetUp() override {
@@ -107,7 +109,7 @@ protected:
 
 // A copied output puts its whole range back afterwards, over whatever was stored in place there.
 TEST(InPlaceWindows, AnOutputUnderACopiedOneIsCopiedToo) {
-    const GuestMemoryWindow window{reinterpret_cast<VkBuffer>(uint64_t{1}), VK_NULL_HANDLE, 0};
+    const GuestMemoryWindow window = kSomeWindow;
     const auto kept = [&](std::vector<live::InPlaceBinding> bindings) {
         live::drop_overwritten_windows(bindings);
         std::string text;
@@ -133,27 +135,76 @@ TEST(InPlaceWindows, AnOutputUnderACopiedOneIsCopiedToo) {
 }
 
 // Across a bus a window saves something for an output and for an input that is still being written.
-TEST(InPlaceWindows, OnlyRangesWorthACopyKeepTheirWindow) {
-    const GuestMemoryWindow window{reinterpret_cast<VkBuffer>(uint64_t{1}), VK_NULL_HANDLE, 0};
+// The driver is asked for no other.
+TEST(InPlaceWindows, OnlyRangesWorthACopyGetAWindow) {
     constexpr uint64_t a = 0x10000000, k = 0x1000, m = 0x100000;
-    const auto kept = [&](std::vector<live::InPlaceBinding> bindings) {
+    const auto range = [](uint64_t addr, uint64_t bytes, bool writable, bool possible = true) {
+        return live::InPlaceBinding{addr, bytes, writable, {}, "", possible};
+    };
+    uint64_t refused = 0;   // what the driver does not import
+    const auto taken = [&](std::vector<live::InPlaceBinding> bindings) {
         live::ResultHistory history;
         for (const auto& binding : bindings) history.seen(binding.addr, binding.bytes, false);
-        live::keep_windows_worth_copying(bindings, history, [&](uint64_t addr, uint64_t bytes) {
-            return addr <= a && a < addr + bytes;
-        });
+        size_t asked = 0, got = 0;
+        live::take_windows_worth_copying(
+            bindings, history,
+            [&](uint64_t addr, uint64_t bytes) { return addr <= a && a < addr + bytes; },
+            [&](uint64_t addr, uint64_t) {
+                ++asked;
+                const bool refuse = addr == refused;
+                got += !refuse;
+                return refuse ? GuestMemoryWindow{} : kSomeWindow;
+            });
         std::string text;
         for (const auto& binding : bindings) text += binding.window ? 'w' : '-';
+        EXPECT_EQ(asked, got + (refused ? 1 : 0)) << text;
+        EXPECT_LE(got, static_cast<size_t>(std::ranges::count(text, 'w'))) << text;
         return text;
     };
-    EXPECT_EQ(
-        kept({{a, k, false, window}, {a + k, k, false, window}, {a + 2 * k, k, true, window}}),
-        "w-w");
-    EXPECT_EQ(kept({{a, 32 * m, true, window}, {a + 64 * m, 33 * m, true, window}}), "w-");
+    EXPECT_EQ(taken({range(a, k, false), range(a + k, k, false), range(a + 2 * k, k, true)}),
+              "w-w");
+    EXPECT_EQ(taken({range(a, k, true, false)}), "-") << "not plain guest bytes";
+    EXPECT_EQ(taken({range(a, 32 * m, true), range(a + 64 * m, 33 * m, true)}), "w-");
+    // Together they have to fit into one block.
+    EXPECT_EQ(taken({range(a, 32 * m, true), range(a + 32 * m, 17 * m, true),
+                     range(a + 64 * m, 16 * m, true)}),
+              "w-w");
     // Two outputs that overlap would bring back stale bytes of each other; one range does not.
-    EXPECT_EQ(kept({{a + 8 * k, 4 * k, true, window}, {a + 10 * k, 4 * k, true, window}}), "--");
-    EXPECT_EQ(kept({{a + 8 * k, 4 * k, true, window}, {a + 8 * k, 4 * k, true, window}}), "ww");
-    EXPECT_EQ(kept({{a + 8 * k, 4 * k, true, window}, {a + 10 * k, 4 * k, true, {}}}), "--");
+    EXPECT_EQ(taken({range(a + 8 * k, 4 * k, true), range(a + 10 * k, 4 * k, true)}), "--");
+    EXPECT_EQ(taken({range(a + 8 * k, 4 * k, true), range(a + 8 * k, 4 * k, true)}), "ww");
+    EXPECT_EQ(taken({range(a + 8 * k, 4 * k, true), range(a + 10 * k, 4 * k, true, false)}), "--");
+    refused = a + 4 * k;
+    EXPECT_EQ(taken({range(a + 4 * k, k, true), range(a + 5 * k, k, true)}), "-w");
+}
+
+// Only what was measured is on without a switch: shaders on unified memory with a dma-buf, copies on a
+// card with an address.
+TEST(InPlaceWindows, WhatGuestMemoryIsUsedFor) {
+    using enum host::DirectMemoryExportKind;
+    using prosper::gpu::guest_memory_use;
+    using Use = prosper::gpu::GuestMemoryUse;
+    VkPhysicalDeviceProperties card{}, unified{};
+    card.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    unified.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    EXPECT_EQ(guest_memory_use(unified, DmaBuf), Use::Shaders);
+    EXPECT_EQ(guest_memory_use(unified, Address), Use::None);
+    EXPECT_EQ(guest_memory_use(unified, None), Use::None);
+    EXPECT_EQ(guest_memory_use(card, Address), Use::Copies);
+    EXPECT_EQ(guest_memory_use(card, DmaBuf), Use::None);
+    EXPECT_EQ(guest_memory_use(card, None), Use::None);
+}
+
+// An import is not counted as memory that prosper took.
+TEST(InPlaceWindows, AnImportTakesNoNewMemory) {
+    using prosper::gpu::imports_memory;
+    VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    EXPECT_FALSE(imports_memory(info));
+    VkImportMemoryHostPointerInfoEXT address{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
+    VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    info.pNext = &dedicated;
+    EXPECT_FALSE(imports_memory(info));
+    dedicated.pNext = &address;
+    EXPECT_TRUE(imports_memory(info));
 }
 
 // The CPU looks at a result until it sees one that changed something, and then at one in 64.
@@ -169,11 +220,12 @@ TEST(InPlaceWindows, AResultThatRepeatsIsStillCompared) {
     EXPECT_FALSE(history.may_go_unseen(0x1000, 64));
 
     // An input and an output of one range get one answer, and count once.
-    const GuestMemoryWindow window{reinterpret_cast<VkBuffer>(uint64_t{1}), VK_NULL_HANDLE, 0};
     history.seen(0x1000, 64, false);
     for (uint32_t i = 0; i <= live::ResultHistory::kUnseen; ++i) {
-        std::vector<live::InPlaceBinding> both(2, {0x1000, 64, true, window});
-        live::keep_windows_worth_copying(both, history, [](uint64_t, uint64_t) { return false; });
+        std::vector<live::InPlaceBinding> both(2, {0x1000, 64, true, {}, "", true});
+        live::take_windows_worth_copying(
+            both, history, [](uint64_t, uint64_t) { return false; },
+            [](uint64_t, uint64_t) { return kSomeWindow; });
         EXPECT_EQ(static_cast<bool>(both[0].window), i < live::ResultHistory::kUnseen) << i;
         EXPECT_EQ(static_cast<bool>(both[0].window), static_cast<bool>(both[1].window)) << i;
     }
@@ -223,6 +275,24 @@ TEST_F(InPlaceGuestBuffers, AChainOfDispatchesPassesItsResultOn) {
     EXPECT_EQ(words_at(at(kTarget)), (Words{21, 22, 23, 24}));
     live::retire_chained_live_compute();
     EXPECT_EQ(host::g_pending_gpu_writes.load(), 0u);
+}
+
+// The guest names one piece of memory by two addresses. The second dispatch must not read it through the
+// other one before the first, which nobody waits for, has stored there.
+TEST_F(InPlaceGuestBuffers, AChainMayReadThroughAnotherView) {
+    live::set_live_compute_chain_on_own_device_for_test(true);
+    constexpr uint64_t kLast = kTarget + 0x4000;
+    for (uint32_t i = 1; i <= 50; ++i) {
+        put(kSource, {i, i, i, i});
+        ComputeItem first = copy_item(at(kSource), at(kTarget));
+        ComputeItem second = copy_item(at(kTarget, 1), at(kLast));
+        first.may_be_chained = second.may_be_chained = true;
+        ASSERT_TRUE(live::execute_live_compute_items({first, second}));
+        ASSERT_TRUE(guest_readable(reinterpret_cast<uint64_t>(at(kLast, 1)), 16)) << "waits";
+        ASSERT_EQ(words_at(at(kLast, 1)), (Words{i, i, i, i}));
+    }
+    live::set_live_compute_chain_on_own_device_for_test(false);
+    live::retire_chained_live_compute();
 }
 
 // The caller did not say that it can go on, so the result is there on return.

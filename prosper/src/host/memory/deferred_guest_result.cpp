@@ -497,6 +497,23 @@ bool guest_range_in_direct_memory(uint64_t addr, uint64_t bytes, uint64_t& phys)
     return one_run && cursor == addr + bytes && phys + bytes <= s.backing_bytes;
 }
 
+bool add_pending_gpu_write_in_all_views(uint64_t addr, uint64_t bytes, uint64_t number) {
+    if (!add_pending_gpu_write(addr, bytes, number)) return false;
+    if (!kCanHidePages) return true;
+    const Locked locked;
+    State& s = state();
+    bool all = s.aliases_complete;
+    for_guest_range(s, addr, addr + bytes,
+                    [&](uint64_t at, uint64_t size, uint64_t phys, const Alias&) {
+                        for_views(s, phys, size,
+                                  [&](uint64_t view, uint64_t part, uint64_t from, const Alias&) {
+                                      if (view == at + (from - phys)) return;   // the one named
+                                      all = all && add_pending_gpu_write(view, part, number);
+                                  });
+                    });
+    return all;
+}
+
 std::vector<DirectMemoryRun> direct_memory_runs() {
     std::vector<DirectMemoryRun> runs;
     if (!kCanHidePages) return runs;

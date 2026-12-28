@@ -40,15 +40,25 @@ std::vector<const char*>
 guest_memory_import_extensions(const std::vector<VkExtensionProperties>& available);
 
 enum class GuestMemoryUse : uint8_t {
-    InShaders,   // only where that is as fast as the GPU's own memory
-    InShadersOrCopies,   // the caller asks copies_only()
+    None,
+    Copies,   // by the GPU, between guest memory and its own
+    Shaders,   // shaders bind guest memory; copies may use it too
 };
 
-// Reading system memory for every access is the wrong trade across a bus (ADR 0033, item 3).
-inline bool shaders_may_bind_guest_memory(const VkPhysicalDeviceProperties& device) {
-    return device.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ||
-           // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
-           PROSPER_ENV_ON("PROSPER_GUEST_MEMORY_IMPORT");
+// What guest memory is good for on this device (ADR 0033). Across a bus it is wrong for shaders, which
+// would fetch every access over it (item 3). Both uses are on only where they were measured: shaders
+// on integrated GPUs on Linux, copies on a discrete GPU on Windows.
+inline GuestMemoryUse guest_memory_use(const VkPhysicalDeviceProperties& device,
+                                       host::DirectMemoryExportKind kind) {
+    if (kind == host::DirectMemoryExportKind::None) return GuestMemoryUse::None;
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
+    if (PROSPER_ENV_ON("PROSPER_GUEST_MEMORY_IMPORT")) return GuestMemoryUse::Shaders;
+    const bool by_address = kind == host::DirectMemoryExportKind::Address;
+    if (device.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+        return by_address ? GuestMemoryUse::None : GuestMemoryUse::Shaders;
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, nothing sets it.
+    return by_address || PROSPER_ENV_ON("PROSPER_GUEST_MEMORY_COPIES") ? GuestMemoryUse::Copies
+                                                                       : GuestMemoryUse::None;
 }
 
 class GuestMemoryImport {
@@ -58,8 +68,9 @@ public:
     GuestMemoryImport& operator=(const GuestMemoryImport&) = delete;
 
     // `extensions_enabled`: the device was created with guest_memory_import_extensions.
+    // `least`: what the caller cannot do without.
     void init(VkPhysicalDevice physical, VkDevice device, bool extensions_enabled,
-              GuestMemoryUse use);
+              GuestMemoryUse least);
     // This device binds guest memory at all.
     bool ready() const { return device_ != VK_NULL_HANDLE; }
     // Windows are what copies read and write, not shaders.
@@ -148,7 +159,7 @@ guest_memory_import_extensions(const std::vector<VkExtensionProperties>& availab
 }
 
 inline void GuestMemoryImport::init(VkPhysicalDevice physical, VkDevice device,
-                                    bool extensions_enabled, GuestMemoryUse use) {
+                                    bool extensions_enabled, GuestMemoryUse least) {
     if (!extensions_enabled) return;
     if (host::direct_memory_export_kind() == host::DirectMemoryExportKind::Address)
         address_properties_ = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
@@ -160,8 +171,9 @@ inline void GuestMemoryImport::init(VkPhysicalDevice physical, VkDevice device,
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(physical, &properties);
     vkGetPhysicalDeviceMemoryProperties(physical, &memory_);
-    copies_only_ = !shaders_may_bind_guest_memory(properties);
-    if (copies_only_ && use == GuestMemoryUse::InShaders) return;
+    const GuestMemoryUse use = guest_memory_use(properties, host::direct_memory_export_kind());
+    if (use == GuestMemoryUse::None || use < least) return;
+    copies_only_ = use == GuestMemoryUse::Copies;
     device_ = device;
     offset_alignment_ =
         std::max<VkDeviceSize>(4, properties.limits.minStorageBufferOffsetAlignment);

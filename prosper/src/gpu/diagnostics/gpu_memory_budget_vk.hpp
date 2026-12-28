@@ -31,6 +31,15 @@ inline void set_device_heaps(const VkPhysicalDeviceMemoryProperties& props) {
     set_device_heaps(type_heap, types, heap_size, heaps);
 }
 
+// Memory that exists already, so the allocation takes none.
+inline bool imports_memory(const VkMemoryAllocateInfo& info) {
+    for (auto* next = static_cast<const VkBaseInStructure*>(info.pNext); next; next = next->pNext)
+        if (next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR ||
+            next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT)
+            return true;
+    return false;
+}
+
 // vkAllocateMemory, counted. Only a VK_SUCCESS is counted, and `out` is whatever the driver wrote.
 //
 // A FAILURE reports the budget from here, which is the only place that sees every failure. It was
@@ -39,11 +48,7 @@ inline void set_device_heaps(const VkPhysicalDeviceMemoryProperties& props) {
 // number, which is precisely the #3533 scenario the whole thing exists for.
 inline VkResult allocate_device_memory(VkDevice device, const VkMemoryAllocateInfo* info,
                                        VkDeviceMemory* out) {
-    bool imported = false;   // takes no new memory
-    if (info)
-        for (auto* next = static_cast<const VkBaseInStructure*>(info->pNext); next;
-             next = next->pNext)
-            imported = imported || next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
+    const bool imported = info && imports_memory(*info);
     const bool fits = !info || imported ||
                       device_allocation_fits(info->memoryTypeIndex, (uint64_t)info->allocationSize);
     namespace perf = prosper::diagnostics::perf;
