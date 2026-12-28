@@ -29,7 +29,8 @@ template <class Context>
 void record_bridged_image_copy(Context& ctx, bool discrete, VkCommandBuffer command, VkImage source,
                                VkImageAspectFlags source_aspect, VkImage target, VkExtent3D extent,
                                VkBuffer staging, VkDeviceSize bytes, RetileDeviceBuffer& on_card) {
-    if (compute_device_buffers_enabled()) on_card.prepare(ctx, discrete, UINT32_MAX, bytes);
+    if (compute_device_buffers_enabled())
+        on_card.prepare(ctx, discrete, UINT32_MAX, bytes, "an image copy");
     const VkBuffer bridge = on_card.buffer ? on_card.buffer : staging;
     record_recycled_output_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                    VK_ACCESS_TRANSFER_WRITE_BIT);

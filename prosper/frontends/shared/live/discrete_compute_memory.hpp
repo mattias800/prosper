@@ -208,9 +208,10 @@ struct DeviceBuffer {
 struct RetileDeviceBuffer : DeviceBuffer {
     // Stays absent when host memory is not across a bus, or on any failure.
     template <class Context>
-    void prepare(Context& ctx, bool discrete, uint32_t host_buffer_type_bits, VkDeviceSize size) {
+    void prepare(Context& ctx, bool discrete, uint32_t host_buffer_type_bits, VkDeviceSize size,
+                 const char* what = "a retile") {
         if (host_memory_crosses_bus(discrete, ctx.memory, host_buffer_type_bits))
-            create(ctx, size, "a retile");
+            create(ctx, size, what);
     }
 };
 

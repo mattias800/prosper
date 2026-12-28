@@ -3670,7 +3670,7 @@ struct VulkanComputeContext {
         return prosper::frontend::host_read_memory_type(memory, bits);
     }
 
-    // The retile's buffers and descriptors. Only for work never submitted, or completed.
+    // The retile's buffers and descriptors, and the bridge. Only for work never submitted, or completed.
     void release_retile_output(BoundImage& image) {
         if (image.retile_pool) vkDestroyDescriptorPool(device, image.retile_pool, nullptr);
         image.retile_pool = VK_NULL_HANDLE;
