@@ -610,6 +610,7 @@ PROSPER_NO_DEPTH  unclassified
 PROSPER_NO_DEPTH_BIAS  unclassified
 PROSPER_NO_DESCRIPTOR_POOL_REUSE  unclassified
 PROSPER_NO_DEVICE_BUFFER_CENSUS  diagnostic  # what compute dispatches copied to and from device memory, at exit
+PROSPER_NO_DEVICE_MEMORY_REUSE  diagnostic  # freed GPU-only memory goes back to the driver at once; for comparisons
 PROSPER_NO_DIRECT_COMPUTE_IMAGE_BIND  unclassified
 PROSPER_NO_DIRECT_IMAGE_RETILE  unclassified
 PROSPER_NO_DIRECT_INDEX_VIEW  unclassified

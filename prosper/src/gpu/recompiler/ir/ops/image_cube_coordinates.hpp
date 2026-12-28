@@ -35,4 +35,16 @@ std::array<Known, 3> eval_image_cube_direction(const std::array<Known, 3>& coord
 std::array<uint32_t, 3> emit_image_cube_direction(SpirvCompute& b, uint32_t first_slot,
                                                   const ImageAddressSlotReader& read);
 
+// The same for an array of cubes, whose face operand is 8 * cube + face. The fourth result is the
+// cube, as a float.
+struct ImageCubeArrayCoordinateBlock {
+    Block block;
+    std::array<uint32_t, 3> slots;
+    std::array<Value, 4> values; // direction, cube
+};
+ImageCubeArrayCoordinateBlock build_image_cube_array_coordinates(uint32_t first_slot = 0);
+std::array<Known, 4> eval_image_cube_array_coordinates(const std::array<Known, 3>& coordinates);
+std::array<uint32_t, 4> emit_image_cube_array_coordinates(SpirvCompute& b, uint32_t first_slot,
+                                                          const ImageAddressSlotReader& read);
+
 } // namespace prosper::gpu::ir

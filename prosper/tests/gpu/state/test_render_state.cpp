@@ -4,7 +4,9 @@
 // extract the semantic RenderState and assert every field (addresses use the RDNA2 <<8|<<40 rule).
 #include "hle/dispatch/dispatch.hpp"
 #include <gtest/gtest.h>
+#include <array>
 #include "gpu/pm4/command_processor.hpp"
+#include "gpu/state/fragment_export_state.hpp"
 #include "gpu/state/render_state.hpp"
 #include "gpu/state/vk_translate.hpp"
 #include "gpu/pm4/pm4_registers.hpp"
@@ -1387,4 +1389,33 @@ TEST(RenderState, ColorFootprintBoundExtendsOnlyTheSizeRefusals) {
     ColorTargetState unknown = target;
     unknown.color_sw_mode = 12u;   // VAR: no block class
     EXPECT_EQ(color_target_footprint_bound_bytes(unknown), 0u);
+}
+
+// A SRC1 factor makes MRT1 the second colour of target 0; the console then writes no other target.
+TEST(RenderState, ASecondColorIsNoWriteToAnotherTarget) {
+    RenderState state;
+    state.cb_target_mask = state.cb_shader_mask = 0xfffu;
+    state.color_src_blend = 1u;   // ONE
+    state.color_dst_blend = 0xfu;   // SRC1_COLOR
+    const auto masks = [&](bool blended) {
+        state.blend_enable = blended;
+        const ResolvedPipelineState ps = resolve_pipeline_state(state);
+        EXPECT_EQ(ps.color1_write_mask, ps.color_targets[1].write_mask);
+        EXPECT_EQ(blends_second_color(ps), blended);
+        return std::array{ps.color_targets[0].write_mask, ps.color_targets[1].write_mask,
+                          ps.color_targets[2].write_mask};
+    };
+    EXPECT_EQ(masks(false), (std::array{0xfu, 0xfu, 0xfu}));
+    EXPECT_EQ(masks(true), (std::array{0xfu, 0u, 0u}));
+}
+
+TEST(RenderState, ASecondColorHasTheTypeOfTheFirst) {
+    ResolvedPipelineState ps;
+    ps.spi_shader_col_format = 0x77u;   // MRT0 and MRT1 as UINT16_ABGR
+    ps.color_targets[0].format = 37u;   // R8G8B8A8_UNORM
+    ps.color_targets[1].format = 41u;   // R8G8B8A8_UINT, left from an earlier draw
+    EXPECT_EQ(fragment_export_formats(ps).uint_outputs, 2u) << "control: a target of its own";
+    ps.color_targets[0].blend_enable = true;
+    ps.color_targets[0].dst_alpha_blend_factor = 18u;   // ONE_MINUS_SRC1_ALPHA
+    EXPECT_EQ(fragment_export_formats(ps).uint_outputs, 0u);
 }

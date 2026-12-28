@@ -26,4 +26,20 @@ inline bool draw_samples_cube_image(const ShaderResource& r) {
     }
 }
 
+// The faces a cube texture has in memory: six, or six of every cube of an array.
+inline uint32_t cube_faces(const ShaderResource& r) {
+    return r.depth > 6u ? r.depth / 6u * 6u : 6u;
+}
+
+// Whether the compression metadata of an array is known to lie face after face, each as long as that of
+// one level. CONFIDENCE: LOW where there are more levels: their metadata lies between the faces.
+inline bool cube_metadata_is_by_face(const ShaderResource& r) {
+    return r.declared_mip_levels <= 1u && !r.mip_chain_max_level && !r.in_mip_tail;
+}
+
+// Such a cube is an array of cubes, and the shader says which one it wants.
+inline bool draw_samples_cube_array(const ShaderResource& r) {
+    return draw_samples_cube_image(r) && cube_faces(r) > 6u;
+}
+
 }   // namespace prosper::gpu

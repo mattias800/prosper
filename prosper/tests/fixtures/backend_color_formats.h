@@ -4,6 +4,7 @@
 // and extended in one place.
 #pragma once
 
+#include "gpu/recompiler/spirv_dual_source.hpp"
 #include "gpu/texture/srgb_views_vk.hpp"
 #include "gpu/resources/shader_resources.hpp"   // SpirvImageNumericClass
 #include <vulkan/vulkan.h>
@@ -259,6 +260,14 @@ inline prosper::gpu::SpirvImageNumericClass backend_image_numeric_class(VkFormat
 
 // An integer attachment cannot blend (Vulkan requires blendEnable = VK_FALSE without
 // FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND), and hardware ignores CB blending for integer formats too.
+inline bool backend_dual_source(const VkPipelineColorBlendAttachmentState& blend) {
+    using prosper::gpu::blend_factor_reads_second_color;
+    return blend.blendEnable && (blend_factor_reads_second_color(blend.srcColorBlendFactor) ||
+                                 blend_factor_reads_second_color(blend.dstColorBlendFactor) ||
+                                 blend_factor_reads_second_color(blend.srcAlphaBlendFactor) ||
+                                 blend_factor_reads_second_color(blend.dstAlphaBlendFactor));
+}
+
 inline bool backend_color_format_is_integer(VkFormat format) {
     return backend_integer_color_format(format) != VK_FORMAT_UNDEFINED;
 }

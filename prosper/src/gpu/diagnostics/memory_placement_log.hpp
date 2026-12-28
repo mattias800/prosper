@@ -281,17 +281,18 @@ MemoryAllocationOutcome allocate_gpu_only(GpuOnlyMemoryClass cls,
 // with the type that succeeded (on failure: the preferred type, for the caller's error message).
 // On failure `*out` is VK_NULL_HANDLE and the result is the driver's error (or
 // kNoCompatibleMemoryType when `bits` allows nothing prosper can use).
-inline VkResult allocate_gpu_only_memory(VkDevice device, GpuOnlyMemoryClass cls,
-                                         const VkPhysicalDeviceMemoryProperties& props,
-                                         uint32_t bits, VkMemoryAllocateInfo& info,
-                                         VkDeviceMemory* out) {
+inline VkResult
+allocate_gpu_only_memory(VkDevice device, GpuOnlyMemoryClass cls,
+                         const VkPhysicalDeviceMemoryProperties& props, uint32_t bits,
+                         VkMemoryAllocateInfo& info, VkDeviceMemory* out,
+                         const std::source_location& where = std::source_location::current()) {
     *out = VK_NULL_HANDLE;
     const MemoryAllocationOutcome o = allocate_gpu_only(
         cls, props, bits, info.allocationSize,
         [&](uint32_t type) {
             info.memoryTypeIndex = type;
             VkDeviceMemory memory = VK_NULL_HANDLE;
-            const VkResult r = allocate_device_memory(device, &info, &memory);
+            const VkResult r = allocate_device_memory(device, &info, &memory, where);
             if (r == VK_SUCCESS) *out = memory;
             return r;
         },

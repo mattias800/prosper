@@ -171,7 +171,10 @@ std::vector<uint32_t> SpirvCompute::geometry_interfaces(
         if (!variable) continue;
         put(deco, Op_Decorate, {variable, Dec_Location, layout.system_locations[field]});
         if (field == 3 || field >= 4) put(deco, Op_Decorate, {variable, Dec_NoPerspective});
-        if (field == 0 || field == 4) put(deco, Op_Decorate, {variable, Dec_Sample});
+        if (field == 0 || field == 4) {
+            put(caps, Op_Capability, {Cap_SampleRateShading});
+            put(deco, Op_Decorate, {variable, Dec_Sample});
+        }
         if (field == 2 || field == 6) put(deco, Op_Decorate, {variable, Dec_Centroid});
         iface.push_back(variable);
     }
