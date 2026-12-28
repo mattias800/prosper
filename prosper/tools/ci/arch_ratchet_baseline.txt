@@ -61,7 +61,7 @@ getenv|prosper/frontends/shared/compute/compute_buffer_bytes.hpp 1
 getenv|prosper/frontends/shared/device/pipeline_cache_file.hpp 6
 getenv|prosper/frontends/shared/live/cpu_rtt_snapshot_pool.hpp 1
 getenv|prosper/frontends/shared/live/decode_scratch.hpp 2
-getenv|prosper/frontends/shared/live/live_compute.cpp 101
+getenv|prosper/frontends/shared/live/live_compute.cpp 87
 getenv|prosper/frontends/shared/live/live_renderer.cpp 24
 getenv|prosper/frontends/shared/live/live_renderer_internal.hpp 6
 getenv|prosper/frontends/shared/live/submit_renderer/backend_draws.cpp 1
@@ -104,9 +104,9 @@ getenv|prosper/src/gpu/diagnostics/link_list_census.cpp 7
 getenv|prosper/src/gpu/diagnostics/memory_placement_log.hpp 2
 getenv|prosper/src/gpu/diagnostics/shader_dump_filter.cpp 1
 getenv|prosper/src/gpu/execute/compute_program_facts.cpp 1
-getenv|prosper/src/gpu/execute/draw_realization_pool.cpp 4  # moved with the draw realization pool from gpu_executor.cpp, whose row drops by the same 4
+getenv|prosper/src/gpu/execute/draw_realization_pool.cpp 3  # moved with the draw realization pool from gpu_executor.cpp, whose row drops by the same 4
 getenv|prosper/src/gpu/execute/gpu_execute.hpp 11
-getenv|prosper/src/gpu/execute/gpu_executor.cpp 79
+getenv|prosper/src/gpu/execute/gpu_executor.cpp 60
 # note: moved verbatim with diagnose_compute_dispatches from gpu_executor.cpp
 # (86 there, down from 89); tree total conserved, no new raw environment read.
 getenv|prosper/src/gpu/execute/gpu_executor_diagnostics.cpp 3

@@ -3100,9 +3100,9 @@ std::optional<PendingWriteSnapshot> try_pending_write_snapshot() {
     return result;
 }
 
-// Returns when the submits active now have ended and every write queued until then has landed. The
-// EOP-event worker calls it before it posts. It does not wait for submits that begin later: a game
-// that submits back to back would then hold up its own events.
+// Returns once no submit has been active for a moment and every write queued until then has landed. The
+// EOP-event worker calls it before it posts. It does not wait for a submit that begins after that
+// moment: a game that submits back to back would hold up its own events.
 extern "C" void prosper_gpu_drain_completion_writes() {
     PendQueue& p = pend_q();
     std::unique_lock<std::mutex> lk(p.mx);

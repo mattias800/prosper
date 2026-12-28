@@ -47,6 +47,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <type_traits>
 
 namespace prosper::diag {
 
@@ -81,18 +82,31 @@ struct SubmitEnvScope {
     SubmitEnvScope& operator=(const SubmitEnvScope&) = delete;
 };
 
+// What `read` answers, asked again once per submit and thread, and at every call outside a submit. Each
+// lambda has its own memory, so it must depend on nothing but the environment.
+template <typename Read>
+auto once_per_submit(Read read) {
+    static_assert(std::is_empty_v<Read>, "a capture or a function pointer would share one answer");
+    static thread_local uint64_t seen = 0;
+    static thread_local decltype(read()) value{};
+    const uint64_t now = submit_env_window();
+    if (now == 0) return read();
+    if (seen != now) {
+        value = read();
+        seen = now;
+    }
+    return value;
+}
+
 }  // namespace prosper::diag
 
 // Presence check re-sampled once per submit per thread, and read live outside any submit. THE UNIT
 // IS THE CALL SITE, as it is for PROSPER_ENV_ON: each textual expansion owns its own thread_local
 // pair, so two sites reading the same name sample independently and neither can freeze the other.
-#define PROSPER_ENV_ON_PER_SUBMIT(name) ([]() -> bool {                                     \
-        static thread_local uint64_t prosper_env_submit_seen = 0;                           \
-        static thread_local bool prosper_env_submit_value = false;                          \
-        const uint64_t prosper_env_submit_now = prosper::diag::submit_env_window();          \
-        if (prosper_env_submit_now == 0) return std::getenv(name) != nullptr;               \
-        if (prosper_env_submit_seen != prosper_env_submit_now) {                            \
-            prosper_env_submit_seen = prosper_env_submit_now;                               \
-            prosper_env_submit_value = std::getenv(name) != nullptr;                        \
-        }                                                                                   \
-        return prosper_env_submit_value; }())
+#define PROSPER_ENV_ON_PER_SUBMIT(name)                                                            \
+    (prosper::diag::once_per_submit([] { return std::getenv(name) != nullptr; }))
+
+// The value, for a switch that carries one. Only its absence is remembered, the usual and expensive
+// case; a switch that is set is read live, so no pointer into the environment is kept.
+#define PROSPER_ENV_VALUE_PER_SUBMIT(name)                                                         \
+    (PROSPER_ENV_ON_PER_SUBMIT(name) ? std::getenv(name) : nullptr)

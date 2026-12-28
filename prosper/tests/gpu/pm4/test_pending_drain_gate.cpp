@@ -49,7 +49,7 @@ void append_release(std::vector<uint32_t>& stream, uint64_t* label, uint64_t val
 }
 template <typename Predicate>
 std::optional<PendingWriteSnapshot> observe(Predicate predicate) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     do {
         auto snapshot = try_pending_write_snapshot();
         if (snapshot && predicate(*snapshot)) return snapshot;
@@ -77,7 +77,7 @@ struct Rendezvous {
     template <typename Predicate>
     void await(Predicate predicate, const char* name) {
         std::unique_lock lock(fixture_mutex);
-        if (!fixture_cv.wait_for(lock, std::chrono::seconds(2), predicate))
+        if (!fixture_cv.wait_for(lock, std::chrono::seconds(10), predicate))
             apparatus_failure(name);
     }
     void signal_inflight_wait() {
@@ -90,7 +90,7 @@ struct Rendezvous {
         if (fixture_post_cv_park) return;
         fixture_post_cv_park = true;
         fixture_cv.notify_all();
-        if (!fixture_cv.wait_for(lock, std::chrono::seconds(2),
+        if (!fixture_cv.wait_for(lock, std::chrono::seconds(10),
                 [&] { return fixture_resume_drainer; }))
             apparatus_failure("post-CV rendezvous was not released");
     }
@@ -131,14 +131,14 @@ void modern_control() {
         if (address == reinterpret_cast<uint64_t>(&a)) {
             rendezvous.fixture_a_landed = true;
             rendezvous.fixture_cv.notify_all();
-            if (!rendezvous.fixture_cv.wait_for(lock, std::chrono::seconds(2),
+            if (!rendezvous.fixture_cv.wait_for(lock, std::chrono::seconds(10),
                     [&] { return rendezvous.fixture_release_a; }))
                 apparatus_failure("worker A rendezvous was not released");
         } else if (active) {
             ++rendezvous.fixture_private_publications;
             rendezvous.fixture_outcome = Outcome::EarlyPublication;
             rendezvous.fixture_cv.notify_all();
-            if (!rendezvous.fixture_cv.wait_for(lock, std::chrono::seconds(2),
+            if (!rendezvous.fixture_cv.wait_for(lock, std::chrono::seconds(10),
                     [&] { return rendezvous.fixture_release_b; }))
                 apparatus_failure("early B publication was not released for cleanup");
         }

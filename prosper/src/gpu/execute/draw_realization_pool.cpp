@@ -1,5 +1,7 @@
 #include "gpu/execute/draw_realization_pool.hpp"
 
+#include "diagnostics/env_submit.hpp"
+
 #include <algorithm>
 #include <cstdlib>
 
@@ -144,7 +146,7 @@ size_t parallel_draw_minimum() {
 
 bool parallel_draw_diagnostic_active(bool log) {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing writes the environment while draws run
-    if (log || std::getenv("PROSPER_SERIAL_DRAW_REALIZE")) return true;
+    if (log || PROSPER_ENV_ON_PER_SUBMIT("PROSPER_SERIAL_DRAW_REALIZE")) return true;
     static constexpr const char* diagnostics[] = {
         "PROSPER_RTLOG",
         "PROSPER_INTERPLOG",
