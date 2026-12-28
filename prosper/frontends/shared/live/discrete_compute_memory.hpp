@@ -11,6 +11,7 @@
 #include "gpu/execute/host_read_barrier.hpp"
 #include "gpu/memory/memory_type_select.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -143,6 +144,24 @@ inline uint64_t compared_buffer_minimum_mib(bool discrete,
         compare_memory_type(discrete, props, {VkDeviceSize{8} << 20, 0, UINT32_MAX}) !=
             host_read_memory_type(props, UINT32_MAX);
     return on_card ? 1 : 8;
+}
+
+// How much released memory the compute pool keeps for reuse, in MiB, unless a switch says so.
+//
+// Astro Bot settles at about 614 MiB of images and staging buffers of different sizes; 256 MiB threw
+// about 200 allocations away and paid for their pages again. A discrete GPU has more to keep, because
+// what shaders work on has a copy on the card. In Kena 640 MiB allocated 2 to 4 GiB anew every five
+// seconds, and freeing memory is slow on Windows; 3 GiB made a frame 3 to 5% shorter on a 24 GiB card.
+// An eighth of the card leaves the rest to the renderer and to other programs.
+inline uint64_t compute_memory_pool_default_mib(bool discrete,
+                                                const VkPhysicalDeviceMemoryProperties& props) {
+    constexpr uint64_t kLeast = 640, kMost = 3072;
+    if (!discrete || !host_memory_crosses_bus(discrete, props, UINT32_MAX)) return kLeast;
+    VkDeviceSize card = 0;
+    for (uint32_t i = 0; i < props.memoryHeapCount; ++i)
+        if (props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            card = std::max(card, props.memoryHeaps[i].size);
+    return std::clamp<uint64_t>((card >> 20) / 8, kLeast, kMost);
 }
 
 // A buffer in the card's own memory that only shaders and copies use.

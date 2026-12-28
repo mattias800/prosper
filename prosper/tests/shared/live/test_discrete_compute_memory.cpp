@@ -67,6 +67,24 @@ TEST(DiscreteComputeMemory, RetileOutputNeverSharesATypeWithMappedUploads) {
     EXPECT_EQ(retile_output_memory_type(kNvidia, 0b01100), UINT32_MAX);   // no device memory at all
 }
 
+TEST(DiscreteComputeMemory, TheReserveForReuseGrowsWithADiscreteCard) {
+    using prosper::frontend::compute_memory_pool_default_mib;
+    auto card = kNvidia;
+    const auto reserve = [&card](uint64_t gib, bool discrete = true) {
+        card.memoryHeapCount = 2;
+        card.memoryHeaps[0] = {gib << 30, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+        card.memoryHeaps[1] = {64ull << 30, 0};   // the PC's own memory does not count
+        return compute_memory_pool_default_mib(discrete, card);
+    };
+    EXPECT_EQ(reserve(4), 640u);
+    EXPECT_EQ(reserve(8), 1024u);
+    EXPECT_EQ(reserve(24), 3072u);
+    EXPECT_EQ(reserve(48), 3072u);
+    EXPECT_EQ(reserve(24, false), 640u);
+    // A software device's only memory is near and mappable at once.
+    EXPECT_EQ(compute_memory_pool_default_mib(true, layout({kNear | kHost | kCached})), 640u);
+}
+
 TEST(DiscreteComputeMemory, IntegratedGpuKeepsOneHostBuffer) {
     // An APU can list host types without DEVICE_LOCAL; they are still the same physical memory.
     EXPECT_FALSE(host_memory_crosses_bus(false, kNvidia, kAnyType));

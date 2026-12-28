@@ -1022,15 +1022,12 @@ bool compute_memory_pool_enabled() {
     return enabled;
 }
 
-VkDeviceSize compute_memory_pool_limit() {
-    static const VkDeviceSize limit = []() -> VkDeviceSize {
+VkDeviceSize compute_memory_pool_limit(const VkPhysicalDeviceMemoryProperties& props) {
+    static const VkDeviceSize limit = [&]() -> VkDeviceSize {
         const char* value = std::getenv("PROSPER_COMPUTE_MEMORY_POOL_MB");
-        // Astro Bot's first 120 frames stabilize at about 614 MiB of differently-sized image and
-        // staging allocations. A 256 MiB cache discarded about 200 allocations and repeatedly paid
-        // AMD BO page initialization; 640 MiB holds that measured working set with zero discards,
-        // while remaining a bounded fraction of the renderer's persistent-target budget.
         const uint64_t mib = prosper::diag::env_u64_or_default_capped(
-            "PROSPER_COMPUTE_MEMORY_POOL_MB", value, 640ull,
+            "PROSPER_COMPUTE_MEMORY_POOL_MB", value,
+            prosper::frontend::compute_memory_pool_default_mib(compute_memory_is_discrete(), props),
             UINT64_MAX / (1024ull * 1024ull), "MiB");
         return static_cast<VkDeviceSize>(mib) * 1024ull * 1024ull;
     }();
@@ -1685,7 +1682,7 @@ struct VulkanComputeContext : DispatchObjects {
         const ComputeMemoryKey key = found->second;
         memory_pool.active.erase(found);
         constexpr size_t max_cached_allocations = 2048;
-        const VkDeviceSize limit = compute_memory_pool_limit();
+        const VkDeviceSize limit = compute_memory_pool_limit(this->memory);
         memory_pool.recency.touch(key);
         const auto fits = [&] {
             return memory_pool.cached_allocations < max_cached_allocations && key.bytes <= limit &&
