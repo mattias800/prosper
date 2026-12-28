@@ -118,6 +118,7 @@ TEST_F(DeviceBufferPlan, OnlyACopyOfTheWholeResultCanBeLeftToTheComparison) {
     EXPECT_FALSE(plan_.leave_to_comparison(fake(0x11), 8 * kMiB)) << "nothing is copied there";
     EXPECT_TRUE(plan_.leave_to_comparison(fake(0x10), 8 * kMiB));
     EXPECT_FALSE(plan_.leave_to_comparison(fake(0x10), 8 * kMiB)) << "no copy is left";
+    plan_.completed();
 
     EXPECT_EQ(planned(whole(8 * kMiB, &copy, false)), fake(0x20));
     EXPECT_FALSE(plan_.leave_to_comparison(fake(0x10), 8 * kMiB)) << "an input is not a result";
