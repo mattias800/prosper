@@ -1521,18 +1521,17 @@ HLE(k_rwlockattr_destroy) {
 SCE_PTHREAD_ALIAS(k_sce_rwlockattr_init,    k_rwlockattr_init)
 SCE_PTHREAD_ALIAS(k_sce_rwlockattr_destroy, k_rwlockattr_destroy)
 
-// scePthreadOnce(once_control*, init_routine): run init exactly once, PER CONTROL. The old
-// implementation held ONE process-global recursive mutex across the guest init routine — if init
-// routine A blocked on another thread's progress and that thread touched ANY other once-control,
-// both deadlocked (impossible on real hardware, which serializes per control). Now the control
-// word itself is the state machine (0 = not run, 2 = running, 1 = done — same shape as
-// h_execute_once in hle_libc.cpp), losers park on a condvar, and the init routine runs OUTSIDE
-// the lock so independent once-inits never serialize. Same-thread re-entry (an init calling
-// scePthreadOnce on ANOTHER control) works naturally; re-entry on the SAME control would be a
-// guest bug on real hardware too (pthread_once self-deadlocks there).
+// scePthreadOnce(once_control*, init_routine): run init exactly once, PER CONTROL. The control word
+// is the state machine (0 = not run, 2 = running, 1 = done, as h_execute_once in hle_libc.cpp);
+// losers park on a condvar, and init runs OUTSIDE the lock, so an init that waits for another
+// thread's once() on another control cannot deadlock (#69). Re-entry on the SAME control is a guest
+// bug on real hardware too (pthread_once self-deadlocks there).
+// The init routine is GUEST code and its pointer type says so. Called as a host function on Windows
+// it may overwrite rsi/rdi, and "done" was then stored through a clobbered `ctl`: the control stayed
+// at 2, the next caller waited for ever, and four bytes landed at an unrelated address.
 HLE(k_pthread_once) {
     auto* ctl = (std::atomic<int>*)(uintptr_t)a0;
-    auto init = (void (*)())(uintptr_t)a1;
+    auto init = (PROSPER_GUEST_ABI void (*)())(uintptr_t)a1;
     if (!ctl || !init) return 0x16;
     static std::mutex om;                    // guards state TRANSITIONS only, never held during init()
     static std::condition_variable ocv;
