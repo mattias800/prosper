@@ -5,6 +5,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/texture/tile.hpp"
 #include "host/memory/direct_memory_export.hpp"
+#include "host/memory/guest_write_watch.hpp"
 #include "shared/live/gpu_detile_seed.hpp"
 #include "shared/live/live_compute.hpp"
 
@@ -38,6 +39,7 @@ ShaderResource image(uint32_t binding, const uint8_t* guest) {
     return r;
 }
 
+bool chained = false;   // the caller goes on without waiting for any dispatch
 bool run(const uint32_t* code, size_t words, std::vector<ShaderResource> resources) {
     ShaderResourceTable table;
     table.resources = std::move(resources);
@@ -55,6 +57,7 @@ bool run(const uint32_t* code, size_t words, std::vector<ShaderResource> resourc
     item.launch.threads_y = item.launch.threads_z = 1;
     item.launch.local_y = item.launch.local_z = 1;
     item.launch.groups_x = item.launch.groups_y = item.launch.groups_z = 1;
+    item.may_be_chained = chained;
     return !item.spirv.empty() && live::execute_live_compute_items({item});
 }
 
@@ -101,6 +104,17 @@ std::vector<uint32_t> sampled_row(const uint8_t* from, uint32_t row) {
     output.size = kLanes * 4;
     EXPECT_TRUE(run(code, std::size(code), {output, source}));
     return read;
+}
+// Inverts the first words of a surface as the guest stores it.
+bool invert_words(const uint8_t* at) {
+    // buffer_load_dword v0, v4 idxen, s[0:3]; v_not_b32 v0, v0; buffer_store_dword the same way
+    const uint32_t code[] = {0x7e080300u, 0xe0302000u, 0x80000004u, 0xbf8c3f70u,
+                             0x7e006f00u, 0xe0702000u, 0x80000004u, 0xbf810000u};
+    ShaderResource words = image(4, at);
+    words.cls = ResourceClass::ConstantBuffer;
+    words.width = words.height = words.tile_mode = 0;
+    words.stride = 4;
+    return run(code, std::size(code), {words});
 }
 void take_row(std::vector<uint32_t>& to, const std::vector<uint32_t>& from, uint32_t row) {
     std::memcpy(&to[size_t{row} * kSize], &from[size_t{row} * kSize], size_t{kLanes} * 4);
@@ -155,4 +169,130 @@ TEST(GpuDetileSeed, ReadsTheGuestsPagesAndKeptResults) {
     ASSERT_TRUE(copy_row(b, c, 77));
     take_row(third, second, 77);
     EXPECT_EQ(detile(c), third);
+}
+
+// The second dispatch works on the very pages whose bytes the first one still holds, and the third
+// reads the image again. The GPU carries the bytes over; the CPU neither copies nor waits.
+TEST(GpuDetileSeed, AKeptResultReachesThePagesWithoutTheCpu) {
+    if (!prosper::host::direct_memory_export_available())
+        GTEST_SKIP() << "no access to /dev/udmabuf";
+    prosper::test::DeferredResultMapping memory(3 * kSlot);
+    ASSERT_TRUE(memory.ok());
+    live::execute_live_compute_items({});
+    uint8_t *const a = memory.view(0), *const b = a + kSlot, *const c = b + kSlot;
+    const auto first = texels(1);
+    auto second = texels(2), third = texels(3);
+    tile(a, first);
+    tile(b, second);
+    tile(c, third);
+    const uint64_t in_place = live::gpu_detile_counters().in_place;
+    ASSERT_TRUE(copy_row(a, c, 9));
+    take_row(third, first, 9);
+    if (live::gpu_detile_counters().in_place == in_place)
+        GTEST_SKIP() << "this device does not bind guest memory in place";
+
+    const uint64_t before = live::live_compute_chained_dispatches();
+    const uint64_t home = prosper::host::guest_result_bytes_copied_home();
+    live::set_live_compute_chain_on_own_device_for_test(true);
+    chained = true;
+    const bool ran = copy_row(a, b, 3) && invert_words(b) && copy_row(b, c, 0);
+    chained = false;
+    live::set_live_compute_chain_on_own_device_for_test(false);
+    ASSERT_TRUE(ran);
+    EXPECT_EQ(live::live_compute_chained_dispatches(), before + 3);
+    EXPECT_EQ(prosper::host::guest_result_bytes_copied_home(), home);
+
+    take_row(second, first, 3);
+    std::vector<uint32_t> guest(tiled_surface_bytes(kSize, kSize, kMode, 0, 4) / 4);
+    tile(reinterpret_cast<uint8_t*>(guest.data()), second);
+    for (uint32_t i = 0; i < kLanes; ++i) guest[i] = ~guest[i];
+    second = detile(reinterpret_cast<const uint8_t*>(guest.data()));
+    take_row(third, second, 0);
+    EXPECT_EQ(detile(c), third);
+    EXPECT_EQ(detile(b), second);
+    live::retire_chained_live_compute();
+}
+
+// X, then Y by a dispatch nobody waits for, then X again: the last one is no repetition of the first.
+// The size is one that only the CPU can compare (not a multiple of 16 bytes).
+TEST(GpuDetileSeed, AResultNobodyLookedAtEndsTheRepetition) {
+    if (!prosper::host::direct_memory_export_available())
+        GTEST_SKIP() << "no access to /dev/udmabuf";
+    constexpr uint32_t kOdd = 257;
+    prosper::test::DeferredResultMapping memory(2 * kSlot);
+    ASSERT_TRUE(memory.ok());
+    live::execute_live_compute_items({});
+    uint8_t *const from = memory.view(0), *const to = from + kSlot;
+    const auto fill = [&](uint32_t salt) {
+        std::vector<uint32_t> values(size_t{kOdd} * kOdd);
+        for (uint32_t i = 0; i < values.size(); ++i) values[i] = (i + salt) * 0x9e3779b9u;
+        tile_surface(from, reinterpret_cast<const uint8_t*>(values.data()), kOdd, kOdd, kMode, 0,
+                     4);
+        prosper::host::guest_write_watch_notify_host_write_done(reinterpret_cast<uint64_t>(from),
+                                                                kSlot);
+        return std::vector<uint32_t>(values.begin(), values.begin() + kLanes);
+    };
+    const auto copy = [&](bool wait) {
+        const uint32_t code[] = {0x7e080300u, 0x7e0a0280u,   // v4 = x, v5 = 0
+                                 0xf0000f08u, 0x00000004u, 0xbf8c3f70u,   // load, wait
+                                 0xf0200f08u, 0x00020004u, 0xbf810000u};
+        ShaderResource source = image(4, from), target = image(5, to);
+        for (ShaderResource* r : {&source, &target}) {
+            r->width = r->height = kOdd;
+            r->size = static_cast<uint32_t>(tiled_surface_bytes(kOdd, kOdd, kMode, 0, 4));
+        }
+        chained = !wait;
+        const bool ran = run(code, std::size(code), {source, target});
+        chained = false;
+        return ran;
+    };
+    live::set_live_compute_chain_on_own_device_for_test(true);
+    const uint64_t before = live::live_compute_chained_dispatches();
+    std::vector<uint32_t> x;
+    for (int i = 0; i < 3; ++i) {   // until the image is kept and its result is remembered
+        x = fill(1);
+        ASSERT_TRUE(copy(true));
+    }
+    fill(2);
+    ASSERT_TRUE(copy(false));
+    EXPECT_EQ(live::live_compute_chained_dispatches(), before + 1);
+    live::retire_chained_live_compute();   // it reads the image that is filled next
+    fill(1);
+    ASSERT_TRUE(copy(true));
+    live::set_live_compute_chain_on_own_device_for_test(false);
+
+    std::vector<uint32_t> stored(size_t{kOdd} * kOdd);
+    detile_surface(reinterpret_cast<uint8_t*>(stored.data()), to, kOdd, kOdd, kMode, 0, 4);
+    stored.resize(kLanes);
+    EXPECT_EQ(stored, x);
+    live::retire_chained_live_compute();
+}
+
+// The pages were promised to the GPU, and then the driver refused the submit.
+TEST(GpuDetileSeed, AKeptResultSurvivesAFailedSubmit) {
+    if (!prosper::host::direct_memory_export_available())
+        GTEST_SKIP() << "no access to /dev/udmabuf";
+    prosper::test::DeferredResultMapping memory(2 * kSlot);
+    ASSERT_TRUE(memory.ok());
+    live::execute_live_compute_items({});
+    uint8_t *const a = memory.view(0), *const b = a + kSlot;
+    const auto first = texels(1);
+    auto second = texels(2);
+    tile(a, first);
+    tile(b, second);
+    const uint64_t before = live::live_compute_chained_dispatches();
+    live::set_live_compute_chain_on_own_device_for_test(true);
+    chained = true;
+    ASSERT_TRUE(copy_row(a, b, 3));
+    if (live::live_compute_chained_dispatches() == before)
+        GTEST_SKIP() << "this device does not bind guest memory in place";
+    live::live_compute_force_next_queue_submit_result_for_test(VK_ERROR_OUT_OF_HOST_MEMORY);
+    EXPECT_FALSE(invert_words(b));
+    chained = false;
+    live::set_live_compute_chain_on_own_device_for_test(false);
+    take_row(second, first, 3);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(detile(b), second) << "the first dispatch ran, the second did not";
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5))
+        << "nobody has to give up waiting";
 }

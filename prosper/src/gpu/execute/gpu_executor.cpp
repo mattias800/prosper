@@ -2535,7 +2535,7 @@ struct GuestReadableSubmitScope {
 // Guarded derefs on the render/submit thread must not risk a SIGSEGV on a mis-decoded address (#688).
 // Page by page: host/memory/guest_page_probe.hpp; Windows asks VirtualQuery for the same.
 #ifndef _WIN32
-bool guest_readable(uint64_t a, uint32_t n) {
+bool guest_mapped_readable(uint64_t a, uint32_t n) {
     if (a < 0x1000 || n == 0) return false;
     if (a + n < a) return false;   // wrap
     const uint64_t end = a + n;
@@ -2575,7 +2575,7 @@ static bool host_readable(uint64_t a, uint64_t end) {
     return true;
 }
 
-bool guest_readable(uint64_t a, uint32_t n) {
+bool guest_mapped_readable(uint64_t a, uint32_t n) {
     if (a < 0x1000 || n == 0 || a + n < a) return false;
     const uint64_t end = a + n;
     if (guest_range_cache_hit(a, end)) return true;
@@ -11238,7 +11238,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
     // before this submit returns, even on a path that leaves the loop early (declared after the
     // guest-write scope, so it runs first).
     struct DeferredGraphicsRetireGuard {
-        ~DeferredGraphicsRetireGuard() { retire_deferred_graphics(); }
+        ~DeferredGraphicsRetireGuard() { retire_submitted_work(); }
     } deferred_graphics_retire_guard;
     const bool defer_graphics_wait = graphics_deferred_wait_enabled();
     auto flush_span = [&](bool authoritative_readback = false, bool before_dispatch = false,
@@ -11563,7 +11563,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     read_points.advance();
                     scalar_inputs = {};
                     flush_span(true);
-                    retire_deferred_graphics();
+                    retire_submitted_work();
                     const auto completed = graphics_producer_status();
                     raw_context.producers_complete =
                         producer_epoch_ok && graphics_epoch_ok && indirect_dependencies_ok &&
@@ -11753,8 +11753,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 // do not hold it. Byte stores and lazy faults have separate admission checks.
                 std::unique_ptr<GuestMappingLease> mapping_lease;
                 // Realizing this program copies guest memory a deferred span may still be writing.
-                if (dispatch_snapshots_guest_memory(current_compute_code))
-                    retire_deferred_graphics();
+                if (dispatch_snapshots_guest_memory(current_compute_code)) retire_submitted_work();
                 const auto completed = graphics_producer_status();
                 const GraphicsRawSnapshotContext raw_context{
                     producer_epoch_ok && graphics_epoch_ok && indirect_dependencies_ok &&
@@ -11876,6 +11875,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                     // Preserve the source form beside the resolved dimensions for bounded F8
                     // reporting; an unresolved indirect dispatch never reaches the live backend.
                     item.indirect_dispatch = indirect;
+                    item.may_be_chained = compute_chaining_enabled();
                     // PROSPER_COMPUTE_ADDRESS_WATCH=0xADDR: name every program whose realized
                     // resource table touches one guest allocation, with the binding and fetch pc
                     // that reach it. One table scan per dispatch, no per-op cost.
@@ -12134,7 +12134,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 if (const auto observer = g_ordered_operation_observer.load(std::memory_order_relaxed))
                     observer(OrderedOperationKind::Dma, 1u);
                 flush_span(dma_flush_authoritative(span, copy));
-                retire_deferred_graphics();   // #3948 stage 2: CPU reads of target bytes follow
+                retire_submitted_work();   // #3948 stage 2: CPU reads of target bytes follow
                 publish_resource_writes_before(operation.command_order);
                 // Distinct ordered consumers: neither may hide that the other overlaps.
                 const bool source_gds = ((copy.sels >> 8u) & 0xffu) == 1u;
@@ -12185,7 +12185,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
             }
             case RetainedSubmitKind::ParserStall:
                 flush_span();
-                retire_deferred_graphics();   // #3948 stage 2
+                retire_submitted_work();   // #3948 stage 2
                 // Once an argument-producing epoch fails, a later empty/redundant stall cannot
                 // make the stale bytes trustworthy again. Keep the submit poisoned until it ends.
                 indirect_dependencies_ok &= producer_epoch_ok;
@@ -12195,7 +12195,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 flush_span();
                 // #3948 stage 2: a label/EOP/WRITE_DATA write tells the guest everything before it
                 // is done, so no graphics batch may still be pending when it lands.
-                retire_deferred_graphics();
+                retire_submitted_work();
                 {
                     const GpuState::MemoryEffect& effect =
                         st.ordered_memory_effects[operation.index];
@@ -12264,7 +12264,7 @@ execute_ordered_gpustate(const GpuState& st, uint32_t width, uint32_t height, ui
                 break;
         }
     }
-    retire_deferred_graphics();   // #3948 stage 2 (the guard above covers early exits)
+    retire_submitted_work();   // #3948 stage 2 (the guard above covers early exits)
     // Snapshot observations can split adjacent semantic draws, and later draws/dispatches can
     // refuse or do no work. Only the actual end of ordered execution is final. If the last producer
     // was already flushed, this empty callback publishes cached scanout without rerendering it.
@@ -12675,16 +12675,6 @@ void set_ordered_operation_observer(OrderedOperationObserver observer) {
     g_ordered_operation_observer.store(observer, std::memory_order_relaxed);
 }
 
-// #3948 stage 2: see LiveRenderPhase::defer_batch_completion.
-namespace {
-std::atomic<void (*)()> g_deferred_graphics_retirer{nullptr};
-}
-void set_deferred_graphics_retirer(void (*fn)()) {
-    g_deferred_graphics_retirer.store(fn, std::memory_order_release);
-}
-void retire_deferred_graphics() {
-    if (auto* fn = g_deferred_graphics_retirer.load(std::memory_order_acquire)) fn();
-}
 namespace {
 std::atomic<int> g_graphics_deferred_wait_override{-1};
 }

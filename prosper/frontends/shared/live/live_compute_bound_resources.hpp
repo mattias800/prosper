@@ -91,6 +91,12 @@ struct BoundImage {
     std::shared_ptr<void> deferred_result;
     uint64_t deferred_version = 0;   // its name, 0 when the result was written back at once
     prosper::host::GuestResultView input;   // the kept result this image is filled from, if any
+    // Ahead of the CPU reading the bytes this image is filled from.
+    void await_source() const {
+        input.wait();
+        if (!input.bytes && !resource->host_data)
+            prosper::host::await_pending_gpu_writes(resource->gpu_addr, guest_bytes);
+    }
     VkDescriptorPool retile_pool = VK_NULL_HANDLE;
     VkDescriptorSet retile_set = VK_NULL_HANDLE;
     bool retile_binding_pending = false;

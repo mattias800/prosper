@@ -61,7 +61,8 @@ getenv|prosper/frontends/shared/compute/compute_buffer_bytes.hpp 1
 getenv|prosper/frontends/shared/device/pipeline_cache_file.hpp 6
 getenv|prosper/frontends/shared/live/cpu_rtt_snapshot_pool.hpp 1
 getenv|prosper/frontends/shared/live/decode_scratch.hpp 2
-getenv|prosper/frontends/shared/live/live_compute.cpp 81
+getenv|prosper/frontends/shared/live/live_compute.cpp 77
+getenv|prosper/frontends/shared/live/live_compute_storage_codec.cpp 4  # moved from live_compute.cpp
 getenv|prosper/frontends/shared/live/live_renderer.cpp 10
 getenv|prosper/frontends/shared/live/live_renderer_internal.hpp 6
 getenv|prosper/frontends/shared/live/submit_renderer/callback_diagnostics.cpp 3
@@ -189,10 +190,11 @@ blocking-sync|prosper/frontends/prosper-app/library_ui.cpp|vkWaitForFences 1
 blocking-sync|prosper/frontends/prosper-app/main.cpp|vkDeviceWaitIdle 3
 blocking-sync|prosper/frontends/prosper-app/main.cpp|vkWaitForFences 4
 blocking-sync|prosper/frontends/shared/live/borrowed_seed_copy.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # note: moved out of live_compute.cpp; the kept image may last have been read by any stage, and a renderer image copied into a mip chain goes back to a renderer that may use it in any stage. Pipeline barriers, no CPU wait
+blocking-sync|prosper/frontends/shared/live/gpu_home_copies.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2  # orders copies between dispatches on the queue; the CPU does not wait
 blocking-sync|prosper/frontends/shared/live/gpu_retile.hpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 1
-blocking-sync|prosper/frontends/shared/live/live_compute.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 10
+blocking-sync|prosper/frontends/shared/live/live_compute.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 12  # one barrier after a dispatch that nobody waits for: it orders the queue, the CPU goes on
 blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkQueueWaitIdle 1
-blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkWaitForFences 1
+blocking-sync|prosper/frontends/shared/live/live_compute.cpp|vkWaitForFences 2  # waits for such dispatches ahead of a label, end-of-pipe write, flip or draw, once instead of per dispatch
 blocking-sync|prosper/frontends/shared/present/compute_scanout.cpp|vkWaitForFences 1
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT 2
 blocking-sync|prosper/frontends/shared/present/present_blit.cpp|vkDeviceWaitIdle 1

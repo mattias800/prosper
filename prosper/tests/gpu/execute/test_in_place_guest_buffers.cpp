@@ -135,6 +135,36 @@ TEST_F(InPlaceGuestBuffers, AFailureAfterTheDispatchStillTells) {
               GuestGpuWriteQuery::Unchanged);
 }
 
+// Dispatches that run back to back: each reads what the one before it wrote, and nobody waited.
+TEST_F(InPlaceGuestBuffers, AChainOfDispatchesPassesItsResultOn) {
+    live::set_live_compute_chain_on_own_device_for_test(true);
+    put(kSource, {21, 22, 23, 24});
+    const uint64_t before = live::live_compute_chained_dispatches();
+    constexpr uint64_t kStep = 0x2000;
+    constexpr int kLinks = 40;   // more than may be outstanding
+    for (int i = 0; i < kLinks; ++i) {
+        const uint64_t from = i ? kTarget + (i % 2) * kStep : kSource;
+        ComputeItem item = copy_item(at(from), at(kTarget + ((i + 1) % 2) * kStep));
+        item.may_be_chained = true;
+        ASSERT_TRUE(live::execute_live_compute_items({item}));
+    }
+    live::set_live_compute_chain_on_own_device_for_test(false);
+    EXPECT_EQ(live::live_compute_chained_dispatches(), before + kLinks);
+    ASSERT_TRUE(guest_readable(reinterpret_cast<uint64_t>(at(kTarget)), 16)) << "waits";
+    EXPECT_EQ(words_at(at(kTarget)), (Words{21, 22, 23, 24}));
+    live::retire_chained_live_compute();
+    EXPECT_EQ(host::g_pending_gpu_writes.load(), 0u);
+}
+
+// The caller did not say that it can go on, so the result is there on return.
+TEST_F(InPlaceGuestBuffers, WithoutPermissionNothingIsChained) {
+    live::set_live_compute_chain_on_own_device_for_test(true);
+    const uint64_t before = live::live_compute_chained_dispatches();
+    EXPECT_TRUE(dispatch());
+    live::set_live_compute_chain_on_own_device_for_test(false);
+    EXPECT_EQ(live::live_compute_chained_dispatches(), before);
+}
+
 TEST_F(InPlaceGuestBuffers, WritesReachEveryView) {
     EXPECT_EQ(words_at(at(kTarget)), (Words{11, 22, 33, 44}));
     EXPECT_EQ(words_at(at(kTarget, 1)), (Words{11, 22, 33, 44}));

@@ -10,7 +10,7 @@
 
 namespace prosper::frontend {
 
-// The mapped retile output of a completed dispatch, handed to the host layer until the guest or
+// The mapped retile output of a dispatch, handed to the host layer until the guest or
 // prosper reads it (host/memory/deferred_guest_result.hpp).
 template <class Context>
 struct DeferredRetileOwner {
@@ -28,9 +28,10 @@ struct DeferredRetileOwner {
 
 // Leave the finished guest-layout bytes in the retile buffer instead of copying them to the guest.
 // Returns those bytes, or null when the caller must write back now. On success `bi` no longer owns
-// the buffer, and the guest pages already count as written.
+// the buffer, and the guest pages already count as written. `running`: the dispatch's number when the
+// GPU still works on it (host/memory/gpu_completion.hpp), else 0.
 template <class Context>
-const uint8_t* defer_retiled_result(Context& ctx, BoundImage& bi) {
+const uint8_t* defer_retiled_result(Context& ctx, BoundImage& bi, uint32_t running) {
     const auto* r = bi.resource;
     if (!bi.retile_buffer || bi.storage_write_mask || r->host_data || !r->gpu_addr ||
         !host::deferred_guest_results_enabled())
@@ -47,7 +48,7 @@ const uint8_t* defer_retiled_result(Context& ctx, BoundImage& bi) {
     bi.deferred_version =
         host::defer_guest_result({r->gpu_addr, bi.guest_bytes, bytes, owner,
                                   static_cast<size_t>(bi.retile_parameters.tiled_bytes),
-                                  reinterpret_cast<uint64_t>(bi.retile_buffer), 0});
+                                  reinterpret_cast<uint64_t>(bi.retile_buffer), 0, running});
     if (bi.deferred_version) return bytes;
     // Declined: `bi` keeps the buffer, so the owner must forget it.
     owner->buffer = VK_NULL_HANDLE;

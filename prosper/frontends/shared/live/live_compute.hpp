@@ -380,6 +380,11 @@ ComputeSampledCacheSpan compute_sampled_cache_span(
 uint64_t live_compute_storage_transfer_seeds();
 // Buffers bound over the guest's own pages instead of through a copy.
 uint64_t live_compute_in_place_buffers();
+// Dispatches that were submitted and not waited for, and waiting for all of them.
+uint64_t live_compute_chained_dispatches();
+void retire_chained_live_compute();
+// Without a renderer the compute device is its own, and nothing is chained there but for a test.
+void set_live_compute_chain_on_own_device_for_test(bool enabled);
 // Monotonic count of compressed storage results admitted only after an exact successful writeback
 // published both ordinary base bytes and an all-uncompressed DCC metadata plane.
 uint64_t live_compute_dcc_post_writeback_promotions();
@@ -456,6 +461,7 @@ void live_compute_fail_next_image_result_buffer_retain_for_test();
 // lose a real device. The attempt count proves both the current batch and later callbacks stop before
 // another vkQueueSubmit after the injected failure.
 void live_compute_force_next_queue_submit_device_lost_for_test();
+void live_compute_force_next_queue_submit_result_for_test(int result);   // a VkResult
 uint64_t live_compute_queue_submit_attempts();
 // Actual queue/device capability observed by an attempted F8 dispatch, independent of query success.
 int live_compute_timestamp_support_for_test(); // -1 unobserved, 0 unsupported, 1 supported
