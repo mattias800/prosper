@@ -2620,7 +2620,7 @@ struct PendingTimer {
     bool periodic;
     std::shared_ptr<std::atomic<bool>> cancelled;
 };
-static void fire_after(PendingTimer timer) {
+static void fire_after(const PendingTimer& timer) {
     // As long as the clock can count, or a guest's "never" would wrap into "at once".
     const auto delay = std::chrono::microseconds(
         std::min<uint64_t>(timer.usec, std::chrono::nanoseconds::max().count() / 1000));

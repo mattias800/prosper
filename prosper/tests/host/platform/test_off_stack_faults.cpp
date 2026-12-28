@@ -183,6 +183,7 @@ TEST_F(OffStackFaults, ThreadsFaultTogetherAndComeAndGo) {
     std::atomic<uint64_t> damaged{0};
     for (int generation = 0; generation < 3; ++generation) {
         std::vector<std::thread> threads;
+        threads.reserve(16);
         for (size_t t = 0; t < 16; ++t)
             threads.emplace_back([&, t] {
                 for (size_t i = 0; i < 40; ++i) damaged += fault_on(t * 16 + i % 16);

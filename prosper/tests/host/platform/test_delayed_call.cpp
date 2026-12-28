@@ -90,6 +90,7 @@ TEST(DelayedCall, AnEndlessDelayHoldsNothingUp) {
 TEST(DelayedCall, NoneIsLostWhenManyThreadsAsk) {
     Ran ran;
     std::vector<std::thread> askers;
+    askers.reserve(8);
     for (int t = 0; t < 8; ++t)
         askers.emplace_back([&, t] {
             for (int i = 0; i < 500; ++i)

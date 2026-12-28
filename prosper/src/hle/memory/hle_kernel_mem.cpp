@@ -7822,7 +7822,8 @@ bool guest_store_allowed(uint64_t addr, uint32_t bytes);   // core, always linke
 HLE(k_ampr_write_address) {   // j0+3uJMxYJY (cb, address, value, flags)
     (void)a0; (void)a3;
     ampr_arglog("j0+3uJMxYJY(WriteAddress)", a0, a1, a2, a3, a4, a5);
-    if (gpu::guest_store_allowed(a1, sizeof(uint64_t))) memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(a1)), &a2, sizeof(uint64_t));
+    if (gpu::guest_store_allowed(a1, sizeof(uint64_t)))
+        memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(a1)), &a2, sizeof(uint64_t));
     return 0;
 }
 

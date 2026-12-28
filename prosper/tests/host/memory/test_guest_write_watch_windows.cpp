@@ -208,6 +208,7 @@ TEST_F(WriteWatchWindows, ThreadsStoringWhileTheWatchIsRenewedLoseNothing) {
     GuestWriteWatch watch = GuestWriteWatch::create(address(views_[0]), kSize);
     std::atomic<bool> stop{false};
     std::vector<std::thread> writers;
+    writers.reserve(4);
     for (int t = 0; t < 4; ++t)
         writers.emplace_back([&, t] {
             for (uint64_t i = 0; !stop; ++i)
