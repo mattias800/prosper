@@ -45,6 +45,8 @@ struct LostScalarWords {
         std::vector<uint32_t> successors;
         // Register variables whose word this case lost without storing to them, and the marker.
         std::vector<std::pair<uint32_t, uint32_t>> dropped;
+        // {successor, variable}: the way there stores a number that is known to be right.
+        std::vector<std::pair<uint32_t, uint32_t>> settled;
     };
     struct Dispatcher {
         uint32_t entry = 0;   // the case that runs first

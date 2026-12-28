@@ -14,13 +14,8 @@ uint32_t VopcLowering::compare_value() {
     if (zero_cmp) return zero_cmp;
     if (magnitude_cmp) return magnitude_cmp;
     // Definitions with prepared sources consume them after the value overrides.
+    if ((eff >= 0xc8 && eff <= 0xcf) || (eff >= 0xe8 && eff <= 0xef)) return compare_f16();
     switch (eff) {
-        case 0xC9:
-        case 0xCA:
-        case 0xCB:
-        case 0xCC:
-        case 0xCD:
-        case 0xCE: return compare_f16();
         case 0x88: return compare_class_f32();
         case 0xa8: return compare_class_f64();
         default: break;
@@ -47,9 +42,9 @@ uint32_t VopcLowering::compare_class_f32() {
     return 0;
 }
 
-// f16 compares (0xC8-0xCF; cmpx at +0x10 = 0xD8-0xDF folds here too — DOLL's title
+// f16 compares (0xC8-0xCF and 0xE8-0xEF; cmpx at +0x10 folds here too — DOLL's title
 // post PSes: `v_cmp_lt_f16_sdwa s6, 0, v7`). VERIFIED(round-trip llvm-mc gfx1030:
-// v_cmp_lt/eq/le/gt/lg/ge_f16 = VOPC 0xC9-0xCE). The f16 value lives in the source's
+// v_cmp_lt/eq/le/gt/lg/ge_f16 = VOPC 0xC9-0xCE, v_cmp_ngt_f16 = 0xEB). The f16 value lives in the source's
 // LOW half — unpack to f32 and compare there (exact: f16 order-embeds into f32); an
 // inline FLOAT constant is already an f32 value, so it is used directly. abs/neg
 // modifiers are applied after conversion (equivalent, conversion is monotone/exact).

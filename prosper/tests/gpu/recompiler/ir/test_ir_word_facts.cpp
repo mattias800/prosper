@@ -848,4 +848,31 @@ TEST(IrWordFacts, TheLaunchsV0IsGoneAfterALoopWroteIt) {
     EXPECT_EQ(loop(0), H);
 }
 
+// The Blood of Dawnwalker 0x2b80aa3000 pc 2708: whatever VCC was made of, where the branch finds it
+// zero it is the number zero.
+TEST(IrWordFacts, WhereABranchFindsVccZeroItIsKnown) {
+    for (const uint32_t wave : {32u, 64u}) {
+        SCOPED_TRACE(wave);
+        WordFactOptions options;
+        options.wave_size = wave;
+        const Validity high = wave == 64 ? D : H;   // Wave32 tests VCC_LO alone
+        const auto code = [](uint32_t branch) {
+            return std::vector<uint32_t>{sopp(branch, 2), s_add32(9, 106, 107), sopp(2, 1),
+                                         s_add32(9, 106, 107), kEndpgm};
+        };
+        const auto taken = analyze(code(kVccz), {}, options);
+        EXPECT_EQ(taken->at(1, kVccWord), H);
+        EXPECT_EQ(taken->at(3, kVccWord), D);
+        EXPECT_EQ(taken->at(3, kVccWord + 1), high);
+        const auto passed = analyze(code(kVccnz), {}, options);
+        EXPECT_EQ(passed->at(1, kVccWord), D);
+        EXPECT_EQ(passed->at(1, kVccWord + 1), high);
+        EXPECT_EQ(passed->at(3, kVccWord), H);
+        // A branch to the next instruction proves nothing.
+        EXPECT_EQ(
+            analyze({sopp(kVccz, 0), s_add32(9, 106, 107), kEndpgm}, {}, options)->at(1, kVccWord),
+            H);
+    }
+}
+
 }   // namespace

@@ -206,7 +206,9 @@ private:
         for (uint32_t next : left.successors)
             if (next < at_entry_[here.dispatcher].size())
                 for (const auto& [variable, marker] : in_case_)
-                    join(at_entry_[here.dispatcher][next], variable, marker);
+                    if (std::ranges::find(left.settled, std::pair(next, variable)) ==
+                        left.settled.end())
+                        join(at_entry_[here.dispatcher][next], variable, marker);
     }
 
     void meet(int one, int other) {

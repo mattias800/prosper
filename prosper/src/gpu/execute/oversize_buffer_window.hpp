@@ -48,20 +48,10 @@ struct BufferWindowCaps {
 struct MappedMemoryProbe {
     // Longest leading range of [addr, addr + bytes) that is committed and CPU-readable.
     std::function<uint64_t(uint64_t addr, uint64_t bytes)> readable_prefix;
-    // Is any byte of the page-sized range [addr, addr + bytes) tracked as a guest mapping?
-    std::function<bool(uint64_t addr, uint64_t bytes)> any_mapped;
+    // The first byte of [addr, end) that is committed, whatever its protection, or `end`. Memory the
+    // guest only reserved has nothing behind it and does not count.
+    std::function<uint64_t(uint64_t addr, uint64_t end)> next_mapped;
 };
-
-// Smallest guest mapping granule: the step at which the tail is scanned for islands. The scan probes
-// both ends of every granule, so it assumes every tracked mapping is at least one granule long and
-// granule aligned (guest mappings are 16 KiB pages). A mapping smaller than a granule lying strictly
-// inside one would touch neither probe.
-constexpr uint64_t kMappingGranule = 0x4000;
-
-// The largest window the island scan will walk. The scan is linear in the window (two probes per
-// granule, each a locked table lookup on the live path), so a window past this is refused rather
-// than scanned. 4 GiB covers every window measured so far (2 GiB and 1000 MiB).
-constexpr uint64_t kMaxScannedWindow = 0x100000000ull;
 
 // A V#'s true window in bytes, computed in 64 bits from the raw words. `decode_buffer_descriptor`
 // saturates `size_bytes` at 0xFFFFFFFF, so a whole-aperture descriptor (NUM_RECORDS 0xFFFFFFFF,
@@ -69,9 +59,8 @@ constexpr uint64_t kMaxScannedWindow = 0x100000000ull;
 uint64_t buffer_descriptor_window_bytes(const uint32_t v[4]);
 
 // On success returns true and sets `run_bytes` to the mapped leading run of [base, base + window).
-// Returns false when the window needs no clamp (already within `caps.window`), is larger than
-// kMaxScannedWindow, has no mapped bytes at all, has a leading run over `caps.run`, or maps anything
-// after the leading run.
+// Returns false when the window needs no clamp (already within `caps.window`), has no mapped bytes at
+// all, has a leading run over `caps.run`, or maps anything after the leading run.
 bool oversized_window_mapped_run(uint64_t base, uint64_t window_bytes, BufferWindowCaps caps,
                                  const MappedMemoryProbe& probe, uint64_t& run_bytes);
 

@@ -7,6 +7,7 @@
 #include "gpu/recompiler/rdna2_to_spirv.hpp"
 #include "gpu/resources/shader_resources.hpp"
 
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <string>
@@ -33,10 +34,11 @@ ShaderResourceTable output_buffer() {
     return result;
 }
 
-Words compile(const Words& code, uint64_t address, uint32_t native = 0, uint32_t wave = kLanes) {
+Words compile(const Words& code, uint64_t address, uint32_t native = 0, uint32_t wave = kLanes,
+              bool mask_words_retry = false) {
     const auto resources = output_buffer();
     ComputeShaderConfig config;
-    config.mask_words_retry = false;
+    config.mask_words_retry = mask_words_retry;
     config.native_subgroup_size = native;
     config.wave_size = wave;
     config.local_x = wave;
@@ -65,8 +67,8 @@ Words loop(const Words& body) {
 }
 
 void every_lane_is(const Words& code, const Words& expected, uint64_t address, uint32_t native = 0,
-                   uint32_t wave = kLanes) {
-    const auto module = compile(code, address, native, wave);
+                   uint32_t wave = kLanes, bool mask_words_retry = false) {
+    const auto module = compile(code, address, native, wave, mask_words_retry);
     ASSERT_FALSE(module.empty()) << last_terminal_reject_reason(address);
     bpermute_oracle::Interpreter vm(module);
     vm.native_subgroup_width = native;
@@ -142,6 +144,60 @@ TEST(VccHalfScalarStorage, TheHighestActiveLaneIsAScanOfTheExecWords) {
 TEST(VccHalfScalarStorage, ASavedCompareMaskIsScannedTheSameWay) {
     every_lane_is(highest_bit({0xd4c4000eu, 0x000200a8u}, kScanS14), Words(kLanes, 40),
                   0x2420000007ull, 64);
+}
+
+// The Blood of Dawnwalker 0x2ac0136500 pc 1198-1204: V_READLANE takes the last lane of VCC, and the
+// register that names the lane held half of a mask before.
+TEST(VccHalfScalarStorage, TheLastLaneOfVccSelectsAReadlane) {
+    const Words body{0xd4c4000eu, 0x00020089u,   // v_cmp_gt_u32 s[14:15], 9, v0
+                     0xd5010005u, 0x003a0280u,   // v_cndmask_b32 v5, 0, v1, s[14:15]
+                     0x7d8800a8u,   // v_cmp_gt_u32 vcc, 40, v0
+                     0xbeea166au,   // s_flbit_i32_b64 vcc_lo, vcc
+                     0x818f6abfu,   // s_sub_i32 s15, 63, vcc_lo
+                     0xd7600010u, 0x00001f00u,   // v_readlane_b32 s16, v0, s15
+                     0x7e060210u};   // v_mov_b32 v3, s16
+    every_lane_is(loop(body), Words(kLanes, 39), 0x242000000aull, 64);
+    refused(loop(body), 0x242000000bull);
+}
+
+// 0x2680195b00 pc 108-112: in Wave32 VCC_HI holds a mask of its own, not the upper half of VCC.
+TEST(VccHalfScalarStorage, AWave32MaskInVccHiIsCounted) {
+    const Words body{0x7e020294u,   // v_mov_b32 v1, 20
+                     0x7d8800f9u, 0x0606eb01u,   // v_cmp_gt_u32_sdwa vcc_hi, v1, v0
+                     0x7d880089u,   // v_cmp_gt_u32 vcc_lo, 9, v0
+                     0xd7650003u, 0x0001006bu};   // v_mbcnt_lo_u32_b32 v3, vcc_hi, 0
+    Words expected(32);
+    for (uint32_t lane = 0; lane < 32; ++lane) expected[lane] = std::min(lane, 20u);
+    for (const uint32_t native : {0u, 32u}) {
+        SCOPED_TRACE(native);
+        every_lane_is(loop(body), expected, 0x242000000cull + native, native, 32);
+        Words straight = body;
+        store_and_end(straight);
+        every_lane_is(straight, expected, 0x242000000dull + native, native, 32);
+    }
+}
+
+// The Blood of Dawnwalker 0x2b80aa3000 pc 2708-2756: a buffer word in vcc_lo, or the zero that the
+// branch around its load found there.
+TEST(VccHalfScalarStorage, AnEmptyWave32VccIsTheNumberZero) {
+    uint64_t address = 0x2420000010ull;
+    for (const bool any : {false, true}) {
+        const uint32_t compare = any ? 0x7d880089u : 0x7d880080u;   // v_cmp_gt_u32 vcc_lo, 9|0, v0
+        for (const bool jumps_when_zero : {false, true}) {
+            SCOPED_TRACE(testing::Message() << any << jumps_when_zero);
+            Words body;
+            if (jumps_when_zero)   // compare; vccz read; s_mov_b32 vcc_lo, 5
+                body = {compare, 0xbf860001u, 0xbeea0385u};
+            else   // s_branch test; five: s_mov_b32 vcc_lo, 5; s_branch read; test: compare; vccnz five
+                body = {0xbf820002u, 0xbeea0385u, 0xbf820002u, compare, 0xbf87fffcu};
+            body.push_back(0x7e06026au);   // read: v_mov_b32 v3, vcc_lo
+            every_lane_is(loop(body), Words(32, any ? 5 : 0), address++, 32, 32);
+        }
+        // The way on that finds lanes in it still has the mask's bits.
+        // s_mov_b32 s5, 7; compare; vccz +1; s_bcnt1_i32_b32 s5, vcc_lo; v_mov_b32 v3, s5
+        every_lane_is(loop({0xbe850387u, compare, 0xbf860001u, 0xbe850f6au, 0x7e060205u}),
+                      Words(32, any ? 9 : 7), address++, 32, 32);
+    }
 }
 
 TEST(VccHalfScalarStorage, WithoutTheGuestWaveAsSubgroupTheScanIsRefused) {
@@ -340,4 +396,54 @@ TEST(VccHalfScalarStorage, TheSignedMul24HasItsLongForm) {
     Words expected(kLanes);
     for (uint32_t lane = 0; lane < kLanes; ++lane) expected[lane] = 0u - lane;
     every_lane_is(code, expected, 0x2420000027ull);
+}
+
+// The Blood of Dawnwalker 0x2b0012c000 pc 49-78: a loop counts the lanes of its comparisons in a
+// register that is half of a saved EXEC later. Behind it one path has a number in s8 and a descriptor
+// word in s9, and the other a mask in both. Nothing reads the pair after that, and it has no form there.
+TEST(VccHalfScalarStorage, ALoopCountsTheLanesOfItsOwnComparison) {
+    Words code{0x7e060280u, 0xbe940380u, 0xbe9b0380u};   // v3, s20 and s27 = 0
+    const Words body{
+        0xbe98047eu, 0x7da800a8u,   // s_mov_b64 s[24:25], exec; v_cmpx_gt_u32 40, v0
+        0x7e040300u,   // v_mov_b32 v2, v0
+        0x7d8a04f9u, 0x06869014u,   // v_cmp_ne_u32_sdwa s[16:17], s20, v2
+        0xbeea2410u, 0xbf880001u,   // s_and_saveexec_b64 vcc, s[16:17]; s_cbranch_execz +1
+        0x4a08061bu, 0xbefe0418u,   // v_add_nc_u32 v4, s27, v3; s_mov_b64 exec, s[24:25]
+        0xbe960f10u, 0x8117161bu,   // s_bcnt1_i32_b32 s22, s16; s_add_i32 s23, s27, s22
+        0xbe960f11u, 0x811b1617u,   // s_bcnt1_i32_b32 s22, s17; s_add_i32 s27, s23, s22
+        0x81148114u, 0xbf0a8414u,   // s20 += 1; s_cmp_lt_u32 s20, 4
+    };
+    append(code, body);
+    code.push_back(0xbf850000u | (0xffffu & static_cast<uint32_t>(-int(body.size()) - 1)));
+    append(code, {0x7e06021bu, 0xe0702000u, 0x80020300u,   // v3 = s27; store it
+                  0xbe9a047eu, 0xbf0a8316u, 0xbf850003u,   // s[26:27] = exec; branch on s22 < 3
+                  0x87089f14u, 0x4a060608u, 0xbf820004u,   // s8 = s20 & 31; v3 += s8; branch +4
+                  0x7d8600f9u, 0x06868814u,   // v_cmp_le_u32_sdwa s[8:9], s20, v0
+                  0xd5010003u, 0x00220700u,   // v_cndmask_b32 v3, v0, v3, s[8:9]
+                  0xbefe041au, 0x7e060280u, kEnd});   // exec = s[26:27]
+    every_lane_is(code, Words(kLanes, 4 * 39), 0x2420000030ull, kLanes, kLanes, true);
+}
+
+// Found in review. One path has s[4:5] as a mask, the other a number in s4 and the high half of an
+// older mask in s5, which no variable holds. It must not come back as a zero, which stands for a register
+// that was never loaded (s30).
+TEST(VccHalfScalarStorage, AHalfThatWasAMaskIsNotAnUnloadedRegister) {
+    Words code{0x7e060280u, 0xbe940380u, 0xbe9b0380u};   // v3, s20 and s27 = 0
+    const Words body{
+        0xbe98047eu, 0x7da800a8u,   // s_mov_b64 s[24:25], exec; v_cmpx_gt_u32 40, v0
+        0x7e040300u,   // v_mov_b32 v2, v0
+        0x7d8a04f9u, 0x06869014u,   // v_cmp_ne_u32_sdwa s[16:17], s20, v2
+        0xbeea2410u, 0xbf880001u,   // s_and_saveexec_b64 vcc, s[16:17]; s_cbranch_execz +1
+        0x4a08061bu, 0xbefe0418u,   // v_add_nc_u32 v4, s27, v3; s_mov_b64 exec, s[24:25]
+        0xbe960f10u, 0x8117161bu,   // s_bcnt1_i32_b32 s22, s16; s_add_i32 s23, s27, s22
+        0xbe960f11u, 0x811b1617u,   // s_bcnt1_i32_b32 s22, s17; s_add_i32 s27, s23, s22
+        0x81148114u, 0xbf0a8414u,   // s20 += 1; s_cmp_lt_u32 s20, 4
+    };
+    append(code, body);
+    code.push_back(0xbf850000u | (0xffffu & static_cast<uint32_t>(-int(body.size()) - 1)));
+    append(code, {0x7e06021bu, 0x7d8600f9u, 0x06868414u, 0xbf0aff16u, 0x00000041u, 0xbf840001u,
+                  0xbe840385u, 0xbf0aff16u, 0x00000042u, 0xbf850002u, 0x7d8600f9u, 0x06868414u,
+                  0x7e0a021eu, 0xd5010003u, 0x00120680u, 0xe0702000u, 0x80020300u});
+    code.push_back(kEnd);
+    EXPECT_TRUE(compile(code, 0x2420000031ull, kLanes, kLanes, true).empty());
 }

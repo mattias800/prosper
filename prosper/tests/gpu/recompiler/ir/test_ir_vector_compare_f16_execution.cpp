@@ -40,9 +40,14 @@ struct Row {
     const char* raw;
 };
 // AMD 70648 section 12.9, Table 61. Prepared columns: 1:2, 2:1, 1:1, +0:-0,
-// NaN:1, 1:NaN, +inf:+inf, -inf:+inf, sNaN:-NaN, -1:1. Ordered relations reject NaNs.
+// NaN:1, 1:NaN, +inf:+inf, -inf:+inf, sNaN:-NaN, -1:1. Ordered relations reject NaNs, negated ones accept them.
 // Raw columns: -1:1, 1:-1, 1:1, +0:-0, +inf:+inf, -inf:+inf, minsub:+0, -minsub:-0.
 constexpr Row kRows[] = {
+    {0xc8, "0000000000", "00000000"}, {0xcf, "1111001101", "11111111"},
+    {0xe8, "0000110010", "00000000"}, {0xe9, "1000110111", "10000101"},
+    {0xea, "0011111010", "00111000"}, {0xeb, "1011111111", "10111101"},
+    {0xec, "0100110010", "01000010"}, {0xed, "1100110111", "11000111"},
+    {0xee, "0111111010", "01111010"}, {0xef, "1111111111", "11111111"},
     {0xc9, "1000000101", "10000101"}, {0xca, "0011001000", "00111000"},
     {0xcb, "1011001101", "10111101"}, {0xcc, "0100000000", "01000010"},
     {0xcd, "1100000101", "11000111"}, {0xce, "0111001000", "01111010"},
@@ -273,12 +278,13 @@ TEST(IrVectorCompareF16Execution, ExistingHalfNanAndNominalProfileBoundaryRemain
 }
 TEST(IrVectorCompareF16Execution, MissingInputsAndUnadmittedRelationsStayUnknown) {
     for (const auto& def : vector_compare_f16_defs()) {
-        EXPECT_FALSE(eval_vector_compare(def, Known{}, 0).has_value());
-        EXPECT_FALSE(eval_vector_compare(def, 0, Known{}).has_value());
+        // F and T read no source.
+        const bool constant = def.opcode == 0xc8 || def.opcode == 0xef;
+        EXPECT_EQ(eval_vector_compare(def, Known{}, 0).has_value(), constant);
+        EXPECT_EQ(eval_vector_compare(def, 0, Known{}).has_value(), constant);
         EXPECT_EQ(find_vector_compare(def.opcode + 0x10u), nullptr);
     }
-    EXPECT_EQ(find_vector_compare(0xc8), nullptr);
-    EXPECT_EQ(find_vector_compare(0xcf), nullptr);
+    EXPECT_EQ(find_vector_compare(0x8f), nullptr) << "v_cmp_class_f16";
 }
 TEST(IrVectorCompareF16Execution, EffectsAndDefinitionOperationsAgree) {
     std::set<Opcode> seen;
@@ -301,8 +307,9 @@ TEST(IrVectorCompareF16Execution, EffectsAndDefinitionOperationsAgree) {
         EXPECT_EQ(block.at(result).type, Type::Bool);
         for (const auto& inst : block.insts()) seen.insert(inst.op);
     }
-    for (Opcode op :
-         {Opcode::F32Lt, Opcode::F32Eq, Opcode::F32Le, Opcode::F32Gt, Opcode::F32Lg, Opcode::F32Ge})
+    for (Opcode op : {Opcode::F32Lt, Opcode::F32Eq, Opcode::F32Le, Opcode::F32Gt, Opcode::F32Lg,
+                      Opcode::F32Ge, Opcode::F32UnordLt, Opcode::F32UnordEq, Opcode::F32UnordLe,
+                      Opcode::F32UnordGt, Opcode::F32UnordNe, Opcode::F32UnordGe})
         EXPECT_TRUE(seen.contains(op));
 }
 TEST(IrVectorCompareF16Execution, ExportsAndExecutesEverySavedWitnessModule) {
@@ -361,5 +368,5 @@ TEST(IrVectorCompareF16Execution, ExportsAndExecutesEverySavedWitnessModule) {
         check_output(*w.def, w.form, w.shape, in, output);
         ++count;
     }
-    EXPECT_EQ(count, 576u);
+    EXPECT_EQ(count, 1536u);
 }

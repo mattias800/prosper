@@ -9,21 +9,25 @@
 #include <cstdint>
 
 namespace prosper::gpu {
-bool native_compute_has_complete_entry(const SpirvCompute& b) {
+bool native_compute_launches_full_waves(const SpirvCompute& b) {
     // CONFIDENCE: HIGH. A required Vulkan subgroup width does not prove guest entry EXEC.
     // Authentic local/control words prove complete groups independently of unknown indirect counts.
     // The native backend additionally requires full subgroups with flattened LocalSize X.
-    // Complete local groups (e.g. 65 workers) are not necessarily complete logical Wave64s.
+    // Complete local groups (e.g. 65 workers) are not necessarily complete logical waves.
     const auto& launch = b.guest_compute_launch;
     if (!b.is_compute || b.is_fragment || b.is_vertex || b.is_fragment_packet() ||
         b.guest_stage != GuestShaderStage::Compute ||
         b.physical_domain != PhysicalExecutionDomain::Workgroup || b.ngg_workgroup_shell ||
-        b.ngg_one_lane || b.wave_size != 64 || b.native_subgroup_size != 64 ||
+        b.ngg_one_lane || !b.wave_size || b.native_subgroup_size != b.wave_size ||
         launch.wave_size != b.wave_size || launch.local != b.guest_local_size ||
         !compute_launch_has_complete_local_groups(launch))
         return false;
     const uint64_t count = uint64_t{launch.local[0]} * launch.local[1] * launch.local[2];
-    return count >= 64 && count % 64 == 0 && count == b.local_count;
+    return count && count % b.wave_size == 0 && count == b.local_count;
+}
+
+bool native_compute_has_complete_entry(const SpirvCompute& b) {
+    return b.wave_size == 64 && native_compute_launches_full_waves(b);
 }
 
 bool saved_mask_physical_launch_matches_original(const SpirvCompute& b) {

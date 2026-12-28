@@ -11089,6 +11089,13 @@ inline std::vector<uint8_t> render_draw_pass_rgba(std::span<const BackendDraw> d
                     words = &zero_buffer_word;
                     word_count = 1;
                 }
+                if (word_count * 4 > kLargestCopiedDrawBuffer && direct_guest_addr &&
+                    !(share_backend_resources && identity && !buffer_verify_enabled &&
+                      draw_guest_window(ctx, direct_guest_addr, word_count * 4,
+                                        pass_only_reads_buffers()))) {
+                    note_truncated_draw_buffer(set, binding, direct_guest_addr, word_count * 4);
+                    word_count = kLargestCopiedDrawBuffer / 4;
+                }
                 // PROSPER_BUFLOG=1: per-binding upload provenance — set/binding, word count,
                 // and the first dwords as floats. Ground truth for "which bytes did the shader
                 // see" when a fetch-offset defect is suspected (the #1287 palette-UV audit).

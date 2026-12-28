@@ -39,8 +39,9 @@ bool reads_f32(uint32_t opcode) {
 }   // namespace
 bool lower_vop1_float_source(SpirvCompute& b, const Rdna2Inst& in, uint32_t& a) {
     if (!in.src_abs[0] && !in.src_neg[0]) return true;
-    // v_cvt_f32_f16 modifies the half it selects, which its own lowering unpacks later.
-    if (in.opcode == 0x0B) return true;
+    // v_cvt_f32_f16 and the f16 unary family modify the half they select, which their own lowerings
+    // unpack later.
+    if (in.opcode == 0x0B || vop1_is_f16_unary(in.opcode)) return true;
     if (!reads_f32(in.opcode)) {
         // An integer or untyped source has no sign bit to change ("Input and output modifiers not
         // supported", V_NOT_B32, V_BFREV_B32, V_READFIRSTLANE_B32), and in a packed half it is

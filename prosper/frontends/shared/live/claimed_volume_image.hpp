@@ -48,6 +48,7 @@ struct ClaimedVolume {
     prosper::gpu::VolumePublicationSource source;
     uint64_t alias = 0, alias_bytes = 0;   // another surface that may share the footprint
     prosper::gpu::VolumeParts depth_planes;   // of depth targets written later
+    uint64_t published_bytes = 0;   // what a publication leaves of source.claimed_bytes
 };
 
 // `superseded`: leave out the surfaces inside what later writes took over (volume_publication_alias).

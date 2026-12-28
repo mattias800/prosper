@@ -1,5 +1,6 @@
 // Existing VOP1 f16 unary value and placement paths, moved without changing their order.
 #include "gpu/recompiler/ir/lower/vop1_unary_f16_lowering.hpp"
+#include "gpu/recompiler/ir/ops/float_source_modifier.hpp"
 #include "gpu/recompiler/ir/ops/vector_alu.hpp"
 #include "gpu/recompiler/ir/ops/vector_half_unary.hpp"
 #include "gpu/recompiler/rdna2_alu_support.hpp"
@@ -20,10 +21,10 @@ std::optional<bool> lower_vop1_unary_f16(SpirvCompute& b, RegState& rs, const Rd
     // below; the decoder gates the operand shape (WORD dst + UNUSED_PRESERVE, WORD/DWORD
     // source, no sext/neg/abs/clamp/omod).
     // A DWORD destination with UNUSED_PAD (`v_sqrt_f16_sdwa v3, v7 dst_sel:DWORD`) zero-fills
-    // [31:16]. Its modifiers belong to the f16 domain and are not modelled, so any refuses.
+    // [31:16]. CLAMP and OMOD belong to the f16 domain and are not modelled, so either refuses.
     const bool padded_dword = in.has_sdwa && in.sdwa_dst_sel == 6 &&
                               ((in.words[1] >> 11) & 3u) == 0 && in.sdwa_src0_sel >= 4 &&
-                              !in.src_neg[0] && !in.src_abs[0] && !in.clamp && !in.omod;
+                              !in.clamp && !in.omod;
     if (vop1_is_f16_unary(in.opcode) && (in.sdwa_dst_sel != 6 || padded_dword)) {
         uint32_t raw = a;   // inline constants: f16-width encoding, not the f32 pattern
         if (in.src[0].kind == OperandKind::InlineFloat)
@@ -31,7 +32,9 @@ std::optional<bool> lower_vop1_unary_f16(SpirvCompute& b, RegState& rs, const Rd
                            << (in.sdwa_src0_sel == 5 ? 16 : 0));
         else if (in.src[0].kind == OperandKind::InlineInt)
             raw = b.uconst(static_cast<uint32_t>(in.src[0].value));
-        uint32_t x = b.unpack_half(raw, in.sdwa_src0_sel == 5 ? 1 : 0);
+        // ABS and NEG change the sign, which the unpacked half keeps.
+        const uint32_t x = emit_f32_source(b, b.unpack_half(raw, in.sdwa_src0_sel == 5 ? 1 : 0),
+                                           in.src_abs[0], in.src_neg[0]);
         uint32_t r16 = emit_vector_op(b, *def, x, 0);
         if (!r16) {
             ok = false;
@@ -54,11 +57,9 @@ std::optional<bool> lower_vop1_unary_f16(SpirvCompute& b, RegState& rs, const Rd
     // Trig input is in REVOLUTIONS, exactly as for the f32 forms. CONFIDENCE: HIGH.
     // PLAIN e32 ONLY (`!has_sdwa`). A DWORD-select SDWA form of one of these carries
     // modifiers this lowering does not model, and each would be dropped SILENTLY rather
-    // than fail-visibly: the decoder's "trivial-or-modifier-only" admission at
-    // rdna2_decode.cpp:64 gates neither src0 NEG/ABS nor DST_UNUSED, the generic VOP1
-    // abs/neg at the top of this case applies them in the f32 domain to the packed dword
-    // (wrong half for a 16-bit read), and UNUSED_SEXT would need sign extension rather than
-    // the zero fill `has_sdwa` implies. CLAMP/OMOD likewise apply in the 16-bit domain.
+    // than fail-visibly: the decoder's "trivial-or-modifier-only" admission does not gate
+    // DST_UNUSED, and UNUSED_SEXT would need sign extension rather than the zero fill
+    // `has_sdwa` implies. CLAMP/OMOD likewise apply in the 16-bit domain.
     // Every live encoding this title uses is plain `_e32` (`7e1ea910`, `7e08a504`), so
     // rejecting the SDWA forms costs nothing and is strictly no worse than the whole-opcode
     // reject they got before. (Raised in review of PR #2067.)
@@ -69,9 +70,8 @@ std::optional<bool> lower_vop1_unary_f16(SpirvCompute& b, RegState& rs, const Rd
             raw = b.uconst(inline_float_f16_bits(in.src[0].value));
         else if (in.src[0].kind == OperandKind::InlineInt)
             raw = b.uconst(static_cast<uint32_t>(in.src[0].value));
-        // Plain e32 has no source modifiers and no half select; the SDWA forms that would
-        // carry them are rejected by the `!has_sdwa` gate above.
-        const uint32_t x = b.unpack_half(raw, 0);
+        // Plain e32 has no source modifiers and no half select; DPP has the modifiers.
+        const uint32_t x = emit_f32_source(b, b.unpack_half(raw, 0), in.src_abs[0], in.src_neg[0]);
         const uint32_t r16 = emit_vector_op(b, *def, x, 0);
         if (!r16) {
             ok = false;

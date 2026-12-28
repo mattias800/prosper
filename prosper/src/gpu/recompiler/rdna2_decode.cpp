@@ -556,8 +556,7 @@ void decode_operands(Rdna2Inst& i) {
                     const bool preserve_word = (dsel == 4u || dsel == 5u) && dun == 2u;
                     const bool padded_dword = dsel == 6u && dun == 0u && s0sel != 6u;
                     if ((preserve_word || padded_dword) && (s0sel >= 4u && s0sel <= 6u) &&
-                        !((sd >> 19) & 0x9u) && !i.clamp && !i.omod && !i.src_neg[0] &&
-                        !i.src_abs[0]) {
+                        !((sd >> 19) & 0x9u) && !i.clamp && !i.omod) {
                         i.sdwa_dst_sel = static_cast<uint8_t>(dsel);
                         i.sdwa_dst_unused = static_cast<uint8_t>(dun);
                         i.sdwa_src0_sel = static_cast<uint8_t>(s0sel);
@@ -716,7 +715,7 @@ void decode_operands(Rdna2Inst& i) {
                     const uint32_t eff =
                         vopc_is_cmpx(i.opcode) ? i.opcode - 0x10u : i.opcode;
                     const uint32_t s0sel = (sd >> 16) & 7u, s1sel = (sd >> 24) & 7u;
-                    if (eff >= 0xC9u && eff <= 0xCEu &&
+                    if (((eff >= 0xC8u && eff <= 0xCFu) || (eff >= 0xE8u && eff <= 0xEFu)) &&
                         s0sel >= 4u && s0sel <= 6u && s1sel >= 4u && s1sel <= 6u &&
                         !((sd >> 19) & 0x9u) && !((sd >> 27) & 0x9u)) {
                         i.sdwa_src0_sel = static_cast<uint8_t>(s0sel);

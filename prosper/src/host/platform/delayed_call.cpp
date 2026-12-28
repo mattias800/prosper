@@ -106,7 +106,10 @@ void call_after(std::chrono::nanoseconds delay, std::function<void()> body) {
                           ? now + std::chrono::ceil<Clock::duration>(delay)
                           : Clock::time_point::max();
     const std::lock_guard lock(calls.mutex);
-    if (calls.due.emplace(when, std::move(body)) == calls.due.begin()) calls.alarm.ring();
+    // Two statements: in one comparison `begin` may be taken before the insertion, and the thread
+    // then sleeps through the call.
+    const auto added = calls.due.emplace(when, std::move(body));
+    if (added == calls.due.begin()) calls.alarm.ring();
 }
 
 }   // namespace prosper::host

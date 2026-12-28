@@ -25,6 +25,9 @@ inline prosper::gpu::GuestMemoryImport& draw_guest_memory(const RenderVkCtx& ctx
     return *memory;
 }
 
+// What a draw copies of one buffer at most. Only a window bound in place may be larger.
+constexpr uint64_t kLargestCopiedDrawBuffer = 64u << 20;
+
 // The windows found since the guest's mappings or the results kept back last changed: the passes of
 // one submission read the same few arenas again and again.
 struct DrawGuestWindows {
@@ -74,4 +77,17 @@ inline prosper::gpu::GuestMemoryWindow draw_guest_window(const RenderVkCtx& ctx,
         census.no_window[static_cast<size_t>(entry->second.why)].fetch_add(
             1, std::memory_order_relaxed);
     return window;
+}
+
+// Fetches past the copied range read zeros and collapse geometry (#1427).
+inline void note_truncated_draw_buffer(uint32_t set, uint32_t binding, uint64_t address,
+                                       uint64_t declared) {
+    static std::set<uint64_t> reported;
+    if (reported.size() >= 32 || !reported.insert(address).second) return;
+    std::fprintf(stderr,
+                 "[buffer-truncated] set=%u binding=%u addr=%llx declared=%llu uploaded=%llu: not "
+                 "bound in place, and fetches past the copied range read zeros (#1427)\n",
+                 set, binding, static_cast<unsigned long long>(address),
+                 static_cast<unsigned long long>(declared),
+                 static_cast<unsigned long long>(kLargestCopiedDrawBuffer));
 }

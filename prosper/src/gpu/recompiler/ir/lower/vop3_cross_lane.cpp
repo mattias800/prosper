@@ -361,6 +361,9 @@ std::optional<bool> Vop3CrossLaneLowering::route_readlane() {
                             rs.sreg_bool_b32.insert(in.dst.value);
                             if (in.dst.value == 106) rs.vcc = sit->second;
                         }
+                        // Ends the comparison that was in VCC. Completing the new mask from its high
+                        // half is not implemented for VCC: a reader is refused.
+                        if (!b.is_compute && b.wave_size == 64 && in.dst.value == 106) rs.vcc = 0;
                     }
                 }
                 if (proven_half == b.wave64_mask_readlane_half_for_pc.end() &&
